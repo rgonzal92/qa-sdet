@@ -178,6 +178,22 @@ def _card_locators(con, current, r):
     return out, shown, own
 
 
+def confirmed_locators(con, route):
+    """({the locator as core.bare_locator writes it: its saved name} for every locator a run confirmed on `route` on
+    the build deployed now, that build or None). Empty on a page memory knows from another build: none of it counts
+    until a run sees the page again, as on the card."""
+    pg = con.execute("SELECT build FROM pages WHERE route=?", (route,)).fetchone()
+    build = core.meta(con, "build") or (pg["build"] if pg else None)
+    if pg and pg["build"] not in (build, core.UNKNOWN, None):
+        return {}, build
+    rows = con.execute(
+        "SELECT name, locator FROM locators WHERE page=? AND stale=0 AND (build IS NOT 'unknown' OR last_verified >= ?) "
+        "ORDER BY last_verified",
+        (route, week_ago()),
+    )
+    return {core.bare_locator(x["locator"]): x["name"] for x in rows}, build
+
+
 def _card_code(con, r, b, pg, shown, focus_words):
     """FROM CODE, CHANGED SINCE LAST VISIT, COVERED, UNTRIED and UNTESTED TARGETS."""
     out = []

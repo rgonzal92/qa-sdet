@@ -295,7 +295,7 @@ class Order:
     """What `qa-mem dispatch` asks of one explorer beyond its route: the command's options. dispatch() says what each
     one does."""
 
-    mode: str | None = None  # "ticket" or "explore"; left out: the plan's kind decides
+    mode: str | None = None  # "ticket", "explore" or "locators"; left out: the plan's kind decides
     focus: str | None = None  # the charter
     faults: bool = False  # the run marker lets the explorer inject faults
     known_bugs: str = ""  # Jira bugs it names and never lists as its own
@@ -317,7 +317,7 @@ class Job:
     plan: JsonObj  # the run folder's plan.json
     run: Path  # the run folder
     order: Order  # what the command asked for
-    mode: str  # "ticket" or "explore": the order's, else what the plan's kind says
+    mode: str  # "ticket", "explore" or "locators": the order's, else what the plan's kind says
     page: str  # the page the explorer tests: the route, or the detail page it leads to
     target: str  # the route's URL
     slug: str  # names the brief and the run file
@@ -374,10 +374,40 @@ def _brief_head(job: Job):
     return out
 
 
+def _brief_locators(job: Job):
+    """A locators run's work list, in place of a card: the page's code-map locators no run confirmed on this build, by
+    the source file each comes from (a file is a dialog, a tab, a panel: where to look), and the states memory knows
+    the page has. Names only: `qa-mem locators-check` holds the locators and checks them, so no model retypes one."""
+    from . import crawl
+
+    locs, specs, _, left, _ = crawl.to_confirm(job.con, job.page)
+    by_file: dict[str, list[str]] = {}
+    for i in left:
+        if specs[i]:
+            by_file.setdefault(re.sub(r":\d+$", "", _flat(locs[i][2]) or "?"), []).append(_flat(locs[i][0]))
+    can, n = sum(1 for s in specs if s), sum(len(v) for v in by_file.values())
+    rest = f" ({len(left) - n} more it can't: by hand, or left)" if len(left) > n else ""
+    states = [
+        _flat(x["state_key"]) + (f" ({core.short(_flat(x['trigger']), 60)})" if x["trigger"] else "")
+        for x in job.con.execute(
+            "SELECT state_key, trigger FROM page_states WHERE page=? ORDER BY ts DESC LIMIT 15", (job.page,)
+        )
+        if not core.SKIP_LINK_RE.search(f"{x['state_key']} {x['trigger'] or ''}")
+    ]
+    return (
+        ["", f"## Locators to confirm: {n} of {can} the tool can check{rest}"]
+        + [f"- {file}: {'; '.join(names)}" for file, names in sorted(by_file.items())]
+        + (["", "STATES memory knows on this page (each may hold some): " + "; ".join(states)] if states else [])
+    )
+
+
 def _brief_card(job: Job):
-    """The page card (a ticket run's without its open-ended lists), and what a resumed run keeps."""
+    """The page card (a ticket run's without its open-ended lists), and what a resumed run keeps. A locators run has
+    its work list instead (_brief_locators)."""
     from . import cards
 
+    if job.mode == "locators":
+        return _brief_locators(job)
     out = []
     card = cards.card(job.con, job.page, focus=job.order.focus)
     if (
@@ -438,7 +468,8 @@ def _brief_cases(job: Job):
 def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order | None = None) -> dict[str, object]:
     """One explorer's setup: starts the run marker, picks the route's slug, writes <run>/.data/brief-<slug>.md (target,
     run_id, flags, config, card, the cases it gives and their tickets' AC, the project's qa-rules.md, the charter, known
-    Jira bugs; scrubbed) and returns {slug, target, brief, mode, case_count (given), held}. Which cases: case_ids exactly,
+    Jira bugs; scrubbed) and returns {slug, target, brief, mode, case_count (given), held}. Mode `locators`: the brief
+    has the page's unconfirmed code-map locators in place of a card and no case, under the slug `<route>-locators`. Which cases: case_ids exactly,
     all_cases every one; else, on a re-run, those the route's run file doesn't show as PASS, FAIL or QUESTION, or all
     when that file can't be read, ended BLOCKED (its PASS is not trusted) or is from an earlier build than the folder's
     newest run (a new build's re-run stopped before this page). An earlier run file is saved with the ids
@@ -458,8 +489,10 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     if not core.url_allowed(target, hosts):
         raise core.BadInput(f"dispatch: {target!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     page, tag = _tested_page(con, route, order.target_route, order.open_record)
-    cases = [c for c in _dicts(plan, "cases") if core.route_key(c.get("route")) == core.route_key(page)]
     mode = order.mode or ("explore" if plan.get("kind") == "explore" else "ticket")
+    cases = [c for c in _dicts(plan, "cases") if core.route_key(c.get("route")) == core.route_key(page)]
+    if mode == "locators":  # no case to run, and a run file of its own: the tool writes it, never a test's
+        cases, tag = [], f"{tag}-locators".lstrip("-")
     slug = _brief_slug(data, page, tag)
     earlier, ran, done = _earlier_run(data, slug, run)
     given, held = _given_cases(order.case_ids, order.all_cases, earlier, run, cases, done)
@@ -485,7 +518,9 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     out += _brief_card(job)
     out += _brief_cases(job)
     (run / "scratch").mkdir(exist_ok=True)  # a run folder older than scratch/ gets one with its next explorer
-    if earlier:  # outside run-*.json, which the loaders glob; the guard keeps the explorer from writing it
+    if (
+        earlier and mode != "locators"
+    ):  # outside run-*.json, which the loaders glob; the guard keeps the explorer from writing it
         prior = {"given": [_flat(c.get("id")) for c in given], "ran": ran, "run": earlier}
         core.write(data / f"prior-{slug}.json", json.dumps(prior, ensure_ascii=False) + "\n")
     core.write(brief, scrub.redact("\n".join(out)) + "\n")

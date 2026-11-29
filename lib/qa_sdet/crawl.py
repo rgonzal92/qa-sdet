@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import codemap, core, probe, session
+from . import cards, codemap, core, probe, session
 
 GOTO_SECONDS, EVAL_SECONDS = 60, 30
 MAX_FRAMES = 5  # shown iframes checked per route, by index
@@ -351,6 +351,24 @@ def _summary(rec, n, **more):
 
 
 # ---------- qa-mem crawl ----------
+def page_locators(con, route):
+    """(the route's code-map locators as [(label, value, file)], one per label and value; the DOM check of each, None
+    for a form that can't be checked here; the indices of the ones an app shell's mounted module owns: only its frame
+    confirms those)."""
+    module = codemap.module_target(con, route)
+    rows = [x for x in codemap.codemap_rows(con, route) if x["kind"] == "locator" and x["value"]]
+    files = {}
+    for x in rows:
+        files.setdefault((x["label"], x["value"]), x["file"])
+    own = {(x["label"], x["value"]) for x in rows if x["page"] != module}  # the route's own rows: the shell's
+    locs = [(label, value, file) for (label, value), file in files.items()]
+    return (
+        locs,
+        [parse_locator(v) for _, v, _ in locs],
+        {i for i, (label, value, _) in enumerate(locs) if module and (label, value) not in own},
+    )
+
+
 def _crawl_plan(con, routes, base):
     """(the routes to open, each with its code-map locators, their checks and which are the shown module's; the routes left
     out, with why). No routes given: every static one in the code map, sign-in and sign-out pages left out."""
@@ -377,13 +395,9 @@ def _crawl_plan(con, routes, base):
     routes = [r for r in routes if r not in auth]
     plan, skipped = [], [f"{r}: sign-in or sign-out page, not opened" for r in auth]
     for route in routes:
-        module = codemap.module_target(con, route)
-        rows = [x for x in codemap.codemap_rows(con, route) if x["kind"] == "locator" and x["value"]]
-        locs = list(dict.fromkeys((x["label"], x["value"]) for x in rows))
-        own = {(x["label"], x["value"]) for x in rows if x["page"] != module}  # the route's own rows: the shell's
-        specs = [parse_locator(v) for _, v in locs]
+        locs, specs, framed = page_locators(con, route)
         if any(specs):
-            plan.append((route, locs, specs, {i for i, loc in enumerate(locs) if module and loc not in own}))
+            plan.append((route, locs, specs, framed))
         else:
             skipped.append(
                 f"{route}: " + (f"{len(locs)} locators, none checkable here" if locs else "no locators in the code map")
@@ -571,3 +585,114 @@ def discover(run, url=None, depth=2, max_pages=25):
 
     rec = _session(run, "discover", start, cfg, hosts, walk, page_blocks=True)
     return _summary(rec, n)
+
+
+# ---------- locators mode: qa-mem locators, qa-mem locators-check ----------
+MISSING_SHOWN = 30  # names a check prints of the locators still missing
+
+
+def to_confirm(con, route):
+    """What a locators run works on: page_locators(route), then the indices no run has confirmed on the build deployed
+    now, and that build."""
+    locs, specs, framed = page_locators(con, route)
+    have, build = cards.confirmed_locators(con, route)
+    return locs, specs, framed, [i for i, loc in enumerate(locs) if core.bare_locator(loc[1]) not in have], build
+
+
+def locators(con, q):
+    """`qa-mem locators <route|page name>`: the page's code-map locators, the ones no run confirmed on this build
+    first and in full."""
+    pg = codemap.find_page(con, q)
+    route = pg["route"] if pg else core.norm_route(q)
+    locs, specs, _, left, build = to_confirm(con, route)
+    if not locs:
+        return f"no code-map locators for '{q}'"
+    done = [locs[i][0] for i in range(len(locs)) if i not in left]
+    on = f"build {build}" if build and build != core.UNKNOWN else "this build"
+    out = [f"LOCATORS {route}: {len(done)} of {len(locs)} mapped locators confirmed on {on}"]
+    if left:
+        by_hand = "; a form the tool can't check"
+        out += [f"NOT CONFIRMED ({len(left)}):"] + [
+            f"- {locs[i][0]} = {locs[i][1]}  ({locs[i][2]}{'' if specs[i] else by_hand})" for i in left
+        ]
+    return "\n".join(out + ([f"CONFIRMED ({len(done)}): " + "; ".join(done)] if done else []))
+
+
+def _brief_of(data, slug):
+    """(route, target, run id) of a locators run's brief; BadInput for no brief, or one of another mode: that run's
+    file is its explorer's to write."""
+    brief = data / f"brief-{slug}.md"
+    try:
+        text = brief.read_text(encoding="utf-8")
+    except OSError:
+        raise core.BadInput(f"locators-check: no {brief} (`qa-mem dispatch --mode locators` writes it)") from None
+    field = lambda name: (re.findall(rf"^{name}: (.+)$", text, re.M) or [""])[-1].strip()
+    if field("mode") != "locators" or not field("route") or not field("run_id"):
+        raise core.BadInput(f"locators-check: {brief} is not the brief of a locators run (mode: locators)")
+    return field("route"), field("target"), field("run_id")
+
+
+def confirm(con, run, slug, build=None, done=None, blocked=None):
+    """`qa-mem locators-check <run> --slug <slug> [--build B] [--done '<what stayed closed>' | --blocked '<reason>'
+    --scope S]`: a locators run's one tool. It looks, in the page the `qa` browser shows now (its top document and the
+    iframes it shows), for every code-map locator of the brief's page that nobody confirmed yet, and adds what it
+    finds to <run>/.data/run-<slug>.json, which it alone writes (mode `map`: finding a locator is no test of the page).
+    The explorer only brings them on screen; no model retypes a locator. Prints the counts and the names still
+    missing. `--done` closes the file (COMPLETED) with the explorer's line on what stayed closed, `--blocked` (the
+    reason and block_scope page-start printed) without a look. Exit 1: no answer from the browser, or a sign-in page."""
+    run = _run_dir(run, "locators-check")
+    route, target, rid = _brief_of(run / ".data", slug)
+    cfg, _ = session.qa_config("locators-check")
+    f = run / ".data" / f"run-{slug}.json"
+    try:
+        doc = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = None
+    if not isinstance(doc, dict) or doc.get("run_id") != rid:  # an earlier dispatch's file: memory has what it found
+        doc = {"run_id": rid, "mode": "map", "target": target, "build": core.UNKNOWN, "status": "INCOMPLETE"}
+        doc.update(summary="", env={"url": target, "browser": cfg.get("browser")}, notes="", pages=[])
+    if build and str(build).strip():
+        doc["build"] = core.cap(build)
+    save = lambda **fields: core.write(f, json.dumps({**doc, **fields}, indent=1) + "\n")
+    if blocked is not None:
+        save(status="BLOCKED", block_scope=blocked[1], stop_reason="blocked", summary=core.cap(blocked[0]))
+        print(f"locators-check: closed as BLOCKED ({blocked[1]})")
+        return 0
+    saved = [x for pg in core.dicts(doc, "pages") for x in core.dicts(pg, "locators")]
+    have = {core.bare_locator(str(x.get("locator") or "")) for x in saved}
+    locs, specs, framed, left, _ = to_confirm(con, route)
+    todo = [i for i in left if specs[i] and core.bare_locator(locs[i][1]) not in have]
+    found, new = set(), []
+    if todo:
+        top, err = _check(todo, specs)
+        if top is None:
+            print(
+                f"locators-check: no answer from the browser ({core.short(' '.join(err.split()), 160)})",
+                file=sys.stderr,
+            )
+            return 1
+        if not session.page_signed_in(cfg, top[2])[0]:
+            why = "session expired, run /qa-sdet:qa-login"
+            save(status="BLOCKED", block_scope="session", stop_reason="blocked", summary=why)
+            print(f"locators-check: BLOCKED: {why}")
+            return 1
+        found, _, where, several = _in_frames(
+            todo, specs, top, framed, lambda text: print(f"locators-check: {text}", file=sys.stderr)
+        )
+        new = _saved(locs, specs, found, where, several)
+    doc["pages"] = [{"route": route, "locators": saved + new}]
+    missing = [str(locs[i][0]) for i in todo if i not in found]
+    can = sum(1 for x in specs if x)
+    if done is None:
+        save()
+    else:
+        said = f"{can - len(missing)} of {can} mapped locators confirmed" + (
+            "; not found in the states opened: " + "; ".join(missing) if missing else ""
+        )
+        closed = f"{said}. Stayed closed: {' '.join(str(done).split()) or 'nothing'}"  # the report shows the notes
+        save(status="COMPLETED", summary=core.short(said, core.MAX_TEXT), notes=core.short(closed, NOTES_CAP))
+    print(f"locators-check: {len(new)} new, {can - len(missing)} of {can} confirmed, {len(missing)} left")
+    if missing:
+        more = f" (+{len(missing) - MISSING_SHOWN} more)" if len(missing) > MISSING_SHOWN else ""
+        print("MISSING: " + "; ".join(core.short(x, 40) for x in missing[:MISSING_SHOWN]) + more)
+    return 0

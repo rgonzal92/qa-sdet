@@ -34,6 +34,23 @@ class ExploreStopCheck(Base):
         )
         return audit.verify_run(d, "form")
 
+    def test_a_locators_run_is_closed_with_its_tool_never_by_hand(self):
+        """`qa-mem locators-check` writes a locators run's file: an explorer that stops before it did is sent to that
+        tool, not told to write a run JSON, and one that left the file INCOMPLETE is told to close it."""
+        d = self.rundir("2026-11-28-zones", plan={"kind": "explore", "tickets": [], "cases": []})
+        (d / ".data/brief-zones-locators.md").write_text("route: /zones\nmode: locators\nrun_id: locators-zones-1\n")
+        todo = audit.verify_run(d, "zones-locators")
+        self.assertEqual(len(todo), 1)
+        self.assertIn(f"qa-mem locators-check '{d}' --slug zones-locators --done", todo[0])
+        self.assertIn("don't write it yourself", todo[0])
+        run = d / ".data/run-zones-locators.json"
+        run.write_text(json.dumps({"run_id": "locators-zones-1", "mode": "map", "status": "INCOMPLETE", "pages": []}))
+        self.assertIn("close the run:", audit.verify_run(d, "zones-locators")[0])
+        run.write_text(json.dumps({"run_id": "locators-zones-1", "mode": "map", "status": "COMPLETED", "pages": []}))
+        self.assertEqual(audit.verify_run(d, "zones-locators"), [])
+        run.write_text(json.dumps({"run_id": "locators-zones-1", "mode": "map", "status": "BLOCKED", "pages": []}))
+        self.assertEqual(audit.verify_run(d, "zones-locators"), [])
+
     def test_a_completed_explore_page_that_mentions_none_of_the_cards_open_items_is_sent_back_once(self):
         todo = self.stop(["states", "apis"])
         self.assertEqual(len(todo), 1)  # one instruction line: the explorer gets one fix turn

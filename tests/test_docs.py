@@ -280,6 +280,48 @@ class Docs(unittest.TestCase):
                         cmd,
                     )
 
+    def test_the_locators_procedure_runs_as_written_and_the_explorer_is_pointed_at_it(self):
+        """Locators mode has a file of its own: the explorer reads it by mode, and every call it prints is one the
+        guard approves at once for an explorer, with nothing in it that tests or saves."""
+        doc, explorer = text("references/locators.md"), text("agents/qa-explorer.md")
+        self.assertIn("- `locators`: `<refs>/locators.md` and nothing else.", explorer)
+        self.assertIn("mode (`explore`, `ticket` or `locators`)", explorer)
+        calls = re.findall(r"`(qa-mem [^`\s]+ [^`\n]+)`", doc)  # a command with its arguments, not the tool's name
+        calls += [x.strip() for x in re.findall(r"```\n(.+?)\n\s*```", doc, re.S)]
+        self.assertEqual(len(calls), 5, calls)
+        self.assertTrue(any(c.endswith("--writes; playwright-cli -s=qa close") for c in calls), calls)
+        for word in (" fill ", " type ", "dialog-accept", "api-probe", "requests --all >"):
+            self.assertNotIn(word, doc)
+        fill = {
+            "<target>": "https://qa.example.com/zones",
+            "<slug>": "zones-locators",
+            "<locator>": "getByRole('tab', { name: 'History' })",
+            "<its block_scope>": "page",
+            "'<its reason>'": "'the target answered HTTP 404'",
+            "'<the build page-start printed>'": "'1.43.0'",
+            "'<what stayed closed and why, in one line; or: nothing>'": "'nothing'",
+        }
+        with tempfile.TemporaryDirectory() as d:
+            g, env = load_guard(os.path.realpath(d))
+            proj = Path(os.path.realpath(d)) / "my project"
+            (proj / "qa-out/run/.data").mkdir(parents=True)
+            for call in calls:
+                cmd = call.replace("<out>", f"{proj}/qa-out/run")
+                for mark, value in fill.items():
+                    cmd = cmd.replace(mark, value)
+                self.assertNotIn("<", cmd.replace("--all >", ""), cmd)  # every placeholder is filled
+                with mock.patch.dict(os.environ, env):
+                    os.environ.pop("CLAUDE_PROJECT_DIR", None)
+                    said = g.evaluate(
+                        {
+                            "tool_name": "Bash",
+                            "tool_input": {"command": cmd},
+                            "cwd": str(proj),
+                            "agent_type": "qa-sdet:qa-explorer",
+                        }
+                    )
+                self.assertEqual(said, (None, True), cmd)
+
     def test_the_explorer_is_told_which_calls_run_at_once_and_the_guard_agrees(self):
         """One word the guard doesn't approve sends a whole call to Claude Code's slow permission check: the explorer's
         Bash paragraph names the words that run at once, and a chain of them is approved for it."""

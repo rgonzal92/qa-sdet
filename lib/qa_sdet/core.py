@@ -504,6 +504,12 @@ def frame_tail(locator: str) -> str:
     return re.sub(r"\\(.)", r"\1", css.group(1), flags=re.S) if css else tail
 
 
+def bare_locator(locator: str) -> str:
+    """A locator as the code map and a run both mean it: without the frame a run found it in, and without the `page.`
+    or `this.page.` a page object's code calls it on."""
+    return re.sub(r"^(?:[A-Za-z_$][\w$]*\.)+(?=getBy)", "", frame_tail(locator.strip()))
+
+
 class BadInput(ValueError):
     """Bad command-line input: printed to stderr, exit 2."""
 

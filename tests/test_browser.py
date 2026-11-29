@@ -247,6 +247,34 @@ class Crawl(BrowserBase):
         self.open("/console/signs")
         self.assertEqual(self.js(where, sign), "/modules/signs.html")
 
+    def test_a_locators_run_adds_what_an_opened_dialog_shows_and_saves_nothing(self):
+        """Locators mode on a real page: the first look finds what the page shows, the dialog the explorer opens shows
+        more, the tool's run file holds both, and the request log shows that nothing was written."""
+        self.codemap(
+            ("/notes.html", "route", "Shift notes", ""),
+            ("/notes.html", "locator", "Add note", "getByRole('button', { name: 'Add note' })"),
+            ("/notes.html", "locator", "Note dialog: Save", "getByRole('button', { name: 'Save' })"),
+            ("/notes.html", "locator", "Note dialog: Priority", "getByRole('combobox', { name: 'Priority' })"),
+        )
+        (self.run_dir / ".data/plan.json").write_text(json.dumps({"kind": "explore", "tickets": [], "cases": []}))
+        code, out, err = cli("dispatch", str(self.run_dir), "--route", "/notes.html", "--mode", "locators")
+        self.assertEqual(code, 0, err)
+        slug = json.loads(out)["slug"]
+        check = lambda *more: cli("locators-check", str(self.run_dir), "--slug", slug, *more)
+        self.open("/notes.html")
+        code, out, err = check("--build", "1.0.0")
+        self.assertEqual(code, 0, err)
+        self.assertIn("1 new, 1 of 3 confirmed, 2 left\nMISSING: Note dialog: Priority; Note dialog: Save", out)
+        self.pw("click", "getByRole('button', { name: 'Add note' })")
+        self.assertIn("2 new, 3 of 3 confirmed, 0 left", check()[1])
+        self.pw("click", "getByRole('button', { name: 'Cancel' })")
+        self.assertEqual(check("--done", "nothing")[0], 0)
+        run = json.loads((self.run_dir / f".data/run-{slug}.json").read_text())
+        self.assertEqual((run["mode"], run["status"], run["build"]), ("map", "COMPLETED", "1.0.0"))
+        self.assertEqual(len(run["pages"][0]["locators"]), 3)
+        self.assertEqual(cli("body-check", str(self.run_dir), "--slug", slug, "--all")[0], 0)
+        self.assertIn("WRITES SENT: none", cli("signals-triage", str(self.run_dir), "--slug", slug, "--writes")[1])
+
     def test_a_role_locator_skips_what_assistive_technology_cannot_see(self):
         self.codemap(
             ("/spa.html", "route", "Devices", ""),

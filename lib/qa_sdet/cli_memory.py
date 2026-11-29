@@ -210,6 +210,28 @@ def cmd_crawl(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     return crawl.crawl(con, args[0], args[1:])
 
 
+def cmd_locators(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
+    if len(args) != 1:
+        return usage.error(cmd)
+    from . import crawl
+
+    print(crawl.locators(con, args[0]))
+    return 0
+
+
+def cmd_locators_check(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
+    o = usage.opts(args, valued=("--slug", "--build", "--done", "--blocked", "--scope"))
+    closed = [k for k in ("--done", "--blocked") if k in o]
+    if len(o["_"]) != 1 or not o.get("--slug") or len(closed) > 1 or ("--scope" in o) != ("--blocked" in o):
+        return usage.error(cmd)
+    if "--blocked" in o and o["--scope"] not in ingest.BLOCK_SCOPES:
+        return usage.error(cmd, f"--scope must be one of {', '.join(ingest.BLOCK_SCOPES)}")
+    from . import crawl
+
+    blocked = (o["--blocked"], o["--scope"]) if "--blocked" in o else None
+    return crawl.confirm(con, o["_"][0], o["--slug"], o.get("--build"), o.get("--done"), blocked)
+
+
 def cmd_dispatch(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.opts(
         args,
@@ -224,7 +246,7 @@ def cmd_dispatch(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
             "--cases",
         ),
     )
-    if len(o["_"]) != 1 or not o.get("--route") or o.get("--mode", "ticket") not in ("ticket", "explore"):
+    if len(o["_"]) != 1 or not o.get("--route") or o.get("--mode", "ticket") not in ("ticket", "explore", "locators"):
         return usage.error(cmd)
     if "--cases" in o and o.get("--all"):
         return usage.error(cmd, "--cases and --all can't go together")
@@ -370,6 +392,8 @@ HANDLERS = {  # the commands that open the memory DB
     "blindspots": cmd_blindspots,
     "gaps": cmd_gaps,
     "crawl": cmd_crawl,
+    "locators": cmd_locators,
+    "locators-check": cmd_locators_check,
     "dispatch": cmd_dispatch,
     "search": cmd_search,
     "bugs": cmd_bugs,

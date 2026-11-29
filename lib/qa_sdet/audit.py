@@ -82,6 +82,23 @@ def audit_bugs(run_dir):
     return out
 
 
+def _verify_locators(run_dir, slug, rf):
+    """What a locators run left undone: `qa-mem locators-check` writes its run file, so a file that is missing or still
+    INCOMPLETE is closed with that tool, never by hand."""
+    tool = f"qa-mem locators-check '{run_dir}' --slug {slug}"
+    run = results.load_json(rf, [])
+    if not isinstance(run, dict) or not run:
+        return [
+            f"this run has no run file yet: `{tool} --done '<what stayed closed>'` writes it (a page that never "
+            f"opened: `{tool} --blocked '<reason>' --scope page|session|browser`); don't write it yourself"
+        ]
+    if results.first_word(run.get("status")) == "incomplete":
+        return [
+            f"close the run: `{tool} --done '<what stayed closed and why, or: nothing>'` (references/locators.md, step 4)"
+        ]
+    return []
+
+
 def verify_run(run_dir, slug, since=0):
     """What an explorer that is stopping left undone in run file run-<slug>.json, as instructions (empty: complete): the
     run file, the browser signal logs, a status for each case its brief gave, an `actual` on each PASS and FAIL and a
@@ -89,6 +106,8 @@ def verify_run(run_dir, slug, since=0):
     finds in its bugs."""
     run_dir, data = Path(run_dir), Path(run_dir) / ".data"
     rf = data / f"run-{slug}.json"
+    if re.search(r"^mode: locators$", results.read_text(data / f"brief-{slug}.md"), re.M):
+        return _verify_locators(run_dir, slug, rf)
     try:
         run = json.loads(rf.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:

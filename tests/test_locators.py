@@ -1,0 +1,203 @@
+"""Locators mode: `qa-mem dispatch --mode locators` hands an explorer the page's code-map locators nobody confirmed yet,
+`qa-mem locators-check` confirms them in the page as the browser shows it and writes the run file, and `qa-mem locators`
+lists both sides. A fake playwright-cli (test_crawl's) stands in for the browser."""
+
+import json
+import re
+import subprocess
+import unittest
+from unittest import mock
+
+from test_crawl import BASE, CFG, Browser, page
+
+from support import Base, cli
+
+from qa_sdet import core
+
+PLAN = {"kind": "explore", "title": "/zones", "tickets": [], "cases": [], "questions": []}
+ROWS = [
+    ("/zones", "route", "Zones", "", "src/zones/Zones.tsx:1"),
+    ("/zones", "locator", "Add zone", "getByRole('button', { name: 'Add zone' })", "src/zones/Zones.tsx:8"),
+    ("/zones", "locator", "Msg", "#msg", "src/zones/Zones.tsx:30"),
+    ("/zones", "locator", "Hi", "getByText('Hi')", "src/zones/Zones.tsx:31"),  # a form code can't check
+    ("/zones", "locator", "Save", "this.page.getByTestId('save')", "src/zones/ZoneDialog.tsx:12"),
+    ("/zones", "locator", "Speed", "getByLabel('Speed limit')", "src/zones/ZoneDialog.tsx:20"),
+]
+
+
+class LocatorsMode(Base):
+    def setUp(self):
+        super().setUp()
+        self.config(**CFG)
+        self.run_dir = self.rundir("2026-11-28-zones", plan=PLAN)
+        con = core.connect()
+        with con:
+            con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [(pg, kind, label, value, file, "/repo", "frontend", "t", file.split(":")[0]) for pg, kind, label, value, file in ROWS],
+            )  # fmt: skip
+        con.close()
+        self.pages = {BASE: page(), f"{BASE}/zones": page(found=["getByRole('button', { name: 'Add zone' })", "#msg"])}
+
+    def dispatch(self, *more):
+        code, out, err = cli("dispatch", str(self.run_dir), "--route", "/zones", "--mode", "locators", *more)
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def check(self, *more, browser=None, slug="zones-locators"):
+        """(exit code, stdout + stderr, the run file, the browser) of one `qa-mem locators-check`."""
+        browser = browser or Browser(self.pages, start=f"{BASE}/zones")
+        with mock.patch.object(subprocess, "run", side_effect=browser):
+            code, out, err = cli("locators-check", str(self.run_dir), "--slug", slug, *more)
+        f = self.run_dir / f".data/run-{slug}.json"
+        return code, out + err, (json.loads(f.read_text()) if f.exists() else None), browser
+
+    def test_the_brief_names_every_locator_still_to_confirm_and_nothing_to_test(self):
+        """Found live: explore mode was used to confirm locators, at about 15 minutes and 200k tokens a page: the card
+        showed 15 of a page's 137 mapped locators and the explorer hunted bugs besides. The locators brief lists what
+        is still to confirm, by the file each comes from, and no card."""
+        d = self.dispatch()
+        self.assertEqual((d["mode"], d["slug"], d["case_count"]), ("locators", "zones-locators", 0))
+        brief = (self.run_dir / ".data/brief-zones-locators.md").read_text()
+        self.assertIn("\nmode: locators\n", brief)
+        self.assertIn("## Locators to confirm: 4 of 4 the tool can check (1 more it can't: by hand, or left)", brief)
+        self.assertIn("- src/zones/ZoneDialog.tsx: Save; Speed\n", brief)
+        self.assertIn("- src/zones/Zones.tsx: Add zone; Msg\n", brief)
+        for part in ("## Card", "UNTRIED", "FROM CODE", "getByTestId"):  # nothing to test with, no locator to retype
+            self.assertNotIn(part, brief)
+        run_id = re.search(r"^run_id: (\S+)$", brief, re.M).group(1)
+        self.assertTrue(run_id.startswith("locators-zones-locators-"), run_id)
+
+    def test_a_check_confirms_what_the_page_shows_and_the_tool_writes_the_run_file(self):
+        self.dispatch()
+        code, out, run, b = self.check("--build", "1.43.0")
+        self.assertEqual(code, 0, out)
+        self.assertIn("locators-check: 2 new, 2 of 4 confirmed, 2 left\nMISSING: Save; Speed\n", out)
+        brief = (self.run_dir / ".data/brief-zones-locators.md").read_text()
+        self.assertEqual(
+            (run["mode"], run["status"], run["build"], run["target"], run["run_id"]),
+            ("map", "INCOMPLETE", "1.43.0", f"{BASE}/zones", re.search(r"^run_id: (\S+)$", brief, re.M).group(1)),
+        )
+        self.assertEqual(
+            {x["name"]: x["locator"] for x in run["pages"][0]["locators"]},
+            {"Add zone": "getByRole('button', { name: 'Add zone' })", "Msg": "#msg"},
+        )
+        # the explorer opened the dialog: it sits in the module's frame, and only the two still missing are asked for
+        self.pages[f"{BASE}/zones"].update(
+            frames=[["this.page.getByTestId('save')", "getByLabel('Speed limit')"]],
+            frame_ids=[["module", ""]],
+            many={"getByLabel('Speed limit')"},
+        )
+        code, out, run, b = self.check()
+        self.assertIn("locators-check: 2 new, 4 of 4 confirmed, 0 left\n", out)
+        self.assertEqual(
+            [len(json.loads(re.search(r"const spec = (\[.*?\]);", c[4]).group(1))) for c in b.evals()], [2, 2]
+        )
+        self.assertEqual(
+            {x["name"]: x["locator"] for x in run["pages"][0]["locators"]},
+            {
+                "Add zone": "getByRole('button', { name: 'Add zone' })",
+                "Msg": "#msg",
+                "Save": "locator('#module').contentFrame().getByTestId('save')",
+                "[several] Speed": "locator('#module').contentFrame().getByLabel('Speed limit')",
+            },
+        )
+        self.assertEqual(run["build"], "1.43.0")  # kept from the first call
+        code, out, run, b = self.check("--done", "the Import dialog: it uploads")
+        self.assertEqual((code, run["status"], b.evals()), (0, "COMPLETED", []), out)  # nothing left to look for
+        self.assertEqual(run["summary"], "4 of 4 mapped locators confirmed")
+        self.assertEqual(run["notes"], "4 of 4 mapped locators confirmed. Stayed closed: the Import dialog: it uploads")
+        self.assertEqual(cli("ingest", str(self.run_dir / ".data/run-zones-locators.json"))[0], 0)
+        con = core.connect()
+        self.assertEqual(con.execute("SELECT count(*) FROM locators WHERE page='/zones' AND stale=0").fetchone()[0], 4)
+        self.assertEqual(con.execute("SELECT build FROM pages WHERE route='/zones'").fetchone()[0], "1.43.0")
+        con.close()
+        again = self.dispatch()  # what memory holds is not asked for twice
+        self.assertIn("## Locators to confirm: 0 of 4", (self.run_dir / f".data/brief-{again['slug']}.md").read_text())
+
+    def test_a_locators_run_takes_no_case_and_leaves_the_pages_test_run_alone(self):
+        plan = {**PLAN, "kind": "ticket", "tickets": [{"key": "PROJ-1", "acs": []}]}
+        plan["cases"] = [{"id": "TC-1", "ticket": "PROJ-1", "route": "/zones", "title": "Saves", "steps": ["x"]}]
+        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        tested = {"run_id": "ticket-zones-1", "build": "1.43.0", "status": "COMPLETED", "pages": [{"route": "/zones"}]}
+        tested["cases"] = [{"id": "TC-1", "status": "PASS", "actual": "saved"}]
+        (self.run_dir / ".data/run-zones.json").write_text(json.dumps(tested))
+        d = self.dispatch()
+        self.assertEqual((d["slug"], d["case_count"], d["held"]), ("zones-locators", 0, 0))
+        self.assertNotIn("TC-1", (self.run_dir / ".data/brief-zones-locators.md").read_text())
+        self.check("--build", "1.43.0")
+        self.dispatch()  # again: the tool's earlier file is no earlier test result to carry over
+        self.assertEqual(sorted(p.name for p in (self.run_dir / ".data").glob("prior-*")), [])
+        self.assertEqual(json.loads((self.run_dir / ".data/run-zones.json").read_text()), tested)
+
+    def test_the_coordinator_goes_on_and_the_report_renders_after_a_locators_run(self):
+        self.dispatch()
+        self.check("--build", "1.43.0")
+        self.check("--done", "nothing")
+        code, out, err = cli("next-action", str(self.run_dir), "zones-locators")
+        self.assertEqual((code, json.loads(out)["action"]), (0, "continue"), err)
+        code, out, err = cli("report", str(self.run_dir))
+        self.assertEqual(code, 0, err)
+        report = (self.run_dir / "REPORT.md").read_text()
+        self.assertIn("2 of 4 mapped locators confirmed; not found in the states opened: Save; Speed. Stayed", report)
+
+    def test_done_says_what_was_not_found(self):
+        self.dispatch()
+        self.check()
+        code, out, run, _ = self.check("--done", "")
+        self.assertEqual((code, run["status"]), (0, "COMPLETED"), out)
+        self.assertEqual(
+            run["summary"], "2 of 4 mapped locators confirmed; not found in the states opened: Save; Speed"
+        )
+
+    def test_a_check_needs_the_brief_of_a_locators_run(self):
+        code, out, run, b = self.check()  # no dispatch
+        self.assertEqual((code, run, b.calls), (2, None, []), out)
+        self.assertIn("brief-zones-locators.md", out)
+        cli("dispatch", str(self.run_dir), "--route", "/zones", "--mode", "explore")
+        code, out, run, b = self.check(slug="zones")  # an explore run's file is the explorer's to write
+        self.assertEqual((code, run, b.calls), (2, None, []), out)
+        self.assertIn("mode: locators", out)
+
+    def test_a_sign_in_page_or_a_closed_browser_is_said_not_counted_as_nothing_found(self):
+        self.dispatch()
+        self.pages[f"{BASE}/zones"]["password"] = True
+        code, out, run, _ = self.check()
+        self.assertEqual((code, run["status"], run["block_scope"]), (1, "BLOCKED", "session"), out)
+        self.assertIn("session expired, run /qa-sdet:qa-login", out)
+        closed = mock.Mock(
+            side_effect=lambda cmd, **kw: mock.Mock(returncode=1, stdout="", stderr="Browser 'qa' is not open")
+        )
+        with mock.patch.object(subprocess, "run", closed):
+            code, out, err = cli("locators-check", str(self.run_dir), "--slug", "zones-locators")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("is not open", out + err)
+
+    def test_a_page_that_never_opened_is_closed_as_blocked(self):
+        self.dispatch()
+        code, out, run, b = self.check("--blocked", "the target answered HTTP 404", "--scope", "page")
+        self.assertEqual((code, b.calls), (0, []), out)
+        self.assertEqual(
+            (run["status"], run["block_scope"], run["stop_reason"], run["summary"]),
+            ("BLOCKED", "page", "blocked", "the target answered HTTP 404"),
+        )
+        self.assertEqual(self.check("--blocked", "x", "--scope", "moon")[0], 2)
+
+    def test_locators_lists_what_is_confirmed_and_what_is_not(self):
+        code, out, _ = cli("locators", "/zones")
+        self.assertEqual(code, 0)
+        self.assertIn("LOCATORS /zones: 0 of 5 mapped locators confirmed on this build", out)
+        self.dispatch()
+        self.check("--build", "1.43.0")
+        cli("ingest", str(self.run_dir / ".data/run-zones-locators.json"))
+        out = cli("locators", "/zones")[1]
+        self.assertIn("LOCATORS /zones: 2 of 5 mapped locators confirmed on build 1.43.0", out)
+        self.assertIn("NOT CONFIRMED (3):\n", out)
+        self.assertIn("- Save = this.page.getByTestId('save')  (src/zones/ZoneDialog.tsx:12)\n", out)
+        self.assertIn("- Hi = getByText('Hi')  (src/zones/Zones.tsx:31; a form the tool can't check)\n", out)
+        self.assertIn("CONFIRMED (2): Add zone; Msg", out)
+        self.assertIn("no code-map locators for '/nope'", cli("locators", "/nope")[1])
+
+
+if __name__ == "__main__":
+    unittest.main()
