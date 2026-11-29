@@ -25,6 +25,7 @@ FRAME = "iframe:visible >> nth={} >> internal:control=enter-frame >> :root"
 FRAME_EL = "iframe:visible >> nth={}"  # the iframe element FRAME enters, in the page that holds it
 FRAME_ID_JS = "el => JSON.stringify([el.id, el.getAttribute('name') || ''])"
 SKIP_LINK_RE = core.SKIP_LINK_RE
+NONE_MATCHED = 5  # checkable locators of a route none of which matched: it may be a 'not found' page that answers 200
 SEVERAL = "[several] "  # starts the saved name of a locator more than one element matches: narrow it before acting
 
 # ---------- locators: the four documented forms (references/code-map.md) become DOM checks ----------
@@ -430,7 +431,9 @@ def crawl(con, run, routes=()):
     if not core.url_allowed(base, hosts):
         raise core.BadInput(f"crawl: qaBaseUrl {base!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     plan, skipped = _crawl_plan(con, routes, base)
-    n = dict(routes=len(plan), loaded=0, locators_checked=0, locators_confirmed=0, several=0, unchecked=0)
+    n = dict(
+        routes=len(plan), loaded=0, locators_checked=0, locators_confirmed=0, several=0, unchecked=0, matched_none=0
+    )
 
     def walk(rec):
         rec.notes += skipped
@@ -466,11 +469,17 @@ def crawl(con, run, routes=()):
                 locators_confirmed=n["locators_confirmed"] + len(found),
                 several=n["several"] + len(several),
                 unchecked=n["unchecked"] + unchecked,
+                matched_none=n["matched_none"] + (not found and checked >= NONE_MATCHED),
             )
             rec.doc["pages"].append({"route": route, "locators": _saved(locs, specs, found, where, several)})
             said = (
                 f"{route}: {len(found)} of {checked} confirmed"
                 + (f" ({len(several)} match several elements)" if several else "")
+                + (
+                    " (none matched: is this the page? A 'not found' page can answer 200)"
+                    if not found and checked >= NONE_MATCHED
+                    else ""
+                )
                 + (f", {unchecked} unchecked" if unchecked else "")
             )
             rec.notes.append(said)
@@ -481,6 +490,12 @@ def crawl(con, run, routes=()):
             f"{n['locators_checked']} locators confirmed"
             + (f" ({n['several']} match several elements)" if n["several"] else "")
             + f", {n['unchecked']} unchecked"
+            + (
+                f"; {n['matched_none']} route{' matched' if n['matched_none'] == 1 else 's matched'} none of its "
+                "locators: check that it loads"
+                if n["matched_none"]
+                else ""
+            )
         }
 
     rec = _session(run, "init-crawl", base, cfg, hosts, walk, page_blocks=False)

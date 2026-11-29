@@ -311,6 +311,28 @@ class Crawl(Base):
         self.assertEqual((self.run_dir / ".data/requests-init-crawl.log").read_text(), "requests log\n")
         self.assertEqual((self.run_dir / ".data/console-init-crawl.log").read_text(), "console log\n")
 
+    def test_a_route_where_no_locator_matched_is_flagged_not_just_counted(self):
+        """Found live: three module routes opened as they are showed the shell's 'Page not found' page, which answered
+        200: the crawl counted them as loaded and said 0 of 22 confirmed like any other route."""
+        con = core.connect()
+        with con:
+            for i in range(5):
+                con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    ("/alarms", "locator", f"L{i}", f"getByTestId('l{i}')", "src/x.tsx", "/repo", "frontend", "t", "s"),
+                )
+        con.close()
+        self.pages[f"{BASE}/alarms"] = page()  # it loads, and holds none of them
+        code, out, run, _, err = self.crawl()
+        self.assertEqual(code, 0, err)
+        self.assertIn(
+            "/alarms: 0 of 6 confirmed (none matched: is this the page? A 'not found' page can answer 200)",
+            run["notes"],
+        )
+        self.assertEqual(out["matched_none"], 1)
+        self.assertIn("1 route matched none of its locators: check that it loads", run["summary"])
+        self.assertNotIn("none matched", run["notes"].split("/alarms")[0])  # /zones matched some
+
     def test_explicit_routes_limit_the_crawl_and_an_id_route_is_refused(self):
         code, out, run, b, _ = self.crawl("/zones")
         self.assertEqual((code, b.gotos(), [p["route"] for p in run["pages"]]), (0, [f"{BASE}/zones"], ["/zones"]))
