@@ -181,12 +181,10 @@ def gaps(con, changed_only=False, top=None, as_json=False):
     """`gaps`: every page, the most urgent to explore first: never explored, its source changed since the last visit,
     verified on an older build, un-rechecked FIXED bugs, then the most untried heuristics and untested fields, then open bugs."""
     bound = codemap.module_bindings(con)
-    mounted = {m for _, m in bound.values()}  # module pages: users open their shell route, which stands for both
-    pages = [
-        pg
-        for pg in con.execute("SELECT route, name, build, last_verified, explored FROM pages WHERE route != '*'")
-        if pg["route"] not in mounted or pg["route"] in bound
-    ]
+    rows = con.execute("SELECT route, name, build, last_verified, explored FROM pages WHERE route != '*'").fetchall()
+    # module pages: users open their shell route, which stands for both (once memory has that page)
+    mounted = {m for s, (_, m) in bound.items() if s in {pg["route"] for pg in rows}}
+    pages = [pg for pg in rows if pg["route"] not in mounted or pg["route"] in bound]
     current = core.meta(con, "build")
     if not pages:
         if as_json:
@@ -263,12 +261,13 @@ def blindspots(con, route=None, as_json=False):
     current build, writes that only ever got a 2xx, unvisited in-page states, and `not_tested` lines 2+ runs repeated;
     `systemic` are deferrals that hit 2+ pages (one blocker: --faults, a role, test data). Hints, never verdicts."""
     bound = codemap.module_bindings(con)
-    mounted = {m for _, m in bound.values()}
     current = core.meta(con, "build")
     only = core.norm_route(route) if route else None
+    rows = con.execute("SELECT route, build FROM pages WHERE route != '*'").fetchall()
+    mounted = {m for s, (_, m) in bound.items() if s in {pg["route"] for pg in rows}}
     pages = [
         pg
-        for pg in con.execute("SELECT route, build FROM pages WHERE route != '*'")
+        for pg in rows
         if (pg["route"] not in mounted or pg["route"] in bound) and (only is None or pg["route"] == only)
     ]
     out = []

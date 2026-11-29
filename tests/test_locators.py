@@ -218,6 +218,52 @@ class LocatorsMode(Base):
         self.assertIn("\nOPENED AS: /shell/zones (the module page is shown there)\n", cli("locators", "/zones")[1])
         self.assertNotIn("OPENED AS", cli("locators", "/shell/zones")[1])
 
+    def test_a_module_route_the_menu_does_not_name_is_opened_at_its_area_in_the_shell(self):
+        """Found live: the module router mounts an area at /admin/x-admin/..., the shell serves it at /admin/x/...,
+        and a module route no menu item names answered 404 when opened as it is. The menu's own bindings show the
+        swap: each item's module path and shell path share their end and differ in the area before it."""
+        from qa_sdet import codemap, crawl, gaps
+
+        rows = [
+            ("/admin/x/zones", "route", "Zones", "module z at /admin/x-admin/zones"),
+            ("/admin/x/alarms", "route", "Alarms", "module a at /admin/x-admin/alarms"),
+            ("/d/c", "route", "C", "module c at /a-b/c"),
+            ("/admin/x-admin/zones", "route", "Zones module", ""),  # the module router's own route of a menu item
+            ("/admin/x-admin/zones/import", "route", "Import", ""),  # one no menu item names
+            ("/admin/x-admin/zones/import", "locator", "Upload", "getByTestId('upload')"),
+            ("/a-b/c/history", "route", "History", ""),
+            ("/home", "route", "Home", "module h at /m/home"),  # /m is served at the root here ...
+            ("/reports/daily", "route", "Daily", "module d at /m/daily"),  # ... and under /reports here: no swap
+            ("/m/other", "route", "Other", ""),
+        ]
+        con = core.connect()
+        with con:
+            con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [(*r, "src/r.tsx:1", "/repo", "frontend", "t", "src/r.tsx") for r in rows],
+            )
+        self.assertEqual(codemap.shell_alias(con, "/admin/x-admin/zones/import"), ["/admin/x/zones/import"])
+        self.assertEqual(codemap.shell_alias(con, "/a-b/c/history"), ["/d/c/history"])
+        self.assertEqual(codemap.shell_alias(con, "/m/other"), [])  # two swaps for one area: none is guessed
+        self.assertIn("Upload", {x["label"] for x in codemap.codemap_rows(con, "/admin/x/zones/import")})
+        plan, skipped = crawl._crawl_plan(con, (), BASE)
+        mine = [p for p in plan if p[0] != "/zones"]  # the setup's own page
+        self.assertEqual([p[0] for p in mine], ["/admin/x/zones/import"])
+        self.assertEqual(mine[0][3], {0})  # the module's locator: only its frame confirms it
+        opened = [x.split(":")[0] for x in skipped]
+        self.assertFalse([x for x in opened if x.startswith(("/admin/x-admin", "/a-b"))], skipped)  # never opened as is
+        self.assertEqual(
+            [p[0] for p in crawl._crawl_plan(con, ("/admin/x-admin/zones/import",), BASE)[0]], ["/admin/x/zones/import"]
+        )
+        ingest.ingest(con, {"run_id": "r1", "build": "1.43.0", "pages": [{"route": "/a-b/c/history"}]})
+        self.assertIn("/a-b/c/history", gaps.gaps(con))  # its shell route is no page yet: it stays listed
+        con.close()
+        code, out, err = cli(
+            "dispatch", str(self.run_dir), "--route", "/admin/x-admin/zones/import", "--mode", "locators"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["target"], f"{BASE}/admin/x/zones/import")
+
     def test_locators_lists_what_is_confirmed_and_what_is_not(self):
         code, out, _ = cli("locators", "/zones")
         self.assertEqual(code, 0)

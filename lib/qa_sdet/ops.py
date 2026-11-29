@@ -12,7 +12,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import core, session
+from . import codemap, core, session
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -490,9 +490,14 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     target = route if "://" in route else base + ("" if route.startswith("/") else "/") + route
     if not core.url_allowed(target, hosts):
         raise core.BadInput(f"dispatch: {target!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
+    asked = route
+    if "://" not in route and not order.open_record:  # a module page is opened at the shell route that shows it
+        route = (codemap.shell_alias(con, core.norm_route(route)) or [route])[0]
+        target = base + route
     page, tag = _tested_page(con, route, order.target_route, order.open_record)
     mode = order.mode or ("explore" if plan.get("kind") == "explore" else "ticket")
-    cases = [c for c in _dicts(plan, "cases") if core.route_key(c.get("route")) == core.route_key(page)]
+    keys = {core.route_key(page), core.route_key(asked)}
+    cases = [c for c in _dicts(plan, "cases") if core.route_key(c.get("route")) in keys]
     if mode == "locators":  # no case to run, and a run file of its own: the tool writes it, never a test's
         cases, tag = [], f"{tag}-locators".lstrip("-")
     slug = _brief_slug(data, page, tag)

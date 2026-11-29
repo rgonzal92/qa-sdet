@@ -311,9 +311,26 @@ def same_call(a, b):
 MODULE_RE = re.compile(r"module\s*(.*?)\s*at\s+(\S+)")
 
 
+def _area_swaps(bound):
+    """{module area: shell area} as segment tuples, from the menu's bindings: an item's module path and shell path that
+    share their end (/admin/x-admin/zones and /admin/x/zones) show the area the shell serves the module's routes under.
+    An area two items swap differently names no rule."""
+    seen: dict[tuple, set] = {}
+    for shell, (_, module) in bound.items():
+        s, m = shell.strip("/").split("/"), module.strip("/").split("/")
+        k = 0
+        while k < min(len(s), len(m)) and s[-1 - k] == m[-1 - k]:
+            k += 1
+        if k and m[: len(m) - k] and s[: len(s) - k] != m[: len(m) - k]:
+            seen.setdefault(tuple(m[: len(m) - k]), set()).add(tuple(s[: len(s) - k]))
+    return {area: next(iter(shells)) for area, shells in seen.items() if len(shells) == 1}
+
+
 def module_bindings(con):
     """{shell route: (module id, module page)} from the app shell menu's route rows (`module m1 at /m/daily`): the shell
-    path users open and the page its module is mounted at. One hop: a module that is itself a shell route is not chained."""
+    path users open and the page its module is mounted at. A module route no menu item names is bound at its area's
+    shell path, as the menu's items swap it (_area_swaps; found live: /admin/x-admin/... answers 404, the shell serves
+    it at /admin/x/...), with no module id. One hop: a module that is itself a shell route is not chained."""
     out = {}
     for x in con.execute(
         "SELECT page, value FROM codemap WHERE kind='route' AND value LIKE 'module %at %' ORDER BY page"
@@ -322,6 +339,17 @@ def module_bindings(con):
         target = core.norm_route(m.group(2)) if m else ""
         if m and target and target != x["page"]:
             out.setdefault(x["page"], (m.group(1), target))
+    swaps = _area_swaps(out)
+    if not swaps:
+        return out
+    mounted = {m for _, m in out.values()}
+    for (page,) in con.execute(
+        "SELECT DISTINCT page FROM codemap WHERE kind='route' AND area='frontend' AND page != '*' ORDER BY page"
+    ):
+        parts = page.strip("/").split("/")
+        area = max((a for a in swaps if tuple(parts[: len(a)]) == a), key=len, default=None)
+        if area and page not in out and page not in mounted:
+            out.setdefault("/" + "/".join([*swaps[area], *parts[len(area) :]]), ("", page))
     return out
 
 
