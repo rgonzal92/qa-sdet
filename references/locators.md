@@ -16,6 +16,6 @@ Your brief says `mode: locators`. This file is your whole procedure: it stands i
    ```
    qa-mem locators-check '<out>' --slug <slug> --done '<what stayed closed and why, in one line; or: nothing>'; playwright-cli -s=qa console error --all > '<out>/.data/console-<slug>.log'; qa-mem body-check '<out>' --slug <slug> --all; qa-mem signals-triage '<out>' --slug <slug> --writes; playwright-cli -s=qa close
    ```
-   `WRITES SENT` must read `none`. A call it lists is a write this run sent: name it in your reply, with the click that came before it.
+   `WRITES SENT` must read `none`. A call it lists is a write this run sent: name it in your reply, with the click that came before it. (It sees fetch and XHR calls; a click that reloaded the page with a form is yours to name too.)
 
 **Reply** (at most 6 lines): the last `locators-check` line, what stayed closed, the `WRITES SENT` line, and the run file (`<out>/.data/run-<slug>.json`).

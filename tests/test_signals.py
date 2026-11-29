@@ -350,7 +350,9 @@ class Signals(Rendering):
         self.assertEqual(before["unread_rpc"], 4)  # query or mutation? nobody has read them yet
         code, out, _ = cli("signals-triage", str(d), "--slug", "form", "--writes")
         self.assertEqual(code, 0)
-        self.assertIn("WRITES SENT (the calls of this run that change data):\n- PUT /api/zones/:id\n", out)
+        self.assertIn(
+            "WRITES SENT (the fetch and XHR calls of this run that change data):\n- PUT /api/zones/:id\n", out
+        )
         self.assertIn("4 GraphQL or RPC calls not read yet (a query or a mutation?)", out)
         self.assertNotIn("WRITES SENT", cli("signals-triage", str(d), "--slug", "form")[1])  # only when asked for
         self.sweep(d, self.GOT, self.SENT)
@@ -366,7 +368,9 @@ class Signals(Rendering):
         )
         self.assertEqual(t["unread_rpc"], 0)
         quiet = self.triage_dir("1. [GET] http://localhost:8765/api/zones => [200] OK\n")
-        self.assertIn("WRITES SENT: none", cli("signals-triage", str(quiet), "--slug", "form", "--writes")[1])
+        said = cli("signals-triage", str(quiet), "--slug", "form", "--writes")[1]
+        # the browser's list leaves out a page load that answered: a form posted that way is not in it
+        self.assertIn("WRITES SENT: none (fetch and XHR calls; a form posted as a page load is not listed)", said)
 
     def test_body_check_all_is_capped_and_says_what_is_left(self):
         d = self.triage_dir("".join(f"{i}. [POST] http://localhost:8765/graphql => [200] OK\n" for i in range(1, 36)))

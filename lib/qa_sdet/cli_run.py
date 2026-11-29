@@ -200,9 +200,12 @@ def cmd_signals_triage(args: list[str]) -> int | None:
     if t["third_party"]:
         print(f"{t['third_party']} third-party signal(s) left out (hosts outside allowedHosts)")
     if o.get("--writes"):  # what a run told to save nothing shows for it
+        # the browser's request list leaves out a page load that answered, so a form posted that way is not in it
         sent = [f"- {call}" + (f" (×{n})" if n > 1 else "") for call, n in t["writes"]]
         print(
-            "WRITES SENT (the calls of this run that change data):\n" + "\n".join(sent) if sent else "WRITES SENT: none"
+            "WRITES SENT (the fetch and XHR calls of this run that change data):\n" + "\n".join(sent)
+            if sent
+            else "WRITES SENT: none (fetch and XHR calls; a form posted as a page load is not listed)"
         )
         if t["unread_rpc"]:
             print(
