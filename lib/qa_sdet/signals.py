@@ -60,6 +60,7 @@ SWEEP_CALLS, SWEEP_SECONDS, SWEEP_CALL_SECONDS = 30, 60, 15
 FAILED_COUNTS = ("failed", "failedCount", "failureCount", "failures", "errorCount")
 GQL_NAME = re.compile(r"[A-Za-z_]\w{0,59}", re.ASCII)  # a GraphQL operation name: it goes into a signal's key
 RPC_PATH = re.compile(r"graphql|/gql\b|rpc", re.I)
+TELEMETRY_PATH = re.compile(r"/v1/(?:traces|metrics|logs)$")  # an OpenTelemetry export: the page reporting on itself
 API_PATH = re.compile(r"/api(?:/|$)|graphql|/gql\b|rpc|\.json$|/v\d+/", re.I)  # where a 200 HTML page is wrong
 _NOT_A_URL = (
     r"(?<![:/\w])"  # a browser stack frame is the app's own JS (http://host/main.js:10); a server frame has a file path
@@ -395,7 +396,8 @@ def triage_signals(run_dir, slug, run, hosts=None):
     """{"app": [(signal, count, first request index or None)], "third_party": count, "suspect_200": [(call, index)],
     "unchecked": [(index, method, path)] (every call whose body nobody has read yet, for `body-check --all`), "writes":
     [(call, count)] (the app calls that change data: a POST, PUT, PATCH or DELETE, and a GraphQL or RPC call only once
-    body-check read it as a mutation; never a sign-in call), "unread_rpc": the GraphQL and RPC calls nobody read} from
+    body-check read it as a mutation; never a sign-in call or the page's own OpenTelemetry export, which is
+    "telemetry": [(call, count)]), "unread_rpc": the GraphQL and RPC calls nobody read} from
     .data/requests-<slug>.log, console-<slug>.log and bodies-<slug>.json (what `qa-mem body-check` found in the bodies the
     explorer read): failed requests (4xx, 5xx, FAILED), a 2xx whose body was an error envelope, an HTML page or a leak, a
     call made STORM_CALLS+ times (a request loop), and console errors, each once, minus those the run JSON or a bug draft
@@ -410,7 +412,7 @@ def triage_signals(run_dir, slug, run, hosts=None):
     hosts = core.allowed_hosts(core.config()) if hosts is None else hosts
     checked, seen_2xx, checked_shapes = _bodies(data, slug), [], set()
     names, gone, unchecked = _body_ops(data, slug), _body_gone(data, slug), []
-    kinds, writes, unread_rpc = _body_kinds(data, slug), {}, 0
+    kinds, writes, unread_rpc, telemetry = _body_kinds(data, slug), {}, 0, {}
     probes, probe_failed = _probes(data, slug)
     for line in scrub.redact(results.read_text(data / f"requests-{slug}.log")).splitlines():
         m = REQUEST_LINE.fullmatch(line)
@@ -435,7 +437,10 @@ def triage_signals(run_dir, slug, run, hosts=None):
         # every GraphQL operation shares one method and path: a check settles its own call, and the operation's name
         # (when body-check read it) is part of what the call is called
         shown = path + (f"#{names[index]}" if index in names else "")
-        if method in probe.API_WRITES and not _credential_call(path) and not _sign_in_operation(names.get(index, "")):
+        otel = method == "POST" and bool(TELEMETRY_PATH.search(path))
+        if otel:  # no app data: listed apart, never a body to read (found live: 15 of them listed as writes)
+            telemetry[f"{method} {shape}"] = telemetry.get(f"{method} {shape}", 0) + 1
+        elif method in probe.API_WRITES and not _credential_call(path) and not _sign_in_operation(names.get(index, "")):
             if rpc and index not in kinds:
                 unread_rpc += 1
             elif not rpc or kinds[index] == "mutation":
@@ -445,7 +450,7 @@ def triage_signals(run_dir, slug, run, hosts=None):
             checked_shapes.add((method, shape))
         if index in gone:  # its body was gone when body-check asked: nothing more to read, and no verdict
             pass
-        elif index not in checked and code != "FAILED" and not _credential_call(path):  # body-check --all's work list
+        elif index not in checked and code != "FAILED" and not _credential_call(path) and not otel:  # body-check's list
             turn = (2 if int(code) >= 500 else 3) if int(code) >= 400 else 0 if rpc else 1
             if turn != 1 or method in probe.API_WRITES:
                 unchecked.append((turn, index, method, path))
@@ -454,7 +459,7 @@ def triage_signals(run_dir, slug, run, hosts=None):
             found.setdefault(f"{method} {shown} → {status}{notes}", [(method, shown), 0, index])[1] += 1
         elif notes:
             found.setdefault(f"{method} {shown} → {code}{notes}", [(method, shown), 0, index])[1] += 1
-        elif index not in checked and index not in gone:
+        elif index not in checked and index not in gone and not otel:
             seen_2xx.append((method, path, shape, index))
     for (method, shape), (n, index) in calls.items():
         if n >= STORM_CALLS:
@@ -485,6 +490,7 @@ def triage_signals(run_dir, slug, run, hosts=None):
         ],
         "unchecked": [x[1:] for x in sorted(unchecked, key=lambda x: x[0])],
         "writes": list(writes.items()),
+        "telemetry": list(telemetry.items()),
         "unread_rpc": unread_rpc,
     }
 

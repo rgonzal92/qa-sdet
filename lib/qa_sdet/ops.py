@@ -378,15 +378,15 @@ def _brief_locators(job: Job):
     """A locators run's work list, in place of a card: the page's code-map locators no run confirmed on this build, by
     the source file each comes from (a file is a dialog, a tab, a panel: where to look), and the states memory knows
     the page has. Names only: `qa-mem locators-check` holds the locators and checks them, so no model retypes one."""
-    from . import crawl
+    from . import cards, crawl
 
     locs, specs, _, left, _ = crawl.to_confirm(job.con, job.page)
     by_file: dict[str, list[str]] = {}
     for i in left:
         if specs[i]:
             by_file.setdefault(re.sub(r":\d+$", "", _flat(locs[i][2]) or "?"), []).append(_flat(locs[i][0]))
-    can, n = sum(1 for s in specs if s), sum(len(v) for v in by_file.values())
-    rest = f" ({len(left) - n} more it can't: by hand, or left)" if len(left) > n else ""
+    n = sum(len(v) for v in by_file.values())
+    rest = f"; {len(left) - n} more the tool can't check" if len(left) > n else ""
     states = [
         _flat(x["state_key"]) + (f" ({core.short(_flat(x['trigger']), 60)})" if x["trigger"] else "")
         for x in job.con.execute(
@@ -394,9 +394,11 @@ def _brief_locators(job: Job):
         )
         if not core.SKIP_LINK_RE.search(f"{x['state_key']} {x['trigger'] or ''}")
     ]
+    # the frame the page's openers sit in: a bare locator clicked in a framed page matched nothing (found live)
     return (
-        ["", f"## Locators to confirm: {n} of {can} the tool can check{rest}"]
+        ["", f"## Locators to confirm: {n} (of {len(locs)} mapped, {len(locs) - len(left)} confirmed{rest})"]
         + [f"- {file}: {'; '.join(names)}" for file, names in sorted(by_file.items())]
+        + cards.frame_line(job.con, job.page)
         + (["", "STATES memory knows on this page (each may hold some): " + "; ".join(states)] if states else [])
     )
 

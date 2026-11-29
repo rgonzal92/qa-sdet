@@ -207,6 +207,11 @@ def cmd_signals_triage(args: list[str]) -> int | None:
             if sent
             else "WRITES SENT: none (fetch and XHR calls; a form posted as a page load is not listed)"
         )
+        if t["telemetry"]:
+            print(
+                "TELEMETRY (the page's own traces, metrics and logs: no app data): "
+                + "; ".join(call + (f" (×{n})" if n > 1 else "") for call, n in t["telemetry"])
+            )
         if t["unread_rpc"]:
             print(
                 f"{t['unread_rpc']} GraphQL or RPC calls not read yet (a query or a mutation?): `qa-mem body-check "

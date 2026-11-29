@@ -372,6 +372,24 @@ class Signals(Rendering):
         # the browser's list leaves out a page load that answered: a form posted that way is not in it
         self.assertIn("WRITES SENT: none (fetch and XHR calls; a form posted as a page load is not listed)", said)
 
+    def test_the_pages_own_telemetry_is_no_write_and_no_body_to_read(self):
+        """Found live: a locators run that saved nothing listed 15 `POST /v1/traces` calls, the page's own OpenTelemetry
+        export, as writes, and body-check read those bodies. They are listed apart, and never asked for."""
+        d = self.triage_dir(
+            "".join(f"{i}. [POST] http://localhost:8765/otel/v1/traces => [200] OK\n" for i in range(1, 4))
+            + "4. [POST] http://localhost:8765/v1/metrics => [200] OK\n"
+            + "5. [PUT] http://localhost:8765/api/zones/7 => [200] OK\n"
+        )
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual(t["writes"], [("PUT /api/zones/:id", 1)])
+        self.assertEqual(t["telemetry"], [("POST /otel/v1/traces", 3), ("POST /v1/metrics", 1)])
+        self.assertEqual([i for i, _, _ in t["unchecked"]], ["5"])
+        out = cli("signals-triage", str(d), "--slug", "form", "--writes")[1]
+        self.assertIn(
+            "TELEMETRY (the page's own traces, metrics and logs: no app data): POST /otel/v1/traces (×3); POST /v1/metrics",
+            out,
+        )
+
     def test_body_check_all_is_capped_and_says_what_is_left(self):
         d = self.triage_dir("".join(f"{i}. [POST] http://localhost:8765/graphql => [200] OK\n" for i in range(1, 36)))
         code, out, calls = self.sweep(d, {str(i): '{"data": {}}' for i in range(1, 36)})

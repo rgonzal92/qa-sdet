@@ -178,6 +178,21 @@ def _card_locators(con, current, r):
     return out, shown, own
 
 
+def frame_line(con, route):
+    """The card's FRAME line for a page outside its card (a locators brief): the frames its fresh locators name,
+    its module page's or shell route's included, newest first."""
+    group = sorted(codemap.page_group(con, route))
+    own = [
+        x["locator"]
+        for x in con.execute(
+            f"SELECT locator FROM locators WHERE page IN ({','.join('?' * len(group))}) AND stale=0 "
+            "AND instr(locator, ?) ORDER BY last_verified DESC",
+            (*group, core.FRAME_MARK),
+        )
+    ]
+    return _frame_line(con, route, list(dict.fromkeys(map(_frame, own))))
+
+
 def confirmed_locators(con, route):
     """({the locator as core.bare_locator writes it: its saved name} for every locator a run confirmed on `route` on
     the build deployed now, that build or None). A shell route and the module page it mounts are one page

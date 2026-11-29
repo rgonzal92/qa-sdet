@@ -60,7 +60,7 @@ class LocatorsMode(Base):
         self.assertEqual((d["mode"], d["slug"], d["case_count"]), ("locators", "zones-locators", 0))
         brief = (self.run_dir / ".data/brief-zones-locators.md").read_text()
         self.assertIn("\nmode: locators\n", brief)
-        self.assertIn("## Locators to confirm: 4 of 4 the tool can check (1 more it can't: by hand, or left)", brief)
+        self.assertIn("## Locators to confirm: 4 (of 5 mapped, 0 confirmed; 1 more the tool can't check)", brief)
         self.assertIn("- src/zones/ZoneDialog.tsx: Save; Speed\n", brief)
         self.assertIn("- src/zones/Zones.tsx: Add zone; Msg\n", brief)
         for part in ("## Card", "UNTRIED", "FROM CODE", "getByTestId"):  # nothing to test with, no locator to retype
@@ -72,7 +72,11 @@ class LocatorsMode(Base):
         self.dispatch()
         code, out, run, b = self.check("--build", "1.43.0")
         self.assertEqual(code, 0, out)
-        self.assertIn("locators-check: 2 new, 2 of 4 confirmed, 2 left\nMISSING: Save; Speed\n", out)
+        # one set of totals, as `qa-mem locators` counts them (found live: 63 of 109 here, 68 of 137 there)
+        self.assertIn(
+            "locators-check: 2 new, 2 of 5 confirmed; 2 left to find, 1 the tool can't check\nMISSING: Save; Speed\n",
+            out,
+        )
         brief = (self.run_dir / ".data/brief-zones-locators.md").read_text()
         self.assertEqual(
             (run["mode"], run["status"], run["build"], run["target"], run["run_id"]),
@@ -89,7 +93,7 @@ class LocatorsMode(Base):
             many={"getByLabel('Speed limit')"},
         )
         code, out, run, b = self.check()
-        self.assertIn("locators-check: 2 new, 4 of 4 confirmed, 0 left\n", out)
+        self.assertIn("locators-check: 2 new, 4 of 5 confirmed; 0 left to find, 1 the tool can't check\n", out)
         self.assertEqual(
             [len(json.loads(re.search(r"const spec = (\[.*?\]);", c[4]).group(1))) for c in b.evals()], [2, 2]
         )
@@ -105,15 +109,25 @@ class LocatorsMode(Base):
         self.assertEqual(run["build"], "1.43.0")  # kept from the first call
         code, out, run, b = self.check("--done", "the Import dialog: it uploads")
         self.assertEqual((code, run["status"], b.evals()), (0, "COMPLETED", []), out)  # nothing left to look for
-        self.assertEqual(run["summary"], "4 of 4 mapped locators confirmed")
-        self.assertEqual(run["notes"], "4 of 4 mapped locators confirmed. Stayed closed: the Import dialog: it uploads")
+        self.assertEqual(run["summary"], "4 of 5 mapped locators confirmed; 1 the tool can't check")
+        self.assertEqual(
+            run["notes"],
+            "4 of 5 mapped locators confirmed; 1 the tool can't check. Stayed closed: the Import dialog: it uploads",
+        )
         self.assertEqual(cli("ingest", str(self.run_dir / ".data/run-zones-locators.json"))[0], 0)
         con = core.connect()
         self.assertEqual(con.execute("SELECT count(*) FROM locators WHERE page='/zones' AND stale=0").fetchone()[0], 4)
         self.assertEqual(con.execute("SELECT build FROM pages WHERE route='/zones'").fetchone()[0], "1.43.0")
         con.close()
         again = self.dispatch()  # what memory holds is not asked for twice
-        self.assertIn("## Locators to confirm: 0 of 4", (self.run_dir / f".data/brief-{again['slug']}.md").read_text())
+        brief = (self.run_dir / f".data/brief-{again['slug']}.md").read_text()
+        self.assertIn("## Locators to confirm: 0 (of 5 mapped, 4 confirmed;", brief)
+        self.assertEqual(
+            cli("locators", "/zones")[1].splitlines()[0],
+            "LOCATORS /zones: 4 of 5 mapped locators confirmed on build 1.43.0",
+        )
+        # the frame its openers sit in: an explorer clicking a bare locator in a framed page matched nothing (found live)
+        self.assertIn("FRAME: this page loads in a frame: put `locator('#module').contentFrame().` in front of", brief)
 
     def test_a_locators_run_takes_no_case_and_leaves_the_pages_test_run_alone(self):
         plan = {**PLAN, "kind": "ticket", "tickets": [{"key": "PROJ-1", "acs": []}]}
@@ -139,7 +153,9 @@ class LocatorsMode(Base):
         code, out, err = cli("report", str(self.run_dir))
         self.assertEqual(code, 0, err)
         report = (self.run_dir / "REPORT.md").read_text()
-        self.assertIn("2 of 4 mapped locators confirmed; not found in the states opened: Save; Speed. Stayed", report)
+        self.assertIn(
+            "2 of 5 mapped locators confirmed; not found in the states opened: Save; Speed; 1 the tool", report
+        )
 
     def test_done_says_what_was_not_found(self):
         self.dispatch()
@@ -147,7 +163,8 @@ class LocatorsMode(Base):
         code, out, run, _ = self.check("--done", "")
         self.assertEqual((code, run["status"]), (0, "COMPLETED"), out)
         self.assertEqual(
-            run["summary"], "2 of 4 mapped locators confirmed; not found in the states opened: Save; Speed"
+            run["summary"],
+            "2 of 5 mapped locators confirmed; not found in the states opened: Save; Speed; 1 the tool can't check",
         )
 
     def test_a_check_needs_the_brief_of_a_locators_run(self):

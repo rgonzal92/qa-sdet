@@ -292,6 +292,8 @@ class Docs(unittest.TestCase):
         self.assertTrue(any(c.endswith("--writes; playwright-cli -s=qa close") for c in calls), calls)
         for word in (" fill ", " type ", "dialog-accept", "api-probe", "requests --all >"):
             self.assertNotIn(word, doc)
+        for said in ("FRAME:", "popover", "not on the page", "TELEMETRY", "left to find"):  # gaps a live run found
+            self.assertIn(said, doc)
         fill = {
             "<target>": "https://qa.example.com/zones",
             "<slug>": "zones-locators",

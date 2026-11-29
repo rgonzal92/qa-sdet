@@ -694,17 +694,27 @@ def confirm(con, run, slug, build=None, done=None, blocked=None):
         )
         new = _saved(locs, specs, found, where, several)
     doc["pages"] = [{"route": route, "locators": saved + new}]
-    missing = [str(locs[i][0]) for i in todo if i not in found]
-    can = sum(1 for x in specs if x)
+    # one set of totals with `qa-mem locators`: every mapped locator, confirmed in memory or by this run (found live:
+    # 63 of 109 here, 68 of 137 there, for one page)
+    have |= {core.bare_locator(str(x["locator"])) for x in new}
+    rest = [i for i in left if core.bare_locator(locs[i][1]) not in have]
+    missing = [str(locs[i][0]) for i in rest if specs[i]]
+    by_hand = len(rest) - len(missing)
+    hand = f"{by_hand} the tool can't check" if by_hand else ""
+    said = f"{len(locs) - len(rest)} of {len(locs)}"
     if done is None:
         save()
     else:
-        said = f"{can - len(missing)} of {can} mapped locators confirmed" + (
-            "; not found in the states opened: " + "; ".join(missing) if missing else ""
+        told = "; ".join(
+            [f"{said} mapped locators confirmed"]
+            + (["not found in the states opened: " + "; ".join(missing)] if missing else [])
+            + ([hand] if hand else [])
         )
-        closed = f"{said}. Stayed closed: {' '.join(str(done).split()) or 'nothing'}"  # the report shows the notes
-        save(status="COMPLETED", summary=core.short(said, core.MAX_TEXT), notes=core.short(closed, NOTES_CAP))
-    print(f"locators-check: {len(new)} new, {can - len(missing)} of {can} confirmed, {len(missing)} left")
+        closed = f"{told}. Stayed closed: {' '.join(str(done).split()) or 'nothing'}"  # the report shows the notes
+        save(status="COMPLETED", summary=core.short(told, core.MAX_TEXT), notes=core.short(closed, NOTES_CAP))
+    print(
+        f"locators-check: {len(new)} new, {said} confirmed; {len(missing)} left to find" + (f", {hand}" if hand else "")
+    )
     if missing:
         more = f" (+{len(missing) - MISSING_SHOWN} more)" if len(missing) > MISSING_SHOWN else ""
         print("MISSING: " + "; ".join(core.short(x, 40) for x in missing[:MISSING_SHOWN]) + more)
