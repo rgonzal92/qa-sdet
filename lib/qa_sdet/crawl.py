@@ -769,7 +769,12 @@ def confirm(con, run, slug, build=None, done=None, blocked=None):
     except (OSError, ValueError):
         doc = None
     if not isinstance(doc, dict) or doc.get("run_id") != rid:  # an earlier dispatch's file: memory has what it found
-        doc = {"run_id": rid, "mode": "map", "target": target, "build": core.UNKNOWN, "status": "INCOMPLETE"}
+        # `target` is the route it started on, as an explorer writes it: memory keeps routes under qaBaseUrl, and a
+        # full URL under a base path is no page it knows (the way into a detail page it learned led nowhere)
+        base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
+        rest = target[len(base) :] if base and target.startswith(base) else None
+        start = (rest or "/") if rest is not None and rest[:1] in ("", "/", "#", "?") else target
+        doc = {"run_id": rid, "mode": "map", "target": start, "build": core.UNKNOWN, "status": "INCOMPLETE"}
         doc.update(summary="", env={"url": target, "browser": cfg.get("browser")}, notes="", pages=[])
     if build and str(build).strip():
         doc["build"] = core.cap(build)

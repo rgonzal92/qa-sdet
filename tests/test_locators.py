@@ -80,8 +80,9 @@ class LocatorsMode(Base):
         brief = (self.run_dir / ".data/brief-zones-locators.md").read_text()
         self.assertEqual(
             (run["mode"], run["status"], run["build"], run["target"], run["run_id"]),
-            ("map", "INCOMPLETE", "1.43.0", f"{BASE}/zones", re.search(r"^run_id: (\S+)$", brief, re.M).group(1)),
+            ("map", "INCOMPLETE", "1.43.0", "/zones", re.search(r"^run_id: (\S+)$", brief, re.M).group(1)),
         )
+        self.assertEqual(run["env"]["url"], f"{BASE}/zones")  # the URL it opened; `target` is the route, as any run's
         self.assertEqual(
             {x["name"]: x["locator"] for x in run["pages"][0]["locators"]},
             {"Add zone": "getByRole('button', { name: 'Add zone' })", "Msg": "#msg"},
@@ -205,6 +206,43 @@ class LocatorsMode(Base):
         con.close()
         code, out, run, b = self.check()
         self.assertNotIn("saved again", out)  # once
+
+    def test_a_run_that_opens_a_record_teaches_the_way_into_the_detail_page(self):
+        """Found on review: the tool wrote its start page as a full URL. Under a qaBaseUrl with a path that is no
+        route memory knows, so the way into a detail page it learned led nowhere."""
+        from qa_sdet import gaps
+
+        con = core.connect()
+        with con:
+            con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [("/zones/:id", "route", "Zone", "", "d.tsx:1", "/repo", "frontend", "t", "d.tsx"),
+                 ("/zones/:id", "locator", "Edit", "getByTestId('edit')", "d.tsx:2", "/repo", "frontend", "t", "d.tsx")],
+            )  # fmt: skip
+        con.close()
+        code, out, err = cli(
+            "dispatch",
+            str(self.run_dir),
+            "--route",
+            "/zones",
+            "--mode",
+            "locators",
+            "--open-record",
+            "--target-route",
+            "/zones/:id",
+        )
+        self.assertEqual(code, 0, err)
+        slug = json.loads(out)["slug"]
+        self.pages[f"{BASE}/zones"] = page(found=["getByTestId('edit')"])  # the record's page, once opened
+        run = self.check("--build", "1.43.0", slug=slug)[2]
+        self.assertEqual((run["target"], run["pages"][0]["route"]), ("/zones", "/zones/:id"))
+        self.check("--done", "nothing", slug=slug)
+        cli("ingest", str(self.run_dir / f".data/run-{slug}.json"))
+        con = core.connect()
+        data = json.loads(gaps.gaps(con, as_json=True))
+        con.close()
+        self.assertEqual(data["needs_id"], [])
+        self.assertEqual(next(p for p in data["pages"] if p["route"] == "/zones/:id")["entry_route"], "/zones")
 
     def test_done_says_what_was_not_found(self):
         self.dispatch()
