@@ -398,12 +398,18 @@ def page_locators(con, route):
     files = {}
     for x in rows:
         files.setdefault((x["label"], x["value"]), x["file"])
-    own = {(x["label"], x["value"]) for x in rows if x["page"] != module}  # the route's own rows: the shell's
+    home = None if module else codemap.shell_home(con, route)
+    if home:  # the module sits at the shell's own path: the shell's rows are the ones from the menu's folder (found
+        # live: a module's menu entry confirmed on the shell's left bar, which shows the same words)
+        inside = lambda x: x["repo"] == home[0] and (not home[1] or (x["src"] or "").startswith(home[1] + "/"))
+        own = {(x["label"], x["value"]) for x in rows if inside(x)}
+    else:
+        own = {(x["label"], x["value"]) for x in rows if x["page"] != module}  # the route's own rows: the shell's
     locs = [(label, value, file) for (label, value), file in files.items()]
     return (
         locs,
         [parse_locator(v) for _, v, _ in locs],
-        {i for i, (label, value, _) in enumerate(locs) if module and (label, value) not in own},
+        {i for i, (label, value, _) in enumerate(locs) if (module or home) and (label, value) not in own},
     )
 
 

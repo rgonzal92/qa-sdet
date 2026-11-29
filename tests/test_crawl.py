@@ -495,6 +495,42 @@ class Crawl(Base):
         _, _, run, _, _ = self.crawl("/zones")
         self.assertEqual(sorted(x["name"] for x in run["pages"][0]["locators"]), ["Msg", "Name", "Speed"])
 
+    def same_path(self, menu):
+        """/alarms becomes a page the shell's menu binds to a module at the same path; `menu` is the menu file. Its
+        rows: one of the shell's own (from the menu's folder) and one of the module's, whose text the shell shows too."""
+        rows = [
+            ("/alarms", "route", "Alarms", "module al at /alarms", menu),
+            ("/alarms", "locator", "Left bar", "getByTestId('nav')", "shell/src/Nav.tsx"),
+            ("/alarms", "locator", "Menu entry", "getByText('Alarms', { exact: true })", "modules/alarms/Menu.tsx"),
+        ]
+        con = core.connect()
+        with con:
+            con.execute("DELETE FROM codemap WHERE page='/alarms'")
+            con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [
+                    (pg, kind, label, value, src + ":1", "/repo", "frontend", "t", src)
+                    for pg, kind, label, value, src in rows
+                ],
+            )
+        con.close()
+        both = ["getByTestId('nav')", "getByText('Alarms', { exact: true })"]
+        self.pages[f"{BASE}/alarms"] = page(found=both, frames=[["getByTestId('other')"]])  # the shell shows both
+
+    def test_a_module_at_the_shells_own_path_is_not_confirmed_by_the_shells_menu(self):
+        """Found live: on a page whose shell path and module path are the same, a module's menu entry was confirmed on
+        the shell's left bar, which shows the same words. The menu file's folder is the shell's: a locator from
+        outside it is the module's, and only a frame confirms it."""
+        self.same_path("shell/public/config.json")
+        saved = lambda: {x["name"]: x["locator"] for x in self.crawl("/alarms")[2]["pages"][0]["locators"]}
+        self.assertEqual(saved(), {"Left bar": "getByTestId('nav')"})
+        self.pages[f"{BASE}/alarms"]["frames"] = [["getByText('Alarms', { exact: true })"]]  # the module shows it
+        self.assertEqual(saved()["Menu entry"], f"{FRAME_0}getByText('Alarms', {{ exact: true }})")
+        self.pages[f"{BASE}/alarms"]["frames"] = []  # no frame: the module is drawn in the page itself
+        self.assertEqual(sorted(saved()), ["Left bar", "Menu entry"])
+        self.same_path("public/config.json")  # the menu at the top of the folder: no telling whose a row is
+        self.assertEqual(sorted(saved()), ["Left bar", "Menu entry"])
+
     def test_a_module_drawn_in_the_page_is_checked_in_the_top_document(self):
         self.module()
         self.pages[f"{BASE}/zones"]["frames"] = []  # no frame: the module renders into the shell's own document
