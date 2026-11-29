@@ -133,7 +133,7 @@ class AuditBugs(Rendering):
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
         self.assertIn("⚠ check before filing: the oracle cites the code", r)
-        self.assertIn("\n\n❌ FAIL · ", r)  # the review is a note for the user, not a verdict
+        self.assertIn("\n\n⚠️ PASS WITH NOTES · ", r)  # the review is a note for the user, not a verdict
         (d / ".data/review.json").write_text(json.dumps({"bugs": [{"id": "BUG-1", "verdict": "solid"}]}))
         self.assertIn("reviewed ✓", report.render_report(d))
         (d / ".data/review.json").write_text("{oops")

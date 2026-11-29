@@ -115,6 +115,7 @@ class Report(Base):
             "hash": h,
             "severity": sev,
             "classification": "CONFIRMED",
+            "ticket": "PROJ-1",
         }
         d = self.rundir(
             name="2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", {**RUN1, "run_id": "r-1", "bugs": [resight]})]
@@ -516,7 +517,11 @@ class Layout(Rendering):
             )
         ]
         _, r = self.render_run(runs)
-        self.assertIn("\n\n❌ FAIL · build 1.42 · 2026-11-23 · 2 of 2 cases passed · 1 bug\n\nBroken HIGH\n\n", r)
+        self.assertIn(
+            "\n\n⚠️ PASS WITH NOTES · build 1.42 · 2026-11-23 · 2 of 2 cases passed · 1 bug\n\n"
+            "Q1 open blocking question; Broken HIGH found on its page, not by its cases\n\n",
+            r,
+        )
         self.assertIn("### Broken (HIGH, CONFIRMED)\n\n- Page /form\n", r)  # PROJ-1's bug, as the verdict counts it
         self.assertNotIn("none", r.split("## Bugs")[1])
 
@@ -582,6 +587,7 @@ class Layout(Rendering):
                     "title": "Save drops data",
                     "severity": "HIGH",
                     "classification": "CONFIRMED",
+                    "ticket": "PROJ-1",
                     "draft_path": "bugs/BUG-1.md",
                 }
             ],

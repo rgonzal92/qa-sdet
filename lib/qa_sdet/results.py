@@ -273,6 +273,17 @@ def ticket_bugs(key, cases, bugs, known=()):
     ]
 
 
+def own_bugs(key, cases, its_bugs):
+    """Those of a ticket's bugs (ticket_bugs) that are its own defects: tagged with it or named by one of its cases.
+    The others were found on its page: a team fails a ticket for its own defects only (stated by one)."""
+    refs = set().union(*(case_bugs(c) for c in cases if c.get("ticket") == key))
+    return [
+        b
+        for b in its_bugs
+        if str(b.get("ticket") or "").strip().upper() == str(key).strip().upper() or bug_refs(b) & refs
+    ]
+
+
 def bug_owners(bugs, cases, tickets):
     """Per bug, the plan tickets it counts for (as their verdicts count it), else the ticket it names (not 'none').
     One ticket_bugs pass per ticket: each pass reads every case."""
@@ -393,7 +404,8 @@ def verdict(
     unsure = [c for c in cases if key in c.get("id_tickets", ())]  # its result may be another plan case's
     fails = [c for c in mine if st(c) == "FAIL" and c not in unsure]
     failed = _failed_reason(fails)
-    serious = [_bug_word(b) for b in its_bugs if is_serious(b)]
+    own = own_bugs(key, cases, its_bugs)
+    serious = [_bug_word(b) for b in own if is_serious(b)]
     if failed or serious:
         return "FAIL", _some(failed + serious)
     if testing.unread:
@@ -437,7 +449,10 @@ def verdict(
         + [f"{m.group(1)} open blocking question" for q in blocking if (m := qid(q))]
         + ([f"{unnumbered} open blocking question{'s' * (unnumbered != 1)}"] if unnumbered else [])
         + [f"{c['id']} open question" for c in mine if st(c) == "QUESTION"]
-        + [_bug_word(b) for b in its_bugs]
+        + [
+            _bug_word(b) + (" found on its page, not by its cases" if is_serious(b) and b not in own else "")
+            for b in its_bugs
+        ]
         + [
             f"{ac_id(a)} has no test case"
             for a in entries(ticket, "acs")

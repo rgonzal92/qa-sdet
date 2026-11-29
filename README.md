@@ -102,9 +102,9 @@ A ticket's folder is named by its key and reused: a re-run (`--resume`, `--retes
 - `Problems reading this folder` appears if any JSON file was unreadable or malformed. **Plan-only reports** (no run yet) show the questions, then the cases by AC.
 
 **Verdict per ticket** (decided by the renderer, first match wins):
-1. ❌ FAIL: any case FAIL, or a CONFIRMED bug with severity CRITICAL or HIGH.
+1. ❌ FAIL: any case FAIL, or a CONFIRMED bug of its own (tagged with its key, or named by one of its cases) with severity CRITICAL or HIGH.
 2. ⛔ BLOCKED: any case BLOCKED or not run, no cases at all, a case id another plan case repeats (its result can't be told apart), a run on one of its pages that ended BLOCKED, or a run file in the folder that can't be read (what it held, and for which ticket, is unknown: every ticket is blocked until it is fixed or removed).
-3. ⚠️ PASS WITH NOTES: any QUESTION case, an open `[BLOCKING]` plan question (one whose `ticket` names this ticket, or names no plan ticket), any other bug (MEDIUM or LOW, or SUSPECTED), or an AC with no test case.
+3. ⚠️ PASS WITH NOTES: any QUESTION case, an open `[BLOCKING]` plan question (one whose `ticket` names this ticket, or names no plan ticket), any other bug (MEDIUM or LOW, or SUSPECTED; or one of any severity found on its page that no case of its names: `found on its page, not by its cases`, since a ticket fails for its own defects only), or an AC with no test case.
 4. ✅ PASS: everything else.
 
 Before any run file exists, every ticket shows ⏳ NOT STARTED (an unreadable run file counts as one). A case belongs to the ticket its `ticket` field names (case and spaces ignored); in a one-ticket plan, a case naming none belongs to that ticket. A ticket's bugs are those tagged with its key, those named by its cases (by `BUG-n` or known-bug hash), and untagged bugs (including `"none"` or unknown tags) found on its cases' routes; an untagged bug named by another ticket's case belongs to that ticket only.

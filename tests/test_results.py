@@ -36,8 +36,8 @@ class Verdict(unittest.TestCase):
                 [self.case("TC-1", "PASS")],
                 [{"id": "BUG-4", "route": "/form", "severity": "CRITICAL", "classification": "CONFIRMED"}],
             )[0],
-            "FAIL",
-        )  # untagged bug on one of its routes
+            "PASS WITH NOTES",
+        )  # untagged bug on one of its routes: found there, not its own
         self.assertEqual(
             v("T-1", [self.case("TC-1", "PASS"), self.case("TC-5", "NOT_RUN", notes="session expired")], []),
             ("BLOCKED", "TC-5 not run"),  # what it said is under its AC in REPORT.md, once
@@ -116,8 +116,21 @@ class Verdict(unittest.TestCase):
         own = self.case("TC-9", "FAIL", ticket=None, bug="BUG-1", actual="two zones saved")  # an explorer's own case
         for known in ((), ("T-1", "T-2")):
             got = results.verdict("T-1", [self.case("TC-1", "PASS"), own], bug, results.Testing(known=known))
-            self.assertEqual(got[0], "FAIL", known)
-            self.assertIn("BUG-1 HIGH", got[1])
+            self.assertEqual(got, ("PASS WITH NOTES", "BUG-1 HIGH found on its page, not by its cases"), known)
+
+    def test_a_ticket_fails_for_its_own_bugs_only(self):
+        """Stated by a team: a serious bug on the ticket's page that the ticket did not cause must not fail it. Its
+        own: tagged with its key, or named by one of its cases. Any other bug on its routes is a note."""
+        bug = lambda **more: [
+            {"id": "BUG-1", "route": "/form", "severity": "CRITICAL", "classification": "CONFIRMED", **more}
+        ]
+        passed = [self.case("TC-1", "PASS")]
+        v = lambda cases, bugs: results.verdict("T-1", cases, bugs)
+        self.assertEqual(v(passed, bug()), ("PASS WITH NOTES", "BUG-1 CRITICAL found on its page, not by its cases"))
+        self.assertEqual(v(passed, bug(ticket=" t-1")), ("FAIL", "BUG-1 CRITICAL"))
+        self.assertEqual(v([self.case("TC-1", "PASS", bug="BUG-1")], bug())[0], "FAIL")
+        self.assertEqual(v(passed, bug(severity="LOW")), ("PASS WITH NOTES", "BUG-1 LOW"))  # as before
+        self.assertEqual(v(passed, bug(severity="LOW", ticket="T-1")), ("PASS WITH NOTES", "BUG-1 LOW"))
 
     def test_known_bug_named_by_hash_belongs_to_that_ticket_only(self):
         cases = [
@@ -168,7 +181,7 @@ class Verdict(unittest.TestCase):
                     }
                 ],
             ),
-            ("FAIL", "known bug Save 500 HIGH"),
+            ("PASS WITH NOTES", "known bug Save 500 HIGH found on its page, not by its cases"),
         )
 
     def test_several_failures_named_and_never_quoted_cut(self):  # "TC-3 failed (AC-1): … at 1…; …; +4 more"
@@ -201,15 +214,16 @@ class Verdict(unittest.TestCase):
             results.verdict("T-1", nine, [])[1], "9 cases failed (TC-1, TC-2, TC-3, TC-4, TC-5, TC-6, +3) on AC-1"
         )
 
-    def test_untagged_or_mistagged_serious_bug_still_fails_the_ticket(self):
+    def test_an_untagged_or_mistagged_serious_bug_is_a_note_on_its_ticket(self):
         case = {"id": "TC-1", "ticket": "S-1", "route": "/incidents", "status": "PASS", "notes": "", "actual": ""}
         serious = {"severity": "CRITICAL", "classification": "CONFIRMED", "id": "BUG-1"}
         for bug in (
             {**serious, "route": "/incidents/:id", "target": "/incidents"},  # a record opened from the list page
             {**serious, "route": "/incidents", "ticket": "none"},
-            {**serious, "route": "/incidents", "ticket": "s-1 "},
         ):
-            self.assertEqual(results.verdict("S-1", [case], [bug])[0], "FAIL", bug)
+            self.assertEqual(results.verdict("S-1", [case], [bug])[0], "PASS WITH NOTES", bug)
+        own = {**serious, "route": "/incidents", "ticket": "s-1 "}
+        self.assertEqual(results.verdict("S-1", [case], [own])[0], "FAIL")
         other = {**serious, "route": "/elsewhere", "target": "/elsewhere"}
         self.assertEqual(results.verdict("S-1", [case], [other])[0], "PASS")
         self.assertEqual(
@@ -282,7 +296,13 @@ class Verdict(unittest.TestCase):
 
     def test_severity_and_classification_read_by_their_first_word(self):  # "Confirmed (2/2)" was no CONFIRMED
         cases = [self.case("TC-1", "PASS")]
-        bug = {"id": "BUG-1", "route": "/form", "severity": "High ", "classification": "Confirmed (2/2)"}
+        bug = {
+            "id": "BUG-1",
+            "route": "/form",
+            "ticket": "T-1",
+            "severity": "High ",
+            "classification": "Confirmed (2/2)",
+        }
         self.assertEqual(results.verdict("T-1", cases, [bug]), ("FAIL", "BUG-1 HIGH"))  # no second class in the reason
         self.assertEqual(results.verdict("T-1", cases, [{**bug, "severity": "critical - data loss"}])[0], "FAIL")
         for weak in (
