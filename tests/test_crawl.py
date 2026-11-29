@@ -35,15 +35,18 @@ def page(  # noqa: PLR0913 - a fake: each knob has a default and is named where 
     hidden=(),
     frame_states=(),
     frame_hosts=(),
+    frame_ids=(),
 ):
     """A fake page: the locator values its top document holds, one set per iframe (`hidden`: the indices of the frames
-    that are mounted but not shown), and what the harvester returns in the top document and in each frame."""
+    that are mounted but not shown; `frame_ids`: each frame's [id, name]), and what the harvester returns in the top
+    document and in each frame."""
     return dict(
         found=set(found),
         frames=[set(f) for f in frames],
         hidden=set(hidden),
         frame_states=[list(s) for s in frame_states],
         frame_hosts=list(frame_hosts),
+        frame_ids=list(frame_ids),
         status=status,
         host=host,
         password=password,
@@ -97,11 +100,13 @@ class Browser:
         count = len(pg["frames"]) if pg["frame_count"] is None else pg["frame_count"]
         if "const spec = " in js:
             spec = json.JSONDecoder().raw_decode(js, js.index("const spec = ") + len("const spec = "))[0]
+            ident = {}
             if target:
                 i = self.frame(pg, target)
                 if i is None or i >= len(pg["frames"]):
                     return gone
                 held = pg["frames"][i]
+                ident = {"frame": pg["frame_ids"][i]} if i < len(pg["frame_ids"]) else {}
             else:
                 held = pg["found"]
             have = {json.dumps(crawl.parse_locator(v)) for v in held}
@@ -110,7 +115,7 @@ class Browser:
                 "found": [k for k, s in enumerate(spec) if json.dumps(s) in have],
                 "invalid": [k for k, s in enumerate(spec) if json.dumps(s) in bad],
             }
-            return done(0, out=json.dumps(out | ({} if target else state | {"frames": count})))
+            return done(0, out=json.dumps(out | (ident if target else state | {"frames": count})))
         if "a[href]" in js and target:  # the harvester inside a frame
             i = self.frame(pg, target)
             if i is None or i >= len(pg["frame_states"]):
@@ -347,6 +352,32 @@ class Crawl(Base):
             },
         )
 
+    def test_a_frame_is_named_by_its_id_or_its_name_before_its_place(self):
+        """Found live: a crawl named every frame by its place among the shown ones, and those locators matched nothing
+        while a dialog or a side panel showed a second frame. A frame's own id or name does not move. Both are page
+        text: only a plain word is used, and never one that looks generated."""
+        self.pages[f"{BASE}/zones"].update(
+            found=[],
+            frames=[
+                ["getByTestId('save')"],
+                ["getByLabel('Speed limit')"],
+                ["#msg"],
+                ["getByRole('textbox', { name: 'Name' })"],
+            ],
+            frame_ids=[["module", "main"], ["", "side-panel"], ["frame-1699999", ""], ['x"; $(id)', "`id`"]],
+        )
+        _, _, run, _, _ = self.crawl("/zones")
+        place = "locator('iframe:visible').nth({}).contentFrame()."
+        self.assertEqual(
+            {x["name"]: x["locator"] for x in run["pages"][0]["locators"]},
+            {
+                "Save": "locator('#module').contentFrame().getByTestId('save')",  # its id first
+                "Speed": "locator('iframe[name=side-panel]').contentFrame().getByLabel('Speed limit')",  # then its name
+                "Msg": place.format(2) + "locator('#msg')",  # an id made for this page load
+                "Name": place.format(3) + "getByRole('textbox', { name: 'Name' })",  # no plain word: never copied
+            },
+        )
+
     def test_a_framed_locator_gives_back_the_code_maps_locator(self):
         for value, css in (
             ("getByTestId('save')", False),
@@ -354,7 +385,7 @@ class Crawl(Base):
             ("#msg", True),
             ("[title='It\\'s \\\\ here']", True),
         ):
-            framed = core.in_frame(value, 2, css)
+            framed = core.in_frame(value, core.frame_prefix(2), css)
             self.assertTrue(framed.startswith("locator('iframe:visible').nth(2).contentFrame()."), framed)
             self.assertEqual(core.frame_tail(framed), value)
         for bare in ("getByTestId('save')", "#msg", "locator('#msg')"):  # no frame: nothing to take off

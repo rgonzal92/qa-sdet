@@ -130,10 +130,15 @@ for (let t = 0, same = 0; t < 13 && same < 4 && r.found.length + r.invalid.lengt
 
 def check_js(spec, frame=False):
     """One eval that reports which of `spec` exist: the specs enter only as JSON data. The top document's also returns
-    its iframe count and page state (sign-in, host, HTTP status); a frame's runs on FRAME's element."""
+    its iframe count and page state (sign-in, host, HTTP status); a frame's runs on FRAME's element and returns the
+    frame's [id, name] (the id only when the page may read its parent: a frame of another origin has its name alone)."""
     body = CHECK_BODY.replace("__SPEC__", json.dumps(spec))
     if frame:
-        return f"async el => {{ const d = el.ownerDocument; {body} return JSON.stringify(r); }}"
+        return (
+            f"async el => {{ const d = el.ownerDocument; {body} let id = ''; "
+            "try { id = window.frameElement ? window.frameElement.id : ''; } catch (e) {} "
+            "return JSON.stringify({...r, frame: [id, window.name]}); }"
+        )
     return (
         f"(async () => {{ const d = document; {body} return JSON.stringify({{...r, frames: "
         f"d.querySelectorAll('iframe').length, ...{session.PAGE_STATE_JS}}}); }})()"
@@ -346,7 +351,7 @@ def _crawl_plan(con, routes, base):
 def crawl(con, run, routes=()):
     """`qa-mem crawl <run> [<route>...]`: open each static route (default: every one in the code map) and record which of
     its mapped locators exist, in the top document and its shown iframes (one found in a frame is saved with that frame
-    in front, core.in_frame), in <run>/.data/run-init-crawl.json. On an app shell's route the locators of the module it
+    in front, by its id or name before its place: core.frame_prefix), in <run>/.data/run-init-crawl.json. On an app shell's route the locators of the module it
     mounts are looked for in the frames only: the shell's own document matching one (a button of the same name in the
     menu bar) says nothing about the module. Prints one JSON line; exit 0 COMPLETED or INCOMPLETE, 1 BLOCKED."""
     run = _run_dir(run, "crawl")
@@ -384,7 +389,7 @@ def crawl(con, run, routes=()):
                 continue
             frames = state.get("frames") if isinstance(state.get("frames"), int) else 0
             in_shell, found, entered = found & framed, found - framed, False  # the module's: its frame decides
-            where = {}  # the shown frame each locator was found in
+            where = {}  # the frame each locator was found in, as a locator names it
             for f in range(min(frames, MAX_FRAMES)):
                 left = [i for i in todo if i not in found | invalid]
                 if not left:
@@ -394,7 +399,8 @@ def crawl(con, run, routes=()):
                     if "does not match any elements" not in err:
                         rec.notes.append(f"{route}: frame {f} check failed ({core.short(' '.join(err.split()), 120)})")
                     break
-                where.update(dict.fromkeys(res[0], f))
+                ident = res[2].get("frame") if isinstance(res[2].get("frame"), list) else []
+                where.update(dict.fromkeys(res[0], core.frame_prefix(f, *ident[:2])))
                 found, invalid, entered = found | res[0], invalid | res[1], True
             if not entered:  # no frame is shown: the module is drawn in the page itself
                 found |= in_shell

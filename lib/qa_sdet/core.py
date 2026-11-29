@@ -476,12 +476,25 @@ FRAME_MARK = ".contentFrame()."  # in a locator that names its frame, as `playwr
 SHOWN_FRAME = "locator('iframe:visible').nth({}).contentFrame()."  # crawl.FRAME, as a locator spells it
 
 
-def in_frame(value: str, n: int, css: bool) -> str:
-    """A code-map locator as it works from the page when its element sits in the nth iframe the page shows: a frame
-    has no `page` to call `getBy…` on, and CSS is no method there, so it goes in `locator('…')`."""
+def frame_prefix(n: int, el_id: object = "", name: object = "") -> str:
+    """The frame a locator was found in, ready to go in front of it: by its id, else by its name, as `generate-locator`
+    names one; else by its place among the iframes the page shows, which shifts while a dialog or a panel shows a
+    frame before it. An id or a name is page text and ends up in a shell command inside double quotes: only a plain
+    word is used, and none with three digits in a row (made for one page load, it names nothing on the next)."""
+    plain = lambda v: isinstance(v, str) and re.fullmatch(r"[A-Za-z][\w-]{0,59}", v) and not re.search(r"\d{3}", v)
+    if plain(el_id):
+        return f"locator('#{el_id}').contentFrame()."
+    if plain(name):
+        return f"locator('iframe[name={name}]').contentFrame()."
+    return SHOWN_FRAME.format(n)
+
+
+def in_frame(value: str, frame: str, css: bool) -> str:
+    """A code-map locator as it works from the page when its element sits in `frame` (frame_prefix): a frame has no
+    `page` to call `getBy…` on, and CSS is no method there, so it goes in `locator('…')`."""
     if css:
-        return SHOWN_FRAME.format(n) + "locator('" + value.replace("\\", "\\\\").replace("'", "\\'") + "')"
-    return SHOWN_FRAME.format(n) + re.sub(r"^(?:[A-Za-z_$][\w$]*\.)+", "", value.strip())
+        return frame + "locator('" + value.replace("\\", "\\\\").replace("'", "\\'") + "')"
+    return frame + re.sub(r"^(?:[A-Za-z_$][\w$]*\.)+", "", value.strip())
 
 
 def frame_tail(locator: str) -> str:

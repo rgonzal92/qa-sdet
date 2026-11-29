@@ -205,6 +205,26 @@ class Crawl(BrowserBase):
         self.assertEqual(where.pop("Shell preview"), "/console/schedules")
         self.assertEqual(set(where.values()), {"/modules/schedules.html"}, where)
 
+    def test_a_frame_with_an_id_or_a_name_is_saved_by_it_and_acts_as_written(self):
+        """A frame's place among the shown ones shifts while a dialog or a panel shows another: its id (read from inside
+        through `frameElement`) or its name (`window.name`) goes in front instead, and playwright-cli lands in it."""
+        self.codemap(
+            *self.SHELL,
+            ("/console/signs", "route", "Signs", "module signs at /modules/signs.html"),
+            ("/modules/signs.html", "locator", "Sign save", "getByTestId('sign-save')"),
+        )
+        self.crawl("/console/preferences", "/console/signs")
+        run = json.loads((self.run_dir / ".data/run-init-crawl.json").read_text())
+        saved = {p["route"]: {x["name"]: x["locator"] for x in p["locators"]} for p in run["pages"]}
+        zone, sign = saved["/console/preferences"]["Time zone"], saved["/console/signs"]["Sign save"]
+        self.assertEqual(zone, "locator('#prefs').contentFrame().getByLabel('Time zone')")
+        self.assertEqual(sign, "locator('iframe[name=signs]').contentFrame().getByTestId('sign-save')")
+        where = "el => el.ownerDocument.location.pathname"
+        self.open("/console/preferences")
+        self.assertEqual(self.js(where, zone), "/modules/preferences.html")
+        self.open("/console/signs")
+        self.assertEqual(self.js(where, sign), "/modules/signs.html")
+
     def test_a_role_locator_skips_what_assistive_technology_cannot_see(self):
         self.codemap(
             ("/spa.html", "route", "Devices", ""),
