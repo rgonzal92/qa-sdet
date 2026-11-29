@@ -238,6 +238,10 @@ class Curation(MemBase):
         bug = {"route": "/form", "title": "Saves 131", "symptom": "saves 131", "severity": "HIGH"}
         ingest.ingest(self.con, {**run(), "pages": [page], "bugs": [bug], "questions": ["Is 130 inclusive?"]})
         self.con.execute("INSERT INTO signals(page,kind,sig_key) VALUES('/form','request','GET /api/x 500')")
+        # noise the user ignored (qa-mem signal-ignore): their decision, kept like a pinned fact
+        self.con.execute(
+            "INSERT INTO signals(page,kind,sig_key,status) VALUES('/form','console','x is null','IGNORED')"
+        )
         self.con.execute("INSERT INTO blind_spots(page,category,text) VALUES('/form','needs_setup','no role')")
         self.con.commit()
         self.assertIn("KNOWN BUGS", cards.card(self.con, "/form"))
@@ -251,8 +255,11 @@ class Curation(MemBase):
         old.close()
         con = core.connect()
         self.addCleanup(con.close)
-        for table in ("bugs", "sightings", "coverage", "signals", "blind_spots", "runs"):
+        for table in ("bugs", "sightings", "coverage", "blind_spots", "runs"):
             self.assertEqual(con.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0, table)
+        self.assertEqual(
+            [tuple(r) for r in con.execute("SELECT sig_key, status FROM signals")], [("x is null", "IGNORED")]
+        )
         card = cards.card(con, "/form")
         self.assertNotIn("KNOWN BUGS", card)
         self.assertIn("UNTRIED: " + ", ".join(core.HEURISTICS), card)  # nothing counts as tried

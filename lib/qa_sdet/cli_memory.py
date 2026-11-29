@@ -133,7 +133,7 @@ def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
             return 0
         print(f"backup: {backup}")
         print("removed: " + ", ".join(f"{n} {what}" for what, n in removed.items()))
-        print("kept: locators, facts, questions and decisions, pages, states, routes and the code map")
+        print("kept: locators, facts, questions and decisions, pages, states, routes, the code map, ignored signals")
         return 0
     if (
         len(o["_"]) != 2

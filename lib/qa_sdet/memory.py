@@ -404,10 +404,14 @@ FINDINGS = (  # (table, what the reply calls its rows): what runs found and trie
 def forget_findings(con):
     """`qa-mem forget findings`: start every page over. Removes what runs found and tried (bugs in every status with
     their sightings, coverage, the signal baseline, blind spots, the run history) and keeps what they learned of the
-    app (locators, facts, questions and decisions, pages, states, routes, the code map). The memory DB is copied to
+    app (locators, facts, questions and decisions, pages, states, routes, the code map) and the signals the user
+    ignored. The memory DB is copied to
     <name>-backup-<UTC time>.db beside it first, never over a file that is there. Returns (the copy's path, {what:
     rows removed}), or (None, {}) when memory holds no finding: then nothing is copied either."""
-    if not any(con.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table, _ in FINDINGS):
+    left = lambda table: (
+        f"SELECT 1 FROM {table}" + (" WHERE status != 'IGNORED'" if table == "signals" else "") + " LIMIT 1"
+    )
+    if not any(con.execute(left(table)).fetchone() for table, _ in FINDINGS):
         return None, {}
     src = core.db_path()
     stem, n = f"{src.stem}-backup-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}", 1
@@ -427,7 +431,9 @@ def forget_findings(con):
     removed = {}
     with con:
         for table, said in FINDINGS:
-            n = con.execute(f"DELETE FROM {table}").rowcount
+            # a signal the user ignored (signal-ignore) is their decision, not a run's finding: it stays ignored
+            keep = " WHERE status != 'IGNORED'" if table == "signals" else ""
+            n = con.execute(f"DELETE FROM {table}{keep}").rowcount
             if said:
                 removed[said] = n
     return backup, removed
