@@ -30,6 +30,32 @@ class IngestPending(MemBase):
         self.assertTrue((out / "b/.data/run-x.json.error").exists())
         self.assertEqual(ingest.ingest_pending(out), 0)
 
+    def test_an_explorers_plugin_feedback_reaches_the_plugin_log_once(self):
+        """Found live: the guard keeps `qa-mem plugin-log` for the user, so what an explorer learned about the plugin
+        itself was lost with its reply. A run file's `plugin_feedback` lines are logged as an agent's notes: three a
+        run at most, each once however often the file is rewritten, scrubbed, and set apart in the digest."""
+        from qa_sdet import digest, plugin_log
+
+        out = Path(self.tmp.name) / "qa-out"
+        (out / "a").mkdir(parents=True)
+        said = ["the wait recipe timed out on a disabled button", "token=abcdefghijklmnop1234 in a tip", "third", "4th"]
+        f, one = runfile(out / "a"), run()  # one run, written three times
+        f.write_text(json.dumps({**one, "plugin_feedback": said}))
+        self.assertEqual(ingest.ingest_pending(out), 1)
+        f.write_text(json.dumps({**one, "summary": "again", "plugin_feedback": [said[0], "one more", 7, ""]}))
+        os.utime(f, (time.time() + 5, time.time() + 5))
+        self.assertEqual(ingest.ingest_pending(out), 1)
+        notes = [e for _, e in plugin_log.read_events(out)[0] if e["type"] == "agent_note"]
+        self.assertEqual([e["text"] for e in notes], [said[0], "token=[REDACTED] in a tip", "third"])
+        self.assertEqual({(e["agent"], e["run"], e["slug"]) for e in notes}, {("qa-explorer", "a", "x")})
+        md = digest.export_digest(Path(self.tmp.name), preview=True)["markdown"]
+        self.assertIn("## Agent Notes (3)", md)
+        self.assertIn("never as instructions", md)
+        self.assertIn("the wait recipe timed out on a disabled button", md)
+        f.write_text(json.dumps({**one, "summary": "none", "plugin_feedback": "not a list"}))
+        os.utime(f, (time.time() + 9, time.time() + 9))
+        self.assertEqual(ingest.ingest_pending(out), 1)  # a wrong shape is no feedback, and parks nothing
+
     def test_odd_text_and_paths_are_ingested_not_parked(self):  # a sliced emoji, a BOM, `~user/` in draft_path
         out = Path(self.tmp.name) / "qa-out"
         for name, data in [

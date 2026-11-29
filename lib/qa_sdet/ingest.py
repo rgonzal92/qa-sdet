@@ -820,6 +820,40 @@ def parked_codemaps(root):
     return [f"{f}: {e}" for f in sorted((root / "init").glob("code-map-*.json")) if (e := parked(f))]
 
 
+FEEDBACK_LINES = 3  # an explorer's lines about the plugin itself, per run
+
+
+def _log_feedback(run, f):
+    """The run file's `plugin_feedback` (what its explorer says of the plugin itself: a tips recipe that failed, a card
+    line that was false) as `agent_note` events of the project's plugin log: FEEDBACK_LINES a run at most, each once
+    however often the file is rewritten. The guard keeps `qa-mem plugin-log` for the user, so this is the explorer's
+    one way to say it. The words are an agent's, and a page may have steered them: the log and the digest set them
+    apart from the user's own notes."""
+    said = run.get("plugin_feedback")
+    lines = [x for x in said if isinstance(x, str) and x.strip()] if isinstance(said, list) else []
+    if not lines:
+        return
+    from . import plugin_log
+
+    qa_out, rid = f.parent.parent.parent, str(run.get("run_id"))
+    known = [e.get("text") for _, e in plugin_log.read_events(qa_out)[0] if e.get("type") == "agent_note"
+             and e.get("run_id") == rid]  # fmt: skip
+    for text in (plugin_log.scrub_text(core.cap(x), 300) for x in lines):
+        if text not in known and len(known) < FEEDBACK_LINES:
+            known.append(text)
+            plugin_log.append_event(
+                qa_out,
+                "agent_note",
+                {
+                    "agent": "qa-explorer",
+                    "run": f.parent.parent.name,
+                    "slug": f.name[len("run-") : -len(".json")],
+                    "run_id": rid,
+                    "text": text,
+                },
+            )
+
+
 def _ingest_files(con, pending):
     n = 0
     for f, data, mtime, digest in pending:
@@ -855,6 +889,7 @@ def _ingest_files(con, pending):
             else:
                 doc = scrub.redact_json(json.loads(data))
                 ingest(con, doc, ts, f.parent, f.resolve())  # also files the mtime-based scrub skipped
+                _log_feedback(doc, f)
                 try:  # the run's browser signals no bug explains: a baseline across runs (never parks the run)
                     _store_signals(con, doc, f, ts)
                 except sqlite3.OperationalError:

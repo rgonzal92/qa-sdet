@@ -88,6 +88,7 @@ class RunFile(TypedDict, total=False):  # <run>/.data/run-<slug>.json
     questions: list[Question | str]
     not_tested: list[NotTested]
     notes: str
+    plugin_feedback: list[str]  # the explorer's lines about the plugin itself: ingest logs them (ingest._log_feedback)
     pages: list[Page]
     bugs: list[Bug]
 
