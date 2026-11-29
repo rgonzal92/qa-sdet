@@ -337,6 +337,19 @@ class LocatorsMode(Base):
         self.assertEqual([(p[0], p[3]) for p in given], [("/admin/x/reports", {0})])  # its frame confirms it
         con.close()
 
+    def test_locators_with_no_route_gives_every_pages_totals(self):
+        """Found live: to count what was confirmed the coordinator read the memory DB with sqlite3, which the guard
+        held back, and totals could not be compared between rounds."""
+        con = core.connect()
+        place = "locator('iframe:visible').nth(0).contentFrame()."
+        page = {"route": "/zones", "locators": [{"name": "Msg", "locator": f"{place}locator('#msg')"}]}
+        ingest.ingest(con, {"run_id": "r1", "build": "1.43.0", "pages": [page]})
+        con.close()
+        out = cli("locators")[1]
+        self.assertIn("LOCATORS on build 1.43.0: 1 of 5 mapped locators confirmed on 1 page", out)
+        self.assertIn("\n/zones: 1 of 5 confirmed, 1 the tool can't check, 1 saved by its frame's place\n", out + "\n")
+        self.assertIn("VERIFIED IN MEMORY: 1 locator on 1 page", out)
+
     def test_locators_lists_what_is_confirmed_and_what_is_not(self):
         code, out, _ = cli("locators", "/zones")
         self.assertEqual(code, 0)

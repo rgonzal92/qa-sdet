@@ -235,6 +235,25 @@ def _store_page(con, pg, explored, stamp: Stamp):
     _store_coverage(con, route, pg, stamp)
 
 
+def _store_way_in(con, pages, target, stamp: Stamp):
+    """A run that started on a page with no record id and saw something on a detail page found a way in: kept as a
+    transition when memory has none to that page, so `gaps` can send the next run there (found live: a detail page
+    with 48 verified locators stayed under needs_id)."""
+    if not target or "/:id" in target:
+        return
+    for pg in pages:
+        to = pg["route"]
+        if (
+            "/:id" in to
+            and any(pg.get(k) for k in ("locators", "facts", "coverage", "states"))
+            and not con.execute("SELECT 1 FROM transitions WHERE to_route=? LIMIT 1", (to,)).fetchone()
+        ):
+            con.execute(
+                "INSERT OR IGNORE INTO transitions VALUES(?,?,?,?,?,?,?)",
+                (target, to, "", None, "detail-row", stamp.build, stamp.ts),
+            )
+
+
 def _drop_placed_twins(con, route):
     """A locator saved by its frame's place beside the same one saved by the frame's id or name goes (found live: 54
     such pairs, under two names): the place form matches nothing while a second frame shows."""
@@ -424,6 +443,7 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
             else ""
         )
         _store_questions(con, run.get("questions"), target or "*", stamp.ts)
+        _store_way_in(con, pages, target, stamp)
         if explored and target:
             _store_blind_spots(con, run, target, stamp)
         con.execute("DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY ts DESC LIMIT ?)", (core.MAX_RUNS,))

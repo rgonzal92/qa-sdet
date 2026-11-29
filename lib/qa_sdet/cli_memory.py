@@ -211,11 +211,11 @@ def cmd_crawl(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_locators(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    if len(args) != 1:
+    if len(args) > 1:
         return usage.error(cmd)
     from . import crawl
 
-    print(crawl.locators(con, args[0]))
+    print(crawl.locators(con, args[0] if args else ""))
     return 0
 
 

@@ -295,7 +295,11 @@ class Docs(unittest.TestCase):
         for word in (" fill ", " type ", "dialog-accept", "api-probe", "requests --all >"):
             self.assertNotIn(word, doc)
         self.assertNotIn("Edit,", doc.split("**Close it unsaved")[0])  # an explorer opened another user's record
+        self.assertIn('click "<locator>"; sleep 1; qa-mem locators-check', doc)  # a dialog needs a moment to draw
         for said in (
+            "aria-hidden",  # gaps the last live run found: a drawer roles can't see, an inline edit, a detail page
+            "inline",
+            "detail page",
             "FRAME:",
             "popover",
             "not on the page",

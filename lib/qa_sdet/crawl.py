@@ -656,7 +656,10 @@ def to_confirm(con, route):
 
 def locators(con, q):
     """`qa-mem locators <route|page name>`: the page's code-map locators, the ones no run confirmed on this build
-    first and in full."""
+    first and in full. With no route: every page's totals, the most left first (found live: the coordinator counted
+    them with sqlite3, which the guard holds back)."""
+    if not q.strip():
+        return _locator_totals(con)
     pg = codemap.find_page(con, q)
     route = pg["route"] if pg else core.norm_route(q)
     locs, specs, _, left, build = to_confirm(con, route)
@@ -688,6 +691,44 @@ def _writes_said(run, slug):
     print("\n".join(signals.writes_lines(t, run, slug)))
     return f"Writes sent: {signals.counted(t['writes']) or 'none'}" + (
         f"; telemetry: {signals.counted(t['telemetry'])}" if t["telemetry"] else ""
+    )
+
+
+def _locator_totals(con):
+    """Every page with code-map locators as one line of counts, a module page under the shell route that shows it,
+    and what memory holds as verified."""
+    bound = codemap.module_bindings(con)
+    shell = {m: s for s, (_, m) in sorted(bound.items(), reverse=True)}
+    pages = {
+        shell.get(p, p) for (p,) in con.execute("SELECT DISTINCT page FROM codemap WHERE kind='locator' AND page!='*'")
+    }
+    lines, total, done, build = [], 0, 0, None
+    for route in sorted(pages):
+        locs, specs, _, left, build = to_confirm(con, route)
+        if not locs:
+            continue
+        have = cards.confirmed_locators(con, route)[0]
+        placed = sum(core.by_place(v) for v in have.values())
+        by_hand = sum(1 for i in left if not specs[i])
+        lines.append(
+            (
+                len(left) - by_hand,
+                f"{route}: {len(locs) - len(left)} of {len(locs)} confirmed"
+                + (f", {by_hand} the tool can't check" if by_hand else "")
+                + (f", {placed} saved by {'its' if placed == 1 else 'their'} frame's place" if placed else ""),
+            )
+        )
+        total, done = total + len(locs), done + len(locs) - len(left)
+    if not lines:
+        return "no code-map locators yet: /qa-sdet:qa-init maps them from the source"
+    n, pg = con.execute("SELECT count(*), count(DISTINCT page) FROM locators WHERE stale=0").fetchone()
+    on = f"build {build}" if build and build != core.UNKNOWN else "this build"
+    return "\n".join(
+        [
+            f"LOCATORS on {on}: {done} of {total} mapped locators confirmed on {len(lines)} page{'' if len(lines) == 1 else 's'}"
+        ]
+        + [text for _, text in sorted(lines, key=lambda x: (-x[0], x[1]))]
+        + [f"VERIFIED IN MEMORY: {n} locator{'' if n == 1 else 's'} on {pg} page{'' if pg == 1 else 's'}"]
     )
 
 

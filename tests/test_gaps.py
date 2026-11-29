@@ -116,6 +116,29 @@ class Gaps(MemBase):
         data = json.loads(gaps.gaps(self.con, top=1, as_json=True))
         self.assertEqual(([p["route"] for p in data["pages"]], data["needs_id"]), (["/incidents"], ["/incidents/:id"]))
 
+    def test_a_run_that_reached_a_detail_page_from_a_list_page_is_its_way_in(self):
+        """Found live: a detail page with 48 verified locators stayed under needs_id: the run that opened a record
+        from the list wrote no transition, so nothing knew how to get there again."""
+        self.row("/incidents/:id", "rule", "title", "required", "src/Detail.jsx")
+        self.row("/incidents", "rule", "q", "max 50", "src/List.jsx")
+        seen = {"route": "/incidents/42", "locators": [{"name": "Title", "locator": "getByLabel('Title')"}]}
+        ingest.ingest(
+            self.con, {"run_id": "r1", "target": "https://qa.example.com/incidents", "build": "1", "pages": [seen]}
+        )
+        data = json.loads(gaps.gaps(self.con, as_json=True))
+        self.assertEqual(data["needs_id"], [])
+        detail = next(p for p in data["pages"] if p["route"] == "/incidents/:id")
+        self.assertEqual(detail["entry_route"], "/incidents")
+        # a run that started on a record, or saw nothing there, tells no way in
+        self.row("/zones/:id", "rule", "name", "required", "src/Zone.jsx")
+        ingest.ingest(
+            self.con, {"run_id": "r2", "target": "/zones/7", "build": "1", "pages": [{**seen, "route": "/zones/7"}]}
+        )
+        ingest.ingest(
+            self.con, {"run_id": "r3", "target": "/incidents", "build": "1", "pages": [{"route": "/zones/9"}]}
+        )
+        self.assertEqual(json.loads(gaps.gaps(self.con, as_json=True))["needs_id"], ["/zones/:id"])
+
     def test_the_card_names_what_changed_since_the_last_visit(self):
         os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = "2026-01-01T00:00:00Z"
         repo = git_repo(self.t / "app", {"src/Form.jsx": "a"})
