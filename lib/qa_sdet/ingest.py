@@ -256,14 +256,20 @@ def _store_way_in(con, pages, target, stamp: Stamp):
 
 def _drop_placed_twins(con, route):
     """A locator saved by its frame's place beside the same one saved by the frame's id or name goes (found live: 54
-    such pairs, under two names): the place form matches nothing while a second frame shows."""
-    rows = con.execute(
-        "SELECT name, locator FROM locators WHERE page=? AND instr(locator, ?)", (route, core.FRAME_MARK)
-    ).fetchall()
+    such pairs, under two names): the place form matches nothing while a second frame shows. A shell route and the
+    module page it shows are one page here: an older crawl saved under the module's own path."""
+    group = sorted(codemap.page_group(con, route))
+    rows = [
+        x
+        for page in group
+        for x in con.execute(
+            "SELECT page, name, locator FROM locators WHERE page=? AND instr(locator, ?)", (page, core.FRAME_MARK)
+        )
+    ]
     by_id = {core.bare_locator(x["locator"]) for x in rows if not core.by_place(x["locator"])}
     for x in rows:
         if core.by_place(x["locator"]) and core.bare_locator(x["locator"]) in by_id:
-            con.execute("DELETE FROM locators WHERE page=? AND name=?", (route, x["name"]))
+            con.execute("DELETE FROM locators WHERE page=? AND name=?", (x["page"], x["name"]))
 
 
 def _store_coverage(con, route, pg, stamp: Stamp):

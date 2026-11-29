@@ -246,6 +246,32 @@ class Builds(MemBase):
         saved = dict(self.con.execute("SELECT name, locator FROM locators WHERE page='/form'"))
         self.assertNotIn("Save (crawl)", saved)  # the id form is known: the place form is not kept beside it
 
+    def test_the_frames_id_replaces_the_frames_place_across_a_shell_page_and_its_module_page(self):
+        """Found live: of 54 such pairs only 23 went: an older crawl had saved the place form under the module's own
+        path, and the id form now arrives under the shell route that shows it."""
+        place, by_id = "locator('iframe:visible').nth(0).contentFrame().", "locator('#module').contentFrame()."
+        with self.con:
+            self.con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    "/shell/form",
+                    "route",
+                    "Form",
+                    "module f at /form",
+                    "menu.json:1",
+                    "/repo",
+                    "frontend",
+                    "t",
+                    "menu.json",
+                ),
+            )
+        old = [{"name": "Save (crawl)", "locator": f"{place}getByTestId('save')"}]
+        ingest.ingest(self.con, run(locators=old), "2026-11-20T10:00:00Z")  # under /form, the module's path
+        new = {"route": "/shell/form", "locators": [{"name": "Save", "locator": f"{by_id}getByTestId('save')"}]}
+        ingest.ingest(self.con, {"run_id": "r9", "build": "1.0", "pages": [new]}, "2026-11-21T10:00:00Z")
+        left = [tuple(r) for r in self.con.execute("SELECT page, name FROM locators ORDER BY page")]
+        self.assertEqual(left, [("/shell/form", "Save")])
+
     def test_a_locator_saved_with_its_frame_replaces_the_one_saved_without(self):
         """Found live: a crawl saved 124 locators behind their frame beside the same ones an earlier run had saved
         without it under other names. Both stayed fresh, and the one without matches nothing as written."""
