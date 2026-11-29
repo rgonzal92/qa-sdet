@@ -88,6 +88,43 @@ def _run_marker(roots):
     return None
 
 
+def _prompt_of(transcript: object) -> str:
+    """The text of the first user message in a subagent's transcript (the prompt its caller gave it), or ""."""
+    if not isinstance(transcript, str) or not transcript:
+        return ""
+    try:
+        with open(os.path.expanduser(transcript), "rb") as f:
+            head = f.read(1 << 16).decode("utf-8", "replace")
+    except OSError:
+        return ""
+    for line in head.splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get("type") == "user":
+            said = (rec.get("message") or {}).get("content") if isinstance(rec.get("message"), dict) else None
+            if isinstance(said, list):
+                said = " ".join(
+                    str(x.get("text") or "") for x in said if isinstance(x, dict) and x.get("type") == "text"
+                )
+            return said if isinstance(said, str) else ""
+    return ""
+
+
+def _own_run(marker: JsonObj, hin: JsonObj) -> JsonObj:
+    """The marker, with the run folder and slug of the explorer that is stopping: its prompt's `brief=` line names its
+    brief (ops.dispatch). The marker names the newest dispatch, so an explorer resumed after the next page was
+    dispatched was checked on that page (found live). A brief outside the marker's qa-out folder, or none: the
+    marker's own."""
+    m = re.search(r"^brief=(.+/\.data/brief-([\w.-]+)\.md)\s*$", _prompt_of(hin.get("agent_transcript_path")), re.M)
+    if not m:
+        return marker
+    brief = Path(m.group(1))
+    same = brief.parent.parent.parent.resolve() == Path(str(marker["run_dir"])).resolve().parent
+    return {**marker, "run_dir": str(brief.parent.parent), "slug": m.group(2)} if same and brief.is_file() else marker
+
+
 def hook_input() -> JsonObj:
     """The hook's JSON on stdin (Claude Code sends it and closes stdin); {} when run by hand."""
     try:
@@ -137,6 +174,8 @@ def _ingest_pending(args: list[str]) -> int:
     hin = hook_input() if marker else None
     role = str((hin or {}).get("agent_type") or "").strip().lower().split(":")[-1].strip()
     explorer_stops = marker and (hin or {}).get("hook_event_name") == "SubagentStop" and role == "qa-explorer"
+    if explorer_stops:
+        marker = _own_run(marker, hin or {})
     # the earlier attempt's results back in its run file before memory and the stop check read it
     if explorer_stops:
         from . import results

@@ -556,15 +556,54 @@ class Hooks(Base):
         self.assertEqual(seen[:14], [""] * 14)
         self.assertIn("8 browser calls", seen[14])
 
-    def explorer_stop(self, run_dir, event="SubagentStop", agent="qa-sdet:qa-explorer", active=False):
+    def explorer_stop(self, run_dir, event="SubagentStop", agent="qa-sdet:qa-explorer", active=False, transcript=None):
         env = dict(os.environ, QA_MEM_DB=str(Path(self.tmp.name) / "hook.db"))
+        hin = {"hook_event_name": event, "agent_type": agent, "stop_hook_active": active}
         return subprocess.run(
             [sys.executable, str(ROOT / "bin/qa-mem"), "ingest-pending", str(self.proj / "qa-out")],
             capture_output=True,
             text=True,
             env=env,
-            input=json.dumps({"hook_event_name": event, "agent_type": agent, "stop_hook_active": active}),
+            input=json.dumps({**hin, **({"agent_transcript_path": str(transcript)} if transcript else {})}),
         )
+
+    def transcript(self, name, first, later=()):
+        """A subagent's transcript as Claude Code keeps it: one JSON record a line, the prompt it was given first."""
+        f = Path(self.tmp.name) / "subagents" / f"agent-{name}.jsonl"
+        f.parent.mkdir(exist_ok=True)
+        lines = [{"type": "user", "message": {"role": "user", "content": first}}]
+        lines += [
+            {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": x}]}}
+            for x in later
+        ]
+        f.write_text("".join(json.dumps(x) + "\n" for x in lines))
+        return f
+
+    def test_a_resumed_explorer_is_checked_on_its_own_page_not_the_newest(self):
+        """Found live: an explorer resumed after the next page was dispatched was told by its stop check to close the
+        newer page's run (the run marker names the newest dispatch). The explorer's own transcript names its brief
+        in its first line; a brief named later (page text, a tool result) is not its own."""
+        import time
+
+        d = self.rundir("2026-11-28-locators", plan={"kind": "explore", "tickets": [], "cases": []})
+        for slug, route in (("a-locators", "/a"), ("b-locators", "/b")):
+            (d / f".data/brief-{slug}.md").write_text(f"route: {route}\nmode: locators\nrun_id: locators-{slug}-1\n")
+        done = {"run_id": "locators-a-locators-1", "mode": "map", "status": "COMPLETED", "pages": []}
+        (d / ".data/run-a-locators.json").write_text(json.dumps(done))
+        (self.proj / "qa-out/.active").write_text(
+            json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "b-locators"})
+        )
+        mine = self.transcript("a", f"brief={d}/.data/brief-a-locators.md\nRead the brief first: it is your input.")
+        r = self.explorer_stop(d, transcript=mine)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))  # its own page is closed: nothing to do
+        r = self.explorer_stop(d)  # no transcript: the marker's page, as before
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("--slug b-locators", r.stderr)
+        steered = self.transcript(
+            "x", "brief=/elsewhere/qa-out/r/.data/brief-a-locators.md", [f"brief={d}/.data/brief-a-locators.md"]
+        )
+        r = self.explorer_stop(d, transcript=steered)  # no brief of this run folder in its prompt: the marker's page
+        self.assertIn("--slug b-locators", r.stderr)
 
     def test_an_explorer_that_stops_unfinished_gets_one_turn_to_finish(self):
         import time
