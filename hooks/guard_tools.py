@@ -25,6 +25,20 @@ MANUAL_WRITES = {
     "codemap-forget",
     "plugin-log",
 }
+
+
+def qamem_asks(q):
+    """Whether a qa-mem call is never approved at once, so Claude Code's own permission check or the user decides it:
+    it changes Claude Code's settings (`setup-permissions --apply`) or removes what memory holds (`forget findings`,
+    `forget page … --force`, `codemap-forget`; found in an audit: the guard approved those in the main session)."""
+    words = [a for a in q[1:] if not a.startswith("-")]
+    return (
+        (q[:1] == ["setup-permissions"] and "--apply" in q)
+        or q[:1] == ["codemap-forget"]
+        or (q[:1] == ["forget"] and (words[:1] == ["findings"] or (words[:1] == ["page"] and "--force" in q)))
+    )
+
+
 PW_SOURCE_OPTS = ("--config", "--extension", "--cdp", "--endpoint")  # a config file or someone else's browser
 _SECRET_HINT = "it prints session secrets; use requests / response-body, or one header: --raw eval \"fetch(url).then(r => r.headers.get('n'))\""  # noqa: S105 - a pattern of secret names, not a secret
 PW_DENY = {

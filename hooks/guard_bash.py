@@ -524,7 +524,7 @@ def approvable(
             and bool(re.fullmatch(r"\d+(?:\.\d+)?", cmd.rest[0]))
             and float(cmd.rest[0]) <= 30
         )
-        or (q is not None and not (q[:1] == ["setup-permissions"] and "--apply" in q))
+        or (q is not None and not guard_tools.qamem_asks(q))
         or (  # never with a file redirect: `echo … > run-x.json` would be a write the guard hasn't read
             explorer
             and all(guard_shell.unmark(o) in ("/dev/null", "/dev/stdout", "/dev/stderr") for o in cmd.outs)

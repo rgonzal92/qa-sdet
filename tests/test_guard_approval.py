@@ -105,6 +105,28 @@ class R8ApproveAndLog(Case):
             shutil.rmtree(snaps)
             trap.unlink(missing_ok=True)
 
+    def test_a_command_that_removes_what_memory_holds_is_left_to_claude_codes_own_check(self):
+        """Found in an audit: the guard approved `qa-mem forget findings`, `forget page --force` and `codemap-forget`
+        at once in the main session, so nothing asked before memory lost its findings, a page or a code map. An
+        explorer is denied them as before; the smaller forgets stay approved."""
+        for cmd in (
+            "qa-mem forget findings",
+            "qa-mem 'forget' findings",
+            "qa-mem forget page /zones --force",
+            "qa-mem forget --force page /zones",
+            "qa-mem codemap-forget /repo/ui",
+            "qa-mem card /zones; qa-mem forget findings",
+        ):
+            self.assertIsNone(decision(cmd), cmd)
+            self.assertEqual(decision(cmd, agent_type="qa-sdet:qa-explorer"), "deny", cmd)
+        for cmd in (
+            "qa-mem forget fact 3",
+            "qa-mem forget page /zones",
+            "qa-mem card /findings",
+            "qa-mem search forget findings",
+        ):
+            self.assertEqual(decision(cmd), "allow", cmd)
+
     def test_a_press_of_the_mouse_button_is_left_to_claude_codes_own_check(self):
         """Found live: an explorer clicked by screen coordinates (`mousemove`, `mousedown`, `mouseup`). The guard can't
         name what is under the pointer, so the Delete or Remove rule never saw that click. Moving the pointer, letting
