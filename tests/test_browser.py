@@ -226,6 +226,29 @@ class Crawl(BrowserBase):
         (found, _, _, many), err = crawl._check([0, 1], specs, FRAME.format(0))
         self.assertEqual((found, many), ({0, 1}, {1}), err)  # a labelled control is one match; the options are several
 
+    def test_the_page_check_reads_texts_titles_placeholders_and_test_id_patterns(self):
+        self.open("/notes.html")
+        specs = [
+            ["text", "Shift notes", False],  # the heading
+            ["text", "note", False],  # several elements hold it
+            ["text", "Add note", True],
+            ["text", "add note", True],  # exact is case-sensitive
+            ["attr", "title", "shift note", False],
+            ["attr", "placeholder", "Note name", True],  # in a dialog that is not open: there all the same
+            ["attr", "title", "nothing", False],
+        ]
+        (found, invalid, _, many), err = crawl._check(list(range(len(specs))), specs)
+        self.assertEqual((found, invalid, many), ({0, 1, 2, 4, 5}, set(), {1}), err)
+        self.open("/console/schedules")
+        specs = [
+            ["testidre", "-save$", ""],
+            ["testidre", "^SCHEDULE", "i"],
+            ["testidre", "^zzz", ""],
+            ["testidre", "(", ""],
+        ]
+        (found, invalid, _, many), err = crawl._check([0, 1, 2, 3], specs, FRAME.format(0))
+        self.assertEqual((found, invalid, many), ({0, 1}, {3}, set()), err)  # a pattern the page can't read: unchecked
+
     def test_a_frame_with_an_id_or_a_name_is_saved_by_it_and_acts_as_written(self):
         """A frame's place among the shown ones shifts while a dialog or a panel shows another: its id (read from inside
         through `frameElement`) or its name (`window.name`) goes in front instead, and playwright-cli lands in it."""

@@ -164,7 +164,8 @@ def _card_locators(con, current, r):
             if len(locs) >= 20 or size + len(entry) > 2000:
                 break
             locs.append(entry)
-            shown |= {x["locator"], core.frame_tail(x["locator"])}  # the code map has it without the frame
+            # the code map has it without the frame, and may write its CSS in locator('…') or call it on `page.`
+            shown |= {x["locator"], core.frame_tail(x["locator"]), core.bare_locator(x["locator"])}
             size += len(entry)
         if locs:
             more = (

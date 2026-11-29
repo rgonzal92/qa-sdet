@@ -588,7 +588,7 @@ def codemap_block(con, route, shown, first=()):
     by["rule"].sort(key=lambda x: x["label"] not in first)  # stable: alphabetical within each group
     uniq = {}
     for x in by["locator"]:  # confirmed by a run: shown above already; the same locator from two files: once
-        if x["value"] not in shown:
+        if x["value"] not in shown and core.bare_locator(x["value"]) not in shown:
             uniq.setdefault(x["value"], x)
     by["locator"] = list(uniq.values())
     limits, out = {"locator": 15, "rule": 6, "api": 4}, []

@@ -147,7 +147,7 @@ class Browser:
 
 
 class Translate(unittest.TestCase):
-    """parse_locator: the four documented forms become DOM-check specs; anything else is unchecked (None)."""
+    """parse_locator: the documented forms and the common ones become DOM-check specs; anything else is unchecked."""
 
     def test_the_four_forms_translate(self):
         p = crawl.parse_locator
@@ -170,10 +170,42 @@ class Translate(unittest.TestCase):
         self.assertIn('const spec = [["testid", "x\'); fetch(\'//evil"]];', js)  # a JSON string literal, never code
         self.assertEqual(json.JSONDecoder().raw_decode(js, js.index("const spec = ") + 13)[0], [spec])
 
+    def test_five_more_forms_translate(self):
+        """Found live: 246 of 276 unchecked locators of one app were five forms nothing read: a CSS selector in
+        locator(), a text, a test id by a pattern, a title and a placeholder."""
+        p = crawl.parse_locator
+        self.assertEqual(p("page.locator('#x .row')"), ["css", "#x .row"])
+        self.assertEqual(p("locator(\"[data-col='name']\")"), ["css", "[data-col='name']"])
+        self.assertEqual(p("getByText('Save changes')"), ["text", "Save changes", False])
+        self.assertEqual(p("this.page.getByText('Save', { exact: true })"), ["text", "Save", True])
+        self.assertEqual(p("getByTestId(/^row-\\d+$/)"), ["testidre", "^row-\\d+$", ""])
+        self.assertEqual(p("getByTestId(/save/i)"), ["testidre", "save", "i"])
+        self.assertEqual(p("getByTitle('Close')"), ["attr", "title", "Close", False])
+        self.assertEqual(p("getByPlaceholder('Search', { exact: true })"), ["attr", "placeholder", "Search", True])
+        self.assertEqual(p("getByAltText('Logo')"), ["attr", "alt", "Logo", False])
+        for loc in (
+            "locator('#x', { hasText: 'a' })",  # an option that filters: not this check's
+            "locator('#a').locator('#b')",
+            "getByText(/save/i)",
+            "getByText('Save', { name: 'x' })",
+            "getByTestId(/a/, { exact: true })",
+        ):
+            self.assertIsNone(p(loc), loc)
+
+    def test_a_locator_in_its_own_call_is_saved_as_written_and_known_again(self):
+        """`locator('#msg')` found in a frame keeps its call (CSS alone is wrapped), and the code map's way of writing
+        a locator and a run's are one locator, with `page.` and the frame or without."""
+        self.assertEqual(crawl._saved([("Msg", "page.locator('#msg')", "f")], [["css", "#msg"]], {0}, {0: "F."}, set()),
+                         [{"name": "Msg", "locator": "F.locator('#msg')"}])  # fmt: skip
+        self.assertEqual(crawl._saved([("Msg", "#msg", "f")], [["css", "#msg"]], {0}, {0: "F."}, set()),
+                         [{"name": "Msg", "locator": "F.locator('#msg')"}])  # fmt: skip
+        same = ("#msg", "locator('#msg')", "page.locator('#msg')", "locator('#m').contentFrame().locator('#msg')")
+        self.assertEqual({core.bare_locator(x) for x in same}, {"#msg"})
+        self.assertEqual(core.bare_locator("this.page.getByTestId('hi').first()"), "getByTestId('hi').first()")
+        self.assertEqual(core.bare_locator("locator('#a').locator('#b')"), "locator('#a').locator('#b')")
+
     def test_other_forms_are_unchecked_never_missing(self):
         for loc in (
-            "getByText('Save')",
-            "page.locator('#x')",
             "getByRole('button', { name: /save/i })",
             "getByRole('button', { name: 'Save' }).first()",
             "getByRole('checkbox', { checked: true })",
@@ -202,7 +234,7 @@ class Crawl(Base):
             ("/zones", "locator", "Speed", "getByLabel('Speed limit')"),
             ("/zones", "locator", "Name", "getByRole('textbox', { name: 'Name' })"),
             ("/zones", "locator", "Msg", "#msg"),
-            ("/zones", "locator", "Hi", "getByText('Hi')"),
+            ("/zones", "locator", "Hi", "getByTestId('hi').first()"),
             ("/zones/:id", "locator", "Edit", "getByTestId('edit')"),
             ("/alarms", "locator", "Ack", "getByTestId('ack')"),
         ]

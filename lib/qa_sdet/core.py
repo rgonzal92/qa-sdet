@@ -506,8 +506,10 @@ def frame_tail(locator: str) -> str:
 
 def bare_locator(locator: str) -> str:
     """A locator as the code map and a run both mean it: without the frame a run found it in, and without the `page.`
-    or `this.page.` a page object's code calls it on."""
-    return re.sub(r"^(?:[A-Za-z_$][\w$]*\.)+(?=getBy)", "", frame_tail(locator.strip()))
+    or `this.page.` a page object's code calls it on, and CSS without the `locator('…')` around it."""
+    t = re.sub(r"^(?:[A-Za-z_$][\w$]*\.)+(?=getBy|locator\()", "", frame_tail(locator.strip()))
+    css = re.fullmatch(r"locator\(\s*(['\"])((?:(?!\1)[^\\]|\\.)*)\1\s*\)", t, re.S)  # CSS in its call is that CSS
+    return re.sub(r"\\(.)", r"\1", css.group(2), flags=re.S) if css else t
 
 
 class BadInput(ValueError):

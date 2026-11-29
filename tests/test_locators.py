@@ -19,7 +19,7 @@ ROWS = [
     ("/zones", "route", "Zones", "", "src/zones/Zones.tsx:1"),
     ("/zones", "locator", "Add zone", "getByRole('button', { name: 'Add zone' })", "src/zones/Zones.tsx:8"),
     ("/zones", "locator", "Msg", "#msg", "src/zones/Zones.tsx:30"),
-    ("/zones", "locator", "Hi", "getByText('Hi')", "src/zones/Zones.tsx:31"),  # a form code can't check
+    ("/zones", "locator", "Hi", "getByTestId('hi').first()", "src/zones/Zones.tsx:31"),  # a form code can't check
     ("/zones", "locator", "Save", "this.page.getByTestId('save')", "src/zones/ZoneDialog.tsx:12"),
     ("/zones", "locator", "Speed", "getByLabel('Speed limit')", "src/zones/ZoneDialog.tsx:20"),
 ]
@@ -323,7 +323,7 @@ class LocatorsMode(Base):
         self.assertIn("LOCATORS /zones: 2 of 5 mapped locators confirmed on build 1.43.0", out)
         self.assertIn("NOT CONFIRMED (3):\n", out)
         self.assertIn("- Save = this.page.getByTestId('save')  (src/zones/ZoneDialog.tsx:12)\n", out)
-        self.assertIn("- Hi = getByText('Hi')  (src/zones/Zones.tsx:31; a form the tool can't check)\n", out)
+        self.assertIn("- Hi = getByTestId('hi').first()  (src/zones/Zones.tsx:31; a form the tool can't check)\n", out)
         self.assertIn("CONFIRMED (2): Add zone; Msg", out)
         self.assertIn("no code-map locators for '/nope'", cli("locators", "/nope")[1])
 

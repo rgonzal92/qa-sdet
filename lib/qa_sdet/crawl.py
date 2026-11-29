@@ -28,11 +28,13 @@ SKIP_LINK_RE = core.SKIP_LINK_RE
 NONE_MATCHED = 5  # checkable locators of a route none of which matched: it may be a 'not found' page that answers 200
 SEVERAL = "[several] "  # starts the saved name of a locator more than one element matches: narrow it before acting
 
-# ---------- locators: the four documented forms (references/code-map.md) become DOM checks ----------
+# ---------- locators: the documented forms (references/code-map.md), and the ones tests commonly write, as DOM checks ----------
 _STR = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*\""""
-_CALL_RE = re.compile(
-    rf"(?:[A-Za-z_$][\w$]*\.)*(getByTestId|getByRole|getByLabel)\(\s*({_STR})\s*(?:,\s*\{{(.*)\}}\s*)?\)", re.S
-)
+_BY = "getByTestId|getByRole|getByLabel|getByText|getByTitle|getByPlaceholder|getByAltText|locator"
+_CALL_RE = re.compile(rf"(?:[A-Za-z_$][\w$]*\.)*({_BY})\(\s*({_STR})\s*(?:,\s*\{{(.*)\}}\s*)?\)", re.S)
+# a test id by a pattern: getByTestId(/^row-\d+$/i)
+_TESTID_RE = re.compile(r"(?:[A-Za-z_$][\w$]*\.)*getByTestId\(\s*/((?:[^/\\\n]|\\.)+)/([dgimsuy]*)\s*\)")
+_ATTR = {"getByTitle": "title", "getByPlaceholder": "placeholder", "getByAltText": "alt"}
 _OPT_RE = re.compile(rf"\s*(name|exact)\s*:\s*({_STR}|true|false)\s*,?\s*", re.S)
 
 
@@ -62,8 +64,13 @@ def _options(body):
 
 def parse_locator(text):
     """The DOM-check spec of a code-map locator, or None when it can't be checked here (reported as unchecked, never
-    as missing): ["testid", id] | ["role", role, name or None, exact] | ["label", text, exact] | ["css", selector]."""
+    as missing): ["testid", id] | ["testidre", pattern, flags] | ["role", role, name or None, exact] |
+    ["label", text, exact] | ["text", text, exact] | ["attr", title|placeholder|alt, text, exact] | ["css", selector]
+    (bare, or in `locator('…')`)."""
     t = str(text or "").strip()
+    by_pattern = _TESTID_RE.fullmatch(t)
+    if by_pattern:
+        return ["testidre", by_pattern.group(1), by_pattern.group(2)]
     m = _CALL_RE.fullmatch(t)
     if m:
         kind, arg, opts = m.group(1), _js_str(m.group(2)), _options(m.group(3))
@@ -74,8 +81,12 @@ def parse_locator(text):
         ):
             return None
         exact = opts.get("exact") == "true"
-        if kind == "getByTestId":
-            return ["testid", arg] if not opts else None
+        if kind in ("getByTestId", "locator"):
+            return [("testid" if kind == "getByTestId" else "css"), arg] if not opts else None
+        if kind == "getByText":
+            return ["text", arg, exact] if "name" not in opts else None
+        if kind in _ATTR:
+            return ["attr", _ATTR[kind], arg, exact] if "name" not in opts else None
         if kind == "getByLabel":
             return ["label", arg, exact] if "name" not in opts else None
         name = _js_str(opts["name"]) if "name" in opts else None
@@ -91,7 +102,9 @@ def parse_locator(text):
 # does (not under aria-hidden, not display:none or visibility:hidden; an option goes by its select: it has no box of
 # its own while the list is closed); test ids, labels and CSS match by presence, as their Playwright forms do.
 # Every match is counted: a locator more than one element answers to (a control each row repeats, an id two components
-# share) is reported in `many`. A label and an aria-label on one control are one match.
+# share) is reported in `many`. A label and an aria-label on one control are one match. A text matches the innermost
+# elements that hold it, as getByText does; a title, a placeholder and an alt text by their attribute; a test id by a
+# pattern against every id on the page.
 # Polls up to ~4 s until every locator is found or the count stops moving.
 CHECK_BODY = r"""const spec = __SPEC__;
 const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -115,7 +128,16 @@ const check = () => {
   const ids = new Map();
   for (const el of d.querySelectorAll('[data-testid], [data-test], [data-cy]'))
     for (const v of new Set(['data-testid', 'data-test', 'data-cy'].map(a => el.getAttribute(a)))) ids.set(v, (ids.get(v) || 0) + 1);
+  const inner = (el, has, hit) => { if (!has(el.textContent)) return 0;
+    const n = [...el.children].filter(c => !/^(SCRIPT|STYLE|NOSCRIPT)$/.test(c.tagName)).reduce((k, c) => k + inner(c, has, hit), 0);
+    return n || (hit(el.textContent) ? 1 : 0); };
+  const byText = (want, exact) => d.body ? inner(d.body, t => exact ? norm(t).includes(norm(want)) : match(t, want, false), t => match(t, want, exact)) : 0;
+  const byPattern = (src, flags) => { const re = new RegExp(src, flags.replace(/[gy]/g, ''));
+    return [...ids].reduce((n, [id, k]) => n + (id != null && re.test(id) ? k : 0), 0); };
   const count = s => s[0] === 'testid' ? (ids.get(s[1]) || 0)
+    : s[0] === 'testidre' ? byPattern(s[1], s[2])
+    : s[0] === 'text' ? byText(s[1], s[2])
+    : s[0] === 'attr' ? [...d.querySelectorAll('[' + s[1] + ']')].filter(el => match(el.getAttribute(s[1]), s[2], s[3])).length
     : s[0] === 'label' ? new Set([...[...d.querySelectorAll('label')].filter(l => match(l.textContent, s[1], s[2])).map(l => l.control || l),
       ...[...d.querySelectorAll('[aria-label]')].filter(el => match(el.getAttribute('aria-label'), s[1], s[2]))]).size
     : s[0] === 'role' ? [...d.querySelectorAll('[role~="' + s[1] + '"]' + (IMPLICIT[s[1]] ? ', ' + IMPLICIT[s[1]] : ''))]
@@ -336,7 +358,12 @@ def _saved(locs, specs, found, where, several):
     return [
         {
             "name": (SEVERAL if i in several else "") + locs[i][0],
-            "locator": core.in_frame(locs[i][1], where[i], specs[i][0] == "css") if i in where else locs[i][1],
+            # CSS alone goes into locator('…'); a locator that is a call already keeps it
+            "locator": core.in_frame(
+                locs[i][1], where[i], specs[i][0] == "css" and not _CALL_RE.fullmatch(locs[i][1].strip())
+            )
+            if i in where
+            else locs[i][1],
         }
         for i in sorted(found)
     ]

@@ -1,11 +1,11 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Shift notes</title>
 <style>[role=dialog]{border:1px solid #444;padding:8px;margin:8px}</style></head>
 <body><h1>Shift notes</h1>
-<button id="add">Add note</button>
+<button id="add" title="Add a shift note">Add note</button>
 <table><thead><tr><th>Note</th><th>Priority</th><th></th></tr></thead><tbody id="rows"></tbody></table>
 <p id="toast" role="status"></p>
 <div id="edit" role="dialog" aria-label="Note" hidden>
- <label>Name <input id="name"></label>
+ <label>Name <input id="name" placeholder="Note name"></label>
  <label>Priority <select id="priority"><option>normal</option><option>high</option></select></label>
  <p id="err" role="alert"></p>
  <button id="save">Save</button> <button id="cancel">Cancel</button>
