@@ -259,7 +259,25 @@ class Curation(MemBase):
         for kept in ("Save=getByTestId('save')", "Speed is at most 130", "Is 130 inclusive?"):
             self.assertIn(kept, card)
         self.assertNotIn("Saves 131", memory.search(con, "saves"))  # the search index too
-        self.assertIn("removed: 0 bugs", qa_mem("forget", "findings")[1])  # again: nothing left, no error
+        again = qa_mem("forget", "findings")  # again: nothing left to remove, so no second copy either
+        self.assertEqual((again[0], again[1].strip()), (0, "nothing to forget: memory holds no finding"))
+        self.assertEqual(len(list(backup.parent.glob("*-backup-*.db"))), 1)
+
+    def test_a_second_forget_in_the_same_second_never_overwrites_the_first_copy(self):
+        """Found in an audit: the copy was named to the second and written over whatever had that name, so a second
+        run within a second replaced the only copy of the removed findings with the emptied DB."""
+        bug = {"route": "/form", "title": "Saves 131", "symptom": "saves 131", "severity": "HIGH"}
+        stamp = mock.Mock(wraps=memory.datetime)
+        stamp.now.return_value = memory.datetime(2026, 11, 29, 7, 0, 0, tzinfo=memory.timezone.utc)
+        with mock.patch.object(memory, "datetime", stamp):
+            ingest.ingest(self.con, {**run(), "bugs": [bug]})
+            first = Path(re.search(r"backup: (\S+)", qa_mem("forget", "findings")[1]).group(1))
+            ingest.ingest(self.con, {**run(), "bugs": [{**bug, "title": "Other", "symptom": "other thing"}]})
+            second = Path(re.search(r"backup: (\S+)", qa_mem("forget", "findings")[1]).group(1))
+        self.assertNotEqual(first, second)
+        titles = lambda f: [r[0] for r in sqlite3.connect(f).execute("SELECT title FROM bugs")]
+        self.assertEqual((titles(first), titles(second)), (["Saves 131"], ["Other"]))
+        self.assertEqual(oct(first.stat().st_mode & 0o777), "0o600")
 
     def test_forget_page_also_drops_its_states_transitions_signals_and_questions(self):
         ts = core.now()

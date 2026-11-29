@@ -128,6 +128,9 @@ def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.opts(args, flags=("--force",))
     if o["_"] == ["findings"] and not o.get("--force"):
         backup, removed = memory.forget_findings(con)
+        if backup is None:
+            print("nothing to forget: memory holds no finding")
+            return 0
         print(f"backup: {backup}")
         print("removed: " + ", ".join(f"{n} {what}" for what, n in removed.items()))
         print("kept: locators, facts, questions and decisions, pages, states, routes and the code map")

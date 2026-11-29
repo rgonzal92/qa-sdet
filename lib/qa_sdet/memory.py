@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
 import sqlite3
+from datetime import datetime, timezone
 
 from . import cards, codemap, core, scrub
 
@@ -403,19 +405,25 @@ def forget_findings(con):
     """`qa-mem forget findings`: start every page over. Removes what runs found and tried (bugs in every status with
     their sightings, coverage, the signal baseline, blind spots, the run history) and keeps what they learned of the
     app (locators, facts, questions and decisions, pages, states, routes, the code map). The memory DB is copied to
-    <name>-backup-<UTC time>.db beside it first. Returns (the copy's path, {what: rows removed})."""
-    import os
-    from datetime import datetime, timezone
-
+    <name>-backup-<UTC time>.db beside it first, never over a file that is there. Returns (the copy's path, {what:
+    rows removed}), or (None, {}) when memory holds no finding: then nothing is copied either."""
+    if not any(con.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() for table, _ in FINDINGS):
+        return None, {}
     src = core.db_path()
-    backup = src.with_name(f"{src.stem}-backup-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.db")
+    stem, n = f"{src.stem}-backup-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}", 1
+    while True:  # a name of its own: a second run within the second wrote the emptied DB over the only copy
+        backup = src.with_name(f"{stem}{'' if n == 1 else f'-{n}'}.db")
+        try:
+            os.close(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            break
+        except FileExistsError:
+            n += 1
     con.commit()
     copy = sqlite3.connect(backup)
     try:
         con.backup(copy)  # the whole DB as it stands, WAL included
     finally:
         copy.close()
-    os.chmod(backup, 0o600)
     removed = {}
     with con:
         for table, said in FINDINGS:
