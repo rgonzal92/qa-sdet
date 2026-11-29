@@ -25,7 +25,7 @@ playwright-cli -s=qa --raw eval "(async () => { const el = document.querySelecto
     out[v] = status() + (status() === before ? ' (unchanged: the earlier value\'s text, or none)' : ''); }
   return JSON.stringify(out); })()"
 ```
-**A page inside a frame** (an app shell): every eval in this file reads the top document, so give it a frame ref (from `find`) as its target and wrap the script: `--raw eval "el => (<the script>)" <ref>`.
+**A page inside a frame** (an app shell): every eval in this file reads the top document, so give it the ref of an element inside the frame (`f1e…`, from `find`; the `iframe` element's own ref is the shell's) as its target and wrap the script: `--raw eval "el => (<the script>)" <ref>`. It then runs in the frame, where `document` is the frame's.
 
 A value the browser blocks (`min`, `max`, `maxlength`, `required`) is reported as blocked, not as the previous value's result; one that never changes the status text shows as unchanged: repeat it with real `fill` / `click`.
 
@@ -167,7 +167,15 @@ playwright-cli -s=qa click "<locator>"; playwright-cli -s=qa --raw eval "(async 
 It returns the text as soon as there is one. `timeout` is a result to judge by your oracle, not a reason to wait again. In a frame: the `el => (<the script>)` wrap, with the frame's ref.
 
 ## A control that moved
-A toolbar control the card names that `find` doesn't show: before calling it missing, open the toolbar's overflow menu (`More`, `…`) and look there; toolbars move controls in and out with the window's width and with counts. Keep the card's locator (role and name); a snapshot ref is never saved. Dialogs stack: act in the top one by naming it, `getByRole('dialog', { name: 'Delete note' }).getByRole('button', { name: 'Delete' })` (a bare `Delete` matches every row's button too), and close them one at a time: Escape must close only the top layer and leave the form under it as it was.
+A toolbar control the card names that `find` doesn't show: before calling it missing, open the toolbar's overflow menu (`More`, `…`) and look there; toolbars move controls in and out with the window's width and with counts. Keep the card's locator (role and name); a snapshot ref is never saved. Dialogs stack: act in the top one by naming it, `getByRole('dialog', { name: 'Delete note' }).getByRole('button', { name: 'Delete' })` (a bare `Delete` matches every row's button too), and close them one at a time: Escape must close only the top layer and leave the form under it as it was. A menu or popover Escape leaves open: click its own trigger again, and if it stays, an element that does nothing (the page's heading); never a place on screen (`mousedown`).
+
+## A grid that draws only the rows in view
+A grid for long lists keeps a row's element and moves it as you scroll: the rows in the page's markup are in the order the grid made them, not the order shown, and only the ones in view exist. Before judging a sort or an order, read the rows by their place on screen:
+```
+playwright-cli -s=qa --raw eval "JSON.stringify([...document.querySelectorAll('<css of a row>')].map(r => [r.getBoundingClientRect().top, r.textContent.trim().slice(0, 60)]).sort((a, b) => a[0] - b[0]).map(x => x[1]))"
+```
+- An order that is wrong only in the markup is no bug. To judge more rows than the view holds, scroll the grid and read again; the count the grid states (`1-20 of 65`) says how many there are.
+- A cell is found by its column, never by its place in the row: columns move, hide and are drawn out of order too. Use the attribute the grid gives a cell for its column (`[col-id="speed"]`, `[data-field="speed"]`), and save its locator that way, never with `nth`.
 
 ## Server-boundary probes (no secrets read)
 A limit the page enforces is not proof the server does: `max`, `required`, a `<select>` list and a disabled button stop a value before it is sent. Test the server in this order; `curl` carries no sign-in and the guard denies a write sent with `eval`.

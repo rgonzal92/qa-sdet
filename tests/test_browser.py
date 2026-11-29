@@ -114,6 +114,16 @@ class PlaywrightCli(BrowserBase):
         self.open("/console/schedules")
         self.assertEqual(self.js("el => document.title + ' ' + location.pathname", FRAME.format(0)),
                          "Schedules /modules/schedules.html")  # fmt: skip
+        self.pw("snapshot")
+        saved = sorted((self.proj / ".playwright-cli").glob("page-*.yml"), key=lambda f: f.stat().st_mtime)[-1]
+        inside = re.search(r"\[ref=(f\d+e\d+)\]", saved.read_text())  # any element of the frame: the script runs in it
+        self.assertTrue(inside, saved.read_text()[:1500])
+        self.assertEqual(self.js("el => document.title", inside.group(1)), "Schedules")
+        frame = re.search(
+            r"- iframe[^\n]*\[ref=(e\d+)\]", saved.read_text()
+        )  # the iframe itself is the shell's element
+        self.assertTrue(frame, saved.read_text()[:1500])
+        self.assertEqual(self.js("el => document.title", frame.group(1)), "Console")
 
     def test_a_hash_route_is_a_navigation(self):
         self.open("/spa.html#/list")
@@ -477,6 +487,18 @@ class Recipes(BrowserBase):
             session.unwrap_raw(self.recipe("Settled, not just loaded", **{"css of the count": "#range"})),
             "Showing 1-20 of 65",
         )
+
+    def test_rows_are_read_in_the_order_shown_not_the_order_made(self):
+        """Found live: a sort was reported as broken from the order of a grid's row elements. A grid that draws only
+        the rows in view moves them around: their place on screen is the order the user sees."""
+        self.open("/grid.html")
+        rows = "[['C', 44], ['A', 0], ['B', 22]].map(([t, y]) => `<p class=vrow style='position:absolute;top:${y}px'>${t}</p>`)"
+        self.js(
+            f"document.body.insertAdjacentHTML('beforeend', `<div style='position:relative'>${{{rows}.join('')}}</div>`)"
+        )
+        self.assertEqual(self.js("[...document.querySelectorAll('.vrow')].map(r => r.textContent).join('')"), "CAB")
+        shown = self.recipe("A grid that draws only the rows in view", **{"css of a row": ".vrow"})
+        self.assertEqual(json.loads(session.unwrap_raw(shown)), ["A", "B", "C"])
 
     def test_the_wait_recipe_returns_what_appeared(self):
         self.open("/form.html")
