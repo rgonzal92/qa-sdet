@@ -313,15 +313,16 @@ MODULE_RE = re.compile(r"module\s*(.*?)\s*at\s+(\S+)")
 
 def _area_swaps(bound):
     """{module area: shell area} as segment tuples, from the menu's bindings: an item's module path and shell path that
-    share their end (/admin/x-admin/zones and /admin/x/zones) show the area the shell serves the module's routes under.
-    An area two items swap differently names no rule."""
+    share their end (/admin/x-admin/zones and /admin/x/zones) show the area the shell serves the module's routes under,
+    and an item bound at an area root (/admin/x to /admin/x-admin, found live) is that area itself. An area two items
+    swap differently names no rule."""
     seen: dict[tuple, set] = {}
     for shell, (_, module) in bound.items():
         s, m = shell.strip("/").split("/"), module.strip("/").split("/")
         k = 0
         while k < min(len(s), len(m)) and s[-1 - k] == m[-1 - k]:
             k += 1
-        if k and m[: len(m) - k] and s[: len(s) - k] != m[: len(m) - k]:
+        if m[: len(m) - k] and s[: len(s) - k] != m[: len(m) - k]:
             seen.setdefault(tuple(m[: len(m) - k]), set()).add(tuple(s[: len(s) - k]))
     return {area: next(iter(shells)) for area, shells in seen.items() if len(shells) == 1}
 
@@ -344,8 +345,8 @@ def module_bindings(con):
         return out
     mounted = {m for _, m in out.values()}
     for (page,) in con.execute(
-        "SELECT DISTINCT page FROM codemap WHERE kind='route' AND area='frontend' AND page != '*' ORDER BY page"
-    ):
+        "SELECT DISTINCT page FROM codemap WHERE area='frontend' AND page != '*' ORDER BY page"
+    ):  # a page with locator rows and no route row of its own too (found live)
         parts = page.strip("/").split("/")
         area = max((a for a in swaps if tuple(parts[: len(a)]) == a), key=len, default=None)
         if area and page not in out and page not in mounted:

@@ -264,6 +264,30 @@ class LocatorsMode(Base):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["target"], f"{BASE}/admin/x/zones/import")
 
+    def test_a_menu_item_at_an_area_root_gives_the_swap_to_the_pages_under_it(self):
+        """Found live: the menu binds only area roots (/admin/x -> /admin/x-admin), which share no end, and the pages
+        under them have locator rows but no route row: none got a shell path, and the crawl opened them as they are
+        (a 'Page not found' page)."""
+        from qa_sdet import codemap, crawl
+
+        rows = [
+            ("/admin/x", "route", "Admin", "module ax at /admin/x-admin"),
+            ("/admin/x-admin/reports", "locator", "Run", "getByTestId('run')"),  # no route row of its own
+            ("/modules/a.html", "locator", "A", "getByTestId('a')"),  # a page no binding's area holds
+        ]
+        con = core.connect()
+        with con:
+            con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [(*r, "src/r.tsx:1", "/repo", "frontend", "t", "src/r.tsx") for r in rows],
+            )
+        self.assertEqual(codemap.shell_alias(con, "/admin/x-admin/reports"), ["/admin/x/reports"])
+        self.assertEqual(codemap.shell_alias(con, "/admin/x-admin"), ["/admin/x"])  # the binding itself
+        self.assertEqual(codemap.shell_alias(con, "/modules/a.html"), [])
+        given = crawl._crawl_plan(con, ("/admin/x-admin/reports",), BASE)[0]
+        self.assertEqual([(p[0], p[3]) for p in given], [("/admin/x/reports", {0})])  # its frame confirms it
+        con.close()
+
     def test_locators_lists_what_is_confirmed_and_what_is_not(self):
         code, out, _ = cli("locators", "/zones")
         self.assertEqual(code, 0)
