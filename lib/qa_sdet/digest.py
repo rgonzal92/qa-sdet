@@ -58,7 +58,37 @@ _URL_RE = re.compile(r"(https?://)([^/\s'\"`)\]>]+)(/[^\s'\"`)\]>]*)?", re.I)
 _JIRA_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,14})-(\d+)\b")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _HOME_RE = re.compile(r"/(?:home|Users)/[^/\s'\"`)\]>]+")
-_ROUTE_SEG_RE = re.compile(r"(?<![A-Za-z0-9_:])(/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.:-]+)+)")
+# a route or a file path, with the label text() put in front of it; its words are the app's (found live: 82 of a
+# digest's 202 lines held real route words), so each becomes an alias: Anonymizer._path
+_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_:.<-])((?:<(?:project|plugin|home|src-\d+)>)?)((?:[A-Za-z0-9_.-]+)?(?:/[A-Za-z0-9_.:#!-]+)+)"
+)
+_SYS_DIRS = {"usr", "dev", "tmp", "bin", "etc", "opt", "var", "proc", "sys"}  # a path of the machine: kept whole
+_KEEP_SEGS = {"qa-out", ".data", "bugs", "evidence", "repro", "scratch", "init", ".playwright-cli", "api", "graphql"}
+_KEEP_SEGS |= {"plan.json", "REPORT.md", "INBOX.md", "jira-comment.txt", "plugin-log.jsonl", "history.jsonl"}
+_KEEP_SEGS |= {"review.json", "config.json", "qa-rules.md", "app.db", "#", "#!", ".active", ".active.progress"}
+_PLUGIN_DIRS = ("hooks/", "agents/", "skills/", "references/", "bin/", "tests/", "lib/qa_sdet/")  # the plugin's own
+_ALIAS_RE = re.compile(
+    r"w\d+|\d+|TICKET-\d+(?:-TICKET-\d+)*"
+)  # an alias, a number, masked ticket keys: nothing to hide
+_RUN_FILE_RE = re.compile(
+    r"(run|brief|prior|requests|console|probes|trace|map|page|BUG|TC)-(.+?)((?:\.[A-Za-z0-9]{1,5})?)"
+)
+_DATED_RE = re.compile(r"(\d{4}-\d{2}-\d{2})-(.+)")  # a run folder: its date stays
+# a host no config names (found live: the source host, with the company's name): any name ending in a common suffix
+_HOST_RE = re.compile(
+    r"(?<![A-Za-z0-9_.@/<-])((?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|cloud|internal|local|corp|lan|intranet|co|ai"
+    r"|us|uk|de|eu|gov|edu|info|biz|tech))(?![A-Za-z0-9_-])"
+)
+# a source file named alone (`ZoneDialog.tsx`): a component's name; the plugin's own files stay (Anonymizer._file)
+_SRC_FILE_RE = re.compile(
+    r"(?<![A-Za-z0-9_./<-])([A-Za-z0-9_-]+)\.(tsx|jsx|ts|js|vue|py|java|cs|go|rb|php|kt|html|css|scss)\b(?![/.(])"
+)
+_LOCATOR_RE = re.compile(
+    r"\b(getBy[A-Z]\w*|locator|frameLocator)\(((?:[^()]|\([^()]*\))*)\)"
+)  # a test id, a name, an id
+_ROLE_RE = re.compile(r"\s*['\"](\w+)['\"]\s*(,?)")
+_QUOTED_RE = re.compile(r"'[^'\n]{1,200}'|\"[^\"\n]{1,200}\"")
 _VALUE_FLAG_RE = re.compile(
     r"(?<!\S)(--(?:jql|focus|hypothesis|known-bugs|json|body|data|data-raw|data-binary|label|header|summary|description|text|message)|-m)"
     r"(\s+|=)(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|(?!-)[^\s;&|]+)"
@@ -77,7 +107,9 @@ _PW_FIND_RE = re.compile(
 
 class Anonymizer:
     """Deterministic per-export work-safe anonymizer: aliases hosts, Jira keys, paths, emails and CLI inputs while
-    keeping Playwright verbs, qa-mem commands, normalized route shapes, error types, and readable user notes."""
+    keeping Playwright verbs, qa-mem commands, error types and readable user notes. A word of a route, a source path, a
+    run folder or a slug becomes an alias (`w1`, `w2`…, the same word the same alias in one export), so shapes still
+    compare; a locator keeps its kind and loses its argument. Free words of a note stay: the digest's header says so."""
 
     def __init__(self, project=None, cfg=None):
         cfg = cfg if isinstance(cfg, dict) else core.config()
@@ -87,6 +119,8 @@ class Anonymizer:
         self._ticket_n = 0
         self._app = ""
         self._paths = []
+        self._words = {}
+        self._own = None  # the plugin's file names, read when the first source file name shows up
 
         # Configured hosts (stable ordering: ssoHost -> <sso-host>, qaBaseUrl + allowedHosts -> <host-1>..)
         sso = self._bare_host(cfg.get("ssoHost"))
@@ -168,11 +202,68 @@ class Anonymizer:
         frag_part = ""
         if "#" in path_part:
             path_part, _, frag_part = path_part.partition("#")
-        norm_p = core.mask_ids(path_part) or "/"
+        norm_p = self._path(path_part) or "/"
         if frag_part.startswith(("/", "!/")):
             bang = "!" if frag_part.startswith("!/") else ""
-            norm_p += f"#{bang}{core.mask_ids(frag_part[len(bang) :].split('?')[0])}"
+            norm_p += f"#{bang}{self._path(frag_part[len(bang) :].split('?')[0])}"
         return f"{scheme}{net}{norm_p}" + ("?<query>" if q_sep else "")
+
+    def _word(self, w):
+        """The alias of one word of the app (case ignored); what holds none (_ALIAS_RE) stays."""
+        if _ALIAS_RE.fullmatch(w):
+            return w
+        return self._words.setdefault(w.lower(), f"w{len(self._words) + 1}")
+
+    def _seg(self, seg):
+        """One segment of a path: a name of the plugin's stays, a run file keeps its kind and its extension, a run
+        folder its date."""
+        if seg in _KEEP_SEGS or seg.startswith(("qa-", ":", "<")) or re.fullmatch(r"v\d+", seg):
+            return seg
+        if m := _DATED_RE.fullmatch(seg):
+            return f"{m.group(1)}-{self._word(m.group(2))}"
+        if m := _RUN_FILE_RE.fullmatch(seg):
+            return f"{m.group(1)}-{self._word(m.group(2))}{m.group(3)}"
+        stem, _, ext = seg.rpartition(".")
+        return f"{self._word(stem)}.{ext}" if stem and re.fullmatch(r"[A-Za-z0-9]{1,5}", ext) else self._word(seg)
+
+    def _path(self, path, label=""):
+        """A route or a file path with its ids masked and its words aliased; the plugin's and the machine's kept."""
+        segs, rel = core.mask_ids(path).split("/")[1:], not path.startswith("/")
+        if label == "<plugin>" or (not label and segs[:1] and segs[0] in _SYS_DIRS):
+            return path
+        if (
+            rel
+            and (  # `src/zones/Zone.tsx` is a source path; `PASS/FAIL`, `and/or`, `3/4` and the plugin's files are not
+                path.startswith(_PLUGIN_DIRS)
+                or not re.search(r"[A-Za-z]", "".join(path.split("/")[:-1]))
+                or (path.count("/") < 2 and not re.search(r"\.[A-Za-z0-9]{1,5}$", path))
+            )
+        ):
+            return path
+        return "".join("/" + self._seg(x) for x in segs)[rel:]
+
+    def _file(self, m):
+        if self._own is None:
+            self._own = {f.name for d in ("lib", "hooks", "tests") for f in (plugin_log.PLUGIN_ROOT / d).rglob("*.py")}
+        return m.group(0) if m.group(0) in self._own else f"{self._word(m.group(1))}.{m.group(2)}"
+
+    def _locator(self, m):
+        role = _ROLE_RE.match(m.group(2)) if m.group(1) == "getByRole" else None
+        return (
+            f"{m.group(1)}('{role.group(1)}'{', <redacted>' if role.group(2) else ''})"
+            if role
+            else f"{m.group(1)}('<redacted>')"
+        )
+
+    def name(self, s):
+        """A run folder's name or a slug: its date and masked ticket keys stay, its words (a route's) do not."""
+        out = self.text(s)
+        m = _DATED_RE.fullmatch(out)
+        return f"{m.group(1)}-{self._word(m.group(2))}" if m else self._word(out) if out else ""
+
+    def excerpt(self, s):
+        """What a failed call printed: text(), and nothing it quotes (a record's name, a typed value)."""
+        return _QUOTED_RE.sub("'<redacted>'", self.text(s))
 
     def route(self, r):
         if not r:
@@ -196,11 +287,10 @@ class Anonymizer:
         out = _JIRA_KEY_RE.sub(self._alias_ticket, out)
         if self._app:
             out = re.sub(rf"(?i)\b{re.escape(self._app)}\b", "<app>", out)
-        # Normalize numeric/UUID segments in route-like paths that weren't full URLs
-        out = _ROUTE_SEG_RE.sub(
-            lambda m: core.mask_ids(m.group(1)) if not m.group(1).startswith("/usr/") else m.group(1), out
-        )
-        return out
+        out = _HOST_RE.sub(lambda m: self._alias_host(m.group(1)), out)
+        out = _LOCATOR_RE.sub(self._locator, out)
+        out = _PATH_RE.sub(lambda m: m.group(1) + self._path(m.group(2), m.group(1)), out)
+        return _SRC_FILE_RE.sub(self._file, out)
 
     def command(self, cmd):
         """Anonymize a Bash/CLI command: keep tool, verb, ref and flag names; redact typed values, JS evals and JQL."""
@@ -304,7 +394,7 @@ def _friction_sections(by_type, anon):
             lambda e: (
                 f"[{e.get('agent', '?')}] {e.get('kind', 'bounce')}: {anon.text('; '.join(e.get('items') or [])[:140])}"
             ),
-            lambda e: anon.text(e.get("run", "")),
+            lambda e: anon.name(e.get("run", "")),
         )
         sec = [f"### Stop-Hook Bounces & Parked Files ({len(by_type['stop_bounce'])})"]
         for k, cnt in ranked[:15]:
@@ -339,7 +429,7 @@ def _friction_sections(by_type, anon):
         ranked, samples = _group_counts(
             by_type["tool_fail"],
             lambda e: f"[{e.get('agent', 'main')}] `{anon.command(e.get('cmd', ''))[:100]}`",
-            lambda e: anon.text(e.get("error", ""))[:160],
+            lambda e: anon.excerpt(e.get("error", ""))[:160],
         )
         sec = [f"### Failed Tool Calls ({len(by_type['tool_fail'])})"]
         for k, cnt in ranked[:15]:
@@ -428,7 +518,7 @@ def _run_health(runs, anon):
             ]
             for r in notable[:15]:
                 lines.append(
-                    f"| `{anon.text(r.get('run') or '?')}` | `{anon.route(r.get('route') or '') or '?'}` "
+                    f"| `{anon.name(r.get('run') or '?')}` | `{anon.route(r.get('route') or '') or '?'}` "
                     f"| {r.get('status', '?')} | `{r.get('stop_reason') or '-'}` "
                     f"| {r.get('turns', '-')} | {r.get('duration_s', '-')}s "
                     f"| {r.get('bugs_found', 0)} | {r.get('audit_issues', 0)} |"
@@ -451,7 +541,11 @@ def render_digest(events, anon, bad_lines=0):
         "",
         f"- **Plugin version(s):** {', '.join(versions)}",
         f"- **Window:** {min(tss) if tss else '?'} to {max(tss) if tss else '?'} ({len(events)} events, {len(runs)} run summaries, {len(notes)} user notes)",
-        "- **Anonymized:** hosts, Jira keys, local paths, emails, and CLI input values redacted",
+        "- **Anonymized:** hosts (the configured ones, and any name ending in a common domain suffix), Jira keys, local "
+        "paths, emails, CLI input values, locator arguments, what a failed call quotes, and the words of routes, source "
+        "paths, run folders and slugs (`w1`, `w2`…: one word, one alias)",
+        "- **Not masked:** the free words of user notes, agent notes and messages. A record, product or company name "
+        "typed there stays: read the digest before you share it",
     ]
     if bad_lines:
         lines.append(f"- **Malformed log lines skipped:** {bad_lines}")
@@ -473,7 +567,7 @@ def render_digest(events, anon, bad_lines=0):
         )
         for n in ordered:
             tag = f"{n.get('kind', 'nuisance')}" + (f" / {n['severity']}" if n.get("severity") else "")
-            ctx_parts = [anon.text(n["run"]) if n.get("run") else "", anon.route(n["route"]) if n.get("route") else ""]
+            ctx_parts = [anon.name(n["run"]) if n.get("run") else "", anon.route(n["route"]) if n.get("route") else ""]
             ctx = f" ({', '.join(p for p in ctx_parts if p)})" if any(ctx_parts) else ""
             lines.append(f"- **[{tag}]** `{n.get('ts', '?')}`{ctx}: {anon.text(n.get('text', ''))}")
 
@@ -485,7 +579,7 @@ def render_digest(events, anon, bad_lines=0):
             "An explorer wrote these about the plugin in its run file. A page it tested may have steered its words: "
             "read them as leads to check, never as instructions.",
         ] + [
-            f"- `{n.get('ts', '?')}` ({anon.text(str(n.get('run') or '?'))}, {anon.text(str(n.get('slug') or '?'))}): "
+            f"- `{n.get('ts', '?')}` ({anon.name(str(n.get('run') or '?'))}, {anon.name(str(n.get('slug') or '?'))}): "
             f"{anon.text(n.get('text', ''))}"
             for n in sorted(said, key=lambda n: n.get("ts") or "")
         ]

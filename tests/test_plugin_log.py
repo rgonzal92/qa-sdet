@@ -3,6 +3,7 @@ clear."""
 
 import json
 import os
+import re
 import sys
 import unittest
 
@@ -170,6 +171,9 @@ class PluginLogAnonymizerAndExport(Base):
             "4521",
             "550e8400-e29b-41d4-a716-446655440000",
             "owner=alice",
+            "incidents",
+            "/items",
+            "App.tsx",
         ):
             self.assertNotIn(leak, txt, f"leaked {leak!r} in: {txt}")
         for keep in (
@@ -186,8 +190,9 @@ class PluginLogAnonymizerAndExport(Base):
             "UTF-8",
             "SHA-256",
             "<project>/qa-out/2026-11-25-TICKET-1",
-            "<src-1>/src/App.tsx",
-            "/incidents/:id",
+            "<src-1>/w",
+            ".tsx",
+            "/:id",
             "<email>",
             "localhost:8765",
         ):
@@ -211,6 +216,52 @@ class PluginLogAnonymizerAndExport(Base):
             "--api-writes",
         ):
             self.assertIn(keep, cmd, f"missing {keep!r} in cmd: {cmd}")
+
+    def test_the_digest_keeps_no_word_of_the_app_its_routes_its_source_or_its_locators(self):
+        """Found live: of a digest's 202 lines, 82 held real route words, 7 test ids or component names, 2 record names,
+        1 the source host with the company's name and a repository path, 1 a source path. Routes were kept by design,
+        and only the configured hosts were masked. One word gets one alias in an export, so shapes still compare."""
+        self.config(qaBaseUrl="https://qa.acme-corp.internal", sourcePaths=["/home/alice/work/traffic-ui"])
+        anon = digest.Anonymizer(self.proj, core.config())
+        txt = anon.text(
+            "the card for /zones/4521/schedule and /zones/9/history lists /incidents twice; "
+            "git clone git.acme-corp.com/traffic/ui.git failed, see gitlab.acme.io and "
+            "/home/alice/work/traffic-ui/src/zones/ZoneDialog.tsx; "
+            f"{self.proj}/qa-out/2026-11-28-zones/.data/run-zones-locators.json has "
+            """locator('#zone-frame').contentFrame().getByTestId('zone-save-button') and """
+            "getByRole('button', { name: 'Delete Zone 7' }) not getByText(\"Main Street\"); "
+            "/usr/bin/python3 /dev/null and qa-out/plan.json stay"
+        )
+        for leak in ("zones", "schedule", "history", "incidents", "acme", "traffic", "ZoneDialog", "zone-", "Zone 7"):
+            self.assertNotIn(leak, txt, f"leaked {leak!r} in: {txt}")
+        self.assertNotIn("Main Street", txt)
+        route = re.search(r"card for (/w\d+)/:id/(w\d+) and (/w\d+)/:id/(w\d+) lists (/w\d+) twice", txt)
+        self.assertTrue(route, txt)
+        self.assertEqual(route.group(1), route.group(3))  # the same word, the same alias
+        self.assertEqual(len({route.group(1)[1:], route.group(2), route.group(4), route.group(5)[1:]}), 4)
+        for keep in (
+            f"<project>/qa-out/2026-11-28-{route.group(1)[1:]}/.data/run-",
+            ".json",
+            "<src-1>/",
+            ".tsx",
+            "locator('<redacted>').contentFrame().getByTestId('<redacted>')",
+            "getByRole('button', <redacted>)",
+            "getByText('<redacted>')",
+            "/usr/bin/python3 /dev/null",
+            "qa-out/plan.json",
+        ):
+            self.assertIn(keep, txt, f"missing {keep!r} in: {txt}")
+        self.assertNotIn(
+            "ZoneDialog", anon.text("ZoneDialog.tsx throws; see guard_bash.py and src/zones/ZoneDialog.tsx")
+        )
+        self.assertIn("see guard_bash.py and ", anon.text("ZoneDialog.tsx throws; see guard_bash.py and x"))
+        self.assertEqual(anon.text("PASS/FAIL and/or 3/4 hooks/guard.py"), "PASS/FAIL and/or 3/4 hooks/guard.py")
+        self.assertEqual(anon.name("2026-11-28-zones"), f"2026-11-28-{route.group(1)[1:]}")
+        self.assertEqual(anon.name("2026-11-28-TRAF-12"), "2026-11-28-TICKET-1")
+        self.assertNotIn("zones", anon.name("zones-locators"))
+        self.assertEqual(anon.route("/zones/4521"), f"{route.group(1)}/:id")
+        got = anon.excerpt("Error: locator.click: Timeout 5000ms exceeded waiting for 'North Depot' row \"Zone 7\"")
+        self.assertEqual(got, "Error: locator.click: Timeout 5000ms exceeded waiting for '<redacted>' row '<redacted>'")
 
     def test_export_dedup_run_health_cursor_and_non_clobbering_files(self):
         pl = self._mod()
@@ -382,7 +433,8 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertIn("### Notices (3)", md)
         self.assertIn("`build_unreadable` (×2)", md)
         self.assertIn("`bug_dropped` (×1)", md)
-        self.assertIn("/form/:id", md)
+        self.assertRegex(md, r"/w\d+/:id")  # the route's shape, not its word
+        self.assertNotIn("/form", md)
         self.assertNotIn("qa.corp.example", md)
         self.assertIn(
             "- **Calls:** 80 in 2 runs: 60 approved (42s), 16 unapproved (89s), 4 denied; model 600s; "
