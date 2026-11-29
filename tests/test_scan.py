@@ -364,6 +364,54 @@ class Scan(CodeMapCase):
         git(other, "commit", "-qm", "one")
         self.assertNotIn("reused", self.scan(other, stamp="s3"))  # another repository with the same files: new
 
+    def big_page(self, repo):
+        """A checkout with a shell menu and one page of 160 mapped locators, half of them mapped later than the rest."""
+        shutil.copytree(FIX / "frontend" / "src", repo / "src")
+        (repo / "public").mkdir()
+        menu = {"nav": [{"key": "index.html", "title": "Home", "module": {"id": "m", "url": "/index.html"}}]}
+        (repo / "public/config.json").write_text(json.dumps(menu))
+        git(repo, "init", "-q")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "one")
+        git(repo, "tag", "v1")
+        self.scan(repo)
+        row = lambda i: {"page": "/index.html", "kind": "locator", "label": f"L{i}", "value": f"#l{i}"}
+        self.write_map("frontend", [{**row(i), "file": "src/components/IncidentsTable.jsx:6"} for i in range(160)])
+        self.ingest_all()
+        with self.con:  # an earlier qa-init mapped half of them
+            self.con.execute("UPDATE codemap SET ts='2026-01-01T00:00:00Z' WHERE kind='locator' AND label < 'L5'")
+        return lambda: dict(self.con.execute("SELECT repo, count(*) FROM codemap WHERE kind='locator' GROUP BY repo"))
+
+    def test_a_worktrees_rows_never_push_out_the_checkouts(self):
+        """Found live: a worktree scan and then codemap-forget of the worktree left the checkout 638 rows short. The
+        200-rows-a-page limit counted both folders' rows together, and the worktree's newer rows pushed out the
+        checkout's older ones. The limit is per page and folder."""
+        repo, tag = self.dir / "ui", self.dir / "ui-qa"
+        count = self.big_page(repo)
+        self.assertEqual(count(), {str(repo.resolve()): 160})
+        git(repo, "worktree", "add", "-q", str(tag), "v1")
+        self.assertTrue(self.scan(tag, stamp="s2")["reused"])
+        self.assertEqual(count(), {str(repo.resolve()): 160, str(tag.resolve()): 160})
+        self.assertEqual(codemap.codemap_forget(self.con, str(tag)), 161)  # its 160 locators and the menu's route
+        self.assertEqual(count(), {str(repo.resolve()): 160})
+
+    def test_a_worktree_scanned_once_before_is_still_a_twin(self):
+        """Found live: a worktree scanned by an older plugin held the shell menu's rows and empty file lists, so the
+        reuse took it for a mapped folder and listed all 915 files again. Only a file a mapper read makes a folder
+        mapped."""
+        from qa_sdet import scan
+
+        repo, tag = self.dir / "ui", self.dir / "ui-qa"
+        self.big_page(repo)
+        git(repo, "worktree", "add", "-q", str(tag), "v1")
+        with mock.patch.object(scan, "_reuse_twin"):  # as the plugin scanned it before the reuse existed
+            first = self.scan(tag, stamp="s2")
+        self.assertNotIn("reused", first)
+        self.assertGreater(first["total_files"], 3)
+        again = self.scan(tag, stamp="s3")
+        self.assertEqual(again["reused"], {str(tag.resolve()): str(repo.resolve())})
+        self.assertEqual(again["total_files"], 0)  # nothing differs from the checkout
+
     def test_incremental_rescan_reads_only_changed_files(self):
         repo = self.dir / "ui"
         shutil.copytree(FIX / "frontend" / "src", repo / "src")

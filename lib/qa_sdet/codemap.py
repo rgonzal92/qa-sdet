@@ -10,7 +10,7 @@ from . import core, scrub
 # ---------- code map: routes, locators, rules and endpoints read from the app's source ----------
 CODEMAP_AREAS = ("frontend", "backend", "tests")  # one qa-mapper agent per area
 CODEMAP_KINDS = ("route", "locator", "rule", "api")
-CODEMAP_PAGE_CAP = 200  # rows per page, route rows not counted; page '*' (the whole backend) is exempt
+CODEMAP_PAGE_CAP = 200  # rows per page and source folder, route rows not counted; page '*' (the backend) is exempt
 
 
 def route_pages_by_file(con, repo):
@@ -184,12 +184,15 @@ def apply_codemap(con, cm, scan, ts=None):
                     (page, label if kind == "route" else None),
                 )
         for page in pages:  # page '*' holds the whole backend: never capped; route rows are never evicted
-            # nor counted: a route added to a full page (a shell menu path) must not push out another file's locator
-            con.execute(
-                "DELETE FROM codemap WHERE page=? AND kind!='route' AND rowid NOT IN (SELECT rowid FROM codemap "
-                "WHERE page=? AND kind!='route' ORDER BY ts DESC, kind='api' DESC, rowid LIMIT ?)",
-                (page, page, CODEMAP_PAGE_CAP),
-            )
+            # nor counted: a route added to a full page (a shell menu path) must not push out another file's locator.
+            # Per source folder: a second checkout's rows (a worktree at the deployed tag) pushed out the first one's
+            # older rows when both counted as one (found live: 638 rows gone after the worktree was forgotten)
+            for path in repos:
+                con.execute(
+                    "DELETE FROM codemap WHERE page=? AND repo=? AND kind!='route' AND rowid NOT IN (SELECT rowid FROM "
+                    "codemap WHERE page=? AND repo=? AND kind!='route' ORDER BY ts DESC, kind='api' DESC, rowid LIMIT ?)",
+                    (page, path, page, path, CODEMAP_PAGE_CAP),
+                )
         for path, r in repos.items():
             files, gone = set(r.get("files") or []), set(r.get("deleted") or [])
             hashes = {} if r.get("full") else {k: v for k, v in file_hashes(con, area, path).items() if k not in gone}

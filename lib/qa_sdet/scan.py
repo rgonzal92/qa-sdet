@@ -510,10 +510,14 @@ def _reuse_twin(con, repos, summary):
     whose content differs (found live: a worktree 12 files away scanned as 915 new files, about 1.1M tokens).
     Notes {folder: the folder it reused} in the summary."""
     mapped = None
-    for repo, _head, _candidates, _routers in repos:
-        if con.execute("SELECT 1 FROM codemap WHERE repo=? LIMIT 1", (repo,)).fetchone() or any(
-            codemap.file_hashes(con, a, repo) for a in codemap.CODEMAP_AREAS
-        ):
+    for repo, _head, candidates, _routers in repos:
+        # mapped already: a mapper read one of its files. The shell menu's rows are written by every scan, so a
+        # folder scanned once and never mapped holds only those (found live: it was taken for mapped, 915 files again)
+        menus = {rel for rel, (area, _, _) in candidates.items() if area == "shell"}
+        read = {src for (src,) in con.execute("SELECT DISTINCT src FROM codemap WHERE repo=?", (repo,))}
+        for a in codemap.CODEMAP_AREAS:
+            read |= set(codemap.file_hashes(con, a, repo))
+        if read - menus:
             continue
         place = _git_place(repo)
         if place is None:
