@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sqlite3
 import time
 import unittest
@@ -226,6 +227,39 @@ class Curation(MemBase):
         self.assertIsNone(self.con.execute("SELECT 1 FROM pages WHERE route='/form'").fetchone())
         self.assertEqual(self.con.execute("SELECT count(*) FROM facts WHERE page='/form'").fetchone()[0], 0)
         self.assertEqual(self.con.execute("SELECT count(*) FROM bugs").fetchone()[0], 1)  # bug history stays
+
+    def test_forget_findings_starts_over_and_keeps_what_was_learned_about_the_app(self):
+        """Asked for after a batch of trial runs: start every ticket over, without the old bugs on the cards and
+        without checks counting as done, and keep the locators, facts, questions and the code map. A copy of the
+        memory DB is written first."""
+        page = {"route": "/form", "locators": [{"name": "Save", "locator": "getByTestId('save')"}]}
+        page["facts"] = [{"kind": "rule", "text": "Speed is at most 130"}]
+        page["coverage"] = [{"target": "Speed", "heuristic": "boundary", "result": "pass"}]
+        bug = {"route": "/form", "title": "Saves 131", "symptom": "saves 131", "severity": "HIGH"}
+        ingest.ingest(self.con, {**run(), "pages": [page], "bugs": [bug], "questions": ["Is 130 inclusive?"]})
+        self.con.execute("INSERT INTO signals(page,kind,sig_key) VALUES('/form','request','GET /api/x 500')")
+        self.con.execute("INSERT INTO blind_spots(page,category,text) VALUES('/form','needs_setup','no role')")
+        self.con.commit()
+        self.assertIn("KNOWN BUGS", cards.card(self.con, "/form"))
+        code, out, err = qa_mem("forget", "findings")
+        self.assertEqual(code, 0, err)
+        self.assertIn("removed: 1 bugs, 1 coverage rows, 1 signals, 1 blind spots, 1 runs", out)
+        backup = Path(re.search(r"backup: (\S+)", out).group(1))
+        self.assertTrue(backup.is_file())
+        old = sqlite3.connect(backup)
+        self.assertEqual(old.execute("SELECT title FROM bugs").fetchall(), [("Saves 131",)])  # the copy has it all
+        old.close()
+        con = core.connect()
+        self.addCleanup(con.close)
+        for table in ("bugs", "sightings", "coverage", "signals", "blind_spots", "runs"):
+            self.assertEqual(con.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0, table)
+        card = cards.card(con, "/form")
+        self.assertNotIn("KNOWN BUGS", card)
+        self.assertIn("UNTRIED: " + ", ".join(core.HEURISTICS), card)  # nothing counts as tried
+        for kept in ("Save=getByTestId('save')", "Speed is at most 130", "Is 130 inclusive?"):
+            self.assertIn(kept, card)
+        self.assertNotIn("Saves 131", memory.search(con, "saves"))  # the search index too
+        self.assertIn("removed: 0 bugs", qa_mem("forget", "findings")[1])  # again: nothing left, no error
 
     def test_forget_page_also_drops_its_states_transitions_signals_and_questions(self):
         ts = core.now()

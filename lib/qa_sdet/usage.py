@@ -68,7 +68,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "questions": "[open|resolved|all]",
     "answer": "<question id> <answer>",
     "remember": "<route|*> <rule|flow|api|validation|note> <text> [--build-scoped] [--source <src>]",
-    "forget": "fact <id> | forget page <route> [--force]",
+    "forget": "fact <id> | forget page <route> [--force] | forget findings",
     "gaps": "[--changed] [--top N] [--json]",
     "blindspots": "[route] [--json]",
     "search": "<words> [-word to exclude]",

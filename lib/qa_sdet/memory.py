@@ -389,6 +389,42 @@ def forget_fact(con, fid):
     return row
 
 
+FINDINGS = (  # (table, what the reply calls its rows): what runs found and tried, never what they learned of the app
+    ("bugs", "bugs"),
+    ("sightings", ""),
+    ("coverage", "coverage rows"),
+    ("signals", "signals"),
+    ("blind_spots", "blind spots"),
+    ("runs", "runs"),
+)
+
+
+def forget_findings(con):
+    """`qa-mem forget findings`: start every page over. Removes what runs found and tried (bugs in every status with
+    their sightings, coverage, the signal baseline, blind spots, the run history) and keeps what they learned of the
+    app (locators, facts, questions and decisions, pages, states, routes, the code map). The memory DB is copied to
+    <name>-backup-<UTC time>.db beside it first. Returns (the copy's path, {what: rows removed})."""
+    import os
+    from datetime import datetime, timezone
+
+    src = core.db_path()
+    backup = src.with_name(f"{src.stem}-backup-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.db")
+    con.commit()
+    copy = sqlite3.connect(backup)
+    try:
+        con.backup(copy)  # the whole DB as it stands, WAL included
+    finally:
+        copy.close()
+    os.chmod(backup, 0o600)
+    removed = {}
+    with con:
+        for table, said in FINDINGS:
+            n = con.execute(f"DELETE FROM {table}").rowcount
+            if said:
+                removed[said] = n
+    return backup, removed
+
+
 def forget_page(con, route, force=False):
     """Retire a page (a typo or a removed route): its facts, locators, coverage, states, transitions (to and from it),
     signals, observed endpoints, questions and the page; bugs stay as history.
