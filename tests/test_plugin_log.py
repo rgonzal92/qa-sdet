@@ -256,6 +256,19 @@ class PluginLogAnonymizerAndExport(Base):
         )
         self.assertIn("see guard_bash.py and ", anon.text("ZoneDialog.tsx throws; see guard_bash.py and x"))
         self.assertEqual(anon.text("PASS/FAIL and/or 3/4 hooks/guard.py"), "PASS/FAIL and/or 3/4 hooks/guard.py")
+        # found in an audit: the same words outside a path: a run file or a run id named alone, a dotted file name, a
+        # selector by attribute
+        bare = anon.text(
+            "write run-zones-locators.json, read brief-zones.md and requests-zones.log of ticket-zones-20261129-1733; "
+            "zones.component.ts:12 throws at [data-testid=zones-save] and [id^='zones']"
+        )
+        self.assertNotIn("zones", bare)
+        for keep in ("run-w", ".json", "brief-w", "requests-w", ".log", "ticket-w", "-20261129-1733", ".ts:12"):
+            self.assertIn(keep, bare, bare)
+        self.assertIn("[data-testid=<redacted>] and [id^=<redacted>]", bare)
+        self.assertEqual(
+            anon.text("run-1.json plan.json BUG-3.md TC-2 map-4.png"), "run-1.json plan.json BUG-3.md TC-2 map-4.png"
+        )
         self.assertEqual(anon.name("2026-11-28-zones"), f"2026-11-28-{route.group(1)[1:]}")
         self.assertEqual(anon.name("2026-11-28-TRAF-12"), "2026-11-28-TICKET-1")
         self.assertNotIn("zones", anon.name("zones-locators"))

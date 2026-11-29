@@ -82,8 +82,16 @@ _HOST_RE = re.compile(
 )
 # a source file named alone (`ZoneDialog.tsx`): a component's name; the plugin's own files stay (Anonymizer._file)
 _SRC_FILE_RE = re.compile(
-    r"(?<![A-Za-z0-9_./<-])([A-Za-z0-9_-]+)\.(tsx|jsx|ts|js|vue|py|java|cs|go|rb|php|kt|html|css|scss)\b(?![/.(])"
+    r"(?<![A-Za-z0-9_./<-])([A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\.(tsx|jsx|ts|js|vue|py|java|cs|go|rb|php|kt|html|css|scss)"
+    r"\b(?![/.(])"
 )
+# the same words outside a path (found in an audit): a run file or a run id named alone holds its slug, a selector by
+# attribute a test id
+_BARE_RUN_RE = re.compile(
+    r"(?<![A-Za-z0-9_./<-])(run|brief|prior|requests|console|probes|trace)-([A-Za-z0-9_.-]+?)(\.(?:jsonl?|md|log))\b"
+)
+_RUN_ID_RE = re.compile(r"\b(ticket|explore|locators|map)-([A-Za-z0-9_.-]+?)(-\d{8}-\d{4})\b")
+_ATTR_RE = re.compile(r"\[([A-Za-z][\w-]*[~|^$*]?=)[^\]\n]*\]")
 _LOCATOR_RE = re.compile(
     r"\b(getBy[A-Z]\w*|locator|frameLocator)\(((?:[^()]|\([^()]*\))*)\)"
 )  # a test id, a name, an id
@@ -245,7 +253,9 @@ class Anonymizer:
     def _file(self, m):
         if self._own is None:
             self._own = {f.name for d in ("lib", "hooks", "tests") for f in (plugin_log.PLUGIN_ROOT / d).rglob("*.py")}
-        return m.group(0) if m.group(0) in self._own else f"{self._word(m.group(1))}.{m.group(2)}"
+        if m.group(0) in self._own:
+            return m.group(0)
+        return ".".join(self._word(x) for x in m.group(1).split(".")) + f".{m.group(2)}"
 
     def _locator(self, m):
         role = _ROLE_RE.match(m.group(2)) if m.group(1) == "getByRole" else None
@@ -290,7 +300,9 @@ class Anonymizer:
         out = _HOST_RE.sub(lambda m: self._alias_host(m.group(1)), out)
         out = _LOCATOR_RE.sub(self._locator, out)
         out = _PATH_RE.sub(lambda m: m.group(1) + self._path(m.group(2), m.group(1)), out)
-        return _SRC_FILE_RE.sub(self._file, out)
+        for named in (_BARE_RUN_RE, _RUN_ID_RE):
+            out = named.sub(lambda m: f"{m.group(1)}-{self._word(m.group(2))}{m.group(3)}", out)
+        return _ATTR_RE.sub(r"[\1<redacted>]", _SRC_FILE_RE.sub(self._file, out))
 
     def command(self, cmd):
         """Anonymize a Bash/CLI command: keep tool, verb, ref and flag names; redact typed values, JS evals and JQL."""
