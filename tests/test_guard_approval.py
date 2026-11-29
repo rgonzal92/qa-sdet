@@ -361,6 +361,35 @@ class R8ApproveAndLog(Case):
         ]:
             self.assertNotEqual(decision(cmd, agent_type="qa-explorer"), "allow", cmd)
 
+    def test_an_explorer_is_refused_a_brace_list_in_a_call_that_names_a_guarded_tool(self):
+        """Found in an audit: `cookie-{list,list}` is `cookie-list` twice to the shell and no refused verb to the guard,
+        which gave no decision; found live, a call with no decision runs unprompted where an allow rule covers the
+        command. An explorer's variable in that place was refused already. The main session's call is left as before."""
+        for cmd in (
+            "playwright-cli -s=qa cookie-{list,list}",
+            "playwright-cli -s=qa {cookie-list,snapshot}",
+            "playwright-cli -s=qa run-{code,code} 'x'",
+            "playwright-cli -s=qa state-{save,save} /tmp/s.json",
+            "playwright-cli -s=qa click {e14,left}",
+            "playwright-cli -s=qa click e{1..3}",
+            "playwright-cli -s=qa snapshot | grep -n x qa-out/{,../.env}",
+            "qa-mem for{get,get} findings",
+        ):
+            self.assertEqual(decision(cmd, agent_type=EX), "deny", cmd)
+            self.assertIsNone(decision(cmd), cmd)
+        out = hook(
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": "qa-mem card /zones/{1,2}"},
+                "cwd": str(RUN),
+                "agent_type": EX,
+            }
+        )
+        self.assertIn("write each word out", json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
+        for cmd in ("playwright-cli -s=qa cookie-list", "playwright-cli -s=qa run-code 'x'"):  # as written: refused
+            self.assertEqual(decision(cmd), "deny", cmd)
+        self.assertEqual(decision("""playwright-cli -s=qa fill e3 '{"a":1,"b":2}'""", agent_type=EX), "allow")
+
     def test_a_word_the_shell_expands_by_braces_is_never_approved(self):
         """The guard reads each word as written, and the shell makes several of `qa-out/{,../.env}`, one of them outside
         the run folder. An approved call skips Claude Code's own permission check, so such a call is left to it."""
@@ -373,7 +402,7 @@ class R8ApproveAndLog(Case):
             ("cat .playwright-cli/{,../.env}", ex),
             ("cut -d {:,../.env} qa-out/x", ex),  # an option's value becomes a second file
             ("cat qa-out/r/page-{1..3}.yml", ex),  # a sequence is a list too
-            ("playwright-cli -s=qa snapshot | grep -n x qa-out/{,../.env}", ex),
+            ("playwright-cli -s=qa snapshot | grep -n x qa-out/{,../.env}", {}),
             ("head -n 5 qa-out/{,../.env}", {}),  # head, tail and grep are approved for every role
             ("tail qa-out/{,../.env}", {}),
             ("grep -rn KEY qa-out/{,..}", {}),
@@ -396,7 +425,8 @@ class R8ApproveAndLog(Case):
         try:
             cookies = ".local/share/qa-sdet/profiles/main/Default/Cookies"
             self.assertEqual(decision(f"cat ~/{cookies}", cwd=home_project, **ex), "deny")
-            self.assertIsNone(decision(f"cat qa-out/{{,..}}/{{,..}}/{cookies}", cwd=home_project, **ex))
+            # it names the profile: refused to an explorer, braces or not
+            self.assertEqual(decision(f"cat qa-out/{{,..}}/{{,..}}/{cookies}", cwd=home_project, **ex), "deny")
         finally:
             shutil.rmtree(home_project)
         ctx = gb.Ctx(str(RUN), True, held[0][0])

@@ -246,6 +246,8 @@ def check(cmd, cwd, ctx=None, depth=0, explorer=False):
         return "the command is too long to check; split it" if ctx.guarded else None
     if not depth and guard_shell.brace_expands(cmd):
         ctx.block("a brace expansion")  # the words checked below are not the words the shell runs
+        if ctx.explorer and ctx.guarded:  # as its `$VAR` there (odd_form): `cookie-{list,list}` is no refused verb
+            return "a {a,b} brace list makes other words than the ones checked here: write each word out"
     if (reason := _check(cmd, cwd, ctx, depth)) or depth:
         return reason
     if ctx.runs_pw and PW_ENV_RE.search(cmd):
