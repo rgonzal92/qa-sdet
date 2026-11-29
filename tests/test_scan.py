@@ -329,6 +329,41 @@ class Scan(CodeMapCase):
         self.assertGreater(s["tokens"], 0)
         self.assertTrue(s["areas"]["tests"]["needs_mapper"])
 
+    def test_a_worktree_of_a_mapped_repo_maps_only_the_files_that_differ(self):
+        """Found live: a git worktree at the deployed tag, 12 files away from the mapped checkout, was scanned as new:
+        915 files, about 1.1M tokens and 28 mappers, because what was mapped is kept per folder. A folder never mapped
+        that is another checkout of a mapped repo (same git repository, same place in it) starts from that folder's
+        rows and file hashes."""
+        repo = self.dir / "ui"
+        shutil.copytree(FIX / "frontend" / "src", repo / "src")
+        git(repo, "init", "-q")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "deployed")
+        git(repo, "tag", "v1")
+        (repo / "src/components/SpeedZoneForm.jsx").write_text(
+            "export const F = () => <input data-testid='speed' />;\n"
+        )
+        git(repo, "commit", "-qam", "ahead of the deployed build")
+        self.scan(repo)
+        row = {"page": "/index.html", "kind": "locator", "label": "Incidents table", "value": "#t"}
+        self.write_map("frontend", [{**row, "file": "src/components/IncidentsTable.jsx:6"}])
+        self.ingest_all()
+        tag = self.dir / "ui-qa"
+        git(repo, "worktree", "add", "-q", str(tag), "v1")
+        s = self.scan(tag, stamp="s2")
+        r = json.loads((self.out / "scan-frontend.json").read_text())["repos"][0]
+        self.assertEqual(s["reused"], {str(tag.resolve()): str(repo.resolve())})
+        self.assertTrue(s["incremental"])
+        self.assertEqual((r["files"], r["deleted"]), (["src/components/SpeedZoneForm.jsx"], []))
+        rows = self.con.execute("SELECT label FROM codemap WHERE repo=?", (str(tag.resolve()),)).fetchall()
+        self.assertEqual([x[0] for x in rows], ["Incidents table"])  # an unchanged file's row, before any mapper ran
+        other = self.dir / "other"
+        shutil.copytree(FIX / "frontend" / "src", other / "src")
+        git(other, "init", "-q")
+        git(other, "add", "-A")
+        git(other, "commit", "-qm", "one")
+        self.assertNotIn("reused", self.scan(other, stamp="s3"))  # another repository with the same files: new
+
     def test_incremental_rescan_reads_only_changed_files(self):
         repo = self.dir / "ui"
         shutil.copytree(FIX / "frontend" / "src", repo / "src")

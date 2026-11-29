@@ -495,6 +495,45 @@ def _scan_repo(raw, summary, repos):
     repos.append((repo, head, {rel: (c[0], c[1], c[3]) for rel, c in scanned.items()}, routers))
 
 
+def _git_place(repo):
+    """(the git repository a folder belongs to, the folder's place in it), or None outside git: a worktree and its
+    main checkout share the first."""
+    common, prefix = core.git(repo, "rev-parse", "--git-common-dir"), core.git(repo, "rev-parse", "--show-prefix")
+    if common is None or prefix is None or not common.strip():
+        return None
+    return os.path.realpath(os.path.join(repo, common.strip())), prefix.strip()
+
+
+def _reuse_twin(con, repos, summary):
+    """A folder never mapped that is another checkout of a mapped one (a git worktree at the deployed tag: same
+    repository, same place in it) starts from that folder's rows and file hashes, so the scan lists only the files
+    whose content differs (found live: a worktree 12 files away scanned as 915 new files, about 1.1M tokens).
+    Notes {folder: the folder it reused} in the summary."""
+    mapped = None
+    for repo, _head, _candidates, _routers in repos:
+        if con.execute("SELECT 1 FROM codemap WHERE repo=? LIMIT 1", (repo,)).fetchone() or any(
+            codemap.file_hashes(con, a, repo) for a in codemap.CODEMAP_AREAS
+        ):
+            continue
+        place = _git_place(repo)
+        if place is None:
+            continue
+        if mapped is None:
+            mapped = [(n, r) for r, n, exists in codemap.codemap_repos(con) if exists and n]
+        twin = max(((n, r) for n, r in mapped if r != repo and _git_place(r) == place), default=None)
+        if twin is None:
+            continue
+        with con:
+            con.execute(
+                "INSERT OR IGNORE INTO codemap(page,kind,label,value,file,repo,area,ts,src) "
+                "SELECT page,kind,label,value,file,?,area,ts,src FROM codemap WHERE repo=?",
+                (repo, twin[1]),
+            )
+            for a in codemap.CODEMAP_AREAS:
+                codemap.set_file_hashes(con, a, repo, codemap.file_hashes(con, a, twin[1]))
+        summary.setdefault("reused", {})[repo] = twin[1]
+
+
 def _routes_moved(con, repos):
     """Did a router change, or a route file go, since frontend was last mapped? Then rows elsewhere may sit on routes
     that moved."""
@@ -632,6 +671,7 @@ def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_
     repos = []
     for raw in paths:
         _scan_repo(raw, summary, repos)
+    _reuse_twin(con, repos, summary)
     routes_moved = _routes_moved(con, repos)
     areas = _area_entries(con, repos, full, routes_moved, summary)
     _apply_shell_menu(con, repos)
