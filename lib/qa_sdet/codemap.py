@@ -335,14 +335,38 @@ def shell_alias(con, module_route):
     return sorted(s for s, (_, m) in module_bindings(con).items() if m == module_route)
 
 
+def pattern_page(con, route):
+    """The code-map route pattern a route with no rows of its own is an instance of, or None: the most specific one it
+    matches segment by segment (a `:param` takes any one segment), as long as the route or one parameter longer (a
+    tab left out: /x/y/:id is /x/y/:id/:tab). Found live: rows kept under /x/y/:id/:id, and runs on
+    /x/y/:id/history that found none."""
+    parts = route.strip("/").split("/")
+    best = None
+    for (page,) in con.execute("SELECT DISTINCT page FROM codemap WHERE instr(page, ':') AND page != ?", (route,)):
+        pat = page.strip("/").split("/")
+        if len(pat) == len(parts) + 1 and pat[-1].startswith(":"):
+            pat_, extra = pat[:-1], 1
+        elif len(pat) == len(parts):
+            pat_, extra = pat, 0
+        else:
+            continue
+        if all(p == r or p.startswith(":") for p, r in zip(pat_, parts)) and any(not p.startswith(":") for p in pat_):
+            rank = (extra, sum(p.startswith(":") for p in pat_), page)  # same length first, then the fewest params
+            best = min(best, (rank, page)) if best else (rank, page)
+    return best[1] if best else None
+
+
 def codemap_rows(con, route):
     """This page's rows (a shell route's include its module page's) plus the backend rows ('*') for the endpoints its
-    frontend calls (same path; same method when both sides name one)."""
+    frontend calls (same path; same method when both sides name one). A route with no rows of its own takes those of
+    the route pattern it is an instance of (pattern_page)."""
     module = module_target(con, route) if route != "*" else None
     rows = con.execute(
         "SELECT page,kind,label,value,file,repo,area,src FROM codemap WHERE page IN (?,?) ORDER BY kind, label",
         (route, module or route),
     ).fetchall()
+    if not rows and route != "*" and (pattern := pattern_page(con, route)):
+        return codemap_rows(con, pattern)
     called = _called(rows)
     if called and route != "*":
         for x in con.execute(

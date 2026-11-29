@@ -24,6 +24,34 @@ class Code(CodeMapCase):
         self.assertIn("(none: no frontend routes mapped yet)", out)
         self.assertIn("TOTAL: 0 routes, 0 locators, 0 rules, 1 endpoints (1 backend", out)
 
+    def test_a_tab_route_finds_the_rows_of_the_route_pattern_it_matches(self):
+        """Found live: a router defines a detail page as /x/y/:recordId/:tabId, the code map keeps its rows under
+        /x/y/:id/:id, and the routes runs open (/x/y/:id/history, /x/y/:id) found none: `code`, the card and
+        `locators` said nothing about them. A route without rows of its own takes those of the most specific
+        pattern it matches: as long as itself, or one parameter longer (the tab left out)."""
+        rows = [
+            ("/x/y/:id/:id", "locator", "Save", "getByTestId('save')"),
+            ("/x/y/:id/:id", "rule", "Name", "max 40"),
+            ("/x/:id/:id/:id", "locator", "Wide", "getByTestId('wide')"),  # matches too, but less specific
+            ("/x/y/:id/settings", "locator", "Theme", "getByLabel('Theme')"),  # a page with rows of its own
+        ]
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [(*r, "src/Detail.tsx:1", "/repo", "frontend", "t", "src/Detail.tsx") for r in rows],
+            )
+        page = lambda route, *locs: {"route": route, "locators": [{"name": n, "locator": v} for n, v in locs]}
+        ingest.ingest(self.con, {"run_id": "r1", "build": "1.0", "pages": [page("/x/y/42/history", ("Tab", "#t"))]})
+        for route in ("/x/y/:id/history", "/x/y/:id"):
+            out = codemap.code(self.con, route)
+            self.assertIn("[locator] Save = getByTestId('save')", out, route)
+            self.assertIn("[rule] Name = max 40", out, route)
+            self.assertNotIn("Wide", out, route)
+        self.assertIn("Save=getByTestId('save')", cards.card(self.con, "/x/y/:id/history"))  # under FROM CODE
+        self.assertNotIn("Save", codemap.code(self.con, "/x/y/:id/settings"))  # its own rows stand
+        for route in ("/z/y/:id/history", "/x/y/:id/history/more", "/x/y"):
+            self.assertIn("no code-map rows", codemap.code(self.con, route), route)
+
     def test_repos_listing_and_forget(self):
         gone = str(self.dir / "old-clone")
         self.scan(FIX / "frontend")
