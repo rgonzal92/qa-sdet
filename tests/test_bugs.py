@@ -371,6 +371,39 @@ class BugSync(MemBase):
         self.assertEqual(statuses[h_local], "OPEN")
         self.assertEqual(qa_mem("bug-sync", stdin="{bad")[0], 2)
 
+    def test_a_bug_closed_without_a_resolution_in_a_status_of_the_team_is_never_marked_fixed(self):
+        """Found live: a team closes a rejected bug in its own status (category Done, no resolution). bug-sync marked
+        it FIXED and offered it for a regression re-check. A status that says rejected goes to triage as one; a status
+        bug-sync doesn't know, with no resolution, goes there with both ways out; a known one stays FIXED."""
+        item = lambda key, status, res: {
+            "key": key,
+            "fields": {"status": {"name": status, "statusCategory": {"key": "done"}}, "resolution": res},
+        }
+        h_obsolete = self.add_bug("/list", "header align", "FILED", "PROJ-20")
+        h_odd = self.add_bug("/map", "zoom drift", "FILED", "PROJ-21")
+        h_done = self.add_bug("/form", "speed 131 saved", "FILED", "PROJ-22")
+        h_signed = self.add_bug("/form", "label cut", "FILED", "PROJ-23")
+        out = memory.bug_sync(
+            self.con,
+            [
+                item("PROJ-20", "Obsolete", None),
+                item("PROJ-21", "Shelved", None),
+                item("PROJ-22", "Done", None),
+                item("PROJ-23", "Shelved", {"name": "Test Signed Off"}),
+            ],
+        )
+        statuses = dict(self.con.execute("SELECT hash, status FROM bugs").fetchall())
+        self.assertEqual(
+            [statuses[h] for h in (h_obsolete, h_odd, h_done, h_signed)], ["FILED", "FILED", "FIXED", "FIXED"]
+        )
+        self.assertIn(
+            f"- {h_obsolete} PROJ-20 (/list) closed as Obsolete -> qa-mem bug-status {h_obsolete} INVALID", out
+        )
+        self.assertIn(f"- {h_odd} PROJ-21 (/map) closed as Shelved with no resolution", out)
+        self.assertIn(f"qa-mem bug-status {h_odd} FIXED PROJ-21", out)
+        self.assertIn(f"qa-mem bug-status {h_odd} INVALID", out)
+        self.assertIn("Marked FIXED (2;", out)
+
     def test_bug_sync_fetches_resolution_via_view_when_search_omits_it(self):
         import subprocess
 

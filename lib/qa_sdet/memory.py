@@ -508,7 +508,8 @@ REJECTED_RESOLUTIONS = {
     "invalid",
     "not a bug",
     "rejected",
-}
+    "obsolete",
+}  # a team's closing status can say it too, with no resolution (found live: "Obsolete")
 
 
 def bug_sync_jql(con):
@@ -603,7 +604,8 @@ def set_build(con: sqlite3.Connection, build: str) -> None:
 
 
 def bug_sync(con, data):
-    """Sync FILED bugs with read-only Jira search JSON: Done/Resolved (non-rejected) -> FIXED; rejected -> triage hint."""
+    """Sync FILED bugs with read-only Jira search JSON: Done/Resolved (non-rejected) -> FIXED; rejected, or closed in a
+    status of the team's own with no resolution -> triage hint."""
     if isinstance(data, dict):
         data = next((data[k] for k in ("issues", "workItems", "values") if isinstance(data.get(k), list)), None)
     if not isinstance(data, list):
@@ -638,10 +640,18 @@ def bug_sync(con, data):
             if res_name is None:  # unknown is not 'Fixed': a Won't Do must not become FIXED because acli failed
                 unread.append(key)
                 continue
-            if res_name.lower() in REJECTED_RESOLUTIONS:
+            how = res_name or st_name
+            if how.lower() in REJECTED_RESOLUTIONS:
                 for b in filed[key]:
                     triage.append(
-                        f"- {b['hash']} {key} ({b['page']}) closed as {res_name} -> qa-mem bug-status {b['hash']} INVALID"
+                        f"- {b['hash']} {key} ({b['page']}) closed as {how} -> qa-mem bug-status {b['hash']} INVALID"
+                    )
+                continue
+            if not res_name and st_name.lower() not in DONE_STATUSES:  # the team's own status: fixed or rejected?
+                for b in filed[key]:
+                    triage.append(
+                        f"- {b['hash']} {key} ({b['page']}) closed as {st_name} with no resolution -> "
+                        f"qa-mem bug-status {b['hash']} FIXED {key}, or qa-mem bug-status {b['hash']} INVALID"
                     )
                 continue
             for b in filed[key]:
@@ -654,7 +664,7 @@ def bug_sync(con, data):
     if fixed:
         out += [f"Marked FIXED ({len(fixed)}; ready for regression re-check):"] + fixed
     if triage:
-        out += [f"Needs triage ({len(triage)}; closed without a fix):"] + triage
+        out += [f"Needs triage ({len(triage)}; closed without a fix, or with no word on one):"] + triage
     if unread:
         out.append(
             f"Left FILED, couldn't read the resolution of {', '.join(unread)} (check acli: `acli jira auth status`)"
