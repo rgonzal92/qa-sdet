@@ -163,6 +163,22 @@ class Launcher(unittest.TestCase):
         link.symlink_to(ROOT / "bin/qa-mem")
         self.where(link, self.tmp.name)
 
+    def test_a_reader_that_left_early_gets_no_traceback(self):  # `qa-mem code '/zones' | head -1`
+        gone, out = os.pipe()
+        os.close(gone)  # a pipe nobody reads: every write to it fails, as after `head` took its line and left
+        try:
+            r = subprocess.run(
+                [sys.executable, str(ROOT / "bin/qa-mem"), "--help"],
+                cwd=self.tmp.name,
+                env=self.env,
+                stdout=out,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        finally:
+            os.close(out)
+        self.assertEqual((r.returncode, r.stderr), (141, ""))
+
     def test_launcher_runs_from_another_folder(self):
         self.where(ROOT / "bin/qa-mem", "/")
         r = subprocess.run(

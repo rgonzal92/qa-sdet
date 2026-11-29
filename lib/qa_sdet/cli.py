@@ -103,7 +103,13 @@ def hook_input() -> JsonObj:
 def main(argv: list[str]) -> int:
     cmd = argv[0] if argv else ""
     try:
-        return _main(argv)
+        code = _main(argv)
+        sys.stdout.flush()  # a reader that left early shows here, not as a traceback when Python exits
+        return code
+    except BrokenPipeError:  # `qa-mem code '/zones' | head -1`: the reader took its line and left
+        with contextlib.suppress(OSError, ValueError):  # the flush at exit must not fail on that pipe again
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 141  # 128 + SIGPIPE, as a tool the signal ends
     except core.BadInput as e:  # also the refusal of a pre-0.4 DB, from core.connect()
         usage.log_cli_error(cmd, 2, e)
         print(f"qa-mem: {e}", file=sys.stderr)
