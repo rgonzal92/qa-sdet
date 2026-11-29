@@ -276,10 +276,17 @@ MATCH_ADVICE = {
 }
 
 
+# an error the browser reports, by its class or as uncaught: its message names the defect on whatever page throws it
+THROWN_RE = re.compile(r"\b[A-Z]\w*(?:Error|Exception)\b|(?i:\buncaught\b|\bunhandled\b)")
+
+
 def bug_matches(con, route, symptom, endpoint=None):
     """[(score, bug row)] best first: bugs on this page, on pages sharing its calls, sighted here, or recorded on the same
-    endpoint, whose title and symptom share words with this symptom (any status). Reads only."""
+    endpoint, whose title and symptom share words with this symptom (any status). A symptom that quotes a thrown error
+    is matched on every page: shared code throws it wherever it runs, and the code map links few of those pages (found
+    live: one uncaught TypeError drafted three times in a run folder). Reads only."""
     page, words = core.norm_route(route), _stems(symptom)
+    thrown = bool(THROWN_RE.search(str(symptom)))
     ep = codemap.api_ref(endpoint) if endpoint else ("", "")
     near = {page} | set(cards.near_pages(con, page))
     sighted = {h for (h,) in con.execute("SELECT hash FROM sightings WHERE page=?", (page,))}
@@ -288,7 +295,13 @@ def bug_matches(con, route, symptom, endpoint=None):
         theirs = _stems(f"{x['title']} {x['symptom'] or ''}")
         shared = len(words & theirs)
         same_ep = bool(ep[1] and x["endpoint"] and codemap.same_call(cards.endpoint_ref(x["endpoint"]), ep))
-        if not shared or not (same_ep or x["page"] in near or x["hash"] in sighted):
+        anywhere = (  # the same error: three words of it or more, and half of what this symptom says
+            thrown
+            and shared >= 3
+            and 2 * shared >= len(words)
+            and THROWN_RE.search(f"{x['title']} {x['symptom'] or ''}")
+        )
+        if not shared or not (same_ep or x["page"] in near or x["hash"] in sighted or anywhere):
             continue  # same words on a page that shares nothing with this one: another bug
         score = shared / len(words | theirs) + 0.5 * same_ep + 0.1 * (x["page"] == page)
         if score >= 0.5 or shared >= 2:

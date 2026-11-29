@@ -472,6 +472,26 @@ class BugMatch(MemBase):
         self.assertIn("NOT A BUG", out)
         self.assertNotIn(fixed, out)
 
+    def test_an_uncaught_error_is_matched_on_whatever_page_throws_it(self):
+        """Found live: one uncaught TypeError from shared code was drafted three times in a run folder. Its pages share
+        no call and no component file the code map knows, so bug-match offered none of the earlier drafts. An error's
+        own message names the defect on any page; another error, or the same words without one, is no match."""
+        h = self.bug(
+            "/incidents",
+            "Uncaught TypeError when the grid loads",
+            "TypeError: Cannot read properties of undefined (reading 'rows') in the console when the grid loads",
+        )
+        seen = "console shows Uncaught TypeError: Cannot read properties of undefined (reading 'rows') on opening it"
+        out = memory.bug_match(self.con, "/zones/new", seen)
+        self.assertIn(f"- {h} OPEN [HIGH] /incidents Uncaught TypeError", out)  # with the page it was drafted on
+        for other in (
+            "TypeError: items.map is not a function when the list opens",  # another error
+            "the grid reads rows of undefined properties and the console stays empty when it loads",  # no error named
+        ):
+            self.assertIn("no likely duplicate", memory.bug_match(self.con, "/zones/new", other), other)
+        self.bug("/reports", "Grid rows undefined", "the grid loads rows of undefined properties, console clean")
+        self.assertNotIn("/reports", memory.bug_match(self.con, "/zones/new", seen))  # a bug that names no error
+
     def test_a_bug_on_an_unrelated_page_is_no_match(self):
         self.bug("/incidents", "Speed 131 saved", "speed 131 saved")  # same words, a page sharing nothing
         self.assertIn("no likely duplicate", memory.bug_match(self.con, "/zones/new", "speed 131 saved"))
