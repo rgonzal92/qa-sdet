@@ -223,9 +223,8 @@ class Crawl(BrowserBase):
         self.assertEqual((found, invalid, many), ({0, 1, 2, 4}, set(), {0, 1}), err)
         self.open("/console/preferences")
         specs = [["label", "Time zone", False], ["role", "option", None, False]]
-        (found, _, state, many), err = crawl._check([0, 1], specs, FRAME.format(0))
+        (found, _, _, many), err = crawl._check([0, 1], specs, FRAME.format(0))
         self.assertEqual((found, many), ({0, 1}, {1}), err)  # a labelled control is one match; the options are several
-        self.assertEqual(state["frame"], ["prefs", ""])  # the frame's own id and name, read from inside it
 
     def test_a_frame_with_an_id_or_a_name_is_saved_by_it_and_acts_as_written(self):
         """A frame's place among the shown ones shifts while a dialog or a panel shows another: its id (read from inside
@@ -274,6 +273,23 @@ class Crawl(BrowserBase):
         self.assertEqual(len(run["pages"][0]["locators"]), 3)
         self.assertEqual(cli("body-check", str(self.run_dir), "--slug", slug, "--all")[0], 0)
         self.assertIn("WRITES SENT: none", cli("signals-triage", str(self.run_dir), "--slug", slug, "--writes")[1])
+
+    def test_a_frame_of_another_origin_is_saved_by_its_id_and_acts_as_written(self):
+        """Found live: an app shell loads its modules from another origin, so from inside the frame `frameElement` is
+        null and the name empty, and the crawl saved every framed locator by the frame's place. The id is read on the
+        iframe element, from the shell's page."""
+        self.codemap(
+            ("/remote.html", "route", "Remote", ""),
+            ("/remote.html", "locator", "Sign save", "getByTestId('sign-save')"),
+        )
+        self.crawl("/remote.html")
+        run = json.loads((self.run_dir / ".data/run-init-crawl.json").read_text())
+        saved = run["pages"][0]["locators"][0]["locator"]
+        self.assertEqual(saved, "locator('#remote-signs').contentFrame().getByTestId('sign-save')")
+        self.open("/remote.html")
+        self.assertEqual(
+            self.js("el => location.host.split(':')[0] + location.pathname", saved), "localhost/modules/signs.html"
+        )
 
     def test_a_role_locator_skips_what_assistive_technology_cannot_see(self):
         self.codemap(

@@ -1,0 +1,9 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Remote console</title></head>
+<body><h1>Remote console</h1>
+<iframe id="remote-signs" title="Signs" width="640" height="220"></iframe>
+<footer>Build <span id="build">1.0.0</span></footer>
+<script>
+// the module comes from another origin (localhost, not 127.0.0.1), as an app shell's modules can: from inside it,
+// frameElement is null and window.name empty
+document.getElementById('remote-signs').src = location.protocol + '//localhost:' + location.port + '/modules/signs.html';
+</script></body></html>

@@ -22,6 +22,8 @@ NOTES_CAP = 1500
 # eval inside a frame, cross-origin too. Only a frame that is shown: an app shell keeps every module's iframe mounted
 # and hides all but one, and a hidden module's elements are not this page's
 FRAME = "iframe:visible >> nth={} >> internal:control=enter-frame >> :root"
+FRAME_EL = "iframe:visible >> nth={}"  # the iframe element FRAME enters, in the page that holds it
+FRAME_ID_JS = "el => JSON.stringify([el.id, el.getAttribute('name') || ''])"
 SKIP_LINK_RE = core.SKIP_LINK_RE
 SEVERAL = "[several] "  # starts the saved name of a locator more than one element matches: narrow it before acting
 
@@ -134,15 +136,10 @@ for (let t = 0, same = 0; t < 13 && same < 4 && r.found.length + r.invalid.lengt
 
 def check_js(spec, frame=False):
     """One eval that reports which of `spec` exist: the specs enter only as JSON data. The top document's also returns
-    its iframe count and page state (sign-in, host, HTTP status); a frame's runs on FRAME's element and returns the
-    frame's [id, name] (the id only when the page may read its parent: a frame of another origin has its name alone)."""
+    its iframe count and page state (sign-in, host, HTTP status); a frame's runs on FRAME's element."""
     body = CHECK_BODY.replace("__SPEC__", json.dumps(spec))
     if frame:
-        return (
-            f"async el => {{ const d = el.ownerDocument; {body} let id = ''; "
-            "try { id = window.frameElement ? window.frameElement.id : ''; } catch (e) {} "
-            "return JSON.stringify({...r, frame: [id, window.name]}); }"
-        )
+        return f"async el => {{ const d = el.ownerDocument; {body} return JSON.stringify(r); }}"
     return (
         f"(async () => {{ const d = document; {body} return JSON.stringify({{...r, frames: "
         f"d.querySelectorAll('iframe').length, ...{session.PAGE_STATE_JS}}}); }})()"
@@ -293,6 +290,19 @@ def _check(idx, specs, target=None):
     return (found, invalid, state, many), None
 
 
+def _frame_ident(f):
+    """[id, name] of the nth shown iframe, read on the iframe element in the page that holds it ([] when it can't be
+    read). From inside, a frame of another origin sees neither: its `frameElement` is null (found live: every framed
+    locator of a crawl kept the frame's place)."""
+    ok, out = pw(["--raw", "eval", FRAME_ID_JS, FRAME_EL.format(f)], EVAL_SECONDS)
+    v = session.unwrap_raw(out) if ok else ""  # --raw prints the JSON string, quoted or not
+    try:
+        v = json.loads(v) if isinstance(v, str) else v
+    except ValueError:
+        v = None
+    return [x for x in v[:2] if isinstance(x, str)] if isinstance(v, list) else []
+
+
 def _in_frames(todo, specs, top, framed, note):
     """What the page holds of specs[todo], its shown iframes added to its top document's answer (`top`, from _check):
     (found, invalid, the frame each one found in a frame sits in as a locator names it, the found ones more than one
@@ -311,8 +321,8 @@ def _in_frames(todo, specs, top, framed, note):
             if "does not match any elements" not in err:
                 note(f"frame {f} check failed ({core.short(' '.join(err.split()), 120)})")
             break
-        ident = res[2].get("frame") if isinstance(res[2].get("frame"), list) else []
-        where.update(dict.fromkeys(res[0], core.frame_prefix(f, *ident[:2])))
+        if res[0]:  # one more call, only for a frame that holds something
+            where.update(dict.fromkeys(res[0], core.frame_prefix(f, *_frame_ident(f))))
         found, invalid, several, entered = found | res[0], invalid | res[1], several | res[3], True
     if not entered:
         found, several = found | in_shell, several | (many & in_shell)

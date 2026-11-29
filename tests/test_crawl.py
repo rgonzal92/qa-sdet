@@ -102,13 +102,11 @@ class Browser:
         count = len(pg["frames"]) if pg["frame_count"] is None else pg["frame_count"]
         if "const spec = " in js:
             spec = json.JSONDecoder().raw_decode(js, js.index("const spec = ") + len("const spec = "))[0]
-            ident = {}
             if target:
                 i = self.frame(pg, target)
                 if i is None or i >= len(pg["frames"]):
                     return gone
                 held = pg["frames"][i]
-                ident = {"frame": pg["frame_ids"][i]} if i < len(pg["frame_ids"]) else {}
             else:
                 held = pg["found"]
             have = {json.dumps(crawl.parse_locator(v)) for v in held}
@@ -119,7 +117,12 @@ class Browser:
                 "invalid": [k for k, s in enumerate(spec) if json.dumps(s) in bad],
                 "many": [k for k, s in enumerate(spec) if json.dumps(s) in many],
             }
-            return done(0, out=json.dumps(out | (ident if target else state | {"frames": count})))
+            return done(0, out=json.dumps(out | ({} if target else state | {"frames": count})))
+        if "getAttribute('name')" in js and target and "enter-frame" not in target:  # an iframe element, from the page
+            i = self.frame(pg, target)
+            if i is None:
+                return gone
+            return done(0, out=json.dumps(json.dumps(pg["frame_ids"][i] if i < len(pg["frame_ids"]) else ["", ""])))
         if "a[href]" in js and target:  # the harvester inside a frame
             i = self.frame(pg, target)
             if i is None or i >= len(pg["frame_states"]):
@@ -379,8 +382,9 @@ class Crawl(Base):
 
     def test_a_frame_is_named_by_its_id_or_its_name_before_its_place(self):
         """Found live: a crawl named every frame by its place among the shown ones, and those locators matched nothing
-        while a dialog or a side panel showed a second frame. A frame's own id or name does not move. Both are page
-        text: only a plain word is used, and never one that looks generated."""
+        while a dialog or a side panel showed a second frame. A frame's own id or name does not move; they are read
+        on the iframe element, from the page that holds it (from inside, a frame of another origin sees neither: found
+        live too). Both are page text: only a plain word is used, and never one that looks generated."""
         self.pages[f"{BASE}/zones"].update(
             found=[],
             frames=[
