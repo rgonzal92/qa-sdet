@@ -159,16 +159,19 @@ def marker_start(
     run_dir: str | Path | None = None,
     slug: str | None = None,
     api_writes: bool = False,
+    mode: str | None = None,
 ) -> Marker:
     """qa-out/.active for the guard, written atomically. run_dir and slug (from dispatch) name the explorer's run for the
     hooks. faults and api_writes are the run's opt-in flags (route / network-state-set; POST, PUT, PATCH, DELETE through
-    api-probe). A run has no limit: it goes until the agent reaches its verdict."""
+    api-probe). mode is the run's ("locators": the guard refuses its explorer a click on Delete or Remove). A run has no limit: it goes until the agent reaches its verdict."""
     t = time.time() if t is None else t
     root = project_dir(project) / "qa-out"
     root.mkdir(exist_ok=True)
     data: Marker = {"expires": int(t + MARKER_HOURS * 3600), "faults": bool(faults), "api_writes": bool(api_writes)}
     if run_dir:
         data |= {"run_dir": str(run_dir), "slug": str(slug)}
+    if mode:
+        data["mode"] = mode
     core.write(root / ".active", json.dumps(data) + "\n")
     return data
 
@@ -533,7 +536,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     core.write(brief, scrub.redact("\n".join(out)) + "\n")
     if held:
         _held_notice(run, slug, len(given), len(held))
-    marker_start(run.parent.parent, order.faults, run_dir=run, slug=slug, api_writes=order.api_writes)
+    marker_start(run.parent.parent, order.faults, run_dir=run, slug=slug, api_writes=order.api_writes, mode=mode)
     return {
         "slug": slug,
         "target": target,

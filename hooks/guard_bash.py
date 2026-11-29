@@ -222,7 +222,7 @@ class Ctx:
             or guard_paths.mentions_profile(raw)
             or (explorer and guard_paths.mentions_config(raw))
         )
-        self.runs_pw, self.approve, self.segments, self.blocker = False, True, 0, None
+        self.runs_pw, self.approve, self.segments, self.blocker, self.ask = False, True, 0, None, None
 
     def block(self, what):
         """No approval for this call. `what` (a program, or a shape) is kept from the first time only: it is what
@@ -230,6 +230,12 @@ class Ctx:
         if self.approve:
             self.blocker = what
         self.approve = False
+
+    def hold(self, word):
+        """The user is asked about this call (HELD says why). Never "no decision": found live, an allow rule for
+        `qa-mem *` or `playwright-cli -s=qa *` (the ones `setup-permissions` writes) ran such a call unprompted."""
+        self.block(word)
+        self.ask = self.ask or word
 
 
 def check(cmd, cwd, ctx=None, depth=0, explorer=False):
@@ -441,6 +447,13 @@ RISKY_CLICK = {"delete", "remove"}  # a control's name holds one of them, as a w
 _WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 RISKY_WORD = "Delete or Remove click"  # Ctx.block's word for it: PostToolUse tells the explorer, the trace counts it
 POINTER_WORD = "mouse button press"  # likewise, for a click on whatever is under the pointer
+MEMORY_WORD = "qa-mem removal or setup"  # likewise, for guard_tools.qamem_asks
+HELD = {  # why the user is asked (Ctx.hold)
+    RISKY_WORD: "a click on a control named Delete or Remove: confirm that it is yours to remove",
+    POINTER_WORD: "a press of the mouse button clicks whatever is under the pointer, which the guard can't name",
+    MEMORY_WORD: "this qa-mem command removes what memory holds or changes Claude Code's settings",
+}
+LOCATORS_CLICK = "a locators run saves nothing and deletes nothing: no click on a control named Delete or Remove"
 SNAPSHOTS, SNAPSHOT_CAP = 5, 2 << 20  # the newest page-*.yml files read for a ref's name, and how much of each
 
 
@@ -488,8 +501,7 @@ def risky_click(rest, cwd):
 
 
 def held_word(rest, cwd):
-    """Ctx.block's word for a playwright-cli call that is never approved, so that Claude Code's own permission check
-    decides it, or None: a click on Delete or Remove (risky_click), and a `mousedown`. That one clicks whatever is under
+    """Ctx.hold's word for a playwright-cli call the user is asked about, or None: a click on Delete or Remove (risky_click), and a `mousedown`. That one clicks whatever is under
     the pointer, which the guard can't name (found live: a click by screen coordinates the first rule never saw).
     Moving the pointer, `mouseup` and the wheel press nothing."""
     if guard_tools.pw_args(rest)[:1] == ["mousedown"]:
@@ -611,7 +623,11 @@ def check_segment(seg, cwds, start, ctx, depth, docs):
         else None
     ) or (guard_tools.explorer_net(name, rest, ctx.raw) if ctx.explorer and name in NET_CLIS else None)
     if name == "playwright-cli" and (held := held_word(rest, start)):
-        ctx.block(held)
+        ctx.hold(held)
+        if held == RISKY_WORD and ctx.explorer and (ctx.marker or {}).get("mode") == "locators":
+            r = r or LOCATORS_CLICK
+    if q is not None and guard_tools.qamem_asks(q):
+        ctx.hold(MEMORY_WORD)
     if not approvable(cmd, start, ctx.explorer):
         ctx.block(name if i == 0 and name else "a prefix or wrapper")
     return (

@@ -142,7 +142,7 @@ def call_key(cmd):
 
 def trace_request(data, reason, approve, blocker):
     """One request line in qa-out/.active.progress for an explorer's Bash call in a live run: when the guard saw it and
-    what it decided (a approved, d denied, c left to Claude Code's own check). PostToolUse adds the result line; the
+    what it decided (a approved, d denied, c left to Claude Code's own check or asked of the user). PostToolUse adds the result line; the
     time between the two is what a call waited. A rule or a word and a hash only: no command, host, path or page text.
     Best effort: a trace that can't be written never changes the decision."""
     try:

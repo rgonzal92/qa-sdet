@@ -28,7 +28,7 @@ MANUAL_WRITES = {
 
 
 def qamem_asks(q):
-    """Whether a qa-mem call is never approved at once, so Claude Code's own permission check or the user decides it:
+    """Whether a qa-mem call is never approved at once and the user is asked about it (guard_bash.Ctx.hold):
     it changes Claude Code's settings (`setup-permissions --apply`) or removes what memory holds (`forget findings`,
     `forget page … --force`, `codemap-forget`; found in an audit: the guard approved those in the main session)."""
     words = [a for a in q[1:] if not a.startswith("-")]

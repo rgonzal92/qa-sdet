@@ -136,3 +136,4 @@ class Marker(TypedDict, total=False):  # qa-out/.active, written by ops.marker_s
     api_writes: bool
     run_dir: str
     slug: str
+    mode: str  # "ticket", "explore" or "locators"; from dispatch

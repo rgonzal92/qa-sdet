@@ -78,9 +78,9 @@ class R8ApproveAndLog(Case):
                 """playwright-cli -s=qa click "getByRole('button', { name: 'Delete' })\"""",
                 """playwright-cli -s=qa click "locator('#module').contentFrame().getByTestId('zone-remove-button')\"""",
             )
-            for cmd in held:
-                self.assertIsNone(decision(cmd), cmd)
-                self.assertIsNone(decision(cmd, agent_type="qa-sdet:qa-explorer"), cmd)
+            for cmd in held:  # "ask", never no decision: an allow rule for `playwright-cli -s=qa *` would run that
+                self.assertEqual(decision(cmd), "ask", cmd)
+                self.assertEqual(decision(cmd, agent_type="qa-sdet:qa-explorer"), "ask", cmd)
             for cmd in (
                 "playwright-cli -s=qa click e12",
                 "playwright-cli -s=qa click e1",  # its own line, not e12's or e120's
@@ -94,9 +94,9 @@ class R8ApproveAndLog(Case):
             new.write_text(
                 '- button "Delete" [ref=e12]\n- button "Edit" [ref=e14]\n'
             )  # another page since: refs restart
-            self.assertIsNone(decision("playwright-cli -s=qa click e12"))
+            self.assertEqual(decision("playwright-cli -s=qa click e12"), "ask")
             self.assertEqual(decision("playwright-cli -s=qa click e14"), "allow")  # the newest snapshot that holds it
-            self.assertIsNone(decision("playwright-cli -s=qa click e120"))  # only the older one holds it
+            self.assertEqual(decision("playwright-cli -s=qa click e120"), "ask")  # only the older one holds it
             new.unlink()
             trap.write_text('- button "Delete" [ref=e12]\n')
             new.symlink_to(trap)  # a link is never read: the older file, a real one, names e12
@@ -105,7 +105,7 @@ class R8ApproveAndLog(Case):
             shutil.rmtree(snaps)
             trap.unlink(missing_ok=True)
 
-    def test_a_command_that_removes_what_memory_holds_is_left_to_claude_codes_own_check(self):
+    def test_a_command_that_removes_what_memory_holds_asks_the_user(self):
         """Found in an audit: the guard approved `qa-mem forget findings`, `forget page --force` and `codemap-forget`
         at once in the main session, so nothing asked before memory lost its findings, a page or a code map. An
         explorer is denied them as before; the smaller forgets stay approved."""
@@ -117,7 +117,7 @@ class R8ApproveAndLog(Case):
             "qa-mem codemap-forget /repo/ui",
             "qa-mem card /zones; qa-mem forget findings",
         ):
-            self.assertIsNone(decision(cmd), cmd)
+            self.assertEqual(decision(cmd), "ask", cmd)
             self.assertEqual(decision(cmd, agent_type="qa-sdet:qa-explorer"), "deny", cmd)
         for cmd in (
             "qa-mem forget fact 3",
@@ -127,7 +127,26 @@ class R8ApproveAndLog(Case):
         ):
             self.assertEqual(decision(cmd), "allow", cmd)
 
-    def test_a_press_of_the_mouse_button_is_left_to_claude_codes_own_check(self):
+    def test_a_run_told_to_save_nothing_never_clicks_delete_or_remove(self):
+        """Found live: locators runs opened Delete dialogs on two pages (then Cancel), against their own charter. Such
+        a run has nothing to delete, so its explorer is refused the click; any other run's is asked about."""
+        cmd = """playwright-cli -s=qa click "getByRole('button', { name: 'Delete' })\""""
+        save = """playwright-cli -s=qa click "getByRole('button', { name: 'Save' })\""""
+        cwd = project(mode="locators")
+        self.assertEqual(decision(cmd, cwd, agent_type=EX), "deny")
+        self.assertEqual(decision(save, cwd, agent_type=EX), "allow")
+        self.assertEqual(decision("playwright-cli -s=qa mousedown", cwd, agent_type=EX), "ask")
+        self.assertEqual(decision(cmd, cwd), "ask")  # the main session: the user is at hand
+        self.assertEqual(decision(cmd, project(mode="ticket"), agent_type=EX), "ask")
+
+    def test_a_held_call_says_why_it_asks_and_a_refusal_wins(self):
+        out = hook({"tool_name": "Bash", "tool_input": {"command": "qa-mem forget findings"}, "cwd": str(RUN)})
+        got = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(got["permissionDecision"], "ask")
+        self.assertIn("removes what memory holds", got["permissionDecisionReason"])
+        self.assertEqual(decision("qa-mem forget findings; " + EVIL), "deny")
+
+    def test_a_press_of_the_mouse_button_asks_the_user(self):
         """Found live: an explorer clicked by screen coordinates (`mousemove`, `mousedown`, `mouseup`). The guard can't
         name what is under the pointer, so the Delete or Remove rule never saw that click. Moving the pointer, letting
         the button go and scrolling press nothing."""
@@ -136,8 +155,8 @@ class R8ApproveAndLog(Case):
             "playwright-cli -s=qa mousedown right",
             "playwright-cli -s=qa mousemove 400 300 && playwright-cli -s=qa mousedown && playwright-cli -s=qa mouseup",
         ):
-            self.assertIsNone(decision(cmd), cmd)
-            self.assertIsNone(decision(cmd, agent_type="qa-sdet:qa-explorer"), cmd)
+            self.assertEqual(decision(cmd), "ask", cmd)
+            self.assertEqual(decision(cmd, agent_type="qa-sdet:qa-explorer"), "ask", cmd)
         for cmd in (
             "playwright-cli -s=qa mousemove 400 300",
             "playwright-cli -s=qa mouseup",
@@ -172,8 +191,8 @@ class R8ApproveAndLog(Case):
                 click("getByTestId('DeleteZone')"),
                 click("locator('iframe:visible').nth(0).contentFrame().getByTestId('rowRemove2')"),
             ):
-                self.assertIsNone(decision(cmd), cmd)
-                self.assertIsNone(decision(cmd, agent_type="qa-sdet:qa-explorer"), cmd)
+                self.assertEqual(decision(cmd), "ask", cmd)
+                self.assertEqual(decision(cmd, agent_type="qa-sdet:qa-explorer"), "ask", cmd)
             for cmd in (  # other words, and a parent's own line
                 "playwright-cli -s=qa click e19",
                 "playwright-cli -s=qa click e13",

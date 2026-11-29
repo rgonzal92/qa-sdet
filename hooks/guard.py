@@ -149,7 +149,8 @@ def evaluate(data):
 
 
 def verdict(data):
-    """(deny reason or None, approve, blocker): the blocker is what kept a Bash call from being approved (Ctx.block)."""
+    """(deny reason or None, approve, blocker, ask): the blocker is what kept a Bash call from being approved
+    (Ctx.block); ask is the held kind the user is asked about (Ctx.hold), when nothing denies the call."""
     tool, tin, role = (
         guard_paths.clean(data.get("tool_name") or ""),
         data.get("tool_input"),
@@ -157,20 +158,20 @@ def verdict(data):
     )
     tin, cwd = {} if tin is None else tin, guard_paths.cwd_of(data)
     if not isinstance(tin, dict):
-        return "malformed tool input (not an object)", False, None
+        return "malformed tool input (not an object)", False, None, None
     if role == "qa-mapper" and (r := check_mapper(tool, tin, cwd)):
-        return r, False, None
+        return r, False, None, None
     if role in guard_paths.EXPLORERS and (r := check_explorer(tool, tin, cwd, role)):
-        return r, False, None
+        return r, False, None, None
     if role == "qa-reviewer" and (r := check_reviewer(tool, tin, cwd)):
-        return r, False, None
+        return r, False, None, None
     if tool == "Bash":
         ctx = guard_bash.Ctx(cwd, role in guard_paths.EXPLORERS, guard_paths.clean(tin.get("command") or ""))
         r = guard_bash.check(ctx.raw, cwd, ctx)
-        return r, not r and ctx.approve and ctx.segments > 0, ctx.blocker
+        return r, not r and ctx.approve and ctx.segments > 0, ctx.blocker, ctx.ask
     if tool in guard_paths.WRITE_TOOLS | {"Read", "Grep", "Glob", "LS"}:
-        return check_files(tool, tin, cwd, role in guard_paths.EXPLORERS), False, None
-    return check_jira_mcp(tool), False, None
+        return check_files(tool, tin, cwd, role in guard_paths.EXPLORERS), False, None, None
+    return check_jira_mcp(tool), False, None, None
 
 
 def decide(data):
@@ -184,9 +185,9 @@ def main():
         data = None
     if not isinstance(data, dict):
         return 0
-    blocker = None
+    blocker = ask = None
     try:
-        reason, approve, blocker = verdict(data)
+        reason, approve, blocker, ask = verdict(data)
     except Exception as e:  # noqa: BLE001 - a crashing guard must not mean "allowed" for anything guarded (or the mapper)
         role, text = guard_paths.agent_role(data), json.dumps(data.get("tool_input"), ensure_ascii=False, default=str)
         guarded = guard_paths.mentions_guarded(text, role in guard_paths.EXPLORERS) or role == "qa-mapper"
@@ -204,14 +205,15 @@ def main():
             f"guard error ({type(e).__name__}) on a call that names a guarded tool or path" if guarded else None,
             False,
         )
-    if reason or approve:
+    why = reason or guard_bash.HELD.get(ask or "")
+    if why or approve:
         print(
             json.dumps(
                 {
                     "hookSpecificOutput": {
                         "hookEventName": "PreToolUse",
-                        "permissionDecision": "deny" if reason else "allow",
-                        "permissionDecisionReason": f"qa-sdet guard: {reason or 'checked'}",
+                        "permissionDecision": "deny" if reason else "ask" if why else "allow",
+                        "permissionDecisionReason": f"qa-sdet guard: {why or 'checked'}",
                     }
                 }
             )

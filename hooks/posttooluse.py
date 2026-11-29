@@ -378,8 +378,7 @@ def run_feedback(data, who):
             "pointer; click an element by its locator or ref)",
         }
         notes.append(
-            f"qa-sdet: {held[word]} is never approved at once: Claude Code's own permission check decides it "
-            "(about 5 s)."
+            f"qa-sdet: {held[word]} is never approved at once: the user is asked to confirm it."
             if word in held
             else f"qa-sdet: `{word}` sent that call to Claude Code's own permission check (about 5 s, against under 1 "
             "for an approved call). Approved at once: `playwright-cli`, `qa-mem` and `sleep` up to 30, joined by `;` or "
