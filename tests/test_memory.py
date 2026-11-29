@@ -160,6 +160,21 @@ class Curation(MemBase):
         self.assertEqual(qa_mem("questions", "open")[1].strip(), "no open questions")
         self.assertEqual(qa_mem("answer", "999", "x")[0], 1)
 
+    def test_a_decision_is_shown_as_a_requirement_that_permits_nothing(self):
+        """Found live: a card listed an approval another ticket's run had been given (an answered question) among its
+        oracles, and the next explorer on that page took it for work waiting to be done."""
+        approval = {
+            "text": "May this run send the saved sequence to the live device?",
+            "status": "resolved",
+            "answer": "Yes, approved for today",
+            "ticket": "PROJ-9",
+        }
+        ingest.ingest(self.con, {**run(), "questions": [approval]}, "2026-01-02T00:00:00Z")
+        head, line = cards.card(self.con, "/form").split("DECISIONS")[1].splitlines()[:2]
+        self.assertIn("permits nothing now", head)
+        self.assertIn("what the app should do", head)  # what a decision is an oracle for
+        self.assertTrue(line.endswith("→ Yes, approved for today (PROJ-9)"), line)  # still listed, with its ticket
+
     def test_plan_questions_are_remembered_too(self):
         d = Path(self.tmp.name) / "qa-out/r/.data"
         d.mkdir(parents=True)

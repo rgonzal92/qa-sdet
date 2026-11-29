@@ -124,7 +124,11 @@ def _card_questions(con, r):
         (r,),
     ).fetchall()
     if decided:
-        out += ["DECISIONS (answered questions: oracles; don't ask them again):"] + [
+        # an answer that allowed an action reads as a standing order beside the rules: say that it is none
+        out += [
+            "DECISIONS (answered questions: oracles for what the app should do; don't ask them again. An approval "
+            "among them was for its own ticket's run: it permits nothing now):"
+        ] + [
             f"- {x['text']} → {x['answer'] or '(answered)'}" + (f" ({x['ticket']})" if x["ticket"] else "")
             for x in decided
         ]
