@@ -157,9 +157,9 @@ def cmd_report(args: list[str]) -> int | None:
 
 def cmd_signals_triage(args: list[str]) -> int | None:
 
-    o = usage.opts(args, valued=("--slug",))
+    o = usage.opts(args, valued=("--slug",), flags=("--writes",))
     if len(o["_"]) != 1 or not o.get("--slug") or not (Path(o["_"][0]) / ".data").is_dir():
-        raise core.BadInput("usage: qa-mem signals-triage <run dir> --slug <slug>")
+        raise core.BadInput("usage: qa-mem signals-triage <run dir> --slug <slug> [--writes]")
     from . import signals
 
     data = Path(o["_"][0]) / ".data"
@@ -199,6 +199,16 @@ def cmd_signals_triage(args: list[str]) -> int | None:
         )
     if t["third_party"]:
         print(f"{t['third_party']} third-party signal(s) left out (hosts outside allowedHosts)")
+    if o.get("--writes"):  # what a run told to save nothing shows for it
+        sent = [f"- {call}" + (f" (×{n})" if n > 1 else "") for call, n in t["writes"]]
+        print(
+            "WRITES SENT (the calls of this run that change data):\n" + "\n".join(sent) if sent else "WRITES SENT: none"
+        )
+        if t["unread_rpc"]:
+            print(
+                f"{t['unread_rpc']} GraphQL or RPC calls not read yet (a query or a mutation?): `qa-mem body-check "
+                f"{shlex.quote(o['_'][0])} --slug {o['--slug']} --all` reads them while the browser is open"
+            )
     return 0
 
 

@@ -247,9 +247,13 @@ class Docs(unittest.TestCase):
                     )  # still approved without a prompt
 
     def test_explorer_signal_dump_is_approved_by_the_guard(self):
-        """Step 9 saves the browser signals and closes the browser in one call: the guard must approve all of it."""
-        chains = re.findall(r"`(playwright-cli -s=qa requests --all [^`]+)`", text("agents/qa-explorer.md"))
-        self.assertTrue(all("console error --all" in c for c in chains), chains)
+        """Step 9 saves the browser signals and closes the browser in one call: the guard must approve all of it. The
+        request list is saved by `body-check --all`, which keeps the calls the browser no longer lists: a redirect of
+        `requests --all` into the log would cut them off again."""
+        chains = re.findall(r"`([^`]*console error --all [^`]+)`", text("agents/qa-explorer.md"))
+        self.assertEqual(len(chains), 2, chains)
+        self.assertTrue(all("qa-mem body-check '<out>' --slug <slug> --all" in c for c in chains), chains)
+        self.assertNotIn("requests --all >", text("agents/qa-explorer.md"))
         self.assertTrue(any(c.endswith("playwright-cli -s=qa close") for c in chains), chains)  # save, then close
         self.assertTrue(any("qa-mem signals-triage" in c for c in chains), chains)  # triage first, browser still open
         self.assertTrue(

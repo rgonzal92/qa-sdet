@@ -341,6 +341,33 @@ class Signals(Rendering):
         self.assertEqual(len(signals.triage_signals(d, "form", run)["app"]), 3)
         self.assertEqual(len(signals.triage_signals(d, "form", {**RUN1, "notes": "POST /graphql is fine"})["app"]), 4)
 
+    def test_triage_lists_the_calls_that_change_data(self):
+        """Found live: a run told to save nothing could not show that it had: the log gives a GraphQL call no name and
+        no kind. A REST write counts by its method; a GraphQL or RPC call once body-check has read what it sent."""
+        d = self.triage_dir(self.MIXED_LOG)
+        before = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual(before["writes"], [("PUT /api/zones/:id", 1), ("POST /api/zones", 1)])
+        self.assertEqual(before["unread_rpc"], 4)  # query or mutation? nobody has read them yet
+        code, out, _ = cli("signals-triage", str(d), "--slug", "form", "--writes")
+        self.assertEqual(code, 0)
+        self.assertIn("WRITES SENT (the calls of this run that change data):\n- PUT /api/zones/:id\n", out)
+        self.assertIn("4 GraphQL or RPC calls not read yet (a query or a mutation?)", out)
+        self.assertNotIn("WRITES SENT", cli("signals-triage", str(d), "--slug", "form")[1])  # only when asked for
+        self.sweep(d, self.GOT, self.SENT)
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual(
+            t["writes"],  # never a query (Notes), a sign-in (the token call, RefreshToken) or another host's call
+            [
+                ("POST /graphql#SaveNote", 1),
+                ("POST /graphql#BulkUpdate", 1),
+                ("PUT /api/zones/:id", 1),
+                ("POST /api/zones", 1),
+            ],
+        )
+        self.assertEqual(t["unread_rpc"], 0)
+        quiet = self.triage_dir("1. [GET] http://localhost:8765/api/zones => [200] OK\n")
+        self.assertIn("WRITES SENT: none", cli("signals-triage", str(quiet), "--slug", "form", "--writes")[1])
+
     def test_body_check_all_is_capped_and_says_what_is_left(self):
         d = self.triage_dir("".join(f"{i}. [POST] http://localhost:8765/graphql => [200] OK\n" for i in range(1, 36)))
         code, out, calls = self.sweep(d, {str(i): '{"data": {}}' for i in range(1, 36)})
@@ -391,6 +418,46 @@ class Signals(Rendering):
         self.assertEqual((code, calls), (0, ["response-body 1"]), out)
         self.assertIn("#1 PUT /api/zones/7 → 200: error body: ok false", out)
         self.assertIn("1. [PUT]", (d / ".data/requests-form.log").read_text())
+
+    def test_the_saved_request_log_keeps_the_calls_the_browser_has_dropped(self):
+        """Found live: the browser tool lists only the last 200 requests from before a navigation, and each save of the
+        log replaced the one before, so a long run's log began in its middle and its early failed calls reached no
+        triage. A list that numbers a request another way (a restarted browser, another tab) is a new list."""
+        d = self.rundir("2026-11-23-PROJ-1", plan={**PLAN1, "questions": []}, runs=[("form", RUN1)])
+        self.config(releaseTemplates=TEMPLATES, allowedHosts=["localhost"])
+        log = d / ".data/requests-form.log"
+        log.write_text(
+            "1. [POST] http://localhost:8765/api/zones => [500] Internal Server Error\n"
+            "2. [GET] http://localhost:8765/api/zones => [200] OK\n"
+            "3. [PUT] http://localhost:8765/api/zones/7\n"  # still under way when the log was saved
+        )
+        later = (
+            "3. [PUT] http://localhost:8765/api/zones/7 => [200] OK\n"
+            "4. [GET] http://localhost:8765/api/zones => [200] OK\n"
+            "\nNote: 12 static requests not shown, run with --static option to see them.\n"
+        )
+        code, out, calls = self.sweep(d, {"3": '{"ok": true}'}, log=later)
+        self.assertEqual(code, 0, out)
+        saved = log.read_text()
+        self.assertEqual([x.split(".")[0] for x in saved.splitlines() if x[:1].isdigit()], ["1", "2", "3", "4"])
+        self.assertIn("3. [PUT] http://localhost:8765/api/zones/7 => [200] OK", saved)  # as the browser has it now
+        self.assertEqual(calls, ["response-body 3"])  # #1 is the browser's no more: nothing to ask it for
+        self.assertIn("1 bodies read, 0 with a finding, 1 with no body left", out)
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual([k for k, _, _ in t["app"]], ["POST /api/zones → 500"])  # the early failure reaches triage
+        self.assertEqual(t["unchecked"], [])  # and is not asked for again
+        other = "1. [GET] http://localhost:8765/api/alarms => [200] OK\n"
+        self.sweep(d, {}, log=other)
+        self.assertEqual(log.read_text(), "### Result\n" + other)
+
+    def test_a_request_list_joins_the_log_only_when_it_is_the_same_list(self):
+        line = lambda n, path: f"{n}. [GET] http://localhost:8765{path} => [200] OK\n"
+        old = line(5, "/a") + line(6, "/b")
+        self.assertEqual(signals.merged_requests(old, line(300, "/z")), old + line(300, "/z"))  # later calls
+        self.assertEqual(signals.merged_requests(old, line(1, "/z")), line(1, "/z"))  # numbered from the start again
+        self.assertEqual(signals.merged_requests(old, line(6, "/other")), line(6, "/other"))
+        self.assertEqual(signals.merged_requests("", line(1, "/z")), line(1, "/z"))
+        self.assertEqual(signals.merged_requests(old, "### Result\n"), old + "### Result\n")  # nothing new listed
 
     def test_body_check_all_needs_the_requests_log(self):
         d = self.rundir("2026-11-23-PROJ-1", plan={**PLAN1, "questions": []}, runs=[("form", RUN1)])

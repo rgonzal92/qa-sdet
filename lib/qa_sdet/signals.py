@@ -20,7 +20,26 @@ if TYPE_CHECKING:  # NOSONAR
 REQUEST_LINE = re.compile(
     r"\s*(\d+)\.\s+\[([A-Z]+)\]\s+(\S+)\s+=>\s+\[(\d{3}|FAILED)\]\s*(.*)"
 )  # 3. [GET] url => [404] text
+NUMBERED = re.compile(r"\s*(\d+)\.\s+\[([A-Z]+)\]\s+(\S+)")  # a request with or without its answer yet
 SIGNALS_SHOWN = 15
+
+
+def _numbered(text):
+    """{request number: ((method, url), its line)} of a request list."""
+    return {int(m.group(1)): (m.group(2, 3), x) for x in text.splitlines() if (m := NUMBERED.match(x))}
+
+
+def merged_requests(old, new):
+    """The request log to save: the browser's list as it prints it now (`new`), after the lines of the log saved before
+    (`old`) that the list no longer has. The browser tool lists only the last 200 requests from before a navigation,
+    so on a long run the first calls fall off its list (found live: a log that began in the middle of its run). A
+    list that numbers a request another way, or starts below the log's last number without sharing one, is another
+    list (a restarted browser, another tab): it replaces the log, as its numbers are not the log's."""
+    was, now = _numbered(old), _numbered(new)
+    shared = was.keys() & now.keys()
+    if any(was[i][0] != now[i][0] for i in shared) or (was and now and not shared and min(now) <= max(was)):
+        return new
+    return "".join(f"{was[i][1]}\n" for i in sorted(was.keys() - now.keys())) + new
 
 
 def _names_request(named, method, path):
@@ -200,13 +219,21 @@ def _body_ops(data, slug):
     )
 
 
-def check_body(run_dir, slug, index, text, op="", mutation=False):
+def _body_kinds(data, slug):
+    """{request number: "mutation" | "query"} of the GraphQL calls whose request `qa-mem body-check --all` read (the
+    file's `kinds`): the log shows neither a call's operation nor whether it writes."""
+    v = _bodies_file(data, slug).get("kinds")
+    return {str(k): x for k, x in v.items() if x in ("mutation", "query")} if isinstance(v, dict) else {}
+
+
+def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | None = None):
     """Judge the body of request `index` (the number `requests` printed) and record the verdict, clean or not, in
     .data/bodies-<slug>.json for triage_signals. The method, path and status come from .data/requests-<slug>.log when it
     has the request. op, mutation: the GraphQL operation's name and whether it writes, when the caller read the request
-    (every operation shares one method and path, so the name tells them apart). An empty body of a 2xx that should
+    (every operation shares one method and path, so the name tells them apart; mutation None: nobody read it). An empty body of a 2xx that should
     have one is not judged: the browser drops a response's body when the page navigates, so empty says nothing. It is
-    recorded as gone, never as clean. Returns (what it was, findings), findings None when there was no body."""
+    recorded as gone, never as clean; so is a request the browser lists no more (text None). Returns (what it was,
+    findings), findings None when there was no body."""
     data = Path(run_dir) / ".data"
     line = next(
         (
@@ -223,19 +250,23 @@ def check_body(run_dir, slug, index, text, op="", mutation=False):
         except ValueError:
             pass
         status = int(line.group(4)) if line.group(4).isdigit() else 0
-    write = mutation if RPC_PATH.search(path) else line is not None and line.group(2) in probe.API_WRITES
-    no_body = not text.strip() and 200 <= status < 300 and status not in (204, 205)
+    write = bool(mutation) if RPC_PATH.search(path) else line is not None and line.group(2) in probe.API_WRITES
+    no_body = text is None or (not text.strip() and 200 <= status < 300 and status not in (204, 205))
     findings = None if no_body else [scrub.redact(f) for f in body_verdict(text, path, status, write)]
     recorded: dict[str, Any] = _bodies(data, slug)
-    names, gone = _body_ops(data, slug), _body_gone(data, slug)
+    names, gone, kinds = _body_ops(data, slug), _body_gone(data, slug), _body_kinds(data, slug)
     if findings is None:
         gone.add(index)
     else:
         recorded[index] = findings
     if GQL_NAME.fullmatch(op):
         names[index] = op
+    if mutation is not None:
+        kinds[index] = "mutation" if mutation else "query"
     if names:
         recorded["ops"] = names
+    if kinds:
+        recorded["kinds"] = kinds
     if gone:
         recorded["gone"] = sorted(gone, key=lambda x: (len(x), x))
     tmp = data / f".bodies-{slug}.tmp"
@@ -246,22 +277,23 @@ def check_body(run_dir, slug, index, text, op="", mutation=False):
 
 
 def _gql_operation(text):
-    """(operation name or '', whether it is a mutation) of a GraphQL request body; ('', False) for anything else."""
+    """(operation name or '', whether it is a mutation) of a GraphQL request body; ('', None) for anything else: what
+    another kind of call does, its body does not say."""
     try:
         sent = json.loads(text)
     except (ValueError, RecursionError):
-        return "", False
-    name, mutation = "", False
+        return "", None
+    name, mutation = "", None
     for o in (sent if isinstance(sent, list) else [sent])[:10]:  # a batch: named after its first operation
-        if not isinstance(o, dict):
+        if not isinstance(o, dict) or not isinstance(o.get("query"), str):
             continue
-        query = o["query"] if isinstance(o.get("query"), str) else ""
+        query = o["query"]
         said = o["operationName"] if isinstance(o.get("operationName"), str) else ""
         m = re.search(rf"\b(query|mutation|subscription)\s+{re.escape(said)}\b", query) if said else None
         m = m or re.match(r"\s*(query|mutation|subscription)\b\s*(\w*)", query)
         said = said or (m.group(2) if m and m.lastindex == 2 else "")
         name = name or (said if GQL_NAME.fullmatch(said) else "")
-        mutation = mutation or bool(m and m.group(1) == "mutation")
+        mutation = bool(mutation) or bool(m and m.group(1) == "mutation")
     return name, mutation
 
 
@@ -282,7 +314,8 @@ def _saved_body(text):
 
 def sweep_bodies(run_dir, slug):
     """`qa-mem body-check <run> --slug <slug> --all`: with the browser still open, save its request list as
-    .data/requests-<slug>.log (as step 9 does), then read the body of every call triage would name (triage_signals'
+    .data/requests-<slug>.log (merged_requests: the calls an earlier save listed stay), then read the body of every
+    call triage would name (triage_signals'
     `unchecked`: GraphQL and RPC calls, writes, then failed calls; never a sign-in path) and record each verdict, at
     most SWEEP_CALLS in SWEEP_SECONDS. A GraphQL call's request body is read first for its operation name and kind, and
     is never stored; an operation named like a sign-in is settled without reading its answer. A body the browser no
@@ -293,8 +326,9 @@ def sweep_bodies(run_dir, slug):
 
     log = Path(run_dir) / ".data" / f"requests-{slug}.log"
     ok, listed = crawl.pw(["requests", "--all"], SWEEP_CALL_SECONDS)
+    held = {str(i) for i in _numbered(listed)} if ok else None  # the requests the browser can still be asked about
     if ok:
-        core.write(log, listed)
+        core.write(log, merged_requests(results.read_text(log), listed))
     elif not log.is_file():
         raise core.BadInput(
             f"body-check --all: the browser isn't open and there is no {log} ({core.short(' '.join(listed.split()), 120)})"
@@ -304,10 +338,14 @@ def sweep_bodies(run_dir, slug):
     for index, _method, path in todo[:SWEEP_CALLS]:
         if time.monotonic() > deadline:
             break
-        op, mutation, body = "", False, "{}"  # (a sign-in operation is settled as an empty answer, unread)
+        op, mutation, body = "", None, "{}"  # (a sign-in operation is settled as an empty answer, unread)
+        if held is not None and index not in held:  # the log's alone by now: no body is left to read
+            check_body(run_dir, slug, index, None)
+            gone += 1
+            continue
         if RPC_PATH.search(path):
             ok, sent = crawl.pw(["--raw", "request-body", index], SWEEP_CALL_SECONDS)
-            op, mutation = _gql_operation(sent) if ok else ("", False)
+            op, mutation = _gql_operation(sent) if ok else ("", None)
         if not _sign_in_operation(op):
             ok, body = crawl.pw(["--raw", "response-body", index], SWEEP_CALL_SECONDS)
             if not ok:  # the browser dropped the request, or it is closed: the call stays a suspect
@@ -355,7 +393,9 @@ def _console_errors(data, slug, probe_failed, found):
 
 def triage_signals(run_dir, slug, run, hosts=None):
     """{"app": [(signal, count, first request index or None)], "third_party": count, "suspect_200": [(call, index)],
-    "unchecked": [(index, method, path)] (every call whose body nobody has read yet, for `body-check --all`)} from
+    "unchecked": [(index, method, path)] (every call whose body nobody has read yet, for `body-check --all`), "writes":
+    [(call, count)] (the app calls that change data: a POST, PUT, PATCH or DELETE, and a GraphQL or RPC call only once
+    body-check read it as a mutation; never a sign-in call), "unread_rpc": the GraphQL and RPC calls nobody read} from
     .data/requests-<slug>.log, console-<slug>.log and bodies-<slug>.json (what `qa-mem body-check` found in the bodies the
     explorer read): failed requests (4xx, 5xx, FAILED), a 2xx whose body was an error envelope, an HTML page or a leak, a
     call made STORM_CALLS+ times (a request loop), and console errors, each once, minus those the run JSON or a bug draft
@@ -370,6 +410,7 @@ def triage_signals(run_dir, slug, run, hosts=None):
     hosts = core.allowed_hosts(core.config()) if hosts is None else hosts
     checked, seen_2xx, checked_shapes = _bodies(data, slug), [], set()
     names, gone, unchecked = _body_ops(data, slug), _body_gone(data, slug), []
+    kinds, writes, unread_rpc = _body_kinds(data, slug), {}, 0
     probes, probe_failed = _probes(data, slug)
     for line in scrub.redact(results.read_text(data / f"requests-{slug}.log")).splitlines():
         m = REQUEST_LINE.fullmatch(line)
@@ -394,6 +435,12 @@ def triage_signals(run_dir, slug, run, hosts=None):
         # every GraphQL operation shares one method and path: a check settles its own call, and the operation's name
         # (when body-check read it) is part of what the call is called
         shown = path + (f"#{names[index]}" if index in names else "")
+        if method in probe.API_WRITES and not _credential_call(path) and not _sign_in_operation(names.get(index, "")):
+            if rpc and index not in kinds:
+                unread_rpc += 1
+            elif not rpc or kinds[index] == "mutation":
+                call = f"{method} {shown if rpc else shape}"
+                writes[call] = writes.get(call, 0) + 1
         if index in checked and not rpc:
             checked_shapes.add((method, shape))
         if index in gone:  # its body was gone when body-check asked: nothing more to read, and no verdict
@@ -437,6 +484,8 @@ def triage_signals(run_dir, slug, run, hosts=None):
             :SUSPECT_200_SHOWN
         ],
         "unchecked": [x[1:] for x in sorted(unchecked, key=lambda x: x[0])],
+        "writes": list(writes.items()),
+        "unread_rpc": unread_rpc,
     }
 
 
