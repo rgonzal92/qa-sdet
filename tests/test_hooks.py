@@ -419,6 +419,14 @@ class Hooks(Base):
         self.assertNotIn("Approved at once:", note)  # nothing to rewrite: the call's form was fine
         self.assertEqual(self.pw("playwright-cli -s=qa click \"getByTestId('row-remove')\""), "")  # said once
 
+    def test_a_press_of_the_mouse_button_says_why_it_waited(self):
+        self.default_run()
+        note = self.pw("playwright-cli -s=qa mousemove 400 300 && playwright-cli -s=qa mousedown")
+        self.assertIn("a press of the mouse button", note)
+        self.assertIn("is never approved at once", note)
+        self.assertIn("by its locator or ref", note)  # what to do instead
+        self.assertNotIn("Approved at once:", note)
+
     def progress(self):
         return [json.loads(x) for x in (self.proj / "qa-out/.active.progress").read_text().splitlines()]
 

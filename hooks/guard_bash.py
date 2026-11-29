@@ -440,6 +440,7 @@ RISKY_CLICK = {"delete", "remove"}  # a control's name holds one of them, as a w
 # the words of a name or an id: zone-remove-button, btn_delete, deleteButton, DELETE_ROW ("Removed" is another word)
 _WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 RISKY_WORD = "Delete or Remove click"  # Ctx.block's word for it: PostToolUse tells the explorer, the trace counts it
+POINTER_WORD = "mouse button press"  # likewise, for a click on whatever is under the pointer
 SNAPSHOTS, SNAPSHOT_CAP = 5, 2 << 20  # the newest page-*.yml files read for a ref's name, and how much of each
 
 
@@ -484,6 +485,16 @@ def risky_click(rest, cwd):
     target = guard_shell.unmark(args[1])
     named = ref_label(target, cwd) if re.fullmatch(r"(?:f\d+)?e\d+", target) else target
     return any(w.lower() in RISKY_CLICK for w in _WORD_RE.findall(named))
+
+
+def held_word(rest, cwd):
+    """Ctx.block's word for a playwright-cli call that is never approved, so that Claude Code's own permission check
+    decides it, or None: a click on Delete or Remove (risky_click), and a `mousedown`. That one clicks whatever is under
+    the pointer, which the guard can't name (found live: a click by screen coordinates the first rule never saw).
+    Moving the pointer, `mouseup` and the wheel press nothing."""
+    if guard_tools.pw_args(rest)[:1] == ["mousedown"]:
+        return POINTER_WORD
+    return RISKY_WORD if risky_click(rest, cwd) else None
 
 
 def approvable(
@@ -599,8 +610,8 @@ def check_segment(seg, cwds, start, ctx, depth, docs):
         if q is not None
         else None
     ) or (guard_tools.explorer_net(name, rest, ctx.raw) if ctx.explorer and name in NET_CLIS else None)
-    if name == "playwright-cli" and risky_click(rest, start):
-        ctx.block(RISKY_WORD)
+    if name == "playwright-cli" and (held := held_word(rest, start)):
+        ctx.block(held)
     if not approvable(cmd, start, ctx.explorer):
         ctx.block(name if i == 0 and name else "a prefix or wrapper")
     return (

@@ -372,10 +372,15 @@ def run_feedback(data, who):
         )
     word = slow_word(data)
     if word and f"slow:{word}" not in given:
+        held = {
+            guard_bash.RISKY_WORD: "a click on a control named Delete or Remove",
+            guard_bash.POINTER_WORD: "a press of the mouse button (`mousedown`: it clicks whatever is under the "
+            "pointer; click an element by its locator or ref)",
+        }
         notes.append(
-            "qa-sdet: a click on a control named Delete or Remove is never approved at once: Claude Code's own "
-            "permission check decides it (about 5 s)."
-            if word == guard_bash.RISKY_WORD
+            f"qa-sdet: {held[word]} is never approved at once: Claude Code's own permission check decides it "
+            "(about 5 s)."
+            if word in held
             else f"qa-sdet: `{word}` sent that call to Claude Code's own permission check (about 5 s, against under 1 "
             "for an approved call). Approved at once: `playwright-cli`, `qa-mem` and `sleep` up to 30, joined by `;` or "
             "`&&` and piped into `grep`, `head`, `tail`, `sed -n 'N,Mp'`, `cut`, `sort`, `uniq`, `wc`, `tr` or `awk`, "

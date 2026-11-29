@@ -105,6 +105,25 @@ class R8ApproveAndLog(Case):
             shutil.rmtree(snaps)
             trap.unlink(missing_ok=True)
 
+    def test_a_press_of_the_mouse_button_is_left_to_claude_codes_own_check(self):
+        """Found live: an explorer clicked by screen coordinates (`mousemove`, `mousedown`, `mouseup`). The guard can't
+        name what is under the pointer, so the Delete or Remove rule never saw that click. Moving the pointer, letting
+        the button go and scrolling press nothing."""
+        for cmd in (
+            "playwright-cli -s=qa mousedown",
+            "playwright-cli -s=qa mousedown right",
+            "playwright-cli -s=qa mousemove 400 300 && playwright-cli -s=qa mousedown && playwright-cli -s=qa mouseup",
+        ):
+            self.assertIsNone(decision(cmd), cmd)
+            self.assertIsNone(decision(cmd, agent_type="qa-sdet:qa-explorer"), cmd)
+        for cmd in (
+            "playwright-cli -s=qa mousemove 400 300",
+            "playwright-cli -s=qa mouseup",
+            "playwright-cli -s=qa mousewheel 0 300",
+            "playwright-cli -s=qa find 'mousedown'",  # a word of page text presses nothing
+        ):
+            self.assertEqual(decision(cmd, agent_type="qa-sdet:qa-explorer"), "allow", cmd)
+
     def test_delete_or_remove_is_seen_inside_an_id_and_in_the_text_after_a_ref(self):
         """An id joins its words (`deleteButton`, `btn_delete`, `DELETE_ROW`), and a control that is no button has its
         text after the ref in the snapshot (`- generic [ref=e15]: Delete`). Both were approved at once."""
