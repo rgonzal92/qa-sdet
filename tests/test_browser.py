@@ -205,6 +205,18 @@ class Crawl(BrowserBase):
         self.assertEqual(where.pop("Shell preview"), "/console/schedules")
         self.assertEqual(set(where.values()), {"/modules/schedules.html"}, where)
 
+    def test_the_page_check_counts_what_more_than_one_element_matches(self):
+        self.open("/console/schedules")
+        specs = [["css", "iframe"], ["role", "link", None, False], ["css", "#build"], ["testid", "nope"]]
+        specs.append(["role", "button", "Preview", False])  # the shell's own: the module's is in another document
+        (found, invalid, _, many), err = crawl._check(list(range(len(specs))), specs)
+        self.assertEqual((found, invalid, many), ({0, 1, 2, 4}, set(), {0, 1}), err)
+        self.open("/console/preferences")
+        specs = [["label", "Time zone", False], ["role", "option", None, False]]
+        (found, _, state, many), err = crawl._check([0, 1], specs, FRAME.format(0))
+        self.assertEqual((found, many), ({0, 1}, {1}), err)  # a labelled control is one match; the options are several
+        self.assertEqual(state["frame"], ["prefs", ""])  # the frame's own id and name, read from inside it
+
     def test_a_frame_with_an_id_or_a_name_is_saved_by_it_and_acts_as_written(self):
         """A frame's place among the shown ones shifts while a dialog or a panel shows another: its id (read from inside
         through `frameElement`) or its name (`window.name`) goes in front instead, and playwright-cli lands in it."""

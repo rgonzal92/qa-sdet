@@ -36,10 +36,11 @@ def page(  # noqa: PLR0913 - a fake: each knob has a default and is named where 
     frame_states=(),
     frame_hosts=(),
     frame_ids=(),
+    many=(),
 ):
     """A fake page: the locator values its top document holds, one set per iframe (`hidden`: the indices of the frames
-    that are mounted but not shown; `frame_ids`: each frame's [id, name]), and what the harvester returns in the top
-    document and in each frame."""
+    that are mounted but not shown; `frame_ids`: each frame's [id, name]; `many`: the values more than one element
+    matches), and what the harvester returns in the top document and in each frame."""
     return dict(
         found=set(found),
         frames=[set(f) for f in frames],
@@ -47,6 +48,7 @@ def page(  # noqa: PLR0913 - a fake: each knob has a default and is named where 
         frame_states=[list(s) for s in frame_states],
         frame_hosts=list(frame_hosts),
         frame_ids=list(frame_ids),
+        many=set(many),
         status=status,
         host=host,
         password=password,
@@ -111,9 +113,11 @@ class Browser:
                 held = pg["found"]
             have = {json.dumps(crawl.parse_locator(v)) for v in held}
             bad = {json.dumps(crawl.parse_locator(v)) for v in pg["invalid"]}
+            many = {json.dumps(crawl.parse_locator(v)) for v in pg["many"]} & have
             out = {
                 "found": [k for k, s in enumerate(spec) if json.dumps(s) in have],
                 "invalid": [k for k, s in enumerate(spec) if json.dumps(s) in bad],
+                "many": [k for k, s in enumerate(spec) if json.dumps(s) in many],
             }
             return done(0, out=json.dumps(out | (ident if target else state | {"frames": count})))
         if "a[href]" in js and target:  # the harvester inside a frame
@@ -351,6 +355,27 @@ class Crawl(Base):
                 "Msg": f"{frame}locator('#msg')",  # CSS is no method: it goes in locator()
             },
         )
+
+    def test_a_locator_that_matches_several_elements_says_so_in_its_name(self):
+        """Found live: mapped test ids matched 2 to 34 elements (a control every row repeats, an id two components
+        share) and were saved like any other: acting on one fails, or lands on another control."""
+        self.pages[f"{BASE}/zones"]["many"] = {"getByTestId('save')", "getByRole('textbox', { name: 'Name' })"}
+        _, out, run, _, err = self.crawl("/zones")
+        names = {x["locator"]: x["name"] for x in run["pages"][0]["locators"]}
+        self.assertEqual(
+            names,
+            {
+                "getByTestId('save')": "[several] Save",
+                f"{FRAME_0}getByRole('textbox', {{ name: 'Name' }})": "[several] Name",  # in a frame too
+                "getByLabel('Speed limit')": "Speed",
+                "#msg": "Msg",
+            },
+        )
+        self.assertIn("/zones: 4 of 4 confirmed (2 match several elements), 1 unchecked", run["notes"])
+        self.assertIn("2 match several elements", run["summary"])
+        self.assertEqual(out["several"], 2)
+        _, out, run, _, _ = self.crawl("/alarms")  # none: nothing said
+        self.assertEqual((out["several"], "several" in run["notes"] + run["summary"]), (0, False))
 
     def test_a_frame_is_named_by_its_id_or_its_name_before_its_place(self):
         """Found live: a crawl named every frame by its place among the shown ones, and those locators matched nothing

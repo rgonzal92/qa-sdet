@@ -23,6 +23,7 @@ NOTES_CAP = 1500
 # and hides all but one, and a hidden module's elements are not this page's
 FRAME = "iframe:visible >> nth={} >> internal:control=enter-frame >> :root"
 SKIP_LINK_RE = core.SKIP_LINK_RE
+SEVERAL = "[several] "  # starts the saved name of a locator more than one element matches: narrow it before acting
 
 # ---------- locators: the four documented forms (references/code-map.md) become DOM checks ----------
 _STR = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*\""""
@@ -86,6 +87,8 @@ def parse_locator(text):
 # a miss only leaves a locator unconfirmed. A role matches only an element assistive technology sees, as getByRole
 # does (not under aria-hidden, not display:none or visibility:hidden; an option goes by its select: it has no box of
 # its own while the list is closed); test ids, labels and CSS match by presence, as their Playwright forms do.
+# Every match is counted: a locator more than one element answers to (a control each row repeats, an id two components
+# share) is reported in `many`. A label and an aria-label on one control are one match.
 # Polls up to ~4 s until every locator is found or the count stops moving.
 CHECK_BODY = r"""const spec = __SPEC__;
 const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -106,17 +109,18 @@ const accName = el => norm(el.getAttribute('aria-label'))
   || (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) ? '' : norm(el.textContent)) || norm(el.getAttribute('title'))
   || norm(el.getAttribute('placeholder'));
 const check = () => {
-  const ids = new Set([...d.querySelectorAll('[data-testid], [data-test], [data-cy]')]
-    .flatMap(el => ['data-testid', 'data-test', 'data-cy'].map(a => el.getAttribute(a))));
-  const has = s => s[0] === 'testid' ? ids.has(s[1])
-    : s[0] === 'label' ? [...d.querySelectorAll('label')].some(l => match(l.textContent, s[1], s[2]))
-      || [...d.querySelectorAll('[aria-label]')].some(el => match(el.getAttribute('aria-label'), s[1], s[2]))
+  const ids = new Map();
+  for (const el of d.querySelectorAll('[data-testid], [data-test], [data-cy]'))
+    for (const v of new Set(['data-testid', 'data-test', 'data-cy'].map(a => el.getAttribute(a)))) ids.set(v, (ids.get(v) || 0) + 1);
+  const count = s => s[0] === 'testid' ? (ids.get(s[1]) || 0)
+    : s[0] === 'label' ? new Set([...[...d.querySelectorAll('label')].filter(l => match(l.textContent, s[1], s[2])).map(l => l.control || l),
+      ...[...d.querySelectorAll('[aria-label]')].filter(el => match(el.getAttribute('aria-label'), s[1], s[2]))]).size
     : s[0] === 'role' ? [...d.querySelectorAll('[role~="' + s[1] + '"]' + (IMPLICIT[s[1]] ? ', ' + IMPLICIT[s[1]] : ''))]
-      .some(el => { const own = el.getAttribute('role'); return (!own || own.split(/\s+/)[0] === s[1]) && shown(el) && (s[2] === null || match(accName(el), s[2], s[3])); })
-    : Boolean(d.querySelector(s[1]));
-  const found = [], invalid = [];
-  spec.forEach((s, i) => { try { if (has(s)) found.push(i); } catch (e) { invalid.push(i); } });
-  return {found, invalid};
+      .filter(el => { const own = el.getAttribute('role'); return (!own || own.split(/\s+/)[0] === s[1]) && shown(el) && (s[2] === null || match(accName(el), s[2], s[3])); }).length
+    : d.querySelectorAll(s[1]).length;
+  const found = [], invalid = [], many = [];
+  spec.forEach((s, i) => { try { const n = count(s); if (n) found.push(i); if (n > 1) many.push(i); } catch (e) { invalid.push(i); } });
+  return {found, invalid, many};
 };
 let r = check();
 for (let t = 0, same = 0; t < 13 && same < 4 && r.found.length + r.invalid.length < spec.length; t++) {
@@ -271,8 +275,9 @@ def _land(rec, cfg, hosts, where, state):
 
 
 def _check(idx, specs, target=None):
-    """((found, invalid, first answer), None) of specs[idx] in the top document or a frame, or (None, error text)."""
-    found, invalid, state = set(), set(), {}
+    """((found, invalid, first answer, many), None) of specs[idx] in the top document or a frame, or (None, error text).
+    `many`: the found ones more than one element matches."""
+    found, invalid, many, state = set(), set(), set(), {}
     for k in range(0, len(idx), CHUNK):
         part = idx[k : k + CHUNK]
         ok, out = pw(
@@ -284,8 +289,46 @@ def _check(idx, specs, target=None):
             return None, out
         state = state or r
         pick = lambda key: {part[j] for j in r.get(key) or [] if isinstance(j, int) and 0 <= j < len(part)}  # noqa: B023 - called in this loop pass
-        found, invalid = found | pick("found"), invalid | pick("invalid")
-    return (found, invalid, state), None
+        found, invalid, many = found | pick("found"), invalid | pick("invalid"), many | pick("many")
+    return (found, invalid, state, many), None
+
+
+def _in_frames(todo, specs, top, framed, note):
+    """What the page holds of specs[todo], its shown iframes added to its top document's answer (`top`, from _check):
+    (found, invalid, the frame each one found in a frame sits in as a locator names it, the found ones more than one
+    element matches). `framed` are an app shell's module locators: only a frame confirms those, unless none is shown
+    (the module is drawn in the page itself). `note` takes a frame's failure."""
+    found, invalid, state, many = top
+    frames = state.get("frames") if isinstance(state.get("frames"), int) else 0
+    in_shell, found, entered = found & framed, found - framed, False  # the module's: its frame decides
+    where, several = {}, many - framed
+    for f in range(min(frames, MAX_FRAMES)):
+        left = [i for i in todo if i not in found | invalid]
+        if not left:
+            break
+        res, err = _check(left, specs, FRAME.format(f))
+        if res is None:  # no such frame (hidden, or it went away) is no failure
+            if "does not match any elements" not in err:
+                note(f"frame {f} check failed ({core.short(' '.join(err.split()), 120)})")
+            break
+        ident = res[2].get("frame") if isinstance(res[2].get("frame"), list) else []
+        where.update(dict.fromkeys(res[0], core.frame_prefix(f, *ident[:2])))
+        found, invalid, several, entered = found | res[0], invalid | res[1], several | res[3], True
+    if not entered:
+        found, several = found | in_shell, several | (many & in_shell)
+    return found, invalid, where, several
+
+
+def _saved(locs, specs, found, where, several):
+    """The run file's locators for what a page holds, each as it works from the page: one found in a frame matches
+    nothing without the frame in front, and one more than one element matches is named so."""
+    return [
+        {
+            "name": (SEVERAL if i in several else "") + locs[i][0],
+            "locator": core.in_frame(locs[i][1], where[i], specs[i][0] == "css") if i in where else locs[i][1],
+        }
+        for i in sorted(found)
+    ]
 
 
 def _summary(rec, n, **more):
@@ -360,7 +403,7 @@ def crawl(con, run, routes=()):
     if not core.url_allowed(base, hosts):
         raise core.BadInput(f"crawl: qaBaseUrl {base!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     plan, skipped = _crawl_plan(con, routes, base)
-    n = dict(routes=len(plan), loaded=0, locators_checked=0, locators_confirmed=0, unchecked=0)
+    n = dict(routes=len(plan), loaded=0, locators_checked=0, locators_confirmed=0, several=0, unchecked=0)
 
     def walk(rec):
         rec.notes += skipped
@@ -380,59 +423,37 @@ def crawl(con, run, routes=()):
                     }
                 continue
             fails = 0
-            found, invalid, state = res
-            landed = _land(rec, cfg, hosts, route, state)
+            landed = _land(rec, cfg, hosts, route, res[2])
             if landed and landed[0] == "blocked":
                 return "BLOCKED", landed[1]
             if landed:
                 rec.save()
                 continue
-            frames = state.get("frames") if isinstance(state.get("frames"), int) else 0
-            in_shell, found, entered = found & framed, found - framed, False  # the module's: its frame decides
-            where = {}  # the frame each locator was found in, as a locator names it
-            for f in range(min(frames, MAX_FRAMES)):
-                left = [i for i in todo if i not in found | invalid]
-                if not left:
-                    break
-                res, err = _check(left, specs, FRAME.format(f))
-                if res is None:  # no such frame (hidden, or it went away) is no failure
-                    if "does not match any elements" not in err:
-                        rec.notes.append(f"{route}: frame {f} check failed ({core.short(' '.join(err.split()), 120)})")
-                    break
-                ident = res[2].get("frame") if isinstance(res[2].get("frame"), list) else []
-                where.update(dict.fromkeys(res[0], core.frame_prefix(f, *ident[:2])))
-                found, invalid, entered = found | res[0], invalid | res[1], True
-            if not entered:  # no frame is shown: the module is drawn in the page itself
-                found |= in_shell
+            found, invalid, where, several = _in_frames(
+                todo, specs, res, framed, lambda text, route=route: rec.notes.append(f"{route}: {text}")
+            )
             checked, unchecked = len(todo) - len(invalid), len(specs) - len(todo) + len(invalid)
             n.update(
                 loaded=n["loaded"] + 1,
                 locators_checked=n["locators_checked"] + checked,
                 locators_confirmed=n["locators_confirmed"] + len(found),
+                several=n["several"] + len(several),
                 unchecked=n["unchecked"] + unchecked,
             )
-            rec.doc["pages"].append(
-                {
-                    "route": route,
-                    # saved as it works from the page: one found in a frame matches nothing without the frame in front
-                    "locators": [
-                        {
-                            "name": locs[i][0],
-                            "locator": core.in_frame(locs[i][1], where[i], specs[i][0] == "css")
-                            if i in where
-                            else locs[i][1],
-                        }
-                        for i in sorted(found)
-                    ],
-                }
+            rec.doc["pages"].append({"route": route, "locators": _saved(locs, specs, found, where, several)})
+            said = (
+                f"{route}: {len(found)} of {checked} confirmed"
+                + (f" ({len(several)} match several elements)" if several else "")
+                + (f", {unchecked} unchecked" if unchecked else "")
             )
-            said = f"{route}: {len(found)} of {checked} confirmed" + (f", {unchecked} unchecked" if unchecked else "")
             rec.notes.append(said)
             print(f"crawl {k}/{len(plan)} {said}" + ("" if unchecked else ", 0 unchecked"), file=sys.stderr)
             rec.save()
         return "COMPLETED", {
             "summary": f"{n['loaded']} of {len(plan)} routes loaded; {n['locators_confirmed']} of "
-            f"{n['locators_checked']} locators confirmed, {n['unchecked']} unchecked"
+            f"{n['locators_checked']} locators confirmed"
+            + (f" ({n['several']} match several elements)" if n["several"] else "")
+            + f", {n['unchecked']} unchecked"
         }
 
     rec = _session(run, "init-crawl", base, cfg, hosts, walk, page_blocks=False)
