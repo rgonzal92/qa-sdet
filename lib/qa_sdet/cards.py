@@ -195,8 +195,8 @@ def frame_line(con, route):
 
 
 def confirmed_locators(con, route):
-    """({the locator as core.bare_locator writes it: its saved name} for every locator a run confirmed on `route` on
-    the build deployed now, that build or None). A shell route and the module page it mounts are one page
+    """({the locator as core.bare_locator writes it: as it is saved, by its frame's id before its frame's place} for
+    every locator a run confirmed on `route` on the build deployed now, that build or None). A shell route and the module page it mounts are one page
     (codemap.page_group): a run saves what it confirmed under the route it opened, the code map's rows sit under the
     module page (found live: each of the two counted only its own). A page memory knows from another build adds
     nothing until a run sees it again, as on the card."""
@@ -216,7 +216,12 @@ def confirmed_locators(con, route):
         if current
         else []
     )
-    return {core.bare_locator(x["locator"]): x["name"] for x in rows}, build
+    have: dict[str, str] = {}
+    for x in rows:
+        bare = core.bare_locator(x["locator"])
+        if bare not in have or core.by_place(have[bare]) or not core.by_place(x["locator"]):
+            have[bare] = x["locator"]
+    return have, build
 
 
 def _card_code(con, r, b, pg, shown, focus_words):

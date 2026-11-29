@@ -229,8 +229,22 @@ def _store_page(con, pg, explored, stamp: Stamp):
     ):
         if re.sub(r"^(?:[A-Za-z_$][\w$]*\.)+(?=getBy)", "", x["locator"]) in framed:
             con.execute("DELETE FROM locators WHERE page=? AND name=?", (route, x["name"]))
+    if framed:
+        _drop_placed_twins(con, route)
     _store_states(con, route, pg, stamp)
     _store_coverage(con, route, pg, stamp)
+
+
+def _drop_placed_twins(con, route):
+    """A locator saved by its frame's place beside the same one saved by the frame's id or name goes (found live: 54
+    such pairs, under two names): the place form matches nothing while a second frame shows."""
+    rows = con.execute(
+        "SELECT name, locator FROM locators WHERE page=? AND instr(locator, ?)", (route, core.FRAME_MARK)
+    ).fetchall()
+    by_id = {core.bare_locator(x["locator"]) for x in rows if not core.by_place(x["locator"])}
+    for x in rows:
+        if core.by_place(x["locator"]) and core.bare_locator(x["locator"]) in by_id:
+            con.execute("DELETE FROM locators WHERE page=? AND name=?", (route, x["name"]))
 
 
 def _store_coverage(con, route, pg, stamp: Stamp):

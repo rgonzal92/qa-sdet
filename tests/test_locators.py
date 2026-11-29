@@ -181,6 +181,31 @@ class LocatorsMode(Base):
         run = self.check("--done", "nothing")[2]
         self.assertIn("Writes sent: PUT /api/zones/:id;", run["notes"])
 
+    def test_a_locator_memory_has_by_the_frames_place_is_saved_again_by_the_frames_id(self):
+        """Found live: 189 locators saved by the frame's place before the crawl read frame ids were never saved
+        again, because a locators run skips what memory has. It looks for those too, and saves the ones it finds in
+        a frame with an id; they still count as confirmed all along."""
+        place = "locator('iframe:visible').nth(0).contentFrame()."
+        con = core.connect()
+        page = {"route": "/zones", "locators": [{"name": "Msg (old)", "locator": f"{place}locator('#msg')"}]}
+        ingest.ingest(con, {"run_id": "r0", "build": "1.43.0", "pages": [page]})
+        con.close()
+        self.pages[f"{BASE}/zones"].update(found=[], frames=[["#msg"]], frame_ids=[["module", ""]])
+        self.dispatch()
+        code, out, run, b = self.check("--build", "1.43.0")
+        self.assertIn("locators-check: 0 new, 1 of 5 confirmed; 3 left to find, 1 the tool can't check", out)
+        self.assertIn("1 saved again by its frame's id", out)
+        self.assertEqual(
+            run["pages"][0]["locators"],
+            [{"name": "Msg", "locator": "locator('#module').contentFrame().locator('#msg')"}],
+        )
+        cli("ingest", str(self.run_dir / ".data/run-zones-locators.json"))
+        con = core.connect()
+        self.assertEqual([r[0] for r in con.execute("SELECT name FROM locators WHERE page='/zones'")], ["Msg"])
+        con.close()
+        code, out, run, b = self.check()
+        self.assertNotIn("saved again", out)  # once
+
     def test_done_says_what_was_not_found(self):
         self.dispatch()
         self.check()

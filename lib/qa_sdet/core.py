@@ -476,6 +476,12 @@ FRAME_MARK = ".contentFrame()."  # in a locator that names its frame, as `playwr
 SHOWN_FRAME = "locator('iframe:visible').nth({}).contentFrame()."  # crawl.FRAME, as a locator spells it
 
 
+def by_place(locator: str) -> bool:
+    """Whether a locator names its frame by the frame's place among the shown ones (SHOWN_FRAME): it matches nothing
+    while a dialog or a panel shows a frame before it."""
+    return locator.startswith(SHOWN_FRAME.split("{}")[0])
+
+
 def frame_prefix(n: int, el_id: object = "", name: object = "") -> str:
     """The frame a locator was found in, ready to go in front of it: by its id, else by its name, as `generate-locator`
     names one; else by its place among the iframes the page shows, which shifts while a dialog or a panel shows a

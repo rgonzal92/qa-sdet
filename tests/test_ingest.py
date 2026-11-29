@@ -229,6 +229,23 @@ class Builds(MemBase):
         save("c", page("/signals", ("Tab", f"{frame}getByText('Configuration')")))
         self.assertEqual(line("/signals"), own.format(frame))  # a locator of its own names the app's frame: no guess
 
+    def test_a_locator_saved_by_its_frames_id_replaces_the_one_saved_by_the_frames_place(self):
+        """Found live: 243 locators stayed saved by the frame's place after the crawl learned the frame's id, 54 of
+        them beside the same locator saved by the id under another name. The place form matches nothing while a
+        second frame shows; the id form replaces it, whichever came first."""
+        place, by_id = "locator('iframe:visible').nth(0).contentFrame().", "locator('#module').contentFrame()."
+        named = lambda *pairs: [{"name": n, "locator": v} for n, v in pairs]
+        old = named(("Save (crawl)", f"{place}getByTestId('save')"), ("Msg", f"{place}locator('#msg')"))
+        ingest.ingest(self.con, run(locators=old), "2026-11-20T10:00:00Z")
+        new = named(("Save", f"{by_id}getByTestId('save')"), ("Other", f"{by_id}getByTestId('other')"))
+        ingest.ingest(self.con, run(locators=new), "2026-11-21T10:00:00Z")
+        saved = dict(self.con.execute("SELECT name, locator FROM locators WHERE page='/form'"))
+        self.assertEqual(sorted(saved), ["Msg", "Other", "Save"])  # Msg has no twin by id yet: it stays
+        self.assertEqual(saved["Save"], f"{by_id}getByTestId('save')")
+        ingest.ingest(self.con, run(locators=old[:1]), "2026-11-22T10:00:00Z")  # a later run with the place form
+        saved = dict(self.con.execute("SELECT name, locator FROM locators WHERE page='/form'"))
+        self.assertNotIn("Save (crawl)", saved)  # the id form is known: the place form is not kept beside it
+
     def test_a_locator_saved_with_its_frame_replaces_the_one_saved_without(self):
         """Found live: a crawl saved 124 locators behind their frame beside the same ones an earlier run had saved
         without it under other names. Both stayed fresh, and the one without matches nothing as written."""

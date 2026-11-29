@@ -735,9 +735,19 @@ def confirm(con, run, slug, build=None, done=None, blocked=None):
     have = {core.bare_locator(str(x.get("locator") or "")) for x in saved}
     locs, specs, framed, left, _ = to_confirm(con, route)
     todo = [i for i in left if specs[i] and core.bare_locator(locs[i][1]) not in have]
-    found, new = set(), []
-    if todo:
-        top, err = _check(todo, specs)
+    # what memory has by its frame's place only is looked for too, to save it by the frame's id (found live: 189
+    # such rows, never saved again because a run skips what memory has)
+    known = cards.confirmed_locators(con, route)[0]
+    again = [
+        i
+        for i, loc in enumerate(locs)
+        if specs[i]
+        and core.by_place(known.get(core.bare_locator(loc[1]), ""))
+        and core.bare_locator(loc[1]) not in have
+    ]
+    found, new, by_id = set(), [], set()
+    if todo or again:
+        top, err = _check(todo + again, specs)
         if top is None:
             print(
                 f"locators-check: no answer from the browser ({core.short(' '.join(err.split()), 160)})",
@@ -750,9 +760,10 @@ def confirm(con, run, slug, build=None, done=None, blocked=None):
             print(f"locators-check: BLOCKED: {why}")
             return 1
         found, _, where, several = _in_frames(
-            todo, specs, top, framed, lambda text: print(f"locators-check: {text}", file=sys.stderr)
+            todo + again, specs, top, framed, lambda text: print(f"locators-check: {text}", file=sys.stderr)
         )
-        new = _saved(locs, specs, found, where, several)
+        by_id = {i for i in again if i in found and i in where and not core.by_place(where[i])}
+        new = _saved(locs, specs, (found - set(again)) | by_id, where, several)
     doc["pages"] = [{"route": route, "locators": saved + new}]
     # one set of totals with `qa-mem locators`: every mapped locator, confirmed in memory or by this run (found live:
     # 63 of 109 here, 68 of 137 there, for one page)
@@ -773,7 +784,9 @@ def confirm(con, run, slug, build=None, done=None, blocked=None):
         closed = f"{told}. Stayed closed: {' '.join(str(done).split()) or 'nothing'}. {_writes_said(run, slug)}"
         save(status="COMPLETED", summary=core.short(told, core.MAX_TEXT), notes=core.short(closed, NOTES_CAP))
     print(
-        f"locators-check: {len(new)} new, {said} confirmed; {len(missing)} left to find" + (f", {hand}" if hand else "")
+        f"locators-check: {len(new) - len(by_id)} new, {said} confirmed; {len(missing)} left to find"
+        + (f", {hand}" if hand else "")
+        + (f"; {len(by_id)} saved again by {'its' if len(by_id) == 1 else 'their'} frame's id" if by_id else "")
     )
     if missing:
         more = f" (+{len(missing) - MISSING_SHOWN} more)" if len(missing) > MISSING_SHOWN else ""
