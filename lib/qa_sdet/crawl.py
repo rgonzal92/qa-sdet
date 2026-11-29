@@ -620,6 +620,9 @@ def locators(con, q):
     done = [locs[i][0] for i in range(len(locs)) if i not in left]
     on = f"build {build}" if build and build != core.UNKNOWN else "this build"
     out = [f"LOCATORS {route}: {len(done)} of {len(locs)} mapped locators confirmed on {on}"]
+    shells = codemap.shell_alias(con, route)
+    if shells:  # a module page: users open it, and a run tests it, at its shell route
+        out.append(f"OPENED AS: {', '.join(shells)} (the module page is shown there)")
     if left:
         by_hand = "; a form the tool can't check"
         out += [f"NOT CONFIRMED ({len(left)}):"] + [

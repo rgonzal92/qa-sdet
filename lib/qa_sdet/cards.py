@@ -180,16 +180,25 @@ def _card_locators(con, current, r):
 
 def confirmed_locators(con, route):
     """({the locator as core.bare_locator writes it: its saved name} for every locator a run confirmed on `route` on
-    the build deployed now, that build or None). Empty on a page memory knows from another build: none of it counts
-    until a run sees the page again, as on the card."""
-    pg = con.execute("SELECT build FROM pages WHERE route=?", (route,)).fetchone()
-    build = core.meta(con, "build") or (pg["build"] if pg else None)
-    if pg and pg["build"] not in (build, core.UNKNOWN, None):
-        return {}, build
-    rows = con.execute(
-        "SELECT name, locator FROM locators WHERE page=? AND stale=0 AND (build IS NOT 'unknown' OR last_verified >= ?) "
-        "ORDER BY last_verified",
-        (route, week_ago()),
+    the build deployed now, that build or None). A shell route and the module page it mounts are one page
+    (codemap.page_group): a run saves what it confirmed under the route it opened, the code map's rows sit under the
+    module page (found live: each of the two counted only its own). A page memory knows from another build adds
+    nothing until a run sees it again, as on the card."""
+    group = sorted(codemap.page_group(con, route))
+    builds = {
+        r["route"]: r["build"]
+        for r in con.execute(f"SELECT route, build FROM pages WHERE route IN ({','.join('?' * len(group))})", group)
+    }
+    build = core.meta(con, "build") or builds.get(route)
+    current = [p for p in group if builds.get(p) in (build, core.UNKNOWN, None)]
+    rows = (
+        con.execute(
+            f"SELECT name, locator FROM locators WHERE page IN ({','.join('?' * len(current))}) AND stale=0 AND "
+            "(build IS NOT 'unknown' OR last_verified >= ?) ORDER BY last_verified",
+            (*current, week_ago()),
+        ).fetchall()
+        if current
+        else []
     )
     return {core.bare_locator(x["locator"]): x["name"] for x in rows}, build
 

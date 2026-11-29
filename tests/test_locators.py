@@ -12,7 +12,7 @@ from test_crawl import BASE, CFG, Browser, page
 
 from support import Base, cli
 
-from qa_sdet import core
+from qa_sdet import core, ingest
 
 PLAN = {"kind": "explore", "title": "/zones", "tickets": [], "cases": [], "questions": []}
 ROWS = [
@@ -182,6 +182,24 @@ class LocatorsMode(Base):
             ("BLOCKED", "page", "blocked", "the target answered HTTP 404"),
         )
         self.assertEqual(self.check("--blocked", "x", "--scope", "moon")[0], 2)
+
+    def test_a_shell_page_and_its_module_page_count_their_confirmations_together(self):
+        """Found live: a shell route and the module page it mounts map the same locators, but each counted only what
+        was confirmed under its own route, so the module page looked like the page with the most left to confirm."""
+        con = core.connect()
+        with con:
+            con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                ("/shell/zones", "route", "Zones", "module zones at /zones", "menu.json:3", "/repo", "frontend", "t", "menu.json"),
+            )  # fmt: skip
+        page = {"route": "/shell/zones", "locators": [{"name": "Msg", "locator": "#msg"}]}
+        ingest.ingest(con, {"run_id": "r1", "build": "1.43.0", "pages": [page]})
+        con.close()
+        for route in ("/zones", "/shell/zones"):
+            self.assertIn("LOCATORS", cli("locators", route)[1], route)
+            self.assertIn(": 1 of 5 mapped locators confirmed", cli("locators", route)[1], route)
+        self.assertIn("\nOPENED AS: /shell/zones (the module page is shown there)\n", cli("locators", "/zones")[1])
+        self.assertNotIn("OPENED AS", cli("locators", "/shell/zones")[1])
 
     def test_locators_lists_what_is_confirmed_and_what_is_not(self):
         code, out, _ = cli("locators", "/zones")
