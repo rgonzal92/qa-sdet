@@ -176,6 +176,47 @@ class Curation(MemBase):
         self.assertIn("what the app should do", head)  # what a decision is an oracle for
         self.assertTrue(line.endswith("→ Yes, approved for today (PROJ-9)"), line)  # still listed, with its ticket
 
+    def test_a_plans_answer_shows_in_the_runs_of_its_own_ticket_only(self):
+        """Found live: 11 answers given in tickets' plans, 3 of them approvals, showed on every page's card in every
+        later run, and a one-ticket plan stored them with no ticket at all. A brief's card takes the run's tickets;
+        a card asked for by hand shows every answer, each with its ticket."""
+        plan = lambda q, *keys: {
+            "kind": "ticket",
+            "tickets": [{"key": k} for k in keys],
+            "questions": [{"text": q, "status": "resolved", "answer": "Yes"}],
+        }
+        ingest.ingest_plan(self.con, plan("May this run send the sequence?", "T-1"), "2026-01-02T00:00:00Z")
+        ingest.ingest_plan(self.con, plan("Is 0 valid?", "T-2"), "2026-01-02T00:00:00Z")
+        ingest.ingest_plan(self.con, plan("Which unit?", "T-3", "T-4"), "2026-01-02T00:00:00Z")  # every ticket's
+        self.assertEqual(
+            dict(self.con.execute("SELECT text, ticket FROM questions").fetchall()),
+            {"May this run send the sequence?": "T-1", "Is 0 valid?": "T-2", "Which unit?": None},
+        )
+        ingest.ingest(self.con, run())
+        shown = lambda **kw: [
+            q for q in ("May this run", "Is 0 valid?", "Which unit?") if q in cards.card(self.con, "/form", **kw)
+        ]
+        self.assertEqual(shown(tickets=["t-1 "]), ["May this run", "Which unit?"])
+        self.assertEqual(shown(tickets=[]), ["Which unit?"])  # an explore run has no ticket
+        self.assertEqual(shown(), ["May this run", "Is 0 valid?", "Which unit?"])
+        self.assertIn("→ Yes (T-2)", cards.card(self.con, "/form"))
+
+    def test_an_answer_is_forgotten_by_its_id(self):  # the answers stored before they had a ticket stay on every card
+        ingest.ingest_plan(
+            self.con,
+            {"questions": [{"text": "May this run delete it?", "status": "resolved", "answer": "Yes"}]},
+            "2026-01-02T00:00:00Z",
+        )
+        ingest.ingest(self.con, run())
+        qid = self.con.execute("SELECT id FROM questions").fetchone()[0]
+        self.assertIn(f"May this run delete it? → Yes #{qid}", qa_mem("card", "/form", "--ids")[1])
+        self.assertNotIn(f"#{qid}", qa_mem("card", "/form")[1])
+        code, out, _ = qa_mem("forget", "question", f"#{qid}")
+        self.assertEqual((code, out.strip()), (0, f"forgot question #{qid}: * May this run delete it? → Yes"))
+        self.assertNotIn("May this run delete it?", qa_mem("card", "/form")[1])
+        self.assertEqual(qa_mem("forget", "question", str(qid))[0], 1)
+        self.assertEqual(qa_mem("forget", "question", "x")[0], 2)
+
     def test_plan_questions_are_remembered_too(self):
         d = Path(self.tmp.name) / "qa-out/r/.data"
         d.mkdir(parents=True)

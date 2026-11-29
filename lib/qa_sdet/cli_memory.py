@@ -137,10 +137,19 @@ def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         return 0
     if (
         len(o["_"]) != 2
-        or o["_"][0] not in ("fact", "page")
-        or (o["_"][0] == "fact" and not o["_"][1].lstrip("#").isdigit())
+        or o["_"][0] not in ("fact", "question", "page")
+        or (o["_"][0] != "page" and not o["_"][1].lstrip("#").isdigit())
     ):
         return usage.error(cmd)
+    if o["_"][0] == "question":
+        qid = int(o["_"][1].lstrip("#"))
+        q = memory.forget_question(con, qid)
+        print(
+            f"forgot question #{qid}: {q['page']} {q['text']}" + (f" → {q['answer']}" if q["answer"] else "")
+            if q
+            else "no such question (qa-mem questions all lists them)"
+        )
+        return 0 if q else 1
     if o["_"][0] == "fact":
         row = memory.forget_fact(con, int(o["_"][1].lstrip("#")))
         print(

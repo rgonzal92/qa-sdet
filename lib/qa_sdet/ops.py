@@ -414,7 +414,10 @@ def _brief_card(job: Job):
     if job.mode == "locators":
         return _brief_locators(job)
     out = []
-    card = cards.card(job.con, job.page, focus=job.order.focus)
+    keys = t if isinstance(t := job.plan.get("tickets"), list) else []
+    card = cards.card(  # a plan's answers (an approval among them) go to its own ticket's runs
+        job.con, job.page, focus=job.order.focus, tickets=[t.get("key") for t in keys if isinstance(t, dict)]
+    )
     if (
         job.mode == "ticket"
     ):  # a ticket run stops after its cases: the card's open-ended lists kept it going for an hour

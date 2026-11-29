@@ -121,6 +121,7 @@ class R8ApproveAndLog(Case):
             self.assertEqual(decision(cmd, agent_type="qa-sdet:qa-explorer"), "deny", cmd)
         for cmd in (
             "qa-mem forget fact 3",
+            "qa-mem forget question 3",
             "qa-mem forget page /zones",
             "qa-mem card /findings",
             "qa-mem search forget findings",

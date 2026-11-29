@@ -52,6 +52,22 @@ class Dispatch(Base):
             self.assertEqual(r.returncode, 2, (flags, r.stderr))
             self.assertIn("not a JSON object", r.stderr)
 
+    def test_a_brief_holds_the_plan_answers_of_its_own_tickets_only(self):
+        from qa_sdet import ingest
+
+        con = core.connect()
+        try:
+            for key, q in (("PROJ-1", "May PROJ-1 send it?"), ("OTHER-7", "May OTHER-7 delete it?")):
+                plan = {"tickets": [{"key": key}], "questions": [{"text": q, "status": "resolved", "answer": "Yes"}]}
+                ingest.ingest_plan(con, plan, "2026-01-02T00:00:00Z")
+            visited = {"run_id": "r-1", "mode": "explore", "target": "/list", "build": "1.0", "status": "COMPLETED"}
+            ingest.ingest(con, {**visited, "summary": "s", "pages": [{"route": "/list", "name": "List"}], "bugs": []})
+        finally:
+            con.close()
+        brief = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
+        self.assertIn("May PROJ-1 send it? → Yes", brief)
+        self.assertNotIn("OTHER-7", brief)
+
     def test_a_ticket_brief_drops_the_cards_open_ended_lists(self):  # 20 of 63 post-case minutes went to them
         from qa_sdet import cards
 

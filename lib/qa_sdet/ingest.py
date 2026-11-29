@@ -673,10 +673,13 @@ def _store_observed(con, run, f, ts):
 
 
 def ingest_plan(con, plan, ts):
-    """A plan.json's questions (plans hold no facts or bugs). App-wide ('*'), tagged with their ticket."""
+    """A plan.json's questions (plans hold no facts or bugs). App-wide ('*'), tagged with their ticket: the one a
+    question names, else the plan's when it has one ticket (cards show a plan's answer to its own ticket's runs)."""
     if isinstance(plan, dict):
+        tickets = t if isinstance(t := plan.get("tickets"), list) else []
+        keys = [t["key"] for t in tickets if isinstance(t, dict) and isinstance(t.get("key"), str) and t["key"]]
         with con:
-            _store_questions(con, plan.get("questions"), "*", ts)
+            _store_questions(con, plan.get("questions"), "*", ts, keys[0] if len(keys) == 1 else None)
 
 
 def check_report_fields(run):

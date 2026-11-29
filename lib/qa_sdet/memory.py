@@ -391,6 +391,15 @@ def forget_fact(con, fid):
     return row
 
 
+def forget_question(con, qid):
+    """Remove question #qid with its answer (an approval that no longer holds, an answer stored before answers had a
+    ticket). The row it was, or None."""
+    with con:
+        row = con.execute("SELECT page, text, answer FROM questions WHERE id=?", (qid,)).fetchone()
+        con.execute("DELETE FROM questions WHERE id=?", (qid,))
+    return row
+
+
 FINDINGS = (  # (table, what the reply calls its rows): what runs found and tried, never what they learned of the app
     ("bugs", "bugs"),
     ("sightings", ""),

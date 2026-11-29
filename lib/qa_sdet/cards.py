@@ -115,21 +115,29 @@ def _card_facts(con, r, focus_words, ids, current):
     return out
 
 
-def _card_questions(con, r):
-    """DECISIONS and OPEN QUESTIONS."""
+def _card_questions(con, r, ids, tickets):
+    """DECISIONS and OPEN QUESTIONS. `tickets` are a run's: an answer given in another ticket's plan (page '*') is left
+    out (found live: approvals of earlier tickets showed on every page in every later run); None shows every answer."""
     out = []
-    decided = con.execute(
-        "SELECT text, answer, ticket FROM questions WHERE status='resolved' AND page IN (?, '*') "
-        "ORDER BY page='*', last_seen DESC LIMIT 5",
-        (r,),
-    ).fetchall()
+    mine = None if tickets is None else {str(t).strip().upper() for t in tickets}
+    decided = [
+        x
+        for x in con.execute(
+            "SELECT id, page, text, answer, ticket FROM questions WHERE status='resolved' AND page IN (?, '*') "
+            "ORDER BY page='*', last_seen DESC",
+            (r,),
+        )
+        if mine is None or x["page"] != "*" or not x["ticket"] or x["ticket"].strip().upper() in mine
+    ][:5]
     if decided:
         # an answer that allowed an action reads as a standing order beside the rules: say that it is none
         out += [
             "DECISIONS (answered questions: oracles for what the app should do; don't ask them again. An approval "
             "among them was for its own ticket's run: it permits nothing now):"
         ] + [
-            f"- {x['text']} → {x['answer'] or '(answered)'}" + (f" ({x['ticket']})" if x["ticket"] else "")
+            f"- {x['text']} → {x['answer'] or '(answered)'}"
+            + (f" ({x['ticket']})" if x["ticket"] else "")
+            + (f" #{x['id']}" if ids else "")
             for x in decided
         ]
     asked = con.execute(
@@ -356,7 +364,7 @@ def _card_routes(con, r):
     return out
 
 
-def card(con, q, focus=None, ids=False):
+def card(con, q, focus=None, ids=False, tickets=None):
     pg = codemap.find_page(con, q)
     if not pg:
         tip = (
@@ -391,7 +399,7 @@ def card(con, q, focus=None, ids=False):
         out.append(f"MODULE: {module[0] or '?'} at {module[1]} (its code-map rows below are this page's)")
     focus_words = list(dict.fromkeys(w.lower() for w in re.findall(r"\w+", str(focus or ""))))[:8]
     out += _card_facts(con, r, focus_words, ids, current)
-    out += _card_questions(con, r)
+    out += _card_questions(con, r, ids, tickets)
     lines, shown, own = _card_locators(con, current, r)
     out += lines
     out += _frame_line(con, r, own)
