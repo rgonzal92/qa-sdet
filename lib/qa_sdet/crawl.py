@@ -649,6 +649,21 @@ def locators(con, q):
     return "\n".join(out + ([f"CONFIRMED ({len(done)}): " + "; ".join(done)] if done else []))
 
 
+def _writes_said(run, slug):
+    """What the run sent that changes data, for its run file's notes, and its WRITES SENT lines printed: from the
+    request log `qa-mem body-check --all` saved (found live: explorers quoted those lines from memory, and nothing in
+    the run folder could check them)."""
+    from . import signals
+
+    if not (run / ".data" / f"requests-{slug}.log").is_file():
+        return "Writes sent: not known (no request log: run body-check --all before --done)"
+    t = signals.triage_signals(run, slug, {})
+    print("\n".join(signals.writes_lines(t, run, slug)))
+    return f"Writes sent: {signals.counted(t['writes']) or 'none'}" + (
+        f"; telemetry: {signals.counted(t['telemetry'])}" if t["telemetry"] else ""
+    )
+
+
 def _brief_of(data, slug):
     """(route, target, run id) of a locators run's brief; BadInput for no brief, or one of another mode: that run's
     file is its explorer's to write."""
@@ -728,7 +743,7 @@ def confirm(con, run, slug, build=None, done=None, blocked=None):
             + (["not found in the states opened: " + "; ".join(missing)] if missing else [])
             + ([hand] if hand else [])
         )
-        closed = f"{told}. Stayed closed: {' '.join(str(done).split()) or 'nothing'}"  # the report shows the notes
+        closed = f"{told}. Stayed closed: {' '.join(str(done).split()) or 'nothing'}. {_writes_said(run, slug)}"
         save(status="COMPLETED", summary=core.short(told, core.MAX_TEXT), notes=core.short(closed, NOTES_CAP))
     print(
         f"locators-check: {len(new)} new, {said} confirmed; {len(missing)} left to find" + (f", {hand}" if hand else "")

@@ -267,12 +267,14 @@ class Crawl(BrowserBase):
         self.pw("click", "getByRole('button', { name: 'Add note' })")
         self.assertIn("2 new, 3 of 3 confirmed; 0 left to find", check()[1])
         self.pw("click", "getByRole('button', { name: 'Cancel' })")
-        self.assertEqual(check("--done", "nothing")[0], 0)
+        self.assertEqual(cli("body-check", str(self.run_dir), "--slug", slug, "--all")[0], 0)  # the finish step's order
+        code, out, err = check("--done", "nothing")
+        self.assertEqual(code, 0, err)
+        self.assertIn("WRITES SENT: none", out)
         run = json.loads((self.run_dir / f".data/run-{slug}.json").read_text())
         self.assertEqual((run["mode"], run["status"], run["build"]), ("map", "COMPLETED", "1.0.0"))
         self.assertEqual(len(run["pages"][0]["locators"]), 3)
-        self.assertEqual(cli("body-check", str(self.run_dir), "--slug", slug, "--all")[0], 0)
-        self.assertIn("WRITES SENT: none", cli("signals-triage", str(self.run_dir), "--slug", slug, "--writes")[1])
+        self.assertTrue(run["notes"].endswith("Writes sent: none"), run["notes"])
 
     def test_a_frame_of_another_origin_is_saved_by_its_id_and_acts_as_written(self):
         """Found live: an app shell loads its modules from another origin, so from inside the frame `frameElement` is

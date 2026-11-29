@@ -495,6 +495,32 @@ def triage_signals(run_dir, slug, run, hosts=None):
     }
 
 
+def counted(calls):
+    """The calls of [(call, count)] on one line, each with its count when it was sent more than once."""
+    return "; ".join(call + (f" (×{n})" if n > 1 else "") for call, n in calls)
+
+
+def writes_lines(t, run_dir, slug):
+    """The WRITES SENT and TELEMETRY lines of a triage_signals result, and how many GraphQL calls nobody read yet. The
+    browser's request list leaves out a page load that answered, so a form posted that way is not in it."""
+    import shlex
+
+    sent = [f"- {call}" + (f" (×{n})" if n > 1 else "") for call, n in t["writes"]]
+    lines = [
+        "WRITES SENT (the fetch and XHR calls of this run that change data):\n" + "\n".join(sent)
+        if sent
+        else "WRITES SENT: none (fetch and XHR calls; a form posted as a page load is not listed)"
+    ]
+    if t["telemetry"]:
+        lines.append("TELEMETRY (the page's own traces, metrics and logs: no app data): " + counted(t["telemetry"]))
+    if t["unread_rpc"]:
+        lines.append(
+            f"{t['unread_rpc']} GraphQL or RPC calls not read yet (a query or a mutation?): `qa-mem body-check "
+            f"{shlex.quote(str(run_dir))} --slug {slug} --all` reads them while the browser is open"
+        )
+    return lines
+
+
 def signal_baseline():
     """{(page, kind, key): (status, runs seen, first run)} from the memory DB, opened read-only; {} without one (the
     report renders without a DB too)."""

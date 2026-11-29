@@ -112,7 +112,8 @@ class LocatorsMode(Base):
         self.assertEqual(run["summary"], "4 of 5 mapped locators confirmed; 1 the tool can't check")
         self.assertEqual(
             run["notes"],
-            "4 of 5 mapped locators confirmed; 1 the tool can't check. Stayed closed: the Import dialog: it uploads",
+            "4 of 5 mapped locators confirmed; 1 the tool can't check. Stayed closed: the Import dialog: it uploads. "
+            "Writes sent: not known (no request log: run body-check --all before --done)",
         )
         self.assertEqual(cli("ingest", str(self.run_dir / ".data/run-zones-locators.json"))[0], 0)
         con = core.connect()
@@ -156,6 +157,29 @@ class LocatorsMode(Base):
         self.assertIn(
             "2 of 5 mapped locators confirmed; not found in the states opened: Save; Speed; 1 the tool", report
         )
+
+    def test_done_saves_the_writes_the_run_sent_in_its_run_file(self):
+        """Found live: explorers quoted the WRITES SENT and TELEMETRY lines from memory, and nothing in the run folder
+        could check them. `--done` reads the request log body-check saved and keeps both in the run file."""
+        self.dispatch()
+        self.check()
+        (self.run_dir / ".data/requests-zones-locators.log").write_text(
+            "1. [POST] https://qa.example.com/v1/traces => [200] OK\n"
+            "2. [POST] https://qa.example.com/v1/traces => [200] OK\n"
+            "3. [GET] https://qa.example.com/api/zones => [200] OK\n"
+        )
+        code, out, run, _ = self.check("--done", "nothing")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WRITES SENT: none (fetch and XHR calls; a form posted as a page load is not listed)\n", out)
+        self.assertIn("TELEMETRY (the page's own traces, metrics and logs: no app data): POST /v1/traces (×2)\n", out)
+        self.assertTrue(
+            run["notes"].endswith("Stayed closed: nothing. Writes sent: none; telemetry: POST /v1/traces (×2)"),
+            run["notes"],
+        )
+        with (self.run_dir / ".data/requests-zones-locators.log").open("a") as f:
+            f.write("4. [PUT] https://qa.example.com/api/zones/7 => [200] OK\n")
+        run = self.check("--done", "nothing")[2]
+        self.assertIn("Writes sent: PUT /api/zones/:id;", run["notes"])
 
     def test_done_says_what_was_not_found(self):
         self.dispatch()

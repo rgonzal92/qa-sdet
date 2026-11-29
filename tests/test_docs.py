@@ -289,10 +289,22 @@ class Docs(unittest.TestCase):
         calls = re.findall(r"`(qa-mem [^`\s]+ [^`\n]+)`", doc)  # a command with its arguments, not the tool's name
         calls += [x.strip() for x in re.findall(r"```\n(.+?)\n\s*```", doc, re.S)]
         self.assertEqual(len(calls), 5, calls)
-        self.assertTrue(any(c.endswith("--writes; playwright-cli -s=qa close") for c in calls), calls)
+        finish = next(c for c in calls if c.endswith("playwright-cli -s=qa close"))
+        # body-check saves the request log that --done reads for the writes it keeps in the run file
+        self.assertLess(finish.index("qa-mem body-check"), finish.index("--done"))
         for word in (" fill ", " type ", "dialog-accept", "api-probe", "requests --all >"):
             self.assertNotIn(word, doc)
-        for said in ("FRAME:", "popover", "not on the page", "TELEMETRY", "left to find"):  # gaps a live run found
+        self.assertNotIn("Edit,", doc.split("**Close it unsaved")[0])  # an explorer opened another user's record
+        for said in (
+            "FRAME:",
+            "popover",
+            "not on the page",
+            "TELEMETRY",
+            "left to find",
+            "backdrop",
+            "select",
+            "find` ref",
+        ):
             self.assertIn(said, doc)
         fill = {
             "<target>": "https://qa.example.com/zones",
