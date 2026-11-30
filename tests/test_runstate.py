@@ -552,6 +552,33 @@ class NextAction(Rendering):
         os.utime(later / ".data/run-c.json", (time.time() + 3660,) * 2)
         self.assertEqual(runstate.next_action(later, "c")["action"], "continue")
 
+    def test_a_route_that_ran_since_the_ticket_before_breaks_the_row(self):
+        """Ticket A ends on a page blocker; ticket B's first route completes, its second is blocked: not in a row."""
+        import time
+
+        blocked, ok = {"status": "BLOCKED", "block_scope": "page", "summary": "500"}, {"status": "COMPLETED"}
+        a, b = self.folder(("a", blocked)), self.folder(("b1", ok), ("b2", blocked))
+        self.assertEqual(runstate.next_action(a, "a")["action"], "continue")
+        (b / ".data/brief-b1.md").write_text("route: /b1\n")
+        os.utime(b / ".data/run-b1.json", (time.time() + 30,) * 2)
+        self.assertEqual(runstate.next_action(b, "b1")["action"], "continue")
+        (b / ".data/brief-b2.md").write_text("route: /b2\n")
+        os.utime(b / ".data/brief-b2.md", (time.time() + 40,) * 2)
+        os.utime(b / ".data/run-b2.json", (time.time() + 60,) * 2)
+        nxt = runstate.next_action(b, "b2")
+        self.assertEqual(nxt["action"], "continue", nxt)
+        # control, three tickets: A blocked, C's one route completed, then B's first route blocked
+        a, c, b = self.folder(("a", blocked)), self.folder(("c", ok)), self.folder(("b", blocked))
+        self.assertEqual(runstate.next_action(a, "a")["action"], "continue")
+        (c / ".data/brief-c.md").write_text("route: /c\n")
+        os.utime(c / ".data/run-c.json", (time.time() + 30,) * 2)
+        self.assertEqual(runstate.next_action(c, "c")["action"], "continue")
+        (b / ".data/brief-b.md").write_text("route: /b\n")
+        os.utime(b / ".data/brief-b.md", (time.time() + 40,) * 2)
+        os.utime(b / ".data/run-b.json", (time.time() + 60,) * 2)
+        nxt = runstate.next_action(b, "b")
+        self.assertEqual(nxt["action"], "continue", nxt)
+
     def test_a_resumed_run_starts_a_new_streak(self):  # its run files from the stopped session are no streak
         blocked = {"status": "BLOCKED", "block_scope": "page", "summary": "403"}
         d = self.folder(("a", blocked))
