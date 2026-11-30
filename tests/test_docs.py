@@ -867,12 +867,21 @@ class Docs(unittest.TestCase):
         self.assertIn(
             "Never open a state that deletes, removes or signs out.", step4
         )  # nor do card or harvester list it
-        self.assertIn("in ticket mode try only the boundary and negative values of the fields the AC name", step5)
-        self.assertIn("in ticket mode, only for fields a given case or AC names", step5)  # server boundary
-        self.assertIn("in explore mode, or when an AC names the condition", step5)  # browser conditions
+        # found live: an explorer given one case checked three more AC of its ticket: the brief listed all of them
+        # and the run was done only when "every AC has been checked"
+        self.assertIn(
+            "in ticket mode try only the boundary and negative values of the fields your cases' AC name", step5
+        )
+        self.assertIn("in ticket mode, only for fields a given case or one of its AC names", step5)  # server boundary
+        self.assertIn("in explore mode, or when one of your cases' AC names the condition", step5)  # browser conditions
         done = next(x for x in step5.splitlines() if x.startswith("   - ticket mode:"))
-        self.assertIn("boundary and negative values of the fields the AC name", done)
+        self.assertIn("every AC your cases name has been checked", done)
+        self.assertIn("boundary and negative values of the fields those AC name", done)
+        self.assertNotIn("every AC has been checked", explorer)
         self.assertNotIn("risks next to them", done)  # open-ended: the run never knew it was done
+        for heading in ("Acceptance criteria your cases check", "Other acceptance criteria of their tickets"):
+            self.assertIn(heading, text("lib/qa_sdet/ops.py"))
+        self.assertIn("Other acceptance criteria", step5)  # what the explorer does with the AC that are not its own
 
     def test_a_run_changes_only_what_the_user_approved(self):
         """Found live: an explorer whose case lacked its precondition created a shared record nobody had approved. The

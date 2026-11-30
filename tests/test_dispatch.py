@@ -184,6 +184,34 @@ class Dispatch(Base):
         self.assertIn(approved + "- create zones named qa-sdet-…\n", brief())
         self.assertNotIn("MAY CHANGE", brief("--mode", "locators"))  # that run sends no write: locators.md
 
+    def test_a_ticket_brief_marks_the_acs_its_cases_check(self):
+        """Found live: an explorer given one case checked three other AC of its ticket, 35 minutes of another page's
+        work: the brief listed every AC alike. The AC its cases name are its own; the others are context."""
+        plan = self.run_dir / ".data/plan.json"
+        data = json.loads(plan.read_text())
+        mine, other, one = (
+            "\n## Acceptance criteria your cases check\n",
+            "\n## Other acceptance criteria of their tickets (context: other cases check them, you don't)\n",
+            "\n## Acceptance criteria of their tickets\n",
+        )
+        ac1, ac2 = "- PROJ-1 AC-1: Saves 0-130\n", "- PROJ-1 AC-2: Rejects 131\n"
+
+        def brief(ac):
+            cases = [{**data["cases"][0], "ac": ac}, *data["cases"][1:]]
+            plan.write_text(json.dumps({**data, "cases": cases}))
+            return Path(self.dispatch("/list?a=1")[1]["brief"]).read_text()
+
+        self.assertIn(mine + ac1 + other + ac2, brief("AC-1"))
+        self.assertIn(mine + ac2 + other + ac1, brief(" ac-2 "))  # an id is compared as the report compares it
+        for both in ("AC-1, AC-2", ["AC-1", "AC-2"]):  # a case may check several, written either way
+            said = brief(both)
+            self.assertIn(mine + ac1 + ac2, said, both)
+            self.assertNotIn("Other acceptance criteria", said, both)
+        for none in ("", None, "AC-9", []):  # it names none of them: all are listed, under one heading as before
+            said = brief(none)
+            self.assertIn(one + ac1 + ac2, said, none)
+            self.assertNotIn("your cases check", said, none)
+
     def test_a_route_without_its_leading_slash_targets_the_qa_host(self):
         """'form' is '/form': the target stays on qaBaseUrl's host, as the allowedHosts check before it read it."""
         for route, url in (

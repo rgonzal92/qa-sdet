@@ -369,8 +369,10 @@ def ac_key(a):
 
 
 def case_acs(c):
-    """The AC ids a case covers, as ac_key gives them: "AC-1" or "AC-1, AC-2"."""
-    return {ac_key(a) for a in re.split(r"[,;]", str(c.get("ac") or "")) if a.strip()}
+    """The AC ids a case covers, as ac_key gives them: "AC-1", "AC-1, AC-2" or a list of them."""
+    ac = c.get("ac")
+    ids = ac if isinstance(ac, list) else re.split(r"[,;]", str(ac or ""))
+    return {ac_key(a) for a in ids if isinstance(a, (str, int)) and not isinstance(a, bool) and str(a).strip()}
 
 
 def blocked_runs(cases, runs):

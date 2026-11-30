@@ -497,13 +497,20 @@ def _brief_cases(job: Job):
             if _flat(t.get("key")).upper() in keys
             for a in _dicts(t, "acs")
         ]
-        if acs and job.mode == "ticket":
-            out += ["", "## Acceptance criteria of their tickets"] + [
-                f"- {k} {_flat(a.get('id'))}: {_flat(a.get('text'))}" for k, a in acs
-            ]
-        if job.mode == "ticket":  # a case's "See Q1" needs Q1: found live, its behaviour was filed as a CONFIRMED bug
+        if job.mode == "ticket":
             from . import results  # results sits below this module
 
+            # found live: an explorer given one case checked three more AC of its ticket, all listed alike
+            own = {(_flat(c.get("ticket")).upper(), a) for c in cases for a in results.case_acs(c)}
+            line = lambda k, a: f"- {k} {_flat(a.get('id'))}: {_flat(a.get('text'))}"
+            mine = [line(k, a) for k, a in acs if (k.upper(), results.ac_key(_flat(a.get("id")))) in own]
+            rest = [line(k, a) for k, a in acs if line(k, a) not in mine]
+            if mine:
+                out += ["", "## Acceptance criteria your cases check", *mine]
+            if rest:
+                head = "Other acceptance criteria of their tickets (context: other cases check them, you don't)"
+                out += ["", f"## {head}" if mine else "## Acceptance criteria of their tickets", *rest]
+            # a case's "See Q1" needs Q1: found live, its behaviour was filed as a CONFIRMED bug
             qs = [
                 q
                 for q in results.question_items(job.plan, "plan")
