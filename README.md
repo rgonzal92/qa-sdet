@@ -178,7 +178,17 @@ Read(~/.config/qa-sdet/config.json)
 
 ## Models
 
-The agents run on Haiku: `qa-explorer` and `qa-mapper` with `effort: high`. The `qa-init --crawl` verify pass and `qa-explore --discover` run no agent: `qa-mem crawl` and `qa-mem discover` drive the browser from Python, with no model tokens. `qa-reviewer` runs on Haiku, `effort: medium`, only when you pass `--verify` to `qa-ticket` or `qa-explore`: it reads the serious bug drafts (CONFIRMED CRITICAL/HIGH, SUSPECTED, or with `audit-bugs` problems) and REPORT.md marks each `reviewed ✓` or `⚠ check before filing: …`; it never changes a verdict. In side-by-side fixture runs, Haiku caught the same planted bugs as Sonnet at roughly 1/12 of the explorer cost. To switch, change `model:` in the agent's file under `agents/`.
+Every agent runs on Haiku (`claude-haiku-5-5`), with no Sonnet, Opus or Fable: `qa-explorer` and `qa-mapper` with `effort: high`, and `qa-reviewer` with `effort: medium`. A `locators` run passes `effort: "low"` on its Agent call. The `qa-init --crawl` verify pass and `qa-explore --discover` run no agent: `qa-mem crawl` and `qa-mem discover` drive the browser from Python, with no model tokens. `qa-reviewer` runs only when you pass `--verify` to `qa-ticket` or `qa-explore`: it reads the serious bug drafts (CONFIRMED CRITICAL/HIGH, SUSPECTED, or with `audit-bugs` problems), and REPORT.md marks each one `reviewed ✓` or `⚠ check before filing: …`. It never changes a verdict. To switch a model, change `model:` in the agent's file under `agents/`. `CLAUDE_CODE_EFFORT_LEVEL`, when set, overrides every agent's effort.
+
+The main session (planning, test cases, dispatch, the reply) runs on whatever `/model` you choose: qa-sdet doesn't pin it, because a skill's `model:` lasts only one turn and would be lost between `--review` and `go`. Sonnet at medium effort is a good default; Haiku costs less, but its test plans have not been compared with Sonnet's.
+
+What the choices rest on (fixture runs, 2026-11-30, Claude Code 2.1.332):
+- **Explorer:** about 6 bugs and 2 to 3 of `notes.html`'s 3 planted bugs a run, for $0.25 to $0.39. Haiku 5.5 charges 5 times the price for a request whose prompt passes 100K tokens, and a long explorer passes it: 16 to 30 of its 71 to 91 requests did, about 60% of its cost. The subagent setting `autoCompactWindow: 100000` (Claude Code 2.1.296 or later) kept every request under 100K and cost $0.08 to $0.11, but found 4 of 9 planted bugs in 3 runs against 7 of 9, so it is not set.
+- **Locators runs:** low and high effort confirmed the same 11 of 15 locators, left the same 4 closed and sent no write; low cost 22% less. The per-call effort needs Claude Code 2.1.292 or later; an older one runs the agent's own `high`.
+- **Mapper:** at medium effort it wrote every frontend endpoint in the wrong field and found 25 rules against 33, so it stays at high.
+- **Reviewer:** on 10 labeled drafts (5 correct, 5 with one flaw each), two runs per model, Haiku got 30/30 and 29/30 of its judgments right and Sonnet 30/30 and 26/30; neither approved a flawed draft, and Haiku costs about $0.013 a review against $0.10.
+
+Each explorer's and mapper's token use is in the plugin log when it stops (`agent_usage`; `qa-mem plugin-log export` sums it per role): its largest prompt and its requests over 100K show whether your app's pages pass the price step.
 
 ## Memory DB
 
