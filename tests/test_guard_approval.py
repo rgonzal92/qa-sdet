@@ -292,6 +292,23 @@ class R8ApproveAndLog(Case):
         self.assertEqual(decision("playwright-cli -s=qa goto https://evil.com | tail -3"), "deny")
         self.assertIsNone(decision("git status"))  # not ours: Claude Code decides
 
+    def test_an_upload_of_the_plugins_own_fixtures_is_approved(self):
+        """README Safety 3 and the tips file's Uploads give the explorer the three files in references/upload-fixtures/:
+        reading one writes nothing, so it is approved as any playwright-cli call (README Safety 8)."""
+        fixtures = ROOT / "references/upload-fixtures"
+        other = TMP / "photo.png"
+        other.write_bytes(b"x")
+        for f in ("qa-sdet-empty.txt", "qa-sdet-fake.pdf", "qa-sdet-1x1.png"):
+            cmd = f"playwright-cli -s=qa upload '{fixtures / f}'"
+            self.assertEqual(decision(cmd), "allow", cmd)
+            self.assertEqual(decision(cmd, agent_type=EX), "allow", cmd)
+        for cmd in [  # any other file stays Claude Code's to decide
+            f"playwright-cli -s=qa upload '{other}'",
+            f"playwright-cli -s=qa upload '{fixtures}/../../README.md'",
+            f"playwright-cli -s=qa drop e5 --path '{other}'",
+        ]:
+            self.assertIsNone(decision(cmd, agent_type=EX), cmd)
+
     def test_read_only_filters_are_approved_for_the_explorer_only(self):
         """The words explorers chain after a browser command (sed, echo, cut, date, ls, awk, sort, cat, wc, tr): each in a
         form that reads stdin or a run file and writes only stdout. One such word used to send the whole call to Claude

@@ -265,7 +265,11 @@ def check_pw(rest, ctx, cwds, outs):
         map(guard_paths.is_secret_path, guard_paths.paths(sent, cwds))
     ):
         return UPLOAD_REASON
-    outs += pw_file_args(rest, verb, args)
+    outs += [  # the plugin's own upload fixtures are read, never written: R8 may approve them
+        f
+        for f in pw_file_args(rest, verb, args)
+        if not (f in sent and all(guard_paths.under(guard_paths.real(f, c), guard_paths.UPLOAD_FIXTURES) for c in cwds))
+    ]
     if bad := next(
         (t for t in args[1:] if verb in NAV_VERBS and not guard_paths.host_ok(t, hosts)), None
     ):  # unknown flags may shift the URL

@@ -45,6 +45,8 @@ else:  # lib's core.record, word for word: the guard imports nothing from lib (t
 CONFIG = Path(os.environ.get("QA_SDET_CONFIG") or "~/.config/qa-sdet/config.json").expanduser()
 DATA_DIR = os.path.realpath(Path(os.environ.get("QA_SDET_DATA") or "~/.local/share/qa-sdet").expanduser())
 PLUGIN_QA_MEM = os.path.realpath(Path(__file__).resolve().parent.parent / "bin" / "qa-mem")
+# the explorer's upload checks (README Safety 3): reading one of these writes nothing, so it blocks no approval
+UPLOAD_FIXTURES = os.path.realpath(Path(__file__).resolve().parent.parent / "references" / "upload-fixtures")
 SECRET_FILE_RE = re.compile(
     r"(?i)^\.env|\.(pem|key|p12|pfx|jks|keystore|crt|cer|kdbx)$|^secrets?\.(json|ya?ml|env|"
     r"properties|ini|toml|txt|xml)$|^credentials?\.(json|xml|ya?ml|ini|toml|txt)$|"
