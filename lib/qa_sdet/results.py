@@ -224,7 +224,8 @@ def merged_cases(
 
 def run_bugs(runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = None) -> list[JsonObj]:
     """Every bug of every run, once, with id (BUG-n from its draft) and route. Two different bugs under one BUG-n
-    (two explorers numbered alike) are both kept and named in `warnings`."""
+    (two explorers numbered alike) are both kept and named in `warnings`. A re-sighting by hash with no draft of a bug
+    drafted here is that bug: its pages go in the drafted one's `seen_on` (ticket_bugs reads them)."""
     out, seen = [], {}
     for name, r in runs:
         route = core.norm_route(r.get("target")) if str(r.get("target") or "").startswith(("/", "http", "#")) else ""
@@ -242,7 +243,17 @@ def run_bugs(runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = N
                         f"{name}: {b['id']} is also the id of another bug ({core.short(first.get('title'), 50)}); "
                         f"one draft file can't hold both: both are listed, check bugs/{b['id']}.md"
                     )
-    return out
+    # a re-sighting by hash (no draft) of a bug drafted in this folder is that bug, seen on one more page
+    drafted, kept = [(stored_hash(b), b) for b in out if b["id"]], []
+    for b in out:
+        given = "" if b["id"] else core.given_hash(b.get("hash"))
+        twin = next((d for h, d in drafted if h.startswith(given)), None) if given else None
+        if twin is None:
+            kept.append(b)
+        else:
+            twin.setdefault("seen_on", []).extend((b["route"], b["target"]))
+            twin.setdefault("hash", stored_hash(twin))  # a case may call it by that hash (bug_refs)
+    return kept
 
 
 def case_bugs(c):
@@ -277,7 +288,7 @@ def ticket_bugs(key, cases, bugs, known=()):
         or (bug_refs(b) & refs)
         or (
             tag(b) not in tickets
-            and (b.get("route") in routes or b.get("target") in routes)
+            and {b.get("route"), b.get("target"), *b.get("seen_on", ())} & routes
             and not (bug_refs(b) & named)
         )
     ]

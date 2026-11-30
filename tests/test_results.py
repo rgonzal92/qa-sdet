@@ -767,5 +767,40 @@ class CarryPrior(Rendering):
         self.assertEqual((st["incomplete_routes"], st["completed_routes"]), ([], ["/form", "/list"]))
 
 
+class ReSightedDraft(Rendering):
+    """A bug one explorer drafted and another re-sighted by its hash (bug-match named it: no new draft) is one bug."""
+
+    SYM = "TypeError: Cannot read properties of undefined"
+
+    def test_a_draft_and_its_re_sighting_are_listed_once(self):
+        from qa_sdet import core
+
+        h = core.bug_hash("/form", self.SYM)
+        drafted = {"route": "/form", "title": "Save crashes", "symptom": self.SYM, "severity": "HIGH"}
+        drafted.update(classification="CONFIRMED", draft_path="bugs/BUG-1.md")
+        a = {**RUN1, "cases": [{"id": "TC-1", "status": "FAIL", "actual": "x", "bug": "BUG-1"}], "bugs": [drafted]}
+        seen = {"route": "/form", "title": "Save crashes", "symptom": self.SYM, "hash": h, "severity": "HIGH"}
+        other = {**seen, "title": "Older crash", "hash": "abc123def456"}  # control: a bug memory knew before
+        b = {**RUN1, "target": "/form?view=2", "cases": [], "bugs": [{**seen, "classification": "CONFIRMED"}, other]}
+        d, r = self.render_run([("form", a), ("form-2", b)])
+        self.assertNotIn(f"known bug {h}", r)
+        self.assertIn("known bug abc123def456", r)
+        comment = (d / "jira-comment.txt").read_text()
+        self.assertEqual(comment.count("Save crashes"), 1, comment)
+        bugs = results.run_bugs(
+            [("form", a), ("listed", {**b, "target": "/list", "bugs": [{**seen, "route": "/list"}]})]
+        )
+        self.assertEqual([x["id"] for x in bugs], ["BUG-1"])
+        list_case = {"id": "TC-9", "ticket": "PROJ-2", "route": "/list", "status": "PASS"}
+        self.assertEqual([x["id"] for x in results.ticket_bugs("PROJ-2", [list_case], bugs)], ["BUG-1"])  # its page too
+        named = {
+            **list_case,
+            "route": "/other",
+            "status": "FAIL",
+            "bug": h,
+        }  # a case calls it by the hash it re-sighted
+        self.assertEqual([x["id"] for x in results.own_bugs("PROJ-2", [named], bugs)], ["BUG-1"])
+
+
 if __name__ == "__main__":
     unittest.main()
