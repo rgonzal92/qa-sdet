@@ -7,6 +7,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,6 +27,7 @@ FRAME_EL = "iframe:visible >> nth={}"  # the iframe element FRAME enters, in the
 FRAME_ID_JS = "el => JSON.stringify([el.id, el.getAttribute('name') || ''])"
 SKIP_LINK_RE = core.SKIP_LINK_RE
 NONE_MATCHED = 5  # checkable locators of a route none of which matched: it may be a 'not found' page that answers 200
+SECOND_LOOK = 2  # seconds before a page that matched none is read once more: a shell mounts its frame after the load
 SEVERAL = "[several] "  # starts the saved name of a locator more than one element matches: narrow it before acting
 
 # ---------- locators: the documented forms (references/code-map.md), and the ones tests commonly write, as DOM checks ----------
@@ -352,6 +354,14 @@ def _in_frames(todo, specs, top, framed, note):
     return found, invalid, where, several
 
 
+def _matched_none(todo, found, invalid, framed):
+    """Whether a page, or the module an app shell mounts on it, holds none of NONE_MATCHED or more checkable locators:
+    a 'not found' page, or one read before it drew its content."""
+    live = [i for i in todo if i not in invalid]
+    of_module = [i for i in live if i in framed]
+    return (len(live) >= NONE_MATCHED and not found) or (len(of_module) >= NONE_MATCHED and not found & framed)
+
+
 def _saved(locs, specs, found, where, several):
     """The run file's locators for what a page holds, each as it works from the page: one found in a frame matches
     nothing without the frame in front, and one more than one element matches is named so."""
@@ -457,7 +467,8 @@ def crawl(con, run, routes=()):
     its mapped locators exist, in the top document and its shown iframes (one found in a frame is saved with that frame
     in front, by its id or name before its place: core.frame_prefix), in <run>/.data/run-init-crawl.json. On an app shell's route the locators of the module it
     mounts are looked for in the frames only: the shell's own document matching one (a button of the same name in the
-    menu bar) says nothing about the module. Prints one JSON line; exit 0 COMPLETED or INCOMPLETE, 1 BLOCKED."""
+    menu bar) says nothing about the module. A page, or a module, that matched none of its locators is read once more
+    SECOND_LOOK seconds later. Prints one JSON line; exit 0 COMPLETED or INCOMPLETE, 1 BLOCKED."""
     run = _run_dir(run, "crawl")
     cfg, hosts = session.qa_config("crawl")
     base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
@@ -492,9 +503,19 @@ def crawl(con, run, routes=()):
             if landed:
                 rec.save()
                 continue
-            found, invalid, where, several = _in_frames(
-                todo, specs, res, framed, lambda text, route=route: rec.notes.append(f"{route}: {text}")
-            )
+            note = lambda text, route=route: rec.notes.append(f"{route}: {text}")
+            found, invalid, where, several = _in_frames(todo, specs, res, framed, note)
+            second = False
+            if _matched_none(todo, found, invalid, framed):
+                # found live: a load ended with no frame in the shell's document and one a second later, and two pages
+                # that render fine matched none of their locators
+                time.sleep(SECOND_LOOK)
+                again, _ = _check(todo, specs)
+                if again is not None:
+                    more = _in_frames(todo, specs, again, framed, note)
+                    second = bool(more[0] - found)
+                    found, invalid, several = found | more[0], invalid | more[1], several | more[3]
+                    where.update(more[2])
             checked, unchecked = len(todo) - len(invalid), len(specs) - len(todo) + len(invalid)
             n.update(
                 loaded=n["loaded"] + 1,
@@ -507,6 +528,7 @@ def crawl(con, run, routes=()):
             rec.doc["pages"].append({"route": route, "locators": _saved(locs, specs, found, where, several)})
             said = (
                 f"{route}: {len(found)} of {checked} confirmed"
+                + (" (on a second look)" if second else "")
                 + (f" ({len(several)} match several elements)" if several else "")
                 + (
                     " (none matched: is this the page? A 'not found' page can answer 200)"

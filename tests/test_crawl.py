@@ -258,9 +258,13 @@ class Crawl(Base):
             f"{BASE}/alarms": page(found=["getByTestId('ack')"]),
         }
 
-    def crawl(self, *routes, browser=None):
+    def crawl(self, *routes, browser=None, later=None):
+        """`later` runs in place of the crawl's wait before its second look at a page: what the page shows by then."""
         browser = browser or Browser(self.pages, start=BASE)
-        with mock.patch.object(subprocess, "run", side_effect=browser):
+        with (
+            mock.patch.object(subprocess, "run", side_effect=browser),
+            mock.patch.object(crawl.time, "sleep", side_effect=later) as self.slept,
+        ):
             code, out, err = cli("crawl", str(self.run_dir), *routes)
         f = self.run_dir / ".data/run-init-crawl.json"
         return (
@@ -364,6 +368,48 @@ class Crawl(Base):
         self.assertEqual(out["matched_none"], 1)
         self.assertIn("1 route matched none of its locators: check that it loads", run["summary"])
         self.assertNotIn("none matched", run["notes"].split("/alarms")[0])  # /zones matched some
+
+    def five_more(self, page_key="/alarms"):
+        con = core.connect()
+        with con:
+            for i in range(5):
+                con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (page_key, "locator", f"L{i}", f"getByTestId('l{i}')", "src/x.tsx", "/repo", "frontend", "t", "s"),
+                )
+        con.close()
+        return [f"getByTestId('l{i}')" for i in range(5)]
+
+    def test_a_page_that_matched_none_gets_a_second_look_before_it_is_flagged(self):
+        """Found live: two pages that render fine by hand matched 0 of 76 and 0 of 19. The load had ended and the page
+        drew its content a second later, after the check had seen the count stand still."""
+        ids = self.five_more()
+        self.pages[f"{BASE}/alarms"] = page()  # loaded, nothing drawn yet
+        drawn = lambda _: self.pages.update({f"{BASE}/alarms": page(found=[*ids, "getByTestId('ack')"])})
+        code, out, run, _, err = self.crawl("/alarms", later=drawn)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c.args for c in self.slept.call_args_list], [(crawl.SECOND_LOOK,)])
+        self.assertIn("/alarms: 6 of 6 confirmed (on a second look)", run["notes"])
+        self.assertEqual((out["matched_none"], len(run["pages"][0]["locators"])), (0, 6))
+        _, _, run, _, _ = self.crawl("/zones")  # a page that matched some is read once
+        self.assertEqual((self.slept.call_count, "second look" in run["notes"]), (0, False))
+
+    def test_a_module_whose_frame_came_late_gets_a_second_look(self):
+        """Found live: after a load the shell's document said `complete` with no frame, and one frame a second later.
+        The shell's own locators matched at once, so the page did not look empty."""
+        self.module()
+        ids = self.five_more("/m/zones")
+        shell = ["getByLabel('Speed limit')", "#msg"]
+        self.pages[f"{BASE}/zones"] = page(found=shell)
+        mounted = lambda _: self.pages.update(
+            {f"{BASE}/zones": page(found=shell, frames=[[*ids, "getByTestId('save')"]])}
+        )
+        _, out, run, _, _ = self.crawl("/zones", later=mounted)
+        self.assertEqual(self.slept.call_count, 1)
+        names = sorted(x["name"] for x in run["pages"][0]["locators"])
+        self.assertEqual(names, ["L0", "L1", "L2", "L3", "L4", "Msg", "Save", "Speed"])
+        self.assertIn("contentFrame()", next(x["locator"] for x in run["pages"][0]["locators"] if x["name"] == "L0"))
+        self.assertIn("/zones: 8 of 9 confirmed (on a second look)", run["notes"])
 
     def test_explicit_routes_limit_the_crawl_and_an_id_route_is_refused(self):
         code, out, run, b, _ = self.crawl("/zones")
