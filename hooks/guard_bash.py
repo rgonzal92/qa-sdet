@@ -758,6 +758,14 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
             )
             else None
         )
+        or (
+            guard_files.RUN_FILE_REASON
+            if ctx.explorer
+            and guard_files.changes_run_file(
+                name, rest, outs, local, guard_files.run_files(local | {start}, ctx.marker)
+            )
+            else None
+        )
         or (explorer_link(cmd) if ctx.explorer else None)
     )
 

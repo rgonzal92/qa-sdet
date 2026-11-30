@@ -545,6 +545,11 @@ def check_run_file_cmd(args, ctx, cwds):
         if args[0] == "finish":  # it runs playwright-cli
             ctx.runs_pw = True
         return None
+    if slugs != [slug]:  # an explorer of another page, resumed after this one was dispatched: never steered into it
+        return (
+            f"qa-mem {args[0]} writes your own run file only: give it the `out` folder of your brief and --slug with "
+            "the `slug:` line of your brief as written, never another page's"
+        )
     return (
         f"qa-mem {args[0]} writes your own run file only: give it the `out` folder and slug of your brief, "
         f"'{run_dir or '<out>'}' --slug {slug or '<slug>'}"

@@ -194,9 +194,8 @@ def path_hits(word, cwd):
     hits, roots = [os.path.realpath(full)], profiles() | {DATA_DIR}
     if GLOB_RE.search(t):
         fixed = os.path.realpath(os.path.dirname(GLOB_RE.split(full, 1)[0]) or "/")
-        if (
-            any(under(fixed, r) or ancestor(fixed, r) for r in roots) or os.path.basename(fixed) == "qa-out"
-        ):  # the run marker
+        in_qa_out = "qa-out" in fixed.split(os.sep)  # the run marker, and the run files and briefs below it
+        if any(under(fixed, r) or ancestor(fixed, r) for r in roots) or in_qa_out:
             # not a vulnerability (S2083): the guard expands a command's paths to check them against protected folders
             found = glob.iglob(bash_glob(full), recursive=any(under(fixed, r) for r in roots))  # NOSONAR
             hits += map(os.path.realpath, islice(found, 500))

@@ -1,6 +1,7 @@
 """What a command does to the guarded folders: reads of the browser profile (R3), writes to the data folder (R5),
 the run marker and the config (R4)."""
 
+import glob
 import os
 import re
 from fnmatch import fnmatch
@@ -619,6 +620,44 @@ def marker_files(cwds):
         for n in names
         if os.path.basename(os.path.normpath(b)) == "qa-out"
     }
+
+
+RUN_FILE_REASON = (
+    "the explorer's run file .data/run-<slug>.json is written by qa-mem case, record and finish, and its brief "
+    ".data/brief-<slug>.md by dispatch: no command of the explorer's writes, moves, removes or touches either"
+)
+TOUCH_VALUED = {"-r", "-d", "-t", "--reference", "--date"}
+
+
+def run_files(cwds, marker):
+    """R4: the run files and briefs of the runs in qa-out (of a folder the call may run in or the project, or the one
+    a folder is in), <run>/.data/run-*.json and brief-*.md, and the marker's own two before they exist. Found in
+    review: a touched brief makes the run file look like an earlier attempt's, and the next `qa-mem case` restarts it."""
+    homes = {b for b in (*cwds, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
+    roots = {os.path.join(b, "qa-out") for b in homes} | {
+        os.sep.join(parts[: parts.index("qa-out") + 1])
+        for b in homes
+        if "qa-out" in (parts := os.path.realpath(b).split(os.sep))
+    }
+    found = {
+        os.path.realpath(f)
+        for r in roots
+        for pat in ("run-*.json", "brief-*.md")
+        # not a vulnerability (S2083): the guard lists the files it protects
+        for f in glob.glob(os.path.join(glob.escape(r), "*", ".data", pat))  # NOSONAR
+    }
+    m = marker or {}
+    if m.get("run_dir") and m.get("slug"):
+        data = os.path.join(str(m["run_dir"]), ".data")
+        found |= {guard_paths.real(f"{k}-{m['slug']}{x}", data) for k, x in (("run", ".json"), ("brief", ".md"))}
+    return found
+
+
+def changes_run_file(name, rest, outs, cwds, files):
+    """Does the explorer's command write, move, remove or touch one of files (run_files)? Reads and copies of it don't."""
+    if name == "touch":
+        return any(p in files for a in pos_args(rest, TOUCH_VALUED) for c in cwds for p in guard_paths.path_hits(a, c))
+    return any(changes(name, rest, outs, cwds, f) for f in files)
 
 
 def config_files(cwds):

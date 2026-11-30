@@ -654,6 +654,45 @@ class R4Explorer(Case):
             self.assertIn("run files", bash(cmd, RUN, explorer=True) or "", cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session: the user's own commands
 
+    def test_no_command_of_the_explorers_changes_its_run_file_or_brief(self):
+        """Found in review: only a redirect, a Write and --filename into the run file were denied; cp, mv, tee, dd,
+        sed -i, rm, truncate and touch fell to the permission prompt. Touching the brief makes the run file look like an
+        earlier attempt's, and the next `qa-mem case` starts it over."""
+        from guard_support import marker
+
+        cwd = project()
+        out = cwd / "qa-out/r"
+        (out / ".data").mkdir(parents=True)
+        (out / "scratch").mkdir()
+        for f in ("run-form.json", "brief-form.md", "run-zones.json", "brief-zones.md"):
+            (out / ".data" / f).write_text("{}")
+        marker(cwd, run_dir=str(out), slug="form")
+        for cmd in (
+            f"cp /tmp/x.json {out}/.data/run-form.json",
+            f"cp {out}/scratch/run-form.json {out}/.data/",
+            f"mv {out}/.data/run-form.json {out}/scratch/r.json",
+            f"mv {out}/scratch/r.json {out}/.data/run-zones.json",  # another page's
+            f"echo '{{}}' | tee {out}/.data/run-form.json",
+            f"echo '{{}}' | dd of={out}/.data/run-form.json",
+            f"sed -i s/INCOMPLETE/COMPLETED/ {out}/.data/run-form.json",
+            f"rm {out}/.data/run-form.json",
+            f"rm -f {out}/.data/run-*.json",
+            f"truncate -s 0 {out}/.data/run-form.json",
+            f"touch {out}/.data/brief-form.md",
+            "touch qa-out/r/.data/brief-zones.md",
+            f"cp /tmp/b.md {out}/.data/brief-form.md",
+            f"rm {out}/.data/brief-form.md",
+        ):
+            self.assertIn("qa-mem case, record and finish", bash(cmd, cwd, explorer=True) or "", cmd)
+            self.assertIsNone(bash(cmd, cwd), cmd)  # the main session: the user's own commands
+        for cmd in (
+            f"cat {out}/.data/run-form.json",
+            f"grep -c TC- {out}/.data/brief-form.md",
+            f"cp {out}/.data/run-form.json {out}/scratch/r.json",
+            f"touch {out}/scratch/x.yml",
+        ):
+            self.assertIsNone(bash(cmd, cwd, explorer=True), cmd)
+
     def test_case_record_and_finish_write_only_the_markers_run_and_slug(self):
         from guard_support import decision, marker
 
@@ -672,14 +711,22 @@ class R4Explorer(Case):
             self.assertEqual(decision(cmd, cwd, agent_type=EX), "allow", cmd)
         for cmd in (
             f"qa-mem case '{cwd}/qa-out/other' --slug form TC-1 PASS --note x",  # another run folder
-            f"qa-mem case '{out}' --slug other TC-1 PASS --note x",  # another page of this run
-            f"qa-mem record '{out}' --slug form --slug other '{{}}'",
-            f"qa-mem finish '{out}'",
             "qa-mem finish --slug form",
             "qa-mem finish $OUT --slug form",
         ):
             self.assertIn("--slug form", bash(cmd, cwd, explorer=True) or "", cmd)
             self.assertIsNone(bash(cmd, cwd), cmd)  # the main session may (the user's own commands)
+        # found in review: the slug differs from the marker's when an explorer of another page was resumed after this
+        # one was dispatched (cli._own_run); the denial must not steer its results into this page's file
+        for cmd in (
+            f"qa-mem case '{out}' --slug other TC-1 PASS --note x",  # another page of this run
+            f"qa-mem record '{out}' --slug form --slug other '{{}}'",
+            f"qa-mem finish '{out}'",
+        ):
+            said = bash(cmd, cwd, explorer=True) or ""
+            self.assertIn("`slug:` line of your brief", said, cmd)
+            self.assertNotIn("--slug form", said, cmd)
+            self.assertIsNone(bash(cmd, cwd), cmd)
         marker(cwd)  # a marker without a run: no run file to write
         self.assertIsNotNone(bash(f"qa-mem finish '{out}' --slug form", cwd, explorer=True))
 
