@@ -92,6 +92,15 @@ class Code(CodeMapCase):
         self.assertNotIn("Settings need", card)  # another tab's own knowledge is not this screen's
         for route in ("/x/y/:id/settings", "/x/y/:id/:id"):  # a page with code rows of its own; the pattern itself
             self.assertNotIn("SAME SCREEN", cards.card(self.con, route), route)
+        # found in an audit: once a newer build is deployed the pattern's own card says "re-verify" and shows no
+        # fresh locator, and the tab's card went on listing the older build's as confirmed
+        ingest.ingest(self.con, {"run_id": "r2", "build": "2.0", "pages": [pages[0]]})
+        self.assertIn("everything below is from build 1.0: re-verify", cards.card(self.con, "/x/y/:id/:id"))
+        card = cards.card(self.con, "/x/y/:id/history")
+        screen, code = card.split("SAME SCREEN, saved under /x/y/:id/:id")[1].split("FROM CODE")
+        self.assertNotIn("locators:", screen)
+        self.assertIn("- [rule] A name holds at most 40 characters *", screen)  # stale, as on its own card
+        self.assertIn("Save=getByTestId('save')", code)  # a locator to try again, as the code writes it
 
     def test_repos_listing_and_forget(self):
         gone = str(self.dir / "old-clone")

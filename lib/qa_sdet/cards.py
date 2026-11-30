@@ -187,19 +187,27 @@ def _card_locators(con, current, r):
     return out, shown, own
 
 
-def _card_screen(con, r, shown, ids):
+def _card_screen(con, r, b, shown, ids):
     """SAME SCREEN: the fresh locators and the facts runs saved under the route pattern this page is a tab of
     (codemap.screen_of), apart from the page's own: what another tab showed is not fresh here. Found live: one screen
     kept 48 confirmed locators and 7 facts under its pattern, and a tab's card listed those locators as unconfirmed
-    code, without their frame. The locators listed join `shown`, so FROM CODE leaves them out."""
+    code, without their frame. The locators listed join `shown`, so FROM CODE leaves them out. A pattern page last
+    seen on another build than `b` gives no locator, and its facts carry the stale mark."""
     pattern = codemap.screen_of(con, r)
     if not pattern:
         return []
-    rows = con.execute(
-        "SELECT name,locator FROM locators WHERE page=? AND stale=0 AND (build IS NOT 'unknown' OR "
-        "last_verified >= ?) ORDER BY last_verified DESC",
-        (pattern, week_ago()),
-    ).fetchall()
+    seen = con.execute("SELECT build FROM pages WHERE route=?", (pattern,)).fetchone()
+    # as on the pattern's own card: what a run saw on another build than the one deployed now is not fresh
+    current = bool(seen) and seen["build"] in (b, core.UNKNOWN)
+    rows = (
+        con.execute(
+            "SELECT name,locator FROM locators WHERE page=? AND stale=0 AND (build IS NOT 'unknown' OR "
+            "last_verified >= ?) ORDER BY last_verified DESC",
+            (pattern, week_ago()),
+        ).fetchall()
+        if current
+        else []
+    )
     locs, size, left = [], 0, 0
     for x in rows:
         forms = {x["locator"], core.frame_tail(x["locator"]), core.bare_locator(x["locator"])}
@@ -226,7 +234,7 @@ def _card_screen(con, r, shown, ids):
             "confirm it here before you rely on it):"
         ]
         + ([f"- locators: {'; '.join(locs)}{more}"] if locs else [])
-        + [f"- [{f['kind']}] {f['text']}" + (f" #{f['id']}" if ids else "") for f in facts]
+        + [f"- [{f['kind']}] {f['text']}" + (f" #{f['id']}" if ids else "") + ("" if current else " *") for f in facts]
     )
 
 
@@ -446,7 +454,7 @@ def card(con, q, focus=None, ids=False, tickets=None):
     lines, shown, own = _card_locators(con, current, r)
     out += lines
     out += _frame_line(con, r, own)
-    out += _card_screen(con, r, shown, ids)
+    out += _card_screen(con, r, b, shown, ids)
     out += _card_code(con, r, b, pg, shown, focus_words)
     out += _card_hints(con, r)
     out += _card_bugs(con, r, b)
