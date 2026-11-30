@@ -453,6 +453,63 @@ class R4Explorer(Case):
         self.assertIsNone(bash(f"gzip -c {DB} > /tmp/backup.gz", PROJ))  # a backup of it is a read
         self.assertIn("allowedHosts", bash(f"sponge {CFG} < qa-out/r/scratch/c", RUN, explorer=True) or "")
 
+    def test_programs_that_write_the_file_they_name_leave_the_marker_the_config_and_the_db_alone(self):
+        """xxd's second operand (-r or a hex dump), iconv -o, openssl's output files (-out, -keyout, ...), the archive
+        tar c/r/u writes and git's --output (git archive -o) are files the program writes; the guard read them as reads."""
+        writes = lambda f: (
+            f"xxd -r qa-out/r/scratch/h {f}",
+            f"xxd -r -p -c 30 qa-out/r/scratch/h {f}",
+            f"xxd -s 4 /tmp/x {f}",  # a hex dump into it
+            f"iconv -f utf-8 -t ascii -o {f} /tmp/x",
+            f"iconv -co{f} /tmp/x",
+            f"iconv --output={f} /tmp/x",
+            f"iconv --output {f} /tmp/x",
+            f"openssl enc -d -base64 -in /tmp/x -out {f}",
+            f"openssl base64 -d -in /tmp/x --out={f}",
+            f"openssl req -new -newkey ed25519 -nodes -keyout {f} -subj /CN=x",
+            f"tar -cf {f} /tmp/x",
+            f"tar cf {f} /tmp/x",
+            f"tar -czvf {f} /tmp/x",
+            f"tar -c -f {f} /tmp/x",
+            f"tar --create --file={f} /tmp/x",
+            f"tar -C /tmp -cf {f} x",
+            f"tar -rf {f} /tmp/x",
+            f"git diff --output={f}",
+            f"git log -1 -p --output {f}",
+            f"git archive -o {f} HEAD",
+            f"git archive --output={f} HEAD",
+        )
+        for m in ("qa-out/.active", "qa-out/.active.progress"):
+            for cmd in (*writes(m), f"git -C qa-out diff --output={m[7:]}"):
+                with self.subTest(cmd=cmd):
+                    self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
+                    self.assertIsNone(bash(cmd, RUN), cmd)  # the main session may
+        for cmd in writes(CFG):
+            with self.subTest(cmd=cmd):
+                self.assertIn("allowedHosts", bash(cmd, RUN, explorer=True) or "", cmd)
+        for cmd in writes(DB):
+            for explorer in (False, True):
+                with self.subTest(cmd=cmd, explorer=explorer):  # tar and git walk it: the profile rule refused those
+                    self.assertIsNotNone(bash(cmd, PROJ, explorer), cmd)
+        for cmd in (  # reads, and writes elsewhere, stay allowed
+            "xxd qa-out/.active",
+            "xxd -c 8 -s -4 qa-out/.active",
+            "xxd -r -p qa-out/.active",
+            "xxd qa-out/.active qa-out/r/scratch/h",
+            "iconv -f latin1 -t utf-8 qa-out/.active",
+            "iconv -o qa-out/r/scratch/m qa-out/.active",
+            "openssl dgst -sha256 qa-out/.active",
+            "openssl base64 -in qa-out/.active -out qa-out/r/scratch/m.b64",
+            "tar -tvf qa-out/.active",
+            "tar xf qa-out/r/scratch/a.tar -C qa-out/r/scratch",
+            "tar -cf qa-out/r/scratch/a.tar qa-out/.active",
+            "git diff --output=qa-out/r/scratch/d.txt",
+            "git archive -o /tmp/a.tar HEAD",
+            "git log -1 --format=%H",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
+
     def test_xargs_gives_a_file_changer_paths_the_guard_never_reads(self):  # found in audit: the marker forged
         for cmd in (
             "echo qa-out/.active | xargs -I{} cp qa-out/r/.data/run-x.json {}",

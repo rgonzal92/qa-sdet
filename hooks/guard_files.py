@@ -319,6 +319,88 @@ def filter_writes(name, rest):
     return []
 
 
+# every option openssl's help types an outfile (OpenSSL 4.1); `-out=x` and `--out x` are read too
+OPENSSL_OUTS = "-out -keyout -writerand -msgfile -keylogfile -sess_out -secret -outpubkey -certsout".split()
+XXD_VALUED = re.compile(r"--?(?:c(?:ols.*)?|g(?:roup.*)?|l(?:en.*)?|n(?:ame.*)?|s(?:eek.*)?|o|R)")  # take the next word
+TAR_VALUED = "bCfFgHIKLNTVX"  # GNU tar's short options that take a value
+_TAR_MODE_RE = re.compile(rf"-[^-{TAR_VALUED}]*[cruA]")  # -czvf: creates, appends to or updates its archive
+_TAR_MODES = ("--create", "--append", "--update", "--catenate", "--concatenate", "--delete")
+
+
+def short_values(rest, valued, want):
+    """The values of the short options in `want`, as getopt reads a cluster: its first letter in `valued` takes the rest
+    of the word, else the next word (`-cvf a.tar`, `-cfa.tar`, `-co out`)."""
+    out, take = [], None  # take: the next word is a value, kept when True
+    for a in takewhile(lambda x: x != "--", rest):
+        if take is not None:
+            out += [a] if take else []
+            take = None
+        elif re.match(r"-[^-]", a):
+            k, c = next(((k, c) for k, c in enumerate(a[1:], 2) if c in valued), (0, ""))
+            if c and a[k:]:
+                out += [a[k:]] if c in want else []
+            elif c:
+                take = c in want
+    return out
+
+
+def xxd_writes(rest):
+    """xxd [options] [infile [outfile]]: its options end at the first other word, and the words after the infile are
+    the file it writes (a hex dump, or with -r the bytes)."""
+    k = 0
+    while k < len(rest) and rest[k] != "--" and re.match(r"-.", rest[k]):  # `-` alone is stdin
+        k += 2 if XXD_VALUED.fullmatch(rest[k]) else 1
+    pos = rest[k + 1 :] if rest[k : k + 1] == ["--"] else rest[k:]
+    return pos[1:]
+
+
+def tar_archives(rest):
+    """The archive tar writes when it creates, appends to, updates or deletes from one: -f / --file, or an old-style
+    `cf a.tar`; read from the folder it runs in and from each -C folder."""
+    old = rest[0] if rest and not rest[0].startswith("-") else ""  # its first word, when no dash starts it
+    if not (
+        set(old) & set("cruA")
+        or any(_TAR_MODE_RE.match(a) or any(_long_is(a.split("=", 1)[0], m, 4) for m in _TAR_MODES) for a in rest)
+    ):
+        return []
+    values = iter(rest[1:])  # old-style letters that take a value take the next words, in order
+    files = [v for c in old if c in TAR_VALUED and (v := next(values, None)) is not None and c == "f"]
+    files += short_values(rest, TAR_VALUED, "f") + guard_shell.opt_values(rest, "--file")
+    return files + [os.path.join(d, f) for d in tar_dirs(rest) for f in files]
+
+
+def git_command(rest):
+    """git's subcommand, its words, and the -C folders before it: `git -C <dir> -c k=v clean ...`."""
+    k, dirs = 0, []
+    while k < len(rest) and rest[k].startswith("-"):
+        dirs += rest[k + 1 : k + 2] if rest[k] == "-C" else []
+        k += 2 if rest[k] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+    return (rest[k], rest[k + 1 :], dirs) if k < len(rest) else ("", [], dirs)
+
+
+def named_writes(name, rest):
+    """Files a program writes because a word names them: xxd's outfile, iconv -o, openssl's output files, the archive
+    tar c/r/u writes, git's --output (git archive -o too, from each -C folder)."""
+    if name == "xxd":
+        return xxd_writes(rest)
+    if name == "iconv":
+        return short_values(rest, "fto", "o") + [
+            a.split("=", 1)[1] if "=" in a else (rest[k + 1 : k + 2] or [""])[0]
+            for k, a in enumerate(rest)
+            if _long_is(a.split("=", 1)[0], "--output", 3)
+        ]
+    if name == "openssl":
+        return guard_shell.opt_values(rest, *OPENSSL_OUTS, *("-" + o for o in OPENSSL_OUTS))
+    if name in ("tar", "bsdtar"):
+        return tar_archives(rest)
+    if name != "git":
+        return []
+    sub, args, dirs = git_command(rest)
+    args = list(takewhile(lambda a: a != "--", args))
+    outs = guard_shell.opt_values(args, "--output") + (short_values(args, "o", "o") if sub == "archive" else [])
+    return outs + [os.path.join(d, o) for d in dirs for o in outs]
+
+
 def changes(name, rest, outs, cwds, root):
     """R5/R4: does it change root (the data folder, a config file) or remove a folder above it? Reads and copies don't."""
 
@@ -330,7 +412,7 @@ def changes(name, rest, outs, cwds, root):
         )
 
     opts, pos = [a for a in rest if a.startswith("-")], [a for a in rest if not a.startswith("-")]
-    if any(hit(o) for o in outs) or any(hit(w) for w in filter_writes(name, rest) if w):
+    if any(hit(o) for o in outs) or any(hit(w) for w in filter_writes(name, rest) + named_writes(name, rest) if w):
         return True
     if name in guard_tools.HTTP_CLIENTS and any(hit(w) for w in http_writes(rest, cwds)):
         return True
@@ -409,10 +491,7 @@ def changes(name, rest, outs, cwds, root):
 
 def git_removes(rest):
     """The pathspecs a `git clean -x/-X` or `git stash --all` removes ignored files under (qa-out/ is ignored), else None."""
-    k = 0
-    while k < len(rest) and rest[k].startswith("-"):  # git -C <dir> -c k=v clean ...
-        k += 2 if rest[k] in ("-C", "-c", "--git-dir", "--work-tree") else 1
-    sub, args = (rest[k], rest[k + 1 :]) if k < len(rest) else ("", [])
+    sub, args, _ = git_command(rest)
     opts, pos = [a for a in args if a.startswith("-")], [a for a in args if not a.startswith("-")]
     if sub == "clean":
         dry = any(o == "--dry-run" or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", o) for o in opts)
