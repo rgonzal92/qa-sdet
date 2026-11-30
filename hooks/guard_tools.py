@@ -141,7 +141,7 @@ HTTP_VALUE_OPTS = set(
 )  # not hosts; long ones only here: a short one would change how a cluster (-sx) reads for every client
 ALL_URLS = {"curl", "wget", "aria2c"}  # every bare word they get is a URL (httpie's are request items: a:b, a=b)
 URL_RE = re.compile(r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://[^\s'\"`)]+", re.I)
-SCHEMELESS_URL_RE = re.compile(r"[\"'`(]\s*//([a-z0-9][a-z0-9.-]*)", re.I)  # '//host/path' in JS
+SCHEMELESS_URL_RE = re.compile(r"[\"'`(]\s*//([a-z0-9][a-z0-9.-]*)(:\d+)?", re.I)  # '//host:port/path' in JS
 PROXY_ENV_RE = re.compile(
     r"(?i)\b((https?|all|ftp)_proxy|CURL_HOME|(SYSTEM_)?WGETRC|XDG_CONFIG_HOME)\s*="
 )  # or an rc file
@@ -271,7 +271,11 @@ def check_pw(rest, ctx, cwds, outs):
 
 def js_urls(text):
     """Full URLs (not ones only compared) and `//host` references in page JS or arguments."""
-    hosts = [h for h in SCHEMELESS_URL_RE.findall(text) if "." in h or h.lower() == "localhost"]  # not XPath //td
+    hosts = [  # not XPath //td: no XPath name has a digit first (0xa9fea9fe, 2852039166) or a port
+        h + port
+        for h, port in SCHEMELESS_URL_RE.findall(text)
+        if "." in h or h.lower() == "localhost" or h[0].isdigit() or port
+    ]
     return [m.group(0) for m in URL_RE.finditer(text) if not compared_only(text, m.start(), m.group(0))] + [
         # not a vulnerability (S5332): a scheme added only to parse a bare host; nothing is fetched
         "http://" + h  # NOSONAR

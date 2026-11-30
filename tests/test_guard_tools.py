@@ -210,6 +210,19 @@ class R2Hosts(Case):
     def test_a_url_dressed_as_a_selector_is_still_checked(self):
         self.table([f"playwright-cli -s=qa --raw eval {shlex.quote(js)}" for js in self.EVAL_URL_DENY], True)
 
+    EVAL_DOTLESS_DENY = [  # found in audit: '//host' without a dot was taken for XPath; no XPath name has a digit first or a port
+        "location.href = '//0xa9fea9fe/latest/meta-data/'",
+        "location.href = '//2852039166/'",
+        "fetch('//intranet:8080/admin')",
+        "window.open(`//0x7f000001:9222/json`)",
+    ]
+
+    def test_a_dotless_numeric_or_ported_host_in_eval_is_checked(self):
+        self.table([f"playwright-cli -s=qa --raw eval {shlex.quote(js)}" for js in self.EVAL_DOTLESS_DENY], True)
+        self.table(
+            ["playwright-cli -s=qa --raw eval " + shlex.quote("document.evaluate('//svg:rect', document)")], False
+        )
+
     ALLOW = [
         "playwright-cli -s=qa goto https://qa.traffic.example/form",
         "playwright-cli -s=qa goto https://api.qa.traffic.example/x",
