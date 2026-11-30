@@ -234,6 +234,10 @@ def cmd_body_check(args: list[str]) -> int | None:
         raise core.BadInput("usage: <playwright-cli response-body <#>> | qa-mem body-check <run dir> --slug <slug> <#>")
     from . import signals
 
+    if signals.credential_request(o["_"][0], o["--slug"], o["_"][1]):  # stdin left unread: nothing to store or echo
+        raise core.BadInput(
+            f"body-check #{o['_'][1]}: a credential call's body is never read (a sign-in, token or profile call)"
+        )
     what, findings = signals.check_body(o["_"][0], o["--slug"], o["_"][1], sys.stdin.read(200_000))
     print(
         f"body-check #{o['_'][1]}"

@@ -550,6 +550,43 @@ class Signals(Rendering):
         self.assertIn(("POST /graphql#SaveNote", 1), t["writes"])
         self.assertEqual(t["suspect_200"], [("POST /graphql", "2")])  # and it is still asked for
 
+    def test_a_graphql_operation_named_for_the_signed_in_user_is_a_credential_call(self):
+        """Found live: `body-check --all` read the answer of `GetCurrentUser`, the user's own profile. A GraphQL
+        operation whose name holds a profile word, camel case split, is settled unread like a sign-in; a word that only
+        starts like one is not."""
+        for name in ("GetCurrentUser", "Me", "WhoAmI", "getProfile", "UserInfo", "current_user", "RefreshToken"):
+            self.assertTrue(signals._credential_operation(name), name)
+        for name in ("UpdateMeta", "Memo", "SaveNote", "Profiles", ""):
+            self.assertFalse(signals._credential_operation(name), name)
+        sent = {
+            str(i): '{"operationName": "%s", "query": "%s %s { x }"}' % (op, kind, op)
+            for i, (op, kind) in enumerate(
+                [("GetCurrentUser", "query"), ("Me", "query"), ("WhoAmI", "query"), ("UpdateMeta", "query")]
+                + [("UpdateProfile", "mutation")],
+                1,
+            )
+        }
+        d = self.triage_dir("".join(f"{i}. [POST] http://localhost:8765/graphql => [200] OK\n" for i in range(1, 6)))
+        code, out, calls = self.sweep(d, {str(i): '{"data": {"x": 1}}' for i in range(1, 6)}, sent)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c for c in calls if c.startswith("response-body")], ["response-body 4"])
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual((t["suspect_200"], t["unchecked"]), ([], []))  # settled unread
+        self.assertIn(("POST /graphql#UpdateProfile", 1), t["writes"])  # a profile write still changes data
+
+    def test_a_credential_request_is_known_by_its_path_or_its_recorded_operation(self):
+        d = self.triage_dir(
+            "1. [GET] http://localhost:8765/api/users/me => [200] OK\n"
+            "2. [POST] http://localhost:8765/api/auth/token => [200] OK\n"
+            "3. [GET] http://localhost:8765/api/zones => [200] OK\n"
+            "4. [POST] http://localhost:8765/graphql => [200] OK\n"
+            "5. [POST] http://localhost:8765/graphql => [200] OK\n"
+        )
+        signals._record(d / ".data", "form", "4", "GetCurrentUser", False)
+        signals._record(d / ".data", "form", "5", "SaveNote", True)
+        got = {i: signals.credential_request(d, "form", i) for i in "123456"}
+        self.assertEqual(got, {"1": True, "2": True, "3": False, "4": True, "5": False, "6": False})
+
     def test_triage_lists_the_calls_that_can_have_changed_data(self):
         """What a report says a run changed: a write the server refused changed nothing, and a write the explorer sent
         itself with `qa-mem api-probe` did."""

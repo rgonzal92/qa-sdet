@@ -262,6 +262,18 @@ def _body_kinds(data, slug):
     return {str(k): x for k, x in v.items() if x in ("mutation", "query")} if isinstance(v, dict) else {}
 
 
+def _request_line(data, slug, index):
+    """The REQUEST_LINE match of request `index` in .data/requests-<slug>.log, or None."""
+    return next(
+        (
+            m
+            for m in map(REQUEST_LINE.fullmatch, results.read_text(data / f"requests-{slug}.log").splitlines())
+            if m and m.group(1) == index
+        ),
+        None,
+    )
+
+
 def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | None = None):
     """Judge the body of request `index` (the number `requests` printed) and record the verdict, clean or not, in
     .data/bodies-<slug>.json for triage_signals. The method, path and status come from .data/requests-<slug>.log when it
@@ -271,14 +283,7 @@ def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | N
     recorded as gone, never as clean; so is a request the browser lists no more (text None). Returns (what it was,
     findings), findings None when there was no body."""
     data = Path(run_dir) / ".data"
-    line = next(
-        (
-            m
-            for m in map(REQUEST_LINE.fullmatch, results.read_text(data / f"requests-{slug}.log").splitlines())
-            if m and m.group(1) == index
-        ),
-        None,
-    )
+    line = _request_line(data, slug, index)
     path, status = "", 200
     if line:
         try:
@@ -345,9 +350,38 @@ def _gql_operation(text):
     return name, mutation
 
 
+def _op_words(name):
+    """The words of an operation name, camel case split and in lower case: WhoAmI -> who, am, i."""
+    return [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)]
+
+
 def _sign_in_operation(name):
-    """Whether a GraphQL operation is named like a sign-in call (RefreshToken, login): its answer carries credentials."""
-    return any(w.lower() in probe.API_AUTH_SEGMENTS for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name))
+    """Whether a GraphQL operation is named like a sign-in call (RefreshToken, login): its answer carries credentials,
+    and it changes no data."""
+    return any(w in probe.API_AUTH_SEGMENTS for w in _op_words(name))
+
+
+def _credential_operation(name):
+    """Whether a GraphQL operation is named like a sign-in or a profile call (GetCurrentUser, Me, WhoAmI): its answer
+    carries credentials, so nobody reads it. A profile write still changes data (_sign_in_operation says no)."""
+    words = _op_words(name)
+    return _sign_in_operation(name) or any(
+        "".join(words[i:j]) in PROFILE_SEGMENTS for i in range(len(words)) for j in range(i + 1, len(words) + 1)
+    )
+
+
+def credential_request(run_dir, slug, index):
+    """Whether request `index` of .data/requests-<slug>.log is a credential call: a sign-in, token or profile path, or
+    a GraphQL operation `body-check --all` recorded under such a name. A request the log lacks is none."""
+    data = Path(run_dir) / ".data"
+    line = _request_line(data, slug, index)
+    if line is None:
+        return False
+    try:
+        path = urlsplit(line.group(3)).path
+    except ValueError:
+        return False
+    return _credential_call(path) or _credential_operation(_body_ops(data, slug).get(index, ""))
 
 
 def _saved_body(text):
@@ -366,8 +400,9 @@ def sweep_bodies(run_dir, slug):
     call triage would name (triage_signals'
     `unchecked`: GraphQL and RPC calls, writes, then failed calls; never a sign-in path) and record each verdict, at
     most SWEEP_CALLS in SWEEP_SECONDS. A GraphQL call's request body is read first for its operation name and kind, and
-    is never stored; an operation named like a sign-in is settled without reading its answer. A body the browser no
-    longer holds (the page navigated since the call) is counted as gone, never as clean: run this before a reload.
+    is never stored; an operation named like a sign-in or a profile call is settled without reading its answer. A body
+    the browser no longer holds (the page navigated since the call) is counted as gone, never as clean: run this before
+    a reload.
     Returns {"checked": [(request number, what it was, findings)], "gone": n, "unread": n, "why": the first reason one
     could not be read, "left": calls past the cap}."""
     from . import crawl  # the playwright-cli runner; crawl imports nothing from this module
@@ -386,7 +421,7 @@ def sweep_bodies(run_dir, slug):
     for index, _method, path in todo[:SWEEP_CALLS]:
         if time.monotonic() > deadline:
             break
-        op, mutation, body = "", None, "{}"  # (a sign-in operation is settled as an empty answer, unread)
+        op, mutation, body = "", None, "{}"  # (a sign-in or profile operation is settled as an empty answer, unread)
         if held is not None and index not in held:  # the log's alone by now: no body is left to read
             check_body(run_dir, slug, index, None)
             gone += 1
@@ -394,7 +429,7 @@ def sweep_bodies(run_dir, slug):
         if RPC_PATH.search(path):
             ok, sent = crawl.pw(["--raw", "request-body", index], SWEEP_CALL_SECONDS)
             op, mutation = _gql_operation(sent) if ok else ("", None)
-        if not _sign_in_operation(op):
+        if not _credential_operation(op):
             ok, body = crawl.pw(["--raw", "response-body", index], SWEEP_CALL_SECONDS)
             if not ok:  # the browser dropped the request, or it is closed: the call stays a suspect
                 unread, why = unread + 1, why or core.short(" ".join(body.split()), 120)
