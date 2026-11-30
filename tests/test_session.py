@@ -163,6 +163,22 @@ class SessionCheck(Base):
             self.assertFalse(session.signed_in_stamp().exists())
             self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
 
+    def test_an_ssoHost_written_with_its_default_port_still_names_the_sign_in_page(self):
+        """doctor accepts ssoHost with a port; location.host leaves out 443 and 80, so the sign-in page read as signed in."""
+        for sso, host in (
+            ("login.example.com:443", "login.example.com"),
+            ("login.example.com:8443", "login.example.com:8443"),
+        ):
+            self.config(**{**self.CFG, "ssoHost": sso})
+            seq = [done(0), done(0), done(0, out=json.dumps({"host": host, "hasPassword": False})), done(0)]
+            with mock.patch.object(subprocess, "run", side_effect=seq):
+                code, _, err = cli("session-check")
+            self.assertEqual((code, "session expired" in err), (1, True), sso)
+        self.config(**{**self.CFG, "ssoHost": "login.example.com:8443"})  # another port of that host is not it
+        seq = [done(0), done(0), done(0, out='{"host":"login.example.com:9443","hasPassword":false}'), done(0)]
+        with mock.patch.object(subprocess, "run", side_effect=seq):
+            self.assertEqual(cli("session-check")[0], 0)
+
     def test_error_paths_profile_in_use_non_allowlisted_and_close_on_eval_error(self):
         self.config(**{**self.CFG, "allowedHosts": ["other.example.com"]})
         with mock.patch.object(subprocess, "run") as mrun:

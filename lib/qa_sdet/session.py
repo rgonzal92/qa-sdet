@@ -63,7 +63,7 @@ def _drop_sign_in_captures(cfg):
     effort; returns the count."""
     from . import ops, plugin_log  # ops sits below this module
 
-    sso = str(cfg.get("ssoHost") or "").strip().lower().encode()
+    sso = _norm_host(cfg.get("ssoHost"))[1].encode()  # the host as page_signed_in reads it: no port, no trailing dot
     n = 0
     for top in ops.capture_dirs(plugin_log.resolve_project()) if sso else ():
         for dirpath, _, files in os.walk(top):
@@ -169,10 +169,12 @@ def _norm_host(raw):
     try:
         # not a vulnerability (S5332): a scheme added only to parse a bare host; nothing is fetched
         u = urlsplit(s if "://" in s else "http://" + s)  # NOSONAR
+        default_port = u.port in (80, 443)  # location.host leaves the default port out
     except ValueError:
         return "", ""
     hostname = (u.hostname or "").rstrip(".")
-    netloc = u.netloc.rpartition("@")[2].rstrip(".")
+    netloc = u.netloc.rpartition("@")[2]
+    netloc = (netloc.rpartition(":")[0] if default_port else netloc).rstrip(".")
     return netloc, hostname
 
 

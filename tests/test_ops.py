@@ -468,6 +468,27 @@ class Prune(Base):
             {"sign-in snapshot": False, "sign-in console": False, "app snapshot": True, "evidence": True},
         )
 
+    def test_a_recorded_sign_in_drops_the_captures_of_ssoHost_written_with_a_trailing_dot_or_its_default_port(self):
+        """doctor accepts both forms and the sign-in check reads them as the host; the capture search took them as text."""
+        snap = self.proj / ".playwright-cli/page-1.yml"
+        for sso in ("login.example.com.", "login.example.com:443", "login.example.com"):
+            self.config(
+                app="x",
+                browser="chrome",
+                qaBaseUrl="https://qa.example.com",
+                allowedHosts=["qa.example.com"],
+                ssoHost=sso,
+            )
+            snap.parent.mkdir(parents=True, exist_ok=True)
+            snap.write_text("- Page URL: https://login.example.com/authorize?state=st4te")
+            signed_in = [done(0), done(0), done(0, out='{"host":"qa.example.com","hasPassword":false}'), done(0)]
+            with (
+                mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.proj)}),
+                mock.patch.object(subprocess, "run", side_effect=signed_in),
+            ):
+                self.assertEqual(cli("session-check", "--record")[0], 0)
+            self.assertFalse(snap.exists(), sso)
+
     def test_a_runs_scratch_files_go_at_teardown(self):
         """<run>/scratch/ takes the explorer's throwaway snapshots and screenshots: page data nobody scrubbed, so the
         teardown's prune empties it and keeps the evidence."""
