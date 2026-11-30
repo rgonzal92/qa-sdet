@@ -982,6 +982,14 @@ class Docs(unittest.TestCase):
         )
         self.assertEqual(audit.spec_issues(body.replace("<qaBaseUrl>", "https://qa.example")), [])
 
+    def test_a_locators_run_asks_for_low_effort_and_the_others_keep_the_agents_own(self):
+        """A locators explorer only opens and closes states (the tool confirms the locators): on the fixture it got the
+        same 11 of 15 at low effort as at high, for 22% less. Explore and ticket runs keep the frontmatter's effort."""
+        delegate = text("references/run-setup.md").split("## Delegate\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn('a `locators` run passes `effort: "low"` on that Agent call', delegate)
+        meta = dict(re.findall(r"^([\w-]+): (.*)$", text("agents/qa-explorer.md").split("---\n")[1], re.M))
+        self.assertEqual((meta["model"], meta["effort"]), ("haiku", "high"))
+
     def test_the_critic_is_opt_in_and_read_only(self):
         meta = dict(re.findall(r"^([\w-]+): (.*)$", text("agents/qa-reviewer.md").split("---\n")[1], re.M))
         self.assertEqual((meta["tools"], meta["model"]), ("Read", "haiku"))
