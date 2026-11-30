@@ -121,7 +121,10 @@ def inbox(con, project, data, prefix=None, today=None):
         lines.append("No open tickets assigned to you.")
     urgent = [x["key"] for x in items if x["tag"] in ("NEW", "CHANGED")]
     unpassed = [x["key"] for x in items if qa_map.get(x["key"]) != results.VERDICT_ICON["PASS"]]
-    pick = urgent or unpassed[:3] or [x["key"] for x in items[:3]]
+    # found live: Next named two tickets already tested while four untested ones sat lower in the list
+    untested = [x["key"] for x in items if x["key"] not in qa_map] if qa_map else []
+    fresh = [k for k in urgent if k in untested] or untested[:3]
+    pick = fresh or urgent or unpassed[:3] or [x["key"] for x in items[:3]]
     p = str(prefix or "").strip().rstrip("-")
     p = p.upper() if p.isascii() else ""
     nums = [k[len(p) + 1 :] if p and k.startswith(p + "-") else k for k in pick]
@@ -227,6 +230,27 @@ def _trim_comments(raw):
                 body = body[:1500] + "…"
             trimmed.append({"author": who, "created": str(c.get("created") or ""), "body": body})
     return trimmed
+
+
+def _trim_links(raw):
+    """A ticket's `issuelinks` as a plan reads them: [{type (how the other issue is linked, in this direction), key,
+    summary, status}]. Jira gives each linked issue's status, priority and type as objects with their icon URLs
+    (found live: 31 KB of prep for a ticket with 5 links)."""
+    out = []
+    obj = lambda v: v if isinstance(v, dict) else {}
+    for link in raw if isinstance(raw, list) else []:
+        way = next((w for w in ("outward", "inward") if obj(obj(link).get(w + "Issue")).get("key")), "")
+        other, kind = obj(obj(link).get(way + "Issue")), obj(obj(link).get("type"))
+        if way:
+            out.append(
+                {
+                    "type": str(kind.get(way) or kind.get("name") or ""),
+                    "key": str(other["key"]),
+                    "summary": core.short(" ".join(str(obj(other.get("fields")).get("summary") or "").split()), 200),
+                    "status": _name(obj(other.get("fields")).get("status")),
+                }
+            )
+    return out
 
 
 def _ticket_fingerprint(fields, ac_field=""):
@@ -382,6 +406,8 @@ def prep(con, project, key_args):
                 for f in ("description", ac_field):
                     if f and isinstance(item["fields"].get(f), dict) and item["fields"][f].get("type") == "doc":
                         item["fields"][f] = _adf_text(item["fields"][f])
+                if "issuelinks" in item["fields"]:
+                    item["fields"]["issuelinks"] = _trim_links(item["fields"]["issuelinks"])
             if ac_field and not used_ac and not err:
                 item["ac_field_skipped"] = ac_field
             if isinstance(item["fields"], dict) and not err:  # what the plan was made against: drift shows on --retest

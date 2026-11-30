@@ -72,6 +72,46 @@ class Inbox(Base):
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-ticket 7 5")  # nothing new: top 3
         self.assertNotIn("| NEW", out)
 
+    def test_next_takes_untested_tickets_before_tested_ones_that_did_not_pass(self):
+        """Found live: Next named two tickets already tested (PASS WITH NOTES, FAIL) while four untested ones sat lower."""
+        from support import PLAN1_ANSWERED as PLAN1
+        from support import RUN1
+
+        ran = lambda key, status: self.rundir(
+            key,
+            plan={
+                **PLAN1,
+                "title": key,
+                "tickets": [{**PLAN1["tickets"][0], "key": key}],
+                "cases": [{**c, "ticket": key} for c in PLAN1["cases"]],
+            },
+            runs=[
+                (
+                    "form",
+                    {
+                        **RUN1,
+                        "cases": [
+                            {"id": "TC-1", "status": status, "actual": "x", "bug": "PROJ-99"},
+                            {"id": "TC-2", "status": "PASS", "actual": "x"},
+                        ],
+                    },
+                )
+            ],
+        )
+        ran("PROJ-1", "FAIL")
+        ran("PROJ-2", "PASS")
+        items = [{"key": f"PROJ-{n}", "fields": {"summary": f"t{n}", "status": {"name": "In QA"}}} for n in range(1, 7)]
+        cli("inbox", str(self.proj), stdin=json.dumps(items))  # the first look: every ticket is NEW
+        code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(items))
+        self.assertIn("| PROJ-1 | t1 | In QA |  | ❌ FAIL |", out)
+        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-ticket PROJ-3 PROJ-4 PROJ-5")  # never run here
+        moved = [{**items[0], "fields": {**items[0]["fields"], "status": {"name": "Ready for QA"}}}, *items[1:]]
+        code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(moved))
+        self.assertIn("| CHANGED | PROJ-1 |", out)
+        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-ticket PROJ-3 PROJ-4 PROJ-5")  # untested first
+        code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(moved[:2]))  # nothing untested: as before
+        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-ticket PROJ-1")
+
     def test_bad_input(self):
         self.assertEqual(cli("inbox", str(self.proj), stdin="not json")[0], 2)
         code, _, err = cli("inbox", str(self.proj), stdin='[{"id": "10001", "self": "https://x/issue/10001"}]')
@@ -275,6 +315,50 @@ class Prep(Base):
         self.assertIn("[REDACTED-JWT]", out)
         self.assertIn("never click Confirm", data["rules"])
         self.assertIsNotNone(data["plan_state"]["reusable_plan"])
+
+    def test_prep_keeps_of_a_linked_issue_what_a_plan_reads(self):
+        """Found live: prep was 31 KB for a ticket with 5 links: Jira gives each linked issue its status, priority and
+        type as objects with their icon URLs. A plan reads its key, summary, status and how it is linked."""
+        import subprocess
+
+        from support import done
+
+        self.config(jiraProject="PROJ", jiraKeyPrefix="PROJ", qaBaseUrl="https://qa.example")
+        icon = {"self": "https://jira.example/rest/api/3/x/1", "iconUrl": "https://jira.example/images/icon.svg"}
+        other = lambda key, summary, status: {
+            "id": "1",
+            "key": key,
+            "self": f"https://jira.example/rest/api/3/issue/{key}",
+            "fields": {
+                "summary": summary,
+                "status": {**icon, "name": status, "statusCategory": {**icon, "key": "done", "colorName": "green"}},
+                "priority": {**icon, "name": "High"},
+                "issuetype": {**icon, "name": "Bug", "subtask": False, "avatarId": 1},
+            },
+        }
+        kind = {"id": "10000", "name": "Blocks", "inward": "is blocked by", "outward": "blocks", "self": icon["self"]}
+        links = [
+            {"id": "1", "self": icon["self"], "type": kind, "outwardIssue": other("PROJ-7", "Sort breaks", "Done")},
+            {"id": "2", "self": icon["self"], "type": kind, "inwardIssue": other("PROJ-9", "Date filter", "In QA")},
+            {"id": "3", "type": {"name": "Relates"}, "inwardIssue": {"key": "PROJ-11"}},  # a link Jira trimmed itself
+            "PROJ-12",
+        ]
+        view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Speed", "issuelinks": links}})
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=view), done(0, out="[]")]),
+        ):
+            code, out, err = cli("prep", str(self.proj), "1")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(
+            json.loads(out)["tickets"][0]["fields"]["issuelinks"],
+            [
+                {"type": "blocks", "key": "PROJ-7", "summary": "Sort breaks", "status": "Done"},
+                {"type": "is blocked by", "key": "PROJ-9", "summary": "Date filter", "status": "In QA"},
+                {"type": "Relates", "key": "PROJ-11", "summary": "", "status": ""},
+            ],
+        )
+        self.assertNotIn("iconUrl", out)
 
     def test_prep_fallback_without_acli_and_custom_field_retry(self):
         import subprocess
