@@ -304,6 +304,7 @@ class R4Explorer(Case):
             "qa-mem remember /x rule 'no limit'",
             "qa-mem answer 1 yes",
             "qa-mem stale 9.9",
+            "echo '[]' | qa-mem bug-sync",  # made-up Jira JSON would mark filed bugs FIXED, as bug-status does
         ):
             self.assertIn("the user's", bash(cmd, RUN, explorer=True) or "", cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session (the user's request) may

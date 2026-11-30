@@ -19,6 +19,7 @@ PW_VALUE_OPTS = set(
 NAV_VERBS, FAULT_VERBS = {"goto", "open", "tab-new"}, {"route", "network-state-set"}
 MANUAL_WRITES = {
     "bug-status",
+    "bug-sync",  # the Jira JSON it reads on stdin marks filed bugs FIXED: bug-status by another door
     "stale",
     "answer",
     "remember",
