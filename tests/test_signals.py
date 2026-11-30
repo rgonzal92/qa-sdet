@@ -1,6 +1,7 @@
 """Browser signals (qa_sdet.signals): `signals-triage`, `body-check` and the report's unexplained signals."""
 
 import json
+import os
 import subprocess
 import unittest
 from unittest import mock
@@ -581,6 +582,28 @@ class Signals(Rendering):
                 ("PATCH /api/zones/:id", 1),
             ],
         )
+
+    def test_writes_sent_lists_every_call_the_stop_check_counts(self):
+        """Found by audit: the stop check sends an explorer to `signals-triage --writes` for the calls it counts, and a
+        record made and deleted with `qa-mem api-probe` showed there as WRITES SENT: none."""
+        from qa_sdet import audit
+
+        d = self.triage_dir(
+            "1. [POST] http://localhost:8765/api/zones => [201] Created\n"
+            "2. [DELETE] http://localhost:8765/api/zones/9 => [204] No Content\n"
+        )
+        probes = [("POST", "/api/zones", "201"), ("DELETE", "/api/zones/9", "204")]
+        (d / ".data/probes-form.jsonl").write_text(
+            "".join(
+                json.dumps({"method": m, "url": f"http://localhost:8765{u}", "status": s}) + "\n" for m, u, s in probes
+            )
+        )
+        (d / ".data/console-form.log").write_text("")
+        (d / ".data/brief-form.md").write_text("mode: ticket\n\nMAY CHANGE (approved):\n- create zones\n\n## Card\n")
+        os.utime(d / ".data/brief-form.md", (0, 0))  # dispatched before the explorer wrote its files
+        self.assertIn("2 kind(s) of call", audit.verify_run(d, "form")[0])
+        out = cli("signals-triage", str(d), "--slug", "form", "--writes")[1]
+        self.assertIn("\n- POST /api/zones (qa-mem api-probe)\n- DELETE /api/zones/:id (qa-mem api-probe)\n", out)
 
     def test_a_binary_body_playwright_saved_to_a_file_is_removed_not_read(self):
         dump = self.proj / ".playwright-cli" / "response-2026-11-25T10-00-00-000Z.png"

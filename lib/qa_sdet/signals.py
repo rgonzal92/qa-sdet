@@ -55,6 +55,7 @@ def _names_request(named, method, path):
 
 
 STORM_CALLS = 5  # the same call this often in one page visit: a fetch loop, likely
+PROBE_WRITE = " (qa-mem api-probe)"  # how a write the explorer sent itself is named among the calls that change data
 SUSPECT_200_SHOWN = 3  # calls triage names for a response-body check: each one costs a browser command
 # `qa-mem body-check --all`: the bodies one Bash call reads, well inside its two-minute limit
 SWEEP_CALLS, SWEEP_SECONDS, SWEEP_CALL_SECONDS = 30, 60, 15
@@ -480,9 +481,7 @@ def triage_signals(run_dir, slug, run, hosts=None):
         if [method, _sent_url(url), code] in probes:  # one log line for each probe: the page's own calls stay
             probes.remove([method, _sent_url(url), code])
             if method in probe.API_WRITES and not refused:  # the explorer's own write changed data like any other
-                changing[f"{method} {shape} (qa-mem api-probe)"] = (
-                    changing.get(f"{method} {shape} (qa-mem api-probe)", 0) + 1
-                )
+                changing[f"{method} {shape}{PROBE_WRITE}"] = changing.get(f"{method} {shape}{PROBE_WRITE}", 0) + 1
             continue
         if hosts and url.lower().startswith(("http://", "https://")) and not core.url_allowed(url, hosts):
             third += code == "FAILED" or int(code) >= 400
@@ -570,10 +569,12 @@ def counted(calls):
 
 def writes_lines(t, run_dir, slug):
     """The WRITES SENT and TELEMETRY lines of a triage_signals result, and how many GraphQL calls nobody read yet. The
-    browser's request list leaves out a page load that answered, so a form posted that way is not in it."""
+    browser's request list leaves out a page load that answered, so a form posted that way is not in it. The writes the
+    explorer sent with `qa-mem api-probe` are listed too: the stop check counts them (audit._unlisted_changes)."""
     import shlex
 
-    sent = [f"- {call}" + (f" (×{n})" if n > 1 else "") for call, n in t["writes"]]
+    own = [(call, n) for call, n in t["changing"] if call.endswith(PROBE_WRITE)]
+    sent = [f"- {call}" + (f" (×{n})" if n > 1 else "") for call, n in t["writes"] + own]
     lines = [
         "WRITES SENT (the fetch and XHR calls of this run that change data):\n" + "\n".join(sent)
         if sent
