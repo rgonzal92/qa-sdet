@@ -187,6 +187,49 @@ def _card_locators(con, current, r):
     return out, shown, own
 
 
+def _card_screen(con, r, shown, ids):
+    """SAME SCREEN: the fresh locators and the facts runs saved under the route pattern this page is a tab of
+    (codemap.screen_of), apart from the page's own: what another tab showed is not fresh here. Found live: one screen
+    kept 48 confirmed locators and 7 facts under its pattern, and a tab's card listed those locators as unconfirmed
+    code, without their frame. The locators listed join `shown`, so FROM CODE leaves them out."""
+    pattern = codemap.screen_of(con, r)
+    if not pattern:
+        return []
+    rows = con.execute(
+        "SELECT name,locator FROM locators WHERE page=? AND stale=0 AND (build IS NOT 'unknown' OR "
+        "last_verified >= ?) ORDER BY last_verified DESC",
+        (pattern, week_ago()),
+    ).fetchall()
+    locs, size, left = [], 0, 0
+    for x in rows:
+        forms = {x["locator"], core.frame_tail(x["locator"]), core.bare_locator(x["locator"])}
+        if forms & shown:
+            continue
+        entry = f"{core.short(x['name'], 40)}={x['locator']}"
+        if len(locs) >= 12 or size + len(entry) > 1200:
+            left += 1
+            continue
+        locs.append(entry)
+        shown |= forms
+        size += len(entry)
+    facts = con.execute(
+        "SELECT id,kind,text FROM facts WHERE page=? AND stale=0 ORDER BY CASE WHEN kind IN "
+        "('rule','validation','flow','api','precondition') THEN 0 ELSE 1 END, ts DESC LIMIT 8",
+        (pattern,),
+    ).fetchall()
+    if not locs and not facts:
+        return []
+    more = f" (+{left} more: qa-mem locators '{pattern}')" if left else ""
+    return (
+        [
+            f"SAME SCREEN, saved under {pattern} (this page is one of its tabs; another tab may have shown these: "
+            "confirm it here before you rely on it):"
+        ]
+        + ([f"- locators: {'; '.join(locs)}{more}"] if locs else [])
+        + [f"- [{f['kind']}] {f['text']}" + (f" #{f['id']}" if ids else "") for f in facts]
+    )
+
+
 def frame_line(con, route):
     """The card's FRAME line for a page outside its card (a locators brief): the frames its fresh locators name,
     its module page's or shell route's included, newest first."""
@@ -403,6 +446,7 @@ def card(con, q, focus=None, ids=False, tickets=None):
     lines, shown, own = _card_locators(con, current, r)
     out += lines
     out += _frame_line(con, r, own)
+    out += _card_screen(con, r, shown, ids)
     out += _card_code(con, r, b, pg, shown, focus_words)
     out += _card_hints(con, r)
     out += _card_bugs(con, r, b)

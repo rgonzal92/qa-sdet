@@ -403,6 +403,17 @@ def pattern_page(con, route):
     return best[1] if best else None
 
 
+def screen_of(con, route):
+    """The route pattern whose code-map rows `route` takes (codemap_rows), or None: the screen a tab route is a tab of.
+    Runs save what they learn under the route they opened, so the pattern's own page may hold more of that screen."""
+    if route == "*":
+        return None
+    module = module_target(con, route)
+    if con.execute("SELECT 1 FROM codemap WHERE page IN (?,?) LIMIT 1", (route, module or route)).fetchone():
+        return None
+    return pattern_page(con, route)
+
+
 def codemap_rows(con, route):
     """This page's rows (a shell route's include its module page's) plus the backend rows ('*') for the endpoints its
     frontend calls (same path; same method when both sides name one). A route with no rows of its own takes those of

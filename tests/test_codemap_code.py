@@ -52,6 +52,47 @@ class Code(CodeMapCase):
         for route in ("/z/y/:id/history", "/x/y/:id/history/more", "/x/y"):
             self.assertIn("no code-map rows", codemap.code(self.con, route), route)
 
+    def test_a_tab_routes_card_shows_what_runs_saved_under_its_route_pattern_apart(self):
+        """Found live: one screen kept what runs learned under three page keys: 48 confirmed locators and 7 facts
+        under its route pattern, the rest under two tab routes. A tab's card listed the pattern's confirmed locators
+        as unconfirmed code, without their frame, and none of its facts."""
+        rows = [
+            ("/x/y/:id/:id", "locator", "Save", "getByTestId('save')"),
+            ("/x/y/:id/:id", "locator", "Tabs", "getByTestId('tabs')"),
+            ("/x/y/:id/settings", "locator", "Theme", "getByLabel('Theme')"),  # a page with rows of its own
+        ]
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [(*r, "src/Detail.tsx:1", "/repo", "frontend", "t", "src/Detail.tsx") for r in rows],
+            )
+        framed = lambda test_id: f"locator('#module').contentFrame().getByTestId('{test_id}')"
+        page = lambda route, loc, fact: {
+            "route": route,
+            "locators": [{"name": loc[0], "locator": loc[1]}],
+            "facts": [{"kind": "rule", "text": fact}],
+        }
+        pages = [
+            page("/x/y/42/history", ("Log", framed("log")), "The log lists the newest edit first"),
+            page("/x/y/42/77", ("Save", framed("save")), "A name holds at most 40 characters"),
+            page("/x/y/42/settings", ("Theme", "getByLabel('Theme')"), "Settings need the admin role"),
+        ]
+        ingest.ingest(self.con, {"run_id": "r1", "build": "1.0", "pages": pages})
+        card = cards.card(self.con, "/x/y/:id/history")
+        own, screen = card.split("SAME SCREEN, saved under /x/y/:id/:id")
+        self.assertIn(f"LOCATORS (fresh): Log={framed('log')}", own)
+        self.assertIn("The log lists the newest edit first", own)
+        self.assertNotIn("Save", own)  # not called fresh for this tab
+        screen, code = screen.split("FROM CODE")
+        self.assertIn("confirm it here before you rely on it", screen)
+        self.assertIn(f"- locators: Save={framed('save')}", screen)
+        self.assertIn("- [rule] A name holds at most 40 characters", screen)
+        self.assertIn("Tabs=getByTestId('tabs')", code)
+        self.assertNotIn("Save", code)  # once on the card, with its frame
+        self.assertNotIn("Settings need", card)  # another tab's own knowledge is not this screen's
+        for route in ("/x/y/:id/settings", "/x/y/:id/:id"):  # a page with code rows of its own; the pattern itself
+            self.assertNotIn("SAME SCREEN", cards.card(self.con, route), route)
+
     def test_repos_listing_and_forget(self):
         gone = str(self.dir / "old-clone")
         self.scan(FIX / "frontend")
