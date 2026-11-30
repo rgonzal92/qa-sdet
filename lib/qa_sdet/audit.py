@@ -109,7 +109,8 @@ def undrafted(b):
         results.first_word(b.get("classification")) in ("confirmed", "suspected")
         and not results.bug_id(b)
         and not core.given_hash(raw)
-        and not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", raw)
+        # a Jira key is tracked in Jira; BUG-n is a draft's id, which ingest creates as a new bug
+        and not (re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", raw) and not re.fullmatch(r"(?i)BUG-\d+", raw))
     )
 
 

@@ -229,6 +229,18 @@ class AuditBugs(Rendering):
         known = self.folder(None, None, png=False, name="2026-11-25-resighted", draft_path=None, hash=self.H)
         self.assertEqual(audit.audit_bugs(known), {})
 
+    def test_a_new_bug_that_names_its_draft_id_as_hash_still_needs_its_draft(self):
+        """`"hash": "BUG-3"` is no Jira key: ingest creates that bug as new (a draft's id), so the stop check and
+        audit-bugs must ask for its draft as for a bug with no hash. A Jira key in `hash` still needs none."""
+        for h in ("BUG-3", "bug-3"):
+            d = self.folder(None, None, png=False, name=f"2026-11-25-draft-id-{h}", draft_path=None, hash=h)
+            for k in ("requests", "console"):
+                (d / f".data/{k}-form.log").write_text("")
+            self.assertTrue(any("draft_path" in t for t in audit.verify_run(d, "form")), h)
+            self.assertNotEqual(audit.audit_bugs(d), {}, h)
+        jira = self.folder(None, None, png=False, name="2026-11-25-jira", draft_path=None, hash="PROJ-12")
+        self.assertEqual(audit.audit_bugs(jira), {})
+
     def test_a_review_shows_next_to_its_bug_and_never_changes_the_verdict(self):
         d = self.folder(good_draft(self.H), GOOD_SPEC)
         review = {
