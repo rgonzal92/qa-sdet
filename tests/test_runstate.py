@@ -426,6 +426,23 @@ class TicketFolder(Rendering):
         )
         self.assertEqual(report.run_summary(self.rundir("PROJ-2", plan=PLAN1))[0], "2026-11-23")  # no run: created
 
+    def test_a_plan_written_over_a_tested_ticket_folder_keeps_its_verdict(self):
+        # qa-plan writes the ticket's folder too (rundir --keys): a plan for a ticket tested there before must not
+        # turn its FAIL into "not run yet" in REPORT.md, the index, the inbox and trace, nor remove the Jira comment
+        d = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN_FORM)])
+        report.write_report(d)
+        (d / ".data/plan.json").write_text(json.dumps({**PLAN1, "kind": "plan"}))
+        report.write_report(d)
+        self.assertIn("PROJ-1 ❌ FAIL", report.run_summary(d)[2])
+        self.assertTrue((d / "jira-comment.txt").is_file())
+        self.assertIn("❌ FAIL", (d / "REPORT.md").read_text().splitlines()[2])
+        self.assertIn("kind `plan`", (d / "REPORT.md").read_text())  # said, not hidden
+        self.assertEqual(len(self.history(d)), 1)
+        self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "❌ FAIL"})
+        self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1"])["reusable_plan"], None)
+        plan_only = self.rundir("PROJ-2", plan={**PLAN1, "kind": "plan"})  # control: nothing ran, a plan only
+        self.assertEqual(report.run_summary(plan_only)[2], "plan only (2 cases)")
+
     def test_history_one_line_per_date_build_and_ticket(self):
         d = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", self.ran(("TC-1", "PASS"), ("TC-2", "PASS")))])
         day = time.strftime("%Y-%m-%d", time.localtime((d / ".data/run-form.json").stat().st_mtime))
