@@ -182,7 +182,8 @@ class Hooks(Base):
         self.assertNotEqual(traced, cmd)
         r = subprocess.run(["bash", "-x", "-c", traced], cwd=other, env=env, input="{}", capture_output=True, text=True)
         self.assertEqual(r.returncode, 0)
-        self.assertIn("'[' -d ./qa-out ']'", r.stderr)  # the gate's trace is there: the cwd's qa-out only
+        # the gate's trace is there: the cwd's qa-out only (bash's xtrace quotes the brackets, dash's does not)
+        self.assertIn("[ -d ./qa-out ]", r.stderr.replace("'", ""))
         self.assertNotIn("/qa-out", r.stderr.replace(str(ROOT), "<plugin>").replace("./qa-out", ""))
 
     def post(self, data, env=None):
