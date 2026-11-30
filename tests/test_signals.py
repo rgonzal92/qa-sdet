@@ -535,6 +535,53 @@ class Signals(Rendering):
         self.assertIn("1 not read (Request #2 not found", out)
         self.assertEqual(signals.triage_signals(d, "form", RUN1)["suspect_200"], [("POST /graphql", "2")])
 
+    def test_a_graphql_call_keeps_its_name_and_kind_when_its_answer_cannot_be_read(self):
+        """Found live: a create mutation sat in a run's log with no name. Its request had been read and its answer could
+        not be, and what the request said was dropped with it."""
+        d = self.triage_dir(self.GQL_LOG)
+        code, out, _ = self.sweep(d, {"1": '{"data": {}}'}, self.SENT)  # 2: the browser holds the request, no answer
+        self.assertEqual(code, 0, out)
+        recorded = json.loads((d / ".data/bodies-form.json").read_text())
+        self.assertEqual((recorded["ops"].get("2"), recorded["kinds"].get("2")), ("SaveNote", "mutation"))
+        self.assertNotIn("2", recorded)  # no verdict: nobody read its answer
+        self.assertNotIn("2", recorded.get("gone", []))
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertIn(("POST /graphql#SaveNote", 1), t["writes"])
+        self.assertEqual(t["suspect_200"], [("POST /graphql", "2")])  # and it is still asked for
+
+    def test_triage_lists_the_calls_that_can_have_changed_data(self):
+        """What a report says a run changed: a write the server refused changed nothing, and a write the explorer sent
+        itself with `qa-mem api-probe` did."""
+        d = self.triage_dir(
+            "1. [POST] http://localhost:8765/api/zones => [201] Created\n"  # the probe's (the first that matches)
+            "2. [PUT] http://localhost:8765/api/zones/9 => [400] Bad Request\n"
+            "3. [DELETE] http://localhost:8765/api/zones/9 => [500] Internal Server Error\n"  # it may have stored
+            "4. [POST] http://localhost:8765/api/zones => [201] Created\n"
+            "5. [GET] http://localhost:8765/api/zones => [200] OK\n"
+            "6. [PATCH] http://localhost:8765/api/zones/9 => [FAILED] net::ERR_FAILED\n"
+        )
+        probe = {"method": "POST", "url": "http://localhost:8765/api/zones", "status": "201"}
+        (d / ".data/probes-form.jsonl").write_text(json.dumps(probe) + "\n")
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual(
+            t["writes"],
+            [
+                ("PUT /api/zones/:id", 1),
+                ("DELETE /api/zones/:id", 1),
+                ("POST /api/zones", 1),
+                ("PATCH /api/zones/:id", 1),
+            ],
+        )
+        self.assertEqual(
+            t["changing"],
+            [
+                ("POST /api/zones (qa-mem api-probe)", 1),
+                ("DELETE /api/zones/:id", 1),
+                ("POST /api/zones", 1),
+                ("PATCH /api/zones/:id", 1),
+            ],
+        )
+
     def test_a_binary_body_playwright_saved_to_a_file_is_removed_not_read(self):
         dump = self.proj / ".playwright-cli" / "response-2026-11-25T10-00-00-000Z.png"
         dump.parent.mkdir()

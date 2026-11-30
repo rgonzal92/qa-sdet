@@ -637,6 +637,83 @@ class Layout(Rendering):
             "1. Delete the test data left in the app on /form: qa-sdet-zone-1 (delete refused: budget used up)\n", sec
         )
 
+    NOTHING = "# Explorer brief: /form\nmode: ticket\n\nMAY CHANGE: nothing (the user approved no change)\n\n## Card\n"
+    APPROVED = (
+        "mode: ticket\n\nMAY CHANGE (the user approved exactly these):\n- create zones named qa-sdet-…\n\n## Card\n"
+    )
+    WROTE = (
+        "1. [POST] https://qa.example/api/zones => [201] Created\n"
+        "2. [DELETE] https://qa.example/api/zones/7 => [204] No Content\n"
+        "3. [POST] https://qa.example/graphql => [200] OK\n"
+    )
+
+    def changed(self, brief, log="", **run):
+        """REPORT.md of one run on /form with this brief, this saved request log and these run fields."""
+        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", {**RUN1, **run})])
+        (d / ".data/brief-form.md").write_text(brief)
+        (d / ".data/requests-form.log").write_text(log)
+        self.config(allowedHosts=["qa.example"])
+        report.write_report(d)
+        return (d / "REPORT.md").read_text()
+
+    def test_what_a_run_changed_in_the_app_is_said_at_the_top(self):
+        """Found live: a shared record an explorer created and deleted was on line 261 of its report, in a not-tested
+        line. What a run changed is under the status line: its own account, the calls its saved log shows, and what
+        it was approved to change."""
+        r = self.changed(self.NOTHING, self.WROTE, changes=["created zone qa-sdet-zone-1", "deleted it again"])
+        top = r[: r.index("## What to do")]
+        self.assertIn(
+            "**Changes made in the app** on /form: created zone qa-sdet-zone-1; deleted it again. Calls that can "
+            "change data, as the saved request log shows: POST /api/zones; DELETE /api/zones/:id; 1 GraphQL or RPC "
+            "call nobody read. Approved for this run: nothing.\n",
+            top,
+        )
+        sec = r[r.index("## What to do") : r.index("## Results")]
+        self.assertIn(
+            "1. Check what the run on /form changed in the app: it was approved to change nothing and lists: created "
+            "zone qa-sdet-zone-1; deleted it again\n",
+            sec,
+        )
+        r = self.changed(self.NOTHING, self.WROTE)  # it lists nothing: the calls are what is known
+        self.assertIn("**Changes made in the app** on /form: none listed. Calls that can change data,", r)
+        sec = r[r.index("## What to do") : r.index("## Results")]
+        self.assertIn(
+            "Check what the run on /form changed in the app: it was approved to change nothing and sent 2 kinds of "
+            "call that can change data (Changes made in the app, above)\n",
+            sec,
+        )
+        r = self.changed(self.APPROVED, self.WROTE, changes=["created zone qa-sdet-zone-1; deleted"])
+        self.assertIn("Approved for this run: create zones named qa-sdet-….\n", r)
+        self.assertNotIn("Check what the run", r)  # the reader compares the two lists
+
+    def test_a_run_that_changed_nothing_and_one_from_before_the_rule_say_nothing(self):
+        quiet = (
+            "1. [GET] https://qa.example/api/zones => [200] OK\n2. [POST] https://qa.example/api/zones => [400] Bad\n"
+        )
+        self.assertNotIn("Changes made in the app", self.changed(self.NOTHING, quiet))
+        old = self.changed("# Explorer brief: /form\nmode: ticket\n\n## Card\n", self.WROTE, changes=["created a zone"])
+        self.assertNotIn("Changes made in the app", old)  # its brief promised nothing: nothing is held against it
+        self.assertNotIn("Check what the run", old)
+
+    def test_setup_a_run_lacked_is_something_to_approve(self):
+        """An explorer builds no setup of its own: what its blocked case needs is the user's to approve or set up, and
+        no question (memory would show its answer on every later card of the page)."""
+        lacked = [
+            {"category": "needs_setup", "text": "create a note named qa-sdet-note-1"},
+            {"category": "needs_setup", "text": "group North: switch Mixed on"},
+            {"category": "heuristic", "text": "read-only page"},
+        ]
+        r = self.changed(self.NOTHING, not_tested=lacked)
+        sec = r[r.index("## What to do") : r.index("## Results")]
+        self.assertIn(
+            "Approve or set up what the run on /form lacked, then run it again (`--may-change '<what>'`): create a "
+            "note named qa-sdet-note-1; group North: switch Mixed on\n",
+            sec,
+        )
+        self.assertNotIn("read-only page", sec)
+        old = self.changed("mode: ticket\n\n## Card\n", not_tested=lacked)  # a run from before the rule: as before
+        self.assertNotIn("Approve or set up", old)
+
     def test_nothing_left_in_the_app_is_nothing_to_do(self):  # a live run wrote "Left in the app: none."
         for none in ("none", "None.", "nothing", "n/a", "-", "none. Browser closed.", "nothing (no write was sent)"):
             run = {**RUN1, "notes": f"Explored the form.\nLeft in the app: {none}"}

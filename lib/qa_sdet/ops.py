@@ -347,9 +347,25 @@ def may_change(plan: JsonObj) -> tuple[list[str], bool]:
     approved; the plan's test data and the charter said otherwise and bound nothing."""
     v = plan.get("may_change")
     items = v if isinstance(v, list) else [] if v is None else [v]
-    lines = [core.short(_flat(x), 300) for x in items if isinstance(x, str)]
-    lines = [x for x in lines if x and not re.fullmatch(r"(?:none|nothing|n/a|-)\.?", x, re.I)]
+    lines = plain_lines(items)
     return lines[:20], not isinstance(v, (list, type(None))) or len(lines) != len(items) or len(lines) > 20
+
+
+def plain_lines(v: object) -> list[str]:
+    """The lines of a list an agent wrote (a plan's `may_change`, a run's `changes`), each as one line of at most 300
+    characters: only text counts, and a line that says none says nothing."""
+    lines = [core.short(_flat(x), 300) for x in (v if isinstance(v, list) else []) if isinstance(x, str)]
+    return [x for x in lines if x and not re.fullmatch(r"(?:none|nothing|n/a|-)\.?", x, re.I)]
+
+
+def brief_may_change(brief: str) -> list[str] | None:
+    """What a brief told its explorer it may change: the approved lines, [] for `MAY CHANGE: nothing`, and None for a
+    brief with no such block (one written before the rule, a locators run): it promised nothing, so nothing a run did
+    under it is held against it. The first block is dispatch's own: the card and the rules come after it."""
+    m = re.search(r"^MAY CHANGE(: nothing\b| \()[^\n]*\n((?:- [^\n]*(?:\n|$))*)", brief, re.M)
+    if not m:
+        return None
+    return [] if m.group(1).startswith(":") else [x[2:] for x in m.group(2).splitlines()]
 
 
 def _may_change(plan):

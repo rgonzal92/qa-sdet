@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from . import core, probe, results, scrub
+from . import core, ops, probe, results, scrub
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -267,11 +267,21 @@ def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | N
     write = bool(mutation) if RPC_PATH.search(path) else line is not None and line.group(2) in probe.API_WRITES
     no_body = text is None or (not text.strip() and 200 <= status < 300 and status not in (204, 205))
     findings = None if no_body else [scrub.redact(f) for f in body_verdict(text, path, status, write)]
+    names = _record(data, slug, index, op, mutation, findings, gone=findings is None)
+    shown = path + (f"#{names[index]}" if index in names else "")
+    return (f"{line.group(2)} {shown} → {line.group(4)}" if line else ""), findings
+
+
+def _record(data, slug, index, op="", mutation: bool | None = None, findings=None, gone=False):
+    """Write to .data/bodies-<slug>.json what is known of request `index`: the findings of a body that was judged, or
+    that its body was gone, and its GraphQL operation's name and kind when its request was read. Neither findings nor
+    gone: the answer could not be read, and what the request said is kept (found live: a create mutation with no name
+    in its run's log). Returns {request number: operation name}."""
     recorded: dict[str, Any] = _bodies(data, slug)
-    names, gone, kinds = _body_ops(data, slug), _body_gone(data, slug), _body_kinds(data, slug)
-    if findings is None:
-        gone.add(index)
-    else:
+    names, lost, kinds = _body_ops(data, slug), _body_gone(data, slug), _body_kinds(data, slug)
+    if gone:
+        lost.add(index)
+    elif findings is not None:
         recorded[index] = findings
     if GQL_NAME.fullmatch(op):
         names[index] = op
@@ -281,13 +291,12 @@ def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | N
         recorded["ops"] = names
     if kinds:
         recorded["kinds"] = kinds
-    if gone:
-        recorded["gone"] = sorted(gone, key=lambda x: (len(x), x))
+    if lost:
+        recorded["gone"] = sorted(lost, key=lambda x: (len(x), x))
     tmp = data / f".bodies-{slug}.tmp"
     tmp.write_text(json.dumps(recorded, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, data / f"bodies-{slug}.json")
-    shown = path + (f"#{names[index]}" if index in names else "")
-    return (f"{line.group(2)} {shown} → {line.group(4)}" if line else ""), findings
+    return names
 
 
 def _gql_operation(text):
@@ -367,6 +376,8 @@ def sweep_bodies(run_dir, slug):
             ok, body = crawl.pw(["--raw", "response-body", index], SWEEP_CALL_SECONDS)
             if not ok:  # the browser dropped the request, or it is closed: the call stays a suspect
                 unread, why = unread + 1, why or core.short(" ".join(body.split()), 120)
+                if op or mutation is not None:  # what its request said is known all the same
+                    _record(Path(run_dir) / ".data", slug, index, op, mutation)
                 continue
             # a binary body was saved to a file: nothing to read in it, and not a body that is gone
             body = body if _saved_body(body) == body else "{}"
@@ -435,7 +446,9 @@ def triage_signals(run_dir, slug, run, hosts=None):
     "unchecked": [(index, method, path)] (every call whose body nobody has read yet, for `body-check --all`), "writes":
     [(call, count)] (the app calls that change data: a POST, PUT, PATCH or DELETE, and a GraphQL or RPC call only once
     body-check read it as a mutation; never a sign-in call or the page's own OpenTelemetry export, which is
-    "telemetry": [(call, count)]), "unread_rpc": the GraphQL and RPC calls nobody read} from
+    "telemetry": [(call, count)]), "changing": [(call, count)] (the writes that can have changed data: not one the
+    server refused with a 4xx, and with the writes the explorer's own `qa-mem api-probe` sent), "unread_rpc": the
+    GraphQL and RPC calls nobody read} from
     .data/requests-<slug>.log, console-<slug>.log and bodies-<slug>.json (what `qa-mem body-check` found in the bodies the
     explorer read): failed requests (4xx, 5xx, FAILED), a 2xx whose body was an error envelope, an HTML page or a leak, a
     call made STORM_CALLS+ times (a request loop), and console errors, each once, minus those the run JSON or a bug draft
@@ -451,23 +464,29 @@ def triage_signals(run_dir, slug, run, hosts=None):
     checked, seen_2xx, checked_shapes = _bodies(data, slug), [], set()
     names, gone, unchecked = _body_ops(data, slug), _body_gone(data, slug), []
     kinds, writes, unread_rpc, telemetry = _body_kinds(data, slug), {}, 0, {}
+    changing: dict[str, int] = {}
     probes, probe_failed = _probes(data, slug)
     for line in scrub.redact(results.read_text(data / f"requests-{slug}.log")).splitlines():
         m = REQUEST_LINE.fullmatch(line)
         if not m:
             continue
         index, method, url, code, text = m.groups()
-        if [method, _sent_url(url), code] in probes:  # one log line for each probe: the page's own calls stay
-            probes.remove([method, _sent_url(url), code])
-            continue
         try:
             path = urlsplit(url).path or url
         except ValueError:  # an odd host such as an unclosed [IPv6
             path = url
+        shape = core.mask_ids(path) or path
+        refused = code.startswith("4")  # the server said no: the call changed nothing
+        if [method, _sent_url(url), code] in probes:  # one log line for each probe: the page's own calls stay
+            probes.remove([method, _sent_url(url), code])
+            if method in probe.API_WRITES and not refused:  # the explorer's own write changed data like any other
+                changing[f"{method} {shape} (qa-mem api-probe)"] = (
+                    changing.get(f"{method} {shape} (qa-mem api-probe)", 0) + 1
+                )
+            continue
         if hosts and url.lower().startswith(("http://", "https://")) and not core.url_allowed(url, hosts):
             third += code == "FAILED" or int(code) >= 400
             continue
-        shape = core.mask_ids(path) or path
         if method == "GET":  # a POST many times is a user (or a test) saving records, not a fetch loop
             calls.setdefault((method, shape), [0, index])[0] += 1
         notes = f" [{'; '.join(checked[index])}]" if checked.get(index) else ""  # what body-check saw in its body
@@ -487,6 +506,8 @@ def triage_signals(run_dir, slug, run, hosts=None):
             elif not rpc or kinds[index] == "mutation":
                 call = f"{method} {shown if rpc else shape}"
                 writes[call] = writes.get(call, 0) + 1
+                if not refused:
+                    changing[call] = changing.get(call, 0) + 1
         if index in checked and not rpc:
             checked_shapes.add((method, shape))
         if index in gone:  # its body was gone when body-check asked: nothing more to read, and no verdict
@@ -536,6 +557,7 @@ def triage_signals(run_dir, slug, run, hosts=None):
         ],
         "unchecked": [x[1:] for x in sorted(unchecked, key=lambda x: x[0])],
         "writes": list(writes.items()),
+        "changing": list(changing.items()),
         "telemetry": list(telemetry.items()),
         "unread_rpc": unread_rpc,
     }
@@ -586,6 +608,29 @@ def signal_baseline():
             con.close()
     except sqlite3.Error:
         return {}
+
+
+def run_changes(run_dir, name, run, hosts=None):
+    """What the run of run file `name` changed in the app, for the report, the audit and the stop check: {"allowed": the
+    MAY CHANGE lines its brief gave ([]: nothing), "said": its own `changes`, "calls": [(call, count)] that can have
+    changed data as its saved request log shows (triage_signals' `changing`), "unread": the GraphQL and RPC calls nobody
+    read, "unapproved": it was allowed nothing and says or shows a change}. None for a run whose brief has no MAY CHANGE
+    block (one from before the rule, a locators run): it was promised nothing, and nothing is held against it. The
+    request log is the explorer's own file, and a form posted as a page load is not in it: what it shows is no proof
+    that nothing else was changed."""
+    slug = name[len("run-") : -len(".json")]
+    allowed = ops.brief_may_change(results.read_text(Path(run_dir) / ".data" / f"brief-{slug}.md"))
+    if allowed is None:
+        return None
+    t = triage_signals(run_dir, slug, run, hosts)
+    said = ops.plain_lines(run.get("changes"))
+    return {
+        "allowed": allowed,
+        "said": said,
+        "calls": t["changing"],
+        "unread": t["unread_rpc"],
+        "unapproved": not allowed and bool(said or t["changing"]),
+    }
 
 
 def run_signals(run_dir, name, run, hosts=None, baseline=None):

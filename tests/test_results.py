@@ -601,6 +601,18 @@ class CarryPrior(Rendering):
         )
         self.assertEqual(self.merged(f), run)
 
+    def test_the_merge_keeps_the_changes_the_earlier_attempt_made(self):
+        """A record the earlier attempt created is still in the app when the route runs again: its line stays."""
+        f = self.earlier(["TC-1"], changes=["created zone qa-sdet-zone-1", "group North: Mixed on"])
+        run = self.merged(f, changes=["group North: Mixed on", "deleted zone qa-sdet-zone-1"])
+        want = ["group North: Mixed on", "deleted zone qa-sdet-zone-1", "created zone qa-sdet-zone-1"]
+        self.assertEqual(run["changes"], want)
+        self.assertEqual(self.merged(f)["changes"], want)  # merged again: the same
+        f = self.earlier(["TC-1"], changes=["created zone qa-sdet-zone-1"])
+        self.assertEqual(self.merged(f, cases=[])["changes"], ["created zone qa-sdet-zone-1"])  # the new file has none
+        f = self.earlier(["TC-1"])
+        self.assertNotIn("changes", self.merged(f, cases=[]))
+
     def test_the_merge_keeps_a_result_and_a_bug_the_new_file_dropped(self):  # the bug a resumed explorer lost
         f = self.earlier(
             ["TC-3"],

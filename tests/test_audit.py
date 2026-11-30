@@ -17,18 +17,20 @@ class ExploreStopCheck(Base):
         "rules": "UNTESTED TARGETS (code rules no adversarial check covered on build 1): Speed",
     }
 
-    def stop(self, card=(), mode="explore", **run_fields):
+    def stop(self, card=(), mode="explore", head="", requests="", **run_fields):
         d = self.proj / "qa-out/2026-11-25-explore"
         (d / ".data").mkdir(parents=True, exist_ok=True)
         (d / ".data/brief-form.md").write_text(
             "# Explorer brief: /form\nroute: /form\nmode: "
             + mode
-            + "\n\n## Card\nPAGE /form\n"
+            + "\n"
+            + head
+            + "\n## Card\nPAGE /form\n"
             + "\n".join(self.CARD[k] for k in card)
             + "\nUNTRIED: boundary\n"
         )
-        for k in ("requests", "console"):
-            (d / f".data/{k}-form.log").write_text("")
+        for k, said in (("requests", requests), ("console", "")):
+            (d / f".data/{k}-form.log").write_text(said)
         (d / ".data/run-form.json").write_text(
             json.dumps({"run_id": "r", "mode": mode, "status": "COMPLETED", **run_fields})
         )
@@ -46,6 +48,44 @@ class ExploreStopCheck(Base):
         todo = audit.verify_run(d, "form")
         self.assertEqual(len(todo), 1, todo)
         self.assertIn("as your last file", todo[0])
+
+    NOTHING = "\nMAY CHANGE: nothing (the user approved no change to the app's data)\n"
+    APPROVED = "\nMAY CHANGE (the user approved exactly these):\n- create zones named qa-sdet-…\n"
+    WROTE = "1. [POST] https://qa.example.com/api/zones => [201] Created\n"
+
+    def test_a_run_that_sent_write_calls_and_lists_no_change_is_sent_back(self):
+        """Found live: a record an explorer created and deleted was in no field of its run file, and its report hid it.
+        A run whose saved request log shows calls that can change data says in `changes` what they changed."""
+        for head in (self.NOTHING, self.APPROVED):  # approved or not, a change is listed
+            todo = self.stop(head=head, requests=self.WROTE)
+            self.assertEqual(len(todo), 1, todo)
+            self.assertIn("`changes`", todo[0])
+            self.assertIn("signals-triage", todo[0])  # where it reads the calls: the browser stays closed
+            self.assertNotIn("/api/zones", todo[0])  # the stop check's words go to the plugin log: no app path
+            self.assertEqual(self.stop(head=head, requests=self.WROTE, changes=["created zone qa-sdet-zone-1"]), [])
+        refused = "1. [POST] https://qa.example.com/api/zones => [400] Bad Request\n2. [GET] https://qa.example.com/a => [200] OK\n"
+        self.assertEqual(self.stop(head=self.NOTHING, requests=refused), [])  # nothing was changed
+        self.assertEqual(self.stop(requests=self.WROTE), [])  # a brief from before the rule promised nothing
+        self.assertEqual(self.stop(head=self.NOTHING, requests=self.WROTE, changes=["none"])[0][:6], "this r")
+
+    def test_the_changes_of_an_earlier_attempt_account_for_no_call_of_this_one(self):
+        import os
+        import time
+
+        d = self.proj / "qa-out/2026-11-25-explore"
+        self.stop(head=self.NOTHING)
+        was = {"given": [], "run": {"run_id": "r0", "changes": ["created zone qa-sdet-zone-1"]}}
+        (d / ".data/prior-form.json").write_text(json.dumps(was))  # the stop hook merged them into the run file
+        todo = self.stop(head=self.NOTHING, requests=self.WROTE, changes=["created zone qa-sdet-zone-1"])
+        self.assertEqual(len(todo), 1, todo)
+        self.assertIn("`changes`", todo[0])
+        self.assertEqual(
+            self.stop(head=self.NOTHING, requests=self.WROTE, changes=["created zone qa-sdet-zone-1", "deleted it"]), []
+        )
+        (d / ".data/prior-form.json").unlink()
+        old = time.time() - 86400  # the log of the earlier attempt: this one never opened the page
+        os.utime(d / ".data/requests-form.log", (old, old))
+        self.assertEqual(audit.verify_run(d, "form"), [])
 
     def test_a_locators_run_is_closed_with_its_tool_never_by_hand(self):
         """`qa-mem locators-check` writes a locators run's file: an explorer that stops before it did is sent to that

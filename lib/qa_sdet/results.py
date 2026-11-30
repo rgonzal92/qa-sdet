@@ -593,7 +593,7 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
     attempt that ended BLOCKED, which is not trusted: a case given again and not run has what the new file says of it
     (NOT_RUN), or no result. An earlier bug the new file doesn't list (by BUG-n, else hash) stays when a case names it,
     or when no case ever named it and the build is the same (a continuation): a bug whose cases ran again and no longer
-    name it is not carried. Questions are joined by text; everything else is the new file's. Idempotent and best effort:
+    name it is not carried. Questions and `changes` are joined by text; everything else is the new file's. Idempotent and best effort:
     an unreadable run file is left as it is, with its copy. The copy is removed unless `keep` (the stop hook: a bounced
     explorer may write its file again)."""
     data = Path(run_dir) / ".data"
@@ -672,10 +672,11 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
                 out["bugs"] = [b for b in entries(new, "bugs") if again.get(title(b)) is not b or title(b) not in same]
                 out["bugs"] += carried
             text = lambda q: str(q.get("text") if isinstance(q, dict) else q)
-            qs = lambda r: r["questions"] if isinstance(r.get("questions"), list) else []
-            asked = set(map(text, qs(new)))
-            if more := [q for q in qs(old) if text(q) not in asked]:
-                out["questions"] = qs(new) + more
+            for key in ("questions", "changes"):  # a record the earlier attempt created is still in the app
+                qs = lambda r: r[key] if isinstance(r.get(key), list) else []  # noqa: B023 - called in this pass
+                asked = set(map(text, qs(new)))
+                if more := [q for q in qs(old) if text(q) not in asked]:
+                    out[key] = qs(new) + more
         if out != new or not rf.exists():
             core.write(rf, json.dumps(out, indent=2, ensure_ascii=False) + "\n")
     if not keep:

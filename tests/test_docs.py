@@ -926,6 +926,16 @@ class Docs(unittest.TestCase):
         self.assertIn("`may_change`", text("skills/qa-plan/SKILL.md"))  # a plan alone approves nothing
         for doc in ("README.md", "docs/GUIDE.md"):
             self.assertIn("may_change", text(doc), doc)
+        # what a run changed is its own to list, and the report says it at the top
+        run_json = text("references/run-json.md")
+        example = re.search(r"```json\n(.*?)```", run_json, re.S).group(1)
+        self.assertIn('"changes": [', example)
+        self.assertIn("- `changes`", run_json)
+        self.assertIn("`changes`", rule)
+        step9 = re.search(r"^9\. \*\*Finish.*", explorer, re.M).group(0)
+        self.assertIn("`changes`", step9)
+        self.assertIn("Changes made in the app", text("lib/qa_sdet/report_blocks.py"))
+        self.assertIn("Changes made in the app", text("README.md"))
 
     def test_blindspots_is_a_command_and_documented(self):
         self.assertIn("blindspots", usage.COMMANDS)

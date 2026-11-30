@@ -271,6 +271,37 @@ def ran_as(runs):
     return "as " + " / ".join(ran[:3]) if ran else ""
 
 
+def changes_lines(changed):
+    """One paragraph per run that changed the app's data, or may have: its own `changes`, the calls its saved request
+    log shows and what it was approved to change (signals.run_changes). Found live: a shared record an explorer created
+    and deleted was on line 261 of its report."""
+    out = []
+    for target, c in changed:
+        if not c or not (c["said"] or c["calls"]):
+            continue
+        calls = [call + (f" (×{n})" if n > 1 else "") for call, n in c["calls"]]
+        calls += [f"{plural(c['unread'], 'GraphQL or RPC call')} nobody read"] if c["unread"] else []
+        shown = f" Calls that can change data, as the saved request log shows: {md.one_line('; '.join(calls))}."
+        out.append(
+            f"**Changes made in the app** on {md.one_line(target)}: {md.one_line('; '.join(c['said'])) or 'none listed'}."
+            + (shown if calls else "")
+            + f" Approved for this run: {md.one_line('; '.join(c['allowed'])) or 'nothing'}."
+        )
+    return out
+
+
+def unapproved_todo(target, c):
+    """The What to do line of a run that was approved to change nothing and says, or shows, that it changed something."""
+    said = (
+        f"lists: {md.one_line('; '.join(c['said']))}"
+        if c["said"]
+        else f"sent {plural(len(c['calls']), 'kind')} of call that can change data (Changes made in the app, above)"
+    )
+    return (
+        f"Check what the run on {md.one_line(target)} changed in the app: it was approved to change nothing and {said}"
+    )
+
+
 def jira_of(b, states):
     """(status, Jira key) of the memory bug this one is (filed before, now seen again), else (None, None)."""
     h = results.stored_hash(b)

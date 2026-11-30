@@ -167,11 +167,38 @@ def _verify_locators(run_dir, slug, rf):
     return []
 
 
+def _unlisted_changes(run_dir, slug, run):
+    """What a stopping explorer owes when its saved request log shows calls that can change data and its `changes` names
+    none of its own: found live, a record an explorer created and deleted was in no field of its run file. The lines an
+    earlier attempt left (prior-<slug>.json: the stop hook merged them in) account for no call of this one, and a log
+    older than the brief is that attempt's. The calls are not quoted: this text goes to the plugin log."""
+    from . import ops, signals  # signals sits below this module
+
+    data = run_dir / ".data"
+    try:
+        if results.mtime(data / f"requests-{slug}.log") < results.mtime(data / f"brief-{slug}.md"):
+            return []
+        c = signals.run_changes(run_dir, f"run-{slug}.json", run)
+        prior = results.load_json(data / f"prior-{slug}.json", []) if (data / f"prior-{slug}.json").is_file() else {}
+    except (OSError, ValueError):  # a check that can't read its files holds nobody back
+        return []
+    was = prior.get("run") if isinstance(prior, dict) else None
+    earlier = ops.plain_lines(was.get("changes")) if isinstance(was, dict) else []
+    if not c or not c["calls"] or set(c["said"]) - set(earlier):
+        return []
+    return [
+        f"this run sent {len(c['calls'])} kind(s) of call that can change the app's data (`qa-mem signals-triage "
+        f"'{run_dir}' --slug {slug} --writes` lists them; the browser stays closed, and nothing more is changed): say "
+        "in `changes` what each created, edited or deleted and what you undid, one line each (references/run-json.md); "
+        "a call that changed nothing gets no line, say so in `notes`"
+    ]
+
+
 def verify_run(run_dir, slug, since=0):
     """What an explorer that is stopping left undone in run file run-<slug>.json, as instructions (empty: complete): the
     run file, the browser signal logs, a status for each case its brief gave, an `actual` on each PASS and FAIL and a
-    `bug` on each FAIL, every draft it wrote (since `since`) listed in `bugs`, and the critical problems audit_bugs
-    finds in its bugs."""
+    `bug` on each FAIL, the changes its write calls made listed in `changes`, every draft it wrote (since `since`)
+    listed in `bugs`, and the critical problems audit_bugs finds in its bugs."""
     run_dir, data = Path(run_dir), Path(run_dir) / ".data"
     rf = data / f"run-{slug}.json"
     if re.search(r"^mode: locators$", results.read_text(data / f"brief-{slug}.md"), re.M):
@@ -230,6 +257,7 @@ def verify_run(run_dir, slug, since=0):
             f"your card listed {', '.join(open_items)}, but `coverage` and `not_tested` are both empty: check them, or add a "
             "`not_tested` line for each saying why you did not"
         )
+    todo += _unlisted_changes(run_dir, slug, run)
     listed = {results.bug_id(b) for b in results.entries(run, "bugs")} - {""}
     drafts = [p.stem for p in sorted((run_dir / "bugs").glob("BUG-*.md")) if p.is_file() and results.mtime(p) >= since]
     if unlisted := [x for x in drafts if x not in listed]:

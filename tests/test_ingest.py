@@ -533,6 +533,9 @@ class Facts(MemBase):
             {"run_id": "x", "env": []},
             {"run_id": "x", "questions": {}},
             {"run_id": "x", "not_tested": ""},
+            {"run_id": "x", "changes": "created a zone"},  # what the run changed in the app: one line each
+            {"run_id": "x", "changes": [{"created": "zone"}]},
+            {"run_id": "x", "changes": [7]},
             {"run_id": "x", "bugs": [{"route": "http://[x", "title": "bad"}]},
             {"run_id": "x", "bugs": [{"route": "/a", "title": "   "}]},
             {"run_id": "x", "cases": [{"id": "TC-1", "status": "PASS", "annotated": "false"}]},

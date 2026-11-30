@@ -703,7 +703,8 @@ def ingest_plan(con, plan, ts):
 
 
 def check_report_fields(run):
-    """Types of the fields only the report reads (cases, questions, not_tested, notes, env). Raises ValueError."""
+    """Types of the fields only the report reads (cases, questions, not_tested, changes, notes, env). Raises
+    ValueError."""
     for c in core.dicts(run, "cases"):
         if not core.txt(c.get("id"), "cases.id"):
             raise ValueError("every case needs an 'id' (TC-n from the plan)")
@@ -736,6 +737,9 @@ def check_report_fields(run):
     for i in items or []:
         for f in ("kind", "target", "reason", "priority"):
             core.txt(i.get(f), f"leads.{f}")
+    items = run.get("changes")
+    if not isinstance([] if items is None else items, list) or not all(isinstance(i, str) for i in items or []):
+        raise ValueError("'changes' must be a list of strings, one change you made in the app each")
     core.txt(run.get("notes"), "notes")
     env = run.get("env")
     env = {} if env is None else env

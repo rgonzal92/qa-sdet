@@ -119,18 +119,34 @@ class Report:
     drafts: dict[str, str]  # {Jira comment file name: text}
     owners: list[list[str]]  # per bug of the folder, in order: the tickets it counts for
     triaged: list[tuple[Any, Any]]  # per run file: (its target, what signals.run_signals found)
+    changed: list[tuple[Any, Any]]  # per run file: (its target, what signals.run_changes says it changed in the app)
     retest_of: str  # what the plan says it retests; "" when it retests nothing
     run_abs: Path  # the folder's absolute path, for the commands the report prints
 
 
 def _todo(rep: Report, open_qs):
-    """What to do, in order: each bug, each open question, test data left in the app, severe signals, then the Jira comments to post."""
-    todo = [
+    """What to do, in order: a change a run made unapproved, each bug, each open question, calls that can have made such
+    a change, setup a run lacked, test data left in the app, severe signals, then the Jira comments to post."""
+    unapproved = [(target, c) for target, c in rep.changed if c and c["unapproved"]]
+    todo = [report_blocks.unapproved_todo(target, c) for target, c in unapproved if c["said"]]  # its own account
+    todo += [
         todo
         for b in sorted(rep.folder.bugs, key=lambda b: results.first_word(b.get("classification")) != "confirmed")
         if (todo := report_blocks.bug_todo(b, rep.folder.run_dir, rep.folder.states))
     ]  # a draft filed from this folder and seen by no other run needs nothing more
     todo += [f"Answer: {report_blocks.question_text(q)}" for q in open_qs]
+    # a call is no proof of a change (a POST may only read): after the bugs and the questions
+    todo += [report_blocks.unapproved_todo(target, c) for target, c in unapproved if not c["said"]]
+    for (name, r), (_, c) in zip(
+        rep.runs, rep.changed
+    ):  # an explorer builds no setup: the user approves it, or makes it
+        lacked = [text for cat, text in results.not_tested(r) if cat == "needs_setup"] if c else []
+        if lacked:
+            todo.append(
+                f"Approve or set up what the run on {md.one_line(r.get('target') or name)} lacked, then run it again "
+                f"(`--may-change '<what>'`): {md.one_line('; '.join(lacked[:5]))}"
+                + (f"; +{len(lacked) - 5} more under Not tested" if len(lacked) > 5 else "")
+            )
     todo += [
         f"Answer the question {md.one_line(c['id'])} raised: see Results."
         for c in rep.folder.cases
@@ -252,6 +268,7 @@ def _head_blocks(rep: Report, open_qs, resolved_fold):
                     ]
                 )
             )
+        blocks += report_blocks.changes_lines(rep.changed)
         if rep.folder.plan or rep.runs:
             todo = _todo(rep, open_qs)
             blocks += [
@@ -415,6 +432,7 @@ def render_report_parts(run_dir: str | Path, cfg: JsonObj | None = None) -> tupl
     prior_all = [{**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True} for c in prior_all]
     hosts, baseline = core.allowed_hosts(cfg), signals.signal_baseline()
     triaged = [(r.get("target") or name, signals.run_signals(run_dir, name, r, hosts, baseline)) for name, r in runs]
+    changed = [(r.get("target") or name, signals.run_changes(run_dir, name, r, hosts)) for name, r in runs]
     folder = _folder(run_dir, cfg, keys, cases, bugs, d)
     single, multi = len(tickets) == 1, len(tickets) > 1
     drafts: dict[str, str] = {}
@@ -454,6 +472,7 @@ def render_report_parts(run_dir: str | Path, cfg: JsonObj | None = None) -> tupl
         drafts=drafts,
         owners=owners,
         triaged=triaged,
+        changed=changed,
         retest_of=retest_of,
         run_abs=run_abs,
     )
