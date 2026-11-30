@@ -320,6 +320,9 @@ class R4Explorer(Case):
             f"uniq /tmp/x {m}",
             f"awk '{{print > FILENAME}}' {m}",
             f'awk \'BEGIN {{ print "x" > "{m}" }}\'',
+            f'awk \'BEGIN {{ print "}}" > "{m}" }}\'',  # a brace, a ; or a line (after a comma) between print and its >
+            f'awk \'BEGIN {{ print "a;b" > "{m}" }}\'',
+            f'awk \'BEGIN {{ print "a",\n"b" > "{m}" }}\'',
             f"sed -n 'w {m}' /tmp/x",
             f"sed 's/a/b/w {m}' /tmp/x",
         ):

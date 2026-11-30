@@ -387,6 +387,9 @@ class R8ApproveAndLog(Case):
             f"echo x > {RUN}/qa-out/r/.data/run-a.json",  # the new words never with a file redirect
             f"playwright-cli -s=qa snapshot | sed -n '1,5p' > {RUN}/qa-out/c2.txt",
             "playwright-cli -s=qa requests | awk '{print $1 > \"f\"}'",
+            'playwright-cli -s=qa requests | awk \'{print "}" > "f"}\'',  # found in audit: a } in a string hid the >
+            'playwright-cli -s=qa requests | awk \'{print "a;b" > "f"}\'',
+            'playwright-cli -s=qa requests | awk \'{print "a",\n"b" > "f"}\'',
             "playwright-cli -s=qa requests | awk '{system(\"id\")}'",
             "playwright-cli -s=qa requests | awk 'BEGIN{while((getline l < \"/etc/passwd\")>0) print l}'",
             "playwright-cli -s=qa requests | awk '{print ENVIRON[\"HOME\"]}'",

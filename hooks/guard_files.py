@@ -282,7 +282,9 @@ def pos_args(rest, val_opts):
 
 
 SED_WRITES = re.compile(r"(?:^|[\s;{}/!$\d])[wWe]\s*\S|/[gpiImM\d]*[we]\b")  # w/W/e commands, s///w and s///e
-AWK_WRITES = re.compile(r"\bprintf?\b[^;{}\n]*>|\bsystem\s*\(|\|")  # print > file, a command run, a pipe
+# print > file (a `>` anywhere after a print: a string can hold `;` or `}`, and a comma goes on to the next line),
+# a command run, a pipe
+AWK_WRITES = re.compile(r"\bprintf?\b[^>]*>|\bsystem\s*\(|\|")
 
 
 def filter_writes(name, rest):
