@@ -727,6 +727,13 @@ class Layout(Rendering):
             "call that can change data (Changes made in the app, above)\n",
             sec,
         )
+        # found by audit: a GraphQL call nobody read is counted (README) also when it is the only call that can
+        r = self.changed(self.NOTHING, "1. [POST] https://qa.example/graphql => [200] OK\n")
+        self.assertIn(
+            "**Changes made in the app** on /form: none listed. Calls that can change data, as the saved request log "
+            "shows: 1 GraphQL or RPC call nobody read. Approved for this run: nothing.\n",
+            r,
+        )
         r = self.changed(self.APPROVED, self.WROTE, changes=["created zone qa-sdet-zone-1; deleted"])
         self.assertIn("Approved for this run: create zones named qa-sdet-….\n", r)
         self.assertNotIn("Check what the run", r)  # the reader compares the two lists

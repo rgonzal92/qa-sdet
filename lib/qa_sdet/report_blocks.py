@@ -286,7 +286,7 @@ def changes_lines(changed):
     and deleted was on line 261 of its report."""
     out = []
     for target, c in changed:
-        if not c or not (c["said"] or c["calls"]):
+        if not c or not (c["said"] or c["calls"] or c["unread"]):  # a GraphQL call nobody read may be a mutation
             continue
         calls = [call + (f" (×{n})" if n > 1 else "") for call, n in c["calls"]]
         calls += [f"{plural(c['unread'], 'GraphQL or RPC call')} nobody read"] if c["unread"] else []
