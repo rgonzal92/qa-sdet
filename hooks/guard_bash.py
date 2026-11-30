@@ -248,6 +248,8 @@ def check(cmd, cwd, ctx=None, depth=0, explorer=False):
         ctx.block("a brace expansion")  # the words checked below are not the words the shell runs
         if ctx.explorer and ctx.guarded:  # as its `$VAR` there (odd_form): `cookie-{list,list}` is no refused verb
             return "a {a,b} brace list makes other words than the ones checked here: write each word out"
+    if not depth and guard_shell.ansi_c(cmd):
+        ctx.block("ANSI-C quoting")  # `$'O\\'Brien'`: the guard's quotes end where the shell's don't
     if (reason := _check(cmd, cwd, ctx, depth)) or depth:
         return reason
     if ctx.runs_pw and PW_ENV_RE.search(cmd):
@@ -260,9 +262,9 @@ def _check(cmd, cwd, ctx, depth, carried=()):
         ctx.block("a nested command")
     if depth > 4:
         return ODD.format("nesting deeper than 4 levels") if ctx.guarded else None
-    cmd = re.sub(r"\\\n", "", cmd)  # line continuations: bash joins the lines
+    cmd, docs = guard_shell.split_heredocs(cmd)  # first: a quote in a heredoc's text quotes nothing
+    cmd = guard_shell.join_lines(cmd)  # line continuations: bash joins the lines
     cmd = cmd[:-1] if (len(cmd) - len(cmd.rstrip("\\"))) % 2 else cmd  # a lone trailing backslash: bash drops it
-    cmd, docs = guard_shell.split_heredocs(cmd)
     docs += carried  # a substitution's heredoc bodies were split off the text around it
     bodies, cmd = guard_shell.substitutions(guard_shell.normalize(cmd))
     if docs or bodies:

@@ -62,6 +62,51 @@ def normalize(cmd):
     return "".join(out)
 
 
+def join_lines(cmd):
+    """`cmd` with its line continuations joined as bash joins them: a backslash-newline outside single quotes and
+    comments. After an escaped backslash (`\\\\`), or at the end of a comment, the next line is a command of its own."""
+    out, q, i, start = [], None, 0, True
+    while i < len(cmd):
+        c = cmd[i]
+        if c == "\\" and q != "'":
+            out.append("" if cmd[i + 1 : i + 2] == "\n" else cmd[i : i + 2])
+            i, start = i + 2, False
+            continue
+        if q:
+            q = None if c == q else q
+        elif c in "'\"":
+            q = c
+        elif c == "#" and start:  # the comment runs to the end of the line, its backslash included
+            end = cmd.find("\n", i)
+            end = len(cmd) if end < 0 else end
+            out.append(cmd[i:end])
+            i = end
+            continue
+        start = q is None and c in " \t\n;&|("
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def ansi_c(cmd):
+    """Whether `cmd` holds an unquoted `$'...'`: there `\\'` is a quote that ends nothing, so the words the guard
+    reads past it are not the shell's."""
+    q, i = None, 0
+    while i < len(cmd):
+        c = cmd[i]
+        if c == "\\" and q != "'":
+            i += 2
+            continue
+        if q:
+            q = None if c == q else q
+        elif c == "$" and cmd[i + 1 : i + 2] == "'":
+            return True
+        elif c in "'\"":
+            q = c
+        i += 1
+    return False
+
+
 def brace_expands(cmd):
     """Whether the shell makes several words of one of `cmd`'s: an unquoted `{a,b}` or `{1..3}`. The guard reads a word
     as written, so a path it finds inside a folder can be, to the shell, a file outside it too."""
@@ -158,9 +203,9 @@ def heredoc_end(word):
 def split_heredocs(cmd):
     """(command text without heredoc bodies, [heredoc bodies]). A `<<EOF` inside quotes is text, not a heredoc;
     quote state carries across lines, like the shell."""
-    out, docs, pending, q = [], [], [], None
+    out, docs, pending, q, cont = [], [], [], None, False
     for line in cmd.split("\n"):
-        if pending:
+        if pending and not cont:  # a line continued by a backslash is still the command's: the text starts after it
             strip_tabs, end, body = pending[0]
             if (line.lstrip("\t") if strip_tabs else line) == end:
                 docs.append("\n".join(body))
@@ -169,19 +214,19 @@ def split_heredocs(cmd):
                 body.append(line)
             continue
         out.append(line)
-        i = 0
+        i, cont = 0, False
         while i < len(line):
             c = line[i]
             if q:
                 if c == "\\" and q == '"':
-                    i += 2
+                    i, cont = i + 2, i + 1 == len(line)
                     continue
                 if c == q:
                     q = None
             elif c in "'\"":
                 q = c
             elif c == "\\":
-                i += 2
+                i, cont = i + 2, i + 1 == len(line)
                 continue
             elif c == "#" and (i == 0 or (line[i - 1] in " \t;&|(" and not (i >= 2 and line[i - 2] == "\\"))):
                 break  # comment to end of line (not after an escaped space: `a\ #b` is one word)

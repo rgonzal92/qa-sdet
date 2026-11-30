@@ -415,6 +415,35 @@ class R8ApproveAndLog(Case):
             self.assertEqual(decision(cmd), "deny", cmd)
         self.assertEqual(decision("""playwright-cli -s=qa fill e3 '{"a":1,"b":2}'""", agent_type=EX), "allow")
 
+    def test_a_line_the_shell_runs_is_never_joined_to_the_one_before(self):
+        """bash joins a line ending in one backslash to the next, but not in a comment and not after an escaped
+        backslash (`\\\\`): there the next line is a command of its own. Read as one line, it went unchecked and the
+        call was approved, Jira write included."""
+        for who in ({}, {"agent_type": EX}):
+            for cmd in (
+                f"playwright-cli -s=qa snapshot # a note \\\n{ACLI_W}",
+                f"playwright-cli -s=qa fill e3 C:\\\\\n{ACLI_W}",
+            ):
+                self.assertEqual(decision(cmd, **who), "deny", (cmd, who))
+            for cmd in (  # a continuation: one command
+                "playwright-cli -s=qa snapshot \\\n  --filename=qa-out/r/evidence/x.yml",
+                "playwright-cli -s=qa fill e3 'a\\\nb'",
+            ):
+                self.assertEqual(decision(cmd, **who), "allow", (cmd, who))
+        self.assertEqual(decision(f"cat <<'E'\nx\\\nE\n{ACLI_W}"), "deny")  # a quoted heredoc's text joins no line
+        # a quote in a heredoc's text quotes nothing: the continuation after it still joins
+        joined = "cat > /dev/null <<EOF\nDon't\nEOF\nplaywright-cli -s=qa snapshot \\\n  --filename=qa-out/r/x.yml"
+        self.assertIn("explorer writes only", bash(joined, RUN, True) or "")
+        self.assertEqual(decision(f"cat <<EOF \\\n| {ACLI_W}\nbody\nEOF"), "deny")  # the text starts after the line
+
+    def test_ansi_c_quoting_is_never_approved(self):
+        """In `$'it\\'s'` the escaped quote doesn't end the text; read as a plain quote, it did, and what came after
+        was read as quoted text until the next quote, a command the shell runs included."""
+        cmd = f"playwright-cli -s=qa fill e3 $'O\\'Brien' ; {ACLI_W} #'"
+        for who in ({}, {"agent_type": EX}):
+            self.assertIsNone(decision(cmd, **who), who)
+            self.assertEqual(decision("playwright-cli -s=qa fill e3 'O Brien$'", **who), "allow", who)  # quoted $
+
     def test_a_word_the_shell_expands_by_braces_is_never_approved(self):
         """The guard reads each word as written, and the shell makes several of `qa-out/{,../.env}`, one of them outside
         the run folder. An approved call skips Claude Code's own permission check, so such a call is left to it."""
