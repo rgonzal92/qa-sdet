@@ -313,6 +313,16 @@ class Card(MemBase):
             core.bug_hash(core.norm_route("/incidents/1"), "x"), core.bug_hash(core.norm_route("/incidents/2"), "x")
         )
 
+    def test_a_session_id_in_the_path_is_no_part_of_the_route(self):  # found in audit: one card and bug per session
+        for url in (
+            "https://qa.example.com/orders;jsessionid=0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5D",
+            "/orders/;JSESSIONID=node01abc.node0?x=1",
+            "/orders;jsessionid=9F8E7D6C5B4A39281706F5E4D3C2B1A0#top",
+        ):
+            self.assertEqual(core.norm_route(url), "/orders", url)
+        self.assertEqual(core.norm_route("/app/orders.jsf;jsessionid=AB12/items/7"), "/app/orders.jsf/items/:id")
+        self.assertEqual(core.norm_route("/list;page=2"), "/list;page=2")  # another parameter is the app's own
+
     def test_route_spellings_find_the_same_card(self):
         ingest.ingest(self.con, run())
         for q in ("/form/", "/form?x=1", "http://localhost:8765/form"):

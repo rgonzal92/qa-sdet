@@ -529,6 +529,23 @@ class AuditFollowUps(MemBase):
         b2 = next(x for x in json.loads(gaps.history(self.con, as_json=True))["builds"] if x["build"] == "2.0")
         self.assertEqual(b2["new_bugs"], 0)  # it was found before 2.0
 
+    def test_an_upgrade_stopped_before_its_backfill_finishes_it_on_the_next_open(self):  # found in audit
+        ingest.ingest(self.con, run(bugs=[{"route": "/form", "title": "t", "symptom": "s"}]), "2026-01-01T00:00:00Z")
+        self.con.execute("ALTER TABLE bugs DROP COLUMN first_build")  # as a database from before the column
+        core.set_meta(self.con, "fts", "1")  # and from before the stemmed index: the upgrade rebuilds it
+        self.con.commit()
+        self.con.close()
+        real = core.set_meta
+        stop = lambda con, k, v: (_ for _ in ()).throw(KeyboardInterrupt) if k == "fts" else real(con, k, v)
+        with mock.patch.object(core, "set_meta", stop), self.assertRaises(KeyboardInterrupt):
+            core.connect()  # Ctrl-C while the index is rebuilt: the column is added, its backfill not yet run
+        self.con = core.connect()
+        ingest.ingest(
+            self.con, run("2.0", bugs=[{"route": "/form", "title": "t", "symptom": "s"}]), "2026-01-05T00:00:00Z"
+        )
+        b2 = next(x for x in json.loads(gaps.history(self.con, as_json=True))["builds"] if x["build"] == "2.0")
+        self.assertEqual(b2["new_bugs"], 0)  # it was found before 2.0
+
     def test_a_locked_database_while_keeping_signals_retries_the_whole_file(self):
         import sqlite3
 

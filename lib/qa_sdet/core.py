@@ -206,10 +206,10 @@ def connect() -> sqlite3.Connection:
     con.executescript(SCHEMA)
     have = {r[1] for r in con.execute("PRAGMA table_info(bugs)")}
     backfill = {  # what rows from before a column get, instead of a later run's value
-        "first_build": "UPDATE bugs SET first_build=''",  # found on a build nobody recorded: never "new" on a later one
-        "explored": "UPDATE pages SET explored=coalesce(last_verified, '') WHERE build IS NOT NULL",
+        "first_build": "UPDATE bugs SET first_build='' WHERE first_build IS NULL",  # found on a build nobody recorded:
+        # never "new" on a later one
+        "explored": "UPDATE pages SET explored=coalesce(last_verified, '') WHERE build IS NOT NULL AND explored IS NULL",
     }
-    todo = []  # run after the search index is rebuilt: an UPDATE of bugs fires its triggers
     for table, added in (
         (
             "bugs",
@@ -242,8 +242,8 @@ def connect() -> sqlite3.Connection:
         have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}  # columns added within 0.4: added in place
         for col in added:
             name, _, kind = col.partition(":")
-            if name not in have and _add_column(con, table, name, kind or "TEXT") and name in backfill:
-                todo.append(backfill[name])
+            if name not in have:
+                _add_column(con, table, name, kind or "TEXT", backfill=name in backfill)
     if "pinned" not in {r[1] for r in con.execute("PRAGMA table_info(facts)")}:
         with con:
             con.execute("ALTER TABLE facts ADD COLUMN pinned INTEGER DEFAULT 0")
@@ -252,9 +252,13 @@ def connect() -> sqlite3.Connection:
             con.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')")
             con.execute("INSERT INTO bugs_fts(bugs_fts) VALUES('rebuild')")
             set_meta(con, "fts", FTS_VERSION)
-    for sql in todo:
+    # after the search index is rebuilt (an UPDATE of bugs fires its triggers); kept in meta with its column, so an
+    # upgrade stopped before it finishes it on the next open
+    for (key,) in con.execute("SELECT key FROM meta WHERE key LIKE 'backfill:%'").fetchall():
         with con:
-            con.execute(sql)
+            if key.partition(":")[2] in backfill:
+                con.execute(backfill[key.partition(":")[2]])
+            con.execute("DELETE FROM meta WHERE key=?", (key,))
     if con.execute(
         f"SELECT 1 FROM meta WHERE {STALE_META} LIMIT 1"
     ).fetchone():  # one-time clean-up (read first: no write lock)
@@ -263,11 +267,14 @@ def connect() -> sqlite3.Connection:
     return con
 
 
-def _add_column(con: sqlite3.Connection, table: str, name: str, kind: str) -> bool:
-    """ALTER TABLE ... ADD COLUMN; False when another process added it first (two qa-mem upgrading one database)."""
+def _add_column(con: sqlite3.Connection, table: str, name: str, kind: str, backfill: bool = False) -> bool:
+    """ALTER TABLE ... ADD COLUMN, and with `backfill` a `backfill:<name>` meta key in the same transaction; False when
+    another process added it first (two qa-mem upgrading one database)."""
     try:
         with con:
             con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+            if backfill:
+                set_meta(con, f"backfill:{name}", "1")
         return True
     except sqlite3.OperationalError as e:
         if "duplicate column" not in str(e):
@@ -293,7 +300,8 @@ def norm_route(r: object) -> str:
         parts = urlsplit(r if "://" in r else "http://x" + ("" if r.startswith(("/", "#")) else "/") + r)
     except ValueError:  # 'http://[x': no route in it (ingest then reports the missing route; card finds no page)
         return ""
-    path = mask_ids(parts.path) or "/"
+    # a Java app's URL-rewritten session (`/orders;jsessionid=…`): a parameter of its segment, new in every session
+    path = mask_ids(re.sub(r"(?i);jsessionid=[^/;]*", "", parts.path)) or "/"
     f = parts.fragment.split("?")[0]
     bang = "!" if f.startswith("!/") else ""  # AngularJS hashbang routes: #!/incidents
     frag = mask_ids(f[len(bang) :]) if f[len(bang) :].startswith("/") else ""
@@ -307,13 +315,15 @@ def route_hash(fragment: str) -> str:
 
 
 def route_key(r: object) -> tuple[str, str]:
-    """(norm_route, query): /list?a=1 and /list?a=2 are two routes of one card (two explorers, two run files)."""
+    """(norm_route, query): /list?a=1 and /list?a=2 are two routes of one card (two explorers, two run files); so are
+    /#/list?a=1 and /#/list?a=2, an SPA hash route's query."""
     r = str(r or "").strip()
     try:
-        q = urlsplit(r if "://" in r else "http://x" + ("" if r.startswith(("/", "#")) else "/") + r).query
+        parts = urlsplit(r if "://" in r else "http://x" + ("" if r.startswith(("/", "#")) else "/") + r)
     except ValueError:
-        q = ""
-    return norm_route(r), q
+        return norm_route(r), ""
+    fq = parts.fragment.partition("?")[2] if route_hash(parts.fragment) else ""
+    return norm_route(r), "&".join(x for x in (parts.query, fq) if x)
 
 
 ID_SEGMENT = re.compile(

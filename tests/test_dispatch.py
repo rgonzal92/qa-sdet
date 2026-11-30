@@ -184,6 +184,13 @@ class Dispatch(Base):
         self.assertEqual(self.dispatch("/list?a=1")[1]["slug"], "list")  # --resume of that route: same run file
         self.assertIn("FOCUS: ties", (self.run_dir / ".data/brief-list-2.md").read_text())
 
+    def test_hash_routes_that_differ_by_their_query_get_their_own_slug(self):  # found in audit: one run file for both
+        self.assertEqual(self.dispatch("/#/list?a=1")[1]["slug"], "list")
+        self.assertEqual(self.dispatch("/#/list?a=2")[1]["slug"], "list-2")
+        self.assertEqual(self.dispatch("https://qa.example.com/#/list?a=1")[1]["slug"], "list")  # --resume
+        self.assertEqual(core.route_key("/app?x=1#/list?a=2"), ("/app#/list", "x=1&a=2"))
+        self.assertEqual(core.route_key("/list#section?a=2"), ("/list", ""))  # a plain anchor is no route
+
     def test_resume_dispatches_an_unfinished_route_back_into_its_run_file(self):  # found in audit: stuck BLOCKED
         from qa_sdet import runstate
 
