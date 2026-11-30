@@ -58,7 +58,9 @@ class JiraDraft(Rendering):
                 r = (d / "REPORT.md").read_text()
                 self.assertIn("\n\n⛔ BLOCKED · ", r)
                 self.assertIn("\n\nrun-form-resume.json unreadable: its results are not counted\n\n", r)
-                self.assertIn("QA result: BLOCKED", (d / "jira-comment.txt").read_text())  # never a pass
+                draft = (d / "jira-comment.txt").read_text()
+                self.assertIn("QA result: BLOCKED", draft)  # never a pass
+                self.assertIn("\nReason: the results of one test run could not be read\n", draft)  # by no file name
                 self.assertIn("PROJ-1 ⛔ BLOCKED", (d.parent / "README.md").read_text())  # the run index agrees
                 # a partial --retest must not carry a pass this verdict didn't trust
                 self.assertEqual(runstate._run_state(d)["passed_cases"], [])
@@ -74,8 +76,41 @@ class JiraDraft(Rendering):
         d, r = self.render_run([("form", {**RUN1, "status": "BLOCKED", "summary": "session expired"})])
         self.assertIn("\n\n⛔ BLOCKED · build 1.42 · ", r)
         self.assertIn("\n\nthe run on /form ended BLOCKED: session expired\n\n", r)
-        self.assertTrue((d / "jira-comment.txt").read_text().startswith("QA result: BLOCKED on build 1.42"))
+        draft = (d / "jira-comment.txt").read_text()
+        self.assertTrue(  # every AC passed: the reason says why it is no pass
+            draft.startswith(
+                "QA result: BLOCKED on build 1.42 (2026-11-23)\n"
+                "Reason: the run on /form ended BLOCKED: session expired\nRelease: "
+            ),
+            draft,
+        )
         self.assertIn("⛔ BLOCKED", (d.parent / "README.md").read_text())  # the run index agrees
+
+    def test_a_blocked_comment_gives_every_reason_its_verdict_has(self):
+        """Found in an audit: a BLOCKED comment whose ACs all passed said nothing of why. It gives the verdict's reason
+        as REPORT.md does, but whole and naming no file: REPORT.md's line keeps two and counts the rest."""
+        more = [
+            {**PLAN1["cases"][1], "title": "Reject 132"},  # TC-2 again
+            {**PLAN1["cases"][0], "id": "TC-3", "ac": "", "title": "List", "route": "/list"},
+        ]
+        plan = {**PLAN1_ANSWERED, "cases": PLAN1["cases"] + more}
+        d, r = self.render_run([("form", {**RUN1, "status": "BLOCKED", "summary": "session expired"})], plan=plan)
+        why = "TC-2 repeats an id in plan.json: its result can't be told apart; TC-3 not run: no result reported for /list"
+        self.assertIn(f"\n\n{why}; +1 more\n\n", r)
+        self.assertTrue(
+            (d / "jira-comment.txt")
+            .read_text()
+            .startswith(
+                "QA result: BLOCKED on build 1.42 (2026-11-23)\nReason: TC-2 repeats an id in the test plan: its result"
+                " can't be told apart; TC-3 not run: no result reported for /list; the run on /form ended BLOCKED:"
+                " session expired\nRelease: Release-A-3.5.0, Release-B-3.5.0\n\nAC-1 (passed) Saves 0-130\n"
+            ),
+            (d / "jira-comment.txt").read_text(),
+        )
+        nameless = {k: v for k, v in RUN1.items() if k != "target"} | {"status": "BLOCKED"}  # its file names it
+        d, r = self.render_run([("form", nameless)], plan=PLAN1_ANSWERED)
+        self.assertIn("\n\nthe run on run-form.json ended BLOCKED\n\n", r)
+        self.assertIn("\nReason: a run ended BLOCKED\n", (d / "jira-comment.txt").read_text())
 
     def test_build_check_uses_the_builds_of_the_tickets_own_runs(self):  # another ticket's build hid it
         plan = {

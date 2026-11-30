@@ -448,6 +448,8 @@ def render_report_parts(run_dir: str | Path, cfg: JsonObj | None = None) -> tupl
     with_status = kind != "plan"
     cfg = core.config() if cfg is None else cfg
     vmap = results.verdicts(plan, runs, cases, bugs, d["unread"]) if tickets and with_status else {}
+    testing = results.testing_of(plan, runs, cases, d["unread"])  # as verdicts() reads them
+    blocked = {k: results.blocked_reasons(k, cases, testing, jira=True) for k, (v, _) in vmap.items() if v == "BLOCKED"}
     owners = results.bug_owners(bugs, cases, keys)  # as the verdicts count them: a kept pass keeps its page's bugs
     cases = [c for c in cases if not c.get("prior")]  # from here on in prior_all, as a plan's prior_passed
     prior_all = [{**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True} for c in prior_all]
@@ -476,7 +478,15 @@ def render_report_parts(run_dir: str | Path, cfg: JsonObj | None = None) -> tupl
         name = "jira-comment.txt" if single else f"jira-comment-{key}.txt"
         its_bugs = [b for b, o in zip(bugs, owners) if key in o]
         info[key] = i = report_blocks.TicketResult(
-            mine=mine, prior=prior, builds=builds, bugs=its_bugs, v=v, why=why, signals=seen, name=name
+            mine=mine,
+            prior=prior,
+            builds=builds,
+            bugs=its_bugs,
+            v=v,
+            why=why,
+            blocked=blocked.get(key, []),
+            signals=seen,
+            name=name,
         )
         if v != "NOT STARTED" and _safe_key(key):
             drafts[name] = report_jira.comment(t, i, folder)

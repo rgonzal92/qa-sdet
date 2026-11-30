@@ -428,6 +428,49 @@ class Testing:
     unread: Sequence[str] = ()  # run files that couldn't be read (load_run): nothing passes while one is unknown
 
 
+def blocked_reasons(key, cases: list[JsonObj], testing: Testing, jira: bool = False) -> list[str]:
+    """Why ticket `key` is BLOCKED when no failure makes it FAIL, every reason ([] when nothing blocks it): its run
+    files that couldn't be read, else no test case, else each case whose id repeats or that was blocked or not run, and
+    each run that ended BLOCKED on its pages. verdict() gives REPORT.md the first two and counts the rest; `jira`: in
+    the Jira comment's words, which name no file."""
+    st = lambda c: c.get("status") or "NOT_RUN"
+    mine = [c for c in cases if c.get("ticket") == key and not c.get("prior")]  # a prior pass is in prior_passed
+    kept = [c for c in cases if c.get("ticket") == key and c.get("prior")]  # this folder's own, from an earlier build
+    n = len(testing.unread)
+    if n:
+        return (
+            [f"the results of {'one test run' if n == 1 else f'{n} test runs'} could not be read"]
+            if jira
+            else [f"{f} unreadable: its results are not counted" for f in testing.unread]
+        )
+    if not mine and not any(c.get("ticket") == key for c in testing.prior_passed):
+        return ["no test cases"]
+    # a reason names cases, never quotes what they saw: REPORT.md shows that once, in full, under the case's AC
+    why = lambda c: (
+        f": no result reported for {core.norm_route(c['route'])}"
+        if st(c) == "NOT_RUN" and c.get("route") and not (c.get("notes") or c.get("actual"))
+        else ""
+    )
+    unsure = [c for c in cases if key in c.get("id_tickets", ())]  # its result may be another plan case's
+    stuck = {}  # same reason → one entry naming all its cases, so 12 blocked cases don't repeat one error 12 times
+    plan = "the test plan" if jira else "plan.json"
+    for c in unsure:
+        stuck.setdefault(f"repeats an id in {plan}: its result can't be told apart", []).append(c["id"])
+    for c in mine:
+        if st(c) in ("BLOCKED", "NOT_RUN") and c not in unsure:
+            stuck.setdefault(f"{'blocked' if st(c) == 'BLOCKED' else 'not run'}{why(c)}", []).append(c["id"])
+
+    def ended(name, r):
+        where = core.norm_route(r.get("target")) or ("" if jira else name)  # a run file's name is no Jira reader's
+        said = " ".join(str(r["summary"]).split()) if r.get("summary") else ""
+        return (f"the run on {where}" if where else "a run") + " ended BLOCKED" + (f": {said}" if said else "")
+
+    return [
+        (f"{ids[0]}" if len(ids) == 1 else f"{len(ids)} cases ({ids[0]}–{ids[-1]})") + f" {r}"
+        for r, ids in stuck.items()
+    ] + [ended(*x) for x in blocked_runs(mine + kept, testing.runs)]  # a kept pass does not hide its page's blocked run
+
+
 def verdict(
     ticket: str | JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing | None = None
 ) -> tuple[Verdict, str]:
@@ -439,16 +482,9 @@ def verdict(
         return "NOT STARTED", "testing hasn't started yet"
     key = ticket.get("key") if isinstance(ticket, dict) else ticket
     mine = [c for c in cases if c.get("ticket") == key and not c.get("prior")]  # a prior pass is in prior_passed
-    kept = [c for c in cases if c.get("ticket") == key and c.get("prior")]  # this folder's own, from an earlier build
     prior_mine = [c for c in testing.prior_passed if c.get("ticket") == key]
     its_bugs = ticket_bugs(key, cases, bugs, testing.known)
     st = lambda c: c.get("status") or "NOT_RUN"
-    # a reason names cases, never quotes what they saw: REPORT.md shows that once, in full, under the case's AC
-    why = lambda c: (
-        f": no result reported for {core.norm_route(c['route'])}"
-        if st(c) == "NOT_RUN" and c.get("route") and not (c.get("notes") or c.get("actual"))
-        else ""
-    )
     unsure = [c for c in cases if key in c.get("id_tickets", ())]  # its result may be another plan case's
     fails = [c for c in mine if st(c) == "FAIL" and c not in unsure]
     failed = _failed_reason(fails)
@@ -456,30 +492,9 @@ def verdict(
     serious = [_bug_word(b) for b in own if is_serious(b)]
     if failed or serious:
         return "FAIL", _some(failed + serious)
-    if testing.unread:
-        return "BLOCKED", _some([f"{n} unreadable: its results are not counted" for n in testing.unread], 2)
-    if not mine and not prior_mine:
-        return "BLOCKED", "no test cases"
-    stuck = {}  # same reason → one entry naming all its cases, so 12 blocked cases don't repeat one error 12 times
-    for c in unsure:
-        stuck.setdefault("repeats an id in plan.json: its result can't be told apart", []).append(c["id"])
-    for c in mine:
-        if st(c) in ("BLOCKED", "NOT_RUN") and c not in unsure:
-            stuck.setdefault(f"{'blocked' if st(c) == 'BLOCKED' else 'not run'}{why(c)}", []).append(c["id"])
-    ended = [
-        f"the run on {core.norm_route(r.get('target')) or name} ended BLOCKED"
-        + (f": {' '.join(str(r['summary']).split())}" if r.get("summary") else "")
-        for name, r in blocked_runs(mine + kept, testing.runs)  # a kept pass does not hide its page's blocked run
-    ]
-    if stuck or ended:
-        return "BLOCKED", _some(
-            [
-                (f"{ids[0]}" if len(ids) == 1 else f"{len(ids)} cases ({ids[0]}–{ids[-1]})") + f" {r}"
-                for r, ids in stuck.items()
-            ]
-            + ended,
-            2,
-        )
+    blocked = blocked_reasons(key, cases, testing)
+    if blocked:
+        return "BLOCKED", _some(blocked, 2)
     covered = {a for c in mine for a in case_acs(c)} | {a for c in prior_mine for a in case_acs(c)}
     qid = lambda q: re.match(r"\s*(Q\d+)\b", q["text"])
     d = ticket.get("drift") if isinstance(ticket, dict) else None
@@ -545,9 +560,16 @@ def verdicts(
 ) -> dict[str, tuple[Verdict, str]]:
     """{ticket key: (verdict, reason)} for every plan ticket: the one place verdict() gets its inputs, so REPORT.md,
     the run index and the inbox's Last QA can't disagree. cases and bugs: merged_cases() and run_bugs() of `runs`."""
-    tickets = plan_tickets(plan)
-    keys = [t["key"] for t in tickets]
-    testing = Testing(
+    testing = testing_of(plan, runs, cases, unread)
+    return {t["key"]: verdict(t, cases, bugs, testing) for t in plan_tickets(plan)}
+
+
+def testing_of(
+    plan: JsonObj, runs: Sequence[tuple[str, JsonObj]], cases: list[JsonObj], unread: Sequence[str] = ()
+) -> Testing:
+    """What verdicts() tells verdict() of the plan and the run files beyond one ticket's cases and bugs (Testing)."""
+    keys = [t["key"] for t in plan_tickets(plan)]
+    return Testing(
         started=bool(runs or unread),
         known=keys,
         runs=runs,
@@ -555,7 +577,6 @@ def verdicts(
         questions=question_items(plan, "test plan"),
         unread=unread,
     )
-    return {t["key"]: verdict(t, cases, bugs, testing) for t in tickets}
 
 
 def prior_passed(plan, keys, cases=()):

@@ -50,6 +50,7 @@ class TicketResult:
     bugs: list[JsonObj]  # its bugs, as its verdict counts them (a pass not re-run here keeps its page's)
     v: Verdict
     why: str  # the verdict's reason
+    blocked: list[str]  # why it is BLOCKED, every reason, in the Jira comment's words ([] for another verdict)
     signals: list[tuple[Any, Any]]  # the unexplained browser signals on its pages: (page, signal)
     name: str  # the file name of its Jira comment
 
