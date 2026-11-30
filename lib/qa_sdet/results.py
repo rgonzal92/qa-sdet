@@ -143,28 +143,54 @@ def older_build(build, now):
     return bool(now) and core.norm_build(build) not in (core.UNKNOWN, now)
 
 
+def build_rank(runs):
+    """{build: rank}, the higher the newer: the newest run's (now_build) is the newest, the others go by the newest run
+    file on them (load_run's order), and a result a file kept from an earlier attempt (its own `build`) comes just
+    before its file. An unknown build has no rank: it can't be ordered."""
+    seen = []
+    for _, r in runs:
+        seen += [c["build"] for c in entries(r, "cases") if isinstance(c.get("build"), str)] + [r.get("build")]
+    rank = {b: n for n, b in enumerate(map(core.norm_build, seen)) if b != core.UNKNOWN}
+    if now := now_build(runs):
+        rank[now] = len(seen)
+    return rank
+
+
 def merged_cases(
     plan: JsonObj, runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = None
 ) -> list[JsonObj]:
     """Plan cases with their result from the run JSONs (missing -> NOT_RUN); cases only a run knows are appended.
     Each gets status, actual, notes, bug. When several runs report one case, the most decisive result wins (FAIL over
     QUESTION over PASS over BLOCKED over NOT_RUN; the newest run on a tie), so another route listing a case as
-    "not run" never hides its FAIL. A plan ticket's PASS whose own `build` is not its run file's (carry_prior kept it
-    from an earlier attempt), or whose run file is from another known build than the newest run's (a ticket's folder
-    keeps every re-run's files: a page the new build's run never reached), gets that build and `prior`: prior_passed
-    lists it as a pass not re-run here. A plan case with no id or a repeated one can't get a result: it is left out
-    and named in `warnings`, and the case kept under that id gets `id_tickets` (every ticket using the id: verdict()
-    blocks them)."""
+    "not run" never hides its FAIL; but a BLOCKED or NOT_RUN result on a newer build (build_rank) than each of the
+    case's PASSes beats them: the case ran again since (a PASS from an unknown build can't be ordered). A plan
+    ticket's PASS whose own `build` is not its run file's (carry_prior kept it from an earlier attempt), or whose run
+    file is from another known build than the newest run's (a ticket's folder keeps every re-run's files: a page the
+    new build's run never reached), gets that build and `prior`: prior_passed lists it as a pass not re-run here. A
+    plan case with no id or a repeated one can't get a result: it is left out and named in `warnings`, and the case
+    kept under that id gets `id_tickets` (every ticket using the id: verdict() blocks them)."""
     warnings = [] if warnings is None else warnings
     valid_id = lambda v: isinstance(v, (str, int, float)) and not isinstance(v, bool) and v != ""  # as core.txt
-    results, run_build = {}, {}
     rank = lambda c: MERGE_RANK.index(core.case_status(c.get("status")) or "NOT_RUN")
-    for _, r in runs:
+    order, passed, reported = build_rank(runs), MERGE_RANK.index("PASS"), {}
+    for _, r in runs:  # id -> [(result, its run file's build, its own build's rank: None when unknown)]
         for c in entries(r, "cases"):
             if valid_id(c.get("id")):
-                cid = str(c["id"])
-                if cid not in results or rank(c) >= rank(results[cid]):
-                    results[cid], run_build[cid] = c, r.get("build")
+                built = order.get(core.norm_build(c["build"] if isinstance(c.get("build"), str) else r.get("build")))
+                reported.setdefault(str(c["id"]), []).append((c, r.get("build"), built))
+    results, run_build = {}, {}
+    for cid, got in reported.items():
+        # a BLOCKED or NOT_RUN result on a newer build than each of its passes: it ran again since. A pass from an
+        # unknown build can't be ordered: the most decisive result, as before
+        passes = [n for c, _, n in got if rank(c) == passed]
+        skips = [n for c, _, n in got if rank(c) < passed and n is not None]
+        known = [n for n in passes if n is not None]
+        since = bool(known) and len(known) == len(passes) and max(skips, default=-1) > max(known)
+        for c, rb, _ in got:
+            if since and rank(c) == passed:
+                continue
+            if cid not in results or rank(c) >= rank(results[cid]):
+                results[cid], run_build[cid] = c, rb
     now = now_build(runs)
     out, seen = [], set()
     plan_cases = entries(plan, "cases")
@@ -618,9 +644,11 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
     what the earlier attempt found. A given case takes its new result unless that is NOT_RUN; any other case keeps its
     earlier result (even one the explorer copied), stamped with the `build` and `ran` it came from. Except a PASS of an
     attempt that ended BLOCKED, which is not trusted: a case given again and not run has what the new file says of it
-    (NOT_RUN), or no result. An earlier bug the new file doesn't list (by BUG-n, else hash) stays when a case names it,
-    or when no case ever named it and the build is the same (a continuation): a bug whose cases ran again and no longer
-    name it is not carried. Questions and `changes` are joined by text, and each earlier change keeps in
+    (NOT_RUN), or no result. And a PASS from another known build than the new file's gives way to its BLOCKED, or to
+    the NOT_RUN of a case given again (one held back is not re-run here). An earlier bug the new file doesn't list (by
+    BUG-n, else hash) stays when a case names it (one not given and run again, by its earlier entry), or when no case
+    ever named it and the build is the same (a continuation): a bug whose cases ran again and no longer name it is not
+    carried. Questions and `changes` are joined by text, and each earlier change keeps in
     `change_approvals` what its attempt's brief approved (dispatch saved it: `may_change` is asked anew at every run);
     everything else is the new file's. Idempotent and best effort:
     an unreadable run file is left as it is, with its copy. The copy is removed unless `keep` (the stop hook: a bounced
@@ -655,6 +683,15 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
             news = {str(c.get("id")): c for c in entries(new, "cases")}
             olds = {str(c.get("id")): c for c in entries(old, "cases")}
             ran_again = lambda cid: cid in given and core.case_status(news[cid].get("status")) not in (None, "NOT_RUN")
+            # an earlier PASS from another build gives way to this one's BLOCKED, or to a given case's NOT_RUN (one held
+            # back is not re-run here); an unknown build can't be ordered
+            built = lambda c: core.norm_build(c["build"] if isinstance(c.get("build"), str) else old.get("build"))
+            outran = lambda cid: (
+                core.case_status(news[cid].get("status")) in (("BLOCKED", "NOT_RUN") if cid in given else ("BLOCKED",))
+                and core.case_status(olds[cid].get("status")) == "PASS"
+                and core.UNKNOWN not in (built(olds[cid]), core.norm_build(new.get("build")))
+                and built(olds[cid]) != core.norm_build(new.get("build"))
+            )
             # a PASS of an attempt that ended BLOCKED is not trusted (dispatch gave its cases again): given again and
             # not run, the case has what the new file says of it, or no result
             # shortcut: a case held back by hand (--cases) keeps that PASS, drop it too once a skill holds one back
@@ -667,13 +704,15 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
                 and core.case_status(c.get("status")) == "PASS"
             }
             cases = [
-                news[cid] if cid in news and (ran_again(cid) or cid in redo) else {**stamp, **c}
+                news[cid] if cid in news and (ran_again(cid) or cid in redo or outran(cid)) else {**stamp, **c}
                 for cid, c in olds.items()
                 if cid in news or cid not in redo
             ]
             cases += [c for c in entries(new, "cases") if str(c.get("id")) not in olds]
             if olds:
                 out["cases"] = cases
+            # the earlier entry of a case not given and run again still names its bug, even one a newer build replaced
+            unrun = [c for cid, c in olds.items() if not (cid in news and ran_again(cid))]
             hash_of = lambda b: bug_refs({"hash": b.get("hash")})
             listed = {bug_id(b) for b in entries(new, "bugs")} - {""}
             hashes = set().union(*map(hash_of, entries(new, "bugs")))
@@ -684,10 +723,7 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
                 for b in entries(old, "bugs")
                 if bug_id(b) not in listed
                 and not hash_of(b) & hashes
-                and (
-                    named(b, [*cases, *(olds[cid] for cid in redo)])  # a case not run again still names its bug
-                    or (same_build and not named(b, olds.values()))
-                )
+                and (named(b, [*cases, *unrun]) or (same_build and not named(b, olds.values())))
             ]
             # the explorer names an earlier bug it sees again by its memory hash, under the title the card gave it:
             # that entry and the carried draft are one bug

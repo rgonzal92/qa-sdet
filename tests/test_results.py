@@ -430,6 +430,52 @@ class MergedCases(Base):
         )
         self.assertEqual(tie[0]["actual"], "new")
 
+    def test_a_blocked_or_not_run_result_on_a_newer_build_beats_a_pass_from_an_older_one(self):  # found in audit
+        plan = {
+            "tickets": [{"key": "T-1"}],
+            "cases": [
+                {"id": "TC-1", "ticket": "T-1", "route": "/form"},
+                {"id": "TC-2", "ticket": "T-1", "route": "/list"},
+            ],
+        }
+        form = lambda on, s, **c: (
+            "run-form.json",
+            {"build": on, "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": s, **c}]},
+        )
+        listed = lambda on, **c: ("run-list.json", {"build": on, "cases": [{"id": "TC-2", "status": "PASS", **c}]})
+
+        def read(*runs):
+            cases = results.merged_cases(plan, runs)
+            tc2 = cases[1]
+            return tc2["status"], tc2.get("prior", False), results.verdicts(plan, runs, cases, [])["T-1"]
+
+        # 1.42 passed it, the 1.43 run on another page tried it again: it is not a pass verified on 1.42
+        self.assertEqual(read(listed("1.42"), form("1.43", "BLOCKED")), ("BLOCKED", False, ("BLOCKED", "TC-2 blocked")))
+        self.assertEqual(
+            read(listed("1.42"), form("1.43", "NOT_RUN", notes="session expired")),
+            ("NOT_RUN", False, ("BLOCKED", "TC-2 not run")),
+        )
+        kept = listed("1.43", build="1.42")  # a pass carry_prior kept from 1.42 in a 1.43 file: older than its file
+        self.assertEqual(read(kept, form("1.43", "BLOCKED"))[:2], ("BLOCKED", False))
+        self.assertEqual(read(form("1.43", "BLOCKED"), kept)[:2], ("BLOCKED", False))  # whichever file is newer
+        three = (listed("1.41"), form("1.42", "BLOCKED"), ("run-x.json", {"build": "1.43", "cases": []}))
+        self.assertEqual(read(*three)[:2], ("BLOCKED", False))  # neither is the newest build: 1.42 is still newer
+        # control: the same build keeps the most decisive result, a newer pass stands, a FAIL on any build wins
+        self.assertEqual(read(listed("1.43"), form("1.43", "BLOCKED"))[0], "PASS")
+        self.assertEqual(read(form("1.42", "BLOCKED"), listed("1.43"))[0], "PASS")
+        self.assertEqual(read(listed("1.41"), form("1.42", "BLOCKED"), listed("1.43"))[0], "PASS")
+        self.assertEqual(read(form("1.42", "FAIL"), listed("1.43"))[0], "FAIL")
+        # a pass as new as the blocked result keeps every pass in: dropping one never leaves a plainer pass
+        mixed = read(
+            listed("1.42"), listed("1.43"), form("1.42", "BLOCKED", build="1.41")
+        )  # its 1.43 pass wins the tie
+        self.assertEqual(mixed[:2], ("PASS", True))  # older than the newest run's 1.42
+        # an unknown build can't be ordered: the most decisive result, as before
+        self.assertEqual(read(listed("unknown"), form("1.43", "BLOCKED"))[0], "PASS")
+        self.assertEqual(read(listed("1.42"), form("", "BLOCKED"))[:2], ("PASS", False))  # the newest known is 1.42
+        unsure = read(listed("unknown"), listed("1.41"), form("1.42", "BLOCKED"))  # its 1.41 pass still wins the tie
+        self.assertEqual(unsure[:2], ("PASS", True))  # dropping it would leave a plain pass from an unknown build
+
     def test_a_pass_kept_from_an_earlier_build_does_not_hide_a_blocked_run_on_its_page(self):  # the verdict skipped it
         plan = {
             "tickets": [{"key": "T-1"}],
@@ -692,10 +738,30 @@ class CarryPrior(Rendering):
         )
         self.assertEqual(
             [(c["id"], c["status"], c.get("build"), c.get("ran")) for c in run["cases"]],
-            [("TC-1", "FAIL", None, None), ("TC-2", "PASS", "1.40", "2026-11-01"), ("TC-3", "PASS", None, None)],
-        )  # TC-2 keeps the build and date it first ran on
+            [("TC-1", "FAIL", None, None), ("TC-2", "NOT_RUN", None, None), ("TC-3", "PASS", None, None)],
+        )  # TC-2 was given on 1.43, newer than its pass: no pass verified on 1.40 stands for it
         # BUG-1: its only case ran again and passed; BUG-3: named by no case, on another build
         self.assertEqual([b["title"] for b in run["bugs"]], ["bug 2"])
+
+    def test_an_earlier_pass_gives_way_only_to_a_result_the_newer_build_ran(self):
+        """A given case not run on a newer build, or any case it blocked, is no pass from the earlier build; a case it
+        held back keeps its pass (not re-run here), and on the same or an unknown build an earlier pass stands."""
+        older = {"id": "TC-2", "status": "PASS", "actual": "Error shown", "build": "1.40", "ran": "2026-11-01"}
+        earlier = [
+            {"id": "TC-1", "status": "PASS", "actual": "Saved", "bug": "BUG-3"},
+            older,
+            {"id": "TC-3", "status": "PASS", "bug": "BUG-4"},
+        ]
+        late, stuck = {"status": "NOT_RUN", "notes": "time"}, {"status": "BLOCKED", "notes": "no zone"}
+        again = [{"id": "TC-1", **late}, {"id": "TC-2", **late}, {"id": "TC-3", **stuck}]  # TC-1 given, the rest held
+        read = lambda run: [(c["id"], c["status"], c.get("build")) for c in run["cases"]]
+        bugs = [self.BUG(3), self.BUG(4)]
+        new = self.merged(self.earlier(["TC-1"], cases=earlier, bugs=bugs), build="1.43", cases=again)
+        self.assertEqual(read(new), [("TC-1", "NOT_RUN", None), ("TC-2", "PASS", "1.40"), ("TC-3", "BLOCKED", None)])
+        self.assertEqual([b["title"] for b in new["bugs"]], ["bug 3", "bug 4"])  # neither was checked again
+        for build in ("1.42", "unknown"):  # the earlier attempt's build, or one that can't be ordered
+            run = self.merged(self.earlier(["TC-1"], cases=earlier), build=build, cases=again)
+            self.assertEqual(read(run), [("TC-1", "PASS", "1.42"), ("TC-2", "PASS", "1.40"), ("TC-3", "PASS", "1.42")])
 
     def test_no_new_run_file_leaves_the_earlier_one_as_it_is(self):  # the explorer crashed before writing
         f = self.earlier(["TC-2"], cases=[{"id": "TC-1", "status": "PASS", "actual": "Saved"}])
@@ -840,6 +906,29 @@ class CarryPrior(Rendering):
         )
         st = runstate._run_state(self.stopped_before_list("unknown")[0])
         self.assertEqual((st["incomplete_routes"], st["completed_routes"]), ([], ["/form", "/list"]))
+
+    def test_every_reader_shows_a_case_blocked_on_the_new_build_as_blocked(self):  # it read: verified on 1.42
+        from qa_sdet import inbox
+
+        plan = {**PLAN1_ANSWERED, "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
+        blocked = {"id": "TC-2", "status": "BLOCKED", "notes": "no zone to edit"}
+        for kept in (False, True):  # a pass on 1.42 in the list page's own file, or one carry_prior kept from 1.42
+            listed = {**RUN1, "target": "/list", "build": "1.43" if kept else "1.42", "cases": RUN1["cases"][1:]}
+            if kept:
+                listed["cases"] = [{**RUN1["cases"][1], "build": "1.42", "ran": "2026-11-20"}]
+            form = {**RUN1, "build": "1.43", "cases": [RUN1["cases"][0], blocked]}
+            d, r = self.render_run([("list", listed), ("form", form)], plan=plan)
+            draft = (d / "jira-comment.txt").read_text()
+            self.assertEqual(r.split("\n\n")[2], "TC-2 blocked", kept)
+            self.assertIn("### AC-2 Rejects 131: BLOCKED\n\n- **TC-2 Reject 131: BLOCKED.** no zone to edit", r)
+            for text in (r, draft):  # no pass from 1.42 stands for this run
+                self.assertNotRegex(text, "not re-run|prior build|(PASS|passed) on build 1.42")
+            self.assertIn("QA result: BLOCKED on build ", draft)
+            self.assertIn("\nAC-2 (blocked) Rejects 131\n- TC-2 Reject 131: blocked. no zone to edit\n", draft)
+            self.assertEqual(report.run_summary(d)[2], "PROJ-1 ⛔ BLOCKED")
+            self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "⛔ BLOCKED"})
+            row = next(x for x in inbox.trace(str(self.proj)).splitlines() if x.startswith("| PROJ-1"))
+            self.assertEqual((row.split(" | ")[1], row.split(" | ")[-1]), ("⛔ BLOCKED", "TC-2 blocked |"), kept)
 
 
 class ReSightedDraft(Rendering):
