@@ -621,6 +621,33 @@ class Prep(Base):
         moved = next(c for c in lr["retest_cases"] if c["id"] == "TC-2")
         self.assertEqual(moved["case"]["steps"], ["Type 131"])  # the skill can put it back in the plan's cases
 
+    def test_drift_is_found_however_the_plan_writes_the_ticket_key(self):
+        """Case and spaces ignored, as plan-find reads the key: a plan key written `PROJ-1 ` hid the changed ticket,
+        and its passes, checked against the old requirements, were carried."""
+        import subprocess
+
+        from support import done
+
+        self.config(jiraKeyPrefix="PROJ")
+        key = "PROJ-1 "
+        snap = {"fields_sha1": "old", "captured_at": "2026-11-20T00:00:00Z"}
+        plan = {
+            **PLAN1,
+            "tickets": [{**PLAN1["tickets"][0], "key": key, "source_snapshot": snap}],
+            "cases": [{**c, "ticket": key} for c in PLAN1["cases"]],
+        }
+        self.rundir("PROJ-1", plan=plan, runs=[("form", RUN1)])
+        view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Speed limit form", "description": "Max is now 120"}})
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=view), done(0, out="[]")]),
+        ):
+            code, out, err = cli("prep", str(self.proj), "1")
+        self.assertEqual((code, err), (0, ""))
+        state = json.loads(out)["plan_state"]
+        self.assertEqual(list(state["drift"]), ["PROJ-1"])
+        self.assertEqual([c["id"] for c in state["latest_run"]["retest_cases"]], ["TC-1", "TC-2"])
+
 
 class Traceability(Rendering):
     """AC <-> case <-> evidence <-> bug both ways, requirement drift, one ticket out of a multi-ticket run, and trace."""
@@ -728,6 +755,24 @@ class Traceability(Rendering):
         )
         line = next(x for x in cli("trace", str(self.proj))[1].splitlines() if x.startswith("| PROJ-1"))
         self.assertIn("2/2 AC", line)  # the verdict counts AC-1 too ("verified on prior build 1.42")
+
+    def test_trace_reads_a_plan_key_and_fix_version_however_they_are_written(self):
+        """Case and spaces ignored, as REPORT.md, the inbox and plan-find read them: a plan key written `PROJ-1 ` was
+        missed by --keys and listed apart from the ticket's newer run, and a fix version `3.5 ` by --fix-version."""
+        import os
+        import time
+
+        old = {**PLAN1_ANSWERED, "tickets": [{**PLAN1["tickets"][0], "key": "PROJ-1 ", "fix_version": "3.5 "}]}
+        first = self.rundir("2026-11-20-PROJ-1", plan=old, runs=[("form", RUN1)])
+        rows = lambda *a: [x.split(" | ")[:2] for x in cli("trace", str(self.proj), *a)[1].splitlines()[2:]]
+        self.assertEqual(rows("--keys", "PROJ-1"), [["| PROJ-1", "✅ PASS"]])
+        self.assertEqual(rows("--fix-version", "3.5"), [["| PROJ-1", "✅ PASS"]])
+        t = time.time() - 5000
+        for f in (first / ".data/plan.json", first / ".data/run-form.json"):
+            os.utime(f, (t, t))
+        failed = {**RUN1, "cases": [{"id": "TC-1", "status": "FAIL", "actual": "x"}, RUN1["cases"][1]]}
+        self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", failed)])
+        self.assertEqual(rows(), [["| PROJ-1", "❌ FAIL"]])  # its newest run only
 
 
 if __name__ == "__main__":

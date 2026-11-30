@@ -284,7 +284,7 @@ def _with_drift(state, tickets):
         None,
     )
     before = {
-        str(t.get("key")).upper(): t.get("source_snapshot")
+        str(t.get("key")).strip().upper(): t.get("source_snapshot")  # case and spaces ignored, as plan-find reads it
         for t in results.entries(plan, "tickets")
         if isinstance(t.get("source_snapshot"), dict)
     }
@@ -295,7 +295,7 @@ def _with_drift(state, tickets):
             drift[t["key"]] = {"fields_changed": True, "prior_captured_at": old.get("captured_at")}
     lr = state.get("latest_run")
     if drift and lr:
-        moved = [c for c in lr["passed_cases"] if str(c.get("ticket")).upper() in {k.upper() for k in drift}]
+        moved = [c for c in lr["passed_cases"] if str(c.get("ticket")).strip().upper() in {k.upper() for k in drift}]
         whole = lambda c: {"case": x} if (x := _case_in_chain(lr["run_dir"], c["id"])) else {}
         lr = {
             **lr,
@@ -336,10 +336,10 @@ def trace(project, keys=None, fix_version=None):
         prior = results.prior_passed(plan, [t["key"] for t in results.plan_tickets(plan)], cases)
         builds = ", ".join(sorted({core.norm_build(r.get("build")) for _, r in runs}))
         for t in results.plan_tickets(plan):
-            k = t["key"].upper()
+            k = t["key"].strip().upper()  # case and spaces ignored, as plan-find and the inbox read it
             if want and k not in want:
                 continue
-            versions.setdefault(k, set()).add(str(t.get("fix_version") or ""))
+            versions.setdefault(k, set()).add(" ".join(str(t.get("fix_version") or "").split()))  # as the Jira comment
             if k in rows:
                 continue
             acs = [results.ac_key(results.ac_id(a)) for a in results.entries(t, "acs") if results.ac_id(a)]
