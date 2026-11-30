@@ -595,9 +595,13 @@ class Hooks(Base):
         self.assertEqual(seen[:14], [""] * 14)
         self.assertIn("8 browser calls", seen[14])
 
-    def explorer_stop(self, run_dir, event="SubagentStop", agent="qa-sdet:qa-explorer", active=False, transcript=None):
+    def explorer_stop(
+        self, run_dir, event="SubagentStop", agent="qa-sdet:qa-explorer", active=False, transcript=None, agent_id=None
+    ):
         env = dict(os.environ, QA_MEM_DB=str(Path(self.tmp.name) / "hook.db"))
         hin = {"hook_event_name": event, "agent_type": agent, "stop_hook_active": active}
+        if agent_id:
+            hin["agent_id"] = agent_id
         return subprocess.run(
             [sys.executable, str(ROOT / "bin/qa-mem"), "ingest-pending", str(self.proj / "qa-out")],
             capture_output=True,
@@ -617,6 +621,75 @@ class Hooks(Base):
         ]
         f.write_text("".join(json.dumps(x) + "\n" for x in lines))
         return f
+
+    @staticmethod
+    def said(f, *usages, model="claude-haiku-5-5"):
+        """Append the model's replies to a transcript: (message id, input, cache read, cache write, output) each. Claude
+        Code writes one line per content block, so one reply can show up on several lines with the same id."""
+        with f.open("a") as fh:
+            for mid, i, cr, cw, o in usages:
+                usage = {
+                    "input_tokens": i,
+                    "cache_read_input_tokens": cr,
+                    "cache_creation_input_tokens": cw,
+                    "output_tokens": o,
+                }
+                msg = {"id": mid, "role": "assistant", "model": model, "usage": usage, "content": []}
+                fh.write(json.dumps({"type": "assistant", "message": msg}) + "\n")
+
+    def test_a_stopping_explorer_or_mapper_logs_what_its_requests_cost_in_tokens(self):
+        """The model's token use per agent, from its own transcript: the peak prompt of one request is what Haiku's
+        price step at 100K tokens reads, so the work laptop can tell whether its pages cross it."""
+        import time
+
+        d = self.rundir("2026-11-30-explore", plan={"kind": "explore", "tickets": [], "cases": []})
+        (d / ".data/brief-notes.md").write_text("route: /notes\nmode: explore\n")
+        (self.proj / "qa-out/.active").write_text(
+            json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "notes"})
+        )
+        t = self.transcript("e1", f"brief={d}/.data/brief-notes.md\nRead the brief first: it is your input.")
+        self.said(t, ("m1", 3, 20000, 5000, 400), ("m1", 3, 20000, 5000, 400), ("m2", 2, 95000, 10000, 900))
+        self.explorer_stop(d, transcript=t, agent_id="e1")  # the stop check may bounce it: the usage is logged anyway
+        mapper = self.transcript("m9", "area=frontend\nscan=/x/scan-frontend-2.json\nout=/x/code-map-frontend-2.json")
+        self.said(mapper, ("k1", 10, 0, 30000, 2000), model="claude-haiku-5-5")
+        self.explorer_stop(d, agent="qa-sdet:qa-mapper", transcript=mapper)
+        self.explorer_stop(d, agent="qa-sdet:qa-mapper", transcript=Path(self.tmp.name) / "gone.jsonl")
+        self.explorer_stop(d, agent="qa-sdet:qa-mapper", transcript=self.transcript("m0", "no replies yet"))
+        self.explorer_stop(d, event="Stop", agent="", transcript=t)  # the main session's stop: not an agent's
+        got = [r for r in self._read_plugin_log() if r["type"] == "agent_usage"]
+        for r in got:
+            del r["ts"], r["v"], r["type"]
+        self.assertEqual(
+            got,
+            [
+                {
+                    "role": "qa-explorer",
+                    "agent": "e1",
+                    "slug": "notes",
+                    "models": ["claude-haiku-5-5"],
+                    "requests": 2,
+                    "peak_prompt": 105002,
+                    "over_100k": 1,
+                    "input": 5,
+                    "cache_read": 115000,
+                    "cache_write": 15000,
+                    "output": 1300,
+                },
+                {
+                    "role": "qa-mapper",
+                    "agent": "agent-m9",
+                    "out": "code-map-frontend-2.json",
+                    "models": ["claude-haiku-5-5"],
+                    "requests": 1,
+                    "peak_prompt": 30010,
+                    "over_100k": 0,
+                    "input": 10,
+                    "cache_read": 0,
+                    "cache_write": 30000,
+                    "output": 2000,
+                },
+            ],
+        )
 
     def test_a_resumed_explorer_is_checked_on_its_own_page_not_the_newest(self):
         """Found live: an explorer resumed after the next page was dispatched was told by its stop check to close the

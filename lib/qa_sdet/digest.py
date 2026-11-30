@@ -684,6 +684,30 @@ def _run_health(runs, anon):
     return lines
 
 
+def _model_usage(events):
+    """Token use per agent role: an agent's last line only (a bounced explorer stops again, with the totals so far)."""
+    last = {}
+    for e in events:
+        last[(e.get("role"), e.get("agent"))] = e
+    if not last:
+        return []
+    num = lambda e, k: e.get(k) if isinstance(e.get(k), int) and not isinstance(e.get(k), bool) else 0
+    lines = ["", f"## Model Usage ({len(last)} agents)"]
+    for role in sorted({str(r) for r, _ in last}):
+        mine = [e for (r, _), e in last.items() if str(r) == role]
+        tot = lambda k, mine=mine: sum(num(e, k) for e in mine)
+        models = sorted({str(m) for e in mine for m in (e.get("models") or []) if isinstance(e.get("models"), list)})
+        peaks = [num(e, "peak_prompt") for e in mine]
+        span = f"{min(peaks):,}" if min(peaks) == max(peaks) else f"{min(peaks):,} to {max(peaks):,}"
+        lines.append(
+            f"- **{role}:** {len(mine)} agent{'s' if len(mine) != 1 else ''} ({', '.join(models) or '?'}), "
+            f"{tot('requests'):,} requests; peak prompt {span}; {tot('over_100k'):,} requests over 100K; "
+            f"tokens: input {tot('input'):,}, cache read {tot('cache_read'):,}, cache write {tot('cache_write'):,}, "
+            f"output {tot('output'):,}"
+        )
+    return lines
+
+
 def render_digest(events, anon, bad_lines=0):
     """Render anonymized Markdown digest from a non-empty list of event dicts."""
     versions = sorted({str(e.get("v") or core.UNKNOWN) for e in events})
@@ -746,6 +770,8 @@ def render_digest(events, anon, bad_lines=0):
     lines += _friction_sections(by_type, anon)
 
     lines += _run_health(runs, anon)
+
+    lines += _model_usage(by_type["agent_usage"])
 
     md = "\n".join(lines) + "\n"
     return scrub.redact_json_text(scrub.redact(md))

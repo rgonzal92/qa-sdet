@@ -112,6 +112,78 @@ def _prompt_of(transcript: object) -> str:
     return ""
 
 
+USAGE_ROLES = ("qa-explorer", "qa-mapper")
+LONG_PROMPT = 100_000  # Haiku 5.5's price per token is 5 times higher for a request whose prompt passes this
+
+
+def _transcript_usage(transcript: object) -> JsonObj | None:
+    """A subagent's token use from its transcript, or None with no reply in it. Claude Code writes one line per content
+    block, so a reply counts once by its message id. A request's prompt is its input plus its cache reads and writes."""
+    if not isinstance(transcript, str) or not transcript:
+        return None
+    seen, models, prompts = set(), set(), []
+    tot = {"input": 0, "cache_read": 0, "cache_write": 0, "output": 0}
+    keys = (
+        ("input", "input_tokens"),
+        ("cache_read", "cache_read_input_tokens"),
+        ("cache_write", "cache_creation_input_tokens"),
+        ("output", "output_tokens"),
+    )
+    try:
+        with open(os.path.expanduser(transcript), "rb") as f:
+            for raw in f:
+                if b'"assistant"' not in raw or b'"usage"' not in raw:
+                    continue
+                try:
+                    rec = json.loads(raw)
+                except ValueError:
+                    continue
+                msg = rec.get("message") if isinstance(rec, dict) and rec.get("type") == "assistant" else None
+                if not isinstance(msg, dict) or not isinstance(use := msg.get("usage"), dict) or msg.get("id") in seen:
+                    continue
+                seen.add(msg.get("id"))
+                if isinstance(msg.get("model"), str):
+                    models.add(msg["model"])
+                n = {k: v if isinstance(v := use.get(src), int) and not isinstance(v, bool) else 0 for k, src in keys}
+                for k in tot:
+                    tot[k] += n[k]
+                prompts.append(n["input"] + n["cache_read"] + n["cache_write"])
+    except OSError:
+        return None
+    if not prompts:
+        return None
+    return {
+        "models": sorted(models),
+        "requests": len(prompts),
+        "peak_prompt": max(prompts),
+        "over_100k": sum(1 for p in prompts if p > LONG_PROMPT),
+        **tot,
+    }
+
+
+def _log_usage(roots: list[str], marker: JsonObj | None, hin: JsonObj, role: str) -> None:
+    """One `agent_usage` event when an explorer or a mapper stops. Best effort: never breaks the hook."""
+    from . import plugin_log
+
+    try:
+        if hin.get("hook_event_name") != "SubagentStop" or role not in USAGE_ROLES:
+            return
+        path = hin.get("agent_transcript_path")
+        use = _transcript_usage(path)
+        qa_out = next((Path(r) for r in roots if Path(r).is_dir()), None)
+        if use is None or qa_out is None:
+            return
+        agent = str(hin.get("agent_id") or Path(str(path)).stem)
+        where: JsonObj = {}
+        if role == "qa-explorer" and marker:
+            where = {"slug": marker.get("slug")}
+        elif role == "qa-mapper" and (m := re.search(r"^out=(.+)$", _prompt_of(path), re.M)):
+            where = {"out": Path(m.group(1).strip()).name}  # the chunk's file name: no local path in the log
+        plugin_log.append_event(qa_out, "agent_usage", {"role": role, "agent": agent, **where, **use}, create=False)
+    except Exception:  # noqa: BLE001 - a hook step must never break the session
+        return
+
+
 def _own_run(marker: JsonObj, hin: JsonObj) -> JsonObj:
     """The marker, with the run folder and slug of the explorer that is stopping: its prompt's `brief=` line names its
     brief (ops.dispatch). The marker names the newest dispatch, so an explorer resumed after the next page was
@@ -171,11 +243,12 @@ def _ingest_pending(args: list[str]) -> int:
     ingest.PARKED.clear()
     roots = list(dict.fromkeys(os.path.realpath(a) for a in (args or ["qa-out"]) if a))  # cwd + project dir
     marker = _run_marker(roots)  # an explorer's run (dispatch wrote run_dir and slug)
-    hin = hook_input() if marker else None
-    role = str((hin or {}).get("agent_type") or "").strip().lower().split(":")[-1].strip()
-    explorer_stops = marker and (hin or {}).get("hook_event_name") == "SubagentStop" and role == "qa-explorer"
+    hin = hook_input()  # stdin is read once; a hand-run call (a terminal) reads none
+    role = str(hin.get("agent_type") or "").strip().lower().split(":")[-1].strip()
+    explorer_stops = marker and hin.get("hook_event_name") == "SubagentStop" and role == "qa-explorer"
     if explorer_stops:
-        marker = _own_run(marker, hin or {})
+        marker = _own_run(marker, hin)
+    _log_usage(roots, marker if explorer_stops else None, hin, role)
     # the earlier attempt's results back in its run file before memory and the stop check read it
     if explorer_stops:
         from . import results
@@ -207,9 +280,6 @@ def _ingest_pending(args: list[str]) -> int:
         for x in ingest.parked_codemaps(root)
         if not any(p.startswith(x.split(": ", 1)[0] + ":") for p in ingest.PARKED)
     ]
-    if hin is None:  # stdin is read once: above when a marker is active
-        hin = hook_input() if ingest.PARKED or stale else {}
-        role = str(hin.get("agent_type") or "").strip().lower().split(":")[-1].strip()
     if stale and hin.get("hook_event_name") == "SubagentStop" and role == "qa-mapper":
         ingest.PARKED.extend(stale)
     todo = []

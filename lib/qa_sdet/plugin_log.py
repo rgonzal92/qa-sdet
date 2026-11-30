@@ -48,6 +48,7 @@ EVENT_TYPES = (
     "run_summary",
     "user_note",
     "agent_note",  # an explorer's `plugin_feedback` line (ingest._log_feedback): an agent's words, never the user's
+    "agent_usage",  # an explorer's or mapper's token use, from its transcript when it stops (cli._log_usage)
 )
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 

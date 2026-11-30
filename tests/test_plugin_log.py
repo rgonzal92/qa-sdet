@@ -755,6 +755,40 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertIn("- **Unapproved by:** `jq` 6, `a loop` 3", md)
         self.assertIn("- **Denied by:** `playwright-cli goto to non-allowlisted` 4", md)
 
+    def test_the_digest_shows_each_agents_token_use_once(self):
+        """A bounced explorer stops twice: its transcript totals grow, so its last line counts and the first doesn't."""
+        pl = self._mod()
+        qa_out = self.proj / "qa-out"
+        qa_out.mkdir()
+        self.assertIn("agent_usage", pl.EVENT_TYPES)
+        use = lambda role, agent, peak, over, reqs, **kw: {
+            "role": role,
+            "agent": agent,
+            "models": ["claude-haiku-5-5"],
+            "requests": reqs,
+            "peak_prompt": peak,
+            "over_100k": over,
+            "input": 10,
+            "cache_read": 1000,
+            "cache_write": 100,
+            "output": 50,
+            **kw,
+        }
+        pl.append_event(qa_out, "agent_usage", use("qa-explorer", "a", 90000, 0, 20, slug="zebrapage"))
+        pl.append_event(qa_out, "agent_usage", use("qa-explorer", "a", 128000, 3, 30, slug="zebrapage"))  # its 2nd stop
+        pl.append_event(qa_out, "agent_usage", use("qa-explorer", "b", 40000, 0, 10, slug="yakpage"))
+        pl.append_event(qa_out, "agent_usage", use("qa-mapper", "m", 60000, 0, 8, out="code-map-tests.json"))
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertIn("## Model Usage (3 agents)", md)
+        self.assertIn(
+            "- **qa-explorer:** 2 agents (claude-haiku-5-5), 40 requests; peak prompt 40,000 to 128,000; "
+            "3 requests over 100K; tokens: input 20, cache read 2,000, cache write 200, output 100",
+            md,
+        )
+        self.assertIn("- **qa-mapper:** 1 agent (claude-haiku-5-5), 8 requests; peak prompt 60,000", md)
+        self.assertNotIn("zebrapage", md)
+        self.assertNotIn("code-map-tests", md)
+
     def test_show_and_clear(self):
         pl = self._mod()
         qa_out = self.proj / "qa-out"
