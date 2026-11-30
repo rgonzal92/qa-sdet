@@ -112,6 +112,27 @@ class Inbox(Base):
         code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(moved[:2]))  # nothing untested: as before
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-ticket PROJ-1")
 
+    def test_a_ticket_whose_plan_never_ran_is_untested(self):
+        """A plan qa-plan wrote, or a --review, waits for qa-ticket: Next skipped it for untested tickets below it."""
+        from support import PLAN1_ANSWERED as PLAN1
+        from support import RUN1
+
+        mine = lambda key, kind: {
+            **PLAN1,
+            "kind": kind,
+            "tickets": [{**PLAN1["tickets"][0], "key": key}],
+            "cases": [{**c, "ticket": key} for c in PLAN1["cases"]],
+        }
+        self.rundir("PROJ-1", plan=mine("PROJ-1", "ticket"), runs=[("form", RUN1)])
+        self.rundir("PROJ-2", plan=mine("PROJ-2", "plan"))  # qa-plan
+        self.rundir("PROJ-3", plan=mine("PROJ-3", "ticket"))  # a --review: nothing ran
+        items = [{"key": f"PROJ-{n}", "fields": {"summary": f"t{n}", "status": {"name": "In QA"}}} for n in range(1, 6)]
+        cli("inbox", str(self.proj), stdin=json.dumps(items))
+        out = cli("inbox", str(self.proj), stdin=json.dumps(items))[1]
+        self.assertIn("| PROJ-2 | t2 | In QA |  | plan |", out)
+        self.assertIn("| PROJ-3 | t3 | In QA |  | ⏳ NOT STARTED |", out)
+        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-ticket PROJ-2 PROJ-3 PROJ-4")
+
     def test_bad_input(self):
         self.assertEqual(cli("inbox", str(self.proj), stdin="not json")[0], 2)
         code, _, err = cli("inbox", str(self.proj), stdin='[{"id": "10001", "self": "https://x/issue/10001"}]')
