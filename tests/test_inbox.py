@@ -275,6 +275,36 @@ class Inbox(Base):
         out = cli("inbox", str(self.proj), stdin=json.dumps([{"key": "PROJ-1"}, {"key": "PROJ-2"}]))[1]
         self.assertIn("| PROJ-1 |  |  |  | ✅ PASS |", out)
 
+    def test_a_ticket_folder_whose_plan_cant_be_read_is_not_spoken_for_by_an_older_pass(self):
+        """Found by audit: the ticket's own folder failed, its plan.json was then saved broken (REPORT.md asks for
+        hand edits there), and Last QA and trace showed an older folder's PASS as the ticket's latest run."""
+        import os
+        import time
+
+        ran = lambda status: [
+            (
+                "form",
+                {
+                    "target": "/form",
+                    "build": "1",
+                    "cases": [{"id": "TC-1", "status": status}, {"id": "TC-2", "status": "PASS"}],
+                },
+            )
+        ]
+        older = self.rundir("2026-11-01-PROJ-1", plan=PLAN1_ANSWERED, runs=ran("PASS"))
+        t = time.time() - 5000
+        for f in (older, older / ".data/plan.json", older / ".data/run-form.json"):
+            os.utime(f, (t, t))
+        own = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=ran("FAIL"))
+        trace = lambda: next(x for x in inbox.trace(str(self.proj)).splitlines() if x.startswith("| PROJ-1"))
+        last_qa = lambda: inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"})
+        self.assertEqual((last_qa(), trace().split(" | ")[1]), ({"PROJ-1": "❌ FAIL"}, "❌ FAIL"))  # control
+        for broken in ('{"kind": "ticket", "tickets": [', "[]"):
+            (own / ".data/plan.json").write_text(broken)
+            self.assertEqual(last_qa(), {"PROJ-1": "⛔ BLOCKED"})
+            row = trace()
+            self.assertEqual((row.split(" | ")[1], row.split(" | ")[5]), ("⛔ BLOCKED", "PROJ-1"), row)
+
 
 class Prep(Base):
     """`qa-mem prep`: single deterministic read-only ticket+plan+rules+memory context bundle."""
