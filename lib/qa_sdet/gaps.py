@@ -22,7 +22,9 @@ def _unrechecked_fixed(con, route, build):
 
 
 ENTRY_DEPTH = 4
-SAFE_ROUTE_RE = re.compile(r"[/#][\w#!/.:~%@+,=-]*")  # a path the coordinator can single-quote into a command
+SAFE_ROUTE_RE = re.compile(
+    r"[/#][\w#!/.:~%@+,=-]*(?:\?[\w/.:~%@+,=&-]*)?"
+)  # a path the coordinator can single-quote into a command
 
 
 def entry_chain(con, route, max_depth=ENTRY_DEPTH):

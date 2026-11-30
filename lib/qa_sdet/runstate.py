@@ -337,7 +337,7 @@ def _frontier(con, runs, explored, done, incomplete, leads):
     found = {}
 
     def add(route, source, score, hypothesis, terms_from, endpoint=None, pattern=None):
-        route = core.norm_route(route)
+        route = route if source == "incomplete" else core.norm_route(route)  # an unfinished one keeps its query
         if not gaps.SAFE_ROUTE_RE.fullmatch(route) or (route in explored and source != "incomplete"):
             return
         if route not in found or score > found[route]["score"]:
@@ -500,8 +500,10 @@ def explore_next(project, run_dir=None):
         raise core.BadInput("explore-next: no explore run folder (qa-out/<run>/ with an explore plan.json)")
     d = results.load_run(folders[0])
     title = str((d["plan"] or {}).get("title") or "")
-    planned = [core.norm_route(x) for x in title.split(", ") if x.strip().startswith(("/", "http", "#"))]
-    done = {core.norm_route(r.get("target")): r for _, r in d["runs"] if core.norm_route(r.get("target"))}
+    # spelled as dispatch keys them (path and query: /list?a=1 and /list?a=2 are two briefs and run files)
+    spell = lambda x: (lambda k: k[0] + (f"?{k[1]}" if k[0] and k[1] else ""))(core.route_key(x))
+    planned = [spell(x) for x in title.split(", ") if x.strip().startswith(("/", "http", "#"))]
+    done = {spell(r.get("target")): r for _, r in d["runs"] if core.norm_route(r.get("target"))}
     unfinished = lambda r: (
         results.first_word(r.get("status")) == "incomplete"
         or (results.first_word(r.get("status")) == "blocked" and block_scope(r) != "page")
@@ -509,7 +511,7 @@ def explore_next(project, run_dir=None):
     incomplete = [x for x in dict.fromkeys(planned) if x and x not in done] + [
         x for x, r in done.items() if unfinished(r)
     ]
-    explored = set(planned) | set(done)
+    explored = {core.norm_route(x) for x in [*planned, *done]}
     leads = results.leads(d["runs"], skip=explored)
     con = None
     if core.db_path().is_file():

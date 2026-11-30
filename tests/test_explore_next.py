@@ -218,6 +218,18 @@ class Frontier(Rendering):
         self.assertIn("edits keep a log", hist["hypothesis"])
         self.assertEqual([x["route"] for x in out["leads"]], ["/zones/:id/history", "/audit"])  # the old keys stay
 
+    def test_a_route_that_differs_by_its_query_is_its_own_unfinished_route(self):  # dispatch gives it its own brief
+        out = self.nxt(
+            ("list", {"target": "/list?status=open", "status": "COMPLETED"}),
+            ("list-2", {"target": "/list?status=done", "status": "INCOMPLETE"}),
+            title="/list?status=open, /list?status=done, /list?status=all",
+        )
+        self.assertEqual(out["incomplete_routes"], ["/list?status=all", "/list?status=done"])
+        self.assertEqual(
+            [(x["route"], x["source"]) for x in out["frontier"]],
+            [("/list?status=all", "incomplete"), ("/list?status=done", "incomplete")],
+        )
+
     def test_a_detail_route_comes_with_the_chain_that_opens_it(self):
         self.go("/zones", "/zones/:id", "row click")
         self.go("/zones/:id", "/zones/:id/history", "History tab")
