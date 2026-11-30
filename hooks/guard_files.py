@@ -15,7 +15,24 @@ TREE_READERS = {"tar", "rsync", "rg", "ag", "tree", "git", "ln", "7z"}  # walk a
 RECURSIVE = {"cp": "rRa", "scp": "r", "ls": "R", "du": "a", "grep": "rR", "egrep": "rR", "fgrep": "rR", "zip": "r"}
 FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
 REMOVERS = {"rm", "rmdir", "unlink", "mv", "shred", "truncate", "dd", "trash", "trash-put", "gio"}
-WRITERS, INPLACE = {"cp", "tee", "install", "ln", "rsync"}, {"sed", "perl", "ruby", "gawk"}
+WRITERS, INPLACE = {"cp", "tee", "install", "ln", "rsync"}, {"sed", "perl", "ruby", "gawk", "awk"}
+EDITORS = {"sponge", "patch", "ed", "ex", "vi", "vim", "nvim", "rename"}  # write (or rename) every file they name
+SQUEEZERS = {
+    "gzip",
+    "gunzip",
+    "pigz",
+    "bzip2",
+    "bunzip2",
+    "xz",
+    "unxz",
+    "lzma",
+    "unlzma",
+    "lzip",
+    "zstd",
+    "unzstd",
+    "lz4",
+}
+SQUEEZED = re.compile(r"\.(gz|bz2|xz|lzma|lz|zst|lz4)$")  # what gunzip x.gz writes: x
 PROFILE_REASON = (
     "the qa-sdet browser profile folder holds the signed-in QA session (cookies); only qa-mem browser-open "
     "(playwright-cli open --profile <main profile>) may use it"
@@ -328,6 +345,24 @@ def changes(name, rest, outs, cwds, root):
         return bool(FIND_ACTIONS & set(rest)) and any(
             hit(a, up) for a in list(takewhile(lambda a: a[:1] not in "-(!", rest[k:])) or ["."]
         )
+    if name in SQUEEZERS:  # replace each file with its (un)packed copy, unless kept or sent to stdout
+        keep = any(
+            o in ("--stdout", "--to-stdout", "--keep", "--test", "--list") or re.fullmatch(r"-[a-zA-Z\d]*[cktl]\w*", o)
+            for o in opts
+        ) or (name in ("zstd", "unzstd", "lz4") and "--rm" not in opts)
+        return not keep and any(hit(w, True) for a in pos for w in {a, SQUEEZED.sub("", a)})
+    if name == "zip" and any(o == "--move" or re.fullmatch(r"-[a-zA-Z\d]*m\w*", o) for o in opts):
+        return any(hit(a, True) for a in pos[1:])  # zip -m deletes what it packed
+    if name in ("tar", "bsdtar") and any(_long_is(o, "--remove-files", 5) for o in opts):
+        dirs = cwds | {guard_paths.real(d, c) for d in tar_dirs(rest) for c in cwds}
+        return any(
+            guard_paths.ancestor(p, root) or guard_paths.under(p, root)
+            for d in dirs
+            for a in pos
+            for p in guard_paths.path_hits(a, d)
+        )
+    if name == "git" and (sub := git_removes(rest)) is not None:
+        return any(hit(a, True) for a in sub)
     tdir = _target_dirs(rest)
     cpos = pos_args(rest, _COPY_VAL_OPTS) if name in WRITERS | {"mv"} else pos
     srcs, dests = (cpos, tdir) if tdir else (cpos[:-1], cpos[-1:])
@@ -356,13 +391,33 @@ def changes(name, rest, outs, cwds, root):
             name in REMOVERS - {"mv"}
             and any(hit(a, rec) for a in ([a[3:] for a in pos if a.startswith("of=")] if name == "dd" else pos))
         )
+        or (name in EDITORS and any(hit(a, name == "rename") for a in pos))
         or (
             name in INPLACE
-            and any(re.match(r"-[a-zA-Z]*i", o) or o.startswith("--in-place") for o in opts)
+            and any(
+                re.match(r"-[a-zA-Z]*i", o) or o.startswith("--in-place") or ("awk" in name and o.startswith("--incl"))
+                for o in opts
+            )
             and any(hit(a) for a in pos)
         )  # sed -i / perl -pi rewrite the file in place
         or (name == "sqlite3" and "-readonly" not in takewhile(lambda a: a != "--", rest) and any(hit(a) for a in pos))
     )
+
+
+def git_removes(rest):
+    """The pathspecs a `git clean -x/-X` or `git stash --all` removes ignored files under (qa-out/ is ignored), else None."""
+    k = 0
+    while k < len(rest) and rest[k].startswith("-"):  # git -C <dir> -c k=v clean ...
+        k += 2 if rest[k] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+    sub, args = (rest[k], rest[k + 1 :]) if k < len(rest) else ("", [])
+    opts, pos = [a for a in args if a.startswith("-")], [a for a in args if not a.startswith("-")]
+    if sub == "clean":
+        dry = any(o == "--dry-run" or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", o) for o in opts)
+        ignored = any(re.fullmatch(r"-[a-zA-Z]*[xX][a-zA-Z]*", o) for o in opts)
+        return (pos or ["."]) if ignored and not dry else None
+    if sub == "stash" and any(o in ("-a", "--all") for o in opts):
+        return [a for a in pos if a not in ("push", "save")] or ["."]
+    return None
 
 
 def http_writes(rest, cwds):

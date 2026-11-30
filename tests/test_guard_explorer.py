@@ -389,6 +389,61 @@ class R4Explorer(Case):
         self.assertIsNotNone(bash(f"curl --output-dir={CFG.parent} -o config.json {q}", RUN, explorer=True))
         self.assertIsNone(bash(f"curl --output-dir qa-out/r/scratch -o x.json {q}", RUN, explorer=True))
 
+    def test_programs_that_rewrite_or_remove_their_operands_leave_the_marker_alone(self):  # found in audit
+        """gawk's in-place edit, sponge, an editor's script, tar --remove-files, a compressor, zip -m, rename and
+        git clean -x each change or remove the files they name; the guard read them as reads."""
+        for m in ("qa-out/.active", "qa-out/.active.progress"):
+            for cmd in (
+                f"awk -i inplace '{{sub(/9/, 1)}}1' {m}",
+                f"awk -iinplace 1 {m}",
+                f"awk --include=inplace 1 {m}",
+                f"sponge {m} < qa-out/r/scratch/m",
+                f"sponge -a {m} < qa-out/r/scratch/m",
+                f"patch {m} qa-out/r/scratch/p",
+                f"ed -s {m} < qa-out/r/scratch/e",
+                f"vim -es -c '%d|wq' {m}",
+                f"ex -sc wq {m}",
+                f"tar -cf qa-out/r/scratch/a.tar --remove-files {m}",
+                f"tar --remove-files -cf /tmp/a.tar -C qa-out {m[7:]}",
+                f"gzip {m}",
+                f"xz -9 {m}",
+                f"bzip2 {m}",
+                f"zstd --rm {m}",
+                f"gunzip {m}.gz",
+                f"zip -m /tmp/a.zip {m}",
+                f"rename .active .x {m}",
+                "git clean -fX qa-out",
+            ):
+                with self.subTest(cmd=cmd):
+                    self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
+                    self.assertIsNone(bash(cmd, RUN), cmd)  # the main session may
+        for cmd in ("git clean -fdx", "git -C . clean -ffdx", "git stash --all"):  # qa-out/ and .playwright/ go too
+            self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
+            self.assertIsNone(bash(cmd, RUN), cmd)
+        for cmd in (  # reads, and these programs on other files, stay allowed
+            "awk '{print $1}' qa-out/.active",
+            "awk -i inplace 1 qa-out/r/scratch/x.txt",
+            "gzip -c qa-out/.active > qa-out/r/scratch/m.gz",
+            "gzip -k qa-out/.active",
+            "zstd qa-out/.active -o /tmp/m.zst",
+            "zstd -l qa-out/r/scratch/a.zst",
+            "zip /tmp/a.zip qa-out/.active",
+            "tar -cf /tmp/a.tar qa-out/.active",
+            "tar --remove-files -cf /tmp/a.tar qa-out/r/scratch",
+            "git clean -fd",
+            "git clean -nx",
+            "git clean -fdx src",
+            "git stash",
+            "sponge qa-out/r/scratch/x < /tmp/m",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
+        for cmd in (f"sponge {DB} < /tmp/m", f"gzip {DB}", f"zip -m /tmp/a.zip {DB}", f"vim -es -c wq {DB}"):
+            for explorer in (False, True):
+                self.assertIsNotNone(bash(cmd, PROJ, explorer), cmd)
+        self.assertIsNone(bash(f"gzip -c {DB} > /tmp/backup.gz", PROJ))  # a backup of it is a read
+        self.assertIn("allowedHosts", bash(f"sponge {CFG} < qa-out/r/scratch/c", RUN, explorer=True) or "")
+
     def test_xargs_gives_a_file_changer_paths_the_guard_never_reads(self):  # found in audit: the marker forged
         for cmd in (
             "echo qa-out/.active | xargs -I{} cp qa-out/r/.data/run-x.json {}",
