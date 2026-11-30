@@ -55,6 +55,14 @@ It reads the body from stdin and prints what is wrong with it; the verdict, clea
 - **A 5xx on bad input:** a value the form or the server should refuse (past a limit, empty, the wrong type) must give a 4xx with a message. A 500 for it is a bug (boundary / invalid-format / empty-null), whatever the page shows.
 - A 4xx whose body says so (`{"error": "…"}`) is the right answer; only its leaks count.
 
+## Cases from one script (`MAY CHANGE: nothing`)
+```
+qa-mem run-cases '<out>' --slug <slug> --steps '{"TC-<n>": [["click", "getByRole(\"tab\", { name: \"Archived\" })"], {"check": "getByRole(\"row\")", "read": "count", "expect": "3"}]}'
+```
+- A step is playwright-cli's words; a check reads `text`, `value`, `visible` or `count` until `expect` matches (`timeout` at most 8 s): no `sleep`. Rules: the explorer's step 5.
+- In the JSON a locator's `'` is `\"`; a `'` in page text is `'\''`.
+- A failed step: `grep` `<out>/scratch/TC-<n>-fail.yml`, fix that case and run it alone.
+
 ## Case, record, finish
 The run file is the tool's: record into it as you go, one call each, run at once.
 ```

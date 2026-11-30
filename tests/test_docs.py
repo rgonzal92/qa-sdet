@@ -571,7 +571,7 @@ class Docs(unittest.TestCase):
                 cmds.append(line) if line.startswith(("playwright-cli", "qa-mem")) else cmds.__setitem__(
                     -1, cmds[-1] + "\n" + line
                 )
-        self.assertEqual(len(cmds), 10, cmds)
+        self.assertEqual(len(cmds), 11, cmds)
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
             proj = Path(os.path.realpath(d)) / "my project"

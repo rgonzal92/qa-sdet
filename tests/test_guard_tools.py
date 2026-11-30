@@ -889,7 +889,7 @@ class RunCases(Case):
 
     def test_only_the_markers_run_folder_and_slug(self):
         script = {"TC-1": [["reload"]]}
-        self.assertIn("--slug form", self.said(script, slug="other")[0] or "")
+        self.assertIn("your own run file only", self.said(script, slug="other")[0] or "")  # never the marker's slug
         self.assertIn("--slug form", self.said(script, out=self.cwd / "qa-out/other")[0] or "")
         self.assertIsNone(self.said(script, explorer=False, slug="other")[0])  # the main session's own call
 
