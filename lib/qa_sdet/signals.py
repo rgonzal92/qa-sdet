@@ -59,6 +59,7 @@ SUSPECT_200_SHOWN = 3  # calls triage names for a response-body check: each one 
 SWEEP_CALLS, SWEEP_SECONDS, SWEEP_CALL_SECONDS = 30, 60, 15
 FAILED_COUNTS = ("failed", "failedCount", "failureCount", "failures", "errorCount")
 GQL_NAME = re.compile(r"[A-Za-z_]\w{0,59}", re.ASCII)  # a GraphQL operation name: it goes into a signal's key
+GQL_ANSWER = {"data", "errors", "extensions"}  # the keys of one GraphQL answer
 RPC_PATH = re.compile(r"graphql|/gql\b|rpc", re.I)
 TELEMETRY_PATH = re.compile(r"/v1/(?:traces|metrics|logs)$")  # an OpenTelemetry export: the page reporting on itself
 API_PATH = re.compile(r"/api(?:/|$)|graphql|/gql\b|rpc|\.json$|/v\d+/", re.I)  # where a 200 HTML page is wrong
@@ -142,41 +143,51 @@ def body_verdict(text, path="", status=200, write=False):
     `data.<field>.errors` beside nothing else: a record with an `errors` column is data) and, on an API-looking path, an
     HTML page (a login redirect, a proxy page). write: the call changes data, so a batch result with failed items is a
     partial failure (in a read, `failed: 3` is a count the page shows). A 4xx or 5xx that says so in JSON is the right
-    answer, so only its leaks count."""
-    text = str(text or "")[:200_000]
+    answer, so only its leaks count. A batched GraphQL call's list of answers is read answer by answer."""
+    text = str(text or "")[:200_000].removeprefix("\ufeff")  # a UTF-8 BOM: the browser's JSON reader skips it too
     out = []
     if 200 <= status < 300:
         try:
             v = json.loads(text)
         except (ValueError, RecursionError):
             v = None
-        if isinstance(v, dict):
-            for k in ("errors", "error"):
-                if v.get(k):
-                    out.append(f"error body: {k}" + (f": {m}" if (m := _err_text(v[k])) else ""))
-                    break
-            else:
-                flag = next((k for k in ("success", "ok") if v.get(k) is False), None)
-                if flag or str(v.get("status")).lower() in ("error", "fail", "failed", "failure"):
-                    m = _err_text(
-                        next((v[k] for k in ("message", "detail", "error_description", "reason") if v.get(k)), "")
-                    )
-                    out.append(
-                        f"error body: {flag + ' false' if flag else 'status ' + str(v['status']).lower()}"
-                        + (f": {m}" if m else "")
-                    )
-            data = v["data"] if isinstance(v.get("data"), dict) else {}
-            fields = [(f"data.{k}.", f) for k, f in list(data.items())[:20] if isinstance(f, dict)]
-            for where, f in fields:
-                alone = not any(x for k, x in f.items() if k not in ("errors", "__typename"))
-                key = "userErrors" if f.get("userErrors") else "errors" if f.get("errors") and alone else None
-                if key:
-                    out.append(f"error body: {where}{key}" + (f": {m}" if (m := _err_text(f[key])) else ""))
-            if write:
-                out += [x for x in (_partial_failure(o, where) for where, o in [("", v), *fields]) if x]
-        elif re.match(r"\s*<(?:!doctype html|html)\b", text, re.I) and API_PATH.search(path):
+        # a batched GraphQL call (Apollo's BatchHttpLink) answers with a list of GraphQL answers, one per operation
+        batch = isinstance(v, list) and all(isinstance(x, dict) and x and x.keys() <= GQL_ANSWER for x in v)
+        for answer in v[:10] if batch else [v]:
+            out += [x for x in _envelope(answer, write) if x not in out]
+        if re.match(r"\s*<(?:!doctype html|html)\b", text, re.I) and API_PATH.search(path):
             out.append("HTML on an API endpoint")
     out += [f"leak: {label}" for label, rx in LEAKS if rx.search(text)]
+    return out
+
+
+def _envelope(v, write):
+    """body_verdict's labels of one JSON answer: its error envelope, a GraphQL mutation's own failure and, in a write,
+    a partial failure ([] for anything but an object)."""
+    out = []
+    if not isinstance(v, dict):
+        return []
+    for k in ("errors", "error"):
+        if v.get(k):
+            out.append(f"error body: {k}" + (f": {m}" if (m := _err_text(v[k])) else ""))
+            break
+    else:
+        flag = next((k for k in ("success", "ok") if v.get(k) is False), None)
+        if flag or str(v.get("status")).lower() in ("error", "fail", "failed", "failure"):
+            m = _err_text(next((v[k] for k in ("message", "detail", "error_description", "reason") if v.get(k)), ""))
+            out.append(
+                f"error body: {flag + ' false' if flag else 'status ' + str(v['status']).lower()}"
+                + (f": {m}" if m else "")
+            )
+    data = v["data"] if isinstance(v.get("data"), dict) else {}
+    fields = [(f"data.{k}.", f) for k, f in list(data.items())[:20] if isinstance(f, dict)]
+    for where, f in fields:
+        alone = not any(x for k, x in f.items() if k not in ("errors", "__typename"))
+        key = "userErrors" if f.get("userErrors") else "errors" if f.get("errors") and alone else None
+        if key:
+            out.append(f"error body: {where}{key}" + (f": {m}" if (m := _err_text(f[key])) else ""))
+    if write:
+        out += [x for x in (_partial_failure(o, where) for where, o in [("", v), *fields]) if x]
     return out
 
 

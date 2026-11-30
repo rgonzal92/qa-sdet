@@ -318,13 +318,14 @@ def _untested_and_signals(runs, triaged):
     third = sum(n for _, (_, n) in triaged)
     if unexplained or third:
         blocks.append("## Signals no bug explains" + (f" ({len(unexplained)})" if unexplained else ""))
+        cut = signals.SIGNALS_SHOWN  # a severe one past the cut is listed too: What to do sends the reader here for it
+        shown = unexplained[:cut] + [x for x in unexplained[cut:] if signals.signal_severity(x[1]) == "severe"]
         lines = [
-            f"- {md.one_line(route)}: {md.one_line(key)}" + (f" (×{n})" if n > 1 else "")
-            for route, key, n in unexplained[: signals.SIGNALS_SHOWN]
+            f"- {md.one_line(route)}: {md.one_line(key)}" + (f" (×{n})" if n > 1 else "") for route, key, n in shown
         ]
-        if len(unexplained) > signals.SIGNALS_SHOWN:
+        if len(unexplained) > len(shown):
             lines.append(
-                f"- +{len(unexplained) - signals.SIGNALS_SHOWN} more: see `requests-*.log` and `console-*.log` in `.data/`"
+                f"- +{len(unexplained) - len(shown)} more: see `requests-*.log` and `console-*.log` in `.data/`"
             )
         blocks += ["\n".join(lines)] if lines else []
         if third:  # a CDN or map-tile failure can still break the page: counted, folded, never mixed with the app's

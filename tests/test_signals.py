@@ -282,6 +282,27 @@ class Signals(Rendering):
         ):
             self.assertEqual(v(fine), [], fine)
 
+    def test_body_verdict_reads_each_answer_of_a_batched_graphql_call(self):
+        v = signals.body_verdict  # Apollo's BatchHttpLink: one POST, a list of operations, a list of answers
+        self.assertEqual(
+            v('[{"data": {"zones": []}}, {"data": null, "errors": [{"message": "Forbidden"}]}]', "/graphql"),
+            ["error body: errors: Forbidden"],
+        )
+        failed = '[{"data": {"saveNote": {"note": null, "userErrors": [{"message": "Too long"}]}}}]'
+        self.assertEqual(v(failed, "/graphql"), ["error body: data.saveNote.userErrors: Too long"])
+        for fine in (
+            '[{"data": {"zones": []}}, {"data": {"notes": []}}]',
+            '[{"id": 1, "error": "row 3: bad date"}]',  # a REST list of records with an error column is data
+            '[{"data": {"a": 1}}, 2]',
+        ):
+            self.assertEqual(v(fine, "/graphql"), [], fine)
+
+    def test_body_verdict_reads_a_body_that_starts_with_a_byte_order_mark(self):
+        v = signals.body_verdict  # playwright-cli prints the body as the server sent it, a UTF-8 BOM in front included
+        self.assertEqual(v('\ufeff{"errors": [{"message": "Forbidden"}]}'), ["error body: errors: Forbidden"])
+        self.assertEqual(v("\ufeff<!DOCTYPE html><html>", "/api/zones"), ["HTML on an API endpoint"])
+        self.assertEqual(v('\ufeff{"data": {"zones": []}}'), [])
+
     def test_a_partial_failure_counts_only_on_a_write(self):
         v = signals.body_verdict
         bulk = '{"data": {"bulkUpdate": {"updated": 2, "failed": 1, "results": [{"ok": true}, {"ok": false, "reason": "Locked"}]}}}'
@@ -658,6 +679,20 @@ class Signals(Rendering):
         self.assertIn("- /form: POST /form → 500\n", r.split("## Signals no bug explains (3)")[1])  # named there, once
         self.assertNotIn("signal", txt)  # the comment stays clean
         self.assertIn("\n\n✅ PASS · ", r)  # signals never change a verdict
+
+    def test_a_severe_signal_past_the_shown_ones_is_still_listed(self):  # the warning sends the reader there
+        log = "".join(
+            f"{i}. [GET] http://localhost:8765/api/avatars/{i}.png => [404] Not Found\n" for i in range(1, 21)
+        )
+        d, check, _ = self.pass_draft(
+            log + "21. [POST] http://localhost:8765/api/zones => [500] Internal Server Error\n"
+        )
+        self.assertIn("1 severe browser signal on its pages no bug explains", check)
+        sec = (d / "REPORT.md").read_text().split("## Signals no bug explains (21)")[1].split("\n## ")[0]
+        self.assertIn("- /form: POST /api/zones → 500\n", sec)
+        self.assertIn("- /form: GET /api/avatars/15.png → 404\n", sec)
+        self.assertNotIn("avatars/16.png", sec)
+        self.assertIn("- +5 more: see", sec)
 
     def test_a_pass_draft_has_no_signal_warning_when_the_run_names_the_call_or_the_user_ignored_it(self):
         _, check, _ = self.pass_draft(
