@@ -563,6 +563,55 @@ class Hooks(Base):
         case(1, cmd="record")
         self.assertEqual([r.get("f") for r in self.progress()], ["run"])
 
+    def cases_recorded(self, mode="ticket"):
+        """A run on /form whose one given case the explorer just recorded: the progress file has its cases-done mark."""
+        from support import PLAN
+
+        d = self.rundir("2026-11-30-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:1]})
+        (d / ".data/brief-form.md").write_text("route: /form\n")
+        self.default_run(run_dir=str(d), slug="form", mode=mode)
+        (d / ".data/run-form.json").write_text(json.dumps({"run_id": "r", "cases": [{"id": "TC-1", "status": "PASS"}]}))
+        self.assertEqual(self.pw(f"qa-mem case '{d}' --slug form TC-1 PASS --note x"), "")
+        self.assertEqual([r.get("f") for r in self.progress()], ["run"])
+        return d
+
+    def test_a_ticket_run_hears_once_that_its_extras_budget_is_spent_after_10_calls(self):
+        """Half of a measured ticket run went to the time after its cases: about 10 calls of boundary values and
+        re-checks are worth it, then it closes. A nudge, never a deny, once."""
+        d = self.cases_recorded()
+        seen = [self.pw(f"playwright-cli -s=qa click e{n}") for n in range(1, 13)]  # new clicks: no spin, no stuck
+        self.assertEqual(seen[:9], [""] * 9)
+        self.assertEqual(seen[9], f"qa-sdet: extras budget spent: run qa-mem finish '{d}' --slug form")
+        self.assertEqual(seen[10:], ["", ""])  # once
+        nudges = [e for e in self._read_plugin_log() if e.get("kind") == "extras"]
+        self.assertEqual(len(nudges), 1)
+        self.assertEqual((nudges[0]["type"], nudges[0]["agent"], nudges[0]["slug"]), ("nudge", "qa-explorer", "form"))
+
+    def test_a_ticket_run_hears_it_two_minutes_after_its_cases_by_the_progress_times(self):
+        import time
+
+        d = self.cases_recorded()
+        self.assertEqual(self.pw("playwright-cli -s=qa click e1"), "")
+        lines = self.progress()
+        lines[0]["ts"] = round(time.time() - 121, 3)  # the cases were done 121 s ago
+        (self.proj / "qa-out/.active.progress").write_text("".join(json.dumps(r) + "\n" for r in lines))
+        self.assertIn(f"run qa-mem finish '{d}' --slug form", self.pw("playwright-cli -s=qa click e2"))
+        self.assertEqual(self.pw("playwright-cli -s=qa click e3"), "")
+
+    def test_an_explore_or_locators_run_has_no_extras_budget(self):
+        for mode in ("explore", "locators"):
+            self.cases_recorded(mode)
+            self.assertEqual([self.pw(f"playwright-cli -s=qa click e{n}") for n in range(1, 13)], [""] * 12, mode)
+            (self.proj / "qa-out/.active.progress").unlink()
+
+    def test_qa_mem_finish_is_never_told_to_run_qa_mem_finish(self):
+        d = self.cases_recorded()
+        self.assertEqual([self.pw(f"playwright-cli -s=qa click e{n}") for n in range(1, 10)], [""] * 9)
+        self.assertEqual(self.pw(f"qa-mem finish '{d}' --slug form"), "")  # the 10th call is the one it asks for
+        self.assertEqual(self.pw(f"qa-mem record '{d}' --slug form '{{\"summary\": \"s\"}}'"), "")  # judged after it
+        self.assertEqual(self.pw(f"qa-mem finish '{d}' --slug form --close"), "")
+        self.assertFalse([e for e in self._read_plugin_log() if e.get("kind") == "extras"])
+
     def test_an_empty_search_is_not_a_failed_tool_call(self):
         """grep exits 1 when it finds nothing: an answer, not a failure worth a plugin-log line."""
         (self.proj / "qa-out").mkdir(exist_ok=True)

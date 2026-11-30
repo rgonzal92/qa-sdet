@@ -7,7 +7,8 @@ A failed Bash call fires only PostToolUseFailure.
   that looks like a NOT A BUG or an already fixed bug in memory says so (a read-only lookup; it never blocks the write).
 - An explorer's Bash and Write calls are counted in qa-out/.active.progress: one whose same playwright-cli command failed
   3 times since its last real progress hears to change approach, and 8 browser calls in a row without progress (a spin)
-  get one nudge. Each line has the time the call ended: with the guard's request line it is the run's trace.
+  get one nudge. Each line has the time the call ended: with the guard's request line it is the run's trace. In ticket
+  mode, 10 calls or 2 minutes after every given case has a status get one nudge to run `qa-mem finish`.
 Feedback is best effort: any problem here means no feedback, never a failed tool call."""
 
 import contextlib
@@ -25,6 +26,8 @@ CODE_MAP = re.compile(r"code-map-(frontend|backend|tests)(-\d+)?\.json")
 STUCK_AFTER = 3
 SPIN_AFTER = 8  # playwright-cli calls in a row with no progress
 NOVELTY_WINDOW = 12  # a call repeated within this many playwright-cli calls is no progress
+# ticket mode: the calls, or seconds, after every given case has a status before the explorer hears to run qa-mem finish
+EXTRAS_CALLS, EXTRAS_S = 10, 120
 AGENTS = ("qa-explorer",)
 # calls that only look: they are never progress by themselves
 OBSERVE = {"snapshot", "find", "eval", "requests", "console", "screenshot", "tab-list", "network", "pdf"}
@@ -357,8 +360,42 @@ def cases_done(data, m, recs=()):
     return bool(given) and set(given) <= said
 
 
+def extras_note(path, m, recs, who, given):
+    """Ticket mode, once: the given cases have a status (cases_done's mark) and the calls since then reached
+    EXTRAS_CALLS, or EXTRAS_S seconds by their progress times, with no `qa-mem finish` among them. A nudge, never a deny:
+    the time after the cases was half a measured ticket run."""
+    if m.get("mode") != "ticket" or not (m.get("run_dir") and m.get("slug")) or "extras" in given:
+        return None
+    at = next((i for i, r in enumerate(recs) if r.get("f") == "run"), None)
+    after = [r for r in recs[at + 1 :] if r.get("t") in ("pw", "w", "o")] if at is not None else []
+    if not after or any("qa-mem:finish" in str(r.get("v") or "").split() for r in after):
+        return None
+    try:
+        secs = float(after[-1]["ts"]) - float(recs[at]["ts"])
+    except (KeyError, TypeError, ValueError):
+        secs = 0.0
+    if len(after) < EXTRAS_CALLS and secs < EXTRAS_S:
+        return None
+    append_progress(path.with_name(".active.progress"), m.get("expires"), {"t": "n", "n": "extras"})
+    _log_event(
+        path.parent,
+        "nudge",
+        {
+            "agent": who,
+            "kind": "extras",
+            "detail": f"{len(after)} calls, {round(secs)} s after the given cases",
+            "count": len(after),
+            "run": os.path.basename(str(m["run_dir"])),
+            "slug": m["slug"],
+        },
+    )
+    out = str(m["run_dir"]).replace("'", "'\\''")
+    return f"qa-sdet: extras budget spent: run qa-mem finish '{out}' --slug {m['slug']}"
+
+
 def run_feedback(data, who):
-    """Count this call in the run's progress file, then: the same failing call repeated, or a spin."""
+    """Count this call in the run's progress file, then: the same failing call repeated, or a spin; a word that sent it
+    to the slow check; a ticket run's extras budget spent."""
     sys.path.insert(0, HERE)
     import guard_bash
     import guard_paths
@@ -441,6 +478,7 @@ def run_feedback(data, who):
             "nudge",
             {"agent": who, "kind": "slow_call", "detail": word, "run": run_name, "slug": m.get("slug")},
         )
+    notes.append(extras_note(path, m, recs + [rec], who, given))
     return " ".join(x for x in notes if x) or None
 
 
