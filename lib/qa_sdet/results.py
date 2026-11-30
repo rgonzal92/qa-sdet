@@ -231,6 +231,9 @@ def run_bugs(runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = N
         route = core.norm_route(r.get("target")) if str(r.get("target") or "").startswith(("/", "http", "#")) else ""
         for b in entries(r, "bugs"):
             b = {**b, "id": bug_id(b), "route": core.norm_route(b.get("route")) or route, "target": route}
+            # the run that saw it; a bug carried from an earlier attempt keeps that attempt's
+            if not b.get("run_id") and isinstance(r.get("run_id"), str):
+                b["run_id"] = r["run_id"]
             key = b["id"] or (b["route"], core.norm(b.get("title")))
             first = seen.get(key)
             if first is None:

@@ -51,7 +51,8 @@ def _reviews(run_dir, warnings):
 
 
 def _db_bug_states():
-    """{hash: (status, jira_key)} from the memory DB, opened read-only; {} without one (the report renders without it)."""
+    """{hash: (status, jira_key, the run ids that sighted it)} from the memory DB, opened read-only; {} without one (the
+    report renders without it)."""
     import sqlite3
 
     p = core.db_path()
@@ -60,7 +61,13 @@ def _db_bug_states():
     try:
         con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
         try:
-            return {r[0]: (r[1], r[2]) for r in con.execute("SELECT hash, status, jira_key FROM bugs")}
+            seen: dict[str, set[str]] = {}
+            for h, rid in con.execute("SELECT hash, run_id FROM sightings"):
+                seen.setdefault(h, set()).add(rid)
+            return {
+                r[0]: (r[1], r[2], frozenset(seen.get(r[0], ())))
+                for r in con.execute("SELECT hash, status, jira_key FROM bugs")
+            }
         finally:
             con.close()
     except sqlite3.Error:
@@ -119,9 +126,10 @@ class Report:
 def _todo(rep: Report, open_qs):
     """What to do, in order: each bug, each open question, test data left in the app, severe signals, then the Jira comments to post."""
     todo = [
-        report_blocks.bug_todo(b, rep.folder.run_dir, rep.folder.states)
+        todo
         for b in sorted(rep.folder.bugs, key=lambda b: results.first_word(b.get("classification")) != "confirmed")
-    ]
+        if (todo := report_blocks.bug_todo(b, rep.folder.run_dir, rep.folder.states))
+    ]  # a draft filed from this folder and seen by no other run needs nothing more
     todo += [f"Answer: {report_blocks.question_text(q)}" for q in open_qs]
     todo += [
         f"Answer the question {md.one_line(c['id'])} raised: see Results."

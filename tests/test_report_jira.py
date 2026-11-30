@@ -361,6 +361,30 @@ class JiraBundles(Rendering):
         report.write_report(d)
         self.assertNotIn("link create", (d / "REPORT.md").read_text())
 
+    def test_a_draft_filed_from_this_report_asks_for_no_comment_until_a_later_run_sees_it_again(self):
+        """Found in an audit: after the filing block's `qa-mem bug-status <hash> FILED PROJ-77`, the next `qa-mem
+        report` (qa-ticket re-renders it on every call) told the user to add the same draft to PROJ-77 as a comment."""
+        run = {**RUN_FORM, "bugs": [{**RUN_FORM["bugs"][0], "symptom": "131 saved"}]}
+        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", run)])
+        (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")
+        self.assertEqual(cli("ingest", str(d / ".data/run-form.json"))[0], 0)
+        h = core.bug_hash("/form", "131 saved")
+        self.assertEqual(cli("bug-status", h, "FILED", "PROJ-77")[0], 0)
+        report.write_report(d)
+        r = (d / "REPORT.md").read_text()
+        self.assertNotIn("Comment on PROJ-77", r)
+        self.assertNotIn("--key PROJ-77", r)
+        self.assertNotIn("workitem create --project", r)  # filed: no second filing either
+        self.assertIn("- filed in Jira as PROJ-77 (FILED)", r)
+        self.assertIn("Bug: Speed accepts 131 (HIGH), PROJ-77", (d / "jira-comment.txt").read_text())
+        again = {**run, "run_id": "ticket-form-2", "build": "1.43"}  # a later run sees it again
+        (d / ".data/run-form.json").write_text(json.dumps(again))
+        self.assertEqual(cli("ingest", str(d / ".data/run-form.json"))[0], 0)
+        report.write_report(d)
+        r = (d / "REPORT.md").read_text()
+        self.assertIn("1. Comment on PROJ-77 (already in Jira, FILED)", r)
+        self.assertIn("--key PROJ-77 --body-file", r)
+
     def test_dup_check_saves_the_search_hits_for_the_report(self):
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", RUN1)])
         hits = json.dumps([{"key": "PROJ-77", "fields": {"summary": "Name too long saved"}}])

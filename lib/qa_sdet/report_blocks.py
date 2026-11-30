@@ -34,7 +34,7 @@ class Folder:
     cases: list[JsonObj]  # the merged cases, without the passes kept from an earlier build
     bugs: list[JsonObj]  # the bugs of its run files
     cfg: JsonObj  # the qa-sdet config
-    states: dict[str, Any]  # each bug's state in memory
+    states: dict[str, Any]  # each bug's state in memory: (status, Jira key, the run ids that sighted it)
     dups: dict[str, Any]  # the saved Jira duplicate hits, by bug id
     audit: dict[str, Any]  # the audit of each bug's draft and spec
     reviews: dict[str, Any]  # the reviewer's word on each bug
@@ -265,9 +265,18 @@ def jira_of(b, states):
     """(status, Jira key) of the memory bug this one is (filed before, now seen again), else (None, None)."""
     h = results.stored_hash(b)
     return next(
-        ((st, k) for full, (st, k) in states.items() if k and full.startswith(h) and ops.KEY_RE.fullmatch(k)),
+        ((st, k) for full, (st, k, *_) in states.items() if k and full.startswith(h) and ops.KEY_RE.fullmatch(k)),
         (None, None),
     )
+
+
+def filed_here(b, states):
+    """Whether the Jira key memory links this bug to was filed from this sighting: no run but the one that found it
+    ever saw it (the report rendered again after `qa-mem bug-status <hash> FILED <KEY>`). Filed before and seen again by
+    another run, it gets a comment on that key."""
+    h, own = results.stored_hash(b), str(b.get("run_id") or "")
+    runs = next((v[2] for full, v in states.items() if v[1] and full.startswith(h) and len(v) > 2), None)
+    return bool(own and runs is not None and not runs - {own})
 
 
 def bug_label(b):
@@ -290,11 +299,14 @@ def severity(b):
 
 
 def bug_todo(b, run_dir, states):
-    """The What to do line of one bug: comment on the Jira key memory links it to, file a CONFIRMED draft, or check it."""
+    """The What to do line of one bug: comment on the Jira key memory links it to, file a CONFIRMED draft, or check it;
+    "" for a draft filed from this sighting (filed_here)."""
     cls = results.first_word(b.get("classification"))
     sev = severity(b) + ("" if cls in ("confirmed", "") else f", {' '.join(str(b['classification']).split()).upper()}")
     what = f"{bug_name(b, run_dir)} ({md.one_line(sev)})"
     status, known = jira_of(b, states)
+    if known and filed_here(b, states):
+        return ""
     if known:
         return f"Comment on {known} (already in Jira, {md.one_line(status)}): {what}"
     draft = Path(run_dir) / "bugs" / f"{b.get('id')}.md"
@@ -309,6 +321,8 @@ def _filing(b, owners, run_abs, cfg, states):
     if not bid or results.first_word(b.get("classification")) != "confirmed" or not draft.is_file():
         return []
     status, known = jira_of(b, states)
+    if known and filed_here(b, states):  # this draft is the issue: nothing to add to it
+        return [f"- filed in Jira as {known} ({md.one_line(status)})"]
     if known:  # filed before: the news goes on that issue, not on a duplicate
         say = f"already in Jira as {known} ({md.one_line(status)}): add this draft there as a comment"
         cmds = [f"acli jira workitem comment create --key {known} --body-file {shlex.quote(str(draft))}"]
