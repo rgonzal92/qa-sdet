@@ -136,6 +136,32 @@ class Retrieval(MemBase):
             ],
         )
 
+    def test_a_page_with_many_code_map_rows_does_not_outrank_the_page_the_facts_name(self):
+        """Found live: a ticket's candidate routes were pages whose code map repeats one of its common words in many
+        rows (groups, banners); the page it was about, known from facts, came after them. A word of the ticket counts
+        once for a page, however many of its rows hold it."""
+        for route in ("/groups", "/signals/:id"):
+            self.con.execute("INSERT INTO pages(route, name, build) VALUES(?,?,?)", (route, route.strip("/"), "1.0"))
+        for i in range(9):  # nine rows, one word of the ticket
+            self.con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                ("/groups", "locator", f"Group row {i}", "getByTestId('g')", "g.tsx", "web", "ui", "2026-11-01", ""),
+            )
+        self.con.commit()
+        tell = lambda text: ingest.ingest(
+            self.con,
+            {
+                **run("1.0"),
+                "target": "/signals/7",
+                "pages": [{"route": "/signals/7", "facts": [{"kind": "rule", "text": text}]}],
+            },
+        )
+        tell("The pattern label shows the group of the signal")
+        tell("A signal in a Mixed group shows the Mixed pattern label")
+        ctx = memory.ticket_context(self.con, "Pattern label for a signal in a Mixed group")
+        self.assertEqual([c["route"] for c in ctx["candidate_routes"]], ["/signals/:id", "/groups"])
+        self.assertEqual(ctx["candidate_routes"][1]["why"], "code map")
+
     def test_rules_outrank_newer_notes_and_a_focus_comes_first(self):
         ingest.ingest(self.con, run(facts=[{"kind": "rule", "text": "date filter uses UTC"}]), "2026-01-01T00:00:00Z")
         ingest.ingest(

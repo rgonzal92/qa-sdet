@@ -163,9 +163,14 @@ def ticket_context(con, text, n=8):
     for b in bug_rows:
         add(b["page"], 2, "bugs")
     stems = {t.rstrip("s") for t in terms}
+    # found live: a page whose code map repeats one common word of the ticket in many rows outranked the page the
+    # ticket was about: a word counts once for a page, however many of its rows hold it
+    held: dict[str, set[str]] = {}
     for row in con.execute("SELECT page, label, coalesce(value, '') AS value FROM codemap WHERE page != '*'"):
-        if {w.rstrip("s") for w in core.norm(row["label"] + " " + row["value"]).split()} & stems:
-            add(row["page"], 1, "code map")
+        if hit := {w.rstrip("s") for w in core.norm(row["label"] + " " + row["value"]).split()} & stems:
+            held.setdefault(row["page"], set()).update(hit)
+    for page, its_words in held.items():
+        add(page, len(its_words), "code map")
     ranked = sorted(score, key=lambda r: (-score[r], r))[:n]
     impacted = {}  # what the top candidates reach: sibling writers, readers, shared components (one hop)
     for r in ranked[:3]:
