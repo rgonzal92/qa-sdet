@@ -365,6 +365,9 @@ class R4Explorer(Case):
             "env -iu X rm qa-out/.active",  # found in audit: -iu took X for the program
             "env -iC qa-out rm .active",  # and -iC ran it in qa-out
             "env -iCqa-out rm .active",
+            "cd qa-out/r && rm ../.active",  # found in audit: the marker the call started under, after a cd
+            "env -C qa-out/r rm ../.active",
+            "rm /proc/$$/cwd/qa-out/.active",  # the shell's own folder, as /proc/self/cwd
         ):
             self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the skill's main session runs setup and teardown

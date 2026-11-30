@@ -112,11 +112,11 @@ def expand(path):
     return os.path.expandvars(os.path.expanduser(path))
 
 
-PWD_RE = re.compile(r"\$(?:PWD\b|\{PWD\})|^~\+(?=/|$)|^/proc/(?:self|thread-self)/cwd(?=/|$)")
+PWD_RE = re.compile(r"\$(?:PWD\b|\{PWD\})|^~\+(?=/|$)|^/proc/(?:self|thread-self|\$\$|\$\{?BASHPID\}?)/cwd(?=/|$)")
 
 
 def at(p, cwd):
-    """p with the shell's own words for the folder it runs in ($PWD, ${PWD}, ~+, /proc/self/cwd) spelled out as cwd:
+    """p with the shell's own words for the folder it runs in ($PWD, ${PWD}, ~+, /proc/self/cwd, /proc/$$/cwd) as cwd:
     the hook's process has its own values for them (Claude Code's folder), not the ones after the call's cd."""
     return PWD_RE.sub(lambda _: cwd, p)
 
