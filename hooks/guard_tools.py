@@ -184,21 +184,30 @@ def pw_takes_value(a):
     return a in PW_VALUE_OPTS or (_PW_CLUSTER_RE.fullmatch(a) is not None and a[-1] != "g")
 
 
+_PW_OPTION_RE = re.compile(r"--.|-[A-Za-z]")  # minimist: an option word; `-/x`, `-1` and `-` are arguments
+
+
+def pw_dash_arg(a):
+    """A word minimist reads as an argument though it starts with `-` (`-/../x`, `-1`), even after a value option:
+    `upload -/../<path>` uploads <path>, `video-start --size -/../<path>` writes it."""
+    return re.match(r"-[^-A-Za-z]", a) is not None
+
+
 def pw_args(rest):
     """playwright-cli's positional words (the verb first), as it parses them."""
     out, skip, flag, end = [], False, False, False
     for a in rest:
         if end:
             out.append(a)
-        elif skip:
-            skip = False
         elif a == "--":
             end = True
-        elif a.startswith("-"):
+        elif skip and not pw_dash_arg(a):
+            skip = False
+        elif _PW_OPTION_RE.match(a):
             skip, flag = pw_takes_value(a), "=" not in a
         else:
             out += [] if flag and a in ("true", "false") else [a]  # the CLI reads `--raw true` as the option's value
-            flag = False
+            skip = flag = False
     return (
         out[1:] if out and guard_shell.prog_name(out[0]) == "playwright-cli" else out
     )  # npx --package @playwright/cli playwright-cli

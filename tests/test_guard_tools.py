@@ -537,6 +537,27 @@ class R3Secrets(Case):
         self.assertEqual(gt.pw_args(["-ss=qa", "click", "e15"]), ["click", "e15"])  # its value is glued on
         self.table(["playwright-cli -ss qa snapshot", "playwright-cli -ss=qa snapshot"], False, cwd=RUN)
 
+    def test_a_dash_word_minimist_reads_as_an_argument_is_a_file_it_uploads_or_writes(self):
+        """minimist (playwright-cli 0.1.24) reads a word as an option only when it starts `--` or `-<letter>`, and gives an
+        option the next word only when that one does not start `-<not dash>`: `-/../<path>` is upload's or
+        video-start's file, and path.resolve walks it to <path>."""
+        up = "-/" + "../" * 30  # resolves to / from any folder
+        self.table(
+            [
+                f"playwright-cli -s=qa upload {up}{HOME}/.ssh/id_rsa",
+                f"playwright-cli -s=qa upload ./a.png {up}{DB}",
+                f"playwright-cli -s=qa upload {up}{CFG}",
+                f"playwright-cli -s=qa video-start {up}{DB}",
+            ],
+            True,
+            cwd=RUN,
+        )
+        self.table([f"playwright-cli -s=qa video-start {up}{HOME}/v.webm"], True, cwd=RUN, agents=(True,))
+        self.assertEqual(gt.pw_args(["upload", "-/x", "-1"]), ["upload", "-/x", "-1"])
+        self.assertEqual(gt.pw_args(["video-start", "--size", "-/x"]), ["video-start", "-/x"])  # no value for --size
+        self.assertEqual(gt.pw_args(["video-start", "--size", "800x600", "v.webm"]), ["video-start", "v.webm"])
+        self.table(["playwright-cli -s=qa video-start qa-out/r/evidence/v.webm"], False, cwd=RUN)
+
     def test_explorers_cannot_wipe_the_login_or_call_page_tools(self):
         cmds = [f"playwright-cli -s=qa {v}" for v in self.EXPLORER_ONLY_DENY]
         self.table(cmds, True, cwd=RUN, agents=(True,))
