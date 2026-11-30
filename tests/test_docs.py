@@ -547,6 +547,8 @@ class Docs(unittest.TestCase):
         for want in ("HTMLTextAreaElement", "HTMLSelectElement", "el.tagName", "checkValidity()", "requestSubmit()"):
             self.assertIn(want, recipe)  # the native setter of each tag; a form the browser blocks is never submitted
         self.assertNotIn("setTimeout(r, 300)", recipe)  # a bounded wait for the answer, not a fixed 300 ms
+        for region in ("[role=status]", "[role=alert]", "[aria-live]"):  # found live: an app with toasts in a live
+            self.assertIn(region, recipe)  # region and no role=status: every value read "undefined (unchanged…)"
         self.assertLess(recipe.index("checkValidity()"), recipe.index("requestSubmit()"))
         harvester = tips.split("## Map the page's states and links")[1].split("```")[1]
         self.assertNotIn("u.search", harvester)  # one path is one page: ?page=2 and ?sort=x are not new pages

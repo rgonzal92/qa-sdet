@@ -17,7 +17,8 @@ Many values in one eval; repeat a suspicious one with real `fill` / `click` befo
 playwright-cli -s=qa --raw eval "(async () => { const el = document.querySelector('[name=speed]'), out = {};
   const proto = {INPUT: HTMLInputElement, TEXTAREA: HTMLTextAreaElement, SELECT: HTMLSelectElement}[el.tagName].prototype;
   const set = Object.getOwnPropertyDescriptor(proto, 'value').set;  // the native setter of this tag: React inputs too
-  const status = () => document.querySelector('[role=status]')?.textContent;
+  const live = '[role=status], [role=alert], [aria-live]';  // where a page announces a result: a toast, an error
+  const status = () => [...document.querySelectorAll(live)].filter(e => !e.parentElement?.closest(live)).map(e => e.textContent.trim()).filter(Boolean).join(' | ');
   for (const v of ['129', '131']) { const before = status(); set.call(el, v); el.dispatchEvent(new Event('input', {bubbles: true}));
     if (!el.form.checkValidity()) { const bad = el.form.querySelector(':invalid'); out[v] = 'blocked by the browser: ' + bad.name + ' ' + bad.validationMessage; continue; }  // never submitted
     el.form.requestSubmit();
