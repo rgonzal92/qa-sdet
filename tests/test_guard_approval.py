@@ -559,6 +559,46 @@ class R8ApproveAndLog(Case):
             self.assertEqual(decision(cmd, **ex), "deny", cmd)
         self.assertIsNone(decision("grep -n ~/.local/share/qa-sdet/profiles README.md"))  # no glob: a pattern
 
+    def test_an_explorers_grep_over_the_saved_snapshots_glob_is_approved(self):
+        """agents/qa-explorer.md has the explorer `grep` the `.playwright-cli/page-*.yml` the last command saved: that
+        glob, as the files grep reads in the folder the call runs in, is approved for the explorer (every glob the shell
+        expands was left to Claude Code's slow check). Only that shape: any other glob, or that one as the pattern, a
+        pattern file or a folder grep walks, still is not."""
+        ex = {"agent_type": "qa-sdet:qa-explorer"}
+        proj, other = project(), project()
+        for base in (proj, other):
+            (base / ".playwright-cli").mkdir()
+            for n in (1, 2):
+                (base / f".playwright-cli/page-{n}.yml").write_text('- button "Save" [ref=e5]\n')
+        (proj / ".env").write_text("")
+        try:
+            for cmd in (
+                "grep -n Save .playwright-cli/page-*.yml",
+                "grep -c 'button \"Save\"' .playwright-cli/page-*.yml | tail -1",
+                f"grep -n -i -e save {proj}/.playwright-cli/page-*.yml",
+                "playwright-cli -s=qa click e5; grep -n -A 2 Saved ./.playwright-cli/page-*.yml qa-out/x",
+            ):
+                self.assertEqual(decision(cmd, cwd=proj, **ex), "allow", cmd)
+                self.assertIsNone(decision(cmd, cwd=proj), cmd)  # the main session: Claude Code decides, as before
+            for cmd in (
+                "grep -n Save .playwright-cli/*",
+                "grep -n Save .playwright-cli/*.yml",
+                "grep -n Save .playwright-cli/page-?.yml",
+                "grep -n Save .playwright-cli/page-*.yml .e*",
+                f"grep -n Save {other}/.playwright-cli/page-*.yml",  # another folder's snapshots
+                "grep .playwright-cli/page-*.yml qa-out/x",  # the pattern: its first file is the pattern, the rest files
+                "grep -e .playwright-cli/page-*.yml qa-out/x",
+                "grep -f qa-out/p .playwright-cli/page-*.yml",
+                "grep -rn Save .playwright-cli/page-*.yml",
+                "head -5 .playwright-cli/page-*.yml",
+            ):
+                self.assertNotEqual(decision(cmd, cwd=proj, **ex), "allow", cmd)
+            (proj / ".playwright-cli/page-3.yml").symlink_to(proj / ".env")  # a match that leads out of the folder
+            self.assertNotEqual(decision("grep -n Save .playwright-cli/page-*.yml", cwd=proj, **ex), "allow")
+        finally:
+            shutil.rmtree(proj)
+            shutil.rmtree(other)
+
     def test_the_first_word_that_blocks_approval_is_named(self):
         """PostToolUse tells the explorer which word sent a call to the slow check, and the run's trace counts them."""
         ctx_of = lambda cmd: (c := gb.Ctx(str(RUN), True, cmd), gb.check(cmd, str(RUN), c))[0]

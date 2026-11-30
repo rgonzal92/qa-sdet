@@ -430,10 +430,32 @@ def _read_only(name, rest, cwd, bases):
     )
 
 
-def _filter_ok(name, rest, cwd, bases):
-    """head/tail/grep auto-approve only as stdin filters, or reading files under qa-out/ or .playwright-cli/."""
-    roots = _run_roots(cwd, bases)
-    if _expands(rest, cwd):
+SNAPSHOTS_GLOB = "page-*.yml"  # the snapshots playwright-cli saves, as agents/qa-explorer.md has the explorer grep them
+
+
+def _snapshots_glob(word, cwd):
+    """Whether a word is `.playwright-cli/page-*.yml` of the folder the call runs in (or the project's), and every file
+    the shell makes of it is a snapshot there, no link out of it."""
+    head, tail = os.path.split(word)
+    if tail != SNAPSHOTS_GLOB or not head or "$" in head or guard_paths.GLOB_RE.search(head):
+        return False
+    snaps = guard_paths.real(head, cwd)
+    found = glob.iglob(os.path.join(snaps, SNAPSHOTS_GLOB))
+    return snaps in _run_roots(cwd, set()) and all(os.path.realpath(f).startswith(snaps + os.sep) for f in found)
+
+
+def _filter_ok(name, rest, cwd, bases, explorer=False):
+    """head/tail/grep auto-approve only as stdin filters, or reading files under qa-out/ or .playwright-cli/; for the
+    explorer, grep also over the snapshots' glob (_snapshots_glob), as a file it reads, with no pattern file or walk."""
+    roots, snaps = _run_roots(cwd, bases), []
+    if name == "grep" and explorer:
+        has_pat, pos, pat_files, rec, _ = guard_files.grep_parse(rest)
+        snaps = [
+            f
+            for f in (pos if has_pat else pos[1:])
+            if not (pat_files or rec) and rest.count(f) == 1 and _snapshots_glob(f, cwd)
+        ]
+    if _expands([a for a in rest if a not in snaps], cwd):
         return False
     if name in ("head", "tail"):
         if any(
@@ -450,9 +472,12 @@ def _filter_ok(name, rest, cwd, bases):
         if not files and rec:
             return False  # `grep -r` / `-d recurse` with no path walks the whole cwd
     return all(
-        "$" not in f
-        and not guard_paths.GLOB_RE.search(f)
-        and any(guard_paths.real(f, cwd).startswith(b + os.sep) for b in roots)
+        f in snaps
+        or (
+            "$" not in f
+            and not guard_paths.GLOB_RE.search(f)
+            and any(guard_paths.real(f, cwd).startswith(b + os.sep) for b in roots)
+        )
         for f in files
     )
 
@@ -558,7 +583,7 @@ def approvable(
     return (
         cmd.name == "playwright-cli"
         or (cmd.name == "acli" and _acli_approvable(cmd.rest))
-        or (cmd.name in ("head", "tail", "grep") and _filter_ok(cmd.name, cmd.rest, cwd, bases))
+        or (cmd.name in ("head", "tail", "grep") and _filter_ok(cmd.name, cmd.rest, cwd, bases, explorer))
         or (
             cmd.name == "sleep"
             and len(cmd.rest) == 1
