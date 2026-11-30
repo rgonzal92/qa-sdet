@@ -181,31 +181,30 @@ _PW_CLUSTER_RE = re.compile(r"-[A-Za-z]+")  # short options with nothing glued o
 
 def pw_takes_value(a):
     """Whether playwright-cli gives option word `a` the next word as its value: a value option, or a cluster of letters
-    whose last letter is no flag (minimist: `-ss qa` is the session qa; of the letters only `g` is a flag)."""
-    return a in PW_VALUE_OPTS or (_PW_CLUSTER_RE.fullmatch(a) is not None and a[-1] != "g")
+    whose last letter is no flag (minimist: `-ss qa` is the session qa; of the letters only `g` is a flag). `-h` is
+    read as a flag too: given a word or not, it makes the CLI print help, so the words after it are checked as a call."""
+    return a in PW_VALUE_OPTS or (_PW_CLUSTER_RE.fullmatch(a) is not None and a[-1] not in "gh")
 
 
 _PW_OPTION_RE = re.compile(r"--.|-[A-Za-z]")  # minimist: an option word; `-/x`, `-1` and `-` are arguments
 
 
-def pw_dash_arg(a):
-    """A word minimist reads as an argument though it starts with `-` (`-/../x`, `-1`), even after a value option:
-    `upload -/../<path>` uploads <path>, `video-start --size -/../<path>` writes it."""
-    return re.match(r"-[^-A-Za-z]", a) is not None
+_PW_NOT_VALUE_RE = re.compile(r"--?[^-]")  # minimist gives no option a word that starts so: `--x`, `-x`, `-1`
 
 
 def pw_args(rest):
     """playwright-cli's positional words (the verb first), as it parses them."""
-    out, skip, flag, end = [], False, False, False
+    out, skip, flag, end, short = [], False, False, False, False
     for a in rest:
         if end:
             out.append(a)
         elif a == "--":
             end = True
-        elif skip and not pw_dash_arg(a):
-            skip = False
+        elif skip and not _PW_NOT_VALUE_RE.match(a) and (a or not short):
+            skip = flag = False  # `--session --raw x`: --raw is an option, no value; `-1`, `-/x`: arguments; `-s ''`
         elif _PW_OPTION_RE.match(a):
-            skip, flag = pw_takes_value(a), "=" not in a
+            skip, short = pw_takes_value(a), _PW_CLUSTER_RE.fullmatch(a) is not None  # a cluster takes no ''
+            flag = short or (a.startswith("--") and "=" not in a and not a.startswith("--no-"))  # reads true/false
         else:
             out += [] if flag and a in ("true", "false") else [a]  # the CLI reads `--raw true` as the option's value
             skip = flag = False

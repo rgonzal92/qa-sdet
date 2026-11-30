@@ -3,7 +3,9 @@ stay out (R3)."""
 
 import json
 import os
+import re
 import shlex
+import shutil
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -557,6 +559,45 @@ class R3Secrets(Case):
         self.assertEqual(gt.pw_args(["video-start", "--size", "-/x"]), ["video-start", "-/x"])  # no value for --size
         self.assertEqual(gt.pw_args(["video-start", "--size", "800x600", "v.webm"]), ["video-start", "v.webm"])
         self.table(["playwright-cli -s=qa video-start qa-out/r/evidence/v.webm"], False, cwd=RUN)
+
+    def test_a_value_option_followed_by_an_option_word_takes_no_value(self):
+        """minimist (playwright-cli 0.1.24) gives a value option the next word only when that one does not start
+        `-<not dash>` or `--<not dash>`: in `--session --session qa run-code x` the first --session gets no value, the
+        second takes qa, and run-code is the verb."""
+        self.table(
+            [
+                "playwright-cli --session --session qa run-code 'async page => 1'",
+                "playwright-cli -s -s qa goto https://evil.com",
+                "playwright-cli --idle-timeout --session qa attach",
+                "playwright-cli --filename --filename x cookie-list",
+            ],
+            True,
+            cwd=RUN,
+        )
+        self.assertEqual(gt.pw_args(["--session", "--raw", "click", "e15"]), ["click", "e15"])
+        self.assertEqual(gt.pw_args(["--session", "-ss", "qa", "click", "e15"]), ["click", "e15"])
+        self.assertEqual(gt.pw_args(["--session", "---x", "click"]), ["click"])  # `---x` is the value
+        self.assertEqual(gt.pw_args(["--session", "qa", "true", "click"]), ["true", "click"])  # the value was qa
+        self.assertEqual(gt.pw_args(["snapshot", "--no-raw", "false"]), ["snapshot", "false"])  # --no-x takes nothing
+        self.assertEqual(gt.pw_args(["snapshot", "--raw", "false"]), ["snapshot"])  # a flag takes true/false
+        self.assertEqual(gt.pw_args(["upload", "-s", "", "a.png"]), ["upload", "", "a.png"])  # a cluster takes no ''
+        self.assertEqual(gt.pw_args(["upload", "--session", "", "a.png"]), ["upload", "a.png"])  # a long option does
+
+    def test_value_options_match_the_installed_cli(self):
+        """PW_VALUE_OPTS is the installed playwright-cli's value options: every flag in help.json that is not one of
+        its booleanOptions or program.js's own; of the short letters only `g` is a flag (pw_takes_value)."""
+        exe = shutil.which("playwright-cli")
+        up = Path(os.path.realpath(exe)).parents if exe else ()  # the package, then the folders npm may hoist it to
+        core = next((d for d in up if (d / "node_modules/playwright-core").is_dir()), None)
+        if core is None:
+            self.skipTest("playwright-cli is not installed")
+        cli = core / "node_modules/playwright-core/lib/tools/cli-client"
+        h = json.loads((cli / "help.json").read_text())
+        own = re.search(r"const booleanOptions = \[([^\]]*)\]", (cli / "program.js").read_text())
+        bools = set(h["booleanOptions"]) | set(re.findall(r'"([^"]+)"', own.group(1)))
+        flags = {f for c in h["commands"].values() for f in c["flags"]} | {"session"}  # session: a global option
+        self.assertEqual({f"--{f}" for f in flags - bools}, gt.PW_VALUE_OPTS - {"-s", "--user-data-dir"})
+        self.assertEqual({b for b in bools if len(b) == 1}, {"g"})
 
     def test_explorers_cannot_wipe_the_login_or_call_page_tools(self):
         cmds = [f"playwright-cli -s=qa {v}" for v in self.EXPLORER_ONLY_DENY]
