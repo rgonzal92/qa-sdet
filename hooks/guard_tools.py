@@ -519,6 +519,19 @@ def check_api_probe(args, ctx):
 
 
 _HTTP_SHORT_VAL = {o[1] for o in HTTP_VALUE_OPTS if len(o) == 2 and o[0] == "-"}
+HTTP_SHORT_VALUES = {  # the short options that take a value, as `curl --help all` and `wget --help` list them
+    "curl": set("AbcCdDeEFhHKmoPQrtTuUwxXyYz"),  # -O and -a take none: `-O host` fetches host, `-Ox p` is a proxy
+    "wget": set("aABeiIDloOPQRtTUwX"),  # -c, -r, -m, -b, -d, -H, -E, -F take none
+}
+
+
+def _valued(a, short_val):
+    """Does the word after a take a value: a long option that has one, or a short cluster that ends in one (-so)?"""
+    if a.startswith("--"):
+        return a in HTTP_VALUE_OPTS
+    if not re.fullmatch(r"-[A-Za-z]+", a):
+        return False
+    return next((k for k, c in enumerate(a[1:], 1) if c in short_val), None) == len(a) - 1
 
 
 def explorer_net(name, rest, raw):
@@ -532,6 +545,7 @@ def explorer_net(name, rest, raw):
         )
     opts = HTTP_REROUTE_OPTS | (WGET_FILE_OPTS if name in ("wget", "aria2c") else set())
     bad_short = {o[1] for o in opts if len(o) == 2 and o[0] == "-"}  # glued/bundled short flags: -x, -sx, -sK, -qi
+    short_val = HTTP_SHORT_VALUES.get(name, _HTTP_SHORT_VAL)
     reroute = PROXY_ENV_RE.search(raw) is not None
     for a in takewhile(lambda x: x != "--", rest):
         if a.startswith("--"):
@@ -543,7 +557,7 @@ def explorer_net(name, rest, raw):
                 if c in bad_short:
                     reroute = True
                     break
-                if c in _HTTP_SHORT_VAL:
+                if c in short_val:
                     break  # rest of cluster is a value (e.g. -dx is --data x, not -x proxy)
     if reroute:
         return f"{name} with a proxy, a resolve override or an option file can send the request elsewhere; call the URL directly"
@@ -558,7 +572,7 @@ def explorer_net(name, rest, raw):
             urls.append(a.split("=", 1)[1])
         elif (
             (end or not a.startswith("-"))
-            and not (not end and k and rest[k - 1] in HTTP_VALUE_OPTS)
+            and not (not end and k and _valued(rest[k - 1], short_val))
             and not URL_RE.search(a)
             and (name in ALL_URLS or HOSTISH_RE.fullmatch(a))  # curl reads `intranet`, `0xa9fea9fe` as hosts
         ):

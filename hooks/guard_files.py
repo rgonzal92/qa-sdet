@@ -374,8 +374,9 @@ def http_writes(rest, cwds):
         for w in {a, a.split("=", 1)[-1], *(a[k:] for k in range(2, len(a)) if re.match(r"-[^-]", a))}
         if w
     ]
-    names = {os.path.basename(re.split(r"[?#]", w)[0]) for w in words if "/" in w} - {""}
+    names = {os.path.basename(re.split(r"[?#]", w)[0]) for w in words} - {""}  # every name: -o x under --output-dir
     dirs = set(cwds) | {p for w in words for c in cwds if os.path.isdir(p := guard_paths.real(w, c))}
+    dirs |= {guard_paths.real(d, c) for d in guard_shell.opt_values(rest, "--output-dir") for c in cwds}
     return words + [os.path.join(d, n) for d in dirs for n in names]
 
 
