@@ -147,6 +147,31 @@ class R8ApproveAndLog(Case):
         self.assertIn("removes what memory holds", got["permissionDecisionReason"])
         self.assertEqual(decision("qa-mem forget findings; " + EVIL), "deny")
 
+    def test_a_modifier_key_does_not_hide_the_control_a_click_is_on(self):
+        """playwright-cli reads `--modifiers Shift` as an option and its value (0.1.24 help: click <target> [button],
+        --modifiers repeatable): the target is the word after it, so `Shift` is no control the guard may read instead."""
+        snaps = RUN / ".playwright-cli"
+        snaps.mkdir(exist_ok=True)
+        (snaps / "page-2026-11-30T10-00-00-000Z.yml").write_text(
+            '- button "Delete" [ref=e15]\n- button "Save" [ref=e16]\n'
+        )
+        try:
+            for cmd in (
+                "playwright-cli -s=qa click --modifiers Shift e15",
+                "playwright-cli -s=qa --modifiers Shift click e15",
+                "playwright-cli -s=qa dblclick --modifiers Control --modifiers Shift '#deleteButton'",
+            ):
+                self.assertEqual(decision(cmd), "ask", cmd)
+                self.assertEqual(decision(cmd, agent_type=EX), "ask", cmd)
+            locators = project(mode="locators")
+            self.assertEqual(
+                decision("playwright-cli -s=qa click --modifiers Shift '#deleteButton'", locators, agent_type=EX),
+                "deny",
+            )
+            self.assertEqual(decision("playwright-cli -s=qa click --modifiers Shift e16"), "allow")
+        finally:
+            shutil.rmtree(snaps)
+
     def test_a_press_of_the_mouse_button_asks_the_user(self):
         """Found live: an explorer clicked by screen coordinates (`mousemove`, `mousedown`, `mouseup`). The guard can't
         name what is under the pointer, so the Delete or Remove rule never saw that click. Moving the pointer, letting

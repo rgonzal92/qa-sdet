@@ -119,6 +119,17 @@ class R5DataFolder(Case):
         with mock.patch.dict(os.environ, QA_TEST_DIR=str(self.share)):
             self.table(['rm -rf "$QA_TEST_DIR/qa-sdet"'], True)
 
+    def test_a_video_path_after_a_flag_is_still_the_video(self):
+        """playwright-cli 0.1.24 reads `--cursor` as a flag (its booleanOptions): the word after it is video-start's
+        filename, the file it writes."""
+        self.table(
+            [f"playwright-cli -s=qa video-start --cursor {DB}", f"playwright-cli -s=qa --cursor video-start {DB}"], True
+        )
+        self.table(["playwright-cli -s=qa video-start --cursor src/v.webm"], True, cwd=RUN, agents=(True,))
+        self.table(
+            ["playwright-cli -s=qa video-start --cursor qa-out/r/evidence/v.webm"], False, cwd=RUN, agents=(True,)
+        )
+
     def test_write_tools(self):
         for agent in ("", EX):
             self.assertIsNotNone(tool("Write", agent, file_path=f"{D}/x.db", content="x"), agent)

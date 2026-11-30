@@ -10,9 +10,12 @@ import guard_shell
 PW_VALUE_OPTS = set(
     "-s --session --browser --config --device --profile --idle-timeout --filename --depth --domain --path "
     "--host --port --isolated-context --user-data-dir --type --filter --data --size --fps "
-    "--status --body --content-type --header --remove-header --cursor --position --duration".split()
-)  # route's and
-# video-show-actions': else their values pass as the verb
+    "--status --body --content-type --header --remove-header --position --duration "
+    "--modifiers --regex --max-results --frame --params --expires --sameSite --description --style "
+    "--highlight-style --point-style --title-style --skills --cdp --endpoint --extension".split()
+)  # every option playwright-cli 0.1.24 gives the next word (minimist: all but help.json's booleanOptions and its own
+# all/g/help/json/raw/version), so else a value passes as the verb or the target (`click --modifiers Shift e15`).
+# `--cursor` is a boolean there: the word after it is no value (`video-start --cursor <file>`)
 NAV_VERBS, FAULT_VERBS = {"goto", "open", "tab-new"}, {"route", "network-state-set"}
 MANUAL_WRITES = {
     "bug-status",

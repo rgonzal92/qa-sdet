@@ -450,8 +450,9 @@ class R3Secrets(Case):
         self.table(["playwright-cli -s=qa --raw eval '() => `${document.cookie}`'"], True)
 
     def test_value_options_of_video_show_actions_do_not_hide_the_verb(self):
-        """`--cursor none` and the other values are options' values, not the verb: else `--duration 300 state-save` read as verb 300."""
-        for opt in ("--cursor none", "--position top-right", "--duration 300", "--cursor=none", "--duration=300"):
+        """`--position top-right` and the other values are options' values, not the verb: else `--duration 300 state-save`
+        read as verb 300. `--cursor` is a flag to playwright-cli 0.1.24 (booleanOptions): `--cursor none` runs `none`."""
+        for opt in ("--position top-right", "--duration 300", "--cursor=none", "--duration=300"):
             self.table([f"playwright-cli -s=qa {opt} state-save", f"playwright-cli -s=qa {opt} cookie-list"], True)
         self.table(
             [
@@ -461,7 +462,7 @@ class R3Secrets(Case):
         )
         self.assertEqual(
             gt.pw_args(["-s=qa", "--cursor", "none", "--position", "top", "--duration", "9", "video-show-actions"]),
-            ["video-show-actions"],
+            ["none", "video-show-actions"],
         )
 
     EXPLORER_ONLY_DENY = [
@@ -472,6 +473,22 @@ class R3Secrets(Case):
         "--raw webmcp-call lookup",
         "--session=qa cookie-delete sid",
     ]
+
+    def test_an_option_value_in_front_does_not_hide_the_verb(self):
+        """playwright-cli 0.1.24 (minimist) gives every option it doesn't know as a flag the next word: `--params '{}'
+        webmcp-call x` runs webmcp-call, `--skills claude install` runs install."""
+        self.table(
+            [
+                "playwright-cli -s=qa --params '{}' webmcp-call deleteRecord",
+                "playwright-cli -s=qa --frame main webmcp-call x",
+            ],
+            True,
+            cwd=RUN,
+            agents=(True,),
+        )
+        self.table(
+            ["playwright-cli --skills claude install", "playwright-cli -s=qa --skills agents install"], True, cwd=RUN
+        )
 
     def test_explorers_cannot_wipe_the_login_or_call_page_tools(self):
         cmds = [f"playwright-cli -s=qa {v}" for v in self.EXPLORER_ONLY_DENY]
