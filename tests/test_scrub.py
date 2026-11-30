@@ -209,6 +209,40 @@ class Redact(unittest.TestCase):
             scrub.redact_json({"sid": S, "x": {"sid": "SEG-1"}}), {"sid": S, "x": {"sid": "SEG-1"}}
         )  # site ids stay
 
+    def test_a_password_confirmation_is_as_secret_as_the_password(self):
+        # a sign-up or change-password form posts the password twice (Rails, Laravel: password_confirmation)
+        S = "Zk9sLmQ3cXR5UzRmVjJh"
+        keys = (
+            "password_confirmation",
+            "passwordConfirmation",
+            "password_confirm",
+            "passwordConfirm",
+            "password_repeat",
+        )
+        got = scrub.redact_json(dict.fromkeys(keys, S))
+        for k in keys:
+            self.assertEqual(got[k], "[REDACTED]", k)
+        self.assertEqual(
+            scrub.redact_json_text('{"password_confirmation":"%s"}' % S), '{"password_confirmation":"[REDACTED]"}'
+        )
+        self.assertEqual(scrub.redact_json({"password_hint": "first pet"}), {"password_hint": "first pet"})
+
+    def test_a_query_parameter_named_as_a_secret_key_is_masked(self):
+        # the name a JSON key is masked for (reset_token, authToken) is masked in a URL too
+        T = "9f8c7d6e5b4a3f2e1d0c"
+        for name in ("reset_token", "auth_token", "refresh_token", "resetToken", "client_secret", "password"):
+            line = f"[12] GET https://qa.example.com/reset?email=a&{name}={T} => [200] OK"
+            self.assertEqual(
+                scrub.redact(line), f"[12] GET https://qa.example.com/reset?email=a&{name}=[REDACTED] => [200] OK", name
+            )
+        for keep in (
+            "GET /x?key=password",
+            "GET /x?code=I5N&x=1",
+            "GET /x?tokenType=bearer",
+            "GET /r?reset_token=${t}",
+        ):
+            self.assertEqual(scrub.redact(keep), keep)
+
 
 class ScrubFiles(MemBase):
     """Drafts, repro specs, reports and run files under qa-out are scrubbed in place (`ingest-pending`)."""

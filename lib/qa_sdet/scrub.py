@@ -24,7 +24,8 @@ SECRET_HEADERS = (
 # Any name ending in one of these (PRIVATE_TOKEN, secret_key, bearerToken); not 'sid': site/segment IDs.
 SECRET_KEYS = (
     "[A-Za-z0-9_-]{0,40}?(?:password|passwd|pwd|secret|token|api[ _-]?key|private[ _-]?key|secret[ _-]?key|"  # noqa: S105 - a pattern of secret names, not a secret
-    "access[ _-]?key|account[ _-]?key|subscription[ _-]?key|session[ _-]?id)"
+    "access[ _-]?key|account[ _-]?key|subscription[ _-]?key|session[ _-]?id|"
+    "password[ _-]?(?:confirm(?:ation)?|repeat))"  # a form posts the password twice: password_confirmation
 )  # also 'API key', 'Session ID'
 SECRET_NAME_RE = re.compile(
     rf"(?i)^({SECRET_HEADERS}|{SECRET_KEYS}|jsessionid|phpsessid|asp\.net_sessionid|jwt|"
@@ -63,7 +64,8 @@ LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], 
     # not ?code=: usually an ordinary value (road/segment codes); an OAuth code is single-use and short-lived
     (
         re.compile(
-            r"(?i)([?&](?:access_token|id_token|token|sig|signature|api_key|apikey|"
+            # a name masked as a JSON key is masked as a parameter too (reset_token, authToken, client_secret)
+            rf"(?i)([?&](?:{SECRET_KEYS}|sig|signature|"
             r"x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential)=|"
             r"\b(?:access_token|id_token|api_key|apikey)=)"  # also outside a URL: `GET /x api_key=…`, `export API_KEY=…`
             r"(?!\[REDACTED|<|\$\{|\{|:\w)[^&\s\"'`#]+"
