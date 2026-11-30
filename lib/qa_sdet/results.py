@@ -497,6 +497,17 @@ def blocked_reasons(key, cases: list[JsonObj], testing: Testing, jira: bool = Fa
     ] + [ended(*x) for x in blocked_runs(mine + kept, testing.runs)]  # a kept pass does not hide its page's blocked run
 
 
+def drift_of(ticket: str | JsonObj, jira: bool = False) -> str:
+    """What the plan says changed in a ticket's requirements since its plan was made (its `drift`), on one line; ''
+    when nothing did. verdict() makes it a PASS WITH NOTES reason; `jira`: in the Jira comment's words, which name no
+    file."""
+    d = ticket.get("drift") if isinstance(ticket, dict) else None
+    if not d or isinstance(d, str):
+        return " ".join(d.split()) if d else ""
+    # drift that is not text (true, a list) still says the requirements changed, not which
+    return "the ticket changed in Jira after its test plan was made" if jira else "see `drift` in plan.json"
+
+
 def verdict(
     ticket: str | JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing | None = None
 ) -> tuple[Verdict, str]:
@@ -523,9 +534,7 @@ def verdict(
         return "BLOCKED", _some(blocked, 2)
     covered = {a for c in mine for a in case_acs(c)} | {a for c in prior_mine for a in case_acs(c)}
     qid = lambda q: re.match(r"\s*(Q\d+)\b", q["text"])
-    d = ticket.get("drift") if isinstance(ticket, dict) else None
-    # drift that is not text (true, a list) still says the requirements changed
-    drift = d if isinstance(d, str) else "see `drift` in plan.json" if d else ""
+    drift = drift_of(ticket)
     acs = ticket.get("acs") if isinstance(ticket, dict) else None
     no_id = sum(not (isinstance(a, dict) and ac_id(a)) for a in (acs if isinstance(acs, list) else []))
     plan_keys = {str(k).strip().upper() for k in testing.known}
@@ -544,7 +553,7 @@ def verdict(
     ]
     unnumbered = sum(not qid(q) for q in blocking)  # its text is in REPORT.md's What to do: counted here, not quoted
     notes = (
-        ([f"requirements changed: {' '.join(drift.split())}"] if drift.strip() else [])
+        ([f"requirements changed: {drift}"] if drift else [])
         + [f"{m.group(1)} open blocking question" for q in blocking if (m := qid(q))]
         + ([f"{unnumbered} open blocking question{'s' * (unnumbered != 1)}"] if unnumbered else [])
         + [f"{c['id']} open question" for c in mine if st(c) == "QUESTION"]

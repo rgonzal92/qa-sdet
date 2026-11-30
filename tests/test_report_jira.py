@@ -112,6 +112,41 @@ class JiraDraft(Rendering):
         self.assertIn("\n\nthe run on run-form.json ended BLOCKED\n\n", r)
         self.assertIn("\nReason: a run ended BLOCKED\n", (d / "jira-comment.txt").read_text())
 
+    def test_a_comment_says_the_requirements_changed_since_the_plan(self):
+        """Found in an audit: REPORT.md's PASS WITH NOTES said `requirements changed: …` and the comment, every AC
+        passed, said nothing of why. Any verdict's comment says it after the result, whole and naming no file: what
+        failed or blocked was tested against the earlier requirements too."""
+        drifted = lambda drift: {**PLAN1_ANSWERED, "tickets": [{**PLAN1["tickets"][0], "drift": drift}]}
+        plan = drifted("description changed in Jira\nsince 2026-11-20")
+        said = "Requirements changed: description changed in Jira since 2026-11-20\n"
+        failed = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}
+        blocked = {**RUN1, "status": "BLOCKED", "summary": "session expired"}
+        for run, head in (
+            (RUN1, "PASSED WITH NOTES on build 1.42 (2026-11-23)\n"),
+            (failed, "FAILED on build 1.42 (2026-11-23)\n"),
+            (blocked, "BLOCKED on build 1.42 (2026-11-23)\nReason: the run on /form ended BLOCKED: session expired\n"),
+        ):
+            with self.subTest(head):
+                d, r = self.render_run([("form", run)], plan=plan)
+                draft = (d / "jira-comment.txt").read_text()
+                self.assertTrue(draft.startswith(f"QA result: {head}{said}Release: Release-A-3.5.0, "), draft)
+                if run is RUN1:  # REPORT.md says it in the PASS WITH NOTES reason, in the same words
+                    self.assertIn("\n\nrequirements changed: description changed in Jira since 2026-11-20\n\n", r)
+        for odd in (True, ["AC-1 reworded"]):  # drift that is not text: REPORT.md points to plan.json, Jira can't
+            with self.subTest(odd):
+                d, r = self.render_run([("form", RUN1)], plan=drifted(odd))
+                self.assertIn("requirements changed: see `drift` in plan.json", r)
+                draft = (d / "jira-comment.txt").read_text()
+                self.assertIn(
+                    "\nRequirements changed: the ticket changed in Jira after its test plan was made\n", draft
+                )
+                self.assertNotIn("plan.json", draft)
+        for none in (False, "", " \n"):  # control: no drift, no line, and a plain pass
+            with self.subTest(none=none):
+                d, _ = self.render_run([("form", RUN1)], plan=drifted(none))
+                draft = (d / "jira-comment.txt").read_text()
+                self.assertTrue(draft.startswith("QA result: PASSED on build 1.42 (2026-11-23)\nRelease: "), draft)
+
     def test_build_check_uses_the_builds_of_the_tickets_own_runs(self):  # another ticket's build hid it
         plan = {
             **PLAN1,

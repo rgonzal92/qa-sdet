@@ -32,15 +32,17 @@ def _on_build(builds):
 
 
 def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
-    """A ticket's Jira comment, plain text: the result, build and date, and why when BLOCKED; the release and the fix
-    when known; each AC with the cases that tested it, by id and title; the ticket's bugs by title, filed or not; its
-    open blocking questions. A line with no result passed: an AC says its result under FAILED or BLOCKED, or when it is
-    no plain pass; a case when it did not pass, with what it saw. No draft ids, no paths, no placeholders, nothing
-    cut."""
+    """A ticket's Jira comment, plain text: the result, build and date, why when BLOCKED, and what changed in its
+    requirements since its plan was made; the release and the fix when known; each AC with the cases that tested it, by
+    id and title; the ticket's bugs by title, filed or not; its open blocking questions. A line with no result passed:
+    an AC says its result under FAILED or BLOCKED, or when it is no plain pass; a case when it did not pass, with what
+    it saw. No draft ids, no paths, no placeholders, nothing cut."""
     flat = lambda x: " ".join(core.as_text(x).split())
     head = [f"QA result: {VERDICT_WORD[i.v]} on {_on_build(i.builds)}" + (f" ({folder.date})" if folder.date else "")]
     # what blocks it may be no case's line below (a run that ended BLOCKED, an unreadable run file): said here in full
     head += ["Reason: " + "; ".join(i.blocked)] if i.blocked else []
+    # under any verdict: what failed or blocked was tested against the earlier requirements too
+    head += [f"Requirements changed: {drift}"] if (drift := results.drift_of(t, jira=True)) else []
     fix = t.get("fix_version")
     fix = (
         flat(fix) if isinstance(fix, (str, int, float)) and not isinstance(fix, bool) else ""
