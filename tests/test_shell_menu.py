@@ -50,6 +50,21 @@ class ShellMenu(CodeMapCase):
         )
         self.assertFalse(s["incremental"])
 
+    def test_a_test_fixture_copy_of_the_menu_binds_nothing(self):  # a stub config.json bound the shell route instead
+        stub = {"nav": [{"key": "reports", "children": [{"key": "daily", "module": {"id": "x", "url": "/m/stub"}}]}]}
+        ui = self.shell_repo()
+        fakes = ("cypress/fixtures/config.json", "e2e/fixtures/config.json", "src/__mocks__/config.json")
+        for rel in fakes:
+            (ui / rel).parent.mkdir(parents=True, exist_ok=True)
+            (ui / rel).write_text(json.dumps(stub, indent=1))
+        git(ui, "add", "-A")
+        git(ui, "commit", "-qm", "stubs")
+        self.scan(ui)
+        self.assertEqual(
+            codemap.module_bindings(self.con), {"/reports/daily": ("m1", "/m/daily"), "/home": ("m0", "/m/home")}
+        )
+        self.assertEqual([r for r in self.con.execute("SELECT src FROM codemap") if r[0] in fakes], [])
+
     def test_unchanged_shell_menu_keeps_the_next_scan_incremental(self):
         ui = self.shell_repo()
         self.scan(ui)

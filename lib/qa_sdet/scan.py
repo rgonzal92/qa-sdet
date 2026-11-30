@@ -256,9 +256,12 @@ def _tests_path(path):
 
 def _shell_menu(rel, text):
     """The app shell's menu config (a config.json with a nav of module urls and keys). Not credentials: no secret
-    words. Not an API spec that merely has module and key properties (openapi-config.json)."""
+    words. Not an API spec that merely has module and key properties (openapi-config.json). Not a test's stub of it
+    (cypress/fixtures/config.json, __mocks__/): its module urls would bind the shell routes instead."""
     return (
         rel.endswith("config.json")
+        and not _tests_path(rel)
+        and not NOISE_FILE_RE.search(f"/{rel}")
         and '"module"' in text
         and '"key"' in text
         and '"nav"' in text
