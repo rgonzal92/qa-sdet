@@ -17,6 +17,9 @@ Planted bugs (answer key, keep out of prompts):
 - `leaks-frame.html` (inside `leaks.html`): a raw ISO timestamp, an internal state name, 800% and an icon button with no
   name.
 
+No bug planted: `evidence.html` is the page the evidence image is checked on (it scrolls smoothly, a hidden element
+shares a class with a shown one, an element is empty).
+
 Correct on purpose (not bugs): `dashboard.html`'s failed Alarms panel says so and offers Retry; `notes.html`'s delete
 asks for the word `delete`; an edit refused by the server keeps its dialog and its reason; the shell (`/console/…`)
 keeps every module's frame mounted and shows one; a module opened outside the shell refuses to load.

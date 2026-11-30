@@ -304,6 +304,14 @@ class Evidence(Base):
         self.assertEqual(calls[1], ["playwright-cli", "-s=qa", "screenshot", f"--filename={self.png}"])
         self.assertEqual(ann.call_args[0][1:], ([(10, 20, 30, 40)], "TC-1 PASS: 130 saved"))
 
+    def test_the_page_is_scrolled_at_once_before_the_box_is_read(self):
+        """Found in an audit: on a page with CSS `scroll-behavior: smooth` the box was read while the page was still on
+        its way, so the red box and its label were drawn where the element had been, with exit 0."""
+        _, _, calls, _, _ = self.run_evidence("--selector", "#msg", "--label", "x", outputs=[done(0, out='"1,2,3,4"')])
+        self.assertIn("behavior: 'instant'", calls[0][-1])
+        _, _, calls, _, _ = self.run_evidence("--ref", "e5", "--label", "x", annotate=False)
+        self.assertIn("behavior: 'instant'", " ".join(calls[0]))
+
     def test_without_pillow_or_with_a_ref_the_browser_draws_the_box_and_always_hides_it(self):
         code, out, calls, _, _ = self.run_evidence(
             "--selector", "#msg", "--label", "x", outputs=[done(0, out="1,2,3,4")], annotate=False

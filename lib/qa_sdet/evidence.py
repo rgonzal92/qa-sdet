@@ -39,6 +39,9 @@ def evidence_png(path, must_exist=True):
 
 
 HIGHLIGHT_STYLE = "outline: 3px solid red"
+# 'instant': on a page with CSS `scroll-behavior: smooth` the element is still on its way when its box is read (found
+# in an audit: the red box drawn where the element had been, with exit 0)
+SCROLL = "el.scrollIntoView({block: 'center', behavior: 'instant'})"
 
 
 def evidence(path, label, selector=None, ref=None):
@@ -62,7 +65,7 @@ def evidence(path, label, selector=None, ref=None):
     if selector is not None:  # the selector reaches the page as a JSON string, never as code
         js = (
             f"(() => {{ const el = document.querySelector({json.dumps(selector)}); if (!el) return ''; "
-            "el.scrollIntoView({block: 'center'}); const r = el.getBoundingClientRect(); "
+            f"{SCROLL}; const r = el.getBoundingClientRect(); "
             "return [r.x, r.y, r.width, r.height].map(Math.round).join(','); })()"
         )
         r = pw("--raw", "eval", js)
@@ -79,7 +82,7 @@ def evidence(path, label, selector=None, ref=None):
             return 0
         target = selector  # no Pillow: take it again with the browser's own box
     else:
-        r = pw("eval", "el => el.scrollIntoView({block: 'center'})", ref)
+        r = pw("eval", f"el => {SCROLL}", ref)
         if r.returncode:
             return fail(f"no element {ref!r} (take a fresh `find`)", r)
         target = ref

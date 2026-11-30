@@ -2,6 +2,7 @@
 show, because it never runs the page's JavaScript. Opt-in (`make test-browser`): it needs playwright-cli and a system
 Chrome or Edge, and it must not run beside a real QA run (a machine has one `qa` browser session)."""
 
+import importlib.util
 import json
 import os
 import re
@@ -567,6 +568,43 @@ class ApiProbe(BrowserBase):
         code, out, err = cli("api-probe", "GET", self.api)
         self.assertEqual((code, out), (1, ""))
         self.assertIn("to another host", err)
+
+
+@unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow not installed: run with the system python3")
+class Evidence(BrowserBase):
+    """`qa-mem evidence` on a real page: where the red box lands in the image."""
+
+    RED = (224, 0, 0)
+
+    def shot(self, name, *args):
+        png = self.run_dir / "evidence" / f"{name}.png"
+        code, out, err = cli("evidence", str(png), *args, "--label", "Saved at 131; max is 130")
+        return code, (json.loads(out) if out.strip() else None), err, png
+
+    def block(self, img, color):
+        """The bounding box of a block of one flat colour in the image."""
+        hits = [
+            (x, y) for x in range(0, img.width, 2) for y in range(0, img.height, 2) if img.getpixel((x, y)) == color
+        ]
+        self.assertTrue(hits, f"nothing of colour {color} in the image")
+        return min(x for x, _ in hits), min(y for _, y in hits), max(x for x, _ in hits), max(y for _, y in hits)
+
+    def boxed(self, img, box):
+        """Whether a red band runs just outside the left and the right side of `box`."""
+        x0, y0, x1, y1 = box
+        row = (y0 + y1) // 2
+        return any(img.getpixel((x, row)) == self.RED for x in range(x0 - 6, x0)) and any(
+            img.getpixel((x, row)) == self.RED for x in range(x1 + 1, x1 + 7)
+        )
+
+    def test_the_box_lands_on_the_element_of_a_page_that_scrolls_smoothly(self):
+        from PIL import Image
+
+        self.open("/evidence.html")
+        code, out, err, png = self.shot("BUG-1", "--selector", "#late")
+        self.assertEqual((code, out["method"]), (0, "pillow"), err)
+        img = Image.open(png).convert("RGB")
+        self.assertTrue(self.boxed(img, self.block(img, (0, 0, 255))))
 
 
 class Recipes(BrowserBase):
