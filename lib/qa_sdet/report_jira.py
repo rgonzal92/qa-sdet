@@ -46,14 +46,14 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
     if flat(t.get("fixed_note")) and i.v in ("PASS", "PASS WITH NOTES"):
         head.append(f"Fixed: {flat(t.get('fixed_note'))}")
     groups, placed, every = ["\n".join(head)], {}, i.mine + i.prior
-    now_build = ", ".join(b for b in i.builds if core.norm_build(b) != core.UNKNOWN)
     title = lambda c: flat(c.get("title")) or "untitled check"
 
     def word(c):
         if c.get("prior"):
-            return f"passed on build {flat(c.get('build')) or core.UNKNOWN}, " + (
-                f"not re-run on {now_build}" if now_build else "not re-run here"
-            )
+            ran = flat(c.get("build")) or core.UNKNOWN
+            # with no case run here, i.builds holds every run's build, the one this pass ran on too
+            later = ", ".join(b for b in i.builds if core.norm_build(b) not in (core.UNKNOWN, core.norm_build(ran)))
+            return f"passed on build {ran}, " + (f"not re-run on {later}" if later else "not re-run here")
         return AC_WORD[c["status"]]
 
     said = lambda c: flat(c.get("actual")) or flat(c.get("notes"))

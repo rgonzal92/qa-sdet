@@ -254,6 +254,16 @@ class JiraDraft(Rendering):
         self.assertNotIn("no ticket's verdict counts it", r)
         self.assertIn("\n\nBug: Header misaligned (HIGH), not filed yet\n", (d / "jira-comment.txt").read_text())
 
+    def test_a_kept_pass_is_not_said_to_be_un_run_on_its_build(self):  # "passed on 1.42, not re-run on 1.42"
+        plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
+        run_form = {**RUN1, "build": "1.42", "cases": [{"id": "TC-1", "status": "PASS", "actual": "Saved"}]}
+        kept = {"id": "TC-2", "status": "PASS", "actual": "Error shown", "build": "1.42", "ran": "2026-11-22"}
+        run_list = {**RUN1, "target": "/list", "build": "1.43", "status": "BLOCKED", "cases": [kept]}  # sign-in lost
+        d, _ = self.render_run([("form", run_form), ("list", run_list)], plan=plan)
+        draft = (d / "jira-comment.txt").read_text()
+        self.assertIn("AC-1 Saves 0-130: passed on build 1.42, not re-run on 1.43.\n", draft)
+        self.assertNotIn("not re-run on 1.42", draft)
+
 
 class JiraBundles(Rendering):
     """A Jira comment for every verdict and the command to post it; filed bugs get a comment, not a new bug."""
