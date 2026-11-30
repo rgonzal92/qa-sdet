@@ -227,7 +227,8 @@ def merged_cases(
 def run_bugs(runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = None) -> list[JsonObj]:
     """Every bug of every run, once, with id (BUG-n from its draft) and route. Two different bugs under one BUG-n
     (two explorers numbered alike) are both kept and named in `warnings`. A re-sighting by hash with no draft of a bug
-    drafted here is that bug: its pages go in the drafted one's `seen_on` (ticket_bugs reads them)."""
+    drafted here, or of one an earlier run file re-sighted by that hash, is that bug: its pages go in the first one's
+    `seen_on` (ticket_bugs reads them)."""
     out, seen = [], {}
     for name, r in runs:
         route = core.norm_route(r.get("target")) if str(r.get("target") or "").startswith(("/", "http", "#")) else ""
@@ -255,6 +256,7 @@ def run_bugs(runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = N
         twin = next((d for h, d in drafted if h.startswith(given)), None) if given else None
         if twin is None:
             kept.append(b)
+            drafted += [(given, b)] if given else []  # a known bug another page re-sights too is this one
         else:
             twin.setdefault("seen_on", []).extend((b["route"], b["target"]))
             twin.setdefault("hash", stored_hash(twin))  # a case may call it by that hash (bug_refs)

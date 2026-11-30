@@ -905,6 +905,29 @@ class ReSightedDraft(Rendering):
         self.assertEqual(verdict(drafted), "FAIL")  # found around, then by the ticket's AC
         self.assertEqual(verdict({**drafted, "ticket": "S-1", "classification": "SUSPECTED"}), "FAIL")
 
+    def test_a_known_bug_two_pages_re_sight_is_listed_once(self):
+        """Two explorers re-sight one known bug by its hash (KNOWN BUG on one card, BUGS ON PAGES SHARING AN ENDPOINT
+        on the other), with no draft: one bug, as one drafted here is (README: Bugs, each bug once)."""
+        h = "61e2ff0fb387"
+        seen = lambda route, **kw: {"route": route, "title": "Speed accepts 131", "hash": h, "severity": "HIGH", **kw}
+        plan = {**PLAN1, "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
+        form = {**RUN1, "cases": [{"id": "TC-1", "status": "FAIL", "actual": "131 saved", "bug": h}]}
+        lst = {**RUN1, "target": "/list", "cases": [{"id": "TC-2", "status": "FAIL", "actual": "131 saved", "bug": h}]}
+        other = seen("/list", title="Older crash", hash="abc123def456")  # control: another known bug stays
+        d, r = self.render_run(
+            [("form", {**form, "bugs": [seen("/form")]}), ("list", {**lst, "bugs": [seen("/list"), other]})], plan=plan
+        )
+        self.assertEqual(r.count(f"### known bug {h} Speed accepts 131"), 1, r)
+        self.assertEqual(r.count(f"Check the bug: known bug {h}"), 1, r)
+        self.assertIn("### known bug abc123def456 Older crash", r)
+        self.assertIn(" · 2 bugs", r)
+        comment = (d / "jira-comment.txt").read_text()
+        self.assertEqual(comment.count("Bug: Speed accepts 131 (HIGH)"), 1, comment)
+        bugs = results.run_bugs(
+            [("form", {**form, "bugs": [seen("/form")]}), ("list", {**lst, "bugs": [seen("/list")]})]
+        )
+        self.assertEqual([(b["route"], b.get("seen_on")) for b in bugs], [("/form", ["/list", "/list"])])
+
 
 if __name__ == "__main__":
     unittest.main()
