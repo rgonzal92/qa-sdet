@@ -384,6 +384,23 @@ class Prune(Base):
         self.assertTrue(old_snap.exists())
         self.assertFalse((cli_dir / "after.yml").exists())
 
+    def test_a_sign_in_urls_query_stays_out_even_when_allowed_hosts_lists_the_sign_in_host(self):
+        """Found live: the config listed ssoHost in allowedHosts, so browser-open printed the sign-in URL whole."""
+        self.config(
+            app="x",
+            browser="chrome",
+            qaBaseUrl="https://qa.example.com",
+            allowedHosts=["qa.example.com", "example.com"],
+            ssoHost="login.example.com",
+        )
+        page = "- Page URL: https://LOGIN.example.com/authorize?client_id=abc123&state=st4te\n- https://qa.example.com/z?tab=2\n"
+        with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=page)]):
+            code, out, _ = cli("browser-open", "https://qa.example.com/")
+        self.assertEqual(code, 0)
+        self.assertNotIn("st4te", out)
+        self.assertIn("- Page URL: https://LOGIN.example.com/authorize?…\n", out)
+        self.assertIn("https://qa.example.com/z?tab=2", out)
+
     def test_a_sign_in_urls_query_stays_out_of_the_output_and_its_captures_go_once_signed_in(self):
         """Found live: `browser-open` printed the sign-in page's URL with its client id, state and nonce, and 33
         captures of that page stayed in .playwright-cli/ after the sign-in (prune keeps a capture for 7 days)."""

@@ -40,13 +40,14 @@ def browser_cmd(session, headed, url, browser, profile):
     return cmd + (["--headed"] if headed else []) + ([url] if url else [])
 
 
-def _own_queries(text, hosts):
-    """playwright-cli's output with the query and fragment dropped from every URL outside allowedHosts. Found live: the
-    sign-in page's URL was printed with its client id, state and nonce."""
+def _own_queries(text, hosts, sso=""):
+    """playwright-cli's output with the query and fragment dropped from every URL outside allowedHosts or on ssoHost.
+    Found live: the sign-in page's URL was printed with its client id, state and nonce (also with ssoHost allowed)."""
+    sso_hosts = {sso.strip().lower().rstrip(".")} if sso.strip() else set()
 
     def cut(m):
         url = m.group(0)
-        if core.url_allowed(url, hosts):
+        if core.url_allowed(url, hosts) and not core.url_allowed(url, sso_hosts):
             return url
         head = re.split(r"[?#]", url, maxsplit=1)[0]
         return head + ("?…" if head != url else "")
@@ -132,7 +133,8 @@ def browser_open(args):
         return 2
     code_ = r.returncode if r.returncode >= 0 else 128 - r.returncode  # killed by signal N: exit 128+N like a shell
     hosts = core.allowed_hosts(cfg)
-    r_out, r_err = _own_queries(r.stdout or "", hosts), _own_queries(r.stderr or "", hosts)
+    sso = core.as_text(cfg.get("ssoHost"))
+    r_out, r_err = _own_queries(r.stdout or "", hosts, sso), _own_queries(r.stderr or "", hosts, sso)
     text = f"{r_err}\n{r_out}"
     # the category is the first stderr line, as the explorer and the skills report it
     if "browser is already in use" in text.lower():
