@@ -45,10 +45,11 @@ def merged_requests(old, new):
 def _names_request(named, method, path):
     """Whether lower-cased text names a call by method and path: 'POST /api/zones' or 'POST http://host/api/zones'.
     A path alone (the run's own target, a passing note's 'GET /api/zones') explains no other call failing there.
-    A draft naming the record placeholder ('GET /api/zones/:id') names the call on a record ('/api/zones/42')."""
+    A draft naming the record placeholder ('GET /api/zones/:id') names the call on a record ('/api/zones/42'); one
+    naming a GraphQL operation ('POST /graphql#SaveNote') names no call body-check never named ('POST /graphql')."""
     paths = {path.lower(), core.mask_ids(path).lower() or path.lower()}
     return any(
-        re.search(rf"\b{re.escape(method.lower())}\s+(?:https?://[^/\s]+)?{re.escape(p)}(?![\w/.-])", named)
+        re.search(rf"\b{re.escape(method.lower())}\s+(?:https?://[^/\s]+)?{re.escape(p)}(?![\w/.#-])", named)
         for p in paths
     )
 
@@ -399,18 +400,27 @@ def _probes(data, slug):
             probes.append([str(p["method"]), scrub.redact(str(p["url"])), str(p["status"])])
         except (ValueError, KeyError, TypeError):
             continue
-    probe_failed = {url for _, url, status in probes if status == "FAILED"}  # the console names these too
+    # the console names these too, as the browser sent them
+    probe_failed = {_sent_url(url) for _, url, status in probes if status == "FAILED"}
     return [[m, _sent_url(url), status] for m, url, status in probes], probe_failed
+
+
+CONSOLE_SOURCE = re.compile(r"\s+@\s+\S*$")  # the end of a [LEVEL] message: " @ <source>:<line>"
 
 
 def _console_errors(data, slug, probe_failed, found):
     """Counts the console errors of the run in `found`; one that names a failed probe's URL is the explorer's own."""
+    more = False  # a [LEVEL] message's text runs over several lines, up to its " @ <source>:<line>" (React's warnings)
     for line in scrub.redact(results.read_text(data / f"console-{slug}.log")).splitlines():
+        level = re.match(r"\[(\w+)\]\s*", line)  # a page error (uncaught exception) has no [LEVEL]
+        if more and not level:
+            more = not CONSOLE_SOURCE.search(line)
+            continue
+        more = bool(level) and not CONSOLE_SOURCE.search(line)
         if not line.strip() or line[:1].isspace() or line.startswith(("###", "Total messages:", "Returning ")):
             continue  # blank, stack lines, headers
-        level = re.match(r"\[(\w+)\]\s*", line)  # a page error (uncaught exception) has no [LEVEL]
-        msg = re.sub(r"\s+@\s+\S*$", "", line[level.end() :] if level else line).strip()  # " @ <source>:1"
-        if any(url in msg for url in probe_failed):  # a probe the browser refused (CORS): its own error message
+        msg = CONSOLE_SOURCE.sub("", line[level.end() :] if level else line).strip()
+        if any(url in unquote(msg) for url in probe_failed):  # a probe the browser refused (CORS): its own error
             continue
         if msg and not msg.startswith("Failed to load resource:") and (not level or level.group(1).upper() == "ERROR"):
             leaks = "".join(

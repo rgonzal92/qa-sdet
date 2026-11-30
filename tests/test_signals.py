@@ -183,6 +183,42 @@ class Signals(Rendering):
             self.assertEqual(len(signals.triage_signals(d, "form", RUN1)["app"]), 1)
             self.assertEqual(signals.triage_signals(d, "form", {**RUN1, "notes": "Known: " + msg})["app"], [], msg)
 
+    def test_a_console_message_over_several_lines_is_one_signal(self):
+        """playwright-cli prints a message as `[LEVEL] <text> @ <source>:<line>`, its text's own newlines kept (React's
+        key warning): the lines up to its source are the same message, and a note on it explains all of it."""
+        msg = 'Warning: Each child in a list should have a unique "key" prop.'
+        console = (
+            f"[ERROR] {msg}\n\nCheck the render method of `ZoneList`. See https://reactjs.org/link/warning-keys.\n"
+            "    at li\n    at ZoneList (http://localhost:8765/src/ZoneList.jsx:12:5) @ http://localhost:8765/r.js:5:3\n"
+            "TypeError: rows is undefined\n    at eval (<anonymous>:1:35)\n"
+        )
+        d = self.triage_dir("", console=console)
+        keys = [k for k, _, _ in signals.triage_signals(d, "form", RUN1)["app"]]
+        self.assertEqual(keys, [f"console: {msg}", "console: TypeError: rows is undefined"])
+        keys = [k for k, _, _ in signals.triage_signals(d, "form", {**RUN1, "notes": f"Known: {msg}"})["app"]]
+        self.assertEqual(keys, ["console: TypeError: rows is undefined"])
+
+    def test_a_probes_cors_error_is_known_by_the_url_the_browser_sent(self):
+        """The console names a failed probe's URL as the browser sent it (host in lower case, %-escaped, no fragment)."""
+        sent = "https://api.qa.example/api/search?q=Z%C3%BCrich%20zone"
+        for given in (sent, "https://API.qa.example/api/search?q=Zürich zone", sent + "#top"):
+            d = self.triage_dir(
+                "",
+                console=f"[ERROR] Access to fetch at '{sent}' from origin 'https://qa.example' has been blocked by "
+                "CORS policy @ https://qa.example/form:0\n",
+            )
+            (d / ".data/probes-form.jsonl").write_text(
+                json.dumps({"method": "GET", "url": given, "status": "FAILED"}) + "\n"
+            )
+            self.assertEqual(signals.triage_signals(d, "form", RUN1, hosts=[])["app"], [], given)
+
+    def test_a_note_on_one_graphql_operation_explains_no_unnamed_call(self):
+        """A failed GraphQL call body-check never read is `POST /graphql`: a note on `#SaveNote` does not name it."""
+        d = self.triage_dir("1. [POST] http://localhost:8765/graphql => [FAILED] net::ERR_CONNECTION_RESET\n")
+        keys = lambda note: [k for k, _, _ in signals.triage_signals(d, "form", {**RUN1, "notes": note})["app"]]
+        self.assertEqual(keys("POST /graphql#SaveNote: known"), ["POST /graphql → FAILED net::ERR_CONNECTION_RESET"])
+        self.assertEqual(keys("POST /graphql fails when offline"), [])
+
     def test_a_write_to_the_users_own_profile_is_a_write_sent(self):
         """A profile call's body is never read, but a PUT on it changes data: WRITES SENT lists it. A sign-in is none."""
         d = self.triage_dir(
