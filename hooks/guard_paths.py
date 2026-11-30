@@ -8,7 +8,7 @@ import os
 import re
 import time
 from fnmatch import fnmatch
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): dataclasses stays out of the import path
@@ -174,9 +174,10 @@ def path_hits(word, cwd):
                 pat = os.path.normpath(full)
                 for r in profiles():
                     if ancestor(fixed, r):
-                        cands = [r, os.path.join(r, "main")]
-                        cands += islice((os.path.join(dp, fn) for dp, _, fs in os.walk(r) for fn in fs), 500)
-                        hits += [c for c in cands if fnmatch(c, pat)]
+                        # every file, not the first 500: Cookies sits deep in a profile of thousands (Default/Network)
+                        files = (os.path.join(dp, fn) for dp, _, fs in os.walk(r) for fn in fs)
+                        cands = chain([r, os.path.join(r, "main")], islice(files, 200_000))
+                        hits += islice((c for c in cands if fnmatch(c, pat)), 1)
     return hits
 
 

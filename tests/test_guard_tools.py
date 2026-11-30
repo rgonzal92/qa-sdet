@@ -613,6 +613,20 @@ class R3Secrets(Case):
         self.assertIsNone(tool("Read", file_path=str(DB)))
         self.assertIsNone(tool("Write", file_path=f"{PROJ}/notes.md", content="x"))
 
+    def test_recursive_glob_above_a_large_profile(self):
+        """A Chrome profile holds thousands of files, and Cookies sits deep in it (Default/Network/Cookies): a `**`
+        Glob rooted at ~ that matches it is refused however many files os.walk reaches first."""
+        xdg = HOME / "xdg-large"
+        main = xdg / "qa-sdet/profiles/main"
+        (main / "Default/Network").mkdir(parents=True, exist_ok=True)
+        for i in range(600):  # the files of main come before any of its folders in a top-down walk
+            (main / f"f{i}").touch()
+        (main / "Default/Network/Cookies").write_text("x")
+        with mock.patch.dict(os.environ, {"XDG_DATA_HOME": str(xdg)}):
+            for agent in ("", EX):
+                self.assertIsNotNone(tool("Glob", agent, pattern="**/Network/Cookies", path=str(HOME)), agent)
+                self.assertIsNone(tool("Glob", agent, pattern="**/*.md", path=str(ROOT)), agent)
+
     def test_search_path_is_read_as_claude_code_reads_it(self):
         """Claude Code resolves a Grep or Glob `path` lexically (`a/link/..` is `a`), the guard through the links: a
         `..` after a symlink to another depth (/bin -> usr/bin, pnpm's node_modules) names the profile to the tool only."""
