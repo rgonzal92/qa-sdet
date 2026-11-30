@@ -307,6 +307,12 @@ def cmd_dup_check(args: list[str]) -> int | None:
             [],
         )
     )
+    from . import results
+
+    plan = results.load_json(Path(args[0]) / ".data" / "plan.json", [])
+    # found live: a ticket of type Bug finds itself in its own duplicate search
+    own = {t["key"].strip().upper() for t in results.plan_tickets(plan if isinstance(plan, dict) else {})}
+    items = [x for x in items if isinstance(x, dict) and str(x.get("key") or "").strip().upper() not in own]
     hits = [
         {
             "key": str(x.get("key")),

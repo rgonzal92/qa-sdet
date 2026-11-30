@@ -424,6 +424,14 @@ class JiraBundles(Rendering):
             json.loads((d / ".data/jira-dups.json").read_text()),
             {"BUG-2": [{"key": "PROJ-77", "summary": "Name too long saved"}]},
         )
+        # found live: the ticket under test is a Bug itself, and its own search hit was the possible duplicate
+        own = [{"key": "proj-1", "fields": {"summary": "Speed limit form"}}, *json.loads(hits)]
+        code, out, _ = cli("dup-check", str(d), "BUG-3", stdin=json.dumps(own))
+        self.assertEqual(
+            (code, out), (0, "BUG-3: 1 possible duplicate(s) saved; REPORT.md shows them above its filing command\n")
+        )
+        saved = json.loads((d / ".data/jira-dups.json").read_text())
+        self.assertEqual(saved["BUG-3"], [{"key": "PROJ-77", "summary": "Name too long saved"}])
 
 
 class FilingBundle(Rendering):
