@@ -415,7 +415,7 @@ def _filing(b, owners, run_abs, cfg, states, doubt=""):
             run_abs / "evidence" / f"{bid}-network.txt",
             run_abs / "repro" / f"{bid}.spec.ts",
         )
-        if p.is_file()
+        if (_has_image(p) if p.suffix == ".png" else p.is_file())
     ]
     if attach:
         cmds.append("# attach (look at images and videos first): " + " ".join(shlex.quote(str(p)) for p in attach))
@@ -446,9 +446,9 @@ def bug_entry(b, owners, here, level, folder: Folder):
     # (is_file: evidence '.', '..' or '/' names a folder, and a link to it is broken)
     img = (
         f"evidence/{quote(png.name)}"
-        if bid and png.is_file()
+        if bid and _has_image(png)
         else f"evidence/{quote(ev.name)}"
-        if b.get("evidence") and (run_dir / "evidence" / ev.name).is_file()
+        if b.get("evidence") and _has_image(run_dir / "evidence" / ev.name)
         else ""
     )
     files = [

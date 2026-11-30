@@ -169,7 +169,8 @@ def audit_bugs(run_dir):
             issues.append((True, f"no repro spec repro/{bid}.spec.ts"))
         else:
             issues += spec_issues(results.read_text(spec))
-        if not (run_dir / "evidence" / f"{bid}.png").is_file():
+        png = run_dir / "evidence" / f"{bid}.png"
+        if not (png.is_file() and png.stat().st_size > 0):  # an interrupted screenshot leaves an empty one
             issues.append((False, f"no evidence image evidence/{bid}.png"))
         if b.get("target") in unapproved:
             issues.append((False, unapproved[b["target"]]))

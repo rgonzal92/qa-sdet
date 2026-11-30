@@ -172,6 +172,18 @@ class AuditBugs(Rendering):
         report.write_report(d)
         self.assertIn("repro ✓", (d / "REPORT.md").read_text())
 
+    def test_an_empty_bug_image_is_no_image(self):
+        """An interrupted `qa-mem evidence` leaves an empty BUG-n.png, as it does a case's (report_blocks._has_image):
+        the draft has no image, so no link, no attachment and no repro ✓."""
+        d = self.folder(good_draft(self.H), GOOD_SPEC, png=False)
+        (d / "evidence/BUG-1.png").write_bytes(b"")
+        self.assertEqual(self.issues(d), [(False, "no evidence image evidence/BUG-1.png")])
+        report.write_report(d)
+        r = (d / "REPORT.md").read_text()
+        self.assertIn("· ⚠ no evidence image evidence/BUG-1.png\n", r)
+        self.assertNotIn("evidence/BUG-1.png)", r)  # no [image](…) link
+        self.assertNotIn(str((d / "evidence/BUG-1.png").resolve()), r)  # nothing to attach
+
     def test_an_oracle_must_quote_its_acs_own_text_and_a_case_on_an_open_question_is_no_bug(self):
         """Found live: a CONFIRMED draft cited "AC-1 and AC-3 typed-hour rule" (no AC states one; open Q1 asks about it)
         and audit-bugs said nothing to fix."""
