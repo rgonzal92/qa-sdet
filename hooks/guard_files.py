@@ -325,6 +325,15 @@ XXD_VALUED = re.compile(r"--?(?:c(?:ols.*)?|g(?:roup.*)?|l(?:en.*)?|n(?:ame.*)?|
 TAR_VALUED = "bCfFgHIKLNTVX"  # GNU tar's short options that take a value
 _TAR_MODE_RE = re.compile(rf"-[^-{TAR_VALUED}]*[cruA]")  # -czvf: creates, appends to or updates its archive
 _TAR_MODES = ("--create", "--append", "--update", "--catenate", "--concatenate", "--delete")
+# zip 3.0's options that take a value: a letter the rest of its word or the next one (-b/tmp, -rb /tmp), -tt, -lf,
+# -TT and -UN the next word; -db and -ws are flags
+ZIP_VALUED, ZIP_VALUED2, ZIP_FLAGS2 = "bnOPZst", {"tt", "lf", "TT", "UN"}, {"db", "ws"}
+ZIP_LONG_VALUED = (
+    "--temp-path --suffixes --from-date --before-date --output-file --password --compression-method --split-size "
+    "--dot-size --logfile-path --unzip-command --unicode".split()
+)
+GIT_CONFIG_VALUED = ("--file", "--blob", "--type", "--default", "--comment", "--value", "--url")
+GIT_CONFIG_WRITES = "--add --unset --unset-all --replace-all --rename-section --remove-section --edit".split()
 
 
 def short_values(rest, valued, want):
@@ -344,6 +353,15 @@ def short_values(rest, valued, want):
     return out
 
 
+def long_values(rest, full, n):
+    """The values of a GNU long option, given by any prefix of n or more letters: `--out x`, `--output=x`."""
+    return [
+        a.split("=", 1)[1] if "=" in a else (rest[k + 1 : k + 2] or [""])[0]
+        for k, a in enumerate(rest)
+        if _long_is(a.split("=", 1)[0], full, n)
+    ]
+
+
 def xxd_writes(rest):
     """xxd [options] [infile [outfile]]: its options end at the first other word, and the words after the infile are
     the file it writes (a hex dump, or with -r the bytes)."""
@@ -356,7 +374,8 @@ def xxd_writes(rest):
 
 def tar_archives(rest):
     """The archive tar writes when it creates, appends to, updates or deletes from one: -f / --file, or an old-style
-    `cf a.tar`; read from the folder it runs in and from each -C folder."""
+    `cf a.tar`, and the snapshot file -g / --listed-incremental names; read from the folder it runs in and from each
+    -C folder."""
     old = rest[0] if rest and not rest[0].startswith("-") else ""  # its first word, when no dash starts it
     if not (
         set(old) & set("cruA")
@@ -364,9 +383,79 @@ def tar_archives(rest):
     ):
         return []
     values = iter(rest[1:])  # old-style letters that take a value take the next words, in order
-    files = [v for c in old if c in TAR_VALUED and (v := next(values, None)) is not None and c == "f"]
-    files += short_values(rest, TAR_VALUED, "f") + guard_shell.opt_values(rest, "--file")
+    files = [v for c in old if c in TAR_VALUED and (v := next(values, None)) is not None and c in "fg"]
+    files += short_values(rest, TAR_VALUED, "fg") + guard_shell.opt_values(rest, "--file")
+    files += long_values(rest, "--listed-incremental", 7)  # --li and --lis are --list's too
     return files + [os.path.join(d, f) for d in tar_dirs(rest) for f in files]
+
+
+def zip_writes(rest):
+    """zip [options] archive [files]: the archive, or the --out file it writes instead (none when -sf only lists it),
+    and the -lf log file. A -i / -x list takes every word up to the next option."""
+    outs, logs, pos, take, listing = [], [], [], "", False  # take: the option the next word is the value of
+
+    def keep(opt, val):  # an option's value: the file it writes, for -O and -lf
+        if opt in ("O", "--output-file", "lf", "--logfile-path"):
+            (outs if opt in ("O", "--output-file") else logs).append(val)
+
+    for a in rest:
+        if take:
+            keep(take, a)
+            take = ""
+        elif a == "-" or not a.startswith("-"):
+            pos += [] if listing else [a]
+        elif a.startswith("--"):
+            name, eq, val = a.partition("=")
+            full = next((f for f in ZIP_LONG_VALUED if _long_is(name, f, 5)), "")
+            if eq:
+                keep(full, val)
+            take = "" if eq else full
+            listing = _long_is(name, "--include", 5) or _long_is(name, "--exclude", 5)
+        else:
+            listing = a in ("-i", "-x")
+            if a[1:] in ZIP_VALUED2:
+                take = a[1:]
+            elif a[1:] not in ZIP_FLAGS2 and (k := next((k for k, c in enumerate(a[1:], 2) if c in ZIP_VALUED), 0)):
+                if a[k:]:
+                    keep(a[k - 1], a[k:])
+                take = "" if a[k:] else a[k - 1]
+    listed = "-sf" in rest or any(_long_is(a, "--show-files", 7) for a in rest)
+    return logs + ([] if listed else outs or pos[:1])
+
+
+def sevenzip_writes(rest):
+    """7z <command> <archive> [files]: the archive a, u, d and rn write. Its switches glue their values (-tzip)."""
+    end = rest.index("--") if "--" in rest else len(rest)
+    words = [a for a in rest[:end] if not a.startswith("-")] + rest[end + 1 :]
+    return words[1:2] if words[:1] and words[0].lower() in ("a", "u", "d", "rn") else []
+
+
+def git_config_writes(args):
+    """The file `git config -f <file>` writes: when it sets, adds, unsets, renames, removes or edits (a subcommand, an
+    option, or a key and a value), not when it gets or lists."""
+    files = short_values(args, "f", "f") + long_values(args, "--file", 5)
+    pos = pos_args(args, {"-f", *GIT_CONFIG_VALUED})
+    opts = [a.split("=", 1)[0] for a in args if a.startswith("--")]
+    reads = any(o.startswith("--get") or _long_is(o, "--list", 4) for o in opts) or "-l" in args
+    return (
+        files
+        if "-e" in args
+        or any(_long_is(o, w, 4) for o in opts for w in GIT_CONFIG_WRITES)
+        or pos[:1] in (["set"], ["unset"], ["rename-section"], ["remove-section"], ["edit"])
+        or (len(pos) > 1 and not reads and pos[0] not in ("get", "list"))
+        else []
+    )
+
+
+def git_bundle_writes(args):
+    """The file `git bundle create [options] <file> <revs>` writes (`-` is stdout)."""
+    words = iter(args[1:] if args[:1] == ["create"] else [])
+    for a in words:
+        if a == "--version":
+            next(words, None)
+        elif a == "-" or not a.startswith("-"):
+            return [a] if a != "-" else []
+    return []
 
 
 def git_command(rest):
@@ -380,24 +469,26 @@ def git_command(rest):
 
 def named_writes(name, rest):
     """Files a program writes because a word names them: xxd's outfile, iconv -o, openssl's output files, the archive
-    tar c/r/u writes, git's --output (git archive -o too, from each -C folder)."""
+    tar c/r/u, zip and 7z a/u/d/rn write, zip's -lf log, tar -g's snapshot, git's --output (git archive -o too), the
+    file git config -f changes and the one git bundle create makes (git's from each -C folder)."""
     if name == "xxd":
         return xxd_writes(rest)
     if name == "iconv":
-        return short_values(rest, "fto", "o") + [
-            a.split("=", 1)[1] if "=" in a else (rest[k + 1 : k + 2] or [""])[0]
-            for k, a in enumerate(rest)
-            if _long_is(a.split("=", 1)[0], "--output", 3)
-        ]
+        return short_values(rest, "fto", "o") + long_values(rest, "--output", 3)
     if name == "openssl":
         return guard_shell.opt_values(rest, *OPENSSL_OUTS, *("-" + o for o in OPENSSL_OUTS))
     if name in ("tar", "bsdtar"):
         return tar_archives(rest)
+    if name == "zip":
+        return zip_writes(rest)
+    if name in ("7z", "7za", "7zr", "7zz"):
+        return sevenzip_writes(rest)
     if name != "git":
         return []
     sub, args, dirs = git_command(rest)
     args = list(takewhile(lambda a: a != "--", args))
     outs = guard_shell.opt_values(args, "--output") + (short_values(args, "o", "o") if sub == "archive" else [])
+    outs += git_config_writes(args) if sub == "config" else git_bundle_writes(args) if sub == "bundle" else []
     return outs + [os.path.join(d, o) for d in dirs for o in outs]
 
 

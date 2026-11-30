@@ -455,7 +455,9 @@ class R4Explorer(Case):
 
     def test_programs_that_write_the_file_they_name_leave_the_marker_the_config_and_the_db_alone(self):
         """xxd's second operand (-r or a hex dump), iconv -o, openssl's output files (-out, -keyout, ...), the archive
-        tar c/r/u writes and git's --output (git archive -o) are files the program writes; the guard read them as reads."""
+        tar c/r/u, zip and 7z a/u/d/rn write, zip's -lf log, tar -g's snapshot, git's --output (git archive -o), the file
+        git config -f sets a key in and the one git bundle create makes are files the program writes; the guard read
+        them as reads."""
         writes = lambda f: (
             f"xxd -r qa-out/r/scratch/h {f}",
             f"xxd -r -p -c 30 qa-out/r/scratch/h {f}",
@@ -478,9 +480,27 @@ class R4Explorer(Case):
             f"git log -1 -p --output {f}",
             f"git archive -o {f} HEAD",
             f"git archive --output={f} HEAD",
+            f"zip {f} /tmp/x",
+            f"zip -r9q -b /tmp {f} /tmp/d -x '*.o' '*.a'",
+            f"zip -tt 01012026 -d {f} x.txt",  # -tt takes a date; -d deletes an entry, and writes the archive
+            f"zip /tmp/a.zip x.txt --out {f}",
+            f"zip --output-file={f} /tmp/a.zip x.txt",
+            f"zip -lf {f} /tmp/a.zip /tmp/x",  # its log
+            f"7z a {f} /tmp/x",
+            f"7za -y u -tzip {f} /tmp/x",
+            f"7z d {f} x.txt",
+            f"git config -f {f} a.b c",
+            f"git config --file={f} --add a.b c",
+            f"git config -f{f} set a.b c",
+            f"git config --file {f} --type bool --unset a.b",
+            f"git bundle create {f} HEAD",
+            f"git bundle create -q --version 3 {f} --all",
+            f"tar -c -g {f} -f /tmp/a.tar /tmp/x",
+            f"tar --create --listed-incremental={f} -f /tmp/a.tar /tmp/x",
+            f"tar cgf {f} /tmp/a.tar /tmp/x",
         )
         for m in ("qa-out/.active", "qa-out/.active.progress"):
-            for cmd in (*writes(m), f"git -C qa-out diff --output={m[7:]}"):
+            for cmd in (*writes(m), f"git -C qa-out diff --output={m[7:]}", f"git -C qa-out config -f {m[7:]} a.b c"):
                 with self.subTest(cmd=cmd):
                     self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
                     self.assertIsNone(bash(cmd, RUN), cmd)  # the main session may
@@ -506,6 +526,21 @@ class R4Explorer(Case):
             "git diff --output=qa-out/r/scratch/d.txt",
             "git archive -o /tmp/a.tar HEAD",
             "git log -1 --format=%H",
+            "zip qa-out/r/scratch/a.zip qa-out/.active",
+            "zip -sf qa-out/.active",  # lists it
+            "zip qa-out/.active x.txt --out qa-out/r/scratch/a.zip",
+            "7z l qa-out/.active",
+            "7z t qa-out/.active",
+            "7z a qa-out/r/scratch/a.7z qa-out/.active",
+            "git config -f qa-out/.active --get a.b",
+            "git config -f qa-out/.active -l",
+            "git config --file qa-out/.active --type bool a.b",  # a key alone: a get
+            "git config -f qa-out/.active get a.b",
+            "git config -f qa-out/r/scratch/c a.b c",
+            "git bundle verify qa-out/.active",
+            "git bundle list-heads qa-out/.active",
+            "tar -x -g qa-out/.active -f qa-out/r/scratch/a.tar -C qa-out/r/scratch",  # only tar c writes the snapshot
+            "tar -cf qa-out/r/scratch/a.tar -g qa-out/r/scratch/snap qa-out/.active",
         ):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
