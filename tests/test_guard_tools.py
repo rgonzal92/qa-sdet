@@ -225,6 +225,22 @@ class R2Hosts(Case):
             ["playwright-cli -s=qa --raw eval " + shlex.quote("document.evaluate('//svg:rect', document)")], False
         )
 
+    EVAL_SLASHLESS_DENY = [  # found in audit: no `://` written, and a browser goes to evil.example all the same
+        "location.href = 'https:\\/\\/evil.example\\/x'",  # slashes escaped as in JSON
+        "fetch('http:evil.example/api')",  # from an https page: a scheme of its own, slashes or not
+        "location.href = 'http:/evil.example'",
+        "location.href = '\\\\\\\\evil.example'",  # a backslash is a slash to a browser
+    ]
+
+    def test_an_eval_url_spelled_without_its_slashes_is_checked(self):
+        self.table([f"playwright-cli -s=qa --raw eval {shlex.quote(js)}" for js in self.EVAL_SLASHLESS_DENY], True)
+        allowed = [
+            "location.href = 'https:\\/\\/qa.traffic.example\\/x'",
+            "location.protocol === 'http:'",
+            "/^https:\\/\\/qa\\.traffic\\.example\\//.test(location.href)",
+        ]
+        self.table([f"playwright-cli -s=qa --raw eval {shlex.quote(js)}" for js in allowed], False)
+
     ALLOW = [
         "playwright-cli -s=qa goto https://qa.traffic.example/form",
         "playwright-cli -s=qa goto https://api.qa.traffic.example/x",

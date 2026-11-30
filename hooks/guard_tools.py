@@ -142,6 +142,10 @@ HTTP_VALUE_OPTS = set(
 ALL_URLS = {"curl", "wget", "aria2c"}  # every bare word they get is a URL (httpie's are request items: a:b, a=b)
 URL_RE = re.compile(r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://[^\s'\"`)]+", re.I)
 SCHEMELESS_URL_RE = re.compile(r"[\"'`(]\s*//([a-z0-9][a-z0-9.-]*)(:\d+)?", re.I)  # '//host:port/path' in JS
+# a URL as the browser reads it: in JS text `\/` is `/`, `\.` is `.`, and `\\` a backslash, which a URL reads as `/`;
+# and a string that starts `http:host` or `https:/host` goes to that host from a page of the other scheme
+JS_ESCAPE_RE = re.compile(r"\\([^'\"`])", re.S)
+BARE_SCHEME_RE = re.compile(r"(['\"`]\s*)(https?|wss?):/?(?=[^\s'\"`)/])", re.I)
 PROXY_ENV_RE = re.compile(
     r"(?i)\b((https?|all|ftp)_proxy|CURL_HOME|(SYSTEM_)?WGETRC|XDG_CONFIG_HOME)\s*="
 )  # or an rc file
@@ -282,7 +286,10 @@ def check_pw(rest, ctx, cwds, outs):
 
 
 def js_urls(text):
-    """Full URLs (not ones only compared) and `//host` references in page JS or arguments."""
+    """Full URLs (not ones only compared) and `//host` references in page JS or arguments, with their slashes as the
+    browser reads them (`https:\\/\\/host`, `http:host`, `\\\\host`)."""
+    text = JS_ESCAPE_RE.sub(lambda m: "/" if m.group(1) == "\\" else m.group(1), text)
+    text = BARE_SCHEME_RE.sub(r"\1\2://", text)
     hosts = [  # not XPath //td: no XPath name has a digit first (0xa9fea9fe, 2852039166) or a port
         h + port
         for h, port in SCHEMELESS_URL_RE.findall(text)
