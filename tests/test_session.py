@@ -168,6 +168,9 @@ class SessionCheck(Base):
         for sso, host in (
             ("login.example.com:443", "login.example.com"),
             ("login.example.com:8443", "login.example.com:8443"),
+            ("login.example.com.:8443", "login.example.com:8443"),  # its trailing dot, as without a port
+            ("login.example.com:8443", "login.example.com.:8443"),
+            ("login.example.com:", "login.example.com"),
         ):
             self.config(**{**self.CFG, "ssoHost": sso})
             seq = [done(0), done(0), done(0, out=json.dumps({"host": host, "hasPassword": False})), done(0)]
@@ -274,6 +277,8 @@ class PageStart(Base):
         for bs in (
             {"type": "meta", "value": "version"},
             {"type": "url", "value": "https://api.other.example/version"},
+            {"type": "url", "value": "//api.other.example/version"},  # the browser fetches that host
+            {"type": "url", "value": "/\\api.other.example/version"},  # a backslash is a slash to the browser
             {"type": "selector", "value": " "},
             [{"type": "selector", "value": "footer .version"}, {"type": "nope", "value": "x"}],
             [],

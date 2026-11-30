@@ -169,13 +169,13 @@ def _norm_host(raw):
     try:
         # not a vulnerability (S5332): a scheme added only to parse a bare host; nothing is fetched
         u = urlsplit(s if "://" in s else "http://" + s)  # NOSONAR
-        default_port = u.port in (80, 443)  # location.host leaves the default port out
+        port = u.port
     except ValueError:
         return "", ""
     hostname = (u.hostname or "").rstrip(".")
-    netloc = u.netloc.rpartition("@")[2]
-    netloc = (netloc.rpartition(":")[0] if default_port else netloc).rstrip(".")
-    return netloc, hostname
+    host = f"[{hostname}]" if ":" in hostname else hostname  # an IPv6 address keeps its brackets
+    # location.host leaves the default port out; a trailing dot goes from the name, before its port too
+    return (host + (f":{port}" if port and port not in (80, 443) else "")), hostname
 
 
 def unwrap_raw(text):
@@ -270,7 +270,8 @@ def _build_js(bs, hosts):
     btype, bval = bs.get("type"), str(bs.get("value") or "").strip()
     if btype == "selector" and bval:
         return f"document.querySelector({json.dumps(bval)})?.textContent || ''"
-    if btype == "url" and bval and (bval.startswith("/") or core.url_allowed(bval, hosts)):
+    own_path = bval.startswith("/") and bval[1:2] not in ("/", "\\")  # "//host" and "/\\host" fetch that host
+    if btype == "url" and bval and (own_path or core.url_allowed(bval, hosts)):
         return f"fetch({json.dumps(bval)}).then(r => r.text())"
     if btype == "header" and bval:
         return f"fetch(location.href).then(r => r.headers.get({json.dumps(bval)}) || '')"
