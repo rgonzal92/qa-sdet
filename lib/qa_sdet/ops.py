@@ -270,9 +270,11 @@ def _earlier_run(data, slug, run):
 
 def _given_cases(case_ids, all_cases, earlier, run, cases, done):
     """(the cases this explorer runs, the ids of those it leaves alone): the ids asked for, every case, or on a re-run the
-    ones without a PASS, FAIL or QUESTION yet."""
+    ones without a PASS, FAIL or QUESTION yet, or with one kept from an earlier build (a new build's re-run stopped on
+    this page)."""
     from . import results
 
+    now = results.now_build(results.load_run(run)["runs"]) if earlier is not None else None
     if case_ids is not None:
         have = [_flat(c.get("id")) for c in cases]
         if not case_ids or set(case_ids) - set(have):
@@ -284,11 +286,18 @@ def _given_cases(case_ids, all_cases, earlier, run, cases, done):
         all_cases
         or earlier is None
         or results.first_word(earlier.get("status")) == "blocked"
-        or results.older_build(earlier.get("build"), results.now_build(results.load_run(run)["runs"]))
+        or results.older_build(earlier.get("build"), now)
     ):
         given = cases
     else:
-        given = [c for c in cases if done.get(_flat(c.get("id"))) not in ("PASS", "FAIL", "QUESTION")]
+        stale = {
+            _flat(c.get("id"))
+            for c in _dicts(earlier, "cases")
+            if isinstance(c.get("build"), str) and results.older_build(c["build"], now)
+        }
+        given = [
+            c for c in cases if done.get(cid := _flat(c.get("id"))) not in ("PASS", "FAIL", "QUESTION") or cid in stale
+        ]
     held = [_flat(c.get("id")) for c in cases if c not in given]
     return given, held
 

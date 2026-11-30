@@ -258,6 +258,22 @@ class Dispatch(Base):
         (self.run_dir / ".data/run-list.json").write_text(json.dumps({**newer, "build": "unknown"}))
         self.assertEqual(self.dispatch("/form")[1]["held"], 3)  # an unknown build can't be compared
 
+    def test_a_result_kept_from_an_earlier_build_is_given_again(self):  # a new build's re-run stopped on this page
+        self.form_run("COMPLETED", TC_1="PASS", TC_2="PASS", TC_3="FAIL")
+        # the 1.1 re-run got every case and ran TC-1 only; carry_prior kept TC-2 and TC-3 with the build they ran on
+        kept = {"build": "1.0", "ran": "2026-11-20"}
+        cases = [
+            {"id": "TC-1", "status": "PASS", "actual": "seen"},
+            {"id": "TC-2", "status": "PASS", "actual": "seen", **kept},
+            {"id": "TC-3", "status": "FAIL", "actual": "seen", **kept},
+        ]
+        run = {"run_id": "r2", "target": "/form", "build": "1.1", "status": "INCOMPLETE", "cases": cases}
+        (self.run_dir / ".data/run-form.json").write_text(json.dumps(run))
+        out = self.dispatch("/form")[1]  # --resume, the same command again
+        ids, resume = self.given(out)
+        self.assertEqual((ids, out["held"]), (["TC-2", "TC-3"], 1))
+        self.assertIn("TC-1 PASS", resume)
+
     def test_a_completed_run_file_gives_only_its_blocked_case(self):
         self.form_run("COMPLETED", TC_1="PASS", TC_2="QUESTION", TC_3="BLOCKED")
         out = self.dispatch("/form")[1]
