@@ -553,7 +553,7 @@ class Docs(unittest.TestCase):
         harvester = tips.split("## Map the page's states and links")[1].split("```")[1]
         self.assertNotIn("u.search", harvester)  # one path is one page: ?page=2 and ?sort=x are not new pages
         self.assertIn("'button'", harvester)  # a plain button named like an opener is a state; one that writes never
-        self.assertRegex(harvester, r"delete\|remove\|save\|send\|export")
+        self.assertRegex(harvester, r"delete\|remove\|save\|send\|export\|upload\|download\|import\|sync\|deploy")
         from qa_sdet import crawl  # qa-mem discover runs this harvester: one copy for the explorer and the crawl
 
         said = harvester.split('--raw eval "', 1)[1].rsplit('"', 1)[0]

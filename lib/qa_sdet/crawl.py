@@ -174,8 +174,8 @@ def check_js(spec, frame=False):
 # The harvester of references/playwright-cli-tips.md ("Map the page's states and links"), verbatim: tests/test_docs.py
 # pins the two together. A link is its path, plus its hash when the hash is a route (#/zones, #!/zones): an app routed
 # by the hash is many pages at one path. A plain anchor (#top) is the page itself. A state is an element with an ARIA
-# state, or a shown button named like an opener and not like a write (found live: an app whose dialogs open from plain
-# buttons gave 0 to 2 states a page).
+# state, or a shown button named like an opener and not like one that acts at once: a write, an import, a command to
+# a device (found live: an app whose dialogs open from plain buttons gave 0 to 2 states a page).
 HARVESTER_JS = """(() => { const out = {links: [], states: []}, seen = new Set();
   for (const a of document.querySelectorAll('a[href]')) { try { const u = new URL(a.href, location.href), t = (a.textContent || a.getAttribute('aria-label') || '').trim(),
       to = u.pathname + (u.hash.startsWith('#/') || u.hash.startsWith('#!/') ? u.hash.split('?')[0] : '');
@@ -185,7 +185,7 @@ HARVESTER_JS = """(() => { const out = {links: [], states: []}, seen = new Set()
   for (const el of document.querySelectorAll('button:not([role]):not([aria-haspopup]):not([aria-expanded]), [role=button]:not([aria-haspopup]):not([aria-expanded])')) {
     const t = (el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim(), id = el.getAttribute('data-testid') || '', name = (' ' + t + ' ' + id + ' ').replace(/[^a-zA-Z]+|(?<=[a-z])(?=[A-Z])/g, ' ');
     if (!el.disabled && (el.checkVisibility ? el.checkVisibility() : el.getClientRects().length) && / (create|add|new|edit|settings?|views?|filters?|more) /i.test(name)
-      && !/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove|save|send|export/i.test(name) && !seen.has('button ' + (t || id))) { seen.add('button ' + (t || id)); out.states.push(['button', (t || id).slice(0, 40)]); } }
+      && !/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove|save|send|export|upload|download|import|sync|deploy|publish|share|apply|reset|clear|submit|activate/i.test(name) && !seen.has('button ' + (t || id))) { seen.add('button ' + (t || id)); out.states.push(['button', (t || id).slice(0, 40)]); } }
   return JSON.stringify({links: out.links.slice(0, 40), states: out.states.slice(0, 40)}); })()"""
 HARVEST_JS = (
     f"JSON.stringify({{...JSON.parse({HARVESTER_JS}), frames: document.querySelectorAll('iframe').length, "

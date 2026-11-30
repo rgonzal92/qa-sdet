@@ -341,7 +341,10 @@ class Crawl(BrowserBase):
             "document.body.insertAdjacentHTML('beforeend', '<button>More</button><button>More</button>"
             "<button data-testid=zone-settings-button></button><div role=button>Views</div>"
             "<button>Export views</button><button>Save and add</button><button disabled>Edit</button>"
-            "<button hidden>Create</button><button aria-haspopup=menu>Filter</button><button>Preview</button>')"
+            "<button hidden>Create</button><button aria-haspopup=menu>Filter</button><button>Preview</button>"
+            # found in an audit: an opener's word beside a word that acts at once (a command to a device, an import)
+            "<button>Upload new schedule</button><button>Download settings</button><button>Deploy new build</button>"
+            "<button>Import views</button><button>Reset settings</button><button>Apply filters</button>')"
         )
         states = json.loads(self.js(crawl.HARVESTER_JS))["states"]
         self.assertEqual(
