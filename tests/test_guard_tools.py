@@ -519,6 +519,9 @@ class R3Secrets(Case):
         "cookie-clear",
         "cookie-delete sid",
         "state-load /tmp/s.json",
+        "cookie-set sid x",
+        "localstorage-clear",
+        "sessionstorage-clear",
         "--raw webmcp-call lookup",
         "--session=qa cookie-delete sid",
     ]
@@ -620,10 +623,8 @@ class R3Secrets(Case):
     def test_explorers_cannot_wipe_the_login_or_call_page_tools(self):
         cmds = [f"playwright-cli -s=qa {v}" for v in self.EXPLORER_ONLY_DENY]
         self.table(cmds, True, cwd=RUN, agents=(True,))
-        self.table(cmds[:4], False, cwd=RUN, agents=(False,))  # the main session keeps them (the user's own call)
-        self.table(
-            ["playwright-cli -s=qa webmcp-list", "playwright-cli -s=qa cookie-set a b"], False, cwd=RUN, agents=(True,)
-        )
+        self.table(cmds[:7], False, cwd=RUN, agents=(False,))  # the main session keeps them (the user's own call)
+        self.table(["playwright-cli -s=qa webmcp-list"], False, cwd=RUN, agents=(True,))
 
     def test_a_module_frame_is_read_by_eval_on_a_frame_target_not_run_code(self):
         """An app shell loads its pages in a cross-origin iframe `document` can't reach: the way in is eval with a

@@ -66,6 +66,9 @@ PW_DENY_EXPLORER = {
     "webmcp-call": "webmcp-call runs a tool the page registered; untrusted page text must not act in the QA session",
     "cookie-clear": "cookie-clear would sign the QA browser out; the login lives in the main profile (qa-mem browser-open)",
     "cookie-delete": "cookie-delete would sign the QA browser out; the login lives in the main profile (qa-mem browser-open)",
+    "cookie-set": "cookie-set could sign the QA browser out or swap its session; the login lives in the main profile (qa-mem browser-open)",
+    "localstorage-clear": "localstorage-clear could sign the QA browser out (an app may keep its sign-in there)",
+    "sessionstorage-clear": "sessionstorage-clear could sign the QA browser out (an app may keep its sign-in there)",
     "state-load": "state-load replaces the QA session's cookies and storage with a file's",
 }
 API_WRITE_METHODS, API_FORBIDDEN_HEADERS = (
