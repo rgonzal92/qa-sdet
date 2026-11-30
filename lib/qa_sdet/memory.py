@@ -521,6 +521,9 @@ REJECTED_RESOLUTIONS = {
     "not a bug",
     "rejected",
     "obsolete",
+    "incomplete",  # Jira's own resolution for work that was not done
+    "cancelled",
+    "canceled",
 }  # a team's closing status can say it too, with no resolution (found live: "Obsolete")
 
 
@@ -665,8 +668,9 @@ def bug_sync(con, data):
                 unread.append(key)
                 continue
             # a status that says rejected is no fix, whatever resolution the workflow sets on closing (Done, often)
-            how = st_name if st_name.lower() in REJECTED_RESOLUTIONS else res_name or st_name
-            if how.lower() in REJECTED_RESOLUTIONS:
+            said = lambda name: name.lower().replace("\u2019", "'")  # a curly apostrophe, as an editor types Won't Do
+            how = st_name if said(st_name) in REJECTED_RESOLUTIONS else res_name or st_name
+            if said(how) in REJECTED_RESOLUTIONS:
                 for b in filed[key]:
                     triage.append(
                         f"- {b['hash']} {key} ({b['page']}) closed as {how} -> qa-mem bug-status {b['hash']} INVALID"

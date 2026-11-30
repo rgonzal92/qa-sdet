@@ -420,6 +420,28 @@ class BugSync(MemBase):
         self.assertEqual([statuses[h_wont], statuses[h_done]], ["FILED", "FIXED"])
         self.assertIn(f"- {h_wont} PROJ-30 (/list) closed as Won't Do -> qa-mem bug-status {h_wont} INVALID", out)
 
+    def test_a_close_that_says_nothing_was_fixed_is_never_marked_fixed(self):
+        """Incomplete and Cancelled say the work was not done, and a Won't Do typed with a curly apostrophe is a Won't
+        Do: each goes to triage, as the other rejected closes."""
+        item = lambda key, status, res: {
+            "key": key,
+            "fields": {"status": {"name": status, "statusCategory": {"key": "done"}}, "resolution": res},
+        }
+        closes = [("Closed", {"name": "Incomplete"}), ("Cancelled", {"name": "Done"}), ("Canceled", None)]
+        closes += [("Won\u2019t Do", {"name": "Done"}), ("Done", {"name": "Won\u2019t Fix"})]
+        hashes = [self.add_bug(f"/p{n}", f"symptom {n}", "FILED", f"PROJ-4{n}") for n in range(len(closes))]
+        h_done = self.add_bug("/form", "speed 131 saved", "FILED", "PROJ-31")
+        out = memory.bug_sync(
+            self.con,
+            [item(f"PROJ-4{n}", st, res) for n, (st, res) in enumerate(closes)]
+            + [item("PROJ-31", "Done", {"name": "Done"})],
+        )
+        statuses = dict(self.con.execute("SELECT hash, status FROM bugs").fetchall())
+        self.assertEqual([statuses[h] for h in hashes], ["FILED"] * len(closes), out)
+        self.assertEqual(statuses[h_done], "FIXED")
+        for h in hashes:
+            self.assertIn(f"qa-mem bug-status {h} INVALID", out)
+
     def test_bug_sync_fetches_resolution_via_view_when_search_omits_it(self):
         import subprocess
 
