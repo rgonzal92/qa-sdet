@@ -598,7 +598,9 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
     attempt that ended BLOCKED, which is not trusted: a case given again and not run has what the new file says of it
     (NOT_RUN), or no result. An earlier bug the new file doesn't list (by BUG-n, else hash) stays when a case names it,
     or when no case ever named it and the build is the same (a continuation): a bug whose cases ran again and no longer
-    name it is not carried. Questions and `changes` are joined by text; everything else is the new file's. Idempotent and best effort:
+    name it is not carried. Questions and `changes` are joined by text, and each earlier change keeps in
+    `change_approvals` what its attempt's brief approved (dispatch saved it: `may_change` is asked anew at every run);
+    everything else is the new file's. Idempotent and best effort:
     an unreadable run file is left as it is, with its copy. The copy is removed unless `keep` (the stop hook: a bounced
     explorer may write its file again)."""
     data = Path(run_dir) / ".data"
@@ -682,6 +684,12 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
                 asked = set(map(text, qs(new)))
                 if more := [q for q in qs(old) if text(q) not in asked]:
                     out[key] = qs(new) + more
+            # each earlier change keeps what its attempt was approved to change: the brief is asked anew at every run
+            under = lambda r: r["change_approvals"] if isinstance(r.get("change_approvals"), dict) else {}
+            earlier = old["changes"] if isinstance(old.get("changes"), list) else []
+            made = {text(q): under(old).get(text(q), prior.get("may_change")) for q in earlier}
+            if made := {q: v for q, v in made.items() if isinstance(v, list)}:
+                out["change_approvals"] = {**under(new), **made}
         if out != new or not rf.exists():
             core.write(rf, json.dumps(out, indent=2, ensure_ascii=False) + "\n")
     if not keep:

@@ -614,22 +614,30 @@ def run_changes(run_dir, name, run, hosts=None):
     """What the run of run file `name` changed in the app, for the report, the audit and the stop check: {"allowed": the
     MAY CHANGE lines its brief gave ([]: nothing), "said": its own `changes`, "calls": [(call, count)] that can have
     changed data as its saved request log shows (triage_signals' `changing`), "unread": the GraphQL and RPC calls nobody
-    read, "unapproved": it was allowed nothing and says or shows a change}. None for a run whose brief has no MAY CHANGE
-    block (one from before the rule, a locators run): it was promised nothing, and nothing is held against it. The
-    request log is the explorer's own file, and a form posted as a page load is not in it: what it shows is no proof
-    that nothing else was changed."""
+    read, "unapproved_said": the lines of `changes` made under no approval, "earlier": what an earlier attempt whose
+    change the file keeps was approved, when not the same, "unapproved": it was allowed nothing and says or shows a
+    change}. A change an earlier attempt made is judged by what that attempt was approved (`change_approvals`,
+    results.carry_prior): `may_change` is asked anew at every run. None for a run whose brief has no MAY CHANGE block
+    (one from before the rule, a locators run): it was promised nothing, and nothing is held against it. The request
+    log is the explorer's own file, and a form posted as a page load is not in it: what it shows is no proof that
+    nothing else was changed."""
     slug = name[len("run-") : -len(".json")]
     allowed = ops.brief_may_change(results.read_text(Path(run_dir) / ".data" / f"brief-{slug}.md"))
     if allowed is None:
         return None
     t = triage_signals(run_dir, slug, run, hosts)
-    said = ops.plain_lines(run.get("changes"))
+    lines = run["changes"] if isinstance(run.get("changes"), list) else []
+    made = run["change_approvals"] if isinstance(run.get("change_approvals"), dict) else {}
+    under = [(x, made[x] if isinstance(made.get(x), list) else allowed) for x in lines if isinstance(x, str)]
+    unapproved = ops.plain_lines([x for x, ok in under if not ok])
     return {
         "allowed": allowed,
-        "said": said,
+        "said": ops.plain_lines(lines),
         "calls": t["changing"],
         "unread": t["unread_rpc"],
-        "unapproved": not allowed and bool(said or t["changing"]),
+        "unapproved_said": unapproved,
+        "earlier": list(dict.fromkeys(tuple(ok) for x, ok in under if ok != allowed)),
+        "unapproved": bool(unapproved) or (not allowed and bool(t["changing"])),
     }
 
 

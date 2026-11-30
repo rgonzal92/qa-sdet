@@ -740,6 +740,50 @@ class Layout(Rendering):
         self.assertNotIn("Changes made in the app", old)  # its brief promised nothing: nothing is held against it
         self.assertNotIn("Check what the run", old)
 
+    def test_a_change_an_earlier_attempt_made_is_judged_by_what_that_attempt_was_approved(self):
+        """Found by audit: `may_change` is asked anew at every run, and the merge keeps an earlier attempt's `changes`.
+        Judged by the newest brief, a resume approved to create notes hid the note an attempt approved for nothing had
+        created (its bug said to file it), and a re-run approved for nothing flagged a change that had been approved."""
+        from support import GOOD_SPEC, good_draft
+
+        from qa_sdet import results
+
+        bug = {"route": "/form", "title": "Speed accepts 131", "severity": "HIGH", "classification": "CONFIRMED"}
+        bug.update(draft_path="bugs/BUG-1.md", hash="abc123", ticket="PROJ-1")
+        failed = [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved", "bug": "BUG-1"}]
+
+        def resumed(first, then):
+            """REPORT.md after a run on /form approved `first` and its resume approved `then`."""
+            self.config(app="x", qaBaseUrl="https://qa.example", allowedHosts=["qa.example"], ssoHost="sso.example")
+            d = self.rundir(f"PROJ-{len(first)}{len(then)}", plan={**PLAN1_ANSWERED, "may_change": first})
+            for name, text in (("bugs/BUG-1.md", good_draft("abc123")), ("repro/BUG-1.spec.ts", GOOD_SPEC)):
+                (d / name).write_text(text)
+            (d / "evidence/BUG-1.png").write_bytes(b"png")
+            for may, run in ((first, {"changes": ["created note qa-sdet-note-1"]}), (then, {})):
+                (d / ".data/plan.json").write_text(json.dumps({**PLAN1_ANSWERED, "may_change": may}))
+                self.assertEqual(cli("dispatch", str(d), "--route", "/form", "--all")[0], 0)
+                run = {**RUN1, "run_id": f"r{len(run)}", "status": "INCOMPLETE", "cases": failed, "bugs": [bug], **run}
+                (d / ".data/run-form.json").write_text(json.dumps(run))
+                results.carry_prior(d, "form", keep=True)  # the stop hook
+            report.write_report(d)
+            return (d / "REPORT.md").read_text()
+
+        r = resumed([], ["create notes named qa-sdet-…"])
+        self.assertIn("lists: created note qa-sdet-note-1\n", r)  # Check what the run on /form changed in the app
+        self.assertIn("Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): found on a page whose", r)
+        self.assertIn(
+            "Approved for this run: create notes named qa-sdet-…. An earlier attempt was approved: nothing.", r
+        )
+        r = resumed(["create notes named qa-sdet-…"], [])
+        self.assertNotIn("Check what the run", r)
+        self.assertIn("File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)\n", r)
+        self.assertIn(
+            "Approved for this run: nothing. An earlier attempt was approved: create notes named qa-sdet-….", r
+        )
+        r = resumed([], [])  # control: neither attempt was approved
+        self.assertIn("lists: created note qa-sdet-note-1\n", r)
+        self.assertNotIn("An earlier attempt", r)
+
     def test_setup_a_run_lacked_is_something_to_approve(self):
         """An explorer builds no setup of its own: what its blocked case needs is the user's to approve or set up, and
         no question (memory would show its answer on every later card of the page)."""

@@ -90,6 +90,8 @@ class RunFile(TypedDict, total=False):  # <run>/.data/run-<slug>.json
     not_tested: list[NotTested]
     notes: str
     changes: list[str]  # what the run created, edited or deleted in the app, and what it undid: one line each
+    # written by results.carry_prior, never the agent: {an earlier attempt's change: what its brief approved ([]: nothing)}
+    change_approvals: dict[str, list[str]]
     plugin_feedback: list[str]  # the explorer's lines about the plugin itself: ingest logs them (ingest._log_feedback)
     pages: list[Page]
     bugs: list[Bug]

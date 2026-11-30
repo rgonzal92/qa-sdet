@@ -295,6 +295,9 @@ def changes_lines(changed):
             f"**Changes made in the app** on {md.one_line(target)}: {md.one_line('; '.join(c['said'])) or 'none listed'}."
             + (shown if calls else "")
             + f" Approved for this run: {md.one_line('; '.join(c['allowed'])) or 'nothing'}."
+            + "".join(
+                f" An earlier attempt was approved: {md.one_line('; '.join(x)) or 'nothing'}." for x in c["earlier"]
+            )
         )
     return out
 
@@ -302,8 +305,8 @@ def changes_lines(changed):
 def unapproved_todo(target, c):
     """The What to do line of a run that was approved to change nothing and says, or shows, that it changed something."""
     said = (
-        f"lists: {md.one_line('; '.join(c['said']))}"
-        if c["said"]
+        f"lists: {md.one_line('; '.join(c['unapproved_said']))}"
+        if c["unapproved_said"]
         else f"sent {plural(len(c['calls']), 'kind')} of call that can change data (Changes made in the app, above)"
     )
     return (

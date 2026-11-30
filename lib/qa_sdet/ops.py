@@ -567,7 +567,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     `<route>-record`. target_route names that
     detail page exactly (a list page may lead to several, or to one through another detail page). hypothesis: why this page
     was chosen (an earlier bug's pattern, a lead's reason): one scrubbed line of at most 400 characters, labelled as test data."""
-    from . import scrub
+    from . import results, scrub
 
     order = order or Order()
     run, data, plan = _plan_of_run(run)
@@ -621,6 +621,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         earlier and mode != "locators"
     ):  # outside run-*.json, which the loaders glob; the guard keeps the explorer from writing it
         prior = {"given": [_flat(c.get("id")) for c in given], "ran": ran, "run": earlier}
+        if not results.earlier_attempt(data, slug):  # what the brief its run file was written under approved: asked
+            prior["may_change"] = brief_may_change(_read_text(brief))  # anew at every run, carry_prior keeps it
         core.write(data / f"prior-{slug}.json", json.dumps(prior, ensure_ascii=False) + "\n")
     core.write(brief, scrub.redact("\n".join(out)) + "\n")
     if held:

@@ -305,7 +305,7 @@ class Dispatch(Base):
             self.assertIn(words, resume)
         self.assertEqual(
             {k: v for k, v in json.loads(prior.read_text()).items() if k != "ran"},
-            {"given": ["TC-2", "TC-3"], "run": earlier},
+            {"given": ["TC-2", "TC-3"], "run": earlier, "may_change": []},  # what the earlier brief approved
         )
         notice = [
             json.loads(x) for x in (self.proj / "qa-out/plugin-log.jsonl").read_text().splitlines() if '"notice"' in x

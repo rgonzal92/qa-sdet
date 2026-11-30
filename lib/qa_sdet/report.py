@@ -128,7 +128,9 @@ def _todo(rep: Report, open_qs):
     """What to do, in order: a change a run made unapproved, each bug, each open question, calls that can have made such
     a change, setup a run lacked, test data left in the app, severe signals, then the Jira comments to post."""
     unapproved = [(target, c) for target, c in rep.changed if c and c["unapproved"]]
-    todo = [report_blocks.unapproved_todo(target, c) for target, c in unapproved if c["said"]]  # its own account
+    todo = [
+        report_blocks.unapproved_todo(target, c) for target, c in unapproved if c["unapproved_said"]
+    ]  # its own account
     todo += [
         todo
         for b in sorted(rep.folder.bugs, key=lambda b: results.first_word(b.get("classification")) != "confirmed")
@@ -140,7 +142,7 @@ def _todo(rep: Report, open_qs):
     ]  # a draft filed from this folder and seen by no other run needs nothing more
     todo += [f"Answer: {report_blocks.question_text(q)}" for q in open_qs]
     # a call is no proof of a change (a POST may only read): after the bugs and the questions
-    todo += [report_blocks.unapproved_todo(target, c) for target, c in unapproved if not c["said"]]
+    todo += [report_blocks.unapproved_todo(target, c) for target, c in unapproved if not c["unapproved_said"]]
     for (name, r), (_, c) in zip(
         rep.runs, rep.changed
     ):  # an explorer builds no setup: the user approves it, or makes it

@@ -115,7 +115,7 @@ def _unapproved_pages(run_dir, runs):
             page = core.norm_route(r.get("target")) if str(r.get("target") or "").startswith(("/", "http", "#")) else ""
             out[page] = "found on a page whose run " + (
                 "changed app data it was not approved to change"
-                if c["said"]
+                if c["unapproved_said"]
                 else "sent calls that can change data though it was approved to change nothing"
             )
     return out
