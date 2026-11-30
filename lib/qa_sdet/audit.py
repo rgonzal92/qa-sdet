@@ -135,7 +135,7 @@ def _verify_locators(run_dir, slug, rf):
     """What a locators run left undone: `qa-mem locators-check` writes its run file, so a file that is missing or still
     INCOMPLETE is closed with that tool, never by hand."""
     tool = f"qa-mem locators-check '{run_dir}' --slug {slug}"
-    run = results.load_json(rf, [])
+    run = results.load_json(rf, []) if not results.earlier_attempt(rf.parent, slug) else []  # dispatched again
     if not isinstance(run, dict) or not run:
         return [
             f"this run has no run file yet: `{tool} --done '<what stayed closed>'` writes it (a page that never "
