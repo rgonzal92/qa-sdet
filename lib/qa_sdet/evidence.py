@@ -38,7 +38,8 @@ def evidence_png(path, must_exist=True):
     return p
 
 
-HIGHLIGHT_STYLE = "outline: 3px solid red"
+# transparent: the overlay's own tint would dim the very text the image is taken for
+HIGHLIGHT_STYLE = "outline: 3px solid red; background: transparent"
 # 'instant': on a page with CSS `scroll-behavior: smooth` the element is still on its way when its box is read (found
 # in an audit: the red box drawn where the element had been, with exit 0)
 SCROLL = "el.scrollIntoView({block: 'center', behavior: 'instant'})"
@@ -56,11 +57,12 @@ def _on_screen(text):
 
 
 def evidence(path, label, selector=None, ref=None):
-    """The evidence image in one call (references/playwright-cli-tips.md, "Evidence image"): with a CSS selector, scroll
-    to the element, take the screenshot and draw the box and label (Pillow); without Pillow, or for a snapshot ref (an
-    element in a frame), the browser draws the box and `highlight --hide` always runs after, so no box leaks into the
-    next image. Prints {path, annotated, method}; exit 1 when the element is missing, has no size or is off screen
-    (nothing is saved then), or a browser command fails."""
+    """The evidence image in one call (references/playwright-cli-tips.md, "Evidence image"): scroll to the element (a
+    CSS selector's first shown match, or a snapshot ref, which reaches into a frame), take the screenshot and draw the
+    box and the label outside the element (Pillow). Without Pillow, or when the browser tool gives no box for a ref,
+    the browser draws the box and `highlight --hide` always runs after, so no box leaks into the next image. Prints
+    {path, annotated, method}; exit 1 when the element is missing, has no size or is off screen (nothing is saved
+    then), or a browser command fails."""
     if ref is not None and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", ref):  # an option would reach playwright-cli
         raise core.BadInput(f"evidence: --ref takes a snapshot ref such as e12 (from find or a snapshot), not {ref!r}")
     png = evidence_png(path, must_exist=False)
@@ -101,10 +103,33 @@ def evidence(path, label, selector=None, ref=None):
             return 0
         target = selector  # no Pillow: take it again with the browser's own box
     else:
-        r = pw("eval", f"el => {SCROLL}", ref)
-        if r.returncode:
-            return fail(f"no element {ref!r} (take a fresh `find`)", r)
-        target = ref
+        # A ref may sit in a frame, where a selector can't reach. Its box in the page's own coordinates takes
+        # Playwright's locator, so this one fixed script runs through `run-code` (the guard keeps that verb from agents;
+        # the ref is checked above). Found in an audit: the browser's own highlight dimmed the element and put a tooltip
+        # with an internal locator under it, over the error line the image was taken for.
+        code = (
+            f"async page => {{ const l = page.locator('aria-ref={ref}'); await l.evaluate(el => {SCROLL}); "
+            "const r = await l.boundingBox(); if (!r) return 'hidden'; "
+            "const [innerWidth, innerHeight] = await page.evaluate(() => [innerWidth, innerHeight]); "
+            f"return {BOX}; }}"
+        )
+        r = pw("--raw", "run-code", code)
+        got = session.unwrap_raw(r.stdout) if r.returncode == 0 else None
+        if isinstance(got, str) and got.strip() == "hidden":
+            return fail(f"the element {ref!r} has no size on the page (hidden, or empty): nothing saved")
+        box = _on_screen(got) if isinstance(got, str) else None
+        if box is not None:
+            r = pw("screenshot", f"--filename={png}")
+            if r.returncode:
+                return fail("screenshot failed", r)
+            if annotate(png, [box], label):
+                print(json.dumps({"path": str(png), "annotated": True, "method": "pillow"}))
+                return 0
+        else:  # the browser tool gave no box (an older one, a ref that is gone): scroll to it, or say it is gone
+            r = pw("eval", f"el => {SCROLL}", ref)
+            if r.returncode:
+                return fail(f"no element {ref!r} (take a fresh `find`)", r)
+        target = ref  # no Pillow, or no box: the browser's own box
     try:
         r = pw("highlight", target, "--style", HIGHLIGHT_STYLE)
         if r.returncode:
@@ -114,7 +139,7 @@ def evidence(path, label, selector=None, ref=None):
             return fail("screenshot failed", r)
     finally:
         pw("highlight", "--hide")
-    annotate(png, [], label)  # Pillow there: the label as a caption over the browser's box (an iframe element)
+    annotate(png, [], label)  # Pillow there: the label as a caption beside the browser's box
     print(json.dumps({"path": str(png), "annotated": True, "method": "highlight"}))
     return 0
 

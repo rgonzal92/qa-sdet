@@ -618,6 +618,34 @@ class Evidence(BrowserBase):
         self.assertEqual((code, out, png.exists()), (1, None, False), err)
         self.assertIn("has no size on the page", err)
 
+    def test_an_element_in_a_frame_of_another_origin_gets_the_box_and_no_browser_overlay(self):
+        from PIL import Image
+
+        self.open("/remote.html")
+        self.pw("snapshot")
+        saved = sorted((self.proj / ".playwright-cli").glob("page-*.yml"), key=lambda f: f.stat().st_mtime)[-1]
+        ref = re.search(r'button "Save sign" \[ref=(f\d+e\d+)\]', saved.read_text()).group(1)
+        code, out, err, png = self.shot("TC-1", "--ref", ref)
+        self.assertEqual((code, out["method"]), (0, "pillow"), err)
+        img = Image.open(png).convert("RGB")
+        # the button's place in the page: its frame's corner, from the shell, plus its box inside the frame
+        fx, fy = json.loads(self.js(
+            "(f => JSON.stringify([f.getBoundingClientRect().x + f.clientLeft, f.getBoundingClientRect().y + "
+            "f.clientTop]))(document.getElementById('remote-signs'))"
+        ))  # fmt: skip
+        x, y, w, h = json.loads(self.js("el => JSON.stringify((r => [r.x, r.y, r.width, r.height])(el.getBoundingClientRect()))", ref))  # fmt: skip
+        box = (round(fx + x), round(fy + y), round(fx + x + w) - 1, round(fy + y + h) - 1)
+        self.assertTrue(self.boxed(img, box), box)
+        browser_red = sum(
+            img.getpixel((px, py)) == (255, 0, 0) for px in range(0, img.width, 2) for py in range(0, img.height, 2)
+        )
+        self.assertEqual(browser_red, 0)  # no outline of the browser's own highlight, so no tooltip under the element
+        after = self.run_dir / "evidence" / "after.png"
+        self.pw("screenshot", f"--filename={after}")
+        self.assertFalse(
+            any(Image.open(after).convert("RGB").getpixel((px, box[1])) == self.RED for px in range(0, 400))
+        )
+
 
 class Recipes(BrowserBase):
     """The tips file's recipes, run word for word on the fixture pages they are for."""

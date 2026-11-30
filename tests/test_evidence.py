@@ -338,9 +338,9 @@ class Evidence(Base):
         )
         self.assertEqual((code, out["method"], out["annotated"]), (0, "highlight", True))
         self.assertEqual(calls[-1], ["playwright-cli", "-s=qa", "highlight", "--hide"])
-        self.assertIn(["playwright-cli", "-s=qa", "highlight", "#msg", "--style", "outline: 3px solid red"], calls)
-        code, out, calls, _, err = self.run_evidence(
-            "--ref", "f1e15", "--label", "x", outputs=[done(0), done(0), done(1, err="screenshot failed")]
+        self.assertIn(["playwright-cli", "-s=qa", "highlight", "#msg", "--style", evidence.HIGHLIGHT_STYLE], calls)
+        code, out, calls, _, err = self.run_evidence(  # the box lookup gave nothing; scroll, highlight, screenshot
+            "--ref", "f1e15", "--label", "x", outputs=[done(0), done(0), done(0), done(1, err="screenshot failed")]
         )
         self.assertEqual(code, 1)
         self.assertIn("screenshot failed", err)
@@ -348,7 +348,30 @@ class Evidence(Base):
             calls[-1], ["playwright-cli", "-s=qa", "highlight", "--hide"]
         )  # no red box left for the next image
 
-    def test_a_ref_image_gets_its_label_as_a_caption_when_pillow_is_there(self):
+    def test_a_ref_gets_the_same_box_and_label_as_a_selector(self):
+        """Found in an audit: for a ref, so for every element inside a frame, the browser's own highlight marked the
+        element: it dimmed it and put a tooltip with an internal locator under it, over the error line the image was
+        taken for. The box in the page's coordinates comes from one fixed `run-code` script instead."""
+        code, out, calls, ann, _ = self.run_evidence(
+            "--ref", "f1e15", "--label", "TC-1 FAIL: 131", outputs=[done(0, out='"83,160,75,21,1280,720"\n')]
+        )
+        self.assertEqual((code, out["method"]), (0, "pillow"))
+        self.assertEqual([c[2:4] for c in calls], [["--raw", "run-code"], ["screenshot", f"--filename={self.png}"]])
+        self.assertIn("page.locator('aria-ref=f1e15')", calls[0][-1])
+        self.assertIn("boundingBox()", calls[0][-1])
+        self.assertEqual(ann.call_args[0][1:], ([(83, 160, 75, 21)], "TC-1 FAIL: 131"))
+        code, out, calls, _, err = self.run_evidence("--ref", "e5", "--label", "x", outputs=[done(0, out='"hidden"')])
+        self.assertEqual((code, out, len(calls)), (1, None, 1))
+        self.assertIn("has no size on the page", err)
+        # a browser tool without `run-code`: the browser's own box, with a clear overlay over the element
+        code, out, calls, _, _ = self.run_evidence(
+            "--ref", "e5", "--label", "x", outputs=[done(1, err="error: unknown command 'run-code'")]
+        )
+        self.assertEqual((code, out["method"]), (0, "highlight"))
+        self.assertIn(["playwright-cli", "-s=qa", "highlight", "e5", "--style", evidence.HIGHLIGHT_STYLE], calls)
+        self.assertIn("background: transparent", evidence.HIGHLIGHT_STYLE)
+
+    def test_a_ref_image_the_browser_boxed_gets_its_label_as_a_caption(self):  # the box lookup gave nothing
         code, out, calls, ann, _ = self.run_evidence("--ref", "f1e15", "--label", "Saved at 131")
         self.assertEqual((code, out["method"]), (0, "highlight"))
         self.assertEqual(ann.call_args[0][1:], ([], "Saved at 131"))
