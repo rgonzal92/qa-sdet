@@ -716,11 +716,11 @@ def discover(run, url=None, depth=2, max_pages=25):
 MISSING_SHOWN = 30  # names a check prints of the locators still missing
 
 
-def to_confirm(con, route):
+def to_confirm(con, route, deployed=None):
     """What a locators run works on: page_locators(route), then the indices no run has confirmed on the build deployed
-    now, and that build."""
+    now (`deployed`, when the run read it), and that build."""
     locs, specs, framed = page_locators(con, route)
-    have, build = cards.confirmed_locators(con, route)
+    have, build = cards.confirmed_locators(con, route, deployed)
     return locs, specs, framed, [i for i, loc in enumerate(locs) if core.bare_locator(loc[1]) not in have], build
 
 
@@ -849,11 +849,13 @@ def confirm(con, run, slug, build=None, done=None, blocked=None):
         return 0
     saved = [x for pg in core.dicts(doc, "pages") for x in core.dicts(pg, "locators")]
     have = {core.bare_locator(str(x.get("locator") or "")) for x in saved}
-    locs, specs, framed, left, _ = to_confirm(con, route)
+    # the build the run read: what memory confirmed on another one is looked for again (found by audit: a run on a new
+    # build checked nothing and said every locator was confirmed)
+    locs, specs, framed, left, _ = to_confirm(con, route, doc.get("build"))
     todo = [i for i in left if specs[i] and core.bare_locator(locs[i][1]) not in have]
     # what memory has by its frame's place only is looked for too, to save it by the frame's id (found live: 189
     # such rows, never saved again because a run skips what memory has)
-    known = cards.confirmed_locators(con, route)[0]
+    known = cards.confirmed_locators(con, route, doc.get("build"))[0]
     again = [
         i
         for i, loc in enumerate(locs)

@@ -405,6 +405,21 @@ class LocatorsMode(Base):
         self.assertIn("CONFIRMED (2): Add zone; Msg", out)
         self.assertIn("no code-map locators for '/nope'", cli("locators", "/nope")[1])
 
+    def test_a_run_on_a_new_build_looks_again_for_what_memory_confirmed_on_the_old_one(self):
+        """locators-check is told the build page-start read: what memory confirmed on another build is not confirmed
+        on this one, so it is looked for, never counted as found."""
+        self.dispatch()
+        self.check("--build", "1.43.0")
+        self.check("--done", "nothing")
+        self.assertEqual(cli("ingest", str(self.run_dir / ".data/run-zones-locators.json"))[0], 0)
+        self.pages[f"{BASE}/zones"] = page(found=["#msg"])  # 1.44.0: Add zone is gone
+        slug = self.dispatch()["slug"]
+        code, out, run, b = self.check("--build", "1.44.0", slug=slug)
+        self.assertIn("locators-check: 1 new, 1 of 5 confirmed; 3 left to find", out)
+        self.assertIn("MISSING: Add zone", out)
+        code, out, run, b = self.check("--done", "nothing", slug=slug)
+        self.assertTrue(run["summary"].startswith("1 of 5 mapped locators confirmed"), run["summary"])
+
 
 if __name__ == "__main__":
     unittest.main()

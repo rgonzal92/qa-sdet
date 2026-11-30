@@ -253,9 +253,10 @@ def frame_line(con, route):
     return _frame_line(con, route, list(dict.fromkeys(map(_frame, own))))
 
 
-def confirmed_locators(con, route):
+def confirmed_locators(con, route, deployed=None):
     """({the locator as core.bare_locator writes it: as it is saved, by its frame's id before its frame's place} for
-    every locator a run confirmed on `route` on the build deployed now, that build or None). A shell route and the module page it mounts are one page
+    every locator a run confirmed on `route` on the build deployed now, that build or None). `deployed`: the build the
+    browser shows, when a run read one; else the newest memory knows. A shell route and the module page it mounts are one page
     (codemap.page_group): a run saves what it confirmed under the route it opened, the code map's rows sit under the
     module page (found live: each of the two counted only its own). A page memory knows from another build adds
     nothing until a run sees it again, as on the card."""
@@ -264,7 +265,7 @@ def confirmed_locators(con, route):
         r["route"]: r["build"]
         for r in con.execute(f"SELECT route, build FROM pages WHERE route IN ({','.join('?' * len(group))})", group)
     }
-    build = core.meta(con, "build") or builds.get(route)
+    build = deployed if deployed and deployed != core.UNKNOWN else core.meta(con, "build") or builds.get(route)
     current = [p for p in group if builds.get(p) in (build, core.UNKNOWN, None)]
     rows = (
         con.execute(
