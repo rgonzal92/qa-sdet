@@ -122,8 +122,10 @@ HTTP_VALUE_OPTS = set(
     "-o -O -d -H -X -u -A -e -b -c -F -T -w -m -r -C -D -E -P -U -t -a --output --data --data-raw "
     "--data-binary --data-urlencode --header --request --user --user-agent --referer --cookie --cookie-jar "
     "--form --upload-file --write-out --max-time --connect-timeout --range --dump-header --cert --cacert --key "
-    "--output-document --directory-prefix --post-data --post-file --password --tries --timeout".split()
-)  # not hosts
+    "--output-document --directory-prefix --post-data --post-file --password --tries --timeout --retry --retry-delay "
+    "--retry-max-time --limit-rate --output-dir --json --max-filesize --url-query --wait --level".split()
+)  # not hosts; long ones only here: a short one would change how a cluster (-sx) reads for every client
+ALL_URLS = {"curl", "wget", "aria2c"}  # every bare word they get is a URL (httpie's are request items: a:b, a=b)
 URL_RE = re.compile(r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://[^\s'\"`)]+", re.I)
 SCHEMELESS_URL_RE = re.compile(r"[\"'`(]\s*//([a-z0-9][a-z0-9.-]*)", re.I)  # '//host/path' in JS
 PROXY_ENV_RE = re.compile(
@@ -512,7 +514,7 @@ def explorer_net(name, rest, raw):
             (end or not a.startswith("-"))
             and not (not end and k and rest[k - 1] in HTTP_VALUE_OPTS)
             and not URL_RE.search(a)
-            and HOSTISH_RE.fullmatch(a)
+            and (name in ALL_URLS or HOSTISH_RE.fullmatch(a))  # curl reads `intranet`, `0xa9fea9fe` as hosts
         ):
             urls.append(a)
     if not urls:
