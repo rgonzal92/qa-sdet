@@ -146,6 +146,14 @@ REGRESSES = (
 )
 
 
+def _newest(col):
+    """In _store_bugs' upsert: the newer sighting's `col` when it names one; a late one (an older run) fills a gap only."""
+    return (
+        f"{col}=CASE WHEN excluded.last_seen >= coalesce(last_seen, '') THEN coalesce(excluded.{col}, {col}) "
+        f"ELSE coalesce({col}, excluded.{col}) END"
+    )
+
+
 def _store_page(con, pg, explored, stamp: Stamp):
     """One page of a run: the page row, its facts, locators, states and coverage. A run older than what memory holds
     (ingested late) adds what is new and never rolls the page back."""
@@ -357,7 +365,7 @@ def _store_bugs(con, bug_list, stamp: Stamp):
             "last_build=CASE WHEN excluded.last_build IS NOT NULL AND excluded.last_seen >= coalesce(last_seen, '') "
             "THEN excluded.last_build ELSE last_build END, "
             f"regressed_count=coalesce(regressed_count, 0) + CASE WHEN {REGRESSES} THEN 1 ELSE 0 END, "
-            "heuristic=coalesce(excluded.heuristic, heuristic), endpoint=coalesce(excluded.endpoint, endpoint), "
+            f"heuristic=coalesce(excluded.heuristic, heuristic), {_newest('endpoint')}, "
             "pattern=coalesce(excluded.pattern, pattern), ticket=coalesce(excluded.ticket, ticket), "
             "seen_count=seen_count + ?, "
             f"status=CASE WHEN {REGRESSES} THEN 'REGRESSED' ELSE status END, "
@@ -365,8 +373,7 @@ def _store_bugs(con, bug_list, stamp: Stamp):
             "last_run=CASE WHEN excluded.last_seen >= coalesce(last_seen, '') THEN excluded.last_run ELSE last_run END, "
             "last_seen=max(coalesce(last_seen, ''), excluded.last_seen), "
             "first_seen=min(coalesce(first_seen, excluded.first_seen), excluded.first_seen), "
-            "severity=coalesce(excluded.severity, severity), "
-            "classification=coalesce(excluded.classification, classification), "
+            f"{_newest('severity')}, {_newest('classification')}, "
             "draft_path=coalesce(excluded.draft_path, draft_path), "
             "symptom=coalesce(symptom, excluded.symptom)",
             (

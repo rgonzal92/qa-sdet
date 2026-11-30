@@ -121,6 +121,23 @@ class Bugs(MemBase):
         ingest.ingest(self.con, run(coverage=cov("pass")), ts="2026-03-01T00:00:00Z")
         self.assertEqual(self.con.execute("SELECT result FROM coverage").fetchone()[0], "pass")
 
+    def test_a_late_run_keeps_the_newer_runs_severity_classification_and_endpoint(self):
+        """A late run file still counts as a sighting and fills in what the newer run left out, never over what it
+        named (found in audit: it turned the card's [HIGH] into [LOW], which the next explorer copies into its run)."""
+        bug = lambda **kw: {"route": "/form", "title": "t", "symptom": "s", **kw}
+        row = lambda: tuple(
+            self.con.execute("SELECT severity, classification, endpoint, seen_count FROM bugs").fetchone()
+        )
+        ingest.ingest(self.con, run(bugs=[bug(severity="HIGH", endpoint="POST /api/save")]), ts="2026-02-01T00:00:00Z")
+        late = bug(severity="LOW", classification="SUSPECTED", endpoint="GET /api/list")
+        ingest.ingest(self.con, run(bugs=[late]), ts="2026-01-01T00:00:00Z")  # an older file, ingested late
+        self.assertEqual(row(), ("HIGH", "SUSPECTED", "POST api/save", 2))
+        self.assertIn("[HIGH] t", cards.card(self.con, "/form"))
+        ingest.ingest(
+            self.con, run(bugs=[bug(severity="MEDIUM", classification="CONFIRMED")]), ts="2026-03-01T00:00:00Z"
+        )
+        self.assertEqual(row(), ("MEDIUM", "CONFIRMED", "POST api/save", 3))
+
     def test_a_sighting_older_than_the_last_one_predates_the_fix(self):
         # a sighting older than the last one (ingested late) predates the fix
         bug = {"route": "/form", "title": "t", "symptom": "s"}
