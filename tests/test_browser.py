@@ -606,6 +606,18 @@ class Evidence(BrowserBase):
         img = Image.open(png).convert("RGB")
         self.assertTrue(self.boxed(img, self.block(img, (0, 0, 255))))
 
+    def test_a_hidden_twin_is_passed_over_and_an_empty_element_saves_nothing(self):
+        from PIL import Image
+
+        self.open("/evidence.html")
+        code, out, err, png = self.shot("BUG-2", "--selector", ".err")  # the first .err is hidden
+        self.assertEqual((code, out["method"]), (0, "pillow"), err)
+        img = Image.open(png).convert("RGB")
+        self.assertTrue(self.boxed(img, self.block(img, (0, 204, 0))))
+        code, out, err, png = self.shot("BUG-3", "--selector", "#empty")
+        self.assertEqual((code, out, png.exists()), (1, None, False), err)
+        self.assertIn("has no size on the page", err)
+
 
 class Recipes(BrowserBase):
     """The tips file's recipes, run word for word on the fixture pages they are for."""

@@ -42,13 +42,25 @@ HIGHLIGHT_STYLE = "outline: 3px solid red"
 # 'instant': on a page with CSS `scroll-behavior: smooth` the element is still on its way when its box is read (found
 # in an audit: the red box drawn where the element had been, with exit 0)
 SCROLL = "el.scrollIntoView({block: 'center', behavior: 'instant'})"
+BOX = "[r.x, r.y, Math.max(1, r.width), Math.max(1, r.height), innerWidth, innerHeight].map(Math.round).join(',')"
+
+
+def _on_screen(text):
+    """(x, y, w, h) from the page's 'x,y,w,h,viewport width,viewport height', or None when the box lies outside the
+    viewport: an element fixed off screen, or one in a container that stays shut."""
+    try:
+        x, y, w, h, vw, vh = (round(float(v)) for v in str(text).split(","))
+    except (ValueError, OverflowError):
+        return None
+    return None if x >= vw or y >= vh or x + w <= 0 or y + h <= 0 else (x, y, w, h)
 
 
 def evidence(path, label, selector=None, ref=None):
     """The evidence image in one call (references/playwright-cli-tips.md, "Evidence image"): with a CSS selector, scroll
     to the element, take the screenshot and draw the box and label (Pillow); without Pillow, or for a snapshot ref (an
     element in a frame), the browser draws the box and `highlight --hide` always runs after, so no box leaks into the
-    next image. Prints {path, annotated, method}; exit 1 when the element or a browser command fails."""
+    next image. Prints {path, annotated, method}; exit 1 when the element is missing, has no size or is off screen
+    (nothing is saved then), or a browser command fails."""
     if ref is not None and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", ref):  # an option would reach playwright-cli
         raise core.BadInput(f"evidence: --ref takes a snapshot ref such as e12 (from find or a snapshot), not {ref!r}")
     png = evidence_png(path, must_exist=False)
@@ -63,21 +75,28 @@ def evidence(path, label, selector=None, ref=None):
         return 1
 
     if selector is not None:  # the selector reaches the page as a JSON string, never as code
+        # its first match that is shown: a hidden twin (an old message, a template) shows no problem. Found in an
+        # audit: exit 2 with a message about `--box`, and an image with no box left where the evidence belongs
         js = (
-            f"(() => {{ const el = document.querySelector({json.dumps(selector)}); if (!el) return ''; "
-            f"{SCROLL}; const r = el.getBoundingClientRect(); "
-            "return [r.x, r.y, r.width, r.height].map(Math.round).join(','); })()"
+            f"(() => {{ const all = [...document.querySelectorAll({json.dumps(selector)})]; if (!all.length) return ''; "
+            "const el = all.find(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }); "
+            f"if (!el) return 'hidden'; {SCROLL}; const r = el.getBoundingClientRect(); return {BOX}; }})()"
         )
         r = pw("--raw", "eval", js)
-        box = session.unwrap_raw(r.stdout) if r.returncode == 0 else None
+        got = session.unwrap_raw(r.stdout) if r.returncode == 0 else None
         if r.returncode:
             return fail("the element lookup failed", r)
-        if not isinstance(box, str) or not box.strip():
+        if not isinstance(got, str) or not got.strip():
             return fail(f"no element matches {selector!r} (in a frame? use --ref from `find`)")
+        if got.strip() == "hidden":
+            return fail(f"what matches {selector!r} has no size on the page (hidden, or empty): nothing saved")
+        box = _on_screen(got)
+        if box is None:
+            return fail(f"the element {selector!r} is not on screen after scrolling to it: nothing saved")
         r = pw("screenshot", f"--filename={png}")
         if r.returncode:
             return fail("screenshot failed", r)
-        if annotate(png, [parse_box(box)], label):
+        if annotate(png, [box], label):
             print(json.dumps({"path": str(png), "annotated": True, "method": "pillow"}))
             return 0
         target = selector  # no Pillow: take it again with the browser's own box

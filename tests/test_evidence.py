@@ -297,7 +297,7 @@ class Evidence(Base):
     def test_selector_box_is_drawn_with_pillow(self):
         sel = 'a[title="it\'s"]'
         code, out, calls, ann, _ = self.run_evidence(
-            "--selector", sel, "--label", "TC-1 PASS: 130 saved", outputs=[done(0, out='"10,20,30,40"\n')]
+            "--selector", sel, "--label", "TC-1 PASS: 130 saved", outputs=[done(0, out='"10,20,30,40,1280,720"\n')]
         )
         self.assertEqual((code, out), (0, {"path": str(self.png), "annotated": True, "method": "pillow"}))
         self.assertIn(json.dumps(sel), calls[0][-1])  # the selector reaches the page as a JS string, never as code
@@ -307,14 +307,34 @@ class Evidence(Base):
     def test_the_page_is_scrolled_at_once_before_the_box_is_read(self):
         """Found in an audit: on a page with CSS `scroll-behavior: smooth` the box was read while the page was still on
         its way, so the red box and its label were drawn where the element had been, with exit 0."""
-        _, _, calls, _, _ = self.run_evidence("--selector", "#msg", "--label", "x", outputs=[done(0, out='"1,2,3,4"')])
+        _, _, calls, _, _ = self.run_evidence(
+            "--selector", "#msg", "--label", "x", outputs=[done(0, out='"1,2,3,4,1280,720"')]
+        )
         self.assertIn("behavior: 'instant'", calls[0][-1])
         _, _, calls, _, _ = self.run_evidence("--ref", "e5", "--label", "x", annotate=False)
         self.assertIn("behavior: 'instant'", " ".join(calls[0]))
 
+    def test_a_hidden_or_empty_match_saves_nothing_and_says_why(self):
+        """Found in an audit: a selector whose first match was hidden gave exit 2 with a message about `--box`, an
+        option the caller never used, and left an image with no box where the evidence belongs. A shown element that
+        matched too was passed over."""
+        code, out, calls, _, err = self.run_evidence(
+            "--selector", ".err", "--label", "x", outputs=[done(0, out='"hidden"')]
+        )
+        self.assertEqual((code, out, len(calls)), (1, None, 1))  # no screenshot was taken
+        self.assertIn("has no size on the page", err)
+        self.assertNotIn("--box", err)
+        self.assertFalse(self.png.exists())
+        self.assertIn(".find(", calls[0][-1])  # the first match that is shown, not the first match
+        code, out, calls, _, err = self.run_evidence(
+            "--selector", "#far", "--label", "x", outputs=[done(0, out='"10,3000,30,40,1280,720"')]
+        )
+        self.assertEqual((code, out, len(calls)), (1, None, 1))  # fixed off screen, or in a container that stays shut
+        self.assertIn("not on screen", err)
+
     def test_without_pillow_or_with_a_ref_the_browser_draws_the_box_and_always_hides_it(self):
         code, out, calls, _, _ = self.run_evidence(
-            "--selector", "#msg", "--label", "x", outputs=[done(0, out="1,2,3,4")], annotate=False
+            "--selector", "#msg", "--label", "x", outputs=[done(0, out="1,2,3,4,1280,720")], annotate=False
         )
         self.assertEqual((code, out["method"], out["annotated"]), (0, "highlight", True))
         self.assertEqual(calls[-1], ["playwright-cli", "-s=qa", "highlight", "--hide"])
