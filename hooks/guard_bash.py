@@ -388,7 +388,7 @@ def _read_only(name, rest, cwd, bases):
         if files is None or not plain(rest) or (name == "uniq" and len(files) > 1):  # uniq IN OUT writes OUT
             return False
         if name == "ls":  # a folder of the run, never the project or a walk down the tree (-R is not in the table)
-            return bool(files) and all(in_roots(f, strict=False) for f in files)
+            return all(in_roots(f, strict=False) for f in files or ["."])  # no operand: the folder it runs in
         return all(f == "-" or in_roots(f) for f in files)
     if name == "tr":  # stdin to stdout, whatever its sets say
         return plain(rest)
@@ -564,19 +564,22 @@ def held_word(rest, cwd):
 
 
 def approvable(
-    cmd: Command, cwd, explorer=False
+    cmd: Command, start, explorer=False
 ):  # R8: playwright-cli, qa-mem, read-only acli, head/tail/grep, sleep <=30; for the explorer also _read_only
-    bases = {os.path.realpath(os.path.join(b, "qa-out")) for b in (cwd, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
-    if (
-        cmd.i != 0
-        or cmd.ins
-        or cmd.feeds
-        or cmd.ndocs
-        or any(
-            o not in ("/dev/null", "/dev/stdout", "/dev/stderr")
-            and ("$" in o or not any(guard_paths.real(o, cwd).startswith(b + os.sep) for b in bases))
-            for o in map(guard_shell.unmark, cmd.outs)
-        )
+    """Whether the guard approves this command at once: in every folder it may run in (after an approved cd into the
+    run folder, cmd.cwds), its paths read from there; qa-out/ is the one of the folder the call started in."""
+    bases = {os.path.realpath(os.path.join(b, "qa-out")) for b in (start, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
+    if cmd.i != 0 or cmd.ins or cmd.feeds or cmd.ndocs:
+        return False
+    return bool(cmd.cwds) and all(_approvable_in(cmd, cwd, bases, explorer) for cwd in cmd.cwds)
+
+
+def _approvable_in(cmd: Command, cwd, bases, explorer):
+    """approvable for one folder the command may run in."""
+    if any(
+        o not in ("/dev/null", "/dev/stdout", "/dev/stderr")
+        and ("$" in o or not any(guard_paths.real(o, cwd).startswith(b + os.sep) for b in bases))
+        for o in map(guard_shell.unmark, cmd.outs)
     ):
         return False
     q = guard_shell.qamem_args(cmd.name, cmd.rest, {cwd}, allow_var=False)
@@ -620,6 +623,26 @@ def cdpath_dirs(target, raw):
         return set()
     listed = [os.environ.get("CDPATH") or ""] + re.findall(r"\bCDPATH=['\"]?([^\s;&|'\"]*)", raw)
     return {guard_paths.real(os.path.join(d, target), "/") for v in listed for d in v.split(":") if d}
+
+
+def into_run(rest, new, cwds, ctx, after_or):
+    """The explorer's first and only cd of a call, into the run folder its marker names or below it: every folder it
+    may reach (CDPATH's too, links and `..` resolved) is there and exists, so the cd can't fail and leave the rest
+    where the call started. Never after `||`, never a word the shell rewrites ($VAR, a glob)."""
+    run_dir = (ctx.marker or {}).get("run_dir")
+    words = [a for a in rest if a not in ("-L", "-P", "-e", "-@", "--")]
+    return (
+        isinstance(run_dir, str)
+        and bool(run_dir)
+        and not after_or
+        and getattr(cwds, "old", None) is None  # no cd before it
+        and len(words) == 1
+        and bool(_PLAIN_RE.fullmatch(words[0]))
+        and not guard_paths.GLOB_RE.search(words[0])
+        and not words[0].startswith("~")
+        and bool(new)
+        and all(guard_paths.under(d, os.path.realpath(run_dir)) and os.path.isdir(d) for d in new)
+    )
 
 
 def check_segment(seg, cwds, start, ctx, depth, docs_or):
@@ -673,7 +696,8 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
             else {guard_paths.real(target, c) for c in cwds} | cdpath_dirs(target, ctx.raw)
         ) | (set(cwds) if after_or else set())  # `cd a || cd b`: b only when a failed
         here = {os.path.realpath(start)}  # the explorer's `cd <where the call already runs> && …` changes nothing
-        if not (ctx.explorer and i == 0 and name == "cd" and target != "-" and new == here and set(cwds) == {start}):
+        first = ctx.explorer and i == 0 and name == "cd" and target != "-" and set(cwds) == {start}
+        if not (first and (new == here or into_run(rest, new, cwds, ctx, after_or))):
             ctx.block(name)
         if isinstance(cwds, Dirs):
             cwds.old = set(cwds)
@@ -689,11 +713,13 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
         if name == "playwright-cli"
         else guard_tools.check_acli(rest)
         if name == "acli"
-        else guard_tools.check_qamem(q, ctx, local)
+        else guard_tools.check_qamem(q, ctx, local, start)
         if q is not None
         else None
     ) or (guard_tools.explorer_net(name, rest, ctx.raw) if ctx.explorer and name in NET_CLIS else None)
-    if name == "playwright-cli" and (held := held_word(rest, start)):
+    if name == "playwright-cli" and (
+        held := next(filter(None, (held_word(rest, c) for c in sorted(local | {start}))), None)
+    ):  # after a cd into the run folder, playwright-cli saves its snapshots there
         ctx.hold(held)
         if held == RISKY_WORD and ctx.explorer and (ctx.marker or {}).get("mode") == "locators":
             r = r or LOCATORS_CLICK
@@ -727,7 +753,7 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
             guard_paths.run_files_reason()
             if ctx.explorer
             and any(
-                not explorer_out_ok(o, local)
+                not explorer_out_ok(o, local, start)
                 for o in redirects + (pw_written(rest) if name == "playwright-cli" else [])
             )
             else None
@@ -777,9 +803,11 @@ def pw_written(rest):
     )
 
 
-def explorer_out_ok(out, cwds):
-    """A redirection or playwright-cli file of the explorer: a /dev stream or one of its run files."""
+def explorer_out_ok(out, cwds, start=None):
+    """A redirection or playwright-cli file of the explorer: a /dev stream or one of its run files (under the qa-out
+    of a folder it may run in, or of the one the call started in)."""
     o = guard_shell.unmark(out)
+    homes = {*cwds, start} - {None}
     return o in ("/dev/null", "/dev/stdout", "/dev/stderr") or (
-        "$" not in o and all(guard_paths.run_file(guard_paths.real(o, c), cwds) for c in cwds)
+        "$" not in o and all(guard_paths.run_file(guard_paths.real(o, c), homes) for c in cwds)
     )

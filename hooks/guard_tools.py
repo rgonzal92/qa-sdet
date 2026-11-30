@@ -469,9 +469,10 @@ def check_acli(rest):
 QAMEM_IMAGE_VALUED = {"--selector", "--ref", "--label", "--box"}  # evidence/annotate options with a value (cli_run)
 
 
-def check_qamem(args, ctx, cwds=()):
+def check_qamem(args, ctx, cwds=(), start=None):
     """qa-mem browser-open and page-start: allowedHosts only (only '--' words are browser-open's options); qa-mem
-    evidence and annotate: the image is one of the explorer's run files."""
+    evidence and annotate: the image is one of the explorer's run files (under the qa-out of a folder the command may
+    run in, or of `start`, the one the call started in)."""
     if ctx.explorer and args[:1] and args[0] in MANUAL_WRITES:
         return f"qa-mem {args[0]} is the user's call (a manual memory write); put what you saw in the run JSON's notes"
     if ctx.explorer and args[:1] and args[0] in MARKER_WRITES:
@@ -492,7 +493,8 @@ def check_qamem(args, ctx, cwds=()):
             elif not a.startswith("--"):
                 pos.append(a)
         png = pos[0] if len(pos) == 1 else ""
-        if not png or "$" in png or not any(guard_paths.run_file(guard_paths.real(png, c), cwds) for c in cwds):
+        homes = {*cwds, start} - {None}
+        if not png or "$" in png or not any(guard_paths.run_file(guard_paths.real(png, c), homes) for c in cwds):
             return guard_paths.run_files_reason()
     if args[:1] == ["evidence"]:  # it runs playwright-cli
         ctx.runs_pw = True

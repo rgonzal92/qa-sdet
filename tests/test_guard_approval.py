@@ -406,6 +406,70 @@ class R8ApproveAndLog(Case):
         ]:
             self.assertNotEqual(decision(cmd, agent_type="qa-explorer"), "allow", cmd)
 
+    def test_an_explorer_cd_into_its_run_folder_is_approved(self):
+        """Found on the laptop: every `cd <run> && …` of an explorer waited 15-21 s for Claude Code's permission check.
+        A first and only cd into the run folder the marker names (or below it) is approved when what follows would be
+        approved there; its relative paths are read from the folder the command runs in."""
+        ex = {"agent_type": EX}
+        proj = project()
+        run = proj / "qa-out/r"
+        for sub in ("evidence", ".data", "scratch", ".playwright-cli"):
+            (run / sub).mkdir(parents=True)
+        (run / "evidence/TC-1.png").write_bytes(b"x")
+        (proj / "secret.txt").write_text("s\n")
+        (run / "out").symlink_to(TMP)  # a link out of the run folder
+        marker(proj, run_dir=str(run), slug="x")
+        try:
+            for cmd in (
+                f"cd {run} && playwright-cli -s=qa console error --all > .data/console-x.log",
+                f"cd {run}/evidence && ls",
+                "cd qa-out/r && playwright-cli -s=qa find Saved",
+                f"cd {run} && ls evidence | wc -l",
+                f"cd {run} && head -5 .data/console-x.log",
+                f"cd {run} && grep -n Save .playwright-cli/page-1.yml",
+                f"cd {run} && qa-mem evidence evidence/TC-1.png --ref e3 --label Saved",
+            ):
+                self.assertEqual(decision(cmd, proj, **ex), "allow", cmd)
+                self.assertIsNone(decision(cmd, proj), cmd)  # the main session: Claude Code decides
+            for cmd in (
+                f"cd {run} && cd ..",  # the only cd of the call
+                f"cd {run} && cd evidence && ls",
+                f"cd {proj} && cd {run} && ls",
+                f"cd {run} && echo x > ../../x",
+                f"cd {run} && head ../../secret.txt",
+                f"cd {run} && grep s ../../secret.txt",
+                f"cd {run} && cat ../../secret.txt",
+                f"cd {run} && ls ../..",
+                f"cd {run} && playwright-cli -s=qa console > ../../c.txt",
+                f"cd {proj}/qa-out && ls",  # above the run folder
+                f"cd {run}/.. && ls",
+                f"cd {run}/out && ls",  # through a link out of it
+                f"cd {run}/nothing && ls",  # no such folder: the cd fails, the rest runs where the call started
+                f"cd {run} extra; ls",  # bash refuses two folders
+                "cd - && ls",
+                "cd && ls",
+                "cd $HOME && ls",
+                f"cd {run}/ev* && ls",
+                f"playwright-cli -s=qa find x || cd {run} && ls",  # after ||: the cd may not run
+                f"A=1 cd {run} && ls",
+                f"pushd {run} && ls",
+                f"(cd {run} && ls)",
+                f"bash -c 'cd {run} && ls'",
+            ):
+                self.assertNotEqual(decision(cmd, proj, **ex), "allow", cmd)
+            self.assertEqual(decision(f"cd {run} && rm ../.active", proj, **ex), "deny")  # the marker, from below
+            self.assertEqual(decision(f"cd {run} && echo x > ../../x", proj, **ex), "deny")
+            with mock.patch.dict(os.environ, {"CDPATH": str(TMP)}):  # cd qa-out/r may go to $TMP/qa-out/r
+                (TMP / "qa-out/r").mkdir(parents=True, exist_ok=True)
+                self.assertNotEqual(decision("cd qa-out/r && ls", proj, **ex), "allow")
+            (run / ".playwright-cli/page-2026-11-30T10-00-00-000Z.yml").write_text('- button "Delete" [ref=e14]\n')
+            self.assertNotEqual(decision(f"cd {run} && playwright-cli -s=qa click e14", proj, **ex), "allow")
+            marker(proj)  # a marker without the run folder: no cd is approved
+            self.assertNotEqual(decision(f"cd {run} && ls", proj, **ex), "allow")
+        finally:
+            shutil.rmtree(proj)
+            shutil.rmtree(TMP / "qa-out", ignore_errors=True)
+
     def test_an_explorer_is_refused_a_brace_list_in_a_call_that_names_a_guarded_tool(self):
         """Found in an audit: `cookie-{list,list}` is `cookie-list` twice to the shell and no refused verb to the guard,
         which gave no decision; found live, a call with no decision runs unprompted where an allow rule covers the
