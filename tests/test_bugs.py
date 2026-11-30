@@ -328,7 +328,8 @@ class BugSync(MemBase):
         return h
 
     def test_jql_and_transitions(self):
-        self.assertEqual(qa_mem("bug-sync", "--jql"), (0, "", ""))
+        # found live: it printed nothing at all; the pipe's stdout stays empty, and the reason is said beside it
+        self.assertEqual(qa_mem("bug-sync", "--jql"), (0, "", "no FILED bugs with a Jira key to sync\n"))
         h_done = self.add_bug("/form", "speed 131 saved", "FILED", "PROJ-10")
         h_wont = self.add_bug("/list", "header align", "FILED", "PROJ-11")
         h_open = self.add_bug("/map", "zoom drift", "FILED", "PROJ-12")

@@ -341,6 +341,8 @@ def cmd_bug_sync(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         jql = memory.bug_sync_jql(con)
         if jql:
             print(jql)
+        else:  # stdout stays empty for the pipe; found live: it said nothing at all
+            print("no FILED bugs with a Jira key to sync", file=sys.stderr)
         return 0
     try:
         data = json.loads(sys.stdin.read())
