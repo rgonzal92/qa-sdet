@@ -387,6 +387,29 @@ class TicketFolder(Rendering):
         self.assertEqual([c["id"] for c in lr["retest_cases"]], ["TC-2"])
         self.assertNotIn("subset_of", lr)
 
+    def test_a_retest_dispatches_each_query_route_with_its_own_cases(self):  # qa-ticket's --retest row, as written
+        self.config(qaBaseUrl="https://qa.example", allowedHosts=["qa.example"], browser="chrome")
+        on = lambda q, i: {**PLAN1["cases"][0], "id": i, "route": f"/list?status={q}"}
+        plan = {**PLAN1, "cases": [on("open", "TC-1"), on("closed", "TC-2")]}
+        ran = lambda q, i: {
+            "target": f"/list?status={q}",
+            "build": "1.42",
+            "status": "COMPLETED",
+            "cases": [{"id": i, "status": "FAIL", "actual": "wrong rows", "bug": "PROJ-9"}],
+        }
+        d = self.rundir("PROJ-1", plan=plan, runs=[("list", ran("open", "TC-1")), ("list-2", ran("closed", "TC-2"))])
+        lr = runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]
+        by_route = {}
+        for c in lr["retest_cases"]:
+            by_route.setdefault(c["route"], []).append(c["id"])
+        self.assertEqual(by_route, {"/list?status=open": ["TC-1"], "/list?status=closed": ["TC-2"]})
+        for route, ids in by_route.items():
+            code, out, err = cli("dispatch", str(d), "--route", route, "--cases", ",".join(ids))
+            self.assertEqual((code, err), (0, ""), route)
+            self.assertEqual(
+                (json.loads(out)["target"], json.loads(out)["case_count"]), (f"https://qa.example{route}", 1)
+            )
+
     def test_an_old_combined_folder_is_found_until_the_ticket_has_its_own(self):
         both = self.rundir(plan=PLAN, runs=[("form", RUN_FORM)])
         lr = runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]

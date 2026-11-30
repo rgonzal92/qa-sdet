@@ -30,6 +30,12 @@ def plan_folders(qa_out):
     return sorted(dirs, key=lambda p: (when(p), p.name), reverse=True)
 
 
+def _spell(route):
+    """A route as dispatch keys it: path and query (/list?a=1 and /list?a=2 are two briefs, run files and --cases)."""
+    k = core.route_key(route)
+    return k[0] + (f"?{k[1]}" if k[0] and k[1] else "")
+
+
 def _route_progress(cases, runs):
     """(routes still to finish, routes done), spelled as dispatch keys them. A route is unfinished when its run ended
     blocked or incomplete, ran on an older build than the newest run, or left a case BLOCKED or NOT_RUN."""
@@ -69,7 +75,7 @@ def _retest_lists(cases, trusted, case_build, builds, plan, tickets):
             "id": c["id"],
             "ticket": c.get("ticket") or "",
             "ac": c.get("ac") or "",
-            "route": core.norm_route(c.get("route")) or "",
+            "route": _spell(c.get("route")),  # the --route its --cases dispatch takes (qa-ticket, --retest)
             "status": c["status"],
             "title": c.get("title") or "",
         }
@@ -575,6 +581,6 @@ def _slice(st, want):
         "retest_cases": retest,
         "passed_cases": passed,
         "total_cases": len(retest) + len(passed),
-        "incomplete_routes": [r for r in st["incomplete_routes"] if core.norm_route(r) in {c["route"] for c in retest}],
+        "incomplete_routes": [r for r in st["incomplete_routes"] if _spell(r) in {c["route"] for c in retest}],
         "completed_routes": [r for r in st["completed_routes"] if core.norm_route(r) in routes],
     }
