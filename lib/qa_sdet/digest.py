@@ -104,6 +104,11 @@ _PAGE_TITLE_RE = re.compile(r"(Page Title:)[^\n]*?(?=\s+(?:- |### )|$)")
 # a run folder or a CSS selector by id or class named alone (found in an audit): its words are a route's or the app's
 _DATED_BARE_RE = re.compile(r"(?<![A-Za-z0-9_./<-])(\d{4}-\d{2}-\d{2})-([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)")
 _CSS_RE = re.compile(r"(?<![\w&#./<)\]-])([#.])([A-Za-z][\w-]*)(?![\w(-])")  # never a call: .nth(1)
+# a file type named alone (`the .json files`) is no class: kept
+_FILE_TYPES = frozenset(
+    "json jsonl md txt log png jpg jpeg gif svg pdf csv yml yaml toml ini env xml html htm css scss js jsx ts tsx mjs "
+    "cjs vue py sh java cs go rb php kt sql db zip gz".split()
+)
 _MCP_RE = re.compile(r"\bmcp__([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*?)__(?=[A-Za-z0-9])")  # the server: a name of the user's
 # the host or URL a guard denial refused (guard_tools: `… to non-allowlisted host: <word> (allowed: …)`): a command's word
 _REFUSED_RE = re.compile(r"(non-allowlisted (?:host|URL): )(\S+?)(?=[;,]? \(allowed:|;|$)")
@@ -365,7 +370,12 @@ class Anonymizer:
         out = _MCP_RE.sub(lambda m: f"mcp__{self._word(m.group(1))}__", out)
         out = _ATTR_RE.sub(r"[\1<redacted>]", _SRC_FILE_RE.sub(self._file, out))
         return _CSS_RE.sub(
-            lambda m: m.group(0) if m.group(0) in _KEEP_SEGS else m.group(1) + self._word(m.group(2)), out
+            lambda m: (
+                m.group(0)
+                if m.group(0) in _KEEP_SEGS or (m.group(1) == "." and m.group(2) in _FILE_TYPES)
+                else m.group(1) + self._word(m.group(2))
+            ),
+            out,
         )
 
     def reason(self, r):

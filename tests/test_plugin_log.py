@@ -478,6 +478,14 @@ class PluginLogAnonymizerAndExport(Base):
         ):
             self.assertIn(keep, md)
 
+    def test_a_file_extension_named_alone_stays(self):
+        """Found in an audit: the mask of a class selector named alone (`.depot-row`) also took a note's file type, so
+        `the .json and .md files` read `the .w1 and .w2 files`."""
+        anon = digest.Anonymizer(self.proj, {})
+        kept = "the .json, .jsonl and .md files, (.tsx), .png"
+        self.assertEqual(anon.text(kept), kept)
+        self.assertNotIn("depot", anon.text("the .depot-row and #depot-save"))
+
     def test_a_failed_browser_call_shows_no_element_text_or_page_title(self):
         """Found in an audit: Playwright's error names the element it hit by its markup, the element's text with it
         (`<span>North Depot</span> intercepts pointer events`), and playwright-cli's output the page's title; neither
