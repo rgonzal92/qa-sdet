@@ -437,6 +437,9 @@ def check_acli(rest):
     return "acli write command blocked: qa-sdet only reads Jira and drafts content; the user files it"
 
 
+QAMEM_IMAGE_VALUED = {"--selector", "--ref", "--label", "--box"}  # evidence/annotate options with a value (cli_run)
+
+
 def check_qamem(args, ctx, cwds=()):
     """qa-mem browser-open and page-start: allowedHosts only (only '--' words are browser-open's options); qa-mem
     evidence and annotate: the image is one of the explorer's run files."""
@@ -450,7 +453,16 @@ def check_qamem(args, ctx, cwds=()):
             "page with playwright-cli"
         )
     if ctx.explorer and args[:1] in (["evidence"], ["annotate"]):  # the image it writes: one of its run files
-        png = next((a for a in args[1:] if not a.startswith("-")), "")
+        # its positionals as usage.opts reads them: an option's value (`--label <a run file>`) is none of them
+        pos, skip = [], False
+        for a in args[1:]:
+            if skip:
+                skip = False
+            elif a.split("=", 1)[0] in QAMEM_IMAGE_VALUED:
+                skip = "=" not in a
+            elif not a.startswith("--"):
+                pos.append(a)
+        png = pos[0] if len(pos) == 1 else ""
         if not png or "$" in png or not any(guard_paths.run_file(guard_paths.real(png, c), cwds) for c in cwds):
             return guard_paths.run_files_reason()
     if args[:1] == ["evidence"]:  # it runs playwright-cli

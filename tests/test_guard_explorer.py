@@ -437,6 +437,8 @@ class R4Explorer(Case):
             f"playwright-cli -s=qa requests --filter x > {out}/evidence/BUG-1-network.txt",
             "playwright-cli -s=qa snapshot > /dev/null 2>&1",
             f"qa-mem evidence {out}/evidence/TC-1.png --selector '#f' --label x",
+            f"qa-mem evidence --selector '#f' --label x {out}/evidence/TC-1.png",  # options first
+            f"qa-mem annotate --box=1,1,2,2 --label 'a b' {out}/evidence/TC-1.png",
         ):
             self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
         for cmd in (
@@ -446,6 +448,10 @@ class R4Explorer(Case):
             f"playwright-cli -s=qa screenshot --filename={RUN}/qa-out/shot.png",
             "echo hi > /tmp/notes.txt",
             "qa-mem evidence /tmp/elsewhere/qa-out/r/evidence/BUG-1.png --selector '#f' --label x",
+            # the image is the CLI's one positional, not the first word without a dash: an option's value that names a
+            # run file must not let the image land in another project (found in an audit: approved, and written there)
+            f"qa-mem evidence --label {out}/evidence/TC-1.png /tmp/elsewhere/qa-out/r/evidence/BUG-1.png --selector a",
+            f"qa-mem annotate --box 1,1,2,2 --label {out}/evidence/TC-1.png /tmp/elsewhere/qa-out/r/evidence/X.png",
         ):  # another project
             self.assertIn("run files", bash(cmd, RUN, explorer=True) or "", cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session: the user's own commands
