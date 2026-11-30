@@ -256,6 +256,15 @@ def cmd_finish(args: list[str]) -> int | None:
     return runfile.finish(o["_"][0], o["--slug"], close=o.get("--close", False))
 
 
+def cmd_run_cases(args: list[str]) -> int | None:
+    o = usage.opts(args, valued=("--slug", "--steps"))
+    if len(o["_"]) != 1 or not o.get("--slug") or "--steps" not in o:
+        raise core.BadInput(f"usage: qa-mem run-cases {usage.COMMANDS['run-cases']}")
+    from . import steps
+
+    return steps.run_cases(o["_"][0], o["--slug"], o["--steps"])
+
+
 def cmd_next_action(args: list[str]) -> int | None:
 
     if len(args) != 2 or not (Path(args[0]) / ".data").is_dir():
@@ -455,6 +464,7 @@ HANDLERS = {  # the commands that need no memory DB
     "case": cmd_case,
     "record": cmd_record,
     "finish": cmd_finish,
+    "run-cases": cmd_run_cases,
     "next-action": cmd_next_action,
     "explore-next": cmd_explore_next,
     "trace": cmd_trace,

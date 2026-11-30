@@ -29,7 +29,9 @@ from guard_support import (
     D,
     Q,
     bash,
+    decision,
     gt,
+    marker,
     project,
     restore_env,
     tool,
@@ -796,6 +798,100 @@ class R3Secrets(Case):
             False,
             cwd,
         )
+
+
+class RunCases(Case):
+    """`qa-mem run-cases` runs a whole step script from Python: the guard reads every step as the playwright-cli call it
+    becomes (hosts, verbs, files), and holds a Delete or Remove click for the user as it holds a direct one."""
+
+    GO = ["goto", "https://qa.traffic.example/form"]
+    SAVED = {"check": 'getByRole("status")', "read": "text", "expect": "Saved"}
+
+    def setUp(self):
+        self.cwd = project()
+        self.out = self.cwd / "qa-out/r"
+        (self.out / ".data").mkdir(parents=True)
+        marker(self.cwd, run_dir=str(self.out), slug="form", mode="ticket")
+
+    def call(self, script, slug="form", out=None):
+        steps = script if isinstance(script, str) else json.dumps(script)
+        return f"qa-mem run-cases '{out or self.out}' --slug {slug} --steps '{steps}'"
+
+    def said(self, script, explorer=True, **kw):
+        """(the guard's deny reason, its decision) for one run-cases call."""
+        cmd = self.call(script, **kw)
+        return bash(cmd, self.cwd, explorer), decision(cmd, self.cwd, **({"agent_type": EX} if explorer else {}))
+
+    def test_a_script_of_reads_and_acts_runs_at_once(self):
+        script = {
+            "TC-1": [self.GO, ["fill", 'getByLabel("Speed")', "O'Brien"], ["press", "Enter"], self.SAVED],
+            "TC-2": [["click", 'locator("#prefs").contentFrame().getByRole("tab", { name: "Archived" })', "--modifiers", "Shift"],
+                     {"check": 'getByRole("row")', "read": "count", "expect": "3", "timeout": 8}],
+        }  # fmt: skip
+        quoted = json.dumps(script).replace("'", "'\\''")  # page text with a ' in it: '\''
+        self.assertEqual(self.said(quoted), (None, "allow"))
+
+    def test_a_delete_or_remove_click_is_held_for_the_user(self):
+        for step in (
+            ["click", 'getByRole("button", { name: "Delete" })'],
+            ["dblclick", 'getByTestId("zone-remove-button")'],
+        ):
+            with self.subTest(step=step):
+                for explorer in (True, False):
+                    self.assertEqual(self.said({"TC-1": [self.GO, step]}, explorer), (None, "ask"))
+        snaps = self.cwd / ".playwright-cli"
+        snaps.mkdir()
+        (snaps / "page-1.yml").write_text('- button "Delete" [ref=e12]\n- button "Edit" [ref=e14]\n')
+        self.assertEqual(self.said({"TC-1": [["click", "e12"]]})[1], "ask")  # a ref a saved snapshot names Delete
+        self.assertEqual(self.said({"TC-1": [["click", "e14"]]})[1], "allow")
+
+    def test_a_mouse_button_press_is_no_step_and_would_be_held(self):
+        self.assertIn("mousedown", self.said({"TC-1": [["mousedown"]]})[0] or "")
+        with mock.patch.object(gt, "STEP_VERBS", gt.STEP_VERBS | {"mousedown"}):  # every step meets held_word
+            self.assertEqual(self.said({"TC-1": [["mousedown"]]}), (None, "ask"))
+
+    def test_a_step_outside_the_step_verbs_or_with_a_file_is_denied(self):
+        for step in (
+            ["eval", "document.title"],
+            ["run-code", "async page => 1"],
+            ["cookie-list"],
+            ["screenshot"],
+            ["dialog-accept"],
+            ["find", "Saved", "--filename=/tmp/x.md"],
+            ["find", "Saved", "--filename", "/tmp/x.md"],
+            ["click", "e1", "-s=other"],
+            ["click", "e1", "--raw"],
+            ["fill", "e1", "--", "x"],
+            [],
+            [7],
+        ):
+            for explorer in (True, False):
+                with self.subTest(step=step, explorer=explorer):
+                    self.assertIsNotNone(self.said({"TC-1": [step]}, explorer)[0])
+
+    def test_a_step_to_another_host_is_denied(self):
+        for step in (["goto", "https://evil.com/x"], ["goto", "https://qa.traffic.example.evil.com/"]):
+            for explorer in (True, False):
+                with self.subTest(step=step, explorer=explorer):
+                    self.assertIn("non-allowlisted", self.said({"TC-1": [step]}, explorer)[0] or "")
+
+    def test_a_script_the_guard_cant_read_is_denied(self):
+        for steps in ("{'TC-1': []}", '{"TC-1": [["click", "e1"]]', "[]", '{"TC-1": "click e1"}', '{"TC-1": [{"read": "text"}]}',
+                      '{"TC-1": [["goto", "$URL"]]}'):  # fmt: skip
+            for explorer in (True, False):
+                with self.subTest(steps=steps, explorer=explorer):
+                    self.assertIsNotNone(self.said(steps, explorer)[0])
+        for cmd in (
+            f"qa-mem run-cases '{self.out}' --slug form",
+            f"qa-mem run-cases '{self.out}' --slug form --steps a --steps b",
+        ):
+            self.assertIsNotNone(bash(cmd, self.cwd, True), cmd)
+
+    def test_only_the_markers_run_folder_and_slug(self):
+        script = {"TC-1": [["reload"]]}
+        self.assertIn("--slug form", self.said(script, slug="other")[0] or "")
+        self.assertIn("--slug form", self.said(script, out=self.cwd / "qa-out/other")[0] or "")
+        self.assertIsNone(self.said(script, explorer=False, slug="other")[0])  # the main session's own call
 
 
 if __name__ == "__main__":

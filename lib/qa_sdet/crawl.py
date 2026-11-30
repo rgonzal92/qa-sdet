@@ -104,9 +104,9 @@ def parse_locator(text):
 # does (not under aria-hidden, not display:none or visibility:hidden; an option goes by its select: it has no box of
 # its own while the list is closed); test ids, labels and CSS match by presence, as their Playwright forms do.
 # Every match is counted: a locator more than one element answers to (a control each row repeats, an id two components
-# share) is reported in `many`. A label and an aria-label on one control are one match. A text matches the innermost
-# elements that hold it, as getByText does; a title, a placeholder and an alt text by their attribute; a test id by a
-# pattern against every id on the page.
+# share) is reported in `many`, and `counts` holds each one's number (`run-cases` reads it). A label and an aria-label
+# on one control are one match. A text matches the innermost elements that hold it, as getByText does; a title, a
+# placeholder and an alt text by their attribute; a test id by a pattern against every id on the page.
 # Polls up to ~4 s until every locator is found or the count stops moving.
 CHECK_BODY = r"""const spec = __SPEC__;
 const norm = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
@@ -148,9 +148,9 @@ const check = () => {
     : s[0] === 'role' ? [...d.querySelectorAll('[role~="' + s[1] + '"]' + (IMPLICIT[s[1]] ? ', ' + IMPLICIT[s[1]] : ''))]
       .filter(el => { const own = el.getAttribute('role'); return (!own || own.split(/\s+/)[0] === s[1]) && shown(el) && (s[2] === null || match(accName(el), s[2], s[3])); }).length
     : d.querySelectorAll(s[1]).length;
-  const found = [], invalid = [], many = [];
-  spec.forEach((s, i) => { try { const n = count(s); if (n) found.push(i); if (n > 1) many.push(i); } catch (e) { invalid.push(i); } });
-  return {found, invalid, many};
+  const found = [], invalid = [], many = [], counts = [];
+  spec.forEach((s, i) => { try { const n = count(s); counts[i] = n; if (n) found.push(i); if (n > 1) many.push(i); } catch (e) { invalid.push(i); } });
+  return {found, invalid, many, counts};
 };
 let r = check();
 for (let t = 0, same = 0; t < 13 && same < 4 && r.found.length + r.invalid.length < spec.length; t++) {

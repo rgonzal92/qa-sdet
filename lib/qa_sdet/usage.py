@@ -114,6 +114,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "[--bug <id>]",
     "record": "<run dir> --slug <slug> '<json fragment>'",
     "finish": "<run dir> --slug <slug> [--close]",
+    "run-cases": "<run dir> --slug <slug> --steps '<json: {\"TC-1\": [step, ...], ...}>'",
     "plan-find": "<project> (--keys K1,K2 | --run DIR)",
     "prep": "<project> <number|KEY>...",
     "inbox": "<project>",

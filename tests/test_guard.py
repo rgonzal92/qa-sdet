@@ -241,6 +241,29 @@ class LibMirrorsGuard(Case):
         takes = lambda c: set(re.findall(r"(--[a-z][a-z-]*[a-z])\s+[^|\[\]]", usage.COMMANDS[c]))
         self.assertEqual(set().union(*map(takes, gt.RUN_FILE_CMDS)), gt.RUN_FILE_VALUED)
 
+    def test_run_cases_steps_are_the_ones_the_guard_checks(self):
+        """lib runs a run-cases step the guard let through: the two must agree on the verbs and the options, and read
+        a word as an option alike, or a step lib runs is one the guard never judged."""
+        from qa_sdet import steps
+
+        gt = g.guard_bash.guard_tools
+        self.assertEqual((steps.STEP_VERBS, steps.STEP_OPTS), (gt.STEP_VERBS, gt.STEP_OPTS))
+        for word in (
+            "--filename=x",
+            "-s=qa",
+            "--raw",
+            "--",
+            "-x",
+            "-5",
+            "-",
+            "--submit",
+            "Delete",
+            "--modifiers=Shift",
+        ):
+            lib_says = bool(steps.OPTION_RE.match(word)) and word.split("=", 1)[0] not in steps.STEP_OPTS
+            guard_says = gt.step_words(["click", "e1", word])[0] is None
+            self.assertEqual(lib_says, guard_says, word)
+
     def test_lib_plugin_log_writes_and_mutes_like_the_guard(self):
         from qa_sdet import plugin_log as pl
 

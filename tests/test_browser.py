@@ -378,6 +378,56 @@ class Crawl(BrowserBase):
         self.assertEqual(links, {"/console/signs", "/console/schedules", "/console/preferences"})  # no module URL
 
 
+class RunCases(BrowserBase):
+    """`qa-mem run-cases` on the fixture's shell, where the module sits in an iframe: steps and checks reach into the
+    frame their locator names, a count runs in that frame's document, and a failed step leaves a snapshot."""
+
+    def dispatch(self, route):
+        case = {"ticket": "P-1", "ac": "AC-1", "route": route, "steps": ["Open"], "expected": "Shown"}
+        plan = {
+            "kind": "ticket",
+            "tickets": [{"key": "P-1", "summary": "Preferences", "acs": [{"id": "AC-1", "text": "A time zone"}]}],
+            "cases": [{**case, "id": "TC-1", "title": "Pick a zone"}, {**case, "id": "TC-2", "title": "The zones"}],
+        }
+        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        code, out, err = cli("dispatch", str(self.run_dir), "--route", route, "--mode", "ticket")
+        self.assertEqual(code, 0, err)
+        return json.loads(out)["slug"]
+
+    def test_checks_read_and_count_inside_a_frame(self):
+        slug = self.dispatch("/console/preferences")
+        self.open("/console/preferences")
+        frame = 'locator("#prefs").contentFrame().'  # a locator's ' written \" inside the JSON, as the explorer does
+        script = {
+            "TC-1": [
+                ["select", frame + 'getByLabel("Time zone")', "Europe/Madrid"],
+                {"check": frame + 'getByLabel("Time zone")', "read": "value", "expect": "Europe/Madrid"},
+                {"check": frame + 'getByRole("heading")', "read": "text", "expect": "Preferences"},
+            ],
+            "TC-2": [
+                {"check": frame + 'getByRole("option")', "read": "count", "expect": "2"},
+                {"check": "locator('iframe:visible').nth(0).contentFrame().getByRole('combobox')", "read": "count",
+                 "expect": "1"},
+                {"check": 'getByRole("link")', "read": "count", "expect": "3"},  # the shell's own, not the module's
+                {"check": frame + 'getByRole("dialog")', "read": "visible", "expect": "false", "timeout": 1},
+                ["click", 'getByRole("button", { name: "Ghost" })'],
+                ["press", "Tab"],
+            ],
+        }  # fmt: skip
+        code, out, err = cli("run-cases", str(self.run_dir), "--slug", slug, "--steps", json.dumps(script))
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("NO MATCH", out)
+        self.assertEqual(len(re.findall(r"^  step \d check .* match$", out, re.M)), 6, out)
+        self.assertIn("'Europe/Madrid'", out)
+        self.assertIn("FAILED step 5 click", out)
+        self.assertNotIn("step 6", out)  # the rest of that case
+        self.assertIn("does not match any elements", out)
+        self.assertIn("Preferences", (self.run_dir / "scratch/TC-2-fail.yml").read_text())
+        self.assertEqual(out.count("/console/preferences\n"), 2, out)  # each case's end URL
+        for cid in ("TC-1", "TC-2"):
+            self.assertTrue((self.run_dir / f"evidence/{cid}.png").stat().st_size, cid)
+
+
 class Signals(BrowserBase):
     """`qa-mem body-check --all` on the fixture's GraphQL page: four calls to one endpoint, all answered 200."""
 

@@ -271,7 +271,7 @@ def classify(data, recs):
         return {
             "t": "o",
             "k": key,
-            "p": int(ok and bool(re.search(r"\bqa-mem\s+(evidence|annotate|case|record)\b", cmd))),
+            "p": int(ok and bool(re.search(r"\bqa-mem\s+(evidence|annotate|case|record|run-cases)\b", cmd))),
             **verbs,
         }
     seen = {r.get("k") for r in [r for r in recs if r.get("t") == "pw"][-NOVELTY_WINDOW:]}

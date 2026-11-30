@@ -4,6 +4,7 @@ approves at once."""
 from __future__ import annotations
 
 import glob
+import json
 import os
 import re
 from itertools import takewhile
@@ -563,6 +564,33 @@ def held_word(rest, cwd):
     return RISKY_WORD if risky_click(rest, cwd) else None
 
 
+def run_case_steps(q, ctx, cwds, start):
+    """qa-mem run-cases runs a step script from Python, out of the guard's sight: each step is checked here as the
+    playwright-cli call it becomes (check_pw: allowedHosts, the denied verbs, the eval rules, its files), and a step a
+    direct call would hold for the user (held_word: a Delete or Remove click) holds the whole call. A script the
+    guard can't read as lib reads it is denied."""
+    values = guard_shell.opt_values(q, "--steps")
+    if len(values) != 1 or guard_shell.dynamic(values[0]):
+        return guard_tools.STEPS_REASON
+    try:
+        script = json.loads(guard_shell.unmark(values[0]))
+    except (ValueError, RecursionError):
+        return guard_tools.STEPS_REASON
+    if not isinstance(script, dict) or not all(isinstance(v, list) for v in script.values()):
+        return guard_tools.STEPS_REASON
+    ctx.runs_pw = True
+    for cid, steps in script.items():
+        for k, step in enumerate(steps, 1):
+            words, why = guard_tools.step_words(step)
+            rest, files = ["-s=qa", *(words or [])], []
+            why = why or guard_tools.check_pw(rest, ctx, cwds, files)
+            if why or files:
+                return f"qa-mem run-cases {cid} step {k}: {why or 'a step writes no file'}"
+            if held := next(filter(None, (held_word(rest, c) for c in sorted(cwds | {start}))), None):
+                ctx.hold(held)
+    return None
+
+
 def approvable(
     cmd: Command, start, explorer=False
 ):  # R8: playwright-cli, qa-mem, read-only acli, head/tail/grep, sleep <=30; for the explorer also _read_only
@@ -717,6 +745,8 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
         if q is not None
         else None
     ) or (guard_tools.explorer_net(name, rest, ctx.raw) if ctx.explorer and name in NET_CLIS else None)
+    if not r and q is not None and q[:1] == ["run-cases"]:
+        r = run_case_steps(q, ctx, local, start)
     if name == "playwright-cli" and (
         held := next(filter(None, (held_word(rest, c) for c in sorted(local | {start}))), None)
     ):  # after a cd into the run folder, playwright-cli saves its snapshots there

@@ -174,8 +174,33 @@ MARKER_REASON = (
     "finish with what you have (qa-mem finish)"
 )
 MARKER_WRITES = {"dispatch", "marker"}  # qa-mem commands that (re)write or remove the run marker
-RUN_FILE_CMDS = {"case", "record", "finish"}  # qa-mem commands that write the explorer's run file (lib runfile)
-RUN_FILE_VALUED = {"--slug", "--note", "--evidence", "--bug"}  # their options that take a value (cli_run)
+# qa-mem commands that write the explorer's run file (lib runfile) or its run folder from a step script (lib steps)
+RUN_FILE_CMDS = {"case", "record", "finish", "run-cases"}
+RUN_FILE_VALUED = {"--slug", "--note", "--evidence", "--bug", "--steps"}  # their options that take a value (cli_run)
+# what a `qa-mem run-cases` step may run (lib steps keeps the same sets: tests/test_guard.py pins them): acts and reads,
+# never a file, a script, a dialog accepted or a press of the mouse button wherever the pointer is
+STEP_VERBS = {
+    "goto",
+    "click",
+    "dblclick",
+    "fill",
+    "type",
+    "press",
+    "select",
+    "check",
+    "uncheck",
+    "hover",
+    "find",
+    "go-back",
+    "reload",
+    "tab-select",
+    "dialog-dismiss",
+}
+STEP_OPTS = {"--modifiers", "--submit", "--regex", "--max-results"}
+STEPS_REASON = (
+    "qa-mem run-cases: --steps is one JSON object written out in '…', {\"TC-1\": [step, ...]}: each step a "
+    'playwright-cli argument list or a {"check": "<locator>", "read": ...} object, with no $ in it'
+)
 CRAWLS = {"crawl", "discover"}  # whole browser passes run from Python, out of the guard's sight
 UPLOAD_REASON = (
     "an upload of a secret (key, .env, credentials, qa-sdet data or config) or a glob; upload a test file, by name"
@@ -501,7 +526,7 @@ def check_qamem(args, ctx, cwds=(), start=None):
             return guard_paths.run_files_reason()
     if ctx.explorer and args[:1] and args[0] in RUN_FILE_CMDS:
         return check_run_file_cmd(args, ctx, cwds)
-    if args[:1] in (["evidence"], ["finish"]):  # they run playwright-cli
+    if args[:1] in (["evidence"], ["finish"], ["run-cases"]):  # they run playwright-cli
         ctx.runs_pw = True
         return None
     if args[:1] == ["api-probe"]:
@@ -542,7 +567,7 @@ def check_run_file_cmd(args, ctx, cwds):
         and all(guard_paths.real(pos[0], c) == os.path.realpath(run_dir) for c in cwds)
     )
     if same:
-        if args[0] == "finish":  # it runs playwright-cli
+        if args[0] in ("finish", "run-cases"):  # they run playwright-cli
             ctx.runs_pw = True
         return None
     if slugs != [slug]:  # an explorer of another page, resumed after this one was dispatched: never steered into it
@@ -554,6 +579,26 @@ def check_run_file_cmd(args, ctx, cwds):
         f"qa-mem {args[0]} writes your own run file only: give it the `out` folder and slug of your brief, "
         f"'{run_dir or '<out>'}' --slug {slug or '<slug>'}"
     )
+
+
+def step_words(step):
+    """(the playwright-cli words after `-s=qa` that a `qa-mem run-cases` step becomes, None) or (None, why it is no
+    step): an argument list of a STEP_VERBS verb with STEP_OPTS options only, or a check object, which reads its
+    locator as an `eval` on it does."""
+    if isinstance(step, dict):
+        loc = step.get("check")
+        if not isinstance(loc, str) or not loc.strip() or loc.startswith("-"):
+            return None, 'a check object names its element: {"check": "<locator>", "read": ...}'
+        return ["eval", "el => el.textContent", loc], None
+    if not isinstance(step, list) or not step or not all(isinstance(w, str) for w in step):
+        return None, "a step is a playwright-cli argument list of strings, or a check object"
+    if step[0] not in STEP_VERBS:
+        return None, f"{step[0]!r} is no step verb (one of {', '.join(sorted(STEP_VERBS))})"
+    if bad := next(
+        (w for w in step[1:] if w == "--" or (_PW_OPTION_RE.match(w) and w.split("=", 1)[0] not in STEP_OPTS)), None
+    ):
+        return None, f"the option {bad!r} is none a step takes ({', '.join(sorted(STEP_OPTS))}); no file option"
+    return step, None
 
 
 def check_api_probe(args, ctx):

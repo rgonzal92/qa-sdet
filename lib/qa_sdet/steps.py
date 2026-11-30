@@ -1,0 +1,337 @@
+"""`qa-mem run-cases`: a ticket run's given cases from one step script, in one Bash call (found live: about 55 model
+turns of 6.5 s a page, most of them one browser command each). The explorer writes the script with the card's locators;
+the tool starts each case at the brief's target, runs its steps through playwright-cli, polls each check until its value
+comes (no fixed sleep), saves a snapshot where a step failed and takes the case's image, and prints what it read. It
+judges nothing: the explorer reads the checks and the image and records each case with `qa-mem case`. Only for a ticket
+run whose brief may change nothing: a script that saves would be a change nobody saw coming. The guard checks each step
+as the playwright-cli call it becomes (hooks/guard_bash.py run_case_steps) and keeps the same verb and option sets."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+from . import core, crawl, evidence, ops, results, session
+
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:  # NOSONAR
+    from collections.abc import Collection
+
+# what a step may run, as guard_tools.STEP_VERBS and STEP_OPTS have it (tests/test_guard.py pins the copies): acts and
+# reads, never a file, a script, a dialog accepted or a press of the mouse button wherever the pointer is
+STEP_VERBS = {
+    "goto",
+    "click",
+    "dblclick",
+    "fill",
+    "type",
+    "press",
+    "select",
+    "check",
+    "uncheck",
+    "hover",
+    "find",
+    "go-back",
+    "reload",
+    "tab-select",
+    "dialog-dismiss",
+}
+STEP_OPTS = {"--modifiers", "--submit", "--regex", "--max-results"}
+OPTION_RE = re.compile(r"--.|-[A-Za-z]|--$")  # a word playwright-cli reads as an option (minimist), or their end
+REF_RE = re.compile(r"(?:f\d+)?e\d+")  # a snapshot ref: every action numbers the elements again
+READS = ("text", "value", "visible", "count")
+CHECK_KEYS = {"check", "read", "expect", "timeout"}
+MAX_CASES, MAX_STEPS = 10, 25
+POLL, WAIT, MAX_WAIT = 0.3, 5, 8  # seconds between a check's reads; how long it waits by default, and at most
+BUDGET = 90  # seconds of steps a call: the explorer's Bash call stops at 120, and closing each case takes a few
+STEP_SECONDS, CLOSE_SECONDS = 30, 15
+MISSING = "does not match any elements"
+# a check's read, on the one element its locator names (a locator that matches several fails: narrow it)
+READ_JS = {
+    "text": "el => JSON.stringify({v: el.innerText ?? el.textContent ?? ''})",
+    "value": "el => JSON.stringify({v: el.tagName === 'SELECT' ? [...el.selectedOptions].map(o => o.text).join(', ') "
+    ": /^(checkbox|radio)$/.test(el.type) ? String(el.checked) : String(el.value ?? '')})",
+    "visible": "el => JSON.stringify({v: String(el.checkVisibility ? el.checkVisibility({checkVisibilityCSS: true, "
+    "visibilityProperty: true}) : el.getClientRects().length > 0)})",
+}
+BOX_JS = f"el => {{ {evidence.SCROLL}; const r = el.getBoundingClientRect(); return {evidence.BOX}; }}"
+# the iframe's content box in the page that holds it: a box read inside the frame is in the frame's own coordinates
+FRAME_BOX_JS = (
+    "el => { const r = el.getBoundingClientRect(); return [r.x + el.clientLeft, r.y + el.clientTop, r.width, "
+    "r.height, innerWidth, innerHeight].map(Math.round).join(','); }"
+)
+
+
+@core.record
+class CaseRun:
+    """One case of a `run-cases` call."""
+
+    run: Path  # the run folder, qa-out/<run>
+    case_id: str  # TC-n, as the brief gives it
+    target: str  # the brief's target URL: each case starts there
+    steps: list  # its steps, as parse checked them
+    deadline: float  # time.monotonic() after which no step starts (BUDGET)
+
+
+# ---------- the script ----------
+def count_target(loc: str) -> tuple[list | None, str]:
+    """(the crawl's DOM-check spec of a locator, the element its count runs on: the root of the frame it names, or the
+    page's). None for a form the check can't count (a chain, a filter, a ref)."""
+    prefix, mark, tail = loc.rpartition(core.FRAME_MARK)
+    spec = None if REF_RE.fullmatch(loc.strip()) else crawl.parse_locator(tail if mark else loc)
+    return spec, (f"{prefix}{mark}locator(':root')" if mark else ":root")
+
+
+def _list_step(step: list, where: str, hosts: Collection[str]) -> None:
+    if not step or not all(isinstance(w, str) for w in step):
+        raise core.BadInput(f"{where}: a step is a playwright-cli argument list of strings, or a check object")
+    if step[0] not in STEP_VERBS:
+        raise core.BadInput(f"{where}: {step[0]!r} is no step verb (one of {', '.join(sorted(STEP_VERBS))})")
+    if bad := next((w for w in step[1:] if OPTION_RE.match(w) and w.split("=", 1)[0] not in STEP_OPTS), None):
+        raise core.BadInput(f"{where}: the option {bad!r} is none a step takes ({', '.join(sorted(STEP_OPTS))})")
+    if step[0] == "goto" and not (len(step) == 2 and core.url_allowed(step[1], hosts)):
+        raise core.BadInput(f"{where}: goto takes one full URL on allowedHosts")
+
+
+def _check_step(step: dict, where: str) -> None:
+    loc, read, want, wait = step.get("check"), step.get("read"), step.get("expect"), step.get("timeout", WAIT)
+    if extra := set(step) - CHECK_KEYS:
+        raise core.BadInput(f"{where}: a check takes check, read, expect and timeout only, not {', '.join(extra)}")
+    if not isinstance(loc, str) or not loc.strip() or loc.startswith("-"):
+        raise core.BadInput(f"{where}: `check` is the locator of the element to read")
+    if read not in READS:
+        raise core.BadInput(f"{where}: `read` is one of {', '.join(READS)}")
+    if want is not None and not isinstance(want, str):
+        raise core.BadInput(f"{where}: `expect` is a string")
+    if read == "visible" and want not in (None, "true", "false"):
+        raise core.BadInput(f'{where}: a visible check expects "true" or "false"')
+    if read == "count" and want is not None and not re.fullmatch(r"\d+", want, re.A):
+        raise core.BadInput(f'{where}: a count check expects a number, "3"')
+    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 0 < wait <= MAX_WAIT:
+        raise core.BadInput(f"{where}: `timeout` is a number of seconds, at most {MAX_WAIT}")
+    if read == "count" and count_target(loc)[0] is None:
+        raise core.BadInput(
+            f"{where}: a count reads one locator as the card writes it (getByRole, getByTestId, getByText, getByLabel, "
+            "CSS), with its frame in front if any; not a chain, a filter or a ref"
+        )
+
+
+def parse(text: str, given: list[str], hosts: Collection[str]) -> dict[str, list]:
+    """The step script, {"TC-1": [step, ...], ...}, or BadInput naming the first thing wrong with it. A step is a
+    playwright-cli argument list (a verb of STEP_VERBS, options of STEP_OPTS only, a goto on allowedHosts) or a check,
+    {"check": "<locator>", "read": "text|value|visible|count", "expect"?: "<string>", "timeout"?: <seconds, at most 8>}."""
+    try:
+        script = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        raise core.BadInput(f"run-cases: --steps is not JSON ({e}); quote it whole in '…'") from None
+    if not isinstance(script, dict) or not script:
+        raise core.BadInput('run-cases: --steps is one JSON object, {"TC-1": [step, ...], ...}')
+    if len(script) > MAX_CASES:
+        raise core.BadInput(f"run-cases: at most {MAX_CASES} cases a call; run the rest in another")
+    for cid, case in script.items():
+        if cid not in given:
+            raise core.BadInput(f"run-cases: {cid} is no case the brief gives this page ({', '.join(given) or 'none'})")
+        if not isinstance(case, list) or not case:
+            raise core.BadInput(f"run-cases: {cid} takes a list of steps")
+        if len(case) > MAX_STEPS:
+            raise core.BadInput(f"run-cases: {cid}: at most {MAX_STEPS} steps a case")
+        for k, step in enumerate(case, 1):
+            where = f"run-cases: {cid} step {k}"
+            if isinstance(step, dict):
+                _check_step(step, where)
+            elif isinstance(step, list):
+                _list_step(step, where, hosts)
+            else:
+                raise core.BadInput(f"{where}: a step is a playwright-cli argument list or a check object")
+    return script
+
+
+# ---------- the browser ----------
+def _left(deadline: float) -> float:
+    return max(1.0, min(STEP_SECONDS, deadline - time.monotonic()))
+
+
+def _error(said: str) -> str:
+    return core.short(" ".join(said.replace("### Error", "").split()), 300) or "failed"
+
+
+def _read(loc: str, read: str, deadline: float) -> tuple[str | None, str]:
+    """(the value read, "") or (None, why not)."""
+    if read == "count":
+        spec, root = count_target(loc)
+        ok, said = crawl.pw(["--raw", "eval", crawl.check_js([spec], frame=True), root], _left(deadline))
+        r = crawl._parsed(said) if ok else None
+        if r is None:
+            return None, _error(said)
+        if r.get("invalid"):
+            return None, "the page can't read this locator (a CSS or pattern error)"
+        n = (r.get("counts") or [0])[0]
+        return str(n if isinstance(n, int) else 0), ""
+    ok, said = crawl.pw(["--raw", "eval", READ_JS[read], loc], _left(deadline))
+    if not ok:
+        return ("false", "") if read == "visible" and MISSING in said else (None, _error(said))
+    r = crawl._parsed(said)
+    return (str(r["v"]), "") if r is not None and "v" in r else (None, f"no answer from the page: {_error(said)}")
+
+
+def _matches(read: str, value: str, want: str) -> bool:
+    """A text holds the expected text (whitespace collapsed, as a person reads it); a value, a count or visible is it."""
+    got, want = " ".join(value.split()), " ".join(want.split())
+    return want in got if read == "text" else got == want
+
+
+def check(step: dict, deadline: float) -> tuple[str | None, str]:
+    """A check step: its value read every POLL seconds until it matches `expect` (with none: until there is one) or its
+    timeout ends. (the last value, "") then, a mismatch included: that is a result to judge. (None, why) when the element
+    never answered, or answered with an error no wait mends (several matches, a locator it can't parse)."""
+    loc, read, want = step["check"], step["read"], step.get("expect")
+    end = min(deadline, time.monotonic() + float(step.get("timeout", WAIT)))
+    while True:
+        value, err = _read(loc, read, end)
+        if err and MISSING not in err:
+            return None, err
+        if value is not None and (want is None or _matches(read, value, want)):
+            return value, ""
+        if time.monotonic() + POLL >= end:
+            return (value, "") if value is not None else (None, err)
+        time.sleep(POLL)
+
+
+def _snapshot(run: Path, cid: str) -> str:
+    """The page as the case stopped, saved whole to scratch/<id>-fail.yml for the explorer to grep."""
+    folder = run / "scratch"
+    if folder.is_symlink():
+        return "none (scratch/ is a link)"
+    folder.mkdir(exist_ok=True)
+    ok, said = crawl.pw(["snapshot"], CLOSE_SECONDS)
+    f = folder / f"{cid}-fail.yml"
+    core.write(f, said if ok else f"no snapshot: {_error(said)}\n")
+    return str(f)
+
+
+def _numbers(target: str, js: str) -> list[int] | None:
+    ok, said = crawl.pw(["--raw", "eval", js, target], CLOSE_SECONDS)
+    try:
+        n = [round(float(v)) for v in str(session.unwrap_raw(said)).split(",")] if ok else []
+    except (ValueError, OverflowError):
+        return None
+    return n if len(n) == 6 else None
+
+
+def box(loc: str) -> tuple[int, int, int, int] | None:
+    """(x, y, w, h) of the element a locator names, scrolled into view, in the page's viewport: in a frame, the frame's
+    place is added. None when there is no box on screen, or the element sits in a frame inside a frame."""
+    prefix, mark, _ = loc.rpartition(core.FRAME_MARK)
+    n = _numbers(loc, BOX_JS) if core.FRAME_MARK not in prefix else None
+    if n is None:
+        return None
+    x, y, w, h, vw, vh = n
+    if mark:
+        f = _numbers(prefix, FRAME_BOX_JS)
+        if f is None:
+            return None
+        x, y, vw, vh = x + f[0], y + f[1], f[4], f[5]
+    return (x, y, w, h) if x < vw and y < vh and x + w > 0 and y + h > 0 else None
+
+
+def _image(run: Path, cid: str, loc: str, label: str) -> str:
+    """The case's image, evidence/<id>.png: the screen with the last checked element boxed and the label beside it, or
+    the label as a caption when there is no box. Its path, or why there is none."""
+    (run / "evidence").mkdir(exist_ok=True)
+    try:
+        png = evidence.evidence_png(run / "evidence" / f"{cid}.png", must_exist=False)
+    except core.BadInput as e:
+        return f"none ({e})"
+    found = box(loc) if loc else None
+    ok, said = crawl.pw(["screenshot", f"--filename={png}"], CLOSE_SECONDS)
+    if not ok:
+        return f"none (screenshot failed: {_error(said)})"
+    try:
+        drawn = evidence.annotate(png, [found] if found else [], label)
+    except core.BadInput:  # the box lies outside the image: the label alone
+        drawn = evidence.annotate(png, [], label)
+    return str(png) + ("" if drawn else " (no label: Pillow is missing)")
+
+
+def run_case(cr: CaseRun) -> list[str] | None:
+    """One case: the target, its steps until one fails, then its end URL and image. The lines to print; None when there
+    is no browser."""
+    ok, said = crawl.pw(["goto", cr.target], _left(cr.deadline))
+    if not ok and "is not open" in said:
+        return None
+    lines, failed, loc, label = [f"{cr.case_id}:"], "" if ok else f"start: goto failed: {_error(said)}", "", cr.case_id
+    for k, step in enumerate(cr.steps if ok else [], 1):
+        if time.monotonic() >= cr.deadline:
+            failed = f"step {k}: not started: time cap ({BUDGET} s a call)"
+            break
+        if isinstance(step, dict):
+            value, err = check(step, cr.deadline)
+            said = f"step {k} check {step['read']} {core.short(step['check'], 100)}"
+            if value is None:
+                failed = f"{said}: {err}"
+                break
+            want = step.get("expect")
+            lines.append(
+                f"  {said}: {core.short(value, 200)!r}"
+                + ("" if want is None else " match" if _matches(step["read"], value, want) else f" NO MATCH ({want!r})")
+            )
+            loc, label = step["check"], f"{cr.case_id}: {core.short(' '.join(value.split()), 60)}"
+            continue
+        ok, said = crawl.pw(step, _left(cr.deadline))
+        if not ok:
+            failed = f"step {k} {core.short(' '.join(step), 100)}: {_error(said)}"
+            break
+        if step[0] == "find":
+            lines.append(f"  step {k} find: {next((x for x in said.splitlines() if x and x[0] != '#'), '')[:200]}")
+    if failed:
+        lines += [f"  FAILED {failed}", f"  snapshot: {_snapshot(cr.run, cr.case_id)}"]
+        label = f"{cr.case_id}: stopped, {failed.split(':')[0]}"
+    ok, said = crawl.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS)
+    lines.append(f"  end: {session.unwrap_raw(said) if ok else '?'}")
+    lines.append(f"  image: {_image(cr.run, cr.case_id, '' if failed else loc, label)}")
+    return lines
+
+
+def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
+    """`qa-mem run-cases <run> --slug S --steps '<json>'`: each case of the script (parse) from the brief's target, in
+    order, while the call's BUDGET lasts; prints each check's value (and whether it matches `expect`), a failed step
+    with the snapshot saved there, the end URL and the image. Exit 1: no browser open (page-start opens it)."""
+    run = crawl._run_dir(run_dir, "run-cases")
+    if not re.fullmatch(r"[\w.-]+", slug):
+        raise core.BadInput("run-cases: --slug is the brief's `slug:` line")
+    fields = ops.brief_fields(run, slug)
+    if not fields.get("run_id"):
+        raise core.BadInput(f"run-cases: no brief at {run / '.data' / f'brief-{slug}.md'} (dispatch writes it)")
+    if fields.get("mode") != "ticket":
+        raise core.BadInput(f"run-cases: a ticket run's tool; this brief's mode is {fields.get('mode') or '?'}")
+    if ops.brief_may_change(results.read_text(run / ".data" / f"brief-{slug}.md")) != []:
+        raise core.BadInput(
+            "run-cases: only for a brief that says `MAY CHANGE: nothing` (a script must not save what was approved "
+            "step by step): run these cases by hand"
+        )
+    hosts = session.qa_config("run-cases")[1]
+    target = fields.get("target", "")
+    if not core.url_allowed(target, hosts):
+        raise core.BadInput(f"run-cases: the brief's target is not on allowedHosts: {target}")
+    script = parse(text, results.given_cases(run, slug), hosts)
+    start = time.monotonic()
+    deadline, left = start + BUDGET, []
+    for cid, case in script.items():
+        if time.monotonic() >= deadline:
+            left.append(cid)
+            continue
+        lines = run_case(CaseRun(run=run, case_id=cid, target=target, steps=case, deadline=deadline))
+        if lines is None:
+            print(f"run-cases: no browser open: run `qa-mem page-start '{target}'` first", file=sys.stderr)
+            return 1
+        print("\n".join(lines), flush=True)  # a case at a time: a call cut short keeps what it printed
+    if left:
+        print(f"not reached: {', '.join(left)} (time cap, {BUDGET} s a call): run them in another call")
+    print(
+        f"run-cases: {len(script) - len(left)} case(s) in {round(time.monotonic() - start)} s. Judge each from its "
+        "checks and image, then record it with `qa-mem case`"
+    )
+    return 0

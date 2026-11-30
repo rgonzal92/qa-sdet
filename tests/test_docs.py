@@ -285,6 +285,43 @@ class Docs(unittest.TestCase):
                     )
                 self.assertEqual(said, (None, True), cmd)
 
+    def test_the_step_script_example_is_read_by_the_tool_and_runs_at_once(self):
+        """Ticket step 5's `qa-mem run-cases` call, quoted as it teaches (a locator's ' as \\" in the JSON): the tool
+        reads its script, and the guard approves it at once for an explorer under its run marker."""
+        import shlex
+
+        from qa_sdet import steps
+
+        explorer = text("agents/qa-explorer.md")
+        step5 = re.search(r"^5\. \*\*Cases.*?(?=^6\. )", explorer, re.M | re.S).group(0)
+        calls = re.findall(r"`(qa-mem run-cases '<out>'[^`]*)`", step5)
+        self.assertEqual(len(calls), 1, calls)
+        for said in ("`MAY CHANGE: nothing`", "qa-mem case", "<out>/scratch/TC-<n>-fail.yml", '`\\"`', "`'\\''`"):
+            self.assertIn(said, step5)
+        script = steps.parse(shlex.split(calls[0])[-1], ["TC-1", "TC-2"], {"qa.example.com"})
+        self.assertEqual(list(script), ["TC-1", "TC-2"])
+        self.assertEqual(script["TC-1"][0], ["click", 'getByRole("tab", { name: "Archived" })'])
+        with tempfile.TemporaryDirectory() as d:
+            g, env = load_guard(os.path.realpath(d))
+            proj = Path(os.path.realpath(d)) / "my project"
+            run = proj / "qa-out/run"
+            (run / ".data").mkdir(parents=True)
+            (proj / "qa-out/.active").write_text(
+                json.dumps({"expires": time.time() + 3600, "run_dir": str(run), "slug": "form", "mode": "ticket"})
+            )
+            cmd = calls[0].replace("<out>", str(run)).replace("<slug>", "form")
+            with mock.patch.dict(os.environ, env):
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+                said = g.evaluate(
+                    {
+                        "tool_name": "Bash",
+                        "tool_input": {"command": cmd},
+                        "cwd": str(proj),
+                        "agent_type": "qa-sdet:qa-explorer",
+                    }
+                )
+            self.assertEqual(said, (None, True), cmd)
+
     def test_the_locators_procedure_runs_as_written_and_the_explorer_is_pointed_at_it(self):
         """Locators mode has a file of its own: the explorer reads it by mode, and every call it prints is one the
         guard approves at once for an explorer, with nothing in it that tests or saves."""

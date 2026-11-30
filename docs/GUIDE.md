@@ -513,6 +513,7 @@ These are the building blocks the skills and explorer agents use during a run.
 | `qa-mem body-check <run dir> --slug <slug> <#> \| --all` | Reads response bodies for hidden errors or leaks |
 | `qa-mem case <run dir> --slug <slug> <TC-id> PASS\|FAIL\|BLOCKED\|QUESTION\|NOT_RUN --note '<line>' [--evidence <png>] [--bug <id>]` | Records one test case's result in the run file as the case ends |
 | `qa-mem record <run dir> --slug <slug> '<json fragment>'` | Adds bugs, questions, notes, coverage and the rest to the run file (refuses a bad one, file unchanged) |
+| `qa-mem run-cases <run dir> --slug <slug> --steps '<json>'` | A ticket run that may change nothing: runs the given cases from one step script and prints each check's value, the end page and the case image; the explorer judges and records |
 | `qa-mem finish <run dir> --slug <slug> [--close]` | Saves the browser's errors and requests, lists only what still needs a look, then closes the run and the browser |
 | `qa-mem evidence <png> (--selector <css> \| --ref <ref>) --label <text>` | Screenshot with the problem boxed in red and labelled |
 | `qa-mem annotate <png> [--box x,y,w,h ...] --label <text>` | Adds a box and label to an existing screenshot |

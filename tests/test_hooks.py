@@ -659,6 +659,12 @@ class Hooks(Base):
         self.assertEqual(self.pw("qa-mem evidence x.png --selector body --label a"), "")  # an image is a file too
         self.assertEqual([self.pw("playwright-cli -s=qa eval 'document.title'") for _ in range(7)], [""] * 7)
 
+    def test_cases_run_from_a_step_script_are_progress(self):  # qa-mem run-cases: every case's checks to judge
+        self.default_run()
+        self.assertEqual([self.pw("playwright-cli -s=qa find 'Save'") for _ in range(7)], [""] * 7)
+        self.assertEqual(self.pw("qa-mem run-cases x --slug s --steps '{}'"), "")
+        self.assertEqual([self.pw("playwright-cli -s=qa find 'Saved'") for _ in range(7)], [""] * 7)
+
     def test_a_failed_interaction_is_not_progress(self):
         self.default_run()
         seen = [self.pw(f"playwright-cli -s=qa fill e{n} 'x'", failed=True) for n in range(8)]
