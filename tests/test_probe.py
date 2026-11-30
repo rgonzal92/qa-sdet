@@ -125,6 +125,11 @@ class ApiProbe(Base):
         self.assertTrue(out["body_truncated"])
         self.assertEqual(out["headers"], {"content-type": "text/html"})
 
+    def test_a_deeply_nested_json_body_is_printed_as_text(self):  # redact_json recursed past the limit: a traceback
+        deep = "[" * 5000 + '{"a":1}' + "]" * 5000
+        code, out, _, _ = self.probe("GET", self.URL, seq=[self.page(200, deep)])
+        self.assertEqual((code, out["status"], out["body_truncated"]), (0, 200, True))
+
     def test_a_redirect_off_the_allowed_hosts_shows_no_body(self):
         code, out, _, _ = self.probe(
             "GET", self.URL, seq=[self.page(200, "<form>sign in</form>", url="https://login.example.org/x?a=1")]
@@ -155,6 +160,10 @@ class ApiProbe(Base):
             "connect/token",
             "api/auth/me",
             "api/login.json",
+            "api/refresh-token",
+            "api/access_token",
+            "api/jwt",
+            "api/login;jsessionid=1",
         ):
             cases.append((f"the auth-like path {path}", ("GET", f"https://qa.example.com/{path}")))
         for name in ("Authorization", "cookie", "PROXY-AUTHORIZATION"):

@@ -39,6 +39,10 @@ API_AUTH_SEGMENTS = {
     "oauth2",
     "token",
     "tokens",
+    "refreshtoken",
+    "accesstoken",
+    "idtoken",
+    "jwt",
     "session",
     "sessions",
     "auth",
@@ -68,7 +72,8 @@ def _api_writes_on():
 
 def auth_segment(url):
     """The login/session/token word a path segment of the URL is, or None (`/api/Sign-In.json` -> signin)."""
-    parts = [unquote(x).lower() for x in urlsplit(url).path.split("/") if x]
+    # `;jsessionid=1` is a parameter of its segment, not part of its name
+    parts = [unquote(x).partition(";")[0].lower() for x in urlsplit(url).path.split("/") if x]
     if parts:
         parts[-1] = parts[-1].rsplit(".", 1)[0]  # an extension
     return next((w for w in (re.sub(r"[-_]", "", x) for x in parts) if w in API_AUTH_SEGMENTS), None)
@@ -86,13 +91,15 @@ def _scrub_body(text):
     """The response body as printed: values of secret-named keys hidden, tokens redacted, at most API_BODY_CAP characters."""
     try:
         v = json.loads(text)
-    except (ValueError, RecursionError):
-        v = None
-    out = (
-        json.dumps(scrub.redact_json(v), ensure_ascii=False, separators=(",", ":"))
-        if isinstance(v, (dict, list))
-        else scrub.redact_json_text(scrub.redact(text))
-    )
+        out = (
+            json.dumps(scrub.redact_json(v), ensure_ascii=False, separators=(",", ":"))
+            if isinstance(v, (dict, list))
+            else None
+        )
+    except (ValueError, RecursionError):  # not JSON, or nested past what Python walks: scrubbed as text
+        out = None
+    if out is None:
+        out = scrub.redact_json_text(scrub.redact(text))
     return out[:API_BODY_CAP], len(out) > API_BODY_CAP
 
 
