@@ -318,6 +318,16 @@ def prog_name(tok):
     )
 
 
+def short_value(tok, letters):
+    """(letter, its value) for the first of `letters` in a cluster of short options, which takes the rest of the
+    cluster as its value, or the next word when nothing follows it (`-iu X`: ("u", ""); `-iCdir`: ("C", "dir"));
+    None when the cluster holds none of them, or for a long option."""
+    if tok.startswith("--"):
+        return None
+    k = next((k for k, c in enumerate(tok[1:], 1) if c in letters), None)
+    return None if k is None else (tok[k], tok[k + 1 :])
+
+
 def command_word(words):
     """(index of the real program or None, wrappers seen, lookup only (`command -v`), env -C folder)."""
     i, wrappers, env_dir, duration, lookup = 0, [], None, False, False
@@ -330,19 +340,20 @@ def command_word(words):
         elif w and tok.startswith("-"):
             if w == "command" and re.fullmatch(r"-p*[vV]p*", tok):
                 lookup = True
+            short = short_value(tok, {o[1] for o in WRAPPERS[w] if len(o) == 2})  # `env -iu X`, `sudo -nu root`
             if w == "env":
                 d = (
                     words[i + 1]
-                    if tok in ("-C", "--chdir") and i + 1 < len(words)
+                    if (tok == "--chdir" or short == ("C", "")) and i + 1 < len(words)
                     else tok.split("=", 1)[1]
                     if tok.startswith("--chdir=")
-                    else tok[2:]
-                    if tok.startswith("-C") and len(tok) > 2
+                    else short[1]
+                    if short and short[0] == "C"
                     else None
                 )
                 if d is not None:  # `env -C a env -C b`: the second runs in a/b
                     env_dir = d if not env_dir or d.startswith(("/", "~")) else os.path.join(env_dir, d)
-            i += 2 if tok in WRAPPERS[w] else 1
+            i += 2 if tok in WRAPPERS[w] or (short and not short[1]) else 1
         elif duration and re.fullmatch(r"[\d.]+[smhd]?", tok):
             i, duration = i + 1, False
         elif prog_name(tok) in WRAPPERS:

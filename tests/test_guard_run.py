@@ -44,6 +44,10 @@ class R5DataFolder(Case):
         f": > {DB}",
         f"sudo -u root rm -rf {D}",
         f"timeout -s KILL 5 rm -rf {D}",
+        f"timeout -vs KILL 5 rm -rf {D}",  # a cluster that ends in a value option: its value is no program
+        f"env -iu X rm -rf {D}",
+        f"sudo -nu root rm -rf {D}",
+        f"ionice -tc 3 rm -rf {D}",
         f"cd {share} && rm -rf qa-sdet",
         f"dd if=/dev/zero of={DB}",
         f"echo x>{DB}",

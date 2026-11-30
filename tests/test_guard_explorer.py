@@ -362,6 +362,9 @@ class R4Explorer(Case):
             "mv qa-out/.active /tmp/m",
             "tee qa-out/.active < /tmp/m",
             f"rm -f {RUN}/qa-out/.active",
+            "env -iu X rm qa-out/.active",  # found in audit: -iu took X for the program
+            "env -iC qa-out rm .active",  # and -iC ran it in qa-out
+            "env -iCqa-out rm .active",
         ):
             self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the skill's main session runs setup and teardown
