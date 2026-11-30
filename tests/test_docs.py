@@ -740,6 +740,8 @@ class Docs(unittest.TestCase):
         explorer = text("agents/qa-explorer.md")
         self.assertIn("`Left in the app: ", explorer)
         self.assertIn("Left in the app:", text("lib/qa_sdet/report.py"))
+        self.assertIn("`Old test data in the app: ", explorer)  # an earlier run's record it sees: named, never deleted
+        self.assertIn("Old test data in the app", text("lib/qa_sdet/report.py"))
 
     def test_bug_sync_search_reads_every_page_and_is_approved(self):  # without --paginate acli stops at its first page
         for rel in ("skills/qa-inbox/SKILL.md", "skills/qa-memory/SKILL.md"):  # acli's first page: 30 bugs

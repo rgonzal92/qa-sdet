@@ -157,11 +157,16 @@ def _todo(rep: Report, open_qs):
         if c["status"] == "QUESTION" and not results.asked(c, open_qs)
     ]
     todo += [
-        f"Delete the test data left in the app on {md.one_line(r.get('target') or name)}: {md.cell(m.group(1).strip())}"
+        f"{say.format(md.one_line(r.get('target') or name))}: {md.cell(m.group(1).strip())}"
+        for label, say in (
+            ("Left in the app:", "Delete the test data left in the app on {}"),  # step 9 couldn't delete them
+            # found live: records of runs a week old were still in the shared QA app, and nothing listed them
+            ("Old test data in the app:", "Delete the old test data still in the app, seen on {} (an earlier run's)"),
+        )
         for name, r in rep.runs
-        for m in re.finditer(r"Left in the app:[ \t]*([^\n]+)", core.as_text(r.get("notes")))
+        for m in re.finditer(rf"{label}[ \t]*([^\n]+)", core.as_text(r.get("notes")))
         if not re.fullmatch(r"(none|nothing|n/a)\s*([.;,(].*)?|-", m.group(1).strip(), re.I)
-    ]  # step 9 couldn't delete them: they stay in the shared QA app
+    ]
     severe = [k for _, (sig, _) in rep.triaged for k, _ in sig if signals.signal_severity(k) == "severe"]
     if severe:
         todo.append(

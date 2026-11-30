@@ -761,9 +761,22 @@ class Layout(Rendering):
 
     def test_nothing_left_in_the_app_is_nothing_to_do(self):  # a live run wrote "Left in the app: none."
         for none in ("none", "None.", "nothing", "n/a", "-", "none. Browser closed.", "nothing (no write was sent)"):
-            run = {**RUN1, "notes": f"Explored the form.\nLeft in the app: {none}"}
+            run = {**RUN1, "notes": f"Explored the form.\nLeft in the app: {none}\nOld test data in the app: {none}"}
             _, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
             self.assertNotIn("Delete the test data", r, none)
+            self.assertNotIn("old test data", r, none)
+
+    def test_old_test_data_an_explorer_saw_is_something_to_act_on(self):
+        """Found live: two `qa-sdet-` records of runs a week old were still in the app, and nothing listed them. An
+        explorer names the ones it sees and did not make; it never deletes them."""
+        run = {**RUN1, "notes": "Explored the form.\nOld test data in the app: qa-sdet-zone-1123, qa-sdet-zone-1125"}
+        _, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
+        sec = r[r.index("## What to do") : r.index("## Results")]
+        self.assertIn(
+            "1. Delete the old test data still in the app, seen on /form (an earlier run's): qa-sdet-zone-1123, "
+            "qa-sdet-zone-1125\n",
+            sec,
+        )
 
     def test_a_known_bug_seen_again_is_not_an_earlier_bug_this_run_did_not_see(self):
         # a full re-run names the earlier bug by its memory hash, with the title the card gave it: its draft stays
