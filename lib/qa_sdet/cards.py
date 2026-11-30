@@ -148,17 +148,25 @@ def _card_questions(con, r, ids, tickets):
     return out
 
 
-def _card_locators(con, current, r):
-    """LOCATORS, and with it the locators shown (FROM CODE leaves them out) and the frames they name."""
+def _card_locators(con, current, r, b):
+    """LOCATORS, and with it the locators shown (FROM CODE leaves them out) and the frames they name. A shell route and
+    the module page it mounts are one page (codemap.page_group), as in confirmed_locators: the other one's count when
+    memory saw it on `b`."""
     out = []
     shown, own = set(), []
     if current:
         locs, size = [], 0
+        group = [r] + [
+            p
+            for p in sorted(codemap.page_group(con, r) - {r})
+            if (x := con.execute("SELECT build FROM pages WHERE route=?", (p,)).fetchone())
+            and x[0] in (b, core.UNKNOWN)
+        ]
         # a run that couldn't read the build confirmed them for a week, as its coverage (ON_BUILD): a deploy since may drop them
         rows = con.execute(
-            "SELECT name,locator FROM locators WHERE page=? AND stale=0 AND (build IS NOT 'unknown' OR "
-            "last_verified >= ?) ORDER BY last_verified DESC",
-            (r, week_ago()),
+            f"SELECT name,locator FROM locators WHERE page IN ({','.join('?' * len(group))}) AND stale=0 AND "
+            "(build IS NOT 'unknown' OR last_verified >= ?) ORDER BY last_verified DESC",
+            (*group, week_ago()),
         ).fetchall()
         # one locator saved under several names, or behind its frame spelled two ways (a crawl's and
         # `generate-locator`'s), is one locator (its newest); the ones that carry their frame come first: in an app
@@ -220,8 +228,8 @@ def _card_screen(con, r, b, shown, ids):
         locs.append(entry)
         shown |= forms
         size += len(entry)
-    facts = con.execute(
-        "SELECT id,kind,text FROM facts WHERE page=? AND stale=0 ORDER BY CASE WHEN kind IN "
+    facts = con.execute(  # a stale one stays, marked, as on the pattern's own card
+        "SELECT id,kind,text,stale FROM facts WHERE page=? ORDER BY stale, CASE WHEN kind IN "
         "('rule','validation','flow','api','precondition') THEN 0 ELSE 1 END, ts DESC LIMIT 8",
         (pattern,),
     ).fetchall()
@@ -234,7 +242,12 @@ def _card_screen(con, r, b, shown, ids):
             "confirm it here before you rely on it):"
         ]
         + ([f"- locators: {'; '.join(locs)}{more}"] if locs else [])
-        + [f"- [{f['kind']}] {f['text']}" + (f" #{f['id']}" if ids else "") + ("" if current else " *") for f in facts]
+        + [
+            f"- [{f['kind']}] {f['text']}"
+            + (f" #{f['id']}" if ids else "")
+            + ("" if current and not f["stale"] else " *")
+            for f in facts
+        ]
     )
 
 
@@ -460,7 +473,7 @@ def card(con, q, focus=None, ids=False, tickets=None):
     focus_words = list(dict.fromkeys(w.lower() for w in re.findall(r"\w+", str(focus or ""))))[:8]
     out += _card_facts(con, r, focus_words, ids, current)
     out += _card_questions(con, r, ids, tickets)
-    lines, shown, own = _card_locators(con, current, r)
+    lines, shown, own = _card_locators(con, current, r, b)
     out += lines
     out += _frame_line(con, r, own)
     out += _card_screen(con, r, b, shown, ids)
@@ -506,12 +519,12 @@ def _visited(con, pg):
 def _changed_here(con, route, pg):
     """(files changed since the last visit, labels of the code-map rules and endpoints defined in them)."""
     ts = _visited(con, pg)
-    if not ts or not con.execute("SELECT 1 FROM codemap WHERE page=? AND src != '' LIMIT 1", (route,)).fetchone():
+    # the rows gaps reads (source_changes): a tab route's are its screen's, a shell route's its module page's too
+    rows = codemap.codemap_rows(con, route) if ts else []
+    if not any(x["src"] for x in rows):
         return [], set()
     files = source_changes(con, {route: ts})[0].get(route, [])
-    labels = {
-        x["label"] for x in codemap.codemap_rows(con, route) if x["src"] in files and x["kind"] in ("rule", "api")
-    }
+    labels = {x["label"] for x in rows if x["src"] in files and x["kind"] in ("rule", "api")}
     return files, labels
 
 

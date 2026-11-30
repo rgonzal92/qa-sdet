@@ -68,6 +68,23 @@ class Gaps(MemBase):
         self.commit(repo, "src/Form.jsx", "2026-01-08T00:00:00Z")
         self.assertIn("source changed (api/zones.js, +1)", gaps.gaps(self.con))
 
+    def test_a_tab_routes_card_names_the_source_change_gaps_ranks_it_by(self):
+        """A tab route takes its screen's code-map rows (codemap.pattern_page): gaps ranked the tab first for a change to
+        the screen's file, and the tab's card, the explorer's brief, had no CHANGED SINCE LAST VISIT line."""
+        os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = "2026-01-01T00:00:00Z"
+        repo = git_repo(self.t / "app", {"src/Settings.tsx": "a"})
+        rp = os.path.realpath(repo)
+        self.row("/settings/:id", "rule", "Name", "max 40", "src/Settings.tsx", rp)
+        self.con.execute("DELETE FROM pages WHERE route='/settings/:id'")  # known from code only
+        self.visit("/settings/general", "1.0", "2026-01-05T00:00:00Z")
+        self.commit(repo, "src/Settings.tsx", "2026-01-07T00:00:00Z")
+        self.assertIn('- /settings/general "": build 1.0; source changed (src/Settings.tsx)', gaps.gaps(self.con))
+        self.assertIn(
+            "CHANGED SINCE LAST VISIT (git; source HEAD may be ahead of the deployed build: attack these first): "
+            "src/Settings.tsx; defined there: Name",
+            cards.card(self.con, "/settings/general"),
+        )
+
     def test_a_change_inside_a_submodule_counts(self):
         """The scan maps a submodule's files under the parent repo; the parent's log names only the submodule folder."""
         os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = "2026-01-01T00:00:00Z"

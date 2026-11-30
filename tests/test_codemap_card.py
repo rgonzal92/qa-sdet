@@ -202,6 +202,36 @@ class Card(CodeMapCase):
         self.ingest_all()
         self.assertIn("Rows=getByRole('row')", cards.card(self.con, "/zones"))
 
+    def test_a_shell_routes_card_lists_what_was_confirmed_under_its_module_page(self):
+        """Found in an audit: an older crawl saved its confirmations under the module page, and `qa-mem locators` on
+        the shell route counted them (cards.confirmed_locators reads the page group), while the shell route's card
+        listed the same locator under FROM CODE as unverified, without the frame it was confirmed in."""
+        rows = [
+            ("/zones", "route", "Zones", ""),
+            ("/zones", "locator", "Msg", "#msg"),
+            ("/shell/zones", "route", "Zones", "module zones at /zones"),
+        ]
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [(*r, "src/Z.tsx:1", "/repo", "frontend", "t", "src/Z.tsx") for r in rows],
+            )
+        framed = "locator('#module').contentFrame().locator('#msg')"
+        saved = lambda route, name, loc, ts: ingest.ingest(
+            self.con,
+            {"run_id": ts, "build": "1.0", "pages": [{"route": route, "locators": [{"name": name, "locator": loc}]}]},
+            ts=ts,
+        )
+        saved("/zones", "Msg", framed, "2026-11-29T00:00:00Z")
+        saved("/shell/zones", "Add", "getByRole('button')", "2026-11-29T01:00:00Z")
+        self.assertIn(framed, cards.confirmed_locators(self.con, "/shell/zones")[0].values())
+        card = cards.card(self.con, "/shell/zones")
+        self.assertIn(f"Msg={framed}", card.split("FROM CODE")[0])
+        self.assertNotIn("Msg=#msg", card)
+        self.assertIn("FRAME: this page loads in a frame: put `locator('#module').contentFrame().`", card)
+        ingest.ingest(self.con, {"run_id": "r9", "build": "2.0", "pages": [{"route": "/shell/zones"}]}, ts="2026-11-30")
+        self.assertNotIn(framed, cards.card(self.con, "/shell/zones"))  # the module page was seen on 1.0 only
+
     def test_crawl_names_dont_break_lookup_by_code_name(self):
         repo = git_repo(self.dir / "ui", {"src/routes.js": "export const routes = [{ path: '/zones' }]"})
         self.scan(repo)

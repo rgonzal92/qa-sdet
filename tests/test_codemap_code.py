@@ -5,7 +5,7 @@ import unittest
 
 from support import FIX, CodeMapCase, core, git_repo
 
-from qa_sdet import cards, codemap, ingest
+from qa_sdet import cards, codemap, ingest, memory
 
 
 class Code(CodeMapCase):
@@ -111,6 +111,29 @@ class Code(CodeMapCase):
         self.assertNotIn("locators:", screen)
         self.assertIn("- [rule] A name holds at most 40 characters *", screen)  # stale, as on its own card
         self.assertIn("Save=getByTestId('save')", code)  # a locator to try again, as the code writes it
+
+    def test_a_tab_routes_card_keeps_the_screens_stale_facts_with_their_mark(self):
+        """Found in an audit: a fact of the screen's pattern page that memory marked stale (`qa-mem stale <build>`,
+        or a run of the pattern page on a newer build that did not restate it) left the tab's card, while the pattern's
+        own card lists it with the stale mark."""
+        with self.con:
+            self.con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                ("/x/y/:id/:id", "locator", "Save", "getByTestId('save')", "src/D.tsx:1", "/repo", "frontend", "t", "src/D.tsx"),
+            )  # fmt: skip
+        fact = lambda route, text: {"route": route, "facts": [{"kind": "rule", "text": text}]}
+        pages = [fact("/x/y/42/history", "The log lists the newest edit first"), fact("/x/y/42/77", "A name holds 40")]
+        ingest.ingest(self.con, {"run_id": "r1", "build": "1.0", "pages": pages}, ts="2026-11-29T00:00:00Z")
+        ingest.ingest(self.con, {"run_id": "r2", "build": "2.0", "pages": [pages[0]]}, ts="2026-11-29T01:00:00Z")
+        screen = lambda: cards.card(self.con, "/x/y/:id/history").partition("SAME SCREEN")[2].split("FROM CODE")[0]
+        self.assertIn("- [rule] A name holds 40 *", screen())  # the control: the deployed build moved on
+        memory.set_build(self.con, "2.0")  # qa-mem stale 2.0
+        self.assertIn("- [rule] A name holds 40 *", cards.card(self.con, "/x/y/:id/:id"))
+        self.assertIn("- [rule] A name holds 40 *", screen())
+        ingest.ingest(
+            self.con, {"run_id": "r3", "build": "2.0", "pages": [{"route": "/x/y/42/77"}]}, ts="2026-11-29T02:00:00Z"
+        )
+        self.assertIn("- [rule] A name holds 40 *", screen())  # the pattern seen on 2.0, the fact not restated
 
     def test_repos_listing_and_forget(self):
         gone = str(self.dir / "old-clone")
