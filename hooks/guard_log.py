@@ -79,15 +79,33 @@ def log_event(data, event_type, fields):
         line = json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n"
         dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
         try:  # the flock lib's writer takes too (plugin_log._locked): a trim must not drop another hook's line
-            fcntl.flock(dfd, fcntl.LOCK_EX)
-            _append_line(folder, line)
+            _append_line(folder, line, trim=lock_for(dfd))
         finally:
             os.close(dfd)
     except Exception:  # noqa: BLE001, S110 - logging is best effort
         pass
 
 
-def _append_line(folder, line):
+LOCK_WAIT = 1.0  # seconds: a holder that sleeps (`flock qa-out sleep 600`, a stopped job) must never hang the hook
+
+
+def lock_for(fd, wait=LOCK_WAIT):
+    """Whether the exclusive flock on `fd` was taken within `wait` seconds. Without it the line is still appended (an
+    O_APPEND write of one line) and only the trim, which rewrites the log, is skipped."""
+    end = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.01)
+        except OSError:  # a filesystem without flock
+            return False
+
+
+def _append_line(folder, line, trim=True):
     log = folder / PLUGIN_LOG_NAME
     fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     size = 0
@@ -97,7 +115,7 @@ def _append_line(folder, line):
         f.write(line)
         f.flush()
         size = os.fstat(f.fileno()).st_size
-    if size > 150_000:
+    if trim and size > 150_000:
         rfd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(rfd, "rb") as rf:
             if not stat.S_ISREG(os.fstat(rf.fileno()).st_mode):

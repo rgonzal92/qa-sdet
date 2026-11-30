@@ -32,6 +32,7 @@ CURSOR_NAME = ".plugin-log.cursor"
 MAX_EVENTS = 2000
 TRIM_BYTES = 150_000
 READ_CAP = 8 << 20
+LOCK_WAIT = 1.0  # seconds (hooks/guard_log.LOCK_WAIT): without the lock a line is appended and the trim skipped
 NOTE_KINDS = ("bug", "nuisance", "idea")
 SEVERITIES = ("low", "med", "high")
 # notice: a change the plugin made on its own that nobody would see otherwise (an unreadable build, a dropped bug)
@@ -166,8 +167,8 @@ def append_event(
         if isinstance(fields, dict):
             rec.update(_scrub_fields(fields))
         line = json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n"
-        with _locked(folder):
-            return _append_line(folder / LOG_NAME, line)
+        with _locked(folder) as held:
+            return _append_line(folder / LOG_NAME, line, trim=held)
     except Exception:  # noqa: BLE001 - logging must never break hooks or CLI
         return False
 
@@ -180,13 +181,24 @@ class _locked:
         self.fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
 
     def __enter__(self):
-        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        """Whether the lock was taken within LOCK_WAIT seconds: a holder that sleeps must never hang a hook or qa-mem."""
+        end = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    return False
+                time.sleep(0.01)
+            except OSError:  # a filesystem without flock
+                return False
 
     def __exit__(self, *exc):
         os.close(self.fd)  # closing the last descriptor releases the lock
 
 
-def _append_line(log, line):
+def _append_line(log, line, trim=True):
     # not a vulnerability (S2083): the project's own qa-out (CLAUDE_PROJECT_DIR or the cwd), not agent data
     fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)  # NOSONAR
     with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
@@ -195,7 +207,7 @@ def _append_line(log, line):
         fh.write(line)
         fh.flush()
         size = os.fstat(fh.fileno()).st_size
-    if size > TRIM_BYTES:
+    if trim and size > TRIM_BYTES:
         _trim_log(log)
     return True
 

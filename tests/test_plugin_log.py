@@ -132,6 +132,28 @@ class PluginLogCore(Base):
         details = [d.get("detail") for _, d in pl.read_events(qa_out)[0]]
         self.assertEqual(details[-2:], ["this hook", "other hook"])
 
+    def test_an_append_never_waits_on_a_held_log_lock(self):  # found in an audit: qa-mem and the hooks hung on it
+        import fcntl
+        import subprocess
+        import time
+
+        qa_out = self.proj / "qa-out"
+        qa_out.mkdir()
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from qa_sdet import plugin_log as pl; "
+                "print(pl.append_event(sys.argv[2], 'nudge', {'detail': 'while held'}))")  # fmt: skip
+        fd = os.open(qa_out, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            t0 = time.monotonic()
+            out = subprocess.run([sys.executable, "-c", code, str(ROOT / "lib"), str(qa_out)], capture_output=True,
+                                 text=True, timeout=9).stdout  # fmt: skip
+            took = time.monotonic() - t0
+        finally:
+            os.close(fd)
+        self.assertEqual(out.strip(), "True")
+        self.assertLess(took, 5)
+        self.assertEqual([d.get("detail") for _, d in self._mod().read_events(qa_out)[0]], ["while held"])
+
     def test_disabled_via_config_writes_nothing_and_refuses_manual_note(self):
         pl = self._mod()
         self.config(pluginLog=False)

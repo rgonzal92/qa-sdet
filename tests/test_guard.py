@@ -96,6 +96,32 @@ class Plumbing(Case):
             hook({"tool_name": "Bash", "tool_input": {"command": ACLI_W}}, "pretooluse.py", PYTHONSAFEPATH="1"),
         )
 
+    def test_a_denial_never_waits_on_a_held_log_lock(self):  # found in an audit: the hook hung to its 10 s timeout
+        import fcntl
+        import os
+        import subprocess
+
+        proj = TMP / "lock-held"
+        (proj / "qa-out").mkdir(parents=True, exist_ok=True)
+        fd = os.open(proj / "qa-out", os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)  # another process holding it and asleep (`flock qa-out sleep 600`)
+            t0 = time.monotonic()
+            out = subprocess.run(
+                [sys.executable, str(ROOT / "hooks/pretooluse.py")],
+                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": ACLI_W}, "cwd": str(proj)}),
+                capture_output=True,
+                text=True,
+                timeout=9,
+                env={**os.environ, "CLAUDE_PROJECT_DIR": str(proj)},
+            ).stdout
+            took = time.monotonic() - t0
+        finally:
+            os.close(fd)
+        self.assertIn('"deny"', out)
+        self.assertLess(took, 5)
+        self.assertIn('"type":"denial"', (proj / "qa-out/plugin-log.jsonl").read_text())  # appended, only not trimmed
+
     def test_crash_fallback(self):
         def run(data):
             out = io.StringIO()

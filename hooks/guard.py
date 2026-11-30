@@ -233,7 +233,8 @@ def main():
                         "permissionDecisionReason": f"qa-sdet guard: {why or 'checked'}",
                     }
                 }
-            )
+            ),
+            flush=True,  # the decision is out before the log is written: a slow log never costs a deny
         )
     if reason:
         guard_log.log_denial(data, reason)
