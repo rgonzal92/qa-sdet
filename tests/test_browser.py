@@ -540,6 +540,28 @@ class Probe(BrowserBase):
         self.assertIn("over 100%: Active: 8 (800%)", self.probe())
 
 
+class ApiProbe(BrowserBase):
+    """`qa-mem api-probe` against the fixture's API on another origin (localhost, not 127.0.0.1)."""
+
+    def setUp(self):
+        super().setUp()
+        cfg = json.loads(core.CONFIG.read_text())
+        self.config(**{**cfg, "allowedHosts": ["127.0.0.1", "localhost"]})
+        self.api = self.base.replace("127.0.0.1", "localhost") + "/api/notes"
+
+    def test_a_modules_api_is_read_from_inside_the_frame_its_host_serves(self):
+        self.open("/remote.html")  # the shell is 127.0.0.1, its module frame localhost
+        code, out, err = cli("api-probe", "GET", self.api)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["status"], 200)
+
+    def test_a_cross_origin_request_no_frame_can_send_is_named_as_one(self):
+        self.open("/notes.html")  # no frame: the page itself sends it, and the browser refuses
+        code, out, err = cli("api-probe", "GET", self.api)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("to another host", err)
+
+
 class Recipes(BrowserBase):
     """The tips file's recipes, run word for word on the fixture pages they are for."""
 

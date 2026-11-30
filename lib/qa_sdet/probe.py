@@ -111,27 +111,13 @@ def _note_probe(method, url, status):
             return
 
 
-def _probe_page(method, url, headers, body, needle=None):
-    """One fetch inside the signed-in `qa` browser: (result, None), or (None, 'api-probe: …' problem). Every value
-    is a JSON string in the script, so page or caller text can't break out of it."""
-    init = {
-        "method": method,
-        "credentials": "include",
-        "headers": headers,
-        **({"body": body} if body is not None else {}),
-    }
-    js = (
-        f"(async () => {{ try {{ const r = await fetch({json.dumps(url)}, {json.dumps(init)}), h = {{}}, "
-        f"ok = {json.dumps(list(API_SAFE_HEADERS))}, needle = {json.dumps(needle)}; "
-        "r.headers.forEach((v, k) => { if (ok.includes(k) || k.startsWith('x-ratelimit-')) h[k] = v; }); "
-        "const t = await r.text(), out = {status: r.status, ok: r.ok, url: r.url, headers: h, "
-        f"body: t.slice(0, {API_PAGE_CAP})}}; if (needle) out.contains = t.includes(needle); "
-        "return JSON.stringify(out); } catch (e) { return JSON.stringify({error: String(e)}); } })()"
-    )
+def _eval(js, target=None):
+    """One script in the `qa` browser's page, or in the frame `target` names: (what it returned, None), or (None,
+    'api-probe: …' problem)."""
     hint = "is the browser open? (qa-mem browser-open or page-start)"
     try:
         r = subprocess.run(
-            ["playwright-cli", "-s=qa", "--raw", "eval", js],
+            ["playwright-cli", "-s=qa", "--raw", "eval", js] + ([target] if target else []),
             env=session.pw_env(),
             capture_output=True,
             text=True,
@@ -146,11 +132,68 @@ def _probe_page(method, url, headers, body, needle=None):
     res = session.unwrap_raw(r.stdout)
     if isinstance(res, str):
         res = session.unwrap_raw(res)
-    if isinstance(res, dict) and res.get("error"):
-        _note_probe(method, url, "FAILED")
-        return None, f"api-probe: the request failed in the browser: {core.short(str(res['error']), 200)}"
-    if not isinstance(res, dict) or not isinstance(res.get("status"), int):
+    if not isinstance(res, dict):
         return None, f"api-probe: unexpected browser output ({core.short(r.stdout.strip(), 120)})"
+    return res, None
+
+
+def _probe_page(method, url, headers, body, needle=None):
+    """One fetch inside the signed-in `qa` browser: (result, None), or (None, 'api-probe: …' problem). Every value
+    is a JSON string in the script, so page or caller text can't break out of it. A URL on another host than the
+    page's is sent from the shown frame that host serves (an app shell's module): from the shell's page the browser's
+    cross-origin rule refuses it, which read like an outage of the app (found live)."""
+    from . import crawl  # the frame target; crawl sits below this module
+
+    init = {
+        "method": method,
+        "credentials": "include",
+        "headers": headers,
+        **({"body": body} if body is not None else {}),
+    }
+    want = f"new URL({json.dumps(url)}).host"
+    send = (
+        f"try {{ const r = await fetch({json.dumps(url)}, {json.dumps(init)}), h = {{}}, "
+        f"ok = {json.dumps(list(API_SAFE_HEADERS))}, needle = {json.dumps(needle)}; "
+        "r.headers.forEach((v, k) => { if (ok.includes(k) || k.startsWith('x-ratelimit-')) h[k] = v; }); "
+        "const t = await r.text(), out = {status: r.status, ok: r.ok, url: r.url, headers: h, "
+        f"body: t.slice(0, {API_PAGE_CAP})}}; if (needle) out.contains = t.includes(needle); "
+        "return JSON.stringify(out); } catch (e) { return JSON.stringify({error: String(e), from: location.host, "
+        f"cross: {want} !== location.host}}); }}"
+    )
+    framed = (
+        f"if ({want} !== location.host && [...document.querySelectorAll('iframe')].some(f => {{ try {{ "
+        f"return new URL(f.src, location.href).host === {want}; }} catch (e) {{ return false; }} }})) "
+        "return JSON.stringify({in_frame: true}); "
+    )
+    res, problem = _eval(f"(async () => {{ {framed}{send} }})()")
+    if problem:
+        return None, problem
+    if res.get("in_frame"):
+        res = None
+        in_frame = f"async el => {{ if ({want} !== location.host) return JSON.stringify({{skip: true}}); {send} }}"
+        for n in range(crawl.MAX_FRAMES):
+            got, problem = _eval(in_frame, crawl.FRAME.format(n))
+            if problem:  # no such frame (the module is mounted and hidden, or it went away)
+                break
+            if not got.get("skip"):
+                res = got
+                break
+        if res is None:  # the page sends it after all, as it does for a host no frame serves
+            res, problem = _eval(f"(async () => {{ {send} }})()")
+            if problem:
+                return None, problem
+    if res.get("error"):
+        _note_probe(method, url, "FAILED")
+        cross = (
+            f" (sent from {core.short(str(res.get('from') or '?'), 80)} to another host: the browser's cross-origin "
+            "rule refuses such a request before the app sees it, so this says nothing about the app; open a page that "
+            "shows a frame of that host and probe again)"
+            if res.get("cross") is True
+            else ""
+        )
+        return None, f"api-probe: the request failed in the browser: {core.short(str(res['error']), 200)}{cross}"
+    if not isinstance(res.get("status"), int):
+        return None, f"api-probe: unexpected browser output ({core.short(json.dumps(res), 120)})"
     _note_probe(method, url, res["status"])
     return res, None
 
@@ -200,7 +243,7 @@ def _own_record(text):
 
 def api_probe(method, url, body=None, content_type=None, headers=()):
     """One authenticated request from inside the signed-in `qa` browser (the session stays in the browser: no cookie or
-    token is read or printed). Prints {status, ok, headers, body}: only contract headers, the body scrubbed and cut at
+    token is read or printed), sent by the page or by the shown frame the URL's host serves. Prints {status, ok, headers, body}: only contract headers, the body scrubbed and cut at
     API_BODY_CAP characters. GET/HEAD/OPTIONS always; POST/PUT/PATCH/DELETE only under a run marker with api_writes, on
     qa-sdet- records: a POST body must hold one; for PUT/PATCH/DELETE a GET of the same URL must show one (and not be a
     list). Exit 0 = the request ran (any HTTP status), 1 = browser trouble, 2 = refused."""

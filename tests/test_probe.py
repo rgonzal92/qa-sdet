@@ -13,7 +13,7 @@ from qa_sdet import probe
 
 
 class ApiProbe(Base):
-    """`qa-mem api-probe <METHOD> <url>`: one same-origin fetch in the signed-in browser, scrubbed and capped."""
+    """`qa-mem api-probe <METHOD> <url>`: one fetch in the signed-in browser, scrubbed and capped."""
 
     CFG = SESSION_CFG
     URL = "https://qa.example.com/api/zones"
@@ -265,6 +265,41 @@ class ApiProbe(Base):
             self.assertEqual((code, out), (1, None), m)
             self.assertIn("api-probe", err)
             self.assertEqual(mrun.call_count, 1, "only the record check ran")
+
+    def raw(self, **fields):
+        return done(0, out=json.dumps(json.dumps(fields)) + "\n")
+
+    def test_a_request_to_a_modules_host_is_sent_from_the_frame_that_host_serves(self):
+        """Found live: an app shell loads a module from another host. A probe of that host's API sent from the shell's
+        page got a network error (the browser's cross-origin rule) where the module's own call got 200."""
+        self.config(**{**self.CFG, "allowedHosts": ["qa.example.com", "mod.example.com"]})
+        url = "https://mod.example.com/api/signs"
+        seq = [self.raw(in_frame=True), self.raw(skip=True), self.page(body='{"n": 1}', url=url)]
+        code, out, err, mrun = self.probe("GET", url, seq=seq)
+        self.assertEqual((code, out["status"], out["body"]), (0, 200, '{"n":1}'), err)
+        calls = [c[0][0] for c in mrun.call_args_list]
+        self.assertEqual([len(c) for c in calls], [5, 6, 6])  # the page, then one shown frame after the other
+        self.assertEqual([c[5].split(" >> ")[1] for c in calls[1:]], ["nth=0", "nth=1"])
+        self.assertIn("location.host", calls[1][4])  # a frame of another host answers `skip` and sends nothing
+        # no frame of that host is shown after all (a module kept mounted and hidden): the page sends it, as before
+        gone = done(1, err="Error: locator.evaluate: Locator 'x' does not match any elements")
+        code, out, err, mrun = self.probe("GET", url, seq=[self.raw(in_frame=True), gone, self.page(url=url)])
+        self.assertEqual((code, out["status"]), (0, 200), err)
+        last = mrun.call_args_list[-1][0][0]
+        self.assertEqual(len(last), 5)
+        self.assertNotIn("in_frame", last[4])  # it does not ask for a frame a second time
+
+    def test_a_request_the_browser_refused_to_another_host_says_so(self):
+        """Found live: `TypeError: Failed to fetch` on a module's host read like an outage of the app."""
+        self.config(**{**self.CFG, "allowedHosts": ["qa.example.com", "mod.example.com"]})
+        refused = self.raw(error="TypeError: Failed to fetch", cross=True, **{"from": "qa.example.com"})
+        code, out, err, _ = self.probe("GET", "https://mod.example.com/api/signs", seq=[refused])
+        self.assertEqual((code, out), (1, None))
+        self.assertIn("Failed to fetch", err)
+        self.assertIn("sent from qa.example.com to another host", err)
+        self.assertIn("says nothing about the app", err)
+        same = self.raw(error="TypeError: Failed to fetch", cross=False, **{"from": "qa.example.com"})
+        self.assertNotIn("another host", self.probe("GET", self.URL, seq=[same])[2])
 
     def test_browser_trouble_is_exit_1_without_a_stack_trace(self):
         for seq in (
