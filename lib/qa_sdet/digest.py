@@ -105,6 +105,8 @@ _PAGE_TITLE_RE = re.compile(r"(Page Title:)[^\n]*?(?=\s+(?:- |### )|$)")
 _DATED_BARE_RE = re.compile(r"(?<![A-Za-z0-9_./<-])(\d{4}-\d{2}-\d{2})-([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)")
 _CSS_RE = re.compile(r"(?<![\w&#./<)\]-])([#.])([A-Za-z][\w-]*)(?![\w(-])")  # never a call: .nth(1)
 _MCP_RE = re.compile(r"\bmcp__([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*?)__(?=[A-Za-z0-9])")  # the server: a name of the user's
+# the host or URL a guard denial refused (guard_tools: `… to non-allowlisted host: <word> (allowed: …)`): a command's word
+_REFUSED_RE = re.compile(r"(non-allowlisted (?:host|URL): )(\S+?)(?=[;,]? \(allowed:|;|$)")
 _SLUG_FLAG_RE = re.compile(r"(?<!\S)(--slug[ =]['\"]?)([A-Za-z0-9_.-]+)")  # a slug holds its page's route words
 # What a command may show (Anonymizer.command): a keep-list, since every block-list of shapes missed the next shape
 # (found in an audit: a `type` value, a `hasText` filter, a bug's symptom, search words, a page's name).
@@ -366,6 +368,15 @@ class Anonymizer:
             lambda m: m.group(0) if m.group(0) in _KEEP_SEGS else m.group(1) + self._word(m.group(2)), out
         )
 
+    def reason(self, r):
+        """A guard's deny reason: text(), and the host or URL it refused as the call's command shows it (found in an
+        audit: a bare host, `payroll-db`, stayed whole there while the same call's command aliased it)."""
+
+        def word(m):  # a URL is text()'s: aliased twice, its `<host-n>` would read as a host of its own
+            return m.group(0) if "://" in m.group(2) else m.group(1) + self.command(m.group(2))
+
+        return self.text(_REFUSED_RE.sub(word, plugin_log.scrub_text(r, 0)))
+
     def blocker(self, w):
         """What kept a call from approval: a shape of the guard's own (`a brace expansion`) as it is, a program's name
         as a command's word (found in an audit: `acmectl` stayed whole where the same call's command aliased it)."""
@@ -509,7 +520,7 @@ def _friction_sections(by_type, anon):
     if by_type["denial"]:
         ranked, samples = _group_counts(
             by_type["denial"],
-            lambda e: f"[{e.get('layer', 'guard')}/{e.get('agent', 'main')}] {anon.text(e.get('reason', ''))[:140]}",
+            lambda e: f"[{e.get('layer', 'guard')}/{e.get('agent', 'main')}] {anon.reason(e.get('reason', ''))[:140]}",
             lambda e: anon.command(e.get("call", ""))[:160],
         )
         sec = [f"### Guard & Auto-Mode Denials ({len(by_type['denial'])})"]

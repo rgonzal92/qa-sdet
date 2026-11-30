@@ -466,6 +466,31 @@ class PluginLogAnonymizerAndExport(Base):
         for keep in ("`jq` 1", "`a brace expansion` 1", "mcp__w", "__search is not one of its tools"):
             self.assertIn(keep, md)
 
+    def test_the_host_a_denial_refused_is_aliased_as_in_its_call(self):
+        """Found in an audit: the guard's reason quotes the host it refused (`curl to non-allowlisted host: payroll-db
+        (allowed: …)`); a bare host with no common suffix stayed whole there while the same call's command aliased it."""
+        self.config(qaBaseUrl="https://qa.corp.example", allowedHosts=["qa.corp.example"])
+        tail = " (allowed: ['qa.corp.example']); the explorer fetches only from the QA app"
+        events = [
+            {"type": "denial", "agent": "qa-explorer", "reason": f"curl to non-allowlisted host: {u}{tail}", "call": c}
+            for u, c in (
+                ("payroll-db", "curl payroll-db"),
+                ("billing-svc:8080/v1/accounts", "curl -s billing-svc:8080/v1/accounts"),
+            )
+        ] + [
+            {
+                "type": "denial",
+                "agent": "qa-explorer",
+                "reason": "playwright-cli goto to non-allowlisted host: payroll-wiki (allowed: ['qa.corp.example'])",
+                "call": "playwright-cli -s=qa goto payroll-wiki",
+            }
+        ]
+        md = digest.render_digest(events, digest.Anonymizer(self.proj, core.config()))
+        for gone in ("payroll", "billing"):
+            self.assertNotIn(gone, md, md)
+        self.assertIn("curl to non-allowlisted host: w1 (allowed: ['<host-1>'])", md)
+        self.assertIn("playwright-cli goto to non-allowlisted host: w", md)
+
     def test_export_dedup_run_health_cursor_and_non_clobbering_files(self):
         pl = self._mod()
         self.config(
