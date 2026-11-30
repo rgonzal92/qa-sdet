@@ -644,7 +644,8 @@ def _trace_lines(root, expires):
 def _trace_totals(recs):
     """Where the run's time went, from the guard's request lines (t q) and PostToolUse's result lines (pw, w, o): a
     request pairs with its result by tool_use_id, else by command key in order (a denied call never runs). model_s is
-    the time from the last result to the next request (the model thinking); after_cases_s the time after the run file
+    the time from the last result, or a denial, to the next request (the model thinking: once for calls sent together);
+    after_cases_s the time after the run file
     was first written (the cases were done)."""
     num = lambda r: r.get("ts") if isinstance(r.get("ts"), (int, float)) and not isinstance(r.get("ts"), bool) else None
     counts = {"a": 0, "c": 0, "d": 0}
@@ -660,8 +661,10 @@ def _trace_totals(recs):
             counts[r["d"]] += 1
             if last_result is not None:
                 model += max(0.0, ts - last_result)
+            last_result = None  # one wait for the model per result: calls sent with this one add none
             if r["d"] == "d":
                 denials[str(r.get("w") or "?")] += 1
+                last_result = ts  # answered at once: the model's next wait starts here
                 continue
             if r["d"] == "c" and r.get("w"):
                 blockers[str(r["w"])] += 1

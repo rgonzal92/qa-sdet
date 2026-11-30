@@ -256,6 +256,24 @@ class Marker(Base):
         self.assertEqual(s["blockers"], {"jq": 2, "a loop": 1})
         self.assertEqual(s["after_cases_s"], 6.0)
 
+    def test_model_time_counts_each_wait_for_the_model_once(self):
+        """Calls sent together after one result, or the call after a denied one, add the model's time once."""
+        _, e = self.start_run()
+        self.lines(
+            e,
+            {"t": "pw", "ts": 10.0, "k": "k0", "id": "i0", "ok": 1, "p": 1},
+            {"t": "q", "ts": 11.0, "d": "a", "k": "k1", "id": "i1"},  # two calls in one message: 1 s of thinking
+            {"t": "q", "ts": 11.1, "d": "a", "k": "k2", "id": "i2"},
+            {"t": "pw", "ts": 12.0, "k": "k1", "id": "i1", "ok": 1, "p": 1},
+            {"t": "pw", "ts": 12.2, "k": "k2", "id": "i2", "ok": 1, "p": 1},
+            {"t": "q", "ts": 14.2, "d": "d", "w": "rule", "k": "k3", "id": "i3"},  # 2 s, then denied at once
+            {"t": "q", "ts": 17.2, "d": "a", "k": "k4", "id": "i4"},  # 3 s more after the denial
+            {"t": "pw", "ts": 18.0, "k": "k4", "id": "i4", "ok": 1, "p": 1},
+        )
+        ops.marker_stop(self.proj)
+        (s,) = self.summaries()
+        self.assertEqual(s["model_s"], 1.0 + 2.0 + 3.0)
+
     def test_a_run_without_a_trace_or_a_checkpoint_has_zero_totals(self):
         self.start_run()
         ops.marker_stop(self.proj)
