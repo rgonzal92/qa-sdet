@@ -7,7 +7,7 @@ import re
 import sys
 import unittest
 
-from support import ROOT, Base, core
+from support import ROOT, Base, cli, core
 
 from qa_sdet import digest
 
@@ -291,6 +291,79 @@ class PluginLogAnonymizerAndExport(Base):
         ):
             self.assertNotIn("Zone", anon.command(cmd), cmd)
         self.assertEqual(anon.command("grep -c FAIL qa-out/plan.json"), "grep -c FAIL qa-out/plan.json")
+
+    def test_a_command_keeps_only_what_is_known_safe(self):
+        """Found in an audit: the mask of a command hid the shapes it knew (a `fill` value, a `--jql`), so every other
+        typed text showed in the digest's failed and refused calls: a `type` value, a `hasText` filter, a bug's
+        symptom, search words, a page's name, a quoted slug. Now a word stays only when it is known to be safe: the
+        tool, the verb, a flag, a path or a locator as a shape, a ref, a number, a word of the plugin's own."""
+        self.config(app="CorpApp", qaBaseUrl="https://qa.corp.example", allowedHosts=["qa.corp.example"])
+        anon = digest.Anonymizer(self.proj, core.config())
+        typed = (
+            "playwright-cli -s=qa type 'North Depot'",
+            "playwright-cli -s=qa type Depot",
+            "playwright-cli -s=qa fill \"getByLabel('First depot')\" 'North'",
+            "playwright-cli -s=qa click \"getByRole('row').filter({ hasText: 'North Depot' }).getByRole('button')\"",
+            "playwright-cli -s=qa click \"getByRole('row', { name: 'Depot' }).describe('North depot row')\"",
+            "playwright-cli -s=qa find 'Depot'",
+            "qa-mem bug-match '/zones' 'North Depot shows twice'",
+            "qa-mem remember '/zones' rule 'North Depot closes at night'",
+            "qa-mem search depot closes",
+            "qa-mem card depot",
+            "qa-mem locators-check qa-out/2026-11-28-a --slug 'depot-list'",
+            'qa-mem locators-check qa-out/2026-11-28-a --slug="depot-list"',
+            "sed -e 's/a/b/' -e 's/North Depot/x/' qa-out/2026-11-28-a/.data/plan.json",
+            "awk -v want='North Depot' '$0 ~ want' qa-out/2026-11-28-a/REPORT.md",
+            "grep -c Depot qa-out/2026-11-28-a/REPORT.md",
+            "egrep 'North|Depot' qa-out/2026-11-28-a/REPORT.md | tr 'Depot' 'x'",
+            "python3 -c 'print(\"North Depot\")'",
+            "depotctl deploy north",
+            "DEPOT_HOME=/srv/depot depotctl status",
+            "python3 - <<'EOF'\nimport depot\nprint(depot.north)\nEOF",
+            "playwright-cli -s=qa fill e12 'North Dep",  # the log's 300-character cap left the quote open
+            "playwright-cli -s=qa click .depot-row",
+            "cat North/Depot /tmp/depot/north.csv",  # a short relative path, a temp file named after a record
+            "grep -eDepot qa-out/plan.json",
+            "depotctl --depot-mode on",
+            "qa-mem remember / note \"depot('north')\"",  # shaped like a call, and no locator
+        )
+        for cmd in typed:
+            got = anon.command(cmd)
+            for word in ("north", "depot", "closes", "night"):
+                self.assertNotIn(word, got.lower(), f"{cmd!r} -> {got!r}")
+        kept = {
+            "playwright-cli -s=qa click e12 && playwright-cli -s=qa press Control+a; playwright-cli -s=qa press Tab": None,
+            "playwright-cli -s=qa --raw eval 'document.title' | head -5": "playwright-cli -s=qa --raw eval '<redacted>' | head -5",
+            "playwright-cli -s=qa console error --all > qa-out/2026-11-28-a/.data/console-a.log 2>&1": (
+                "playwright-cli -s=qa console error --all > qa-out/2026-11-28-w1/.data/console-w1.log 2>&1"
+            ),
+            "qa-mem bug-status ab12cd34 FILED PROJ-12": "qa-mem bug-status ab12cd34 FILED TICKET-1",
+            "qa-mem forget question 12; qa-mem questions resolved": None,
+            "acli jira workitem view PROJ-12 --fields summary,status --json": (
+                "acli jira workitem view TICKET-1 --fields summary,status --json"
+            ),
+            "grep -c FAIL qa-out/plan.json": None,
+            "qa-mem card '/zones/12' --focus 'depot'": "qa-mem card '/w1/:id' --focus '<redacted>'",
+        }
+        for cmd, want in kept.items():  # a new export each: its first word is `w1`
+            self.assertEqual(digest.Anonymizer(self.proj, core.config()).command(cmd), cmd if want is None else want)
+        click = anon.command("playwright-cli -s=qa click \"getByRole('button', { name: 'Depot' }).nth(1)\"")
+        self.assertEqual(click, "playwright-cli -s=qa click \"getByRole('button', <redacted>).nth(1)\"")
+        # the whole way: a failed call the hook logged, as the exported digest shows it
+        qa_out = self.proj / "qa-out"
+        qa_out.mkdir()
+        for i, cmd in enumerate(typed[:10]):
+            self._mod().append_event(
+                qa_out,
+                "tool_fail",
+                {"agent": "qa-explorer", "cmd": cmd, "error": "Timeout"},
+                ts=f"2026-11-25T10:0{i}:00Z",
+            )
+        code, out, _ = cli("plugin-log", "export", "--project", str(self.proj), "--all", "--preview")
+        self.assertEqual(code, 0)
+        calls = out.split("### Failed Tool Calls")[1].split("\n## ")[0].lower()
+        for word in ("north", "depot", "closes"):
+            self.assertNotIn(word, calls)
 
     def test_export_dedup_run_health_cursor_and_non_clobbering_files(self):
         pl = self._mod()

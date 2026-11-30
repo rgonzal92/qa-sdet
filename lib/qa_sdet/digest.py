@@ -63,7 +63,7 @@ _HOME_RE = re.compile(r"/(?:home|Users)/[^/\s'\"`)\]>]+")
 _PATH_RE = re.compile(
     r"(?<![A-Za-z0-9_:.<-])((?:<(?:project|plugin|home|src-\d+)>)?)((?:[A-Za-z0-9_.-]+)?(?:/[A-Za-z0-9_.:#!-]+)+)"
 )
-_SYS_DIRS = {"usr", "dev", "tmp", "bin", "etc", "opt", "var", "proc", "sys"}  # a path of the machine: kept whole
+_SYS_DIRS = {"usr", "dev", "bin", "etc", "proc", "sys"}  # a path of the machine: kept whole (not /tmp/<a record>)
 _KEEP_SEGS = {"qa-out", ".data", "bugs", "evidence", "repro", "scratch", "init", ".playwright-cli", "api", "graphql"}
 _KEEP_SEGS |= {"plan.json", "REPORT.md", "INBOX.md", "jira-comment.txt", "plugin-log.jsonl", "history.jsonl"}
 _KEEP_SEGS |= {"review.json", "config.json", "qa-rules.md", "app.db", "#", "#!", ".active", ".active.progress"}
@@ -97,26 +97,66 @@ _LOCATOR_RE = re.compile(
 )  # a test id, a name, an id
 _ROLE_RE = re.compile(r"\s*['\"](\w+)['\"]\s*(,?)")
 _QUOTED_RE = re.compile(r"'[^'\n]{1,200}'|\"[^\"\n]{1,200}\"")
-_VALUE_FLAG_RE = re.compile(
-    r"(?<!\S)(--(?:jql|focus|hypothesis|known-bugs|json|body|data|data-raw|data-binary|label|header|summary|description|text|message)|-m)"
-    r"(\s+|=)(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|(?!-)[^\s;&|]+)"
+_SLUG_FLAG_RE = re.compile(r"(?<!\S)(--slug[ =]['\"]?)([A-Za-z0-9_.-]+)")  # a slug holds its page's route words
+# What a command may show (Anonymizer.command): a keep-list, since every block-list of shapes missed the next shape
+# (found in an audit: a `type` value, a `hasText` filter, a bug's symptom, search words, a page's name).
+_CMD_TOKEN_RE = re.compile(r"""'(?:[^'\\]|\\.)*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$)|\s+|[;&|<>()]+|[^\s;&|<>()'"]+""")
+_CMD_SAFE_RE = re.compile(
+    r"-[A-Za-z0-9]{1,3}"  # a short flag or a cluster (-rn), never -eText; a long one: _safe_word
+    r"|\d+(?:[.,:x]\d+)*%?"  # a number
+    r"|f?\d*e\d+"  # a ref from a snapshot
+    r"|[0-9a-f]{8,40}"  # a hash
+    r"|[A-Z][A-Z0-9]*-\d+"  # a ticket key, a case id: text() masks the first
+    r"|\S*/\S*|<[\w-]+>"  # a path, a route, a URL, a placeholder: text() masks their words
 )
-_SLUG_FLAG_RE = re.compile(r"(?<!\S)(--slug[ =])([A-Za-z0-9_.-]+)")  # a slug holds its page's route words
-# the program of a text tool holds what it looks for (a field's label, a record's name); its quote may never close: the
-# log keeps the first 300 characters of a refused call
-_FILTER_PROG_RE = re.compile(
-    r"(?<![\w/.-])((?:sed|awk|grep|jq|perl)(?:\s+-[\w-]+(?:[ =][\w:,.-]+)?)*?)\s+"
-    r"(?:'(?:[^'\\]|\\.)*(?:'|$)|\"(?:[^\"\\]|\\.)*(?:\"|$))"
+_CMD_WORDS = frozenset(
+    "playwright-cli qa-mem acli git gh grep egrep fgrep rg sed awk jq head tail cut sort uniq wc tr cat ls echo date "
+    "sleep python python3 node npx curl cd rm cp mv mkdir touch find xargs test timeout env command printf tee diff "
+    "stat sqlite3 bash sh for do done if then else fi while in true false "
+    "jira workitem view search create comment list link auth status summary description fields key type project "
+    "pass fail blocked skipped completed incomplete open filed fixed invalid regressed confirmed suspected critical "
+    "high medium low get post put patch delete options qa error warning "
+    "tab enter escape backspace space home end pageup pagedown arrowup arrowdown arrowleft arrowright control shift "
+    "alt meta "
+    "raw jql limit paginate body-file description-file yes headed help version color include quiet verbose "
+    "recursive output format file line-number ignore-case only-matching max-count".split()
 )
+# a locator's own calls, by name: free text shaped like a call (`Depot(north)`) is no locator
+_CALL_NAME = (
+    r"(?:getBy(?:Role|Text|Label|Placeholder|AltText|Title|TestId)|locator|frameLocator|contentFrame|filter|nth"
+    r"|first|last|and|or)"
+)
+_CALL = rf"{_CALL_NAME}\((?:[^()]|\([^()]*\))*\)"
+_CHAIN_RE = re.compile(rf"(?:page\.)?{_CALL}(?:\.{_CALL})*")  # page.getByRole('row').filter({…}).nth(1)
+_CHAIN_CALL_RE = re.compile(rf"({_CALL_NAME})\(((?:[^()]|\([^()]*\))*)\)")
+_vocab: frozenset[str] | None = None
+
+
+def _safe_word(w, vocab):
+    """Whether a word of a command says nothing of the app: a flag, a number, a ref, a path (masked later), a word of
+    the plugin's own, or such words joined (Control+a, key,status)."""
+    if w.startswith("--"):  # a long flag: one of the plugin's or of a common tool, by its name or its parts
+        return w[2:] in vocab or all(x in vocab for x in w[2:].split("-"))
+    return bool(
+        _CMD_SAFE_RE.fullmatch(w)
+        or w in _KEEP_SEGS
+        or (w.strip() == w != "" and all(len(x) < 2 or x.lower() in vocab for x in re.split(r"[+,]", w)))
+    )
+
+
+def _command_words():
+    """The words a command may show as they are: _CMD_WORDS and the words of the command table."""
+    global _vocab  # noqa: PLW0603 - read once per export
+    if _vocab is None:
+        from . import usage  # below this module
+
+        table = " ".join([*usage.COMMANDS, *usage.COMMANDS.values()]).lower()
+        _vocab = _CMD_WORDS | frozenset(re.findall(r"[a-z][a-z0-9-]*", table))
+    return _vocab
+
+
 _PW_EVAL_RE = re.compile(
     r"(playwright-cli(?:\s+-s=\S+)?(?:\s+--raw)?\s+eval)\s+(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|[^;&|\n]+)"
-)
-_PW_DATA_VERB_RE = re.compile(
-    r"(playwright-cli(?:\s+-s=\S+)?(?:\s+--raw)?\s+(?:fill|type|select|press|upload|drop)\s+\S+)\s+"
-    r"(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|[^;&|\n]+)"
-)
-_PW_FIND_RE = re.compile(
-    r"(playwright-cli(?:\s+-s=\S+)?(?:\s+--raw)?\s+find)\s+(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|[^;&|\n]+)"
 )
 
 
@@ -312,17 +352,55 @@ class Anonymizer:
             out = named.sub(lambda m: f"{m.group(1)}-{self._word(m.group(2))}{m.group(3)}", out)
         return _ATTR_RE.sub(r"[\1<redacted>]", _SRC_FILE_RE.sub(self._file, out))
 
+    def _cmd_word(self, w, vocab):
+        """One unquoted word of a command: itself when it is known to be safe, else its alias."""
+        name, eq, value = w.partition("=")
+        if eq:  # --flag=value, NAME=value
+            return self._cmd_word(name, vocab) + eq + (self._cmd_word(value, vocab) if value else "")
+        if w.startswith("--") and not _safe_word(w, vocab):
+            return "--" + self._word(w[2:])
+        if "/" in w and "://" not in w and not w.startswith(("/", "./", "../", "~", "<", *_PLUGIN_DIRS)):
+            # a relative path: text() leaves a short one alone (`and/or`), and here it may be `<folder>/<record>`
+            return "/".join(x if not x or _safe_word(x, vocab) else self._seg(x) for x in w.split("/"))
+        return w if _safe_word(w, vocab) else self._word(w)
+
+    def _chain(self, s):
+        """A locator as a shape: its calls stay, with a role and a number; every other argument goes."""
+
+        def call(m):
+            name, args = m.group(1), m.group(2)
+            if not args.strip() or re.fullmatch(r"\s*\d+\s*", args):
+                return m.group(0)
+            role = _ROLE_RE.match(args) if name == "getByRole" else None
+            if role:
+                return f"{name}('{role.group(1)}'{', <redacted>' if role.group(2) else ''})"
+            return f"{name}('<redacted>')"
+
+        return _CHAIN_CALL_RE.sub(call, s)
+
     def command(self, cmd):
-        """Anonymize a Bash/CLI command: keep tool, verb, ref and flag names; redact typed values, JS evals and JQL."""
+        """Anonymize a Bash/CLI command. A word stays only when it is known to be safe: a tool, a verb, a flag, a path
+        or a locator as a shape, a ref, a number, a word of the plugin's own (_command_words). Any other word becomes
+        an alias, any other quoted text '<redacted>'."""
         out = plugin_log.scrub_text(cmd, cap_len=0)
         if not out:
             return ""
-        out = _PW_EVAL_RE.sub(r"\1 '<redacted>'", out)
-        out = _PW_DATA_VERB_RE.sub(r"\1 '<redacted>'", out)
-        out = _PW_FIND_RE.sub(r"\1 '<redacted>'", out)
-        out = _VALUE_FLAG_RE.sub(r"\1\2'<redacted>'", out)
-        out = _FILTER_PROG_RE.sub(r"\1 '<redacted>'", out)
-        return self.text(out)
+        vocab, parts, verb_next = _command_words(), [], False
+        for tok in _CMD_TOKEN_RE.findall(_PW_EVAL_RE.sub(r"\1 '<redacted>'", out)):
+            if tok[0] in "'\"":
+                inner = tok[1:-1] if len(tok) > 1 and tok[-1] == tok[0] else None  # None: the log cut the call here
+                if inner is not None and _CHAIN_RE.fullmatch(inner):
+                    tok = tok[0] + self._chain(inner) + tok[0]
+                elif inner and not re.search(r"\s", inner) and ("/" in inner or _safe_word(inner, vocab)):
+                    tok = tok[0] + self._cmd_word(inner, vocab) + tok[0]  # a path or a safe word in quotes
+                else:
+                    tok = "'<redacted>'"
+            elif not tok.isspace() and tok[0] not in ";&|<>()":
+                verb = verb_next and re.fullmatch(r"[a-z][a-z-]+", tok)  # playwright-cli's verb: no list to keep
+                verb_next = tok == "playwright-cli" or (verb_next and tok.startswith("-"))
+                tok = tok if verb else self._cmd_word(tok, vocab)
+            parts.append(tok)
+        return self.text("".join(parts))
 
 
 def _parse_since(val):
@@ -563,7 +641,8 @@ def render_digest(events, anon, bad_lines=0):
         f"- **Plugin version(s):** {', '.join(versions)}",
         f"- **Window:** {min(tss) if tss else '?'} to {max(tss) if tss else '?'} ({len(events)} events, {len(runs)} run summaries, {len(notes)} user notes)",
         "- **Anonymized:** hosts (the configured ones, and any name ending in a common domain suffix), Jira keys, local "
-        "paths, emails, CLI input values, locator arguments, what a failed call quotes, and the words of routes, source "
+        "paths, emails, locator arguments, what a failed call quotes, every word of a command but its tool, verb, "
+        "flags and the plugin's own words, and the words of routes, source "
         "paths, run folders and slugs (`w1`, `w2`…: one word, one alias)",
         "- **Not masked:** the free words of user notes, agent notes and messages. A record, product or company name "
         "typed there stays: read the digest before you share it",
