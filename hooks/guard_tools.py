@@ -52,7 +52,7 @@ PW_DENY = {
     "tracing-start": "a trace records every request with its headers and cookies into a file; use requests / response-body",
     "state-save": "it writes the session's cookies to a file; the login lives in the main profile (qa-mem browser-open)",
     "install": "it writes a workspace config that picks the browser (.playwright/cli.config.json) or skills into .claude; "
-    "run it yourself (`! playwright-cli install`), or install a browser: playwright-cli install-browser <name>",
+    "run it yourself (`! playwright-cli install`), or install a browser yourself (`! playwright-cli install-browser <name>`)",
     **dict.fromkeys(
         (
             "cookie-list cookie-get localstorage-list localstorage-get sessionstorage-list sessionstorage-get "
@@ -70,6 +70,7 @@ PW_DENY_EXPLORER = {
     "localstorage-clear": "localstorage-clear could sign the QA browser out (an app may keep its sign-in there)",
     "sessionstorage-clear": "sessionstorage-clear could sign the QA browser out (an app may keep its sign-in there)",
     "state-load": "state-load replaces the QA session's cookies and storage with a file's",
+    "install-browser": "install-browser downloads a browser from Playwright's servers; installing one is the user's call",
 }
 API_WRITE_METHODS, API_FORBIDDEN_HEADERS = (
     {"POST", "PUT", "PATCH", "DELETE"},

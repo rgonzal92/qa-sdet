@@ -272,7 +272,6 @@ class R2Hosts(Case):
         "playwright-cli goto https://evil.com --help",
         "playwright-cli -s=qa --raw eval true",
         "playwright-cli -s=qa tab-new --isolated-context anon https://qa.traffic.example/admin",
-        "playwright-cli install-browser firefox",
         "export FOO=1; playwright-cli -s=qa snapshot",
         "export PLAYWRIGHT_MCP_HEADLESS=1",
         f"python3 {Q} browser-open https://qa.traffic.example/form",
@@ -522,6 +521,7 @@ class R3Secrets(Case):
         "cookie-set sid x",
         "localstorage-clear",
         "sessionstorage-clear",
+        "install-browser firefox",
         "--raw webmcp-call lookup",
         "--session=qa cookie-delete sid",
     ]
@@ -620,10 +620,11 @@ class R3Secrets(Case):
         self.assertEqual({f"--{f}" for f in flags - bools}, gt.PW_VALUE_OPTS - {"-s", "--user-data-dir"})
         self.assertEqual({b for b in bools if len(b) == 1}, {"g"})
 
-    def test_explorers_cannot_wipe_the_login_or_call_page_tools(self):
+    def test_explorers_cannot_wipe_the_login_call_page_tools_or_download_a_browser(self):
         cmds = [f"playwright-cli -s=qa {v}" for v in self.EXPLORER_ONLY_DENY]
         self.table(cmds, True, cwd=RUN, agents=(True,))
-        self.table(cmds[:7], False, cwd=RUN, agents=(False,))  # the main session keeps them (the user's own call)
+        self.table(cmds[:8], False, cwd=RUN, agents=(False,))  # the main session keeps them (the user's own call)
+        self.table(["playwright-cli install-browser firefox"], False, agents=(False,))  # qa-mem doctor's fix
         self.table(["playwright-cli -s=qa webmcp-list"], False, cwd=RUN, agents=(True,))
 
     def test_a_module_frame_is_read_by_eval_on_a_frame_target_not_run_code(self):
