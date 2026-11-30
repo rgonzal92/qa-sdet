@@ -48,6 +48,12 @@ def draft_issues(text):
     return out
 
 
+def _ac(v):
+    """An AC id as the oracle check compares it: AC1, ac-1 and 1 are AC-1 (the plan's ids are free text)."""
+    m = re.fullmatch(r"(?:AC)?-?(\d+)", results.ac_key(v))
+    return f"AC-{int(m.group(1))}" if m else results.ac_key(v)
+
+
 def oracle_issues(text, plan):
     """[(critical, problem)] of a draft's oracle against the plan: an AC it names exists and is quoted word for word,
     and its case rests on no open plan question. Found live: a CONFIRMED draft cited "AC-1 and AC-3 typed-hour rule"
@@ -56,14 +62,16 @@ def oracle_issues(text, plan):
         return []
     flat = lambda s: " ".join(re.sub(r"[^\w\s]", " ", core.as_text(s).lower()).split())
     acs = {}
-    for t in plan.get("tickets") or []:
-        for a in (t.get("acs") or []) if isinstance(t, dict) else []:
-            if isinstance(a, dict):
-                acs.setdefault(results.ac_key(a.get("id")), []).append(flat(a.get("text")))
+    tickets = results.entries(plan, "tickets")
+    m = re.search(r"\*\*Ticket:\*\*\s*([A-Za-z][\w]*-\d+)", text)
+    own = [t for t in tickets if m and core.as_text(t.get("key")).upper() == m.group(1).upper()]
+    for t in own or tickets:  # two tickets may each have an AC-1: the draft's own ticket's only, when the plan has it
+        for a in results.entries(t, "acs"):
+            acs.setdefault(_ac(a.get("id")), []).append(flat(a.get("text")))
     out = []
     m = re.search(r"\*\*Oracle:\*\*(.*)", text)
     oracle = m.group(1) if m else ""
-    named = [results.ac_key(x) for x in re.findall(r"\bAC-\s?\d+\b", oracle, re.I)] if acs else []
+    named = [_ac(x) for x in re.findall(r"\bAC[-\s]?\d+\b", oracle, re.I)] if acs else []
     if named:
         quotes = [flat(q) for q in re.findall(r"[\"“]([^\"”]+)[\"”]", oracle) if flat(q)]
         texts = [x for a in named for x in acs.get(a, [])]
@@ -74,15 +82,15 @@ def oracle_issues(text, plan):
             )
         elif texts and not all(any(q in x for x in texts) for q in quotes):
             out.append((False, f"draft oracle quote is not the text of {', '.join(dict.fromkeys(named))}"))
-    m = re.search(r"\*\*Case:\*\*\s*(TC-\d+)", text, re.I)
-    case = m.group(1).upper() if m else ""
+    m = re.search(r"\*\*Case:\*\*([^·\n]*)", text)  # every case that failed on the bug: "TC-3, TC-6"
+    cases = {x.upper() for x in re.findall(r"\bTC-\d+\b", m.group(1), re.I)} if m else set()
     open_q = {
         mq.group(0).upper()
         for q in results.question_items(plan, "plan")
         if not q["resolved"] and (mq := re.match(r"Q\d+\b", q["text"], re.I))
     }
-    for c in plan.get("cases") or [] if case else []:
-        if isinstance(c, dict) and str(c.get("id")).upper() == case:
+    for c in results.entries(plan, "cases") if cases else []:
+        if str(c.get("id")).upper() in cases:
             said = " ".join(core.as_text(c.get(k)) for k in ("title", "steps", "expected", "notes"))
             for q in sorted(open_q & {x.upper() for x in re.findall(r"\bQ\d+\b", said, re.I)}):
                 out.append((False, f"draft case {c['id']} rests on open {q}: a QUESTION naming it, not a bug"))

@@ -128,6 +128,46 @@ class AuditBugs(Rendering):
             else:
                 self.assertTrue(any(want in t for t in got), (want, got))
 
+    def test_an_oracle_quote_counts_for_its_own_tickets_ac_only(self):
+        """Two tickets each have an AC-1: a PROJ-1 draft quoting PROJ-2's AC-1 cites no AC of its ticket."""
+        plan = {
+            **PLAN1,
+            "tickets": [*PLAN1["tickets"], {"key": "PROJ-2", "acs": [{"id": "AC-1", "text": "Sorted by date"}]}],
+        }
+        for n, (oracle, ok) in enumerate(
+            ((' — **Oracle:** AC-1: "Sorted by date"', False), (' — **Oracle:** AC-1: "Saves 0-130"', True))
+        ):
+            d = self.folder(good_draft(self.H, oracle=oracle), GOOD_SPEC, name=f"2026-11-25-two-{n}")
+            (d / ".data/plan.json").write_text(json.dumps(plan))
+            got = [t for _, t in self.issues(d)]
+            self.assertEqual(got == [], ok, (oracle, got))
+
+    def test_an_ac_id_with_no_hyphen_or_as_a_number_and_a_draft_of_several_cases(self):
+        """The plan's AC ids are free text (the report matches any): AC1, AC-1 and 1 are one AC. A bug several cases
+        failed on names them all in Case:, and each is checked."""
+        for n, (aid, oracle, want) in enumerate(
+            (
+                ("AC1", ' — **Oracle:** AC-1: "Saves 0-130"', None),
+                (1, ' — **Oracle:** AC-1: "Saves 0-130"', None),
+                ("AC-1", ' — **Oracle:** AC1: "Saves 0-130"', None),
+                ("AC1", " — **Oracle:** AC1 typed-hour rule", "doesn't quote"),
+                ("AC-1", " — **Oracle:** AC1 typed-hour rule", "doesn't quote"),
+            )
+        ):
+            plan = {**PLAN1, "tickets": [{**PLAN1["tickets"][0], "acs": [{"id": aid, "text": "Saves 0-130"}]}]}
+            d = self.folder(good_draft(self.H, oracle=oracle), GOOD_SPEC, name=f"2026-11-25-acid-{n}")
+            (d / ".data/plan.json").write_text(json.dumps(plan))
+            got = [t for _, t in self.issues(d)]
+            self.assertTrue(got == [] if want is None else any(want in t for t in got), (aid, oracle, got))
+        open_q = {**PLAN1, "questions": ["Q1 [BLOCKING] What should a typed 0 show?"]}
+        open_q["cases"] = [PLAN1["cases"][0], {**PLAN1["cases"][1], "expected": "see Q1"}]
+        tc2 = open_q["cases"][1]["id"]
+        for n, case in enumerate((f"TC-1, {tc2}", f"TC-1 and {tc2}")):
+            draft = good_draft(self.H).replace("**Repro:**", f"**Case:** {case} · **Repro:**")
+            d = self.folder(draft, GOOD_SPEC, name=f"2026-11-25-cases-{n}")
+            (d / ".data/plan.json").write_text(json.dumps(open_q))
+            self.assertTrue(any(f"case {tc2} rests on open Q1" in t for _, t in self.issues(d)), (case, self.issues(d)))
+
     def test_what_makes_a_repro_useless_is_critical(self):
         for n, (draft, spec, want) in enumerate(
             (

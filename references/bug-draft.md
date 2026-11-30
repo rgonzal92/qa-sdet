@@ -13,7 +13,7 @@ Per CONFIRMED or SUSPECTED bug write `<out>/bugs/BUG-<n>.md`, `<out>/repro/BUG-<
 # <Short title: what breaks, where>
 
 **Classification:** CONFIRMED | SUSPECTED · **Severity:** HIGH · **Env:** <qaBaseUrl> · **Route:** /path · **Build:** <build> · **Browser:** <browser>
-**Ticket:** <KEY or none> · **Case:** <TC-n that failed on it, or none> · **Repro:** 2/2 · **Found:** <date> · **qa-mem hash:** <hash>
+**Ticket:** <KEY or none> · **Case:** <each TC-n that failed on it (TC-3, TC-6), or none> · **Repro:** 2/2 · **Found:** <date> · **qa-mem hash:** <hash>
 
 ## Steps
 1. Open <qaBaseUrl>/<concrete path>
