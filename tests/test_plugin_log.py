@@ -347,6 +347,17 @@ class PluginLogAnonymizerAndExport(Base):
         }
         for cmd, want in kept.items():  # a new export each: its first word is `w1`
             self.assertEqual(digest.Anonymizer(self.proj, core.config()).command(cmd), cmd if want is None else want)
+        # found live: the bare ticket numbers given to `prep` stayed readable, and so would a typed phone number
+        numbers = anon.command(
+            "qa-mem prep '/home/u/proj' 12345 6789 > /home/u/proj/qa-out/x.txt; playwright-cli -s=qa fill e12 "
+            "4155550123; qa-mem rundir /home/u/proj --keys 12345,6789 --top='9999'"
+        )
+        for number in ("12345", "6789", "4155550123", "9999"):
+            self.assertNotIn(number, numbers)
+        self.assertIn("' <n> <n> > ", numbers)
+        self.assertIn("fill e12 <n>; ", numbers)
+        small = "playwright-cli -s=qa resize 800 600; sleep 2; qa-mem gaps --top 5; qa-mem forget question 12"
+        self.assertEqual(anon.command(small), small)  # the plugin's own counts and ids stay
         click = anon.command("playwright-cli -s=qa click \"getByRole('button', { name: 'Depot' }).nth(1)\"")
         self.assertEqual(click, "playwright-cli -s=qa click \"getByRole('button', <redacted>).nth(1)\"")
         # the whole way: a failed call the hook logged, as the exported digest shows it

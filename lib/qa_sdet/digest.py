@@ -357,6 +357,8 @@ class Anonymizer:
         name, eq, value = w.partition("=")
         if eq:  # --flag=value, NAME=value
             return self._cmd_word(name, vocab) + eq + (self._cmd_word(value, vocab) if value else "")
+        if re.fullmatch(r"\d[\d.,:x]*%?", w) and re.search(r"\d{4}", w):
+            return "<n>"  # a long number may be a ticket's, a record's, a phone's: the plugin's own are short
         if w.startswith("--") and not _safe_word(w, vocab):
             return "--" + self._word(w[2:])
         if "/" in w and "://" not in w and not w.startswith(("/", "./", "../", "~", "<", *_PLUGIN_DIRS)):
@@ -380,8 +382,8 @@ class Anonymizer:
 
     def command(self, cmd):
         """Anonymize a Bash/CLI command. A word stays only when it is known to be safe: a tool, a verb, a flag, a path
-        or a locator as a shape, a ref, a number, a word of the plugin's own (_command_words). Any other word becomes
-        an alias, any other quoted text '<redacted>'."""
+        or a locator as a shape, a ref, a number under four digits, a word of the plugin's own (_command_words). Any
+        other word becomes an alias, a longer number `<n>`, any other quoted text '<redacted>'."""
         out = plugin_log.scrub_text(cmd, cap_len=0)
         if not out:
             return ""
@@ -642,7 +644,7 @@ def render_digest(events, anon, bad_lines=0):
         f"- **Window:** {min(tss) if tss else '?'} to {max(tss) if tss else '?'} ({len(events)} events, {len(runs)} run summaries, {len(notes)} user notes)",
         "- **Anonymized:** hosts (the configured ones, and any name ending in a common domain suffix), Jira keys, local "
         "paths, emails, locator arguments, what a failed call quotes, every word of a command but its tool, verb, "
-        "flags and the plugin's own words, and the words of routes, source "
+        "flags and the plugin's own words, a number of four digits or more in a command, and the words of routes, source "
         "paths, run folders and slugs (`w1`, `w2`…: one word, one alias)",
         "- **Not masked:** the free words of user notes, agent notes and messages. A record, product or company name "
         "typed there stays: read the digest before you share it",
