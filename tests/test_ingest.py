@@ -1,10 +1,14 @@
 """Ingest of run files (qa_sdet.ingest): build staleness, and what a run's facts, coverage and locators become."""
 
+import json
 import os
+import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from support import MemBase, core, run
+from support import cli as qa_mem
 
 from qa_sdet import cards, cli, ingest, memory
 
@@ -76,6 +80,21 @@ class Builds(MemBase):
         self.assertEqual(core.meta(self.con, "build"), "1.1")
         self.assertIn("fresh\n", c + "\n")
         self.assertNotIn("fresh *", c)
+
+    def test_a_run_file_loaded_by_hand_goes_in_as_of_when_it_finished(self):  # found in audit
+        """`qa-mem ingest <run.json>` (docs/GUIDE.md) dated the run when it was loaded: yesterday's run on 1.0 rolled
+        the build back from today's 2.0 and made a bug fixed since REGRESSED. The hook dates it by the file's mtime."""
+        bug = {"route": "/form", "title": "Save 500", "symptom": "save gives 500"}
+        f = Path(self.tmp.name) / "run-old.json"
+        f.write_text(json.dumps(run("1.0", bugs=[bug])))
+        os.utime(f, (time.time() - 86400,) * 2)
+        ingest.ingest(self.con, run("2.0", bugs=[bug]), core.now())
+        self.con.execute("UPDATE bugs SET status='FIXED', fixed_ts=?", (core.now(),))
+        self.con.commit()
+        self.assertEqual(qa_mem("ingest", str(f))[0], 0)
+        self.assertEqual(core.meta(self.con, "build"), "2.0")
+        self.assertEqual(self.con.execute("SELECT build FROM pages WHERE route='/form'").fetchone()[0], "2.0")
+        self.assertEqual(self.con.execute("SELECT status FROM bugs").fetchone()[0], "FIXED")
 
     def test_late_run_of_the_current_build_still_adds_what_it_saw(self):
         ingest.ingest(

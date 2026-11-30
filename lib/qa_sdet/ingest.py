@@ -929,12 +929,17 @@ def _log_feedback(run, f):
             )
 
 
+def finished(mtime):
+    """When the run of a run file with this mtime finished; never in the future (a skewed mtime would freeze the current
+    build). The hook and `qa-mem ingest` both date a run by it, so an old file loaded by hand is a late run too."""
+    return datetime.fromtimestamp(min(mtime, time.time()), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _ingest_files(con, pending):
     n = 0
     for f, data, mtime, digest in pending:
         done, err = f.with_name(f.name + ".ingested"), f.with_name(f.name + ".error")
-        # When the run finished; never in the future (a skewed mtime would freeze the current build).
-        ts = datetime.fromtimestamp(min(mtime, time.time()), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ts = finished(mtime)
         try:
             note = ""
             if f.name == "plan.json":

@@ -369,6 +369,7 @@ def cmd_ingest(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         ingest.ingest(
             con,
             scrub.redact_json(json.loads(Path(args[0]).read_text(encoding="utf-8-sig"))),
+            ingest.finished(Path(args[0]).stat().st_mtime),  # when it ran, as the hook dates it: not when it is loaded
             run_dir=Path(args[0]).resolve().parent,
             src=Path(args[0]).resolve(),
         )
