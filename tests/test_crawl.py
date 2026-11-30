@@ -2,6 +2,7 @@
 limit). A fake playwright-cli stands in for the browser: pages by URL, each with the locators it holds."""
 
 import json
+import shutil
 import subprocess
 import time
 import unittest
@@ -191,6 +192,23 @@ class Translate(unittest.TestCase):
             "getByTestId(/a/, { exact: true })",
         ):
             self.assertIsNone(p(loc), loc)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node to run the page check")
+    def test_a_text_held_only_by_a_script_style_or_noscript_is_not_on_the_page(self):
+        """getByText skips the text of <script>, <style> and <noscript>: an app's data script (Next.js puts the page's
+        props in one inside <body>) holds strings the page does not show."""
+        dom = """class El { constructor(tag, parts) { this.tagName = tag; this.nodeType = 1;
+            this.childNodes = parts.map(p => typeof p === 'string' ? {nodeType: 3, data: p} : p); }
+          get children() { return this.childNodes.filter(c => c.nodeType === 1); }
+          get textContent() { return this.childNodes.map(c => c.nodeType === 3 ? c.data : c.textContent).join(''); } }
+        const h = (tag, ...parts) => new El(tag, parts);
+        const body = h('BODY', h('NOSCRIPT', 'Enable JavaScript'), h('DIV', h('STYLE', '.x{}'), h('H1', 'Zones')),
+          h('SCRIPT', '{"labels": {"del": "Delete zone"}}'));"""
+        specs = [["text", "Zones", True], ["text", "Delete zone", False], ["text", "Enable JavaScript", False],
+                 ["text", ".x{}", False]]  # fmt: skip
+        js = f"{dom}\n({crawl.check_js(specs, frame=True)})({{ownerDocument: {{body, querySelectorAll: () => []}}}})"
+        out = subprocess.run(["node", "-e", js + ".then(r => console.log(r))"], capture_output=True, text=True)
+        self.assertEqual(json.loads(out.stdout or "{}").get("found"), [0], out.stderr)
 
     def test_a_locator_in_its_own_call_is_saved_as_written_and_known_again(self):
         """`locator('#msg')` found in a frame keeps its call (CSS alone is wrapped), and the code map's way of writing
@@ -852,6 +870,19 @@ class Discover(Base):
         _, run, b, _ = self.discover(pages)
         self.assertFalse([c for c in b.calls if any("evil" in a for a in c)])
         self.assertEqual(run["pages"][0]["transitions"], [])
+
+    def test_a_link_outside_qa_base_url_is_no_route_of_the_app(self):  # found in audit: the portal's / merged with /app
+        pages = {
+            BASE: page(links=[["/", "Portal"], ["/other/x", "Other"], ["/application", "A"], ["/app/ok", "OK"]]),
+            "https://qa.example.com/": page(states=[["tab", "Portal news"]]),
+            f"{BASE}/ok": page(),
+        }
+        code, run, b, err = self.discover(pages, "--depth", "1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(b.gotos(), [f"{BASE}/ok"])  # a route is opened at qaBaseUrl + route: / would be /app
+        self.assertEqual([p["route"] for p in run["pages"]], ["/", "/ok"])
+        self.assertEqual([t["to"] for t in run["pages"][0]["transitions"]], ["/ok"])
+        self.assertEqual(run["pages"][0]["states"], [])
 
     def test_frame_states_land_on_the_shell_page_and_frame_links_do_not(self):
         # a shell page: its module's tabs are states of the page users open; the module's own URLs are not pages

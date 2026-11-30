@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 import time
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -130,9 +130,12 @@ const check = () => {
   const ids = new Map();
   for (const el of d.querySelectorAll('[data-testid], [data-test], [data-cy]'))
     for (const v of new Set(['data-testid', 'data-test', 'data-cy'].map(a => el.getAttribute(a)))) ids.set(v, (ids.get(v) || 0) + 1);
-  const inner = (el, has, hit) => { if (!has(el.textContent)) return 0;
-    const n = [...el.children].filter(c => !/^(SCRIPT|STYLE|NOSCRIPT)$/.test(c.tagName)).reduce((k, c) => k + inner(c, has, hit), 0);
-    return n || (hit(el.textContent) ? 1 : 0); };
+  const said = new Map(), skip = el => /^(SCRIPT|STYLE|NOSCRIPT)$/.test(el.tagName);  // getByText reads no script's text
+  const shownText = el => { if (!said.has(el)) said.set(el, [...el.childNodes].map(c => c.nodeType === 3 ? c.data
+    : c.nodeType === 1 && !skip(c) ? shownText(c) : '').join('')); return said.get(el); };
+  const inner = (el, has, hit) => { if (!has(shownText(el))) return 0;
+    const n = [...el.children].filter(c => !skip(c)).reduce((k, c) => k + inner(c, has, hit), 0);
+    return n || (hit(shownText(el)) ? 1 : 0); };
   const byText = (want, exact) => d.body ? inner(d.body, t => exact ? norm(t).includes(norm(want)) : match(t, want, false), t => match(t, want, exact)) : 0;
   const byPattern = (src, flags) => { const re = new RegExp(src, flags.replace(/[gy]/g, ''));
     return [...ids].reduce((n, [id, k]) => n + (id != null && re.test(id) ? k : 0), 0); };
@@ -390,10 +393,14 @@ def _matched_none(todo, found, invalid, framed):
 
 def _saved(locs, specs, found, where, several):
     """The run file's locators for what a page holds, each as it works from the page: one found in a frame matches
-    nothing without the frame in front, and one more than one element matches is named so."""
+    nothing without the frame in front, and one more than one element matches is named so. Memory keeps a page's
+    locators by name: a label two of them share (two dialogs' "Save button") gets its source file after it."""
+    shared = {label for label, n in Counter(x[0] for x in locs).items() if n > 1}
     return [
         {
-            "name": (SEVERAL if i in several else "") + locs[i][0],
+            "name": (SEVERAL if i in several else "")
+            + locs[i][0]
+            + (f" ({re.sub(r':[0-9]+$', '', str(locs[i][2] or ''))})" if locs[i][0] in shared else ""),
             # CSS alone goes into locator('…'); a locator that is a call already keeps it
             "locator": core.in_frame(
                 locs[i][1], where[i], specs[i][0] == "css" and not _CALL_RE.fullmatch(locs[i][1].strip())
@@ -645,10 +652,12 @@ def discover(run, url=None, depth=2, max_pages=25):
     origin = "{0.scheme}://{0.netloc}".format(urlsplit(start))
     prefix = urlsplit(str(cfg.get("qaBaseUrl") or "")).path.rstrip("/")  # routes are kept under qaBaseUrl, as crawl's
 
+    def under(path):
+        return path == prefix or path.startswith(prefix + "/")
+
     def app(p):
         path, mark, hash_route = p.partition("#")
-        under = prefix and (path == prefix or path.startswith(prefix + "/"))
-        return ((path[len(prefix) :] or "/") if under else path) + mark + hash_route
+        return ((path[len(prefix) :] or "/") if prefix and under(path) else path) + mark + hash_route
 
     n = dict(pages=0, states=0, links=0)
 
@@ -690,6 +699,7 @@ def discover(run, url=None, depth=2, max_pages=25):
                 to = urlsplit(raw).path + hash_route
                 if (
                     not core.url_allowed(origin + to, hosts)
+                    or (prefix and not under(urlsplit(raw).path))  # outside qaBaseUrl: no route of this app
                     or probe.auth_segment(origin + to)
                     or probe.auth_segment(origin + hash_route[1:].lstrip("!"))  # #/login is a sign-in page too
                     or SKIP_LINK_RE.search(f"{to} {label}")

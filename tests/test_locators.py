@@ -420,6 +420,28 @@ class LocatorsMode(Base):
         code, out, run, b = self.check("--done", "nothing", slug=slug)
         self.assertTrue(run["summary"].startswith("1 of 5 mapped locators confirmed"), run["summary"])
 
+    def test_two_locators_with_one_label_are_both_kept_in_memory(self):
+        """A label is what an element is ("Save button"): two dialogs' Save buttons share one. Memory keeps a page's
+        locators by name, so the run file names each apart, and both stay confirmed."""
+        con = core.connect()
+        with con:
+            con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                ("/zones", "locator", "Save", "getByTestId('filter-save')", "src/zones/Filters.tsx:4", "/repo",
+                 "frontend", "t", "src/zones/Filters.tsx"),
+            )  # fmt: skip
+        con.close()
+        self.pages[f"{BASE}/zones"] = page(found=["this.page.getByTestId('save')", "getByTestId('filter-save')"])
+        self.dispatch()
+        self.check("--build", "1.43.0")
+        code, out, run, b = self.check("--done", "nothing")
+        self.assertEqual(len({x["name"] for x in run["pages"][0]["locators"]}), 2, run["pages"][0]["locators"])
+        self.assertEqual(cli("ingest", str(self.run_dir / ".data/run-zones-locators.json"))[0], 0)
+        self.assertEqual(
+            cli("locators", "/zones")[1].splitlines()[0],
+            "LOCATORS /zones: 2 of 6 mapped locators confirmed on build 1.43.0",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
