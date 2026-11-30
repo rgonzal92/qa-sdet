@@ -258,6 +258,18 @@ class Curation(MemBase):
         ingest.ingest(self.con, run("3.0"))  # a run reports the new build
         self.assertEqual(stale(), {"Fresh rule": 1, "Everywhere rule": 1, "Pinned everywhere": 0})
 
+    def test_a_build_scoped_fact_goes_stale_on_a_page_whose_build_no_run_could_read(self):
+        """A page only an `unknown`-build run saw has no build either: a run reporting the next build makes its
+        build-scoped fact stale, as `qa-mem stale` does, also when that run is the one that reads the page's build."""
+        ingest.ingest(self.con, {**run("1.0"), "target": "/other", "pages": [{"route": "/other"}]})
+        ingest.ingest(self.con, run("unknown"))  # /form: build unknown
+        qa_mem("remember", "/form", "rule", "Scoped rule", "--build-scoped")
+        stale = lambda: self.con.execute("SELECT stale FROM facts WHERE text='Scoped rule'").fetchone()[0]
+        self.assertEqual(stale(), 0)
+        ingest.ingest(self.con, run("2.0"))  # /form verified on 2.0: the 1.0 fact was not
+        self.assertEqual(stale(), 1)
+        self.assertTrue(qa_mem("card", "/form")[1].count("Scoped rule *"))
+
     def test_remembered_facts_are_pinned_and_forget_cleans_up(self):
         ingest.ingest(self.con, run("1.0"))  # the page is on build 1.0
         code, out, _ = qa_mem(

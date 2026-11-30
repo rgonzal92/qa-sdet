@@ -597,14 +597,14 @@ def set_bug_status(con: sqlite3.Connection, prefix: str, status: str, jira_key: 
 
 
 def stale_unverified(con: sqlite3.Connection, build: str) -> None:
-    """A fact that is not pinned, on a page no run gave a build (or on `*`), is stale once `build` is not its own, and
-    current again when it is: no page row carries its build."""
-    nowhere = "page NOT IN (SELECT route FROM pages WHERE build IS NOT NULL)"
+    """A fact that is not pinned, on a page no run gave a build (or `unknown`: none could read it), or on `*`, is stale
+    once `build` is not its own, and current again when it is: no page row carries its build."""
+    nowhere = "page NOT IN (SELECT route FROM pages WHERE build IS NOT NULL AND build != ?)"
     con.execute(
         f"UPDATE facts SET stale=1 WHERE pinned=0 AND build IS NOT NULL AND build NOT IN (?, ?) AND {nowhere}",
-        (build, core.UNKNOWN),
+        (build, core.UNKNOWN, core.UNKNOWN),
     )
-    con.execute(f"UPDATE facts SET stale=0 WHERE build=? AND {nowhere}", (build,))
+    con.execute(f"UPDATE facts SET stale=0 WHERE build=? AND {nowhere}", (build, core.UNKNOWN))
 
 
 def set_build(con: sqlite3.Connection, build: str) -> None:
