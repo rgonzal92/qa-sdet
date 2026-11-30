@@ -220,6 +220,22 @@ def _parsed(out):
     return v if isinstance(v, dict) else None
 
 
+def _notes(notes):
+    """A run's notes within NOTES_CAP: what needs a look first (a page that matched none, failed or was left out), then
+    the pages that matched; cut between two notes, with the count of the ones left out. Found live: a 28-page crawl's
+    notes cut inside a page's line, a page that matched none past the cut."""
+    matched = re.compile(r": \d+ of \d+ confirmed")
+    look = [i for i, n in enumerate(notes) if "none matched" in n or not matched.search(n)]
+    ordered = [notes[i] for i in look] + [n for i, n in enumerate(notes) if i not in set(look)]
+    kept: list[str] = []
+    for i, n in enumerate(ordered):
+        rest = len(ordered) - i - 1
+        if kept and len("; ".join([*kept, n])) + len(f"; +{rest} more" if rest else "") > NOTES_CAP:
+            return "; ".join(kept) + f"; +{rest + 1} more"
+        kept.append(n)
+    return core.short("; ".join(kept), NOTES_CAP)
+
+
 class _Run:
     """The run file, rewritten after every page so a run cut short keeps what it found."""
 
@@ -238,7 +254,7 @@ class _Run:
         }
 
     def save(self, **fields):
-        self.doc.update(fields, notes=core.short("; ".join(self.notes), NOTES_CAP))
+        self.doc.update(fields, notes=_notes(self.notes))
         core.write(self.file, json.dumps(self.doc, indent=1) + "\n")
 
 
@@ -490,6 +506,7 @@ def crawl(con, run, routes=()):
         fails = 0
         for k, (route, locs, specs, framed) in enumerate(plan, 1):
             todo = [i for i, s in enumerate(specs) if s]
+            began = time.monotonic()
             ok, out = pw(["goto", base + route], GOTO_SECONDS)
             res, err = _check(todo, specs) if ok else (None, out)
             if res is None:
@@ -548,7 +565,8 @@ def crawl(con, run, routes=()):
                 + (f", {unchecked} unchecked" if unchecked else "")
             )
             rec.notes.append(said)
-            print(f"crawl {k}/{len(plan)} {said}" + ("" if unchecked else ", 0 unchecked"), file=sys.stderr)
+            took = f" ({time.monotonic() - began:.1f} s)"  # found live: nothing said which page was slow
+            print(f"crawl {k}/{len(plan)} {said}" + ("" if unchecked else ", 0 unchecked") + took, file=sys.stderr)
             rec.save()
         return "COMPLETED", {
             "summary": f"{n['loaded']} of {len(plan)} routes loaded; {n['locators_confirmed']} of "

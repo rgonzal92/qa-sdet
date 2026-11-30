@@ -432,6 +432,24 @@ class Crawl(Base):
         self.assertIn("contentFrame()", next(x["locator"] for x in run["pages"][0]["locators"] if x["name"] == "L0"))
         self.assertIn("/zones: 8 of 9 confirmed (on a second look)", run["notes"])
 
+    def test_the_notes_put_what_needs_a_look_first_and_are_cut_between_pages(self):
+        """Found live: the notes of a 28-page crawl were cut at 1500 characters inside a page's line, so the last
+        pages could not be read, a page that matched none among them."""
+        notes = [f"/page-{i}: 3 of 9 confirmed" for i in range(80)]
+        notes[70] = "/page-70: 0 of 9 confirmed (none matched: is this the page? A 'not found' page can answer 200)"
+        notes[75] = "/page-75: failed (Error: net::ERR_CONNECTION_REFUSED)"
+        out = crawl._notes(notes)
+        self.assertLessEqual(len(out), crawl.NOTES_CAP)
+        self.assertTrue(out.startswith("/page-70: 0 of 9 confirmed (none matched"), out[:80])
+        self.assertLess(out.index("/page-75: failed"), out.index("/page-0: "))
+        *shown, more = out.split("; ")
+        self.assertEqual(more, f"+{80 - len(shown)} more")
+        self.assertTrue(all(n in notes for n in shown))  # every note whole: none cut
+        self.assertEqual(crawl._notes(notes[:3]), "; ".join(notes[:3]))
+        # the crawl's progress line says how long a page took
+        _, _, _, _, err = self.crawl("/alarms")
+        self.assertRegex(err, r"crawl 1/1 /alarms: 1 of 1 confirmed, 0 unchecked \(\d+\.\d s\)")
+
     def test_explicit_routes_limit_the_crawl_and_an_id_route_is_refused(self):
         code, out, run, b, _ = self.crawl("/zones")
         self.assertEqual((code, b.gotos(), [p["route"] for p in run["pages"]]), (0, [f"{BASE}/zones"], ["/zones"]))
