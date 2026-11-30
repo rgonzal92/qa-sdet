@@ -824,6 +824,29 @@ def _brief_of(data, slug):
     return field["route"], field.get("target", ""), field["run_id"]
 
 
+def _map_file(run, slug):
+    """(route, config, run file path, its document) of a locators run: the file as it is, or a new one for the brief's
+    run_id (an earlier dispatch's file: memory has what it found)."""
+    route, target, rid = _brief_of(run / ".data", slug)
+    cfg, _ = session.qa_config("locators-check")
+    f = run / ".data" / f"run-{slug}.json"
+    try:
+        doc = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        doc = None
+    if not isinstance(doc, dict) or doc.get("run_id") != rid:
+        doc = ops.run_skeleton({"target": target, "run_id": rid}, cfg, "map")
+    return route, cfg, f, doc
+
+
+def close_blocked(run, slug, reason, scope):
+    """Close a locators run's file as BLOCKED (scope, the reason as summary), without a look: `locators-check
+    --blocked`, and page-start when it is blocked (no model retypes the reason)."""
+    _, _, f, doc = _map_file(Path(run), slug)
+    doc.update(status="BLOCKED", block_scope=scope, stop_reason="blocked", summary=core.cap(reason))
+    core.write(f, json.dumps(doc, indent=1) + "\n")
+
+
 def confirm(con, run, slug, build=None, done=None, blocked=None):
     """`qa-mem locators-check <run> --slug <slug> [--build B] [--done '<what stayed closed>' | --blocked '<reason>'
     --scope S]`: a locators run's one tool. It looks, in the page the `qa` browser shows now (its top document and the
@@ -833,22 +856,14 @@ def confirm(con, run, slug, build=None, done=None, blocked=None):
     missing. `--done` closes the file (COMPLETED) with the explorer's line on what stayed closed, `--blocked` (the
     reason and block_scope page-start printed) without a look. Exit 1: no answer from the browser, or a sign-in page."""
     run = _run_dir(run, "locators-check")
-    route, target, rid = _brief_of(run / ".data", slug)
-    cfg, _ = session.qa_config("locators-check")
-    f = run / ".data" / f"run-{slug}.json"
-    try:
-        doc = json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        doc = None
-    if not isinstance(doc, dict) or doc.get("run_id") != rid:  # an earlier dispatch's file: memory has what it found
-        doc = ops.run_skeleton({"target": target, "run_id": rid}, cfg, "map")
+    if blocked is not None:
+        close_blocked(run, slug, *blocked)
+        print(f"locators-check: closed as BLOCKED ({blocked[1]})")
+        return 0
+    route, cfg, f, doc = _map_file(run, slug)
     if build and str(build).strip():
         doc["build"] = core.cap(build)
     save = lambda **fields: core.write(f, json.dumps({**doc, **fields}, indent=1) + "\n")
-    if blocked is not None:
-        save(status="BLOCKED", block_scope=blocked[1], stop_reason="blocked", summary=core.cap(blocked[0]))
-        print(f"locators-check: closed as BLOCKED ({blocked[1]})")
-        return 0
     saved = [x for pg in core.dicts(doc, "pages") for x in core.dicts(pg, "locators")]
     have = {core.bare_locator(str(x.get("locator") or "")) for x in saved}
     # the build the run read: what memory confirmed on another one is looked for again (found by audit: a run on a new

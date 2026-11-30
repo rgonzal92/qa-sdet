@@ -400,9 +400,9 @@ def page_start(url):
 
 def _record_block(url, started):
     """A blocker recorded in the run file of the page the live run marker names (status BLOCKED, block_scope, the
-    reason as summary), when that page's brief targets url in explore or ticket mode: its explorer only closes the run
-    (`qa-mem finish --close`). Found in review: the reason pasted into a quoted JSON fragment (`can't start`) broke
-    the shell. The run file's name, or "" (no such run; a locators run's file is locators-check's)."""
+    reason as summary), when that page's brief targets url: its explorer only closes the run (`qa-mem finish --close`;
+    a locators run's file is closed as `locators-check --blocked` does). Found in review: the reason pasted into a
+    quoted JSON fragment or argument (`can't start`) broke the shell. The run file's name, or "" (no such run)."""
     from . import ops, runfile  # they sit below this module
 
     for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
@@ -416,8 +416,13 @@ def _record_block(url, started):
             live = float(m.get("expires") or 0) > time.time()
         except (TypeError, ValueError):
             live = False
-        if not live or fields.get("target") != url or fields.get("mode") not in ("explore", "ticket"):
+        if not live or fields.get("target") != url or fields.get("mode") not in ("explore", "ticket", "locators"):
             return ""
+        if fields.get("mode") == "locators":  # its file is locators-check's: closed the same way
+            from . import crawl
+
+            crawl.close_blocked(run, slug, started["reason"], started["block_scope"])
+            return f"run-{slug}.json"
         fragment = {"status": "BLOCKED", "block_scope": started["block_scope"], "summary": started["reason"]}
         try:
             runfile.merge(run, slug, json.dumps(fragment))
