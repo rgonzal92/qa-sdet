@@ -338,7 +338,7 @@ def changes(name, rest, outs, cwds, root):
         return any(hit(d) or hit(os.path.join(d, os.path.basename(root))) for d in dirs)
     if name == "find":  # `find ~ -name '*.pyc' -delete` is fine, `find ~ -name '*.db' -delete` isn't
         names = {os.path.basename(root)} | (set(os.listdir(root)) if os.path.isdir(root) else set())
-        pats = [(a, rest[k + 1]) for k, a in enumerate(rest[:-1]) if a in ("-name", "-iname")]
+        pats = [(a, guard_paths.bash_glob(rest[k + 1])) for k, a in enumerate(rest[:-1]) if a in ("-name", "-iname")]
         up = not pats or any(
             fnmatch(f.lower(), p.lower()) if o == "-iname" else fnmatch(f, p) for o, p in pats for f in names
         )

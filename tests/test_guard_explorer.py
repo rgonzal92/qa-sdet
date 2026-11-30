@@ -483,6 +483,8 @@ class R4Explorer(Case):
                 "rm qa-out/.active*",
                 "rm -f qa-out/.act?ve",
                 "rm qa-out/.[a]ctive",
+                "rm qa-out/.ac[^x]ive",  # found in audit: bash reads [^x] as [!x], and knows [:alpha:]
+                "rm qa-out/.[[:alpha:]]ctive",
                 f"rm -f {RUN}/qa-out/.active*",
             ):
                 self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)

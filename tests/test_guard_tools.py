@@ -426,6 +426,8 @@ class R3Secrets(Case):
         f"cat {MAIN}/../main/Default/Cookies",
         f"cat {D}//profiles/./main/Default/Cookies",
         f"cat {D}/prof*/main/Default/Cookies",
+        f"cat {D}/pro[^x]iles/main/Default/Cookies",  # bash reads [^x] as [!x], and knows [:alpha:]
+        f"cat {D}/pro[[:alpha:]]iles/main/Default/Cookies",
         f"cat {D}/*/*/Default/Cookies",
         f"cat {D}/**/Cookies",
         f"cd {MAIN} && cat Default/Cookies",

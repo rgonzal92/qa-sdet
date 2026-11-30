@@ -540,9 +540,17 @@ class R8ApproveAndLog(Case):
                 ("grep -hv -e .[a-e]* qa-out/x", ex),
                 ("head -n .[a-e]* qa-out/x", {}),
                 ("sort -t .[a-e]* qa-out/x", ex),
+                ("grep -hv .[^.]* qa-out/x", {}),  # bash reads [^.] as [!.], and knows [:alpha:]
+                ("grep -hv -e .[[:alpha:]]* qa-out/x", ex),
             ):
                 self.assertIsNone(decision(cmd, cwd=proj, **who), cmd)
-            for cmd in ("grep -c 'x.*y' qa-out/x", "grep -hv -- .[q-z]* qa-out/x", "grep -E 'a|b*' qa-out/x"):
+            for cmd in (
+                "grep -c 'x.*y' qa-out/x",
+                "grep -hv -- .[q-z]* qa-out/x",
+                "grep -E 'a|b*' qa-out/x",
+                'grep -o \'href="[^"]*"\' qa-out/x',
+                "grep -oE '[[:digit:]]+' qa-out/x",
+            ):
                 self.assertEqual(decision(cmd, cwd=proj, **ex), "allow", cmd)  # it matches no file: one word
         finally:
             shutil.rmtree(proj)

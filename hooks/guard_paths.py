@@ -173,6 +173,17 @@ def in_area(p):
     return any(under(p, r) for r in roots) or (p.startswith(home() + os.sep) and any(ancestor(p, r) for r in roots))
 
 
+_GLOB_ANY = "\x01-\U0010ffff"  # every character, as a range in a glob's bracket
+_BASH_CLASS_RE = re.compile(r"\[([:=.])[^][]*\1\]")  # [:alpha:], [=e=], [.-.]: bash knows them, Python's glob doesn't
+_BASH_NOT_CLASS_RE = re.compile(r"\[[!^](?=\]?[^][]*\[([:=.])[^][]*\1\])")  # a negated bracket that holds one
+
+
+def bash_glob(pattern):
+    """`pattern` as Python's glob and fnmatch read bash's (and find's), or wider: bash's `[^…]` is their `[!…]`, and a
+    bracket with a `[:class:]` in it (`[[:alpha:]]`, `[^[:space:]]`), which they don't know, is any one character."""
+    return _BASH_CLASS_RE.sub(_GLOB_ANY, _BASH_NOT_CLASS_RE.sub("[", pattern)).replace("[^", "[!")
+
+
 def path_hits(word, cwd):
     """Real paths a word names: itself, and if a glob near the data or a profile folder or in a qa-out folder, its matches (<= 500)."""
     t = re.sub(r"^file:([^?]*).*", r"\1", expand(at(word, cwd)), flags=re.S)
@@ -186,10 +197,10 @@ def path_hits(word, cwd):
             any(under(fixed, r) or ancestor(fixed, r) for r in roots) or os.path.basename(fixed) == "qa-out"
         ):  # the run marker
             # not a vulnerability (S2083): the guard expands a command's paths to check them against protected folders
-            found = glob.iglob(full, recursive=any(under(fixed, r) for r in roots))  # NOSONAR
+            found = glob.iglob(bash_glob(full), recursive=any(under(fixed, r) for r in roots))  # NOSONAR
             hits += map(os.path.realpath, islice(found, 500))
             if "**" in t:  # recursive glob rooted above a profile: match inside profiles without walking all of HOME
-                pat = os.path.normpath(full)
+                pat = bash_glob(os.path.normpath(full))
                 for r in profiles():
                     if ancestor(fixed, r):
                         # every file, not the first 500: Cookies sits deep in a profile of thousands (Default/Network)

@@ -54,6 +54,7 @@ class R5DataFolder(Case):
         f"cd {share} && (cd /tmp); rm -rf qa-sdet",
         f"cd -P {share} && rm -rf qa-sdet",
         f"find {share} -name 'app.db*' -delete",
+        f"find {HOME} -name 'app.d[^x]' -delete",  # bash and find read [^x] as [!x]
         f"find {share} -iname '*.DB' -delete",
         f"trash-put {D}",
         f"gio trash {D}",

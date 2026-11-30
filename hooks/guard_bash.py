@@ -342,7 +342,8 @@ def _expands(words, cwd):
     a pattern or an option's value as one word; the shell's other words are files (`grep .[a-e]* qa-out/x` reads
     .env). The guard can't tell a quoted glob from one that isn't: one that matches nothing is one word either way."""
     return any(
-        guard_paths.GLOB_RE.search(a) and next(glob.iglob(os.path.join(cwd, guard_paths.expand(a))), None) is not None
+        guard_paths.GLOB_RE.search(a)
+        and next(glob.iglob(guard_paths.bash_glob(os.path.join(cwd, guard_paths.expand(a)))), None) is not None
         for a in words
     )
 
