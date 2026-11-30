@@ -272,6 +272,7 @@ def _add_column(con: sqlite3.Connection, table: str, name: str, kind: str, backf
     another process added it first (two qa-mem upgrading one database)."""
     try:
         with con:
+            con.execute("BEGIN")  # sqlite3 opens no transaction for an ALTER: it would commit before the key is written
             con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
             if backfill:
                 set_meta(con, f"backfill:{name}", "1")
