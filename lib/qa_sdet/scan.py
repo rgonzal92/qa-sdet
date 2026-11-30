@@ -167,9 +167,9 @@ SECRET_CONTENT_RE = re.compile(
 )
 # Django settings, pydantic settings, keys, connection URIs with a password (mongodb://user:pass@host)
 CONFIG_SECRET_RE = re.compile(
-    r"(?i)\b(secret\w*|pass(word|wd|phrase)?|pwd|private_?key\w*|api_?key\w*|\w*token)['\"]?\s*[:=]\s*"
-    r"['\"][^'\"\s]{6,}['\"]"
-)  # in a config/ folder: a literal credential
+    r"(?:\b|(?<=[a-z])(?=[A-Z])|(?<=_))(?i:secret\w*|pass(word|wd|phrase)?|pwd|private_?key\w*|api_?key\w*|\w*token)"
+    r"['\"]?\s*[:=]\s*['\"][^'\"\s]{6,}['\"]"
+)  # in a config/ folder: a literal credential, its word alone or ending a name (jwtSecret, DB_PASSWORD)
 SERVER_ROUTE_PATH_RE = re.compile(
     r"(^|/)(pages/api/|app/(.*/)?route\.(ts|js)$|[^/]*\+server\.(ts|js)$|server/(api|routes|"
     r"middleware)/)"

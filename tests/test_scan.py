@@ -241,6 +241,18 @@ class Classify(unittest.TestCase):
         self.assertIsNone(
             c("server/config/index.js", "module.exports = { jwt: { secret: 'abcdef123456' }, path: '/var/data' }")
         )
+        for key in ("jwtSecret", "JWT_SECRET", "dbPassword", "DB_PASSWORD", "stripeApiKey"):  # a word inside a name
+            self.assertIsNone(
+                c("server/config/index.js", f"module.exports = {{ {key}: 'devS3cretValue', api: fetch('/api/x') }}"),
+                key,
+            )
+        self.assertEqual(  # letters inside a word are no keyword: bypass, compass
+            c(
+                "server/config/index.js",
+                "module.exports = { bypassUrl: '/api/abcdef', compassMode: 'northwest', api: fetch('/api/x') }",
+            ),
+            "frontend",
+        )
         self.assertIsNone(c("src/config.ts", "export default { apiUrl: '/api/', required: true }"))
         self.assertIsNone(
             c("src/config/mail.ts", "export const mail = { auth: { user: 'n', pass: 'MailPass123' }, required: true }")
