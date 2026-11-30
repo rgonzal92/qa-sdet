@@ -550,6 +550,9 @@ class Docs(unittest.TestCase):
         for region in ("[role=status]", "[role=alert]", "[aria-live]"):  # found live: an app with toasts in a live
             self.assertIn(region, recipe)  # region and no role=status: every value read "undefined (unchanged…)"
         self.assertLess(recipe.index("checkValidity()"), recipe.index("requestSubmit()"))
+        # found live: a create dialog built without a <form>, where `el.form.checkValidity()` threw and no value
+        # got an answer
+        self.assertLess(recipe.index("if (!el.form) return"), recipe.index("el.form.checkValidity()"))
         harvester = tips.split("## Map the page's states and links")[1].split("```")[1]
         self.assertNotIn("u.search", harvester)  # one path is one page: ?page=2 and ?sort=x are not new pages
         self.assertIn("'button'", harvester)  # a plain button named like an opener is a state; one that writes never

@@ -19,6 +19,7 @@ playwright-cli -s=qa --raw eval "(async () => { const el = document.querySelecto
   const set = Object.getOwnPropertyDescriptor(proto, 'value').set;  // the native setter of this tag: React inputs too
   const live = '[role=status], [role=alert], [aria-live]';  // where a page announces a result: a toast, an error
   const status = () => [...document.querySelectorAll(live)].filter(e => !e.parentElement?.closest(live)).map(e => e.textContent.trim()).filter(Boolean).join(' | ');
+  if (!el.form) return JSON.stringify({error: 'this field sits in no <form>, so the script cannot submit it: set each value with fill and click the save control'});
   for (const v of ['129', '131']) { const before = status(); set.call(el, v); el.dispatchEvent(new Event('input', {bubbles: true}));
     if (!el.form.checkValidity()) { const bad = el.form.querySelector(':invalid'); out[v] = 'blocked by the browser: ' + bad.name + ' ' + bad.validationMessage; continue; }  // never submitted
     el.form.requestSubmit();
@@ -28,7 +29,7 @@ playwright-cli -s=qa --raw eval "(async () => { const el = document.querySelecto
 ```
 **A page inside a frame** (an app shell): every eval in this file reads the top document, so give it the ref of an element inside the frame (`f1e…`, from `find`; the `iframe` element's own ref is the shell's) as its target and wrap the script: `--raw eval "el => (<the script>)" <ref>`. It then runs in the frame, where `document` is the frame's.
 
-A value the browser blocks (`min`, `max`, `maxlength`, `required`) is reported as blocked, not as the previous value's result; one that never changes the status text shows as unchanged: repeat it with real `fill` / `click`.
+A value the browser blocks (`min`, `max`, `maxlength`, `required`) is reported as blocked, not as the previous value's result; one that never changes the status text shows as unchanged: repeat it with real `fill` / `click`. A field in no `<form>` (a dialog built without one) answers with `error`: use real `fill` and `click` for each value. Many apps add the toast's container only while a toast shows, so an empty text before the submit is normal.
 
 ## Bug video (the clean-state repro)
 ```
