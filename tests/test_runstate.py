@@ -574,6 +574,31 @@ class NextAction(Rendering):
         code, out, _ = cli("next-action", str(d), "p")
         self.assertEqual((code, json.loads(out)["block_scope"]), (0, "page"))
 
+    def test_a_blocked_run_the_tool_closed_is_read_like_a_written_one(self):
+        """Step 1's blocked start is a `qa-mem record` of the status, then `qa-mem finish --close`: the coordinator
+        reads the same answer from that file as from a hand-written one."""
+        import time
+        from unittest import mock
+
+        from qa_sdet import crawl
+
+        self.config(qaBaseUrl="https://qa.example.com")
+        d = self.folder()
+        brief = d / ".data/brief-p.md"
+        brief.write_text("route: /p\ntarget: https://qa.example.com/p\nrun_id: ticket-p-1\nmode: ticket\n")
+        os.utime(brief, (time.time() - 60,) * 2)
+        q = lambda *a: cli(a[0], str(d), "--slug", "p", *a[1:])
+        for scope, summary, action in (
+            ("session", "session expired, run /qa-sdet:qa-login", "recover_sso"),
+            ("browser", "browser profile in use: another qa-sdet browser", "abort"),
+        ):
+            with mock.patch.object(crawl, "pw", return_value=(False, "not open")):
+                self.assertEqual(
+                    q("record", json.dumps({"status": "BLOCKED", "block_scope": scope, "summary": summary}))[0], 0
+                )
+                self.assertEqual(q("finish", "--close")[0], 0)
+            self.assertEqual(runstate.next_action(d, "p")["action"], action, summary)
+
     def test_two_page_blockers_in_a_row_stop_the_batch(self):  # the QA app may be down
         d = self.folder(
             ("a", {"status": "BLOCKED", "block_scope": "page", "summary": "500"}),

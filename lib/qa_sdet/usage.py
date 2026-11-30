@@ -110,6 +110,10 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "signals-triage": "<run dir> --slug <slug> [--writes]",
     "body-check": "<run dir> --slug <slug> <#> | --all   (the response body of request <#> on stdin; --all reads "
     "every unchecked one from the open browser)",
+    "case": "<run dir> --slug <slug> <TC-id> PASS|FAIL|BLOCKED|QUESTION --note '<line>' [--evidence <png>] "
+    "[--bug <id>]",
+    "record": "<run dir> --slug <slug> '<json fragment>'",
+    "finish": "<run dir> --slug <slug> [--close]",
     "plan-find": "<project> (--keys K1,K2 | --run DIR)",
     "prep": "<project> <number|KEY>...",
     "inbox": "<project>",

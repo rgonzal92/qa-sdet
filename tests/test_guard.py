@@ -229,6 +229,18 @@ class LibMirrorsGuard(Case):
         for prose in ("the basic search drops results", "Bearer of bad news on /closures"):  # user notes stay readable
             self.assertEqual(pl.scrub_text(prose, 0), prose)
 
+    def test_the_run_file_commands_take_the_options_the_guard_reads(self):
+        """The guard reads the run folder and --slug of qa-mem case, record and finish as lib parses them: an option it
+        doesn't know takes a value would make that value look like the run folder."""
+        import re
+
+        from qa_sdet import cli_run, usage
+
+        gt = g.guard_bash.guard_tools
+        self.assertLessEqual(gt.RUN_FILE_CMDS, set(cli_run.HANDLERS))
+        takes = lambda c: set(re.findall(r"(--[a-z][a-z-]*[a-z])\s+[^|\[\]]", usage.COMMANDS[c]))
+        self.assertEqual(set().union(*map(takes, gt.RUN_FILE_CMDS)), gt.RUN_FILE_VALUED)
+
     def test_lib_plugin_log_writes_and_mutes_like_the_guard(self):
         from qa_sdet import plugin_log as pl
 

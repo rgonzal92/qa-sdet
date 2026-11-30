@@ -511,6 +511,9 @@ These are the building blocks the skills and explorer agents use during a run.
 | `qa-mem api-probe <METHOD> <url> [--json '<body>'] [...]` | Sends one API request from the signed-in browser (writes only with `--api-writes`) |
 | `qa-mem signals-triage <run dir> --slug <slug> [--writes]` | Before closing: lists browser errors no bug explains yet |
 | `qa-mem body-check <run dir> --slug <slug> <#> \| --all` | Reads response bodies for hidden errors or leaks |
+| `qa-mem case <run dir> --slug <slug> <TC-id> PASS\|FAIL\|BLOCKED\|QUESTION --note '<line>' [--evidence <png>] [--bug <id>]` | Records one test case's result in the run file as the case ends |
+| `qa-mem record <run dir> --slug <slug> '<json fragment>'` | Adds bugs, questions, notes, coverage and the rest to the run file (refuses a bad one, file unchanged) |
+| `qa-mem finish <run dir> --slug <slug> [--close]` | Saves the browser's errors and requests, lists only what still needs a look, then closes the run and the browser |
 | `qa-mem evidence <png> (--selector <css> \| --ref <ref>) --label <text>` | Screenshot with the problem boxed in red and labelled |
 | `qa-mem annotate <png> [--box x,y,w,h ...] --label <text>` | Adds a box and label to an existing screenshot |
 | `qa-mem audit-bugs <run dir>` | Checks bug drafts and repro specs are complete |

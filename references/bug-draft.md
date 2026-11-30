@@ -7,7 +7,7 @@ Per CONFIRMED or SUSPECTED bug write `<out>/bugs/BUG-<n>.md`, `<out>/repro/BUG-<
 - Step 1 opens the full URL (`qaBaseUrl` + the concrete path), never a bare `/path`. Browser = the config `browser`.
 - No secrets or personal data in the draft or the spec: no passwords, tokens, cookies, auth headers, keys; no names, emails, phone numbers or plates of real people (write "a user's email", or use a `qa-sdet-` record you made).
 - No filing command in the draft: the skill prints it for the user.
-- **Hash:** `qa-mem hash '<route>' '<symptom>'`; `<route>` is the page where the bug shows (the bug's `route` in the run JSON) and the symptom is the one you put there too. Single quotes; a `'` in the symptom is written `'\''`. A regression's draft (a PREVIOUSLY FIXED bug back) gives the fixed bug's hash instead, the one its run JSON entry carries.
+- **Hash:** `qa-mem hash '<route>' '<symptom>'`; `<route>` is the page where the bug shows (the bug's `route` you record) and the symptom is the one you put there too. Single quotes; a `'` in the symptom is written `'\''`. A regression's draft (a PREVIOUSLY FIXED bug back) gives the fixed bug's hash instead, the one its run JSON entry carries.
 
 ```
 # <Short title: what breaks, where>

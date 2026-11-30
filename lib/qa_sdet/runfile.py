@@ -1,0 +1,384 @@
+"""`qa-mem case`, `qa-mem record` and `qa-mem finish`: the explorer's run file, <run>/.data/run-<slug>.json, which the
+tool writes and the explorer never does (the guard denies it that Write). `case` records one given case's result as it
+ends, `record` merges a JSON fragment of what else the run found, `finish` saves the browser's signals, triages them
+once, prints only what needs judgement, and closes the run and the browser. The first call starts the file from the
+brief, INCOMPLETE, as `locators-check` does (found live: a hand-written run file was half an explorer's finish window).
+Each call reads and writes the file under a lock of its slug: calls sent together run in parallel."""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+from . import audit, core, ops, results
+
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:  # NOSONAR
+    from collections.abc import Callable, Iterator
+
+    from .contracts import JsonObj
+
+CASE_SAID = ("PASS", "FAIL", "BLOCKED", "QUESTION")  # what `case` records; NOT_RUN is finish's, for a blocked run
+SEEN = ("PASS", "FAIL")  # their note is `actual`, what was seen; the others' is `notes`, which step and why
+OWNED = ("run_id", "mode", "target")  # the brief's: the tool writes them
+LISTS = ("questions", "not_tested", "leads", "changes", "plugin_feedback")
+TEXTS = ("stop_reason", "summary", "build", "block_scope")
+PAGE_LISTS = ("facts", "locators", "coverage", "states", "transitions")  # a page's; at the top: the brief's page
+RECORD_KEYS = (*LISTS, *TEXTS, *PAGE_LISTS, "bugs", "cases", "notes", "env", "pages", "status")
+CONSOLE_SECONDS, CLOSE_SECONDS = 60, 60
+
+
+def _text(x: object) -> str:
+    return " ".join(str(x.get("text") if isinstance(x, dict) else x).split())
+
+
+# the entry a new one replaces: the same key (bugs and env are updated field by field)
+KEYS: dict[str, Callable[[JsonObj], object]] = {
+    "questions": _text,
+    "not_tested": _text,
+    "leads": lambda x: (core.norm_route(x.get("route")), _text(x.get("target") or "")),
+    "changes": _text,
+    "plugin_feedback": _text,
+    "cases": lambda x: str(x.get("id")),
+    "bugs": lambda x: results.bug_id(x) or core.given_hash(x.get("hash")) or (core.norm_route(x.get("route")), _text(x.get("title") or "")),
+    "facts": _text,
+    "locators": lambda x: _text(x.get("name") or ""),
+    "coverage": lambda x: (_text(x.get("target") or ""), core.heuristic_id(x.get("heuristic"))),
+    "states": lambda x: _text(x.get("key") or ""),
+    "transitions": lambda x: core.norm_route(x.get("to")),
+}  # fmt: skip
+
+
+@core.record
+class CaseResult:
+    """One `qa-mem case` call: a given case's result, as the case ended."""
+
+    case_id: str  # the id the brief gives it (TC-n)
+    status: str  # PASS, FAIL, BLOCKED or QUESTION
+    note: str  # PASS and FAIL: what was seen (`actual`); BLOCKED and QUESTION: which step and why (`notes`)
+    evidence: str = ""  # the case image, <run>/evidence/<id>.png; "" for none
+    bug: str = ""  # BUG-n of a draft, a known bug's hash or a Jira key; a FAIL needs one
+
+
+# ---------- the file ----------
+def _run_dir(run: str | Path, what: str) -> Path:
+    path = Path(run).resolve()
+    if path.parent.name != "qa-out" or not (path / ".data").is_dir():
+        raise core.BadInput(f"{what}: not a run folder (qa-out/<run>/): {run}")
+    return path
+
+
+def _brief(run: Path, slug: str, what: str) -> dict[str, str]:
+    """The brief's head fields; BadInput without a brief, or for a locators run (its file is locators-check's)."""
+    if not re.fullmatch(r"[\w.-]+", slug):
+        raise core.BadInput(f"{what}: --slug is the brief's `slug:` line")
+    fields = ops.brief_fields(run, slug)
+    if not fields.get("run_id"):
+        raise core.BadInput(
+            f"{what}: no brief with a run_id at {run / '.data' / f'brief-{slug}.md'} (dispatch writes it)"
+        )
+    if fields.get("mode") not in ("explore", "ticket"):
+        raise core.BadInput(f"{what}: a {fields.get('mode') or '?'} run's file is written by `qa-mem locators-check`")
+    return fields
+
+
+@contextlib.contextmanager
+def _locked(run: Path, slug: str) -> Iterator[None]:
+    """One writer of run-<slug>.json at a time: each read, change and write of it is one step."""
+    fd = os.open(run / ".data" / f".run-{slug}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # the lock goes with it
+
+
+def load_or_start(run: Path, slug: str, fields: dict[str, str]) -> JsonObj:
+    """run-<slug>.json, or a new one from the brief (ops.run_skeleton) when there is none, it can't be read, or it is an
+    earlier dispatch's: another run id, or older than the brief (dispatch saved that one for results.carry_prior)."""
+    data = run / ".data"
+    try:
+        doc = json.loads((data / f"run-{slug}.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        doc = None
+    if not isinstance(doc, dict) or doc.get("run_id") != fields["run_id"] or results.earlier_attempt(data, slug):
+        doc = ops.run_skeleton(fields, core.config(), fields["mode"])
+    return doc
+
+
+def _save(run: Path, slug: str, doc: JsonObj) -> Path:
+    f = run / ".data" / f"run-{slug}.json"
+    core.write(f, json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
+    return f
+
+
+def _reopen(doc: JsonObj) -> None:
+    """A result added after finish closed the run: it is open again until the next finish."""
+    if results.first_word(doc.get("status")) == "completed":
+        doc["status"] = "INCOMPLETE"
+
+
+# ---------- qa-mem case ----------
+def _case_image(run: Path, cid: str, path: str) -> None:
+    want = run / "evidence" / f"{cid}.png"
+    if Path(path).resolve() != want.resolve():
+        raise core.BadInput(f"case: --evidence is the case's image, {want} (the report finds it by the case's id)")
+    if not want.is_file() or want.is_symlink() or not want.stat().st_size:
+        raise core.BadInput(f"case: no image at {want} yet: take it first (references/playwright-cli-tips.md)")
+
+
+def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
+    """`qa-mem case <run> --slug S <id> <STATUS> --note '<line>' [--evidence <png>] [--bug <id>]`: the case's entry in
+    run-<slug>.json, put in place of any earlier one; the file starts from the brief when this attempt has none."""
+    run = _run_dir(run_dir, "case")
+    cid, status, note, bug = (
+        result.case_id.strip(),
+        result.status.strip().upper(),
+        " ".join(result.note.split()),
+        result.bug.strip(),
+    )
+    if not re.fullmatch(r"[\w.-]{1,40}", cid):
+        raise core.BadInput("case: give the case's id as the brief does (TC-1)")
+    if status not in CASE_SAID:
+        raise core.BadInput(f"case: the status is one of {', '.join(CASE_SAID)} (a blocked run's other cases: finish)")
+    if not note:
+        raise core.BadInput("case: --note says what you saw (PASS, FAIL) or which step stopped it and why")
+    if status == "FAIL" and not bug:
+        raise core.BadInput("case: a FAIL names its bug: --bug BUG-<n>, a known bug's hash or a Jira key")
+    if result.evidence:
+        _case_image(run, cid, result.evidence)
+    fields = _brief(run, slug, "case")
+    entry = {
+        "id": cid,
+        "status": status,
+        ("actual" if status in SEEN else "notes"): note,
+        **({"bug": bug} if bug else {}),
+    }
+    with _locked(run, slug):
+        doc = load_or_start(run, slug, fields)
+        doc["cases"] = _keyed(results.entries(doc, "cases"), [entry], KEYS["cases"])
+        _reopen(doc)
+        f = _save(run, slug, doc)
+    return f"case: {cid} {status} saved in {f.name}"
+
+
+# ---------- qa-mem record ----------
+def _keyed(old: list[JsonObj], new: list, key: Callable[[JsonObj], object], update: bool = False) -> list:
+    """old with each new item in place of the one with its key (update: merged into it), the rest added at the end."""
+    out = list(old)
+    for item in new:
+        k = key(item) if isinstance(item, dict) else _text(item)
+        at = next((i for i, x in enumerate(out) if (key(x) if isinstance(x, dict) else _text(x)) == k), None)
+        if at is None:
+            out.append(item)
+        else:
+            out[at] = {**out[at], **item} if update and isinstance(out[at], dict) else item
+    return out
+
+
+def _shape(frag: object) -> JsonObj:
+    """The fragment, or BadInput naming what is wrong with it; the types inside are ingest.check_run's to judge."""
+    if not isinstance(frag, dict):
+        raise core.BadInput('record: the fragment is one JSON object, {"field": value, ...} (references/run-json.md)')
+    if owned := [k for k in frag if k in OWNED]:
+        raise core.BadInput(f"record: {', '.join(owned)}: the tool writes it from your brief")
+    if unknown := [k for k in frag if k not in RECORD_KEYS]:
+        raise core.BadInput(f"record: no field {', '.join(map(str, unknown))} in a run file (references/run-json.md)")
+    if "status" in frag and frag["status"] != "BLOCKED":
+        raise core.BadInput("record: `status` takes BLOCKED only; `qa-mem finish` closes the run COMPLETED")
+    for k in (*LISTS, *PAGE_LISTS, "bugs", "cases", "pages"):
+        if k in frag and not isinstance(frag[k], list):
+            raise core.BadInput(f"record: `{k}` is a list")
+        if k in (*PAGE_LISTS, "bugs", "cases", "pages") and not all(isinstance(x, dict) for x in frag.get(k) or []):
+            raise core.BadInput(f"record: `{k}` is a list of objects")
+    if not all(isinstance(x, str) for k in ("changes", "plugin_feedback") for x in frag.get(k) or []):
+        raise core.BadInput("record: `changes` and `plugin_feedback` are lists of strings")
+    if ("env" in frag and not isinstance(frag["env"], dict)) or (
+        "notes" in frag and not isinstance(frag["notes"], str)
+    ):
+        raise core.BadInput("record: `env` is an object and `notes` a string")
+    return frag
+
+
+def _page(doc: JsonObj, pg: JsonObj) -> None:
+    """pg merged into the page entry of its route: its name replaced, its lists merged by key."""
+    if not isinstance(pg.get("route"), str) or not pg["route"].strip():
+        raise core.BadInput("record: each entry of `pages` names its `route`")
+    if extra := [k for k in pg if k not in ("route", "name", *PAGE_LISTS)]:
+        raise core.BadInput(f"record: no field {', '.join(extra)} in a page (references/run-json.md)")
+    pages = results.entries(doc, "pages")
+    at = next((p for p in pages if core.norm_route(p.get("route")) == core.norm_route(pg["route"])), None)
+    if at is None:
+        at = {"route": pg["route"]}
+        pages.append(at)
+    for k, v in pg.items():
+        if k in PAGE_LISTS:
+            if not isinstance(v, list) or not all(isinstance(x, dict) for x in v):
+                raise core.BadInput(f"record: a page's `{k}` is a list of objects")
+            at[k] = _keyed(results.entries(at, k), v, KEYS[k])
+        elif k == "name":
+            at[k] = v
+    doc["pages"] = pages
+
+
+def merged(doc: JsonObj, frag: JsonObj, route: str) -> JsonObj:
+    """A copy of doc with the fragment in it: a text field replaced, `notes` given a new line, `env` updated, a list
+    merged by key (KEYS), a bug updated field by field, `facts` … `transitions` at the top on the brief's page."""
+    out = json.loads(json.dumps(doc))
+    for k, v in frag.items():
+        if k in (*TEXTS, "status"):
+            out[k] = v
+        elif k == "notes":
+            old, add = str(out.get("notes") or ""), v.strip()
+            out[k] = old if not add or add in old.splitlines() else f"{old}\n{add}".strip()
+        elif k == "env":
+            out[k] = {**(out.get("env") if isinstance(out.get("env"), dict) else {}), **v}
+        elif k in (*LISTS, "cases", "bugs"):
+            out[k] = _keyed(out.get(k) if isinstance(out.get(k), list) else [], v, KEYS[k], update=k == "bugs")
+        elif k == "pages":
+            for pg in v:
+                _page(out, pg)
+        else:  # a page list at the top: the brief's page
+            _page(out, {"route": route, k: v})
+    if "status" not in frag:
+        _reopen(out)
+    return out
+
+
+def merge(run_dir: str | Path, slug: str, text: str) -> str:
+    """`qa-mem record <run> --slug S '<json>'`: the fragment merged into run-<slug>.json (merged), checked whole as
+    ingest checks it; a bad one is refused and the file stays as it was."""
+    from . import ingest
+
+    run = _run_dir(run_dir, "record")
+    try:
+        parsed = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        raise core.BadInput(f"record: the fragment is not JSON ({e}); quote it whole in '…'") from None
+    frag = _shape(parsed)
+    fields = _brief(run, slug, "record")
+    with _locked(run, slug):
+        doc = merged(load_or_start(run, slug, fields), frag, fields.get("route") or "/")
+        try:
+            ingest.check_run(json.loads(json.dumps(doc)))  # it normalises routes in place: a copy
+        except ValueError as e:
+            raise core.BadInput(f"record: {e}; nothing was saved") from None
+        f = _save(run, slug, doc)
+    return f"record: {', '.join(frag) or 'nothing'} saved in {f.name}"
+
+
+# ---------- qa-mem finish ----------
+def _save_signals(run: Path, slug: str) -> list[str]:
+    """The browser's console errors as .data/console-<slug>.log and its requests as requests-<slug>.log, with every body
+    triage would name read (signals.sweep_bodies). No browser: what an earlier save kept stays, else empty files. The
+    lines to print: bodies still unread."""
+    from . import crawl, signals
+
+    data = run / ".data"
+    console = data / f"console-{slug}.log"
+    ok, said = crawl.pw(["console", "error", "--all"], CONSOLE_SECONDS)
+    if ok or not console.is_file():
+        core.write(console, said if ok else "")
+    try:
+        r = signals.sweep_bodies(run, slug)
+    except core.BadInput:  # no browser and no request list: nothing was sent that it could show
+        core.write(data / f"requests-{slug}.log", "")
+        return []
+    return (
+        [f"- {r['left']} call bodies not read yet: run `qa-mem finish` again while the browser is open"]
+        if r["left"]
+        else []
+    )
+
+
+def _close_browser() -> str:
+    """Close the `qa` browser; one that hangs is killed (playwright-cli kill-all)."""
+    from . import crawl, session
+
+    ok, why = crawl.pw(["close"], CLOSE_SECONDS)
+    if ok:
+        return "browser closed"
+    if "timed out" not in why:
+        return "no browser open"
+    try:
+        subprocess.run(["playwright-cli", "kill-all"], env=session.pw_env(), capture_output=True, timeout=CLOSE_SECONDS)
+    except (OSError, subprocess.TimeoutExpired):
+        return "browser close hung; kill-all failed too"
+    return "browser close hung: killed"
+
+
+def _blocked_close(run: Path, slug: str, doc: JsonObj) -> None:
+    """A BLOCKED run: each given case it never recorded is NOT_RUN, with why, and it stopped because it was blocked."""
+    told = {str(c.get("id")) for c in results.entries(doc, "cases")}
+    why = core.short(" ".join(str(doc.get("summary") or "the run was blocked").split()), 200)
+    rest = [
+        {"id": cid, "status": "NOT_RUN", "notes": f"not reached: {why}"}
+        for cid in results.given_cases(run, slug)
+        if cid not in told
+    ]
+    if rest:
+        doc["cases"] = [*results.entries(doc, "cases"), *rest]
+    doc["stop_reason"] = doc.get("stop_reason") or "blocked"
+
+
+def _to_judge(run: Path, slug: str, doc: JsonObj) -> tuple[list[str], int]:
+    """(the lines that need the explorer's judgement before the run closes, the app signals no bug or note explains)."""
+    from . import signals
+
+    t = signals.triage_signals(run, slug, doc)
+    lines = signals.triage_lines(t, run, slug, quiet=True)
+    if not doc.get("stop_reason"):
+        lines.append(
+            "- no `stop_reason` yet: record why the loop ended (saturated, charter_complete, diminishing_returns)"
+        )
+    if not str(doc.get("summary") or "").strip():
+        lines.append("- no `summary` yet: record one line on what this run found")
+    return lines, len(t["app"])
+
+
+def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
+    """`qa-mem finish <run> --slug S [--close]`: save the browser's signals (_save_signals), merge the earlier attempt's
+    results back as the stop hook does (results.carry_prior), then print what needs judgement: the app signals no bug
+    or note explains, the 200s still suspect, a missing stop_reason or summary, and what the stop check
+    (audit.verify_run) would send back. Nothing left, or --close: the run is COMPLETED (a BLOCKED one stays BLOCKED)
+    when the stop check is clean, else it stays INCOMPLETE with what is left printed; then the browser closes."""
+    run = _run_dir(run_dir, "finish")
+    fields = _brief(run, slug, "finish")
+    said = _save_signals(run, slug)
+    results.carry_prior(run, slug, keep=True)  # the stop hook's copy stays: it merges again, to the same file
+    with _locked(run, slug):
+        doc = load_or_start(run, slug, fields)
+        blocked = results.first_word(doc.get("status")) == "blocked"
+        if blocked:
+            _blocked_close(run, slug, doc)
+        _save(run, slug, doc)
+    judge, unexplained = _to_judge(run, slug, doc)
+    left = audit.verify_run(run, slug, results.mtime(run / ".data" / f"brief-{slug}.md"))
+    if not close and (judge or said or left):
+        print(
+            "\n".join(
+                ["FINISH: judge each below (a bug gets a draft, a known or harmless one a `notes` line, by method and "
+                 "path), record it with `qa-mem record`, undo your changes, then run `qa-mem finish "
+                 f"'{run}' --slug {slug} --close`:", *judge, *said, *(f"- {x}" for x in left)]
+            )
+        )  # fmt: skip
+        return 0
+    with _locked(run, slug):
+        doc = load_or_start(run, slug, fields)
+        if not blocked:
+            doc["status"] = "INCOMPLETE" if left else "COMPLETED"
+        _save(run, slug, doc)
+    shut = _close_browser()
+    status = doc["status"]
+    print(f"finish: run-{slug}.json is {status}; {shut}")
+    if unexplained:
+        print(f"{unexplained} app signal(s) no bug or note explains: the report lists them")
+    if left:
+        print("The stop check still lists (record each, then `qa-mem finish … --close` again):")
+        print("\n".join(f"- {x}" for x in left))
+    return 0

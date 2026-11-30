@@ -227,7 +227,6 @@ class R4Explorer(Case):
             self.assertIsNotNone(tool("Write", at, file_path=f"{PROJ}/.playwright/cli.config.json", content="{}"), at)
             for p in (
                 f"{RUN}/qa-out/r/bugs/BUG-1.md",
-                f"{RUN}/qa-out/r/.data/run-form.json",
                 f"{RUN}/qa-out/r/evidence/TC-1.png",
                 f"{RUN}/qa-out/r/repro/BUG-1.spec.ts",
                 f"{RUN}/qa-out/r/.data/requests-form.log",
@@ -244,6 +243,7 @@ class R4Explorer(Case):
             f"{RUN}/qa-out/README.md",
             f"{RUN}/qa-out/plugin-log.jsonl",
             f"{RUN}/qa-out/r/.data/run-form.json.ingested",
+            f"{RUN}/qa-out/r/.data/run-form.json",  # qa-mem case, record and finish write it
             f"{RUN}/qa-out/r/.data/trace-form.jsonl",  # the hooks' record of its calls, not the explorer's to write
             f"{RUN}/qa-out/r/.data/prior-form.json",  # the earlier results dispatch keeps for carry_prior
             f"{RUN}/qa-out/PROJ-1/.data/history.jsonl",  # the ticket's verdicts per date and build: the report's
@@ -639,6 +639,49 @@ class R4Explorer(Case):
         ):  # another project
             self.assertIn("run files", bash(cmd, RUN, explorer=True) or "", cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session: the user's own commands
+
+    def test_the_run_file_is_the_tools_to_write(self):  # qa-mem case, record and finish write it
+        """Found live: the hand-written run JSON was about half of an explorer's finish window. The tool writes it now,
+        so a Write or a redirect of the explorer's into it is denied, as into any file not its own."""
+        out = f"{RUN}/qa-out/r"
+        said = tool("Write", EX, cwd=RUN, file_path=f"{out}/.data/run-form.json", content="{}")
+        self.assertIn("qa-explorer writes only", said or "")
+        for cmd in (
+            f"echo '{{}}' > {out}/.data/run-form.json",
+            f"playwright-cli -s=qa requests --all > {out}/.data/run-form.json",
+            f"playwright-cli -s=qa console error --all >> {out}/.data/run-other.json",
+        ):
+            self.assertIn("run files", bash(cmd, RUN, explorer=True) or "", cmd)
+            self.assertIsNone(bash(cmd, RUN), cmd)  # the main session: the user's own commands
+
+    def test_case_record_and_finish_write_only_the_markers_run_and_slug(self):
+        from guard_support import decision, marker
+
+        cwd = project()
+        out = cwd / "qa-out/r"
+        (out / ".data").mkdir(parents=True)
+        marker(cwd, run_dir=str(out), slug="form")
+        for cmd in (
+            f"qa-mem case '{out}' --slug form TC-1 PASS --note 'Saved 130'",
+            f"qa-mem case {out} --slug=form TC-2 FAIL --bug BUG-1 --note '--slug other'",  # an option's value
+            f'qa-mem record \'{out}\' --slug form \'{{"summary": "s", "notes": "--slug x"}}\'',
+            f"qa-mem finish '{out}' --slug form",
+            f"qa-mem finish '{out}' --slug form --close",
+            "qa-mem finish qa-out/r --slug form",  # relative to the cwd: the same folder
+        ):
+            self.assertEqual(decision(cmd, cwd, agent_type=EX), "allow", cmd)
+        for cmd in (
+            f"qa-mem case '{cwd}/qa-out/other' --slug form TC-1 PASS --note x",  # another run folder
+            f"qa-mem case '{out}' --slug other TC-1 PASS --note x",  # another page of this run
+            f"qa-mem record '{out}' --slug form --slug other '{{}}'",
+            f"qa-mem finish '{out}'",
+            "qa-mem finish --slug form",
+            "qa-mem finish $OUT --slug form",
+        ):
+            self.assertIn("--slug form", bash(cmd, cwd, explorer=True) or "", cmd)
+            self.assertIsNone(bash(cmd, cwd), cmd)  # the main session may (the user's own commands)
+        marker(cwd)  # a marker without a run: no run file to write
+        self.assertIsNotNone(bash(f"qa-mem finish '{out}' --slug form", cwd, explorer=True))
 
     def test_explorer_has_only_its_tools(self):  # it inherited every MCP server of the session (GitHub, Slack, ...)
         for name in (

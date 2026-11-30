@@ -338,7 +338,7 @@ class Hooks(Base):
         fixed = self.stored("FIXED", title="Speed 131 saved", symptom="speed 131 saved without error")
         note = self.draft(title="Speed 131 is saved again", actual="speed 131 saved without error again")
         self.assertNotIn("leave this draft out", note)
-        self.assertIn(f"list it in the run JSON's bugs with its hash {fixed}", note)
+        self.assertIn(f"record it in `bugs` (qa-mem record) with its hash {fixed}", note)
         # the stop check (audit_bugs) wants a regression's draft to carry the hash it is listed with
         self.assertIn(f"**qa-mem hash:** {fixed}", note)
         invalid = self.stored("INVALID")
@@ -533,6 +533,35 @@ class Hooks(Base):
         write(Path("qa-out", d.name, ".data/run-form.json"))  # relative to the cwd: the same file
         self.assertEqual([r.get("f") for r in self.progress()], [None, None, "run"])
         self.assertEqual({r["t"] for r in self.progress()}, {"w"})
+
+    def test_the_call_that_gives_the_last_given_case_its_status_marks_when_the_cases_were_done(self):
+        """The tool writes the run file now: the trace's mark is the first `qa-mem case` or `record` after which every
+        case the brief gave has a status, once. Recording a result is progress, as writing a file was."""
+        from support import PLAN
+
+        d = self.rundir("2026-11-30-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
+        (d / ".data/brief-form.md").write_text("route: /form\n")
+        self.default_run(run_dir=str(d), slug="form")
+        f = d / ".data/run-form.json"
+
+        def case(n, cmd="case"):  # the run file as that call left it
+            f.write_text(
+                json.dumps({"run_id": "r", "cases": [{"id": f"TC-{i}", "status": "PASS"} for i in range(1, n + 1)]})
+            )
+            self.pw(f"qa-mem {cmd} '{d}' --slug form TC-{n} PASS --note x")
+
+        case(1)
+        self.pw("playwright-cli -s=qa snapshot")
+        case(2)
+        self.pw(f"qa-mem record '{d}' --slug form '{{\"summary\": \"s\"}}'")  # a later call: no second mark
+        self.pw("qa-mem card /form")
+        self.assertEqual([r.get("f") for r in self.progress()], [None, None, "run", None, None])
+        self.assertEqual([r.get("p") for r in self.progress()], [1, 0, 1, 1, 0])
+        # a resumed page: only the cases given this time (dispatch saved them in prior-<slug>.json)
+        (self.proj / "qa-out/.active.progress").unlink()
+        (d / ".data/prior-form.json").write_text(json.dumps({"given": ["TC-1"], "run": {}}))
+        case(1, cmd="record")
+        self.assertEqual([r.get("f") for r in self.progress()], ["run"])
 
     def test_an_empty_search_is_not_a_failed_tool_call(self):
         """grep exits 1 when it finds nothing: an answer, not a failure worth a plugin-log line."""

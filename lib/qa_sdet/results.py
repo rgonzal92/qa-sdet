@@ -51,6 +51,20 @@ def earlier_attempt(data, slug):
     return mtime(data / f"run-{slug}.json") < mtime(data / f"brief-{slug}.md")
 
 
+def given_cases(run_dir: str | Path, slug: str) -> list[str]:
+    """The ids of the plan's cases on the route of brief-<slug>.md: each needs a status in run-<slug>.json before its
+    explorer stops (audit.verify_run)."""
+    from . import ops  # the brief's head: page text below it names no route
+
+    route = ops.brief_fields(run_dir, slug).get("route")
+    plan = load_json(Path(run_dir) / ".data" / "plan.json", [])
+    return [
+        str(c["id"])
+        for c in entries(plan, "cases")
+        if c.get("id") not in (None, "") and route and core.route_key(c.get("route")) == core.route_key(route)
+    ]
+
+
 def load_run(run_dir: str | Path) -> dict[str, Any]:
     """{'plan': {...}, 'runs': [(file name, run dict)], 'warnings': [...], 'unread': [run file names that couldn't be
     read: verdict() blocks on them]}; missing pieces are simply absent."""

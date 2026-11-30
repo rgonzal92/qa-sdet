@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 import sys
 from pathlib import Path
 
@@ -166,39 +165,9 @@ def cmd_signals_triage(args: list[str]) -> int | None:
     try:
         run = json.loads((data / f"run-{o['--slug']}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        run = {}  # step 9 writes the run file last: nothing named yet
+        run = {}  # no run file yet: nothing named
     t = signals.triage_signals(o["_"][0], o["--slug"], run if isinstance(run, dict) else {})
-    groups = (
-        ("severe", "SEVERE (5xx, failed requests, a 200 with an error body, a leak)"),
-        ("client", "CLIENT 4xx"),
-        ("other", "OTHER (request loops, console errors)"),
-    )
-    lines = ["- " + (f"#{i} " if i else "") + key + (f" (×{n})" if n > 1 else "") for key, n, i in t["app"]]
-    sev = [signals.signal_severity(key) for key, _, _ in t["app"]]
-    print(
-        (
-            "APP SIGNALS NO BUG EXPLAINS YET (while the browser is open, read a body with `playwright-cli -s=qa response-body "
-            f"<#> | qa-mem body-check {shlex.quote(o['_'][0])} --slug {o['--slug']} <#>`; a real failure is a bug, a known one goes in notes by "
-            "method and path):\n"
-            + "\n".join(
-                f"{title}:\n" + "\n".join(line for line, v in zip(lines, sev) if v == kind)
-                for kind, title in groups
-                if kind in sev
-            )
-        )
-        if lines
-        else "no unexplained app signals"
-    )
-    if t["suspect_200"]:
-        slug, d = o["--slug"], o["_"][0]
-        print(
-            "SUSPECT 200 (a 200 can still be a failure the log can't show; read each body once, while the browser is "
-            f"open: `playwright-cli -s=qa response-body <#> | qa-mem body-check {shlex.quote(d)} --slug {slug} <#>`, "
-            f"or all of them: `qa-mem body-check {shlex.quote(d)} --slug {slug} --all`):\n"
-            + "\n".join(f"- #{i} {call}" for call, i in t["suspect_200"])
-        )
-    if t["third_party"]:
-        print(f"{t['third_party']} third-party signal(s) left out (hosts outside allowedHosts)")
+    print("\n".join(signals.triage_lines(t, o["_"][0], o["--slug"])))
     if o.get("--writes"):  # what a run told to save nothing shows for it
         print("\n".join(signals.writes_lines(t, o["_"][0], o["--slug"])))
     return 0
@@ -255,6 +224,36 @@ def cmd_body_check(args: list[str]) -> int | None:
         )
     )
     return 0
+
+
+def cmd_case(args: list[str]) -> int | None:
+    o = usage.opts(args, valued=("--slug", "--note", "--evidence", "--bug"))
+    if len(o["_"]) != 3 or not o.get("--slug") or "--note" not in o:
+        raise core.BadInput(f"usage: qa-mem case {usage.COMMANDS['case']}")
+    from . import runfile
+
+    said = runfile.CaseResult(o["_"][1], o["_"][2], o["--note"], o.get("--evidence") or "", o.get("--bug") or "")
+    print(runfile.set_case(o["_"][0], o["--slug"], said))
+    return 0
+
+
+def cmd_record(args: list[str]) -> int | None:
+    o = usage.opts(args, valued=("--slug",))
+    if len(o["_"]) != 2 or not o.get("--slug"):
+        raise core.BadInput(f"usage: qa-mem record {usage.COMMANDS['record']}")
+    from . import runfile
+
+    print(runfile.merge(o["_"][0], o["--slug"], o["_"][1]))
+    return 0
+
+
+def cmd_finish(args: list[str]) -> int | None:
+    o = usage.opts(args, valued=("--slug",), flags=("--close",))
+    if len(o["_"]) != 1 or not o.get("--slug"):
+        raise core.BadInput(f"usage: qa-mem finish {usage.COMMANDS['finish']}")
+    from . import runfile
+
+    return runfile.finish(o["_"][0], o["--slug"], close=o.get("--close", False))
 
 
 def cmd_next_action(args: list[str]) -> int | None:
@@ -453,6 +452,9 @@ HANDLERS = {  # the commands that need no memory DB
     "report": cmd_report,
     "signals-triage": cmd_signals_triage,
     "body-check": cmd_body_check,
+    "case": cmd_case,
+    "record": cmd_record,
+    "finish": cmd_finish,
     "next-action": cmd_next_action,
     "explore-next": cmd_explore_next,
     "trace": cmd_trace,

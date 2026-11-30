@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import cards, codemap, core, probe, session
+from . import cards, codemap, core, ops, probe, session
 
 GOTO_SECONDS, EVAL_SECONDS = 60, 30
 MAX_FRAMES = 5  # shown iframes checked per route, by index
@@ -816,14 +816,12 @@ def _brief_of(data, slug):
     """(route, target, run id) of a locators run's brief; BadInput for no brief, or one of another mode: that run's
     file is its explorer's to write."""
     brief = data / f"brief-{slug}.md"
-    try:
-        text = brief.read_text(encoding="utf-8")
-    except OSError:
-        raise core.BadInput(f"locators-check: no {brief} (`qa-mem dispatch --mode locators` writes it)") from None
-    field = lambda name: (re.findall(rf"^{name}: (.+)$", text, re.M) or [""])[-1].strip()
-    if field("mode") != "locators" or not field("route") or not field("run_id"):
+    if not brief.is_file():
+        raise core.BadInput(f"locators-check: no {brief} (`qa-mem dispatch --mode locators` writes it)")
+    field = ops.brief_fields(data.parent, slug)
+    if field.get("mode") != "locators" or not field.get("route") or not field.get("run_id"):
         raise core.BadInput(f"locators-check: {brief} is not the brief of a locators run (mode: locators)")
-    return field("route"), field("target"), field("run_id")
+    return field["route"], field.get("target", ""), field["run_id"]
 
 
 def confirm(con, run, slug, build=None, done=None, blocked=None):
@@ -843,13 +841,7 @@ def confirm(con, run, slug, build=None, done=None, blocked=None):
     except (OSError, ValueError):
         doc = None
     if not isinstance(doc, dict) or doc.get("run_id") != rid:  # an earlier dispatch's file: memory has what it found
-        # `target` is the route it started on, as an explorer writes it: memory keeps routes under qaBaseUrl, and a
-        # full URL under a base path is no page it knows (the way into a detail page it learned led nowhere)
-        base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
-        rest = target[len(base) :] if base and target.startswith(base) else None
-        start = (rest or "/") if rest is not None and rest[:1] in ("", "/", "#", "?") else target
-        doc = {"run_id": rid, "mode": "map", "target": start, "build": core.UNKNOWN, "status": "INCOMPLETE"}
-        doc.update(summary="", env={"url": target, "browser": cfg.get("browser")}, notes="", pages=[])
+        doc = ops.run_skeleton({"target": target, "run_id": rid}, cfg, "map")
     if build and str(build).strip():
         doc["build"] = core.cap(build)
     save = lambda **fields: core.write(f, json.dumps({**doc, **fields}, indent=1) + "\n")

@@ -645,6 +645,41 @@ def _read_text(path):
         return ""
 
 
+def brief_fields(run_dir: str | Path, slug: str) -> dict[str, str]:
+    """The `name: value` lines of the head of <run>/.data/brief-<slug>.md (_brief_head: route, target, out, slug,
+    run_id, mode, ...), up to its first `## ` section: what the card and page text below say never names the run. {}
+    without a brief."""
+    out: dict[str, str] = {}
+    for line in _read_text(Path(run_dir) / ".data" / f"brief-{slug}.md").splitlines():
+        if line.startswith("## "):
+            break
+        m = re.fullmatch(r"([a-z_]+): (.+)", line)
+        if m and m.group(1) not in out:
+            out[m.group(1)] = m.group(2).strip()
+    return out
+
+
+def run_skeleton(fields: dict[str, str], cfg: JsonObj, mode: str) -> JsonObj:
+    """A run file as a tool starts it from its brief's fields (brief_fields): INCOMPLETE, build unknown, nothing found
+    yet. `target` is the route the run started on, as an explorer writes it: memory keeps routes under qaBaseUrl, and a
+    full URL under a base path is no page it knows (the way into a detail page it learned led nowhere)."""
+    target = fields.get("target", "")
+    base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
+    rest = target[len(base) :] if base and target.startswith(base) else None
+    start = (rest or "/") if rest is not None and rest[:1] in ("", "/", "#", "?") else target
+    return {
+        "run_id": fields.get("run_id", ""),
+        "mode": mode,
+        "target": start,
+        "build": core.UNKNOWN,
+        "status": "INCOMPLETE",
+        "summary": "",
+        "env": {"url": target, "browser": cfg.get("browser")},
+        "notes": "",
+        "pages": [],
+    }
+
+
 def _run_id(mode, slug, used):
     """<mode>-<slug>-<UTC yyyymmdd-hhmm>, new for each dispatch: memory keys a run's bug sightings by run id and file,
     so a re-run under the earlier id un-lists the bugs that attempt found. When an id `used` by this slug's brief or
@@ -708,8 +743,8 @@ def _trace_totals(recs):
     """Where the run's time went, from the guard's request lines (t q) and PostToolUse's result lines (pw, w, o): a
     request pairs with its result by tool_use_id, else by command key in order (a denied call never runs). model_s is
     the time from the last result, or a denial, to the next request (the model thinking: once for calls sent together);
-    after_cases_s the time after the run file
-    was first written (the cases were done)."""
+    after_cases_s the time after the first line
+    posttooluse.cases_done marked: every given case had a status."""
     num = lambda r: r.get("ts") if isinstance(r.get("ts"), (int, float)) and not isinstance(r.get("ts"), bool) else None
     counts = {"a": 0, "c": 0, "d": 0}
     secs = {"a": 0.0, "c": 0.0}

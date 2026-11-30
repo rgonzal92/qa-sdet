@@ -246,39 +246,44 @@ class Docs(unittest.TestCase):
                         cmd,
                     )  # still approved without a prompt
 
-    def test_explorer_signal_dump_is_approved_by_the_guard(self):
-        """Step 9 saves the browser signals and closes the browser in one call: the guard must approve all of it. The
-        request list is saved by `body-check --all`, which keeps the calls the browser no longer lists: a redirect of
-        `requests --all` into the log would cut them off again."""
-        chains = re.findall(r"`([^`]*console error --all [^`]+)`", text("agents/qa-explorer.md"))
-        self.assertEqual(len(chains), 2, chains)
-        self.assertTrue(all("qa-mem body-check '<out>' --slug <slug> --all" in c for c in chains), chains)
-        self.assertNotIn("requests --all >", text("agents/qa-explorer.md"))
-        self.assertTrue(any(c.endswith("playwright-cli -s=qa close") for c in chains), chains)  # save, then close
-        self.assertTrue(any("qa-mem signals-triage" in c for c in chains), chains)  # triage first, browser still open
-        self.assertTrue(
-            any("qa-mem body-check '<out>' --slug <slug> --all; qa-mem signals-triage" in c for c in chains)
-        )
+    def test_explorer_finish_chain_is_approved_by_the_guard(self):
+        """Step 9 is `qa-mem finish`, judged, then `qa-mem finish --close`: the tool saves the console and the request
+        list (body-check's sweep, which keeps the calls the browser no longer lists) and closes the browser, so the
+        explorer redirects neither and writes no run JSON. Every `qa-mem case|record|finish` call its file shows runs
+        at once for the explorer under its run marker."""
+        explorer = text("agents/qa-explorer.md")
+        for gone in ("console error --all >", "requests --all >", "playwright-cli -s=qa close", "run JSON"):
+            self.assertNotIn(gone, explorer)
+        calls = re.findall(r"`(qa-mem (?:case|record|finish) '<out>'[^`]*)`", explorer)
+        self.assertIn("qa-mem finish '<out>' --slug <slug>", calls)
+        self.assertIn("qa-mem finish '<out>' --slug <slug> --close", calls)
+        self.assertTrue(any(c.startswith("qa-mem case ") for c in calls), calls)
+        self.assertTrue(any(c.startswith("qa-mem record ") for c in calls), calls)
+        step9 = re.search(r"^9\. \*\*Finish.*", explorer, re.M).group(0)
+        self.assertLess(step9.index("delete each record you created"), step9.index("qa-mem finish"))  # undo, then close
+        self.assertIn("never for login, session, token or profile calls", step9)
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
             proj = Path(os.path.realpath(d)) / "my project"
-            (proj / "qa-out/run/.data").mkdir(parents=True)
-            for chain in chains:
-                cmd = chain.replace("<out>", f"{proj}/qa-out/run").replace("<slug>", "form")
+            run = proj / "qa-out/run"
+            (run / ".data").mkdir(parents=True)
+            (proj / "qa-out/.active").write_text(
+                json.dumps({"expires": time.time() + 3600, "run_dir": str(run), "slug": "form"})
+            )
+            fill = {"<out>": str(run), "<slug>": "form", "<STATUS>": "PASS", "<n>": "1"}
+            for call in calls:
+                cmd = re.sub(r"<[^<>]*>", lambda m: fill.get(m.group(0), "x"), call)
                 with mock.patch.dict(os.environ, env):
                     os.environ.pop("CLAUDE_PROJECT_DIR", None)
-                    self.assertEqual(
-                        g.evaluate(
-                            {
-                                "tool_name": "Bash",
-                                "tool_input": {"command": cmd},
-                                "cwd": str(proj),
-                                "agent_type": "qa-sdet:qa-explorer",
-                            }
-                        ),
-                        (None, True),
-                        cmd,
+                    said = g.evaluate(
+                        {
+                            "tool_name": "Bash",
+                            "tool_input": {"command": cmd},
+                            "cwd": str(proj),
+                            "agent_type": "qa-sdet:qa-explorer",
+                        }
                     )
+                self.assertEqual(said, (None, True), cmd)
 
     def test_the_locators_procedure_runs_as_written_and_the_explorer_is_pointed_at_it(self):
         """Locators mode has a file of its own: the explorer reads it by mode, and every call it prints is one the

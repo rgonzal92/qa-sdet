@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from . import core, results
+from . import core, ops, results
 
 # references/bug-draft.md as checks: (critical, problem, test). Critical = the repro or the record is useless.
 SPEC_CHECKS = [
@@ -202,7 +202,7 @@ def _unlisted_changes(run_dir, slug, run):
     created and deleted was in no field of its run file. The lines an earlier attempt left (prior-<slug>.json: the stop
     hook merged them in) account for no call of this one, and a log older than the brief is that attempt's. The calls
     are not quoted: this text goes to the plugin log."""
-    from . import ops, signals  # signals sits below this module
+    from . import signals  # it sits below this module
 
     data = run_dir / ".data"
     try:
@@ -232,30 +232,30 @@ def verify_run(run_dir, slug, since=0):
     listed in `bugs`, and the critical problems audit_bugs finds in its bugs."""
     run_dir, data = Path(run_dir), Path(run_dir) / ".data"
     rf = data / f"run-{slug}.json"
-    if re.search(r"^mode: locators$", results.read_text(data / f"brief-{slug}.md"), re.M):
+    mode = ops.brief_fields(run_dir, slug).get("mode")  # the head only: page text below it names no mode
+    if mode == "locators":
         return _verify_locators(run_dir, slug, rf)
+    tools = (  # the explorer never writes the run file itself (the guard denies it): these commands do
+        f"record each case with `qa-mem case '{run_dir}' --slug {slug} <TC-id> <STATUS> --note '<line>'` and the rest "
+        f"with `qa-mem record '{run_dir}' --slug {slug} '<json>'`, then close with `qa-mem finish '{run_dir}' --slug "
+        f"{slug} --close`"
+    )
     try:
         if results.earlier_attempt(data, slug):  # dispatched again: the file is the earlier attempt's
             raise FileNotFoundError(rf)
         run = json.loads(rf.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
-        return [f"write {rf} (references/run-json.md) as your last file: without it this page's results are lost"]
+        return [f"this run has no {rf.name} yet: {tools}; without it this page's results are lost"]
     except (OSError, ValueError, RecursionError):
-        return [f"{rf} is not valid JSON: write it again (references/run-json.md)"]
+        return [f"{rf} can't be read: the next `qa-mem case` or `qa-mem record` starts it again; {tools}"]
     if not isinstance(run, dict):
-        return [f"{rf} must be one JSON object (references/run-json.md)"]
+        return [f"{rf} is not one JSON object: the next `qa-mem case` or `qa-mem record` starts it again; {tools}"]
     todo = [
-        f"save the browser signals before closing (step 9): .data/{k}-{slug}.log is missing"
+        f"save the browser signals before closing: `qa-mem finish '{run_dir}' --slug {slug}` writes .data/{k}-{slug}.log"
         for k in ("requests", "console")
         if not (data / f"{k}-{slug}.log").is_file()
     ]
-    route = re.search(r"^route: (.*)$", results.read_text(data / f"brief-{slug}.md"), re.M)
-    plan = results.load_json(data / "plan.json", [])
-    given = [
-        str(c["id"])
-        for c in results.entries(plan, "cases")
-        if c.get("id") not in (None, "") and route and core.route_key(c.get("route")) == core.route_key(route.group(1))
-    ]
+    given = results.given_cases(run_dir, slug)
     told = {str(c.get("id")) for c in results.entries(run, "cases")}
     if missing := [cid for cid in given if cid not in told]:
         todo.append(
@@ -280,7 +280,7 @@ def verify_run(run_dir, slug, since=0):
     if (
         open_items
         and results.first_word(run.get("status")) == "completed"
-        and re.search(r"^mode: explore$", brief, re.M)
+        and mode == "explore"
         and not any(results.entries(pg, "coverage") for pg in results.entries(run, "pages"))
         and not results.not_tested(run)
     ):

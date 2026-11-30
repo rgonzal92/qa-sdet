@@ -668,6 +668,40 @@ class CarryPrior(Rendering):
         )
         self.assertEqual(self.merged(f), run)
 
+    def test_a_resumed_run_the_tool_writes_gets_the_earlier_results_back(self):
+        """RESUME: the new attempt's first `qa-mem case` starts a file of its own (the earlier one has another run id
+        and predates the brief); the stop hook's merge puts the kept results back, as for a hand-written file."""
+        import os
+
+        from support import cli
+
+        f = self.earlier(
+            ["TC-2"],
+            cases=[
+                {"id": "TC-1", "status": "PASS", "actual": "Saved"},
+                {"id": "TC-2", "status": "NOT_RUN", "notes": "time"},
+            ],
+        )
+        old = time.time() - 3600
+        os.utime(f, (old, old))
+        self.config(qaBaseUrl="https://qa.example.com")
+        (f.parent / "brief-form.md").write_text(
+            "route: /form\ntarget: https://qa.example.com/form\nrun_id: ticket-form-2\nmode: ticket\nRESUME: TC-1 kept\n"
+        )
+        code, out, err = cli(
+            "case", str(f.parent.parent), "--slug", "form", "TC-2", "FAIL", "--note", "131 saved", "--bug", "BUG-2"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c["id"] for c in json.loads(f.read_text())["cases"]], ["TC-2"])  # only what this one ran
+        run = self.merged(f)
+        self.assertEqual(run["run_id"], "ticket-form-2")
+        self.assertEqual(
+            [(c["id"], c["status"], c.get("ran")) for c in run["cases"]],
+            [("TC-1", "PASS", "2026-11-20"), ("TC-2", "FAIL", None)],
+        )
+        loaded = results.load_run(f.parent.parent)
+        self.assertEqual((loaded["unread"], [n for n, _ in loaded["runs"]]), ([], ["run-form.json"]))
+
     def test_the_merge_keeps_the_changes_the_earlier_attempt_made(self):
         """A record the earlier attempt created is still in the app when the route runs again: its line stays."""
         f = self.earlier(["TC-1"], changes=["created zone qa-sdet-zone-1", "group North: Mixed on"])

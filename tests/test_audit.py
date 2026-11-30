@@ -47,7 +47,45 @@ class ExploreStopCheck(Base):
             os.utime(d / ".data" / f, (old, old))  # the earlier attempt's files; the brief is this dispatch's
         todo = audit.verify_run(d, "form")
         self.assertEqual(len(todo), 1, todo)
-        self.assertIn("as your last file", todo[0])
+        # the tool writes the run file: the explorer is pointed at the commands, never at writing it
+        self.assertIn(f"qa-mem case '{d}' --slug form", todo[0])
+        self.assertIn(f"qa-mem finish '{d}' --slug form --close", todo[0])
+
+    def test_missing_signal_logs_point_at_finish(self):  # step 9 is one command now
+        d = self.proj / "qa-out/2026-11-25-explore"
+        self.stop()
+        (d / ".data/console-form.log").unlink()
+        self.assertEqual(
+            audit.verify_run(d, "form"),
+            [
+                f"save the browser signals before closing: `qa-mem finish '{d}' --slug form` writes .data/console-form.log"
+            ],
+        )
+
+    def test_a_file_the_tool_wrote_passes_the_stop_check(self):
+        """case, record and finish write what the stop check reads: a run closed with them is never sent back."""
+        from unittest import mock
+
+        from support import PLAN, cli
+
+        from qa_sdet import crawl
+
+        self.config(qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"])
+        d = self.rundir("2026-11-30-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
+        (d / ".data/brief-form.md").write_text(
+            "route: /form\ntarget: https://qa.example.com/form\nrun_id: t-1\nmode: ticket\n"
+        )
+        q = lambda *a: cli(a[0], str(d), "--slug", "form", *a[1:])
+        with mock.patch.object(crawl, "pw", return_value=(True, "")):
+            q("case", "TC-1", "PASS", "--note", "Saved")
+            self.assertIn("TC-2", " ".join(audit.verify_run(d, "form")))
+            q("case", "TC-2", "QUESTION", "--note", "see Q1")
+            q("record", '{"summary": "s", "stop_reason": "saturated"}')
+            code, out, err = q("finish")
+        self.assertEqual(
+            (code, json.loads((d / ".data/run-form.json").read_text())["status"]), (0, "COMPLETED"), out + err
+        )
+        self.assertEqual(audit.verify_run(d, "form"), [])
 
     NOTHING = "\nMAY CHANGE: nothing (the user approved no change to the app's data)\n"
     APPROVED = "\nMAY CHANGE (the user approved exactly these):\n- create zones named qa-sdet-…\n"

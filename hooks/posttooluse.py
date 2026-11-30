@@ -34,6 +34,7 @@ PW_CALL = re.compile(r"playwright-cli\s+(?:-s=\S+\s+)?(?:--raw\s+)?([\w-]+)(?:\s
 VERBS = re.compile(
     r"playwright-cli\s+(?:-s=\S+\s+)?(?:--raw\s+)?([a-z][a-z-]*)|(?<![\w.-])qa-mem[\"']?\s+([a-z][a-z-]*)"
 )
+RESULT_CALL = re.compile(r"(?<![\w.-])qa-mem[\"']?\s+(case|record)\b")  # a call that records a result in the run file
 QA_TOOL_RE = re.compile(r"(?<![.\w])playwright-cli|\bacli\b|(?<![\w.-])qa-mem(?![\w-])")
 
 
@@ -129,11 +130,11 @@ def draft_match(name, text):
         return None
     cmd = f"`qa-mem bug-match '{route.group(1)}' '<symptom>'`"
     # what to do when it is that bug: qa-explorer.md (a fixed one back is a regression, a NOT A BUG is left out) and the
-    # stop check (audit.verify_run: every draft left in bugs/ is listed in the run JSON)
+    # stop check (audit.verify_run: every draft left in bugs/ is listed in the run file's bugs)
     then = {
-        "FIXED": "list it in the run JSON's bugs with its hash {h}, its card severity, classification CONFIRMED and "
+        "FIXED": "record it in `bugs` (qa-mem record) with its hash {h}, its card severity, classification CONFIRMED and "
         f"draft_path bugs/{name}, and keep this draft short, saying it is back, with **qa-mem hash:** {{h}}",
-        "INVALID": "remove this draft and its spec, leave it out of the run JSON's bugs and say so in notes",
+        "INVALID": "remove this draft and its spec, leave it out of `bugs` and say so in notes",
     }
     return (
         f"qa-sdet: {name[:-3]} looks like "
@@ -263,11 +264,11 @@ def classify(data, recs):
     key = hashlib.sha1(cmd.encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:12]
     ran = " ".join(pw or f"qa-mem:{mem}" for pw, mem in VERBS.findall(cmd)[:12])
     verbs = {"v": ran} if ran else {}
-    if not calls:  # qa-mem and the rest: a turn, but not a browser call; an evidence image is a new file
+    if not calls:  # qa-mem and the rest: a turn, but not a browser call; an evidence image or a result is new
         return {
             "t": "o",
             "k": key,
-            "p": int(ok and bool(re.search(r"\bqa-mem\s+(evidence|annotate)\b", cmd))),
+            "p": int(ok and bool(re.search(r"\bqa-mem\s+(evidence|annotate|case|record)\b", cmd))),
             **verbs,
         }
     seen = {r.get("k") for r in [r for r in recs if r.get("t") == "pw"][-NOVELTY_WINDOW:]}
@@ -323,17 +324,37 @@ def slow_word(data):
     return guard_log.blocker_word(ctx.blocker)
 
 
-def cases_done(data, m):
-    """The explorer wrote this run's <run>/.data/run-<slug>.json: it does so once its given cases are done, so the
-    trace's time after this line is what the run spent beyond them."""
+def cases_done(data, m, recs=()):
+    """The given cases are done as of this call, so the trace's time after its line is what the run spent beyond them:
+    a `qa-mem case` or `record` that left every case the brief gave (this attempt's, on a resumed page) with a status
+    in the run file, the first time only; or a Write of the run file (an explorer from before the tool wrote it)."""
     tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
-    f = tin.get("file_path")
-    if data.get("tool_name") != "Write" or not isinstance(f, str) or not (m.get("run_dir") and m.get("slug")):
+    if not (m.get("run_dir") and m.get("slug")):
         return False
     want = os.path.join(str(m["run_dir"]), ".data", f"run-{m['slug']}.json")
-    import guard_paths
+    if data.get("tool_name") == "Write":
+        f = tin.get("file_path")
+        import guard_paths
 
-    return os.path.realpath(os.path.join(guard_paths.cwd_of(data), guard_paths.clean(f))) == os.path.realpath(want)
+        return isinstance(f, str) and os.path.realpath(
+            os.path.join(guard_paths.cwd_of(data), guard_paths.clean(f))
+        ) == os.path.realpath(want)
+    if (
+        data.get("hook_event_name") == "PostToolUseFailure"
+        or not RESULT_CALL.search(str(tin.get("command") or ""))
+        or any(r.get("f") == "run" for r in recs)
+    ):
+        return False
+    _lib()
+    from qa_sdet import core, results
+
+    given = results.given_cases(m["run_dir"], str(m["slug"]))
+    prior = results.load_json(os.path.join(str(m["run_dir"]), ".data", f"prior-{m['slug']}.json"), [])
+    if isinstance(prior, dict) and isinstance(prior.get("given"), list):
+        given = [c for c in given if c in {str(x) for x in prior["given"]}]
+    run = results.load_json(want, [])
+    said = {str(c.get("id")) for c in results.entries(run, "cases") if core.case_status(c.get("status"))}
+    return bool(given) and set(given) <= said
 
 
 def run_feedback(data, who):
@@ -350,7 +371,7 @@ def run_feedback(data, who):
     rec = classify(data, recs) | {"ts": round(time.time(), 3)}
     if data.get("tool_use_id"):
         rec["id"] = guard_paths.clean(data["tool_use_id"])[:64]
-    if cases_done(data, m):
+    if cases_done(data, m, recs):
         rec["f"] = "run"
     append_progress(state, expires, rec)
     spin, fails, given = replay(recs + [rec])

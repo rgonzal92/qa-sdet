@@ -7,7 +7,7 @@ hook ingests it into the `codemap` table (hints from source, never requirements)
 are `bug-status` and `stale`.
 
 v0.4 run folders (qa-out/<KEY>/ per ticket, reused by its re-runs; qa-out/<date>-<label>/ per exploration): `rundir`
-makes one, explorers write .data/run-<slug>.json (ingested like run.json), and `report` renders REPORT.md +
+makes one, `case`, `record` and `finish` write an explorer's .data/run-<slug>.json (ingested like run.json), and `report` renders REPORT.md +
 qa-out/README.md from .data/plan.json and those files.
 Wrappers (`marker`, `browser-open`, `prune`, `annotate`, `setup-permissions`) keep skill commands to one shape.
 """
@@ -324,7 +324,7 @@ def _ingest_pending(args: list[str]) -> int:
         print(
             f"qa-sdet memory could not save this (file(s) below). For each one YOU wrote this run: fix the field the "
             f"error names (rules: {refs / 'run-json.md'} for run JSON, {refs / 'code-map.md'} for code-map-*.json) "
-            "and rewrite the whole file; it is re-read automatically. A file you did not write belongs to another "
+            "and rewrite the whole file (your run file: send the fix with `qa-mem record`); it is re-read automatically. A file you did not write belongs to another "
             "agent: leave it.\n" + "\n".join(ingest.PARKED),
             file=sys.stderr,
         )

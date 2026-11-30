@@ -65,7 +65,8 @@ EXPLORER_FILES = {
     "repro": r"[^/]+",
     "evidence": r"[^/]+",  # agents/qa-explorer.md "Files you write"
     "scratch": r"[^/]+",  # a snapshot to grep, a throwaway screenshot: the teardown empties it (ops.prune)
-    ".data": r"run-[^/]+\.json|(requests|console)-[^/]+\.log|map-\d+\.png",
+    # never run-<slug>.json: qa-mem case, record and finish write it (a hand-written one was half the finish window)
+    ".data": r"(requests|console)-[^/]+\.log|map-\d+\.png",
 }
 WRITE_TOOLS, PATH_KEYS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}, ("file_path", "notebook_path", "path")
 
@@ -291,7 +292,8 @@ def read_marker(cwd):
 # ---------- an explorer's run files (R4) ----------
 def run_file(p, cwds):
     """R4: p (a real path) is one of the explorer's run files: <project>/qa-out/<run>/{bugs,repro,evidence}/<file> or its
-    .data/run-*.json, requests-/console-*.log, map-<n>.png (never REPORT.md, plan.json, the marker or source)."""
+    .data/requests-/console-*.log, map-<n>.png (never run-*.json, which qa-mem writes, REPORT.md, plan.json, the
+    marker or source)."""
     roots = {os.path.realpath(os.path.join(b, "qa-out")) for b in (*cwds, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
     sub = os.path.dirname(p)
     name = EXPLORER_FILES.get(os.path.basename(sub))
@@ -309,8 +311,9 @@ def run_file(p, cwds):
 
 def run_files_reason(role="explorer"):
     return (
-        f"the {role} writes only <project>/qa-out/<run>/{{bugs,repro,evidence}}/<file> and its .data/ run files; "
-        "a throwaway file (a snapshot to grep, a screenshot to look at) goes in <run>/scratch/"
+        f"the {role} writes only <project>/qa-out/<run>/{{bugs,repro,evidence}}/<file> and its .data/ run files (its "
+        "run-<slug>.json: through qa-mem case, record and finish); a throwaway file (a snapshot to grep, a screenshot "
+        "to look at) goes in <run>/scratch/"
     )
 
 

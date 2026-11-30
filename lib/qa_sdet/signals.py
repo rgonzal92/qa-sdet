@@ -618,6 +618,46 @@ def triage_signals(run_dir, slug, run, hosts=None):
     }
 
 
+def triage_lines(t, run_dir, slug, quiet=False):
+    """What `signals-triage` and `finish` print of a triage_signals result: the app signals no bug explains (SEVERE,
+    CLIENT 4xx, OTHER), the SUSPECT 200 calls still unread, and how many third-party signals were left out. quiet: only
+    the blocks that need judgement (no "no unexplained app signals" line, no third-party count)."""
+    import shlex
+
+    d = shlex.quote(str(run_dir))
+    groups = (
+        ("severe", "SEVERE (5xx, failed requests, a 200 with an error body, a leak)"),
+        ("client", "CLIENT 4xx"),
+        ("other", "OTHER (request loops, console errors)"),
+    )
+    lines = ["- " + (f"#{i} " if i else "") + key + (f" (×{n})" if n > 1 else "") for key, n, i in t["app"]]
+    sev = [signal_severity(key) for key, _, _ in t["app"]]
+    out = []
+    if lines:
+        out.append(
+            "APP SIGNALS NO BUG EXPLAINS YET (while the browser is open, read a body with `playwright-cli -s=qa "
+            f"response-body <#> | qa-mem body-check {d} --slug {slug} <#>`; a real failure is a bug, a known one goes in "
+            "notes by method and path):\n"
+            + "\n".join(
+                f"{title}:\n" + "\n".join(line for line, v in zip(lines, sev) if v == kind)
+                for kind, title in groups
+                if kind in sev
+            )
+        )
+    elif not quiet:
+        out.append("no unexplained app signals")
+    if t["suspect_200"]:
+        out.append(
+            "SUSPECT 200 (a 200 can still be a failure the log can't show; read each body once, while the browser is "
+            f"open: `playwright-cli -s=qa response-body <#> | qa-mem body-check {d} --slug {slug} <#>`, "
+            f"or all of them: `qa-mem body-check {d} --slug {slug} --all`):\n"
+            + "\n".join(f"- #{i} {call}" for call, i in t["suspect_200"])
+        )
+    if t["third_party"] and not quiet:
+        out.append(f"{t['third_party']} third-party signal(s) left out (hosts outside allowedHosts)")
+    return out
+
+
 def counted(calls):
     """The calls of [(call, count)] on one line, each with its count when it was sent more than once."""
     return "; ".join(call + (f" (×{n})" if n > 1 else "") for call, n in calls)

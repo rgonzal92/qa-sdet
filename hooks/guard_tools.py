@@ -1,6 +1,7 @@
 """The guard's rules for the guarded tools: playwright-cli (R2, R3), acli (R1), qa-mem with its api-probe, and other
 network clients."""
 
+import os
 import re
 from itertools import takewhile
 
@@ -170,16 +171,18 @@ HOSTISH_RE = re.compile(
 )
 MARKER_REASON = (
     "the run marker (qa-out/.active) is the coordinator's: it sets fault injection and API writes; "
-    "finish with what you have (step 9)"
+    "finish with what you have (qa-mem finish)"
 )
 MARKER_WRITES = {"dispatch", "marker"}  # qa-mem commands that (re)write or remove the run marker
+RUN_FILE_CMDS = {"case", "record", "finish"}  # qa-mem commands that write the explorer's run file (lib runfile)
+RUN_FILE_VALUED = {"--slug", "--note", "--evidence", "--bug"}  # their options that take a value (cli_run)
 CRAWLS = {"crawl", "discover"}  # whole browser passes run from Python, out of the guard's sight
 UPLOAD_REASON = (
     "an upload of a secret (key, .env, credentials, qa-sdet data or config) or a glob; upload a test file, by name"
 )
 OPEN_REASON = (
     "playwright-cli open starts a new browser without the QA sign-in and drops the request and console history "
-    "step 9 saves; navigate with goto <full URL> (qa-mem browser-open starts the run's browser)"
+    "qa-mem finish saves; navigate with goto <full URL> (qa-mem browser-open starts the run's browser)"
 )
 
 
@@ -474,7 +477,7 @@ def check_qamem(args, ctx, cwds=(), start=None):
     evidence and annotate: the image is one of the explorer's run files (under the qa-out of a folder the command may
     run in, or of `start`, the one the call started in)."""
     if ctx.explorer and args[:1] and args[0] in MANUAL_WRITES:
-        return f"qa-mem {args[0]} is the user's call (a manual memory write); put what you saw in the run JSON's notes"
+        return f"qa-mem {args[0]} is the user's call (a manual memory write); record what you saw in `notes` (qa-mem record)"
     if ctx.explorer and args[:1] and args[0] in MARKER_WRITES:
         return MARKER_REASON
     if ctx.explorer and args[:1] and args[0] in CRAWLS:
@@ -496,7 +499,9 @@ def check_qamem(args, ctx, cwds=(), start=None):
         homes = {*cwds, start} - {None}
         if not png or "$" in png or not any(guard_paths.run_file(guard_paths.real(png, c), homes) for c in cwds):
             return guard_paths.run_files_reason()
-    if args[:1] == ["evidence"]:  # it runs playwright-cli
+    if ctx.explorer and args[:1] and args[0] in RUN_FILE_CMDS:
+        return check_run_file_cmd(args, ctx, cwds)
+    if args[:1] in (["evidence"], ["finish"]):  # they run playwright-cli
         ctx.runs_pw = True
         return None
     if args[:1] == ["api-probe"]:
@@ -510,6 +515,40 @@ def check_qamem(args, ctx, cwds=(), start=None):
     if bad := next((u for u in pos if not guard_paths.host_ok(u, hosts)), None):
         return f"qa-mem {args[0]} to non-allowlisted host: {bad} (allowed: {sorted(hosts)})"
     ctx.runs_pw = True
+
+
+def check_run_file_cmd(args, ctx, cwds):
+    """qa-mem case, record and finish of the explorer: they write .data/run-<slug>.json, so only for the run folder and
+    slug the run marker names (dispatch wrote them): page text must not steer a write into another page's file or
+    another project's."""
+    m = ctx.marker or {}
+    run_dir, slug = str(m.get("run_dir") or ""), str(m.get("slug") or "")
+    pos, slugs, skip = [], [], None
+    for a in args[1:]:  # as usage.opts reads them: an option's value is no positional
+        name, eq, value = a.partition("=")
+        if skip:
+            slugs += [a] if skip == "--slug" else []
+            skip = None
+        elif name in RUN_FILE_VALUED:
+            slugs += [value] if eq and name == "--slug" else []
+            skip = None if eq else name
+        elif not a.startswith("--"):
+            pos.append(a)
+    words = pos[:1] + slugs
+    same = (
+        bool(run_dir and slug and pos)
+        and not any(guard_shell.dynamic(w) for w in words)
+        and slugs == [slug]
+        and all(guard_paths.real(pos[0], c) == os.path.realpath(run_dir) for c in cwds)
+    )
+    if same:
+        if args[0] == "finish":  # it runs playwright-cli
+            ctx.runs_pw = True
+        return None
+    return (
+        f"qa-mem {args[0]} writes your own run file only: give it the `out` folder and slug of your brief, "
+        f"'{run_dir or '<out>'}' --slug {slug or '<slug>'}"
+    )
 
 
 def check_api_probe(args, ctx):
