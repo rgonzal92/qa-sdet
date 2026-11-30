@@ -107,6 +107,28 @@ def ansi_c(cmd):
     return False
 
 
+def param_hides(cmd):
+    """Whether a `${...}` outside single quotes holds a space, a quote or an operator: there bash reads no comment and
+    keeps its own quotes (`${x:- #}`, `"${x#'"'}"`), so the words the guard reads past it are not the shell's."""
+    q, i = None, 0
+    while i < len(cmd):
+        c = cmd[i]
+        if c == "\\" and q != "'":
+            i += 2
+            continue
+        if q == "'":
+            q = None if c == "'" else q
+        elif c == "$" and cmd[i + 1 : i + 2] == "{":
+            end = cmd.find("}", i)
+            if end < 0 or re.search(r"""[\s'"`\\;&|()<>]""", cmd[i + 2 : end]):
+                return True
+            i = end
+        elif c in "'\"":
+            q = None if c == q else q or c
+        i += 1
+    return False
+
+
 def brace_expands(cmd):
     """Whether the shell makes several words of one of `cmd`'s: an unquoted `{a,b}` or `{1..3}`. The guard reads a word
     as written, so a path it finds inside a folder can be, to the shell, a file outside it too."""

@@ -250,6 +250,8 @@ def check(cmd, cwd, ctx=None, depth=0, explorer=False):
             return "a {a,b} brace list makes other words than the ones checked here: write each word out"
     if not depth and guard_shell.ansi_c(cmd):
         ctx.block("ANSI-C quoting")  # `$'O\\'Brien'`: the guard's quotes end where the shell's don't
+    if not depth and guard_shell.param_hides(cmd):
+        ctx.block("a ${...} expansion")  # `${x:- #}`: no comment to the shell, and its quotes are its own
     if (reason := _check(cmd, cwd, ctx, depth)) or depth:
         return reason
     if ctx.runs_pw and PW_ENV_RE.search(cmd):

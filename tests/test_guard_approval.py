@@ -444,6 +444,24 @@ class R8ApproveAndLog(Case):
             self.assertIsNone(decision(cmd, **who), who)
             self.assertEqual(decision("playwright-cli -s=qa fill e3 'O Brien$'", **who), "allow", who)  # quoted $
 
+    def test_a_parameter_expansion_hides_no_command(self):
+        """Inside `${...}` bash reads no comment and keeps its own quotes: in `${x:- #}` the `#` is text, and in
+        `"${x#'"'}"` the single quotes hold the double one. Read as a comment, or as quotes that end elsewhere, what
+        came after was never read, a command the shell runs included, and the call was approved."""
+        for who in ({}, {"agent_type": EX}):
+            for cmd in (
+                f"playwright-cli -s=qa snapshot ${{x:- #}}; {ACLI_W}",
+                f"playwright-cli -s=qa snapshot ${{x:-\t#}}; {ACLI_W}",
+                f"qa-mem keys \"${{x#'\"'}}\"; {ACLI_W}; echo '\\'",
+            ):
+                self.assertIsNone(decision(cmd, **who), (cmd, who))
+            for cmd in (  # an expansion with no space, quote or operator in it reads as the shell reads it
+                "playwright-cli -s=qa fill e3 ${N}",
+                'playwright-cli -s=qa fill e3 "${x:-a}"',
+                "playwright-cli -s=qa fill e3 '${x:- #}'",
+            ):
+                self.assertEqual(decision(cmd, **who), "allow", (cmd, who))
+
     def test_a_word_the_shell_expands_by_braces_is_never_approved(self):
         """The guard reads each word as written, and the shell makes several of `qa-out/{,../.env}`, one of them outside
         the run folder. An approved call skips Claude Code's own permission check, so such a call is left to it."""
