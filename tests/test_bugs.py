@@ -392,7 +392,8 @@ class BugSync(MemBase):
     def test_a_bug_closed_without_a_resolution_in_a_status_of_the_team_is_never_marked_fixed(self):
         """Found live: a team closes a rejected bug in its own status (category Done, no resolution). bug-sync marked
         it FIXED and offered it for a regression re-check. A status that says rejected goes to triage as one; a status
-        bug-sync doesn't know, with no resolution, goes there with both ways out; a known one stays FIXED."""
+        bug-sync doesn't know, with no resolution, goes there with both ways out; a known one stays FIXED. A resolution
+        of the team's own (Test Signed Off) is no word bug-sync reads as a fix either: triage, under that name."""
         item = lambda key, status, res: {
             "key": key,
             "fields": {"status": {"name": status, "statusCategory": {"key": "done"}}, "resolution": res},
@@ -412,7 +413,7 @@ class BugSync(MemBase):
         )
         statuses = dict(self.con.execute("SELECT hash, status FROM bugs").fetchall())
         self.assertEqual(
-            [statuses[h] for h in (h_obsolete, h_odd, h_done, h_signed)], ["FILED", "FILED", "FIXED", "FIXED"]
+            [statuses[h] for h in (h_obsolete, h_odd, h_done, h_signed)], ["FILED", "FILED", "FIXED", "FILED"]
         )
         self.assertIn(
             f"- {h_obsolete} PROJ-20 (/list) closed as Obsolete -> qa-mem bug-status {h_obsolete} INVALID", out
@@ -420,7 +421,10 @@ class BugSync(MemBase):
         self.assertIn(f"- {h_odd} PROJ-21 (/map) closed as Shelved with no resolution", out)
         self.assertIn(f"qa-mem bug-status {h_odd} FIXED PROJ-21", out)
         self.assertIn(f"qa-mem bug-status {h_odd} INVALID", out)
-        self.assertIn("Marked FIXED (2;", out)
+        self.assertIn(
+            f"- {h_signed} PROJ-23 (/form) closed as Test Signed Off -> qa-mem bug-status {h_signed} FIXED", out
+        )
+        self.assertIn("Marked FIXED (1;", out)
 
     def test_a_bug_closed_in_a_rejected_status_is_never_marked_fixed_whatever_its_resolution(self):
         """A workflow that sets the resolution Done on every closing status (a Won't Do column too) says nothing of a
@@ -477,6 +481,28 @@ class BugSync(MemBase):
         self.assertEqual([statuses[h] for h in hashes], ["FILED"] * len(names), out)
         self.assertEqual(statuses[h_done], "FIXED")
         self.assertIn(f"- {hashes[4]} PROJ-54 (/p4) closed as WONTFIX -> qa-mem bug-status {hashes[4]} INVALID", out)
+
+    def test_a_resolution_bug_sync_does_not_know_as_a_fix_is_the_users_to_triage(self):
+        """Found by audit: any resolution but a rejected one marked the bug FIXED, so Can't Reproduce, Works as Designed
+        or a translated Won't Fix sent it to a regression re-check. Only a fixed resolution marks FIXED, however it is
+        spelled; any other goes to triage under the name Jira gave, with both ways out."""
+        item = lambda key, res: {
+            "key": key,
+            "fields": {"status": {"name": "Done", "statusCategory": {"key": "done"}}, "resolution": {"name": res}},
+        }
+        others = ["Can't Reproduce", "Works as Designed", "Not a Defect", "Wird nicht behoben"]
+        fixes = ["Fixed", "Done", "Resolved", "Complete", "Completed", "FIXED", "done."]
+        names = others + fixes
+        hashes = [self.add_bug(f"/p{n}", f"symptom {n}", "FILED", f"PROJ-{60 + n}") for n in range(len(names))]
+        out = memory.bug_sync(self.con, [item(f"PROJ-{60 + n}", res) for n, res in enumerate(names)])
+        statuses = dict(self.con.execute("SELECT hash, status FROM bugs").fetchall())
+        self.assertEqual([statuses[h] for h in hashes], ["FILED"] * len(others) + ["FIXED"] * len(fixes), out)
+        for n, (h, res) in enumerate(zip(hashes, others)):
+            self.assertIn(
+                f"- {h} PROJ-{60 + n} (/p{n}) closed as {res} -> "
+                f"qa-mem bug-status {h} FIXED PROJ-{60 + n}, or qa-mem bug-status {h} INVALID",
+                out,
+            )
 
     def test_bug_sync_fetches_resolution_via_view_when_search_omits_it(self):
         import subprocess
