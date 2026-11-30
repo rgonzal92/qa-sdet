@@ -754,6 +754,14 @@ def marker_stop(project: str | Path) -> None:
         (root / name).unlink(missing_ok=True)
 
 
+def capture_dirs(project):
+    """The .playwright-cli/ folders of a project. playwright-cli writes one under the folder it is called from: the
+    project, qa-out/ or a run folder. A link is never followed."""
+    out_dir = Path(project) / "qa-out"
+    homes = [Path(project), out_dir, *(d for d in out_dir.glob("*") if not d.is_symlink())]
+    return [top for top in (h / ".playwright-cli" for h in homes) if top.is_dir() and not top.is_symlink()]
+
+
 def prune(project, days=7, t=None, run=None):
     """Delete page snapshots older than `days` (regular files only; links are never followed): the .playwright-cli/
     folder of the project, of qa-out/ and of each run folder. With a run folder also that run's temp files:
@@ -785,11 +793,8 @@ def prune(project, days=7, t=None, run=None):
                     n += 1
             except OSError:
                 continue
-    # playwright-cli writes .playwright-cli/ under the folder it is called from: the project, or qa-out/ and a run folder
-    out_dir = Path(project) / "qa-out"
-    homes = [Path(project), out_dir, *(d for d in out_dir.glob("*") if not d.is_symlink())]
-    for top in (h / ".playwright-cli" for h in homes):
-        for dirpath, _, files in os.walk(top) if top.is_dir() and not top.is_symlink() else ():
+    for top in capture_dirs(project):
+        for dirpath, _, files in os.walk(top):
             for fn in files:
                 f = Path(dirpath) / fn
                 try:

@@ -384,6 +384,49 @@ class Prune(Base):
         self.assertTrue(old_snap.exists())
         self.assertFalse((cli_dir / "after.yml").exists())
 
+    def test_a_sign_in_urls_query_stays_out_of_the_output_and_its_captures_go_once_signed_in(self):
+        """Found live: `browser-open` printed the sign-in page's URL with its client id, state and nonce, and 33
+        captures of that page stayed in .playwright-cli/ after the sign-in (prune keeps a capture for 7 days)."""
+        self.config(
+            app="x",
+            browser="chrome",
+            qaBaseUrl="https://qa.example.com",
+            allowedHosts=["qa.example.com"],
+            ssoHost="login.example.com",
+        )
+        sso = "https://login.example.com/tenant/oauth2/authorize?client_id=abc123&state=st4te&nonce=n0nce#frag"
+        page = f"### Page\n- Page URL: {sso}\n- Page Title: Sign in\n- from https://qa.example.com/zones?tab=2\n"
+        with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=page, err=f"note: {sso}\n")]):
+            code, out, err = cli("browser-open", "https://qa.example.com/")
+        self.assertEqual(code, 0)
+        for part in ("client_id", "abc123", "st4te", "n0nce", "frag"):
+            self.assertNotIn(part, out + err)
+        self.assertIn("- Page URL: https://login.example.com/tenant/oauth2/authorize?…\n", out)
+        self.assertIn("https://qa.example.com/zones?tab=2", out)  # the app's own URL stays whole
+        files = {
+            "sign-in snapshot": (self.proj / ".playwright-cli/page-1.yml", f"- Page URL: {sso}"),
+            "sign-in console": (
+                self.proj / "qa-out/init/.playwright-cli/console-1.log",
+                "GET https://LOGIN.example.com/x",
+            ),
+            "app snapshot": (self.proj / ".playwright-cli/page-2.yml", "- Page URL: https://qa.example.com/zones"),
+            "evidence": (self.proj / "qa-out/init/evidence/BUG-1.png", "login.example.com"),  # no capture folder
+        }
+        for f, text in files.values():
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(text)
+        signed_in = [done(0), done(0), done(0, out='{"host":"qa.example.com","hasPassword":false}'), done(0)]
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.proj)}):
+            with mock.patch.object(subprocess, "run", side_effect=list(signed_in)):
+                self.assertEqual(cli("session-check")[0], 0)  # a plain check removes nothing
+            self.assertTrue(all(f.exists() for f, _ in files.values()))
+            with mock.patch.object(subprocess, "run", side_effect=list(signed_in)):
+                self.assertEqual(cli("session-check", "--record")[0:2], (0, "ok\n"))
+        self.assertEqual(
+            {name: f.exists() for name, (f, _) in files.items()},
+            {"sign-in snapshot": False, "sign-in console": False, "app snapshot": True, "evidence": True},
+        )
+
     def test_a_runs_scratch_files_go_at_teardown(self):
         """<run>/scratch/ takes the explorer's throwaway snapshots and screenshots: page data nobody scrubbed, so the
         teardown's prune empties it and keeps the evidence."""

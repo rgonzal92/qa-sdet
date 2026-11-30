@@ -5,7 +5,9 @@ import hashlib
 import io
 import json
 import os
+import re
 import sqlite3
+import stat
 import subprocess
 import sys
 from datetime import datetime
@@ -38,6 +40,45 @@ def browser_cmd(session, headed, url, browser, profile):
     return cmd + (["--headed"] if headed else []) + ([url] if url else [])
 
 
+def _own_queries(text, hosts):
+    """playwright-cli's output with the query and fragment dropped from every URL outside allowedHosts. Found live: the
+    sign-in page's URL was printed with its client id, state and nonce."""
+
+    def cut(m):
+        url = m.group(0)
+        if core.url_allowed(url, hosts):
+            return url
+        head = re.split(r"[?#]", url, maxsplit=1)[0]
+        return head + ("?…" if head != url else "")
+
+    return re.sub(r"https?://[^\s'\"<>)\]]+", cut, text)
+
+
+def _drop_sign_in_captures(cfg):
+    """Delete the page captures that name ssoHost (ops.capture_dirs), once a sign-in is recorded: a sign-in page's
+    snapshot and console log hold its URL, and prune keeps a capture for 7 days (found live: 33 such files). Best
+    effort; returns the count."""
+    from . import ops, plugin_log  # ops sits below this module
+
+    sso = str(cfg.get("ssoHost") or "").strip().lower().encode()
+    n = 0
+    for top in ops.capture_dirs(plugin_log.resolve_project()) if sso else ():
+        for dirpath, _, files in os.walk(top):
+            for fn in files:
+                f = os.path.join(dirpath, fn)
+                try:
+                    st = os.lstat(f)
+                    if stat.S_ISREG(st.st_mode) and st.st_size < 20_000_000:
+                        with open(f, "rb") as fh:
+                            named = sso in fh.read().lower()
+                        if named:
+                            os.unlink(f)
+                            n += 1
+                except OSError:
+                    continue
+    return n
+
+
 def browser_open(args):
     session, headed, url = "qa", False, None
     it = iter(args)
@@ -52,9 +93,10 @@ def browser_open(args):
             url = a
     if session not in ("qa", "qa-login"):
         raise core.BadInput("browser-open: --session must be qa or qa-login")
-    browser, where = None, f'set "browser" in {core.CONFIG}'
+    browser, where, cfg = None, f'set "browser" in {core.CONFIG}', {}
     try:
-        browser = core.config(strict=True).get("browser")
+        cfg = core.config(strict=True)
+        browser = cfg.get("browser")
     except OSError:
         where = f'{core.CONFIG} is missing; create it with a "browser" key'
     except ValueError as e:
@@ -89,7 +131,9 @@ def browser_open(args):
         print(f"browser tool failed: can't run playwright-cli ({e}); npm i -g @playwright/cli", file=sys.stderr)
         return 2
     code_ = r.returncode if r.returncode >= 0 else 128 - r.returncode  # killed by signal N: exit 128+N like a shell
-    text = f"{r.stderr or ''}\n{r.stdout or ''}"
+    hosts = core.allowed_hosts(cfg)
+    r_out, r_err = _own_queries(r.stdout or "", hosts), _own_queries(r.stderr or "", hosts)
+    text = f"{r_err}\n{r_out}"
     # the category is the first stderr line, as the explorer and the skills report it
     if "browser is already in use" in text.lower():
         # playwright-cli's hint (--isolated) would drop the sign-in; say what actually holds the profile
@@ -109,8 +153,8 @@ def browser_open(args):
             f"browser {browser} can't start" if browser in text.lower() else "browser tool failed"
         )  # the error names it
         print(f"{kind}: {core.short(first, 200)}", file=sys.stderr)
-    sys.stdout.write(r.stdout or "")
-    sys.stderr.write(r.stderr or "")
+    sys.stdout.write(r_out)
+    sys.stderr.write(r_err)
     return code_
 
 
@@ -291,7 +335,8 @@ def qa_config(what):
 
 def session_check(record=False, read_build=False):
     """Headless check that the `main` browser profile is signed in at qaBaseUrl (not redirected to ssoHost or a login
-    form). Exit 0 = signed in, 1 = session expired, 2 = config/browser/tool error."""
+    form). Exit 0 = signed in, 1 = session expired, 2 = config/browser/tool error. `record` (qa-login) writes the
+    sign-in stamp and deletes the captures of the sign-in page."""
     cfg, hosts = qa_config("session-check")
     base_url = str(cfg.get("qaBaseUrl") or "").strip()
     if not core.url_allowed(base_url, hosts):
@@ -315,6 +360,7 @@ def session_check(record=False, read_build=False):
         if record:
             ensure_profile_dir()
             core.write(signed_in_stamp(), datetime.now().strftime("%Y-%m-%d %H:%M") + "\n")  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
+            _drop_sign_in_captures(cfg)
         print(f"ok  build={build}" if read_build else "ok")
         return 0
     finally:
