@@ -252,7 +252,39 @@ class Verdict(unittest.TestCase):
             got = [results.verdict(k, cases, [bug], results.Testing(known=keys))[0] for k in keys]
             self.assertEqual(got, ["FAIL", "FAIL", "PASS"], tag)
 
-    def test_a_run_that_ended_blocked_blocks_its_tickets(self):  # its PASS results can't be trusted
+    def test_a_plan_that_strays_from_its_contract_is_no_plain_pass(self):
+        """An AC with no id, a drift that is not text, questions written as one string, a failed case naming a ticket
+        the plan doesn't have: each was dropped unread, and what it said no longer kept the ticket from a plain PASS."""
+        ok = {"id": "TC-1", "ticket": "S-1", "ac": "AC-1", "route": "/f", "status": "PASS", "notes": "", "actual": "x"}
+        ac = {"id": "AC-1", "text": "Saves"}
+        self.assertEqual(results.verdict({"key": "S-1", "acs": [ac]}, [ok], [])[0], "PASS")  # control
+        for acs in ([ac, {"text": "Shows total"}], [ac, {"id": None, "text": "t"}], [ac, "Shows total"]):
+            v = results.verdict({"key": "S-1", "acs": acs}, [ok], [])
+            self.assertEqual((v[0], "1 AC with no id" in v[1]), ("PASS WITH NOTES", True), v)
+        for drift in (True, ["AC-1 reworded"], {"AC-1": "reworded"}):
+            v = results.verdict({"key": "S-1", "acs": [ac], "drift": drift}, [ok], [])
+            self.assertEqual((v[0], "requirements changed" in v[1]), ("PASS WITH NOTES", True), (drift, v))
+        self.assertEqual(results.verdict({"key": "S-1", "acs": [ac], "drift": False}, [ok], [])[0], "PASS")
+        qs = results.question_items({"questions": "Q1 [BLOCKING] Is 0 valid?"}, "test plan")
+        v = results.verdict({"key": "S-1", "acs": [ac]}, [ok], [], results.Testing(known=["S-1"], questions=qs))
+        self.assertEqual(v[0], "PASS WITH NOTES", v)
+        known = results.Testing(known=["S-1", "S-2"])
+        for tk in ("S1", "S-1, S-2", ["S-1"]):
+            lost = {
+                "id": "TC-2",
+                "ticket": tk,
+                "ac": "AC-2",
+                "route": "/f",
+                "status": "FAIL",
+                "notes": "",
+                "actual": "x",
+            }
+            v = results.verdict({"key": "S-1", "acs": [ac]}, [ok, lost], [], known)
+            self.assertEqual((v[0], "TC-2 failed and names no plan ticket" in v[1]), ("PASS WITH NOTES", True), (tk, v))
+        passed = {**ok, "id": "TC-3", "ticket": "S1"}
+        self.assertEqual(results.verdict({"key": "S-1", "acs": [ac]}, [ok, passed], [], known)[0], "PASS")
+
+        # its PASS results can't be trusted
         cases = [self.case("TC-1", "PASS")]
         blocked = {
             "target": "/form",

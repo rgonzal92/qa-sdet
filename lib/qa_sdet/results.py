@@ -475,7 +475,20 @@ def verdict(
     plan_keys = {str(k).strip().upper() for k in testing.known} | {me}
     owner = lambda q: str(q.get("ticket") or "").strip().upper()  # '' or a key outside the plan: every ticket's
     qid = lambda q: re.match(r"\s*(Q\d+)\b", q["text"])
-    drift = d if isinstance(ticket, dict) and isinstance(d := ticket.get("drift"), str) else ""
+    d = ticket.get("drift") if isinstance(ticket, dict) else None
+    # drift that is not text (true, a list) still says the requirements changed
+    drift = d if isinstance(d, str) else "see `drift` in plan.json" if d else ""
+    acs = ticket.get("acs") if isinstance(ticket, dict) else None
+    no_id = sum(not (isinstance(a, dict) and ac_id(a)) for a in (acs if isinstance(acs, list) else []))
+    plan_keys = {str(k).strip().upper() for k in testing.known}
+    lost = [  # a failed case whose ticket is no plan ticket's ('S1', 'S-1, S-2'): no verdict would count it
+        c
+        for c in cases
+        if plan_keys
+        and st(c) == "FAIL"
+        and c.get("ticket")
+        and not (isinstance(c["ticket"], str) and c["ticket"].strip().upper() in plan_keys)
+    ]
     blocking = [
         q
         for q in testing.questions
@@ -496,6 +509,12 @@ def verdict(
             for a in entries(ticket, "acs")
             if ac_id(a) and ac_key(ac_id(a)) not in covered
         ]
+        + (
+            [f"{no_id} AC{'s' * (no_id != 1)} with no id: no test case can cover {'it' if no_id == 1 else 'them'}"]
+            if no_id
+            else []
+        )
+        + [f"{c['id']} failed and names no plan ticket: fix its `ticket` in plan.json" for c in lost]
     )
     if prior_mine:
         pb = ", ".join(sorted({str(c.get("build") or core.UNKNOWN) for c in prior_mine}))
@@ -688,6 +707,7 @@ def read_text(path):
 def question_items(obj, label):
     out = []
     raw = obj.get("questions") if isinstance(obj, dict) else None
+    raw = [raw] if isinstance(raw, str) and raw.strip() else raw  # one question written as text, not as a list
     for x in raw if isinstance(raw, list) else []:
         if isinstance(x, dict):
             text, status, ans, tk = (
