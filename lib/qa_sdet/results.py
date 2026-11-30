@@ -4,6 +4,7 @@ verdict per ticket."""
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -622,7 +623,9 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
         if not isinstance(new, dict):
             return
         out = dict(new)
-        if new != old:  # equal: the explorer wrote nothing, and the earlier file stands as it is
+        bare = lambda r: {k: v for k, v in r.items() if k != "change_approvals"}  # what an explorer writes
+        untouched = bare(new) == bare(old)
+        if not untouched:  # equal: the explorer wrote nothing, and the earlier file stands as it is
             ids = prior.get("given") if isinstance(prior.get("given"), list) else []
             given = {str(x) for x in ids if isinstance(x, (str, int))}
             stamp = {"build": core.norm_build(old.get("build"))}
@@ -684,14 +687,18 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
                 asked = set(map(text, qs(new)))
                 if more := [q for q in qs(old) if text(q) not in asked]:
                     out[key] = qs(new) + more
-            # each earlier change keeps what its attempt was approved to change: the brief is asked anew at every run
-            under = lambda r: r["change_approvals"] if isinstance(r.get("change_approvals"), dict) else {}
-            earlier = old["changes"] if isinstance(old.get("changes"), list) else []
-            made = {text(q): under(old).get(text(q), prior.get("may_change")) for q in earlier}
-            if made := {q: v for q, v in made.items() if isinstance(v, list)}:
-                out["change_approvals"] = {**under(new), **made}
+        # each earlier change keeps what its attempt was approved to change: the brief is asked anew at every run; also
+        # when the explorer wrote nothing (found by audit: the copy went with the report, and the newest brief judged)
+        under = lambda r: r["change_approvals"] if isinstance(r.get("change_approvals"), dict) else {}
+        earlier = old["changes"] if isinstance(old.get("changes"), list) else []
+        made = {str(q): under(old).get(str(q), prior.get("may_change")) for q in earlier}
+        if made := {q: v for q, v in made.items() if isinstance(v, list)}:
+            out["change_approvals"] = {**under(new), **made}
         if out != new or not rf.exists():
+            was = rf.stat() if untouched and rf.exists() else None
             core.write(rf, json.dumps(out, indent=2, ensure_ascii=False) + "\n")
+            if was:  # still the earlier attempt's file: earlier_attempt() reads its time
+                os.utime(rf, ns=(was.st_atime_ns, was.st_mtime_ns))
     if not keep:
         pf.unlink(missing_ok=True)
 

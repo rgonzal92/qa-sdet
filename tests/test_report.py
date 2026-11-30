@@ -791,6 +791,36 @@ class Layout(Rendering):
         self.assertIn("lists: created note qa-sdet-note-1\n", r)
         self.assertNotIn("An earlier attempt", r)
 
+    def test_an_earlier_attempts_approval_holds_when_the_next_explorer_writes_nothing(self):
+        """Found by audit: a route dispatched again whose explorer ended without writing its run file left the earlier
+        attempt's file as it was, and the copy that said what that attempt was approved went with the report: from
+        then on its changes were judged by the newest brief, a change approved for nothing cleared once the resume had
+        an approval, and an approved one flagged once the resume had none."""
+        from qa_sdet import results
+
+        self.config(app="x", qaBaseUrl="https://qa.example", allowedHosts=["qa.example"], ssoHost="sso.example")
+        notes = ["create notes named qa-sdet-…"]
+        for first, then in (([], notes), (notes, [])):
+            d = self.rundir(f"PROJ-{len(first)}{len(then)}", plan={**PLAN1_ANSWERED, "may_change": first})
+            rf, flagged = d / ".data/run-form.json", not first
+            self.assertEqual(cli("dispatch", str(d), "--route", "/form")[0], 0)
+            cases = [RUN1["cases"][0], {"id": "TC-2", "status": "NOT_RUN"}]  # a resume gives TC-2 and keeps TC-1
+            rf.write_text(
+                json.dumps({**RUN1, "status": "INCOMPLETE", "cases": cases, "changes": ["created note qa-sdet-note-1"]})
+            )
+            for f, ago in ((d / ".data/brief-form.md", 120), (rf, 60)):  # written under that brief, before the next
+                os.utime(f, (f.stat().st_mtime - ago,) * 2)
+            for written in (False, False, True):  # its resume's explorer writes nothing, the next one its file
+                (d / ".data/plan.json").write_text(json.dumps({**PLAN1_ANSWERED, "may_change": then}))
+                self.assertEqual(cli("dispatch", str(d), "--route", "/form")[0], 0)
+                if written:
+                    rf.write_text(json.dumps({**RUN1, "status": "COMPLETED"}))
+                results.carry_prior(d, "form", keep=True)  # the stop hook
+                report.write_report(d)
+                self.assertEqual(results.earlier_attempt(d / ".data", "form"), not written)  # the batch stops
+                said = "Check what the run on /form changed in the app" in (d / "REPORT.md").read_text()
+                self.assertEqual(said, flagged, (first, written))
+
     def test_setup_a_run_lacked_is_something_to_approve(self):
         """An explorer builds no setup of its own: what its blocked case needs is the user's to approve or set up, and
         no question (memory would show its answer on every later card of the page)."""
