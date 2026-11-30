@@ -264,6 +264,15 @@ class JiraDraft(Rendering):
         self.assertIn("AC-1 Saves 0-130: passed on build 1.42, not re-run on 1.43.\n", draft)
         self.assertNotIn("not re-run on 1.42", draft)
 
+    def test_an_ac_kept_from_two_builds_names_both(self):  # REPORT.md said "1.40, 1.41", the comment "1.40" only
+        plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][1]], "retest_of": "2026-11-01-PROJ-1"}
+        old = {"ticket": "PROJ-1", "ac": "AC-1", "route": "/form"}
+        plan["prior_passed"] = [{**old, "id": "TC-7", "build": "1.40"}, {**old, "id": "TC-8", "build": "1.41"}]
+        d, r = self.render_run([("form", {**RUN1, "cases": [{"id": "TC-2", "status": "PASS"}]})], plan=plan)
+        self.assertIn("### AC-1 Saves 0-130: PASS on build 1.40, 1.41\n", r)
+        draft = (d / "jira-comment.txt").read_text()
+        self.assertIn("AC-1 Saves 0-130: passed on build 1.40, 1.41, not re-run on 1.42.\n", draft)
+
 
 class JiraBundles(Rendering):
     """A Jira comment for every verdict and the command to post it; filed bugs get a comment, not a new bug."""

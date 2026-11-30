@@ -48,13 +48,15 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
     groups, placed, every = ["\n".join(head)], {}, i.mine + i.prior
     title = lambda c: flat(c.get("title")) or "untitled check"
 
-    def word(c):
-        if c.get("prior"):
-            ran = flat(c.get("build")) or core.UNKNOWN
-            # with no case run here, i.builds holds every run's build, the one this pass ran on too
-            later = ", ".join(b for b in i.builds if core.norm_build(b) not in (core.UNKNOWN, core.norm_build(ran)))
-            return f"passed on build {ran}, " + (f"not re-run on {later}" if later else "not re-run here")
-        return AC_WORD[c["status"]]
+    def kept(cs):
+        """The result of passes not re-run here, with every build they passed on (as REPORT.md's AC heading)."""
+        ran = sorted({flat(c.get("build")) or core.UNKNOWN for c in cs})
+        # with no case run here, i.builds holds every run's build, the ones these passes ran on too
+        own = {core.UNKNOWN, *map(core.norm_build, ran)}
+        later = ", ".join(b for b in i.builds if core.norm_build(b) not in own)
+        return f"passed on build {', '.join(ran)}, " + (f"not re-run on {later}" if later else "not re-run here")
+
+    word = lambda c: kept([c]) if c.get("prior") else AC_WORD[c["status"]]
 
     said = lambda c: flat(c.get("actual")) or flat(c.get("notes"))
 
@@ -77,7 +79,7 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
             if not covering
             else AC_WORD[report_blocks.worst_status(now)]
             if now
-            else word(covering[0])
+            else kept(covering)
         )
         entry = [" ".join(x for x in (flat(aid), flat(ac.get("text"))) if x) + f": {state}."]
         for c in covering:
