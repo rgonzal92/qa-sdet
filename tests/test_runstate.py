@@ -560,6 +560,18 @@ class NextAction(Rendering):
         os.utime(d / ".data/run-c.json", (time.time() + 5, time.time() + 5))
         self.assertEqual(runstate.next_action(d, "c")["action"], "abort")
 
+    def test_a_route_dispatched_again_whose_explorer_wrote_nothing_stops(self):  # its run file is the earlier one's
+        import time
+
+        for status in ("COMPLETED", "INCOMPLETE", "BLOCKED"):
+            d = self.folder(("a", {"status": status, "block_scope": "page", "summary": "500"}))
+            (d / ".data/brief-a.md").write_text("a")  # --resume / --retest dispatched /a again; its explorer died
+            nxt = runstate.next_action(d, "a")
+            self.assertEqual((nxt["action"], nxt["reason"]), ("abort", "explorer ended without a run file"), status)
+            time.sleep(0.01)
+            (d / ".data/run-a.json").write_text(json.dumps({"status": "COMPLETED"}))  # this time it wrote one
+            self.assertEqual(runstate.next_action(d, "a")["action"], "continue", status)
+
     def test_block_scope_is_checked_at_ingest(self):
         from qa_sdet import ingest
 

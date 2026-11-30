@@ -158,6 +158,8 @@ def verify_run(run_dir, slug, since=0):
     if re.search(r"^mode: locators$", results.read_text(data / f"brief-{slug}.md"), re.M):
         return _verify_locators(run_dir, slug, rf)
     try:
+        if results.earlier_attempt(data, slug):  # dispatched again: the file is the earlier attempt's
+            raise FileNotFoundError(rf)
         run = json.loads(rf.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return [f"write {rf} (references/run-json.md) as your last file: without it this page's results are lost"]

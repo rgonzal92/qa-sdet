@@ -286,7 +286,7 @@ def next_action(run_dir, slug):
         return out
 
     run = results.load_json(f, [])
-    if not isinstance(run, dict):
+    if not isinstance(run, dict) or results.earlier_attempt(data, slug):
         return answer({"action": "abort", "block_scope": "browser", "reason": "explorer ended without a run file"}, 0)
     if results.first_word(run.get("status")) != "blocked":
         return answer(

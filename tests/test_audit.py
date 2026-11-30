@@ -34,6 +34,19 @@ class ExploreStopCheck(Base):
         )
         return audit.verify_run(d, "form")
 
+    def test_a_route_dispatched_again_whose_explorer_wrote_nothing_is_sent_back(self):  # the earlier run file stands
+        import os
+        import time
+
+        self.assertEqual(self.stop(), [])  # control: written after its brief
+        d = self.proj / "qa-out/2026-11-25-explore"
+        old = time.time() - 86400
+        for f in ("run-form.json", "requests-form.log", "console-form.log"):
+            os.utime(d / ".data" / f, (old, old))  # the earlier attempt's files; the brief is this dispatch's
+        todo = audit.verify_run(d, "form")
+        self.assertEqual(len(todo), 1, todo)
+        self.assertIn("as your last file", todo[0])
+
     def test_a_locators_run_is_closed_with_its_tool_never_by_hand(self):
         """`qa-mem locators-check` writes a locators run's file: an explorer that stops before it did is sent to that
         tool, not told to write a run JSON, and one that left the file INCOMPLETE is told to close it."""

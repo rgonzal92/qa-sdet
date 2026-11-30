@@ -44,6 +44,12 @@ def mtime(path):
         return 0.0
 
 
+def earlier_attempt(data, slug):
+    """Whether run-<slug>.json is older than brief-<slug>.md: a route dispatched again (--resume, --retest, a re-run)
+    keeps its earlier run file, so one its explorer didn't write since is the earlier attempt's, not this one's."""
+    return mtime(data / f"run-{slug}.json") < mtime(data / f"brief-{slug}.md")
+
+
 def load_run(run_dir: str | Path) -> dict[str, Any]:
     """{'plan': {...}, 'runs': [(file name, run dict)], 'warnings': [...], 'unread': [run file names that couldn't be
     read: verdict() blocks on them]}; missing pieces are simply absent."""
