@@ -322,7 +322,7 @@ def changes(name, rest, outs, cwds, root):
 
     def hit(w, up=False):
         return any(
-            guard_paths.under(p, root) or (up and guard_paths.ancestor(p, root))
+            guard_paths.under(p, root) or (up and guard_paths.ancestor(p, root)) or guard_paths.same_file(p, root)
             for c in cwds
             for p in guard_paths.path_hits(w, c)
         )

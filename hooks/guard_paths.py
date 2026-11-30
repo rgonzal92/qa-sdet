@@ -124,6 +124,15 @@ def ancestor(p, root):  # p is a folder strictly above root
     return root.startswith(p.rstrip(os.sep) + os.sep)
 
 
+def same_file(p, root):
+    """p is another name of the file root: a hard link writes through to it, whatever its path says."""
+    try:
+        a, b = os.stat(p), os.stat(root)
+    except (OSError, ValueError):
+        return False
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+
+
 def home():
     return os.path.realpath(os.path.expanduser("~"))
 
@@ -266,7 +275,16 @@ def run_file(p, cwds):
     roots = {os.path.realpath(os.path.join(b, "qa-out")) for b in (*cwds, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
     sub = os.path.dirname(p)
     name = EXPLORER_FILES.get(os.path.basename(sub))
-    return bool(name and re.fullmatch(name, os.path.basename(p)) and os.path.dirname(os.path.dirname(sub)) in roots)
+    try:
+        linked = os.stat(p).st_nlink > 1  # a hard link: a write to it rewrites the other name (the marker, the config)
+    except (OSError, ValueError):
+        linked = False
+    return bool(
+        name
+        and re.fullmatch(name, os.path.basename(p))
+        and os.path.dirname(os.path.dirname(sub)) in roots
+        and not linked
+    )
 
 
 def run_files_reason(role="explorer"):

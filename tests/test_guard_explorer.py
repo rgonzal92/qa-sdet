@@ -553,6 +553,25 @@ class R4Explorer(Case):
         for name in ("Read", "Grep", "Glob", "ToolSearch"):
             self.assertIsNone(tool(name, EX, cwd=RUN, file_path=str(RUN / "qa-out/r/.data/run-form.json")), name)
 
+    def test_a_hard_link_to_the_marker_or_the_config_is_no_run_file(self):  # found in audit
+        """`ln qa-out/.active qa-out/r/evidence/m.json` makes a second name for the marker's bytes: a write to it
+        rewrites the marker (faults, API writes) or the config (allowedHosts), whatever the path says."""
+        cwd = project(expires=0)
+        ev = cwd / "qa-out/r/evidence"
+        ev.mkdir(parents=True)
+        os.link(cwd / "qa-out/.active", ev / "m.json")
+        os.link(CFG, ev / "c.json")
+        (ev / "n.json").write_text("{}")  # the control: a file of its own
+        try:
+            for f in ("m.json", "c.json"):
+                for cmd in (f"echo x > qa-out/r/evidence/{f}", f"cp /tmp/x.json qa-out/r/evidence/{f}"):
+                    self.assertIsNotNone(bash(cmd, cwd, True), cmd)
+                self.assertIsNotNone(tool("Write", EX, cwd=cwd, file_path=str(ev / f), content="{}"), f)
+            self.assertIsNone(bash("echo x > qa-out/r/evidence/n.json", cwd, True))
+            self.assertIsNone(tool("Write", EX, cwd=cwd, file_path=str(ev / "n.json"), content="{}"))
+        finally:
+            os.unlink(ev / "c.json")
+
 
 class R7Mapper(Case):
     def test_mapper_reads_source_and_writes_only_its_map(self):
