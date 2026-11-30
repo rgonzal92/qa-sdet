@@ -110,6 +110,20 @@ ACLI_WRITE = {
     "upload",
     "logout",
     "bulk",
+    # acli 1.3 verbs that write, so a read word after one (`project restore view`) decides nothing
+    "restore",
+    "activate",
+    "deactivate",
+    "cancel-delete",
+    "switch",
+    "change-owner",
+    "reset-columns",
+    "add-favourite",
+    "create-bulk",
+    "visibility",
+    "feedback",  # sends a request to Atlassian, with files (--attachments)
+    "run",  # rovodev run: an AI agent that edits files
+    "gov-cloud",  # config gov-cloud: switches the site acli talks to
 }
 HTTP_CLIENTS = {"curl", "wget", "http", "https", "xh", "httpie", "aria2c"}  # the explorer may fetch from allowedHosts
 HTTP_REROUTE_OPTS = set(
