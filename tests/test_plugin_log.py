@@ -376,6 +376,33 @@ class PluginLogAnonymizerAndExport(Base):
         for word in ("north", "depot", "closes"):
             self.assertNotIn(word, calls)
 
+    def test_a_stuck_call_and_a_failed_qa_mem_command_show_no_typed_value_or_locator(self):
+        """Found in an audit: the masks of a failed call's command and of what it quotes left two sibling fields alone.
+        A `stuck` nudge holds the repeated call's verb and first argument (posttooluse.classify), and a CLI error what
+        the command printed first, such as the selector `qa-mem evidence` found nothing for."""
+        self.config(qaBaseUrl="https://qa.corp.example", allowedHosts=["qa.corp.example"])
+        stuck = ("type Depot", "find 'North", "click .depot-row", "click \"getByText('North")
+        events = [{"type": "nudge", "agent": "qa-explorer", "kind": "stuck", "detail": d} for d in stuck]
+        events += [{"type": "nudge", "agent": "qa-explorer", "kind": "spin", "detail": "8 calls without progress"}]
+        events += [{"type": "nudge", "agent": "qa-explorer", "kind": "stuck", "trigger": "x", "detail": "click e5"}]
+        events += [
+            {"type": "cli_error", "cmd": "evidence", "exit_code": 1, "reason": reason}
+            for reason in ("evidence: no element matches '.depot-row td.north' (in a frame? use --ref from `find`)",)
+        ]
+        events += [{"type": "cli_error", "cmd": "page-start", "exit_code": 1, "reason": "session expired"}]
+        for event in events:
+            md = digest.render_digest([event], digest.Anonymizer(self.proj, core.config()))
+            self.assertNotRegex(md.lower(), r"north|depot", md)
+        md = digest.render_digest(events, digest.Anonymizer(self.proj, core.config()))
+        for keep in (
+            "— click e5",
+            "— 8 calls without progress",
+            "— session expired",
+            "— type w",
+            "no element matches '",
+        ):
+            self.assertIn(keep, md)
+
     def test_export_dedup_run_health_cursor_and_non_clobbering_files(self):
         pl = self._mod()
         self.config(

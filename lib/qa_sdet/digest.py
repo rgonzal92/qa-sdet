@@ -460,6 +460,13 @@ def _group_counts(rows, key_fn, sample_fn):
     return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])), samples
 
 
+def _nudge_detail(e, anon):
+    """A nudge's detail; a stuck call's is its verb and first argument (posttooluse.classify): a command's words."""
+    if e.get("kind") == "stuck":
+        return anon.command(f"playwright-cli {e.get('detail', '')}").removeprefix("playwright-cli ")
+    return anon.text(e.get("detail", ""))
+
+
 def _friction_sections(by_type, anon):
     """Recurring Friction & Failures: one section per kind of automatic event that has entries."""
     lines = []
@@ -506,7 +513,7 @@ def _friction_sections(by_type, anon):
         ranked, samples = _group_counts(
             by_type["cli_error"],
             lambda e: f"`qa-mem {e.get('cmd', '?')}` exit {e.get('exit_code', '?')}",
-            lambda e: anon.text(e.get("reason", ""))[:160],
+            lambda e: anon.excerpt(e.get("reason", ""))[:160],  # what the command printed: a selector, a typed value
         )
         sec = [f"### CLI Errors (`qa-mem`) ({len(by_type['cli_error'])})"]
         for k, cnt in ranked[:15]:
@@ -519,7 +526,7 @@ def _friction_sections(by_type, anon):
             lambda e: (
                 f"[{e.get('agent', '?')}] `{e.get('kind', '?')}`" + (f" ({e['trigger']})" if e.get("trigger") else "")
             ),
-            lambda e: anon.text(e.get("detail", ""))[:160],
+            lambda e: _nudge_detail(e, anon)[:160],
         )
         sec = [f"### Agent Nudges ({len(by_type['nudge'])})"]
         for k, cnt in ranked[:15]:
