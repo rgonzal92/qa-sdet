@@ -472,6 +472,45 @@ class Prep(Base):
         )
         self.assertEqual(fields["customfield_10042"], "- Saves 130\n- Rejects 131")
 
+    def test_prep_keeps_the_blocks_of_any_adf_container_apart(self):
+        """Action items, decisions and an expand inside a table cell hold blocks too: their words were glued
+        ("Saves 130Rejects 131"), so two AC read as one."""
+        import subprocess
+
+        from support import done
+
+        self.config(jiraKeyPrefix="PROJ", jiraAcField="customfield_10042")
+        para = lambda *nodes: {"type": "paragraph", "content": list(nodes)}
+        txt = lambda t: {"type": "text", "text": t}
+        items = lambda kind, *texts: {
+            "type": kind + "List",
+            "content": [{"type": kind + "Item", "content": [txt(t)]} for t in texts],
+        }
+        cell = {
+            "type": "tableCell",
+            "content": [{"type": "nestedExpand", "content": [para(txt("Max")), para(txt("130"))]}],
+        }
+        desc = {
+            "type": "doc",
+            "content": [
+                items("decision", "Units are km/h", "Limit per zone"),
+                {"type": "table", "content": [{"type": "tableRow", "content": [cell]}]},
+            ],
+        }
+        acs = {"type": "doc", "content": [items("task", "Saves 130", "Rejects 131")]}
+        view = json.dumps(
+            {"key": "PROJ-1", "fields": {"summary": "Speed", "description": desc, "customfield_10042": acs}}
+        )
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=view), done(0, out="[]")]),
+        ):
+            code, out, err = cli("prep", str(self.proj), "1")
+        self.assertEqual((code, err), (0, ""))
+        fields = json.loads(out)["tickets"][0]["fields"]
+        self.assertEqual(fields["description"], "Units are km/h\nLimit per zone\nMax\n130")
+        self.assertEqual(fields["customfield_10042"], "Saves 130\nRejects 131")
+
     def test_prep_context_matches_the_ticket_text(self):
         """Not 70 routes and every bug: the routes, facts and bugs the ticket's words point at, status kept."""
         import subprocess
