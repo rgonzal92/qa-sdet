@@ -43,7 +43,9 @@ def browser_cmd(session, headed, url, browser, profile):
 def _own_queries(text, hosts, sso=""):
     """playwright-cli's output with the query and fragment dropped from every URL outside allowedHosts or on ssoHost.
     Found live: the sign-in page's URL was printed with its client id, state and nonce (also with ssoHost allowed)."""
-    sso_hosts = {sso.strip().lower().rstrip(".")} if sso.strip() else set()
+    sso_hosts = {
+        h for h in (_norm_host(sso)[1],) if h
+    }  # "login.example.com:8443" is that host, as page_signed_in reads it
 
     def cut(m):
         url = m.group(0)

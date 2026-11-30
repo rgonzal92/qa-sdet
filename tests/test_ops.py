@@ -400,6 +400,12 @@ class Prune(Base):
         self.assertNotIn("st4te", out)
         self.assertIn("- Page URL: https://LOGIN.example.com/authorize?…\n", out)
         self.assertIn("https://qa.example.com/z?tab=2", out)
+        # ssoHost with a port (doctor accepts it, the sign-in check compares it): the same host, so the query goes
+        self.config(**{**json.loads(core.CONFIG.read_text()), "ssoHost": "login.example.com:8443"})
+        page = "- Page URL: https://login.example.com:8443/authorize?state=st4te\n"
+        with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=page)]):
+            out = cli("browser-open", "https://qa.example.com/")[1]
+        self.assertIn("- Page URL: https://login.example.com:8443/authorize?…\n", out)
 
     def test_a_sign_in_urls_query_stays_out_of_the_output_and_its_captures_go_once_signed_in(self):
         """Found live: `browser-open` printed the sign-in page's URL with its client id, state and nonce, and 33
