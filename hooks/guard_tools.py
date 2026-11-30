@@ -494,13 +494,14 @@ def check_acli(rest):
     return "acli write command blocked: qa-sdet only reads Jira and drafts content; the user files it"
 
 
-QAMEM_IMAGE_VALUED = {"--selector", "--ref", "--label", "--box"}  # evidence/annotate options with a value (cli_run)
+QAMEM_IMAGE_CMDS = ("evidence", "annotate", "console-card")  # qa-mem commands that write one image, their positional
+QAMEM_IMAGE_VALUED = {"--selector", "--ref", "--label", "--box", "--match"}  # their options with a value (cli_run)
 
 
 def check_qamem(args, ctx, cwds=(), start=None):
     """qa-mem browser-open and page-start: allowedHosts only (only '--' words are browser-open's options); qa-mem
-    evidence and annotate: the image is one of the explorer's run files (in a run folder of a folder the command may
-    run in, or of `start`, the one the call started in)."""
+    evidence, annotate and console-card: the image is one of the explorer's run files (in a run folder of a folder the
+    command may run in, or of `start`, the one the call started in)."""
     if ctx.explorer and args[:1] and args[0] in MANUAL_WRITES:
         return f"qa-mem {args[0]} is the user's call (a manual memory write); record what you saw in `notes` (qa-mem record)"
     if ctx.explorer and args[:1] and args[0] in MARKER_WRITES:
@@ -510,7 +511,7 @@ def check_qamem(args, ctx, cwds=(), start=None):
             f"qa-mem {args[0]} drives a whole browser pass the guard can't see; it is the coordinator's. Test your "
             "page with playwright-cli"
         )
-    if ctx.explorer and args[:1] in (["evidence"], ["annotate"]):  # the image it writes: one of its run files
+    if ctx.explorer and args[:1] and args[0] in QAMEM_IMAGE_CMDS:  # the image it writes: one of its run files
         # its positionals as usage.opts reads them: an option's value (`--label <a run file>`) is none of them
         pos, skip = [], False
         for a in args[1:]:
@@ -526,7 +527,7 @@ def check_qamem(args, ctx, cwds=(), start=None):
             return guard_paths.run_files_reason()
     if ctx.explorer and args[:1] and args[0] in RUN_FILE_CMDS:
         return check_run_file_cmd(args, ctx, cwds)
-    if args[:1] in (["evidence"], ["finish"], ["run-cases"]):  # they run playwright-cli
+    if args[:1] in (["evidence"], ["console-card"], ["finish"], ["run-cases"]):  # they run playwright-cli
         ctx.runs_pw = True
         return None
     if args[:1] == ["api-probe"]:

@@ -522,6 +522,7 @@ These are the building blocks the skills and explorer agents use during a run.
 | `qa-mem finish <run dir> --slug <slug> [--close]` | Saves the browser's errors and requests, lists only what still needs a look, then closes the run and the browser |
 | `qa-mem evidence <png> (--selector <css> \| --ref <ref>) --label <text>` | Screenshot with the problem boxed in red and labelled |
 | `qa-mem annotate <png> [--box x,y,w,h ...] --label <text>` | Adds a box and label to an existing screenshot |
+| `qa-mem console-card <png> [--match <text>]` | A bug's console errors (redacted) as an image: each message with its source and count |
 | `qa-mem audit-bugs <run dir>` | Checks bug drafts and repro specs are complete |
 | `qa-mem locators-check <run dir> --slug <slug> [...]` | A locators run: confirms mapped locators on the open page |
 | `qa-mem ingest <run.json>` | Loads one run file into memory |

@@ -143,6 +143,15 @@ def cmd_annotate(args: list[str]) -> int | None:
     return 0
 
 
+def cmd_console_card(args: list[str]) -> int | None:
+    from . import evidence
+
+    o = usage.opts(args, valued=("--match",))
+    if len(o["_"]) != 1:
+        raise core.BadInput(f"usage: qa-mem console-card {usage.COMMANDS['console-card']}")
+    return evidence.console_card(o["_"][0], o.get("--match") or "")
+
+
 def cmd_report(args: list[str]) -> int | None:
 
     if len(args) != 1:
@@ -457,6 +466,7 @@ HANDLERS = {  # the commands that need no memory DB
     "evidence": cmd_evidence,
     "prune": cmd_prune,
     "annotate": cmd_annotate,
+    "console-card": cmd_console_card,
     "report": cmd_report,
     "signals-triage": cmd_signals_triage,
     "body-check": cmd_body_check,

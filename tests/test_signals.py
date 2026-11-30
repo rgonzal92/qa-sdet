@@ -926,5 +926,57 @@ class Signals(Rendering):
         self.assertNotIn("row 15 failed", r)
 
 
+class ConsoleErrors(unittest.TestCase):
+    """signals.console_errors: the error messages of a saved console log with where each came from, the one parser
+    triage and `qa-mem console-card` share."""
+
+    def test_errors_with_their_source_and_nothing_else(self):
+        """A [ERROR] line's source is its ` @ <source>:<line>` end; a page error (an uncaught exception, no [LEVEL]) has
+        its first stack line. Headers, warnings, stack lines and "Failed to load resource" (the request log has those)
+        are no message."""
+        self.assertEqual(
+            signals.console_errors(CONSOLE_LOG),
+            [
+                ("Zone save failed: 500", ":1"),
+                (
+                    "TypeError: rows is undefined",
+                    "at eval (eval at <anonymous> (eval at evaluate (:370:30)), <anonymous>:1:35)",
+                ),
+            ],
+        )
+        log = (
+            "[WARNING] slow @ a.js:1\n[error] lower case @ http://localhost:8765/b.js:7\nRangeError: bad\n"
+            "SyntaxError: x\n    at first (http://localhost:8765/c.js:3:9)\n    at second (c.js:1:1)\n"
+        )
+        self.assertEqual(
+            signals.console_errors(log),
+            [
+                ("lower case", "http://localhost:8765/b.js:7"),
+                ("RangeError: bad", ""),  # no stack line of its own: where it came from is unknown
+                ("SyntaxError: x", "at first (http://localhost:8765/c.js:3:9)"),
+            ],
+        )
+        self.assertEqual(signals.console_errors("[ERROR]\n\n### Result\n"), [])
+
+    def test_a_message_over_several_lines_takes_the_source_on_its_last_line(self):
+        msg = 'Warning: Each child in a list should have a unique "key" prop.'
+        console = (
+            f"[ERROR] {msg}\n\nCheck the render method of `ZoneList`.\n"
+            "    at li\n    at ZoneList (http://localhost:8765/src/ZoneList.jsx:12:5) @ http://localhost:8765/r.js:5:3\n"
+            "[ERROR] after it @ :2\n"
+        )
+        self.assertEqual(signals.console_errors(console), [(msg, "http://localhost:8765/r.js:5:3"), ("after it", ":2")])
+        self.assertEqual(signals.console_errors(f"[ERROR] {msg}\n  never ends\n"), [(msg, "")])
+        # its source given as empty: a stack line after it is still not its source
+        self.assertEqual(signals.console_errors(f"[ERROR] {msg}\nmore @ \n    at x\n"), [(msg, "")])
+
+    def test_a_stack_line_names_only_the_page_error_just_before_it(self):  # mutation testing
+        self.assertEqual(
+            signals.console_errors("TypeError: t\n at f (a.js:1:2)\n"), [("TypeError: t", "at f (a.js:1:2)")]
+        )
+        self.assertEqual(signals.console_errors("[ERROR] a @ \n    at x\n"), [("a", "")])  # its source, given empty
+        self.assertEqual(signals.console_errors("[WARNING] w @ :1\n    at x\n### Result\n    at y\n"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

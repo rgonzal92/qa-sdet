@@ -239,3 +239,9 @@ qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label 
 - `no element matches`: fix the selector, or use `--ref`. `has no size` or `not on screen`: every match is hidden or empty, and nothing was saved: name the element that shows the problem (of several matches the first one shown is taken). Never `--hires` or `--full-page`.
 
 **When `qa-mem evidence` fails** (exit 1 on a browser command): take the image plain, `playwright-cli -s=qa screenshot --filename='<out>/evidence/<BUG-n or TC-n>.png'`, set `annotated: false` and name the element in the draft's Actual or the case's `actual`.
+
+**A console error** (an uncaught `TypeError`, an `[ERROR]` line: a screenshot can't show it): after the screenshot, its console card:
+```
+qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'
+```
+It draws the browser's console errors that hold that text, redacted: each once, with its source and count. It prints `{"path", "made"}`; `made` false (no Pillow): no image, say so on the draft's Console line. Exit 1: no such error, nothing saved.

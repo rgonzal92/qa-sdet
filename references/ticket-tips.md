@@ -43,6 +43,12 @@ qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label 
 
 **When `qa-mem evidence` fails** (exit 1 on a browser command): take the image plain, `playwright-cli -s=qa screenshot --filename='<out>/evidence/<BUG-n or TC-n>.png'`, set `annotated: false` and name the element in the draft's Actual or the case's `actual`.
 
+**A console error** (an uncaught `TypeError`, an `[ERROR]` line: a screenshot can't show it): after the screenshot, its console card:
+```
+qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'
+```
+It draws the browser's console errors that hold that text, redacted: each once, with its source and count. It prints `{"path", "made"}`; `made` false (no Pillow): no image, say so on the draft's Console line. Exit 1: no such error, nothing saved.
+
 ## Error bodies: disguised failures and leaks (step 9, or when a call looks wrong)
 The `requests` list shows only a status, so a 200 can hide a failure. Step 9's `qa-mem body-check '<out>' --slug <slug> --all` reads the bodies for you while the browser is open: every GraphQL and RPC call, every write, every failed call, at most 30 a run (`left`: run it again), never a sign-in call. It saves the request log itself and adds to it (the browser lists only the last 200 requests from before a navigation; the log keeps the earlier ones), so it is one command at any time; the browser drops a call's answer when the page navigates, so run it right after a write, before the reload (an answer read too late is `no body left`: not judged, never clean). A GraphQL endpoint answers every operation at one method and path, so it names each call by its operation, `POST /graphql#SaveNote`: use that name in `notes`, a draft and `endpoint`. `qa-mem signals-triage` then names what is still unread (SUSPECT 200). One body by hand, never for login, session, token or profile calls:
 ```

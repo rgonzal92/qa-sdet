@@ -246,6 +246,18 @@ class LibMirrorsGuard(Case):
         takes = lambda c: set(re.findall(r"(--[a-z][a-z-]*[a-z])\s+[^|\[\]]", usage.COMMANDS[c]))
         self.assertEqual(set().union(*map(takes, gt.RUN_FILE_CMDS)), gt.RUN_FILE_VALUED)
 
+    def test_the_image_commands_take_the_options_the_guard_reads(self):
+        """The guard finds the image of qa-mem evidence, annotate and console-card as lib reads it: an option it doesn't
+        know takes a value would make that value look like the image, and the image land elsewhere."""
+        import re
+
+        from qa_sdet import cli_run, usage
+
+        gt = g.guard_bash.guard_tools
+        self.assertLessEqual(set(gt.QAMEM_IMAGE_CMDS), set(cli_run.HANDLERS))
+        takes = lambda c: set(re.findall(r"(--[a-z][a-z-]*[a-z])\s+[^|\[\]]", usage.COMMANDS[c]))
+        self.assertEqual(set().union(*map(takes, gt.QAMEM_IMAGE_CMDS)), gt.QAMEM_IMAGE_VALUED)
+
     def test_run_cases_steps_are_the_ones_the_guard_checks(self):
         """lib runs a run-cases step the guard let through: the two must agree on the verbs and the options, and read
         a word as an option alike, or a step lib runs is one the guard never judged."""

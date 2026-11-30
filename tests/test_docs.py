@@ -587,7 +587,7 @@ class Docs(unittest.TestCase):
                 cmds.append(line) if line.startswith(("playwright-cli", "qa-mem")) else cmds.__setitem__(
                     -1, cmds[-1] + "\n" + line
                 )
-        self.assertEqual(len(cmds), 11, cmds)
+        self.assertEqual(len(cmds), 12, cmds)
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
             proj = Path(os.path.realpath(d)) / "my project"
@@ -609,6 +609,7 @@ class Docs(unittest.TestCase):
                 "<css>": "#range",
                 "<the label>": "TC-1 PASS: 12 rows",
                 "<what you saw>": "12 rows",
+                "<its message>": "TypeError: rows is undefined",
                 "<its hash>": "a1b2c3d4",
                 "<route>": "/form",
                 "<its card title>": "Count is off",

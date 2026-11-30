@@ -653,6 +653,8 @@ class FilingBundle(Rendering):
         (d / "bugs/BUG-2.md").write_text("# Flaky toast\n\nbody\n")
         (d / "evidence/BUG-1.png").write_bytes(b"png")
         (d / "evidence/BUG-1.webm").write_bytes(b"webm")
+        (d / "evidence/BUG-1-console.png").write_bytes(b"png")  # qa-mem console-card: its console errors
+        (d / "evidence/BUG-2-console.png").write_bytes(b"")  # an interrupted write: no image
         (d / "repro/BUG-1.spec.ts").write_text("test('x', () => {});")
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
@@ -665,6 +667,9 @@ class FilingBundle(Rendering):
         attach = next(ln for ln in one.splitlines() if ln.startswith("# attach"))
         for name in ("evidence/BUG-1.png", "evidence/BUG-1.webm", "repro/BUG-1.spec.ts"):
             self.assertIn(f"{d}/{name}", attach)
+        self.assertIn(f"{d}/evidence/BUG-1.png {d}/evidence/BUG-1-console.png ", attach)  # beside the screenshot
+        self.assertIn(" · [console](evidence/BUG-1-console.png) · ", one)
+        self.assertNotIn("console", two)
         # Verify the printed acli command is shell-safe (does not execute $(echo INJECTED) or backticks)
         cmd = next(ln.strip() for ln in r.splitlines() if ln.strip().startswith("acli jira workitem create "))
         out = subprocess.run(

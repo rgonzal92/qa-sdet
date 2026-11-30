@@ -699,6 +699,36 @@ class R4Explorer(Case):
             self.assertIn("run files", bash(cmd, RUN, explorer=True) or "", cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session: the user's own commands
 
+    def test_a_console_card_is_one_of_its_run_files(self):  # qa-mem console-card: the image, as qa-mem evidence's
+        out = f"{RUN}/qa-out/r"
+        for cmd in (
+            f"qa-mem console-card {out}/evidence/BUG-1-console.png",
+            f"qa-mem console-card '{out}/evidence/BUG-1-console.png' --match 'TypeError: rows'",
+            f"qa-mem console-card --match=TypeError {out}/evidence/BUG-1-console.png",  # options first
+            f"qa-mem console-card {HR}/evidence/BUG-1-console.png --match x",  # an explore run, in the home
+            # run files too, as for qa-mem evidence: qa-mem itself takes only a .png in evidence/ (exit 2, no write)
+            f"qa-mem console-card {out}/bugs/BUG-1-console.png",
+            f"qa-mem console-card {out}/.data/console-form.log",
+        ):
+            self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
+        for cmd in (
+            f"qa-mem console-card {home(PROJ)}/runs/r/evidence/BUG-1-console.png",  # another project's
+            "qa-mem console-card /tmp/elsewhere/qa-out/r/evidence/BUG-1-console.png",
+            f"qa-mem console-card {RH}/console.png",  # the home itself
+            "qa-mem console-card",
+            f"qa-mem console-card {out}/evidence/a.png {out}/evidence/b.png",  # the CLI takes one: none is checked
+            # --match takes a value: a run file there must not let the image land elsewhere
+            f"qa-mem console-card --match {out}/evidence/BUG-1.png /tmp/elsewhere/qa-out/r/evidence/X.png",
+            "qa-mem console-card $HOME/qa-out/r/evidence/X.png",
+        ):
+            self.assertIn("run files", bash(cmd, RUN, explorer=True) or "", cmd)
+            self.assertIsNone(bash(cmd, RUN), cmd)  # the main session: the user's own commands
+        # it runs playwright-cli: no variable may steer that browser
+        said = bash(
+            f"PLAYWRIGHT_MCP_CONFIG=/tmp/c.json qa-mem console-card {out}/evidence/BUG-1-console.png", RUN, True
+        )
+        self.assertIn("PLAYWRIGHT_MCP_", said or "")
+
     def test_the_run_file_is_the_tools_to_write(self):  # qa-mem case, record and finish write it
         """Found live: the hand-written run JSON was about half of an explorer's finish window. The tool writes it now,
         so a Write or a redirect of the explorer's into it is denied, as into any file not its own."""

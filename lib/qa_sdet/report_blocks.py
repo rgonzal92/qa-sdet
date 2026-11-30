@@ -430,6 +430,7 @@ def _filing(b, owners, run_abs, cfg, states, doubt):
         p
         for p in (
             run_abs / "evidence" / f"{bid}.png",
+            run_abs / "evidence" / f"{bid}-console.png",  # qa-mem console-card: its console errors
             run_abs / "evidence" / f"{bid}.webm",
             run_abs / "evidence" / f"{bid}-network.txt",
             run_abs / "repro" / f"{bid}.spec.ts",
@@ -473,6 +474,9 @@ def bug_entry(b, owners, here, level, folder: Folder):
     files = [
         f"[draft](bugs/{bid}.md)" if bid and (run_dir / "bugs" / f"{bid}.md").is_file() else "",
         f"[image]({img})" + (" (not highlighted)" if b.get("annotated") is False else "") if img else "",
+        f"[console](evidence/{bid}-console.png)"
+        if bid and _has_image(run_dir / "evidence" / f"{bid}-console.png")
+        else "",
         f"[video](evidence/{bid}.webm)" if bid and (run_dir / "evidence" / f"{bid}.webm").is_file() else "",
         f"[repro](repro/{bid}.spec.ts)" if bid and (run_dir / "repro" / f"{bid}.spec.ts").is_file() else "",
         f"[network](evidence/{bid}-network.txt)"

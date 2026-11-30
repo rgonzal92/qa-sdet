@@ -474,28 +474,50 @@ def _probes(data, slug):
     return [[m, _sent_url(url), status] for m, url, status in probes], probe_failed
 
 
-CONSOLE_SOURCE = re.compile(r"\s+@\s+\S*$")  # the end of a [LEVEL] message: " @ <source>:<line>"
+CONSOLE_SOURCE = re.compile(r"\s+@\s+(\S*)$")  # the end of a [LEVEL] message: " @ <source>:<line>"
+
+
+def console_errors(text):
+    """[(message, source)] of the errors in a console log as playwright-cli prints it (`console error --all`), in order:
+    a [ERROR] message's first line without its " @ <source>:<line>" end (the source is on the line that ends the
+    message), and a page error (an uncaught exception, no [LEVEL]) with its first stack line as its source ("" when
+    none follows). Never a "Failed to load resource" line (the request log has those), another level, a header, a blank
+    line or a stack line."""
+    out = []
+    more, open_ = False, None  # a [LEVEL] message's text runs over several lines, up to its source (React's warnings)
+    for line in text.splitlines():
+        level = re.match(r"\[(\w+)\]\s*", line)  # a page error (uncaught exception) has no [LEVEL]
+        end = CONSOLE_SOURCE.search(line)
+        if more and not level:
+            more = not end
+            if end and open_ is not None:
+                out[open_][1], open_ = end.group(1), None
+            continue
+        more = bool(level) and not end
+        if line[:1].isspace() and line.strip():  # a stack line: the first one after a page error is where it came from
+            if open_ is not None and not out[open_][1]:
+                out[open_][1] = line.strip()
+            open_ = None
+            continue
+        open_ = None
+        if not line.strip() or line.startswith(("###", "Total messages:", "Returning ")):
+            continue  # blank, headers
+        msg = CONSOLE_SOURCE.sub("", line[level.end() :] if level else line).strip()
+        if msg and not msg.startswith("Failed to load resource:") and (not level or level.group(1).upper() == "ERROR"):
+            out.append([msg, end.group(1) if end else ""])
+            open_ = len(out) - 1 if (more or not level) else None
+    return [(msg, source) for msg, source in out]
 
 
 def _console_errors(data, slug, probe_failed, found):
     """Counts the console errors of the run in `found`; one that names a failed probe's URL is the explorer's own."""
-    more = False  # a [LEVEL] message's text runs over several lines, up to its " @ <source>:<line>" (React's warnings)
-    for line in scrub.redact(results.read_text(data / f"console-{slug}.log")).splitlines():
-        level = re.match(r"\[(\w+)\]\s*", line)  # a page error (uncaught exception) has no [LEVEL]
-        if more and not level:
-            more = not CONSOLE_SOURCE.search(line)
-            continue
-        more = bool(level) and not CONSOLE_SOURCE.search(line)
-        if not line.strip() or line[:1].isspace() or line.startswith(("###", "Total messages:", "Returning ")):
-            continue  # blank, stack lines, headers
-        msg = CONSOLE_SOURCE.sub("", line[level.end() :] if level else line).strip()
+    for msg, _ in console_errors(scrub.redact(results.read_text(data / f"console-{slug}.log"))):
         if any(url in unquote(msg) for url in probe_failed):  # a probe the browser refused (CORS): its own error
             continue
-        if msg and not msg.startswith("Failed to load resource:") and (not level or level.group(1).upper() == "ERROR"):
-            leaks = "".join(
-                f" [leak: {label}]" for label, rx in LEAKS if rx.search(msg)
-            )  # the server's own words in the page
-            found.setdefault(f"console: {msg}{leaks}", [msg[:60], 0, None])[1] += 1
+        leaks = "".join(
+            f" [leak: {label}]" for label, rx in LEAKS if rx.search(msg)
+        )  # the server's own words in the page
+        found.setdefault(f"console: {msg}{leaks}", [msg[:60], 0, None])[1] += 1
 
 
 def triage_signals(run_dir, slug, run, hosts=None):

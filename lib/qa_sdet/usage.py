@@ -101,6 +101,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "evidence": "<png> (--selector <css> | --ref <ref>) --label <text>",
     "prune": "<project> [<run dir>]",
     "annotate": "<png> [--box x,y,w,h ...] --label <text>",
+    "console-card": "<png> [--match <text>]",
     "report": "<run dir>",
     "audit-bugs": "<run dir>",
     "dup-check": "<run dir> <BUG-n>   (acli search JSON on stdin)",
