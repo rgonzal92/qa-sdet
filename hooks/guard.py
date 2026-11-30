@@ -60,6 +60,22 @@ def check_jira_mcp(tool):
         return f"{name} writes to Jira/Confluence; Jira writes are yours: the bug draft ends with the command to run"
 
 
+def braces(glob, limit=64):
+    """Each name a {a,b} list in a Grep or Glob filter stands for, innermost list first (ripgrep searches every one,
+    a dotted or ignored file too). None past `limit` names: too many to check."""
+    out, todo = [], [glob] if glob else []
+    while todo:
+        if len(out) + len(todo) > limit:
+            return None
+        g = todo.pop()
+        m = re.search(r"\{([^{}]*,[^{}]*)\}", g)
+        if not m:
+            out.append(g)
+            continue
+        todo += [g[: m.start()] + alt + g[m.end() :] for alt in m.group(1).split(",")]
+    return out
+
+
 def check_mapper(tool, tin, cwd):
     """R7: reading tools on source (no secret files), and Write only to its code map."""
     dirs = {
@@ -82,9 +98,10 @@ def check_mapper(tool, tin, cwd):
             if tool == "Grep"
             else ""
         )
-        if any(
+        names = braces(extra)
+        if names is None or any(
             guard_paths.is_secret_path(guard_paths.real(p or ".", cwd))
-            or (extra and guard_paths.is_secret_path(guard_paths.real(os.path.join(p or ".", extra), cwd)))
+            or any(guard_paths.is_secret_path(guard_paths.real(os.path.join(p or ".", e), cwd)) for e in names)
             for p in guard_paths.tool_paths(tin)
         ):
             return "the qa-mapper reads source only; secret files (.env, keys, credentials, qa-sdet data, config) stay closed: write [secret]"

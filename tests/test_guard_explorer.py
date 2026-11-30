@@ -618,6 +618,25 @@ class R7Mapper(Case):
         for at in ("QA-MAPPER ", " qa-mapper", "qa-sdet:QA-Mapper"):
             self.assertIsNotNone(tool("Bash", at, cwd, command="ls"), at)
 
+    def test_a_brace_filter_naming_a_secret_file_is_refused(self):
+        # ripgrep's -g matches a {a,b} list and searches the file even when .gitignore or a dot hides it
+        m = lambda name, **tin: tool(name, MAPPER, project(), **tin)
+        for name, tin in [
+            ("Grep", {"pattern": "x", "glob": "*.{pem,key}"}),
+            ("Grep", {"pattern": "x", "glob": "**/{.env,.env.local}"}),
+            ("Grep", {"pattern": "x", "glob": "{src,lib}/.env"}),
+            ("Grep", {"pattern": "x", "glob": "**/*.{ts,{pem,js}}"}),
+            ("Glob", {"pattern": "**/.{env,npmrc}"}),
+            ("Grep", {"pattern": "x", "glob": "{" + ",".join(f"a{i}" for i in range(70)) + ",.env}"}),  # too many
+        ]:
+            self.assertIsNotNone(m(name, **tin), (name, tin))
+        for name, tin in [
+            ("Grep", {"pattern": "x", "glob": "**/*.{ts,tsx}"}),
+            ("Grep", {"pattern": "x", "glob": "{src,lib}/**/*.{js,jsx}"}),
+            ("Glob", {"pattern": "src/**/*.{vue,svelte}"}),
+        ]:
+            self.assertIsNone(m(name, **tin), (name, tin))
+
     def test_secret_names_match_codemap_scan(self):
         self.assertEqual(gp.SECRET_FILE_RE.pattern, scan.SECRET_FILE_RE.pattern)
 
