@@ -352,6 +352,23 @@ class R4Explorer(Case):
             self.assertIsNone(bash(cmd, RUN), cmd)  # the skill's main session runs setup and teardown
         self.assertIsNone(bash("cat qa-out/.active", RUN, explorer=True))  # reading it is fine
 
+    def test_a_folder_copied_over_the_marker_or_into_the_config_folder(self):  # found in audit: only its name was read
+        for cmd, why in (
+            ("rsync -a qa-out/r/scratch/ qa-out/", "coordinator"),  # the scratch folder's .active lands in qa-out
+            ("cp -r qa-out/r/scratch/. qa-out/", "coordinator"),
+            ("cp -rT qa-out/r/scratch qa-out", "coordinator"),
+            ("cp -r qa-out/r/scratch .playwright", "allowedHosts"),  # no .playwright yet: the copy becomes it
+            ("mv qa-out/r/scratch .playwright", "allowedHosts"),
+        ):
+            self.assertIn(why, bash(cmd, RUN, explorer=True) or "", cmd)
+        for cmd in (  # a copy into another folder, or a folder's copy below qa-out
+            "cp -r qa-out/r/scratch qa-out/r/evidence",
+            "rsync -a qa-out/r/scratch/ qa-out/r/evidence/",
+            "cp -r qa-out/r/scratch qa-out/",
+        ):
+            self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
+        self.assertIsNone(bash(f"cp -r /tmp/x {D.parent}/", PROJ))  # a new folder beside the data folder
+
     def test_the_marker_files_by_glob(self):  # found in review: a glob passed
         (RUN / "qa-out/.active.progress").touch()
         try:

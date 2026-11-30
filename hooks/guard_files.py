@@ -331,6 +331,15 @@ def changes(name, rest, outs, cwds, root):
     tdir = _target_dirs(rest)
     cpos = pos_args(rest, _COPY_VAL_OPTS) if name in WRITERS | {"mv"} else pos
     srcs, dests = (cpos, tdir) if tdir else (cpos[:-1], cpos[-1:])
+    spill = (  # the copy lands in the folder itself: `cp -r a/. d`, `cp -rT a d`, `rsync -a a/ d`
+        any(re.fullmatch(r"-[a-zA-Z]*T", o) or _long_is(o, "--no-target-directory", 6) for o in opts if name != "rsync")
+        or any(re.search(r"(^|/)\.?$", s.rstrip("/") or "/") or (name == "rsync" and s.endswith("/")) for s in srcs)
+    )
+    dests += [  # ... or becomes it, when it isn't there yet (`cp -r a .playwright`)
+        os.path.join(t, os.path.basename(root))
+        for t in dests
+        if name in WRITERS | {"mv"} and (spill or not any(os.path.lexists(guard_paths.real(t, c)) for c in cwds))
+    ]
     dests += [os.path.join(t, os.path.basename(s.rstrip("/"))) for t in dests for s in srcs]  # `mv x <folder>/`
     moves = name == "mv" or (name == "rsync" and any(a.startswith("--remove-source") for a in rest))
     mirror = name == "rsync" and any(a.startswith("--delete") for a in rest)  # deletes what the source lacks
