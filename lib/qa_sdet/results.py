@@ -654,7 +654,8 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
     earlier result (even one the explorer copied), stamped with the `build` and `ran` it came from. Except a PASS of an
     attempt that ended BLOCKED, which is not trusted: a case given again and not run has what the new file says of it
     (NOT_RUN), or no result. And a PASS from another known build than the new file's gives way to its BLOCKED, or to
-    the NOT_RUN of a case given again (one held back is not re-run here). An earlier bug the new file doesn't list (by
+    the NOT_RUN of a case given again (one held back is not re-run here). A FAIL the new file reports for a case not
+    given replaces any earlier result but a FAIL: a failure seen is never lost. An earlier bug the new file doesn't list (by
     BUG-n, else hash) stays when a case names it (one not given and run again, by its earlier entry), or when no case
     ever named it and the build is the same (a continuation): a bug whose cases ran again and no longer name it is not
     carried. Questions and `changes` are joined by text, and each earlier change keeps in
@@ -712,8 +713,16 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
                 and not (cid in news and ran_again(cid))
                 and core.case_status(c.get("status")) == "PASS"
             }
+            # a FAIL reported on a case not given replaces any earlier result but a FAIL (found in audit: the earlier
+            # PASS stood, a false PASS); an earlier FAIL stays, with the build it ran on
+            failed = lambda cid: (
+                core.case_status(news[cid].get("status")) == "FAIL"
+                and core.case_status(olds[cid].get("status")) != "FAIL"
+            )
             cases = [
-                news[cid] if cid in news and (ran_again(cid) or cid in redo or outran(cid)) else {**stamp, **c}
+                news[cid]
+                if cid in news and (ran_again(cid) or cid in redo or outran(cid) or failed(cid))
+                else {**stamp, **c}
                 for cid, c in olds.items()
                 if cid in news or cid not in redo
             ]

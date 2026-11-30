@@ -763,6 +763,23 @@ class CarryPrior(Rendering):
             run = self.merged(self.earlier(["TC-1"], cases=earlier), build=build, cases=again)
             self.assertEqual(read(run), [("TC-1", "PASS", "1.42"), ("TC-2", "PASS", "1.40"), ("TC-3", "PASS", "1.42")])
 
+    def test_a_failure_the_explorer_reports_on_a_case_held_back_is_no_pass(self):  # found in audit: a false PASS
+        """A --retest of TC-1 holds TC-2 back; the explorer reports TC-2 failed (on a known Jira bug, so no `bugs` entry
+        is left to fail the ticket): the earlier PASS must not stand for it. An earlier FAIL it copied stays as it was."""
+        jira = {"status": "FAIL", "bug": "PROJ-9"}
+        passed = [{"id": "TC-2", "status": "PASS", "actual": "Error shown"}, {"id": "TC-3", "status": "PASS"}]
+        f = self.earlier(["TC-1"], cases=[{"id": "TC-1", "actual": "Saved 131", **jira}, *passed])
+        retested = {"id": "TC-1", "status": "PASS", "actual": "131 rejected"}
+        run = self.merged(f, cases=[retested, {"id": "TC-2", "actual": "No error for 131", **jira}])
+        read = lambda run: [(c["id"], c["status"], c.get("build")) for c in run["cases"]]
+        self.assertEqual(read(run), [("TC-1", "PASS", None), ("TC-2", "FAIL", None), ("TC-3", "PASS", "1.42")])
+        self.assertEqual(report.render_report(f.parent.parent).split("\n\n")[2], "TC-2 failed (AC-2)")
+        failed = {"id": "TC-3", "status": "FAIL", "actual": "Saved -1", "bug": "BUG-1"}
+        f = self.earlier(["TC-1"], cases=[{"id": "TC-1", **jira}, passed[0], failed], bugs=[self.BUG(1)])
+        run = self.merged(f, cases=[retested, failed])  # the explorer copied the earlier FAIL: it keeps its build
+        self.assertEqual(read(run), [("TC-1", "PASS", None), ("TC-2", "PASS", "1.42"), ("TC-3", "FAIL", "1.42")])
+        self.assertEqual([b["title"] for b in run["bugs"]], ["bug 1"])
+
     def test_no_new_run_file_leaves_the_earlier_one_as_it_is(self):  # the explorer crashed before writing
         f = self.earlier(["TC-2"], cases=[{"id": "TC-1", "status": "PASS", "actual": "Saved"}])
         before, when = f.read_bytes(), f.stat().st_mtime_ns
