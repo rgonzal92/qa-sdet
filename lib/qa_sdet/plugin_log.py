@@ -16,6 +16,7 @@ import re
 import stat
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 from . import core, scrub
@@ -116,29 +117,36 @@ def _scrub_fields(obj, long_keys=("text",)):
     return obj
 
 
-def _trim_log(log_path, cap=MAX_EVENTS):
-    """Keep only the newest `cap` lines atomically, never following links or FIFOs."""
+def _rewrite_log(log_path, keep_fn):
+    """Replace the log with keep_fn(its lines) atomically, never following links or FIFOs; keep_fn returns None to
+    leave it alone. Returns how many lines went. Raises OSError."""
+    # not a vulnerability (S2083): the project's own qa-out (CLAUDE_PROJECT_DIR or the cwd), not agent data
+    fd = os.open(log_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # NOSONAR
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            return 0
+        # "\n" alone ends an event: splitlines() also cuts at U+2028, U+2029 and U+0085, which JSON keeps raw
+        lines = [x + "\n" for x in fh.read(READ_CAP).decode("utf-8", "replace").split("\n") if x]
+    keep = keep_fn(lines)
+    if keep is None:
+        return 0
+    tfd, tmp = tempfile.mkstemp(dir=log_path.parent, prefix=".plugin-log.", suffix=".tmp")
     try:
+        with os.fdopen(tfd, "w", encoding="utf-8", errors="replace") as fh:
+            fh.writelines(keep)
+        os.chmod(tmp, 0o600)
         # not a vulnerability (S2083): the project's own qa-out (CLAUDE_PROJECT_DIR or the cwd), not agent data
-        fd = os.open(log_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # NOSONAR
-        with os.fdopen(fd, "rb") as fh:
-            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                return
-            # "\n" alone ends an event: splitlines() also cuts at U+2028, U+2029 and U+0085, which JSON keeps raw
-            lines = [x + "\n" for x in fh.read(READ_CAP).decode("utf-8", "replace").split("\n") if x]
-        if len(lines) <= cap:
-            return
-        keep = lines[-cap:]
-        tfd, tmp = tempfile.mkstemp(dir=log_path.parent, prefix=".plugin-log.", suffix=".tmp")
-        try:
-            with os.fdopen(tfd, "w", encoding="utf-8", errors="replace") as fh:
-                fh.writelines(keep)
-            os.chmod(tmp, 0o600)
-            # not a vulnerability (S2083): the project's own qa-out (CLAUDE_PROJECT_DIR or the cwd), not agent data
-            os.replace(tmp, log_path)  # NOSONAR
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        os.replace(tmp, log_path)  # NOSONAR
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return len(lines) - len(keep)
+
+
+def _trim_log(log_path, cap=MAX_EVENTS):
+    """Keep only the newest `cap` lines."""
+    try:
+        _rewrite_log(log_path, lambda lines: lines[-cap:] if len(lines) > cap else None)
     except OSError:
         pass
 
@@ -313,6 +321,10 @@ def add_note(project: Path, text: str, kind: str = "nuisance", severity: str | N
 
 
 # ---------- Reading, cursor, show & clear ----------
+def _line_hash(line):
+    return hashlib.sha1(line.encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:12]
+
+
 def read_events(qa_out):
     """Return ([(line_hash, dict), ...], bad_lines) from <qa_out>/plugin-log.jsonl."""
     log = Path(qa_out) / LOG_NAME
@@ -331,8 +343,7 @@ def read_events(qa_out):
         try:
             doc = json.loads(line)
             if isinstance(doc, dict) and doc.get("type"):
-                h = hashlib.sha1(line.encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:12]
-                items.append((h, doc))
+                items.append((_line_hash(line), doc))
             else:
                 bad += 1
         except ValueError:
@@ -400,3 +411,24 @@ def clear_log(project: Path) -> str:
                 p.unlink(missing_ok=True)
                 removed.append(name)
     return f"cleared {', '.join(removed)}" if removed else "nothing to clear"
+
+
+def drop_lines(qa_out: Path, hashes: list[str]) -> int:
+    """Remove the reported lines (by read_events' hash, once per time reported) and the cursor; lines logged since the
+    report stay, all of them unreported. Returns how many went."""
+    left = Counter(hashes)
+
+    def keep(lines):
+        out = []
+        for ln in lines:
+            h = _line_hash(ln[:-1])
+            if left[h] > 0:
+                left[h] -= 1
+            else:
+                out.append(ln)
+        return out
+
+    with _locked(qa_out):  # a hook's append in between would be lost
+        gone = _rewrite_log(Path(qa_out) / LOG_NAME, keep)
+        (Path(qa_out) / CURSOR_NAME).unlink(missing_ok=True)
+    return gone

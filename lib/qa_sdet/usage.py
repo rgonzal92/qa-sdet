@@ -115,7 +115,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "inbox": "<project>",
     "setup-permissions": "[--settings PATH] [--apply]",
     "plugin-log": "note [--kind bug|nuisance|idea] [--severity low|med|high] [--project DIR] <text> | "
-    "export [--all] [--since <ISO|Nd>] [--preview] [--stdout] [--project DIR] | "
+    "export [--all] [--since <ISO|Nd>] [--preview] [--stdout] [--clear] [--project DIR] | "
     "show [--limit N] [--type TYPE] [--project DIR] | clear [--project DIR]",
 }
 USAGE = "usage: qa-mem <command> [args]; commands:\n" + "\n".join(

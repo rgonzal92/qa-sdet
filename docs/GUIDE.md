@@ -208,12 +208,14 @@ Log a bug, annoyance or idea about qa-sdet itself, see recent plugin events, or 
 | `note "<text>"` | Log a note (`--kind bug\|nuisance\|idea`, `--severity low\|med\|high`) |
 | `show` | Show recent plugin events (`--limit N`, `--type denial`) |
 | `export` | Write an anonymized digest you can share (`--since 7d`, `--all`, `--preview`) |
+| `report` | Write the digest, then drop what it reported from the log (`export --clear`): paste it into the qa-sdet session |
 | `clear` | Empty the plugin log |
 
 ```
 /qa-sdet:qa-feedback note --kind nuisance "too many prompts on login"
 /qa-sdet:qa-feedback show --type denial
 /qa-sdet:qa-feedback export
+/qa-sdet:qa-feedback report
 ```
 
 ---
@@ -522,7 +524,7 @@ These are the building blocks the skills and explorer agents use during a run.
 **`qa-mem plugin-log ...`** — The same as `/qa-sdet:qa-feedback`:
 - `note [--kind bug|nuisance|idea] [--severity low|med|high] <text>` — log a note
 - `show [--limit N] [--type TYPE]` — recent events
-- `export [--all] [--since <ISO|Nd>] [--preview] [--stdout]` — anonymized digest
+- `export [--all] [--since <ISO|Nd>] [--preview] [--stdout] [--clear]` — anonymized digest; `--clear` then drops the events it reported from the log
 - `clear` — empty the log
 ```
 qa-mem plugin-log show --limit 20

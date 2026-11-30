@@ -396,11 +396,13 @@ def cmd_plugin_log(args: list[str]) -> int | None:
         ctx = f" ({rec['run']})" if rec.get("run") else ""
         print(f"logged [{tag}]{ctx} to {proj / 'qa-out' / plugin_log.LOG_NAME}")
     elif sub == "export":
-        o = usage.opts(rest, flags=("--all", "--preview", "--stdout"), valued=("--since", "--project"))
+        o = usage.opts(rest, flags=("--all", "--preview", "--stdout", "--clear"), valued=("--since", "--project"))
         if o["_"]:
             raise core.BadOption("plugin-log export takes no positional arguments")
         if o.get("--all") and "--since" in o:
             raise core.BadOption("give either --all or --since, not both")
+        if o.get("--clear") and o.get("--preview"):
+            raise core.BadOption("--clear drops what an export reported, and --preview reports nothing")
         proj = plugin_log.resolve_project(o.get("--project"))
         res = digest.export_digest(
             proj,
@@ -408,6 +410,7 @@ def cmd_plugin_log(args: list[str]) -> int | None:
             since=o.get("--since"),
             preview=o.get("--preview", False),
             stdout=o.get("--stdout", False),
+            clear=o.get("--clear", False),
         )
         if (o.get("--preview") or o.get("--stdout")) and res["markdown"]:
             print(res["markdown"], end="")

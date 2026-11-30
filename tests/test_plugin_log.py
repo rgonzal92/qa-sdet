@@ -772,6 +772,64 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertFalse((qa_out / pl.CURSOR_NAME).exists())
         self.assertTrue(written.is_file())  # exported digest preserved
 
+    def test_export_clear_drops_only_the_reported_lines(self):
+        from unittest import mock
+
+        pl = self._mod()
+        qa_out = self.proj / "qa-out"
+        qa_out.mkdir()
+        pl.append_event(qa_out, "user_note", {"kind": "bug", "text": "first"}, ts="2026-11-25T10:00:00Z")
+        pl.append_event(qa_out, "user_note", {"kind": "bug", "text": "second"}, ts="2026-11-25T10:00:00Z")
+        render = digest.render_digest
+
+        def late_event(*a, **k):  # a hook logs while the export runs: that line was never reported
+            pl.append_event(qa_out, "user_note", {"kind": "idea", "text": "late"}, ts="2026-11-25T10:00:00Z")
+            return render(*a, **k)
+
+        with mock.patch.object(digest, "render_digest", side_effect=late_event):
+            res = digest.export_digest(self.proj, clear=True, day="2026-11-25")
+        self.assertTrue(res["path"].is_file())
+        self.assertIn("first", res["path"].read_text())
+        self.assertEqual(res["cleared"], 2)
+        self.assertIn("cleared 2 reported event(s) from the log", res["summary"])
+        left = [json.loads(x)["text"] for x in (qa_out / pl.LOG_NAME).read_text().splitlines()]
+        self.assertEqual(left, ["late"])
+        self.assertFalse((qa_out / pl.CURSOR_NAME).exists())
+        self.assertEqual(oct((qa_out / pl.LOG_NAME).stat().st_mode & 0o777), oct(0o600))
+        nxt = digest.export_digest(self.proj, preview=True)  # the late line, same second as the reported ones
+        self.assertEqual(nxt["events"], 1)
+
+    def test_export_clear_with_nothing_new_changes_nothing(self):
+        pl = self._mod()
+        qa_out = self.proj / "qa-out"
+        qa_out.mkdir()
+        self.assertIn("no new plugin-log events", digest.export_digest(self.proj, clear=True)["summary"])
+        self.assertEqual(sorted(p.name for p in qa_out.iterdir()), [])
+        pl.append_event(qa_out, "user_note", {"kind": "bug", "text": "once"})
+        digest.export_digest(self.proj, day="2026-11-25")
+        before = (qa_out / pl.LOG_NAME).read_text()
+        res = digest.export_digest(self.proj, clear=True, day="2026-11-26")
+        self.assertEqual((res["events"], res["path"]), (0, None))
+        self.assertEqual((qa_out / pl.LOG_NAME).read_text(), before)
+        self.assertTrue((qa_out / pl.CURSOR_NAME).exists())
+
+    def test_the_digest_lists_every_group_with_up_to_three_full_samples(self):
+        pl = self._mod()
+        qa_out = self.proj / "qa-out"
+        qa_out.mkdir()
+        for i in range(20):
+            pl.append_event(qa_out, "cli_error", {"cmd": f"stale{i}", "exit_code": 2, "reason": "bad"})
+        details = [f"failure number {n} " + "word " * 60 for n in range(4)]
+        for d in details + details[:1]:  # a repeated sample is shown once
+            pl.append_event(qa_out, "hook_error", {"hook": "posttooluse", "error_type": "KeyError", "detail": d})
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        for i in range(20):
+            self.assertIn(f"`qa-mem stale{i}` exit 2 (×1)", md)
+        line = next(x for x in md.splitlines() if x.startswith("- `posttooluse: KeyError` (×5)"))
+        for d in details[:3]:
+            self.assertEqual(line.count(d.strip()), 1, d[:20])
+        self.assertNotIn(details[3].strip(), line)
+
 
 class PluginLogCli(Base):
     def test_cli_error_logs_what_the_command_printed_not_just_its_exit_code(self):
@@ -863,6 +921,15 @@ class PluginLogCli(Base):
 
             # Bad combinations fail with usage/error exit 2
             self.assertEqual(cli("plugin-log", "export", "--all", "--since", "7d", "--project", str(self.proj))[0], 2)
+            self.assertEqual(cli("plugin-log", "export", "--clear", "--preview", "--project", str(self.proj))[0], 2)
+
+            # export --clear: the report, then a log without what it reported
+            cli("plugin-log", "note", "--project", str(self.proj), "after the clear")
+            code, out, _ = cli("plugin-log", "export", "--clear", "--project", str(self.proj))
+            self.assertEqual(code, 0)
+            self.assertIn("exported 1 event(s)", out)
+            self.assertIn("cleared 1 reported event(s) from the log", out)
+            self.assertEqual((self.proj / "qa-out/plugin-log.jsonl").read_text(), "")
             self.assertEqual(cli("plugin-log", "show", "--limit", "0", "--project", str(self.proj))[0], 2)
 
 

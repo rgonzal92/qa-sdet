@@ -491,12 +491,18 @@ def _next_digest_path(qa_out, day):
     raise core.BadInput(f"too many digest files for {day}")
 
 
+SAMPLES = 3  # distinct examples a group shows
+
+
 def _group_counts(rows, key_fn, sample_fn):
-    counts, samples = Counter(), {}
+    """[(key, count)] most frequent first, and each key's first SAMPLES distinct non-empty samples."""
+    counts, samples = Counter(), defaultdict(list)
     for ev in rows:
         k = key_fn(ev)
         counts[k] += 1
-        samples.setdefault(k, sample_fn(ev))
+        s = sample_fn(ev)
+        if s and s not in samples[k] and len(samples[k]) < SAMPLES:
+            samples[k].append(s)
     return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])), samples
 
 
@@ -520,46 +526,48 @@ def _friction_sections(by_type, anon):
         ranked, samples = _group_counts(
             by_type["hook_error"],
             lambda e: f"{e.get('hook', '?')}: {e.get('error_type', '?')}",
-            lambda e: anon.text(e.get("detail", ""))[:160],
+            lambda e: anon.text(e.get("detail", "")),
         )
         sec = [f"### Hook & Ingest Errors ({len(by_type['hook_error'])})"]
-        for k, cnt in ranked[:15]:
-            sec.append(f"- `{k}` (×{cnt})" + (f" — {samples[k]}" if samples[k] else ""))
+        for k, cnt in ranked:
+            sec.append(f"- `{k}` (×{cnt})" + (f" — {'; '.join(samples[k])}" if samples[k] else ""))
         sections.append("\n".join(sec))
 
     if by_type["denial"]:
         ranked, samples = _group_counts(
             by_type["denial"],
-            lambda e: f"[{e.get('layer', 'guard')}/{e.get('agent', 'main')}] {anon.reason(e.get('reason', ''))[:140]}",
-            lambda e: anon.command(e.get("call", ""))[:160],
+            lambda e: f"[{e.get('layer', 'guard')}/{e.get('agent', 'main')}] {anon.reason(e.get('reason', ''))}",
+            lambda e: anon.command(e.get("call", "")),
         )
         sec = [f"### Guard & Auto-Mode Denials ({len(by_type['denial'])})"]
-        for k, cnt in ranked[:15]:
-            sec.append(f"- {k} (×{cnt})" + (f" — e.g. `{samples[k]}`" if samples[k] else ""))
+        for k, cnt in ranked:
+            sec.append(f"- {k} (×{cnt})" + (" — e.g. " + "; ".join(f"`{x}`" for x in samples[k]) if samples[k] else ""))
         sections.append("\n".join(sec))
 
     if by_type["stop_bounce"]:
         ranked, samples = _group_counts(
             by_type["stop_bounce"],
             lambda e: (
-                f"[{e.get('agent', '?')}] {e.get('kind', 'bounce')}: {anon.text('; '.join(e.get('items') or [])[:140])}"
+                f"[{e.get('agent', '?')}] {e.get('kind', 'bounce')}: {anon.text('; '.join(e.get('items') or []))}"
             ),
             lambda e: anon.name(e.get("run", "")),
         )
         sec = [f"### Stop-Hook Bounces & Parked Files ({len(by_type['stop_bounce'])})"]
-        for k, cnt in ranked[:15]:
-            sec.append(f"- {k} (×{cnt})" + (f" (run `{samples[k]}`)" if samples[k] else ""))
+        for k, cnt in ranked:
+            sec.append(
+                f"- {k} (×{cnt})" + (" (run " + ", ".join(f"`{x}`" for x in samples[k]) + ")" if samples[k] else "")
+            )
         sections.append("\n".join(sec))
 
     if by_type["cli_error"]:
         ranked, samples = _group_counts(
             by_type["cli_error"],
             lambda e: f"`qa-mem {e.get('cmd', '?')}` exit {e.get('exit_code', '?')}",
-            lambda e: anon.excerpt(e.get("reason", ""))[:160],  # what the command printed: a selector, a typed value
+            lambda e: anon.excerpt(e.get("reason", "")),  # what the command printed: a selector, a typed value
         )
         sec = [f"### CLI Errors (`qa-mem`) ({len(by_type['cli_error'])})"]
-        for k, cnt in ranked[:15]:
-            sec.append(f"- {k} (×{cnt})" + (f" — {samples[k]}" if samples[k] else ""))
+        for k, cnt in ranked:
+            sec.append(f"- {k} (×{cnt})" + (f" — {'; '.join(samples[k])}" if samples[k] else ""))
         sections.append("\n".join(sec))
 
     if by_type["nudge"]:
@@ -568,22 +576,22 @@ def _friction_sections(by_type, anon):
             lambda e: (
                 f"[{e.get('agent', '?')}] `{e.get('kind', '?')}`" + (f" ({e['trigger']})" if e.get("trigger") else "")
             ),
-            lambda e: _nudge_detail(e, anon)[:160],
+            lambda e: _nudge_detail(e, anon),
         )
         sec = [f"### Agent Nudges ({len(by_type['nudge'])})"]
-        for k, cnt in ranked[:15]:
-            sec.append(f"- {k} (×{cnt})" + (f" — {samples[k]}" if samples[k] else ""))
+        for k, cnt in ranked:
+            sec.append(f"- {k} (×{cnt})" + (f" — {'; '.join(samples[k])}" if samples[k] else ""))
         sections.append("\n".join(sec))
 
     if by_type["tool_fail"]:
         ranked, samples = _group_counts(
             by_type["tool_fail"],
-            lambda e: f"[{e.get('agent', 'main')}] `{anon.command(e.get('cmd', ''))[:100]}`",
-            lambda e: anon.excerpt(e.get("error", ""))[:160],
+            lambda e: f"[{e.get('agent', 'main')}] `{anon.command(e.get('cmd', ''))}`",
+            lambda e: anon.excerpt(e.get("error", "")),
         )
         sec = [f"### Failed Tool Calls ({len(by_type['tool_fail'])})"]
-        for k, cnt in ranked[:15]:
-            sec.append(f"- {k} (×{cnt})" + (f" — {samples[k]}" if samples[k] else ""))
+        for k, cnt in ranked:
+            sec.append(f"- {k} (×{cnt})" + (f" — {'; '.join(samples[k])}" if samples[k] else ""))
         sections.append("\n".join(sec))
 
     if by_type["notice"]:
@@ -595,8 +603,8 @@ def _friction_sections(by_type, anon):
             ],
         )
         sec = [f"### Notices ({len(by_type['notice'])})"]
-        for k, cnt in ranked[:15]:
-            sec.append(f"- {k} (×{cnt})" + (f" — {samples[k]}" if samples[k] else ""))
+        for k, cnt in ranked:
+            sec.append(f"- {k} (×{cnt})" + (f" — {'; '.join(samples[k])}" if samples[k] else ""))
         sections.append("\n".join(sec))
 
     lines.append("\n\n".join(sections) if sections else "- No friction or failure events in this window.")
@@ -750,9 +758,11 @@ def export_digest(
     since: str | None = None,
     preview: bool = False,
     stdout: bool = False,
+    clear: bool = False,
     day: str | None = None,
 ) -> dict[str, Any]:
-    """Export anonymized Markdown digest. Returns {events, path, markdown, summary}."""
+    """Export anonymized Markdown digest; `clear` then drops the reported lines from the log.
+    Returns {events, path, markdown, summary, cleared}."""
     proj = Path(project).resolve()
     qa_out = proj / "qa-out"
     items, bad = plugin_log.read_events(qa_out)
@@ -769,6 +779,7 @@ def export_digest(
             "path": None,
             "markdown": "",
             "summary": f"no new plugin-log events{(' ' + why) if why else ''}",
+            "cleared": 0,
         }
     events = [d for _, d in selected]
     anon = Anonymizer(proj, core.config())
@@ -778,10 +789,15 @@ def export_digest(
         qa_out.mkdir(exist_ok=True)
         path = _next_digest_path(qa_out, day or datetime.now().strftime("%Y-%m-%d"))  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
         core.write(path, md)
-    if not preview:
+    cleared = 0
+    if clear and not preview:
+        cleared = plugin_log.drop_lines(qa_out, [h for h, _ in selected])  # and the cursor: what is left is new
+    elif not preview:
         last_hash, last_ev = selected[-1]
         plugin_log.write_cursor(qa_out, last_hash, str(last_ev.get("ts") or core.now()))
     counts = Counter(str(e.get("type")) for e in events)
     breakdown = ", ".join(f"{k}={v}" for k, v in counts.most_common())
     summary = f"exported {len(events)} event(s) ({breakdown})" + (f" -> {path}" if path else "")
-    return {"events": len(events), "path": path, "markdown": md, "summary": summary}
+    if clear and not preview:
+        summary += f"; cleared {cleared} reported event(s) from the log"
+    return {"events": len(events), "path": path, "markdown": md, "summary": summary, "cleared": cleared}
