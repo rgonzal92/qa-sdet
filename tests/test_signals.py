@@ -231,6 +231,14 @@ class Signals(Rendering):
         self.assertEqual(key, ("request", "PUT /api/zones/:id 200"))
         self.assertIsNone(memory.signal_key("GET /api/zones ×6 (the same call 6 times: a request loop?)"))
 
+    def test_a_console_error_on_a_uuid_record_keeps_one_baseline_key(self):
+        """One error seen on two records is one row, whether the record's id is a number or a UUID."""
+        key = lambda rid: memory.signal_key(f"console: Zone {rid} failed to load")
+        self.assertEqual(key("12"), key("7"))  # the control
+        self.assertEqual(key("3fa85f64-5717-4562-b3fc-2c963f66afa6"), key("9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"))
+        self.assertEqual(key("a3f9c2e1b4d5e6f7a8b9c0d1e2f3a4b5"), key("b4e0d3f2c5e6f7a8b9c0d1e2f3a4b5c6"))
+        self.assertEqual(key("3fa85f64-5717-4562-b3fc-2c963f66afa6"), ("console", "console: Zone N failed to load"))
+
     def test_body_verdict_reads_error_envelopes_html_and_leaks(self):
         v = signals.body_verdict
         self.assertEqual(v('{"data": {"zones": []}}'), [])

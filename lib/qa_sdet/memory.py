@@ -19,11 +19,14 @@ def pattern_tag(raw):
     return tag or None
 
 
+CONSOLE_ID = re.compile(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{16,}\b|\d+")
+
+
 def signal_key(key):
     """(kind, key) of a triage signal as the baseline keeps it: request ids and console numbers made generic, so one error
     seen on record 7 and record 12 is one row; None for a request loop (a per-visit count)."""
-    if key.startswith("console: "):
-        return "console", "console: " + re.sub(r"\d+", "N", key[len("console: ") :])[:200]
+    if key.startswith("console: "):  # a UUID or hex id as a whole: its digits alone left a new key on every record
+        return "console", "console: " + re.sub(CONSOLE_ID, "N", key[len("console: ") :])[:200]
     m = re.fullmatch(r"([A-Z]+) (\S+) → (\S+).*", key)
     return (
         ("request", f"{m.group(1)} {core.mask_ids(m.group(2)) or m.group(2)} {m.group(3)}")
