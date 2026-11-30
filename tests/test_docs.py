@@ -20,7 +20,7 @@ from qa_sdet import core, doctor, report, results, runstate, usage
 AGENTS = sorted(ROOT.glob("agents/*.md"))
 SKILLS = sorted(ROOT.glob("skills/*/SKILL.md"))
 DOCS = SKILLS + AGENTS + sorted(ROOT.glob("references/*.md"))
-ALL = DOCS + [ROOT / "README.md"]
+ALL = DOCS + [ROOT / "README.md", ROOT / "docs/GUIDE.md"]
 text = lambda rel: (ROOT / rel).read_text()
 # every playwright-cli verb the docs may name (`playwright-cli --help`, 0.1.24, plus the hidden config-print)
 PW_VERBS = set(
@@ -817,6 +817,14 @@ class Docs(unittest.TestCase):
         self.assertIn("test data", text("agents/qa-explorer.md"))
         for key in ("frontier", "run_patterns"):  # the keys explore-next writes
             self.assertIn(f'"{key}"', text("lib/qa_sdet/runstate.py"))
+
+    def test_the_user_guide_names_every_command(self):
+        guide = text("docs/GUIDE.md")
+        for name in usage.COMMANDS:
+            self.assertRegex(guide, rf"`qa-mem {re.escape(name)}[ `]", name)
+        for skill in SKILLS:
+            self.assertIn(f"/qa-sdet:{skill.parent.name}", guide, skill.parent.name)
+        self.assertIn("(docs/GUIDE.md)", text("README.md"))
 
     def test_no_doc_or_agent_offers_a_run_limit(self):  # every run goes until the agent reaches its verdict
         gone = re.compile(

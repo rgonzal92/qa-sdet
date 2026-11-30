@@ -2,6 +2,8 @@
 
 A Claude Code plugin for SDET work: it reads your Jira tickets, writes a test plan and test cases, runs them in the QA app with `playwright-cli`, hunts bugs around them, and renders one readable report per run with a verdict per ticket. A local SQLite memory of the app updates itself after every run.
 
+New here? Read the [user guide](docs/GUIDE.md): what qa-sdet does, how to use it, and every command in plain words.
+
 ## Install (per machine)
 
 **Needs:** Linux, Claude Code, Python 3.9+ as `python3` (hooks run it), and `playwright-cli` (`npm i -g @playwright/cli`).
