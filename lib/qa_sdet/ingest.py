@@ -525,7 +525,10 @@ def _store_states(con, route, pg, stamp: Stamp):
             "INSERT INTO page_states VALUES(?,?,?,?,?,?,?) ON CONFLICT(page, state_key) DO UPDATE SET "
             "kind=coalesce(excluded.kind, kind), trigger=coalesce(excluded.trigger, trigger), "
             "status=CASE WHEN status='visited' AND build IS excluded.build AND excluded.status!='visited' THEN status "
-            "ELSE excluded.status END, build=excluded.build, ts=excluded.ts",
+            "ELSE excluded.status END, build=excluded.build, ts=max(coalesce(ts, ''), excluded.ts) "
+            # a run older than the stored one (ingested late) only adds a visit on the stored build: no roll back
+            "WHERE excluded.ts >= coalesce(page_states.ts, '') "
+            "OR (excluded.status='visited' AND excluded.build IS page_states.build)",
             (
                 route,
                 key,
@@ -561,7 +564,7 @@ def _store_states(con, route, pg, stamp: Stamp):
         con.execute(
             "INSERT INTO transitions VALUES(?,?,?,?,?,?,?) ON CONFLICT(from_route, to_route, trigger) DO UPDATE SET "
             "sample_path=coalesce(excluded.sample_path, sample_path), kind=coalesce(excluded.kind, kind), "
-            "build=excluded.build, ts=excluded.ts",
+            "build=excluded.build, ts=excluded.ts WHERE excluded.ts >= coalesce(transitions.ts, '')",  # late: no roll back
             (
                 route,
                 to,

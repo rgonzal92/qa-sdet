@@ -98,6 +98,26 @@ class Builds(MemBase):
         ingest.ingest(self.con, run("1.0", locators=[{"name": "Old", "locator": "#old"}]), "2026-11-21T09:00:00Z")
         self.assertNotIn("Old", {r[0] for r in self.con.execute("SELECT name FROM locators")})  # older build: skipped
 
+    def test_a_late_run_of_an_older_build_does_not_roll_back_states_or_transitions(self):  # found in audit
+        tab = lambda s: [{"key": "tab: Scheduled", "kind": "tab", "status": s}]
+        link = lambda p: [{"to": "/incidents/1", "trigger": "row click", "sample_path": p, "kind": "detail-row"}]
+        ingest.ingest(
+            self.con, run("2.0", states=tab("visited"), transitions=link("/incidents/9")), "2026-11-22T10:00:00Z"
+        )
+        for said in ("visited", "unvisited"):
+            ingest.ingest(
+                self.con, run("1.0", states=tab(said), transitions=link("/incidents/1")), "2026-11-21T10:00:00Z"
+            )
+            self.assertEqual(cards.due_states(self.con, "/form", "2.0"), [])
+            self.assertNotIn("tab: Scheduled", cards.card(self.con, "/form"))
+        self.assertEqual(
+            tuple(self.con.execute("SELECT sample_path, build FROM transitions").fetchone()), ("/incidents/9", "2.0")
+        )
+        ingest.ingest(self.con, run("2.0", states=tab("unvisited")), "2026-11-23T10:00:00Z")  # newer, same build
+        ingest.ingest(self.con, run("3.0", states=tab("unvisited")), "2026-11-24T10:00:00Z")  # newer build: due
+        ingest.ingest(self.con, run("3.0", states=tab("visited")), "2026-11-23T12:00:00Z")  # late, its build: visited
+        self.assertEqual(cards.due_states(self.con, "/form", "3.0"), [])
+
     def test_a_plan_does_not_refresh_a_stale_fact(self):
         ingest.ingest(self.con, run("1.0", facts=[{"kind": "rule", "text": "r"}]), "2026-11-20T10:00:00Z")
         ingest.ingest(self.con, run("1.1"), "2026-11-21T10:00:00Z")  # r now stale
