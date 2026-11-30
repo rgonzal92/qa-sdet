@@ -351,6 +351,40 @@ class Dispatch(Base):
         self.assertEqual((ids, out["held"]), (["TC-2", "TC-3"], 1))
         self.assertIn("TC-1 PASS", resume)
 
+    def test_a_route_dispatched_again_reads_its_own_browser_signals(self):
+        """The request numbers, body verdicts, api-probe calls and console of a route's earlier explorer are not this
+        one's. Found by audit: a resumed page's body-check --all read none of the bodies the earlier attempt had judged
+        under the same numbers, so a mutation went uncounted, a 500 the page got was taken for the earlier explorer's
+        probe, and the earlier attempt's calls and console errors were listed as this one's."""
+        from support import done
+
+        from qa_sdet import signals
+
+        self.form_run("INCOMPLETE", TC_1="PASS")
+        data, host = self.run_dir / ".data", "https://qa.example.com"
+        same = (
+            f"1. [GET] {host}/form => [200] OK\n2. [POST] {host}/graphql => [200] OK\n"
+            f"3. [GET] {host}/api/zones/5 => [500] Internal Server Error\n"
+        )
+        (data / "requests-form.log").write_text(same + f"4. [DELETE] {host}/api/zones/9 => [204] No Content\n")
+        (data / "bodies-form.json").write_text(json.dumps({"2": [], "3": [], "4": [], "kinds": {"2": "query"}}))
+        probe = {"method": "GET", "url": f"{host}/api/zones/5", "status": "500"}  # its line 3 was this probe
+        (data / "probes-form.jsonl").write_text(json.dumps(probe) + "\n")
+        (data / "console-form.log").write_text("[ERROR] TypeError: rows is undefined @ app.js:1\n")
+        self.dispatch("/form")  # --resume: the same route again, a new browser that numbers its calls from 1
+        sent = '{"operationName": "SaveNote", "query": "mutation SaveNote { saveNote { ok } }"}'
+
+        def browser(cmd, **kw):
+            if cmd[2:] == ["requests", "--all"]:
+                return done(0, out="### Result\n" + same)  # the page's own calls, in the earlier order
+            return done(0, out=sent if cmd[3] == "request-body" else '{"data": {"saveNote": {"ok": true}}}')
+
+        with mock.patch.object(subprocess, "run", side_effect=browser):
+            self.assertEqual(cli("body-check", str(self.run_dir), "--slug", "form", "--all")[0], 0)
+        t = signals.triage_signals(self.run_dir, "form", {})
+        self.assertEqual(t["writes"], [("POST /graphql#SaveNote", 1)])
+        self.assertEqual([key for key, *_ in t["app"]], ["GET /api/zones/5 → 500"])
+
     def test_a_completed_run_file_gives_only_its_blocked_case(self):
         self.form_run("COMPLETED", TC_1="PASS", TC_2="QUESTION", TC_3="BLOCKED")
         out = self.dispatch("/form")[1]

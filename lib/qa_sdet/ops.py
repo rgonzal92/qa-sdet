@@ -178,6 +178,8 @@ def marker_start(
 
 REFS = Path(__file__).resolve().parents[2] / "references"
 BRIEF_CONFIG = ("qaBaseUrl", "ssoHost", "mapRoute", "browser")  # what the explorer reads from the config
+# one explorer's browser session: its request numbers, body verdicts and api-probe calls name no call of the next one
+BROWSER_FILES = ("requests-{}.log", "console-{}.log", "bodies-{}.json", "probes-{}.jsonl")
 
 
 def _brief_slug(data, route, tag=""):
@@ -558,7 +560,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     all_cases every one; else, on a re-run, those the route's run file doesn't show as PASS, FAIL or QUESTION, or all
     when that file can't be read, ended BLOCKED (its PASS is not trusted) or is from an earlier build than the folder's
     newest run (a new build's re-run stopped before this page). An earlier run file is saved with the ids
-    given as .data/prior-<slug>.json: results.carry_prior merges it into what the explorer writes. open_record: the
+    given as .data/prior-<slug>.json: results.carry_prior merges it into what the explorer writes. The earlier
+    explorer's browser files (BROWSER_FILES) go: a new browser numbers its requests from 1 again. open_record: the
     explorer starts on the list page `route` and tests the detail page it leads to, so its brief, cases, card and slug
     are that detail page's (the list page's own brief and run file stay); without a known detail page the slug is
     `<route>-record`. target_route names that
@@ -589,6 +592,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         cases, tag = [], f"{tag}-locators".lstrip("-")
     slug = _brief_slug(data, page, tag)
     earlier, ran, done = _earlier_run(data, slug, run)
+    for name in BROWSER_FILES:  # a route dispatched again: the earlier explorer's browser is closed
+        (data / name.format(slug)).unlink(missing_ok=True)
     given, held = _given_cases(order.case_ids, order.all_cases, earlier, run, cases, done)
     brief = data / f"brief-{slug}.md"
     used = re.findall(r"^run_id: (\S+)$", _read_text(brief), re.M) + ([_flat(earlier.get("run_id"))] if earlier else [])
