@@ -275,6 +275,22 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertEqual(anon.route("/zones/4521"), f"{route.group(1)}/:id")
         got = anon.excerpt("Error: locator.click: Timeout 5000ms exceeded waiting for 'North Depot' row \"Zone 7\"")
         self.assertEqual(got, "Error: locator.click: Timeout 5000ms exceeded waiting for '<redacted>' row '<redacted>'")
+        # found live in the re-check of the digest: the slug a command was given, and the program of a text tool in a
+        # refused call (the log keeps a call's first 300 characters, so its quote may never close)
+        slug = anon.text("bounce: qa-mem locators-check '<out>' --slug zones-schedule; --slug=zones kept nothing")
+        self.assertNotIn("zones", slug)
+        self.assertRegex(slug, r"--slug w\d+; --slug=w\d+ kept")
+        sed = """sed -i 's/{"target": "Zone number", "n": 1}/x/' qa-out/2026-11-28-a/.data/plan.json"""
+        self.assertIn("sed -i '<redacted>' qa-out/", anon.command(sed))
+        for cmd in (
+            sed,
+            sed[:34],
+            'grep -n -A 2 "Zone number" qa-out/2026-11-28-a/REPORT.md',
+            """jq '.cases[] | select(.title == "Zone number")' qa-out/2026-11-28-a/.data/plan.json""",
+            """qa-mem card /a | awk -F: '/Zone number/ {print $1}'""",
+        ):
+            self.assertNotIn("Zone", anon.command(cmd), cmd)
+        self.assertEqual(anon.command("grep -c FAIL qa-out/plan.json"), "grep -c FAIL qa-out/plan.json")
 
     def test_export_dedup_run_health_cursor_and_non_clobbering_files(self):
         pl = self._mod()

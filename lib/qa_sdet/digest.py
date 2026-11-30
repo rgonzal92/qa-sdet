@@ -101,6 +101,13 @@ _VALUE_FLAG_RE = re.compile(
     r"(?<!\S)(--(?:jql|focus|hypothesis|known-bugs|json|body|data|data-raw|data-binary|label|header|summary|description|text|message)|-m)"
     r"(\s+|=)(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|(?!-)[^\s;&|]+)"
 )
+_SLUG_FLAG_RE = re.compile(r"(?<!\S)(--slug[ =])([A-Za-z0-9_.-]+)")  # a slug holds its page's route words
+# the program of a text tool holds what it looks for (a field's label, a record's name); its quote may never close: the
+# log keeps the first 300 characters of a refused call
+_FILTER_PROG_RE = re.compile(
+    r"(?<![\w/.-])((?:sed|awk|grep|jq|perl)(?:\s+-[\w-]+(?:[ =][\w:,.-]+)?)*?)\s+"
+    r"(?:'(?:[^'\\]|\\.)*(?:'|$)|\"(?:[^\"\\]|\\.)*(?:\"|$))"
+)
 _PW_EVAL_RE = re.compile(
     r"(playwright-cli(?:\s+-s=\S+)?(?:\s+--raw)?\s+eval)\s+(?:'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"|[^;&|\n]+)"
 )
@@ -299,6 +306,7 @@ class Anonymizer:
             out = re.sub(rf"(?i)\b{re.escape(self._app)}\b", "<app>", out)
         out = _HOST_RE.sub(lambda m: self._alias_host(m.group(1)), out)
         out = _LOCATOR_RE.sub(self._locator, out)
+        out = _SLUG_FLAG_RE.sub(lambda m: m.group(1) + self._word(m.group(2)), out)
         out = _PATH_RE.sub(lambda m: m.group(1) + self._path(m.group(2), m.group(1)), out)
         for named in (_BARE_RUN_RE, _RUN_ID_RE):
             out = named.sub(lambda m: f"{m.group(1)}-{self._word(m.group(2))}{m.group(3)}", out)
@@ -313,6 +321,7 @@ class Anonymizer:
         out = _PW_DATA_VERB_RE.sub(r"\1 '<redacted>'", out)
         out = _PW_FIND_RE.sub(r"\1 '<redacted>'", out)
         out = _VALUE_FLAG_RE.sub(r"\1\2'<redacted>'", out)
+        out = _FILTER_PROG_RE.sub(r"\1 '<redacted>'", out)
         return self.text(out)
 
 
