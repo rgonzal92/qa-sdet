@@ -158,8 +158,10 @@ def _check_config_required(line, cfg):
         'e.g. "allowedHosts": ["qa.example.com"]',
     )
     odd = sorted(
-        h for h in core.allowed_hosts(cfg) if not re.fullmatch(r"[a-z0-9._-]+|::1", h)
-    )  # the guard matches host names only
+        h
+        for h in core.allowed_hosts(cfg)
+        if not re.fullmatch(r"[a-z0-9._-]+|::1", h) or h.startswith((".", "-")) or ".." in h
+    )  # the guard matches host names only: a leading dot (no_proxy's form) or an empty label matches none
     if odd:
         line(
             False,

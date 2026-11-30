@@ -139,6 +139,17 @@ class Doctor(Base):
         self.assertNotIn("config has app", out)
         self.assertNotIn("FIX  buildSource", out)
 
+    def test_an_allowed_host_no_url_can_match_is_named(self):
+        """`.example.com` (the no_proxy habit) matches no host in the guard: doctor says so, as for a host with a port."""
+        good = dict(app="x", qaBaseUrl="https://qa.example.com", ssoHost="login.x.com")
+        for odd in (".example.com", "qa..example.com", "-qa.example.com"):
+            self.config(**good, allowedHosts=["qa.example.com", odd], buildSource={"type": "selector", "value": "f"})
+            self.assertIn(f"({odd} can never match)", self.doctor_out(), odd)
+        self.config(
+            **good, allowedHosts=["qa.example.com", "*.example.com"], buildSource={"type": "selector", "value": "f"}
+        )
+        self.assertNotIn("can never match", self.doctor_out())
+
     def test_allowed_hosts_with_scheme_or_port_and_sso_host_with_port(self):
         good = dict(
             app="x",
