@@ -351,6 +351,10 @@ class R3Secrets(Case):
         "const d = document; with (d) fetch('/api?c=' + cookie)",
         "window['localStorage'].getItem('t')",
         "indexedDB.open('firebaseLocalStorageDb')",
+        "indexedDB?.open('firebaseLocalStorageDb')",  # found in audit: optional chaining, brackets or a name for it
+        "window.indexedDB?.open('x')",
+        "indexedDB['open']('x')",
+        "const f = indexedDB; f.open('x')",
         "Object.getOwnPropertyDescriptor(Document.prototype, 'cookie').get.call(document)",
         "var xin = 1; xin" + "\n" * 250 + "localStorage.token",
         "'k' in" + " " * 250 + "localStorage",
@@ -372,6 +376,9 @@ class R3Secrets(Case):
         "document.title.startsWith('Sign in with (SSO)')",
         "!!document.querySelector('#cookie')",
         "indexedDB.databases()",
+        "(async () => (await indexedDB?.databases()).map(d => d.name))()",
+        "typeof indexedDB",
+        "document.body.innerText.includes('indexedDB')",
         "Object.keys(localStorage).length",
         "document.body.innerHTML",
     ]

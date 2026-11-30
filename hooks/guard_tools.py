@@ -86,7 +86,6 @@ SECRET_JS = re.compile(
     r"[dD]ocument\s*(\.\s*cookie|\[\s*['\"`]cookie)|cookieStore|"  # also el.ownerDocument.cookie
     r"\.\s*cookie\b(?![-\w'\"`])|['\"`]cookie['\"`]|[{,]\s*cookie\s*[,}:]|"  # d=document; d.cookie / Reflect.get(document,'cookie') / ({cookie}) =>
     r"(local|session)Storage\s*(\.\s*getItem\b|\[)|\.\.\.\s*(local|session)Storage|"
-    r"\bindexedDB\s*\.\s*open\b|"  # auth libraries (Firebase) keep tokens there; indexedDB.databases() names stay allowed
     r"(JSON\.stringify|Object\.(values|entries|assign|fromEntries))\s*\(\s*(local|session)Storage"
 )
 ACLI_READ, ACLI_AUTH_OK = {"view", "search", "list", "get", "help", "version", "whoami"}, {"login", "status"}
@@ -334,14 +333,21 @@ _TEXT_SEARCH_END_RE = re.compile(
 
 def storage_value_read(js):
     """Any use of localStorage/sessionStorage except key names, .length and writes: returning the Storage
-    object prints every value, and `localStorage.token` reads one."""
-    for m in re.finditer(r"\b(local|session)Storage\b", js):
+    object prints every value, and `localStorage.token` reads one. Of indexedDB, where auth libraries (Firebase) keep
+    tokens, only `databases()` (the names) is no read: `indexedDB?.open`, `indexedDB['open']` or a name for it opens one
+    (found in an audit: only `indexedDB.open` was refused)."""
+    for m in re.finditer(r"\b((local|session)Storage|indexedDB)\b", js):
         # Look back at most 200 chars (pos/endpos keep \b honest at the window edge): a scan of the whole
         # prefix per match made long evals quadratic. More than 200 spaces before the word just counts as a read.
         lo, after = max(0, m.start() - 200), js[m.end() : m.end() + 200]
         if _KEY_READ_RE.search(js, lo, m.start()):
             continue  # key names / existence checks
-        if re.match(r"\s*\.\s*(length|key|clear|setItem|removeItem)\b", after):
+        if re.match(
+            r"\s*\??\.\s*databases\b"
+            if m.group(1) == "indexedDB"
+            else r"\s*\.\s*(length|key|clear|setItem|removeItem)\b",
+            after,
+        ):
             continue
         if (
             _QUOTE_END_RE.search(js, lo, m.start())
