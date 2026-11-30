@@ -229,12 +229,13 @@ def _probe_headers(headers, content_type, body, method):
 def _own_record(text):
     """Is this GET body one record of the run: a JSON object (or the object in its `data`, or that object's JSON:API
     `attributes`) with a text field of its own named qa-sdet-…? An enveloped list or a real record holding a qa-sdet-
-    child is not."""
+    child is not; an object with an id of its own is a record, so its `data` is a child (an event's payload)."""
     try:
         doc = json.loads(text)
     except (ValueError, RecursionError):
         return False
-    doc = doc["data"] if isinstance(doc, dict) and isinstance(doc.get("data"), dict) else doc
+    envelope = isinstance(doc, dict) and isinstance(doc.get("data"), dict) and not {"id", "_id", "uuid"} & doc.keys()
+    doc = doc["data"] if envelope else doc
     if not isinstance(doc, dict):
         return False
     fields = list(doc.values()) + (list(doc["attributes"].values()) if isinstance(doc.get("attributes"), dict) else [])

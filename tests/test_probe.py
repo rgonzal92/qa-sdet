@@ -239,6 +239,10 @@ class ApiProbe(Base):
                     "a parent record",
                     self.page(200, '{"id": 17, "name": "Main St", "segments": [{"name": "qa-sdet-s"}]}', contains=True),
                 ),
+                (  # found in audit: a record of its own with a `data` member (an event, a notification) is no envelope
+                    "a parent record with a data child",
+                    self.page(200, '{"id": 55, "event": "zone.created", "data": {"name": "qa-sdet-z"}}', contains=True),
+                ),
                 ("not JSON", self.page(200, "<p>qa-sdet-a</p>", contains=True)),
             ):
                 code, _, err, mrun = self.probe(*args, seq=[pre])
