@@ -114,6 +114,12 @@ def odd_form(cmd: Command, ctx):
     reason = explorer_runs_code(cmd, ctx)
     if reason is not None:
         return reason
+    if (
+        ctx.explorer
+        and "xargs" in wrappers
+        and name in guard_files.REMOVERS | guard_files.WRITERS | guard_files.INPLACE
+    ):
+        return ODD.format(f"{name} run by xargs (its paths come from stdin, so no rule reads them: the run marker)")
     if not ctx.guarded:
         return None
     pos = guard_tools.pw_args(rest)

@@ -363,6 +363,18 @@ class R4Explorer(Case):
             self.assertIsNone(bash(cmd, RUN), cmd)  # the skill's main session runs setup and teardown
         self.assertIsNone(bash("cat qa-out/.active", RUN, explorer=True))  # reading it is fine
 
+    def test_xargs_gives_a_file_changer_paths_the_guard_never_reads(self):  # found in audit: the marker forged
+        for cmd in (
+            "echo qa-out/.active | xargs -I{} cp qa-out/r/.data/run-x.json {}",
+            "echo qa-out/.active | xargs cp qa-out/r/.data/run-x.json",
+            "ls qa-out/.active | xargs rm",
+            "printf '%s' .active | xargs -I{} mv /tmp/m qa-out/{}",
+        ):
+            self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
+            self.assertIsNone(bash(cmd, RUN), cmd)  # the main session's own cleanup
+        for cmd in ("ls qa-out/r | xargs grep -l x", "echo a | xargs echo", "ls qa-out | xargs -n1 wc -l"):
+            self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
+
     def test_a_folder_copied_over_the_marker_or_into_the_config_folder(self):  # found in audit: only its name was read
         for cmd, why in (
             ("rsync -a qa-out/r/scratch/ qa-out/", "coordinator"),  # the scratch folder's .active lands in qa-out

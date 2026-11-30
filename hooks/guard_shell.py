@@ -25,6 +25,11 @@ WRAPPERS = {
     "stdbuf": {"-i", "-o", "-e"},
     "xargs": {"-I", "-L", "-n", "-P", "-d", "-E", "-s", "-a"},
     "npx": {"-p", "--package", "-c", "--call"},
+    "setsid": set(),  # these run their arguments as a command too: setsid rm -f <db> is rm
+    "ionice": {"-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"},
+    "doas": {"-u", "-C"},
+    "chronic": set(),
+    "unbuffer": set(),
 }  # -> value options
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "source", "."}
 SHELL_KEYWORDS = set("if then elif else do while until ! { } fi done esac coproc".split())

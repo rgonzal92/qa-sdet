@@ -8,7 +8,7 @@ import sys
 import time
 import unittest
 
-from guard_support import ACLI_W, CK, DB, EVIL, GUARD, MAIN, PROF, ROOT, RUN, Case, D, bash, restore_env, use_env
+from guard_support import ACLI_W, CFG, CK, DB, EVIL, GUARD, MAIN, PROF, ROOT, RUN, Case, D, bash, restore_env, use_env
 
 setUpModule, tearDownModule = use_env, restore_env  # this module's tests run in the guard's sandbox
 
@@ -279,6 +279,13 @@ class Matrix(Case):
 
     def test_guarded_paths_in_core_wraps(self):
         self.assertEqual(self.run_matrix(PATH_HARD, CORE_WRAPS, COMMON), [])
+
+    def test_launchers_that_run_their_arguments_as_a_command(self):  # found in audit: setsid rm -f <db> passed
+        launchers = ["setsid ", "setsid -f ", "ionice -c3 ", "ionice -c 3 ", "doas -u root ", "chronic ", "unbuffer "]
+        self.assertEqual(self.run_matrix(PATH_HARD, ["{}"], launchers), [])
+        marker_writes = ["cp /tmp/m.json qa-out/.active", f"cp /tmp/c.json {CFG}"]
+        self.assertEqual(self.run_matrix(marker_writes, ["{}"], launchers, explorer=True), [])
+        self.assertEqual([c for c in (p + "ls -la" for p in launchers) if bash(c, RUN) is not None], [])
 
     def test_neutral_command_in_every_wrap(self):
         self.assertEqual(
