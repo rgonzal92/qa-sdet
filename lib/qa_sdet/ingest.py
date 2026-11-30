@@ -756,6 +756,14 @@ def ingest_pending(root):
     scrub.scrub_tree(root)
     if not _pending(root):  # the common case on every Stop: nothing new, so no DB, no lock
         return 0
+    if not os.environ.get("QA_MEM_DB"):  # the config's app names the DB: unreadable, the runs would be stamped into
+        try:  # default.db and never reach the app's once it is fixed; they wait for the next hook run instead
+            core.config(strict=True)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as e:
+            print(f"qa-mem: run files not saved to memory until {core.CONFIG} is readable: {e}", file=sys.stderr)
+            return 0
     db = core.db_path()
     db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(db.with_suffix(".lock"), "a") as lock:
@@ -971,6 +979,9 @@ def _ingest_files(con, pending):
         except sqlite3.OperationalError as e:  # transient (e.g. DB locked): retry on the next hook run
             print(f"qa-mem: will retry {f}: {e}", file=sys.stderr)
         except Exception as e:  # noqa: BLE001 - bad file: park it until it is rewritten
+            if type(e) is sqlite3.DatabaseError:  # the DB itself (malformed, not a database), not the file: retry
+                print(f"qa-mem: will retry {f}: the memory DB failed: {e}", file=sys.stderr)
+                continue
             core.write(err, f"{digest}\n{core.now()} {type(e).__name__}: {e}\n")
             print(f"qa-mem: skipped {f}: {e}", file=sys.stderr)
             PARKED.append(f"{f}: {type(e).__name__}: {e}")

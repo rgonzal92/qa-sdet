@@ -88,6 +88,21 @@ class IngestPending(MemBase):
         self.assertFalse((out / ".data/run-x.json.error").exists())
         self.assertEqual(ingest.ingest_pending(out.parent), 1)
 
+    def test_a_damaged_memory_db_parks_no_run_file(self):  # found in audit: the run was never ingested once restored
+        out = Path(self.tmp.name) / "qa-out" / "a"
+        out.mkdir(parents=True)
+        runfile(out).write_text(json.dumps(run(facts=[{"kind": "note", "text": "kept after the repair"}])))
+        real = ingest.ingest
+        ingest.ingest = lambda *a: (_ for _ in ()).throw(sqlite3.DatabaseError("database disk image is malformed"))
+        try:
+            self.assertEqual(ingest.ingest_pending(out.parent), 0)
+        finally:
+            ingest.ingest = real
+        self.assertFalse((out / ".data/run-x.json.error").exists())
+        self.assertEqual(ingest.PARKED, [])  # the explorer is not told to fix a file that is fine
+        self.assertEqual(ingest.ingest_pending(out.parent), 1)  # the DB moved aside or restored: the run goes in
+        self.assertIn("kept after the repair", memory.search(self.con, "repair"))
+
     def test_wrongly_typed_fields_are_parked_not_retried(self):
         out = Path(self.tmp.name) / "qa-out"
         for i, bad in enumerate(
@@ -274,6 +289,25 @@ class IngestPending(MemBase):
         self.assertTrue(good.with_name("run-ok.json.ingested").exists())
         self.assertTrue(bad.with_name("run-deep.json.error").exists())
         self.assertEqual(len(ingest.PARKED), 1)
+
+    def test_a_run_waits_while_the_config_is_unreadable_instead_of_landing_in_the_default_db(self):
+        """The memory is <app>.db (README, Memory). A config broken for a moment (a typo while it is edited) made the
+        Stop hook store the run in default.db and stamp it ingested: once the config was fixed, the app's DB never got
+        it. The run waits instead, and the next stop after the fix stores it in the app's DB."""
+        del os.environ["QA_MEM_DB"]  # the DB the config's app names, as on a user's machine
+        out = Path(self.tmp.name) / "qa-out"
+        (out / "a").mkdir(parents=True)
+        runfile(out / "a").write_text(json.dumps(run(facts=[{"kind": "note", "text": "hi"}])))
+        core.CONFIG.parent.mkdir(parents=True, exist_ok=True)
+        core.CONFIG.write_text('{"app": "demo",}')
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(ingest.ingest_pending(out), 0)
+        self.assertIn(str(core.CONFIG), err.getvalue())
+        self.assertFalse((core.DATA_DIR / "default.db").exists())
+        self.assertFalse((out / "a/.data/run-x.json.ingested").exists())
+        self.config(app="demo")
+        self.assertEqual(ingest.ingest_pending(out), 1)
+        self.assertTrue((core.DATA_DIR / "demo.db").exists())
 
     def test_concurrent_ingest_pending_rereads_under_lock(self):
         import fcntl
