@@ -782,25 +782,31 @@ def capture_dirs(project):
 def prune(project, days=7, t=None, run=None):
     """Delete page snapshots older than `days` (regular files only; links are never followed): the .playwright-cli/
     folder of the project, of qa-out/ and of each run folder. With a run folder also that run's temp files:
-    <run>/.data/snapshot*.md and map-*.png, and the snapshots taken since the run began (its oldest file). Evidence,
+    <run>/.data/snapshot*.md and map-*.png, and the snapshots taken since the run began (its newest brief: the dispatch
+    of the explorer it tears down; without one its oldest file). Evidence,
     bug drafts, repro specs, the JSON files and REPORT.md stay. Returns the count."""
     cutoff, n, since = (time.time() if t is None else t) - days * 86400, 0, None
     if run is not None:
-        stamps = []
+        data, scratch = Path(run) / ".data", Path(run) / "scratch"
+        stamps, briefs = [], []
         for d, _, fs in os.walk(run):
             for fn in fs:
                 try:
-                    stamps.append(os.lstat(os.path.join(d, fn)).st_mtime)
+                    st = os.lstat(os.path.join(d, fn))
                 except OSError:
                     continue
-        if stamps:
+                stamps.append(st.st_mtime)
+                if Path(d) == data and fn.startswith("brief-") and fn.endswith(".md") and stat.S_ISREG(st.st_mode):
+                    briefs.append(st.st_mtime)
+        if briefs:  # a ticket's folder is reused, its oldest file is its first run's: this run began at its dispatch
+            since = max(briefs)
+        elif stamps:
             since = min(stamps)
         else:
             try:
                 since = os.lstat(run).st_mtime
             except OSError:
                 since = None
-        data, scratch = Path(run) / ".data", Path(run) / "scratch"
         for f in (
             [*data.glob("snapshot*.md"), *data.glob("map-*.png")] if data.is_dir() and not data.is_symlink() else []
         ) + (list(scratch.iterdir()) if scratch.is_dir() and not scratch.is_symlink() else []):

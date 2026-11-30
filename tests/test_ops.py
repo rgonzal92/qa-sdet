@@ -462,6 +462,27 @@ class Prune(Base):
         self.assertEqual(list((run / "scratch").iterdir()), [])
         self.assertTrue((run / "evidence/BUG-1.png").exists())
 
+    def test_a_ticket_folders_teardown_keeps_the_captures_made_before_this_explorer(self):
+        """A ticket's folder is reused by every re-run, so its oldest file is from the first run: the teardown took
+        every capture made since then (another run's, the user's), not only this explorer's. Its run began with the
+        dispatch that wrote the newest brief."""
+        now = time.time()
+        run = ops.ticket_rundir(self.proj, "PROJ-1")
+        for rel in (".data/plan.json", "evidence/TC-1.png"):  # the ticket's first run, 10 days ago
+            (run / rel).write_text("x")
+            os.utime(run / rel, (now - 10 * 86400,) * 2)
+        (run / ".data/brief-form.md").write_text("route: /form\n")  # this explorer's dispatch
+        os.utime(run / ".data/brief-form.md", (now - 600,) * 2)
+        cli_dir = self.proj / ".playwright-cli"
+        cli_dir.mkdir()
+        earlier = cli_dir / "page-1.yml"  # another run's, 3 days ago
+        earlier.write_text("x")
+        os.utime(earlier, (now - 3 * 86400,) * 2)
+        (cli_dir / "page-2.yml").write_text("x")  # this explorer's
+        self.assertEqual(ops.prune(self.proj, run=run), 1)
+        self.assertEqual([p.name for p in cli_dir.iterdir()], ["page-1.yml"])
+        self.assertTrue((run / "evidence/TC-1.png").exists())
+
     def test_prune_clears_the_captures_a_call_left_inside_qa_out(self):
         """playwright-cli writes .playwright-cli/ under the folder it is called from, so a call made from qa-out/ or a
         run folder leaves raw page captures there (a sign-in page's too) that nothing scrubs."""
