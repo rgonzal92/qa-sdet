@@ -129,6 +129,7 @@ class Plan(TypedDict, total=False):  # <run>/.data/plan.json
     cases: list[PlanCase]
     questions: list[Question | str]
     retest_of: str
+    may_change: list[str]  # what the user approved the run to create, edit or delete in the app; none: nothing
 
 
 class Marker(TypedDict, total=False):  # qa-out/.active, written by ops.marker_start, read by hooks/guard.py

@@ -340,9 +340,35 @@ class Job:
     held: list[str]  # the ids of the cases it leaves alone
 
 
+def may_change(plan: JsonObj) -> tuple[list[str], bool]:
+    """(The plan's `may_change` lines: what the user approved this run to create, edit or delete in the app; whether
+    the field holds anything but such lines.) A line is one plain text; `none` approves nothing, and neither does a
+    number or an object. Found live: an explorer whose case lacked its precondition created a shared record nobody had
+    approved; the plan's test data and the charter said otherwise and bound nothing."""
+    v = plan.get("may_change")
+    items = v if isinstance(v, list) else [] if v is None else [v]
+    lines = [core.short(_flat(x), 300) for x in items if isinstance(x, str)]
+    lines = [x for x in lines if x and not re.fullmatch(r"(?:none|nothing|n/a|-)\.?", x, re.I)]
+    return lines[:20], not isinstance(v, (list, type(None))) or len(lines) != len(items) or len(lines) > 20
+
+
+def _may_change(plan):
+    """The brief's MAY CHANGE block: the approved lines, or that there is none."""
+    lines = may_change(plan)[0]
+    if not lines:
+        return [
+            "",
+            "MAY CHANGE: nothing (the user approved no change to the app's data: a case that needs a record created, "
+            "edited or deleted is BLOCKED, needs_setup)",
+        ]
+    return ["", "MAY CHANGE (the user approved exactly these; any other change to the app's data is not yours):"] + [
+        f"- {x}" for x in lines
+    ]
+
+
 def _brief_head(job: Job):
-    """The brief's first part: the target and flags, how to open a record, the config, the charter, the hypothesis and the
-    project's qa-rules.md."""
+    """The brief's first part: the target and flags, how to open a record, the config, what the run may change, the
+    charter, the hypothesis and the project's qa-rules.md."""
     from . import gaps
 
     out = [
@@ -361,8 +387,8 @@ def _brief_head(job: Job):
     ]
     if job.order.open_record:
         out.append(
-            "open a record: the target is a list page; open one record (one you created, if the test edits it) "
-            "and test its detail page"
+            "open a record: the target is a list page; open one record and test its detail page (an edit there is a "
+            "change like any other: only as MAY CHANGE says)"
         )
         chain = gaps.entry_chain(job.con, job.page) if job.order.target_route else []
         if chain:
@@ -371,6 +397,8 @@ def _brief_head(job: Job):
                 + ", then ".join(core.short(_flat(h["trigger"]), 60) or "a link" for h in chain)
             )
     out += ["", "## Config (read only)"] + [f"{k}: {_flat(job.cfg.get(k))}" for k in BRIEF_CONFIG if job.cfg.get(k)]
+    if job.mode != "locators":  # that run opens and closes states and sends no write (references/locators.md)
+        out += _may_change(job.plan)
     if job.order.focus:
         out += ["", f"FOCUS: {_flat(job.order.focus)}"]
     if job.order.hypothesis and _flat(job.order.hypothesis):
@@ -527,6 +555,11 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         raise core.BadInput(f"dispatch: {target!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     page, tag = _tested_page(con, route, order.target_route, order.open_record)
     mode = order.mode or ("explore" if plan.get("kind") == "explore" else "ticket")
+    if order.api_writes and not may_change(plan)[0]:  # the one write the tool itself can hold back
+        raise core.BadInput(
+            "dispatch: --api-writes needs a `may_change` line in plan.json (references/planning.md): without one this "
+            "run may change nothing in the app"
+        )
     keys = {core.route_key(page), core.route_key(asked)}
     cases = [c for c in _dicts(plan, "cases") if core.route_key(c.get("route")) in keys]
     if mode == "locators":  # no case to run, and a run file of its own: the tool writes it, never a test's

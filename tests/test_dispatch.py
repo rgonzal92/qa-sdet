@@ -149,9 +149,40 @@ class Dispatch(Base):
         out = self.dispatch("/list?a=1")[1]
         self.assertIs(marker()["api_writes"], False)
         self.assertIn("faults: no\napi_writes: no", Path(out["brief"]).read_text())
+        plan = self.run_dir / ".data/plan.json"  # a write through the API is a change the user approved
+        plan.write_text(json.dumps({**json.loads(plan.read_text()), "may_change": ["create zones named qa-sdet-…"]}))
         out = self.dispatch("/list?a=1", "--faults", "--api-writes")[1]
         self.assertIs(marker()["api_writes"], True)
         self.assertIn("faults: yes\napi_writes: yes", Path(out["brief"]).read_text())
+
+    def test_the_brief_says_what_the_run_may_change(self):
+        """Found live: an explorer whose case lacked its precondition created a shared record nobody had approved. A run
+        changes the app's data only as the plan's `may_change` lines say, in any mode; without one the brief says so."""
+        plan = self.run_dir / ".data/plan.json"
+        data = json.loads(plan.read_text())
+        brief = lambda *more: Path(self.dispatch("/list?a=1", *more)[1]["brief"]).read_text()
+        nothing = (
+            "\nMAY CHANGE: nothing (the user approved no change to the app's data: a case that needs a record created, "
+            "edited or deleted is BLOCKED, needs_setup)\n"
+        )
+        self.assertIn(nothing, brief())
+        self.assertIn(nothing, brief("--mode", "explore"))
+        for odd in ([], "", None, {"a": 1}, [None, " ", {}, [], 7], ["none"], ["Nothing."], "n/a"):  # names no change
+            plan.write_text(json.dumps({**data, "may_change": odd}))
+            self.assertIn(nothing, brief(), odd)
+            code, _, err = self.dispatch("/list?a=1", "--api-writes")  # a write through the API is a change too
+            self.assertEqual(code, 2, odd)
+            self.assertIn("--api-writes needs a `may_change` line in plan.json", err)
+        approved = "\nMAY CHANGE (the user approved exactly these; any other change to the app's data is not yours):\n"
+        lines = ["create zones named qa-sdet-…", " group North:\nswitch Mixed on, then off ", 7, "none"]
+        plan.write_text(json.dumps({**data, "may_change": lines}))
+        said = brief("--api-writes")
+        self.assertIn(approved + "- create zones named qa-sdet-…\n- group North: switch Mixed on, then off\n\n", said)
+        self.assertNotIn("MAY CHANGE: nothing", said)
+        self.assertLess(said.index("MAY CHANGE"), said.index("RULES:"))
+        plan.write_text(json.dumps({**data, "may_change": "create zones named qa-sdet-…"}))  # one line, not a list
+        self.assertIn(approved + "- create zones named qa-sdet-…\n", brief())
+        self.assertNotIn("MAY CHANGE", brief("--mode", "locators"))  # that run sends no write: locators.md
 
     def test_a_route_without_its_leading_slash_targets_the_qa_host(self):
         """'form' is '/form': the target stays on qaBaseUrl's host, as the allowedHosts check before it read it."""
@@ -352,6 +383,7 @@ class Dispatch(Base):
         brief = Path(rec["brief"]).read_text()
         self.assertIn("route: /incidents/:id", brief)
         self.assertIn("open a record", brief)
+        self.assertNotIn("one you created", brief)  # creating a record needs a MAY CHANGE line like any change
         self.assertIn("Detail page shows the severity badge", brief)  # the detail page's card
         self.assertIn("route: /incidents\n", Path(lst["brief"]).read_text())
         self.assertEqual(self.dispatch("/incidents", "--open-record")[1]["slug"], "incidents-id")  # --resume: same file
