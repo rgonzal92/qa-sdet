@@ -297,8 +297,9 @@ class Sample(Rendering):
             "Bug: Speed accepts 131 (HIGH), not filed yet\nBug: PROJ-55\n", (d / "jira-comment.txt").read_text()
         )
 
-    def test_the_comment_gives_a_known_bug_no_hash(self):
-        """The hash is memory's name for the bug: a Jira reader has no use for it. REPORT.md keeps it."""
+    def test_the_comment_names_a_known_bug_by_its_hash(self):
+        """Found live: a case said "Known bug 61e2ff0fb387" and the Bug line gave a title only: nothing tied the two,
+        or the line to REPORT.md's `known bug 61e2ff0fb387`."""
         known = {k: v for k, v in RUN_FORM["bugs"][0].items() if k not in ("draft_path", "evidence", "annotated")}
         run = {
             **RUN_FORM,
@@ -308,8 +309,9 @@ class Sample(Rendering):
         d, r = self.folder("PROJ-1", [("form", run)])
         self.assertIn("known bug 61e2ff0fb387", r)
         comment = (d / "jira-comment.txt").read_text()
-        self.assertTrue(comment.endswith("\n\nBug: Speed accepts 131 (HIGH), not filed yet\n"), comment)
-        self.assertNotIn("61e2ff0fb387", comment)
+        self.assertTrue(
+            comment.endswith("\n\nBug: Speed accepts 131 (HIGH), known bug 61e2ff0fb387, not filed yet\n"), comment
+        )
 
     def test_a_question_case_whose_question_is_listed_is_one_thing_to_do(self):
         """Found live: an explorer marked a case QUESTION and wrote its question in `questions`: What to do said twice
