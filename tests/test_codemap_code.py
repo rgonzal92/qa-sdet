@@ -135,6 +135,42 @@ class Code(CodeMapCase):
         )
         self.assertIn("- [rule] A name holds 40 *", screen())  # the pattern seen on 2.0, the fact not restated
 
+    def test_a_tab_routes_card_links_the_endpoints_its_screen_calls(self):
+        """Found in an audit: a tab's card listed its screen's endpoints under FROM CODE, and left out what the card
+        derives from them: the endpoints no run observed, the pages writing or reading the same resource, the rules
+        a sibling writer states otherwise and the bugs recorded on an endpoint the screen calls."""
+        rows = [
+            ("/x/y/:id/:id", "api", "PUT /api/records/:id", "api.put(`/api/records/${id}`)", "src/D.tsx"),
+            ("/x/y/:id/:id", "api", "GET /api/records/:id", "api.get(`/api/records/${id}`)", "src/D.tsx"),
+            ("/x/y/:id/:id", "rule", "name", "max 40", "src/D.tsx"),
+            ("/records/new", "api", "POST /api/records", "api.post('/api/records')", "src/New.tsx"),
+            ("/records/new", "rule", "name", "max 60", "src/New.tsx"),
+            ("/list", "api", "GET /api/records", "api.get('/api/records')", "src/List.tsx"),
+        ]
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [(p, k, lab, v, f"{s}:1", "/repo", "frontend", "t", s) for p, k, lab, v, s in rows],
+            )
+            for route in ("/x/y/:id/history", "/x/y/:id/:id"):  # each saw the screen's read only
+                self.con.execute(
+                    "INSERT INTO observed_endpoints(method,path,status_class,route,build,ts) VALUES(?,?,?,?,?,?)",
+                    ("GET", "/api/records/:id", "2xx", route, "1.0", "2099-01-01T00:00:00Z"),
+                )
+        bug = {"title": "Saving drops the name", "route": "/list", "endpoint": "PUT /api/records/:id", "symptom": "x"}
+        run = {"run_id": "r1", "build": "1.0", "pages": [{"route": "/x/y/42/history"}, {"route": "/x/y/42/77"}]}
+        ingest.ingest(self.con, {**run, "bugs": [bug]})
+        for route in ("/x/y/:id/:id", "/x/y/:id/history"):  # the screen's own card is the control
+            card = cards.card(self.con, route)
+            self.assertIn("UNEXERCISED ENDPOINTS", card, route)
+            self.assertIn("PUT /api/records/:id", card.partition("UNEXERCISED ENDPOINTS")[2], route)
+            self.assertIn("RELATED PAGES (a change here may show there; from the code map): /records/new", card, route)
+            self.assertIn("name: here max 40 vs /records/new max 60", card, route)
+            self.assertIn("Saving drops the name", card.partition("BUGS ON PAGES SHARING")[2], route)
+            # its own screen is no neighbour
+            self.assertNotIn("/x/y/:id/:id (", card.partition("RELATED PAGES")[2], route)
+        self.assertIn("/records/new", memory.impact(self.con, "/x/y/:id/history"))
+
     def test_repos_listing_and_forget(self):
         gone = str(self.dir / "old-clone")
         self.scan(FIX / "frontend")

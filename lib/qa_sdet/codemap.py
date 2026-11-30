@@ -467,6 +467,14 @@ def page_group(con, route, bindings=None):
     return group | ({bound[route][1]} if route in bound else set())
 
 
+def code_group(con, route, bindings=None):
+    """page_group, and for a route with no code-map rows of its own (a tab: screen_of) its screen's too: the routes
+    whose rows are this page's code (codemap_rows), for what the card derives from its calls and component files."""
+    group = page_group(con, route, bindings)
+    screen = screen_of(con, route) if route != "*" else None
+    return group | page_group(con, screen, bindings) if screen else group
+
+
 def _with_aliases(pages, bound):
     """`pages` plus the shell routes of every module page among them: a bug or a run names whichever the user opened."""
     return sorted(set(pages) | {s for s, (_, m) in bound.items() if m in pages})
@@ -492,7 +500,7 @@ def group_calls(con, group):
 def sharing_pages(con, route):
     """Other pages whose frontend calls an endpoint this page calls: a bug in that endpoint may show on both."""
     bound = module_bindings(con)
-    group = page_group(con, route, bound)
+    group = code_group(con, route, bound)
     mine = group_calls(con, group) if route != "*" else set()
     if not mine:
         return []
@@ -589,8 +597,8 @@ def resource_links(con, calls, group=()):
 
 
 def resource_neighbors(con, route):
-    """resource_links of what this page (a shell route with its module page) calls."""
-    group = page_group(con, route)
+    """resource_links of what this page (a shell route with its module page, a tab its screen) calls."""
+    group = code_group(con, route)
     return resource_links(con, group_calls(con, group) if route != "*" else set(), group)
 
 
@@ -598,7 +606,7 @@ def component_neighbors(con, route):
     """Pages whose frontend rows (locators, rules) come from a component file this page's rows come from too, as
     [{route, why: <file>}]; a file on more than COMPONENT_FANOUT pages is app chrome and links nothing."""
     bound = module_bindings(con)
-    group = page_group(con, route, bound)
+    group = code_group(con, route, bound)
     where = "area='frontend' AND kind IN ('locator','rule') AND src!='' AND page!='*'"
     found = {}
     for repo, src in (

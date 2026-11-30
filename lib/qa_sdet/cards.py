@@ -534,11 +534,11 @@ def _field_words(label):
 
 
 def unexercised_apis(con, route, build, bound=None):
-    """['METHOD /path'] the page's code maps (a frontend `api` row, its module and shell routes included) that no run
-    observed on `build` (writes first). Empty for a page with no observed call on this build at all: without a request
-    log nothing is known, which isn't a gap."""
+    """['METHOD /path'] the page's code maps (a frontend `api` row, its module and shell routes included, a tab's
+    screen's) that no run observed on `build` (writes first). Empty for a page with no observed call on this build at
+    all: without a request log nothing is known, which isn't a gap."""
     group = codemap.page_group(con, route, bound)
-    mapped = codemap.group_calls(con, group)
+    mapped = codemap.group_calls(con, codemap.code_group(con, route, bound))  # a tab's are its screen's
     if not mapped or not build:
         return []
     seen = {
@@ -742,7 +742,7 @@ def near_pages(con, route):
 def _shared_bugs(con, route, limit=3):
     """Bugs on other pages that this page may show too: bugs recorded with an endpoint this page calls (any number of
     callers: only bugs of that endpoint match), and for bugs without one the pages sharing a call or a component file."""
-    mine = codemap.group_calls(con, codemap.page_group(con, route)) if route != "*" else set()
+    mine = codemap.group_calls(con, codemap.code_group(con, route)) if route != "*" else set()
     found = {}
     cols = f"{BUG_COLS},endpoint,last_seen"
     if mine:
