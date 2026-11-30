@@ -119,6 +119,15 @@ class R5DataFolder(Case):
         with mock.patch.dict(os.environ, QA_TEST_DIR=str(self.share)):
             self.table(['rm -rf "$QA_TEST_DIR/qa-sdet"'], True)
 
+    def test_a_spaced_redirection_to_both_streams_names_its_file(self):  # found in audit: `>& f` wrote the DB unchecked
+        """bash reads `>& word` and `1>& word` as `&> word` when the word is no fd; the guard read the word as the
+        command's own argument and the redirection as having none."""
+        self.table([f"echo x >& {DB}", f"sqlite3 -readonly {DB} .dump 1>& {DB}", f"true >&  {DB}"], True)
+        self.table(["playwright-cli -s=qa snapshot >& src/s.txt"], True, cwd=RUN, agents=(True,))
+        self.table(["playwright-cli -s=qa snapshot >& qa-out/r/scratch/s.txt"], False, cwd=RUN, agents=(True,))
+        self.table(["playwright-cli -s=qa snapshot 2>& 1", "playwright-cli -s=qa snapshot >& 2"], False, cwd=RUN)
+        self.assertEqual(decision("playwright-cli -s=qa snapshot 2>& 1", agent_type=EX), "allow")
+
     def test_a_video_path_after_a_flag_is_still_the_video(self):
         """playwright-cli 0.1.24 reads `--cursor` as a flag (its booleanOptions): the word after it is video-start's
         filename, the file it writes."""

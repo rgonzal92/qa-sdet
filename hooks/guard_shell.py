@@ -287,8 +287,8 @@ def split_redirects(seg):
         for idx, m in enumerate(ops):
             kind = m.group(0)
             target = tok[m.end() : ops[idx + 1].start() if idx + 1 < len(ops) else len(tok)]
-            if not target and idx + 1 == len(ops) and i < len(seg):
-                target, i = seg[i], i + 1
+            if target in ("", FD_DUP) and idx + 1 == len(ops) and i < len(seg):  # `> f`, and `>& f` as bash reads it
+                target, i = target + seg[i], i + 1
             if kind == "<<":
                 docs += 1
             elif kind == "<<<":
