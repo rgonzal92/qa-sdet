@@ -177,7 +177,7 @@ TC-4 open question; BUG-2 LOW
 
 - Page /list
 
-- [draft](bugs/BUG-2.md) · ⚠ no repro spec repro/BUG-2.spec.ts (+7: qa-mem audit-bugs)
+- [draft](bugs/BUG-2.md) · ⚠ no repro spec repro/BUG-2.spec.ts (+7: qa-mem audit-bugs {run})
 
 - File it:
 

@@ -264,6 +264,28 @@ class JiraDraft(Rendering):
         self.assertIn("AC-1 Saves 0-130: passed on build 1.42, not re-run on 1.43.\n", draft)
         self.assertNotIn("not re-run on 1.42", draft)
 
+    def test_a_fail_kept_from_an_earlier_build_says_its_build(self):
+        """A FAIL the new build's run never reached is the earlier build's: REPORT.md and the comment say so, as for a
+        kept pass, so nobody reads it as seen on the new build."""
+        plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
+        run_form = {**RUN1, "build": "1.43", "cases": [{"id": "TC-1", "status": "PASS", "actual": "Saved"}]}
+        kept = {
+            "id": "TC-2",
+            "status": "FAIL",
+            "actual": "131 saved",
+            "bug": "BUG-1",
+            "build": "1.42",
+            "ran": "2026-11-22",
+        }
+        run_list = {**RUN1, "target": "/list", "build": "1.43", "status": "INCOMPLETE", "cases": [kept]}
+        d, r = self.render_run([("form", run_form), ("list", run_list)], plan=plan)
+        self.assertIn("FAIL on build 1.42, not re-run here", r)
+        draft = (d / "jira-comment.txt").read_text()
+        self.assertIn("FAILED on build 1.42, not re-run on 1.43", draft)
+        now = {**kept, "build": "1.43"}  # control: failed on the build run here
+        d, r = self.render_run([("form", run_form), ("list", {**run_list, "cases": [now]})], plan=plan)
+        self.assertNotIn("not re-run", r + (d / "jira-comment.txt").read_text())
+
     def test_an_ac_kept_from_two_builds_names_both(self):  # REPORT.md said "1.40, 1.41", the comment "1.40" only
         plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][1]], "retest_of": "2026-11-01-PROJ-1"}
         old = {"ticket": "PROJ-1", "ac": "AC-1", "route": "/form"}

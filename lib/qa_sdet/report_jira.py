@@ -56,7 +56,21 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
         later = ", ".join(b for b in i.builds if core.norm_build(b) not in own)
         return f"passed on build {', '.join(ran)}, " + (f"not re-run on {later}" if later else "not re-run here")
 
-    word = lambda c: kept([c]) if c.get("prior") else AC_WORD[c["status"]]
+    def word(c):
+        if c.get("prior"):
+            return kept([c])
+        if c.get("kept"):  # a result the builds run here never reached: said as for a kept pass
+            later = ", ".join(b for b in i.builds if core.norm_build(b) != core.norm_build(c.get("build")))
+            return f"{AC_WORD[c['status']]} on build {flat(c.get('build'))}, not re-run " + (
+                f"on {later}" if later else "here"
+            )
+        return AC_WORD[c["status"]]
+
+    def now_state(cs):
+        """An AC's result from its cases: the worst one's, with its build when every case that ended so is a kept one."""
+        worst = report_blocks.worst_status(cs)
+        of = [c for c in cs if c["status"] == worst]
+        return word(of[0]) if of and all(c.get("kept") for c in of) else AC_WORD[worst]
 
     said = lambda c: flat(c.get("actual")) or flat(c.get("notes"))
 
@@ -74,13 +88,7 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
         aid = results.ac_id(ac)
         covering = [c for c in every if aid and results.ac_key(aid) in results.case_acs(c)]
         now = [c for c in covering if not c.get("prior")]
-        state = (
-            "not covered by a case"
-            if not covering
-            else AC_WORD[report_blocks.worst_status(now)]
-            if now
-            else kept(covering)
-        )
+        state = "not covered by a case" if not covering else now_state(now) if now else kept(covering)
         entry = [" ".join(x for x in (flat(aid), flat(ac.get("text"))) if x) + f": {state}."]
         for c in covering:
             if c["id"] in placed:

@@ -215,6 +215,8 @@ def merged_cases(
             and (ran_on != core.norm_build(run_build.get(cid)) or older_build(ran_on, now))
         ):
             merged.update(build=ran_on, prior=True)
+        elif isinstance(res.get("build"), str) and ran_on != core.norm_build(run_build.get(cid)):
+            merged.update(build=ran_on, kept=True)  # a FAIL or a question the new build's run never reached
         out.append(merged)
     for m in out:
         if m["id"] in repeated:

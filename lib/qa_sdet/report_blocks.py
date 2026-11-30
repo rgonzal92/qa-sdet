@@ -104,7 +104,7 @@ def draft_title(draft_path, fallback):
     return " ".join(str(fallback or "").split())
 
 
-def _repro_badge(bid, b, audit, reviews=None):
+def _repro_badge(bid, b, audit, reviews=None, run_dir=None):
     """'repro ✓' or '⚠ <worst problem> (+n)' for a CONFIRMED or SUSPECTED draft, and the reviewer's word when there is
     one (a note for the user: it never changes a verdict); '' otherwise."""
     if not bid or results.first_word(b.get("classification")) not in ("confirmed", "suspected"):
@@ -113,7 +113,12 @@ def _repro_badge(bid, b, audit, reviews=None):
     badge = (
         "repro ✓"
         if not issues
-        else f"⚠ {issues[0][1]}" + (f" (+{len(issues) - 1}: qa-mem audit-bugs)" if len(issues) > 1 else "")
+        else f"⚠ {issues[0][1]}"
+        + (
+            f" (+{len(issues) - 1}: qa-mem audit-bugs{' ' + shlex.quote(str(run_dir)) if run_dir else ''})"
+            if len(issues) > 1
+            else ""
+        )
     )
     verdict, notes = (reviews or {}).get(bid, (None, ""))
     if verdict == "solid":
@@ -179,7 +184,7 @@ def case_item(c, run_dir, with_status):
     head = " ".join(x for x in (esc(c["id"]), esc(c.get("title"))) if x)
     if with_status:
         word = CASE_RESULT_WORD[c["status"]]
-        if c.get("prior"):
+        if c.get("prior") or c.get("kept"):
             word += f" on build {esc(c.get('build') or core.UNKNOWN)}, not re-run here"
         head += f": {word}" + (f" ({bug_link(c['bug'], run_dir)})" if c.get("bug") else "")
     actual, notes = md.cell(c.get("actual")), md.cell(c.get("notes"))
@@ -401,7 +406,7 @@ def bug_entry(b, owners, here, level, folder: Folder):
         f"[network](evidence/{bid}-network.txt)"
         if bid and (run_dir / "evidence" / f"{bid}-network.txt").is_file()
         else "",
-        md.cell(_repro_badge(bid, b, folder.audit, folder.reviews)),
+        md.cell(_repro_badge(bid, b, folder.audit, folder.reviews, run_dir)),
     ]
     lines = [f"- {x}" for x in (" · ".join(x for x in where if x), " · ".join(x for x in files if x)) if x]
     if jira_of(b, folder.states)[1] is None:
