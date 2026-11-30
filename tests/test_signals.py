@@ -219,6 +219,14 @@ class Signals(Rendering):
         self.assertEqual(keys("POST /graphql#SaveNote: known"), ["POST /graphql → FAILED net::ERR_CONNECTION_RESET"])
         self.assertEqual(keys("POST /graphql fails when offline"), [])
 
+    def test_a_request_the_page_cancelled_is_no_severe_signal(self):
+        """net::ERR_ABORTED is the browser dropping a request on navigation or an AbortController: listed, not severe."""
+        sev = signals.signal_severity
+        self.assertEqual(sev("GET /api/x → FAILED net::ERR_ABORTED"), "other")
+        self.assertEqual(sev("GET /api/x → FAILED net::ERR_ABORTED (×3) [NEW]"), "other")
+        self.assertEqual(sev("GET /api/x → FAILED net::ERR_CONNECTION_RESET"), "severe")
+        self.assertEqual(sev("GET /api/x → FAILED"), "severe")
+
     def test_a_write_to_the_users_own_profile_is_a_write_sent(self):
         """A profile call's body is never read, but a PUT on it changes data: WRITES SENT lists it. A sign-in is none."""
         d = self.triage_dir(

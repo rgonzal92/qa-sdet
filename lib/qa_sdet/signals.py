@@ -194,8 +194,9 @@ def _envelope(v, write):
 
 def signal_severity(key):
     """'severe' (a 5xx, a failed request, a 200 with an error body, a leak signature), 'client' (a 4xx) or 'other'
-    (a request loop, a console error) for a triage key, with or without the [NEW] / (seen in N runs) marks."""
-    if "[leak:" in key or re.search(r"→ (?:5\d\d|FAILED)\b|→ 2\d\d \[", key):
+    (a request loop, a console error, a request the page itself cancelled: net::ERR_ABORTED on a navigation or an
+    AbortController) for a triage key, with or without the [NEW] / (seen in N runs) marks."""
+    if "[leak:" in key or re.search(r"→ (?:5\d\d|FAILED(?! net::ERR_ABORTED\b))\b|→ 2\d\d \[", key):
         return "severe"
     return "client" if re.search(r"→ 4\d\d\b", key) else "other"
 
