@@ -394,6 +394,27 @@ class Crawl(Base):
         _, _, run, _, _ = self.crawl("/zones")  # a page that matched some is read once
         self.assertEqual((self.slept.call_count, "second look" in run["notes"]), (0, False))
 
+    def test_the_second_look_checks_the_page_as_the_first_does(self):
+        """Found in an audit: the second look took a page's answers without the first look's checks. A page that had
+        moved to another host by then had its matches saved as confirmed, and one that had become the sign-in page
+        (an app that loads, then sends an expired session away) ended the crawl COMPLETED."""
+        ids = self.five_more()
+        moved = {
+            "sign-in": page(password=True),
+            "host": page(host="elsewhere.example.net", found=ids),
+            "error": page(status=500, found=ids),
+        }
+        got = {}
+        for name, later_page in moved.items():
+            self.pages[f"{BASE}/alarms"] = page()
+            code, out, run, _, _ = self.crawl(
+                "/alarms", later=lambda _, to=later_page: self.pages.update({f"{BASE}/alarms": to})
+            )
+            got[name] = (code, run["status"], out["locators_confirmed"])
+            if name == "host":
+                self.assertIn("/alarms: landed on elsewhere.example.net, outside allowedHosts", run["notes"])
+        self.assertEqual(got, {"sign-in": (1, "BLOCKED", 0), "host": (0, "COMPLETED", 0), "error": (0, "COMPLETED", 0)})
+
     def test_a_module_whose_frame_came_late_gets_a_second_look(self):
         """Found live: after a load the shell's document said `complete` with no frame, and one frame a second later.
         The shell's own locators matched at once, so the page did not look empty."""

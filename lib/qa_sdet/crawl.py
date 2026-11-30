@@ -517,7 +517,11 @@ def crawl(con, run, routes=()):
                 # that render fine matched none of their locators
                 time.sleep(SECOND_LOOK)
                 again, _ = _check(todo, specs)
-                if again is not None:
+                # the page may have moved meanwhile: an app that loads, then sends an expired session to sign in
+                landed = _land(rec, cfg, hosts, route, again[2]) if again is not None else None
+                if landed and landed[0] == "blocked":
+                    return "BLOCKED", landed[1]
+                if again is not None and not landed:
                     more = _in_frames(todo, specs, again, framed, note)
                     second = bool(more[0] - found)
                     found, invalid, several = found | more[0], invalid | more[1], several | more[3]
