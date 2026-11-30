@@ -142,7 +142,9 @@ def ticket_context(con, text, n=8):
             counts[w] = counts.get(w, 0) + 1
     terms = sorted(counts, key=lambda w: -counts[w])[:12]
     names = {x["route"]: x["name"] or "" for x in con.execute("SELECT route, name FROM pages WHERE route != '*'")}
-    named = {core.norm_route(m) for m in re.findall(r"(?<![\w.])/[\w#!/.-]+", str(text))} & set(names)
+    # a route as the ticket names it: a path, a URL of the app, an SPA hash route; a sentence's full stop is no part
+    said = re.findall(r"https?://[^\s<>()\[\]{}|'\"`]+|(?<![\w.:/])#!?/[\w/.-]*|(?<![\w.:/])/[\w#!/.-]+", str(text))
+    named = {core.norm_route(m.rstrip(".,;:!?")) for m in said} & set(names)
     pairs = cards.fts_query(list(itertools.combinations(terms, 2)), []) if len(terms) > 1 else None
     facts, bug_rows = (_search(con, pairs), _search_bugs(con, pairs)) if pairs else ([], [])  # 2+ of the ticket's words
     score, why = {}, {}

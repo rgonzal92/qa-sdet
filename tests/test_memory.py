@@ -186,6 +186,20 @@ class Retrieval(MemBase):
         self.assertEqual([c["route"] for c in ctx["candidate_routes"]], ["/signals/:id", "/groups"])
         self.assertEqual(ctx["candidate_routes"][1]["why"], "code map")
 
+    def test_a_route_the_ticket_names_by_its_url_or_at_a_sentences_end_is_named(self):
+        """A ticket names its page as the user opens it: a URL of the QA app, a path that ends a sentence, an SPA hash
+        route; each is the page its card resolves (found by audit: none of them counted as named)."""
+        for route in ("/zones/:id", "/reports", "/#/alarms"):
+            ingest.ingest(self.con, {**run("1.0"), "target": route, "pages": [{"route": route}]})
+        named = lambda text: [
+            x["route"] for x in memory.ticket_context(self.con, text)["candidate_routes"] if "named" in x["why"]
+        ]
+        self.assertEqual(named("Speed on /zones/12 rejects -1"), ["/zones/:id"])  # the control
+        self.assertEqual(named("Speed on https://qa.example/zones/12/?tab=2, edit, rejects -1"), ["/zones/:id"])
+        self.assertEqual(named("Export works. Open /reports."), ["/reports"])
+        self.assertEqual(named("Alarms at #/alarms (and https://qa.example/#/alarms)"), ["/#/alarms"])
+        self.assertEqual(named("Totals on qa.example/reports and in the docs at https://docs.example/guide"), [])
+
     def test_rules_outrank_newer_notes_and_a_focus_comes_first(self):
         ingest.ingest(self.con, run(facts=[{"kind": "rule", "text": "date filter uses UTC"}]), "2026-01-01T00:00:00Z")
         ingest.ingest(
