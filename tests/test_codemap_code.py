@@ -92,6 +92,16 @@ class Code(CodeMapCase):
         self.assertNotIn("Settings need", card)  # another tab's own knowledge is not this screen's
         for route in ("/x/y/:id/settings", "/x/y/:id/:id"):  # a page with code rows of its own; the pattern itself
             self.assertNotIn("SAME SCREEN", cards.card(self.con, route), route)
+        # found live: a tab no run had opened yet answered NO CARD, although its screen's pattern held code rows,
+        # 30 locators and 13 facts: only a page with a row of its own got a card
+        unvisited = cards.card(self.con, "/x/y/:id/audit")
+        self.assertIn('PAGE /x/y/:id/audit "" build=None verified=never', unvisited)
+        self.assertIn("known from source code", unvisited)
+        screen, code = unvisited.split("SAME SCREEN, saved under /x/y/:id/:id")[1].split("FROM CODE")
+        self.assertIn(f"- locators: Save={framed('save')}", screen)
+        self.assertIn("Tabs=getByTestId('tabs')", code)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM pages WHERE route='/x/y/:id/audit'").fetchone()[0], 0)
+        self.assertIn("NO CARD for '/z/y/:id/audit'", cards.card(self.con, "/z/y/:id/audit"))  # no screen maps it
         # found in an audit: once a newer build is deployed the pattern's own card says "re-verify" and shows no
         # fresh locator, and the tab's card went on listing the older build's as confirmed
         ingest.ingest(self.con, {"run_id": "r2", "build": "2.0", "pages": [pages[0]]})

@@ -417,6 +417,14 @@ def _card_routes(con, r):
 
 def card(con, q, focus=None, ids=False, tickets=None):
     pg = codemap.find_page(con, q)
+    if (
+        not pg
+        and (q.strip().startswith(("/", "#/", "#!/")) or "://" in q)
+        and codemap.screen_of(con, core.norm_route(q))
+    ):
+        # a tab of a mapped screen that no run opened yet: a page known from code, like its route pattern (found
+        # live: NO CARD, while the pattern held the screen's code rows, locators and facts)
+        pg = {"route": core.norm_route(q), "name": None, "build": None, "last_verified": None}
     if not pg:
         tip = (
             ""
