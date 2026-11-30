@@ -401,12 +401,7 @@ def _store_bugs(con, bug_list, stamp: Stamp):
             "last_run=CASE WHEN last_run=? THEN NULL ELSE last_run END WHERE hash=?",
             (stamp.rid, h),
         )
-        # the sighting that made a FIXED bug REGRESSED is gone (a checkpoint listed it, the final file didn't)
-        con.execute(
-            "UPDATE bugs SET status='FIXED', regressed_count=max(coalesce(regressed_count, 0) - 1, 0), "
-            "regressed_by=NULL WHERE hash=? AND status='REGRESSED' AND regressed_by=?",
-            (h, stamp.rid),
-        )
+        _unregress(con, h, stamp.rid)
         # only this run ever saw it and the user hasn't triaged it: it was never a bug
         page = con.execute("SELECT page FROM bugs WHERE hash=?", (h,)).fetchone()
         gone = con.execute(
@@ -416,6 +411,28 @@ def _store_bugs(con, bug_list, stamp: Stamp):
         ).rowcount
         if gone:
             _bug_dropped(src, h, page[0] if page else None, stamp.rid)
+
+
+def _unregress(con, h, rid):
+    """The sighting by run `rid` that made a FIXED bug REGRESSED is gone (a checkpoint listed it, the final file didn't):
+    another run that saw it since the fix keeps it REGRESSED, else it is FIXED again."""
+    fixed = con.execute(
+        "SELECT fixed_ts FROM bugs WHERE hash=? AND status='REGRESSED' AND regressed_by=?", (h, rid)
+    ).fetchone()
+    if not fixed:
+        return
+    since = con.execute(
+        "SELECT s.run_id FROM sightings s JOIN runs r ON r.id=s.run_id WHERE s.hash=? AND r.ts >= ? ORDER BY r.ts LIMIT 1",
+        (h, fixed[0]),
+    ).fetchone()
+    if since:
+        con.execute("UPDATE bugs SET regressed_by=? WHERE hash=?", (since[0], h))
+    else:
+        con.execute(
+            "UPDATE bugs SET status='FIXED', regressed_count=max(coalesce(regressed_count, 0) - 1, 0), "
+            "regressed_by=NULL WHERE hash=?",
+            (h,),
+        )
 
 
 def _store(con, run, pages, bug_list, stamp: Stamp):

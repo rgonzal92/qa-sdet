@@ -581,6 +581,25 @@ class AuditFollowUps(MemBase):
         ingest.ingest(self.con, {**later, "status": "COMPLETED", "bugs": []}, "2026-01-03T00:05:00Z")
         self.assertEqual(tuple(self.con.execute("SELECT status, regressed_count FROM bugs").fetchone()), ("FIXED", 0))
 
+    def test_a_regression_another_run_saw_since_the_fix_stays_when_the_first_drops_it(self):
+        """Found by audit: two runs saw a fixed bug back; the one that made it REGRESSED dropped it from its final file,
+        and the bug went back to FIXED though the other run's sighting stayed (the same sightings, with only the other
+        run, leave it REGRESSED)."""
+        bug = {"route": "/form", "title": "t", "symptom": "s"}
+        ingest.ingest(self.con, run(bugs=[bug]), "2026-01-01T00:00:00Z")
+        h = core.bug_hash("/form", "s")
+        with mock.patch.object(core, "now", return_value="2026-01-02T00:00:00Z"):
+            cli.run_cmd(self.con, "bug-status", [h, "FIXED"])
+        first = {**run("1.1", bugs=[{**bug, "hash": h}]), "run_id": "r-first"}
+        other = {**run("1.1", bugs=[{**bug, "hash": h}]), "run_id": "r-other", "target": "/list"}
+        ingest.ingest(self.con, first, "2026-01-03T00:00:00Z", src="a")
+        ingest.ingest(self.con, other, "2026-01-03T00:01:00Z", src="b")
+        ingest.ingest(self.con, {**first, "bugs": []}, "2026-01-03T00:05:00Z", src="a")
+        row = self.con.execute("SELECT status, regressed_count, regressed_by FROM bugs").fetchone()
+        self.assertEqual(tuple(row), ("REGRESSED", 1, "r-other"))
+        ingest.ingest(self.con, {**other, "bugs": []}, "2026-01-03T00:06:00Z", src="b")  # no run sees it now
+        self.assertEqual(tuple(self.con.execute("SELECT status, regressed_count FROM bugs").fetchone()), ("FIXED", 0))
+
     def test_a_page_only_the_crawler_mapped_is_still_never_explored(self):  # --discover / qa-init --crawl test nothing
         self.con.execute(
             "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
