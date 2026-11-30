@@ -43,16 +43,16 @@ class Report(Base):
         self.assertIn("- **Scope:** speed field\n- **Risks:**\n  - rounding\n- **Out of scope:**\n  - mobile", r)
         self.assertIn("  Page: /form · priority P1\n\n  1. Open form\n  2. Type 130 \\| save\n\n  Expected: Saved", r)
         self.assertIn(  # the case that failed on it, and its AC
-            "#### BUG-1 Speed accepts 131 (HIGH, CONFIRMED)\n\n- Page /form · found by TC-2 (AC-2)\n\n"
+            "#### BUG-1 Speed accepts 131 (HIGH, CONFIRMED)\n\n- Page /form · found by TC-2 (AC-2)\n"
             "- [draft](bugs/BUG-1.md) · [image](evidence/BUG-1.png) · ⚠",
             r,
         )
         self.assertIn(
-            "#### BUG-2 Header misaligned (LOW, CONFIRMED)\n\n- Page /list\n\n- [draft](bugs/BUG-2.md) · ⚠ no repro spec",
+            "#### BUG-2 Header misaligned (LOW, CONFIRMED)\n\n- Page /list\n- [draft](bugs/BUG-2.md) · ⚠ no repro spec",
             r,
         )
         self.assertIn(
-            "3. Answer: Is 0 a valid speed? _(from /form)_\n\n4. Answer the question TC-4 raised: see Results.", r
+            "3. Answer: Is 0 a valid speed? _(from /form)_\n4. Answer the question TC-4 raised: see Results.", r
         )
         self.assertIn("<details><summary>Other (1)</summary>\n\n- Keyboard only: out of time", r)
         self.assertIn(
@@ -446,7 +446,10 @@ class Layout(Rendering):
         self.assertIn(
             "\n\n✅ PASS · build 1.42 · 2026-11-23 · 2 of 2 cases passed · no bugs\n\nall 2 cases passed\n\n", r
         )
-        self.assertIn("1. Post the Jira comment: [jira-comment.txt](jira-comment.txt), after these checks:", r)
+        self.assertIn(
+            "1. Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below after these checks:\n",
+            r,
+        )
         self.assertNotIn("| Ticket", r)  # one ticket: no table
         self.assertLess(r.index("## What to do"), r.index("## Results"))  # actions come before the detail
         self.assertEqual(
@@ -457,6 +460,61 @@ class Layout(Rendering):
             "AC-1 Saves 0-130\n- TC-1 Save 130\n\n"
             "AC-2 Rejects 131\n- TC-2 Reject 131\n",
         )
+
+    def test_lists_are_tight_with_a_blank_line_only_below_a_fence_or_a_fold(self):
+        """A multi-line item put a blank line between every item: What to do read as a loose list. A fence or a fold
+        still needs one below it (a fold's HTML runs on to the next blank line and would swallow the next item)."""
+        fence = "Post it:\n\n```sh\ncmd\n```"
+        folded = "- **TC-1.** Saved\n\n  <details><summary>Steps</summary>\n\n  1. Open\n\n  </details>"
+        self.assertEqual(
+            report_blocks.numbered(["File it", "Check it:\nwhy", "Answer"]),
+            "1. File it\n2. Check it:\n   why\n3. Answer",
+        )
+        self.assertEqual(
+            report_blocks.numbered(["a", fence, "b", fence]),
+            "1. a\n2. Post it:\n\n   ```sh\n   cmd\n   ```\n\n3. b\n4. Post it:\n\n   ```sh\n   cmd\n   ```",
+        )  # nothing below the last item: the report's join puts the blank line there
+        self.assertEqual(report_blocks.bullets([folded, "- b"]), folded + "\n\n- b")
+        self.assertEqual(report_blocks.bullets(["- a\n  more", "- b"]), "- a\n  more\n- b")
+        inline = ["- ```x``` inline", "- a\n  shown as </details>", "- b"]  # a fence or fold's mark inside a line
+        self.assertEqual(report_blocks.bullets(inline), "\n".join(inline))
+        self.assertEqual((report_blocks.bullets([]), report_blocks.numbered(["only"])), ("", "1. only"))
+
+    def test_a_post_item_says_where_its_command_is(self):
+        self.assertEqual(
+            report_blocks.post_item("PROJ-1", "jira-comment.txt", [], False),
+            "Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below.",
+        )
+        self.assertEqual(
+            report_blocks.post_item("PROJ-2", "c.txt", ["Add TC-3's image."], True),
+            "Post the Jira comment for PROJ-2: [c.txt](c.txt) — run its line in the block below after these checks:\n"
+            "- Add TC-3's image.",
+        )
+
+    def test_a_bug_with_nothing_to_list_is_its_heading_alone(self):
+        bare = {"title": "bare", "severity": "LOW", "classification": "SUSPECTED", "ticket": "PROJ-1"}
+        run = {**RUN1, "target": "the form", "bugs": [bare]}  # a target that is no path: no page for its bugs
+        _, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
+        self.assertIn("\n\n## Bugs\n\n### bare (LOW, SUSPECTED)\n\n## ", r)  # no empty list, no empty block
+
+    def test_history_table_reads_odd_lines_and_leaves_out_this_runs_line_alone(self):
+        d = self.rundir("PROJ-1")
+        lines = [
+            {"date": "2026-11-20", "build": "1.40", "ticket": "PROJ-1", "verdict": "ODD", "cases": [1], "bugs": 0},
+            {"date": "2026-11-21", "build": "1.41", "ticket": "PROJ-1", "verdict": "PASS", "cases": {"fail": 1}},
+        ]
+        (d / ".data/history.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines) + "not json\n")
+        self.assertEqual(
+            report_blocks.history_table(d, "PROJ-1", ("2026-11-21", "1.41")).splitlines()[2:],
+            [  # newest first, past a line it can't read; no counts: 0
+                "| 2026-11-21 | 1.41 | ✅ PASS | 0 passed, 1 failed, 0 other |  |",
+                "| 2026-11-20 | 1.40 | ODD | 0 passed, 0 failed, 0 other | 0 |",
+            ],
+        )
+        self.assertEqual(report_blocks.history_table(d, "PROJ-2", None), "")  # no line of its own
+        (d / ".data/history.jsonl").write_text(json.dumps(lines[1]) + "\n")
+        self.assertEqual(report_blocks.history_table(d, "PROJ-1", ("2026-11-21", "1.41")), "")  # this run's alone
+        self.assertIn("| 2026-11-21 | 1.41 |", report_blocks.history_table(d, "PROJ-1", ("2026-11-21", "1.42")))
 
     def test_action_block_lists_failures_and_open_questions(self):
         runs = [
@@ -683,8 +741,8 @@ class Layout(Rendering):
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
         self.assertIn("\n\n✅ PASS · ", r)  # drafts alone never change a verdict
-        self.assertIn(
-            "## History\n\n| Date |",  # this run's line first
+        self.assertIn(  # its history holds this run's line alone, which the status line says: no table
+            "## History\n\nEarlier bugs this run did not see",
             r,
         )
         self.assertIn(
@@ -974,6 +1032,115 @@ class Layout(Rendering):
         self.assertIn("<summary>Safety rules (not done on purpose) (2)</summary>\n\n- s1\n- s2", sec)
         self.assertIn("<summary>Other (2)</summary>\n\n- plain\n- b1", sec)  # unknown category: Other
         self.assertNotIn("Not reached", sec)  # empty groups are left out
+
+
+class Details(Rendering):
+    """What a reader sees in a bug's entry, the status lines and What to do, detail by detail."""
+
+    def folder(self, name, plan, runs, files=(), **cfg):
+        d = self.rundir(name, plan=plan, runs=runs)
+        for rel, body in dict(files).items():
+            (d / rel).write_bytes(body if isinstance(body, bytes) else body.encode())
+        self.config(**cfg)
+        report.write_report(d)
+        return d, (d / "REPORT.md").read_text()
+
+    def test_confirmed_bugs_come_first_in_what_to_do(self):
+        bugs = [
+            {"route": "/form", "title": "Flaky toast", "severity": "LOW", "classification": "SUSPECTED"},
+            {"route": "/form", "title": "Saves 131", "severity": "HIGH", "classification": "Confirmed (2/2)"},
+        ]
+        _, r = self.folder("2026-11-23-PROJ-1", PLAN1_ANSWERED, [("form", {**RUN1, "bugs": bugs})])
+        todo = r.split("## What to do\n\n")[1].split("\n\n")[0]
+        self.assertEqual(
+            todo.splitlines()[:2],
+            ["1. Check the bug: Saves 131 (HIGH)", "2. Check the bug: Flaky toast (LOW, SUSPECTED)"],
+        )
+
+    def test_a_bug_entry_names_its_cases_image_and_duplicates(self):
+        plan = {**PLAN1_ANSWERED, "cases": [*PLAN1["cases"], {"id": "TC-3", "ticket": "PROJ-1", "title": "Paste"}]}
+        cases = [{"id": f"TC-{n}", "status": "FAIL", "bug": "BUG-1"} for n in (1, 2, 3)]
+        bug = {"route": "/form", "severity": "LOW", "classification": "suspected  flaky", "draft_path": "bugs/BUG-1.md"}
+        dups = {"BUG-1": [{"summary": "no key"}, "PROJ-9", {"key": "PROJ-77", "summary": "Similar"}]}
+        _, r = self.folder(
+            "2026-11-23-PROJ-1",
+            plan,
+            [("form", {**RUN1, "cases": cases, "bugs": [{**bug, "annotated": False}]})],
+            {
+                "bugs/BUG-1.md": "# From the draft\n",
+                "evidence/BUG-1.png": b"png",
+                ".data/jira-dups.json": json.dumps(dups),
+            },
+        )
+        entry = r.split("\n## Bugs\n\n")[1].split("\n## ")[0]
+        self.assertTrue(entry.startswith("### BUG-1 From the draft (LOW, SUSPECTED FLAKY)\n\n"), entry)  # no title
+        self.assertIn("\n- Page /form · found by TC-1 (AC-1); TC-2 (AC-2); TC-3\n", entry)  # TC-3 names no AC
+        self.assertIn("\n- [draft](bugs/BUG-1.md) · [image](evidence/BUG-1.png) (not highlighted) · ⚠", entry)
+        self.assertEqual(  # only a hit with a key
+            [x for x in entry.splitlines() if "duplicate" in x],
+            ["- possible duplicate: PROJ-77 Similar (check it before filing)"],
+        )
+
+    def test_a_bug_no_ticket_counts_is_said_so_and_filed_to_the_configured_project(self):
+        bug = {"route": "/other", "severity": "LOW", "classification": "CONFIRMED", "draft_path": "bugs/BUG-1.md"}
+        files = {"bugs/BUG-1.md": "no heading line\n", "evidence/BUG-1.png": b"png"}
+        files.update(dict.fromkeys(("evidence/BUG-1.webm", "evidence/BUG-1-network.txt", "repro/BUG-1.spec.ts"), b""))
+        for n, (title, cfg, project, summary) in enumerate(
+            (("Fallback title", {"jiraProject": " ZZ "}, "ZZ", "'Fallback title'"), (None, {}, "'<PROJ>'", "BUG-1"))
+        ):
+            with self.subTest(cfg=cfg):
+                b = {**bug, "title": title} if title else bug
+                d, r = self.folder(
+                    f"2026-11-2{n}-PROJ-1",
+                    PLAN1_ANSWERED,
+                    [("form", {**RUN1, "target": "/other", "bugs": [b]})],
+                    files,
+                    **cfg,
+                )
+                self.assertIn(
+                    "\n- Page /other · no ticket's verdict counts it\n", r
+                )  # its run's page is none of theirs
+                self.assertIn(
+                    f"\nacli jira workitem create --project {project} --type Bug --summary {summary} --description-file ",
+                    r,
+                )  # its draft has no title line: the bug's title, else its id
+                self.assertNotIn("workitem link create", r)  # no ticket to link it to
+                # an empty file (an interrupted video, log or spec) is nothing to attach, as an empty image is not
+                self.assertIn(f"\n# attach (look at images and videos first): {d / 'evidence/BUG-1.png'}\n", r)
+
+    def test_a_bug_of_two_tickets_names_both_under_the_first(self):
+        form = {**RUN_FORM, "bugs": [{k: v for k, v in RUN_FORM["bugs"][0].items() if k != "ticket"}]}
+        cases = [RUN_LIST["cases"][0], {**RUN_LIST["cases"][1], "bug": "BUG-1"}]
+        _, r = self.folder("2026-11-23-two", PLAN, [("form", form), ("list", {**RUN_LIST, "cases": cases})])
+        self.assertIn("\n- Page /form · found by TC-2 (AC-2); TC-4 (AC-1) · ticket PROJ-1, PROJ-2\n", r)
+
+    def test_status_lines_say_builds_runs_and_bugs(self):
+        explore = {**RUN_FORM, "mode": "explore", "cases": [], "bugs": [], "questions": [], "not_tested": []}
+        runs = [("form", explore), ("list", {**explore, "target": "/list", "status": None, "build": "1.43"})]
+        _, r = self.folder("2026-11-24-a", {}, runs)
+        self.assertIn(
+            "\n\nexplore · 2026-11-24 · build 1.42, 1.43 · /form COMPLETED; /list ? · no bugs\n\n"
+            "## What to do\n\nNothing needs your action.\n\n",
+            r,
+        )
+        _, r = self.folder("2026-11-24-b", {"kind": "explore", "title": "x"}, [])  # a plan, no run yet
+        self.assertIn("\n\nexplore · 2026-11-24 · build not run yet · no bugs\n\n## What to do\n\nNothing", r)
+        _, r = self.folder("2026-11-24-c", PLAN, [("form", RUN_FORM), ("list", {**RUN_LIST, "build": "1.43"})])
+        self.assertIn("\n\nticket · 2026-11-24 · build 1.42, 1.43\n\n", r)
+        _, r = self.folder("2026-11-24-d", PLAN, [])
+        self.assertIn("\n\nticket · 2026-11-24 · build not run yet\n\n", r)
+        _, r = self.folder("2026-11-24-e", {**PLAN, "kind": "plan", "questions": ["Units?"]}, [])
+        self.assertIn("# QA report: PROJ-1, PROJ-2\n\nplan · 2026-11-24 · not run yet · 4 cases\n\n", r)
+
+    def test_setup_a_run_lacked_lists_five_then_counts_the_rest(self):
+        for n, more in ((5, ""), (6, "; +1 more under Not tested")):
+            with self.subTest(n=n):
+                lacked = [{"category": "needs_setup", "text": f"s{i}"} for i in range(1, n + 1)]
+                run = {**RUN1, "not_tested": lacked, "changes": []}
+                brief = {".data/brief-form.md": Layout.NOTHING}  # the run's brief: what it was approved to change
+                _, r = self.folder(f"2026-11-2{n}-PROJ-1", PLAN1_ANSWERED, [("form", run)], brief)
+                line = next(x for x in r.splitlines() if "Approve or set up" in x)
+                self.assertTrue(line.endswith(": s1; s2; s3; s4; s5" + more), line)
 
 
 class Escaping(Rendering):

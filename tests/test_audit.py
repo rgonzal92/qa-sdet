@@ -388,7 +388,9 @@ class AuditBugs(Rendering):
         self.assertEqual(self.issues(d), [(False, want)])  # no reason to send the explorer back: not critical
         self.assertEqual(todo(d), f"1. Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): {want}")
         r = report.render_report(d)
-        self.assertIn(f"- Check it first ({want}), then file it:\n", r)  # the commands stay, under their reason
+        self.assertIn(
+            f"- Check it first ({want}), then file it: run the block below.\n\n```sh\nacli ", r
+        )  # under its reason
         self.assertNotIn("File the bug", r)
         run = json.loads((d / ".data/run-form.json").read_text())
         (d / ".data/run-form.json").write_text(json.dumps({**run, "changes": ["created zone qa-sdet-zone-1"]}))
@@ -467,7 +469,7 @@ class AuditBugs(Rendering):
         (d / "evidence/TC-2.png").write_bytes(b"")  # 0 bytes: no image
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
-        self.assertIn(", after these checks:\n\n   - TC-2 has no evidence image: take it or say why.\n", r)
+        self.assertIn(" after these checks:\n   - TC-2 has no evidence image: take it or say why.\n", r)
         self.assertNotIn("TC-1 has no evidence image", r)
 
     def test_contract_warnings(self):

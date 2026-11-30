@@ -67,6 +67,11 @@ class Signals(Rendering):
             self.assertNotIn(gone, r)  # 2xx, network lines the requests log carries, stack lines, a token
         self.assertIn("\n\n✅ PASS · ", r)  # signals never change a verdict
         self.assertIn("1. Look into the 1 severe browser signal no bug explains", r)  # the failed request
+        self.assertIn(
+            "1 severe browser signal no bug explains (a 5xx, a failed request, an error body or a leak): see Signals no "
+            "bug explains.\n",
+            r,
+        )
 
     def test_a_request_the_explorers_own_probe_sent_is_no_app_signal(self):
         """Found live: `qa-mem api-probe` to another allowed host failed on CORS, and the report listed its request and

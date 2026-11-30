@@ -5,7 +5,19 @@ import os
 import time
 import unittest
 
-from support import GOOD_SPEC, PLAN, RUN1, RUN_FORM, RUN_LIST, TEMPLATES, Rendering, good_draft, spacing_problems
+from support import (
+    GOOD_SPEC,
+    PLAN,
+    RUN1,
+    RUN_FORM,
+    RUN_LIST,
+    TEMPLATES,
+    Rendering,
+    fenced_list_items,
+    good_draft,
+    loose_lists,
+    spacing_problems,
+)
 
 from qa_sdet import core, report
 
@@ -18,16 +30,13 @@ TC-2 failed (AC-2); BUG-1 HIGH
 ## What to do
 
 1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)
-
 2. Answer: Is 0 a valid speed? _(from /form)_
-
-3. Post the Jira comment: [jira-comment.txt](jira-comment.txt), after these checks:
-
+3. Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below after these checks:
    - TC-2 has no evidence image: take it or say why.
 
-   ```sh
-   acli jira workitem comment create --key PROJ-1 --body-file {run}/jira-comment.txt
-   ```
+```sh
+acli jira workitem comment create --key PROJ-1 --body-file {run}/jira-comment.txt
+```
 
 ## Results
 
@@ -75,16 +84,14 @@ TC-2 failed (AC-2); BUG-1 HIGH
 ### BUG-1 Speed accepts 131 (HIGH, CONFIRMED)
 
 - Page /form · found by TC-2 (AC-2)
-
 - [draft](bugs/BUG-1.md) · [image](evidence/BUG-1.png) · [repro](repro/BUG-1.spec.ts) · repro ✓
+- File it: run the block below.
 
-- File it:
-
-  ```sh
-  acli jira workitem create --project PROJ --type Bug --summary 'Speed accepts 131' --description-file {run}/bugs/BUG-1.md
-  qa-mem bug-status {hash} FILED <JIRA-KEY>
-  # attach (look at images and videos first): {run}/evidence/BUG-1.png {run}/repro/BUG-1.spec.ts
-  ```
+```sh
+acli jira workitem create --project PROJ --type Bug --summary 'Speed accepts 131' --description-file {run}/bugs/BUG-1.md
+qa-mem bug-status {hash} FILED <JIRA-KEY>
+# attach (look at images and videos first): {run}/evidence/BUG-1.png {run}/repro/BUG-1.spec.ts
+```
 
 ## Not tested
 
@@ -105,12 +112,6 @@ Heuristics: ✅ checked, no problem · ❌ problem found · ⛔ could not be che
 Explored the speed field.
 
 </details>
-
-## History
-
-| Date | Build | Verdict | Cases | Bugs |
-|---|---|---|---|---|
-| 2026-11-23 | 1.42 | ❌ FAIL | 1 passed, 1 failed, 0 other | 1 |
 """
 SAMPLE_COMMENT_1 = """QA result: FAILED on build 1.42 (2026-11-23)
 
@@ -131,17 +132,14 @@ TC-4 open question; BUG-2 LOW
 ## What to do
 
 1. File the bug: [BUG-2](bugs/BUG-2.md) Header misaligned (LOW)
-
 2. Answer the question TC-4 raised: see Results.
-
-3. Post the Jira comment: [jira-comment.txt](jira-comment.txt), after these checks:
-
+3. Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below after these checks:
    - TC-3 has no evidence image: take it or say why.
    - No screenshot for this ticket yet: add one before you post.
 
-   ```sh
-   acli jira workitem comment create --key PROJ-2 --body-file {run}/jira-comment.txt
-   ```
+```sh
+acli jira workitem comment create --key PROJ-2 --body-file {run}/jira-comment.txt
+```
 
 ## Results
 
@@ -176,15 +174,13 @@ TC-4 open question; BUG-2 LOW
 ### BUG-2 Header misaligned (LOW, CONFIRMED)
 
 - Page /list
-
 - [draft](bugs/BUG-2.md) · ⚠ no repro spec repro/BUG-2.spec.ts (+7: qa-mem audit-bugs {run})
+- File it: run the block below.
 
-- File it:
-
-  ```sh
-  acli jira workitem create --project PROJ --type Bug --summary 'Header misaligned' --description-file {run}/bugs/BUG-2.md
-  qa-mem bug-status {hash} FILED <JIRA-KEY>
-  ```
+```sh
+acli jira workitem create --project PROJ --type Bug --summary 'Header misaligned' --description-file {run}/bugs/BUG-2.md
+qa-mem bug-status {hash} FILED <JIRA-KEY>
+```
 
 ## Exploration notes
 
@@ -197,12 +193,6 @@ Heuristics: ✅ checked, no problem · ❌ problem found · ⛔ could not be che
 s
 
 </details>
-
-## History
-
-| Date | Build | Verdict | Cases | Bugs |
-|---|---|---|---|---|
-| 2026-11-23 | 1.42 | ⚠️ PASS WITH NOTES | 1 passed, 0 failed, 1 other | 1 |
 """
 SAMPLE_COMMENT_2 = """QA result: PASSED WITH NOTES on build 1.42 (2026-11-23)
 
@@ -258,21 +248,43 @@ class Sample(Rendering):
         idx = (self.proj / "qa-out/README.md").read_text()
         self.assertIn("| [PROJ-1 — Speed limit form](PROJ-1/REPORT.md) | ticket | PROJ-1 ❌ FAIL | 1 |", idx)
 
-    def test_every_heading_table_fence_and_fold_has_blank_lines_around_it(self):
+    def every_kind(self):
+        """The sample's two ticket reports, then a two-ticket folder (two comments to post, two bugs to file), an
+        exploration's and a plan's."""
         (_, r1), (_, r2) = self.sample()
         both = self.rundir(plan=PLAN, runs=[("form", RUN_FORM), ("list", RUN_LIST)])
+        (both / "bugs/BUG-1.md").write_text(good_draft(core.bug_hash("/form", "Speed accepts 131")))
+        (both / "bugs/BUG-2.md").write_text("# Header misaligned\n")
         report.write_report(both)
         explore = self.rundir("2026-11-24-form", runs=[("form", {**RUN_FORM, "mode": "explore", "cases": []})])
         plan_only = self.rundir("2026-11-24-plan", plan={**PLAN, "kind": "plan", "questions": ["Units?"]})
-        for text in (
-            r1,
-            r2,
-            report.render_report(both),
-            report.render_report(explore),
-            report.render_report(plan_only),
-        ):
+        return [r1, r2, report.render_report(both), report.render_report(explore), report.render_report(plan_only)]
+
+    def test_every_heading_table_fence_and_fold_has_blank_lines_around_it(self):
+        for text in self.every_kind():
             self.assertEqual(spacing_problems(text), [], text)
             self.assertNotIn("\n\n\n", text)
+
+    def test_a_command_block_follows_its_list_and_the_list_renders_tight(self):
+        """A fenced block inside one item (Post the Jira comment, File it) needs blank lines around it, and a renderer
+        showed the whole list loose. Only a list of cases, whose Steps fold, still is."""
+        texts = self.every_kind()
+        said = [
+            (
+                t.count(" — run the block below"),
+                t.count(" — run its line in the block below"),
+                t.count("File it: run the"),
+            )
+            for t in texts
+        ]  # (comments to post, ones beside another ticket's, bugs to file)
+        self.assertEqual(said, [(1, 0, 1), (1, 0, 1), (0, 2, 2), (0, 0, 0), (0, 0, 0)])
+        self.assertEqual([t.count("```sh\n") for t in texts], [2, 2, 3, 0, 0])  # one per list, none empty
+        for text in texts:
+            self.assertEqual(fenced_list_items(text), [], text)
+        loose = [loose_lists(text) for text in texts]
+        if None in loose:
+            self.skipTest("markdown-it-py is not installed (a dev-only package)")
+        self.assertEqual(loose, [[]] * len(texts))
 
     def test_a_long_actual_is_shown_whole_once_in_the_report_and_once_in_the_comment(self):
         long = "The form saved 131 km/h and showed 'Saved'; " * 9 + "after a reload the field still shows 131."
@@ -352,6 +364,31 @@ class Sample(Rendering):
                         self.assertTrue(comment.startswith("QA result: "), comment)
                         self.assertIn(" on an unknown build (2026-11-23)\n", comment.splitlines()[0] + "\n")
                         self.assertIn("The build is unknown in this run: confirm", r)
+
+    def test_a_history_of_this_run_alone_is_left_to_the_status_line(self):
+        """Its one row said again what the status line says: the table shows once an earlier run is in it."""
+        d, r = self.folder("PROJ-1", [("form", RUN_FORM)])
+        self.assertEqual(len((d / ".data/history.jsonl").read_text().splitlines()), 1)
+        self.assertNotIn("## History", r)
+        self.assertIn("❌ FAIL · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug\n", r)  # what its row said
+        row = lambda date, build: json.dumps(
+            {"date": date, "build": build, "ticket": "PROJ-1", "verdict": "FAIL", "cases": {}, "bugs": 1}
+        )
+        for date, build in (("2026-11-23", "1.41"), ("2026-11-22", "1.42")):  # another build, or another day
+            with self.subTest(date=date, build=build):
+                (d / ".data/history.jsonl").write_text(row(date, build) + "\n")
+                r = report.render_report(d)  # its one row is no line of this run: shown
+                self.assertIn(
+                    f"## History\n\n| Date | Build | Verdict | Cases | Bugs |\n|---|---|---|---|---|\n| {date} | {build} |",
+                    r,
+                )
+                report.write_report(d)  # this run's line added below the earlier one: both shown
+                rows = [x for x in (d / "REPORT.md").read_text().splitlines() if x.startswith("| 2026")]
+                self.assertEqual([x.split(" | ")[:2] for x in rows], [["| 2026-11-23", "1.42"], [f"| {date}", build]])
+        (d / ".data/history.jsonl").unlink()
+        d, r = self.folder("PROJ-1", [("form", RUN_FORM), ("again", {**RUN_FORM, "build": "1.43"})])
+        self.assertEqual(json.loads((d / ".data/history.jsonl").read_text())["build"], "1.42, 1.43")  # every build
+        self.assertNotIn("## History", r)  # still this run's line alone
 
     def test_history_rows_newest_first_and_earlier_bugs_this_run_did_not_see(self):
         d = self.rundir("PROJ-1", plan=self.PLANS["PROJ-1"])

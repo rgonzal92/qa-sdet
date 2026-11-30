@@ -146,8 +146,10 @@ def _indent(text, n):
 
 
 def bullets(items):
-    """A list from its item texts: a blank line between the items when one of them holds more than a line."""
-    return ("\n\n" if any("\n" in i for i in items) else "\n").join(items)
+    """A tight list from its item texts (continuation lines indented by the caller): no blank line between items, but
+    one below an item that ends in a fence or a fold (a fold's HTML runs on to the next blank line)."""
+    gaps = ["\n\n" if item.rpartition("\n")[2].strip() in ("```", "</details>") else "\n" for item in items[:-1]]
+    return "".join(item + gap for item, gap in zip(items, [*gaps, ""]))
 
 
 def numbered(items):
@@ -349,9 +351,10 @@ def _bug_title(b, run_dir):
     return b.get("title") or (draft_title(Path(run_dir) / "bugs" / f"{bid}.md", "") if bid else "")
 
 
-def bug_name(b, run_dir, linked=True):
-    """'[BUG-n](bugs/BUG-n.md) title' (its id linked when the draft exists), 'known bug <hash> title' or the title."""
-    ref = bug_link(b["id"], run_dir) if b.get("id") and linked else md.one_line(bug_label(b))
+def bug_name(b, run_dir, plain=False):
+    """'[BUG-n](bugs/BUG-n.md) title' (its id linked when the draft exists; not when plain), 'known bug <hash> title' or
+    the title."""
+    ref = bug_link(b["id"], run_dir) if b.get("id") and not plain else md.one_line(bug_label(b))
     return " ".join(x for x in (ref, md.one_line(_bug_title(b, run_dir))) if x) or "untitled bug"
 
 
@@ -386,28 +389,33 @@ def bug_todo(b, run_dir, states, doubt=""):
     return "Check the bug: " + what
 
 
-def _filing(b, owners, run_abs, cfg, states, doubt=""):
-    """[the list item with a CONFIRMED draft's commands]: a new bug's create (and link, with jiraBugLinkType) and its
-    bug-status follow-up, or a comment on the Jira key memory links it to; then the files to attach. [] otherwise.
-    doubt: why it is checked before it is filed (filing_doubt)."""
-    bid = b.get("id") or ""
+def _filing(b, owners, run_abs, cfg, states, doubt):
+    """([the list item of a CONFIRMED draft], [its commands]), the commands for the block under the bug's list (a
+    fenced block inside a list item makes the list render loose): a new bug's create (and link, with jiraBugLinkType)
+    and its bug-status follow-up, or a comment on the Jira key memory links it to; then the files to attach. ([], [])
+    otherwise. doubt: why it is checked before it is filed (filing_doubt)."""
+    bid = b.get("id")
+    if not bid or results.first_word(b.get("classification")) != "confirmed":
+        return [], []
     draft = run_abs / "bugs" / f"{bid}.md"
-    if not bid or results.first_word(b.get("classification")) != "confirmed" or not draft.is_file():
-        return []
+    if not draft.is_file():
+        return [], []
     status, known = jira_of(b, states)
     if known and filed_here(b, states):  # this draft is the issue: nothing to add to it
-        return [f"- filed in Jira as {known} ({md.one_line(status)})"]
+        return [f"- filed in Jira as {known} ({md.one_line(status)})"], []
     if known:  # filed before: the news goes on that issue, not on a duplicate
-        say = f"already in Jira as {known} ({md.one_line(status)}): add this draft there as a comment"
+        say = f"already in Jira as {known} ({md.one_line(status)}): add this draft there as a comment with the block below."
         cmds = [f"acli jira workitem comment create --key {known} --body-file {shlex.quote(str(draft))}"]
     else:
         proj = next(
-            (o.split("-", 1)[0] for o in owners if ops.KEY_RE.fullmatch(o.upper())),
+            (re.sub(r"-\d+$", "", o) for o in owners if ops.KEY_RE.fullmatch(o.upper())),  # the key without its number
             str(cfg.get("jiraProject") or "").strip() or "<PROJ>",
         )
         ticket = next((o.upper() for o in owners if ops.KEY_RE.fullmatch(o.upper())), None)
         link_type = str(cfg.get("jiraBugLinkType") or "").strip()
-        say = f"Check it first ({md.one_line(doubt)}), then file it" if doubt else "File it"
+        say = (
+            f"Check it first ({md.one_line(doubt)}), then file it" if doubt else "File it"
+        ) + ": run the block below."
         cmds = [
             f"acli jira workitem create --project {shlex.quote(proj)} --type Bug "
             f"--summary {shlex.quote(draft_title(draft, b.get('title') or bid))} --description-file {shlex.quote(str(draft))}"
@@ -426,11 +434,11 @@ def _filing(b, owners, run_abs, cfg, states, doubt=""):
             run_abs / "evidence" / f"{bid}-network.txt",
             run_abs / "repro" / f"{bid}.spec.ts",
         )
-        if (_has_image(p) if p.suffix == ".png" else p.is_file())
+        if _has_image(p)  # an empty file (an interrupted video, log or spec) is nothing to attach
     ]
     if attach:
         cmds.append("# attach (look at images and videos first): " + " ".join(shlex.quote(str(p)) for p in attach))
-    return [f"- {say}:\n\n" + _indent(_sh(cmds), 2)]
+    return [f"- {say}"], cmds
 
 
 def bug_entry(b, owners, here, level, folder: Folder):
@@ -439,7 +447,7 @@ def bug_entry(b, owners, here, level, folder: Folder):
     run_dir, bid = Path(folder.run_dir), b.get("id") or ""
     cls = " ".join(str(b.get("classification") or "").split()).upper()
     head = (
-        f"{'#' * level} {bug_name(b, run_dir, linked=False)} ({md.one_line(severity(b) + (', ' + cls if cls else ''))})"
+        f"{'#' * level} {bug_name(b, run_dir, plain=True)} ({md.one_line(severity(b) + (', ' + cls if cls else ''))})"
     )
     found = [
         c for c in folder.cases if results.bug_refs(b) & results.case_bugs(c)
@@ -453,7 +461,7 @@ def bug_entry(b, owners, here, level, folder: Folder):
         f"ticket {md.one_line(', '.join(owners))}" if owners and set(owners) - set(here) else "",
         "no ticket's verdict counts it" if here and not owners else "",
     ]
-    png, ev = run_dir / "evidence" / f"{bid}.png", Path(str(b.get("evidence") or ""))
+    png, ev = run_dir / "evidence" / f"{bid}.png", Path(core.as_text(b.get("evidence")))
     # (is_file: evidence '.', '..' or '/' names a folder, and a link to it is broken)
     img = (
         f"evidence/{quote(png.name)}"
@@ -479,8 +487,9 @@ def bug_entry(b, owners, here, level, folder: Folder):
             for x in folder.dups.get(bid, [])
             if isinstance(x, dict) and x.get("key")
         ]
-    lines += _filing(b, owners, run_dir.resolve(), folder.cfg, folder.states, filing_doubt(b, folder))
-    return [head, bullets(lines)] if lines else [head]
+    item, cmds = _filing(b, owners, run_dir.resolve(), folder.cfg, folder.states, filing_doubt(b, folder))
+    lines += item
+    return [head, *([bullets(lines)] if lines else []), *([_sh(cmds)] if cmds else [])]
 
 
 def _evidence_gaps(cases, run_dir):
@@ -551,12 +560,18 @@ def post_checks(t, i: TicketResult, run_dir, retest_of):
     return out
 
 
-def post_item(key, name, run_abs, checks, multi):
-    head = f"Post the Jira comment{f' for {key}' if multi else ''}: [{name}]({name})" + (
-        ", after these checks:" if checks else ""
+def post_item(key, name, checks, multi):
+    """What to do's item for one Jira comment: its file, the checks before posting it, and where its command is (the
+    block after the list, post_block)."""
+    head = f"Post the Jira comment{f' for {key}' if multi else ''}: [{name}]({name}) — run " + (
+        "its line in the block below" if multi else "the block below"
     )
-    cmd = f"acli jira workitem comment create --key {key} --body-file {shlex.quote(str(run_abs / name))}"
-    return "\n\n".join([head, *(["\n".join(f"- {c}" for c in checks)] if checks else []), _sh([cmd])])
+    return "\n".join([head + (" after these checks:" if checks else "."), *(f"- {c}" for c in checks)])
+
+
+def post_block(posts):
+    """The block after What to do: the command to post each Jira comment, in the list's order. posts: [(key, file)]."""
+    return _sh([f"acli jira workitem comment create --key {key} --body-file {shlex.quote(str(f))}" for key, f in posts])
 
 
 def notes_blocks(plan, runs):
@@ -597,9 +612,10 @@ def notes_blocks(plan, runs):
     return blocks
 
 
-def history_table(run_dir, key):
-    """The table of .data/history.jsonl's lines for one ticket, newest first; '' without one."""
-    rows = []
+def history_table(run_dir, key, now):
+    """The table of .data/history.jsonl's lines for one ticket, newest first; '' without one, or when its one line is
+    this run's (`now`: the (date, build) the report writes it with), which the status line says already."""
+    rows, stamps = [], []
     for line in reversed(results.read_text(Path(run_dir) / ".data" / "history.jsonl").splitlines()):
         try:
             h = json.loads(line)
@@ -607,6 +623,7 @@ def history_table(run_dir, key):
             continue
         if isinstance(h, dict) and h.get("ticket") == key:
             n = h["cases"] if isinstance(h.get("cases"), dict) else {}
+            stamps.append((h.get("date"), h.get("build")))
             rows.append(
                 md.row(
                     h.get("date"),
@@ -616,11 +633,12 @@ def history_table(run_dir, key):
                     h.get("bugs"),
                 )
             )
-    if not rows:
+    if stamps in ([], [now]):
         return ""
     return "\n".join([md.row("Date", "Build", "Verdict", "Cases", "Bugs"), "|---|---|---|---|---|", *rows])
 
 
-def question_text(q, show_from=True):
+def question_text(q, bare=False):
+    """A question, and where it was asked unless bare."""
     labels = ", ".join(str(w) for w in q["where"])
-    return md.cell(q["text"]) + (f" _(from {md.cell(labels)})_" if labels and show_from else "")
+    return md.cell(q["text"]) + (f" _(from {md.cell(labels)})_" if labels and not bare else "")

@@ -40,6 +40,13 @@ def _run_builds(runs):
     return sorted({str(r.get("build")) for _, r in runs if r.get("build")})
 
 
+def _history_stamp(run_dir, runs):
+    """(date, build) of this run's line in .data/history.jsonl: the local day its newest run file was written, and its
+    runs' builds."""
+    date = datetime.fromtimestamp(_newest_run_file(run_dir)).strftime("%Y-%m-%d")  # noqa: DTZ006 - local, as _run_date
+    return date, ", ".join(_run_builds(runs)) or core.UNKNOWN
+
+
 def _reviews(run_dir, warnings):
     """{BUG-n: (verdict, notes)} from .data/review.json, the qa-reviewer's reply (--verify); {} when there is none."""
     data = results.load_json(Path(run_dir) / ".data" / "review.json", warnings)
@@ -177,7 +184,7 @@ def _todo(rep: Report, open_qs):
         )
         for name, r in rep.runs
         for m in re.finditer(rf"{label}[ \t]*([^\n]+)", core.as_text(r.get("notes")))
-        if not re.fullmatch(r"(none|nothing|n/a)\s*([.;,(].*)?|-", m.group(1).strip(), re.I)
+        if not re.fullmatch(r"(none|nothing|n/a)\s*([.;,(].*)?|-", m.group(1).strip().lower())
     ]
     severe = [k for _, (sig, _) in rep.triaged for k, _ in sig if signals.signal_severity(k) == "severe"]
     if severe:
@@ -189,14 +196,17 @@ def _todo(rep: Report, open_qs):
         report_blocks.post_item(
             t["key"],
             rep.info[t["key"]].name,
-            rep.run_abs,
             report_blocks.post_checks(t, rep.info[t["key"]], rep.folder.run_dir, rep.retest_of),
             rep.multi,
         )
-        for t in rep.tickets
-        if rep.info[t["key"]].name in rep.drafts
+        for t in _to_post(rep)
     ]
     return todo
+
+
+def _to_post(rep: Report):
+    """The tickets with a Jira comment to post."""
+    return [t for t in rep.tickets if rep.info[t["key"]].name in rep.drafts]
 
 
 def _heading(t):
@@ -246,12 +256,12 @@ def _head_blocks(rep: Report, open_qs, resolved_fold):
         if open_qs:
             blocks += [
                 "## Questions",
-                report_blocks.bullets([f"- {report_blocks.question_text(q, show_from=False)}" for q in open_qs]),
+                report_blocks.bullets([f"- {report_blocks.question_text(q, bare=True)}" for q in open_qs]),
             ]
         blocks += resolved_fold
     else:
         if rep.single:
-            blocks += [
+            blocks = [
                 _status_line(rep, rep.tickets[0], True),
                 report_blocks.dot_line([rep.info[rep.folder.keys[0]].why]),
             ]
@@ -292,9 +302,11 @@ def _head_blocks(rep: Report, open_qs, resolved_fold):
         blocks += report_blocks.changes_lines(rep.changed)
         if rep.folder.plan or rep.runs:
             todo = _todo(rep, open_qs)
+            posts = [(t["key"], rep.run_abs / rep.info[t["key"]].name) for t in _to_post(rep)]
             blocks += [
                 "## What to do",
                 report_blocks.numbered(todo) if todo else "Nothing needs your action.",
+                *([report_blocks.post_block(posts)] if posts else []),  # in an item, a block makes the list loose
                 *resolved_fold,
             ]
     return blocks
@@ -323,7 +335,7 @@ def _ticket_blocks(rep: Report):
             for b, o in mine_bugs:
                 blocks += report_blocks.bug_entry(b, o, [t["key"]], level + 1, rep.folder)
             blocks += [report_blocks.bullets(elsewhere)] if elsewhere else []
-        if rep.multi and (table := report_blocks.history_table(rep.folder.run_dir, t["key"])):
+        if rep.multi and (table := _history(rep, t["key"])):
             blocks += ["### History", table]
     other = [c for c in rep.folder.cases if c.get("ticket") not in rep.folder.keys]
     if other:
@@ -376,10 +388,15 @@ def _untested_and_signals(runs, triaged):
     return blocks
 
 
+def _history(rep: Report, key):
+    """A ticket's history table; '' when it holds this run's line alone (the status line says it)."""
+    return report_blocks.history_table(rep.folder.run_dir, key, _history_stamp(rep.folder.run_dir, rep.runs))
+
+
 def _history_blocks(rep: Report):
     """History: a single ticket's earlier runs, and drafts of earlier runs this run did not see."""
     blocks = []
-    history = [report_blocks.history_table(rep.folder.run_dir, rep.folder.keys[0])] if rep.single else []
+    history = [_history(rep, rep.folder.keys[0])] if rep.single else []
     listed = {b["id"] for b in rep.folder.bugs}.union(*map(results.case_bugs, rep.folder.cases))
     # shortcut: a known bug (named by its memory hash) is matched to its earlier draft by title, as the card gives
     # it; read the draft path from memory if explorers start rewording titles
@@ -623,8 +640,7 @@ def _write_history(run_dir):
             return  # nothing ran yet, or a link: never written through
         cases, bugs = results.merged_cases(plan, runs), results.run_bugs(runs)
         vmap = results.verdicts(plan, runs, cases, bugs, d["unread"])
-        date = datetime.fromtimestamp(_newest_run_file(run_dir)).strftime("%Y-%m-%d")  # noqa: DTZ006 - local, as _run_date
-        build = ", ".join(_run_builds(runs)) or core.UNKNOWN
+        date, build = _history_stamp(run_dir, runs)
         lines = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
 
         def parsed(line):

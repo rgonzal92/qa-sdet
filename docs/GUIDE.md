@@ -247,9 +247,9 @@ A run keeps only the folders it wrote into: no `bugs/` means no bugs were found.
 ### REPORT.md, top to bottom
 
 1. **Title and verdict** — the ticket, its verdict, build, date, and why.
-2. **What to do** — your to-do list: bugs to file (with the command), open questions, then the Jira comment to post. "Nothing needs your action" means you're done.
+2. **What to do** — your to-do list: bugs to file, open questions, then the Jira comment to post (its command in the block under the list). "Nothing needs your action" means you're done.
 3. **Results** — each acceptance criterion and its test cases, with what was seen and a screenshot.
-4. **Bugs** — each bug with its screenshot, video, repro spec and filing commands.
+4. **Bugs** — each bug with its screenshot, video, repro spec, and its filing commands in a block under it.
 5. **Not tested / Signals / Notes** — what it skipped and why, browser errors no bug explains, and ideas for more testing.
 6. **History** — this ticket's verdict on earlier builds.
 

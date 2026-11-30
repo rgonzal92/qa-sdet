@@ -455,7 +455,7 @@ class JiraBundles(Rendering):
         self.assertTrue(txt.endswith("\n\nBug: Speed accepts 131 (HIGH), not filed yet\n"), txt)
         self.assertNotIn("BUG-1", txt)
         self.assertIn(
-            f"   ```sh\n   acli jira workitem comment create --key PROJ-1 --body-file {d / 'jira-comment.txt'}\n   ```\n",
+            f"\n\n```sh\nacli jira workitem comment create --key PROJ-1 --body-file {d / 'jira-comment.txt'}\n```\n\n",
             r,
         )
         d2, _ = self.render_run([("form", {**RUN1})], plan=PLAN1_ANSWERED)
@@ -514,7 +514,9 @@ class JiraBundles(Rendering):
             (d / "jira-comment.txt").read_text(),
         )
         one, two = r.split("\n## Bugs\n")[1].split("### BUG-2 ")
-        self.assertIn("- already in Jira as PROJ-55 (REGRESSED): add this draft there as a comment:", one)
+        self.assertIn(
+            "- already in Jira as PROJ-55 (REGRESSED): add this draft there as a comment with the block below.\n", one
+        )
         self.assertIn(f"acli jira workitem comment create --key PROJ-55 --body-file {d / 'bugs/BUG-1.md'}", one)
         self.assertNotIn("workitem create --project", one)
         self.assertIn("acli jira workitem link create --out <JIRA-KEY> --in PROJ-1 --type Blocks --yes", two)
@@ -655,12 +657,12 @@ class FilingBundle(Rendering):
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
         one, two = r.split("\n## Bugs\n")[1].split("### BUG-2 ")
-        self.assertIn("- File it:\n\n  ```sh\n  acli jira workitem create --project PROJ ", one)
+        self.assertIn("- File it: run the block below.\n\n```sh\nacli jira workitem create --project PROJ ", one)
         self.assertNotIn("acli", two)  # SUSPECTED: confirm it first
         self.assertIn("Check the bug: [BUG-2](bugs/BUG-2.md) Flaky toast (LOW, SUSPECTED)", r)
         h = core.bug_hash("/form", "131 saved")
-        self.assertIn(f"\n  qa-mem bug-status {h} FILED <JIRA-KEY>\n", one)
-        attach = next(ln for ln in one.splitlines() if ln.startswith("  # attach"))
+        self.assertIn(f"\nqa-mem bug-status {h} FILED <JIRA-KEY>\n", one)
+        attach = next(ln for ln in one.splitlines() if ln.startswith("# attach"))
         for name in ("evidence/BUG-1.png", "evidence/BUG-1.webm", "repro/BUG-1.spec.ts"):
             self.assertIn(f"{d}/{name}", attach)
         # Verify the printed acli command is shell-safe (does not execute $(echo INJECTED) or backticks)

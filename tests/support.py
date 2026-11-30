@@ -448,3 +448,31 @@ def spacing_problems(text):
             if not (blank(i - 1) or table(i - 1)) or not (blank(i + 1) or table(i + 1)):
                 bad.append((i + 1, ln))
     return bad
+
+
+def fenced_list_items(text):
+    """Fence lines inside a list item: indented ones (the report's own blocks start at the margin)."""
+    return [(i + 1, ln) for i, ln in enumerate(text.split("\n")) if ln[:1].isspace() and ln.strip().startswith("```")]
+
+
+def loose_lists(text):
+    """The first line of each list a CommonMark renderer shows loose (a paragraph per item), except one holding a fold
+    (a case's Steps: a fold needs blank lines around it, so its list is loose by design). Needs markdown-it-py (a
+    dev-only package, through the dev tools): None without it."""
+    try:
+        from markdown_it import MarkdownIt
+    except ImportError:
+        return None
+    lines, out, stack = text.split("\n"), [], []
+    for t in MarkdownIt("commonmark").parse(text):
+        if t.type in ("bullet_list_open", "ordered_list_open"):
+            stack.append({"line": lines[t.map[0]], "loose": False, "fold": False})
+        elif t.type in ("bullet_list_close", "ordered_list_close"):
+            s = stack.pop()
+            out += [s["line"]] if s["loose"] and not s["fold"] else []
+        elif stack and t.type == "paragraph_open" and not t.hidden:
+            stack[-1]["loose"] = True
+        elif t.type == "html_block":
+            for s in stack:
+                s["fold"] = True
+    return out
