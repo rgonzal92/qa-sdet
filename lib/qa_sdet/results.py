@@ -739,15 +739,36 @@ def question_items(obj, label):
     return out
 
 
+QUESTION_TAG = re.compile(r"\s*(?:(q\d+)\b[\s:.)–-]*)?(?:\[(?:blocking|high|low)\][\s:.–-]*)?", re.I)
+
+
+def _question_key(text):
+    """(A question's own id, 'q1' or '', and what it asks without its id, its priority tag and its punctuation.)"""
+    m = QUESTION_TAG.match(text)
+    said = text[m.end() :] if m else text
+    return (m.group(1) or "").lower() if m else "", " ".join(re.sub(r"[^\w\s]", " ", said.lower()).split())
+
+
 def merge_questions(items):
-    """Equal text (case and spaces ignored) becomes one entry listing every place it came from. Open wins over resolved."""
-    merged, index = [], {}
+    """Equal text (case, spaces, punctuation and a leading `Q1 [BLOCKING]` ignored) becomes one entry listing every
+    place it came from, and so does a restatement that names the question it is ("see Q1": found live, What to do listed
+    a plan question and the explorer's words for it as two). A question with an id of its own is that question: one
+    that only mentions another's id stays. The first wording is kept (the plan's comes first). Open wins over resolved
+    where the text is equal; an answered restatement of an open question stays apart, so its answer is still read."""
+    merged, by_text, index, by_id = [], {}, {}, {}
     for q in items:
-        k = q["text"].lower()
-        if k not in index:
-            index[k] = {"text": q["text"], "resolved": q["resolved"], "answer": q["answer"], "where": []}
-            merged.append(index[k])
-        m = index[k]
+        (qid, k), state = _question_key(q["text"]), q["resolved"]
+        m = by_text.get(q["text"].lower()) or index.get((k, state))
+        if m is None and not qid:
+            named = re.findall(r"\bq\d+\b", q["text"].lower())
+            m = next((by_id[i, state] for i in named if (i, state) in by_id), None)
+        if m is None:
+            m = {"text": q["text"], "resolved": state, "answer": q["answer"], "where": []}
+            merged.append(m)
+            index[k, state] = m
+            if qid:
+                by_id.setdefault((qid, state), m)
+        by_text.setdefault(q["text"].lower(), m)
         m["resolved"] = m["resolved"] and q["resolved"]
         m["answer"] = m["answer"] or q["answer"]
         if q["where"] and q["where"] not in m["where"]:
@@ -756,14 +777,18 @@ def merge_questions(items):
 
 
 def asked(c, open_qs):
-    """Whether an open question is this QUESTION case's own: it names the case, or one says what the other says.
+    """Whether an open question is this QUESTION case's own: it names the case, the case names it ("see Q1"), or one
+    says what the other says.
     Found live: What to do listed one question twice, by its text and by its case."""
     flat = lambda x: " ".join(re.sub(r"[^\w\s]", " ", core.as_text(x).lower()).split())
     said = [t for t in (flat(c.get("notes")), flat(c.get("actual"))) if len(t) >= 12]
+    named = set(re.findall(r"\bq\d+\b", flat(c.get("notes")) + " " + flat(c.get("actual"))))  # "see Q1"
     for q in open_qs:
         text = flat(q["text"])
-        if re.search(rf"\b{re.escape(flat(c['id']))}\b", text) or any(
-            t in text or text in t for t in said if len(text) >= 12
+        if (
+            re.search(rf"\b{re.escape(flat(c['id']))}\b", text)
+            or _question_key(q["text"])[0] in named
+            or any(t in text or text in t for t in said if len(text) >= 12)
         ):
             return True
     return False

@@ -265,10 +265,19 @@ def _env_line(plan, runs):
 
 
 def ran_as(runs):
-    """'as <tenant and role>' the runs recorded (a tenant or role changes what a page shows), else ''."""
+    """'as <tenant and role>' the runs recorded (a tenant or role changes what a page shows), else ''. The parts every
+    context shares (its `;` parts, case ignored) are said once, with what differs in brackets: found live, three
+    explorers on one tenant and role made a 300-character line."""
     renvs = [r["env"] for _, r in runs if isinstance(r.get("env"), dict)]
-    ran = sorted({" ".join(scrub.redact(str(e["context"])).split()) for e in renvs if e.get("context")})
-    return "as " + " / ".join(ran[:3]) if ran else ""
+    said = (" ".join(scrub.redact(str(e["context"])).split()) for e in renvs if e.get("context"))
+    ran = list(dict.fromkeys(said))[:3]
+    parts = [[p.strip() for p in c.split(";") if p.strip()] for c in ran]
+    shared = [p for p in parts[0] if all(p.lower() in {x.lower() for x in ps} for ps in parts)] if ran else []
+    if len(ran) < 2 or not shared:
+        return "as " + " / ".join(ran) if ran else ""
+    known = {p.lower() for p in shared}
+    rest = [r for r in dict.fromkeys("; ".join(p for p in ps if p.lower() not in known) for ps in parts) if r]
+    return "as " + "; ".join(shared) + (f" ({' / '.join(rest)})" if rest else "")
 
 
 def changes_lines(changed):

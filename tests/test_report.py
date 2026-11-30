@@ -190,7 +190,9 @@ class Report(Base):
         d = self.rundir(plan={**q, "kind": "ticket"}, runs=[("form", RUN_FORM)])
         # a run's follow-up on plan Q1 read as a second, unnumbered Q1 in one flat list: two labelled lists
         r = report.render_report(d)
-        self.assertIn("Answer: Q1 [BLOCKING] Is 0 a valid speed? _(from test plan)_", r)  # a run's follow-up: one list
+        # the run asks the plan's Q1 in its own words: one item, not a second, unnumbered one (found live)
+        self.assertIn("Answer: Q1 [BLOCKING] Is 0 a valid speed? _(from test plan, /form)_", r)
+        self.assertNotIn("Answer: Is 0 a valid speed?", r)
         self.assertIn("Answer: Q2 [LOW] Units? _(from test plan)_", r)
         self.assertIn("Heuristics: ✅ checked, no problem · ❌ problem found · ⛔ could not be checked", r)
 
@@ -378,6 +380,25 @@ class Report(Base):
         ]
         self.assertEqual(report_blocks.ran_as(runs), "as site North; role editor / site South; role viewer")
         self.assertEqual(report_blocks.ran_as(runs[:0]), "")
+        # found live: three explorers on one tenant and role made a 300-character line: what they share is said once
+        ctx = lambda *said: [(f"run-{i}.json", {"env": {"context": c}}) for i, c in enumerate(said)]
+        self.assertEqual(
+            report_blocks.ran_as(
+                ctx(
+                    "site North; role editor; fresh start",
+                    "Site north;  role editor; filter Mixed applied",
+                    "site North; role editor",
+                )
+            ),
+            "as site North; role editor (fresh start / filter Mixed applied)",
+        )
+        self.assertEqual(
+            report_blocks.ran_as(ctx("site North; role editor", "role editor; site North")),
+            "as site North; role editor",
+        )
+        self.assertEqual(
+            report_blocks.ran_as(ctx("site North", "site North; role editor")), "as site North (role editor)"
+        )
         d = self.rundir("2026-11-23-T", plan=PLAN1, runs=[(n[4:-5], {**RUN1, **r}) for n, r in runs])
         self.assertIn(" · as site North; role editor / site South; role viewer\n", report.render_report(d))
 
@@ -445,6 +466,30 @@ class Layout(Rendering):
         self.assertIn(
             "<details><summary>Resolved questions (1)</summary>\n\n- Units? — answer: km/h, as the label says.", r
         )
+
+    def test_a_plan_question_an_explorer_restates_is_listed_once(self):
+        """Found live: What to do listed the plan's Q1, then the explorer's restatement of it, as two items."""
+        plan = {
+            **PLAN1,
+            "questions": ["Q1 [BLOCKING] Is 130 itself allowed?", "Q2 [HIGH] If Q1 says yes: is 130.5 rounded?"],
+        }
+        qs = [
+            "Is 130 itself allowed?",
+            "See Q1: the page accepts 130. Is that right?",
+            "q1 [blocking]: is 130 itself allowed",
+        ]
+        cases = [
+            {"id": "TC-1", "status": "QUESTION", "notes": "see Q1"},
+            {"id": "TC-2", "status": "PASS", "actual": "x"},
+        ]
+        _, r = self.render_run([("form", {**RUN1, "cases": cases, "questions": qs})], plan=plan)
+        sec = r[r.index("## What to do") : r.index("## Results")]
+        self.assertEqual(sec.count("Answer"), 2, sec)  # Q1 once, and Q2, which only mentions Q1: a question of its own
+        self.assertIn("1. Answer: Q1 [BLOCKING] Is 130 itself allowed? _(from test plan, /form)_\n", sec)
+        self.assertIn("2. Answer: Q2 [HIGH] If Q1 says yes: is 130.5 rounded?", sec)
+        other = [{"id": "TC-1", "status": "QUESTION", "notes": "see Q7"}, cases[1]]  # no open question is Q7
+        _, r = self.render_run([("form", {**RUN1, "cases": other, "questions": []})], plan=plan)
+        self.assertIn("Answer the question TC-1 raised: see Results.", r)
 
     def test_compact_table_and_folds_open_for_non_pass(self):
         runs = [
