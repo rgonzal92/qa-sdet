@@ -592,8 +592,6 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         cases, tag = [], f"{tag}-locators".lstrip("-")
     slug = _brief_slug(data, page, tag)
     earlier, ran, done = _earlier_run(data, slug, run)
-    for name in BROWSER_FILES:  # a route dispatched again: the earlier explorer's browser is closed
-        (data / name.format(slug)).unlink(missing_ok=True)
     given, held = _given_cases(order.case_ids, order.all_cases, earlier, run, cases, done)
     brief = data / f"brief-{slug}.md"
     used = re.findall(r"^run_id: (\S+)$", _read_text(brief), re.M) + ([_flat(earlier.get("run_id"))] if earlier else [])
@@ -624,6 +622,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         if not results.earlier_attempt(data, slug):  # what the brief its run file was written under approved: asked
             prior["may_change"] = brief_may_change(_read_text(brief))  # anew at every run, carry_prior keeps it
         core.write(data / f"prior-{slug}.json", json.dumps(prior, ensure_ascii=False) + "\n")
+    for name in BROWSER_FILES:  # a route dispatched again (not one refused above): the earlier browser is closed
+        (data / name.format(slug)).unlink(missing_ok=True)
     core.write(brief, scrub.redact("\n".join(out)) + "\n")
     if held:
         _held_notice(run, slug, len(given), len(held))
