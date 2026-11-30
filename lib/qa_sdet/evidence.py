@@ -67,10 +67,10 @@ def _on_screen(text):
 def evidence(path, label, selector=None, ref=None):
     """The evidence image in one call (references/playwright-cli-tips.md, "Evidence image"): scroll to the element (a
     CSS selector's first shown match, or a snapshot ref, which reaches into a frame), take the screenshot and draw the
-    box and the label outside the element (Pillow). Without Pillow, or when the browser tool gives no box for a ref,
-    the browser draws the box and `highlight --hide` always runs after, so no box leaks into the next image. Prints
-    {path, annotated, method}; exit 1 when the element is missing, has no size or is off screen (nothing is saved
-    then), or a browser command fails."""
+    box outside the element and the label in a strip above the image (Pillow). Without Pillow, or when the browser
+    tool gives no box for a ref, the browser draws the box and `highlight --hide` always runs after, so no box leaks
+    into the next image. Prints {path, annotated, method}; exit 1 when the element is missing, has no size or is off
+    screen (nothing is saved then), or a browser command fails."""
     if ref is not None and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", ref):  # an option would reach playwright-cli
         raise core.BadInput(f"evidence: --ref takes a snapshot ref such as e12 (from find or a snapshot), not {ref!r}")
     png = evidence_png(path, must_exist=False)
@@ -149,7 +149,7 @@ def evidence(path, label, selector=None, ref=None):
             return fail("screenshot failed", r)
     finally:
         pw("highlight", "--hide")
-    annotate(png, [], label)  # Pillow there: the label as a caption beside the browser's box
+    annotate(png, [], label)  # Pillow there: the label's strip above the browser's box
     print(json.dumps({"path": str(png), "annotated": True, "method": "highlight"}))
     return 0
 
@@ -198,10 +198,8 @@ class Canvas:
     draw: Any  # Pillow's ImageDraw on the image
     width: int  # the image's size, in pixels
     height: int
-    grey: Any  # the page before drawing, in grey: where the label would hide the least
     scale: float  # 1 up to a 1280px image, at most 4: the line width and the font grow with it
     lw: int  # the outline's width, in pixels
-    gap: int  # the pixels kept free between an outline and the label
 
 
 def _draw_outlines(boxes, cv: Canvas):
@@ -223,79 +221,28 @@ def _draw_outlines(boxes, cv: Canvas):
     return drawn
 
 
-def _draw_label(ImageFont, text, drawn, cv: Canvas):
-    """The label as a red tag with white text: beside the first box on the quietest spot that covers no box, or where it
-    hides the least."""
-    W, H, gap = cv.width, cv.height, cv.gap
+def _draw_label(ImageDraw, ImageFont, text, img, cv: Canvas):
+    """The image with a red strip above it holding the whole label in white, wrapped to the image's width: the page and
+    its boxes move down by the strip's height, nothing on them is covered."""
     font, pad = _font(ImageFont, round(18 * cv.scale)), max(4, round(4 * cv.scale))
-    lines = _wrap(cv.draw, text, font, max(1, W - 2 * pad))
+    lines = _wrap(cv.draw, text, font, max(1, cv.width - 2 * pad))
     asc, desc = font.getmetrics() if hasattr(font, "getmetrics") else (11, 0)
     lh = asc + desc + max(1, round(2 * cv.scale))
-    room = max(1, (H - 2 * pad) // lh)  # a short screenshot: keep the lines that fit, say the rest was cut
-    if len(lines) > room:
-        lines = lines[:room]
-        while len(lines[-1]) > 1 and cv.draw.textlength(lines[-1] + "…", font=font) > W - 2 * pad:
-            lines[-1] = lines[-1][:-1]
-        lines[-1] = lines[-1].rstrip() + "…"
-    tw = min(max(round(cv.draw.textlength(t, font=font)) for t in lines) + 2 * pad, W)
-    th = min(lh * len(lines) + 2 * pad, H)
-    corners = [(0, 0), (max(0, W - tw), 0), (0, max(0, H - th)), (max(0, W - tw), max(0, H - th))]
-    x0, y0, x1, y1 = drawn[0] if drawn else (0, 0, 0, 0)  # no box: a caption in the quietest corner
-    ux0, uy0, uy1 = (
-        (min(c[0] for c in drawn), min(c[1] for c in drawn), max(c[3] for c in drawn)) if drawn else (0, 0, 0)
-    )
-    fit = lambda tx, ty: (max(0, min(tx, W - tw)), max(0, min(ty, H - th)))
-    hits = lambda tx, ty: any(
-        tx < c[2] + gap and c[0] - gap < tx + tw and ty < c[3] + gap and c[1] - gap < ty + th for c in drawn
-    )
-
-    def busy(tx, ty):  # share of pixels that are page content (differ from the spot's commonest shade)
-        hist = cv.grey.crop((tx, ty, tx + tw, ty + th)).histogram()
-        bg = max(range(256), key=hist.__getitem__)
-        return 1 - sum(hist[max(0, bg - 24) : bg + 25]) / max(1, sum(hist))
-
-    # around the first box (above, below, right, left; then above/below its right end), then above/below all
-    spots = (
-        [
-            fit(x0, y0 - th - gap),
-            fit(x0, y1 + gap + 1),
-            fit(x1 + gap + 1, y0),
-            fit(x0 - gap - tw, y0),
-            fit(x1 - tw, y0 - th - gap),
-            fit(x1 - tw, y1 + gap + 1),
-            fit(ux0, uy0 - th - gap),
-            fit(ux0, uy1 + gap + 1),
-            fit(0, 0),
-            fit(W, 0),
-            fit(0, H),
-            fit(W, H),
-        ]
-        if drawn
-        else corners
-    )  # corners: the last resort
-    cover = lambda tx, ty: sum(
-        max(0, min(tx + tw, c[2] + 1) - max(tx, c[0])) * max(0, min(ty + th, c[3] + 1) - max(ty, c[1])) for c in drawn
-    )  # box area hidden (no free spot: hide the least)
-    free = [xy for xy in spots if not hits(*xy)]
-    quiet = [xy for xy in free if busy(*xy) < 0.01]
-    tx, ty = (
-        quiet[0]
-        if quiet
-        else min(free, key=lambda xy: busy(*xy))
-        if free
-        else min(spots, key=lambda xy: (cover(*xy), busy(*xy)))
-    )
-    cv.draw.rectangle([tx, ty, tx + tw - 1, ty + th - 1], fill=RED)
+    sh = lh * len(lines) + 2 * pad
+    out = img.crop((0, -sh, cv.width, cv.height))  # the page moved down; the new rows on top are the strip
+    draw = ImageDraw.Draw(out)
+    draw.rectangle([0, 0, cv.width - 1, sh - 1], fill=RED)
     for i, t in enumerate(lines):
-        cv.draw.text((tx + pad, ty + pad + i * lh), t, fill=WHITE, font=font)
+        draw.text((pad, pad + i * lh), t, fill=WHITE, font=font)
+    return out
 
 
 def annotate(path, boxes, label):
-    """Red outline drawn just OUTSIDE each box (so the element's own text stays readable) and a red label tag
-    with white text next to the first box, on the quietest nearby spot that covers no box (with no free spot, the one
-    hiding the least of the boxes; a label taller than the image keeps the lines that fit, ending in …). Line width and font
-    grow with the image (a HiDPI 2560px screenshot gets 2x), long labels wrap. Boxes are in the screenshot's
-    pixels; a box wholly outside the image is refused. Returns False when Pillow is missing (image untouched)."""
+    """Red outline drawn just OUTSIDE each box (so the element's own text stays readable) and the whole label, wrapped,
+    in a red strip with white text added above the screenshot (the image grows taller; the page and its boxes are not
+    covered). Line width and font grow with the image (a HiDPI 2560px screenshot gets 2x). Boxes are in the
+    screenshot's pixels; a box wholly outside the image is refused. Returns False when Pillow is missing (image
+    untouched)."""
     try:
         from PIL import Image, ImageDraw, ImageFont
     except ImportError:
@@ -320,14 +267,12 @@ def annotate(path, boxes, label):
         img = img.convert("I").point(lambda v: v / 256).convert("L")
     alpha = "A" in img.getbands() or "transparency" in img.info  # palette/grey PNGs keep transparency in info
     img = img.convert("RGBA" if alpha else "RGB")
-    grey = img.convert("L")  # the page before drawing: where the label would hide the least
     scale = min(max(W / 1280, 1.0), 4.0)
-    lw, gap = max(2, round(3 * scale)), max(2, round(3 * scale))
-    cv = Canvas(draw=ImageDraw.Draw(img), width=W, height=H, grey=grey, scale=scale, lw=lw, gap=gap)
-    drawn = _draw_outlines(boxes, cv)
-    text = core.short(" ".join(str(label).split()), 80)
+    cv = Canvas(draw=ImageDraw.Draw(img), width=W, height=H, scale=scale, lw=max(2, round(3 * scale)))
+    _draw_outlines(boxes, cv)
+    text = " ".join(str(label).split())
     if text:
-        _draw_label(ImageFont, text, drawn, cv)
+        img = _draw_label(ImageDraw, ImageFont, text, img, cv)
     # a fresh temp file (O_EXCL): a planted .tmp symlink must not redirect the write outside evidence/
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:

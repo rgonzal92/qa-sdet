@@ -11,7 +11,7 @@ import unittest
 import zlib
 from unittest import mock
 
-from support import Base, cli, core, done
+from support import Base, cli, done
 
 from qa_sdet import evidence
 
@@ -29,6 +29,16 @@ def white_png(w, h):
 
 
 HAVE_PIL = importlib.util.find_spec("PIL") is not None
+LONG = (  # 194 characters: cut at 80 before, or at the image's edge
+    "Saved at 131 km/h although the limit field says 130 is the maximum; the list shows 131 after a reload, "
+    "the detail page shows 130, and no error message or warning appears anywhere on the form"
+)
+
+
+def no_pillow(name, *a, real=builtins.__import__, **k):
+    if name == "PIL" or name.startswith("PIL."):
+        raise ImportError(name)
+    return real(name, *a, **k)
 
 
 class Annotate(Base):
@@ -60,31 +70,94 @@ class Annotate(Base):
         )
         self.assertEqual(code, 0)
         img = Image.open(p).convert("RGB")
-        self.assertEqual(img.getpixel((57, 75)), evidence.RED)  # outline just outside the first box's left edge
-        self.assertEqual(img.getpixel((59, 75)), evidence.RED)  # 3px wide
-        self.assertEqual(img.getpixel((60, 75)), (255, 255, 255))  # the element itself stays clear
-        self.assertEqual(img.getpixel((85, 75)), (255, 255, 255))
-        self.assertEqual(img.getpixel((3, 10)), evidence.RED)  # second box
-        tag = [img.getpixel((x, y)) for x in range(60, 200) for y in range(30, 58)]
-        self.assertGreater(tag.count(evidence.RED), 200)  # the label tag sits above the first box
+        sh = img.height - 120  # the label's strip on top: the page and its boxes moved down by it
+        self.assertEqual(img.getpixel((57, sh + 75)), evidence.RED)  # outline just outside the first box's left edge
+        self.assertEqual(img.getpixel((59, sh + 75)), evidence.RED)  # 3px wide
+        self.assertEqual(img.getpixel((60, sh + 75)), (255, 255, 255))  # the element itself stays clear
+        self.assertEqual(img.getpixel((85, sh + 75)), (255, 255, 255))
+        self.assertEqual(img.getpixel((3, sh + 10)), evidence.RED)  # second box
+        tag = [img.getpixel((x, y)) for x in range(0, 200) for y in range(0, sh)]
+        self.assertGreater(tag.count(evidence.RED), 200)  # the label's strip sits above the page
         self.assertIn(evidence.WHITE, tag)  # with white text on it
         self.assertEqual(list(p.parent.iterdir()), [p])  # written in place, no temp file left
 
+    def annotated(self, w, h, boxes, label, page=None):
+        """(the image, the strip's height, each line drawn as ((x, y), text, font)) after annotate on a w x h page."""
+        from PIL import Image, ImageDraw
+
+        p = self.png(w, h) if page is None else page
+        real, drawn = ImageDraw.ImageDraw.text, []
+
+        def text(draw, xy, t, *a, **k):
+            drawn.append((xy, t, k.get("font")))
+            return real(draw, xy, t, *a, **k)
+
+        with mock.patch.object(ImageDraw.ImageDraw, "text", text):
+            self.assertTrue(evidence.annotate(p, boxes, label))
+        img = Image.open(p).convert("RGB")
+        self.assertEqual(img.width, w)
+        return img, img.height - h, drawn
+
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
-    def test_label_below_when_no_room_and_clamped(self):
+    def test_a_long_label_sits_whole_in_a_strip_above_the_page(self):  # labels were cut at 80 chars or the image edge
+        from PIL import Image, ImageDraw
+
+        p = self.png(400, 300)
+        page = Image.open(p).convert("RGB")
+        d = ImageDraw.Draw(page)
+        d.rectangle([0, 0, 399, 40], fill=(200, 200, 200))  # a page header, where a tag went before
+        d.rectangle([20, 100, 120, 130], fill=(0, 0, 0))
+        page.save(p)
+        img, sh, drawn = self.annotated(400, 300, [], LONG, page=p)
+        self.assertGreater(sh, 0)  # the image grew
+        self.assertGreater(len(drawn), 2)
+        self.assertEqual(" ".join(t for _, t, _ in drawn), LONG)  # every character, no …
+        for (x, y), t, font in drawn:  # each line inside the strip
+            left, top, right, bottom = ImageDraw.Draw(img).textbbox((x, y), t, font=font)
+            self.assertEqual((min(left, 0), max(right, 400), min(top, 0), max(bottom, sh)), (0, 400, 0, sh), t)
+        self.assertEqual(img.crop((0, sh, 400, sh + 300)).tobytes(), page.tobytes())  # the page below, unchanged
+        strip = [img.getpixel((x, y)) for x in range(400) for y in range(sh)]
+        self.assertGreater(strip.count(evidence.RED), len(strip) // 2)  # the strip is the label, not the page
+        self.assertNotIn((200, 200, 200), strip)
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_the_strip_grows_a_line_at_a_time(self):
+        _, short, one = self.annotated(400, 300, [], "Saved at 131")
+        _, tall, many = self.annotated(400, 300, [], LONG)
+        self.assertEqual(len(one), 1)
+        self.assertGreater(len(many), 2)
+        lh = many[1][0][1] - many[0][0][1]
+        self.assertGreater(lh, 0)
+        self.assertEqual(tall - short, (len(many) - 1) * lh)
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_the_box_moves_down_with_the_page_and_the_label_covers_none_of_it(self):
+        img, sh, _ = self.annotated(200, 120, [(60, 0, 50, 30)], LONG)  # a box at the top edge, where a tag went
+        self.assertGreater(sh, 0)
+        self.assertEqual(img.getpixel((57, sh + 15)), evidence.RED)  # the left band, moved down by the strip
+        self.assertEqual(img.getpixel((60, sh + 15)), evidence.WHITE)  # the element itself stays clear
+        self.assertEqual(img.getpixel((85, sh + 31)), evidence.RED)  # the band under it
+        self.assertEqual(img.getpixel((85, sh)), evidence.WHITE)  # the band above it is off the page: none drawn
+        page = [img.getpixel((x, y)) for x in range(200) for y in range(sh, sh + 120)]
+        self.assertEqual(page.count(evidence.RED), 56 * 33 - 50 * 30)  # the outline (3px, clipped at the top) only
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_a_box_at_the_image_edge_is_clipped_and_the_label_stays_off_the_page(self):
         from PIL import Image
 
         p = self.png()
         evidence.annotate(p, [(150, 0, 100, 20)], "x" * 200)  # top edge, sticks out on the right
         img = Image.open(p).convert("RGB")
-        self.assertEqual(img.getpixel((148, 10)), evidence.RED)  # outline just outside the box
+        sh = img.height - 120
+        self.assertEqual(img.getpixel((148, sh + 10)), evidence.RED)  # outline just outside the box
         self.assertNotEqual(
-            img.getpixel((199, 10)), evidence.RED
+            img.getpixel((199, sh + 10)), evidence.RED
         )  # the box runs off the image: no band there, element kept
-        self.assertEqual(img.getpixel((170, 21)), evidence.RED)  # the band under it is drawn
-        below = [img.getpixel((x, y)) for x in range(0, 200) for y in range(23, 45)]
-        self.assertGreater(below.count(evidence.RED), 200)
-        self.assertEqual(len(core.short(" ".join(("x" * 200).split()), 80)), 80)
+        self.assertEqual(img.getpixel((170, sh + 21)), evidence.RED)  # the band under it is drawn
+        below = [img.getpixel((x, y)) for x in range(0, 200) for y in range(sh + 23, sh + 45)]
+        self.assertEqual(below.count(evidence.RED), 0)  # the label is not on the page
+        strip = [img.getpixel((x, y)) for x in range(0, 200) for y in range(0, sh)]
+        self.assertGreater(strip.count(evidence.RED), 200)
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_label_never_covers_another_box(self):
@@ -94,10 +167,13 @@ class Annotate(Base):
         # live case: the 2nd box sits right above the 1st, where the label would go
         evidence.annotate(p, [(10, 60, 280, 16), (40, 30, 60, 20)], "0 closures shown although the API returned 404")
         img = Image.open(p).convert("RGB")
-        inside = [img.getpixel((x, y)) for x in range(44, 97) for y in range(34, 47)]
+        sh = img.height - 160
+        inside = [img.getpixel((x, y)) for x in range(44, 97) for y in range(sh + 34, sh + 47)]
         self.assertEqual(inside.count(evidence.RED), 0)  # inside of the 2nd box stays clear
-        below = [img.getpixel((x, y)) for x in range(10, 290) for y in range(83, 140)]
-        self.assertGreater(below.count(evidence.RED), 200)  # the label went below the boxes
+        below = [img.getpixel((x, y)) for x in range(10, 290) for y in range(sh + 83, sh + 140)]
+        self.assertEqual(below.count(evidence.RED), 0)  # nor anywhere on the page: the label is in the strip
+        strip = [img.getpixel((x, y)) for x in range(0, 300) for y in range(0, sh)]
+        self.assertGreater(strip.count(evidence.RED), 200)
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_outline_outside_text_label_off_page_content_and_hidpi(self):  # outline hid the first glyph,
@@ -114,19 +190,15 @@ class Annotate(Base):
                 p, [(8 * s, 141 * s, 110 * s, 17 * s)], 'Closures API 404 shown as a plain "0 closures shown"'
             )
             img = Image.open(p).convert("RGB")
-            self.assertEqual(img.getpixel((8 * s, 149 * s)), (0, 0, 0), s)  # the glyph is not painted over
-            self.assertEqual(img.getpixel((8 * s - 1, 149 * s)), evidence.RED, s)  # the outline hugs it from outside
-            drop = [img.getpixel((x, y)) for x in range(49 * s, 125 * s) for y in range(106 * s, 126 * s)]
+            sh = img.height - 720 * s  # the page moved down by the label's strip
+            self.assertEqual(img.getpixel((8 * s, sh + 149 * s)), (0, 0, 0), s)  # the glyph is not painted over
+            self.assertEqual(img.getpixel((8 * s - 1, sh + 149 * s)), evidence.RED, s)  # the outline hugs it outside
+            drop = [img.getpixel((x, y)) for x in range(49 * s, 125 * s) for y in range(sh + 106 * s, sh + 126 * s)]
             self.assertEqual(drop.count(evidence.RED), 0, s)  # dropdown left visible
-            rows = [
-                y
-                for y in range(img.height)
-                if evidence.WHITE in [img.getpixel((x, y)) for x in range(125 * s, 700 * s)]
-                and evidence.RED in [img.getpixel((x, y)) for x in range(125 * s, 700 * s)]
-            ]
-            tag = max(rows) - min(rows) + 1
-            self.assertGreaterEqual(tag, 20 * s, s)  # tag grows with the image
-            lw = sum(img.getpixel((x, 149 * s)) == evidence.RED for x in range(0, 8 * s))
+            strip = [img.getpixel((x, y)) for x in range(125 * s, 700 * s) for y in range(0, sh)]
+            self.assertIn(evidence.WHITE, strip, s)  # the label's text, in its strip
+            self.assertGreaterEqual(sh, 20 * s, s)  # the strip grows with the image
+            lw = sum(img.getpixel((x, sh + 149 * s)) == evidence.RED for x in range(0, 8 * s))
             self.assertGreaterEqual(lw, 2 * s, s)
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
@@ -144,7 +216,7 @@ class Annotate(Base):
         before = p.read_bytes()
         code, _, err = cli("annotate", str(p), "--box", "800,1700,100,40", "--label", "x")  # a 2x box on a 1x image
         self.assertEqual((code, p.read_bytes()), (2, before))
-        self.assertIn("outside the 390x844 image", err)
+        self.assertIn(f"outside the 390x{img.height} image", err)  # the image as it is now, strip included
 
     def test_no_pillow(self):
         p = self.png()
@@ -259,10 +331,12 @@ class Annotate(Base):
         im = Image.new("P", (40, 40), 0)
         im.save(p, transparency=0)
         evidence.annotate(p, [(1, 1, 5, 5)], "x")
-        self.assertEqual(Image.open(p).convert("RGBA").getpixel((30, 30))[3], 0)  # still transparent
+        img = Image.open(p).convert("RGBA")
+        self.assertEqual(img.getpixel((30, img.height - 40 + 30))[3], 0)  # still transparent, below the label's strip
         Image.new("I;16", (40, 40), 32768).save(p)
         evidence.annotate(p, [(1, 1, 5, 5)], "x")
-        self.assertEqual(Image.open(p).convert("RGB").getpixel((30, 30)), (128, 128, 128))
+        img = Image.open(p).convert("RGB")
+        self.assertEqual(img.getpixel((30, img.height - 40 + 30)), (128, 128, 128))
 
 
 class Evidence(Base):
@@ -347,6 +421,26 @@ class Evidence(Base):
         self.assertEqual(
             calls[-1], ["playwright-cli", "-s=qa", "highlight", "--hide"]
         )  # no red box left for the next image
+
+    def test_without_pillow_the_browser_draws_the_box_and_the_image_is_kept(self):
+        outs = [done(0, out='"1,2,3,4,1280,720"')]
+        calls = []
+
+        def fake(cmd, **kw):
+            calls.append(cmd)
+            if "screenshot" in cmd:
+                self.png.write_bytes(b"png")
+            return outs.pop(0) if outs else done(0)
+
+        with (
+            mock.patch.object(subprocess, "run", side_effect=fake),
+            mock.patch.object(builtins, "__import__", no_pillow),
+        ):
+            code, out, _ = cli("evidence", str(self.png), "--selector", "#msg", "--label", LONG)
+        self.assertEqual((code, json.loads(out)["method"]), (0, "highlight"))
+        self.assertIn(["playwright-cli", "-s=qa", "highlight", "#msg", "--style", evidence.HIGHLIGHT_STYLE], calls)
+        self.assertEqual(calls[-1], ["playwright-cli", "-s=qa", "highlight", "--hide"])
+        self.assertEqual(self.png.read_bytes(), b"png")  # the browser's screenshot, as taken
 
     def test_a_ref_gets_the_same_box_and_label_as_a_selector(self):
         """Found in an audit: for a ref, so for every element inside a frame, the browser's own highlight marked the

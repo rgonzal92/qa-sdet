@@ -238,8 +238,8 @@ def box(loc: str) -> tuple[int, int, int, int] | None:
 
 
 def _image(run: Path, cid: str, loc: str, label: str) -> str:
-    """The case's image, evidence/<id>.png: the screen with the last checked element boxed and the label beside it, or
-    the label as a caption when there is no box. Its path, or why there is none."""
+    """The case's image, evidence/<id>.png: the screen with the last checked element boxed and the label in a strip
+    above it, or the label's strip alone when there is no box. Its path, or why there is none."""
     (run / "evidence").mkdir(exist_ok=True)
     try:
         png = evidence.evidence_png(run / "evidence" / f"{cid}.png", must_exist=False)

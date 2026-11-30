@@ -134,7 +134,7 @@ def cmd_annotate(args: list[str]) -> int | None:
     o = usage.opts(args, valued=("--label",), multi=("--box",))
     if len(o["_"]) != 1 or not o.get("--label"):
         raise core.BadInput("usage: qa-mem annotate <png> [--box x,y,w,h ...] --label <text>")
-    boxes = [evidence.parse_box(b) for b in o.get("--box") or []]  # none: the label alone, as a caption
+    boxes = [evidence.parse_box(b) for b in o.get("--box") or []]  # none: the label's strip alone
     png = evidence.evidence_png(o["_"][0])
     if not evidence.annotate(png, boxes, o["--label"]):
         print(evidence.NO_PILLOW)

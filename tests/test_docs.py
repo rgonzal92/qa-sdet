@@ -607,7 +607,7 @@ class Docs(unittest.TestCase):
                 "<css of what appears>": "[role=status]",
                 "<BUG-n or TC-n>": "TC-1",
                 "<css>": "#range",
-                "<at most 80 chars>": "TC-1 PASS: 12 rows",
+                "<the label>": "TC-1 PASS: 12 rows",
                 "<what you saw>": "12 rows",
                 "<its hash>": "a1b2c3d4",
                 "<route>": "/form",

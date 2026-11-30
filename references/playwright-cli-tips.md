@@ -231,9 +231,9 @@ It must show the text as typed (`<b>b</b> & &amp; "q"`) and `injected` 0. A `<b>
 ## Evidence image (bug or case)
 A bug: after `recording-stop` (its toolbar shows in screenshots). A case: before you cancel any dialog. One call, nothing else before it:
 ```
-qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label '<at most 80 chars>'
+qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label '<the label>'
 ```
-- It scrolls to the element, takes the viewport screenshot and draws a red box and the label next to it; it prints `{"path", "annotated", "method"}`. The element is the one that shows the problem (the wrong value, the error text, the bad row). Bug label: actual vs expected (`Saved at 131 km/h; max is 130`). Case label: `TC-<n> <STATUS>: <value you read>`.
+- It scrolls to the element, takes the viewport screenshot, draws a red box around the element and adds the whole label, wrapped, in a red strip above the screenshot (no length limit; nothing on the page is covered); it prints `{"path", "annotated", "method"}`. The element is the one that shows the problem (the wrong value, the error text, the bad row). Bug label: actual vs expected (`Saved at 131 km/h; max is 130`). Case label: `TC-<n> <STATUS>: <value you read>`.
 - `method` `highlight`: Pillow is missing, so the browser drew the box without a label, and with a small tooltip under the element: put the label text in the draft's Actual or the case's `actual`.
 - An element in a frame (the app shell loads pages in an iframe; a CSS selector can't reach inside): `find '<text on the element>'` shows its ref (`status [ref=f1e15]: Saved …`), then `qa-mem evidence '<png>' --ref f1e15 --label '<text>'`. It gets the same red box and label as a selector's element.
 - `no element matches`: fix the selector, or use `--ref`. `has no size` or `not on screen`: every match is hidden or empty, and nothing was saved: name the element that shows the problem (of several matches the first one shown is taken). Never `--hires` or `--full-page`.
