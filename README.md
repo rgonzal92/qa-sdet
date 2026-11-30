@@ -178,7 +178,7 @@ Read(~/.config/qa-sdet/config.json)
 
 ## Models
 
-The agents run on Haiku: `qa-explorer` and `qa-mapper` with `effort: high`. The `qa-init --crawl` verify pass and `qa-explore --discover` run no agent: `qa-mem crawl` and `qa-mem discover` drive the browser from Python, with no model tokens. `qa-reviewer` runs on Sonnet only when you pass `--verify` to `qa-ticket` or `qa-explore`: it reads the serious bug drafts (CONFIRMED CRITICAL/HIGH, SUSPECTED, or with `audit-bugs` problems) and REPORT.md marks each `reviewed ✓` or `⚠ check before filing: …`; it never changes a verdict. In side-by-side fixture runs, Haiku caught the same planted bugs as Sonnet at roughly 1/12 of the explorer cost. To switch, change `model:` in the agent's file under `agents/`.
+The agents run on Haiku: `qa-explorer` and `qa-mapper` with `effort: high`. The `qa-init --crawl` verify pass and `qa-explore --discover` run no agent: `qa-mem crawl` and `qa-mem discover` drive the browser from Python, with no model tokens. `qa-reviewer` runs on Haiku, `effort: medium`, only when you pass `--verify` to `qa-ticket` or `qa-explore`: it reads the serious bug drafts (CONFIRMED CRITICAL/HIGH, SUSPECTED, or with `audit-bugs` problems) and REPORT.md marks each `reviewed ✓` or `⚠ check before filing: …`; it never changes a verdict. In side-by-side fixture runs, Haiku caught the same planted bugs as Sonnet at roughly 1/12 of the explorer cost. To switch, change `model:` in the agent's file under `agents/`.
 
 ## Memory DB
 

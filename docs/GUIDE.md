@@ -130,7 +130,7 @@ Reads the ticket, plans, writes cases, runs them in the browser, and writes `REP
 | `--faults` | Also test how the page handles a slow or broken network |
 | `--may-change '<what>'` | Approve one change to the app's data up front (repeatable); without it qa-sdet asks you before it starts |
 | `--api-writes` | Let it send direct API writes, only on its own `qa-sdet-` test records (needs an approved change) |
-| `--verify` | A second, stronger model double-checks serious bugs before you file them |
+| `--verify` | A second agent double-checks serious bugs before you file them |
 
 ```
 /qa-sdet:qa-ticket 1234
@@ -165,7 +165,7 @@ Explores one or more pages looking for bugs, with screenshots, repro specs and a
 | `--faults` | Also test slow and broken network |
 | `--may-change '<what>'` | Approve one change to the app's data (repeatable); without it the run changes nothing |
 | `--api-writes` | Allow direct API writes on its own `qa-sdet-` records (needs an approved change) |
-| `--verify` | Double-check serious bugs with a stronger model |
+| `--verify` | Double-check serious bugs with a second agent |
 
 ```
 /qa-sdet:qa-explore /settings
