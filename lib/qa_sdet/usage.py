@@ -129,14 +129,14 @@ USAGE = "usage: qa-mem <command> [args]; commands:\n" + "\n".join(
 
 
 def log_cli_error(cmd, code, reason):
-    """Log a qa-mem exit 1/2 failure to <project>/qa-out/plugin-log.jsonl when qa-out already exists."""
+    """Log a qa-mem exit 1/2 failure to the project's plugin log (<home>/plugin-log.jsonl) when its home exists."""
     if not cmd or cmd in ("plugin-log", "-h", "--help", "help"):
         return
     try:
         from . import plugin_log
 
         plugin_log.append_event(
-            plugin_log.resolve_project() / "qa-out",
+            plugin_log.resolve_project(),
             "cli_error",
             {"cmd": cmd, "exit_code": code, "reason": str(reason)},
             create=False,

@@ -12,7 +12,6 @@ import subprocess
 import sys
 import time
 from datetime import datetime
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import core
@@ -288,7 +287,7 @@ def _build_notice(bs, error):
 
         first = next((x.strip() for x in str(error).splitlines() if x.strip()), "")
         plugin_log.append_event(
-            plugin_log.resolve_project() / "qa-out",
+            plugin_log.resolve_project(),  # its home's log
             "notice",
             {"kind": "build_unreadable", "source": str(bs.get("type")), "detail": plugin_log.scrub_text(first, 200)},
         )
@@ -406,8 +405,7 @@ def _record_block(url, started):
     from . import ops, runfile  # they sit below this module
 
     for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
-        root = Path(base) / "qa-out"
-        found = ops.run_of(root)
+        found = ops.run_of(core.home_of(base))
         if not found:
             continue
         m, run, slug = found

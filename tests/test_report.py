@@ -402,9 +402,30 @@ class Report(Base):
         d = self.rundir("2026-11-23-T", plan=PLAN1, runs=[(n[4:-5], {**RUN1, **r}) for n, r in runs])
         self.assertIn(" · as site North; role editor / site South; role viewer\n", report.render_report(d))
 
+    def test_the_index_lists_tickets_and_plans_only(self):
+        """qa-out holds tickets and plans: an explore folder an older version left there drops out of README.md, and an
+        explore run's report, in the project's home, writes no index at all."""
+        from qa_sdet import ops
+
+        ticket = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
+        old = self.rundir("2026-11-20-explore-form", plan={"kind": "explore", "title": "/form"}, runs=[("f", RUN_FORM)])
+        report.write_report(old)
+        report.write_report(ticket)
+        idx = (self.proj / "qa-out/README.md").read_text()
+        self.assertIn("[PROJ-1 — Speed limit form](PROJ-1/REPORT.md)", idx)
+        self.assertNotIn("explore", idx)
+        (self.proj / "qa-out/README.md").unlink()
+        explore = ops.make_rundir(self.proj, "explore-form")
+        (explore / ".data/plan.json").write_text(json.dumps({"kind": "explore", "title": "/form"}))
+        (explore / ".data/run-f.json").write_text(json.dumps({**RUN_FORM, "mode": "explore", "cases": []}))
+        self.assertEqual(cli("report", str(explore)), (0, f"{explore / 'REPORT.md'}\n", ""))
+        self.assertTrue((explore / "REPORT.md").is_file())
+        self.assertFalse((self.proj / "qa-out/README.md").exists() or (self.home / "runs/README.md").exists())
+        self.assertEqual(cli("report", str(self.home))[0], 2)  # the home is no run folder
+
     def test_index_write_waits_for_another_report(self):
 
-        d = self.rundir(runs=[("x", {"target": "/x"})])
+        d = self.rundir(plan=PLAN, runs=[("x", {"target": "/x"})])  # a ticket's: the index lists it
         fd = os.open(d.parent, os.O_RDONLY)
         fcntl.flock(fd, fcntl.LOCK_EX)  # another report is writing the index
         th = threading.Thread(target=report.write_report, args=(d,))

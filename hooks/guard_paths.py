@@ -2,6 +2,7 @@
 data folder, the config), the run marker, an explorer's run files, and the caller's role and working folder."""
 
 import glob
+import hashlib
 import json
 import math
 import os
@@ -44,6 +45,11 @@ else:  # lib's core.record, word for word: the guard imports nothing from lib (t
 # ---------- constants ----------
 CONFIG = Path(os.environ.get("QA_SDET_CONFIG") or "~/.config/qa-sdet/config.json").expanduser()
 DATA_DIR = os.path.realpath(Path(os.environ.get("QA_SDET_DATA") or "~/.local/share/qa-sdet").expanduser())
+# the project homes (lib's core.PROJECTS, absolute only): the run marker, the plugin log and every run no ticket's
+_PROJECTS_ENV = os.path.expanduser(os.environ.get("QA_SDET_PROJECTS") or "")
+PROJECTS = os.path.realpath(
+    _PROJECTS_ENV if os.path.isabs(_PROJECTS_ENV) else os.path.expanduser("~/.local/share/qa-sdet-projects")
+)
 PLUGIN_QA_MEM = os.path.realpath(Path(__file__).resolve().parent.parent / "bin" / "qa-mem")
 # the explorer's upload checks (README Safety 3): reading one of these writes nothing, so it blocks no approval
 UPLOAD_FIXTURES = os.path.realpath(Path(__file__).resolve().parent.parent / "references" / "upload-fixtures")
@@ -186,7 +192,8 @@ def bash_glob(pattern):
 
 
 def path_hits(word, cwd):
-    """Real paths a word names: itself, and if a glob near the data or a profile folder or in a qa-out folder, its matches (<= 500)."""
+    """Real paths a word names: itself, and if a glob near the data or a profile folder, in a qa-out folder or near
+    the project homes, its matches (<= 500)."""
     t = re.sub(r"^file:([^?]*).*", r"\1", expand(at(word, cwd)), flags=re.S)
     if not t or "\n" in t or len(t) > 4096:
         return []
@@ -194,8 +201,9 @@ def path_hits(word, cwd):
     hits, roots = [os.path.realpath(full)], profiles() | {DATA_DIR}
     if GLOB_RE.search(t):
         fixed = os.path.realpath(os.path.dirname(GLOB_RE.split(full, 1)[0]) or "/")
-        in_qa_out = "qa-out" in fixed.split(os.sep)  # the run marker, and the run files and briefs below it
-        if any(under(fixed, r) or ancestor(fixed, r) for r in roots) or in_qa_out:
+        in_qa_out = "qa-out" in fixed.split(os.sep)  # the run files and briefs below it
+        near_homes = under(fixed, PROJECTS) or ancestor(fixed, PROJECTS)  # the run marker, explore runs' files
+        if any(under(fixed, r) or ancestor(fixed, r) for r in roots) or in_qa_out or near_homes:
             # not a vulnerability (S2083): the guard expands a command's paths to check them against protected folders
             found = glob.iglob(bash_glob(full), recursive=any(under(fixed, r) for r in roots))  # NOSONAR
             hits += map(os.path.realpath, islice(found, 500))
@@ -228,8 +236,22 @@ def mentions(text, path):  # absolute, or as ~/…, $HOME/…, ${HOME}/…
     return path in text or (bool(rel) and any(f + rel in text for f in ("~", "$HOME", "${HOME}")))
 
 
+# a path the text may compute rather than write out: an expansion, a way up, inline code, a command line built elsewhere
+COMPUTED_RE = re.compile(
+    r"\.\.|[$`]|(?<![\w.-])(?:xargs|eval|exec|source|python[\d.]*|perl|node|ruby|php|deno|bun|lua|awk|gawk|sed|"
+    r"bash|sh|zsh|dash|ksh|fish)(?![\w.-])"
+)
+
+
 def mentions_data_dir(text):
-    return mentions(text, DATA_DIR)
+    """The data folder named (absolute, or as ~/…, $HOME/…, ${HOME}/…). Named whole only, followed by no -, . or word
+    character, so the project homes beside it (~/.local/share/qa-sdet-projects) or a qa-sdet.bak are not it; but a
+    text that may compute a path (COMPUTED_RE: `${P%-projects}`, `$P/../qa-sdet`, inline code, xargs) names it by its
+    prefix too, as before. Only here: a secret file's name keeps plain substring matching."""
+    rel = DATA_DIR[len(home()) :] if DATA_DIR.startswith(home() + os.sep) else ""
+    forms = [DATA_DIR, *(f + rel for f in ("~", "$HOME", "${HOME}") if rel)]
+    whole = r"(?![\w.-])" if not COMPUTED_RE.search(text) else ""
+    return any(re.search(re.escape(f) + whole, text) for f in forms)
 
 
 def mentions_profile(text):
@@ -264,12 +286,39 @@ def is_secret_path(p):
     return bool(SECRET_FILE_RE.search(os.path.basename(p))) or any(under(p, r) for r in roots)
 
 
+# ---------- a project's home ----------
+def project_home(project):
+    """lib's core.project_home without create (tests/test_guard.py LibMirrorsGuard pins the two): <PROJECTS>/
+    <basename>-<hash8> of a project folder, or the home a path inside PROJECTS is in."""
+    real = os.path.realpath(project)
+    if real.startswith(PROJECTS + os.sep):
+        return os.path.join(PROJECTS, real[len(PROJECTS) + 1 :].split(os.sep, 1)[0])
+    base = re.sub(r"[^A-Za-z0-9._-]", "", os.path.basename(real))[:40] or "root"
+    return os.path.join(PROJECTS, f"{base}-{hashlib.sha256(os.fsencode(real)).hexdigest()[:8]}")
+
+
+def home_of(path):
+    """lib's core.home_of (pinned by LibMirrorsGuard): the home of the project of the nearest qa-out folder at or above
+    path, else of path itself (a path in a home: that home). A hook's cwd may be qa-out or a ticket's folder in it."""
+    real = os.path.realpath(path)
+    parts = real.split(os.sep)
+    k = next((i for i in range(len(parts) - 1, 0, -1) if parts[i] == "qa-out"), None)
+    return project_home(os.sep.join(parts[:k]) or os.sep if k is not None else real)
+
+
+def run_roots(bases):
+    """The folders run folders sit in, for the project folders `bases`: qa-out (tickets, plans) and <home>/runs."""
+    return {
+        r for b in bases if b for r in (os.path.realpath(os.path.join(b, "qa-out")), os.path.join(home_of(b), "runs"))
+    }
+
+
 # ---------- run marker ----------
 def read_marker(cwd):
     """(path, marker) of the active run, or (None, None): an expired or malformed marker is no run (no faults, no API
     writes)."""
     for base in dict.fromkeys(filter(None, (cwd, os.environ.get("CLAUDE_PROJECT_DIR")))):
-        path = Path(base) / "qa-out" / ".active"
+        path = Path(home_of(base), ".active")
         try:
             marker = json.loads(path.read_text())
             expires = float(marker["expires"])
@@ -290,10 +339,10 @@ def read_marker(cwd):
 
 # ---------- an explorer's run files (R4) ----------
 def run_file(p, cwds):
-    """R4: p (a real path) is one of the explorer's run files: <project>/qa-out/<run>/{bugs,repro,evidence}/<file> or its
+    """R4: p (a real path) is one of the explorer's run files: <run>/{bugs,repro,evidence}/<file> or its
     .data/requests-/console-*.log, map-<n>.png (never run-*.json, which qa-mem writes, REPORT.md, plan.json, the
-    marker or source)."""
-    roots = {os.path.realpath(os.path.join(b, "qa-out")) for b in (*cwds, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
+    marker or source), of a run in <project>/qa-out or <home>/runs."""
+    roots = run_roots((*cwds, os.environ.get("CLAUDE_PROJECT_DIR")))
     sub = os.path.dirname(p)
     name = EXPLORER_FILES.get(os.path.basename(sub))
     try:
@@ -310,7 +359,7 @@ def run_file(p, cwds):
 
 def run_files_reason(role="explorer"):
     return (
-        f"the {role} writes only <project>/qa-out/<run>/{{bugs,repro,evidence}}/<file> and its .data/ run files (its "
+        f"the {role} writes only <run>/{{bugs,repro,evidence}}/<file> of its run folder and its .data/ run files (its "
         "run-<slug>.json: through qa-mem case, record and finish); a throwaway file (a snapshot to grep, a screenshot "
         "to look at) goes in <run>/scratch/"
     )

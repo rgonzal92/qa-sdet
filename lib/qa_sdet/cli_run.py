@@ -35,9 +35,8 @@ def cmd_rundir(args: list[str]) -> int | None:
             raise core.BadInput("rundir: --prefix is for --route and --label; a ticket's plan goes in its folder")
         print(ops.ticket_rundir(o["_"][0], keys[0]))
     else:
-        print(
-            ops.make_rundir(o["_"][0], ops.run_label(None, o.get("--route"), o.get("--label"), o.get("--prefix") or ""))
-        )
+        label = ops.run_label(None, o.get("--route"), o.get("--label"), o.get("--prefix") or "")
+        print(ops.make_rundir(o["_"][0], label, plan=o.get("--prefix") == "plan-"))  # a plan in qa-out, else the home
     return 0
 
 
@@ -122,8 +121,8 @@ def cmd_prune(args: list[str]) -> int | None:
 
     if len(args) not in (1, 2):
         raise core.BadInput("usage: qa-mem prune <project> [<run dir>]")
-    if len(args) == 2 and not (Path(args[1]).is_dir() and Path(args[1]).resolve().parent.name == "qa-out"):
-        raise core.BadInput(f"prune: not a run folder (qa-out/<run>/): {args[1]}")
+    if len(args) == 2 and not (Path(args[1]).is_dir() and core.is_run_dir(args[1])):
+        raise core.BadInput(f"prune: not a run folder (qa-out/<run>/ or <home>/runs/<run>/): {args[1]}")
     n = ops.prune(args[0], run=args[1] if len(args) == 2 else None)
     print(f"pruned {n} old snapshot files" if len(args) == 1 else f"pruned {n} snapshot and temp files of this run")
     return 0
@@ -406,7 +405,7 @@ def cmd_plugin_log(args: list[str]) -> int | None:
         )
         tag = rec["kind"] + (f"/{rec['severity']}" if rec.get("severity") else "")
         ctx = f" ({rec['run']})" if rec.get("run") else ""
-        print(f"logged [{tag}]{ctx} to {proj / 'qa-out' / plugin_log.LOG_NAME}")
+        print(f"logged [{tag}]{ctx} to {core.project_home(proj) / plugin_log.LOG_NAME}")
     elif sub == "export":
         o = usage.opts(rest, flags=("--all", "--preview", "--stdout", "--clear"), valued=("--since", "--project"))
         if o["_"]:

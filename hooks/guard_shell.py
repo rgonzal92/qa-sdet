@@ -159,6 +159,86 @@ def brace_expands(cmd):
     return False
 
 
+_SEQ_RE = re.compile(r"(-?\d+)\.\.(-?\d+)(?:\.\.-?\d+)?|([A-Za-z])\.\.([A-Za-z])(?:\.\.-?\d+)?")
+
+
+def _brace_items(inner, limit):
+    """What one brace list stands for: its top-level comma parts, a sequence's items (step ignored: wider), or None
+    when it is no list; [] past `limit` items."""
+    parts, depth, q, start, i = [], 0, None, 0, 0
+    while i < len(inner):
+        c = inner[i]
+        if c == "\\" and q != "'":
+            i += 2
+            continue
+        if q:
+            q = None if c == q else q
+        elif c in "'\"":
+            q = c
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+        elif c == "," and not depth:
+            parts.append(inner[start:i])
+            start = i + 1
+        i += 1
+    if parts:
+        return [*parts, inner[start:]]
+    m = _SEQ_RE.fullmatch(inner)
+    if not m:
+        return None
+    a, b = (int(m.group(1)), int(m.group(2))) if m.group(1) else (ord(m.group(3)), ord(m.group(4)))
+    if abs(b - a) >= limit:
+        return []
+    step = 1 if b >= a else -1
+    return [str(n) if m.group(1) else chr(n) for n in range(a, b + step, step)]
+
+
+def _brace_at(cmd, limit):
+    """(start, end, items) of the first innermost brace list the shell expands (unquoted, not ${…}), or None."""
+    q, opens, i = None, [], 0
+    while i < len(cmd):
+        c = cmd[i]
+        if c == "\\" and q != "'":
+            i += 2
+            continue
+        if q:
+            q = None if c == q else q
+        elif c in "'\"":
+            q = c
+        elif c == "{" and cmd[i - 1 : i] != "$":
+            opens.append(i)
+        elif c == "}" and opens:
+            k = opens.pop()
+            items = _brace_items(cmd[k + 1 : i], limit)
+            if items is not None:
+                return k, i + 1, items
+        elif c in " \t\n;&|()<>":
+            opens = []  # a list is one word
+        i += 1
+    return None
+
+
+def brace_variants(cmd, limit=64):
+    """The commands the shell makes of `cmd` by its brace lists (`{a,b}`, `{1..3}`, `{a..c}`), or None past `limit`:
+    the guard checks each, since a word it reads inside a folder may be, to the shell, one outside it too."""
+    out, todo = [], [cmd]
+    while todo:
+        if len(out) + len(todo) > limit:
+            return None
+        text = todo.pop()
+        at = _brace_at(text, limit)
+        if at is None:
+            out.append(text)
+            continue
+        k, end, items = at
+        if not items:
+            return None
+        todo += [text[:k] + x + text[end:] for x in items]
+    return out
+
+
 def match_paren(cmd, k):
     """Index of the ')' closing the '(' at cmd[k] (len(cmd) if unclosed); parens inside quotes close nothing."""
     depth, j, q = 0, k, None

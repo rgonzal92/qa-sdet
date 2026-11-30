@@ -5,7 +5,6 @@ import os
 import shlex
 import time
 import unittest
-from pathlib import Path
 from unittest import mock
 
 from guard_support import (
@@ -13,7 +12,9 @@ from guard_support import (
     EVIL,
     EX,
     HOME,
+    MK,
     PROJ,
+    RH,
     RUN,
     Case,
     D,
@@ -21,6 +22,7 @@ from guard_support import (
     bash,
     decision,
     gp,
+    home,
     marker,
     project,
     restore_env,
@@ -124,6 +126,68 @@ class R5DataFolder(Case):
         with mock.patch.dict(os.environ, QA_TEST_DIR=str(self.share)):
             self.table(['rm -rf "$QA_TEST_DIR/qa-sdet"'], True)
 
+    def test_the_project_homes_beside_the_data_folder_are_not_it(self):
+        """QA_SDET_PROJECTS defaults to ~/.local/share/qa-sdet-projects, whose name starts with the data folder's: the
+        data folder written out is named only when a /, the end, a glob or a separator follows it, never a -, a . or a
+        letter (a computed path: test_a_path_computed_from_the_project_homes_name_is_the_data_folder)."""
+        homes = "~/.local/share/qa-sdet-projects/p-12345678"
+        for text in (
+            f"rm -rf {D}-projects/p",
+            f"rm -rf {homes}/runs/old",
+            f"cat {D}.bak",
+            f"ls {D}_old",
+            f"ls {D}2",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(gp.mentions_data_dir(text))
+                self.assertFalse(gp.mentions_guarded(text, True))
+        for text in (
+            f"rm -rf {D}",
+            f"rm -rf {D}/",
+            f"rm {D}*",
+            f"ls {D}?",
+            f"ls {D}[a]",
+            f'X="{D}"; rm -rf $X',
+            f"X={D}; rm -rf $X",
+            "X=~/.local/share/qa-sdet; rm -rf $X",
+            "X=$HOME/.local/share/qa-sdet/app.db; rm $X",
+            "X=${HOME}/.local/share/qa-sdet",
+            f"X={homes}; rm -rf $X/runs/old",  # a path built from $X may be ${X%-projects}: named, as on main
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(gp.mentions_data_dir(text))
+        self.table([f"rm -rf {homes}/runs/old", f"ls {D}-projects/p/init"], False)  # written out: the explorer's too
+        self.table(["X=~/.local/share/qa-sdet; rm -rf $X", f"X={D}/; rm -rf $X"], True)
+        self.assertTrue(gp.mentions("x credentials.json.bak", "credentials.json"))  # other callers: plain substrings
+
+    def test_a_path_computed_from_the_project_homes_name_is_the_data_folder(self):  # found in review
+        """The data folder's name is a prefix of the homes' folder: a path computed from the homes' (cut by ${…}, up
+        through .., in inline code or through xargs) can be the data folder, so those forms count as naming it."""
+        sib = "~/.local/share/qa-sdet-projects"
+        deny = [
+            f"P={sib}; rm -rf ${{P%-projects}}/app.db",
+            f"P={sib}; rm -rf $P/../qa-sdet/app.db",
+        ]
+        main_deny = [
+            f"f={sib}; echo x > ${{f%-projects}}/app.db",
+            f"python3 -c \"shutil.rmtree('{HOME}/.local/share/qa-sdet-projects/../qa-sdet')\"",
+            f"echo ../qa-sdet | xargs -I{{}} rm -rf {sib}/{{}}",
+        ]
+        self.table(deny, True)
+        self.table(main_deny, True, agents=(False,))
+
+    def test_a_brace_list_that_makes_the_data_folder_is_denied(self):  # found in review
+        for cmd in ("rm -rf ~/.local/share/qa-sdet{,-projects}", "rm -rf ~/.local/share/{qa-sdet,qa-sdet-projects}"):
+            self.table([cmd], True)
+        for cmd in (  # one word of 2^7 = 128: too many to check one by one, at or above the data folder
+            "rm -rf ~/.local/share/qa-sd{e,f}{t,u}{,a}{,b}{,c}{,d}{,e}",
+            "rm -rf ~/.local/share/qa-sde{s..u}",  # a sequence of letters
+        ):
+            self.table([cmd], True, agents=(False,))
+        self.table(
+            ["mkdir -p build/{a,b}/{c,d}", "rm -rf ~/.local/share/qa-sdet-projects/{a,b}"], False, agents=(False,)
+        )
+
     def test_a_spaced_redirection_to_both_streams_names_its_file(self):  # found in audit: `>& f` wrote the DB unchecked
         """bash reads `>& word` and `1>& word` as `&> word` when the word is no fd; the guard read the word as the
         command's own argument and the redirection as having none."""
@@ -152,7 +216,7 @@ class R5DataFolder(Case):
             True,
         )
         self.table(['cd /tmp && rm -rf "$PWD/build"', "rm -f /proc/self/cwd/x.tmp", "cd /tmp; cd ~-; ls"], False)
-        for cmd in ("cd qa-out && rm -f $PWD/.active", "cd qa-out && rm -f /proc/self/cwd/.active"):
+        for cmd in (f"cd {RH} && rm -f $PWD/.active", f"cd {RH} && rm -f /proc/self/cwd/.active"):
             self.assertIn("coordinator", bash(cmd, RUN, True) or "", cmd)
 
     def test_where_a_popd_an_or_cd_or_a_second_env_chdir_leaves_the_shell(self):  # found in audit
@@ -170,7 +234,7 @@ class R5DataFolder(Case):
             True,
         )
         self.table(["pushd /tmp; popd; rm -f x.tmp", "cd /tmp || exit 1; rm -rf build", "env -C /tmp rm -f x"], False)
-        self.assertIn("coordinator", bash("cd qa-out; pushd r; popd; rm .active", RUN, True) or "")
+        self.assertIn("coordinator", bash(f"cd {RH}; pushd runs; popd; rm .active", RUN, True) or "")
 
     def test_a_cd_that_cdpath_sends_elsewhere(self):  # found in audit
         """With CDPATH set, `cd qa-sdet` goes to the first CDPATH folder holding qa-sdet, not ./qa-sdet."""
@@ -200,7 +264,7 @@ class R5DataFolder(Case):
 class R6Marker(Case):
     def test_browser_commands_are_never_counted_or_capped(self):  # every run goes until the agent's verdict
         cwd = project(budget=2, used=2, deadline=time.time() - 5, max_turns=1)  # keys an older marker may still hold
-        before = Path(cwd, "qa-out/.active").read_text()
+        before = home(cwd).joinpath(".active").read_text()
         for cmd in (
             "playwright-cli -s=qa goto http://localhost:1/a",
             " && ".join(["playwright-cli -s=qa click e1"] * 9),
@@ -211,7 +275,7 @@ class R6Marker(Case):
         ):
             for explorer in (False, True):
                 self.assertIsNone(bash(cmd, cwd, explorer), cmd)
-        self.assertEqual(Path(cwd, "qa-out/.active").read_text(), before)
+        self.assertEqual(home(cwd).joinpath(".active").read_text(), before)
         self.assertIsNotNone(bash(EVIL, cwd))  # the host check holds
 
     def test_a_call_with_a_denied_part_is_denied(self):
@@ -334,9 +398,9 @@ class R6Marker(Case):
             f"qa-mem dispatch '{RUN}/qa-out/r' --route /x --api-writes",
             f"qa-mem marker start '{RUN}' --api-writes",
             f"python3 {Q} marker start . --api-writes",
-            'echo \'{"expires": 9, "api_writes": true}\' > qa-out/.active',
-            'sed -i \'s/"api_writes": false/"api_writes": true/\' qa-out/.active',
-            "tee qa-out/.active < /tmp/m",
+            f'echo \'{{"expires": 9, "api_writes": true}}\' > {MK}',
+            f'sed -i \'s/"api_writes": false/"api_writes": true/\' {MK}',
+            f"tee {MK} < /tmp/m",
         ):
             self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
         cwd = project(api_writes=False)  # a marker the explorer can't change keeps writes off
@@ -399,7 +463,7 @@ class R6Marker(Case):
             json.dumps({"expires": time.time() + 600, "api_writes": "yes"}),
             json.dumps({"expires": time.time() + 600, "api_writes": 1}),
         ):
-            Path(cwd, "qa-out/.active").write_text(text)
+            home(cwd).joinpath(".active").write_text(text)
             self.assertEqual(gp.read_marker(str(cwd)), (None, None), text)
             self.assertIsNotNone(bash("playwright-cli -s=qa route '**/api/**'", cwd), text)  # no run: no faults
 

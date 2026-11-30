@@ -464,12 +464,14 @@ class TicketFolder(Rendering):
         d = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
         t = time.mktime((2026, 11, 20, 12, 0, 0, 0, 0, -1))  # local noon: the date folder names use
         os.utime(d / ".data/run-form.json", (t, t))
-        e = self.rundir("2026-11-22-form", plan={"kind": "explore", "title": "/form", "tickets": [], "cases": []})
+        e = self.rundir("2026-11-22-plan-form", plan={"kind": "plan", "title": "/form", "tickets": [], "cases": []})
         report.write_report(e)
         report.write_report(d)
         self.assertIn(" · 2026-11-20 · ", (d / "REPORT.md").read_text())  # not plan.created (2026-11-23)
         rows = [x for x in (self.proj / "qa-out/README.md").read_text().splitlines() if x.startswith("| 2026")]
-        self.assertEqual(rows[0].split(" | ")[:2], ["| 2026-11-22", "[2026-11-22-form](2026-11-22-form/REPORT.md)"])
+        self.assertEqual(
+            rows[0].split(" | ")[:2], ["| 2026-11-22", "[2026-11-22-plan-form](2026-11-22-plan-form/REPORT.md)"]
+        )
         self.assertEqual(
             rows[1],
             "| 2026-11-20 | [PROJ-1 — Speed limit form](PROJ-1/REPORT.md) | ticket | PROJ-1 ⚠️ PASS WITH NOTES | 0 |",

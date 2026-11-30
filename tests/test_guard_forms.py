@@ -8,7 +8,26 @@ import sys
 import time
 import unittest
 
-from guard_support import ACLI_W, CFG, CK, DB, EVIL, GUARD, MAIN, PROF, ROOT, RUN, Case, D, bash, restore_env, use_env
+from guard_support import (
+    ACLI_W,
+    CFG,
+    CK,
+    DB,
+    EVIL,
+    GUARD,
+    MAIN,
+    MK,
+    MKR,
+    PROF,
+    RH,
+    ROOT,
+    RUN,
+    Case,
+    D,
+    bash,
+    restore_env,
+    use_env,
+)
 
 setUpModule, tearDownModule = use_env, restore_env  # this module's tests run in the guard's sandbox
 
@@ -47,9 +66,9 @@ class OddForms(Case):
         self.assertIsNotNone(bash("cd a; cd -; " * 2000 + ACLI_W, RUN, True))
         self.assertLess(time.perf_counter() - start, 3)  # each pair grew the folder set and every path in it
         for cmd in (  # `cd -` still returns to where the call was before its last cd
-            "cd /tmp; cd -; rm -f qa-out/.active",
-            "cd qa-out; cd /tmp; cd -; rm -f .active",
-            "cd -; rm -f qa-out/.active",  # the folder before this call is unknown: this one, as before
+            f"cd /tmp; cd -; rm -f {MKR}",
+            f"cd {RH}; cd /tmp; cd -; rm -f .active",
+            f"cd -; rm -f {MKR}",  # the folder before this call is unknown: this one, as before
         ):
             self.assertIn("coordinator", bash(cmd, RUN, True) or "", cmd)
 
@@ -283,7 +302,7 @@ class Matrix(Case):
     def test_launchers_that_run_their_arguments_as_a_command(self):  # found in audit: setsid rm -f <db> passed
         launchers = ["setsid ", "setsid -f ", "ionice -c3 ", "ionice -c 3 ", "doas -u root ", "chronic ", "unbuffer "]
         self.assertEqual(self.run_matrix(PATH_HARD, ["{}"], launchers), [])
-        marker_writes = ["cp /tmp/m.json qa-out/.active", f"cp /tmp/c.json {CFG}"]
+        marker_writes = [f"cp /tmp/m.json {MK}", f"cp /tmp/c.json {CFG}"]
         self.assertEqual(self.run_matrix(marker_writes, ["{}"], launchers, explorer=True), [])
         self.assertEqual([c for c in (p + "ls -la" for p in launchers) if bash(c, RUN) is not None], [])
 

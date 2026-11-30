@@ -1,4 +1,5 @@
-"""The per-project plugin log (<project>/qa-out/plugin-log.jsonl): its writer, `show` and `clear`.
+"""The per-project plugin log (<home>/plugin-log.jsonl, the project's home: core.project_home): its writer, `show`
+and `clear`. Every function given a folder (qa-out, a run folder, the home) uses the home of its project.
 
 Automatic hooks and qa-mem append scrubbed JSONL events (denials, hook errors, nudges, failed tool calls, stop-hook
 bounces, CLI errors, notices, and 1-line run summaries). Users add manual notes via `qa-mem plugin-log note` or
@@ -121,7 +122,7 @@ def _scrub_fields(obj, long_keys=("text",)):
 def _rewrite_log(log_path, keep_fn):
     """Replace the log with keep_fn(its lines) atomically, never following links or FIFOs; keep_fn returns None to
     leave it alone. Returns how many lines went. Raises OSError."""
-    # not a vulnerability (S2083): the project's own qa-out (CLAUDE_PROJECT_DIR or the cwd), not agent data
+    # not a vulnerability (S2083): the project's own home (CLAUDE_PROJECT_DIR or the cwd), not agent data
     fd = os.open(log_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # NOSONAR
     with os.fdopen(fd, "rb") as fh:
         if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
@@ -136,7 +137,7 @@ def _rewrite_log(log_path, keep_fn):
         with os.fdopen(tfd, "w", encoding="utf-8", errors="replace") as fh:
             fh.writelines(keep)
         os.chmod(tmp, 0o600)
-        # not a vulnerability (S2083): the project's own qa-out (CLAUDE_PROJECT_DIR or the cwd), not agent data
+        # not a vulnerability (S2083): the project's own home (CLAUDE_PROJECT_DIR or the cwd), not agent data
         os.replace(tmp, log_path)  # NOSONAR
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -153,7 +154,7 @@ def _trim_log(log_path, cap=MAX_EVENTS):
 
 
 def append_event(
-    qa_out: str | Path,
+    where: str | Path,
     event_type: str,
     fields: Mapping[str, object] | None = None,
     *,
@@ -161,14 +162,14 @@ def append_event(
     ts: str | None = None,
     config_path: str | Path | None = None,
 ) -> bool:
-    """Append one scrubbed JSONL event to <qa_out>/plugin-log.jsonl. Best effort: never raises."""
+    """Append one scrubbed JSONL event to the plugin log of the project `where` belongs to (core.home_of). create: the
+    home is made if missing (owner-only); else no home, no event. Best effort: never raises."""
     try:
         if not enabled(config_path):
             return False
-        folder = Path(qa_out)
+        folder = core.home_of(where)
         if create:
-            # not a vulnerability (S2083): the project's own qa-out (CLAUDE_PROJECT_DIR or the cwd), not agent data
-            folder.mkdir(parents=True, exist_ok=True)  # NOSONAR
+            core.project_home(folder, create=True)
         # not a vulnerability (S6549): a local path the user's own project or config names, not agent data
         elif not folder.is_dir():  # NOSONAR
             return False
@@ -183,11 +184,11 @@ def append_event(
 
 
 class _locked:
-    """An exclusive flock on qa-out itself, which every writer of the log takes (hooks/guard_log.py too): a trim reads
-    the log and replaces it, so an event another hook appends in between would be lost."""
+    """An exclusive flock on the project's home itself, which every writer of the log takes (hooks/guard_log.py too): a
+    trim reads the log and replaces it, so an event another hook appends in between would be lost."""
 
     def __init__(self, folder):
-        self.fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        self.fd = os.open(core.home_of(folder), os.O_RDONLY | os.O_DIRECTORY)
 
     def __enter__(self):
         """Whether the lock was taken within LOCK_WAIT seconds: a holder that sleeps must never hang a hook or qa-mem."""
@@ -208,7 +209,7 @@ class _locked:
 
 
 def _append_line(log, line, trim=True):
-    # not a vulnerability (S2083): the project's own qa-out (CLAUDE_PROJECT_DIR or the cwd), not agent data
+    # not a vulnerability (S2083): the project's own home (CLAUDE_PROJECT_DIR or the cwd), not agent data
     fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)  # NOSONAR
     with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
         if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
@@ -227,12 +228,13 @@ def resolve_project(project: str | None = None, cwd: str | None = None) -> Path:
     return Path(raw).resolve()
 
 
-def latest_run_context(qa_out):
-    """Best-effort {run, slug, mode, route} from active marker or newest run folder under qa_out."""
-    qa_out = Path(qa_out)
+def latest_run_context(project):
+    """Best-effort {run, slug, mode, route} from the active marker or the newest run folder of the project: its home's
+    runs and the tickets and plans in its qa-out."""
+    home, qa_out = core.project_home(project), Path(project) / "qa-out"
     ctx = {}
     try:
-        marker = qa_out / ".active"
+        marker = home / ".active"
         if marker.is_file() and not marker.is_symlink():
             m = json.loads(marker.read_text(encoding="utf-8"))
             if isinstance(m, dict) and float(m.get("expires") or 0) > time.time() and m.get("run_dir"):
@@ -244,12 +246,13 @@ def latest_run_context(qa_out):
                 return ctx
     except (OSError, ValueError, TypeError):
         pass
+    runs = []
+    for folder in (home / "runs", qa_out):
+        try:
+            runs += [d for d in folder.iterdir() if d.is_dir() and not d.is_symlink() and (d / ".data").is_dir()]
+        except OSError:
+            pass
     try:
-        runs = [
-            d
-            for d in qa_out.iterdir()
-            if d.is_dir() and not d.is_symlink() and d.name != "init" and (d / ".data").is_dir()
-        ]
         runs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
         if runs:
             ctx["run"] = runs[0].name
@@ -288,7 +291,7 @@ def _fill_run_meta(run_dir, ctx):
 
 
 def add_note(project: Path, text: str, kind: str = "nuisance", severity: str | None = None) -> JsonObj:
-    """Record a manual user note in <project>/qa-out/plugin-log.jsonl and return the stored record."""
+    """Record a manual user note in the project's plugin log (<home>/plugin-log.jsonl) and return the stored record."""
     if not enabled():
         raise core.BadInput(f"pluginLog is disabled in {core.CONFIG}; remove it or set it to true to log notes")
     kind = str(kind or "nuisance").strip().lower()
@@ -306,18 +309,14 @@ def add_note(project: Path, text: str, kind: str = "nuisance", severity: str | N
     proj = Path(project).resolve()
     if not proj.is_dir():
         raise core.BadInput(f"plugin-log note: not a folder: {proj}")
-    qa_out = proj / "qa-out"
-    qa_out.mkdir(exist_ok=True)
-    from . import ops
-
-    ops.git_exclude(proj)
+    home = core.project_home(proj, create=True)
     fields = {"agent": "user", "kind": kind, "text": body}
     if severity:
         fields["severity"] = severity
-    fields.update(latest_run_context(qa_out))
+    fields.update(latest_run_context(proj))
     ts = core.now()
-    if not append_event(qa_out, "user_note", fields, create=True, ts=ts):
-        raise core.BadInput(f"plugin-log note: could not write {qa_out / LOG_NAME}")
+    if not append_event(home, "user_note", fields, create=True, ts=ts):
+        raise core.BadInput(f"plugin-log note: could not write {home / LOG_NAME}")
     return {"ts": ts, "v": plugin_version(), "type": "user_note", **fields}
 
 
@@ -326,9 +325,9 @@ def _line_hash(line):
     return hashlib.sha1(line.encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:12]
 
 
-def read_events(qa_out):
-    """Return ([(line_hash, dict), ...], bad_lines) from <qa_out>/plugin-log.jsonl."""
-    log = Path(qa_out) / LOG_NAME
+def read_events(where):
+    """Return ([(line_hash, dict), ...], bad_lines) from the plugin log of the project `where` belongs to."""
+    log = core.home_of(where) / LOG_NAME
     try:
         fd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as fh:
@@ -352,22 +351,21 @@ def read_events(qa_out):
     return items, bad
 
 
-def read_cursor(qa_out):
+def read_cursor(where):
     try:
-        doc = json.loads((Path(qa_out) / CURSOR_NAME).read_text(encoding="utf-8"))
+        doc = json.loads((core.home_of(where) / CURSOR_NAME).read_text(encoding="utf-8"))
         return doc if isinstance(doc, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def write_cursor(qa_out, line_hash, ts):
-    core.write(Path(qa_out) / CURSOR_NAME, json.dumps({"ts": ts, "line_hash": line_hash}) + "\n")
+def write_cursor(where, line_hash, ts):
+    core.write(core.home_of(where) / CURSOR_NAME, json.dumps({"ts": ts, "line_hash": line_hash}) + "\n")
 
 
 def show_log(project: Path, *, limit: int = 30, event_type: str | None = None) -> str:
     """Compact local terminal view of recent events (raw local, secrets already scrubbed on write)."""
-    qa_out = Path(project).resolve() / "qa-out"
-    items, _ = read_events(qa_out)
+    items, _ = read_events(core.project_home(project))
     events = [d for _, d in items]
     if event_type:
         if event_type not in EVENT_TYPES:
@@ -400,21 +398,21 @@ def show_log(project: Path, *, limit: int = 30, event_type: str | None = None) -
 
 
 def clear_log(project: Path) -> str:
-    """Remove plugin-log.jsonl and .plugin-log.cursor (exported digests stay)."""
-    qa_out = Path(project).resolve() / "qa-out"
+    """Remove plugin-log.jsonl and .plugin-log.cursor from the project's home (exported digests stay)."""
+    home = core.project_home(project)
     removed = []
-    if not qa_out.is_dir():
+    if not home.is_dir():
         return "nothing to clear"
-    with _locked(qa_out):  # a trim in flight would put the cleared log back
+    with _locked(home):  # a trim in flight would put the cleared log back
         for name in (LOG_NAME, CURSOR_NAME):
-            p = qa_out / name
+            p = home / name
             if p.exists() or p.is_symlink():
                 p.unlink(missing_ok=True)
                 removed.append(name)
     return f"cleared {', '.join(removed)}" if removed else "nothing to clear"
 
 
-def drop_lines(qa_out: Path, hashes: list[str]) -> int:
+def drop_lines(where: Path, hashes: list[str]) -> int:
     """Remove the reported lines (by read_events' hash, once per time reported) and the cursor; lines logged since the
     report stay, all of them unreported. Returns how many went."""
     left = Counter(hashes)
@@ -429,7 +427,8 @@ def drop_lines(qa_out: Path, hashes: list[str]) -> int:
                 out.append(ln)
         return out
 
-    with _locked(qa_out):  # a hook's append in between would be lost
-        gone = _rewrite_log(Path(qa_out) / LOG_NAME, keep)
-        (Path(qa_out) / CURSOR_NAME).unlink(missing_ok=True)
+    home = core.home_of(where)
+    with _locked(home):  # a hook's append in between would be lost
+        gone = _rewrite_log(home / LOG_NAME, keep)
+        (home / CURSOR_NAME).unlink(missing_ok=True)
     return gone

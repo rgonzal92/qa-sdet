@@ -671,19 +671,21 @@ def _write_scans(areas, chunk_files, chunk_tokens, stamp, out_dir, summary):
 
 
 def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_FILES, chunk_tokens=CHUNK_TOKENS):
-    """List the source files each qa-mapper must read and write qa-out/init/scan-<area>[-<n>].json (one per mapper).
+    """List the source files each qa-mapper must read and write <out_dir>/scan-<area>[-<n>].json (one per mapper; the
+    project's home init/ unless --out names one).
     Incremental by content: per area and repo, a file is listed when its content differs from what was last mapped
     (new, edited, uncommitted), which also lists files whose map never landed. Files with
     rows that are gone or no longer this area's are listed as deleted. When a router (a file defining several routes)
     changed or a route file is gone, frontend and tests are mapped in full (rows elsewhere sit on routes that may have
     moved). A page renamed inside its own one-route file isn't noticed: its old rows stay until `--full`. Areas with
     nothing to read are settled here. Rows on mock and dev routes (codemap.dev_route) go; `dev_routes_dropped` lists
-    those routes. Returns a summary dict for the skill."""
+    those routes. Returns a summary dict for the skill (`init_dir`: the folder, where the maps go too)."""
     stamp = stamp or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     _clear_old_scans(out_dir)
     summary: dict[str, Any] = {"incremental": False, "total_files": 0, "tokens": 0, "areas": {}, "skipped": []}
+    summary["init_dir"] = str(out_dir.resolve())
     repos = []
     for raw in paths:
         _scan_repo(raw, summary, repos)

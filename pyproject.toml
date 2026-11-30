@@ -110,6 +110,7 @@ also_copy = ["hooks", "bin", "references", "agents", "skills", ".claude-plugin",
 # bin/qa-mem) can't be attributed
 pytest_add_cli_args_test_selection = [
     "tests/test_guard.py::LibMirrorsGuard",
+    "tests/test_qa_out_layout.py::ProjectHome",  # core.project_home, home_of, is_run_dir, project_of (no subprocess)
     "tests/test_scrub.py",
     "tests/test_properties.py",
     "tests/test_report.py",  # with the seven below: one file until it was split by module

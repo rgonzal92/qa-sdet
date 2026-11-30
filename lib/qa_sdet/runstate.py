@@ -221,10 +221,12 @@ def plan_find(project, keys=None, run_dir=None):
     proj = ops.project_dir(project)
     if run_dir is not None:
         target = Path(run_dir)
-        target = target if target.is_absolute() else (proj / "qa-out" / target if not target.exists() else target)
+        if not target.is_absolute() and not target.exists():  # a folder's name: qa-out's, else the project home's
+            mine = proj / "qa-out" / target
+            target = mine if mine.exists() else core.project_home(proj) / "runs" / target
         target = target.resolve()
-        if not target.is_dir() or target.parent.name != "qa-out":
-            raise core.BadInput(f"plan-find: not a run folder (qa-out/<run>/): {run_dir}")
+        if not target.is_dir() or not core.is_run_dir(target):
+            raise core.BadInput(f"plan-find: not a run folder (qa-out/<run>/ or <home>/runs/<run>/): {run_dir}")
         st = _run_state(target)
         if st is None:
             raise core.BadInput(f"plan-find: missing or unreadable plan.json in {target}")
@@ -540,17 +542,17 @@ def explore_next(project, run_dir=None):
     bug patterns this run has found, to try first on the pages still to do. `expand_recommended` (with
     `expand_reason`) says whether pages beyond the unfinished routes are worth running."""
     proj = ops.project_dir(project)
-    qa_out = proj / "qa-out"
     if run_dir is not None:
         folders = [Path(run_dir).resolve()]
-    else:
+    else:  # the newest in the project's home; one an older version left in qa-out after that
         folders = [
             p
-            for p in (plan_folders(qa_out) if qa_out.is_dir() else [])
+            for where in (core.project_home(proj) / "runs", proj / "qa-out")
+            for p in (plan_folders(where) if where.is_dir() else [])
             if (results.load_json(p / ".data" / "plan.json", []) or {}).get("kind") == "explore"
         ][:1]
     if not folders or not (folders[0] / ".data" / "plan.json").is_file():
-        raise core.BadInput("explore-next: no explore run folder (qa-out/<run>/ with an explore plan.json)")
+        raise core.BadInput("explore-next: no explore run folder (<home>/runs/<run>/ with an explore plan.json)")
     d = results.load_run(folders[0])
     title = str((d["plan"] or {}).get("title") or "")
     # spelled as dispatch keys them (path and query: /list?a=1 and /list?a=2 are two briefs and run files)

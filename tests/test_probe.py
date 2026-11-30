@@ -29,9 +29,9 @@ class ApiProbe(Base):
         super().tearDown()
 
     def marker(self, **fields):
-        (self.proj / "qa-out").mkdir(exist_ok=True)
+        self.home.mkdir(parents=True, exist_ok=True)  # the run marker sits in the project's home
         m = {"expires": int(time.time()) + 3600, "faults": False, **fields}
-        (self.proj / "qa-out/.active").write_text(json.dumps(m))
+        (self.home / ".active").write_text(json.dumps(m))
 
     def page(self, status=200, body="", headers=None, url=None, contains=None, **extra):
         """What the in-page script prints (--raw eval shows a string as a JSON string)."""
@@ -56,7 +56,7 @@ class ApiProbe(Base):
         """The browser logs a probe's request as it logs the page's: the run folder says which were the probe's."""
         failed = done(0, out=json.dumps(json.dumps({"error": "TypeError: Failed to fetch"})) + "\n")
         self.assertEqual(self.probe("GET", self.URL, seq=[failed])[0], 1)  # no run: nothing to note, no crash
-        run = self.proj / "qa-out/2026-11-25-PROJ-1"
+        run = self.home / "runs/2026-11-25-explore-form"  # an explore run, in the home
         (run / ".data").mkdir(parents=True)
         self.marker(run_dir=str(run), slug="form")
         self.assertEqual(self.probe("GET", self.URL, seq=[failed])[0], 1)
@@ -193,7 +193,7 @@ class ApiProbe(Base):
             ("expired", dict(api_writes=True, expires=int(time.time()) - 5)),
             ("a string", dict(api_writes="yes")),
         ):
-            (self.proj / "qa-out/.active").unlink(missing_ok=True)
+            (self.home / ".active").unlink(missing_ok=True)
             if setup is not None:
                 self.marker(**setup)
             for m in ("POST", "PUT", "PATCH", "DELETE"):

@@ -4,6 +4,7 @@ latest run."""
 import json
 import stat
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli
@@ -12,7 +13,7 @@ from qa_sdet import core, inbox, runstate
 
 
 class Inbox(Base):
-    """`qa-mem inbox` reads acli's JSON, writes qa-out/INBOX.md and remembers which tickets it has shown."""
+    """`qa-mem inbox` reads acli's JSON, writes INBOX.md in the project's home and remembers which tickets it has shown."""
 
     ACLI = [
         {
@@ -61,7 +62,8 @@ class Inbox(Base):
             ],
         )
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-ticket 7 5")
-        self.assertEqual((self.proj / "qa-out/INBOX.md").read_text(), out)
+        self.assertEqual((self.home / "INBOX.md").read_text(), out)  # the project's home: qa-out holds tickets only
+        self.assertFalse((self.proj / "qa-out").exists())
         self.assertTrue(out.startswith("# Jira inbox\n"))
         wrapped = {"issues": self.ACLI + [{"key": "OPS-9", "fields": {"summary": "Other", "updated": "2026-11-01"}}]}
         code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(wrapped))  # an object with `issues` works too
@@ -139,7 +141,7 @@ class Inbox(Base):
         self.assertEqual((code, "none of the 1 items has a Jira key" in err), (2, True))
         self.assertEqual(cli("inbox", str(self.proj), stdin='{"x": 1}')[0], 2)
         self.assertEqual(cli("inbox")[0], 2)
-        self.assertFalse((self.proj / "qa-out").exists())
+        self.assertFalse((self.proj / "qa-out").exists() or self.home.exists())
         code, out, _ = cli("inbox", str(self.proj), stdin="[]")
         self.assertIn("No open tickets", out)
         self.assertEqual(out.splitlines()[-1], "Next: nothing to test")
@@ -162,23 +164,24 @@ class Inbox(Base):
         self.assertIn("6000 open, 0 new", cli("inbox", str(self.proj), stdin=big)[1])  # was 1000 new forever
 
     def test_failed_write_keeps_tickets_new(self):  # keys were remembered before INBOX.md was written
-        with mock.patch.object(core, "write", side_effect=OSError("disk full")), self.assertRaises(OSError):
+        real = core.write
+        full = lambda p, t: (_ for _ in ()).throw(OSError("disk full")) if Path(p).name == "INBOX.md" else real(p, t)
+        with mock.patch.object(core, "write", side_effect=full), self.assertRaises(OSError):  # INBOX.md's write only
             cli("inbox", str(self.proj), stdin=json.dumps(self.ACLI))
         self.assertIn("2 open, 2 new", cli("inbox", str(self.proj), stdin=json.dumps(self.ACLI))[1])
 
     def test_planted_temp_link_is_not_written_through(self):  # core.write opened .INBOX.md.tmp following links
         victim = self.t / "victim"
         victim.write_text("keep")
-        (self.proj / "qa-out").mkdir()
+        self.home.mkdir(parents=True)
         for name in (".INBOX.md.tmp", ".README.md.tmp", ".REPORT.md.tmp"):
-            (self.proj / "qa-out" / name).symlink_to(victim)
-        self.assertEqual(cli("inbox", str(self.proj), stdin="[]")[0], 0)
+            (self.home / name).symlink_to(victim)
+        code, _, err = cli("inbox", str(self.proj), stdin="[]")
+        self.assertEqual((code, err), (0, f"qa-mem inbox: wrote {self.home / 'INBOX.md'}\n"))  # where it went
         self.assertEqual(victim.read_text(), "keep")
-        self.assertFalse((self.proj / "qa-out/INBOX.md").is_symlink())
-        self.assertEqual(stat.S_IMODE((self.proj / "qa-out/INBOX.md").stat().st_mode), 0o644)
-        self.assertEqual(
-            sorted(p.name for p in (self.proj / "qa-out").iterdir() if ".tmp" in p.name and not p.is_symlink()), []
-        )
+        self.assertFalse((self.home / "INBOX.md").is_symlink())
+        self.assertEqual(stat.S_IMODE((self.home / "INBOX.md").stat().st_mode), 0o644)
+        self.assertEqual(sorted(p.name for p in self.home.iterdir() if ".tmp" in p.name and not p.is_symlink()), [])
 
     def test_overlapping_inbox_runs_keep_each_others_keys(self):
         a, b = core.connect(), core.connect()

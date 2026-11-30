@@ -49,6 +49,11 @@ else:
 
 CONFIG = Path(os.environ.get("QA_SDET_CONFIG") or "~/.config/qa-sdet/config.json").expanduser()
 DATA_DIR = Path(os.environ.get("QA_SDET_DATA") or "~/.local/share/qa-sdet").expanduser()
+# each project's home: its plugin log, INBOX.md, init map, run marker and every run that is no ticket's or plan's (qa-out
+# holds those only). Absolute paths only: a relative one would name another folder in every cwd. hooks/guard_paths.py
+# keeps a copy of PROJECTS and project_home (tests/test_guard.py LibMirrorsGuard pins the two).
+_PROJECTS_ENV = os.path.expanduser(os.environ.get("QA_SDET_PROJECTS") or "")
+PROJECTS = Path(_PROJECTS_ENV if os.path.isabs(_PROJECTS_ENV) else "~/.local/share/qa-sdet-projects").expanduser()
 MAX_TEXT = 300
 MAX_FACTS, MAX_COVERAGE, MAX_RUNS = 100, 400, 2000  # per page, per page, total
 MAX_LOCATORS = 200  # confirmed locators kept per page: a crawl confirms every mapped one (about 90 on a busy page)
@@ -543,16 +548,97 @@ def strs(obj: object, key: str) -> list[str]:
     return [str(x) for x in v if isinstance(x, (str, int, float))] if isinstance(v, list) else []
 
 
-def write(path: str | Path, text: str) -> None:
-    """Atomic write via a fresh temp file (O_EXCL): a planted `.<name>.tmp` link can't redirect it outside qa-out."""
+def write(path: str | Path, text: str | bytes) -> None:
+    """Atomic write via a fresh temp file (O_EXCL): a planted `.<name>.tmp` link can't redirect it outside its folder.
+    Text as UTF-8 (a lone surrogate in Jira or page text replaced); bytes as they are (a path that isn't UTF-8)."""
     path = Path(path)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:  # a lone surrogate in Jira or page text
-            f.write(text)
+        with os.fdopen(fd, "wb") as f:
+            f.write(text if isinstance(text, bytes) else text.encode("utf-8", "replace"))
         # not a vulnerability (S2612): a normal file mode for reports and stamps; the DB and browser profile folders are 0700
         os.chmod(tmp, 0o644)  # NOSONAR
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+# ---------- a project's home ----------
+def project_home(project: str | Path, create: bool = False) -> Path:
+    """<PROJECTS>/<basename>-<hash8>: the home of the project folder `project` (its real path's sha256; the basename
+    cut to [A-Za-z0-9._-], 40 characters, `root` when nothing is left). A path inside PROJECTS is already in a home:
+    that home. create: made owner-only, refused when it is a link or no folder, or overlaps the data folder."""
+    root, real = os.path.realpath(PROJECTS), os.path.realpath(project)
+    inside = real.startswith(root + os.sep)
+    if inside:
+        home = os.path.join(root, Path(real[len(root) + 1 :]).parts[0])
+    else:
+        base = re.sub(r"[^A-Za-z0-9._-]", "", os.path.basename(real))[:40] or "root"
+        home = os.path.join(root, f"{base}-{hashlib.sha256(os.fsencode(real)).hexdigest()[:8]}")
+    if create:
+        _make_home(root, home)
+        if not inside and _read(os.path.join(home, PROJECT_FILE)) != real:  # its name holds a hash: the way back
+            try:
+                write(os.path.join(home, PROJECT_FILE), os.fsencode(real))
+            except OSError as e:  # a folder in its place
+                raise BadInput(f"can't record the project in {home}: {e.strerror} (move {PROJECT_FILE} away)") from e
+    return Path(home)
+
+
+PROJECT_FILE = ".project"  # in a home: the real path of its project, as the file system spells it (project_of)
+
+
+def _read(path: str) -> str | None:
+    try:
+        return os.fsdecode(Path(path).read_bytes())
+    except OSError:
+        return None
+
+
+def project_of(run: str | Path) -> Path | None:
+    """The project folder of a run folder: the parent of its qa-out, or the one its home names; None when unknown. A
+    record is trusted only for a folder outside the homes whose own home this is (found in review: a planted one
+    named a folder in the run, and its qa-rules.md went into the brief)."""
+    run = Path(os.path.realpath(run))
+    if run.parent.name == "qa-out":
+        return run.parent.parent
+    home = home_of(run)
+    named = _read(os.path.join(home, PROJECT_FILE)) if is_run_dir(run) else None
+    root = os.path.realpath(PROJECTS)
+    if not named or not os.path.isabs(named) or os.path.commonpath([os.path.realpath(named), root]) == root:
+        return None
+    return Path(named) if project_home(named) == home else None
+
+
+def _make_home(root: str, home: str) -> None:
+    data = os.path.realpath(DATA_DIR)
+    inside = lambda p, r: os.path.commonpath([p, r]) == r
+    # the guard keeps the data folder closed: no root in it (no home in it then) and no home holding it
+    if inside(root, data) or inside(data, home):
+        raise BadInput(f"{home} overlaps the qa-sdet data folder {data}: set QA_SDET_PROJECTS to a folder outside it")
+    try:
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        os.mkdir(home, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as e:
+        raise BadInput(f"can't create the project's home {home}: {e.strerror}") from e
+    if os.path.islink(home) or not os.path.isdir(home):  # a planted link must not take the project's files
+        raise BadInput(f"not a folder: {home} (move it away)")
+
+
+def home_of(path: str | Path) -> Path:
+    """The home of the project a path belongs to: the project of its nearest qa-out folder (itself or an ancestor), else
+    the path as a project folder; a path in a home is in that home (project_home)."""
+    real = Path(os.path.realpath(path))
+    qa_out = next((p for p in (real, *real.parents) if p.name == "qa-out"), None)
+    return project_home(qa_out.parent if qa_out else real)
+
+
+def is_run_dir(run: str | Path) -> bool:
+    """A run folder's place: <project>/qa-out/<run> (a ticket's or a plan's) or <home>/runs/<run>."""
+    run = Path(os.path.realpath(run))
+    return run.parent.name == "qa-out" or (
+        run.parent.name == "runs" and run.parent.parent.parent == Path(os.path.realpath(PROJECTS))
+    )

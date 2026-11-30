@@ -22,17 +22,16 @@ NO_PILLOW = "annotate: Pillow not installed (python3 -m pip install --user pillo
 
 
 def evidence_png(path, must_exist=True):
-    """The real path of a .png inside qa-out/<run>/evidence/, or BadInput. The project is the folder holding the
-    qa-out named in the path; the png's real path must stay inside that project (a link to another project's
-    evidence, or a qa-out/<run> linked elsewhere, is refused). must_exist=False: an image about to be taken."""
-    shape = lambda q: (
-        q.suffix.lower() == ".png" and q.parent.name == "evidence" and q.parent.parent.parent.name == "qa-out"
-    )
+    """The real path of a .png inside <run>/evidence/ (a run in qa-out or in a project's home), or BadInput. Its owner is
+    the folder holding the run's qa-out or runs/ as the path names it (the project, the home); the png's real path
+    must stay inside it (a link to another project's evidence, or a run folder linked elsewhere, is refused).
+    must_exist=False: an image about to be taken."""
+    shape = lambda q: q.suffix.lower() == ".png" and q.parent.name == "evidence" and core.is_run_dir(q.parent.parent)
     given = Path(os.path.abspath(os.path.expanduser(str(path))))  # lexical: links not followed yet
     p = Path(os.path.realpath(given))
     project = Path(os.path.realpath(given.parents[3])) if len(given.parents) > 3 else None
     if not (shape(given) and shape(p) and project and p.is_relative_to(project)):
-        raise core.BadInput(f"annotate: only .png files inside qa-out/<run>/evidence/ of this project ({path})")
+        raise core.BadInput(f"annotate: only .png files inside <run>/evidence/ of this project ({path})")
     if must_exist and not p.is_file():
         raise core.BadInput(f"annotate: no such image {path}")
     return p

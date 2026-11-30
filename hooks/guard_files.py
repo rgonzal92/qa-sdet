@@ -610,16 +610,12 @@ def http_writes(rest, cwds):
 
 
 def marker_files(cwds):
-    """R6: the run marker the explorer runs under, as read_marker finds it (cwd or project, then qa-out/.active), and the
-    hook's count of its calls beside it (the spin and failure nudges read it)."""
+    """R6: the run marker the explorer runs under, as read_marker finds it (the home of the cwd or the project,
+    <home>/.active), the hook's count of its calls beside it (the spin and failure nudges read it), and the home's
+    record of its project (.project: the qa-rules.md a home run's brief takes)."""
     bases = {b for b in (*cwds, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
-    names = (".active", ".active.progress")
-    return {guard_paths.real(os.path.join(b, "qa-out", n), "/") for b in bases for n in names} | {
-        guard_paths.real(os.path.join(b, n), "/")
-        for b in bases
-        for n in names
-        if os.path.basename(os.path.normpath(b)) == "qa-out"
-    }
+    names = (".active", ".active.progress", ".project")
+    return {os.path.join(guard_paths.home_of(b), n) for b in bases for n in names}
 
 
 RUN_FILE_REASON = (
@@ -630,11 +626,12 @@ TOUCH_VALUED = {"-r", "-d", "-t", "--reference", "--date"}
 
 
 def run_files(cwds, marker):
-    """R4: the run files and briefs of the runs in qa-out (of a folder the call may run in or the project, or the one
-    a folder is in), <run>/.data/run-*.json and brief-*.md, and the marker's own two before they exist. Found in
-    review: a touched brief makes the run file look like an earlier attempt's, and the next `qa-mem case` restarts it."""
+    """R4: the run files and briefs of the runs in qa-out and <home>/runs (of a folder the call may run in or the
+    project, or the one a folder is in), <run>/.data/run-*.json and brief-*.md, and the marker's own two before they
+    exist. Found in review: a touched brief makes the run file look like an earlier attempt's, and the next
+    `qa-mem case` restarts it."""
     homes = {b for b in (*cwds, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
-    roots = {os.path.join(b, "qa-out") for b in homes} | {
+    roots = guard_paths.run_roots(homes) | {
         os.sep.join(parts[: parts.index("qa-out") + 1])
         for b in homes
         if "qa-out" in (parts := os.path.realpath(b).split(os.sep))

@@ -22,6 +22,7 @@ from guard_support import (
     MAIN,
     MAPPER,
     PROJ,
+    RH,
     ROOT,
     RUN,
     TMP,
@@ -36,6 +37,7 @@ from guard_support import (
     gl,
     gp,
     gt,
+    home,
     hook,
     marker,
     project,
@@ -246,6 +248,8 @@ class R8ApproveAndLog(Case):
             "playwright-cli -s=qa snapshot\nplaywright-cli -s=qa close",
             f"playwright-cli -s=qa screenshot --filename={RUN}/qa-out/r/evidence/BUG-1.png",
             f"head -20 {RUN}/qa-out/c.txt",
+            f"playwright-cli -s=qa console > {RH}/runs/r/c.txt",  # an explore run, in the project's home
+            f"head -20 {RH}/runs/r/c.txt",
             f"grep -n Save {RUN}/.playwright-cli/page-1.yml",
             "playwright-cli -s=qa click e1 && sleep 1 && playwright-cli -s=qa find 'Delete item'",
             "playwright-cli -s=qa click e1 2>&1 | head -2; sleep 0.5; playwright-cli -s=qa snapshot",
@@ -280,6 +284,8 @@ class R8ApproveAndLog(Case):
             f"playwright-cli -s=qa screenshot --filename={outside}",
             f"playwright-cli -s=qa pdf {outside}",
             f"playwright-cli -s=qa list>{RUN}/qa-out/a>{outside}",
+            f"playwright-cli -s=qa console > {RH}/c.txt",  # the home itself: the marker and the plugin log sit there
+            f"head {RH}/plugin-log.jsonl",
             f"head {outside}",
             f"grep . {outside}",
             f"grep -f {outside}",
@@ -457,7 +463,14 @@ class R8ApproveAndLog(Case):
                 f"bash -c 'cd {run} && ls'",
             ):
                 self.assertNotEqual(decision(cmd, proj, **ex), "allow", cmd)
-            self.assertEqual(decision(f"cd {run} && rm ../.active", proj, **ex), "deny")  # the marker, from below
+            self.assertEqual(decision(f"cd {run} && rm {home(proj)}/.active", proj, **ex), "deny")  # the marker
+            hr = home(proj) / "runs/r"  # an explore run, in the project's home
+            (hr / "evidence").mkdir(parents=True)
+            marker(proj, run_dir=str(hr), slug="x")
+            self.assertEqual(decision(f"cd {hr} && ls evidence", proj, **ex), "allow")
+            self.assertEqual(decision(f"cd {hr} && rm ../../.active", proj, **ex), "deny")  # the marker, from below
+            self.assertNotEqual(decision(f"cd {hr}/.. && ls", proj, **ex), "allow")  # above the run folder
+            marker(proj, run_dir=str(run), slug="x")
             self.assertEqual(decision(f"cd {run} && echo x > ../../x", proj, **ex), "deny")
             with mock.patch.dict(os.environ, {"CDPATH": str(TMP)}):  # cd qa-out/r may go to $TMP/qa-out/r
                 (TMP / "qa-out/r").mkdir(parents=True, exist_ok=True)
@@ -468,24 +481,26 @@ class R8ApproveAndLog(Case):
             self.assertNotEqual(decision(f"cd {run} && ls", proj, **ex), "allow")
         finally:
             shutil.rmtree(proj)
+            shutil.rmtree(home(proj), ignore_errors=True)
             shutil.rmtree(TMP / "qa-out", ignore_errors=True)
 
     def test_an_explorer_is_refused_a_brace_list_in_a_call_that_names_a_guarded_tool(self):
         """Found in an audit: `cookie-{list,list}` is `cookie-list` twice to the shell and no refused verb to the guard,
         which gave no decision; found live, a call with no decision runs unprompted where an allow rule covers the
-        command. An explorer's variable in that place was refused already. The main session's call is left as before."""
-        for cmd in (
-            "playwright-cli -s=qa cookie-{list,list}",
-            "playwright-cli -s=qa {cookie-list,snapshot}",
-            "playwright-cli -s=qa run-{code,code} 'x'",
-            "playwright-cli -s=qa state-{save,save} /tmp/s.json",
-            "playwright-cli -s=qa click {e14,left}",
-            "playwright-cli -s=qa click e{1..3}",
-            "playwright-cli -s=qa snapshot | grep -n x qa-out/{,../.env}",
-            "qa-mem for{get,get} findings",
+        command. An explorer's variable in that place was refused already. The main session's call gets what each
+        word the shell makes of it, written out, gets: denied, asked, or left to Claude Code (found in review)."""
+        for cmd, main in (
+            ("playwright-cli -s=qa cookie-{list,list}", "deny"),
+            ("playwright-cli -s=qa {cookie-list,snapshot}", "deny"),
+            ("playwright-cli -s=qa run-{code,code} 'x'", "deny"),
+            ("playwright-cli -s=qa state-{save,save} /tmp/s.json", "deny"),
+            ("playwright-cli -s=qa click {e14,left}", None),
+            ("playwright-cli -s=qa click e{1..3}", None),
+            ("playwright-cli -s=qa snapshot | grep -n x qa-out/{,../.env}", None),
+            ("qa-mem for{get,get} findings", "ask"),  # as `qa-mem forget findings`
         ):
             self.assertEqual(decision(cmd, agent_type=EX), "deny", cmd)
-            self.assertIsNone(decision(cmd), cmd)
+            self.assertEqual(decision(cmd), main, cmd)
         out = hook(
             {
                 "tool_name": "Bash",
@@ -577,6 +592,7 @@ class R8ApproveAndLog(Case):
         ):
             self.assertEqual(decision(cmd, **ex), "allow", cmd)
         home_project = HOME / "p"  # from here `qa-out/../..` is HOME: the signed-in profile is two braces away
+        (home_project / "qa-out").mkdir(parents=True)
         marker(home_project)
         try:
             cookies = ".local/share/qa-sdet/profiles/main/Default/Cookies"
@@ -585,6 +601,7 @@ class R8ApproveAndLog(Case):
             self.assertEqual(decision(f"cat qa-out/{{,..}}/{{,..}}/{cookies}", cwd=home_project, **ex), "deny")
         finally:
             shutil.rmtree(home_project)
+            shutil.rmtree(home(home_project))
         ctx = gb.Ctx(str(RUN), True, held[0][0])
         gb.check(held[0][0], str(RUN), ctx)
         self.assertEqual(ctx.blocker, "a brace expansion")  # what PostToolUse names to the explorer
@@ -688,8 +705,8 @@ class R8ApproveAndLog(Case):
 
         cwd = project()
         marker(cwd)
-        expires = json.loads((cwd / "qa-out/.active").read_text())["expires"]
-        trace = cwd / "qa-out/.active.progress"
+        expires = json.loads((home(cwd) / ".active").read_text())["expires"]
+        trace = home(cwd) / ".active.progress"
         lines = lambda: [json.loads(x) for x in trace.read_text().splitlines()]
         key = lambda c: hashlib.sha1(" ".join(c.split()).encode(), usedforsecurity=False).hexdigest()[:12]
         t = time.time()
@@ -717,7 +734,7 @@ class R8ApproveAndLog(Case):
 
     def test_a_request_line_only_for_an_explorer_bash_call_in_a_live_run(self):
         cwd = project()
-        trace = cwd / "qa-out/.active.progress"
+        trace = home(cwd) / ".active.progress"
         decision("playwright-cli -s=qa snapshot", cwd, agent_type=EX)  # no run
         self.assertFalse(trace.exists())
         marker(cwd)
@@ -734,11 +751,11 @@ class R8ApproveAndLog(Case):
         marker(cwd)
         victim = TMP / "trace-victim.txt"
         victim.write_text("keep")
-        (cwd / "qa-out/.active.progress").symlink_to(victim)
+        (home(cwd) / ".active.progress").symlink_to(victim)
         self.assertEqual(decision("playwright-cli -s=qa snapshot", cwd, agent_type=EX), "allow")
         self.assertEqual(victim.read_text(), "keep")
-        (cwd / "qa-out/.active.progress").unlink()
-        os.mkfifo(cwd / "qa-out/.active.progress")  # must neither block nor fail the guard
+        (home(cwd) / ".active.progress").unlink()
+        os.mkfifo(home(cwd) / ".active.progress")  # must neither block nor fail the guard
         self.assertEqual(decision("playwright-cli -s=qa snapshot", cwd, agent_type=EX), "allow")
         self.assertEqual(decision(EVIL, cwd, agent_type=EX), "deny")
         other = project()
@@ -971,8 +988,8 @@ class R8ApproveAndLog(Case):
         self.assertEqual(gl.mask("https://u:pw@host:8443/x"), "https://[masked]@host:8443/x")
         # M8: a huge integer in .active does not crash read_marker with OverflowError
         p = project()
-        (p / "qa-out").mkdir(exist_ok=True)
-        (p / "qa-out/.active").write_text(json.dumps({"expires": 10**400, "faults": False}))
+        home(p).mkdir(parents=True, exist_ok=True)
+        (home(p) / ".active").write_text(json.dumps({"expires": 10**400, "faults": False}))
         self.assertEqual(gp.read_marker(str(p)), (None, None))
         # L5: denied.py handles NUL in cwd without crashing; guard handles deleted cwd
         self.assertEqual(
@@ -1020,7 +1037,9 @@ class R8ApproveAndLog(Case):
                 project=str(proj),
             ),
         )
-        log = proj / "qa-out/plugin-log.jsonl"
+        log = home(proj) / "plugin-log.jsonl"  # the project's home, made owner-only for it
+        self.assertEqual(os.stat(home(proj)).st_mode & 0o777, 0o700)
+        self.assertFalse((proj / "qa-out").exists())
         rec = json.loads(log.read_text().strip())
         self.assertEqual((rec["type"], rec["layer"], rec["agent"]), ("denial", "guard", "qa-explorer"))
         self.assertIn("curl to non-allowlisted host", rec["reason"])
@@ -1033,14 +1052,29 @@ class R8ApproveAndLog(Case):
         gl.log_denial({"tool_name": "Bash", "tool_input": {"command": "x"}, "cwd": str(proj)}, "again")
         lines = log.read_text().splitlines()
         self.assertEqual((len(lines), json.loads(lines[-1])["reason"]), (gl.DENIAL_LOG_LINES, "again"))
-        other = project()  # no project named and no qa-out there: nothing is created
+        other = project()  # no project named and no home of its own: nothing is created
         gl.log_denial({"tool_name": "Bash", "tool_input": {"command": "x"}, "cwd": str(other)}, "x")
         gl.log_denial({"tool_name": "Bash", "tool_input": {"command": "x"}, "cwd": "/proc/1/nope"}, "x")  # never raises
-        self.assertFalse((other / "qa-out").exists())
+        self.assertFalse((other / "qa-out").exists() or home(other).exists())
         self.assertEqual(
             hook({"tool_name": "Bash", "cwd": str(other), "tool_input": {"command": EVIL}}).count("deny"), 1
         )
-        self.assertFalse((other / "qa-out").exists())
+        self.assertFalse((other / "qa-out").exists() or home(other).exists())
+        home(other).mkdir()  # a home that exists is the cwd's log, project named or not
+        gl.log_denial({"tool_name": "Bash", "tool_input": {"command": "x"}, "cwd": str(other)}, "found")
+        self.assertIn('"reason":"found"', (home(other) / "plugin-log.jsonl").read_text())
+        linked = project()  # a link in the home's place is never written through, nor replaced
+        home(linked).symlink_to(TMP / "elsewhere-home", target_is_directory=True)
+        (TMP / "elsewhere-home").mkdir()
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(linked)}):
+            gl.log_denial({"tool_name": "Bash", "tool_input": {"command": "x"}, "cwd": str(linked)}, "x")
+        self.assertEqual((list((TMP / "elsewhere-home").iterdir()), home(linked).is_symlink()), ([], True))
+        with (  # never a home in the data folder
+            mock.patch.object(gp, "PROJECTS", str(D / "projects")),
+            mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(other)}),
+        ):
+            gl.log_denial({"tool_name": "Bash", "tool_input": {"command": "x"}, "cwd": str(other)}, "x")
+        self.assertFalse((D / "projects").exists())
         victim = TMP / "victim"
         victim.write_text("keep\n")
         log.unlink()
@@ -1092,16 +1126,20 @@ class R8ApproveAndLog(Case):
             **kw,
         }
         hook(denied("playwright-cli -s=qa close", proj), "denied.py", project=str(proj))
-        rec = json.loads((proj / "qa-out/plugin-log.jsonl").read_text().strip())
+        rec = json.loads((home(proj) / "plugin-log.jsonl").read_text().strip())
         self.assertEqual(
             (rec["type"], rec["layer"], rec["agent"], rec["reason"], rec["call"]),
             ("denial", "claude-code", "main", "[Irreversible Local Destruction]", "playwright-cli -s=qa close"),
         )
-        hook(denied("rm -rf /tmp/build", other), "denied.py", project=str(other))  # not ours: no qa-out made
-        self.assertFalse((other / "qa-out").exists())
+        hook(denied("rm -rf /tmp/build", other), "denied.py", project=str(other))  # not ours: no home made
+        self.assertFalse((other / "qa-out").exists() or home(other).exists())
         hook(denied("rm -rf /tmp/build", other, agent_type=EX), "denied.py", project=str(other))
-        rec2 = json.loads((other / "qa-out/plugin-log.jsonl").read_text().strip())
+        rec2 = json.loads((home(other) / "plugin-log.jsonl").read_text().strip())
         self.assertEqual((rec2["type"], rec2["layer"], rec2["agent"]), ("denial", "claude-code", "qa-explorer"))
+        third = project()  # a project with a home (a run made it) is ours, whatever the call
+        home(third).mkdir()
+        hook(denied("rm -rf /tmp/build", third), "denied.py", project=str(third))
+        self.assertIn('"layer":"claude-code"', (home(third) / "plugin-log.jsonl").read_text())
 
 
 if __name__ == "__main__":

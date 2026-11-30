@@ -96,9 +96,16 @@ def _qa_verdicts_by_key(qa_out, keys):
     return found
 
 
+def inbox_path(project, create=False):
+    """<home>/INBOX.md of the project."""
+    return core.project_home(project, create=create) / "INBOX.md"
+
+
 def inbox(con, project, data, prefix=None, today=None):
-    """Markdown for INBOX.md (also printed); tracks {key: status} in meta inbox_seen and cross-references qa-out/."""
-    out = ops.project_dir(project) / "qa-out"  # a typo must not create a stray folder
+    """Markdown for INBOX.md (also printed), written in the project's home; tracks {key: status} in meta inbox_seen and
+    cross-references the verdicts in qa-out/."""
+    proj = ops.project_dir(project)  # a typo must not create a stray folder
+    out = proj / "qa-out"
     items = list({x["key"]: x for x in inbox_items(data)}.values())  # a key listed twice (paged search) is one ticket
     seen = _seen_map(core.meta(con, "inbox_seen"))
     for x in items:
@@ -145,8 +152,7 @@ def inbox(con, project, data, prefix=None, today=None):
     nums = [k[len(p) + 1 :] if p and k.startswith(p + "-") else k for k in pick]
     lines += ["", f"Next: /qa-sdet:qa-ticket {' '.join(nums)}" if nums else "Next: nothing to test"]
     text = "\n".join(lines) + "\n"
-    out.mkdir(exist_ok=True)
-    core.write(out / "INBOX.md", text)
+    core.write(inbox_path(proj, create=True), text)
     # remembered only once INBOX.md is written (a failed write keeps them NEW); today's keys are always kept, older
     # ones up to 5000 (a cap on sorted keys dropped the alphabetically last, so a big inbox stayed NEW forever)
     with con:

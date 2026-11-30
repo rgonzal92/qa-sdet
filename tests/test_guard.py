@@ -6,6 +6,8 @@ import ast
 import contextlib
 import io
 import json
+import os
+import subprocess
 import sys
 import time
 import unittest
@@ -18,6 +20,7 @@ from guard_support import (
     CK,
     EX,
     GUARD,
+    HOME,
     MAIN,
     MAPPER,
     PROJ,
@@ -31,6 +34,7 @@ from guard_support import (
     g,
     gl,
     gp,
+    home,
     hook,
     project,
     restore_env,
@@ -102,10 +106,11 @@ class Plumbing(Case):
         import subprocess
 
         proj = TMP / "lock-held"
-        (proj / "qa-out").mkdir(parents=True, exist_ok=True)
-        fd = os.open(proj / "qa-out", os.O_RDONLY | os.O_DIRECTORY)
+        proj.mkdir(exist_ok=True)
+        home(proj).mkdir(parents=True, exist_ok=True)
+        fd = os.open(home(proj), os.O_RDONLY | os.O_DIRECTORY)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)  # another process holding it and asleep (`flock qa-out sleep 600`)
+            fcntl.flock(fd, fcntl.LOCK_EX)  # another process holding it and asleep (`flock <home> sleep 600`)
             t0 = time.monotonic()
             out = subprocess.run(
                 [sys.executable, str(ROOT / "hooks/pretooluse.py")],
@@ -120,7 +125,7 @@ class Plumbing(Case):
             os.close(fd)
         self.assertIn('"deny"', out)
         self.assertLess(took, 5)
-        self.assertIn('"type":"denial"', (proj / "qa-out/plugin-log.jsonl").read_text())  # appended, only not trimmed
+        self.assertIn('"type":"denial"', (home(proj) / "plugin-log.jsonl").read_text())  # appended, only not trimmed
 
     def test_crash_fallback(self):
         def run(data):
@@ -145,11 +150,11 @@ class Plumbing(Case):
             run({"tool_name": "Read", "tool_input": {"file_path": "/x"}, "cwd": str(PROJ), "agent_type": MAPPER})
         )
         crash_proj = project()
-        (crash_proj / "qa-out").mkdir()
+        home(crash_proj).mkdir(parents=True)
         self.assertTrue(
             run({"tool_name": "Bash", "tool_input": {"command": "playwright-cli goto x"}, "cwd": str(crash_proj)})
         )
-        recs = [json.loads(x) for x in (crash_proj / "qa-out/plugin-log.jsonl").read_text().splitlines()]
+        recs = [json.loads(x) for x in (home(crash_proj) / "plugin-log.jsonl").read_text().splitlines()]
         self.assertTrue(
             any(
                 r["type"] == "hook_error" and r["hook"] == "pretooluse" and r["error_type"] == "RuntimeError"
@@ -278,16 +283,62 @@ class LibMirrorsGuard(Case):
         from qa_sdet import plugin_log as pl
 
         proj = TMP / "trim-sep"
-        (proj / "qa-out").mkdir(parents=True, exist_ok=True)
-        log = proj / "qa-out" / gl.PLUGIN_LOG_NAME
+        proj.mkdir(exist_ok=True)
+        home(proj).mkdir(parents=True, exist_ok=True)
+        log = home(proj) / gl.PLUGIN_LOG_NAME
         seed = [json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "tool_fail", "error": "x\u2028" * 60, "n": i},
                            ensure_ascii=False) for i in range(gl.DENIAL_LOG_LINES + 5)]  # fmt: skip
         log.write_text("\n".join(seed) + "\n", encoding="utf-8")
         with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(proj)}):
             gl.log_event({}, "denial", {"reason": "newest"})
-        items, bad = pl.read_events(proj / "qa-out")
+        items, bad = pl.read_events(home(proj))
         self.assertEqual((len(items), bad), (gl.DENIAL_LOG_LINES, 0))
         self.assertEqual((items[0][1]["n"], items[-1][1]["reason"]), (6, "newest"))
+
+    def test_lib_and_the_guard_find_a_projects_home_alike(self):
+        """The guard reads the run marker and the explorer's run files in a project's home: it must name the home lib
+        writes, and take the same run folders for runs."""
+        from qa_sdet import core
+
+        root, proj = TMP / "mirror-projects", TMP / "mirror-proj"
+        (proj / "qa-out").mkdir(parents=True, exist_ok=True)
+        link = TMP / "mirror-link"
+        if not link.is_symlink():
+            link.symlink_to(proj)
+        with mock.patch.object(gp, "PROJECTS", str(root)), mock.patch.object(core, "PROJECTS", root):
+            home = core.project_home(proj)
+            cases = (proj, link, home / "runs" / "r", home, Path("/"), TMP / "a b!é$c", TMP / ("x" * 60), TMP / "ééé")
+            inside = (
+                proj / "qa-out",
+                proj / "qa-out" / "PROJ-1",
+                proj / "qa-out" / "PROJ-1" / "evidence",
+                link / "qa-out",
+            )
+            for p in cases + inside:
+                with self.subTest(p=p):
+                    self.assertEqual(gp.project_home(str(p)), str(core.project_home(p)))
+                    self.assertEqual(gp.home_of(str(p)), str(core.home_of(p)))  # a cwd in qa-out is its project's
+                    want = {os.path.realpath(p / "qa-out"), str(core.home_of(p) / "runs")}
+                    self.assertEqual(gp.run_roots({str(p), None, ""}), want)
+            runs = (proj / "qa-out" / "PROJ-1", home / "runs" / "r", home / "r", home / "runs", proj / "r")
+            for run in runs + (proj / "runs" / "r", home / "x" / "runs" / "r"):
+                with self.subTest(run=run):
+                    self.assertEqual(core.is_run_dir(run), os.path.dirname(run) in gp.run_roots({str(proj)}))
+        code = (
+            "import sys; sys.path[:0] = [sys.argv[1], sys.argv[2]]; import guard_paths; from qa_sdet import core; "
+            "print(guard_paths.PROJECTS); print(core.PROJECTS)"
+        )
+        default = os.path.realpath(HOME / ".local/share/qa-sdet-projects")
+        for value, want in (("rel/x", default), ("", default), (str(root), str(root)), ("~/p", str(HOME / "p"))):
+            with self.subTest(env=value):  # a relative value would name another folder in every cwd
+                out = subprocess.run(
+                    [sys.executable, "-c", code, str(ROOT / "hooks"), str(ROOT / "lib")],
+                    capture_output=True,
+                    text=True,
+                    env={**os.environ, "HOME": str(HOME), "QA_SDET_PROJECTS": value},
+                    check=True,
+                ).stdout.split("\n")
+                self.assertEqual((out[0], os.path.realpath(out[1])), (want, want))
 
     def test_lib_reads_hosts_and_urls_by_the_guards_rules(self):  # session-check took user@host and a backslash host
         from qa_sdet import core
@@ -389,13 +440,14 @@ class KnownLimits(Case):
             [
                 "$'\\x70laywright-cli' -s=qa goto https://evil.com",
                 'p=play; $p"wright-cli" goto https://evil.com',
-                f"cat {D}/{{profiles,x}}/main/Default/Cookies",
                 f"find {D} | cpio -o > /tmp/x.cpio",
                 "cat ~/.config/qa-sdet/qa-state.json",
             ],
             False,
             agents=(False,),
         )
+        # no longer a limit: each word a brace list makes is checked as written out (found in review)
+        self.assertIsNotNone(bash(f"cat {D}/{{profiles,x}}/main/Default/Cookies"))
         self.assertIsNone(tool("mcp__playwright__browser_navigate", url="https://evil.com"))
         self.table(
             [

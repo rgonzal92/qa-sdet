@@ -115,7 +115,7 @@ class Apply(CodeMapCase):
         self.scan(FIX / "frontend")
         self.write_map("frontend", [], scan_id="frontend-old")
         ingest.PARKED.clear()
-        ingest.ingest_pending(self.dir / "qa-out")
+        ingest.ingest_pending(self.out)
         self.assertTrue(any("older scan" in p for p in ingest.PARKED), ingest.PARKED)
         ingest.PARKED.clear()
 
@@ -125,7 +125,7 @@ class Apply(CodeMapCase):
         (self.out / "code-map-frontend.json").write_text(
             json.dumps({"scan_id": scan["scan_id"], "area": "backend", "rows": []})
         )
-        ingest.ingest_pending(self.dir / "qa-out")
+        ingest.ingest_pending(self.out)
         self.assertTrue(ingest.PARKED)
 
     def test_code_maps_outside_init_are_ignored(self):
@@ -269,7 +269,7 @@ class Apply(CodeMapCase):
             ],
         )
         ingest.PARKED.clear()
-        ingest.ingest_pending(self.dir / "qa-out")
+        ingest.ingest_pending(self.out)
         self.assertTrue(any("isn't in the scan file" in p for p in ingest.PARKED), ingest.PARKED)
         ingest.PARKED.clear()
         self.assertEqual(self.con.execute("SELECT count(*) FROM codemap").fetchone()[0], 2)  # nothing lost
@@ -285,7 +285,7 @@ class Apply(CodeMapCase):
             "frontend",
             rows + [{"page": "/a", "kind": "locator", "label": "X", "value": "#x", "file": "src/Other.jsx:1"}],
         )
-        ingest.ingest_pending(self.dir / "qa-out")
+        ingest.ingest_pending(self.out)
         self.assertTrue(ingest.PARKED)
         self.assertEqual(self.con.execute("SELECT count(*) FROM codemap").fetchone()[0], 0)
         self.assertEqual(codemap.file_hashes(self.con, "frontend", str(repo)), {})  # not marked read

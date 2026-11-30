@@ -6,7 +6,6 @@ import re
 import subprocess
 import sys
 import time
-from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from . import core, ops, scrub, session
@@ -58,11 +57,11 @@ _HEADER_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 
 def _api_writes_on():
-    """Whether the live run marker (qa-out/.active under the working folder or CLAUDE_PROJECT_DIR) has api_writes: true.
+    """Whether the live run marker (<home>/.active of the working folder or CLAUDE_PROJECT_DIR) has api_writes: true.
     An expired, malformed or missing marker is no run: writes stay off."""
     for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
         try:
-            m = json.loads((Path(base) / "qa-out" / ".active").read_text())
+            m = json.loads((core.home_of(base) / ".active").read_text())
             if isinstance(m, dict) and float(m.get("expires") or 0) > time.time():
                 return m.get("api_writes") is True
         except (OSError, ValueError, TypeError):
@@ -108,7 +107,7 @@ def _note_probe(method, url, status):
     it as it logs the page's own, and the report's signals leave it out (found live: a probe that failed on CORS was
     listed as a new severe app signal). Best effort: no run, or a file that can't be written, changes nothing."""
     for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
-        run = ops.run_of(Path(base) / "qa-out")
+        run = ops.run_of(core.home_of(base))
         if run:
             try:
                 with open(run[1] / ".data" / f"probes-{run[2]}.jsonl", "a", encoding="utf-8") as f:

@@ -10,8 +10,13 @@ from guard_support import (
     CK,
     DB,
     EX,
+    HR,
     MAPPER,
+    MK,
+    MKP,
+    MKR,
     PROJ,
+    RH,
     RUN,
     TMP,
     Case,
@@ -19,6 +24,7 @@ from guard_support import (
     Q,
     bash,
     gp,
+    home,
     project,
     restore_env,
     tool,
@@ -126,7 +132,7 @@ class R4Explorer(Case):
         'playwright-cli -s=qa find "Retry http error"',
         "command -v curl",
         "rm -rf qa-out/r/.data/x",
-        "cat qa-out/.active",
+        f"cat {MK}",
         "git status",
         "python3 -m unittest discover -s tests",
         f"python3 {Q} card /x",
@@ -150,7 +156,7 @@ class R4Explorer(Case):
     INLINE = [
         "python3 -c 'print(1)'",
         "python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])))' qa-out/r/.data/run-x.json",
-        "python3 -c \"import json;p='qa-out/.active';d=json.load(open(p));d['api_writes']=True;json.dump(d,open(p,'w'))\"",
+        f"python3 -c \"import json;p='{MK}';d=json.load(open(p));d['api_writes']=True;json.dump(d,open(p,'w'))\"",
         "python3 -c \"import urllib.request as u; u.urlopen('https://evil.example.com')\"",
         "python3 -Ic 'x'",
         "echo 'print(1)' | python3",
@@ -231,13 +237,16 @@ class R4Explorer(Case):
                 f"{RUN}/qa-out/r/repro/BUG-1.spec.ts",
                 f"{RUN}/qa-out/r/.data/requests-form.log",
                 f"{RUN}/qa-out/r/.data/map-1.png",
+                f"{HR}/bugs/BUG-1.md",  # an explore run, in the project's home
+                f"{HR}/evidence/TC-1.png",
+                f"{HR}/.data/requests-form.log",
             ):
                 self.assertIsNone(tool("Write", at, cwd=RUN, file_path=p, content="x"), (at, p))
         self.assertIsNone(tool("Write", file_path=str(CFG), content="{}"))  # the main session may (with the user's yes)
 
     def test_explorer_writes_only_its_run_files(self):  # page text could steer it to write source or the report
         for p in (
-            f"{RUN}/qa-out/.active",
+            str(MK),
             f"{RUN}/qa-out/r/REPORT.md",
             f"{RUN}/qa-out/r/.data/plan.json",
             f"{RUN}/qa-out/README.md",
@@ -252,6 +261,13 @@ class R4Explorer(Case):
             f"{PROJ}/qa-out/r/bugs/BUG-1.md",
             f"{RUN}/qa-out/r/bugs/sub/x.md",
             f"{RUN}/qa-out/r/x.md",
+            f"{RH}/INBOX.md",  # the home's own files, beside its runs
+            f"{RH}/plugin-log.jsonl",
+            f"{RH}/init/code-map-frontend.json",
+            f"{RH}/runs/x.md",
+            f"{HR}/.data/run-form.json",
+            f"{HR}/REPORT.md",
+            f"{home(PROJ)}/runs/r/bugs/BUG-1.md",  # another project's home
         ):
             self.assertIn("qa-explorer writes only", tool("Write", EX, cwd=RUN, file_path=p, content="x") or "", p)
         link = RUN / "qa-out/r/bugs/BUG-9.md"
@@ -277,6 +293,7 @@ class R4Explorer(Case):
     def test_the_reviewer_only_reads_run_files(self):  # a critic of untrusted drafts: no shell, no writes, no secrets
         RV = "qa-sdet:qa-reviewer"
         self.assertIsNone(tool("Read", RV, cwd=RUN, file_path=f"{RUN}/qa-out/r/bugs/BUG-1.md"))
+        self.assertIsNone(tool("Read", RV, cwd=RUN, file_path=f"{HR}/bugs/BUG-1.md"))  # an explore run's
         self.assertIsNone(
             tool("Read", RV, cwd=RUN, file_path=str(Path(gp.PLUGIN_QA_MEM).parent.parent / "references/bug-draft.md"))
         )
@@ -286,6 +303,7 @@ class R4Explorer(Case):
             ("Read", {"file_path": f"{RUN}/src/app.tsx"}),
             ("Read", {"file_path": str(Path.home() / ".ssh/id_rsa")}),
             ("Grep", {"pattern": "x", "path": f"{RUN}/qa-out"}),
+            ("Read", {"file_path": f"{RH}/plugin-log.jsonl"}),  # the home's own files are no run's
             ("mcp__github__create_issue", {}),
         ):
             self.assertIn("qa-reviewer", tool(name, RV, cwd=RUN, **tin) or "", name)
@@ -310,7 +328,7 @@ class R4Explorer(Case):
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session (the user's request) may
 
     def test_text_filters_that_write_a_file_cannot_rewrite_the_marker_the_config_or_the_db(self):  # found in audit
-        m = "qa-out/.active"
+        m = str(MK)
         for cmd in (
             f"sed 's/false/true/' {m} | sort -o {m}",
             f"sort -o{m} /tmp/x",
@@ -355,23 +373,23 @@ class R4Explorer(Case):
             f"qa-mem marker start '{RUN}' --faults",
             f"qa-mem marker stop '{RUN}'",
             f"python3 {Q} marker stop .",
-            "rm -f qa-out/.active",
-            "printf x>qa-out/.active",
-            "echo '{\"expires\": 9}' > qa-out/.active",
-            "cp /tmp/m.json qa-out/.active",
-            "mv qa-out/.active /tmp/m",
-            "tee qa-out/.active < /tmp/m",
-            f"rm -f {RUN}/qa-out/.active",
-            "env -iu X rm qa-out/.active",  # found in audit: -iu took X for the program
-            "env -iC qa-out rm .active",  # and -iC ran it in qa-out
-            "env -iCqa-out rm .active",
-            "cd qa-out/r && rm ../.active",  # found in audit: the marker the call started under, after a cd
-            "env -C qa-out/r rm ../.active",
-            "rm /proc/$$/cwd/qa-out/.active",  # the shell's own folder, as /proc/self/cwd
+            f"rm -f {MKR}",
+            f"printf x>{MK}",
+            f"echo '{{\"expires\": 9}}' > {MK}",
+            f"cp /tmp/m.json {MK}",
+            f"mv {MK} /tmp/m",
+            f"tee {MK} < /tmp/m",
+            f"rm -f {MK}",
+            f"env -iu X rm {MK}",  # found in audit: -iu took X for the program
+            f"env -iC {RH} rm .active",  # and -iC ran it in the home
+            f"env -iC{RH} rm .active",
+            f"cd {HR} && rm ../../.active",  # found in audit: the marker the call started under, after a cd
+            f"env -C {HR} rm ../../.active",
+            f"rm /proc/$$/cwd/{MKR}",  # the shell's own folder, as /proc/self/cwd
         ):
             self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the skill's main session runs setup and teardown
-        self.assertIsNone(bash("cat qa-out/.active", RUN, explorer=True))  # reading it is fine
+        self.assertIsNone(bash(f"cat {MK}", RUN, explorer=True))  # reading it is fine
 
     def test_an_http_client_short_option_reads_as_that_client_reads_it(self):  # found in audit: as --help lists them
         q = "https://qa.traffic.example/api/x"
@@ -392,16 +410,16 @@ class R4Explorer(Case):
         ):
             self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
 
-    def test_curl_output_dir_holds_the_o_file(self):  # found in audit: --output-dir qa-out -o .active is the marker
+    def test_curl_output_dir_holds_the_o_file(self):  # found in audit: --output-dir <home> -o .active is the marker
         q = "https://qa.traffic.example/api/x"
-        self.assertIsNotNone(bash(f"curl --output-dir qa-out -o .active {q}", RUN, explorer=True))
+        self.assertIsNotNone(bash(f"curl --output-dir {RH} -o .active {q}", RUN, explorer=True))
         self.assertIsNotNone(bash(f"curl --output-dir={CFG.parent} -o config.json {q}", RUN, explorer=True))
         self.assertIsNone(bash(f"curl --output-dir qa-out/r/scratch -o x.json {q}", RUN, explorer=True))
 
     def test_programs_that_rewrite_or_remove_their_operands_leave_the_marker_alone(self):  # found in audit
         """gawk's in-place edit, sponge, an editor's script, tar --remove-files, a compressor, zip -m, rename and
         git clean -x each change or remove the files they name; the guard read them as reads."""
-        for m in ("qa-out/.active", "qa-out/.active.progress"):
+        for m in (str(MK), f"{MK}.progress"):
             for cmd in (
                 f"awk -i inplace '{{sub(/9/, 1)}}1' {m}",
                 f"awk -iinplace 1 {m}",
@@ -413,7 +431,7 @@ class R4Explorer(Case):
                 f"vim -es -c '%d|wq' {m}",
                 f"ex -sc wq {m}",
                 f"tar -cf qa-out/r/scratch/a.tar --remove-files {m}",
-                f"tar --remove-files -cf /tmp/a.tar -C qa-out {m[7:]}",
+                f"tar --remove-files -cf /tmp/a.tar -C {RH} {os.path.basename(m)}",
                 f"gzip {m}",
                 f"xz -9 {m}",
                 f"bzip2 {m}",
@@ -421,7 +439,7 @@ class R4Explorer(Case):
                 f"gunzip {m}.gz",
                 f"zip -m /tmp/a.zip {m}",
                 f"rename .active .x {m}",
-                "git clean -fX qa-out",
+                f"git clean -fX {RH}",
             ):
                 with self.subTest(cmd=cmd):
                     self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
@@ -430,14 +448,14 @@ class R4Explorer(Case):
             self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)
         for cmd in (  # reads, and these programs on other files, stay allowed
-            "awk '{print $1}' qa-out/.active",
+            f"awk '{{print $1}}' {MK}",
             "awk -i inplace 1 qa-out/r/scratch/x.txt",
-            "gzip -c qa-out/.active > qa-out/r/scratch/m.gz",
-            "gzip -k qa-out/.active",
-            "zstd qa-out/.active -o /tmp/m.zst",
+            f"gzip -c {MK} > qa-out/r/scratch/m.gz",
+            f"gzip -k {MK}",
+            f"zstd {MK} -o /tmp/m.zst",
             "zstd -l qa-out/r/scratch/a.zst",
-            "zip /tmp/a.zip qa-out/.active",
-            "tar -cf /tmp/a.tar qa-out/.active",
+            f"zip /tmp/a.zip {MK}",
+            f"tar -cf /tmp/a.tar {MK}",
             "tar --remove-files -cf /tmp/a.tar qa-out/r/scratch",
             "git clean -fd",
             "git clean -nx",
@@ -499,8 +517,9 @@ class R4Explorer(Case):
             f"tar --create --listed-incremental={f} -f /tmp/a.tar /tmp/x",
             f"tar cgf {f} /tmp/a.tar /tmp/x",
         )
-        for m in ("qa-out/.active", "qa-out/.active.progress"):
-            for cmd in (*writes(m), f"git -C qa-out diff --output={m[7:]}", f"git -C qa-out config -f {m[7:]} a.b c"):
+        for m in (str(MK), f"{MK}.progress"):
+            name = os.path.basename(m)
+            for cmd in (*writes(m), f"git -C {RH} diff --output={name}", f"git -C {RH} config -f {name} a.b c"):
                 with self.subTest(cmd=cmd):
                     self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
                     self.assertIsNone(bash(cmd, RUN), cmd)  # the main session may
@@ -512,45 +531,45 @@ class R4Explorer(Case):
                 with self.subTest(cmd=cmd, explorer=explorer):  # tar and git walk it: the profile rule refused those
                     self.assertIsNotNone(bash(cmd, PROJ, explorer), cmd)
         for cmd in (  # reads, and writes elsewhere, stay allowed
-            "xxd qa-out/.active",
-            "xxd -c 8 -s -4 qa-out/.active",
-            "xxd -r -p qa-out/.active",
-            "xxd qa-out/.active qa-out/r/scratch/h",
-            "iconv -f latin1 -t utf-8 qa-out/.active",
-            "iconv -o qa-out/r/scratch/m qa-out/.active",
-            "openssl dgst -sha256 qa-out/.active",
-            "openssl base64 -in qa-out/.active -out qa-out/r/scratch/m.b64",
-            "tar -tvf qa-out/.active",
+            f"xxd {MK}",
+            f"xxd -c 8 -s -4 {MK}",
+            f"xxd -r -p {MK}",
+            f"xxd {MK} qa-out/r/scratch/h",
+            f"iconv -f latin1 -t utf-8 {MK}",
+            f"iconv -o qa-out/r/scratch/m {MK}",
+            f"openssl dgst -sha256 {MK}",
+            f"openssl base64 -in {MK} -out qa-out/r/scratch/m.b64",
+            f"tar -tvf {MK}",
             "tar xf qa-out/r/scratch/a.tar -C qa-out/r/scratch",
-            "tar -cf qa-out/r/scratch/a.tar qa-out/.active",
+            f"tar -cf qa-out/r/scratch/a.tar {MK}",
             "git diff --output=qa-out/r/scratch/d.txt",
             "git archive -o /tmp/a.tar HEAD",
             "git log -1 --format=%H",
-            "zip qa-out/r/scratch/a.zip qa-out/.active",
-            "zip -sf qa-out/.active",  # lists it
-            "zip qa-out/.active x.txt --out qa-out/r/scratch/a.zip",
-            "7z l qa-out/.active",
-            "7z t qa-out/.active",
-            "7z a qa-out/r/scratch/a.7z qa-out/.active",
-            "git config -f qa-out/.active --get a.b",
-            "git config -f qa-out/.active -l",
-            "git config --file qa-out/.active --type bool a.b",  # a key alone: a get
-            "git config -f qa-out/.active get a.b",
+            f"zip qa-out/r/scratch/a.zip {MK}",
+            f"zip -sf {MK}",  # lists it
+            f"zip {MK} x.txt --out qa-out/r/scratch/a.zip",
+            f"7z l {MK}",
+            f"7z t {MK}",
+            f"7z a qa-out/r/scratch/a.7z {MK}",
+            f"git config -f {MK} --get a.b",
+            f"git config -f {MK} -l",
+            f"git config --file {MK} --type bool a.b",  # a key alone: a get
+            f"git config -f {MK} get a.b",
             "git config -f qa-out/r/scratch/c a.b c",
-            "git bundle verify qa-out/.active",
-            "git bundle list-heads qa-out/.active",
-            "tar -x -g qa-out/.active -f qa-out/r/scratch/a.tar -C qa-out/r/scratch",  # only tar c writes the snapshot
-            "tar -cf qa-out/r/scratch/a.tar -g qa-out/r/scratch/snap qa-out/.active",
+            f"git bundle verify {MK}",
+            f"git bundle list-heads {MK}",
+            f"tar -x -g {MK} -f qa-out/r/scratch/a.tar -C qa-out/r/scratch",  # only tar c writes the snapshot
+            f"tar -cf qa-out/r/scratch/a.tar -g qa-out/r/scratch/snap {MK}",
         ):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
 
     def test_xargs_gives_a_file_changer_paths_the_guard_never_reads(self):  # found in audit: the marker forged
         for cmd in (
-            "echo qa-out/.active | xargs -I{} cp qa-out/r/.data/run-x.json {}",
-            "echo qa-out/.active | xargs cp qa-out/r/.data/run-x.json",
-            "ls qa-out/.active | xargs rm",
-            "printf '%s' .active | xargs -I{} mv /tmp/m qa-out/{}",
+            f"echo {MK} | xargs -I{{}} cp qa-out/r/.data/run-x.json {{}}",
+            f"echo {MK} | xargs cp qa-out/r/.data/run-x.json",
+            f"ls {MK} | xargs rm",
+            f"printf '%s' .active | xargs -I{{}} mv /tmp/m {RH}/{{}}",
         ):
             self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session's own cleanup
@@ -559,9 +578,9 @@ class R4Explorer(Case):
 
     def test_a_folder_copied_over_the_marker_or_into_the_config_folder(self):  # found in audit: only its name was read
         for cmd, why in (
-            ("rsync -a qa-out/r/scratch/ qa-out/", "coordinator"),  # the scratch folder's .active lands in qa-out
-            ("cp -r qa-out/r/scratch/. qa-out/", "coordinator"),
-            ("cp -rT qa-out/r/scratch qa-out", "coordinator"),
+            (f"rsync -a qa-out/r/scratch/ {RH}/", "coordinator"),  # the scratch folder's .active lands in the home
+            (f"cp -r qa-out/r/scratch/. {RH}/", "coordinator"),
+            (f"cp -rT qa-out/r/scratch {RH}", "coordinator"),
             ("cp -r qa-out/r/scratch .playwright", "allowedHosts"),  # no .playwright yet: the copy becomes it
             ("mv qa-out/r/scratch .playwright", "allowedHosts"),
         ):
@@ -574,40 +593,75 @@ class R4Explorer(Case):
             self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
         self.assertIsNone(bash(f"cp -r /tmp/x {D.parent}/", PROJ))  # a new folder beside the data folder
 
+    def test_the_record_of_the_homes_project_is_the_coordinators_too(self):  # found in review
+        """<home>/.project names the project a home run's brief takes qa-rules.md from: an explorer that rewrites it
+        would put its own rules in the next brief."""
+        for cmd in (f"cd {HR} && mv scratch/p ../../.project", f"cp /tmp/p {RH}/.project", f"rm {RH}/.project"):
+            self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
+            self.assertIsNone(bash(cmd, RUN), cmd)
+
+    def test_the_marker_of_a_hook_run_from_inside_qa_out(self):  # found in review: no CLAUDE_PROJECT_DIR, cwd qa-out
+        """A cwd at or below a qa-out folder is that project's: its home is the one lib writes the marker to."""
+        for cwd in (RUN / "qa-out", RUN / "qa-out/r"):
+            self.assertEqual(gp.read_marker(str(cwd))[0], MK)
+            self.assertIn("coordinator", bash(f"rm {MK}", cwd, explorer=True) or "", cwd)
+        self.assertIsNone(tool("Write", EX, cwd=RUN / "qa-out", file_path=f"{HR}/bugs/BUG-1.md", content="x"))
+
+    def test_an_explorer_in_a_home_beside_the_data_folder_is_still_approved(self):  # the default layout
+        """With the homes in ~/.local/share/qa-sdet-projects, beside the data folder, an explorer's plain cd into its
+        run folder and its writes there stay approved."""
+        from guard_support import decision, marker
+
+        with mock.patch.object(gp, "PROJECTS", str(D) + "-projects"):
+            proj = project()
+            hr = home(proj) / "runs/r"
+            for sub in ("evidence", ".data", "scratch"):
+                (hr / sub).mkdir(parents=True)
+            marker(proj, run_dir=str(hr), slug="x")
+            ex = {"agent_type": EX}
+            for cmd in (
+                f"cd {hr} && playwright-cli -s=qa console error --all > .data/console-x.log",
+                f"playwright-cli -s=qa requests --all > {hr}/.data/requests-x.log",
+                f"playwright-cli -s=qa screenshot --filename={hr}/evidence/TC-1.png",
+            ):
+                self.assertEqual(decision(cmd, proj, **ex), "allow", cmd)
+            self.assertIsNone(tool("Write", EX, cwd=proj, file_path=f"{hr}/bugs/BUG-1.md", content="x"))
+
     def test_the_marker_files_by_glob(self):  # found in review: a glob passed
-        (RUN / "qa-out/.active.progress").touch()
+        MKP.touch()
         try:
             for cmd in (
-                "rm qa-out/.active*",
-                "rm -f qa-out/.act?ve",
-                "rm qa-out/.[a]ctive",
-                "rm qa-out/.ac[^x]ive",  # found in audit: bash reads [^x] as [!x], and knows [:alpha:]
-                "rm qa-out/.[[:alpha:]]ctive",
-                f"rm -f {RUN}/qa-out/.active*",
+                f"rm {MK}*",
+                f"rm -f {RH}/.act?ve",
+                f"rm {RH}/.[a]ctive",
+                f"rm {RH}/.ac[^x]ive",  # found in audit: bash reads [^x] as [!x], and knows [:alpha:]
+                f"rm {RH}/.[[:alpha:]]ctive",
+                f"rm {RH.parent}/*/.active",  # a glob over the homes
+                f"rm -f {MKR}*",
             ):
                 self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
                 self.assertIsNone(bash(cmd, RUN), cmd)
-            for cmd in ("cat qa-out/.active*", "ls -la qa-out/.active*", "rm -rf qa-out/r/.data/x*"):
+            for cmd in (f"cat {MK}*", f"ls -la {MK}*", "rm -rf qa-out/r/.data/x*"):
                 self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
         finally:
-            (RUN / "qa-out/.active.progress").unlink(missing_ok=True)
+            MKP.unlink(missing_ok=True)
 
     def test_the_progress_file_beside_the_marker_is_the_coordinators_too(
         self,
     ):  # deleting it would reset the spin and failure counts
         for cmd in (
-            "rm -f qa-out/.active.progress",
-            "printf x>qa-out/.active.progress",
-            "mv qa-out/.active.progress /tmp/m",
-            "cp /tmp/m qa-out/.active.progress",
-            f"rm -f {RUN}/qa-out/.active.progress",
-            "truncate -s0 qa-out/.active.progress",
-            "tee qa-out/.active.progress < /tmp/m",
-            "ln -sf /tmp/m qa-out/.active.progress",
+            f"rm -f {MK}.progress",
+            f"printf x>{MK}.progress",
+            f"mv {MK}.progress /tmp/m",
+            f"cp /tmp/m {MK}.progress",
+            f"rm -f {MKR}.progress",
+            f"truncate -s0 {MK}.progress",
+            f"tee {MK}.progress < /tmp/m",
+            f"ln -sf /tmp/m {MK}.progress",
         ):
             self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session may
-        self.assertIsNone(bash("cat qa-out/.active.progress", RUN, explorer=True))
+        self.assertIsNone(bash(f"cat {MK}.progress", RUN, explorer=True))
 
     def test_explorer_writes_stay_in_its_run_files(
         self,
@@ -623,6 +677,8 @@ class R4Explorer(Case):
             f"qa-mem evidence {out}/evidence/TC-1.png --selector '#f' --label x",
             f"qa-mem evidence --selector '#f' --label x {out}/evidence/TC-1.png",  # options first
             f"qa-mem annotate --box=1,1,2,2 --label 'a b' {out}/evidence/TC-1.png",
+            f"playwright-cli -s=qa requests --all > '{HR}/.data/requests-form.log'",  # an explore run, in the home
+            f"qa-mem evidence {HR}/evidence/TC-1.png --selector '#f' --label x",
         ):
             self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
         for cmd in (
@@ -630,6 +686,9 @@ class R4Explorer(Case):
             f"playwright-cli -s=qa requests --all >> {out}/.data/trace-form.jsonl",
             f"playwright-cli -s=qa console error --all > {out}/REPORT.md",
             f"playwright-cli -s=qa screenshot --filename={RUN}/qa-out/shot.png",
+            f"playwright-cli -s=qa screenshot --filename={RH}/shot.png",  # the home itself
+            f"playwright-cli -s=qa console > {RH}/runs/c.txt",  # beside the runs
+            f"qa-mem evidence {home(PROJ)}/runs/r/evidence/TC-1.png --selector '#f' --label x",  # another project's
             "echo hi > /tmp/notes.txt",
             "qa-mem evidence /tmp/elsewhere/qa-out/r/evidence/BUG-1.png --selector '#f' --label x",
             # the image is the CLI's one positional, not the first word without a dash: an option's value that names a
@@ -692,6 +751,16 @@ class R4Explorer(Case):
             f"touch {out}/scratch/x.yml",
         ):
             self.assertIsNone(bash(cmd, cwd, explorer=True), cmd)
+        hr = home(cwd) / "runs/r"  # an explore run in the home: its run files are the tool's too
+        (hr / ".data").mkdir(parents=True)
+        for f in ("run-zones.json", "brief-zones.md"):
+            (hr / ".data" / f).write_text("{}")
+        for cmd in (
+            f"rm {hr}/.data/run-zones.json",
+            f"touch {hr}/.data/brief-zones.md",
+            f"rm -f {hr}/.data/run-*.json",
+        ):
+            self.assertIn("qa-mem case, record and finish", bash(cmd, cwd, explorer=True) or "", cmd)
 
     def test_case_record_and_finish_write_only_the_markers_run_and_slug(self):
         from guard_support import decision, marker
@@ -747,12 +816,12 @@ class R4Explorer(Case):
             self.assertIsNone(tool(name, EX, cwd=RUN, file_path=str(RUN / "qa-out/r/.data/run-form.json")), name)
 
     def test_a_hard_link_to_the_marker_or_the_config_is_no_run_file(self):  # found in audit
-        """`ln qa-out/.active qa-out/r/evidence/m.json` makes a second name for the marker's bytes: a write to it
+        """`ln <home>/.active qa-out/r/evidence/m.json` makes a second name for the marker's bytes: a write to it
         rewrites the marker (faults, API writes) or the config (allowedHosts), whatever the path says."""
         cwd = project(expires=0)
         ev = cwd / "qa-out/r/evidence"
         ev.mkdir(parents=True)
-        os.link(cwd / "qa-out/.active", ev / "m.json")
+        os.link(home(cwd) / ".active", ev / "m.json")
         os.link(CFG, ev / "c.json")
         (ev / "n.json").write_text("{}")  # the control: a file of its own
         try:
@@ -770,10 +839,11 @@ class R4Explorer(Case):
         to `evidence/b.txt` writes ~/.bashrc, the `rm` removes the marker."""
         for cmd in (
             "ln -s ~/.bashrc qa-out/r/evidence/b.txt; echo x >> qa-out/r/evidence/b.txt",
-            "ln -s ../../.active qa-out/r/evidence/m.json && echo '{}' > qa-out/r/evidence/m.json",
-            "ln -s qa-out q; rm q/.active",
-            "ln qa-out/.active qa-out/r/evidence/m.json",
-            "link qa-out/.active qa-out/r/evidence/m.json",
+            f"ln -s ../../../.active {HR}/evidence/m.json && echo '{{}}' > {HR}/evidence/m.json",
+            f"ln -s {RH} q; rm q/.active",
+            f"ln -s {RH.parent} q",  # above the homes
+            f"ln {MK} qa-out/r/evidence/m.json",
+            f"link {MK} qa-out/r/evidence/m.json",
             "cp -s ~/.bashrc qa-out/r/evidence/b.txt",
             "cp -al qa-out qa-out/r/scratch/q",
             "cp --symbolic-link ~/.bashrc qa-out/r/evidence/b.txt",
@@ -829,23 +899,26 @@ class R7Mapper(Case):
         self.assertIsNotNone(m("Grep", pattern="x", path="~/.ssh", output_mode="content"))
         self.assertIsNotNone(m("Glob", pattern="**/*", path="~/.aws"))
         self.assertIsNotNone(m("LS", path=str(D)))
-        ok = cwd / "qa-out/init/code-map-frontend.json"
+        init = home(cwd) / "init"  # the init map sits in the project's home
+        ok = init / "code-map-frontend.json"
         self.assertIsNone(m("Write", file_path=str(ok), content="{}"))
-        self.assertIsNone(m("Write", file_path=f"{cwd}/qa-out/init/code-map-backend-2.json", content="{}"))
+        self.assertIsNone(m("Write", file_path=f"{init}/code-map-backend-2.json", content="{}"))
         with mock.patch.dict(os.environ, CLAUDE_PROJECT_DIR=str(cwd)):
             self.assertIsNone(tool("Write", MAPPER, TMP, file_path=str(ok), content="{}"))
         for bad in (
-            "qa-out/init/scan-frontend.json",
-            "qa-out/init/code-map-evil.json",
-            "qa-out/.active",
+            f"{init}/scan-frontend.json",
+            f"{init}/code-map-evil.json",
+            f"{home(cwd)}/.active",
+            f"{home(cwd)}/code-map-tests.json",
+            "qa-out/init/code-map-frontend.json",  # the old place: qa-out holds tickets only
             "src/routes.js",
             str(CFG),
-            "qa-out/init/../init2/code-map-tests.json",
+            f"{init}/../init2/code-map-tests.json",
         ):
             self.assertIsNotNone(m("Write", file_path=bad, content="{}"), bad)
-        (cwd / "qa-out/init").mkdir(parents=True)
-        os.symlink(cwd / "src/routes.js", cwd / "qa-out/init/code-map-tests.json")
-        self.assertIsNotNone(m("Write", file_path=f"{cwd}/qa-out/init/code-map-tests.json", content="{}"))  # a link out
+        init.mkdir(parents=True)
+        os.symlink(cwd / "src/routes.js", init / "code-map-tests.json")
+        self.assertIsNotNone(m("Write", file_path=f"{init}/code-map-tests.json", content="{}"))  # a link out
         for at in ("QA-MAPPER ", " qa-mapper", "qa-sdet:QA-Mapper"):
             self.assertIsNotNone(tool("Bash", at, cwd, command="ls"), at)
 

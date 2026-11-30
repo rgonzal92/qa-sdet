@@ -267,8 +267,8 @@ class _Run:
 
 def _run_dir(run, what):
     run = Path(run).resolve()
-    if run.parent.name != "qa-out" or not (run / ".data").is_dir():
-        raise core.BadInput(f"{what}: not a run folder (qa-out/<run>/): {run}")
+    if not core.is_run_dir(run) or not (run / ".data").is_dir():
+        raise core.BadInput(f"{what}: not a run folder (qa-out/<run>/ or <home>/runs/<run>/): {run}")
     return run
 
 

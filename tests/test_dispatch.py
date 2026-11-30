@@ -141,11 +141,49 @@ class Dispatch(Base):
             self.assertIn(want, brief)
         for gone in ("TC-3", "Sorted by date", "abcdefghijklmnopqrst", "budget:", "minutes:"):
             self.assertNotIn(gone, brief)  # another route's case and ticket; a secret; the run limits are gone
-        m = json.loads((self.proj / "qa-out/.active").read_text())
+        m = json.loads((self.home / ".active").read_text())
         self.assertEqual((m["run_dir"], m["slug"]), (str(self.run_dir), "list"))
 
+    def test_an_explore_run_in_the_home_gets_the_projects_rules_and_its_marker(self):
+        """An explore run sits in the project's home, which names the project only by its hash: the brief still holds
+        the project's qa-rules.md, and the marker names the run."""
+        from qa_sdet import ops
+
+        run = ops.make_rundir(self.proj, "explore-list")
+        (run / ".data/plan.json").write_text(json.dumps({"kind": "explore", "tickets": [], "cases": []}))
+        code, out, err = cli("dispatch", str(run), "--route", "/list")
+        self.assertEqual(code, 0, err)
+        self.assertIn("RULES:\nnever click Confirm", Path(json.loads(out)["brief"]).read_text())
+        self.assertEqual(core.project_of(run), self.proj.resolve())
+        m = json.loads((self.home / ".active").read_text())
+        self.assertEqual((m["run_dir"], m["slug"]), (str(run), "list"))
+        self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), [self.run_dir.name])
+
+    def test_resume_and_retest_in_a_ticket_folder(self):
+        """qa-ticket's --resume and --retest run in the ticket's own folder, qa-out/<KEY>/: plan-find reads its state
+        there, and dispatch gives the open cases (resume) or the ones it names (retest) with the marker in the home."""
+        from support import PLAN1
+
+        from qa_sdet import ops, runstate
+
+        run = ops.ticket_rundir(self.proj, "PROJ-1")
+        (run / ".data/plan.json").write_text(json.dumps(PLAN1))
+        self.assertEqual(cli("dispatch", str(run), "--route", "/form")[0], 0)
+        done = {"run_id": "r1", "target": "/form", "build": "1.0", "status": "INCOMPLETE"}
+        done["cases"] = [{"id": "TC-1", "status": "PASS", "actual": "Saved"}, {"id": "TC-2", "status": "NOT_RUN"}]
+        (run / ".data/run-form.json").write_text(json.dumps(done))
+        lr = runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]
+        self.assertEqual((lr["run_dir"], lr["incomplete_routes"]), (str(run), ["/form"]))
+        resume = json.loads(cli("dispatch", str(run), "--route", "/form")[1])  # --resume: the open case
+        self.assertEqual((resume["case_count"], resume["held"]), (1, 1))
+        self.assertEqual([c["id"] for c in lr["retest_cases"]], ["TC-2"])
+        retest = json.loads(cli("dispatch", str(run), "--route", "/form", "--cases", "TC-2")[1])  # --retest
+        self.assertEqual(retest["case_count"], 1)
+        self.assertEqual(json.loads((self.home / ".active").read_text())["run_dir"], str(run))
+        self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), [self.run_dir.name, "PROJ-1"])
+
     def test_api_writes_goes_to_the_marker_and_the_brief(self):
-        marker = lambda: json.loads((self.proj / "qa-out/.active").read_text())
+        marker = lambda: json.loads((self.home / ".active").read_text())
         out = self.dispatch("/list?a=1")[1]
         self.assertIs(marker()["api_writes"], False)
         self.assertIn("faults: no\napi_writes: no", Path(out["brief"]).read_text())
@@ -307,9 +345,9 @@ class Dispatch(Base):
             {k: v for k, v in json.loads(prior.read_text()).items() if k != "ran"},
             {"given": ["TC-2", "TC-3"], "run": earlier, "may_change": []},  # what the earlier brief approved
         )
-        notice = [
-            json.loads(x) for x in (self.proj / "qa-out/plugin-log.jsonl").read_text().splitlines() if '"notice"' in x
-        ][-1]
+        notice = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines() if '"notice"' in x][
+            -1
+        ]
         self.assertEqual(
             {k: notice[k] for k in ("kind", "run", "slug", "given", "held")},
             {"kind": "cases_held", "run": self.run_dir.name, "slug": "form", "given": 2, "held": 1},
@@ -460,7 +498,7 @@ class Dispatch(Base):
         self.assertIn("Detail page shows the severity badge", brief)  # the detail page's card
         self.assertIn("route: /incidents\n", Path(lst["brief"]).read_text())
         self.assertEqual(self.dispatch("/incidents", "--open-record")[1]["slug"], "incidents-id")  # --resume: same file
-        m = json.loads((self.proj / "qa-out/.active").read_text())
+        m = json.loads((self.home / ".active").read_text())
         self.assertEqual(m["slug"], "incidents-id")
 
     def test_open_record_without_a_known_detail_page_still_has_a_slug_of_its_own(self):

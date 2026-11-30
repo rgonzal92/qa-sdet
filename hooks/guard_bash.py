@@ -256,6 +256,8 @@ def check(cmd, cwd, ctx=None, depth=0, explorer=False):
         ctx.block("a brace expansion")  # the words checked below are not the words the shell runs
         if ctx.explorer and ctx.guarded:  # as its `$VAR` there (odd_form): `cookie-{list,list}` is no refused verb
             return "a {a,b} brace list makes other words than the ones checked here: write each word out"
+        if r := brace_check(cmd, cwd, ctx):
+            return r
     if not depth and guard_shell.ansi_c(cmd):
         ctx.block("ANSI-C quoting")  # `$'O\\'Brien'`: the guard's quotes end where the shell's don't
     if not depth and guard_shell.param_hides(cmd):
@@ -264,6 +266,25 @@ def check(cmd, cwd, ctx=None, depth=0, explorer=False):
         return reason
     if ctx.runs_pw and PW_ENV_RE.search(cmd):
         return "PLAYWRIGHT_MCP_*/PWTEST_* variables change playwright-cli's browser or profile; use qa-mem browser-open without them"
+    return None
+
+
+BRACE_REASON = "a {a,b} brace list too long to check names a folder at or above the qa-sdet data folder"
+
+
+def brace_check(cmd, cwd, ctx):
+    """Each command the shell makes of cmd's brace lists, checked as written out (found in review:
+    `rm -rf ~/.local/share/qa-sdet{,-projects}` passed): its denial, or the question it asks the user. Too many to
+    check: denied when it names the folder holding the data folder."""
+    variants = guard_shell.brace_variants(cmd)
+    if variants is None:
+        return BRACE_REASON if guard_paths.mentions(cmd, os.path.dirname(guard_paths.DATA_DIR)) else None
+    for v in variants:
+        written = Ctx(cwd, ctx.explorer, v)
+        if r := _check(v, cwd, written, 0):
+            return r
+        if written.ask:
+            ctx.hold(written.ask)
     return None
 
 
@@ -312,7 +333,7 @@ _HEAD_SAFE_LONG = {"--quiet", "--silent", "--verbose", "--zero-terminated"}
 
 
 def _run_roots(cwd, bases):
-    """The folders an approved filter may read: qa-out/ and the snapshots in .playwright-cli/."""
+    """The folders an approved filter may read: the run folders' (run_roots) and the snapshots in .playwright-cli/."""
     return bases | {
         os.path.realpath(os.path.join(b, ".playwright-cli")) for b in (cwd, os.environ.get("CLAUDE_PROJECT_DIR")) if b
     }
@@ -371,7 +392,8 @@ def _file_operands(name, rest):
 
 
 def _read_only(name, rest, cwd, bases):
-    """A text tool in a form that reads stdin or a file under qa-out/ or .playwright-cli/ and writes only stdout."""
+    """A text tool in a form that reads stdin or a file in a run folder (qa-out/, <home>/runs/) or .playwright-cli/ and
+    writes only stdout."""
     roots = _run_roots(cwd, bases)
     in_roots = lambda f, strict=True: (
         bool(_PLAIN_RE.fullmatch(f))
@@ -446,7 +468,7 @@ def _snapshots_glob(word, cwd):
 
 
 def _filter_ok(name, rest, cwd, bases, explorer=False):
-    """head/tail/grep auto-approve only as stdin filters, or reading files under qa-out/ or .playwright-cli/; for the
+    """head/tail/grep auto-approve only as stdin filters, or reading files in a run folder or .playwright-cli/; for the
     explorer, grep also over the snapshots' glob (_snapshots_glob), as a file it reads, with no pattern file or walk."""
     roots, snaps = _run_roots(cwd, bases), []
     if name == "grep" and explorer:
@@ -595,8 +617,9 @@ def approvable(
     cmd: Command, start, explorer=False
 ):  # R8: playwright-cli, qa-mem, read-only acli, head/tail/grep, sleep <=30; for the explorer also _read_only
     """Whether the guard approves this command at once: in every folder it may run in (after an approved cd into the
-    run folder, cmd.cwds), its paths read from there; qa-out/ is the one of the folder the call started in."""
-    bases = {os.path.realpath(os.path.join(b, "qa-out")) for b in (start, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
+    run folder, cmd.cwds), its paths read from there; the run folders are those of the folder the call started in
+    (qa-out/ and <home>/runs/, never the home itself: the marker and the plugin log sit there)."""
+    bases = guard_paths.run_roots({start, os.environ.get("CLAUDE_PROJECT_DIR")})
     if cmd.i != 0 or cmd.ins or cmd.feeds or cmd.ndocs:
         return False
     return bool(cmd.cwds) and all(_approvable_in(cmd, cwd, bases, explorer) for cwd in cmd.cwds)
@@ -801,14 +824,16 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
 
 
 LINK_REASON = (
-    "the explorer makes no link (ln, link, cp -s/-l) in or above its qa-out folder or to the config: the guard reads "
+    "the explorer makes no link (ln, link, cp -s/-l) in or above its qa-out folder or project home or to the config: "
+    "the guard reads "
     "the call's later paths before the link exists, and a hard link writes through to its file"
 )
 
 
 def explorer_link(cmd: Command):
-    """R4/R6: a link whose name or target is in or above a qa-out folder, or is a config file. `ln -s ~/.bashrc
-    evidence/b.txt; echo x >> evidence/b.txt` writes ~/.bashrc; `ln -s qa-out q; rm q/.active` removes the marker."""
+    """R4/R6: a link whose name or target is in or above a qa-out folder or a project home, or is a config file.
+    `ln -s ~/.bashrc evidence/b.txt; echo x >> evidence/b.txt` writes ~/.bashrc; `ln -s <home> q; rm q/.active`
+    removes the marker."""
     opts = list(takewhile(lambda a: a != "--", cmd.rest))
     if not (
         cmd.name in ("ln", "link")
@@ -823,7 +848,11 @@ def explorer_link(cmd: Command):
     ):
         return None
     bases = (*cmd.cwds, os.environ.get("CLAUDE_PROJECT_DIR"))
-    roots = {guard_paths.real("qa-out", b) for b in bases if b} | guard_files.config_files(cmd.cwds)
+    roots = (
+        {guard_paths.real("qa-out", b) for b in bases if b}
+        | {guard_paths.home_of(b) for b in bases if b}
+        | guard_files.config_files(cmd.cwds)
+    )
     words = [a for a in cmd.rest if not a.startswith("-")] + [
         a.split("=", 1)[1] for a in cmd.rest if a.startswith("--") and "=" in a
     ]
@@ -842,8 +871,8 @@ def pw_written(rest):
 
 
 def explorer_out_ok(out, cwds, start=None):
-    """A redirection or playwright-cli file of the explorer: a /dev stream or one of its run files (under the qa-out
-    of a folder it may run in, or of the one the call started in)."""
+    """A redirection or playwright-cli file of the explorer: a /dev stream or one of its run files (in a run folder of
+    a folder it may run in, or of the one the call started in)."""
     o = guard_shell.unmark(out)
     homes = {*cwds, start} - {None}
     return o in ("/dev/null", "/dev/stdout", "/dev/stderr") or (

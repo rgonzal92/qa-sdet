@@ -193,9 +193,10 @@ def cmd_codemap_scan(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if not paths:
         print("give the source folder(s) to scan, e.g. qa-mem codemap-scan ~/work/traffic-ui ~/work/traffic-api")
         return 2
-    from . import scan
+    from . import plugin_log, scan
 
-    print(json.dumps(scan.codemap_scan(con, paths, o.get("--out") or "qa-out/init", o.get("--full", False)), indent=1))
+    out = o.get("--out") or core.project_home(plugin_log.resolve_project(), create=True) / "init"  # the init map
+    print(json.dumps(scan.codemap_scan(con, paths, out, o.get("--full", False)), indent=1))
     return 0
 
 

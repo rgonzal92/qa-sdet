@@ -58,7 +58,7 @@ class LocatorsMode(Base):
         is still to confirm, by the file each comes from, and no card."""
         d = self.dispatch()
         self.assertEqual((d["mode"], d["slug"], d["case_count"]), ("locators", "zones-locators", 0))
-        marker = json.loads((self.run_dir.parent / ".active").read_text())
+        marker = json.loads((self.home / ".active").read_text())
         self.assertEqual(marker["mode"], "locators")  # the guard refuses such a run a click on Delete or Remove
         brief = (self.run_dir / ".data/brief-zones-locators.md").read_text()
         self.assertIn("\nmode: locators\n", brief)

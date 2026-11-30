@@ -69,7 +69,7 @@ FRAME_BOX_JS = (
 class CaseRun:
     """One case of a `run-cases` call."""
 
-    run: Path  # the run folder, qa-out/<run>
+    run: Path  # the run folder, qa-out/<run> or <home>/runs/<run>
     case_id: str  # TC-n, as the brief gives it
     target: str  # the brief's target URL: each case starts there
     steps: list  # its steps, as parse checked them

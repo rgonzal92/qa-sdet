@@ -8,9 +8,11 @@ import sys
 import unittest
 from pathlib import Path
 
-from support import ROOT, Base, run, runfile
+from support import ROOT, Base, core, run, runfile
 
 from qa_sdet import ingest, memory
+
+GATE = 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/when-qa.sh" '  # the hooks that start Python only in a qa project
 
 
 class Hooks(Base):
@@ -29,6 +31,65 @@ class Hooks(Base):
         )  # guard.py, bytecode cached
         for event in ("SubagentStop", "Stop"):
             self.assertIn('"$CLAUDE_PROJECT_DIR/qa-out"', hooks[event][0]["hooks"][0]["command"])
+            self.assertTrue(hooks[event][0]["hooks"][0]["command"].startswith(GATE), event)
+
+    def test_the_gate_runs_its_command_only_in_a_qa_project(self):
+        """hooks/when-qa.sh: the command runs when qa-out is in the cwd or the project, or the project has a home
+        (a run that is no ticket's made it). An odd folder name (no home name the shell can spell) falls back to "the
+        homes' folder exists": a Python start too many, never a hook missed."""
+        base = Path(self.tmp.name)
+        root, done = base / "projects", base / "ran"
+        gate = lambda cwd, **env: (
+            subprocess.run(
+                ["sh", str(ROOT / "hooks/when-qa.sh"), "touch", str(done)],
+                cwd=cwd,
+                env={"PATH": os.environ["PATH"], "HOME": str(base / "home"), "QA_SDET_PROJECTS": str(root), **env},
+                capture_output=True,
+            ).returncode
+        )
+        ran = lambda: done.exists() and (done.unlink() or True)
+        other = base / "other"
+        other.mkdir()
+        self.assertEqual((gate(other), ran()), (0, False))  # no qa-out, no homes
+        root.mkdir()
+        self.assertEqual((gate(other), ran()), (0, False))  # homes, but none of this project's
+        self.assertEqual((gate(other, CLAUDE_PROJECT_DIR=str(self.proj)), ran()), (0, False))
+        core.project_home(self.proj, create=True)
+        self.assertEqual((gate(other, CLAUDE_PROJECT_DIR=str(self.proj)), ran()), (0, True))  # the project's home
+        self.assertEqual((gate(self.proj), ran()), (0, True))  # the cwd's home
+        link = base / "link"
+        link.symlink_to(self.proj)
+        self.assertEqual((gate(link), ran()), (0, True))  # by its real path, as lib names the home
+        (other / "qa-out").mkdir()
+        self.assertEqual((gate(other), ran()), (0, True))  # a qa-out alone
+        (other / "qa-out").rmdir()
+        odd = base / "a b"
+        odd.mkdir()
+        self.assertEqual((gate(odd), ran()), (0, True))  # an odd name: the homes' folder exists
+        self.assertEqual((gate(odd, QA_SDET_PROJECTS=str(base / "none")), ran()), (0, False))
+        far = base / ("x" * 45)
+        far.mkdir()
+        self.assertEqual((gate(far), ran()), (0, True))  # longer than a home's name keeps
+        # a value the shell can't read as lib does (relative, ~user/…), or no HOME: always run (found in review)
+        for env in (
+            {"QA_SDET_PROJECTS": "rel"},
+            {"QA_SDET_PROJECTS": "~nobody/x"},
+            {"HOME": "", "QA_SDET_PROJECTS": ""},
+        ):
+            self.assertEqual((gate(other, **env), ran()), (0, True), env)
+        unset = subprocess.run(  # no HOME at all: lib reads the passwd entry, the shell can't
+            ["sh", str(ROOT / "hooks/when-qa.sh"), "touch", str(done)],
+            cwd=other,
+            env={"PATH": os.environ["PATH"]},
+            capture_output=True,
+        )
+        self.assertEqual((unset.returncode, ran()), (0, True))
+        (base / "home/.local/share").mkdir(parents=True)
+        (base / "home/.local/share/qa-sdet-projects").symlink_to(root)
+        self.assertEqual((gate(self.proj, QA_SDET_PROJECTS="~/.local/share/qa-sdet-projects"), ran()), (0, True))
+        self.assertEqual((gate(other, QA_SDET_PROJECTS="~"), ran()), (0, False))
+        self.assertEqual(gate(self.proj, CLAUDE_PROJECT_DIR=str(base / "gone")), 0)  # a project that is gone
+        self.assertTrue(ran())  # the cwd's home still counts
 
     def test_stop_hook_command_skips_python_without_qa_out(self):  # no Python start in unrelated projects
         hooks = json.loads((ROOT / "hooks/hooks.json").read_text())["hooks"]
@@ -54,6 +115,11 @@ class Hooks(Base):
         self.assertEqual(sh(other).returncode, 0)
         self.assertFalse((base / "db").exists())
         self.assertFalse((base / "python-started").exists())
+        explore = core.project_home(proj, create=True) / "runs/2026-11-30-explore-x"  # the project's home alone
+        runfile(explore).write_text(json.dumps(run(facts=[{"kind": "note", "text": "home"}])))
+        self.assertEqual(sh(other).returncode, 0)
+        self.assertTrue((base / "python-started").exists())
+        self.assertTrue((explore / ".data/run-x.json.ingested").exists())  # ingest-pending reads the home too
         (proj / "qa-out/a").mkdir(parents=True)  # the project's folder, reached from another cwd
         runfile(proj / "qa-out/a").write_text(json.dumps(run(facts=[{"kind": "note", "text": "hi"}])))
         self.assertEqual(sh(other).returncode, 0)
@@ -108,10 +174,16 @@ class Hooks(Base):
         other.mkdir()
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
         env["CLAUDE_PLUGIN_ROOT"] = str(ROOT)
-        # Check with trace that unset CLAUDE_PROJECT_DIR never tests /qa-out
-        r = subprocess.run(["bash", "-x", "-c", cmd], cwd=other, env=env, input="{}", capture_output=True, text=True)
+        # Check with trace that unset CLAUDE_PROJECT_DIR never tests /qa-out (the gate script traced too; the
+        # plugin's own folder masked: a checkout's path may hold the word)
+        traced = cmd.replace(
+            'sh "${CLAUDE_PLUGIN_ROOT}/hooks/when-qa.sh"', 'sh -x "${CLAUDE_PLUGIN_ROOT}/hooks/when-qa.sh"'
+        )
+        self.assertNotEqual(traced, cmd)
+        r = subprocess.run(["bash", "-x", "-c", traced], cwd=other, env=env, input="{}", capture_output=True, text=True)
         self.assertEqual(r.returncode, 0)
-        self.assertNotIn("/qa-out", r.stderr)
+        self.assertIn("'[' -d ./qa-out ']'", r.stderr)  # the gate's trace is there: the cwd's qa-out only
+        self.assertNotIn("/qa-out", r.stderr.replace(str(ROOT), "<plugin>").replace("./qa-out", ""))
 
     def post(self, data, env=None):
         """Run the PostToolUse hook as Claude Code does: JSON on stdin, from the project folder."""
@@ -135,16 +207,20 @@ class Hooks(Base):
         entry = hooks["PostToolUse"][0]
         self.assertEqual(entry["matcher"], "Bash|Write")
         self.assertIn("/hooks/posttooluse.py", entry["hooks"][0]["command"])
-        self.assertIn("[ -d qa-out ]", entry["hooks"][0]["command"])  # no Python start in unrelated projects
+        self.assertTrue(entry["hooks"][0]["command"].startswith(GATE))  # no Python start in unrelated projects
         failed = hooks["PostToolUseFailure"][0]  # a failed Bash call fires only this event
         self.assertEqual((failed["matcher"], failed["hooks"][0]["command"]), ("Bash", entry["hooks"][0]["command"]))
+
+    def marker_file(self):
+        """The project's run marker, where ops.marker_start writes it: its home (made here)."""
+        self.home.mkdir(parents=True, exist_ok=True)
+        return self.home / ".active"
 
     def default_run(self, **m):
         """A run marker (a `qa-explore` run), as the hook reads it."""
         import time
 
-        (self.proj / "qa-out").mkdir(exist_ok=True)
-        marker = self.proj / "qa-out/.active"
+        marker = self.marker_file()
         marker.write_text(json.dumps({"expires": time.time() + 3600, **m}))
         return marker
 
@@ -164,13 +240,13 @@ class Hooks(Base):
 
         self.default_run(max_turns=5, budget=20, used=19, deadline=time.time() + 30)
         self.assertEqual([self.pw(f"playwright-cli -s=qa click e{n}") for n in range(60)], [""] * 60)
-        self.assertFalse((self.proj / "qa-out/.active.warned").exists())
+        self.assertFalse((self.home / ".active.warned").exists())
 
     def test_the_progress_count_is_for_explorers_only(self):
         self.default_run()
         for agent in ("", "qa-sdet:qa-mapper", "qa-sdet:qa-reviewer", "qa-sdet:qa-crawler"):
             self.assertEqual([self.pw(f"playwright-cli click e{n}", agent=agent) for n in range(15)], [""] * 15, agent)
-        self.assertFalse((self.proj / "qa-out/.active.progress").exists())
+        self.assertFalse((self.home / ".active.progress").exists())
 
     def test_a_new_run_counts_from_zero(self):
         import time
@@ -185,7 +261,7 @@ class Hooks(Base):
         self.default_run()
         victim = Path(self.tmp.name) / "victim.txt"
         victim.write_text("keep")
-        link = self.proj / "qa-out/.active.progress"
+        link = self.home / ".active.progress"
         link.symlink_to(victim)
         for n in range(15):
             self.assertEqual(self.pw(f"playwright-cli -s=qa click e{n}"), "")  # no count: the link is not trusted
@@ -198,7 +274,7 @@ class Hooks(Base):
         self.assertEqual(self.pw("playwright-cli -s=qa click e1"), "")
 
     def bad_map(self, n):
-        init = self.proj / "qa-out/init"
+        init = self.home / "init"
         init.mkdir(parents=True, exist_ok=True)
         f = init / f"code-map-frontend-{n}.json"
         f.write_text('{"area": "frontend", "scan_id": "missing"}')
@@ -373,8 +449,7 @@ class Hooks(Base):
     def test_a_stuck_explorer_is_told_once_to_change_approach(self):
         import time
 
-        (self.proj / "qa-out").mkdir(exist_ok=True)
-        (self.proj / "qa-out/.active").write_text(json.dumps({"expires": time.time() + 3600}))
+        self.marker_file().write_text(json.dumps({"expires": time.time() + 3600}))
         call = lambda cmd, failed=True: self.post(
             {
                 "tool_name": "Bash",
@@ -420,10 +495,10 @@ class Hooks(Base):
             [f"playwright-cli -s=qa snapshot | head -3; playwright-cli -s=qa click e{n}" for n in (1, 2, 3)],
         ):
             self.default_run()
-            (self.proj / "qa-out/.active.progress").unlink(missing_ok=True)
+            (self.home / ".active.progress").unlink(missing_ok=True)
             self.assertEqual([self.pw(c, failed=True) for c in calls], [""] * 3, calls[0])
         self.default_run()
-        (self.proj / "qa-out/.active.progress").unlink(missing_ok=True)
+        (self.home / ".active.progress").unlink(missing_ok=True)
         chain = "playwright-cli -s=qa snapshot | head -3; playwright-cli -s=qa click e7"
         note = [self.pw(chain, failed=True) for _ in range(3)][-1]  # the same chain 3 times is stuck
         self.assertIn("click", note)
@@ -467,7 +542,7 @@ class Hooks(Base):
         self.assertNotIn("Approved at once:", note)
 
     def progress(self):
-        return [json.loads(x) for x in (self.proj / "qa-out/.active.progress").read_text().splitlines()]
+        return [json.loads(x) for x in (self.home / ".active.progress").read_text().splitlines()]
 
     def test_each_result_line_names_the_verbs_its_call_ran(self):
         """Found live: a chain's line named its first browser verb only and a qa-mem call none, so a run's `find`,
@@ -510,7 +585,7 @@ class Hooks(Base):
         e = json.loads(marker.read_text())["expires"]
         seen = []
         for _ in range(8):
-            with (self.proj / "qa-out/.active.progress").open("a") as f:
+            with (self.home / ".active.progress").open("a") as f:
                 f.write(json.dumps({"e": e, "t": "q", "ts": 1.0, "d": "c", "w": "jq", "k": "k", "p": 1}) + "\n")
             seen.append(self.pw("playwright-cli -s=qa click e5", failed=True))
         self.assertEqual(seen[:2], ["", ""])
@@ -558,7 +633,7 @@ class Hooks(Base):
         self.assertEqual([r.get("f") for r in self.progress()], [None, None, "run", None, None])
         self.assertEqual([r.get("p") for r in self.progress()], [1, 0, 1, 1, 0])
         # a resumed page: only the cases given this time (dispatch saved them in prior-<slug>.json)
-        (self.proj / "qa-out/.active.progress").unlink()
+        (self.home / ".active.progress").unlink()
         (d / ".data/prior-form.json").write_text(json.dumps({"given": ["TC-1"], "run": {}}))
         case(1, cmd="record")
         self.assertEqual([r.get("f") for r in self.progress()], ["run"])
@@ -594,7 +669,7 @@ class Hooks(Base):
         self.assertEqual(self.pw("playwright-cli -s=qa click e1"), "")
         lines = self.progress()
         lines[0]["ts"] = round(time.time() - 121, 3)  # the cases were done 121 s ago
-        (self.proj / "qa-out/.active.progress").write_text("".join(json.dumps(r) + "\n" for r in lines))
+        (self.home / ".active.progress").write_text("".join(json.dumps(r) + "\n" for r in lines))
         self.assertIn(f"run qa-mem finish '{d}' --slug form", self.pw("playwright-cli -s=qa click e2"))
         self.assertEqual(self.pw("playwright-cli -s=qa click e3"), "")
 
@@ -602,7 +677,7 @@ class Hooks(Base):
         for mode in ("explore", "locators"):
             self.cases_recorded(mode)
             self.assertEqual([self.pw(f"playwright-cli -s=qa click e{n}") for n in range(1, 13)], [""] * 12, mode)
-            (self.proj / "qa-out/.active.progress").unlink()
+            (self.home / ".active.progress").unlink()
 
     def test_qa_mem_finish_is_never_told_to_run_qa_mem_finish(self):
         d = self.cases_recorded()
@@ -614,7 +689,7 @@ class Hooks(Base):
 
     def test_an_empty_search_is_not_a_failed_tool_call(self):
         """grep exits 1 when it finds nothing: an answer, not a failure worth a plugin-log line."""
-        (self.proj / "qa-out").mkdir(exist_ok=True)
+        self.home.mkdir(parents=True, exist_ok=True)  # the plugin log's folder
         fail = lambda cmd, err="Exit code 1": self.post(
             {
                 "tool_name": "Bash",
@@ -728,7 +803,7 @@ class Hooks(Base):
 
         d = self.rundir("2026-11-30-explore", plan={"kind": "explore", "tickets": [], "cases": []})
         (d / ".data/brief-notes.md").write_text("route: /notes\nmode: explore\n")
-        (self.proj / "qa-out/.active").write_text(
+        self.marker_file().write_text(
             json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "notes"})
         )
         t = self.transcript("e1", f"brief={d}/.data/brief-notes.md\nRead the brief first: it is your input.")
@@ -786,7 +861,7 @@ class Hooks(Base):
             (d / f".data/brief-{slug}.md").write_text(f"route: {route}\nmode: locators\nrun_id: locators-{slug}-1\n")
         done = {"run_id": "locators-a-locators-1", "mode": "map", "status": "COMPLETED", "pages": []}
         (d / ".data/run-a-locators.json").write_text(json.dumps(done))
-        (self.proj / "qa-out/.active").write_text(
+        self.marker_file().write_text(
             json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "b-locators"})
         )
         mine = self.transcript("a", f"brief={d}/.data/brief-a-locators.md\nRead the brief first: it is your input.")
@@ -808,7 +883,7 @@ class Hooks(Base):
 
         d = self.rundir("2026-11-25-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
         (d / ".data/brief-form.md").write_text("# Explorer brief: /form\nroute: /form\n")
-        (self.proj / "qa-out/.active").write_text(
+        self.marker_file().write_text(
             json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "form"})
         )
         r = self.explorer_stop(d)
@@ -863,7 +938,7 @@ class Hooks(Base):
         (d / ".data/prior-form.json").write_text(json.dumps({"given": ["TC-2"], "run": earlier}))
         cases = [{"id": "TC-2", "status": "PASS", "actual": "Error shown"}]
         (d / ".data/run-form.json").write_text(json.dumps({**run(), "run_id": "r2", "cases": cases}))
-        (self.proj / "qa-out/.active").write_text(
+        self.marker_file().write_text(
             json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "form"})
         )
         r = self.explorer_stop(d)
@@ -885,7 +960,7 @@ class Hooks(Base):
         (d / ".data/brief-form.md").write_text("# Explorer brief: /form\nroute: /form\n")
         for kind in ("requests", "console"):
             (d / f".data/{kind}-form.log").write_text("")
-        (self.proj / "qa-out/.active").write_text(
+        self.marker_file().write_text(
             json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "form"})
         )
         cases = [
@@ -909,7 +984,7 @@ class Hooks(Base):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def _read_plugin_log(self, proj=None):
-        p = (proj or self.proj) / "qa-out/plugin-log.jsonl"
+        p = core.project_home(proj or self.proj) / "plugin-log.jsonl"
         return [json.loads(line) for line in p.read_text().splitlines()] if p.is_file() else []
 
     def test_hooks_and_marker_stop_record_nudges_tool_fails_bounces_and_run_summaries(self):
@@ -1013,7 +1088,7 @@ class Hooks(Base):
             env={"QA_SDET_CONFIG": str(self.t / "config/config.json")},
         )
         ops.marker_stop(self.proj)
-        self.assertFalse((self.proj / "qa-out/plugin-log.jsonl").exists())
+        self.assertFalse((self.home / "plugin-log.jsonl").exists())
 
 
 if __name__ == "__main__":

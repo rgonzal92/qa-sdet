@@ -1,14 +1,14 @@
 """qa-mem: compact SQLite memory of the app under test.
 
 Agents read it (card/search/bugs/hash/code). Knowledge is written only by `ingest`, which the plugin's
-Stop/SubagentStop hook runs on every changed qa-out/<run>/.data/run-*.json, and by the code map: `codemap-scan` lists
-source files deterministically, the qa-mapper agent writes qa-out/init/code-map-<area>.json, and the same
+Stop/SubagentStop hook runs on every changed <run>/.data/run-*.json, and by the code map: `codemap-scan` lists
+source files deterministically, the qa-mapper agent writes <home>/init/code-map-<area>.json, and the same
 hook ingests it into the `codemap` table (hints from source, never requirements). The user's manual writes
 are `bug-status` and `stale`.
 
-v0.4 run folders (qa-out/<KEY>/ per ticket, reused by its re-runs; qa-out/<date>-<label>/ per exploration): `rundir`
-makes one, `case`, `record` and `finish` write an explorer's .data/run-<slug>.json (ingested like run.json), and `report` renders REPORT.md +
-qa-out/README.md from .data/plan.json and those files.
+Run folders (qa-out/<KEY>/ per ticket, reused by its re-runs, and qa-out/<date>-plan-<label>/ per text plan; every
+other run in the project's home, <home>/runs/<date>-<label>/, core.project_home): `rundir` makes one, `case`, `record` and `finish` write an explorer's .data/run-<slug>.json (ingested like run.json), and `report` renders REPORT.md
+(and qa-out/README.md for a ticket or a plan) from .data/plan.json and those files.
 Wrappers (`marker`, `browser-open`, `prune`, `annotate`, `setup-permissions`) keep skill commands to one shape.
 """
 
@@ -70,12 +70,11 @@ def _tee_stderr():
 
 
 def _run_marker(roots):
-    """The active run marker that names an explorer's run (run_dir and slug, from dispatch), or None."""
+    """The active run marker (in the project's home) that names an explorer's run (run_dir and slug, from dispatch), or
+    None."""
     for root in roots:
-        root = Path(root)
-        qa_out = root if root.name == "qa-out" else next((p for p in root.parents if p.name == "qa-out"), root)
         try:
-            m = json.loads((qa_out / ".active").read_text())
+            m = json.loads((core.home_of(root) / ".active").read_text())
             if (
                 isinstance(m, dict)
                 and m.get("run_dir")
@@ -241,7 +240,9 @@ def _ingest_pending(args: list[str]) -> int:
     from . import plugin_log
 
     ingest.PARKED.clear()
-    roots = list(dict.fromkeys(os.path.realpath(a) for a in (args or ["qa-out"]) if a))  # cwd + project dir
+    given = [os.path.realpath(a) for a in (args or ["qa-out"]) if a]  # cwd + project dir
+    homes = [str(h) for h in map(core.home_of, given) if h.is_dir()]  # explore runs and the init map
+    roots = list(dict.fromkeys(given + homes))
     marker = _run_marker(roots)  # an explorer's run (dispatch wrote run_dir and slug)
     hin = hook_input()  # stdin is read once; a hand-run call (a terminal) reads none
     role = str(hin.get("agent_type") or "").strip().lower().split(":")[-1].strip()
@@ -346,6 +347,7 @@ def _inbox(args: list[str]) -> int:
     con = core.connect()
     try:
         print(inbox.inbox(con, o["_"][0], items, core.config().get("jiraKeyPrefix")), end="")
+        print(f"qa-mem inbox: wrote {inbox.inbox_path(Path(o['_'][0]).resolve())}", file=sys.stderr)
     finally:
         con.close()
     return 0

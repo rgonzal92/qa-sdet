@@ -725,6 +725,29 @@ class Scan(CodeMapCase):
         )  # bookkeeping only: no map has landed yet
 
 
+class InitDir(CodeMapCase):
+    def test_the_scan_goes_to_the_projects_home_and_says_where(self):
+        """Without --out the scan files go to <home>/init of the project (CLAUDE_PROJECT_DIR, else the cwd), never to
+        qa-out; the summary's init_dir names the folder the mappers write their maps to."""
+        import contextlib
+        import io
+
+        proj = self.t / "proj"
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(proj)}), contextlib.redirect_stdout(buf):
+            self.assertEqual(cli.run_cmd(self.con, "codemap-scan", [str(FIX)]), 0)
+        init = core.project_home(proj) / "init"
+        out = json.loads(buf.getvalue())
+        self.assertEqual(out["init_dir"], str(init))
+        self.assertTrue((init / "scan-frontend.json").is_file())
+        self.assertFalse((proj / "qa-out").exists())
+        self.assertTrue(all(m["out"].startswith(str(init) + "/") for m in out["areas"]["frontend"]["mappers"]))
+        given = self.t / "elsewhere"
+        with contextlib.redirect_stdout(io.StringIO()) as b2:
+            cli.run_cmd(self.con, "codemap-scan", [f"--out={given}", str(FIX)])
+        self.assertEqual(json.loads(b2.getvalue())["init_dir"], str(given.resolve()))
+
+
 class Remap(CodeMapCase):
     """A changed router re-maps the frontend in full; chunks that never land are listed again."""
 

@@ -170,7 +170,7 @@ HOSTISH_RE = re.compile(
     r"(?i)(localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\]|[\w-]+(\.[\w-]+)*\.[a-z]{2,})(:\d+)?(/\S*)?"
 )
 MARKER_REASON = (
-    "the run marker (qa-out/.active) is the coordinator's: it sets fault injection and API writes; "
+    "the run marker (<home>/.active) is the coordinator's: it sets fault injection and API writes; "
     "finish with what you have (qa-mem finish)"
 )
 MARKER_WRITES = {"dispatch", "marker"}  # qa-mem commands that (re)write or remove the run marker
@@ -499,7 +499,7 @@ QAMEM_IMAGE_VALUED = {"--selector", "--ref", "--label", "--box"}  # evidence/ann
 
 def check_qamem(args, ctx, cwds=(), start=None):
     """qa-mem browser-open and page-start: allowedHosts only (only '--' words are browser-open's options); qa-mem
-    evidence and annotate: the image is one of the explorer's run files (under the qa-out of a folder the command may
+    evidence and annotate: the image is one of the explorer's run files (in a run folder of a folder the command may
     run in, or of `start`, the one the call started in)."""
     if ctx.explorer and args[:1] and args[0] in MANUAL_WRITES:
         return f"qa-mem {args[0]} is the user's call (a manual memory write); record what you saw in `notes` (qa-mem record)"

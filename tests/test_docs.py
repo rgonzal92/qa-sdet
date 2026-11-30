@@ -41,10 +41,22 @@ def load_guard(tmp):
     """The guard as a hook would run it, with a config that allows qa.example.com and no run marker."""
     cfg = Path(tmp) / "config.json"
     cfg.write_text(json.dumps({"allowedHosts": ["qa.example.com"]}))
-    env = {"HOME": tmp, "QA_SDET_DATA": f"{tmp}/data", "QA_SDET_CONFIG": str(cfg)}
+    env = {
+        "HOME": tmp,
+        "QA_SDET_DATA": f"{tmp}/data",
+        "QA_SDET_CONFIG": str(cfg),
+        "QA_SDET_PROJECTS": f"{tmp}/projects",
+    }
     with mock.patch.dict(os.environ, env):
         os.environ.pop("CLAUDE_PROJECT_DIR", None)
         return load_hook("guard_docs"), env
+
+
+def marker_file(g, proj):
+    """The run marker of the project folder proj, in its home as the loaded guard names it (made here)."""
+    home = Path(g.guard_paths.project_home(str(proj)))
+    home.mkdir(parents=True, exist_ok=True)
+    return home / ".active"
 
 
 class Docs(unittest.TestCase):
@@ -80,6 +92,10 @@ class Docs(unittest.TestCase):
             with self.subTest(script=rel):
                 path = ROOT / rel
                 self.assertTrue(path.is_file(), rel)
+                if path.suffix == ".sh":  # the gate: POSIX sh, checked by sh itself
+                    r = subprocess.run(["sh", "-n", str(path)], capture_output=True, text=True)
+                    self.assertEqual((r.returncode, r.stderr), (0, ""), rel)
+                    continue
                 compile(path.read_text(encoding="utf-8"), str(path), "exec")  # a syntax error would break every call
 
     def test_step_labels_referenced_exist(self):
@@ -267,7 +283,7 @@ class Docs(unittest.TestCase):
             proj = Path(os.path.realpath(d)) / "my project"
             run = proj / "qa-out/run"
             (run / ".data").mkdir(parents=True)
-            (proj / "qa-out/.active").write_text(
+            marker_file(g, proj).write_text(
                 json.dumps({"expires": time.time() + 3600, "run_dir": str(run), "slug": "form"})
             )
             fill = {"<out>": str(run), "<slug>": "form", "<STATUS>": "PASS", "<n>": "1"}
@@ -306,7 +322,7 @@ class Docs(unittest.TestCase):
             proj = Path(os.path.realpath(d)) / "my project"
             run = proj / "qa-out/run"
             (run / ".data").mkdir(parents=True)
-            (proj / "qa-out/.active").write_text(
+            marker_file(g, proj).write_text(
                 json.dumps({"expires": time.time() + 3600, "run_dir": str(run), "slug": "form", "mode": "ticket"})
             )
             cmd = calls[0].replace("<out>", str(run)).replace("<slug>", "form")
@@ -577,7 +593,7 @@ class Docs(unittest.TestCase):
             proj = Path(os.path.realpath(d)) / "my project"
             run = proj / "qa-out/run"
             (run / ".data").mkdir(parents=True)
-            (proj / "qa-out/.active").write_text(
+            marker_file(g, proj).write_text(
                 json.dumps({"expires": time.time() + 3600, "run_dir": str(run), "slug": "form", "mode": "ticket"})
             )
             fill = {
@@ -739,7 +755,7 @@ class Docs(unittest.TestCase):
             g, env = load_guard(os.path.realpath(d))
             proj = Path(os.path.realpath(d)) / "proj"
             (proj / "qa-out").mkdir(parents=True)
-            marker = lambda **m: (proj / "qa-out/.active").write_text(json.dumps({"expires": time.time() + 3600, **m}))
+            marker = lambda **m: marker_file(g, proj).write_text(json.dumps({"expires": time.time() + 3600, **m}))
             with mock.patch.dict(os.environ, env):
                 os.environ.pop("CLAUDE_PROJECT_DIR", None)
                 ev = lambda cmd: g.evaluate(

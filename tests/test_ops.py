@@ -82,27 +82,51 @@ class RunDir(Base):
         self.assertEqual(code, 0)
         self.assertTrue(run.is_absolute())
         self.assertRegex(run.name, r"^\d{4}-\d{2}-\d{2}-form$")
-        self.assertEqual(run.parent, self.proj.resolve() / "qa-out")
+        self.assertEqual(run.parent, self.home / "runs")  # a run that is no ticket's or plan's: the project's home
+        self.assertFalse((self.proj / "qa-out").exists())
         self.assertEqual(sorted(p.name for p in run.iterdir()), [".data", "bugs", "evidence", "repro", "scratch"])
         self.assertEqual(stat.S_IMODE(run.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
         second = Path(cli("rundir", str(self.proj), "--route", "/form.html")[1].strip())
         third = Path(cli("rundir", str(self.proj), "--route", "/form.html")[1].strip())
         self.assertEqual((second.name, third.name), (run.name + "-2", run.name + "-3"))
         lines = exclude.read_text().splitlines()
         self.assertEqual(lines, ["# mine", "qa-out", ".playwright-cli/"])  # added once, no dupes
 
+    def test_a_text_plan_goes_to_qa_out_every_other_label_to_the_home(self):
+        code, out, _ = cli("rundir", str(self.proj), "--label", "speed limits", "--prefix", "plan-")
+        plan = Path(out.strip())
+        self.assertEqual((code, plan.parent), (0, self.proj.resolve() / "qa-out"))
+        self.assertRegex(plan.name, r"^\d{4}-\d{2}-\d{2}-plan-speed-limits$")
+        self.assertEqual(sorted(p.name for p in plan.iterdir()), [".data", "bugs", "evidence", "repro"])  # no scratch/
+        self.assertFalse(self.home.exists())
+        for args in (("--label", "explore-1page"), ("--label", "init-crawl"), ("--route", "/x", "--prefix", "p-")):
+            run = Path(cli("rundir", str(self.proj), *args)[1].strip())
+            self.assertEqual(run.parent, self.home / "runs", args)
+            self.assertTrue(core.is_run_dir(run))
+        self.assertEqual([p.name for p in (self.proj / "qa-out").iterdir()], [plan.name])
+        bad = self.t / "bad"
+        bad.mkdir()
+        core.project_home(bad).parent.mkdir(parents=True, exist_ok=True)
+        core.project_home(bad).symlink_to(self.t)  # a planted link in the home's place takes no run
+        code, _, err = cli("rundir", str(bad), "--label", "x")
+        self.assertEqual(code, 2)
+        self.assertIn("not a folder", err)
+
     def test_a_ticket_folder_is_its_key_and_reused(self):  # one folder per ticket, updated in place on every re-run
         code, out, err = cli("rundir", str(self.proj), "--keys", "ab-1")
         run = Path(out.strip())
         self.assertEqual((code, err, run), (0, "", self.proj.resolve() / "qa-out" / "AB-1"))
-        self.assertEqual(sorted(p.name for p in run.iterdir()), [".data", "bugs", "evidence", "repro", "scratch"])
+        # no scratch/ in qa-out until an explorer runs (dispatch makes it, the teardown removes it)
+        self.assertEqual(sorted(p.name for p in run.iterdir()), [".data", "bugs", "evidence", "repro"])
         self.assertEqual(stat.S_IMODE(run.stat().st_mode), 0o700)
         (run / ".data/plan.json").write_text("{}")
-        (run / "scratch").rmdir()  # the teardown may have emptied it; a missing sub-folder comes back
+        (run / "repro").rmdir()  # the user may have removed one; a missing sub-folder comes back
         code, out, _ = cli("rundir", str(self.proj), "--keys", "AB-1")
         self.assertEqual((code, Path(out.strip())), (0, run))
         self.assertEqual((run / ".data/plan.json").read_text(), "{}")
-        self.assertTrue((run / "scratch").is_dir())
+        self.assertTrue((run / "repro").is_dir())
+        self.assertFalse((run / "scratch").exists())
         self.assertEqual(sorted(p.name for p in run.parent.iterdir()), ["AB-1"])
 
     def test_a_ticket_folder_takes_one_key_and_no_prefix(self):
@@ -150,18 +174,20 @@ class Marker(Base):
 
     def test_start_then_stop(self):
         code, out, _ = cli("marker", "start", str(self.proj))
-        m = json.loads((self.proj / "qa-out/.active").read_text())
+        m = json.loads((self.home / ".active").read_text())
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out), m)
         self.assertEqual(sorted(m), ["api_writes", "expires", "faults"])  # no budget, deadline or turn count
         self.assertIs(m["faults"], False)
         self.assertAlmostEqual(m["expires"], time.time() + 8 * 3600, delta=5)
         cli("marker", "start", str(self.proj), "--faults")
-        self.assertIs(json.loads((self.proj / "qa-out/.active").read_text())["faults"], True)
-        self.assertEqual([p.name for p in (self.proj / "qa-out").iterdir()], [".active"])  # no temp file left
-        (self.proj / "qa-out/.active.progress").write_text("x")
+        self.assertIs(json.loads((self.home / ".active").read_text())["faults"], True)
+        self.assertEqual(sorted(p.name for p in self.home.iterdir()), [".active", ".project"])  # no temp file left
+        self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
+        self.assertFalse((self.proj / "qa-out").exists())  # qa-out holds tickets only
+        (self.home / ".active.progress").write_text("x")
         self.assertEqual(cli("marker", "stop", str(self.proj))[0], 0)
-        self.assertEqual(list((self.proj / "qa-out").iterdir()), [])
+        self.assertEqual([p.name for p in self.home.iterdir()], [".project"])
         self.assertEqual(cli("marker", "stop", str(self.proj))[0], 0)  # already gone: fine
 
     def start_run(self, slug="form"):
@@ -170,11 +196,11 @@ class Marker(Base):
         return d, ops.marker_start(self.proj, run_dir=d, slug=slug)["expires"]
 
     def lines(self, e, *recs):
-        with (self.proj / "qa-out/.active.progress").open("a") as f:
+        with (self.home / ".active.progress").open("a") as f:
             f.writelines(json.dumps({"e": e, **r}) + "\n" for r in recs)
 
     def summaries(self):
-        log = self.proj / "qa-out/plugin-log.jsonl"
+        log = self.home / "plugin-log.jsonl"
         return [r for r in map(json.loads, log.read_text().splitlines()) if r["type"] == "run_summary"]
 
     def test_stop_keeps_the_runs_trace_beside_its_run_file(self):
@@ -182,13 +208,14 @@ class Marker(Base):
         d, e = self.start_run()
         self.lines(e - 1, {"t": "pw", "ts": 1})  # an older run's line
         self.lines(e, {"t": "q", "ts": 2, "d": "a", "k": "k1"}, {"t": "pw", "ts": 3, "k": "k1"})
-        with (self.proj / "qa-out/.active.progress").open("a") as f:
+        with (self.home / ".active.progress").open("a") as f:
             f.write("{oops\n")
         ops.marker_stop(self.proj)
         trace = d / ".data/trace-form.jsonl"
         self.assertEqual([r["ts"] for r in map(json.loads, trace.read_text().splitlines())], [2, 3])
         self.assertEqual(stat.S_IMODE(trace.stat().st_mode), 0o600)
-        self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), [d.name, "plugin-log.jsonl"])
+        self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), [d.name])
+        self.assertEqual(sorted(p.name for p in self.home.iterdir()), [".project", "plugin-log.jsonl"])
         _, e2 = self.start_run()  # the route resumed
         self.lines(e2 + 1, {"t": "q", "ts": 4})
         self.lines(e2, {"t": "q", "ts": 5})
@@ -212,20 +239,20 @@ class Marker(Base):
         ops.marker_start(self.proj)  # crawl and discover: no run file to keep it beside
         self.lines(1, {"t": "o"})
         ops.marker_stop(self.proj)
-        self.assertEqual(list((self.proj / "qa-out").iterdir()), [])
+        self.assertEqual([p.name for p in self.home.iterdir()], [".project"])
         victim = self.t / "victim.txt"
         victim.write_text('{"e": 1}\n')
         d, e = self.start_run()
-        (self.proj / "qa-out/.active.progress").symlink_to(victim)
+        (self.home / ".active.progress").symlink_to(victim)
         ops.marker_stop(self.proj)
         self.assertFalse((d / ".data/trace-form.jsonl").exists())
-        self.assertFalse((self.proj / "qa-out/.active.progress").is_symlink())
+        self.assertFalse((self.home / ".active.progress").is_symlink())
         _, e = self.start_run()
         self.lines(e, {"t": "o", "ts": 1})
         (d / ".data/trace-form.jsonl").symlink_to(victim)  # never written through
         ops.marker_stop(self.proj)
         self.assertEqual(victim.read_text(), '{"e": 1}\n')
-        self.assertFalse((self.proj / "qa-out/.active.progress").exists())
+        self.assertFalse((self.home / ".active.progress").exists())
 
     def test_the_run_summary_has_the_traces_totals(self):
         """Where a run's time went: the guard's approvals, Claude Code's own check, the model, and after the cases."""
@@ -286,9 +313,9 @@ class Marker(Base):
 
     def test_api_writes_is_a_flag_of_the_run_and_off_by_default(self):
         cli("marker", "start", str(self.proj))
-        self.assertIs(json.loads((self.proj / "qa-out/.active").read_text())["api_writes"], False)
+        self.assertIs(json.loads((self.home / ".active").read_text())["api_writes"], False)
         cli("marker", "start", str(self.proj), "--api-writes")
-        self.assertIs(json.loads((self.proj / "qa-out/.active").read_text())["api_writes"], True)
+        self.assertIs(json.loads((self.home / ".active").read_text())["api_writes"], True)
 
     def test_bad_input(self):
         for argv in (
@@ -300,7 +327,7 @@ class Marker(Base):
             ("marker", "start", str(self.proj), "--max-turns", "5"),
         ):
             self.assertEqual(cli(*argv)[0], 2, argv)
-        self.assertFalse((self.proj / "qa-out/.active").exists())
+        self.assertFalse((self.home / ".active").exists())
 
     def test_stop_on_a_missing_project_is_an_error(self):  # `marker stop /typo` said "marker removed"
         code, out, err = cli("marker", "stop", str(self.t / "nope"))
@@ -498,8 +525,55 @@ class Prune(Base):
         (run / "scratch/look.png").write_bytes(b"png")
         (run / "evidence/BUG-1.png").write_bytes(b"png")
         self.assertEqual(ops.prune(self.proj, run=run), 2)
-        self.assertEqual(list((run / "scratch").iterdir()), [])
+        self.assertFalse((run / "scratch").exists())  # the folder goes too: qa-out keeps the ticket's results only
         self.assertTrue((run / "evidence/BUG-1.png").exists())
+
+    def test_a_runs_teardown_leaves_no_scratch_or_capture_folder(self):
+        """Run-level prune removes <run>/scratch/, <run>/.playwright-cli/ and qa-out/.playwright-cli/ whole, bottom-up,
+        never through a link; the project's own .playwright-cli/ keeps its 7-day rule. An explore run in the home too."""
+        outside = self.t / "outside"
+        (outside / "keep").mkdir(parents=True)
+        (outside / "keep/a.txt").write_text("keep")
+        old = time.time() - 3 * 86400
+        for run in (ops.ticket_rundir(self.proj, "PROJ-1"), ops.make_rundir(self.proj, "explore-x")):
+            with self.subTest(run=run):
+                (run / "scratch/deep").mkdir(parents=True)
+                (run / "scratch/deep/page.yml").write_text("x")
+                (run / "scratch/link").symlink_to(outside / "keep")  # a link: removed, never followed
+                (run / ".playwright-cli").mkdir()
+                (run / ".playwright-cli/page-1.yml").write_text("x")
+                (self.proj / "qa-out/.playwright-cli").mkdir(exist_ok=True)
+                (self.proj / "qa-out/.playwright-cli/console-1.log").write_text("x")
+                (self.proj / ".playwright-cli").mkdir(exist_ok=True)
+                kept = self.proj / ".playwright-cli/page-old.yml"  # before the run, under 7 days: kept
+                kept.write_text("x")
+                os.utime(kept, (old, old))
+                (run / ".data/brief-x.md").write_text("route: /x\n")
+                os.utime(run / ".data/brief-x.md", (old + 60, old + 60))
+                (run / "evidence/TC-1.png").write_bytes(b"png")
+                self.assertEqual(ops.prune(self.proj, run=run), 3)
+                self.assertFalse((run / "scratch").exists() or (run / ".playwright-cli").exists())
+                self.assertFalse((self.proj / "qa-out/.playwright-cli").exists())
+                self.assertTrue(kept.exists() and (run / "evidence/TC-1.png").exists())
+                self.assertEqual((outside / "keep/a.txt").read_text(), "keep")
+        linked = ops.ticket_rundir(self.proj, "PROJ-2")
+        (linked / "scratch").symlink_to(outside)  # a scratch that is a link is left alone, and so is its target
+        ops.prune(self.proj, run=linked)
+        self.assertTrue((outside / "keep/a.txt").exists())
+
+    def test_prune_reaches_the_captures_in_the_projects_home(self):
+        run = ops.make_rundir(self.proj, "explore-x")
+        strays = [self.home / ".playwright-cli/page-1.yml", self.home / "init/.playwright-cli/c.log"]
+        week_ago = time.time() - 8 * 86400
+        for f in strays:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("raw page text")
+            os.utime(f, (week_ago, week_ago))
+        self.assertEqual(ops.prune(self.proj), 2)
+        self.assertEqual([f.exists() for f in strays], [False, False])
+        self.assertIn(self.home / ".playwright-cli", [*ops.capture_dirs(self.proj), self.home / ".playwright-cli"])
+        self.assertEqual(cli("prune", str(self.proj), str(run))[0], 0)  # a home run is a run folder
+        self.assertEqual(cli("prune", str(self.proj), str(self.home))[0], 2)  # the home is none
 
     def test_a_ticket_folders_teardown_keeps_the_captures_made_before_this_explorer(self):
         """A ticket's folder is reused by every re-run, so its oldest file is from the first run: the teardown took

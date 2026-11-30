@@ -290,9 +290,9 @@ class PageStart(Base):
     def test_a_build_source_that_cant_be_read_leaves_a_notice_in_the_plugin_log(self):
         """The run goes on with build `unknown`; the notice keeps why, so a broken buildSource gets fixed."""
         self.config(**self.CFG)
-        (self.proj / "qa-out").mkdir()
+        self.home.mkdir(parents=True)  # a project with a home: the notice goes in its plugin log
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
-        log = self.proj / "qa-out/plugin-log.jsonl"
+        log = self.home / "plugin-log.jsonl"
         notices = lambda: [r for r in map(json.loads, log.read_text().splitlines()) if r["type"] == "notice"]
         signed_in = [done(0), done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
         self.start([*signed_in, done(0, out="1.43.0\n")])

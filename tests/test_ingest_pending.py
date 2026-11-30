@@ -56,6 +56,32 @@ class IngestPending(MemBase):
         os.utime(f, (time.time() + 9, time.time() + 9))
         self.assertEqual(ingest.ingest_pending(out), 1)  # a wrong shape is no feedback, and parks nothing
 
+    def test_a_projects_home_is_read_like_its_qa_out(self):
+        """Explore runs and the init map sit in the project's home: ingest-pending reads them from the home, a run
+        folder or init/ in it, and keeps each tree's scrub stamp in the home (qa-out holds tickets only)."""
+        home = core.project_home(self.proj, create=True)
+        explore = home / "runs/2026-11-30-explore-x"
+        runfile(explore).write_text(json.dumps(run(facts=[{"kind": "note", "text": "hi"}])))
+        (home / "init").mkdir()
+        (home / "init/code-map-frontend.json").write_text("{not json")
+        self.assertEqual(ingest.ingest_pending(explore), 1)
+        self.assertTrue((explore / ".data/run-x.json.ingested").exists())
+        self.assertTrue((home / "init/code-map-frontend.json.error").exists())
+        cmap = str(home / "init/code-map-frontend.json")
+        for where in (home, home / "init", explore):
+            self.assertEqual([x.split(": ")[0] for x in ingest.parked_codemaps(where)], [cmap], where)
+        self.assertTrue((home / ".scrubbed").is_file())
+        ticket = self.proj / "qa-out/PROJ-1"
+        runfile(ticket).write_text(json.dumps(run(build="2")))
+        self.assertEqual(ingest.ingest_pending(self.proj / "qa-out"), 1)
+        self.assertTrue((home / ".scrubbed-qa-out").is_file())
+        self.assertEqual([p.name for p in (self.proj / "qa-out").iterdir()], ["PROJ-1"])  # no stamp in qa-out
+        other = self.t / "other"  # a project with tickets only: its home is made for the stamp
+        runfile(other / "qa-out/PROJ-2").write_text(json.dumps(run(build="3")))
+        self.assertEqual(ingest.ingest_pending(other / "qa-out"), 1)
+        self.assertTrue((core.project_home(other) / ".scrubbed-qa-out").is_file())
+        self.assertEqual([p.name for p in (other / "qa-out").iterdir()], ["PROJ-2"])
+
     def test_odd_text_and_paths_are_ingested_not_parked(self):  # a sliced emoji, a BOM, `~user/` in draft_path
         out = Path(self.tmp.name) / "qa-out"
         for name, data in [
@@ -181,7 +207,8 @@ class IngestPending(MemBase):
             )
         )
         os.utime(f, (1, 1))
-        (out.parent / ".scrubbed").write_text(str(time.time()))  # scrub skips the old file
+        stamp = core.project_home(out.parent.parent, create=True) / ".scrubbed-qa-out"  # qa-out's, in the home
+        stamp.write_text(str(time.time()))  # scrub skips the old file
         self.con.close()
         ingest.ingest_pending(out.parent)
         self.con = core.connect()

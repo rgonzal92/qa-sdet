@@ -5,7 +5,7 @@ A failed Bash call fires only PostToolUseFailure.
 - A file written in a run folder is checked as it lands: a bug draft or repro spec (references/bug-draft.md), a run JSON
   (the shape ingest needs), a plan.json (case ids), so the agent fixes it while its context is still there. A bug draft
   that looks like a NOT A BUG or an already fixed bug in memory says so (a read-only lookup; it never blocks the write).
-- An explorer's Bash and Write calls are counted in qa-out/.active.progress: one whose same playwright-cli command failed
+- An explorer's Bash and Write calls are counted in <home>/.active.progress: one whose same playwright-cli command failed
   3 times since its last real progress hears to change approach, and 8 browser calls in a row without progress (a spin)
   get one nudge. Each line has the time the call ended: with the guard's request line it is the run's trace. In ticket
   mode, 10 calls or 2 minutes after every given case has a status get one nudge to run `qa-mem finish`.
@@ -42,6 +42,7 @@ QA_TOOL_RE = re.compile(r"(?<![.\w])playwright-cli|\bacli\b|(?<![\w.-])qa-mem(?!
 
 
 def _qa_out(data):
+    """The project's qa-out: plugin_log resolves it to the project's home, where the log is."""
     proj = os.environ.get("CLAUDE_PROJECT_DIR") or (data.get("cwd") if isinstance(data, dict) else None) or os.getcwd()
     return os.path.join(str(proj), "qa-out")
 
@@ -172,7 +173,12 @@ def file_lint(data):
         if where == ".data" and name == "plan.json"
         else None
     )
-    if not kind or p.parent.parent.parent.name != "qa-out":
+    if not kind:
+        return None
+    _lib()
+    from qa_sdet import core
+
+    if not core.is_run_dir(p.parent.parent):  # qa-out/<run>/ or <home>/runs/<run>/
         return None
     try:
         text = p.read_text(encoding="utf-8-sig", errors="replace")
@@ -226,7 +232,7 @@ def file_lint(data):
 
 
 def read_progress(path, expires):
-    """This run's records in qa-out/.active.progress (one JSON object per line), not through a planted link or FIFO."""
+    """This run's records in <home>/.active.progress (one JSON object per line), not through a planted link or FIFO."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as f:

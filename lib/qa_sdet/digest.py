@@ -61,10 +61,11 @@ _HOME_RE = re.compile(r"/(?:home|Users)/[^/\s'\"`)\]>]+")
 # a route or a file path, with the label text() put in front of it; its words are the app's (found live: 82 of a
 # digest's 202 lines held real route words), so each becomes an alias: Anonymizer._path
 _PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_:.<-])((?:<(?:project|plugin|home|src-\d+)>)?)((?:[A-Za-z0-9_.-]+)?(?:/[A-Za-z0-9_.:#!-]+)+)"
+    r"(?<![A-Za-z0-9_:.<-])((?:<(?:project|qa-home|plugin|home|src-\d+)>)?)((?:[A-Za-z0-9_.-]+)?(?:/[A-Za-z0-9_.:#!-]+)+)"
 )
 _SYS_DIRS = {"usr", "dev", "bin", "etc", "proc", "sys"}  # a path of the machine: kept whole (not /tmp/<a record>)
 _KEEP_SEGS = {"qa-out", ".data", "bugs", "evidence", "repro", "scratch", "init", ".playwright-cli", "api", "graphql"}
+_KEEP_SEGS |= {"runs", "qa-sdet-projects"}  # a project home's: <qa-home>/runs/<run>; another project's is aliased
 _KEEP_SEGS |= {"plan.json", "REPORT.md", "INBOX.md", "jira-comment.txt", "plugin-log.jsonl", "history.jsonl"}
 _KEEP_SEGS |= {"review.json", "config.json", "qa-rules.md", "app.db", "#", "#!", ".active", ".active.progress"}
 _PLUGIN_DIRS = ("hooks/", "agents/", "skills/", "references/", "bin/", "tests/", "lib/qa_sdet/")  # the plugin's own
@@ -214,6 +215,7 @@ class Anonymizer:
             for p in {str(project), str(Path(project).resolve())}:
                 if p and p != "/":
                     raw_paths.append((p.rstrip("/"), "<project>"))
+            raw_paths.append((str(core.project_home(project)), "<qa-home>"))  # its folder name is the project's
         raw_paths.append((str(plugin_log.PLUGIN_ROOT).rstrip("/"), "<plugin>"))
         for idx, sp in enumerate(cfg.get("sourcePaths") if isinstance(cfg.get("sourcePaths"), list) else (), 1):
             s = str(sp or "").strip().rstrip("/")
@@ -462,13 +464,13 @@ def _parse_since(val):
     )
 
 
-def _filter_window(items, qa_out, all_events=False, since=None):
+def _filter_window(items, home, all_events=False, since=None):
     if all_events:
         return items
     if since:
         cutoff = _parse_since(since)
         return [(h, d) for h, d in items if str(d.get("ts") or "") >= cutoff]
-    cur = plugin_log.read_cursor(qa_out)
+    cur = plugin_log.read_cursor(home)
     if not cur:
         return items
     ch, cts = cur.get("line_hash"), str(cur.get("ts") or "")
@@ -479,9 +481,9 @@ def _filter_window(items, qa_out, all_events=False, since=None):
     return [(h, d) for h, d in items if str(d.get("ts") or "") > cts]
 
 
-def _next_digest_path(qa_out, day):
+def _next_digest_path(home, day):
     for n in range(1, 1000):
-        p = Path(qa_out) / (f"plugin-digest-{day}.md" if n == 1 else f"plugin-digest-{day}-{n}.md")
+        p = Path(home) / (f"plugin-digest-{day}.md" if n == 1 else f"plugin-digest-{day}-{n}.md")
         try:
             fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
             os.close(fd)
@@ -790,11 +792,11 @@ def export_digest(
     """Export anonymized Markdown digest; `clear` then drops the reported lines from the log.
     Returns {events, path, markdown, summary, cleared}."""
     proj = Path(project).resolve()
-    qa_out = proj / "qa-out"
-    items, bad = plugin_log.read_events(qa_out)
-    selected = _filter_window(items, qa_out, all_events=all_events, since=since)
+    home = core.project_home(proj)  # the log, its cursor and the digests
+    items, bad = plugin_log.read_events(home)
+    selected = _filter_window(items, home, all_events=all_events, since=since)
     if not selected:
-        cur = plugin_log.read_cursor(qa_out)
+        cur = plugin_log.read_cursor(home)
         why = (
             f"since {since}"
             if since
@@ -812,15 +814,15 @@ def export_digest(
     md = render_digest(events, anon, bad_lines=bad)
     path = None
     if not preview and not stdout:
-        qa_out.mkdir(exist_ok=True)
-        path = _next_digest_path(qa_out, day or datetime.now().strftime("%Y-%m-%d"))  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
+        core.project_home(proj, create=True)
+        path = _next_digest_path(home, day or datetime.now().strftime("%Y-%m-%d"))  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
         core.write(path, md)
     cleared = 0
     if clear and not preview:
-        cleared = plugin_log.drop_lines(qa_out, [h for h, _ in selected])  # and the cursor: what is left is new
+        cleared = plugin_log.drop_lines(home, [h for h, _ in selected])  # and the cursor: what is left is new
     elif not preview:
         last_hash, last_ev = selected[-1]
-        plugin_log.write_cursor(qa_out, last_hash, str(last_ev.get("ts") or core.now()))
+        plugin_log.write_cursor(home, last_hash, str(last_ev.get("ts") or core.now()))
     counts = Counter(str(e.get("type")) for e in events)
     breakdown = ", ".join(f"{k}={v}" for k, v in counts.most_common())
     summary = f"exported {len(events)} event(s) ({breakdown})" + (f" -> {path}" if path else "")

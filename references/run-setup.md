@@ -1,6 +1,6 @@
 # Running the explorer: setup, delegate, teardown, reply
 
-`<plugin>` is the plugin root, `<project>` the project folder; outputs go under `<project>/qa-out/`. Variables don't survive between Bash calls: write full paths.
+`<plugin>` is the plugin root, `<project>` the project folder. A ticket's or a text plan's output goes under `<project>/qa-out/`; everything else (an exploration's or a crawl's run folder, the run marker, the plugin log, INBOX.md, the init map) goes to the project's home, `~/.local/share/qa-sdet-projects/<project>-<hash>/` (`QA_SDET_PROJECTS` moves it): the commands print the paths. Variables don't survive between Bash calls: write full paths.
 **Quoting:** paths (they can hold spaces) and text from the user, a ticket or a page go into a shell command only inside single quotes, each `'` in it written `'\''` (`can't` becomes `'can'\''t'`), never double-quoted or bare. The one exception: a card locator holds `'` itself, so it goes in double quotes when it has no `$`, backtick or `"`.
 
 ## Config
@@ -12,7 +12,7 @@ After any config write run `qa-mem doctor` (no other time here, except when a to
 Before opening a run folder, launching an explorer or running `qa-mem crawl` / `discover` (`qa-explore`, `qa-init --crawl`, and `qa-ticket` when not `--review`), run `qa-mem session-check` (pass `--build` when checking for a build change before `--resume`). Exit `0`: proceed. Exit `2`: show stderr and stop. Exit `1` (SSO expired): recover inline without aborting the run — run `playwright-cli -s=qa close; qa-mem browser-open --session qa-login --headed '<qaBaseUrl>'`, tell the user "SSO session expired. Complete SSO + MFA in the browser window and reply `done`", then on `done` run `playwright-cli -s=qa-login close && qa-mem session-check --record`; on exit `0` continue directly with the run (on exit `1` or `2`, stop and say sign-in failed).
 
 ## Run folder
-`qa-mem rundir '<project>' --keys KEY` (qa-ticket, qa-plan) prints the ticket's folder, `qa-out/<KEY>/`: made on the first run and reused by every re-run, which keeps its results in the run files (one call per ticket; several keys, or `--prefix`, are refused). `--route '<route>'` (qa-explore) or `--label '<text>'` prints a fresh dated folder, `qa-out/<YYYY-MM-DD>-<label>/` (`-2`, `-3` on a clash). After each report, a ticket's folder keeps `.data/history.jsonl`: one line per date and build with its verdict, case counts and bugs.
+`qa-mem rundir '<project>' --keys KEY` (qa-ticket, qa-plan) prints the ticket's folder, `qa-out/<KEY>/`: made on the first run and reused by every re-run, which keeps its results in the run files (one call per ticket; several keys, or `--prefix`, are refused). `--route '<route>'` (qa-explore) or `--label '<text>'` prints a fresh dated folder in the project's home, `<home>/runs/<YYYY-MM-DD>-<label>/` (`-2`, `-3` on a clash); with `--prefix plan-` (qa-plan from text) it is `qa-out/<YYYY-MM-DD>-plan-<label>/`. After each report, a ticket's folder keeps `.data/history.jsonl`: one line per date and build with its verdict, case counts and bugs.
 
 ## What the run may change: before a run folder's first dispatch, at every run
 An explorer changes the app's data only as the plan's `may_change` lines say (planning.md), and an approval was for its own run:
@@ -36,7 +36,7 @@ One explorer at a time (they share the `qa` browser session). No summary back: t
 ```
 playwright-cli -s=qa close; qa-mem marker stop '<project>'; qa-mem report '<run>'; qa-mem prune '<project>' '<run>'
 ```
-If `close` hangs, run `playwright-cli kill-all` (it ends only Playwright's browsers), then the rest. `report` renders `<run>/REPORT.md` (keep it as written) and `<project>/qa-out/README.md`; `prune` drops this run's page snapshots and map screenshots, and snapshots older than 7 days.
+If `close` hangs, run `playwright-cli kill-all` (it ends only Playwright's browsers), then the rest. `report` renders `<run>/REPORT.md` (keep it as written) and, for a ticket's or a plan's folder, `<project>/qa-out/README.md`; `prune` drops this run's page snapshots, map screenshots, `scratch/` and `.playwright-cli/` folders (and `qa-out/.playwright-cli/`), and snapshots older than 7 days.
 
 ## Second opinion (`--verify`, after the last teardown)
 Run `qa-mem audit-bugs '<run>'`. When the run has a CONFIRMED CRITICAL or HIGH draft, a SUSPECTED one, or audit-bugs lists a problem: delegate to the Agent tool, subagent type `qa-sdet:qa-reviewer` (or `qa-reviewer`), with, as literal text: `refs=<plugin>/references`, the `<run>/.data/plan.json` path, the audit-bugs output, and those bugs, each with its `<run>/bugs/BUG-<n>.md` and `<run>/repro/BUG-<n>.spec.ts` path. Write its JSON reply as is to `<run>/.data/review.json`, then `qa-mem report '<run>'` again: REPORT.md shows `reviewed ✓` or `⚠ check before filing: …` in each bug's entry under Bugs, and What to do says `Check before filing` for a draft the reviewer or the audit doubts. The review never changes a verdict; nothing to review: skip it and say so.

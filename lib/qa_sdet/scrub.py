@@ -192,13 +192,14 @@ def scrub_file(f: Path) -> None:
             raise
 
 
-def scrub_tree(root: Path, budget: float = 4.0) -> None:
-    """Scrub text files under qa-out changed since the last scrub (also folders without a run file), oldest first,
+def scrub_tree(root: Path, budget: float = 4.0, stamp: Path | None = None) -> None:
+    """Scrub text files under root (qa-out, a project home) changed since the last scrub (also folders without a run
+    file), oldest first,
     for at most `budget` seconds per call: a large backlog (an upgrade, weeks of runs) must not push the Stop hook
     past its timeout, which would leave the stamp unwritten and stall every turn. The stamp is the start time of the
     last complete pass, or "<mtime> <path>" of the last file done when a pass stopped early (an exact cursor: a copied
-    qa-out has thousands of files with one mtime)."""
-    stamp = root / ".scrubbed"
+    qa-out has thousands of files with one mtime). `stamp`: where it is kept, root/.scrubbed unless given."""
+    stamp = root / ".scrubbed" if stamp is None else stamp
     try:
         stamped, _, cursor = stamp.read_text(encoding="utf-8").partition(" ")
         since = float(stamped)
@@ -238,7 +239,7 @@ def scrub_tree(root: Path, budget: float = 4.0) -> None:
     else:
         done = None  # the whole backlog: the next pass starts from this one's start time
     try:
-        fd, tmp = tempfile.mkstemp(dir=root, prefix=".scrubbed.", suffix=".tmp")
+        fd, tmp = tempfile.mkstemp(dir=stamp.parent, prefix=".scrubbed.", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
                 fh.write(f"{done[0]} {done[1]}" if done else str(started))

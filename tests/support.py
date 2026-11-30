@@ -21,6 +21,10 @@ from qa_sdet import cli as cli_mod
 from qa_sdet import core, ingest, report
 
 FIX = ROOT / "tests/fixture-src"
+# never a developer's own project homes: every test process, and the hooks and qa-mem it starts, use a temp root
+_PROJECTS = tempfile.TemporaryDirectory()
+core.PROJECTS = Path(_PROJECTS.name) / "projects"
+os.environ["QA_SDET_PROJECTS"] = str(core.PROJECTS)
 
 
 def load_hook(name, path=ROOT / "hooks/guard.py"):
@@ -200,10 +204,12 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.t = Path(self.tmp.name)
-        self.saved = (core.CONFIG, core.DATA_DIR, dict(os.environ))
+        self.saved = (core.CONFIG, core.DATA_DIR, core.PROJECTS, dict(os.environ))
         core.CONFIG = self.t / "config" / "config.json"
         core.DATA_DIR = self.t / "data" / "qa-sdet"
+        core.PROJECTS = self.t / "projects"
         os.environ.update(
+            QA_SDET_PROJECTS=str(core.PROJECTS),
             HOME=str(self.t / "home"),
             QA_MEM_DB=str(self.t / "m.db"),
             XDG_DATA_HOME=str(self.t / "xdg"),
@@ -211,9 +217,10 @@ class Base(unittest.TestCase):
         )
         self.proj = self.t / "proj"
         self.proj.mkdir()
+        self.home = core.project_home(self.proj)  # where the project's output other than tickets goes (not made)
 
     def tearDown(self):
-        core.CONFIG, core.DATA_DIR, env = self.saved
+        core.CONFIG, core.DATA_DIR, core.PROJECTS, env = self.saved
         os.environ.clear()
         os.environ.update(env)
         self.tmp.cleanup()
@@ -276,12 +283,13 @@ def git_repo(path, files):
 
 
 class CodeMapCase(MemBase):
-    """Code-map tests: `self.dir` holds the repos and qa-out, `self.out` is qa-out/init where scan and map files go."""
+    """Code-map tests: `self.dir` holds the repos (the project), `self.out` is its home's init/ where scan and map files
+    go."""
 
     def setUp(self):
         super().setUp()
         self.dir = self.t
-        self.out = self.dir / "qa-out" / "init"
+        self.out = core.project_home(self.dir) / "init"
         ingest.PARKED.clear()  # a module-level list: one test's parked file must not leak into the next
 
     def scan(self, *paths, full=False, stamp="s1"):
@@ -297,7 +305,7 @@ class CodeMapCase(MemBase):
 
     def ingest_all(self):
         self.assertEqual(ingest.PARKED, [], ingest.PARKED)
-        ingest.ingest_pending(self.dir / "qa-out")
+        ingest.ingest_pending(self.out)
         self.con.close()
         self.con = core.connect()
 

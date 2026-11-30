@@ -7,7 +7,7 @@ cookie/storage/header reads, traces, state-save, run-code, the browser profile f
 R4 The qa-explorer uses only its tools (no MCP), writes only its run files, leaves the qa-sdet config and
 .playwright/cli.config.json alone, fetches only from allowedHosts and
 runs no script file, inline code or package (a page it read could have steered it to write or name one). R5 Nobody changes the qa-sdet data folder
-(memory DB); sqlite3 on it only -readonly. R6 The run marker (qa-out/.active): faults need `faults: true`, API writes
+(memory DB); sqlite3 on it only -readonly. R6 The run marker (<home>/.active): faults need `faults: true`, API writes
 `api_writes: true`; the explorer neither writes nor removes it. R7 The qa-mapper reads source
 (no secrets) and writes only its code map. R8 A Bash
 call fully checked in one parse is approved; every denial is logged. It doesn't emulate the shell: a call that names a
@@ -79,8 +79,7 @@ def braces(glob, limit=64):
 def check_mapper(tool, tin, cwd):
     """R7: reading tools on source (no secret files), and Write only to its code map."""
     dirs = {
-        os.path.realpath(os.path.join(b, "qa-out", "init"))
-        for b in filter(None, (cwd, os.environ.get("CLAUDE_PROJECT_DIR")))
+        os.path.join(guard_paths.home_of(b), "init") for b in filter(None, (cwd, os.environ.get("CLAUDE_PROJECT_DIR")))
     }
     if tool not in MAPPER_TOOLS:
         return f"the qa-mapper reads source files and writes its code map; {tool} is not one of its tools"
@@ -89,7 +88,7 @@ def check_mapper(tool, tin, cwd):
         or not re.fullmatch(r"code-map-(frontend|backend|tests)(-\d+)?\.json", os.path.basename(t))
         for t in (guard_paths.real(p, cwd) for p in guard_paths.tool_paths(tin))
     ):
-        return "the qa-mapper writes only <project>/qa-out/init/code-map-<area>[-<n>].json"
+        return "the qa-mapper writes only <home>/init/code-map-<area>[-<n>].json, the `out` its prompt names"
     if tool in ("Read", "Grep", "Glob", "LS"):
         extra = (
             guard_paths.clean(tin.get("pattern") or "")
@@ -118,10 +117,8 @@ def check_explorer(tool, tin, cwd, role="qa-explorer"):
 
 
 def check_reviewer(tool, tin, cwd):
-    """The qa-reviewer (a critic of untrusted drafts) only Reads: the project's qa-out run files and the plugin's references."""
-    roots = {
-        os.path.realpath(os.path.join(b, "qa-out")) for b in filter(None, (cwd, os.environ.get("CLAUDE_PROJECT_DIR")))
-    }
+    """The qa-reviewer (a critic of untrusted drafts) only Reads: the project's run files and the plugin's references."""
+    roots = guard_paths.run_roots({cwd, os.environ.get("CLAUDE_PROJECT_DIR")})
     roots.add(os.path.realpath(Path(guard_paths.PLUGIN_QA_MEM).parent.parent / "references"))
     if tool not in ("Read", "ToolSearch", "TodoWrite", "SubagentHandback"):
         return f"the qa-reviewer only reads run files; {tool} is not one of its tools"
@@ -130,7 +127,7 @@ def check_reviewer(tool, tin, cwd):
         and not guard_paths.is_secret_path(guard_paths.real(p, cwd))
         for p in guard_paths.tool_paths(tin)
     ):
-        return "the qa-reviewer reads only <project>/qa-out/ run files and the plugin's references"
+        return "the qa-reviewer reads only run files (<project>/qa-out/, <home>/runs/) and the plugin's references"
 
 
 def check_files(tool, tin, cwd, explorer):

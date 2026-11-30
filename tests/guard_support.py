@@ -27,11 +27,14 @@ CFG = HOME / ".config/qa-sdet/config.json"
 PROJ, RUN = TMP / "proj", TMP / "run"  # a project without a run marker; one with a marker
 Q = ROOT / "bin/qa-mem"
 sys.path.insert(0, str(ROOT / "lib"))
-from support import load_hook
+from support import core, load_hook
 
 EVIL, ACLI_W = "playwright-cli -s=qa goto https://evil.com", "acli jira workitem create --summary x"
 EX, MAPPER = "qa-sdet:qa-explorer", "qa-sdet:qa-mapper"
-_ENV = {"HOME": str(HOME), "QA_SDET_DATA": str(D), "QA_SDET_CONFIG": str(CFG)}
+PROJECTS = Path(
+    os.path.realpath(core.PROJECTS)
+)  # the project homes (lib's, in tests): marker, plugin log, explore runs
+_ENV = {"HOME": str(HOME), "QA_SDET_DATA": str(D), "QA_SDET_CONFIG": str(CFG), "QA_SDET_PROJECTS": str(PROJECTS)}
 _DROP = ("CLAUDE_PROJECT_DIR", "XDG_DATA_HOME")  # a developer's own session may set these
 _SAVED = {}
 
@@ -48,16 +51,37 @@ def restore_env():
         os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
 
-for _p in (CK.parent, CFG.parent, PROJ, RUN / "qa-out/r/evidence", RUN / "qa-out/r/.data"):
-    _p.mkdir(parents=True, exist_ok=True)
-CK.write_text("x")
-DB.write_text("")
-CFG.write_text(json.dumps({"allowedHosts": ["qa.traffic.example", "localhost"]}))
-(RUN / "qa-out/.active").write_text(json.dumps({"expires": time.time() + 86400}))
 use_env()
 g = load_hook("guard_under_test", GUARD)
 gb, gf, gl, gp, gt = g.guard_bash, g.guard_files, g.guard_log, g.guard_paths, g.guard_bash.guard_tools  # its modules
 restore_env()
+
+
+def home(cwd):
+    """The project home of a project folder, as the guard names it: its run marker, plugin log and explore runs."""
+    return Path(gp.project_home(str(cwd)))
+
+
+RH = home(RUN)  # RUN's home
+MK, MKP = RH / ".active", RH / ".active.progress"  # RUN's run marker, and the hooks' count of its calls
+MKR = os.path.relpath(MK, RUN)  # the marker as a path from RUN: ../projects/run-<hash>/.active
+HR = RH / "runs/r"  # an explore run in the home (RUN/qa-out/r is a ticket's)
+for _p in (
+    CK.parent,
+    CFG.parent,
+    PROJ,
+    RUN / "qa-out/r/evidence",
+    RUN / "qa-out/r/.data",
+    HR / "evidence",
+    HR / ".data",
+):
+    _p.mkdir(parents=True, exist_ok=True)
+for _p in (HR / "bugs", HR / "repro", HR / "scratch"):
+    _p.mkdir(exist_ok=True)
+CK.write_text("x")
+DB.write_text("")
+CFG.write_text(json.dumps({"allowedHosts": ["qa.traffic.example", "localhost"]}))
+MK.write_text(json.dumps({"expires": time.time() + 86400}))
 
 
 def bash(cmd, cwd=PROJ, explorer=False):
@@ -90,9 +114,11 @@ def decision(cmd, cwd=RUN, **data):
 
 
 def marker(cwd, **m):
-    Path(cwd, "qa-out").mkdir(parents=True, exist_ok=True)
-    Path(cwd, "qa-out/.active").write_text(json.dumps({"expires": time.time() + 3600, **m}))
-    return Path(cwd, "qa-out/.active")
+    """A live run marker for the project folder cwd, in its home (where ops.marker_start writes it)."""
+    path = home(cwd) / ".active"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"expires": time.time() + 3600, **m}))
+    return path
 
 
 def project(**m):

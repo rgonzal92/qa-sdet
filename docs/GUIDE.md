@@ -110,7 +110,7 @@ Opens qa-sdet's own browser. You sign in yourself (your password never passes th
 
 ### `/qa-sdet:qa-inbox` — your Jira tickets
 
-Lists your open tickets, newest first. Marks tickets **NEW** or **CHANGED** since you last looked, and shows the last QA verdict for each. Saves the list to `qa-out/INBOX.md`. Read-only.
+Lists your open tickets, newest first. Marks tickets **NEW** or **CHANGED** since you last looked, and shows the last QA verdict for each. Saves the list to `INBOX.md` in the project's home (the reply gives the path). Read-only.
 
 ```
 /qa-sdet:qa-inbox
@@ -225,19 +225,24 @@ Log a bug, annoyance or idea about qa-sdet itself, see recent plugin events, or 
 ### Where things go
 
 ```
-qa-out/
-  README.md            list of every run, newest first
-  INBOX.md             your Jira tickets (from qa-inbox)
+qa-out/                in your project: tickets and plans only
+  README.md            list of every ticket and plan, newest first
   PROJ-1234/           one folder per ticket
     REPORT.md          ← open this
     jira-comment.txt   ready-to-post Jira comment
     bugs/BUG-1.md      bug drafts, ready for Jira
     evidence/          screenshots (bug boxed in red) and videos
     repro/             Playwright specs that fail while the bug exists
-  2026-11-24-form/     an exploration run (fresh folder each time)
+  2026-11-24-plan-x/   a plan from text (fresh folder each time)
+
+~/.local/share/qa-sdet-projects/<project>-<hash>/   the project's home, outside your project
+  runs/2026-11-24-form/  an exploration run (fresh folder each time)
+  INBOX.md             your Jira tickets (from qa-inbox)
+  init/                the code map's scan files (from qa-init)
+  plugin-log.jsonl     the plugin's own log (/qa-sdet:qa-feedback)
 ```
 
-`qa-out/` is kept out of git automatically.
+`qa-out/` is kept out of git automatically. The project's home is outside your project; set `QA_SDET_PROJECTS` to put the homes somewhere else. Each command that writes there prints the path.
 
 ### REPORT.md, top to bottom
 
@@ -452,14 +457,14 @@ qa-mem code /settings
 qa-mem code --repos
 ```
 
-**`qa-mem codemap-scan [--full] [--out DIR] <source folder>...`** — Picks which source files to map and splits them into chunks. `qa-init` runs it.
+**`qa-mem codemap-scan [--full] [--out DIR] <source folder>...`** — Picks which source files to map and splits them into chunks, into the project's home `init/` (its `init_dir`) unless `--out` names a folder. `qa-init` runs it.
 ```
 qa-mem codemap-scan ~/work/traffic-ui
 ```
 
 **`qa-mem init-status <init dir>`** — Which mapping chunks are done and which need mapping again.
 ```
-qa-mem init-status qa-out/init
+qa-mem init-status ~/.local/share/qa-sdet-projects/traffic-ui-1a2b3c4d/init
 ```
 
 **`qa-mem codemap-forget <source folder>`** — Removes one source folder's code map. Asks you first.

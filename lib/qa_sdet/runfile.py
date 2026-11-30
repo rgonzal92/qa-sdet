@@ -82,8 +82,8 @@ class CaseResult:
 # ---------- the file ----------
 def _run_dir(run: str | Path, what: str) -> Path:
     path = Path(run).resolve()
-    if path.parent.name != "qa-out" or not (path / ".data").is_dir():
-        raise core.BadInput(f"{what}: not a run folder (qa-out/<run>/): {run}")
+    if not core.is_run_dir(path) or not (path / ".data").is_dir():
+        raise core.BadInput(f"{what}: not a run folder (qa-out/<run>/ or <home>/runs/<run>/): {run}")
     return path
 
 

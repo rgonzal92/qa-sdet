@@ -551,7 +551,8 @@ def run_summary(run_dir: str | Path) -> tuple[str, str, str, int, str]:
 
 
 def render_index(qa_out):
-    """qa-out/README.md: every run folder with a REPORT.md or a plan, newest first."""
+    """qa-out/README.md: every ticket's and plan's folder with a REPORT.md or a plan, newest first (an explore folder an
+    older version left in qa-out is not listed; a folder that can't be read is, as unreadable)."""
     qa_out = Path(qa_out)
     runs = [
         p
@@ -571,6 +572,8 @@ def render_index(qa_out):
             m = re.match(r"\d{4}-\d{2}-\d{2}", p.name)
             date, kind, verdicts, n, ts = (m.group(0) if m else ""), "?", f"unreadable ({type(e).__name__})", "?", 0.0
             label = p.name
+        if kind in ("explore", "map", "locators"):  # an exploration's (an older version's): in the home now
+            continue
         name = md.one_line(label).replace("[", "\\[").replace("]", "\\]")
         rows.append(
             ((date, ts), md.row(date, md.Raw(f"[{name}]({quote(p.name, safe='+')}/REPORT.md)"), kind, verdicts, n))
@@ -655,11 +658,11 @@ def _write_history(run_dir):
 
 def write_report(run_dir: str | Path) -> Path:
     run_dir = Path(run_dir).resolve()
-    if not run_dir.is_dir() or run_dir.parent.name != "qa-out":
-        raise core.BadInput(f"report: not a run folder (qa-out/<run>/): {run_dir}")
+    if not run_dir.is_dir() or not core.is_run_dir(run_dir):
+        raise core.BadInput(f"report: not a run folder (qa-out/<run>/ or <home>/runs/<run>/): {run_dir}")
     from . import ops  # ops imports this module inside its functions too
 
-    live = ops.run_of(run_dir.parent)  # this folder's page whose explorer is still running: it will write again
+    live = ops.run_of(core.home_of(run_dir))  # this folder's page whose explorer still runs: it will write again
     live = live[2] if live and live[1].resolve() == run_dir else None
     for p in sorted((run_dir / ".data").glob("prior-*.json")):  # an explorer that crashed never reached the stop hook
         slug = p.name[len("prior-") : -len(".json")]
@@ -671,7 +674,7 @@ def write_report(run_dir: str | Path) -> Path:
     # Two reports at once (two sessions, or report + hook): without the lock the later index write could be one
     # rendered before the other run's REPORT.md existed, and that run would vanish from the index; and two renders
     # must not both read the old history file. The history line goes first: REPORT.md's History shows this run too.
-    fd = os.open(run_dir.parent, os.O_RDONLY)  # the qa-out folder itself: no lock file left behind
+    fd = os.open(run_dir.parent, os.O_RDONLY)  # the runs' folder itself (qa-out, <home>/runs): no lock file left
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         _write_history(run_dir)
@@ -694,7 +697,8 @@ def write_report(run_dir: str | Path) -> Path:
         for old in [*run_dir.glob("jira-comment*.md"), *run_dir.glob("jira-comment*.txt")]:
             if old.name not in drafts and (old.is_symlink() or old.is_file()):
                 old.unlink(missing_ok=True)
-        core.write(run_dir.parent / "README.md", render_index(run_dir.parent))
+        if run_dir.parent.name == "qa-out":  # the index of tickets and plans; a run in the home has none
+            core.write(run_dir.parent / "README.md", render_index(run_dir.parent))
     finally:
         os.close(fd)
     return run_dir / "REPORT.md"

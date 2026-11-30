@@ -1,8 +1,8 @@
 # code-map-<area>.json (written by the qa-mapper agent)
 
-`/qa-sdet:qa-init` first runs `qa-mem codemap-scan`, which writes `qa-out/init/scan-<area>[-<n>].json` (the repos, their
+`/qa-sdet:qa-init` first runs `qa-mem codemap-scan`, which writes `<init>/scan-<area>[-<n>].json` (`<init>`: the `init/` folder of the project's home, its `init_dir`) (the repos, their
 git commit and the exact files to read; never edit it; a large area gets several, one per mapper). Each mapper reads its
-files and writes the matching `qa-out/init/code-map-<area>[-<n>].json`; the plugin's hook ingests it (table `codemap`).
+files and writes the matching `<init>/code-map-<area>[-<n>].json`; the plugin's hook ingests it (table `codemap`).
 
 ```json
 {
