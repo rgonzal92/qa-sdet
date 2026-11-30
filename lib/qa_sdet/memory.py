@@ -549,6 +549,15 @@ REJECTED_RESOLUTIONS = {
 }  # a team's closing status can say it too, with no resolution (found live: "Obsolete")
 
 
+def _spelled(name):
+    """A resolution or status name as bug_sync compares it: its letters and digits only, so Won\u2019t Do (an editor's
+    apostrophe), Won't  Do and WONTFIX (another tracker's) are the names they spell."""
+    return re.sub(r"[\W_]+", "", name.lower())
+
+
+REJECTED = {_spelled(x) for x in REJECTED_RESOLUTIONS}
+
+
 def bug_sync_jql(con):
     """Read-only JQL covering every FILED bug with a linked Jira key, or '' when none exist."""
     keys = [
@@ -690,9 +699,8 @@ def bug_sync(con, data):
                 unread.append(key)
                 continue
             # a status that says rejected is no fix, whatever resolution the workflow sets on closing (Done, often)
-            said = lambda name: name.lower().replace("\u2019", "'")  # a curly apostrophe, as an editor types Won't Do
-            how = st_name if said(st_name) in REJECTED_RESOLUTIONS else res_name or st_name
-            if said(how) in REJECTED_RESOLUTIONS:
+            how = st_name if _spelled(st_name) in REJECTED else res_name or st_name
+            if _spelled(how) in REJECTED:
                 for b in filed[key]:
                     triage.append(
                         f"- {b['hash']} {key} ({b['page']}) closed as {how} -> qa-mem bug-status {b['hash']} INVALID"

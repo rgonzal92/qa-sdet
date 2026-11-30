@@ -443,6 +443,24 @@ class BugSync(MemBase):
         for h in hashes:
             self.assertIn(f"qa-mem bug-status {h} INVALID", out)
 
+    def test_a_rejected_close_spelled_another_way_is_never_marked_fixed(self):
+        """Found by audit: a rejected name with another apostrophe, a doubled or non-breaking space, a hyphen or none
+        at all (a WONTFIX kept from another tracker) was marked FIXED. Each goes to triage under the name Jira gave."""
+        item = lambda key, res: {
+            "key": key,
+            "fields": {"status": {"name": "Done", "statusCategory": {"key": "done"}}, "resolution": {"name": res}},
+        }
+        names = ["Won‘t Do", "Won't  Fix", "Not a bug", "Won't-Fix", "WONTFIX", "Cannot  Reproduce"]
+        hashes = [self.add_bug(f"/p{n}", f"symptom {n}", "FILED", f"PROJ-5{n}") for n in range(len(names))]
+        h_done = self.add_bug("/form", "speed 131 saved", "FILED", "PROJ-31")
+        out = memory.bug_sync(
+            self.con, [item(f"PROJ-5{n}", res) for n, res in enumerate(names)] + [item("PROJ-31", "Fixed")]
+        )
+        statuses = dict(self.con.execute("SELECT hash, status FROM bugs").fetchall())
+        self.assertEqual([statuses[h] for h in hashes], ["FILED"] * len(names), out)
+        self.assertEqual(statuses[h_done], "FIXED")
+        self.assertIn(f"- {hashes[4]} PROJ-54 (/p4) closed as WONTFIX -> qa-mem bug-status {hashes[4]} INVALID", out)
+
     def test_bug_sync_fetches_resolution_via_view_when_search_omits_it(self):
         import subprocess
 
