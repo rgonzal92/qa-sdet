@@ -735,22 +735,29 @@ class Docs(unittest.TestCase):
         self.assertIn("Left in the app:", text("lib/qa_sdet/report.py"))
 
     def test_bug_sync_search_reads_every_page_and_is_approved(self):  # without --paginate acli stops at its first page
-        line = next(x for x in text("skills/qa-inbox/SKILL.md").splitlines() if "| qa-mem bug-sync" in x)
-        cmd = (
-            re.search(r"`(acli jira workitem search [^`]+\| qa-mem bug-sync)`", line)
-            .group(1)
-            .replace("<that JQL>", "key in (P-1)")
+        for rel in ("skills/qa-inbox/SKILL.md", "skills/qa-memory/SKILL.md"):  # acli's first page: 30 bugs
+            line = next(x for x in text(rel).splitlines() if "| qa-mem bug-sync" in x)
+            found = re.search(r"`(acli jira workitem search [^`]+\| qa-mem bug-sync)`", line)
+            cmd = re.sub(r"<(that )?JQL>", "key in (P-1)", found.group(1))
+            self.assertIn("--paginate", cmd, rel)
+            with tempfile.TemporaryDirectory() as d:
+                g, env = load_guard(os.path.realpath(d))
+                (Path(os.path.realpath(d)) / "qa-out").mkdir()
+                with mock.patch.dict(os.environ, env):
+                    self.assertEqual(
+                        g.evaluate({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": os.path.realpath(d)}),
+                        (None, True),
+                        cmd,
+                    )
+
+    def test_the_documents_state_the_caps_and_the_forget_forms_of_the_code(self):
+        self.assertIn(
+            f"freshest {core.MAX_FACTS} facts, {core.MAX_LOCATORS} locators, {core.MAX_COVERAGE} coverage rows",
+            text("README.md"),
         )
-        self.assertIn("--paginate", cmd)
-        with tempfile.TemporaryDirectory() as d:
-            g, env = load_guard(os.path.realpath(d))
-            (Path(os.path.realpath(d)) / "qa-out").mkdir()
-            with mock.patch.dict(os.environ, env):
-                self.assertEqual(
-                    g.evaluate({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": os.path.realpath(d)}),
-                    (None, True),
-                    cmd,
-                )
+        hint = text("skills/qa-memory/SKILL.md").split("---\n")[1]
+        for form in re.findall(r"forget \w+", "forget " + usage.COMMANDS["forget"]):
+            self.assertIn(form, hint)
 
     def test_crawl_and_discover_are_qa_mem_commands_not_an_agent(self):
         # found live: one 20-turn agent for 19 routes and ~1,280 locators ran out of turns twice and saved almost nothing

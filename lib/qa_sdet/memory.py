@@ -411,7 +411,7 @@ FINDINGS = (  # (table, what the reply calls its rows): what runs found and trie
 
 
 def forget_findings(con):
-    """`qa-mem forget findings`: start every page over. Removes what runs found and tried (bugs in every status with
+    """`qa-mem forget findings`. Removes what runs found and tried (bugs in every status with
     their sightings, coverage, the signal baseline, blind spots, the run history) and keeps what they learned of the
     app (locators, facts, questions and decisions, pages, states, routes, the code map) and the signals the user
     ignored. The memory DB is copied to
