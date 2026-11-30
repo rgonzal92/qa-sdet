@@ -153,6 +153,17 @@ class Dispatch(Base):
         self.assertIs(marker()["api_writes"], True)
         self.assertIn("faults: yes\napi_writes: yes", Path(out["brief"]).read_text())
 
+    def test_a_route_without_its_leading_slash_targets_the_qa_host(self):
+        """'form' is '/form': the target stays on qaBaseUrl's host, as the allowedHosts check before it read it."""
+        for route, url in (
+            ("list?a=1", "https://qa.example.com/list?a=1"),
+            ("/list?a=1", "https://qa.example.com/list?a=1"),
+        ):
+            out = self.dispatch(route)[1]
+            self.assertEqual(out["target"], url, route)
+            self.assertIn(f"target: {url}\n", Path(out["brief"]).read_text())
+        self.assertEqual(self.dispatch(".evil.example/x")[1]["target"], "https://qa.example.com/.evil.example/x")
+
     def test_dispatch_gives_the_run_its_scratch_folder(self):
         """A run folder made before scratch/ existed gets one when its next explorer is set up."""
         self.assertFalse((self.run_dir / "scratch").exists())

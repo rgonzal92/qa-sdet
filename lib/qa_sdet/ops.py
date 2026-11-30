@@ -519,13 +519,12 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     run, data, plan = _plan_of_run(run)
     cfg, hosts = session.qa_config("dispatch")
     base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
-    target = route if "://" in route else base + ("" if route.startswith("/") else "/") + route
-    if not core.url_allowed(target, hosts):
-        raise core.BadInput(f"dispatch: {target!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     asked = route
     if "://" not in route and not order.open_record:  # a module page is opened at the shell route that shows it
         route = (codemap.shell_alias(con, core.norm_route(route)) or [route])[0]
-        target = base + route
+    target = route if "://" in route else base + ("" if route.startswith("/") else "/") + route  # 'form' is '/form'
+    if not core.url_allowed(target, hosts):
+        raise core.BadInput(f"dispatch: {target!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     page, tag = _tested_page(con, route, order.target_route, order.open_record)
     mode = order.mode or ("explore" if plan.get("kind") == "explore" else "ticket")
     keys = {core.route_key(page), core.route_key(asked)}
