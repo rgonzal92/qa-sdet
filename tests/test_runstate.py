@@ -223,7 +223,7 @@ class PlanFindAndRetest(Rendering):
             checks,
         )
         self.assertIn(
-            "AC-1 Sorted by date: passed on build 1.42, not re-run on 1.43.\n  Sort\n  Ties\n",
+            "AC-1 (passed on build 1.42, not re-run on 1.43) Sorted by date\n- TC-3 Sort\n- TC-4 Ties\n",
             (d / "jira-comment-PROJ-2.txt").read_text(),
         )
 
@@ -250,8 +250,8 @@ class PlanFindAndRetest(Rendering):
             r,
         )
         draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("\nAC-1 Saves 0-130: passed on build 1.42, not re-run on 1.43.\n  Save 130\n", draft)
-        self.assertIn("\nAC-2 Rejects 131: passed.\n  Error shown\n", draft)
+        self.assertIn("\nAC-1 (passed on build 1.42, not re-run on 1.43) Saves 0-130\n- TC-1 Save 130\n", draft)
+        self.assertIn("\nAC-2 Rejects 131\n- TC-2 Reject 131\n", draft)
         # If the retested case fails, the verdict is FAIL and so is the comment
         run_fail = {**RUN1, "build": "1.43", "cases": [{"id": "TC-2", "status": "FAIL", "actual": "Still saves 131"}]}
         d2, r2 = self.render_run([("form", run_fail)], plan=plan)

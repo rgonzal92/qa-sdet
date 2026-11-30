@@ -114,11 +114,11 @@ Explored the speed field.
 """
 SAMPLE_COMMENT_1 = """QA result: FAILED on build 1.42 (2026-11-23)
 
-AC-1 Saves 0-130: passed.
-  Saved
+AC-1 (passed) Saves 0-130
+- TC-1 Save 130
 
-AC-2 Rejects 131: FAILED.
-  131 saved
+AC-2 (FAILED) Rejects 131
+- TC-2 Reject 131: FAILED. 131 saved
 
 Bug: Speed accepts 131 (HIGH), not filed yet
 """
@@ -206,9 +206,9 @@ s
 """
 SAMPLE_COMMENT_2 = """QA result: PASSED WITH NOTES on build 1.42 (2026-11-23)
 
-AC-1 Sorted by date: open question.
-  Sort: passed.
-  Ties: open question. Order of ties unspecified
+AC-1 (open question) Sorted by date
+- TC-3 Sort
+- TC-4 Ties: open question. Order of ties unspecified
 
 Bug: Header misaligned (LOW), not filed yet
 """
@@ -281,24 +281,24 @@ class Sample(Rendering):
         d, r = self.folder("PROJ-1", [("form", run)])
         comment = (d / "jira-comment.txt").read_text()
         self.assertEqual((r.count(long), comment.count(long)), (1, 1))
-        self.assertIn(f"  {long}\n", comment)  # on its line, never cut
+        self.assertIn(f"- TC-2 Reject 131: FAILED. {long}\n", comment)  # on its line, never cut
         self.assertNotIn("…", r + comment)
 
-    def test_the_comment_lists_a_bug_once_with_no_local_ids(self):
+    def test_the_comment_lists_a_bug_once_with_no_draft_id_or_path(self):
         (d1, _), (d2, _) = self.sample()
         for d in (d1, d2):
             comment = (d / "jira-comment.txt").read_text()
             self.assertEqual(comment.count("Bug: "), 1, comment)  # a case's BUG-1 is no Jira key
-            self.assertNotRegex(comment, r"BUG-|TC-|/qa-out/|[|*#]")
+            self.assertIn("\n- TC-", comment)  # a case goes by the id REPORT.md and the plan give it
+            self.assertNotRegex(comment, r"BUG-|/qa-out/|[|*#]")
         jira = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "bug": "BUG-1, PROJ-55"}]}
         d, _ = self.folder("PROJ-1", [("form", jira)])
         self.assertIn(
             "Bug: Speed accepts 131 (HIGH), not filed yet\nBug: PROJ-55\n", (d / "jira-comment.txt").read_text()
         )
 
-    def test_the_comment_names_a_known_bug_by_its_hash(self):
-        """Found live: a case said "Known bug 61e2ff0fb387" and the Bug line gave a title only: nothing tied the two,
-        or the line to REPORT.md's `known bug 61e2ff0fb387`."""
+    def test_the_comment_gives_a_known_bug_no_hash(self):
+        """The hash is memory's name for the bug: a Jira reader has no use for it. REPORT.md keeps it."""
         known = {k: v for k, v in RUN_FORM["bugs"][0].items() if k not in ("draft_path", "evidence", "annotated")}
         run = {
             **RUN_FORM,
@@ -307,11 +307,9 @@ class Sample(Rendering):
         }
         d, r = self.folder("PROJ-1", [("form", run)])
         self.assertIn("known bug 61e2ff0fb387", r)
-        self.assertTrue(
-            (d / "jira-comment.txt")
-            .read_text()
-            .endswith("\n\nBug: Speed accepts 131 (HIGH), known bug 61e2ff0fb387, not filed yet\n")
-        )
+        comment = (d / "jira-comment.txt").read_text()
+        self.assertTrue(comment.endswith("\n\nBug: Speed accepts 131 (HIGH), not filed yet\n"), comment)
+        self.assertNotIn("61e2ff0fb387", comment)
 
     def test_a_question_case_whose_question_is_listed_is_one_thing_to_do(self):
         """Found live: an explorer marked a case QUESTION and wrote its question in `questions`: What to do said twice

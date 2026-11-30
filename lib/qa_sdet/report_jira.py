@@ -33,8 +33,9 @@ def _on_build(builds):
 
 def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
     """A ticket's Jira comment, plain text: the result, build and date; the release and the fix when known; each AC with
-    what its cases saw; the ticket's bugs by title, filed or not; its open blocking questions. No case or draft ids, no
-    paths, no placeholders, nothing cut."""
+    the cases that tested it, by id and title; the ticket's bugs by title, filed or not; its open blocking questions.
+    A line with no result passed: an AC says its result under FAILED or BLOCKED, or when it is no plain pass; a case
+    when it did not pass, with what it saw. No draft ids, no paths, no placeholders, nothing cut."""
     flat = lambda x: " ".join(core.as_text(x).split())
     head = [f"QA result: {VERDICT_WORD[i.v]} on {_on_build(i.builds)}" + (f" ({folder.date})" if folder.date else "")]
     fix = t.get("fix_version")
@@ -45,8 +46,7 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
     head += ["Release: " + ", ".join(names)] if names else []
     if flat(t.get("fixed_note")) and i.v in ("PASS", "PASS WITH NOTES"):
         head.append(f"Fixed: {flat(t.get('fixed_note'))}")
-    groups, placed, every = ["\n".join(head)], {}, i.mine + i.prior
-    title = lambda c: flat(c.get("title")) or "untitled check"
+    groups, placed, every = ["\n".join(head)], set(), i.mine + i.prior
 
     def kept(cs):
         """The result of passes not re-run here, with every build they passed on (as REPORT.md's AC heading)."""
@@ -74,40 +74,35 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
 
     said = lambda c: flat(c.get("actual")) or flat(c.get("notes"))
 
-    def saw(c, several, mixed):
-        """What one case saw, under its AC, in full. The AC's entry gives the result of a lone case, and of several that
-        all ended alike; when they differ each line says its own, as Other checks do (found live: a reader could not
-        tell which of an AC's cases had failed)."""
-        if not several:
-            return "  " + (said(c) or title(c))
-        if mixed:
-            return f"  {title(c)}: {word(c)}. {said(c)}".rstrip()
-        return f"  {title(c)}" + (f": {said(c)}" if said(c) else "")
+    def line(c, state=""):
+        """One case, by its id and title: with no result it passed. A kept pass says its build unless its AC's line
+        (`state`) does. A case that did not pass says its result under each AC it covers, and what it saw under the
+        first (found live: a reader could not tell which of an AC's cases had failed)."""
+        out = " ".join(x for x in ("-", flat(c["id"]), flat(c.get("title"))) if x)
+        first = c["id"] not in placed
+        placed.add(c["id"])
+        if c["status"] == "PASS":
+            return out if word(c) in ("passed", state) else f"{out}: {word(c)}"
+        return f"{out}: {word(c)}" + (f". {said(c)}" if first and said(c) else "")
 
     for ac in results.entries(t, "acs"):
         aid = results.ac_id(ac)
         covering = [c for c in every if aid and results.ac_key(aid) in results.case_acs(c)]
         now = [c for c in covering if not c.get("prior")]
         state = "not covered by a case" if not covering else now_state(now) if now else kept(covering)
-        entry = [" ".join(x for x in (flat(aid), flat(ac.get("text"))) if x) + f": {state}."]
-        for c in covering:
-            if c["id"] in placed:
-                entry.append(f"  {title(c)}: see {placed[c['id']]}.")
-            else:
-                placed[c["id"]] = flat(aid)
-                entry.append(saw(c, len(covering) > 1, len({word(x) for x in covering}) > 1))
-        groups.append("\n".join(entry))
+        # a PASSED result already says every AC passed: only the others are marked
+        mark = f"({state})" if state != "passed" or i.v in ("FAIL", "BLOCKED") else ""
+        entry = [" ".join(x for x in (flat(aid), mark, flat(ac.get("text"))) if x)]
+        groups.append("\n".join(entry + [line(c, state) for c in covering]))
     rest = [c for c in every if c["id"] not in placed]
     if rest:
-        groups.append("\n".join(["Other checks:"] + [f"  {title(c)}: {word(c)}. {said(c)}".rstrip() for c in rest]))
+        groups.append("\n".join(["Other checks:"] + [line(c) for c in rest]))
     found, filed = [], set()
     for b in i.bugs:
         known = report_blocks.jira_of(b, folder.states)[1]
         filed |= {known} if known else set()
-        # a bug with no draft here goes by its hash in REPORT.md and in what a case says: the line says which it is
-        ref = "" if known or b.get("id") or not b.get("hash") else f"{report_blocks.bug_label(b)}, "
         found.append(
-            f"Bug: {flat(b.get('title')) or 'untitled'} ({report_blocks.severity(b)}), {ref}{known or 'not filed yet'}"
+            f"Bug: {flat(b.get('title')) or 'untitled'} ({report_blocks.severity(b)}), {known or 'not filed yet'}"
         )
     named = {k for c in i.mine for k in ops.KEY_RE.findall(str(c.get("bug") or "").upper())}
     found += [

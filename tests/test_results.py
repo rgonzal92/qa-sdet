@@ -728,9 +728,9 @@ class CarryPrior(Rendering):
             r,
         )
         self.assertEqual(r.count("**TC-1 "), 1)  # not also a current pass
-        prior_entry = "\nAC-1 Saves 0-130: passed on build 1.42, not re-run on 1.43.\n"
-        self.assertIn(prior_entry + "  Saved\n", draft)  # the kept result says what it saw
-        self.assertIn(prior_entry + "  Save 130\n", (d2 / "jira-comment.txt").read_text())  # a plan's: its title
+        prior_entry = "\nAC-1 (passed on build 1.42, not re-run on 1.43) Saves 0-130\n- TC-1 Save 130\n"
+        self.assertIn(prior_entry, draft)  # the AC says the build once; the case is its id and title
+        self.assertIn(prior_entry, (d2 / "jira-comment.txt").read_text())  # a plan's prior pass: the same
 
     def stopped_before_list(self, build="1.42", **list_run):
         """A ticket's folder keeps every re-run's files: the 1.43 re-run stopped after /form, /list last ran on `build`."""
@@ -750,7 +750,7 @@ class CarryPrior(Rendering):
         draft = (d / "jira-comment.txt").read_text()
         self.assertIn("QA result: BLOCKED on build 1.43 (", draft)
         self.assertIn(
-            "\nAC-2 Rejects 131: passed on build 1.42, not re-run on 1.43.\n", draft
+            "\nAC-2 (passed on build 1.42, not re-run on 1.43) Rejects 131\n", draft
         )  # which build it is from
 
     def test_a_pass_of_an_attempt_that_ended_blocked_does_not_stand_for_a_case_not_run_again(self):  # a false PASS
@@ -808,7 +808,7 @@ class CarryPrior(Rendering):
         )
         draft = (d / "jira-comment.txt").read_text()
         self.assertIn("QA result: PASSED WITH NOTES on build 1.43 (", draft)
-        self.assertIn("\nAC-2 Rejects 131: passed on build 1.42, not re-run on 1.43.\n", draft)
+        self.assertIn("\nAC-2 (passed on build 1.42, not re-run on 1.43) Rejects 131\n- TC-2 Reject 131\n", draft)
         _, r = self.stopped_before_list("unknown")
         self.assertIn("\n\nall 2 cases passed\n\n", r)  # an unknown build can't be compared: What to do names it
 

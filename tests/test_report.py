@@ -433,8 +433,8 @@ class Layout(Rendering):
             "QA result: PASSED on build 1.42 (2026-11-23)\n"
             "Release: Release-A-3.5.0, Release-B-3.5.0\n"
             "Fixed: Speed no longer accepts 131.\n\n"
-            "AC-1 Saves 0-130: passed.\n  Saved\n\n"
-            "AC-2 Rejects 131: passed.\n  Error shown\n",
+            "AC-1 Saves 0-130\n- TC-1 Save 130\n\n"
+            "AC-2 Rejects 131\n- TC-2 Reject 131\n",
         )
 
     def test_action_block_lists_failures_and_open_questions(self):

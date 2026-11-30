@@ -32,7 +32,7 @@ class JiraDraft(Rendering):
         report.write_report(d)
         draft = (d / "jira-comment.txt").read_text()  # a FAILED comment now, never the old or a pass one
         self.assertTrue(draft.startswith("QA result: FAILED on build 1.42 (2026-11-23)\n"), draft)
-        self.assertIn("AC-2 Rejects 131: FAILED.\n  131 saved\n", draft)
+        self.assertIn("AC-2 (FAILED) Rejects 131\n- TC-2 Reject 131: FAILED. 131 saved\n", draft)
         self.assertEqual(sorted(p.name for p in d.glob("jira-comment*")), ["jira-comment.txt"])  # stale: removed
         self.assertIn("\n\n❌ FAIL · ", (d / "REPORT.md").read_text())
 
@@ -191,7 +191,8 @@ class JiraDraft(Rendering):
         d, r = self.render_run(runs)
         self.assertIn("\n\n⚠️ PASS WITH NOTES · ", r)
         draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("\nAC-2 Rejects 131: open question.\n  Order unclear\n", draft)
+        self.assertIn("\nAC-1 Saves 0-130\n- TC-1 Save 130\n\n", draft)  # a pass: no word
+        self.assertIn("\nAC-2 (open question) Rejects 131\n- TC-2 Reject 131: open question. Order unclear\n", draft)
         self.assertTrue(draft.endswith("\n\nOpen question: Is 0 a valid speed?\n"), draft)  # PLAN1's Q1, still open
         self.assertIn("Fixed: Speed no longer accepts 131.\n", draft)
 
@@ -261,7 +262,7 @@ class JiraDraft(Rendering):
         run_list = {**RUN1, "target": "/list", "build": "1.43", "status": "BLOCKED", "cases": [kept]}  # sign-in lost
         d, _ = self.render_run([("form", run_form), ("list", run_list)], plan=plan)
         draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("AC-1 Saves 0-130: passed on build 1.42, not re-run on 1.43.\n", draft)
+        self.assertIn("AC-1 (passed on build 1.42, not re-run on 1.43) Saves 0-130\n- TC-1 Save 130\n", draft)
         self.assertNotIn("not re-run on 1.42", draft)
 
     def test_a_fail_kept_from_an_earlier_build_says_its_build(self):
@@ -281,7 +282,11 @@ class JiraDraft(Rendering):
         d, r = self.render_run([("form", run_form), ("list", run_list)], plan=plan)
         self.assertIn("FAIL on build 1.42, not re-run here", r)
         draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("FAILED on build 1.42, not re-run on 1.43", draft)
+        self.assertIn(
+            "AC-2 (FAILED on build 1.42, not re-run on 1.43) Rejects 131\n"
+            "- TC-2 Reject 131: FAILED on build 1.42, not re-run on 1.43. 131 saved\n",
+            draft,
+        )
         now = {**kept, "build": "1.43"}  # control: failed on the build run here
         d, r = self.render_run([("form", run_form), ("list", {**run_list, "cases": [now]})], plan=plan)
         self.assertNotIn("not re-run", r + (d / "jira-comment.txt").read_text())
@@ -293,7 +298,50 @@ class JiraDraft(Rendering):
         d, r = self.render_run([("form", {**RUN1, "cases": [{"id": "TC-2", "status": "PASS"}]})], plan=plan)
         self.assertIn("### AC-1 Saves 0-130: PASS on build 1.40, 1.41\n", r)
         draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("AC-1 Saves 0-130: passed on build 1.40, 1.41, not re-run on 1.42.\n", draft)
+        self.assertIn(  # the AC names both builds, so each case says its own
+            "AC-1 (passed on build 1.40, 1.41, not re-run on 1.42) Saves 0-130\n"
+            "- TC-7: passed on build 1.40, not re-run on 1.42\n"
+            "- TC-8: passed on build 1.41, not re-run on 1.42\n",
+            draft,
+        )
+
+    def test_a_case_under_two_acs_repeats_and_says_what_it_saw_once(self):
+        plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "ac": "AC-1, AC-2"}]}
+        d, _ = self.render_run([("form", RUN1)], plan=plan)
+        draft = (d / "jira-comment.txt").read_text()
+        both = "\n\nAC-1 Saves 0-130\n- TC-1 Save 130\n- TC-2 Reject 131\n\nAC-2 Rejects 131\n- TC-2 Reject 131\n"
+        self.assertTrue(draft.endswith(both), draft)
+        failed = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}
+        d, _ = self.render_run([("form", failed)], plan=plan)
+        self.assertIn(
+            "\n\nAC-1 (FAILED) Saves 0-130\n- TC-1 Save 130\n- TC-2 Reject 131: FAILED. 131 saved\n\n"
+            "AC-2 (FAILED) Rejects 131\n- TC-2 Reject 131: FAILED\n",
+            (d / "jira-comment.txt").read_text(),
+        )
+
+    def test_a_kept_pass_beside_a_case_run_here_says_its_build_on_its_own_line(self):
+        old = {"id": "TC-7", "ticket": "PROJ-1", "ac": "AC-1", "title": "Save 0", "route": "/form", "build": "1.40"}
+        plan = {**PLAN1, "questions": [], "retest_of": "2026-11-01-PROJ-1", "prior_passed": [old]}
+        d, _ = self.render_run([("form", RUN1)], plan=plan)
+        self.assertIn(
+            "\nAC-1 Saves 0-130\n- TC-1 Save 130\n- TC-7 Save 0: passed on build 1.40, not re-run on 1.42\n",
+            (d / "jira-comment.txt").read_text(),
+        )
+
+    def test_a_case_of_no_ac_is_listed_under_other_checks(self):
+        more = [
+            {**PLAN1["cases"][0], "id": i, "ac": "", "title": t} for i, t in (("TC-3", "Tab order"), ("TC-4", "Paste"))
+        ]
+        ran = [
+            {"id": "TC-3", "status": "PASS", "actual": "In order"},
+            {"id": "TC-4", "status": "BLOCKED", "notes": "No clipboard"},
+        ]
+        plan = {**PLAN1, "questions": [], "cases": PLAN1["cases"] + more}
+        d, _ = self.render_run([("form", {**RUN1, "cases": RUN1["cases"] + ran})], plan=plan)
+        draft = (d / "jira-comment.txt").read_text()
+        self.assertTrue(
+            draft.endswith("\n\nOther checks:\n- TC-3 Tab order\n- TC-4 Paste: blocked. No clipboard\n"), draft
+        )
 
 
 class JiraBundles(Rendering):
@@ -320,7 +368,7 @@ class JiraBundles(Rendering):
         d, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
         txt = (d / "jira-comment.txt").read_text()
         self.assertTrue(txt.startswith("QA result: FAILED on build 1.42 (2026-11-23)\n"), txt)
-        self.assertIn("\nAC-2 Rejects 131: FAILED.\n  131 saved\n", txt)
+        self.assertIn("\nAC-2 (FAILED) Rejects 131\n- TC-2 Reject 131: FAILED. 131 saved\n", txt)
         self.assertTrue(txt.endswith("\n\nBug: Speed accepts 131 (HIGH), not filed yet\n"), txt)
         self.assertNotIn("BUG-1", txt)
         self.assertIn(

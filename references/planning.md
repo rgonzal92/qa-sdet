@@ -33,6 +33,7 @@ The skill writes `<run>/.data/plan.json`; `qa-mem report '<run>'` renders it.
 
 ## Cases
 - Ids TC-1..n per ticket folder (across the run in an older combined folder), unique, and never changed: a reused or reviewed plan keeps every id, a new case takes the next free number, a removed one leaves a gap.
+- `title`: what is checked and the outcome expected (`Speed 131 is rejected`), readable without the steps: the Jira comment lists a passed case by its id and title only.
 - `ac`: `AC-1`, or every AC the expected result checks (`AC-1, AC-2`). `route`: where the case starts (empty when unknown).
 - `priority`, exactly: **P1** AC core, money, safety, data loss; **P2** common variants; **P3** edge, cosmetic.
 - `technique`: EP (one case per valid and per invalid class), BVA (a-1, a, a+1, b-1, b, b+1), decision table, state transition (each valid transition once, key invalid ones), pairwise (3+ independent params), negative (stale data, double submit, past bugs from `qa-mem bugs`).
