@@ -69,6 +69,8 @@ PW_DENY_EXPLORER = {
     "cookie-set": "cookie-set could sign the QA browser out or swap its session; the login lives in the main profile (qa-mem browser-open)",
     "localstorage-clear": "localstorage-clear could sign the QA browser out (an app may keep its sign-in there)",
     "sessionstorage-clear": "sessionstorage-clear could sign the QA browser out (an app may keep its sign-in there)",
+    "localstorage-delete": "localstorage-delete could sign the QA browser out (an app may keep its sign-in there)",
+    "sessionstorage-delete": "sessionstorage-delete could sign the QA browser out (an app may keep its sign-in there)",
     "state-load": "state-load replaces the QA session's cookies and storage with a file's",
     "install-browser": "install-browser downloads a browser from Playwright's servers; installing one is the user's call",
 }
@@ -92,6 +94,16 @@ SECRET_JS = re.compile(
     r"\.\s*cookie\b(?![-\w'\"`])|['\"`]cookie['\"`]|[{,]\s*cookie\s*[,}:]|"  # d=document; d.cookie / Reflect.get(document,'cookie') / ({cookie}) =>
     r"(local|session)Storage\s*(\.\s*getItem\b|\[)|\.\.\.\s*(local|session)Storage|"
     r"(JSON\.stringify|Object\.(values|entries|assign|fromEntries))\s*\(\s*(local|session)Storage"
+)
+_JS_MEMBER = r"['\"`]?\]?(?:\??\.|(?:\?\.)?\[['\"`])"  # .m, ?.m, ['m'], after x or ['x']
+EVAL_RESET_JS = re.compile(  # pattern-based: a name built at run time (window['local' + 'Storage']) is not seen
+    rf"(?:(?:local|session)Storage{_JS_MEMBER}(?:clear|removeItem)|indexedDB{_JS_MEMBER}deleteDatabase"
+    rf"|caches{_JS_MEMBER}delete|cookieStore{_JS_MEMBER}(?:delete|set))\b"
+    r"|(?:\.cookie|\[['\"`]cookie['\"`]\])\+?=(?!=)"  # document.cookie = / += (not ==)
+)  # matched in the JS with its whitespace taken out (`localStorage .clear ()`): no `\s*` to backtrack over
+EVAL_RESET_REASON = (
+    "playwright-cli eval clearing web storage, cookies, IndexedDB or caches blocked for the explorer: it could sign "
+    "the QA browser out (an app may keep its sign-in there); setItem and reads of key names are fine"
 )
 ACLI_READ, ACLI_AUTH_OK = {"view", "search", "list", "get", "help", "version", "whoami"}, {"login", "status"}
 ACLI_WRITE = {
@@ -251,6 +263,8 @@ def check_pw(rest, ctx, cwds, outs):
         h.strip("[]").lower() not in ("localhost", "127.0.0.1", "::1") for h in guard_shell.opt_values(rest, "--host")
     ):
         return "playwright-cli show --host would expose the logged-in QA browser to the network; keep it on localhost"
+    if verb == "eval" and ctx.explorer and EVAL_RESET_JS.search(re.sub(r"\s+", "", " ".join(rest))):
+        return EVAL_RESET_REASON
     if verb == "eval" and secret_js(" ".join(rest)):
         return "playwright-cli eval reading cookie or web storage values blocked; read key names: Object.keys(localStorage)"
     if (

@@ -6,6 +6,7 @@ import os
 import re
 import shlex
 import shutil
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -378,7 +379,6 @@ class R3Secrets(Case):
         " " * 5000 + "localStorage.t",
     ]
     JS_ALLOW = [
-        "localStorage.clear()",
         "Object.keys(localStorage)",
         "localStorage.key(0) + sessionStorage.length",
         "document.body.innerText.includes('localStorage')",
@@ -521,6 +521,8 @@ class R3Secrets(Case):
         "cookie-set sid x",
         "localstorage-clear",
         "sessionstorage-clear",
+        "localstorage-delete token",
+        "sessionstorage-delete token",
         "install-browser firefox",
         "--raw webmcp-call lookup",
         "--session=qa cookie-delete sid",
@@ -623,9 +625,79 @@ class R3Secrets(Case):
     def test_explorers_cannot_wipe_the_login_call_page_tools_or_download_a_browser(self):
         cmds = [f"playwright-cli -s=qa {v}" for v in self.EXPLORER_ONLY_DENY]
         self.table(cmds, True, cwd=RUN, agents=(True,))
-        self.table(cmds[:8], False, cwd=RUN, agents=(False,))  # the main session keeps them (the user's own call)
+        self.table(cmds[:10], False, cwd=RUN, agents=(False,))  # the main session keeps them (the user's own call)
         self.table(["playwright-cli install-browser firefox"], False, agents=(False,))  # qa-mem doctor's fix
-        self.table(["playwright-cli -s=qa webmcp-list"], False, cwd=RUN, agents=(True,))
+        self.table(
+            [  # a page tool's list, and a key set: no reset (a test may set a flag)
+                "playwright-cli -s=qa webmcp-list",
+                "playwright-cli -s=qa localstorage-set qa 1",
+                "playwright-cli -s=qa sessionstorage-set qa 1",
+            ],
+            False,
+            cwd=RUN,
+            agents=(True,),
+        )
+
+    JS_RESETS = [  # the main session may run these: none reads a value
+        "localStorage.clear()",
+        "sessionStorage.clear()",
+        "window.localStorage.clear()",
+        "self.sessionStorage.clear()",
+        "globalThis.localStorage.clear()",
+        "localStorage . clear ( )",
+        "localStorage\n  .clear()",
+        "localStorage.removeItem('token')",
+        "Object.keys(sessionStorage).forEach(k => sessionStorage.removeItem(k))",
+        "caches.delete('v1')",
+        "caches.keys().then(ks => Promise.all(ks.map(k => window.caches.delete(k))))",
+        "caches['delete']('v1')",
+    ]
+    JS_RESETS_READ = [  # refused to every role already, as reads: the explorer hears why it may not reset them
+        "localStorage['clear']()",
+        "localStorage?.removeItem('t')",
+        "window['sessionStorage'].clear()",
+        "document.cookie = 'sid=; expires=Thu, 01 Jan 1970 00:00:00 GMT'",
+        "document['cookie'] = 'sid=x'",
+        "document.cookie += 'a=b'",
+        "indexedDB.deleteDatabase('firebaseLocalStorageDb')",
+        "window.indexedDB['deleteDatabase']('x')",
+        "cookieStore.delete('sid')",
+        "cookieStore.set('sid', 'x')",
+    ]
+
+    def test_explorers_cannot_reset_storage_or_cookies_from_eval(self):
+        """The eval forms of cookie-clear and localstorage-clear: clearing or removing a storage key, setting
+        document.cookie, deleting an IndexedDB database, a cache or a cookieStore cookie could sign the QA browser out."""
+        evals = lambda js: [f"playwright-cli -s=qa --raw eval {shlex.quote(j)}" for j in js]
+        for cmd in evals(self.JS_RESETS + self.JS_RESETS_READ):
+            with self.subTest(cmd=cmd):
+                self.assertIn("could sign the QA browser out", bash(cmd, RUN, explorer=True) or "", cmd)
+        self.table(evals(self.JS_RESETS), False, cwd=RUN, agents=(False,))  # the main session keeps eval as it was
+        self.table(evals(self.JS_RESETS_READ), True, cwd=RUN, agents=(False,))
+        self.table(
+            evals(
+                [  # key names, lengths, a set, the cache names, the word in page text
+                    "Object.keys(localStorage)",
+                    "localStorage.length + document.cookie.length",
+                    "localStorage.setItem('qa', '1')",
+                    "caches.keys()",
+                    "caches.has('v1')",
+                    "document.querySelector('.cookie-banner .clear').click()",
+                    "document.body.innerText.includes('cookie')",
+                    "!!document.querySelector('[data-cookie=accepted]')",
+                    "document.querySelectorAll('.cookie').length === 0",
+                ]
+            ),
+            False,
+            cwd=RUN,
+            agents=(True,),
+        )
+        for js in ("localStorage.getItem('t')", "document.cookie"):  # a read is refused as one, to every role
+            with self.subTest(js=js):
+                self.assertIn("reading cookie or web storage values", bash(evals([js])[0], RUN, explorer=True) or "")
+        start = time.perf_counter()  # found: `\s*` on both sides of a bracket backtracked for minutes over 2000 spaces
+        self.assertIsNone(bash(evals(["caches" + " " * 5000 + ".keys()"])[0], RUN, explorer=True))
+        self.assertLess(time.perf_counter() - start, 1)
 
     def test_a_module_frame_is_read_by_eval_on_a_frame_target_not_run_code(self):
         """An app shell loads its pages in a cross-origin iframe `document` can't reach: the way in is eval with a
