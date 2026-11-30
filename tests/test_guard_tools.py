@@ -613,6 +613,23 @@ class R3Secrets(Case):
         self.assertIsNone(tool("Read", file_path=str(DB)))
         self.assertIsNone(tool("Write", file_path=f"{PROJ}/notes.md", content="x"))
 
+    def test_search_path_is_read_as_claude_code_reads_it(self):
+        """Claude Code resolves a Grep or Glob `path` lexically (`a/link/..` is `a`), the guard through the links: a
+        `..` after a symlink to another depth (/bin -> usr/bin, pnpm's node_modules) names the profile to the tool only."""
+        deep = TMP / "deeplink"
+        (TMP / "d1/d2").mkdir(parents=True, exist_ok=True)
+        if not deep.is_symlink():
+            deep.symlink_to(TMP / "d1/d2")
+        lexical = f"{deep}/../{os.path.relpath(MAIN, TMP)}"
+        self.assertEqual(os.path.normpath(lexical), str(MAIN))
+        for agent in ("", EX, "qa-sdet:qa-mapper"):
+            for name, tin in [
+                ("Grep", {"pattern": "sid", "path": lexical, "output_mode": "content"}),
+                ("Glob", {"pattern": "**/*", "path": lexical}),
+            ]:
+                self.assertIsNotNone(tool(name, agent, PROJ, **tin), (name, agent))
+        self.assertIsNone(tool("Grep", "", PROJ, pattern="sid", path=f"{deep}/../d1", output_mode="content"))
+
     def test_uploads_never_send_secrets(self):
         cwd = project()
         Path(cwd, ".env").write_text("X=1")

@@ -280,8 +280,11 @@ def clean(v):
 
 
 def tool_paths(tin):
-    """Every path field present: a decoy `file_path` beside the `path` Grep uses must not hide the real target."""
-    return [clean(tin[k]) for k in PATH_KEYS if tin.get(k)] or [""]
+    """Every path field present: a decoy `file_path` beside the `path` Grep uses must not hide the real target. Each
+    also as Claude Code reads it: it resolves `..` before any link (`/bin/../x` is `/x`, not `/usr/x`), and a Grep or
+    Glob `path` reaches the hook as written."""
+    raw = [clean(tin[k]) for k in PATH_KEYS if tin.get(k)] or [""]
+    return list(dict.fromkeys(q for p in raw for q in (p, os.path.normpath(p) if p else p)))
 
 
 def agent_role(data):
