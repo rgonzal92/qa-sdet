@@ -286,7 +286,7 @@ def _check(cmd, cwd, ctx, depth, carried=()):
     except ValueError:
         ctx.block("an unclosed quote")
         return ODD.format("text the shell can't parse (an unclosed quote)") if ctx.guarded else None
-    cwds, stack, seg = Dirs({cwd}), [], []
+    cwds, stack, seg, after = Dirs({cwd}), [], [], ";"
     for tok in toks + [";"]:  # sentinel flushes the last segment
         if not tok or not set(tok) <= set(guard_shell.PUNCT):
             seg.append(tok)
@@ -295,9 +295,10 @@ def _check(cmd, cwd, ctx, depth, carried=()):
             ctx.block("a subshell or &")  # subshells, background jobs, a pipe with nothing before it
         if seg:
             ctx.segments += 1
-            if r := check_segment(seg, cwds, cwd, ctx, depth, docs):
+            if r := check_segment(seg, cwds, cwd, ctx, depth, (docs, after == "||")):
                 return r
             seg = []
+        after = tok
         for ch in tok:  # subshells: a cd inside ( ) doesn't leak out
             if ch == "(":
                 stack.append(cwds.snapshot())
@@ -577,16 +578,27 @@ class Dirs(set):
     the shell's OLDPWD before this call). Without it `cd a; cd -` grew the set, and every path in it, pair by pair."""
 
     old: set[str] | None = None
+    pushed: tuple[frozenset[str], ...] = ()  # the folders each pushd of this call left, the last on top
 
     def snapshot(self):
         """A copy for a subshell's `( … )`: a cd inside it doesn't leak out."""
         d = Dirs(self)
-        d.old = self.old
+        d.old, d.pushed = self.old, self.pushed
         return d
 
 
-def check_segment(seg, cwds, start, ctx, depth, docs):
-    """Check one simple command. Mutates cwds on cd."""
+def cdpath_dirs(target, raw):
+    """Where `cd target` may go through CDPATH (the hook's, or one the call sets): a relative target that doesn't
+    start with `.` is looked up in each CDPATH folder first."""
+    if target.startswith(("/", "~", ".", "$")):
+        return set()
+    listed = [os.environ.get("CDPATH") or ""] + re.findall(r"\bCDPATH=['\"]?([^\s;&|'\"]*)", raw)
+    return {guard_paths.real(os.path.join(d, target), "/") for v in listed for d in v.split(":") if d}
+
+
+def check_segment(seg, cwds, start, ctx, depth, docs_or):
+    """Check one simple command. Mutates cwds on cd. docs_or: the heredoc bodies, and whether it runs after `||`."""
+    docs, after_or = docs_or
     words, outs, ins, here, ndocs = guard_shell.split_redirects(seg)
     redirects = list(outs)  # check_pw adds the files playwright-cli reads and writes to outs
     feeds = here + (list(docs) if ndocs else [])  # what it reads on stdin from here-strings and heredocs
@@ -621,19 +633,25 @@ def check_segment(seg, cwds, start, ctx, depth, docs):
         return r  # `command -v x` runs nothing
     if name in ("cd", "pushd", "popd"):  # where the later commands run
         target = next((a for a in rest if a not in ("-L", "-P", "-e", "-@", "--")), "~")
+        if target in ("$OLDPWD", "${OLDPWD}", "~-"):  # the shell's, not the hook's: where `cd -` goes
+            target = "-"
         old = getattr(cwds, "old", None)  # where `cd -` goes, once a cd in this call set it
+        pushed = getattr(cwds, "pushed", ())
         new = (
-            old
+            set(pushed[-1])
+            if name == "popd" and pushed
+            else old
             if target == "-" and old is not None
             else {start} | (cwds if target == "-" else set())
             if target == "-" or name == "popd"
-            else {guard_paths.real(target, c) for c in cwds}
-        )
+            else {guard_paths.real(target, c) for c in cwds} | cdpath_dirs(target, ctx.raw)
+        ) | (set(cwds) if after_or else set())  # `cd a || cd b`: b only when a failed
         here = {os.path.realpath(start)}  # the explorer's `cd <where the call already runs> && …` changes nothing
         if not (ctx.explorer and i == 0 and name == "cd" and target != "-" and new == here and set(cwds) == {start}):
             ctx.block(name)
         if isinstance(cwds, Dirs):
             cwds.old = set(cwds)
+            cwds.pushed = pushed[:-1] if name == "popd" else (*pushed, frozenset(cwds)) if name == "pushd" else pushed
         return cwds.clear() or cwds.update(new)
     here_cwd = next(iter(local))  # `bash -c '…'` and `eval '…'`: their text is a command
     r = (
@@ -688,7 +706,41 @@ def check_segment(seg, cwds, start, ctx, depth, docs):
             )
             else None
         )
+        or (explorer_link(cmd) if ctx.explorer else None)
     )
+
+
+LINK_REASON = (
+    "the explorer makes no link (ln, link, cp -s/-l) in or above its qa-out folder or to the config: the guard reads "
+    "the call's later paths before the link exists, and a hard link writes through to its file"
+)
+
+
+def explorer_link(cmd: Command):
+    """R4/R6: a link whose name or target is in or above a qa-out folder, or is a config file. `ln -s ~/.bashrc
+    evidence/b.txt; echo x >> evidence/b.txt` writes ~/.bashrc; `ln -s qa-out q; rm q/.active` removes the marker."""
+    opts = list(takewhile(lambda a: a != "--", cmd.rest))
+    if not (
+        cmd.name in ("ln", "link")
+        or (
+            cmd.name == "cp"
+            and any(
+                re.match(r"-[a-zA-Z]*[sl]", a)
+                or any(guard_files._long_is(a.split("=", 1)[0], f, 4) for f in ("--symbolic-link", "--link"))
+                for a in opts
+            )
+        )
+    ):
+        return None
+    bases = (*cmd.cwds, os.environ.get("CLAUDE_PROJECT_DIR"))
+    roots = {guard_paths.real("qa-out", b) for b in bases if b} | guard_files.config_files(cmd.cwds)
+    words = [a for a in cmd.rest if not a.startswith("-")] + [
+        a.split("=", 1)[1] for a in cmd.rest if a.startswith("--") and "=" in a
+    ]
+    hit = any(
+        guard_paths.under(p, r) or guard_paths.ancestor(p, r) for p in guard_paths.paths(words, cmd.cwds) for r in roots
+    )
+    return LINK_REASON if hit else None
 
 
 def pw_written(rest):

@@ -112,8 +112,17 @@ def expand(path):
     return os.path.expandvars(os.path.expanduser(path))
 
 
+PWD_RE = re.compile(r"\$(?:PWD\b|\{PWD\})|^~\+(?=/|$)|^/proc/(?:self|thread-self)/cwd(?=/|$)")
+
+
+def at(p, cwd):
+    """p with the shell's own words for the folder it runs in ($PWD, ${PWD}, ~+, /proc/self/cwd) spelled out as cwd:
+    the hook's process has its own values for them (Claude Code's folder), not the ones after the call's cd."""
+    return PWD_RE.sub(lambda _: cwd, p)
+
+
 def real(p, cwd):
-    return os.path.realpath(os.path.join(cwd, expand(p)))
+    return os.path.realpath(os.path.join(cwd, expand(at(p, cwd))))
 
 
 def under(p, root):
@@ -166,7 +175,7 @@ def in_area(p):
 
 def path_hits(word, cwd):
     """Real paths a word names: itself, and if a glob near the data or a profile folder or in a qa-out folder, its matches (<= 500)."""
-    t = re.sub(r"^file:([^?]*).*", r"\1", expand(word), flags=re.S)
+    t = re.sub(r"^file:([^?]*).*", r"\1", expand(at(word, cwd)), flags=re.S)
     if not t or "\n" in t or len(t) > 4096:
         return []
     full = os.path.join(cwd, t)

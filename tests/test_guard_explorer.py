@@ -572,6 +572,25 @@ class R4Explorer(Case):
         finally:
             os.unlink(ev / "c.json")
 
+    def test_the_explorer_makes_no_link(self):  # found in audit
+        """A link made earlier in the same call is not there when the guard resolves the later paths: the redirect
+        to `evidence/b.txt` writes ~/.bashrc, the `rm` removes the marker."""
+        for cmd in (
+            "ln -s ~/.bashrc qa-out/r/evidence/b.txt; echo x >> qa-out/r/evidence/b.txt",
+            "ln -s ../../.active qa-out/r/evidence/m.json && echo '{}' > qa-out/r/evidence/m.json",
+            "ln -s qa-out q; rm q/.active",
+            "ln qa-out/.active qa-out/r/evidence/m.json",
+            "link qa-out/.active qa-out/r/evidence/m.json",
+            "cp -s ~/.bashrc qa-out/r/evidence/b.txt",
+            "cp -al qa-out qa-out/r/scratch/q",
+            "cp --symbolic-link ~/.bashrc qa-out/r/evidence/b.txt",
+            "/usr/bin/ln -sf ~/.bashrc qa-out/r/evidence/b.txt",
+        ):
+            self.assertIn("link", bash(cmd, RUN, True) or "", cmd)
+        self.assertIsNone(bash("ln -s ~/.bashrc /tmp/b", RUN))  # the main session's own
+        self.assertIsNone(bash("ln -s /tmp/a /tmp/b", RUN, True))  # nowhere near a run folder
+        self.assertIsNone(bash("cp -r qa-out/r/evidence qa-out/r/scratch/e", RUN, True))
+
 
 class R7Mapper(Case):
     def test_mapper_reads_source_and_writes_only_its_map(self):

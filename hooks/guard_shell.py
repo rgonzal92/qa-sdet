@@ -331,12 +331,17 @@ def command_word(words):
             if w == "command" and re.fullmatch(r"-p*[vV]p*", tok):
                 lookup = True
             if w == "env":
-                if tok in ("-C", "--chdir") and i + 1 < len(words):
-                    env_dir = words[i + 1]
-                elif tok.startswith("--chdir="):
-                    env_dir = tok.split("=", 1)[1]
-                elif tok.startswith("-C") and len(tok) > 2:
-                    env_dir = tok[2:]
+                d = (
+                    words[i + 1]
+                    if tok in ("-C", "--chdir") and i + 1 < len(words)
+                    else tok.split("=", 1)[1]
+                    if tok.startswith("--chdir=")
+                    else tok[2:]
+                    if tok.startswith("-C") and len(tok) > 2
+                    else None
+                )
+                if d is not None:  # `env -C a env -C b`: the second runs in a/b
+                    env_dir = d if not env_dir or d.startswith(("/", "~")) else os.path.join(env_dir, d)
             i += 2 if tok in WRAPPERS[w] else 1
         elif duration and re.fullmatch(r"[\d.]+[smhd]?", tok):
             i, duration = i + 1, False

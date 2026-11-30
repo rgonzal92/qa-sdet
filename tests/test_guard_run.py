@@ -128,6 +128,53 @@ class R5DataFolder(Case):
         self.table(["playwright-cli -s=qa snapshot 2>& 1", "playwright-cli -s=qa snapshot >& 2"], False, cwd=RUN)
         self.assertEqual(decision("playwright-cli -s=qa snapshot 2>& 1", agent_type=EX), "allow")
 
+    def test_the_shells_own_folder_words_name_where_it_runs(self):  # found in audit
+        """$PWD, ~+ and /proc/self/cwd are the folder the shell is in after its cd, $OLDPWD and ~- the one before:
+        the hook's own process has other values for them (Claude Code's folder)."""
+        share = self.share
+        self.table(
+            [
+                f'cd {share} && rm -rf "$PWD/qa-sdet"',
+                f"cd {D} && rm -f $PWD/app.db",
+                f"cd {D} && rm -f ${{PWD}}/app.db",
+                f"cd {share}; rm -rf ~+/qa-sdet",
+                f"cd {share} && rm -rf /proc/self/cwd/qa-sdet",
+                f"cd {D} && rm -f /proc/thread-self/cwd/app.db",
+                f"cd {share}; cd /tmp; cd $OLDPWD; rm -rf qa-sdet",
+                f'cd {share}; cd /tmp; cd "${{OLDPWD}}" && rm -rf qa-sdet',
+                f"cd /tmp; cd {D}; cd /tmp; cd ~-; rm app.db",
+            ],
+            True,
+        )
+        self.table(['cd /tmp && rm -rf "$PWD/build"', "rm -f /proc/self/cwd/x.tmp", "cd /tmp; cd ~-; ls"], False)
+        for cmd in ("cd qa-out && rm -f $PWD/.active", "cd qa-out && rm -f /proc/self/cwd/.active"):
+            self.assertIn("coordinator", bash(cmd, RUN, True) or "", cmd)
+
+    def test_where_a_popd_an_or_cd_or_a_second_env_chdir_leaves_the_shell(self):  # found in audit
+        """popd returns to the folder before its pushd, a cd after `||` runs only when the one before it failed, and
+        `env -C a env -C b` runs in a/b: the guard read the call's start, the second cd, and b alone."""
+        share = self.share
+        self.table(
+            [
+                f"cd {share}; pushd /tmp; popd; rm -rf qa-sdet",
+                f"pushd {D}; pushd /tmp; popd; rm app.db",
+                f"cd {share} || cd /tmp; rm -rf qa-sdet",
+                f"env -C {HOME}/.local env -C share rm -rf qa-sdet",
+                f"env -C {HOME}/.local env --chdir share rm -rf qa-sdet",
+            ],
+            True,
+        )
+        self.table(["pushd /tmp; popd; rm -f x.tmp", "cd /tmp || exit 1; rm -rf build", "env -C /tmp rm -f x"], False)
+        self.assertIn("coordinator", bash("cd qa-out; pushd r; popd; rm .active", RUN, True) or "")
+
+    def test_a_cd_that_cdpath_sends_elsewhere(self):  # found in audit
+        """With CDPATH set, `cd qa-sdet` goes to the first CDPATH folder holding qa-sdet, not ./qa-sdet."""
+        share = self.share
+        self.table([f"CDPATH={share} cd qa-sdet && rm app.db", f"export CDPATH=:{share}; cd qa-sdet; rm app.db"], True)
+        with mock.patch.dict(os.environ, CDPATH=str(share)):
+            self.table(["cd qa-sdet && rm app.db"], True)
+        self.table([f"CDPATH={share} cd ./build && rm -f x.o", "cd qa-sdet && rm app.db"], False)
+
     def test_a_video_path_after_a_flag_is_still_the_video(self):
         """playwright-cli 0.1.24 reads `--cursor` as a flag (its booleanOptions): the word after it is video-start's
         filename, the file it writes."""
