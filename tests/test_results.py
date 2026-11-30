@@ -242,6 +242,16 @@ class Verdict(unittest.TestCase):
             [results.verdict(k, cases, [bug], results.Testing(known=keys))[0] for k in keys], ["PASS", "PASS", "FAIL"]
         )
 
+    def test_a_bug_tagged_with_two_plan_tickets_is_each_ones_own(self):
+        """`ticket` written as two keys ("S-1, S-2") names both: read as no tag, a HIGH bug was only a note on each."""
+        case = lambda cid, t: {"id": cid, "ticket": t, "route": "/form", "status": "PASS", "notes": "", "actual": ""}
+        cases = [case("TC-1", "S-1"), case("TC-3", "S-2"), case("TC-5", "S-3")]
+        keys = ["S-1", "S-2", "S-3"]
+        for tag in ("S-1, S-2", "s-1 S-2", "S-1/S-2", ["S-1", "S-2"]):
+            bug = {"id": "BUG-1", "ticket": tag, "route": "/form", "severity": "HIGH", "classification": "CONFIRMED"}
+            got = [results.verdict(k, cases, [bug], results.Testing(known=keys))[0] for k in keys]
+            self.assertEqual(got, ["FAIL", "FAIL", "PASS"], tag)
+
     def test_a_run_that_ended_blocked_blocks_its_tickets(self):  # its PASS results can't be trusted
         cases = [self.case("TC-1", "PASS")]
         blocked = {

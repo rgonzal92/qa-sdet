@@ -272,6 +272,13 @@ def bug_refs(b):
     return {x for x in (str(b.get("id") or ""), h) if x}
 
 
+def bug_tags(b):
+    """The ticket keys a bug's `ticket` names, upper-cased: one key, or several ("S-1, S-2", a list)."""
+    t = b.get("ticket")
+    words = t if isinstance(t, (list, tuple)) else re.split(r"[\s,;/|&+]+", str(t or ""))
+    return {str(w).strip().upper() for w in words if str(w).strip()}
+
+
 def ticket_bugs(key, cases, bugs, known=()):
     """Bugs that belong to one ticket: tagged with it, referenced by one of its cases, or untagged on one of its routes
     (unless a case of another ticket names it: then it is that ticket's bug, not every ticket's on a shared page)."""
@@ -282,15 +289,15 @@ def ticket_bugs(key, cases, bugs, known=()):
     tickets = {str(c.get("ticket")).strip().upper() for c in cases if c.get("ticket")} | {
         str(k).strip().upper() for k in known
     }
-    tag = lambda b: str(b.get("ticket") or "").strip().upper()  # 's-1 ' is S-1; 'none' or an unknown key is no tag
+    # 's-1 ' is S-1, 'S-1, S-2' is both; 'none' or an unknown key is no tag
     # untagged: on one of the ticket's routes, or found by the run of one (a record page opened from its list page)
     return [
         b
         for b in bugs
-        if tag(b) == str(key).strip().upper()
+        if str(key).strip().upper() in bug_tags(b)
         or (bug_refs(b) & refs)
         or (
-            tag(b) not in tickets
+            not (bug_tags(b) & tickets)
             and {b.get("route"), b.get("target"), *b.get("seen_on", ())} & routes
             and not (bug_refs(b) & named)
         )
@@ -301,11 +308,7 @@ def own_bugs(key, cases, its_bugs):
     """Those of a ticket's bugs (ticket_bugs) that are its own defects: tagged with it or named by one of its cases.
     The others were found on its page: a team fails a ticket for its own defects only (stated by one)."""
     refs = set().union(*(case_bugs(c) for c in cases if c.get("ticket") == key))
-    return [
-        b
-        for b in its_bugs
-        if str(b.get("ticket") or "").strip().upper() == str(key).strip().upper() or bug_refs(b) & refs
-    ]
+    return [b for b in its_bugs if str(key).strip().upper() in bug_tags(b) or bug_refs(b) & refs]
 
 
 def bug_owners(bugs, cases, tickets):
