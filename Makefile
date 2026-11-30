@@ -16,7 +16,7 @@ ACTIONLINT_SHA256 := 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b34
 # make mutation: a bounded trial on the redactor, the host rules and the verdict (a few minutes)
 MUTANTS ?= qa_sdet.scrub.* qa_sdet.core.x_url_allowed__* qa_sdet.core.x_allowed_hosts__* qa_sdet.results.x_verdict__*
 
-.PHONY: setup hooks format lint typecheck test test-runtime test-browser coverage security validate architecture mutation check
+.PHONY: setup hooks format lint typecheck test test-runtime test-browser coverage security validate architecture mutation bump check
 
 check: lint typecheck test test-runtime validate security ## the routine local gate (CI runs the same pieces)
 
@@ -49,7 +49,7 @@ lint: ## ruff lint and format check, workflow lint
 	$(BIN)/actionlint
 
 typecheck: ## mypy against the Python 3.9 runtime floor
-	$(RUN) mypy lib/qa_sdet hooks bin/qa-mem
+	$(RUN) mypy lib/qa_sdet hooks bin/qa-mem tools
 
 test: ## the unittest suite in .venv (property tests included)
 	$(RUN) python -m unittest discover -s tests
@@ -81,6 +81,9 @@ validate: ## Claude Code's plugin validator (when claude is on PATH) and the doc
 
 architecture: ## import boundaries (the guard imports nothing from lib) and lib's copy of the guard's rules
 	$(RUN) python -m unittest discover -s tests -p test_guard.py -k ImportBoundaries -k LibMirrorsGuard
+
+bump: ## before a push: the version bump the commits since the last v* tag call for, committed and tagged
+	UV=$(UV) $(RUN) python tools/bump_version.py
 
 mutation: ## bounded mutation trial; mutmut only knows ./, src/, source/, so it runs in a temp copy with lib/ as src/
 	$(UV) sync --locked --group mutation
