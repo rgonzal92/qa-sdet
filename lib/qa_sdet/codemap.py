@@ -36,6 +36,22 @@ def set_file_hashes(con, area, repo, hashes):
     core.set_meta(con, f"codemap_hashes:{area}:{repo}", json.dumps(dict(sorted(hashes.items()))))
 
 
+def _waiting(con, area, repo):
+    """[file] a scan listed for one area of one repo whose map has not landed yet."""
+    try:
+        w = json.loads(core.meta(con, f"codemap_waiting:{area}:{repo}") or "[]")
+        return [str(x) for x in w] if isinstance(w, list) else []
+    except ValueError:
+        return []
+
+
+def set_waiting(con, area, repo, files):
+    if files:
+        core.set_meta(con, f"codemap_waiting:{area}:{repo}", json.dumps(sorted(files)))
+    else:
+        con.execute("DELETE FROM meta WHERE key=?", (f"codemap_waiting:{area}:{repo}",))
+
+
 def drop_code_only_pages(con):
     """Pages that exist only because of the code map, once their rows are gone (a route removed from the code)."""
     con.execute(
@@ -199,7 +215,10 @@ def apply_codemap(con, cm, scan, ts=None):
             given = g if isinstance(g := r.get("hashes"), dict) else {}
             hashes.update({rel: str(given.get(rel) or "") for rel in files})
             set_file_hashes(con, area, path, hashes)
-            if core.COMMIT_RE.fullmatch(str(r.get("commit") or "")):
+            # a chunked area is at the scan's commit once every chunk landed, not when the first one does
+            waiting = set(_waiting(con, area, path)) - files
+            set_waiting(con, area, path, waiting)
+            if core.COMMIT_RE.fullmatch(str(r.get("commit") or "")) and not waiting:
                 core.set_meta(con, f"codemap_commit:{area}:{path}", r["commit"])
         drop_code_only_pages(con)
     return dropped
@@ -659,7 +678,8 @@ def codemap_forget(con, repo):
             n += con.execute("DELETE FROM codemap WHERE repo=?", (key,)).rowcount
             for a in CODEMAP_AREAS:
                 con.execute(
-                    "DELETE FROM meta WHERE key IN (?,?)", (f"codemap_commit:{a}:{key}", f"codemap_hashes:{a}:{key}")
+                    "DELETE FROM meta WHERE key IN (?,?,?)",
+                    (f"codemap_commit:{a}:{key}", f"codemap_hashes:{a}:{key}", f"codemap_waiting:{a}:{key}"),
                 )
         drop_code_only_pages(con)
     return n

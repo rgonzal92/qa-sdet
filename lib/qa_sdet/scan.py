@@ -213,6 +213,12 @@ def _rel_files(root):
         return
     for dirpath, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs if d not in SCAN_SKIP_DIRS and not d.startswith(".")]
+        for d in [d for d in dirs if os.path.exists(os.path.join(dirpath, d, ".git"))]:
+            dirs.remove(d)  # a repo inside a plain folder: its files as git lists them (its ignores hold)
+            sub = os.path.join(dirpath, d)
+            prefix = os.path.relpath(sub, root).replace(os.sep, "/")
+            if not os.path.islink(sub) and prefix.isprintable() and prefix.encode("utf-8", "ignore").decode() == prefix:
+                yield from (f"{prefix}/{rel}" for rel in _rel_files(sub))
         for name in files:
             rel = os.path.relpath(os.path.join(dirpath, name), root).replace(os.sep, "/")
             if rel.isprintable() and rel.encode("utf-8", "ignore").decode() == rel:
@@ -606,12 +612,14 @@ def _area_entries(con, repos, full, routes_moved, summary):
             if entry["files"]:  # listed, not yet mapped: no stored hash, so a map that never lands lists them again
                 with con:
                     codemap.set_file_hashes(con, a, repo, {k: v for k, v in stored.items() if k not in entry["files"]})
+                    codemap.set_waiting(con, a, repo, entry["files"])
             else:  # nothing for a mapper: settle it now so cards don't say "behind" forever
                 with con:
                     if entry["full"]:
                         con.execute("DELETE FROM codemap WHERE repo=? AND area=?", (repo, a))
                     for rel in entry["deleted"]:
                         con.execute("DELETE FROM codemap WHERE repo=? AND area=? AND src=?", (repo, a, rel))
+                    codemap.set_waiting(con, a, repo, ())
                     if head:
                         core.set_meta(con, f"codemap_commit:{a}:{repo}", head)
                     codemap.set_file_hashes(

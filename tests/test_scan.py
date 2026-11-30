@@ -636,6 +636,19 @@ class Scan(CodeMapCase):
         )
         self.assertEqual(self.scan(outer / "gen" / "app", stamp="s2")["areas"]["frontend"]["files"], 1)
 
+    def test_a_repo_inside_a_plain_folder_keeps_its_ignores(self):
+        web = git_repo(
+            self.dir / "work" / "web",
+            {".gitignore": "src/gen/\n", "src/A.jsx": "export const A = () => <b/>;\n"},
+        )
+        (web / "src/gen").mkdir()
+        (web / "src/gen/Gen.jsx").write_text("export const G = () => <i/>;\n")  # ignored: generated code
+        (web.parent / "notes").mkdir()
+        (web.parent / "notes/C.jsx").write_text("export const C = () => <u/>;\n")  # the plain folder's own file
+        self.scan(web.parent)
+        files = json.loads((self.out / "scan-frontend.json").read_text())["repos"][0]["files"]
+        self.assertEqual(files, ["notes/C.jsx", "web/src/A.jsx"])
+
     def test_uninitialised_submodule_is_skipped(self):
         sub = git_repo(self.dir / "web", {"src/A.jsx": "export const A = () => <b/>;\n"})
         top = git_repo(self.dir / "top", {"src/B.jsx": "export const B = () => <i/>;\n"})
@@ -941,6 +954,26 @@ class Remap(CodeMapCase):
         listed = json.loads(Path(s2["areas"]["frontend"]["mappers"][0]["scan_file"]).read_text())["repos"][0]["files"]
         self.assertTrue({"src/C2.jsx", "src/C3.jsx"} <= set(listed))  # never hashed: the missing chunk comes back
         self.assertFalse({"src/C0.jsx", "src/C1.jsx"} & set(listed))
+
+    def test_a_chunk_that_never_lands_keeps_the_map_behind(self):  # the first chunk in moved the commit to HEAD
+        repo = git_repo(self.dir / "ui", {f"src/C{i}.jsx": f"<b data-testid='c{i}'/>" for i in range(4)})
+        row = lambda f: [{"page": "/c", "kind": "locator", "label": f, "value": "#" + f, "file": f + ":1"}]
+        s = scan_mod.codemap_scan(self.con, [str(repo)], self.out, False, "s1", chunk_files=10, chunk_tokens=10**9)
+        self.map_chunks(s, row)
+        self.ingest_all()
+        first = core.meta(self.con, f"codemap_commit:frontend:{repo.resolve()}")
+        for i in range(4):
+            (repo / f"src/C{i}.jsx").write_text(f"<b data-testid='c{i}x'/>")
+        git(repo, "commit", "-qam", "edit all")
+        s = scan_mod.codemap_scan(self.con, [str(repo)], self.out, False, "s2", chunk_files=2, chunk_tokens=10**9)
+        mappers = self.map_chunks(s, row)
+        Path(mappers[1]["out"]).unlink()  # the second mapper never wrote its map
+        self.ingest_all()
+        self.assertEqual(core.meta(self.con, f"codemap_commit:frontend:{repo.resolve()}"), first)
+        self.assertIn("1 commits behind", codemap.codemap_block(self.con, "/c", set())[0])
+        mappers = self.map_chunks(s, row)  # it lands: now the map is at HEAD
+        self.ingest_all()
+        self.assertNotIn("behind", codemap.codemap_block(self.con, "/c", set())[0])
 
     def test_a_remap_chunk_that_never_lands_is_listed_again_on_the_next_scan(self):
         files = {f"src/C{i}.jsx": f"<b data-testid='c{i}'/>" for i in range(3)}
