@@ -1,6 +1,7 @@
 """The guard's records: masked denials and errors in the plugin log, and an explorer's request line in the call
 trace."""
 
+import fcntl
 import functools
 import hashlib
 import json
@@ -76,33 +77,43 @@ def log_event(data, event_type, fields):
             **fields,
         }
         line = json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n"
-        log = folder / PLUGIN_LOG_NAME
-        fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-        size = 0
-        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:
-            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                return
-            f.write(line)
-            f.flush()
-            size = os.fstat(f.fileno()).st_size
-        if size > 150_000:
-            rfd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(rfd, "rb") as rf:
-                if not stat.S_ISREG(os.fstat(rf.fileno()).st_mode):
-                    return
-                lines = rf.read(8 << 20).decode("utf-8", "replace").splitlines(keepends=True)
-            if len(lines) > DENIAL_LOG_LINES:
-                tfd, tmp = tempfile.mkstemp(dir=folder, prefix=".plugin-log.", suffix=".tmp")
-                try:
-                    with os.fdopen(tfd, "w", encoding="utf-8", errors="replace") as tf:
-                        tf.writelines(lines[-DENIAL_LOG_LINES:])
-                    os.chmod(tmp, 0o600)
-                    os.replace(tmp, log)
-                except BaseException:
-                    Path(tmp).unlink(missing_ok=True)
-                    raise
+        dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:  # the flock lib's writer takes too (plugin_log._locked): a trim must not drop another hook's line
+            fcntl.flock(dfd, fcntl.LOCK_EX)
+            _append_line(folder, line)
+        finally:
+            os.close(dfd)
     except Exception:  # noqa: BLE001, S110 - logging is best effort
         pass
+
+
+def _append_line(folder, line):
+    log = folder / PLUGIN_LOG_NAME
+    fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    size = 0
+    with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            return
+        f.write(line)
+        f.flush()
+        size = os.fstat(f.fileno()).st_size
+    if size > 150_000:
+        rfd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(rfd, "rb") as rf:
+            if not stat.S_ISREG(os.fstat(rf.fileno()).st_mode):
+                return
+            # "\n" alone ends an event: splitlines() also cuts at U+2028, U+2029 and U+0085, which JSON keeps raw
+            lines = [x + "\n" for x in rf.read(8 << 20).decode("utf-8", "replace").split("\n") if x]
+        if len(lines) > DENIAL_LOG_LINES:
+            tfd, tmp = tempfile.mkstemp(dir=folder, prefix=".plugin-log.", suffix=".tmp")
+            try:
+                with os.fdopen(tfd, "w", encoding="utf-8", errors="replace") as tf:
+                    tf.writelines(lines[-DENIAL_LOG_LINES:])
+                os.chmod(tmp, 0o600)
+                os.replace(tmp, log)
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
 
 
 def log_denial(data, reason, layer="guard"):

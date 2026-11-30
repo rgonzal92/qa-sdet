@@ -79,6 +79,59 @@ class PluginLogCore(Base):
         last = json.loads(lines[-1])
         self.assertEqual((last["type"], last["detail"]), ("nudge", "click e5"))
 
+    def test_an_event_holding_a_unicode_line_separator_stays_one_event(self):
+        # JSON keeps U+2028, U+2029 and U+0085 raw (ensure_ascii=False): only "\n" ends a JSONL line
+        pl = self._mod()
+        qa_out = self.proj / "qa-out"
+        qa_out.mkdir()
+        for ch in ("\u2028", "\u2029", "\x85"):
+            pl.append_event(qa_out, "tool_fail", {"agent": "qa-explorer", "error": f"button{ch}Save failed"})
+        items, bad = pl.read_events(qa_out)
+        self.assertEqual((len(items), bad), (3, 0))
+        self.assertIn("Save failed", pl.show_log(self.proj))
+        self.assertEqual(digest.export_digest(self.proj, preview=True)["events"], 3)
+
+    def test_a_trim_cuts_the_log_at_event_boundaries_only(self):
+        pl = self._mod()
+        qa_out = self.proj / "qa-out"
+        qa_out.mkdir()
+        log = qa_out / pl.LOG_NAME
+        seed = [json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "nudge", "detail": "x\u2028" * 60, "n": i},
+                           ensure_ascii=False) for i in range(pl.MAX_EVENTS + 5)]  # fmt: skip
+        log.write_text("\n".join(seed) + "\n", encoding="utf-8")
+        pl.append_event(qa_out, "nudge", {"detail": "newest"})
+        items, bad = pl.read_events(qa_out)
+        self.assertEqual((len(items), bad), (pl.MAX_EVENTS, 0))
+        self.assertEqual((items[0][1]["n"], items[-1][1]["detail"]), (6, "newest"))
+
+    def test_an_event_appended_during_a_trim_is_kept(self):  # parallel hooks: the trim's rewrite dropped it
+        import subprocess
+        import tempfile
+        import time
+        from unittest import mock
+
+        pl = self._mod()
+        qa_out = self.proj / "qa-out"
+        qa_out.mkdir()
+        seed = [json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "nudge", "detail": "x" * 120, "n": i})
+                for i in range(pl.MAX_EVENTS)]  # fmt: skip
+        (qa_out / pl.LOG_NAME).write_text("\n".join(seed) + "\n")
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); from qa_sdet import plugin_log as pl; "
+                "pl.append_event(sys.argv[2], 'nudge', {'detail': 'other hook'})")  # fmt: skip
+        real, other = tempfile.mkstemp, []
+
+        def mkstemp(*a, **k):  # between the trim's read and its replace, another hook appends
+            if not other:
+                other.append(subprocess.Popen([sys.executable, "-c", code, str(ROOT / "lib"), str(qa_out)]))
+                time.sleep(0.5)
+            return real(*a, **k)
+
+        with mock.patch.object(pl.tempfile, "mkstemp", mkstemp):
+            pl.append_event(qa_out, "nudge", {"detail": "this hook"})
+        other[0].wait(10)
+        details = [d.get("detail") for _, d in pl.read_events(qa_out)[0]]
+        self.assertEqual(details[-2:], ["this hook", "other hook"])
+
     def test_disabled_via_config_writes_nothing_and_refuses_manual_note(self):
         pl = self._mod()
         self.config(pluginLog=False)

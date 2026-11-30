@@ -7,6 +7,7 @@ bounces, CLI errors, notices, and 1-line run summaries). Users add manual notes 
 
 from __future__ import annotations
 
+import fcntl
 import functools
 import hashlib
 import json
@@ -122,7 +123,8 @@ def _trim_log(log_path, cap=MAX_EVENTS):
         with os.fdopen(fd, "rb") as fh:
             if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                 return
-            lines = fh.read(READ_CAP).decode("utf-8", "replace").splitlines(keepends=True)
+            # "\n" alone ends an event: splitlines() also cuts at U+2028, U+2029 and U+0085, which JSON keeps raw
+            lines = [x + "\n" for x in fh.read(READ_CAP).decode("utf-8", "replace").split("\n") if x]
         if len(lines) <= cap:
             return
         keep = lines[-cap:]
@@ -164,22 +166,38 @@ def append_event(
         if isinstance(fields, dict):
             rec.update(_scrub_fields(fields))
         line = json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n"
-        log = folder / LOG_NAME
-        # not a vulnerability (S2083): the project's own qa-out (CLAUDE_PROJECT_DIR or the cwd), not agent data
-        fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)  # NOSONAR
-        size = 0
-        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
-            st = os.fstat(fh.fileno())
-            if not stat.S_ISREG(st.st_mode):
-                return False
-            fh.write(line)
-            fh.flush()
-            size = os.fstat(fh.fileno()).st_size
-        if size > TRIM_BYTES:
-            _trim_log(log)
-        return True
+        with _locked(folder):
+            return _append_line(folder / LOG_NAME, line)
     except Exception:  # noqa: BLE001 - logging must never break hooks or CLI
         return False
+
+
+class _locked:
+    """An exclusive flock on qa-out itself, which every writer of the log takes (hooks/guard_log.py too): a trim reads
+    the log and replaces it, so an event another hook appends in between would be lost."""
+
+    def __init__(self, folder):
+        self.fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+
+    def __enter__(self):
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+
+    def __exit__(self, *exc):
+        os.close(self.fd)  # closing the last descriptor releases the lock
+
+
+def _append_line(log, line):
+    # not a vulnerability (S2083): the project's own qa-out (CLAUDE_PROJECT_DIR or the cwd), not agent data
+    fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)  # NOSONAR
+    with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            return False
+        fh.write(line)
+        fh.flush()
+        size = os.fstat(fh.fileno()).st_size
+    if size > TRIM_BYTES:
+        _trim_log(log)
+    return True
 
 
 def resolve_project(project: str | None = None, cwd: str | None = None) -> Path:
@@ -295,7 +313,7 @@ def read_events(qa_out):
     except OSError:
         return [], 0
     items, bad = [], 0
-    for line in raw.splitlines():
+    for line in raw.split("\n"):  # never splitlines(): an event's text may hold U+2028, U+2029 or U+0085
         if not line.strip():
             continue
         try:
@@ -361,9 +379,12 @@ def clear_log(project: Path) -> str:
     """Remove plugin-log.jsonl and .plugin-log.cursor (exported digests stay)."""
     qa_out = Path(project).resolve() / "qa-out"
     removed = []
-    for name in (LOG_NAME, CURSOR_NAME):
-        p = qa_out / name
-        if p.exists() or p.is_symlink():
-            p.unlink(missing_ok=True)
-            removed.append(name)
+    if not qa_out.is_dir():
+        return "nothing to clear"
+    with _locked(qa_out):  # a trim in flight would put the cleared log back
+        for name in (LOG_NAME, CURSOR_NAME):
+            p = qa_out / name
+            if p.exists() or p.is_symlink():
+                p.unlink(missing_ok=True)
+                removed.append(name)
     return f"cleared {', '.join(removed)}" if removed else "nothing to clear"

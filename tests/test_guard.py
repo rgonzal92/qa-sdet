@@ -213,6 +213,21 @@ class LibMirrorsGuard(Case):
             with self.subTest(config=body), mock.patch.object(gp, "CONFIG", cfg):
                 self.assertEqual(gl._plugin_log_enabled(), pl.enabled(cfg))
 
+    def test_the_guards_trim_cuts_lib_events_at_newlines_only(self):  # lib keeps U+2028 raw in an event's text
+        from qa_sdet import plugin_log as pl
+
+        proj = TMP / "trim-sep"
+        (proj / "qa-out").mkdir(parents=True, exist_ok=True)
+        log = proj / "qa-out" / gl.PLUGIN_LOG_NAME
+        seed = [json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "tool_fail", "error": "x\u2028" * 60, "n": i},
+                           ensure_ascii=False) for i in range(gl.DENIAL_LOG_LINES + 5)]  # fmt: skip
+        log.write_text("\n".join(seed) + "\n", encoding="utf-8")
+        with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(proj)}):
+            gl.log_event({}, "denial", {"reason": "newest"})
+        items, bad = pl.read_events(proj / "qa-out")
+        self.assertEqual((len(items), bad), (gl.DENIAL_LOG_LINES, 0))
+        self.assertEqual((items[0][1]["n"], items[-1][1]["reason"]), (6, "newest"))
+
     def test_lib_reads_hosts_and_urls_by_the_guards_rules(self):  # session-check took user@host and a backslash host
         from qa_sdet import core
 
