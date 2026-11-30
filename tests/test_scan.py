@@ -341,6 +341,28 @@ class Scan(CodeMapCase):
         self.assertGreater(s["tokens"], 0)
         self.assertTrue(s["areas"]["tests"]["needs_mapper"])
 
+    def test_a_scan_drops_the_mock_and_dev_routes_mapped_before_and_says_which(self):
+        """Rows a mapper stored on a mock or dev route before (an older plugin, or a segment added to the config since)
+        go at the next scan, with the pages only they made; the summary lists the routes. `devRoutes.keep` keeps one."""
+        mapped = ["/dev/x", "/ui/MOCK", "/sandbox/a", "/demos", "/developer", "/testing-results", "/internal/y"]
+        for route in mapped:
+            self.con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                (route, "route", route, "x", "src/routes.js:1", "/gone/ui", "frontend", "t", "src/routes.js"),
+            )
+            self.con.execute("INSERT INTO pages(route, name) VALUES(?,?)", (route, route))
+        self.con.execute("UPDATE pages SET build='1.0' WHERE route='/sandbox/a'")  # a run visited it: the page stays
+        self.con.commit()
+        self.config(devRoutes={"segments": ["internal"], "keep": ["/ui/mock"]})
+        s = self.scan(FIX / "frontend")
+        self.assertEqual(s["dev_routes_dropped"], ["/dev/x", "/internal/y", "/sandbox/a"])
+        rows = sorted(r[0] for r in self.con.execute("SELECT page FROM codemap WHERE repo='/gone/ui'"))
+        self.assertEqual(rows, ["/demos", "/developer", "/testing-results", "/ui/MOCK"])
+        pages = {r[0] for r in self.con.execute("SELECT route FROM pages")}
+        self.assertTrue({"/demos", "/sandbox/a"} <= pages, pages)
+        self.assertFalse({"/dev/x", "/internal/y"} & pages, pages)
+        self.assertEqual(self.scan(FIX / "frontend", stamp="s2")["dev_routes_dropped"], [])
+
     def test_a_worktree_of_a_mapped_repo_maps_only_the_files_that_differ(self):
         """Found live: a git worktree at the deployed tag, 12 files away from the mapped checkout, was scanned as new:
         915 files, about 1.1M tokens and 28 mappers, because what was mapped is kept per folder. A folder never mapped

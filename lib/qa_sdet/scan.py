@@ -677,7 +677,8 @@ def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_
     rows that are gone or no longer this area's are listed as deleted. When a router (a file defining several routes)
     changed or a route file is gone, frontend and tests are mapped in full (rows elsewhere sit on routes that may have
     moved). A page renamed inside its own one-route file isn't noticed: its old rows stay until `--full`. Areas with
-    nothing to read are settled here. Returns a summary dict for the skill."""
+    nothing to read are settled here. Rows on mock and dev routes (codemap.dev_route) go; `dev_routes_dropped` lists
+    those routes. Returns a summary dict for the skill."""
     stamp = stamp or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -691,6 +692,7 @@ def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_
     areas = _area_entries(con, repos, full, routes_moved, summary)
     _apply_shell_menu(con, repos)
     with con:
+        summary["dev_routes_dropped"] = codemap.drop_dev_routes(con, core.config())
         codemap.drop_code_only_pages(con)
     _write_scans(areas, chunk_files, chunk_tokens, stamp, out_dir, summary)
     return summary

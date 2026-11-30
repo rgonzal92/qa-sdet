@@ -61,6 +61,32 @@ def drop_code_only_pages(con):
     )
 
 
+DEV_SEGMENTS = frozenset({"mock", "mocks", "dev", "sandbox", "playground", "demo", "storybook", "test"})
+
+
+def dev_route(route, cfg):
+    """Whether a route is a mock or dev page, never a product page: one of its path segments, whole and in any case, is
+    in DEV_SEGMENTS or the config's `devRoutes.segments` (`/dev/tools` and `/#/Mock/list` are; `/demos` and
+    `/developer` are not), and `devRoutes.keep` lists neither the route nor one above it."""
+    dev = cfg.get("devRoutes") if isinstance(cfg.get("devRoutes"), dict) else {}
+    r = core.norm_route(route).lower()
+    segments = DEV_SEGMENTS | {x.lower() for x in core.strs(dev, "segments")}
+    if not segments.intersection(re.split(r"[/#!]+", r)):
+        return False
+    keep = [k for k in (core.norm_route(x).lower() for x in core.strs(dev, "keep")) if k]
+    return not any(r == k or r.startswith(k + "/") for k in keep)
+
+
+def drop_dev_routes(con, cfg):
+    """Delete every code-map row on a mock or dev route (dev_route): a mapper stored it before, or the config named its
+    segment since. Returns those routes, sorted."""
+    routes = sorted(
+        {p for (p,) in con.execute("SELECT DISTINCT page FROM codemap WHERE page!='*'") if dev_route(p, cfg)}
+    )
+    con.executemany("DELETE FROM codemap WHERE page=?", [(r,) for r in routes])
+    return routes
+
+
 def _row_src(repo, file):
     """'src/x.tsx' from 'src/x.tsx:12', './src/x.tsx' or '<repo>/src/x.tsx:12'."""
     rel = re.sub(r":\d[\d:-]*$", "", str(file or "").strip()[:500])  # capped, no backtracking
@@ -95,8 +121,9 @@ def load_scan(cm, f):
     return scan
 
 
-def _placeable_rows(rows, with_files, repos, read, area):
-    """(rows that can be stored, each with its repo, kind, label and source file; {why dropped: count})."""
+def _placeable_rows(rows, with_files, repos, read, area, cfg):
+    """(rows that can be stored, each with its repo, kind, label and source file; {why dropped: count}). cfg: the
+    config, for its `devRoutes`."""
     kept, dropped = [], {}
     for x in rows:
         raw_repo = str(x.get("repo") or "").rstrip("/")
@@ -121,6 +148,8 @@ def _placeable_rows(rows, with_files, repos, read, area):
             if kind == "route" and (area != "frontend" or page_raw in ("*", ""))
             else "page * outside backend (no card shows it)"
             if area != "backend" and page_raw in ("*", "")
+            else "mock or dev route (devRoutes)"
+            if page_raw != "*" and dev_route(page_raw, cfg)
             else None
         )
         if why:
@@ -148,7 +177,7 @@ def apply_codemap(con, cm, scan, ts=None):
             core.txt(x.get(fld), f"rows.{fld}")
     with_files = [p for p, r in repos.items() if r.get("files")]
     read = {path: set(r.get("files") or []) for path, r in repos.items()}
-    kept, dropped = _placeable_rows(rows, with_files, repos, read, area)
+    kept, dropped = _placeable_rows(rows, with_files, repos, read, area, core.config())
     path_drops = dropped.get("unknown repo", 0) + dropped.get("file not in the scan", 0)
     if path_drops:  # rows that can't be placed would be lost for good (their files count as read): have them fixed
         bad = sorted({str(x.get("file")) for x in rows if not any(x is k[0] for k in kept)})[:5]

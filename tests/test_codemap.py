@@ -304,6 +304,28 @@ class Apply(CodeMapCase):
         self.assertEqual(self.con.execute("SELECT count(*) FROM codemap WHERE page='/big'").fetchone()[0], 200)
         self.assertEqual(self.scan(repo, stamp="s2")["areas"]["frontend"]["files"], 0)
 
+    def test_mock_and_dev_routes_are_dropped_by_whole_path_segment(self):
+        """Found live: mock and dev pages (`/dev/tools`, `/mocks/grid`) were mapped and explored like product pages.
+        A route with a whole path segment, any case, in DEV_SEGMENTS (or the config's `devRoutes.segments`) is dropped
+        with every row on it, unless `devRoutes.keep` lists the route or one above it; `/demos` and `/developer` are
+        product pages."""
+        self.config(devRoutes={"segments": ["Internal"], "keep": ["/demo"]})
+        repo = git_repo(self.dir / "ui", {"src/routes.js": "export const routes = [{ path: '/zones' }]"})
+        self.scan(repo)
+        pages = ["/dev/tools", "/mocks/grid", "/app/Sandbox", "/storybook", "/test", "/internal/x"]
+        pages += ["/demos", "/developer", "/testing-results", "/demo", "/demo/x", "/zones"]
+        self.write_map(
+            "frontend",
+            [{"page": p, "kind": "route", "label": p, "value": "x", "file": "src/routes.js:1"} for p in pages]
+            + [{"page": "/dev/tools", "kind": "locator", "label": "Run", "value": "#run", "file": "src/routes.js:2"}],
+        )
+        self.ingest_all()
+        stored = sorted(r[0] for r in self.con.execute("SELECT DISTINCT page FROM codemap"))
+        self.assertEqual(stored, sorted(["/demos", "/developer", "/testing-results", "/demo", "/demo/x", "/zones"]))
+        self.assertIn("'mock or dev route (devRoutes)': 7", (self.out / "code-map-frontend.json.ingested").read_text())
+        self.assertTrue(codemap.dev_route("/#/Mock/list", {}))  # an SPA hash route too
+        self.assertTrue(codemap.dev_route("/demo", {}))  # kept above by the config only
+
     def test_cap_never_evicts_route_rows(self):
         repo = git_repo(
             self.dir / "ui",
