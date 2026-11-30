@@ -97,6 +97,14 @@ _LOCATOR_RE = re.compile(
 )  # a test id, a name, an id
 _ROLE_RE = re.compile(r"\s*['\"](\w+)['\"]\s*(,?)")
 _QUOTED_RE = re.compile(r"'[^'\n]{1,200}'|\"[^\"\n]{1,200}\"")
+# Playwright names the element a call hit by its markup, its text with it (`<span>…</span> intercepts pointer events`),
+# and playwright-cli's output the page's title: app text no quote marks (found in an audit)
+_MARKUP_TEXT_RE = re.compile(r"(<[A-Za-z][^<>]*>)[^<>]+(?=</)")
+_PAGE_TITLE_RE = re.compile(r"(Page Title:)[^\n]*?(?=\s+(?:- |### )|$)")
+# a run folder or a CSS selector by id or class named alone (found in an audit): its words are a route's or the app's
+_DATED_BARE_RE = re.compile(r"(?<![A-Za-z0-9_./<-])(\d{4}-\d{2}-\d{2})-([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)")
+_CSS_RE = re.compile(r"(?<![\w&#./<)\]-])([#.])([A-Za-z][\w-]*)(?![\w(-])")  # never a call: .nth(1)
+_MCP_RE = re.compile(r"\bmcp__([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*?)__(?=[A-Za-z0-9])")  # the server: a name of the user's
 _SLUG_FLAG_RE = re.compile(r"(?<!\S)(--slug[ =]['\"]?)([A-Za-z0-9_.-]+)")  # a slug holds its page's route words
 # What a command may show (Anonymizer.command): a keep-list, since every block-list of shapes missed the next shape
 # (found in an audit: a `type` value, a `hasText` filter, a bug's symptom, search words, a page's name).
@@ -320,7 +328,8 @@ class Anonymizer:
 
     def excerpt(self, s):
         """What a failed call printed: text(), and nothing it quotes (a record's name, a typed value)."""
-        return _QUOTED_RE.sub("'<redacted>'", self.text(s))
+        out = _PAGE_TITLE_RE.sub(r"\1 <redacted>", _MARKUP_TEXT_RE.sub(r"\1<redacted>", self.text(s)))
+        return _QUOTED_RE.sub("'<redacted>'", out)
 
     def route(self, r):
         if not r:
@@ -350,7 +359,17 @@ class Anonymizer:
         out = _PATH_RE.sub(lambda m: m.group(1) + self._path(m.group(2), m.group(1)), out)
         for named in (_BARE_RUN_RE, _RUN_ID_RE):
             out = named.sub(lambda m: f"{m.group(1)}-{self._word(m.group(2))}{m.group(3)}", out)
-        return _ATTR_RE.sub(r"[\1<redacted>]", _SRC_FILE_RE.sub(self._file, out))
+        out = _DATED_BARE_RE.sub(lambda m: f"{m.group(1)}-{self._word(m.group(2))}", out)
+        out = _MCP_RE.sub(lambda m: f"mcp__{self._word(m.group(1))}__", out)
+        out = _ATTR_RE.sub(r"[\1<redacted>]", _SRC_FILE_RE.sub(self._file, out))
+        return _CSS_RE.sub(
+            lambda m: m.group(0) if m.group(0) in _KEEP_SEGS else m.group(1) + self._word(m.group(2)), out
+        )
+
+    def blocker(self, w):
+        """What kept a call from approval: a shape of the guard's own (`a brace expansion`) as it is, a program's name
+        as a command's word (found in an audit: `acmectl` stayed whole where the same call's command aliased it)."""
+        return self.text(w) if " " in str(w) else self.command(w)
 
     def _cmd_word(self, w, vocab):
         """One unquoted word of a command: itself when it is known to be safe, else its alias."""
@@ -462,6 +481,8 @@ def _group_counts(rows, key_fn, sample_fn):
 
 def _nudge_detail(e, anon):
     """A nudge's detail; a stuck call's is its verb and first argument (posttooluse.classify): a command's words."""
+    if e.get("kind") == "slow_call":  # posttooluse.slow_word: a program, or a shape of the guard's
+        return anon.blocker(e.get("detail", ""))
     if e.get("kind") == "stuck":
         return anon.command(f"playwright-cli {e.get('detail', '')}").removeprefix("playwright-cli ")
     return anon.text(e.get("detail", ""))
@@ -600,7 +621,7 @@ def _run_health(runs, anon):
         if traced:
             tot = lambda k: sum(r.get(k) or 0 for r in traced if isinstance(r.get(k), (int, float)))
             by = lambda k: sum((Counter(r[k]) for r in traced if isinstance(r.get(k), dict)), Counter())
-            words = lambda c: ", ".join(f"`{anon.text(w)[:40]}` {n}" for w, n in c.most_common(10))
+            words = lambda c: ", ".join(f"`{anon.blocker(w)[:40]}` {n}" for w, n in c.most_common(10))
             lines.append(
                 f"- **Calls:** {tot('calls')} in {len(traced)} runs: {tot('approved')} approved "
                 f"({tot('approved_s'):.0f}s), {tot('unapproved')} unapproved ({tot('unapproved_s'):.0f}s), "

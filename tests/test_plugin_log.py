@@ -403,6 +403,69 @@ class PluginLogAnonymizerAndExport(Base):
         ):
             self.assertIn(keep, md)
 
+    def test_a_failed_browser_call_shows_no_element_text_or_page_title(self):
+        """Found in an audit: Playwright's error names the element it hit by its markup, the element's text with it
+        (`<span>North Depot</span> intercepts pointer events`), and playwright-cli's output the page's title; neither
+        is quoted, so the mask of what a failed call quotes let both through."""
+        self.config(qaBaseUrl="https://qa.corp.example", allowedHosts=["qa.corp.example"])
+        errors = (
+            "Exit code 1 ### Error TimeoutError: locator.click: Timeout 5000ms exceeded. Call log: - retrying click "
+            'action - <span class="x">North Depot closes</span> intercepts pointer events',
+            "Exit code 1 ### Error Ref e12 not found ### Page - Page URL: https://qa.corp.example/zones - Page Title: "
+            "North Depot Zones",
+            "Exit code 1 ### Error strict mode violation: resolved to 2 elements: 1) <button>North Depot</button> aka "
+            "getByRole('button', { name: 'North' })",
+        )
+        for err in errors:
+            event = {"type": "tool_fail", "agent": "qa-explorer", "cmd": "playwright-cli -s=qa click e12", "error": err}
+            md = digest.render_digest([event], digest.Anonymizer(self.proj, core.config()))
+            self.assertNotRegex(md.lower(), r"north|depot", md)
+            self.assertIn("### Error", md)
+        md = digest.render_digest(
+            [{"type": "tool_fail", "agent": "qa-explorer", "cmd": "x", "error": "Error: Element is not an <input>"}],
+            digest.Anonymizer(self.proj, core.config()),
+        )
+        self.assertIn("is not an <input>", md)
+
+    def test_free_text_masks_a_run_folder_and_a_css_selector_named_alone(self):
+        """Found in an audit: the masks of a slug and an attribute selector named outside a path left a run folder's
+        name (`2026-11-30-depot-zones`) and a selector by id or class (`#depot-save`, `.depot-row`) alone."""
+        self.config(qaBaseUrl="https://qa.corp.example", allowedHosts=["qa.corp.example"])
+        anon = digest.Anonymizer(self.proj, core.config())
+        out = anon.text("qa-mem report 2026-11-30-depot-zones failed; the card's #depot-save and .depot-row were stale")
+        self.assertNotIn("depot", out.lower(), out)
+        for keep in ("2026-11-30-w", "#w", ".w"):
+            self.assertIn(keep, out, out)
+        for same in ("see #12 and C# in plan.json, run.json, ### Error, 2026-11-30, a .5s wait", "hooks/guard.py"):
+            self.assertEqual(anon.text(same), same)
+
+    def test_a_program_or_mcp_server_the_guard_names_is_aliased(self):
+        """Found in an audit: the blocking word of a call (a program's name) and the MCP tool in a denial's reason kept
+        the names the same call's command, masked, turned into aliases."""
+        self.config(qaBaseUrl="https://qa.corp.example", allowedHosts=["qa.corp.example"])
+        events = [
+            {
+                "type": "denial",
+                "agent": "qa-explorer",
+                "reason": "the qa-explorer works through Bash (playwright-cli, qa-mem); mcp__depotcorp_wiki__search is "
+                "not one of its tools",
+                "call": 'mcp__depotcorp_wiki__search {"q": "x"}',
+            },
+            {"type": "nudge", "agent": "qa-explorer", "kind": "slow_call", "detail": "depotctl"},
+            {
+                "type": "run_summary",
+                "run": "r",
+                "status": "COMPLETED",
+                "calls": 3,
+                "unapproved": 3,
+                "blockers": {"depotctl": 1, "jq": 1, "a brace expansion": 1},
+            },
+        ]
+        md = digest.render_digest(events, digest.Anonymizer(self.proj, core.config()))
+        self.assertNotIn("depot", md.lower(), md)
+        for keep in ("`jq` 1", "`a brace expansion` 1", "mcp__w", "__search is not one of its tools"):
+            self.assertIn(keep, md)
+
     def test_export_dedup_run_health_cursor_and_non_clobbering_files(self):
         pl = self._mod()
         self.config(
