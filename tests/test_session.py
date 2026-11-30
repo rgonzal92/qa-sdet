@@ -179,6 +179,20 @@ class SessionCheck(Base):
         with mock.patch.object(subprocess, "run", side_effect=seq):
             self.assertEqual(cli("session-check")[0], 0)
 
+    def test_a_build_eval_that_fails_prints_build_unknown_as_page_start_does(self):
+        """qa-ticket picks `--all` for a known build not run before: `build=None` was such a build."""
+        self.config(**self.CFG)
+        seq = [
+            done(0),
+            done(0),
+            done(0, out='{"host":"qa.example.com","hasPassword":false}'),
+            done(1, err="boom"),
+            done(0),
+        ]
+        with mock.patch.object(subprocess, "run", side_effect=seq):
+            code, out, _ = cli("session-check", "--build")
+        self.assertEqual((code, out.strip()), (0, "ok  build=unknown"))
+
     def test_error_paths_profile_in_use_non_allowlisted_and_close_on_eval_error(self):
         self.config(**{**self.CFG, "allowedHosts": ["other.example.com"]})
         with mock.patch.object(subprocess, "run") as mrun:
@@ -251,6 +265,22 @@ class PageStart(Base):
         self.assertEqual((code, out["build"]), (0, "1.43.0"))
         code, out, _ = self.start([*signed_in, done(1, err="boom")])
         self.assertEqual((code, out["build"]), (0, "unknown"))
+
+    def test_a_build_source_that_cant_be_read_as_configured_is_not_masked_by_the_stored_build(self):
+        """An unknown type, a url off allowedHosts or an empty value read the build `qa-mem stale` stored long ago:
+        every later deploy looked like that build."""
+        self.assertEqual(cli("stale", "2.14.0")[0], 0)
+        signed_in = [done(0), done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
+        for bs in (
+            {"type": "meta", "value": "version"},
+            {"type": "url", "value": "https://api.other.example/version"},
+            {"type": "selector", "value": " "},
+            [{"type": "selector", "value": "footer .version"}, {"type": "nope", "value": "x"}],
+            [],
+        ):
+            self.config(**{**self.CFG, "buildSource": bs})
+            code, out, _ = self.start(list(signed_in))
+            self.assertEqual((code, out["build"]), (0, "unknown"), bs)
 
     def test_a_build_source_that_cant_be_read_leaves_a_notice_in_the_plugin_log(self):
         """The run goes on with build `unknown`; the notice keeps why, so a broken buildSource gets fixed."""

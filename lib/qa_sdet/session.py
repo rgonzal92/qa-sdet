@@ -301,11 +301,18 @@ def _read_build(cfg, hosts, env):
     shortcut: one build for the whole app, so a module's deploy marks every page stale; keep a build per module
     (compared per page in memory) when re-verifying the other modules costs too much."""
     listed = cfg.get("buildSource")
-    scripts = [_build_js(bs, hosts) for bs in (listed if isinstance(listed, list) else [listed])]
-    if not scripts or not all(scripts):
+    if listed is None or listed == "":  # unset, as doctor reads it
         return stored_build() or core.UNKNOWN
+    sources = listed if isinstance(listed, list) else [listed]
+    scripts = [_build_js(bs, hosts) for bs in sources]
+    if not scripts or not all(scripts):  # configured but not readable as written: no build is claimed
+        bad = next((bs for bs, bjs in zip(sources, scripts) if not bjs), None)
+        _build_notice(
+            bad if isinstance(bad, dict) else {}, "not {type: selector|url|header, value} (a url on allowedHosts)"
+        )
+        return core.UNKNOWN
     parts = []
-    for bs, bjs in zip(listed if isinstance(listed, list) else [listed], scripts):
+    for bs, bjs in zip(sources, scripts):
         try:
             br = subprocess.run(
                 ["playwright-cli", "-s=qa", "--raw", "eval", bjs],
@@ -320,7 +327,7 @@ def _read_build(cfg, hosts, env):
             return core.UNKNOWN
         if br.returncode != 0:
             _build_notice(bs, br.stderr or br.stdout or f"the eval exited {br.returncode}")
-            return None
+            return core.UNKNOWN  # as a timeout: session-check --build prints it, page-start too
         raw_b = unwrap_raw(br.stdout)
         parts.append(core.norm_build(raw_b if isinstance(raw_b, str) else br.stdout))
         if parts[-1] == core.UNKNOWN:
