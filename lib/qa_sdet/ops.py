@@ -464,6 +464,17 @@ def _brief_cases(job: Job):
             out += ["", "## Acceptance criteria of their tickets"] + [
                 f"- {k} {_flat(a.get('id'))}: {_flat(a.get('text'))}" for k, a in acs
             ]
+        if job.mode == "ticket":  # a case's "See Q1" needs Q1: found live, its behaviour was filed as a CONFIRMED bug
+            from . import results  # results sits below this module
+
+            open_qs = [
+                q["text"]
+                for q in results.question_items(job.plan, "plan")
+                if not q["resolved"] and (not q["ticket"] or _flat(q["ticket"]).upper() in keys)
+            ]
+            if open_qs:
+                out += ["", "## Open plan questions (a behaviour one asks about is a QUESTION naming it, never a bug)"]
+                out += [f"- {q}" for q in open_qs]
     if job.order.known_bugs:
         out += [
             "",

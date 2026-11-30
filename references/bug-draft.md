@@ -40,6 +40,8 @@ Per CONFIRMED or SUSPECTED bug write `<out>/bugs/BUG-<n>.md`, `<out>/repro/BUG-<
 <possible cause, clearly a hypothesis; related pages>
 ```
 
+An AC oracle quotes the AC's own words (the brief's "Acceptance criteria" lines), not a rule read into it. A behaviour an open plan question asks about (the brief's "Open plan questions") is a QUESTION naming it, never a bug. `qa-mem audit-bugs` flags both.
+
 Repro spec: the recorded code with locators from the card or `generate-locator` (role, label, test id). First lines:
 ```ts
 import { test, expect } from '@playwright/test';

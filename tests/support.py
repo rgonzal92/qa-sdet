@@ -410,7 +410,7 @@ def good_draft(h, **change):
         "repro": "2/2",
         "hash": h,
         "step1": "1. Open https://qa.example/form",
-        "oracle": " — **Oracle:** AC-2",
+        "oracle": ' — **Oracle:** AC-2: "Rejects 131"',
     }
     d.update(change)
     return (

@@ -31,7 +31,7 @@ Write each Bash call with `playwright-cli`, `qa-mem` and full paths spelled out.
 5. **Cases, then the check loop.** Run every given case first, in priority order, then re-check fixed bugs (below); then, in explore mode, explore around them, and in ticket mode try only the boundary and negative values of the fields the AC name. After the given cases, and after each CONFIRMED bug, write `<out>/.data/run-<slug>.json` with status `INCOMPLETE` and what you have so far (step 9 rewrites it): a run cut short keeps its results. Cases start at the target; when a step moves to another page, follow it (and get its card). Each case ends with exactly one status, the first that fits:
    - FAIL: a part of the expected result you checked came out wrong (even if other parts were blocked). `bug` = `BUG-<n>` of your draft, a KNOWN BUG's hash, or a Jira key;
    - BLOCKED: a step could not be done (page didn't load, login, test data you can't create, an action reserved for the user); say which step and why in `notes`;
-   - QUESTION: the steps ran, but the expected result rests on a policy nobody stated (or the case says to raise a question);
+   - QUESTION: the steps ran, but the expected result rests on a policy nobody stated (or the case says to raise a question, or an open plan question in the brief asks about it: name it, `see Q1`; never a bug on that behaviour, on any page);
    - PASS: every part of the expected result seen;
    - NOT_RUN: only when the run ended before you reached it (the session expired, the page blocked).
 

@@ -48,12 +48,53 @@ def draft_issues(text):
     return out
 
 
+def oracle_issues(text, plan):
+    """[(critical, problem)] of a draft's oracle against the plan: an AC it names exists and is quoted word for word,
+    and its case rests on no open plan question. Found live: a CONFIRMED draft cited "AC-1 and AC-3 typed-hour rule"
+    while only open Q1 asked about that behaviour."""
+    if not isinstance(plan, dict):
+        return []
+    flat = lambda s: " ".join(re.sub(r"[^\w\s]", " ", core.as_text(s).lower()).split())
+    acs = {}
+    for t in plan.get("tickets") or []:
+        for a in (t.get("acs") or []) if isinstance(t, dict) else []:
+            if isinstance(a, dict):
+                acs.setdefault(results.ac_key(a.get("id")), []).append(flat(a.get("text")))
+    out = []
+    m = re.search(r"\*\*Oracle:\*\*(.*)", text)
+    oracle = m.group(1) if m else ""
+    named = [results.ac_key(x) for x in re.findall(r"\bAC-\s?\d+\b", oracle, re.I)] if acs else []
+    if named:
+        quotes = [flat(q) for q in re.findall(r"[\"“]([^\"”]+)[\"”]", oracle) if flat(q)]
+        texts = [x for a in named for x in acs.get(a, [])]
+        out += [(False, f"draft oracle names {a}: the plan has no {a}") for a in dict.fromkeys(named) if a not in acs]
+        if not quotes:
+            out.append(
+                (False, "draft oracle doesn't quote the AC's text: a rule no AC states is SUSPECTED or a QUESTION")
+            )
+        elif texts and not all(any(q in x for x in texts) for q in quotes):
+            out.append((False, f"draft oracle quote is not the text of {', '.join(dict.fromkeys(named))}"))
+    m = re.search(r"\*\*Case:\*\*\s*(TC-\d+)", text, re.I)
+    case = m.group(1).upper() if m else ""
+    open_q = {
+        mq.group(0).upper()
+        for q in results.question_items(plan, "plan")
+        if not q["resolved"] and (mq := re.match(r"Q\d+\b", q["text"], re.I))
+    }
+    for c in plan.get("cases") or [] if case else []:
+        if isinstance(c, dict) and str(c.get("id")).upper() == case:
+            said = " ".join(core.as_text(c.get(k)) for k in ("title", "steps", "expected", "notes"))
+            for q in sorted(open_q & {x.upper() for x in re.findall(r"\bQ\d+\b", said, re.I)}):
+                out.append((False, f"draft case {c['id']} rests on open {q}: a QUESTION naming it, not a bug"))
+    return out
+
+
 def audit_bugs(run_dir):
     """{BUG-n: [(critical, problem)]} for the run's CONFIRMED and SUSPECTED bugs: draft and repro spec present and per
     references/bug-draft.md, the draft's hash the one memory stores, an evidence image. Bugs with no problem are left out."""
     run_dir = Path(run_dir)
-    out = {}
-    for b in results.run_bugs(results.load_run(run_dir)["runs"]):
+    out, loaded = {}, results.load_run(run_dir)
+    for b in results.run_bugs(loaded["runs"]):
         bid = b.get("id")
         if not bid or results.first_word(b.get("classification")) not in ("confirmed", "suspected"):
             continue
@@ -62,7 +103,7 @@ def audit_bugs(run_dir):
             issues.append((True, f"no draft bugs/{bid}.md"))
         else:
             text = results.read_text(draft)
-            issues += draft_issues(text)
+            issues += draft_issues(text) + oracle_issues(text, loaded.get("plan"))
             m = re.search(r"\*\*qa-mem hash:\*\*\s*`?([0-9a-fA-F]{4,12})\b", text)
             want = results.stored_hash(b)
             if not m:

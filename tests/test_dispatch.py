@@ -68,6 +68,26 @@ class Dispatch(Base):
         self.assertIn("May PROJ-1 send it? → Yes", brief)
         self.assertNotIn("OTHER-7", brief)
 
+    def test_a_ticket_brief_lists_the_open_plan_questions_of_its_tickets(self):
+        """Found live: a case said "See Q1", the explorer could not read Q1 and filed its behaviour as a CONFIRMED bug."""
+        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
+        plan["questions"] = [
+            "Q1 [BLOCKING] What should a typed hour 13 show?",
+            {"text": "Q2 [HIGH] May PROJ-1 round it?", "ticket": "PROJ-1"},
+            {"text": "Q3 [HIGH] May OTHER-7 delete it?", "ticket": "OTHER-7"},
+            {"text": "Q4 [LOW] Is 0 allowed?", "status": "resolved", "answer": "Yes"},
+        ]
+        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        briefs = {
+            m: Path(self.dispatch("/list?a=1", "--mode", m)[1]["brief"]).read_text() for m in ("ticket", "explore")
+        }
+        self.assertIn("## Open plan questions", briefs["ticket"])
+        self.assertIn("- Q1 [BLOCKING] What should a typed hour 13 show?", briefs["ticket"])
+        self.assertIn("- Q2 [HIGH] May PROJ-1 round it?", briefs["ticket"])
+        for gone in ("OTHER-7", "Is 0 allowed?"):
+            self.assertNotIn(gone, briefs["ticket"])
+        self.assertNotIn("## Open plan questions", briefs["explore"])
+
     def test_a_ticket_brief_drops_the_cards_open_ended_lists(self):  # 20 of 63 post-case minutes went to them
         from qa_sdet import cards
 

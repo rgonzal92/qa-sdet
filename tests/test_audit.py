@@ -3,7 +3,7 @@
 import json
 import unittest
 
-from support import GOOD_SPEC, PLAN1_ANSWERED, RUN1, Base, Rendering, cli, good_draft
+from support import GOOD_SPEC, PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli, good_draft
 
 from qa_sdet import audit, core, report
 
@@ -103,6 +103,30 @@ class AuditBugs(Rendering):
         self.assertEqual(audit.audit_bugs(d), {})
         report.write_report(d)
         self.assertIn("repro ✓", (d / "REPORT.md").read_text())
+
+    def test_an_oracle_must_quote_its_acs_own_text_and_a_case_on_an_open_question_is_no_bug(self):
+        """Found live: a CONFIRMED draft cited "AC-1 and AC-3 typed-hour rule" (no AC states one; open Q1 asks about it)
+        and audit-bugs said nothing to fix."""
+        open_q = {**PLAN1, "questions": ["Q1 [BLOCKING] What should a typed 0 show?"]}
+        open_q["cases"] = [{**PLAN1["cases"][0], "expected": "Not shown as 0; see Q1"}, *PLAN1["cases"][1:]]
+        for n, (oracle, case, want) in enumerate(
+            (
+                (' — **Oracle:** AC-2: "Rejects 131"', "none", None),
+                (" — **Oracle:** invariant: saved equals entered", "none", None),
+                (" — **Oracle:** AC-2 typed-value rule", "none", "doesn't quote"),
+                (' — **Oracle:** AC-2: "Rejects 131 and rounds"', "none", "not the text of AC-2"),
+                (' — **Oracle:** AC-9: "Rejects 131"', "none", "no AC-9"),
+                (' — **Oracle:** AC-2: "Rejects 131"', "TC-1", "TC-1 rests on open Q1"),
+            )
+        ):
+            draft = good_draft(self.H, oracle=oracle).replace("**Repro:**", f"**Case:** {case} · **Repro:**")
+            d = self.folder(draft, GOOD_SPEC, name=f"2026-11-25-oracle-{n}")
+            (d / ".data/plan.json").write_text(json.dumps(open_q))
+            got = [t for _, t in self.issues(d)]
+            if want is None:
+                self.assertEqual(got, [], oracle)
+            else:
+                self.assertTrue(any(want in t for t in got), (want, got))
 
     def test_what_makes_a_repro_useless_is_critical(self):
         for n, (draft, spec, want) in enumerate(
