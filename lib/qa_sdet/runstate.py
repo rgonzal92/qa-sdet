@@ -312,7 +312,6 @@ def next_action(run_dir, slug):
 FRONTIER_SCORE = {"incomplete": 60, "endpoint": 50, "downstream": 40, "shared": 30}  # + 1-4 for the bug's severity
 LEAD_SCORE = {"HIGH": 55, "MEDIUM": 35, "LOW": 20}
 FRONTIER_CAP = 8
-SAFE_ROUTE_RE = re.compile(r"[/#][\w#!/.:~%@+,=-]*")  # a path the coordinator can single-quote into a command
 
 
 def _safe_text(v, cap=ops.HYPOTHESIS_CAP):
@@ -339,7 +338,7 @@ def _frontier(con, runs, explored, done, incomplete, leads):
 
     def add(route, source, score, hypothesis, terms_from, endpoint=None, pattern=None):
         route = core.norm_route(route)
-        if not SAFE_ROUTE_RE.fullmatch(route) or (route in explored and source != "incomplete"):
+        if not gaps.SAFE_ROUTE_RE.fullmatch(route) or (route in explored and source != "incomplete"):
             return
         if route not in found or score > found[route]["score"]:
             found[route] = {
@@ -422,7 +421,7 @@ def _frontier(con, runs, explored, done, incomplete, leads):
     out = sorted(found.values(), key=lambda x: (-x["score"], x["route"]))[:FRONTIER_CAP]
     for x in out:
         chain = gaps.entry_chain(con, x["route"]) if con is not None else []
-        chain = chain if chain and SAFE_ROUTE_RE.fullmatch(chain[0]["from"]) else []
+        chain = chain if chain and gaps.SAFE_ROUTE_RE.fullmatch(chain[0]["from"]) else []
         x["priority"] = "HIGH" if x["score"] >= 50 else "MEDIUM" if x["score"] >= 30 else "LOW"
         x |= {"entry_route": chain[0]["from"] if chain else None, "entry_chain": chain}
     return out

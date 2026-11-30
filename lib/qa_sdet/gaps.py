@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from . import cards, codemap, core
 
@@ -21,6 +22,7 @@ def _unrechecked_fixed(con, route, build):
 
 
 ENTRY_DEPTH = 4
+SAFE_ROUTE_RE = re.compile(r"[/#][\w#!/.:~%@+,=-]*")  # a path the coordinator can single-quote into a command
 
 
 def entry_chain(con, route, max_depth=ENTRY_DEPTH):
@@ -211,7 +213,10 @@ def gaps(con, changed_only=False, top=None, as_json=False):
     ranked.sort(key=lambda x: x[0])
     shown = ranked[:top] if top is not None else ranked
     if as_json:  # for batch runs: only pages an explorer can open; detail pages are named apart
-        can_open = lambda i: "/:id" not in i["route"] or "entry_route" in i
+        can_open = lambda i: (
+            SAFE_ROUTE_RE.fullmatch(i["route"])
+            and ("/:id" not in i["route"] or SAFE_ROUTE_RE.fullmatch(i.get("entry_route") or ""))
+        )
         openable = [x[2] for x in ranked if can_open(x[2])]
         return json.dumps(
             {
@@ -231,7 +236,7 @@ def gaps(con, changed_only=False, top=None, as_json=False):
     if len(shown) > limit:
         out.append(f"(+{len(shown) - limit} more)")
     out += [f"source changes not checked for {repo} (not a git repo, or git failed)" for repo in unchecked]
-    route = next((x[2]["route"] for x in shown if "/:id" not in x[2]["route"]), None)
+    route = next((r for r in (x[2]["route"] for x in shown) if "/:id" not in r and SAFE_ROUTE_RE.fullmatch(r)), None)
     if route is None:
         return "\n".join(out + ["Next: these pages need a record id: /qa-sdet:qa-explore '<a real record URL>'"])
     route = route.replace("'", "'\\''")

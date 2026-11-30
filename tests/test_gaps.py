@@ -139,6 +139,23 @@ class Gaps(MemBase):
         )
         self.assertEqual(json.loads(gaps.gaps(self.con, as_json=True))["needs_id"], ["/zones/:id"])
 
+    def test_a_route_the_coordinator_cannot_single_quote_is_no_batch_pick(self):
+        """A link discover walked can carry a quote: qa-explore puts `pages` routes in `--route '<route>'`, so gaps
+        --json and Next: offer only routes explore-next's frontier would (runstate drops the same ones)."""
+        bad = "/zones';id;'"
+        self.row(bad, "rule", "name", "required", "src/Zones.jsx")
+        self.row("/incidents/:id", "rule", "title", "required", "src/Detail.jsx")
+        self.row("/incidents", "locator", "Help", "getByText('Help')", "src/List.jsx")
+        with self.con:  # the way into the detail page starts on a page whose route has a quote too
+            self.con.execute(
+                "INSERT INTO transitions(from_route, to_route, trigger, ts) VALUES(?,?,?,?)",
+                ("/list'$(id)'", "/incidents/:id", "row click", core.now()),
+            )
+        data = json.loads(gaps.gaps(self.con, as_json=True))
+        self.assertEqual([p["route"] for p in data["pages"]], ["/incidents"])
+        self.assertEqual(sorted(data["needs_id"]), sorted([bad, "/incidents/:id"]))
+        self.assertTrue(gaps.gaps(self.con).rstrip().endswith("Next: /qa-sdet:qa-explore '/incidents'"))
+
     def test_the_card_names_what_changed_since_the_last_visit(self):
         os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = "2026-01-01T00:00:00Z"
         repo = git_repo(self.t / "app", {"src/Form.jsx": "a"})
