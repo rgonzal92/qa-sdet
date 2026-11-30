@@ -371,6 +371,20 @@ class Evidence(Base):
         self.assertIn(["playwright-cli", "-s=qa", "highlight", "e5", "--style", evidence.HIGHLIGHT_STYLE], calls)
         self.assertIn("background: transparent", evidence.HIGHLIGHT_STYLE)
 
+    def test_a_ref_off_screen_or_empty_saves_nothing_and_says_why(self):
+        """Found in an audit: a ref whose box lay outside the viewport after scrolling (fixed off screen, in a container
+        that stays shut) fell through to the browser's highlight and saved an image without the element, exit 0 and
+        `annotated` true; a selector's element there saves nothing. So did a ref with no height or width."""
+        for box in ("10,3000,30,40,1280,720", "-500,20,30,40,1280,720"):
+            code, out, calls, _, err = self.run_evidence(
+                "--ref", "f1e3", "--label", "x", outputs=[done(0, out=f'"{box}"')]
+            )
+            self.assertEqual((code, out, len(calls)), (1, None, 1), box)  # no screenshot was taken
+            self.assertIn("not on screen", err)
+            self.assertFalse(self.png.exists())
+        _, _, calls, _, _ = self.run_evidence("--ref", "f1e3", "--label", "x", outputs=[done(0, out='"hidden"')])
+        self.assertIn("r.width <= 0 || r.height <= 0", calls[0][-1])  # an empty element is no size, as for a selector
+
     def test_a_ref_image_the_browser_boxed_gets_its_label_as_a_caption(self):  # the box lookup gave nothing
         code, out, calls, ann, _ = self.run_evidence("--ref", "f1e15", "--label", "Saved at 131")
         self.assertEqual((code, out["method"]), (0, "highlight"))

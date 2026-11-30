@@ -46,13 +46,22 @@ SCROLL = "el.scrollIntoView({block: 'center', behavior: 'instant'})"
 BOX = "[r.x, r.y, Math.max(1, r.width), Math.max(1, r.height), innerWidth, innerHeight].map(Math.round).join(',')"
 
 
-def _on_screen(text):
-    """(x, y, w, h) from the page's 'x,y,w,h,viewport width,viewport height', or None when the box lies outside the
-    viewport: an element fixed off screen, or one in a container that stays shut."""
+def _numbers(text):
+    """The six numbers of the page's 'x,y,w,h,viewport width,viewport height', or None."""
     try:
         x, y, w, h, vw, vh = (round(float(v)) for v in str(text).split(","))
     except (ValueError, OverflowError):
         return None
+    return x, y, w, h, vw, vh
+
+
+def _on_screen(text):
+    """(x, y, w, h) from the page's 'x,y,w,h,viewport width,viewport height', or None when the box lies outside the
+    viewport: an element fixed off screen, or one in a container that stays shut."""
+    n = _numbers(text)
+    if n is None:
+        return None
+    x, y, w, h, vw, vh = n
     return None if x >= vw or y >= vh or x + w <= 0 or y + h <= 0 else (x, y, w, h)
 
 
@@ -109,7 +118,7 @@ def evidence(path, label, selector=None, ref=None):
         # with an internal locator under it, over the error line the image was taken for.
         code = (
             f"async page => {{ const l = page.locator('aria-ref={ref}'); await l.evaluate(el => {SCROLL}); "
-            "const r = await l.boundingBox(); if (!r) return 'hidden'; "
+            "const r = await l.boundingBox(); if (!r || r.width <= 0 || r.height <= 0) return 'hidden'; "
             "const [innerWidth, innerHeight] = await page.evaluate(() => [innerWidth, innerHeight]); "
             f"return {BOX}; }}"
         )
@@ -118,6 +127,8 @@ def evidence(path, label, selector=None, ref=None):
         if isinstance(got, str) and got.strip() == "hidden":
             return fail(f"the element {ref!r} has no size on the page (hidden, or empty): nothing saved")
         box = _on_screen(got) if isinstance(got, str) else None
+        if box is None and _numbers(got) is not None:  # a box, but off screen: as for a selector, nothing saved
+            return fail(f"the element {ref!r} is not on screen after scrolling to it: nothing saved")
         if box is not None:
             r = pw("screenshot", f"--filename={png}")
             if r.returncode:
