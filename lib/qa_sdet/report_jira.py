@@ -112,9 +112,7 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
     qs = [
         re.sub(r"^\s*(Q\d+\s*)?(\[[A-Z]+\]\s*)*", "", q["text"])
         for q in results.question_items(folder.plan, "test plan")
-        if not q["resolved"]
-        and "[BLOCKING]" in q["text"].upper()
-        and str(q.get("ticket") or t["key"]).strip().upper() == t["key"].upper()
+        if not q["resolved"] and "[BLOCKING]" in q["text"].upper() and results.question_of(q, t["key"], folder.keys)
     ]
     groups += ["\n".join(f"Open question: {q}" for q in qs)] if qs else []
     return "\n\n".join(groups) + "\n"

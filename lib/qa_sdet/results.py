@@ -480,9 +480,6 @@ def verdict(
             2,
         )
     covered = {a for c in mine for a in case_acs(c)} | {a for c in prior_mine for a in case_acs(c)}
-    me = str(key).strip().upper()
-    plan_keys = {str(k).strip().upper() for k in testing.known} | {me}
-    owner = lambda q: str(q.get("ticket") or "").strip().upper()  # '' or a key outside the plan: every ticket's
     qid = lambda q: re.match(r"\s*(Q\d+)\b", q["text"])
     d = ticket.get("drift") if isinstance(ticket, dict) else None
     # drift that is not text (true, a list) still says the requirements changed
@@ -501,7 +498,7 @@ def verdict(
     blocking = [
         q
         for q in testing.questions
-        if not q["resolved"] and "[BLOCKING]" in q["text"].upper() and (owner(q) == me or owner(q) not in plan_keys)
+        if not q["resolved"] and "[BLOCKING]" in q["text"].upper() and question_of(q, key, testing.known)
     ]
     unnumbered = sum(not qid(q) for q in blocking)  # its text is in REPORT.md's What to do: counted here, not quoted
     notes = (
@@ -782,6 +779,13 @@ def merge_questions(items):
         if q["where"] and q["where"] not in m["where"]:
             m["where"].append(q["where"])
     return merged
+
+
+def question_of(q, key, keys):
+    """Whether a plan question is ticket `key`'s: its `ticket` names it, or names none of the plan's tickets (`keys`:
+    untagged, or a key outside the plan). The verdict and the Jira comment read it alike (README, PASS WITH NOTES)."""
+    owner = str(q.get("ticket") or "").strip().upper()
+    return owner == str(key).strip().upper() or owner not in {str(k).strip().upper() for k in keys}
 
 
 def asked(c, open_qs):

@@ -196,6 +196,19 @@ class JiraDraft(Rendering):
         self.assertTrue(draft.endswith("\n\nOpen question: Is 0 a valid speed?\n"), draft)  # PLAN1's Q1, still open
         self.assertIn("Fixed: Speed no longer accepts 131.\n", draft)
 
+    def test_the_comment_lists_every_blocking_question_its_verdict_counts(self):
+        """README, PASS WITH NOTES: an open [BLOCKING] question is the ticket's when its `ticket` names it or names no
+        plan ticket. The comment lists the same ones its verdict counts."""
+        q = {"text": "Q1 [BLOCKING] Is 0 a valid speed?", "ticket": "PROJ-9"}  # a key outside the plan
+        d, r = self.render_run([("form", RUN1)], plan={**PLAN1, "questions": [q]})
+        self.assertIn("\n\nQ1 open blocking question\n\n", r)  # the verdict's reason
+        draft = (d / "jira-comment.txt").read_text()
+        self.assertTrue(draft.endswith("\n\nOpen question: Is 0 a valid speed?\n"), draft)
+        two = {**PLAN1, "tickets": [*PLAN1["tickets"], {"key": "PROJ-2"}], "questions": [{**q, "ticket": " proj-2"}]}
+        d, _ = self.render_run([("form", RUN1)], plan=two)  # control: another plan ticket's question
+        self.assertNotIn("Open question", (d / "jira-comment-PROJ-1.txt").read_text())
+        self.assertIn("\n\nOpen question: Is 0 a valid speed?\n", (d / "jira-comment-PROJ-2.txt").read_text())
+
     def test_release_names_fill_the_version(self):
         self.assertEqual(report_jira._release_names(["A-{version}"], "3.5"), (["A-3.5.0"], ""))
         self.assertEqual(report_jira._release_names(["A-{version}"], "3.5.1"), (["A-3.5.1"], ""))
