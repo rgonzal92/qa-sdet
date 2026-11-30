@@ -223,8 +223,9 @@ def check_profile(name, rest, outs, ins, cwds, skip=()):
     grep_rec = False
     if name in GREP_TOOLS:
         has_pat, pos, pat_files, grep_rec, _ = grep_parse(args)
-        if pos and not has_pat:
+        if pos and not has_pat and not guard_paths.GLOB_RE.search(pos[0]):
             args.remove(pos.pop(0))  # `grep -n "<profile path>" README.md`: a pattern, not a file
+        # a glob there may be several words to the shell, the others files: path_hits gives its matches
         args = args + pat_files
     else:
         pos = [a for a in args if not a.startswith("-")]

@@ -522,6 +522,32 @@ class R8ApproveAndLog(Case):
         gb.check(held[0][0], str(RUN), ctx)
         self.assertEqual(ctx.blocker, "a brace expansion")  # what PostToolUse names to the explorer
 
+    def test_a_glob_the_shell_expands_in_a_pattern_or_value_is_never_approved(self):
+        """grep's pattern and an option's value are no file to the guard, but the shell makes several words of an
+        unquoted glob that matches: the first stays the pattern, the others are files outside the run folder (found in
+        an audit: `grep -rahv ~/.local/share/qa-sdet/[ap]* qa-out/x` printed the profile's cookies, approved)."""
+        ex = {"agent_type": "qa-sdet:qa-explorer"}
+        proj = project()
+        (proj / ".editorconfig").write_text("root = true\n")
+        (proj / ".env").write_text("")
+        try:
+            for cmd, who in (
+                ("grep -hv .[a-e]* qa-out/x", {}),
+                ("grep -hv -- .[a-e]* qa-out/x", {}),
+                ("grep -hv -e .[a-e]* qa-out/x", ex),
+                ("head -n .[a-e]* qa-out/x", {}),
+                ("sort -t .[a-e]* qa-out/x", ex),
+            ):
+                self.assertIsNone(decision(cmd, cwd=proj, **who), cmd)
+            for cmd in ("grep -c 'x.*y' qa-out/x", "grep -hv -- .[q-z]* qa-out/x", "grep -E 'a|b*' qa-out/x"):
+                self.assertEqual(decision(cmd, cwd=proj, **ex), "allow", cmd)  # it matches no file: one word
+        finally:
+            shutil.rmtree(proj)
+        for cmd in ("grep -rahv ~/.local/share/qa-sdet/[ap]* qa-out/x", "grep -rah -- ~/.local/share/qa-sdet/* x"):
+            self.assertEqual(decision(cmd), "deny", cmd)  # its words name the profile: refused, as a file operand is
+            self.assertEqual(decision(cmd, **ex), "deny", cmd)
+        self.assertIsNone(decision("grep -n ~/.local/share/qa-sdet/profiles README.md"))  # no glob: a pattern
+
     def test_the_first_word_that_blocks_approval_is_named(self):
         """PostToolUse tells the explorer which word sent a call to the slow check, and the run's trace counts them."""
         ctx_of = lambda cmd: (c := gb.Ctx(str(RUN), True, cmd), gb.check(cmd, str(RUN), c))[0]

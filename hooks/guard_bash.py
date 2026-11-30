@@ -3,6 +3,7 @@ approves at once."""
 
 from __future__ import annotations
 
+import glob
 import os
 import re
 from itertools import takewhile
@@ -335,6 +336,16 @@ _SED_SUBST = re.compile(rf"s/{_SED_RE}/{_SED_RE}/[gIip\d]*")  # s/a/b/g: no w (a
 _AWK_READS = re.compile(r"getline|ENVIRON|ARGV|ARGC|PROCINFO|close|@")  # other files, the environment, loaded code
 
 
+def _expands(words, cwd):
+    """Whether the shell makes several words of one of these: an unquoted glob that matches a file. The guard reads
+    a pattern or an option's value as one word; the shell's other words are files (`grep .[a-e]* qa-out/x` reads
+    .env). The guard can't tell a quoted glob from one that isn't: one that matches nothing is one word either way."""
+    return any(
+        guard_paths.GLOB_RE.search(a) and next(glob.iglob(os.path.join(cwd, guard_paths.expand(a))), None) is not None
+        for a in words
+    )
+
+
 def _file_operands(name, rest):
     """The operands of a _READ_ONLY tool (`-`, stdin, is one), or None for an option the table doesn't list."""
     flags, valued, longs = _READ_ONLY[name]
@@ -368,6 +379,8 @@ def _read_only(name, rest, cwd, bases):
         )
     )
     plain = lambda words: all(_PLAIN_RE.fullmatch(a) for a in words)
+    if _expands(rest, cwd):
+        return False
     if name in _READ_ONLY:
         files = _file_operands(name, rest)
         if files is None or not plain(rest) or (name == "uniq" and len(files) > 1):  # uniq IN OUT writes OUT
@@ -418,6 +431,8 @@ def _read_only(name, rest, cwd, bases):
 def _filter_ok(name, rest, cwd, bases):
     """head/tail/grep auto-approve only as stdin filters, or reading files under qa-out/ or .playwright-cli/."""
     roots = _run_roots(cwd, bases)
+    if _expands(rest, cwd):
+        return False
     if name in ("head", "tail"):
         if any(
             a.startswith("--") and a.split("=", 1)[0] not in _HEAD_VAL_OPTS | _HEAD_SAFE_LONG
