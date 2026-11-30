@@ -1,14 +1,14 @@
 ---
 name: qa-ticket
 description: Test one or more Jira items in the QA app: test plan, test cases, a run per page, and a report with a verdict per ticket. Each ticket has its own folder, updated by every run: an interrupted run is resumed (--resume) and a fix retested (--retest) in place. Use when given Jira keys or ticket numbers to test, resume or retest ("test PROJ-123", "QA 1234", "retest 1234"). For a plan or cases without running them, use qa-plan.
-argument-hint: <ticket numbers or keys, e.g. 1234 1250 OPS-7> [--faults] [--api-writes] [--review] [--resume] [--retest] [--all] [--verify]
+argument-hint: <ticket numbers or keys, e.g. 1234 1250 OPS-7> [--faults] [--api-writes] [--may-change '<what>'] [--review] [--resume] [--retest] [--all] [--verify]
 ---
 
 Test these Jira items and report a verdict per ticket: $ARGUMENTS
 
 Plugin root: `${CLAUDE_SKILL_DIR}/../..`. Project: `${CLAUDE_PROJECT_DIR}`. First read `${CLAUDE_SKILL_DIR}/../../references/run-setup.md` and `${CLAUDE_SKILL_DIR}/../../references/jira.md`.
 
-Flags: `--faults`, `--api-writes` (lets the explorer send POST, PUT, PATCH and DELETE with `qa-mem api-probe`, only on `qa-sdet-` records it created; reads always work), `--review` (stop after the test cases), and for a ticket tested before: `--resume` (the cases still open), `--retest` (the cases that did not pass, and the passes the last verdict did not trust), `--all` (every case again). Every other argument is a ticket.
+Flags: `--faults`, `--api-writes` (lets the explorer send POST, PUT, PATCH and DELETE with `qa-mem api-probe`, only on `qa-sdet-` records it created under a `may_change` line; reads always work), `--may-change '<what>'` (repeatable: a change to the app's data you approve for this run), `--review` (stop after the test cases), and for a ticket tested before: `--resume` (the cases still open), `--retest` (the cases that did not pass, and the passes the last verdict did not trust), `--all` (every case again). Every other argument is a ticket.
 
 **One ticket at a time.** A ticket's folder `<run>` is `qa-out/<KEY>/`: its plan, cases, bugs, evidence and report, kept and updated by every run of that ticket. Do steps 1 to 3 for the first ticket, then for the next one; step 4 once, at the end. An argument that is a folder under `qa-out/` instead of a ticket: `qa-mem plan-find '${CLAUDE_PROJECT_DIR}' --run '<folder>'` gives its ticket keys.
 
@@ -40,7 +40,7 @@ Run `qa-mem report '<run>'`.
 With `--review`: do steps 1 and 2 for every ticket, then stop: reply with the case count per ticket, each REPORT.md path and one next step: reply `go` to run the cases (they may edit a `<run>/.data/plan.json` first). On `go`, run pre-flight `qa-mem session-check --build`, and per ticket Read its `plan.json` again (keep every id the user left; a case they added with a missing or repeated id gets the next free TC number, saved to the file), run `qa-mem report '<run>'`, and test the cases it now holds.
 
 ## 3. Test
-For each route step 2 named (a new plan: every route with a case), one at a time, as run-setup says: `qa-mem dispatch '<run>' --route '<route>' --known-bugs '<the Known bugs search's keys and summaries>'` plus the row's flag (run-setup's Setup; it puts the route's cases, the ticket's AC and the known bugs in the brief, cases first), delegate with its brief, teardown.
+First run-setup's **What the run may change** for this ticket's `<run>`: it writes the plan's `may_change`, at every run that dispatches (a `--review`: on `go`). Then for each route step 2 named (a new plan: every route with a case), one at a time, as run-setup says: `qa-mem dispatch '<run>' --route '<route>' --known-bugs '<the Known bugs search's keys and summaries>'` plus the row's flag (run-setup's Setup; it puts the route's cases, the ticket's AC and the known bugs in the brief, cases first), delegate with its brief, teardown.
 After each route's teardown, `qa-mem next-action '<run>' <slug>` says what comes next (run-setup's After each explorer): `continue` (a page-local blocker stays that route's BLOCKED; the other routes go on), `recover_sso` (sign in again, once per invocation, then that route again) or `abort` (skip the remaining routes and tickets, their cases stay NOT_RUN; keep its reason; the user continues later with the same command).
 
 With `--verify`: after a ticket's last teardown, run-setup's Second opinion (a `qa-sdet:qa-reviewer` read-only check of the serious drafts; its reply saved as `<run>/.data/review.json`).

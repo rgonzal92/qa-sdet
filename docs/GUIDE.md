@@ -128,7 +128,8 @@ Reads the ticket, plans, writes cases, runs them in the browser, and writes `REP
 | `--retest` | Rerun failed, blocked and not-run cases (after a fix) |
 | `--all` | Rerun every case |
 | `--faults` | Also test how the page handles a slow or broken network |
-| `--api-writes` | Let it send direct API writes, only on its own `qa-sdet-` test records |
+| `--may-change '<what>'` | Approve one change to the app's data up front (repeatable); without it qa-sdet asks you before it starts |
+| `--api-writes` | Let it send direct API writes, only on its own `qa-sdet-` test records (needs an approved change) |
 | `--verify` | A second, stronger model double-checks serious bugs before you file them |
 
 ```
@@ -162,7 +163,8 @@ Explores one or more pages looking for bugs, with screenshots, repro specs and a
 | `--discover [<url>]` | Map pages and links read-only, no source code needed (`--depth D` sets how far) |
 | `--locators` | Test nothing; confirm the mapped element locators still exist on each page |
 | `--faults` | Also test slow and broken network |
-| `--api-writes` | Allow direct API writes on its own `qa-sdet-` records |
+| `--may-change '<what>'` | Approve one change to the app's data (repeatable); without it the run changes nothing |
+| `--api-writes` | Allow direct API writes on its own `qa-sdet-` records (needs an approved change) |
 | `--verify` | Double-check serious bugs with a stronger model |
 
 ```
@@ -573,6 +575,8 @@ qa-sdet has a guard that checks every command before it runs. It will **not**:
 - **Delete its memory.** The memory database is protected; big forgets ask you first.
 - **Click Delete or Remove without asking you.**
 - **Change data through the API** unless you pass `--api-writes`, and then only on its own `qa-sdet-` records.
+
+It also changes nothing in your app's data unless you approved that change for the run: it asks you before it starts (the plan's `may_change`), and a test that needs a record you did not approve is reported as blocked, never set up on its own. This one is a rule the tester follows, not a guard check.
 
 Screenshots and videos can't be scrubbed of private data: look at them before attaching to Jira.
 

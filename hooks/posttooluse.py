@@ -202,8 +202,15 @@ def file_lint(data):
                     rules = os.path.join(os.path.dirname(HERE), "references", "run-json.md")
                     note = f"qa-sdet: memory can't save {name}: {e}. Fix that field (rules: {rules}) and Write the whole file again."
             else:
+                from qa_sdet import ops
+
                 warnings = []
                 results.merged_cases(doc if isinstance(doc, dict) else {}, [], warnings)
+                if isinstance(doc, dict) and ops.may_change(doc)[1]:  # an approval the tool can't read approves nothing
+                    warnings.append(
+                        "`may_change` must be a list of plain lines, one change the user approved each (no `none`, no "
+                        "number, no object): the brief says MAY CHANGE: nothing for what it can't read."
+                    )
                 note = f"qa-sdet: {name}: {' '.join(warnings)}" if warnings else None
     if note:
         _log_event(

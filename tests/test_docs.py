@@ -874,6 +874,50 @@ class Docs(unittest.TestCase):
         self.assertIn("boundary and negative values of the fields the AC name", done)
         self.assertNotIn("risks next to them", done)  # open-ended: the run never knew it was done
 
+    def test_a_run_changes_only_what_the_user_approved(self):
+        """Found live: an explorer whose case lacked its precondition created a shared record nobody had approved. The
+        brief's MAY CHANGE lines are the explorer's whole licence, and every file that tells it to save says so."""
+        from qa_sdet import ops
+
+        explorer = text("agents/qa-explorer.md")
+        self.assertIn("`MAY CHANGE:`", explorer.split("## Input", 1)[1].split("\n## ", 1)[0])  # the brief's label
+        self.assertIn("MAY CHANGE", text("lib/qa_sdet/ops.py"))
+        self.assertIn("`MAY CHANGE:`", text("references/run-setup.md").split("## Delegate", 1)[1].split("\n## ", 1)[0])
+        rule = next(x for x in explorer.splitlines() if x.startswith("- QA data is shared"))
+        for word in (
+            "`MAY CHANGE:`",
+            "`needs_setup`",
+            "BLOCKED",
+            "COMPLETED",  # a case that lacks its setup blocks the case, never the run
+            "`FOCUS:`",  # a charter approves nothing: the incident's limit sat in one
+            "a group",
+            "a schedule",
+            "shared view",
+            "setting",
+            "a user or role",
+            "field devices",
+        ):
+            self.assertIn(word, rule, word)
+        # what let the explorer build its own setup, and the question a later card would show as a decision
+        for gone in ("set it up, or test within it", "test data you can't create", "one you created", "QUESTIONs for"):
+            self.assertNotIn(gone, explorer, gone)
+        step5 = explorer.split("5. **Cases, then the check loop.**")[1].split("\n6. ")[0]
+        self.assertIn("is a change", step5)  # the recipes that save, submit or upload
+        for doc in ("references/playwright-cli-tips.md", "references/heuristics.md", "references/run-json.md"):
+            self.assertIn("MAY CHANGE", text(doc), doc)
+        planning = text("references/planning.md")
+        plan = json.loads(re.search(r"```json\n(.*?)```", planning, re.S).group(1))
+        self.assertEqual(ops.may_change(plan), (plan["may_change"], False))  # the example is lines the tool takes
+        self.assertTrue(plan["may_change"])
+        self.assertIn("- `may_change`", planning)
+        for skill in ("qa-ticket", "qa-explore"):  # they ask the user at every run, or take the flag
+            body = text(f"skills/{skill}/SKILL.md")
+            self.assertIn("--may-change", body.split("---\n")[1], skill)  # the argument hint
+            self.assertIn("`may_change`", body, skill)
+        self.assertIn("`may_change`", text("skills/qa-plan/SKILL.md"))  # a plan alone approves nothing
+        for doc in ("README.md", "docs/GUIDE.md"):
+            self.assertIn("may_change", text(doc), doc)
+
     def test_blindspots_is_a_command_and_documented(self):
         self.assertIn("blindspots", usage.COMMANDS)
         for doc in ("README.md", "skills/qa-memory/SKILL.md"):

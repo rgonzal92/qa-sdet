@@ -1,6 +1,6 @@
 # Exploration heuristics
 
-IDs match `HEURISTICS` in `lib/qa_sdet/core.py`. Record each one you try in the run JSON `coverage`.
+IDs match `HEURISTICS` in `lib/qa_sdet/core.py`. Record each one you try in the run JSON `coverage`. A try that saves, submits or uploads is a change: run it only under a `MAY CHANGE:` line that names it; without one it is a `not_tested` line, category `needs_setup`.
 
 | ID | Try | Typical oracle |
 |---|---|---|

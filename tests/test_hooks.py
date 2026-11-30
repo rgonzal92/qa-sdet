@@ -271,6 +271,13 @@ class Hooks(Base):
             "cases": [{"id": "TC-1", "title": "a"}, {"id": "TC-1", "title": "b"}],
         }
         self.assertIn("repeats id TC-1", self.written(".data/plan.json", json.dumps(plan), agent=""))
+        # an approval the tool can't read approves nothing: the coordinator hears it when it writes the plan
+        plan = lambda v: json.dumps({"kind": "ticket", "tickets": [{"key": "P-1"}], "cases": [], "may_change": v})
+        for odd in ("create zones", {"zones": "create"}, ["create zones", 7], ["none"]):
+            said = self.written(".data/plan.json", plan(odd), agent="")
+            self.assertIn("`may_change` must be a list of plain lines", said, odd)
+        for fine in ([], ["create zones named qa-sdet-…"]):
+            self.assertEqual(self.written(".data/plan.json", plan(fine), agent=""), "", fine)
         good = dict(run(facts=[{"kind": "note", "text": "ok"}]))
         self.assertEqual(self.written(".data/run-form.json", json.dumps(good)), "")
 

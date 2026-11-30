@@ -12,7 +12,7 @@ Every command starts `playwright-cli -s=qa <cmd>` (the allow rules match that sh
 | Many input values | one `--raw eval` loop (below) | a fill and a read per value; `run-code` (denied) |
 | Several steps | one Bash call: `playwright-cli -s=qa fill "<locator>" 131 && playwright-cli -s=qa click "<locator>"`; a throwaway file in `<out>/scratch/` | one call per command; a variable, `$(…)`, a loop or `jq` in the call (it then waits about 5 s for a permission check) |
 
-Many values in one eval; repeat a suspicious one with real `fill` / `click` before calling it a bug (the recording needs them; its code goes into the repro spec):
+Many values in one eval (it submits the form, so it is a change: only under a `MAY CHANGE:` line that names it); repeat a suspicious one with real `fill` / `click` before calling it a bug (the recording needs them; its code goes into the repro spec):
 ```
 playwright-cli -s=qa --raw eval "(async () => { const el = document.querySelector('[name=speed]'), out = {};
   const proto = {INPUT: HTMLInputElement, TEXTAREA: HTMLTextAreaElement, SELECT: HTMLSelectElement}[el.tagName].prototype;
@@ -130,7 +130,7 @@ playwright-cli -s=qa set-color-scheme dark; playwright-cli -s=qa --raw eval "<th
 ```
 The page background is the same in both: the app ignores dark mode, which is not a bug (never ask for it). The background changed and text appears in the dark run that the light run didn't list (light text on a light panel, dark text on dark): a hybrid rendering bug (`ui-state`), with a screenshot in each scheme as evidence.
 
-**Unsaved edits** (a page with an edit or create form). `fill` one field with a `qa-sdet-` value, then `click` a link that leaves the page (a menu entry or Cancel; never a delete link). The page then shows one of three things:
+**Unsaved edits** (a page with an edit or create form; skip it on a form that saves as you type: that is a change). `fill` one field with a `qa-sdet-` value, then `click` a link that leaves the page (a menu entry or Cancel; never a delete link). The page then shows one of three things:
 - A dialog: the output has `### Modal state` and `"confirm" dialog` (or `beforeunload`). Run `playwright-cli -s=qa dialog-dismiss` (it stays on the page) and read the field: it must still hold the value. Never `dialog-accept` here: it leaves the page and loses the edit, and a confirm you didn't expect may be a destructive one.
 - A modal inside the page (`Discard changes?`): press its Cancel or Stay button, never Discard.
 - No guard: the page is left and the edit is lost. Policy-dependent: a QUESTION unless an AC says unsaved changes are protected.
@@ -144,7 +144,7 @@ playwright-cli -s=qa upload '<refs>/upload-fixtures/qa-sdet-1x1.png'
 - `qa-sdet-empty.txt` (0 bytes): refused with a clear message, unless an AC accepts empty files.
 - `qa-sdet-fake.pdf` (plain text named `.pdf`): a page that promises PDFs must not take it on its name; the server answers a 4xx, not a saved "document" (check `requests`).
 - `qa-sdet-1x1.png` (a valid 1x1 image): accepted or refused for a stated limit (minimum size, dimensions); the preview must not break.
-Each upload that is saved creates a record: name it `qa-sdet-…` where the page lets you, and delete it in step 9 like any record you made. Never upload anything but these three files.
+Each upload that is saved creates a record, so an upload is a change (only under a `MAY CHANGE:` line that names it): name the record `qa-sdet-…` where the page lets you, and delete it in step 9 like any record you made. Never upload anything but these three files.
 
 ## Second tab or popup
 A click that opens another tab (a report, a preview, a detached view): the tab opening is not the result. List the tabs, switch to the new one and read it; then close it and go back to tab 0, since every later command acts on the selected tab:
@@ -188,7 +188,7 @@ playwright-cli -s=qa --raw eval "JSON.stringify([...document.querySelectorAll('<
 ## Server-boundary probes (no secrets read)
 A limit the page enforces is not proof the server does: `max`, `required`, a `<select>` list and a disabled button stop a value before it is sent. Test the server in this order; `curl` carries no sign-in and the guard denies a write sent with `eval`.
 
-**1. Bypass the page's own checks, then submit through the UI** (every run, no flag). The app's own signed-in client sends the request, whatever its auth scheme. One eval relaxes the form, sets one value (a number past `max`, a decimal, `   `, text past `maxlength`, a value outside a `<select>`'s list) and submits it; use `qa-sdet-` text for a text field. The record it creates, if the server accepts it, is deleted in step 9:
+**1. Bypass the page's own checks, then submit through the UI** (no flag; the submit is a change: only under a `MAY CHANGE:` line that names it, else a `not_tested` line, `needs_setup`). The app's own signed-in client sends the request, whatever its auth scheme. One eval relaxes the form, sets one value (a number past `max`, a decimal, `   `, text past `maxlength`, a value outside a `<select>`'s list) and submits it; use `qa-sdet-` text for a text field. The record it creates, if the server accepts it, is deleted in step 9:
 ```
 playwright-cli -s=qa --raw eval "(() => { const f = document.querySelector('form'), el = f.querySelector('[name=speed]'), v = '131';
   f.noValidate = true;
@@ -222,7 +222,7 @@ qa-mem api-probe DELETE '<qaBaseUrl>/api/zones/<id>'
 ```
 - A stored extra field (`approved` true although the form can't set it) is a bug (permissions); a malformed body or a wrong `--content-type text/plain` that gives 500 instead of 400 or 415 is another. Delete what you created in step 9 the same way (`DELETE`), or list it as `Left in the app:`.
 
-**HTML-encoding canary** (harmless markup, entered through the UI like any value): type `qa-sdet-canary <b>b</b> & &amp; "q"` in a text field, save, then read it back where it is shown (the list, the detail page, a toast):
+**HTML-encoding canary** (harmless markup, entered through the UI like any value; the save is a change like any other): type `qa-sdet-canary <b>b</b> & &amp; "q"` in a text field, save, then read it back where it is shown (the list, the detail page, a toast):
 ```
 playwright-cli -s=qa --raw eval "JSON.stringify([...document.querySelectorAll('body *')].filter(e => e.textContent.includes('qa-sdet-canary') && ![...e.children].some(c => c.textContent.includes('qa-sdet-canary'))).slice(0, 5).map(e => ({tag: e.tagName, text: e.textContent.slice(0, 80), injected: e.querySelectorAll('b').length})))"
 ```
