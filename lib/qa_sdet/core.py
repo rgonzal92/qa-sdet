@@ -225,6 +225,7 @@ def connect() -> sqlite3.Connection:
                 "fixed_build",
                 "regressed_count:INTEGER DEFAULT 0",
                 "regressed_by",
+                "filed_runs",  # the run ids that had seen it when its Jira key was stored (a JSON list)
             ),
         ),
         ("sightings", ("page", "build")),

@@ -477,6 +477,37 @@ class JiraBundles(Rendering):
         self.assertIn("1. Comment on PROJ-77 (already in Jira, FILED)", r)
         self.assertIn("--key PROJ-77 --body-file", r)
 
+    def test_a_draft_another_run_saw_before_it_was_filed_asks_for_no_comment(self):
+        """Found by audit: a draft that a second page sharing its endpoint re-sighted by its hash (or a fixed bug's
+        earlier run had seen), filed from this report, was then to be added to its own issue as a comment: a run that
+        saw it before it was filed is no later run."""
+        bug = {"route": "/form", "title": "Zones empty on 500", "symptom": "zones 500 empty", "severity": "HIGH"}
+        bug.update(classification="CONFIRMED", draft_path="bugs/BUG-1.md", endpoint="GET /api/zones")
+        h = core.bug_hash("/form", "zones 500 empty")
+        seen = {"route": "/list", "title": "Zones empty on 500", "hash": h, "severity": "HIGH"}
+        explore = lambda rid, target, bugs: {
+            **{"run_id": rid, "mode": "explore", "target": target, "build": "1.42", "status": "COMPLETED"},
+            "bugs": bugs,
+        }
+        runs = [
+            ("form", explore("explore-form-1", "/form", [bug])),
+            ("list", explore("explore-list-1", "/list", [seen])),
+        ]
+        d = self.rundir("2026-11-23-explore", plan={"kind": "explore"}, runs=runs)
+        (d / "bugs/BUG-1.md").write_text("# Zones empty on 500\n\nbody\n")
+        for slug in ("form", "list"):
+            self.assertEqual(cli("ingest", str(d / f".data/run-{slug}.json"))[0], 0)
+        self.assertEqual(cli("bug-status", h, "FILED", "PROJ-80")[0], 0)
+        report.write_report(d)
+        r = (d / "REPORT.md").read_text()
+        self.assertNotIn("Comment on PROJ-80", r)
+        self.assertNotIn("--key PROJ-80", r)
+        self.assertIn("- filed in Jira as PROJ-80 (FILED)", r)
+        (d / ".data/run-list.json").write_text(json.dumps(explore("explore-list-2", "/list", [seen])))  # seen again
+        self.assertEqual(cli("ingest", str(d / ".data/run-list.json"))[0], 0)
+        report.write_report(d)
+        self.assertIn("1. Comment on PROJ-80 (already in Jira, FILED)", (d / "REPORT.md").read_text())
+
     def test_dup_check_saves_the_search_hits_for_the_report(self):
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", RUN1)])
         hits = json.dumps([{"key": "PROJ-77", "fields": {"summary": "Name too long saved"}}])

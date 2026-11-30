@@ -611,8 +611,13 @@ def set_bug_status(con: sqlite3.Connection, prefix: str, status: str, jira_key: 
         ) + "; give one hash"
     h = hits[0]
     with con:
-        if jira_key is not None:
-            con.execute("UPDATE bugs SET status=?, jira_key=? WHERE hash=?", (status, jira_key, h))
+        if jira_key is not None:  # who had seen it when it was filed: a run after that saw it again (report.filed_here)
+            seen = json.dumps(sorted({r[0] for r in con.execute("SELECT run_id FROM sightings WHERE hash=?", (h,))}))
+            con.execute(
+                "UPDATE bugs SET status=?, filed_runs=CASE WHEN jira_key IS ? AND filed_runs IS NOT NULL "
+                "THEN filed_runs ELSE ? END, jira_key=? WHERE hash=?",
+                (status, jira_key, seen, jira_key, h),
+            )
         else:
             con.execute("UPDATE bugs SET status=? WHERE hash=?", (status, h))
         if status == "FIXED":

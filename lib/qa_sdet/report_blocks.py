@@ -34,7 +34,7 @@ class Folder:
     cases: list[JsonObj]  # the merged cases, without the passes kept from an earlier build
     bugs: list[JsonObj]  # the bugs of its run files
     cfg: JsonObj  # the qa-sdet config
-    states: dict[str, Any]  # each bug's state in memory: (status, Jira key, the run ids that sighted it)
+    states: dict[str, Any]  # each bug's state in memory: (status, Jira key, the run ids that sighted it, at filing)
     dups: dict[str, Any]  # the saved Jira duplicate hits, by bug id
     audit: dict[str, Any]  # the audit of each bug's draft and spec
     reviews: dict[str, Any]  # the reviewer's word on each bug
@@ -324,12 +324,19 @@ def jira_of(b, states):
 
 
 def filed_here(b, states):
-    """Whether the Jira key memory links this bug to was filed from this sighting: no run but the one that found it
-    ever saw it (the report rendered again after `qa-mem bug-status <hash> FILED <KEY>`). Filed before and seen again by
-    another run, it gets a comment on that key."""
+    """Whether the Jira key memory links this bug to was filed from this sighting: its draft's run had seen it when the
+    key was stored, and no run has seen it since (the report rendered again after `qa-mem bug-status <hash> FILED
+    <KEY>`; a run that saw it before, another page or the fixed bug's, is no later one). A key stored before memory kept
+    who had seen it: no run but the one that found it ever saw it. Filed before and seen again by another run, it gets a
+    comment on that key."""
     h, own = results.stored_hash(b), str(b.get("run_id") or "")
-    runs = next((v[2] for full, v in states.items() if v[1] and full.startswith(h) and len(v) > 2), None)
-    return bool(own and runs is not None and not runs - {own})
+    v = next((v for full, v in states.items() if v[1] and full.startswith(h) and len(v) > 2), None)
+    if not own or v is None:
+        return False
+    at_filing = v[3] if len(v) > 3 else None
+    if at_filing is None:
+        return not v[2] - {own}
+    return bool(b.get("id")) and own in at_filing and not v[2] - at_filing
 
 
 def bug_label(b):
