@@ -128,13 +128,22 @@ def draft_match(name, text):
     if not hits:
         return None
     cmd = f"`qa-mem bug-match '{route.group(1)}' '<symptom>'`"
+    # what to do when it is that bug: qa-explorer.md (a fixed one back is a regression, a NOT A BUG is left out) and the
+    # stop check (audit.verify_run: every draft left in bugs/ is listed in the run JSON)
+    then = {
+        "FIXED": "list it in the run JSON's bugs with its hash {h}, its card severity, classification CONFIRMED and "
+        f"draft_path bugs/{name}, and keep this draft short, saying it is back",
+        "INVALID": "remove this draft and its spec, leave it out of the run JSON's bugs and say so in notes",
+    }
     return (
         f"qa-sdet: {name[:-3]} looks like "
         + "; ".join(
             f"{x['hash']} ({x['page']} {memory.core.short(x['title'], 60)}): {memory.MATCH_ADVICE[x['status']]}"
             for x in hits
         )
-        + f". Check it with {cmd}; if it is the same bug, leave this draft out of the run JSON's bugs and say so in notes."
+        + f". Check it with {cmd}; "
+        + "; ".join(f"if it is {x['hash']}, " + then[x["status"]].format(h=x["hash"]) for x in hits)
+        + "."
     )
 
 
@@ -275,7 +284,7 @@ def replay(recs):
             continue
         if r.get("t") == "n":
             if r.get("n") == "stuck":
-                fails.pop(r.get("s"), None)
+                fails.pop(r.get("k") or r.get("s"), None)
             else:
                 given.add(r.get("n"))
             continue
@@ -285,7 +294,8 @@ def replay(recs):
         elif r.get("t") == "pw":
             spin += 1
             if not r.get("ok"):
-                fails[r.get("s")] = fails.get(r.get("s"), 0) + 1
+                same = r.get("k") or r.get("s")  # the whole call: `s` cuts a locator at its first space
+                fails[same] = fails.get(same, 0) + 1
     return spin, fails, given
 
 
@@ -337,19 +347,31 @@ def run_feedback(data, who):
         rec["f"] = "run"
     append_progress(state, expires, rec)
     spin, fails, given = replay(recs + [rec])
-    notes, sig = [], rec.get("s")
+    notes, sig, same = [], rec.get("s"), rec.get("k") or rec.get("s")
     run_name = os.path.basename(m["run_dir"]) if m.get("run_dir") else None
-    if sig and fails.get(sig, 0) >= STUCK_AFTER:
+    if sig and fails.get(same, 0) >= STUCK_AFTER:
+        # a chain's exit is its last command's: never name the look in front of it as what failed
+        tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+        label = (
+            f"`{sig}`" if len(PW_CALL.findall(str(tin.get("command") or ""))) < 2 else f"this call (`{rec.get('v')}`)"
+        )
         notes.append(
-            f"qa-sdet: `{sig}` failed {fails[sig]} times since you last got anywhere. Change approach: take a fresh "
+            f"qa-sdet: {label} failed {fails[same]} times since you last got anywhere. Change approach: take a fresh "
             "`snapshot` or `find '<text on the element>'` for its ref (an element in a frame needs a ref), or mark "
             "the case BLOCKED with why and go on."
         )
-        append_progress(state, expires, {"t": "n", "n": "stuck", "s": sig})  # it counts again from here
+        append_progress(state, expires, {"t": "n", "n": "stuck", "s": sig, "k": same})  # it counts again from here
         _log_event(
             path.parent,
             "nudge",
-            {"agent": who, "kind": "stuck", "detail": sig, "count": fails[sig], "run": run_name, "slug": m.get("slug")},
+            {
+                "agent": who,
+                "kind": "stuck",
+                "detail": sig,
+                "count": fails[same],
+                "run": run_name,
+                "slug": m.get("slug"),
+            },
         )
     elif spin >= SPIN_AFTER and "spin" not in given:
         notes.append(

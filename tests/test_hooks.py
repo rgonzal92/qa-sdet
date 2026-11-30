@@ -325,6 +325,18 @@ class Hooks(Base):
         self.assertIn("regression", note)
         self.assertNotIn(invalid, note)
 
+    def test_a_fixed_match_says_to_report_the_regression_and_a_not_a_bug_to_drop_the_draft(self):
+        """qa-explorer.md: a PREVIOUSLY FIXED bug that is back is a regression, listed with its hash and a short draft;
+        NOT BUGS are left out, and the stop check (audit.verify_run) wants every draft left in bugs/ listed."""
+        fixed = self.stored("FIXED", title="Speed 131 saved", symptom="speed 131 saved without error")
+        note = self.draft(title="Speed 131 is saved again", actual="speed 131 saved without error again")
+        self.assertNotIn("leave this draft out", note)
+        self.assertIn(f"list it in the run JSON's bugs with its hash {fixed}", note)
+        invalid = self.stored("INVALID")
+        note = self.draft()
+        self.assertIn(invalid, note)
+        self.assertIn("remove this draft and its spec", note)
+
     def test_a_draft_with_no_stored_match_or_only_open_ones_hears_nothing(self):
         self.assertEqual(self.draft(), "")  # no DB at all: nothing to say, nothing created
         self.assertFalse((Path(self.tmp.name) / "hook.db").exists())
@@ -389,6 +401,24 @@ class Hooks(Base):
         self.default_run()
         for n in range(1, 7):
             self.assertEqual(self.pw(f"playwright-cli -s=qa click e{n}", failed=True), "")
+
+    def test_different_failing_locators_or_chains_are_not_the_same_stuck(self):
+        """The explorer clicks by locator (`click "getByRole('button', { name: 'Save' })"`) and chains calls: three
+        failing clicks on three buttons, or after one look, are three calls, not one call that failed 3 times."""
+        role = "playwright-cli -s=qa click \"getByRole('button', { name: '%s' })\""
+        for calls in (
+            [role % n for n in ("Save", "Cancel", "Export")],
+            [f"playwright-cli -s=qa snapshot | head -3; playwright-cli -s=qa click e{n}" for n in (1, 2, 3)],
+        ):
+            self.default_run()
+            (self.proj / "qa-out/.active.progress").unlink(missing_ok=True)
+            self.assertEqual([self.pw(c, failed=True) for c in calls], [""] * 3, calls[0])
+        self.default_run()
+        (self.proj / "qa-out/.active.progress").unlink(missing_ok=True)
+        chain = "playwright-cli -s=qa snapshot | head -3; playwright-cli -s=qa click e7"
+        note = [self.pw(chain, failed=True) for _ in range(3)][-1]  # the same chain 3 times is stuck
+        self.assertIn("click", note)
+        self.assertNotIn("`snapshot |` failed", note)  # never blamed on the look in front of it
 
     def test_a_spinning_explorer_is_nudged_once(self):
         """Repeating or alternating calls that open no new state and write nothing burn the turns."""
