@@ -377,6 +377,29 @@ class Frontier(Rendering):
         out = self.nxt(self.bugrun(endpoint="POST /api/zones"))
         self.assertEqual(self.routes(out), ["/traffic/zones"])
 
+    def test_a_planned_module_page_is_done_once_its_shell_route_ran(self):
+        """gaps names a module page by its own route until memory holds its shell route, and dispatch opens it at the
+        shell route, which its run file names. Found by audit: explore-next called that page never run, so every
+        --continue explored it again."""
+        with self.con:
+            self.con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    "/traffic/zones",
+                    "route",
+                    "Zones",
+                    "module m1 at /m/zones",
+                    "c.json:1",
+                    "/repo",
+                    "frontend",
+                    core.now(),
+                    "c.json",
+                ),
+            )
+        ran = ("traffic-zones", {"target": "/traffic/zones", "status": "COMPLETED", "build": "1"})
+        out = self.nxt(ran, title="/m/zones, /form")
+        self.assertEqual((out["incomplete_routes"], self.routes(out)), (["/form"], ["/form"]))
+
 
 if __name__ == "__main__":
     unittest.main()

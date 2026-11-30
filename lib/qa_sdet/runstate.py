@@ -36,9 +36,32 @@ def _spell(route):
     return k[0] + (f"?{k[1]}" if k[0] and k[1] else "")
 
 
-def _route_progress(cases, runs):
+def _shell_routes(routes):
+    """{route: the shell route dispatch opens it at} for the module pages among `routes` (ops.dispatch: their run files
+    name the shell route), from the memory DB read-only; {} without one."""
+    from . import codemap
+
+    if not routes or not core.db_path().is_file():
+        return {}
+    import sqlite3
+
+    try:
+        con = sqlite3.connect(core.db_path().resolve().as_uri() + "?mode=ro", uri=True)
+    except sqlite3.Error:
+        return {}
+    try:
+        con.row_factory = sqlite3.Row
+        return {r: _spell(s[0]) for r in routes if (s := codemap.shell_alias(con, core.norm_route(r)))}
+    except sqlite3.Error:
+        return {}
+    finally:
+        con.close()
+
+
+def _route_progress(cases, runs, shell):
     """(routes still to finish, routes done), spelled as dispatch keys them. A route is unfinished when its run ended
-    blocked or incomplete, ran on an older build than the newest run, or left a case BLOCKED or NOT_RUN."""
+    blocked or incomplete, ran on an older build than the newest run, or left a case BLOCKED or NOT_RUN. `shell`
+    ({route: shell route}, _shell_routes): a module page's run file names the shell route it was opened at."""
     # routes as dispatch keys them (path and query: /list?a=1 and /list?a=2 are two briefs and run files), spelled so a
     # --resume dispatch of one finds its brief, cases and run file again
     routes_order = []
@@ -51,7 +74,8 @@ def _route_progress(cases, runs):
         k = core.route_key(r.get("target"))
         if k[0]:
             run_status_by_route[k], run_build_by_route[k] = results.first_word(r.get("status")), r.get("build")
-    now, of = results.now_build(runs), lambda by, k: by.get(k, by.get((k[0], "")))
+    of = lambda by, k: by.get(k, by.get((k[0], ""), by.get(core.route_key(shell.get(k[0])))))
+    now = results.now_build(runs)
     incomplete = []
     for k in routes_order:
         rcases = [c for c in cases if core.route_key(c.get("route")) == k]
@@ -136,7 +160,8 @@ def _run_state(run_dir):
         for x in results.entries(r, "cases"):
             if x.get("id") not in (None, "") and not isinstance(x.get("id"), bool):  # a kept result: its own build
                 case_build[str(x["id"])] = core.norm_build(x["build"]) if isinstance(x.get("build"), str) else b
-    incomplete, completed = _route_progress(cases, runs)
+    routes = {core.norm_route(c.get("route")) for c in cases if "://" not in str(c.get("route") or "")}
+    incomplete, completed = _route_progress(cases, runs, _shell_routes(sorted(routes - {""})))
     # verdict()'s rules per case: a PASS that a run ended BLOCKED reported (or ran on its page), or on the page of (or
     # naming) a CONFIRMED CRITICAL/HIGH bug of its ticket that no retested case names, is retested: a partial retest must
     # not make it a prior pass and drop the reason the ticket didn't pass
@@ -507,12 +532,13 @@ def _expand_gate(runs, run_dir, frontier, leads):
 
 
 def explore_next(project, run_dir=None):
-    """What an explore run (the newest, or `run_dir`) left to do: planned routes with no run file, or INCOMPLETE, or
-    blocked by the sign-in or browser; the leads its explorers left on routes it didn't explore; and pages a CONFIRMED
-    bug it found may reach (`blast_radius_routes`: the pages calling the bug's exact endpoint, else those sharing a call
-    or component). `frontier` ranks them all with why (a `hypothesis` to hand the explorer) and the chain of pages that
-    opens a detail route; `run_patterns` are the bug patterns this run has found, to try first on the pages still to do.
-    `expand_recommended` (with `expand_reason`) says whether pages beyond the unfinished routes are worth running."""
+    """What an explore run (the newest, or `run_dir`) left to do: planned routes with no run file (a module page's is
+    named by the shell route dispatch opened it at), or INCOMPLETE, or blocked by the sign-in or browser; the leads its
+    explorers left on routes it didn't explore; and pages a CONFIRMED bug it found may reach (`blast_radius_routes`:
+    the pages calling the bug's exact endpoint, else those sharing a call or component). `frontier` ranks them all with
+    why (a `hypothesis` to hand the explorer) and the chain of pages that opens a detail route; `run_patterns` are the
+    bug patterns this run has found, to try first on the pages still to do. `expand_recommended` (with
+    `expand_reason`) says whether pages beyond the unfinished routes are worth running."""
     proj = ops.project_dir(project)
     qa_out = proj / "qa-out"
     if run_dir is not None:
@@ -529,13 +555,15 @@ def explore_next(project, run_dir=None):
     title = str((d["plan"] or {}).get("title") or "")
     # spelled as dispatch keys them (path and query: /list?a=1 and /list?a=2 are two briefs and run files)
     spell = lambda x: (lambda k: k[0] + (f"?{k[1]}" if k[0] and k[1] else ""))(core.route_key(x))
-    planned = [spell(x) for x in title.split(", ") if x.strip().startswith(("/", "http", "#"))]
+    asked = [x for x in title.split(", ") if x.strip().startswith(("/", "http", "#"))]
+    planned = [spell(x) for x in asked]
     done = {spell(r.get("target")): r for _, r in d["runs"] if core.norm_route(r.get("target"))}
     unfinished = lambda r: (
         results.first_word(r.get("status")) == "incomplete"
         or (results.first_word(r.get("status")) == "blocked" and block_scope(r) != "page")
     )
-    incomplete = [x for x in dict.fromkeys(planned) if x and x not in done] + [
+    shell = _shell_routes([spell(x) for x in asked if "://" not in x])  # a module page's run file names its shell route
+    incomplete = [x for x in dict.fromkeys(planned) if x and x not in done and shell.get(x) not in done] + [
         x for x, r in done.items() if unfinished(r)
     ]
     explored = {core.norm_route(x) for x in [*planned, *done]}

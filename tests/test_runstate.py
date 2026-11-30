@@ -387,6 +387,33 @@ class TicketFolder(Rendering):
         self.assertEqual([c["id"] for c in lr["retest_cases"]], ["TC-2"])
         self.assertNotIn("subset_of", lr)
 
+    def test_a_module_page_left_on_an_earlier_build_is_still_to_finish(self):
+        """A case on a module page (the route qa-mem search names) runs at the shell route dispatch opens it at, which
+        its run file names. Found by audit: a new build's re-run that stopped before that page left it out of
+        incomplete_routes, and --resume said nothing was run."""
+        con = core.connect()
+        with con:
+            con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    "/traffic/zones",
+                    "route",
+                    "Zones",
+                    "module m1 at /m/zones",
+                    "c.json:1",
+                    "/repo",
+                    "frontend",
+                    "t",
+                    "c",
+                ),
+            )
+        con.close()
+        plan = {**PLAN1, "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/m/zones"}]}
+        module = {**self.ran(("TC-2", "PASS"), build="1.41"), "target": "/traffic/zones"}
+        self.rundir("PROJ-1", plan=plan, runs=[("traffic-zones", module), ("form", self.ran(("TC-1", "PASS")))])
+        lr = runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]
+        self.assertEqual((lr["incomplete_routes"], lr["completed_routes"]), (["/m/zones"], ["/form"]))
+
     def test_a_retest_dispatches_each_query_route_with_its_own_cases(self):  # qa-ticket's --retest row, as written
         self.config(qaBaseUrl="https://qa.example", allowedHosts=["qa.example"], browser="chrome")
         on = lambda q, i: {**PLAN1["cases"][0], "id": i, "route": f"/list?status={q}"}
