@@ -509,6 +509,9 @@ def _store_blind_spots(con, run, page, stamp: Stamp):
 STATES_PER_PAGE = 60
 
 
+_NEWER = "excluded.ts >= coalesce(ts, '')"  # in an upsert's SET: the run is not older than the stored row
+
+
 def _store_states(con, route, pg, stamp: Stamp):
     """A page's in-page states (tab, dialog, drawer, wizard step, query view) and the pages it leads to, as reported. A
     state visited on a build stays visited for that build; a new build makes it due again."""
@@ -526,12 +529,15 @@ def _store_states(con, route, pg, stamp: Stamp):
         )
         con.execute(
             "INSERT INTO page_states VALUES(?,?,?,?,?,?,?) ON CONFLICT(page, state_key) DO UPDATE SET "
-            "kind=coalesce(excluded.kind, kind), trigger=coalesce(excluded.trigger, trigger), "
-            "status=CASE WHEN status='visited' AND build IS excluded.build AND excluded.status!='visited' THEN status "
-            "ELSE excluded.status END, build=excluded.build, ts=max(coalesce(ts, ''), excluded.ts) "
-            # a run older than the stored one (ingested late) only adds a visit on the stored build: no roll back
-            "WHERE excluded.ts >= coalesce(page_states.ts, '') "
-            "OR (excluded.status='visited' AND excluded.build IS page_states.build)",
+            # a run older than the stored one (ingested late) fills in a kind or trigger the stored one lacks and adds
+            # a visit on the stored build, nothing else: no roll back
+            f"kind=CASE WHEN {_NEWER} THEN coalesce(excluded.kind, kind) ELSE coalesce(kind, excluded.kind) END, "
+            f"trigger=CASE WHEN {_NEWER} THEN coalesce(excluded.trigger, trigger) "
+            "ELSE coalesce(trigger, excluded.trigger) END, "
+            f"status=CASE WHEN NOT ({_NEWER} OR (excluded.status='visited' AND excluded.build IS build)) THEN status "
+            "WHEN status='visited' AND build IS excluded.build AND excluded.status!='visited' THEN status "
+            f"ELSE excluded.status END, build=CASE WHEN {_NEWER} THEN excluded.build ELSE build END, "
+            "ts=max(coalesce(ts, ''), excluded.ts)",
             (
                 route,
                 key,
@@ -566,8 +572,11 @@ def _store_states(con, route, pg, stamp: Stamp):
         )  # known from a link: its card can say how to reach it
         con.execute(
             "INSERT INTO transitions VALUES(?,?,?,?,?,?,?) ON CONFLICT(from_route, to_route, trigger) DO UPDATE SET "
-            "sample_path=coalesce(excluded.sample_path, sample_path), kind=coalesce(excluded.kind, kind), "
-            "build=excluded.build, ts=excluded.ts WHERE excluded.ts >= coalesce(transitions.ts, '')",  # late: no roll back
+            # late: it fills in a sample path or kind the stored one lacks, and rolls nothing back
+            f"sample_path=CASE WHEN {_NEWER} THEN coalesce(excluded.sample_path, sample_path) "
+            "ELSE coalesce(sample_path, excluded.sample_path) END, "
+            f"kind=CASE WHEN {_NEWER} THEN coalesce(excluded.kind, kind) ELSE coalesce(kind, excluded.kind) END, "
+            f"build=CASE WHEN {_NEWER} THEN excluded.build ELSE build END, ts=max(coalesce(ts, ''), excluded.ts)",
             (
                 route,
                 to,

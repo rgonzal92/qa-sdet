@@ -118,6 +118,27 @@ class Builds(MemBase):
         ingest.ingest(self.con, run("3.0", states=tab("visited")), "2026-11-23T12:00:00Z")  # late, its build: visited
         self.assertEqual(cards.due_states(self.con, "/form", "3.0"), [])
 
+    def test_a_late_run_fills_in_what_the_newer_one_left_out_of_a_state_or_transition(self):
+        """A late run file rolls nothing back, and still adds what is new: the sample path and the trigger the newer
+        run didn't name (the card's ENTRY line and its states' openers), never over what the newer run named."""
+        tab = lambda t: [{"key": "tab: History", "status": "unvisited", **({"trigger": t} if t else {})}]
+        link = lambda p: [{"to": "/items/:id", "trigger": "row click", **({"sample_path": p} if p else {})}]
+        ingest.ingest(self.con, run("2.0", states=tab(None), transitions=link(None)), "2026-11-22T10:00:00Z")
+        ingest.ingest(
+            self.con, run("1.0", states=tab("History"), transitions=link("/items/12")), "2026-11-21T10:00:00Z"
+        )
+        self.assertEqual(
+            tuple(self.con.execute("SELECT sample_path, build, ts FROM transitions").fetchone()),
+            ("/items/12", "2.0", "2026-11-22T10:00:00Z"),
+        )
+        self.assertEqual(
+            tuple(self.con.execute("SELECT trigger, build, ts FROM page_states").fetchone()),
+            ("History", "2.0", "2026-11-22T10:00:00Z"),
+        )
+        ingest.ingest(self.con, run("1.0", states=tab("Old"), transitions=link("/items/1")), "2026-11-20T10:00:00Z")
+        self.assertEqual(self.con.execute("SELECT sample_path FROM transitions").fetchone()[0], "/items/12")
+        self.assertEqual(self.con.execute("SELECT trigger FROM page_states").fetchone()[0], "History")
+
     def test_a_plan_does_not_refresh_a_stale_fact(self):
         ingest.ingest(self.con, run("1.0", facts=[{"kind": "rule", "text": "r"}]), "2026-11-20T10:00:00Z")
         ingest.ingest(self.con, run("1.1"), "2026-11-21T10:00:00Z")  # r now stale
