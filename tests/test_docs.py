@@ -492,6 +492,106 @@ class Docs(unittest.TestCase):
             "tab-select 0", tips.split("## Second tab or popup")[1].split("\n## ")[0]
         )  # back to the first tab
 
+    def test_a_ticket_run_reads_the_short_tips_whose_shared_sections_are_the_big_files_own(self):
+        """Ticket mode reads ticket-tips.md, under a third of playwright-cli-tips.md: a section the two share is the same
+        text, and every section the explorer cites is in the short file or named there for a Read with offset and limit."""
+        tips, big = text("references/ticket-tips.md"), text("references/playwright-cli-tips.md")
+        explorer = text("agents/qa-explorer.md")
+        sections = lambda doc: {s.split("\n", 1)[0]: "## " + s.rstrip("\n") for s in doc.split("\n## ")[1:]}
+        small, large = sections(tips), sections(big)
+        shared = small.keys() & large.keys()
+        for title in (
+            "Settled, not just loaded",
+            "Evidence image (bug or case)",
+            "Error bodies: disguised failures and leaks (step 9, or when a call looks wrong)",
+        ):
+            self.assertIn(title, shared)
+        for title in shared:
+            self.assertEqual(small[title], large[title], title)
+        frame = next(x for x in big.splitlines() if x.startswith("**A page inside a frame**"))
+        self.assertIn(frame, small["A page inside a frame"])
+        self.assertLess(len(tips), len(big) // 3)
+        pointers = small["In playwright-cli-tips.md, when you need it"]
+        self.assertIn("offset", pointers)
+        named = re.findall(r'"([^"]+)"', pointers)
+        for title in ("Bug video", "Server-boundary probes", "Look for broken output"):
+            self.assertIn(title, named)
+        heads = lambda titles, t: any(h.startswith(t) for h in titles)
+        for title in named:
+            self.assertTrue(heads(large, title), title)
+        for title in re.findall(r'"([A-Z][^"]+)"', explorer):  # every tips section the explorer sends it to
+            if heads(large, title):
+                self.assertTrue(heads(small, title) or title in named, title)
+        ticket = next(x for x in explorer.splitlines() if x.startswith("- `ticket`:"))
+        self.assertTrue(ticket.startswith("- `ticket`: `<refs>/ticket-tips.md`, `run-json.md`"), ticket)
+        self.assertIn("offset and limit", ticket)
+
+    def test_every_ticket_tips_recipe_runs_at_once_for_the_explorer(self):
+        tips = text("references/ticket-tips.md")
+        cmds = []
+        for block in tips.split("```")[1::2]:
+            for line in block.strip().splitlines():
+                cmds.append(line) if line.startswith(("playwright-cli", "qa-mem")) else cmds.__setitem__(
+                    -1, cmds[-1] + "\n" + line
+                )
+        self.assertEqual(len(cmds), 10, cmds)
+        with tempfile.TemporaryDirectory() as d:
+            g, env = load_guard(os.path.realpath(d))
+            proj = Path(os.path.realpath(d)) / "my project"
+            run = proj / "qa-out/run"
+            (run / ".data").mkdir(parents=True)
+            (proj / "qa-out/.active").write_text(
+                json.dumps({"expires": time.time() + 3600, "run_dir": str(run), "slug": "form", "mode": "ticket"})
+            )
+            fill = {
+                "<out>": str(run),
+                "<slug>": "form",
+                "<n>": "1",
+                "<#>": "7",
+                "<locator>": "getByRole('button', { name: 'Save' })",
+                "<the wait script>": "1",
+                "<css of the count>": "#range",
+                "<css of what appears>": "[role=status]",
+                "<BUG-n or TC-n>": "TC-1",
+                "<css>": "#range",
+                "<at most 80 chars>": "TC-1 PASS: 12 rows",
+                "<what you saw>": "12 rows",
+                "<its hash>": "a1b2c3d4",
+                "<route>": "/form",
+                "<its card title>": "Count is off",
+                "<its card severity>": "HIGH",
+            }
+            for cmd in cmds:
+                for mark, value in fill.items():
+                    cmd = cmd.replace(mark, value)
+                self.assertNotRegex(cmd, r"<[\w#][^<>]*>")  # every placeholder has a stand-in here
+                with mock.patch.dict(os.environ, env):
+                    os.environ.pop("CLAUDE_PROJECT_DIR", None)
+                    said = g.evaluate(
+                        {
+                            "tool_name": "Bash",
+                            "tool_input": {"command": cmd},
+                            "cwd": str(proj),
+                            "agent_type": "qa-sdet:qa-explorer",
+                        }
+                    )
+                self.assertEqual(said, (None, True), cmd[:160])
+
+    def test_the_explorer_saves_turns_on_known_bugs_waits_and_the_time_after_its_cases(self):
+        """Found on the laptop: a ticket run spent half its time after its cases, filmed a known bug again, slept after
+        clicks and started calls with a variable."""
+        explorer = text("agents/qa-explorer.md")
+        step4 = explorer.split("4. **Read the card**")[1].split("\n5. ")[0]
+        known = next(x for x in step4.splitlines() if "KNOWN BUGS are already reported" in x)
+        self.assertIn('qa-mem record \'<out>\' --slug <slug> \'{"bugs": [{"hash":', known)
+        self.assertIn("no new video, draft or image", known)
+        para = next(x for x in explorer.splitlines() if x.startswith("Write each Bash call"))
+        for said in ("`VAR=x`", "no fixed `sleep`", '"Settled, not just loaded"', "one Bash call"):
+            self.assertIn(said, para)
+        done = next(x for x in explorer.splitlines() if x.startswith("   - ticket mode:"))
+        self.assertIn("about 10 calls or 2 minutes", done)
+        self.assertIn("qa-mem finish", done)
+
     def test_filing_command_quotes_page_text(self):
         """A title quoting page text must not run `$(…)` or backticks in the user's shell."""
         cmd = re.search(r"`(acli jira workitem create [^`]+)`", text("references/run-setup.md")).group(1)
