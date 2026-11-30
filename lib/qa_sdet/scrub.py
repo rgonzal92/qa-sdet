@@ -171,7 +171,7 @@ def scrub_file(f: Path) -> None:
         clean = redact_literals(text)  # repro specs must stay runnable
     else:
         clean = redact(text)
-        if suf in {".txt", ".log"}:
+        if suf in {".txt", ".log", ".md"}:  # a bug draft (the Jira description) may quote a request body too
             clean = redact_json_text(clean)
     if clean != text:
         st = f.stat()

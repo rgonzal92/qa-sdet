@@ -285,6 +285,20 @@ class ScrubFiles(MemBase):
         scrub.scrub_file(out / "a.log")
         self.assertEqual((out / "a.log").read_text(), '{"password": "[REDACTED]"}')
 
+    def test_a_bug_draft_loses_the_json_secret_values_of_a_body_it_quotes(self):
+        # the draft is filed as the Jira description; the explorer quotes the request body it bypassed the page with
+        f = Path(self.tmp.name) / "BUG-3.md"
+        f.write_text(
+            '## Actual\nThe server took {"newPassword": "Qa-Pass-1x", "csrf_token": "abc123def", "retries": 3}\n'
+        )
+        scrub.scrub_file(f)
+        got = f.read_text()
+        self.assertEqual(
+            got, '## Actual\nThe server took {"newPassword": "[REDACTED]", "csrf_token": "[REDACTED]", "retries": 3}\n'
+        )
+        scrub.scrub_file(f)
+        self.assertEqual(f.read_text(), got)  # idempotent
+
     def test_ingest_redacts_drafts_and_run_json(self):
         out = Path(self.tmp.name) / "qa-out" / "a"
         (out / "bugs").mkdir(parents=True)
