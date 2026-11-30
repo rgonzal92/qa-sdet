@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from unittest import mock
 
 from support import MemBase, core, run
 
@@ -353,7 +354,8 @@ class Card(MemBase):
             "2026-01-01T00:00:00Z",
         )
         h = core.bug_hash("/form", "speed 999 saved")
-        cli.run_cmd(self.con, "bug-status", [h, "FIXED"])
+        with mock.patch.object(core, "now", return_value="2026-01-01T12:00:00Z"):  # before the re-checks they date
+            cli.run_cmd(self.con, "bug-status", [h, "FIXED"])
         return h
 
     @staticmethod
@@ -379,6 +381,27 @@ class Card(MemBase):
         ingest.ingest(self.con, run("2.0"), "2026-01-03T00:00:00Z")  # a new build: check it again
         self.assertNotIn("re-checked", self.fixed_line(cards.card(self.con, "/form"), h))
 
+    def test_a_recheck_before_the_bug_was_fixed_again_is_no_recheck_of_the_fix(self):
+        """A FIXED bug that regressed and is marked FIXED again is due once more on the same build: the re-check a run
+        made before the new fix checked the old one (found by audit: the card kept `re-checked`, gaps counted 0)."""
+        h = self.fixed_bug(draft=None)
+        recheck = lambda day, result: ingest.ingest(
+            self.con,
+            run(coverage=[{"target": h, "heuristic": "regression", "result": result}]),
+            f"2026-01-0{day}T00:00:00Z",
+        )
+        recheck(2, "pass")
+        ingest.ingest(
+            self.con, run(bugs=[{"route": "/form", "title": "t", "symptom": "speed 999 saved"}]), "2026-01-03T00:00:00Z"
+        )
+        self.assertEqual(self.con.execute("SELECT status FROM bugs").fetchone()[0], "REGRESSED")
+        with mock.patch.object(core, "now", return_value="2026-01-04T00:00:00Z"):
+            cli.run_cmd(self.con, "bug-status", [h, "FIXED"])
+        self.assertNotIn("re-checked", self.fixed_line(cards.card(self.con, "/form"), h))
+        self.assertEqual(gaps._unrechecked_fixed(self.con, "/form", "1.0"), 1)
+        recheck(5, "pass")
+        self.assertTrue(self.fixed_line(cards.card(self.con, "/form"), h).endswith(" | re-checked on build 1.0"))
+
     def test_a_newly_fixed_older_bug_is_on_the_card_gaps_counts(self):
         """bug-status and bug-sync don't touch last_seen: an older bug fixed today must still be listed to re-check."""
         ingest.ingest(
@@ -393,7 +416,8 @@ class Card(MemBase):
                 self.con, run("2.0", bugs=[{"route": "/form", "title": s, "symptom": s}]), f"2026-01-0{i + 2}T00:00:00Z"
             )
             h = core.bug_hash("/form", s)
-            cli.run_cmd(self.con, "bug-status", [h, "FIXED"])
+            with mock.patch.object(core, "now", return_value=f"2026-01-0{i + 2}T00:30:00Z"):  # before its re-check
+                cli.run_cmd(self.con, "bug-status", [h, "FIXED"])
             ingest.ingest(
                 self.con,
                 run("2.0", coverage=[{"target": h, "heuristic": "regression", "result": "pass"}]),

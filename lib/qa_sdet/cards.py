@@ -721,12 +721,14 @@ def week_ago():
 
 
 def rechecked(con, route, build):
-    """Hashes of the page's bugs some run re-checked on `build` (coverage `regression` with the hash as target)."""
+    """Hashes of the page's bugs some run re-checked on `build` (coverage `regression` with the hash as target) since
+    the bug was last marked FIXED: a re-check before a new fix checked the old one."""
     return {
         r[0]
         for r in con.execute(
             f"SELECT lower(trim(target)) FROM coverage WHERE page=? AND heuristic='other:regression' "
-            f"AND result!='blocked' AND {ON_BUILD}",
+            f"AND result!='blocked' AND {ON_BUILD} "
+            "AND ts >= coalesce((SELECT fixed_ts FROM bugs WHERE hash=lower(trim(coverage.target))), '')",
             (route, build, week_ago()),
         )
     }
