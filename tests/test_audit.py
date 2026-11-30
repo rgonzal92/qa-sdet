@@ -281,6 +281,53 @@ class AuditBugs(Rendering):
         jira = self.folder(None, None, png=False, name="2026-11-25-jira", draft_path=None, hash="PROJ-12")
         self.assertEqual(audit.audit_bugs(jira), {})
 
+    NOTHING = "mode: ticket\n\nMAY CHANGE: nothing (the user approved no change)\n\n## Card\n"
+
+    def test_a_bug_found_where_the_run_changed_data_unapproved_is_checked_before_it_is_filed(self):
+        """Found live: a HIGH bug was seen only on a record the explorer had created without approval, and the report
+        said to file it. Its page's run was approved to change nothing and changed something: the bug may rest on it."""
+        todo = lambda d: next(x for x in report.render_report(d).splitlines() if "BUG-1" in x and x[:2] == "1.")
+        d = self.folder(good_draft(self.H), GOOD_SPEC)
+        self.assertEqual(todo(d), "1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)")  # control
+        (d / ".data/brief-form.md").write_text(self.NOTHING)
+        (d / ".data/requests-form.log").write_text("1. [POST] https://qa.example/api/zones => [201] Created\n")
+        want = "found on a page whose run sent calls that can change data though it was approved to change nothing"
+        self.assertEqual(self.issues(d), [(False, want)])  # no reason to send the explorer back: not critical
+        self.assertEqual(todo(d), f"1. Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): {want}")
+        r = report.render_report(d)
+        self.assertIn(f"- Check it first ({want}), then file it:\n", r)  # the commands stay, under their reason
+        self.assertNotIn("File the bug", r)
+        run = json.loads((d / ".data/run-form.json").read_text())
+        (d / ".data/run-form.json").write_text(json.dumps({**run, "changes": ["created zone qa-sdet-zone-1"]}))
+        want = "found on a page whose run changed app data it was not approved to change"
+        self.assertEqual(self.issues(d), [(False, want)])
+        approved = self.NOTHING.replace(
+            ": nothing (the user approved no change)", " (the user approved):\n- create zones"
+        )
+        (d / ".data/brief-form.md").write_text(approved)
+        self.assertEqual(self.issues(d), [])  # what it changed was approved
+        self.assertIn("1. File the bug:", todo(d))
+
+    def test_a_draft_the_audit_or_the_reviewer_doubts_is_checked_before_it_is_filed(self):
+        """A CONFIRMED draft whose oracle no AC holds had its warning under Bugs, and What to do said to file it."""
+        d = self.folder(good_draft(self.H, oracle=' — **Oracle:** AC-1: "the typed-hour rule"'), GOOD_SPEC)
+        doubt = "draft oracle quote is not the text of AC-1"
+        self.assertEqual(self.issues(d), [(False, doubt)])
+        r = report.render_report(d)
+        self.assertIn(f"1. Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): {doubt}\n", r)
+        for text in ("draft oracle x", "draft case TC-1 rests on open Q1", "found on a page whose run x"):
+            self.assertTrue(text.startswith(audit.DOUBTS), text)  # what the report takes for a doubt
+        self.assertFalse("draft names no **Oracle:**".startswith(audit.DOUBTS))  # the draft's form, not its truth
+        d = self.folder(good_draft(self.H), GOOD_SPEC, name="2026-11-25-reviewed")
+        review = {"bugs": [{"id": "BUG-1", "verdict": "needs_check", "notes": "the oracle cites the code"}]}
+        (d / ".data/review.json").write_text(json.dumps(review))
+        r = report.render_report(d)
+        self.assertIn(
+            "1. Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): the oracle cites the code\n", r
+        )
+        (d / ".data/review.json").write_text(json.dumps({"bugs": [{"id": "BUG-1", "verdict": "solid"}]}))
+        self.assertIn("1. File the bug: [BUG-1]", report.render_report(d))
+
     def test_a_review_shows_next_to_its_bug_and_never_changes_the_verdict(self):
         d = self.folder(good_draft(self.H), GOOD_SPEC)
         review = {

@@ -97,6 +97,30 @@ def oracle_issues(text, plan):
     return out
 
 
+# how a problem begins that doubts what a bug rests on (its oracle, its run), not the form of its draft: REPORT.md
+# then says "Check before filing" (report_blocks.filing_doubt)
+DOUBTS = ("draft oracle", "draft case", "found on a page whose run")
+
+
+def _unapproved_pages(run_dir, runs):
+    """{page: problem} of the runs that were approved to change nothing in the app and changed something, or sent calls
+    that can (signals.run_changes). Found live: a HIGH bug seen only on a record its explorer had created without
+    approval was offered for filing."""
+    from . import signals  # signals sits below this module
+
+    out = {}
+    for name, r in runs:
+        c = signals.run_changes(run_dir, name, r)
+        if c and c["unapproved"]:
+            page = core.norm_route(r.get("target")) if str(r.get("target") or "").startswith(("/", "http", "#")) else ""
+            out[page] = "found on a page whose run " + (
+                "changed app data it was not approved to change"
+                if c["said"]
+                else "sent calls that can change data though it was approved to change nothing"
+            )
+    return out
+
+
 UNDRAFTED = (
     "a new bug with no draft_path: write bugs/BUG-<n>.md, its repro spec and image, and name the draft in draft_path"
 )
@@ -116,9 +140,11 @@ def undrafted(b):
 
 def audit_bugs(run_dir):
     """{BUG-n: [(critical, problem)]} for the run's CONFIRMED and SUSPECTED bugs: draft and repro spec present and per
-    references/bug-draft.md, the draft's hash the one memory stores, an evidence image. Bugs with no problem are left out."""
+    references/bug-draft.md, the draft's hash the one memory stores, an evidence image, and a run that changed nothing
+    it was not approved to. Bugs with no problem are left out."""
     run_dir = Path(run_dir)
     out, loaded = {}, results.load_run(run_dir)
+    unapproved = _unapproved_pages(run_dir, loaded["runs"])
     for b in results.run_bugs(loaded["runs"]):
         bid = b.get("id")
         if undrafted(b):
@@ -145,6 +171,8 @@ def audit_bugs(run_dir):
             issues += spec_issues(results.read_text(spec))
         if not (run_dir / "evidence" / f"{bid}.png").is_file():
             issues.append((False, f"no evidence image evidence/{bid}.png"))
+        if b.get("target") in unapproved:
+            issues.append((False, unapproved[b["target"]]))
         if issues:
             out[bid] = sorted(issues, key=lambda x: not x[0])
     return out

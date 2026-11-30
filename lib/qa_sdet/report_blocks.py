@@ -10,7 +10,7 @@ import shlex
 from pathlib import Path
 from urllib.parse import quote
 
-from . import core, md, ops, results, scrub, signals
+from . import audit, core, md, ops, results, scrub, signals
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -339,9 +339,19 @@ def severity(b):
     return " ".join(str(b.get("severity") or "").split()).upper() or "unrated"
 
 
-def bug_todo(b, run_dir, states):
-    """The What to do line of one bug: comment on the Jira key memory links it to, file a CONFIRMED draft, or check it;
-    "" for a draft filed from this sighting (filed_here)."""
+def filing_doubt(b, folder: Folder):
+    """Why a bug's draft is checked before it is filed: the audit doubts what it rests on (its oracle, a change its run
+    was not approved to make: audit.DOUBTS), or the reviewer said needs_check; '' otherwise. Found live: such a draft
+    had its warning under Bugs while What to do said to file it."""
+    bid = b.get("id") or ""
+    doubt = next((p for _, p in folder.audit.get(bid, []) if p.startswith(audit.DOUBTS)), "")
+    verdict, notes = (folder.reviews or {}).get(bid, (None, ""))
+    return doubt or ((notes or "the reviewer says to check it") if verdict == "needs_check" else "")
+
+
+def bug_todo(b, run_dir, states, doubt=""):
+    """The What to do line of one bug: comment on the Jira key memory links it to, file a CONFIRMED draft (doubt: check
+    it first, and why), or check it; "" for a draft filed from this sighting (filed_here)."""
     cls = results.first_word(b.get("classification"))
     sev = severity(b) + ("" if cls in ("confirmed", "") else f", {' '.join(str(b['classification']).split()).upper()}")
     what = f"{bug_name(b, run_dir)} ({md.one_line(sev)})"
@@ -351,12 +361,15 @@ def bug_todo(b, run_dir, states):
     if known:
         return f"Comment on {known} (already in Jira, {md.one_line(status)}): {what}"
     draft = Path(run_dir) / "bugs" / f"{b.get('id')}.md"
-    return ("File the bug: " if cls == "confirmed" and b.get("id") and draft.is_file() else "Check the bug: ") + what
+    if cls == "confirmed" and b.get("id") and draft.is_file():
+        return f"Check before filing: {what}: {md.one_line(doubt)}" if doubt else "File the bug: " + what
+    return "Check the bug: " + what
 
 
-def _filing(b, owners, run_abs, cfg, states):
+def _filing(b, owners, run_abs, cfg, states, doubt=""):
     """[the list item with a CONFIRMED draft's commands]: a new bug's create (and link, with jiraBugLinkType) and its
-    bug-status follow-up, or a comment on the Jira key memory links it to; then the files to attach. [] otherwise."""
+    bug-status follow-up, or a comment on the Jira key memory links it to; then the files to attach. [] otherwise.
+    doubt: why it is checked before it is filed (filing_doubt)."""
     bid = b.get("id") or ""
     draft = run_abs / "bugs" / f"{bid}.md"
     if not bid or results.first_word(b.get("classification")) != "confirmed" or not draft.is_file():
@@ -374,7 +387,7 @@ def _filing(b, owners, run_abs, cfg, states):
         )
         ticket = next((o.upper() for o in owners if ops.KEY_RE.fullmatch(o.upper())), None)
         link_type = str(cfg.get("jiraBugLinkType") or "").strip()
-        say = "File it"
+        say = f"Check it first ({md.one_line(doubt)}), then file it" if doubt else "File it"
         cmds = [
             f"acli jira workitem create --project {shlex.quote(proj)} --type Bug "
             f"--summary {shlex.quote(draft_title(draft, b.get('title') or bid))} --description-file {shlex.quote(str(draft))}"
@@ -446,7 +459,7 @@ def bug_entry(b, owners, here, level, folder: Folder):
             for x in folder.dups.get(bid, [])
             if isinstance(x, dict) and x.get("key")
         ]
-    lines += _filing(b, owners, run_dir.resolve(), folder.cfg, folder.states)
+    lines += _filing(b, owners, run_dir.resolve(), folder.cfg, folder.states, filing_doubt(b, folder))
     return [head, bullets(lines)] if lines else [head]
 
 
