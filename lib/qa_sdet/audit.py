@@ -97,6 +97,22 @@ def oracle_issues(text, plan):
     return out
 
 
+UNDRAFTED = (
+    "a new bug with no draft_path: write bugs/BUG-<n>.md, its repro spec and image, and name the draft in draft_path"
+)
+
+
+def undrafted(b):
+    """A CONFIRMED or SUSPECTED bug that names no draft and is no re-sighting (no hash, no Jira key: run-json.md)."""
+    raw = core.as_text(b.get("hash")).strip()
+    return (
+        results.first_word(b.get("classification")) in ("confirmed", "suspected")
+        and not results.bug_id(b)
+        and not core.given_hash(raw)
+        and not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", raw)
+    )
+
+
 def audit_bugs(run_dir):
     """{BUG-n: [(critical, problem)]} for the run's CONFIRMED and SUSPECTED bugs: draft and repro spec present and per
     references/bug-draft.md, the draft's hash the one memory stores, an evidence image. Bugs with no problem are left out."""
@@ -104,6 +120,8 @@ def audit_bugs(run_dir):
     out, loaded = {}, results.load_run(run_dir)
     for b in results.run_bugs(loaded["runs"]):
         bid = b.get("id")
+        if undrafted(b):
+            out[f"bug '{core.short(b.get('title'), 50)}'"] = [(True, UNDRAFTED)]
         if not bid or results.first_word(b.get("classification")) not in ("confirmed", "suspected"):
             continue
         draft, spec, issues = run_dir / "bugs" / f"{bid}.md", run_dir / "repro" / f"{bid}.spec.ts", []
@@ -215,6 +233,9 @@ def verify_run(run_dir, slug, since=0):
     drafts = [p.stem for p in sorted((run_dir / "bugs").glob("BUG-*.md")) if p.is_file() and results.mtime(p) >= since]
     if unlisted := [x for x in drafts if x not in listed]:
         todo.append(f"list each bug you drafted in `bugs` (draft_path bugs/<id>.md): {', '.join(unlisted)}")
+    todo += [
+        f"bug '{core.short(b.get('title'), 50)}': {UNDRAFTED}" for b in results.entries(run, "bugs") if undrafted(b)
+    ]
     todo += [
         f"{bid}: {problem}"
         for bid, issues in audit_bugs(run_dir).items()

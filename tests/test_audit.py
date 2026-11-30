@@ -214,6 +214,21 @@ class AuditBugs(Rendering):
         self.assertEqual(code, 0)
         self.assertIn("BUG-1", out)
 
+    def test_a_new_bug_listed_without_its_draft_is_not_nothing_to_fix(self):
+        """A CONFIRMED new bug (no hash) whose run entry names no draft_path had no check at all: audit-bugs said
+        "nothing to fix" and the stop check let the explorer go with no draft, spec or image. A re-sighting (its hash)
+        needs no draft."""
+        d = self.folder(None, None, png=False, name="2026-11-25-undrafted", draft_path=None)
+        for k in ("requests", "console"):
+            (d / f".data/{k}-form.log").write_text("")
+        code, out, _ = cli("audit-bugs", str(d))
+        self.assertEqual(code, 0)
+        self.assertIn("CRITICAL", out)
+        self.assertNotIn("nothing to fix", out)
+        self.assertTrue(any("Speed accepts 131" in t and "draft_path" in t for t in audit.verify_run(d, "form")))
+        known = self.folder(None, None, png=False, name="2026-11-25-resighted", draft_path=None, hash=self.H)
+        self.assertEqual(audit.audit_bugs(known), {})
+
     def test_a_review_shows_next_to_its_bug_and_never_changes_the_verdict(self):
         d = self.folder(good_draft(self.H), GOOD_SPEC)
         review = {
