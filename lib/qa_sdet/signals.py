@@ -8,7 +8,7 @@ import os
 import re
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from . import core, probe, results, scrub
 
@@ -286,10 +286,13 @@ def _gql_operation(text):
         return "", None
     name, mutation = "", None
     for o in (sent if isinstance(sent, list) else [sent])[:10]:  # a batch: named after its first operation
-        if not isinstance(o, dict) or not isinstance(o.get("query"), str):
+        if not isinstance(o, dict):
+            continue
+        said = o["operationName"] if isinstance(o.get("operationName"), str) else ""
+        if not isinstance(o.get("query"), str):  # a persisted query: its name and a hash, so its kind is unknown
+            name = name or (said if GQL_NAME.fullmatch(said) else "")
             continue
         query = o["query"]
-        said = o["operationName"] if isinstance(o.get("operationName"), str) else ""
         m = re.search(rf"\b(query|mutation|subscription)\s+{re.escape(said)}\b", query) if said else None
         m = m or re.match(r"\s*(query|mutation|subscription)\b\s*(\w*)", query)
         said = said or (m.group(2) if m and m.lastindex == 2 else "")
@@ -363,6 +366,19 @@ def sweep_bodies(run_dir, slug):
     return {"checked": checked, "gone": gone, "unread": unread, "why": why, "left": left}
 
 
+def _sent_url(url):
+    """A URL as one text however it was written: the browser logs the URL it sent, its host in lower case, a default port
+    left out, spaces and non-ASCII %-escaped, no fragment; `qa-mem api-probe` notes the URL as it was given."""
+    try:
+        u = urlsplit(url)
+        host, port = (u.hostname or "").lower(), u.port
+    except ValueError:
+        return url
+    host = f"[{host}]" if ":" in host else host
+    port = "" if port in (None, {"http": 80, "https": 443}.get(u.scheme.lower())) else f":{port}"
+    return f"{u.scheme.lower()}://{host}{port}{unquote(u.path) or '/'}" + (f"?{unquote(u.query)}" if u.query else "")
+
+
 def _probes(data, slug):
     """The requests `qa-mem api-probe` sent in this run ([method, url, status]), and the URLs of those that failed."""
     probes = []  # [method, url, status] of the requests `qa-mem api-probe` sent (probe._note_probe): the explorer's own
@@ -373,7 +389,7 @@ def _probes(data, slug):
         except (ValueError, KeyError, TypeError):
             continue
     probe_failed = {url for _, url, status in probes if status == "FAILED"}  # the console names these too
-    return probes, probe_failed
+    return [[m, _sent_url(url), status] for m, url, status in probes], probe_failed
 
 
 def _console_errors(data, slug, probe_failed, found):
@@ -419,8 +435,8 @@ def triage_signals(run_dir, slug, run, hosts=None):
         if not m:
             continue
         index, method, url, code, text = m.groups()
-        if [method, url, code] in probes:  # one log line for each probe: the page's own calls of that URL stay
-            probes.remove([method, url, code])
+        if [method, _sent_url(url), code] in probes:  # one log line for each probe: the page's own calls stay
+            probes.remove([method, _sent_url(url), code])
             continue
         try:
             path = urlsplit(url).path or url
@@ -440,7 +456,10 @@ def triage_signals(run_dir, slug, run, hosts=None):
         otel = method == "POST" and bool(TELEMETRY_PATH.search(path))
         if otel:  # no app data: listed apart, never a body to read (found live: 15 of them listed as writes)
             telemetry[f"{method} {shape}"] = telemetry.get(f"{method} {shape}", 0) + 1
-        elif method in probe.API_WRITES and not _credential_call(path) and not _sign_in_operation(names.get(index, "")):
+        # a sign-in is no data change; a profile call is (its body stays unread)
+        elif (
+            method in probe.API_WRITES and not probe.auth_segment(path) and not _sign_in_operation(names.get(index, ""))
+        ):
             if rpc and index not in kinds:
                 unread_rpc += 1
             elif not rpc or kinds[index] == "mutation":
@@ -473,7 +492,12 @@ def triage_signals(run_dir, slug, run, hosts=None):
     explains = (
         json.dumps([results.entries(run, "bugs"), run.get("notes"), cases], ensure_ascii=False) + drafts
     ).lower()
-    explained = lambda w: _names_request(explains, *w) if isinstance(w, tuple) else w.lower() in named
+    # a message as the run JSON text holds it too: a `"` or `\` in a note is escaped there
+    explained = lambda w: (
+        _names_request(explains, *w)
+        if isinstance(w, tuple)
+        else w.lower() in named or json.dumps(w, ensure_ascii=False)[1:-1].lower() in named
+    )
     rank = lambda c: 0 if RPC_PATH.search(c[1]) else 1
     suspects = {}
     for method, path, shape, index in sorted(

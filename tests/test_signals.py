@@ -173,6 +173,64 @@ class Signals(Rendering):
             (d / f"bugs/BUG-{i}.md").write_text(text)
         return d
 
+    def test_a_console_message_with_quotes_is_explained_by_the_run_note_that_quotes_it(self):
+        """The run JSON is read as JSON text: a `"` or `\\` in a note is escaped there, and the message still matches."""
+        for msg in (
+            "TypeError: rows is undefined",
+            "SyntaxError: Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON",
+        ):
+            d = self.triage_dir("", console=f"[ERROR] {msg} @ http://localhost:8765/app.js:1\n")
+            self.assertEqual(len(signals.triage_signals(d, "form", RUN1)["app"]), 1)
+            self.assertEqual(signals.triage_signals(d, "form", {**RUN1, "notes": "Known: " + msg})["app"], [], msg)
+
+    def test_a_write_to_the_users_own_profile_is_a_write_sent(self):
+        """A profile call's body is never read, but a PUT on it changes data: WRITES SENT lists it. A sign-in is none."""
+        d = self.triage_dir(
+            "1. [PUT] http://localhost:8765/api/users/me => [200] OK\n"
+            "2. [PATCH] http://localhost:8765/api/me/preferences => [200] OK\n"
+            "3. [POST] http://localhost:8765/api/login => [200] OK\n"
+        )
+        t = signals.triage_signals(d, "form", {})
+        self.assertEqual(t["writes"], [("PUT /api/users/me", 1), ("PATCH /api/me/preferences", 1)])
+        self.assertEqual(t["unchecked"], [])  # their bodies stay unread
+
+    def test_a_persisted_graphql_query_is_named_by_its_operation(self):
+        """Apollo's persisted queries send `operationName` and a hash, no `query`: the call keeps its operation's name
+        (a note on one operation explains no other; a sign-in operation is settled unread), and its kind stays unknown."""
+        apq = '{"operationName": "%s", "variables": {}, "extensions": {"persistedQuery": {"version": 1, "sha256Hash": "ab"}}}'
+        self.assertEqual(signals._gql_operation(apq % "SaveNote"), ("SaveNote", None))
+        self.assertTrue(signals._sign_in_operation(signals._gql_operation(apq % "RefreshToken")[0]))
+        d = self.triage_dir(
+            "1. [POST] http://localhost:8765/graphql => [200] OK\n2. [POST] http://localhost:8765/graphql => [200] OK\n"
+        )
+        for i, op, got in (("1", "SaveNote", "Too long"), ("2", "Notes", "Forbidden")):
+            signals.check_body(d, "form", i, '{"errors": [{"message": "%s"}]}' % got, *signals._gql_operation(apq % op))
+        keys = [
+            k
+            for k, _, _ in signals.triage_signals(d, "form", {**RUN1, "notes": "POST /graphql#Notes: expected"})["app"]
+        ]
+        self.assertEqual(keys, ["POST /graphql#SaveNote → 200 [error body: errors: Too long]"])
+
+    def test_a_probe_is_known_by_the_url_the_browser_sent(self):
+        """The browser logs a probe's URL normalized (host in lower case, non-ASCII and spaces %-escaped): still its own."""
+        for given in (
+            "http://localhost:8765/api/search?q=Z%C3%BCrich%20zone",
+            "http://LOCALHOST:8765/api/search?q=Zürich zone",
+        ):
+            d = self.triage_dir(
+                "1. [GET] http://localhost:8765/api/search?q=Z%C3%BCrich%20zone => [500] Internal Server Error\n"
+            )
+            (d / ".data/probes-form.jsonl").write_text(
+                json.dumps({"method": "GET", "url": given, "status": 500}) + "\n"
+            )
+            self.assertEqual(signals.triage_signals(d, "form", RUN1)["app"], [], given)
+
+    def test_an_error_body_with_a_times_sign_keeps_its_baseline_key(self):
+        """Only a request loop has no key; a server message with a times sign is still one request's signal."""
+        key = memory.signal_key("PUT /api/zones/7 → 200 [error body: error: image must be 100×100]")
+        self.assertEqual(key, ("request", "PUT /api/zones/:id 200"))
+        self.assertIsNone(memory.signal_key("GET /api/zones ×6 (the same call 6 times: a request loop?)"))
+
     def test_body_verdict_reads_error_envelopes_html_and_leaks(self):
         v = signals.body_verdict
         self.assertEqual(v('{"data": {"zones": []}}'), [])

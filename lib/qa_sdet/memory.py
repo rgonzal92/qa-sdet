@@ -27,7 +27,7 @@ def signal_key(key):
     m = re.fullmatch(r"([A-Z]+) (\S+) → (\S+).*", key)
     return (
         ("request", f"{m.group(1)} {core.mask_ids(m.group(2)) or m.group(2)} {m.group(3)}")
-        if m and "×" not in key
+        if m  # a request loop's key has no →: a times sign in a server's message stays a request's signal
         else None
     )
 
