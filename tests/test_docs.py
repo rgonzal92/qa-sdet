@@ -937,6 +937,14 @@ class Docs(unittest.TestCase):
         self.assertIn("Changes made in the app", text("lib/qa_sdet/report_blocks.py"))
         self.assertIn("Changes made in the app", text("README.md"))
 
+    def test_a_plan_checks_the_data_facts_its_cases_rest_on(self):
+        """Found live: a plan trusted a stale fact about a record's settings, and its explorer went looking for a setup
+        that did not exist."""
+        planning = text("references/planning.md")
+        self.assertIn("precondition unverified", planning)
+        self.assertIn("`relevant_facts`", planning)  # where the planner reads each fact's day and build
+        self.assertIn("build {x['build']", text("lib/qa_sdet/memory.py"))
+
     def test_blindspots_is_a_command_and_documented(self):
         self.assertIn("blindspots", usage.COMMANDS)
         for doc in ("README.md", "skills/qa-memory/SKILL.md"):

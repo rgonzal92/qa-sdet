@@ -114,6 +114,28 @@ class Retrieval(MemBase):
         )
         self.assertIn(f"- [precondition] {need}", cards.card(self.con, "/form"))
 
+    def test_a_tickets_facts_say_when_and_on_which_build_and_the_newer_comes_first(self):
+        """Found live: prep handed a planner two facts that said the opposite of each other with nothing to tell which
+        was the newer, and the plan trusted the wrong one. Each fact says its day and build; a page's are together,
+        the newest first."""
+        tell = lambda text, day, build, route="/form": ingest.ingest(
+            self.con,
+            {**run(build), "target": route, "pages": [{"route": route, "facts": [{"kind": "note", "text": text}]}]},
+            f"2026-11-{day}T10:00:00Z",
+        )
+        tell("Group North is labelled Mixed", 23, "1.0")
+        tell("Signal 12 sits in group North", 24, "1.0", "/signals")
+        tell("Group North: Mixed is unchecked", 28, "1.1")
+        ctx = memory.ticket_context(self.con, "Group North shows the Mixed label for signal 12")
+        self.assertEqual(
+            ctx["relevant_facts"],
+            [
+                "/form [note] Group North: Mixed is unchecked (2026-11-28, build 1.1)",
+                "/form [note] Group North is labelled Mixed * (2026-11-23, build 1.0)",
+                "/signals [note] Signal 12 sits in group North (2026-11-24, build 1.0)",
+            ],
+        )
+
     def test_rules_outrank_newer_notes_and_a_focus_comes_first(self):
         ingest.ingest(self.con, run(facts=[{"kind": "rule", "text": "date filter uses UTC"}]), "2026-01-01T00:00:00Z")
         ingest.ingest(

@@ -131,7 +131,8 @@ fixed issue ticket story bug bugs test tests when after before while""".split()
 
 def ticket_context(con, text, n=8):
     """What memory knows that a ticket's text points at: {terms, candidate_routes: [{route, name, why}], impacted_routes
-    (the pages the top candidates reach, at most 6), relevant_facts, relevant_bugs (status kept)}. Routes the text names
+    (the pages the top candidates reach, at most 6), relevant_facts (each with its day and build, a page's newest
+    first, `*` = from an older build), relevant_bugs (status kept)}. Routes the text names
     count most, then routes whose facts, bugs or code-map rows match its words (stemmed); capped, so a plan starts from
     a short list instead of every route and bug."""
     words = [w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", str(text))]
@@ -178,6 +179,9 @@ def ticket_context(con, text, n=8):
         bug_rows += [
             x for x in _search_bugs(con, one) if x["page"] in top and x["hash"] not in {b["hash"] for b in bug_rows}
         ]
+    # found live: two facts that said the opposite reached a planner with nothing to tell the newer one, and the plan
+    # trusted the wrong one: a page's facts together, the newest first, each with its day and build
+    shown = sorted(sorted(facts[:15], key=lambda x: x["ts"] or "", reverse=True), key=lambda x: x["page"])
     keys = {k.upper() for k in re.findall(r"\b[A-Z][A-Z0-9]+-\d+\b", str(text))}
     decisions = [
         x
@@ -196,7 +200,12 @@ def ticket_context(con, text, n=8):
         ],
         "candidate_routes": [{"route": r, "name": names[r], "why": ", ".join(why[r])} for r in ranked],
         "impacted_routes": [{"route": p, "name": names[p], "why": reason} for p, reason in list(impacted.items())[:6]],
-        "relevant_facts": [f"{x['page']} [{x['kind']}] {x['text']}" + (" *" if x["stale"] else "") for x in facts[:15]],
+        "relevant_facts": [
+            f"{x['page']} [{x['kind']}] {x['text']}"
+            + (" *" if x["stale"] else "")
+            + f" ({(x['ts'] or '')[:10] or 'no date'}, build {x['build'] or core.UNKNOWN})"
+            for x in shown
+        ],
         "relevant_bugs": [cards.bug_line(x, True) for x in bug_rows[:15]],
     }
 
@@ -478,7 +487,7 @@ def forget_page(con, route, force=False):
 
 def _search(con, q, page=None):
     return con.execute(
-        "SELECT f.id,f.page,f.kind,f.text,f.stale FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
+        "SELECT f.id,f.page,f.kind,f.text,f.stale,f.ts,f.build FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
         "WHERE facts_fts MATCH ?" + (" AND f.page=?" if page else "") + " ORDER BY rank LIMIT 20",
         (q, page) if page else (q,),
     ).fetchall()
