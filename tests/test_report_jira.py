@@ -242,6 +242,18 @@ class JiraDraft(Rendering):
         finally:
             con.close()
 
+    def test_a_bug_on_the_page_of_a_pass_not_re_run_is_in_the_comment(self):  # its verdict named it; the comment didn't
+        plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
+        bug = {"route": "/list", "title": "Header misaligned", "severity": "HIGH", "classification": "CONFIRMED"}
+        run_list = {"mode": "ticket", "target": "/list", "build": "1.42", "status": "COMPLETED"}
+        run_list |= {"cases": [{"id": "TC-2", "status": "PASS"}], "bugs": [bug]}
+        run_form = {**RUN1, "build": "1.43", "cases": [{"id": "TC-1", "status": "PASS"}]}
+        d, r = self.render_run([("list", run_list), ("form", run_form)], plan=plan)
+        self.assertIn("Header misaligned HIGH found on its page, not by its cases", r)  # the verdict counts it
+        self.assertIn(" · 1 bug", r)
+        self.assertNotIn("no ticket's verdict counts it", r)
+        self.assertIn("\n\nBug: Header misaligned (HIGH), not filed yet\n", (d / "jira-comment.txt").read_text())
+
 
 class JiraBundles(Rendering):
     """A Jira comment for every verdict and the command to post it; filed bugs get a comment, not a new bug."""

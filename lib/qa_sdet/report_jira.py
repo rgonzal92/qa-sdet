@@ -91,7 +91,7 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
     if rest:
         groups.append("\n".join(["Other checks:"] + [f"  {title(c)}: {word(c)}. {said(c)}".rstrip() for c in rest]))
     found, filed = [], set()
-    for b in results.ticket_bugs(t["key"], folder.cases, folder.bugs, folder.keys):
+    for b in i.bugs:
         known = report_blocks.jira_of(b, folder.states)[1]
         filed |= {known} if known else set()
         # a bug with no draft here goes by its hash in REPORT.md and in what a case says: the line says which it is

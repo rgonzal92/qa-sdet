@@ -47,6 +47,7 @@ class TicketResult:
     mine: list[JsonObj]  # its cases, as run here
     prior: list[JsonObj]  # its passes from an earlier build, not re-run here
     builds: list[str]  # the builds of the runs that tested it
+    bugs: list[JsonObj]  # its bugs, as its verdict counts them (a pass not re-run here keeps its page's)
     v: Verdict
     why: str  # the verdict's reason
     signals: list[tuple[Any, Any]]  # the unexplained browser signals on its pages: (page, signal)

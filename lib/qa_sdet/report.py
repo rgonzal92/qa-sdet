@@ -165,7 +165,7 @@ def _status_line(rep: Report, t, whole):
     i = rep.info[t["key"]]
     passed = sum(c["status"] == "PASS" for c in i.mine) + len(i.prior)
     total = len(i.mine) + len(i.prior)
-    n = len(results.ticket_bugs(t["key"], rep.folder.cases, rep.folder.bugs, rep.folder.keys))
+    n = len(i.bugs)
     return report_blocks.dot_line(
         [
             results.VERDICT_ICON[i.v],
@@ -401,12 +401,12 @@ def render_report_parts(run_dir: str | Path, cfg: JsonObj | None = None) -> tupl
     with_status = kind != "plan"
     cfg = core.config() if cfg is None else cfg
     vmap = results.verdicts(plan, runs, cases, bugs, d["unread"]) if tickets and with_status else {}
+    owners = results.bug_owners(bugs, cases, keys)  # as the verdicts count them: a kept pass keeps its page's bugs
     cases = [c for c in cases if not c.get("prior")]  # from here on in prior_all, as a plan's prior_passed
     prior_all = [{**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True} for c in prior_all]
     hosts, baseline = core.allowed_hosts(cfg), signals.signal_baseline()
     triaged = [(r.get("target") or name, signals.run_signals(run_dir, name, r, hosts, baseline)) for name, r in runs]
     folder = _folder(run_dir, cfg, keys, cases, bugs, d)
-    owners = results.bug_owners(bugs, cases, keys)
     single, multi = len(tickets) == 1, len(tickets) > 1
     drafts: dict[str, str] = {}
     info: dict[str, report_blocks.TicketResult] = {}
@@ -426,8 +426,9 @@ def render_report_parts(run_dir: str | Path, cfg: JsonObj | None = None) -> tupl
         v, why = vmap.get(key) or ("NOT STARTED", "testing hasn't started yet")
         seen = [(triaged[k][0], s) for k in tested for s, _ in triaged[k][1][0]]  # its pages' unexplained signals
         name = "jira-comment.txt" if single else f"jira-comment-{key}.txt"
+        its_bugs = [b for b, o in zip(bugs, owners) if key in o]
         info[key] = i = report_blocks.TicketResult(
-            mine=mine, prior=prior, builds=builds, v=v, why=why, signals=seen, name=name
+            mine=mine, prior=prior, builds=builds, bugs=its_bugs, v=v, why=why, signals=seen, name=name
         )
         if v != "NOT STARTED" and _safe_key(key):
             drafts[name] = report_jira.comment(t, i, folder)
