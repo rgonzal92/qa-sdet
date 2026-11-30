@@ -632,5 +632,41 @@ class Facts(MemBase):
             self.assertFalse(str(core.db_path()).startswith("~"))
 
 
+class RunStatusWords(MemBase):
+    """A run status with words after it (`BLOCKED (sign-in expired)`) is read by its first word, as the stop check,
+    next-action and the verdict read it: a blocked page stays never explored, a finished run resolves blind spots."""
+
+    def test_a_blocked_run_with_its_reason_explores_nothing(self):
+        for i, status in enumerate(("BLOCKED", "BLOCKED (sign-in expired)")):
+            r = run("unknown")
+            r.update(target=f"/p{i}", status=status, block_scope="session", pages=[{"route": f"/p{i}"}])
+            r["not_tested"] = [{"category": "not_reached", "text": "session expired"}]
+            ingest.ingest(self.con, r, "2026-11-30T10:00:00Z")
+            self.assertIsNone(self.con.execute("SELECT explored FROM pages WHERE route=?", (f"/p{i}",)).fetchone()[0])
+        self.assertEqual(self.con.execute("SELECT count(*) FROM blind_spots").fetchone()[0], 0)
+
+    def test_a_completed_run_with_its_reason_resolves_what_it_no_longer_defers(self):
+        r1 = run("1.0")
+        r1.update(status="INCOMPLETE", not_tested=[{"category": "needs_setup", "text": "needs a second account"}])
+        ingest.ingest(self.con, r1, "2026-11-30T10:00:00Z")
+        ingest.ingest(self.con, {**run("1.0"), "status": "COMPLETED (saturated)"}, "2026-11-30T11:00:00Z")
+        self.assertEqual(self.con.execute("SELECT resolved FROM blind_spots").fetchone()[0], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class NumberAsText(MemBase):
+    """check_run takes a number for any text field (core.txt): what it lets through must not park the run."""
+
+    def test_a_record_number_as_sample_path_parks_no_run(self):
+        link = [{"to": "/incidents/:id", "trigger": "row click", "sample_path": 4521, "kind": "detail-row"}]
+        r = run("1.0", transitions=link, facts=[{"kind": "rule", "text": "kept"}])
+        ingest.check_run(dict(r))
+        ingest.ingest(self.con, r)
+        self.assertEqual(
+            tuple(self.con.execute("SELECT to_route, sample_path FROM transitions").fetchone()),
+            ("/incidents/:id", None),
+        )
+        self.assertEqual(self.con.execute("SELECT text FROM facts").fetchone()[0], "kept")

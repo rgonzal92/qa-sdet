@@ -444,7 +444,9 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
             core.set_meta(con, "build_ts", stamp.ts)
             memory.stale_unverified(con, stamp.build)  # before this run's pages get their build
         # the read-only map (qa-mem crawl and discover) and a blocked start test nothing
-        explored = core.norm(run.get("mode")) != "map" and core.norm(run.get("status")) != "blocked"
+        from . import results  # the status by its first word, as every other reader: 'BLOCKED (sign-in expired)'
+
+        explored = core.norm(run.get("mode")) != "map" and results.first_word(run.get("status")) != "blocked"
         for pg in pages:
             _store_page(con, pg, explored, stamp)
         _cap_pages(con, pages)
@@ -492,7 +494,7 @@ def _store_blind_spots(con, run, page, stamp: Stamp):
             "WHERE excluded.last_seen >= coalesce(blind_spots.last_seen, '')",
             (page, cat, core.cap(text), stamp.build, stamp.ts, stamp.ts, stamp.rid),
         )
-    if core.norm(run.get("status")) == "completed":
+    if results.first_word(run.get("status")) == "completed":  # 'COMPLETED (saturated)' too
         con.execute(
             "UPDATE blind_spots SET resolved=1 WHERE page=? AND last_run IS NOT ? AND last_seen <= ?",
             (page, stamp.rid, stamp.ts),
@@ -549,7 +551,7 @@ def _store_states(con, route, pg, stamp: Stamp):
         to = core.norm_route(core.cap(t.get("to")))
         if not to or to == route:
             continue
-        sample = core.cap(scrub.redact(t.get("sample_path") or ""))
+        sample = core.cap(scrub.redact(core.as_text(t.get("sample_path"))))  # a number (check_run takes one) is no path
         try:  # its path, and its hash when that is a route (/#/zones/12): never a query string
             at = (
                 urlsplit(sample if "://" in sample else "http://x" + sample)
