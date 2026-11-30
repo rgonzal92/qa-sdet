@@ -474,7 +474,17 @@ def _crawl_plan(con, routes, base):
     # a module page is opened at its shell route, which shows it: as itself it may not load (found live: 404)
     shell = {m: s for s, (_, m) in sorted(codemap.module_bindings(con).items(), reverse=True)}
     routes = list(dict.fromkeys(shell.get(r, r) for r in routes))
-    auth = [] if routes_given else [r for r in routes if probe.auth_segment(base + r) or SKIP_LINK_RE.search(r)]
+    auth = (
+        []
+        if routes_given
+        else [
+            r
+            for r in routes
+            if probe.auth_segment(base + r)
+            or ("#" in r and probe.auth_segment(base + r.partition("#")[2].lstrip("!")))  # /#/login: discover's rule
+            or SKIP_LINK_RE.search(r)
+        ]
+    )
     routes = [r for r in routes if r not in auth]
     plan, skipped = [], [f"{r}: sign-in or sign-out page, not opened" for r in auth]
     for route in routes:

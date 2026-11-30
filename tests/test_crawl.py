@@ -302,6 +302,23 @@ class Crawl(Base):
         for pg in ("/login", "/logout", "/Account/LogOff"):
             self.assertIn(f"{pg}: sign-in or sign-out page, not opened", run["notes"])
 
+    def test_a_sign_in_hash_route_is_never_opened(self):  # found in audit: /#/login blocked the crawl as signed out
+        con = core.connect()
+        with con:
+            for pg in ("/#/login", "/#!/signin", "/#/oauth/callback"):
+                for kind, label, value in (("route", pg, ""), ("locator", "Go", "getByTestId('go')")):
+                    con.execute(
+                        "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (pg, kind, label, value, "src/x.tsx", "/repo", "frontend", "t", "s"),
+                    )
+        con.close()
+        self.pages[f"{BASE}/#/login"] = self.pages[f"{BASE}/#!/signin"] = page(password=True)
+        code, _, run, b, err = self.crawl()
+        self.assertEqual((code, run["status"]), (0, "COMPLETED"), err)
+        self.assertEqual(b.gotos(), [f"{BASE}/alarms", f"{BASE}/zones"])
+        for pg in ("/#/login", "/#!/signin", "/#/oauth/callback"):
+            self.assertIn(f"{pg}: sign-in or sign-out page, not opened", run["notes"])
+
     def test_crawl_checks_every_mapped_locator_of_every_static_route(self):
         code, out, run, b, err = self.crawl()
         self.assertEqual(code, 0, err)
