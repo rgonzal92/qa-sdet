@@ -267,6 +267,18 @@ class Dispatch(Base):
         self.dispatch("/list?a=1")
         self.assertTrue((self.run_dir / "scratch").is_dir())
 
+    def test_dispatch_gives_the_explorer_the_folders_it_writes_into(self):
+        """rundir makes only .data/: the explorer's folders come with its setup, since a shell redirect
+        (`> <out>/evidence/BUG-1-network.txt`) makes none. One already there keeps its files."""
+        for sub in ("bugs", "evidence", "repro"):
+            (self.run_dir / sub).rmdir()  # the fixture's, empty: a folder as rundir makes it now
+        (self.run_dir / "bugs").mkdir()
+        (self.run_dir / "bugs/BUG-1.md").write_text("x")
+        self.assertEqual(self.dispatch("/list?a=1")[0], 0)
+        for sub in ("bugs", "evidence", "repro", "scratch"):
+            self.assertTrue((self.run_dir / sub).is_dir(), sub)
+        self.assertEqual((self.run_dir / "bugs/BUG-1.md").read_text(), "x")
+
     def test_the_run_limit_flags_and_spend_are_gone(self):
         for flag in ("--budget", "--minutes", "--max-turns"):
             self.assertEqual(self.dispatch("/list?a=1", flag, "5")[0], 2, flag)

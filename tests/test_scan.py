@@ -486,8 +486,8 @@ class Scan(CodeMapCase):
         self.assertFalse(r["full"])
         self.assertEqual(r["files"], ["src/components/Detours.jsx", "src/components/SpeedZoneForm.jsx"])
         self.assertEqual(r["deleted"], ["src/components/IncidentsTable.jsx"])
-        other = json.loads((self.out / "scan-tests.json").read_text())["repos"][0]
-        self.assertEqual(other["deleted"], [])  # a changed frontend file isn't "deleted" for an area that never had it
+        self.assertEqual(s["areas"]["tests"]["deleted"], 0)  # a changed frontend file isn't "deleted" for tests
+        self.assertFalse((self.out / "scan-tests.json").exists())  # nothing to read: settled, no scan file
         self.write_map("frontend", [])  # the mapper found nothing new
         self.ingest_all()
         self.assertNotIn("Incidents table", codemap.code(self.con, "/index.html"))  # its file is gone
@@ -554,7 +554,7 @@ class Scan(CodeMapCase):
         )
         self.ingest_all()
         self.assertEqual(self.scan(repo, stamp="s3")["areas"]["frontend"]["files"], 0)  # same content: not again
-        self.write_map("frontend", [])
+        self.assertFalse((self.out / "scan-frontend.json").exists())  # settled: no scan file, no mapper
         git(repo, "checkout", "--", "src/A.jsx")  # the edit is discarded
         self.assertEqual(self.scan(repo, stamp="s4")["areas"]["frontend"]["files"], 1)  # its rows came from the edit
         plain = self.dir / "plain"  # not a git repo at all: content still decides
@@ -571,6 +571,51 @@ class Scan(CodeMapCase):
         self.con.commit()
         s = self.scan(repo)
         self.assertFalse(s["incremental"])  # an invalid commit means a full scan, never a git option
+
+    def test_the_scan_files_and_summary_a_skill_and_its_mappers_read(self):
+        """scan_id is <area>-<UTC stamp> (init-status reads the stamp; local time would differ from the hook's), the
+        scan file one-space indented JSON (the mapper Reads it) without the per-file sizes, an area's tokens its
+        listed bytes // 4 and the summary's their sum; an area with nothing to read needs no mapper. A re-scan is
+        incremental unless asked for in full."""
+        import time
+        from datetime import datetime, timezone
+
+        try:
+            with mock.patch.dict(os.environ, {"TZ": "Asia/Kolkata"}):  # local time far from UTC
+                time.tzset()
+                s = scan_mod.codemap_scan(self.con, [str(FIX)], self.out)
+        finally:
+            time.tzset()  # the TZ restored: later tests keep the machine's local time
+        total = 0
+        for area in ("frontend", "backend", "tests"):
+            f = self.out / f"scan-{area}.json"
+            text = f.read_text()
+            self.assertTrue(text.startswith('{\n "scan_id": '), text[:30])
+            scan = json.loads(text)
+            stamp = datetime.strptime(scan["scan_id"].removeprefix(f"{area}-") + "+0000", "%Y%m%d-%H%M%S%z")
+            self.assertLess(abs(stamp - datetime.now(timezone.utc)).total_seconds(), 120)
+            self.assertFalse([r for r in scan["repos"] if "sizes" in r])
+            tokens = s["areas"][area]["tokens"]
+            self.assertIsInstance(tokens, int)
+            self.assertEqual(tokens, sum(r["bytes"] for r in scan["repos"]) // 4, area)
+            self.assertGreater(tokens, 0)
+            total += tokens
+            self.write_map(area, [])
+        self.assertEqual(s["tokens"], total)
+        self.ingest_all()
+        again = scan_mod.codemap_scan(self.con, [str(FIX)], self.out)
+        self.assertTrue(again["incremental"])
+        self.assertEqual((again["areas"]["backend"]["files"], again["areas"]["backend"]["needs_mapper"]), (0, False))
+
+    def test_an_old_file_gone_before_the_scan_removes_it_is_no_error(self):  # a hook's ingest, a second scan
+        self.scan(FIX / "frontend")
+        gone = self.out / "code-map-frontend.json"  # listed, then removed by someone else before its unlink
+        real_glob = Path.glob
+        with mock.patch.object(
+            Path, "glob", lambda d, pat: [*real_glob(d, pat), *([gone] if "code-map" in pat else [])]
+        ):
+            self.scan(FIX / "frontend", stamp="s2")
+        self.assertTrue((self.out / "scan-frontend.json").is_file())
 
     def test_a_new_scan_clears_old_maps(self):
         self.scan(FIX / "frontend")
@@ -932,6 +977,10 @@ class Remap(CodeMapCase):
         s = scan_mod.codemap_scan(self.con, [str(repo)], self.out, False, "s1", chunk_files=2, chunk_tokens=10**9)
         mappers = s["areas"]["frontend"]["mappers"]
         self.assertEqual([m["files"] for m in mappers], [2, 2, 1])
+        self.assertEqual(
+            [(Path(m["scan_file"]).name, m["scan_id"], Path(m["out"]).name) for m in mappers],
+            [(f"scan-frontend-{n}.json", f"frontend-{n}-s1", f"code-map-frontend-{n}.json") for n in (1, 2, 3)],
+        )
         for m in reversed(mappers):  # ingested in reverse order: nothing may wipe another chunk's rows
             scan = json.loads(Path(m["scan_file"]).read_text())
             rows = [

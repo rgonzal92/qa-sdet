@@ -196,11 +196,15 @@ class Layout(Base):
         self.assertEqual(code, 0, (argv, out, err))
         return out
 
-    def run_page(self, run, plan, route="/form", slug="form", status="COMPLETED"):
-        """A run through dispatch, an explorer's run file and leftovers, the report, the teardown."""
+    def run_page(self, run, plan, route="/form", slug="form", status="COMPLETED", wrote=()):
+        """A run through dispatch, an explorer's run file, the files it wrote (`wrote`, relative to the run) and
+        leftovers, the report, the teardown."""
         (run / ".data/plan.json").write_text(json.dumps(plan))
         brief = json.loads(self.qa("dispatch", str(run), "--route", route))
         self.assertEqual(json.loads((self.home / ".active").read_text())["run_dir"], str(run))
+        for rel in wrote:  # into the folders dispatch gave the explorer (a shell redirect makes no folder)
+            self.assertTrue((run / rel).parent.is_dir(), rel)
+            (run / rel).write_text("x")
         done = {"run_id": "r", "mode": plan["kind"], "target": route, "build": "1.0", "status": status, "summary": "s"}
         (run / f".data/run-{brief['slug']}.json").write_text(json.dumps(done))
         for left in (
@@ -289,6 +293,60 @@ class Layout(Base):
         self.assertIn("denial", [e["type"] for e in log])  # after the export: the guard's line is new
         self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
 
+    def empty_dirs(self, top):
+        return sorted(str(d.relative_to(top)) for d in [top, *top.rglob("*")] if d.is_dir() and not any(d.iterdir()))
+
+    def test_a_finished_run_keeps_only_the_folders_it_used(self):
+        """An empty bugs/ reads as "bugs were found": a run makes each folder when it needs it (.data/ with the
+        folder, the explorer's when it is set up) and the teardown drops those left empty. A re-run (--resume,
+        --retest) of a ticket's folder brings none of them back."""
+        from support import PLAN1
+
+        self.config(app="x", browser="chrome", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"])
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        clean = Path(self.qa("rundir", str(self.proj), "--keys", "PROJ-1").strip())
+        self.run_page(clean, PLAN1)
+        self.assertEqual(sorted(p.name for p in clean.iterdir() if p.is_dir()), [".data"])
+        found = Path(self.qa("rundir", str(self.proj), "--keys", "PROJ-2").strip())
+        self.run_page(found, PLAN1, wrote=("bugs/BUG-1.md", "evidence/BUG-1.png"))
+        self.assertEqual(sorted(p.name for p in found.iterdir() if p.is_dir()), [".data", "bugs", "evidence"])
+        explore = Path(self.qa("rundir", str(self.proj), "--label", "explore-1page").strip())
+        self.run_page(explore, {"kind": "explore", "title": "/form", "tickets": [], "cases": []})
+        self.assertEqual(sorted(p.name for p in explore.iterdir() if p.is_dir()), [".data"])
+        for run in (clean, found):  # the ticket opened again, run again, reported again after the teardown
+            self.assertEqual(Path(self.qa("rundir", str(self.proj), "--keys", run.name).strip()), run)
+            self.assertEqual(self.empty_dirs(run), [], run)
+            self.run_page(run, PLAN1)
+            self.qa("audit-bugs", str(run))
+            self.qa("report", str(run))
+        self.assertTrue((found / "bugs/BUG-1.md").is_file())
+        for top in (self.proj / "qa-out", self.home / "runs"):
+            self.assertEqual(self.empty_dirs(top), [], top)
+
+    def test_a_scan_with_nothing_to_map_makes_no_init_folder(self):
+        """init/ holds the scan files a mapper reads and the maps it writes: a scan with nothing for a mapper (no
+        folder it could scan, or a repo with no source) leaves no init/ behind."""
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        empty = self.t / "empty-repo"
+        empty.mkdir()
+        subprocess.run(["git", "init", "-q", str(empty)], check=True)
+        for paths in ([str(self.t / "nope")], [str(empty)]):
+            with self.subTest(paths=paths):
+                scan = json.loads(self.qa("codemap-scan", *paths))
+                self.assertEqual(scan["init_dir"], str(self.home / "init"))
+                self.assertEqual(scan["total_files"], 0)
+                self.assertFalse((self.home / "init").exists())
+        from support import FIX
+
+        self.qa("codemap-scan", str(FIX))
+        self.assertTrue((self.home / "init/scan-frontend.json").is_file())
+        self.qa("codemap-scan", str(empty))  # the earlier scan's files go, and the folder they left empty
+        self.assertFalse((self.home / "init").exists())
+        mine = self.t / "mine"
+        mine.mkdir()  # a folder the user made and named: not this scan's to remove
+        self.qa("codemap-scan", "--out", str(mine), str(empty))
+        self.assertTrue(mine.is_dir())
+
 
 class HomeRuns(Base):
     """A run in the project's home is a run folder to every command that takes one."""
@@ -319,6 +377,7 @@ class HomeRuns(Base):
         other = core.project_home(self.t / "other", create=True) / "runs/r/evidence"
         other.mkdir(parents=True)
         (other / "a.png").write_bytes(b"png")
+        (self.run / "evidence").mkdir()  # dispatch makes it for the explorer
         (self.run / "evidence/a.png").symlink_to(other / "a.png")  # a link to another project's home
         with self.assertRaisesRegex(core.BadInput, "of this project"):
             evidence.evidence_png(self.run / "evidence/a.png")

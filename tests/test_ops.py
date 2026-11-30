@@ -84,7 +84,8 @@ class RunDir(Base):
         self.assertRegex(run.name, r"^\d{4}-\d{2}-\d{2}-form$")
         self.assertEqual(run.parent, self.home / "runs")  # a run that is no ticket's or plan's: the project's home
         self.assertFalse((self.proj / "qa-out").exists())
-        self.assertEqual(sorted(p.name for p in run.iterdir()), [".data", "bugs", "evidence", "repro", "scratch"])
+        # only .data/ (plan.json, the run files): bugs/ evidence/ repro/ scratch/ come with an explorer (dispatch)
+        self.assertEqual(sorted(p.name for p in run.iterdir()), [".data"])
         self.assertEqual(stat.S_IMODE(run.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
         second = Path(cli("rundir", str(self.proj), "--route", "/form.html")[1].strip())
@@ -98,7 +99,7 @@ class RunDir(Base):
         plan = Path(out.strip())
         self.assertEqual((code, plan.parent), (0, self.proj.resolve() / "qa-out"))
         self.assertRegex(plan.name, r"^\d{4}-\d{2}-\d{2}-plan-speed-limits$")
-        self.assertEqual(sorted(p.name for p in plan.iterdir()), [".data", "bugs", "evidence", "repro"])  # no scratch/
+        self.assertEqual(sorted(p.name for p in plan.iterdir()), [".data"])  # an empty bugs/ reads as bugs found
         self.assertFalse(self.home.exists())
         for args in (("--label", "explore-1page"), ("--label", "init-crawl"), ("--route", "/x", "--prefix", "p-")):
             run = Path(cli("rundir", str(self.proj), *args)[1].strip())
@@ -117,17 +118,46 @@ class RunDir(Base):
         code, out, err = cli("rundir", str(self.proj), "--keys", "ab-1")
         run = Path(out.strip())
         self.assertEqual((code, err, run), (0, "", self.proj.resolve() / "qa-out" / "AB-1"))
-        # no scratch/ in qa-out until an explorer runs (dispatch makes it, the teardown removes it)
-        self.assertEqual(sorted(p.name for p in run.iterdir()), [".data", "bugs", "evidence", "repro"])
+        # no bugs/ evidence/ repro/ scratch/ until an explorer runs (dispatch makes them, the teardown drops empty ones)
+        self.assertEqual(sorted(p.name for p in run.iterdir()), [".data"])
         self.assertEqual(stat.S_IMODE(run.stat().st_mode), 0o700)
         (run / ".data/plan.json").write_text("{}")
-        (run / "repro").rmdir()  # the user may have removed one; a missing sub-folder comes back
+        (run / "bugs").mkdir()
+        (run / "bugs/BUG-1.md").write_text("x")  # an earlier run's bug: kept; the folders it didn't use stay away
         code, out, _ = cli("rundir", str(self.proj), "--keys", "AB-1")
         self.assertEqual((code, Path(out.strip())), (0, run))
         self.assertEqual((run / ".data/plan.json").read_text(), "{}")
-        self.assertTrue((run / "repro").is_dir())
-        self.assertFalse((run / "scratch").exists())
+        self.assertEqual(sorted(p.name for p in run.iterdir()), [".data", "bugs"])
+        self.assertEqual((run / "bugs/BUG-1.md").read_text(), "x")
+        (run / ".data/plan.json").unlink()
+        (run / ".data").rmdir()  # the user removed it: it comes back (plan.json and the run files go there)
+        self.assertEqual(cli("rundir", str(self.proj), "--keys", "AB-1")[0], 0)
+        self.assertTrue((run / ".data").is_dir())
         self.assertEqual(sorted(p.name for p in run.parent.iterdir()), ["AB-1"])
+
+    def test_run_roots_the_name_limit_and_what_git_ignores(self):
+        """The runs/ and qa-out/ folders are owner-only; after <date>-<label>-999 a label is refused; a home run
+        git-excludes only the browser's captures (it writes nothing in qa-out), a plan's or a ticket's folder qa-out/
+        too."""
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        exclude = self.proj / ".git/info/exclude"
+        ops.make_rundir(self.proj, "x", day="2026-01-01")
+        self.assertEqual(stat.S_IMODE((self.home / "runs").stat().st_mode), 0o700)
+        self.assertEqual([x for x in exclude.read_text().splitlines() if not x.startswith("#")], [".playwright-cli/"])
+        ops.make_rundir(self.proj, "p", day="2026-01-01", plan=True)
+        self.assertEqual(stat.S_IMODE((self.proj / "qa-out").stat().st_mode), 0o700)
+        self.assertIn("qa-out/", exclude.read_text().splitlines())
+        for n in range(3, 1000):  # -2 is the second call's
+            (self.home / f"runs/2026-01-01-y-{n}").mkdir()
+        ops.make_rundir(self.proj, "y", day="2026-01-01")
+        ops.make_rundir(self.proj, "y", day="2026-01-01")
+        with self.assertRaisesRegex(core.BadInput, "too many run folders named 2026-01-01-y$"):
+            ops.make_rundir(self.proj, "y", day="2026-01-01")
+        other = self.t / "other"
+        other.mkdir()
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        ops.ticket_rundir(other, "AB-1")
+        self.assertIn("qa-out/", (other / ".git/info/exclude").read_text().splitlines())
 
     def test_a_ticket_folder_takes_one_key_and_no_prefix(self):
         code, out, err = cli("rundir", str(self.proj), "--keys", "AB-1,AB-2")
@@ -149,6 +179,16 @@ class RunDir(Base):
             self.assertIn("not a folder", err)
         self.assertEqual((self.proj / "qa-out/AB-1").read_text(), "x")
         self.assertEqual(list((self.t / "elsewhere").iterdir()), [])
+        (self.proj / "qa-out/AB-3").mkdir()
+        (self.proj / "qa-out/AB-3/bugs").symlink_to(self.t / "elsewhere")  # not made by rundir, still refused
+        (self.proj / "qa-out/AB-4").mkdir()
+        (self.proj / "qa-out/AB-4/scratch").write_text("x")
+        (self.proj / "qa-out/AB-5").mkdir()
+        (self.proj / "qa-out/AB-5/.data").symlink_to(self.t / "elsewhere")  # the run files would land there
+        for key in ("AB-3", "AB-4", "AB-5"):
+            code, out, err = cli("rundir", str(self.proj), "--keys", key)
+            self.assertEqual((code, out), (2, ""), key)
+            self.assertIn("not a folder", err)
 
     def test_non_git_and_bad_input(self):
         code, out, _ = cli("rundir", str(self.proj), "--route", "/form.html", "--prefix", "plan-")
@@ -550,6 +590,7 @@ class Prune(Base):
                 os.utime(kept, (old, old))
                 (run / ".data/brief-x.md").write_text("route: /x\n")
                 os.utime(run / ".data/brief-x.md", (old + 60, old + 60))
+                (run / "evidence").mkdir()  # dispatch makes it for the explorer
                 (run / "evidence/TC-1.png").write_bytes(b"png")
                 self.assertEqual(ops.prune(self.proj, run=run), 3)
                 self.assertFalse((run / "scratch").exists() or (run / ".playwright-cli").exists())
@@ -560,6 +601,172 @@ class Prune(Base):
         (linked / "scratch").symlink_to(outside)  # a scratch that is a link is left alone, and so is its target
         ops.prune(self.proj, run=linked)
         self.assertTrue((outside / "keep/a.txt").exists())
+
+    def test_the_teardown_drops_the_folders_the_run_left_empty(self):
+        """An empty bugs/ reads as "bugs were found": the teardown removes bugs/, evidence/ and repro/ when they hold
+        nothing (dispatch made them for the explorer). One holding a file stays, so does .data/ (the run folder's
+        mark), a folder the run doesn't own, and a link in a folder's place (and what it points to)."""
+        outside = self.t / "outside"
+        outside.mkdir()
+        for run in (ops.ticket_rundir(self.proj, "PROJ-1"), ops.make_rundir(self.proj, "explore-x")):
+            with self.subTest(run=run):
+                for sub in ("bugs", "evidence", "repro", "scratch", "notes"):
+                    (run / sub).mkdir()
+                (run / "evidence/TC-1.png").write_bytes(b"png")
+                self.assertEqual(ops.prune(self.proj, run=run), 0)  # files removed: none (folders aren't counted)
+                self.assertEqual(sorted(p.name for p in run.iterdir()), [".data", "evidence", "notes"])
+                (run / "evidence/TC-1.png").unlink()
+                ops.prune(self.proj, run=run)
+                self.assertEqual(sorted(p.name for p in run.iterdir()), [".data", "notes"])
+        linked = ops.ticket_rundir(self.proj, "PROJ-2")
+        (linked / "repro").symlink_to(outside)  # empty behind it: the link and its target stay
+        ops.prune(self.proj, run=linked)
+        self.assertTrue((linked / "repro").is_symlink() and outside.is_dir())
+
+    def test_the_cutoff_is_days_before_t(self):
+        """A capture goes when it is older than `days` (7) before t: one that old to the second stays."""
+        cli_dir = self.proj / ".playwright-cli"
+        cli_dir.mkdir()
+        t = int(time.time()) + 10 * 86400  # not now: prune reads the t it is given
+        for name, age in (("over.yml", 7 * 86400 + 3), ("at.yml", 7 * 86400), ("under.yml", 7 * 86400 - 3)):
+            (cli_dir / name).write_text("x")
+            os.utime(cli_dir / name, (t - age, t - age))
+        self.assertEqual(ops.prune(self.proj, t=t), 1)
+        self.assertEqual(sorted(p.name for p in cli_dir.iterdir()), ["at.yml", "under.yml"])
+        week = cli_dir / "week.yml"
+        week.write_text("x")
+        os.utime(week, (time.time() - 7.5 * 86400,) * 2)
+        self.assertEqual(ops.prune(self.proj), 1)  # the default: 7 days before now (the others are newer)
+        self.assertFalse(week.exists())
+
+    def test_a_runs_captures_since_its_newest_brief_go(self):
+        """The run began at its newest brief: a capture from then on goes (one made that second too), an earlier one
+        stays, whatever newer files the run holds (its run file, REPORT.md, a draft). Without a brief: its oldest file;
+        without a file: the folder's own time."""
+        now = time.time()
+        b = int(now) - 3600
+        run = ops.ticket_rundir(self.proj, "PROJ-1")
+        (run / "bugs").mkdir()
+        for rel, when in ((".data/brief-x.md", b), (".data/run-x.json", b + 200), ("REPORT.md", b + 200)):
+            (run / rel).write_text("x")
+            os.utime(run / rel, (when, when))
+        (run / "bugs/BUG-1.md").write_text("x")
+        os.utime(run / "bugs/BUG-1.md", (b + 200, b + 200))
+        os.utime(run, (b + 300, b + 300))
+        cli_dir = self.proj / ".playwright-cli"
+        cli_dir.mkdir()
+
+        def captures():
+            for name, when in (("before.yml", b - 100), ("at.yml", b), ("during.yml", b + 100)):
+                (cli_dir / name).write_text("x")
+                os.utime(cli_dir / name, (when, when))
+
+        captures()
+        self.assertEqual(ops.prune(self.proj, run=run), 2)
+        self.assertEqual([p.name for p in cli_dir.iterdir()], ["before.yml"])
+        captures()
+        real_walk = os.walk  # a file listed before the brief that is gone by its lstat: the brief still counts
+
+        def walk(top, *a, **k):
+            if str(top) == str(run):
+                return iter([(str(run / ".data"), [], ["gone.md", "brief-x.md"])])
+            return real_walk(top, *a, **k)
+
+        with mock.patch.object(os, "walk", side_effect=walk):
+            self.assertEqual(ops.prune(self.proj, run=run), 2)
+        self.assertEqual([p.name for p in cli_dir.iterdir()], ["before.yml"])
+        gone = self.proj / "qa-out/PROJ-9"  # no folder at all: only the age cutoff applies
+        captures()
+        self.assertEqual(ops.prune(self.proj, run=gone), 0)
+        self.assertEqual(len(list(cli_dir.iterdir())), 3)
+
+    def test_one_file_that_fails_leaves_the_others_to_go(self):
+        """A file that can't be removed (in use, gone) is skipped: the rest of the run's temp files and captures go."""
+        run = self.rundir("2026-11-25-form")
+        for rel in (".data/snapshot-1.md", ".data/map-1.png", ".playwright-cli/a.yml", ".playwright-cli/b.yml"):
+            (run / rel).parent.mkdir(exist_ok=True)
+            (run / rel).write_text("x")
+        cli_dir = self.proj / ".playwright-cli"
+        cli_dir.mkdir()
+        for name in ("a.yml", "b.yml"):
+            (cli_dir / name).write_text("x")
+        failed, real_unlink = set(), Path.unlink
+
+        def unlink(f, *a, **k):  # the first file of each folder fails
+            if f.parent not in failed:
+                failed.add(f.parent)
+                raise PermissionError(f)
+            return real_unlink(f, *a, **k)
+
+        with mock.patch.object(Path, "unlink", unlink):
+            ops.prune(self.proj, run=run)
+        self.assertEqual(len([*(run / ".data").glob("snapshot-*.md"), *(run / ".data").glob("map-*.png")]), 1)
+        self.assertEqual(len(list(cli_dir.iterdir())), 1)
+
+    def test_a_linked_data_folder_is_not_followed(self):
+        outside = self.t / "outside"
+        outside.mkdir()
+        for name in ("snapshot.md", "map-1.png"):
+            (outside / name).write_text("keep")
+        run = self.proj / "qa-out/AB-1"
+        run.mkdir(parents=True)
+        (run / ".data").symlink_to(outside)
+        ops.prune(self.proj, run=run)
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), ["map-1.png", "snapshot.md"])
+
+    def test_a_runs_teardown_takes_its_capture_folders_whatever_their_age(self):
+        """<run>/.playwright-cli/ and qa-out/.playwright-cli/ go whole at the teardown, captures from before this
+        explorer's brief too (a younger one than 7 days would stay under the age rule)."""
+        run = ops.ticket_rundir(self.proj, "PROJ-1")
+        b = time.time() - 3600
+        (run / ".data/brief-x.md").write_text("route: /x\n")
+        os.utime(run / ".data/brief-x.md", (b, b))
+        for top in (run / ".playwright-cli", self.proj / "qa-out/.playwright-cli"):
+            top.mkdir()
+            (top / "page-0.yml").write_text("x")
+            os.utime(top / "page-0.yml", (b - 86400, b - 86400))
+        self.assertEqual(ops.prune(self.proj, run=run), 2)
+        self.assertFalse((run / ".playwright-cli").exists() or (self.proj / "qa-out/.playwright-cli").exists())
+
+    def test_a_capture_folder_the_cleanup_empties_goes(self):
+        """No empty folder is left behind: a .playwright-cli/ (in the project, the home, its init/, a run) whose old
+        captures all went is removed, with the sub-folders it emptied. One still holding a file stays, and so does a
+        link inside one, and what it points to."""
+        run = ops.make_rundir(self.proj, "explore-x")
+        home = core.project_home(self.proj)
+        week_ago = time.time() - 8 * 86400
+        emptied = [
+            self.proj / ".playwright-cli",
+            home / ".playwright-cli",
+            home / "init/.playwright-cli",
+            run / ".playwright-cli",
+        ]
+        for top in emptied:
+            (top / "deep").mkdir(parents=True)
+            for f in (top / "page-1.yml", top / "deep/console-1.log"):
+                f.write_text("raw page text")
+                os.utime(f, (week_ago, week_ago))
+        kept = self.proj / "qa-out/AB-1/.playwright-cli"
+        kept.mkdir(parents=True)
+        (kept / "old.yml").write_text("x")
+        os.utime(kept / "old.yml", (week_ago, week_ago))
+        (kept / "new.yml").write_text("x")  # a fresh capture: the folder stays
+        (kept / "a/full").mkdir(parents=True)  # the deepest folder still holds a file: the others go all the same
+        (kept / "a/full/fresh.yml").write_text("x")
+        (kept / "a/empty").mkdir()
+        (kept / "b").mkdir()
+        outside = self.t / "outside"
+        outside.mkdir()
+        linked = home / "runs/r/.playwright-cli"
+        linked.mkdir(parents=True)
+        (linked / "elsewhere").symlink_to(outside)  # a link: not a file to prune, never followed or removed
+        self.assertEqual(ops.prune(self.proj), 9)
+        self.assertEqual([top.exists() for top in emptied], [False] * 4)
+        self.assertEqual(
+            sorted(str(p.relative_to(kept)) for p in kept.rglob("*")),
+            ["a", "a/full", "a/full/fresh.yml", "new.yml"],
+        )
+        self.assertTrue((linked / "elsewhere").is_symlink() and outside.is_dir())
 
     def test_prune_reaches_the_captures_in_the_projects_home(self):
         run = ops.make_rundir(self.proj, "explore-x")
@@ -581,6 +788,7 @@ class Prune(Base):
         dispatch that wrote the newest brief."""
         now = time.time()
         run = ops.ticket_rundir(self.proj, "PROJ-1")
+        (run / "evidence").mkdir()  # the first run's dispatch made it
         for rel in (".data/plan.json", "evidence/TC-1.png"):  # the ticket's first run, 10 days ago
             (run / rel).write_text("x")
             os.utime(run / rel, (now - 10 * 86400,) * 2)
@@ -612,6 +820,8 @@ class Prune(Base):
             os.utime(f, (week_ago, week_ago))
         self.assertEqual(ops.prune(self.proj), 3)
         self.assertEqual([f.exists() for f in strays], [False] * 3)
+        self.assertEqual([f.parent.exists() for f in strays], [False] * 3)  # emptied: the folders go too
+        strays[1].parent.mkdir()  # playwright-cli makes it again on its next call there
         strays[1].write_text("raw page text")  # made during the run: its teardown takes it
         self.assertEqual(ops.prune(self.proj, run=run), 1)
         self.assertFalse(strays[1].exists())

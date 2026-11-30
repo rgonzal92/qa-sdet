@@ -106,14 +106,14 @@ def project_dir(project):
     return project
 
 
-RUN_SUBDIRS = ("bugs", "evidence", "repro", "scratch", ".data")
-# qa-out holds a ticket's or a plan's results: its scratch/ exists only while an explorer runs (dispatch, ops.prune)
-QA_OUT_SUBDIRS = tuple(s for s in RUN_SUBDIRS if s != "scratch")
+# the explorer's folders: dispatch makes them (a shell redirect into one makes no folder), the teardown (prune) drops
+# the ones left empty (an empty bugs/ reads as "bugs were found") and scratch/ whole. rundir makes only .data/.
+EXPLORER_SUBDIRS = ("bugs", "evidence", "repro", "scratch")
 
 
 def make_rundir(project, label, day=None, plan=False):
-    """<YYYY-MM-DD>-<label>[-n]/ with bugs/ evidence/ repro/ scratch/ .data/; a fresh folder every run: a text plan's in
-    <project>/qa-out (git-excluded, no scratch/ until an explorer runs), every other run's in the project's home,
+    """<YYYY-MM-DD>-<label>[-n]/ with .data/ (bugs/ evidence/ repro/ scratch/ come with an explorer: dispatch); a fresh
+    folder every run: a text plan's in <project>/qa-out (git-excluded), every other run's in the project's home,
     <home>/runs (qa-out holds tickets and plans only)."""
     project = project_dir(project)
     root = project / "qa-out" if plan else core.project_home(project, create=True) / "runs"
@@ -128,8 +128,7 @@ def make_rundir(project, label, day=None, plan=False):
             continue
     else:
         raise core.BadInput(f"too many run folders named {base}")
-    for sub in QA_OUT_SUBDIRS if plan else RUN_SUBDIRS:
-        (run / sub).mkdir()
+    (run / ".data").mkdir()
     git_exclude(project, None if plan else (".playwright-cli/",))  # the browser's captures land in the project
     return run
 
@@ -146,12 +145,11 @@ def ticket_rundir(project, key):
     except FileExistsError:
         if run.is_symlink() or not run.is_dir():
             raise core.BadInput(f"not a folder: {run} (move it away to test {key} here)") from None
-    for sub in RUN_SUBDIRS:  # an earlier run's are kept; one the user removed comes back (scratch/: at dispatch)
+    for sub in (*EXPLORER_SUBDIRS, ".data"):  # an earlier run's are kept; the explorer's come at dispatch
         p = run / sub
         if p.is_symlink() or (p.exists() and not p.is_dir()):
             raise core.BadInput(f"not a folder: {p} (move it away to test {key} here)")
-        if sub in QA_OUT_SUBDIRS:
-            p.mkdir(exist_ok=True)
+    (run / ".data").mkdir(exist_ok=True)  # one the user removed comes back
     git_exclude(project)
     return run
 
@@ -621,7 +619,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     out = _brief_head(job)
     out += _brief_card(job)
     out += _brief_cases(job)
-    (run / "scratch").mkdir(exist_ok=True)  # a run folder older than scratch/ gets one with its next explorer
+    for sub in EXPLORER_SUBDIRS:  # what the explorer writes into; the teardown drops the ones it left empty
+        (run / sub).mkdir(exist_ok=True)
     if (
         earlier and mode != "locators"
     ):  # outside run-*.json, which the loaders glob; the guard keeps the explorer from writing it
@@ -928,8 +927,9 @@ def prune(project, days=7, t=None, run=None):
     folder of the project, of qa-out/ and of each run folder, and of the project's home. With a run folder also that
     run's temp files: <run>/.data/snapshot*.md and map-*.png, its scratch/ and .playwright-cli/ folders and qa-out's
     (removed whole: qa-out keeps a ticket's results only), and the snapshots taken since the run began (its newest
-    brief: the dispatch of the explorer it tears down; without one its oldest file). Evidence, bug drafts, repro specs,
-    the JSON files and REPORT.md stay. Returns the count."""
+    brief: the dispatch of the explorer it tears down; without one its oldest file); its bugs/, evidence/ and repro/
+    when left empty (an empty bugs/ reads as "bugs were found"). Evidence, bug drafts, repro specs, the JSON files and
+    REPORT.md stay. A .playwright-cli/ folder left empty goes too. Returns the count of files."""
     cutoff, n, since = (time.time() if t is None else t) - days * 86400, 0, None
     if run is not None:
         data = Path(run) / ".data"
@@ -963,6 +963,11 @@ def prune(project, days=7, t=None, run=None):
                 continue
         for top in (Path(run) / "scratch", Path(run) / ".playwright-cli", Path(project) / "qa-out" / ".playwright-cli"):
             n += _remove_tree(top)
+        for sub in EXPLORER_SUBDIRS:
+            try:
+                os.rmdir(Path(run) / sub)  # only an empty folder goes, never a link
+            except OSError:
+                continue
     for top in capture_dirs(project):
         for dirpath, _, files in os.walk(top):
             for fn in files:
@@ -976,4 +981,10 @@ def prune(project, days=7, t=None, run=None):
                         n += 1
                 except OSError:
                     continue
+        # the folders it emptied go, deepest first (a folder's sub-folders before it)
+        for dirpath in sorted((d for d, _, _ in os.walk(top)), key=lambda d: -d.count(os.sep)):
+            try:
+                os.rmdir(dirpath)  # only an empty one (os.walk never enters a link; a link is no folder to rmdir)
+            except OSError:
+                continue
     return n

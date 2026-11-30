@@ -437,15 +437,16 @@ CHUNK_FILES, CHUNK_TOKENS = 40, 60_000  # what one qa-mapper can read well; bigg
 
 
 def _clear_old_scans(out_dir):
-    """A new scan: the scan and code-map files of older scans go (only files with our names: the folder may hold others)."""
+    """A new scan: the scan and code-map files of older scans go (only files with our names: the folder may hold others).
+    Returns whether any went."""
     own = re.compile(
         rf"(scan-({'|'.join(codemap.CODEMAP_AREAS)})(-\d+)?\.json|code-map-({'|'.join(codemap.CODEMAP_AREAS)})(-\d+)?\.json(\..+)?)"
     )
-    for old in [*out_dir.glob("scan-*.json"), *out_dir.glob("code-map-*.json*")]:
-        if own.fullmatch(old.name):  # --out may be a folder holding the user's own files
-            old.unlink(
-                missing_ok=True
-            )  # a new scan: maps of older scans are stale (and the Write tool won't overwrite them)
+    # --out may be a folder holding the user's own files
+    stale = [f for f in [*out_dir.glob("scan-*.json"), *out_dir.glob("code-map-*.json*")] if own.fullmatch(f.name)]
+    for old in stale:  # a new scan: maps of older scans are stale (and the Write tool won't overwrite them)
+        old.unlink(missing_ok=True)
+    return bool(stale)
 
 
 def _scan_repo(raw, summary, repos):
@@ -634,7 +635,8 @@ def _area_entries(con, repos, full, routes_moved, summary):
 
 
 def _write_scans(areas, chunk_files, chunk_tokens, stamp, out_dir, summary):
-    """Writes scan-<area>[-<n>].json, one per mapper, and adds each area's counts to the summary."""
+    """Writes scan-<area>[-<n>].json, one per mapper (none for an area with nothing to read: it is settled, and
+    out_dir is made only for a file), and adds each area's counts to the summary."""
     for a, entries in areas.items():
         chunks = _chunk(entries, chunk_files, chunk_tokens)
         info = []
@@ -646,9 +648,10 @@ def _write_scans(areas, chunk_files, chunk_tokens, stamp, out_dir, summary):
                 "repos": [{k: v for k, v in r.items() if k != "sizes"} for r in chunk],
             }
             scan_file = out_dir / f"scan-{a}{suffix}.json"
-            core.write(scan_file, json.dumps(data, indent=1))
             files = sum(len(r["files"]) for r in chunk)
             if files:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                core.write(scan_file, json.dumps(data, indent=1))
                 info.append(
                     {
                         "scan_file": str(scan_file),
@@ -679,11 +682,11 @@ def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_
     changed or a route file is gone, frontend and tests are mapped in full (rows elsewhere sit on routes that may have
     moved). A page renamed inside its own one-route file isn't noticed: its old rows stay until `--full`. Areas with
     nothing to read are settled here. Rows on mock and dev routes (codemap.dev_route) go; `dev_routes_dropped` lists
-    those routes. Returns a summary dict for the skill (`init_dir`: the folder, where the maps go too)."""
+    those routes. Returns a summary dict for the skill (`init_dir`: the folder, where the maps go too; made only when a
+    mapper has files to read, and removed when the old files it held were all and nothing is left to read)."""
     stamp = stamp or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    _clear_old_scans(out_dir)
+    cleared = _clear_old_scans(out_dir)
     summary: dict[str, Any] = {"incremental": False, "total_files": 0, "tokens": 0, "areas": {}, "skipped": []}
     summary["init_dir"] = str(out_dir.resolve())
     repos = []
@@ -697,6 +700,11 @@ def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_
         summary["dev_routes_dropped"] = codemap.drop_dev_routes(con, core.config())
         codemap.drop_code_only_pages(con)
     _write_scans(areas, chunk_files, chunk_tokens, stamp, out_dir, summary)
+    if cleared and not summary["total_files"]:  # nothing for a mapper: the folder the old files left empty goes
+        try:
+            out_dir.rmdir()
+        except OSError:
+            pass
     return summary
 
 

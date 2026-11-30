@@ -86,14 +86,14 @@ qa-out/                           in the project: tickets and plans only
 
 ~/.local/share/qa-sdet-projects/<project>-<hash>/   the project's home (QA_SDET_PROJECTS moves it), owner-only
   runs/2026-11-24-form/           an exploration run (qa-explore, qa-init --crawl, --discover): a fresh dated folder each time
-  init/                           from qa-init: scan-<area>.json and code-map-<area>.json
+  init/                           from qa-init: scan-<area>.json and code-map-<area>.json (only when an area has files to map)
   INBOX.md                        from qa-inbox
   plugin-log.jsonl                plugin self-improvement log: denials, hook/CLI errors, nudges, notices, run summaries, user notes (secrets masked)
   plugin-digest-YYYY-MM-DD.md     anonymized Markdown digest exported by `qa-mem plugin-log export` / `/qa-sdet:qa-feedback export`
   .active                         the run marker while a run is live
 ```
 
-A ticket's folder is named by its key and reused: a re-run (`--resume`, `--retest`, a new build) runs in it and keeps the earlier results in its run files, and `.data/history.jsonl` keeps one line per date and build with the verdict, case counts and bugs. Each exploration run (`qa-explore`, `qa-init --crawl`) creates a fresh dated folder in the project's home, which the commands print (`rundir`, `inbox`, `plugin-log export`, `codemap-scan`'s `init_dir`); ticket runs made before one folder per ticket stay in their dated folders, are still listed, and a ticket's first run in its own folder can retest from one. Files an older version left in `qa-out/` (an exploration folder, the plugin log) stay where they are; the index no longer lists exploration folders. `qa-out/` and `.playwright-cli/` are added to `.git/info/exclude` automatically so run output stays out of git.
+A finished run keeps only the folders it used: `bugs/`, `evidence/` and `repro/` are made for each explorer and the teardown removes any left empty, so a ticket with no bugs has no `bugs/`. A ticket's folder is named by its key and reused: a re-run (`--resume`, `--retest`, a new build) runs in it and keeps the earlier results in its run files, and `.data/history.jsonl` keeps one line per date and build with the verdict, case counts and bugs. Each exploration run (`qa-explore`, `qa-init --crawl`) creates a fresh dated folder in the project's home, which the commands print (`rundir`, `inbox`, `plugin-log export`, `codemap-scan`'s `init_dir`); ticket runs made before one folder per ticket stay in their dated folders, are still listed, and a ticket's first run in its own folder can retest from one. Files an older version left in `qa-out/` (an exploration folder, the plugin log) stay where they are; the index no longer lists exploration folders. `qa-out/` and `.playwright-cli/` are added to `.git/info/exclude` automatically so run output stays out of git.
 
 ## Reading REPORT.md
 

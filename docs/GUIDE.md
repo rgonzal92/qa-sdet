@@ -242,7 +242,7 @@ qa-out/                in your project: tickets and plans only
   plugin-log.jsonl     the plugin's own log (/qa-sdet:qa-feedback)
 ```
 
-`qa-out/` is kept out of git automatically. The project's home is outside your project; set `QA_SDET_PROJECTS` to put the homes somewhere else. Each command that writes there prints the path.
+A run keeps only the folders it wrote into: no `bugs/` means no bugs were found. `qa-out/` is kept out of git automatically. The project's home is outside your project; set `QA_SDET_PROJECTS` to put the homes somewhere else. Each command that writes there prints the path.
 
 ### REPORT.md, top to bottom
 
