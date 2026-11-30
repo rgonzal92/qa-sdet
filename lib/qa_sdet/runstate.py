@@ -267,6 +267,22 @@ def next_action(run_dir, slug):
     )
     if not again and (others or (prev.get("slug") == slug and prev.get("action") != "recover_sso")):
         streak = 0  # another route was dispatched and never answered, or this one runs again: a session stopped
+    if not again and not streak:
+        # one folder per ticket: the ticket before may have ended on a page blocker
+        # shortcut: "in a row" is an answer at most 5 minutes before this dispatch; a run id per session would say it
+        began = results.mtime(data / f"brief-{slug}.md")
+        for other in Path(run_dir).parent.glob("*/.data/next-action.json"):
+            o = results.load_json(other, []) if other != state_file else {}
+            o = o if isinstance(o, dict) else {}
+            o_at, o_streak = o.get("at"), o.get("streak")
+            if (
+                isinstance(o_at, (int, float))
+                and o.get("action") == "continue"
+                and isinstance(o_streak, int)
+                and not isinstance(o_streak, bool)
+                and 0 <= began - o_at < 300
+            ):
+                streak = max(streak, o_streak)
 
     def answer(out, new_streak):
         core.write(

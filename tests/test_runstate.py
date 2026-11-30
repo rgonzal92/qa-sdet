@@ -534,6 +534,24 @@ class NextAction(Rendering):
         self.assertEqual(nxt["action"], "abort")
         self.assertIn("2 pages in a row", nxt["reason"])
 
+    def test_a_page_blocker_on_the_ticket_before_counts_in_the_row(self):
+        """One folder per ticket: ticket A's last route and ticket B's first, both blocked, are 2 pages in a row."""
+        import time
+
+        blocked = {"status": "BLOCKED", "block_scope": "page", "summary": "500"}
+        a, b, later = self.folder(("a", blocked)), self.folder(("b", blocked)), self.folder(("c", blocked))
+        self.assertEqual(runstate.next_action(a, "a")["action"], "continue")
+        (b / ".data/brief-b.md").write_text("route: /b\n")  # dispatched right after that answer
+        os.utime(b / ".data/run-b.json", (time.time() + 60,) * 2)
+        nxt = runstate.next_action(b, "b")
+        self.assertEqual(nxt["action"], "abort", nxt)
+        self.assertIn("2 pages in a row", nxt["reason"])
+        self.assertEqual(runstate.next_action(a, "a")["action"], "continue")  # control: a blocker from an hour ago
+        (later / ".data/brief-c.md").write_text("route: /c\n")
+        os.utime(later / ".data/brief-c.md", (time.time() + 3600,) * 2)
+        os.utime(later / ".data/run-c.json", (time.time() + 3660,) * 2)
+        self.assertEqual(runstate.next_action(later, "c")["action"], "continue")
+
     def test_a_resumed_run_starts_a_new_streak(self):  # its run files from the stopped session are no streak
         blocked = {"status": "BLOCKED", "block_scope": "page", "summary": "403"}
         d = self.folder(("a", blocked))
