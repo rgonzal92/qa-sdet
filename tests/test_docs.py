@@ -939,6 +939,19 @@ class Docs(unittest.TestCase):
         self.assertIn("Changes made in the app", text("lib/qa_sdet/report_blocks.py"))
         self.assertIn("Changes made in the app", text("README.md"))
 
+    def test_a_write_call_that_only_read_is_named_in_the_form_the_tool_reads(self):
+        """A search sent as POST changed nothing: the explorer says so in `notes` on a `Read-only:` line, the one form
+        the stop check and the report read (signals.read_only_calls)."""
+        from qa_sdet import signals
+
+        bullet = next(x for x in text("references/run-json.md").splitlines() if x.startswith("- `changes`"))
+        example = re.search(r"`(Read-only: [^`]+)`", bullet).group(1)
+        self.assertEqual(signals.read_only_calls(example), {("POST", "/api/search"), ("POST", "/api/client-log")})
+        step9 = re.search(r"^9\. \*\*Finish.*", text("agents/qa-explorer.md"), re.M).group(0)
+        self.assertEqual(
+            signals.read_only_calls(re.search(r"`(Read-only: [^`]+)`", step9).group(1)), {("POST", "/api/search")}
+        )
+
     def test_a_plan_checks_the_data_facts_its_cases_rest_on(self):
         """Found live: a plan trusted a stale fact about a record's settings, and its explorer went looking for a setup
         that did not exist."""

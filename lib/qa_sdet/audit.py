@@ -197,10 +197,11 @@ def _verify_locators(run_dir, slug, rf):
 
 
 def _unlisted_changes(run_dir, slug, run):
-    """What a stopping explorer owes when its saved request log shows calls that can change data and its `changes` names
-    none of its own: found live, a record an explorer created and deleted was in no field of its run file. The lines an
-    earlier attempt left (prior-<slug>.json: the stop hook merged them in) account for no call of this one, and a log
-    older than the brief is that attempt's. The calls are not quoted: this text goes to the plugin log."""
+    """What a stopping explorer owes when its saved request log shows calls that can change data (one its notes name
+    read-only is none: signals.run_changes) and its `changes` names none of its own: found live, a record an explorer
+    created and deleted was in no field of its run file. The lines an earlier attempt left (prior-<slug>.json: the stop
+    hook merged them in) account for no call of this one, and a log older than the brief is that attempt's. The calls
+    are not quoted: this text goes to the plugin log."""
     from . import ops, signals  # signals sits below this module
 
     data = run_dir / ".data"
@@ -219,7 +220,8 @@ def _unlisted_changes(run_dir, slug, run):
         f"this run sent {len(c['calls'])} kind(s) of call that can change the app's data (`qa-mem signals-triage "
         f"'{run_dir}' --slug {slug} --writes` lists them; the browser stays closed, and nothing more is changed): say "
         "in `changes` what each created, edited or deleted and what you undid, one line each (references/run-json.md); "
-        "a call that changed nothing gets no line, say so in `notes`"
+        "a call that changed nothing (a search sent as POST) gets no line: name it in `notes` on a line of its own, "
+        "`Read-only: <METHOD> <path>, …`, as `--writes` prints it"
     ]
 
 

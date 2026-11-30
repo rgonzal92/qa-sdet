@@ -54,6 +54,27 @@ def _names_request(named, method, path):
     )
 
 
+READ_ONLY = re.compile(r"^[ \t]*read-only:([^\n]*)", re.I | re.M)  # a notes line: `Read-only: POST /api/search, …`
+
+
+def read_only_calls(notes):
+    """{(METHOD, path)} of the write calls a run's `notes` names, on a line of its own, as calls that changed nothing
+    (references/run-json.md: `Read-only: POST /api/search, POST /api/client-log`), each path as the request log keys its
+    calls (no host or query, record ids masked) in lower case. A call named in other words is not one."""
+    out = set()
+    for m in READ_ONLY.finditer(core.as_text(notes)):
+        for item in re.split(r"[,;]", m.group(1)):
+            words = item.split()
+            if len(words) < 2 or words[0].upper() not in probe.API_WRITES:
+                continue
+            try:
+                path = urlsplit(words[1]).path or words[1]
+            except ValueError:  # an odd host such as an unclosed [IPv6
+                path = words[1]
+            out.add((words[0].upper(), (core.mask_ids(path) or path).lower()))
+    return out
+
+
 STORM_CALLS = 5  # the same call this often in one page visit: a fetch loop, likely
 PROBE_WRITE = " (qa-mem api-probe)"  # how a write the explorer sent itself is named among the calls that change data
 SUSPECT_200_SHOWN = 3  # calls triage names for a response-body check: each one costs a browser command
@@ -611,22 +632,30 @@ def signal_baseline():
         return {}
 
 
+def _read_only(call, read_only):
+    """Whether a call of triage_signals' `changing` is one of read_only_calls: by its method and path. Never a GraphQL or
+    RPC call (it is there because its body showed a mutation), nor the explorer's own api-probe write."""
+    method, _, path = call.partition(" ")
+    return not call.endswith(PROBE_WRITE) and not RPC_PATH.search(path) and (method, path.lower()) in read_only
+
+
 def run_changes(run_dir, name, run, hosts=None):
     """What the run of run file `name` changed in the app, for the report, the audit and the stop check: {"allowed": the
     MAY CHANGE lines its brief gave ([]: nothing), "said": its own `changes`, "calls": [(call, count)] that can have
-    changed data as its saved request log shows (triage_signals' `changing`), "unread": the GraphQL and RPC calls nobody
-    read, "unapproved_said": the lines of `changes` made under no approval, "earlier": what an earlier attempt whose
-    change the file keeps was approved, when not the same, "unapproved": it was allowed nothing and says or shows a
-    change}. A change an earlier attempt made is judged by what that attempt was approved (`change_approvals`,
-    results.carry_prior): `may_change` is asked anew at every run. None for a run whose brief has no MAY CHANGE block
-    (one from before the rule, a locators run): it was promised nothing, and nothing is held against it. The request
-    log is the explorer's own file, and a form posted as a page load is not in it: what it shows is no proof that
-    nothing else was changed."""
+    changed data as its saved request log shows (triage_signals' `changing`, less the calls its notes name read-only:
+    _read_only), "unread": the GraphQL and RPC calls nobody read, "unapproved_said": the lines of `changes` made under
+    no approval, "earlier": what an earlier attempt whose change the file keeps was approved, when not the same,
+    "unapproved": it was allowed nothing and says or shows a change}. A change an earlier attempt made is judged by
+    what that attempt was approved (`change_approvals`, results.carry_prior): `may_change` is asked anew at every run.
+    None for a run whose brief has no MAY CHANGE block (one from before the rule, a locators run): it was promised
+    nothing, and nothing is held against it. The request log is the explorer's own file, and a form posted as a page
+    load is not in it: what it shows is no proof that nothing else was changed."""
     slug = name[len("run-") : -len(".json")]
     allowed = ops.brief_may_change(results.read_text(Path(run_dir) / ".data" / f"brief-{slug}.md"))
     if allowed is None:
         return None
-    t = triage_signals(run_dir, slug, run, hosts)
+    t, read_only = triage_signals(run_dir, slug, run, hosts), read_only_calls(run.get("notes"))
+    calls = [(call, n) for call, n in t["changing"] if not _read_only(call, read_only)]
     lines = run["changes"] if isinstance(run.get("changes"), list) else []
     made = run["change_approvals"] if isinstance(run.get("change_approvals"), dict) else {}
     under = [(x, made[x] if isinstance(made.get(x), list) else allowed) for x in lines if isinstance(x, str)]
@@ -634,11 +663,11 @@ def run_changes(run_dir, name, run, hosts=None):
     return {
         "allowed": allowed,
         "said": ops.plain_lines(lines),
-        "calls": t["changing"],
+        "calls": calls,
         "unread": t["unread_rpc"],
         "unapproved_said": unapproved,
         "earlier": list(dict.fromkeys(tuple(ok) for x, ok in under if ok != allowed)),
-        "unapproved": bool(unapproved) or (not allowed and bool(t["changing"])),
+        "unapproved": bool(unapproved) or (not allowed and bool(calls)),
     }
 
 

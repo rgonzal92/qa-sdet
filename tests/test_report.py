@@ -738,6 +738,24 @@ class Layout(Rendering):
         self.assertIn("Approved for this run: create zones named qa-sdet-….\n", r)
         self.assertNotIn("Check what the run", r)  # the reader compares the two lists
 
+    def test_a_write_call_the_notes_name_read_only_changed_nothing(self):
+        """Found by audit: a run approved to change nothing whose one write call was a search sent as POST got a What to
+        do item, though its notes named the call read-only as run-json.md asks."""
+        search = "1. [POST] https://qa.example/api/search?q=north => [200] OK\n"
+        r = self.changed(self.NOTHING, search)
+        self.assertIn("Calls that can change data, as the saved request log shows: POST /api/search.", r)  # control
+        self.assertIn("Check what the run on /form changed in the app", r)
+        r = self.changed(self.NOTHING, search, notes="Explored the list.\nRead-only: POST /api/search")
+        self.assertNotIn("Changes made in the app", r)
+        self.assertNotIn("Check what the run", r)
+        r = self.changed(self.NOTHING, self.WROTE + search.replace("1.", "4."), notes="Read-only: POST /api/search")
+        self.assertIn(
+            "Calls that can change data, as the saved request log shows: POST /api/zones; DELETE /api/zones/:id; 1 "
+            "GraphQL or RPC call nobody read. Approved",
+            r,
+        )
+        self.assertIn("approved to change nothing and sent 2 kinds of call that can change data", r)
+
     def test_a_run_that_changed_nothing_and_one_from_before_the_rule_say_nothing(self):
         quiet = (
             "1. [GET] https://qa.example/api/zones => [200] OK\n2. [POST] https://qa.example/api/zones => [400] Bad\n"

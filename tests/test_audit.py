@@ -87,6 +87,40 @@ class ExploreStopCheck(Base):
         os.utime(d / ".data/requests-form.log", (old, old))
         self.assertEqual(audit.verify_run(d, "form"), [])
 
+    def test_a_write_call_the_notes_name_read_only_is_no_change_to_list(self):
+        """Found by audit: run-json.md told the explorer to say in `notes` that a call changed nothing (a search sent as
+        POST), and the stop check sent it back all the same. A `Read-only:` line naming the call by its method and path
+        clears that call, its case, host, query string and record ids aside; a GraphQL mutation never."""
+        search = "1. [POST] https://qa.example.com/api/Search?q=x => [200] OK\n"
+        for notes in (
+            "Read-only: POST /api/search",
+            "Explored the list.\n  read-only: PUT /api/x; post https://qa.example.com/API/search/?page=2 (a search)",
+        ):
+            self.assertEqual(self.stop(head=self.NOTHING, requests=search, notes=notes), [], notes)
+        for notes in (
+            "POST /api/search only searched",  # no line of its own
+            "The save is not read-only: POST /api/search",
+            "Read-only: PUT /api/search",  # another method
+            "Read-only: POST /api/search/7",  # another path: /api/search/:id
+            "Read-only: /api/search",
+        ):
+            self.assertEqual(len(self.stop(head=self.NOTHING, requests=search, notes=notes)), 1, notes)
+        both = search + "2. [POST] https://qa.example.com/api/zones/7/export => [200] OK\n"
+        todo = self.stop(head=self.APPROVED, requests=both, notes="Read-only: POST /api/search")
+        self.assertIn("sent 1 kind(s) of call", todo[0])  # it clears the call it names, no other
+        export = "Read-only: POST /api/search, POST /api/zones/12/export"  # a record's id: the log's /api/zones/:id
+        self.assertEqual(self.stop(head=self.NOTHING, requests=both, notes=export), [])
+        (self.proj / "qa-out/2026-11-25-explore/.data/bodies-form.json").write_text(
+            json.dumps({"ops": {"1": "SaveNote"}, "kinds": {"1": "mutation"}})  # body-check read its request
+        )
+        gql = "1. [POST] https://qa.example.com/graphql => [200] OK\n"
+        todo = self.stop(head=self.NOTHING, requests=gql, notes="Read-only: POST /graphql#SaveNote, POST /graphql")
+        self.assertEqual(len(todo), 1, todo)
+        sent = {"method": "POST", "url": "https://qa.example.com/api/Search?q=x", "status": "200"}
+        (self.proj / "qa-out/2026-11-25-explore/.data/probes-form.jsonl").write_text(json.dumps(sent) + "\n")
+        todo = self.stop(head=self.NOTHING, requests=search, notes="Read-only: POST /api/search")
+        self.assertEqual(len(todo), 1, todo)  # an api-probe write is the explorer's own: its note clears it never
+
     def test_a_locators_run_is_closed_with_its_tool_never_by_hand(self):
         """`qa-mem locators-check` writes a locators run's file: an explorer that stops before it did is sent to that
         tool, not told to write a run JSON, and one that left the file INCOMPLETE is told to close it."""
@@ -319,6 +353,18 @@ class AuditBugs(Rendering):
         (d / ".data/brief-form.md").write_text(approved)
         self.assertEqual(self.issues(d), [])  # what it changed was approved
         self.assertIn("1. File the bug:", todo(d))
+
+    def test_a_bug_on_a_page_whose_write_call_its_notes_name_read_only_is_filed(self):
+        """A search sent as POST is the only call of a run approved to change nothing, and its notes name it read-only
+        (run-json.md): no change to doubt the bug by."""
+        d = self.folder(good_draft(self.H), GOOD_SPEC)
+        (d / ".data/brief-form.md").write_text(self.NOTHING)
+        (d / ".data/requests-form.log").write_text("1. [POST] https://qa.example/api/search => [200] OK\n")
+        self.assertEqual(len(self.issues(d)), 1)  # control: a POST can change data
+        run = json.loads((d / ".data/run-form.json").read_text())
+        (d / ".data/run-form.json").write_text(json.dumps({**run, "notes": "Explored.\nRead-only: POST /api/search"}))
+        self.assertEqual(self.issues(d), [])
+        self.assertIn("\n1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)\n", report.render_report(d))
 
     def test_a_draft_the_audit_or_the_reviewer_doubts_is_checked_before_it_is_filed(self):
         """A CONFIRMED draft whose oracle no AC holds had its warning under Bugs, and What to do said to file it."""
