@@ -149,6 +149,14 @@ class ShellModules(GraphCase):
         self.assertIn("/reports/daily", [x["route"] for x in ctx["candidate_routes"]])
         self.assertNotIn("/m/daily", [x["route"] for x in ctx["candidate_routes"]])
 
+    def test_a_word_on_the_shell_route_and_its_module_page_counts_once_for_the_page(self):
+        """A shell route and its module page are one page: a word of the ticket both their rows hold counts once, as
+        a word many rows of one page hold (found by audit: it counted for each of the two)."""
+        self.row("/m/daily", "locator", "Daily total", "getByTestId('total')", "src/Daily.jsx")
+        self.row("/z-exports", "locator", "Daily export", "getByRole('button')", "src/Exports.jsx")  # two words
+        ctx = memory.ticket_context(self.con, "Daily report export")
+        self.assertEqual([x["route"] for x in ctx["candidate_routes"]], ["/z-exports", "/reports/daily"])
+
 
 class Resources(GraphCase):
     """Pages that write and read one resource (`api/zones` and `api/zones/:id` share a root) are linked."""
