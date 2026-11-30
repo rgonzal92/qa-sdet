@@ -225,11 +225,13 @@ def _unlisted_changes(run_dir, slug, run):
     ]
 
 
-def verify_run(run_dir, slug, since=0):
+def verify_run(run_dir, slug, since=0, closing=False):
     """What an explorer that is stopping left undone in run file run-<slug>.json, as instructions (empty: complete): the
     run file, the browser signal logs, a status for each case its brief gave, an `actual` on each PASS and FAIL and a
     `bug` on each FAIL, the changes its write calls made listed in `changes`, every draft it wrote (since `since`)
-    listed in `bugs`, and the critical problems audit_bugs finds in its bugs."""
+    listed in `bugs`, the critical problems audit_bugs finds in its bugs, and a run still open (neither COMPLETED nor
+    BLOCKED: `qa-mem finish --close` closes it). closing: the run as `finish` would close it (COMPLETED unless
+    BLOCKED), so the checks of a completed run fire before it is closed, not in the stop hook after."""
     run_dir, data = Path(run_dir), Path(run_dir) / ".data"
     rf = data / f"run-{slug}.json"
     mode = ops.brief_fields(run_dir, slug).get("mode")  # the head only: page text below it names no mode
@@ -250,6 +252,9 @@ def verify_run(run_dir, slug, since=0):
         return [f"{rf} can't be read: the next `qa-mem case` or `qa-mem record` starts it again; {tools}"]
     if not isinstance(run, dict):
         return [f"{rf} is not one JSON object: the next `qa-mem case` or `qa-mem record` starts it again; {tools}"]
+    status = results.first_word(run.get("status"))
+    if closing and status != "blocked":
+        status = "completed"
     todo = [
         f"save the browser signals before closing: `qa-mem finish '{run_dir}' --slug {slug}` writes .data/{k}-{slug}.log"
         for k in ("requests", "console")
@@ -279,7 +284,7 @@ def verify_run(run_dir, slug, since=0):
     ]
     if (
         open_items
-        and results.first_word(run.get("status")) == "completed"
+        and status == "completed"
         and mode == "explore"
         and not any(results.entries(pg, "coverage") for pg in results.entries(run, "pages"))
         and not results.not_tested(run)
@@ -303,4 +308,6 @@ def verify_run(run_dir, slug, since=0):
         for critical, problem in issues
         if critical
     ]
+    if status not in ("completed", "blocked"):  # found in review: what finish listed was recorded, the run left open
+        todo.append(f"close the run: `qa-mem finish '{run_dir}' --slug {slug} --close`")
     return todo

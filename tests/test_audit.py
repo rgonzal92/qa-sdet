@@ -51,6 +51,14 @@ class ExploreStopCheck(Base):
         self.assertIn(f"qa-mem case '{d}' --slug form", todo[0])
         self.assertIn(f"qa-mem finish '{d}' --slug form --close", todo[0])
 
+    def test_a_run_left_open_is_sent_back_to_close_it(self):  # found in review: finish listed it, nobody closed it
+        """An explorer that recorded what `finish` listed and then stopped without `--close` left its file INCOMPLETE:
+        the stop check says how to close it. A COMPLETED or BLOCKED one is closed."""
+        d = self.proj / "qa-out/2026-11-25-explore"
+        self.assertEqual(self.stop(status="INCOMPLETE"), [f"close the run: `qa-mem finish '{d}' --slug form --close`"])
+        self.assertEqual(self.stop(status="BLOCKED", block_scope="session"), [])
+        self.assertEqual(self.stop(), [])
+
     def test_missing_signal_logs_point_at_finish(self):  # step 9 is one command now
         d = self.proj / "qa-out/2026-11-25-explore"
         self.stop()
@@ -208,7 +216,8 @@ class ExploreStopCheck(Base):
     def test_only_a_completed_explore_run_with_open_items_is_checked(self):
         self.assertEqual(self.stop(["states"], mode="ticket"), [])
         self.assertEqual(self.stop([]), [])
-        self.assertEqual(self.stop(["states"], status="INCOMPLETE"), [])
+        open_run = self.stop(["states"], status="INCOMPLETE")  # it is sent back to close it, not for its open items
+        self.assertEqual([x.split(":")[0] for x in open_run], ["close the run"])
         self.assertEqual(self.stop(["states"], status="BLOCKED"), [])
 
 

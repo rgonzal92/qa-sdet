@@ -23,7 +23,7 @@ if TYPE_CHECKING:  # NOSONAR
 
     from .contracts import JsonObj
 
-CASE_SAID = ("PASS", "FAIL", "BLOCKED", "QUESTION")  # what `case` records; NOT_RUN is finish's, for a blocked run
+CASE_SAID = ("PASS", "FAIL", "BLOCKED", "QUESTION", "NOT_RUN")  # NOT_RUN: the run ended before it (note: why)
 SEEN = ("PASS", "FAIL")  # their note is `actual`, what was seen; the others' is `notes`, which step and why
 OWNED = ("run_id", "mode", "target")  # the brief's: the tool writes them
 LISTS = ("questions", "not_tested", "leads", "changes", "plugin_feedback")
@@ -37,6 +37,20 @@ def _text(x: object) -> str:
     return " ".join(str(x.get("text") if isinstance(x, dict) else x).split())
 
 
+def _route_title(x: JsonObj) -> tuple[str, str]:
+    return core.norm_route(x.get("route")), _text(x.get("title") or "")
+
+
+def _same_bug(a: JsonObj, b: JsonObj) -> bool:
+    """One bug: they share its BUG id, its hash or its route and title, and name no two different ids or hashes. A bug
+    first recorded by route and title, then with its draft_path or hash, stays one entry (found in review: it was
+    added again, and the copy without a draft could not be cleared)."""
+    ids = [(results.bug_id(a), results.bug_id(b)), (core.given_hash(a.get("hash")), core.given_hash(b.get("hash")))]
+    if any(x and y and x != y for x, y in ids):
+        return False
+    return any(x and x == y for x, y in ids) or (bool(_route_title(a)[1]) and _route_title(a) == _route_title(b))
+
+
 # the entry a new one replaces: the same key (bugs and env are updated field by field)
 KEYS: dict[str, Callable[[JsonObj], object]] = {
     "questions": _text,
@@ -45,7 +59,7 @@ KEYS: dict[str, Callable[[JsonObj], object]] = {
     "changes": _text,
     "plugin_feedback": _text,
     "cases": lambda x: str(x.get("id")),
-    "bugs": lambda x: results.bug_id(x) or core.given_hash(x.get("hash")) or (core.norm_route(x.get("route")), _text(x.get("title") or "")),
+    "bugs": lambda x: results.bug_id(x) or core.given_hash(x.get("hash")) or _route_title(x),  # merged: _same_bug
     "facts": _text,
     "locators": lambda x: _text(x.get("name") or ""),
     "coverage": lambda x: (_text(x.get("target") or ""), core.heuristic_id(x.get("heuristic"))),
@@ -59,8 +73,8 @@ class CaseResult:
     """One `qa-mem case` call: a given case's result, as the case ended."""
 
     case_id: str  # the id the brief gives it (TC-n)
-    status: str  # PASS, FAIL, BLOCKED or QUESTION
-    note: str  # PASS and FAIL: what was seen (`actual`); BLOCKED and QUESTION: which step and why (`notes`)
+    status: str  # PASS, FAIL, BLOCKED, QUESTION or NOT_RUN
+    note: str  # PASS and FAIL: what was seen (`actual`); the others: which step and why (`notes`)
     evidence: str = ""  # the case image, <run>/evidence/<id>.png; "" for none
     bug: str = ""  # BUG-n of a draft, a known bug's hash or a Jira key; a FAIL needs one
 
@@ -145,7 +159,7 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
     if not re.fullmatch(r"[\w.-]{1,40}", cid):
         raise core.BadInput("case: give the case's id as the brief does (TC-1)")
     if status not in CASE_SAID:
-        raise core.BadInput(f"case: the status is one of {', '.join(CASE_SAID)} (a blocked run's other cases: finish)")
+        raise core.BadInput(f"case: the status is one of {', '.join(CASE_SAID)}")
     if not note:
         raise core.BadInput("case: --note says what you saw (PASS, FAIL) or which step stopped it and why")
     if status == "FAIL" and not bug:
@@ -153,6 +167,12 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
     if result.evidence:
         _case_image(run, cid, result.evidence)
     fields = _brief(run, slug, "case")
+    given = results.given_cases(run, slug)
+    if given and cid not in given:  # found in review: any id was taken, another page's case too
+        raise core.BadInput(
+            f"case: {cid} is not one of the cases your brief gives ({', '.join(given)}); a check of your own goes in "
+            "`coverage` or `notes` (qa-mem record)"
+        )
     entry = {
         "id": cid,
         "status": status,
@@ -168,12 +188,30 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
 
 
 # ---------- qa-mem record ----------
-def _keyed(old: list[JsonObj], new: list, key: Callable[[JsonObj], object], update: bool = False) -> list:
-    """old with each new item in place of the one with its key (update: merged into it), the rest added at the end."""
+def _keyed(
+    old: list[JsonObj],
+    new: list,
+    key: Callable[[JsonObj], object],
+    update: bool = False,
+    same: Callable[[JsonObj, JsonObj], bool] | None = None,
+) -> list:
+    """old with each new item in place of the one with its key, or the first that `same` matches with it (update:
+    merged into it), the rest added at the end."""
     out = list(old)
     for item in new:
         k = key(item) if isinstance(item, dict) else _text(item)
-        at = next((i for i, x in enumerate(out) if (key(x) if isinstance(x, dict) else _text(x)) == k), None)
+        at = next(
+            (
+                i
+                for i, x in enumerate(out)
+                if (
+                    same(x, item)
+                    if same and isinstance(x, dict) and isinstance(item, dict)
+                    else (key(x) if isinstance(x, dict) else _text(x)) == k
+                )
+            ),
+            None,
+        )
         if at is None:
             out.append(item)
         else:
@@ -239,7 +277,13 @@ def merged(doc: JsonObj, frag: JsonObj, route: str) -> JsonObj:
         elif k == "env":
             out[k] = {**(out.get("env") if isinstance(out.get("env"), dict) else {}), **v}
         elif k in (*LISTS, "cases", "bugs"):
-            out[k] = _keyed(out.get(k) if isinstance(out.get(k), list) else [], v, KEYS[k], update=k == "bugs")
+            out[k] = _keyed(
+                out.get(k) if isinstance(out.get(k), list) else [],
+                v,
+                KEYS[k],
+                update=k == "bugs",
+                same=_same_bug if k == "bugs" else None,
+            )
         elif k == "pages":
             for pg in v:
                 _page(out, pg)
@@ -350,15 +394,16 @@ def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
     run = _run_dir(run_dir, "finish")
     fields = _brief(run, slug, "finish")
     said = _save_signals(run, slug)
-    results.carry_prior(run, slug, keep=True)  # the stop hook's copy stays: it merges again, to the same file
     with _locked(run, slug):
+        results.carry_prior(run, slug, keep=True)  # the stop hook's copy stays: it merges again, to the same file
         doc = load_or_start(run, slug, fields)
         blocked = results.first_word(doc.get("status")) == "blocked"
         if blocked:
             _blocked_close(run, slug, doc)
         _save(run, slug, doc)
     judge, unexplained = _to_judge(run, slug, doc)
-    left = audit.verify_run(run, slug, results.mtime(run / ".data" / f"brief-{slug}.md"))
+    # the run as it would be closed: a check of a completed run fires here, not in the stop hook after (found in review)
+    left = audit.verify_run(run, slug, results.mtime(run / ".data" / f"brief-{slug}.md"), closing=True)
     if not close and (judge or said or left):
         print(
             "\n".join(

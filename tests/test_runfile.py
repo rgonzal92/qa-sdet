@@ -85,6 +85,11 @@ class RunFileBase(Base):
     def doc(self):
         return json.loads(self.f.read_text())
 
+    def given(self, *ids):
+        """The plan gives this page (/form) the cases ids."""
+        cases = [{"id": i, "ticket": "PROJ-1", "route": "/form", "steps": ["Open"], "expected": "x"} for i in ids]
+        (self.d / ".data/plan.json").write_text(json.dumps({**PLAN, "cases": cases}))
+
 
 class BriefFields(RunFileBase):
     def test_the_head_of_the_brief_only(self):  # page text below it never names the run
@@ -118,6 +123,7 @@ class Case(RunFileBase):
         self.assertIn("TC-1 PASS", out)
 
     def test_a_pass_or_fail_says_what_was_seen_the_others_why(self):
+        self.given("TC-1", "TC-2", "TC-3")
         self.d.joinpath("bugs/BUG-1.md").write_text("# x\n")
         self.assertEqual(self.qa("case", "TC-1", "BLOCKED", "--note", "no MAY CHANGE line for a save")[0], 0)
         self.assertEqual(self.qa("case", "TC-2", "FAIL", "--note", "131 saved", "--bug", "BUG-1")[0], 0)
@@ -141,7 +147,6 @@ class Case(RunFileBase):
     def test_bad_input_changes_nothing(self):
         for args in (
             ("TC-1", "PASSED", "--note", "x"),
-            ("TC-1", "NOT_RUN", "--note", "x"),  # finish gives those of a blocked run, with why
             ("TC-1", "PASS"),
             ("TC-1", "PASS", "--note", " "),
             ("PASS", "--note", "x"),
@@ -180,6 +185,22 @@ class Case(RunFileBase):
         self.qa("case", "TC-2", "PASS", "--note", "Error shown")  # now this attempt's: kept
         self.assertEqual([c["id"] for c in self.doc()["cases"]], ["TC-1", "TC-2"])
 
+    def test_a_case_the_brief_did_not_give_is_refused(self):  # found in review: any id was taken
+        code, out = self.qa("case", "TC-3", "PASS", "--note", "Newest first")  # /list's case, not this page's
+        self.assertEqual(code, 2, out)
+        self.assertIn("TC-1, TC-2", out)
+        self.assertFalse(self.f.exists())
+        brief(self.d, slug="zones", route="/zones")  # a page the plan gives no case: its own checks are cases
+        code, out = self.qa("case", "TC-9", "PASS", "--note", "Shown", slug="zones")
+        self.assertEqual(code, 0, out)
+
+    def test_not_run_says_why(self):  # the stop check asks for it when the run ended before a case
+        code, out = self.qa("case", "TC-2", "NOT_RUN", "--note", "the session expired before it")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(
+            self.doc()["cases"], [{"id": "TC-2", "status": "NOT_RUN", "notes": "the session expired before it"}]
+        )
+
     def test_a_case_after_finish_opens_the_run_again(self):
         self.qa("case", "TC-1", "PASS", "--note", "Saved")
         self.f.write_text(json.dumps({**self.doc(), "status": "COMPLETED"}))
@@ -197,6 +218,8 @@ class Case(RunFileBase):
         self.assertFalse((self.d / ".data/run-zones-locators.json").exists())
 
     def test_cases_recorded_at_once_are_all_kept(self):  # calls sent together run in parallel
+        self.given(*(f"TC-{n}" for n in range(1, 9)))
+
         def one(n):
             cli("case", str(self.d), "--slug", "form", f"TC-{n}", "PASS", "--note", f"seen {n}")
 
@@ -273,6 +296,29 @@ class Record(RunFileBase):
         self.assertEqual((run["stop_reason"], run["summary"]), ("saturated", "1 bug in the speed field"))
         self.assertEqual(len(run["changes"]) + len(run["leads"]) + len(run["not_tested"]), 3)
         self.assertEqual(run["plugin_feedback"], ["the tips recipe for frames failed"])
+
+    def test_a_bug_recorded_again_with_more_identity_updates_its_entry(self):
+        """Found in review: a bug first recorded by route and title, then again with its draft_path or hash, was keyed
+        by the new identity and added a second time, and the undrafted copy could not be cleared."""
+        bug = {"route": "/form", "title": "Speed accepts 131", "symptom": "131 saved", "severity": "HIGH",
+               "classification": "SUSPECTED"}  # fmt: skip
+        draft = str(self.d / "bugs/BUG-1.md")
+        self.record({"bugs": [bug]})
+        self.assertEqual(self.record({"bugs": [{**bug, "draft_path": draft}]})[0], 0)
+        self.assertEqual(self.doc()["bugs"], [{**bug, "draft_path": draft}])
+        self.record({"bugs": [{"route": "/form", "title": "Speed accepts 131 km/h", "draft_path": draft}]})  # its id
+        self.assertEqual(self.doc()["bugs"], [{**bug, "draft_path": draft, "title": "Speed accepts 131 km/h"}])
+        known = {"route": "/form", "title": "Zones list empty"}
+        self.record({"bugs": [known]})
+        self.record({"bugs": [{**known, "hash": "abc123def456", "severity": "LOW"}]})  # a known bug's hash, later
+        self.record({"bugs": [{"route": "/form", "title": "Zones list is empty", "hash": "abc123def456"}]})
+        self.assertEqual(
+            self.doc()["bugs"][1:],
+            [{"route": "/form", "title": "Zones list is empty", "hash": "abc123def456", "severity": "LOW"}],
+        )
+        # the same title under another draft is another bug
+        self.record({"bugs": [{**bug, "draft_path": str(self.d / "bugs/BUG-2.md")}]})
+        self.assertEqual(len(self.doc()["bugs"]), 3)
 
     def test_cases_and_a_blocked_status(self):
         self.record({"cases": [{"id": "TC-1", "status": "NOT_RUN", "notes": "session expired"}]})
@@ -365,6 +411,46 @@ class Finish(RunFileBase):
         self.assertEqual(self.doc()["status"], "INCOMPLETE")
         self.assertIn("TC-2", out)  # the case its brief gave and the run never recorded
         self.assertEqual(b.calls[0][:2], ["console", "error"])  # the signals are saved again before the close
+
+    def test_finish_checks_the_run_as_it_would_close_it(self):
+        """Found in review: finish ran the stop check on the INCOMPLETE file, so a check of a completed run (an explore
+        card's open items with no coverage and no not_tested line) never fired: finish printed COMPLETED, and the stop
+        hook then sent the explorer back."""
+        unvisited = "UNVISITED STATES (on this page, not opened on build 1): tab: Layers"
+        brief(self.d, mode="explore", rid="explore-form-1", extra=unvisited)
+        self.ready()
+        b = Browser()
+        code, out = self.qa("finish", browser=b)
+        self.assertIn("UNVISITED STATES", out)
+        self.assertEqual((self.doc()["status"], b.closed()), ("INCOMPLETE", False), out)
+        code, out = self.qa("finish", "--close", browser=Browser())
+        self.assertEqual((code, self.doc()["status"]), (0, "INCOMPLETE"), out)
+        self.assertIn("UNVISITED STATES", out)
+        self.assertNotIn("COMPLETED", out)
+        self.qa("record", json.dumps({"not_tested": [{"category": "time", "text": "tab: Layers: out of time"}]}))
+        code, out = self.qa("finish", browser=Browser())
+        self.assertEqual(self.doc()["status"], "COMPLETED", out)
+        self.assertEqual(audit.verify_run(self.d, "form"), [])
+
+    def test_the_earlier_attempt_is_merged_back_under_the_lock(self):  # found in review: it ran outside it
+        import fcntl
+
+        held = []
+
+        def carry(run, slug, keep=False):
+            fd = os.open(self.d / ".data/.run-form.lock", os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.append(False)
+            except BlockingIOError:
+                held.append(True)
+            finally:
+                os.close(fd)
+
+        self.ready()
+        with mock.patch.object(results, "carry_prior", side_effect=carry):
+            self.qa("finish", browser=Browser())
+        self.assertEqual(held, [True])
 
     def test_close_with_a_signal_still_unexplained_completes_the_run(self):  # the report lists it
         self.ready()
