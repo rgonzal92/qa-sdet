@@ -247,6 +247,18 @@ class Card(MemBase):
         self.assertEqual(shown.split("; "), labels[:7])  # whole labels, at most ~400 characters
         self.assertEqual(more, "5 more (qa-mem code '/form')")
 
+    def test_an_untested_fields_second_rule_comes_first_in_from_code_too(self):
+        """Found in an audit: a field with two rules in one file is stored as 'zulu' and 'zulu (2)' (apply_codemap),
+        one untested field 'zulu'; FROM CODE put only 'zulu' first and cut 'zulu (2)' at its six-rule cap."""
+        labels = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "zulu", "zulu (2)"]
+        self.rules("/form", *labels)
+        cov = [{"target": label, "heuristic": "boundary", "result": "pass"} for label in labels[:7]]
+        ingest.ingest(self.con, run(coverage=cov))
+        card = cards.card(self.con, "/form")
+        self.assertEqual(self.untested(card), "zulu")
+        rules = next(x for x in card.splitlines() if x.startswith("- rules in code: "))
+        self.assertTrue(rules.startswith("- rules in code: zulu: max 10; zulu (2): max 10; alpha"), rules)
+
     def test_untested_targets_on_a_code_only_page_name_no_build(self):
         self.rules("/zones/new", "speed")
         self.con.execute("INSERT INTO pages(route) VALUES('/zones/new')")

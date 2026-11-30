@@ -638,7 +638,8 @@ def codemap_block(con, route, shown, first=()):
     if not rows:
         return []
     by = {k: [x for x in rows if x["kind"] == k] for k in ("locator", "rule", "api")}
-    by["rule"].sort(key=lambda x: x["label"] not in first)  # stable: alphabetical within each group
+    # stable: alphabetical within each group; 'speed (2)' is the field 'speed' untested_rules names
+    by["rule"].sort(key=lambda x: x["label"] not in first and re.sub(r"\s\(\d+\)$", "", x["label"]) not in first)
     uniq = {}
     for x in by["locator"]:  # confirmed by a run: shown above already; the same locator from two files: once
         if x["value"] not in shown and core.bare_locator(x["value"]) not in shown:
