@@ -532,6 +532,15 @@ class Layout(Rendering):
         self.assertIn("- **TC-1 Save 130: PASS.** Saved\n", r)
         self.assertNotIn("evidence/TC-1.png", r)
 
+    def test_an_empty_case_image_is_no_image(self):  # an interrupted screenshot: both "none" and "add it"
+        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
+        (d / "evidence" / "TC-1.png").write_bytes(b"")
+        r = report.render_report(d)
+        self.assertIn("   - TC-1 has no evidence image: take it or say why.\n", r)
+        self.assertNotIn("evidence/TC-1.png", r)
+        self.assertNotIn("Add TC-1's image", r)
+        self.assertIn("   - No screenshot for this ticket yet: add one before you post.\n", r)
+
     def test_case_fold_opens_when_a_case_did_not_pass(self):  # the outer fold was never checked
         runs = [("form", {**RUN1, "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "FAIL"}]})]
         _, r = self.render_run(runs)

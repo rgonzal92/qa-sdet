@@ -83,13 +83,18 @@ def _plan_lines(t):
 CASE_RESULT_WORD = {"PASS": "PASS", "FAIL": "FAIL", "BLOCKED": "BLOCKED", "NOT_RUN": "NOT RUN", "QUESTION": "QUESTION"}
 
 
+def _has_image(p):
+    """A non-empty file: an interrupted screenshot leaves an empty one, which is no image."""
+    return p.is_file() and p.stat().st_size > 0
+
+
 def _evidence_file(run_dir, cid):
     """evidence/TC-<n>.png (relative, URL-quoted) when the case image exists, else ''. Only TC-style ids."""
     cid = str(cid or "")
     if not re.fullmatch(r"[A-Za-z]+-\d+", cid):
         return ""
     name = f"{cid}.png"
-    return f"evidence/{quote(name)}" if (Path(run_dir) / "evidence" / name).is_file() else ""
+    return f"evidence/{quote(name)}" if _has_image(Path(run_dir) / "evidence" / name) else ""
 
 
 def draft_title(draft_path, fallback):
@@ -414,11 +419,7 @@ def _evidence_gaps(cases, run_dir):
     out = []
     for c in cases:
         p = Path(run_dir) / "evidence" / f"{c['id']}.png"
-        if (
-            c["status"] in ("PASS", "FAIL")
-            and re.fullmatch(r"[A-Za-z]+-\d+", str(c["id"]))
-            and (not p.is_file() or p.stat().st_size == 0)
-        ):
+        if c["status"] in ("PASS", "FAIL") and re.fullmatch(r"[A-Za-z]+-\d+", str(c["id"])) and not _has_image(p):
             out.append(c["id"])
     return out
 
