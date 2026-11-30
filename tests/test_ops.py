@@ -396,6 +396,26 @@ class Prune(Base):
         self.assertEqual(list((run / "scratch").iterdir()), [])
         self.assertTrue((run / "evidence/BUG-1.png").exists())
 
+    def test_prune_clears_the_captures_a_call_left_inside_qa_out(self):
+        """playwright-cli writes .playwright-cli/ under the folder it is called from, so a call made from qa-out/ or a
+        run folder leaves raw page captures there (a sign-in page's too) that nothing scrubs."""
+        run = self.rundir("2026-11-25-form")
+        strays = [
+            self.proj / "qa-out/.playwright-cli/page-1.yml",
+            self.proj / "qa-out/init/.playwright-cli/console-1.log",
+            run / ".playwright-cli/page-2.yml",
+        ]
+        week_ago = time.time() - 8 * 86400
+        for f in strays:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("raw page text")
+            os.utime(f, (week_ago, week_ago))
+        self.assertEqual(ops.prune(self.proj), 3)
+        self.assertEqual([f.exists() for f in strays], [False] * 3)
+        strays[1].write_text("raw page text")  # made during the run: its teardown takes it
+        self.assertEqual(ops.prune(self.proj, run=run), 1)
+        self.assertFalse(strays[1].exists())
+
     @unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow not installed")  # optional at run time
     def test_a_pillow_value_error_is_bad_input_not_a_traceback(self):  # L6: e.g. a huge zTXt chunk
         from PIL import Image

@@ -755,9 +755,10 @@ def marker_stop(project: str | Path) -> None:
 
 
 def prune(project, days=7, t=None, run=None):
-    """Delete page snapshots older than `days` (regular files only; links are never followed). With a run folder also
-    that run's temp files: <run>/.data/snapshot*.md and map-*.png, and the snapshots taken since the run began (its
-    oldest file). Evidence, bug drafts, repro specs, the JSON files and REPORT.md stay. Returns the count."""
+    """Delete page snapshots older than `days` (regular files only; links are never followed): the .playwright-cli/
+    folder of the project, of qa-out/ and of each run folder. With a run folder also that run's temp files:
+    <run>/.data/snapshot*.md and map-*.png, and the snapshots taken since the run began (its oldest file). Evidence,
+    bug drafts, repro specs, the JSON files and REPORT.md stay. Returns the count."""
     cutoff, n, since = (time.time() if t is None else t) - days * 86400, 0, None
     if run is not None:
         stamps = []
@@ -784,15 +785,20 @@ def prune(project, days=7, t=None, run=None):
                     n += 1
             except OSError:
                 continue
-    top = Path(project) / ".playwright-cli"
-    for dirpath, _, files in os.walk(top) if top.is_dir() and not top.is_symlink() else ():
-        for fn in files:
-            f = Path(dirpath) / fn
-            try:
-                st = f.lstat()
-                if stat.S_ISREG(st.st_mode) and (st.st_mtime < cutoff or (since is not None and st.st_mtime >= since)):
-                    f.unlink()
-                    n += 1
-            except OSError:
-                continue
+    # playwright-cli writes .playwright-cli/ under the folder it is called from: the project, or qa-out/ and a run folder
+    out_dir = Path(project) / "qa-out"
+    homes = [Path(project), out_dir, *(d for d in out_dir.glob("*") if not d.is_symlink())]
+    for top in (h / ".playwright-cli" for h in homes):
+        for dirpath, _, files in os.walk(top) if top.is_dir() and not top.is_symlink() else ():
+            for fn in files:
+                f = Path(dirpath) / fn
+                try:
+                    st = f.lstat()
+                    if stat.S_ISREG(st.st_mode) and (
+                        st.st_mtime < cutoff or (since is not None and st.st_mtime >= since)
+                    ):
+                        f.unlink()
+                        n += 1
+                except OSError:
+                    continue
     return n
