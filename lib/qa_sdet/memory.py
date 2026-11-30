@@ -491,10 +491,15 @@ def forget_page(con, route, force=False):
 
 
 def _search(con, q, page=None):
+    """Facts matching the FTS query `q`; `stale` as the card marks it: a fact not pinned, on a page last verified on
+    another build than the one deployed now (not `unknown`, not known from code only), is stale too."""
+    deployed = core.meta(con, "build")
     return con.execute(
-        "SELECT f.id,f.page,f.kind,f.text,f.stale,f.ts,f.build FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
+        "SELECT f.id,f.page,f.kind,f.text,f.ts,f.build,f.stale OR (f.pinned=0 AND "
+        "coalesce((SELECT build FROM pages WHERE route=f.page), ?) NOT IN (?, ?)) AS stale "
+        "FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
         "WHERE facts_fts MATCH ?" + (" AND f.page=?" if page else "") + " ORDER BY rank LIMIT 20",
-        (q, page) if page else (q,),
+        (deployed, deployed, core.UNKNOWN, q, page) if page else (deployed, deployed, core.UNKNOWN, q),
     ).fetchall()
 
 

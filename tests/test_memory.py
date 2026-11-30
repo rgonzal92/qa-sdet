@@ -132,9 +132,33 @@ class Retrieval(MemBase):
             [
                 "/form [note] Group North: Mixed is unchecked (2026-11-28, build 1.1)",
                 "/form [note] Group North is labelled Mixed * (2026-11-23, build 1.0)",
-                "/signals [note] Signal 12 sits in group North (2026-11-24, build 1.0)",
+                "/signals [note] Signal 12 sits in group North * (2026-11-24, build 1.0)",
             ],
         )
+
+    def test_a_fact_of_a_page_last_seen_on_an_older_build_is_stale_in_search_and_prep_as_on_its_card(self):
+        """A run on another page reports the next build: the page no run saw on it keeps its facts, which its card
+        marks `*`; search and the facts prep hands a plan mark them too (found by audit: both showed them current)."""
+        tell = lambda route, build, facts: ingest.ingest(
+            self.con,
+            {**run(build), "target": route, "pages": [{"route": route, "facts": facts}]},
+            f"2026-11-{20 + int(build[-1])}T10:00:00Z",
+        )
+        tell("/signals", "1.0", [{"kind": "rule", "text": "Signal 12 sits in group North"}])
+        tell("/pinned", "1.0", [])
+        qa_mem("remember", "/pinned", "rule", "Group North is the default group")
+        tell("/form", "1.1", [])
+        self.assertIn("- [rule] Signal 12 sits in group North *", cards.card(self.con, "/signals"))
+        self.assertEqual(memory.search(self.con, "signal north"), "/signals [rule] Signal 12 sits in group North *")
+        self.assertIn(
+            "/signals [rule] Signal 12 sits in group North * (2026-11-20, build 1.0)",
+            memory.ticket_context(self.con, "Signal 12 sits in group North")["relevant_facts"],
+        )
+        self.assertEqual(  # the user's own fact stays current, as on the card
+            memory.search(self.con, "default group"), "/pinned [rule] Group North is the default group"
+        )
+        tell("/signals", "1.1", [{"kind": "rule", "text": "Signal 12 sits in group North"}])  # seen again on 1.1
+        self.assertEqual(memory.search(self.con, "signal north"), "/signals [rule] Signal 12 sits in group North")
 
     def test_a_page_with_many_code_map_rows_does_not_outrank_the_page_the_facts_name(self):
         """Found live: a ticket's candidate routes were pages whose code map repeats one of its common words in many
