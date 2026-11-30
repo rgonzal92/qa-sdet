@@ -978,6 +978,7 @@ def _ingest_files(con, pending):
             n += 1
         except sqlite3.OperationalError as e:  # transient (e.g. DB locked): retry on the next hook run
             print(f"qa-mem: will retry {f}: {e}", file=sys.stderr)
+            break  # the others would each wait out the same lock, past the hook's time: the next hook takes them
         except Exception as e:  # noqa: BLE001 - bad file: park it until it is rewritten
             if type(e) is sqlite3.DatabaseError:  # the DB itself (malformed, not a database), not the file: retry
                 print(f"qa-mem: will retry {f}: the memory DB failed: {e}", file=sys.stderr)

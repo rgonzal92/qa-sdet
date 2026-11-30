@@ -88,6 +88,27 @@ class IngestPending(MemBase):
         self.assertFalse((out / ".data/run-x.json.error").exists())
         self.assertEqual(ingest.ingest_pending(out.parent), 1)
 
+    def test_a_locked_db_is_waited_for_once_not_once_per_file(self):
+        """Each pending file waited out the 10 s lock on its own: three of them outlast the hook's 30 s, and the
+        explorer's stop check never ran. The rest wait for the next hook."""
+        for name in ("a", "b", "c"):
+            d = Path(self.tmp.name) / "qa-out" / name
+            d.mkdir(parents=True)
+            runfile(d).write_text(json.dumps(run()))
+        real, calls = ingest.ingest, []
+
+        def locked(*a):
+            calls.append(a)
+            raise sqlite3.OperationalError("database is locked")
+
+        ingest.ingest = locked
+        try:
+            self.assertEqual(ingest.ingest_pending(Path(self.tmp.name) / "qa-out"), 0)
+        finally:
+            ingest.ingest = real
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(ingest.ingest_pending(Path(self.tmp.name) / "qa-out"), 3)  # nothing was parked or lost
+
     def test_a_damaged_memory_db_parks_no_run_file(self):  # found in audit: the run was never ingested once restored
         out = Path(self.tmp.name) / "qa-out" / "a"
         out.mkdir(parents=True)
