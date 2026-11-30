@@ -649,7 +649,8 @@ def bug_sync(con, data):
             if res_name is None:  # unknown is not 'Fixed': a Won't Do must not become FIXED because acli failed
                 unread.append(key)
                 continue
-            how = res_name or st_name
+            # a status that says rejected is no fix, whatever resolution the workflow sets on closing (Done, often)
+            how = st_name if st_name.lower() in REJECTED_RESOLUTIONS else res_name or st_name
             if how.lower() in REJECTED_RESOLUTIONS:
                 for b in filed[key]:
                     triage.append(

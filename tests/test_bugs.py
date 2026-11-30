@@ -404,6 +404,22 @@ class BugSync(MemBase):
         self.assertIn(f"qa-mem bug-status {h_odd} INVALID", out)
         self.assertIn("Marked FIXED (2;", out)
 
+    def test_a_bug_closed_in_a_rejected_status_is_never_marked_fixed_whatever_its_resolution(self):
+        """A workflow that sets the resolution Done on every closing status (a Won't Do column too) says nothing of a
+        fix: the status that says rejected sends the bug to triage, as with no resolution (skills/qa-memory)."""
+        item = lambda key, status, res: {
+            "key": key,
+            "fields": {"status": {"name": status, "statusCategory": {"key": "done"}}, "resolution": res},
+        }
+        h_wont = self.add_bug("/list", "header align", "FILED", "PROJ-30")
+        h_done = self.add_bug("/form", "speed 131 saved", "FILED", "PROJ-31")
+        out = memory.bug_sync(
+            self.con, [item("PROJ-30", "Won't Do", {"name": "Done"}), item("PROJ-31", "Done", {"name": "Done"})]
+        )
+        statuses = dict(self.con.execute("SELECT hash, status FROM bugs").fetchall())
+        self.assertEqual([statuses[h_wont], statuses[h_done]], ["FILED", "FIXED"])
+        self.assertIn(f"- {h_wont} PROJ-30 (/list) closed as Won't Do -> qa-mem bug-status {h_wont} INVALID", out)
+
     def test_bug_sync_fetches_resolution_via_view_when_search_omits_it(self):
         import subprocess
 
