@@ -344,14 +344,18 @@ class Crawl(BrowserBase):
             "<button hidden>Create</button><button aria-haspopup=menu>Filter</button><button>Preview</button>"
             # found in an audit: an opener's word beside a word that acts at once (a command to a device, an import)
             "<button>Upload new schedule</button><button>Download settings</button><button>Deploy new build</button>"
-            "<button>Import views</button><button>Reset settings</button><button>Apply filters</button>')"
+            "<button>Import views</button><button>Reset settings</button><button>Apply filters</button>"
+            # found live: status chips that share one test id were 7 of a page's 9 hits
+            "<button data-testid=status-filter-chip>Online</button><button data-testid=status-filter-chip>Offline"
+            "</button><button data-testid=status-filter-chip>Fault</button>')"
         )
         states = json.loads(self.js(crawl.HARVESTER_JS))["states"]
+        self.assertEqual([t for kind, t in states if kind == "button"], ["Filter"])  # the ARIA rule's, listed once
         self.assertEqual(
-            [t for kind, t in states if kind == "button"],
-            # Filter: the ARIA rule's, listed once. Not here: the hidden dialog's buttons, a disabled or hidden one,
-            # one that also exports or saves, one with no opener's name
-            ["Filter", "Add note", "More", "zone-settings-button", "Views"],
+            [t for kind, t in states if kind == "button-by-word"],  # a guess by its name: a kind of its own
+            # not here: the hidden dialog's buttons, a disabled or hidden one, one that also exports or saves, one
+            # with no opener's name; the three chips are one state
+            ["Add note", "More", "zone-settings-button", "Views", "status-filter-chip (x3)"],
         )
 
     def test_discover_maps_hash_routes_as_pages(self):

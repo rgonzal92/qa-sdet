@@ -555,7 +555,7 @@ class Docs(unittest.TestCase):
         self.assertLess(recipe.index("if (!el.form) return"), recipe.index("el.form.checkValidity()"))
         harvester = tips.split("## Map the page's states and links")[1].split("```")[1]
         self.assertNotIn("u.search", harvester)  # one path is one page: ?page=2 and ?sort=x are not new pages
-        self.assertIn("'button'", harvester)  # a plain button named like an opener is a state; one that writes never
+        self.assertIn("'button-by-word'", harvester)  # a plain button named like an opener: a state, a kind of its own
         self.assertRegex(harvester, r"delete\|remove\|save\|send\|export\|upload\|download\|import\|sync\|deploy")
         from qa_sdet import crawl  # qa-mem discover runs this harvester: one copy for the explorer and the crawl
 
