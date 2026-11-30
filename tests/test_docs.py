@@ -894,6 +894,9 @@ class Docs(unittest.TestCase):
         for scope in ("`browser`", "`session`", "`page`"):
             self.assertIn(scope, step1)
         self.assertIn("don't reach it another way", step1)
+        # page-start records the blocker itself: a reason quoted into a fragment broke the shell (`can't start`)
+        self.assertNotIn("<its reason>", step1)
+        self.assertIn("qa-mem finish '<out>' --slug <slug> --close", step1)
 
     def test_continue_and_adaptive_use_explore_next(self):
         skill = text("skills/qa-explore/SKILL.md")

@@ -10,7 +10,9 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import core
@@ -390,8 +392,39 @@ def page_start(url):
     if not core.url_allowed(url, hosts):
         raise core.BadInput(f"page-start: {url!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     started = start_at(cfg, hosts, url)
+    if started["status"] == "blocked" and (f := _record_block(url, started)):
+        started["recorded"] = f
     print(json.dumps(started))
     return 0 if started["status"] == "ok" else 1
+
+
+def _record_block(url, started):
+    """A blocker recorded in the run file of the page the live run marker names (status BLOCKED, block_scope, the
+    reason as summary), when that page's brief targets url in explore or ticket mode: its explorer only closes the run
+    (`qa-mem finish --close`). Found in review: the reason pasted into a quoted JSON fragment (`can't start`) broke
+    the shell. The run file's name, or "" (no such run; a locators run's file is locators-check's)."""
+    from . import ops, runfile  # they sit below this module
+
+    for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
+        root = Path(base) / "qa-out"
+        found = ops.run_of(root)
+        if not found:
+            continue
+        m, run, slug = found
+        fields = ops.brief_fields(run, slug)
+        try:
+            live = float(m.get("expires") or 0) > time.time()
+        except (TypeError, ValueError):
+            live = False
+        if not live or fields.get("target") != url or fields.get("mode") not in ("explore", "ticket"):
+            return ""
+        fragment = {"status": "BLOCKED", "block_scope": started["block_scope"], "summary": started["reason"]}
+        try:
+            runfile.merge(run, slug, json.dumps(fragment))
+        except core.BadInput:
+            return ""
+        return f"run-{slug}.json"
+    return ""
 
 
 def start_at(cfg, hosts, url):

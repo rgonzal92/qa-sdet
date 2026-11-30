@@ -373,6 +373,49 @@ class PageStart(Base):
         )  # 0: the browser doesn't expose it, so no blocker
         self.assertEqual((code, out["status"]), (0, "ok"))
 
+    def test_a_blocker_is_recorded_in_the_run_file_of_the_page_the_marker_names(self):
+        """Found in review: step 1 had the explorer paste page-start's reason into a JSON fragment in single quotes, and
+        a reason with a quote in it (`browser chrome can't start`) broke the shell. page-start records the blocker in
+        the run file of the page the live run marker names, when that page's target is the url it opened; the
+        explorer only closes the run."""
+        from qa_sdet import ops
+
+        self.config(**self.CFG)
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        url = "https://qa.example.com/app/form"
+        d = self.rundir("2026-11-30-PROJ-1")
+        brief = lambda slug, target, mode="ticket": (d / f".data/brief-{slug}.md").write_text(
+            f"# Explorer brief\nroute: /form\ntarget: {target}\nslug: {slug}\nrun_id: ticket-{slug}-1\nmode: {mode}\n"
+        )
+        rf = d / ".data/run-form.json"
+        cant = [done(0), done(1, err="Error: chrome can't start: executable doesn't exist at /opt/x")]
+        brief("form", url)
+        ops.marker_start(self.proj, run_dir=d, slug="form")
+        code, out, _ = self.start(list(cant), url=url)
+        self.assertEqual((code, out["block_scope"], out["recorded"]), (1, "browser", "run-form.json"), out)
+        self.assertIn("can't start", out["reason"])
+        run = json.loads(rf.read_text())
+        self.assertEqual(
+            (run["run_id"], run["status"], run["block_scope"], run["summary"]),
+            ("ticket-form-1", "BLOCKED", "browser", out["reason"]),
+        )
+        rf.unlink()
+        login = [done(0), done(0), done(0, out='{"host":"login.microsoftonline.com","hasPassword":false}'), done(0)]
+        for why, setup in (
+            ("another page's target", lambda: brief("form", "https://qa.example.com/app/list")),
+            ("a locators run", lambda: brief("form", url, mode="locators")),  # locators-check writes that file
+            ("an expired marker", lambda: ops.marker_start(self.proj, t=0, run_dir=d, slug="form")),
+            ("a marker without a run", lambda: ops.marker_start(self.proj)),
+        ):
+            with self.subTest(why):
+                brief("form", url)
+                ops.marker_start(self.proj, run_dir=d, slug="form")
+                setup()
+                code, out, _ = self.start(list(login), url=url)
+                self.assertEqual((code, out["block_scope"]), (1, "session"))
+                self.assertNotIn("recorded", out)
+                self.assertFalse(rf.exists())
+
     def test_browser_trouble_is_a_browser_blocker_and_bad_hosts_are_refused(self):
         self.config(**self.CFG)
         code, out, _ = self.start([done(0), done(0, out="Error: Browser is already in use for /x/profiles/main")])
