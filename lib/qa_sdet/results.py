@@ -409,6 +409,9 @@ def _failed_reason(fails):
     return failed
 
 
+LOST_WORD = {"FAIL": "failed", "BLOCKED": "blocked", "NOT_RUN": "not run", "QUESTION": "has an open question"}
+
+
 @core.record
 class Testing:
     """What the plan and the run files say beyond one ticket's own cases and bugs. verdicts() fills it once for every
@@ -485,11 +488,11 @@ def verdict(
     acs = ticket.get("acs") if isinstance(ticket, dict) else None
     no_id = sum(not (isinstance(a, dict) and ac_id(a)) for a in (acs if isinstance(acs, list) else []))
     plan_keys = {str(k).strip().upper() for k in testing.known}
-    lost = [  # a failed case whose ticket is no plan ticket's ('S1', 'S-1, S-2'): no verdict would count it
+    lost = [  # a case that did not pass and whose ticket is no plan ticket's ('S1', 'S-1, S-2'): no verdict counts it
         c
         for c in cases
         if plan_keys
-        and st(c) == "FAIL"
+        and st(c) != "PASS"
         and c.get("ticket")
         and not (isinstance(c["ticket"], str) and c["ticket"].strip().upper() in plan_keys)
     ]
@@ -518,7 +521,10 @@ def verdict(
             if no_id
             else []
         )
-        + [f"{c['id']} failed and names no plan ticket: fix its `ticket` in plan.json" for c in lost]
+        + [
+            f"{c['id']} {LOST_WORD.get(st(c), 'not run')} and names no plan ticket: fix its `ticket` in plan.json"
+            for c in lost
+        ]
     )
     if prior_mine:
         pb = ", ".join(sorted({str(c.get("build") or core.UNKNOWN) for c in prior_mine}))

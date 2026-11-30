@@ -303,6 +303,27 @@ class Verdict(unittest.TestCase):
         incomplete = {**blocked, "status": "INCOMPLETE"}  # budget ran out after the cases: they stand
         self.assertEqual(results.verdict("T-1", cases, [], results.Testing(runs=[("form", incomplete)]))[0], "PASS")
 
+    def test_a_case_naming_no_plan_ticket_that_did_not_pass_is_no_plain_pass(self):
+        """Found by audit: such a case counted only when it failed. One a run blocked, or never reached, was dropped
+        unread too, and a one-ticket plan whose other case on the same AC passed got a plain PASS."""
+        plan = {
+            "tickets": [{"key": "S-1", "acs": [{"id": "AC-1", "text": "Saves"}]}],
+            "cases": [
+                {"id": "TC-1", "ticket": "S-1", "ac": "AC-1", "route": "/f"},
+                {"id": "TC-2", "ticket": "S1", "ac": "AC-1", "route": "/f"},
+            ],
+        }
+
+        def verdict(status):
+            runs = [("f", {"cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": status}]})]
+            return results.verdicts(plan, runs, results.merged_cases(plan, runs), [])["S-1"]
+
+        self.assertEqual(verdict("PASS"), ("PASS", "all 1 cases passed"))  # control: a stray pass hides nothing
+        said = {"FAIL": "failed", "BLOCKED": "blocked", "NOT_RUN": "not run", "QUESTION": "has an open question"}
+        for status, word in said.items():
+            v = verdict(status)
+            self.assertEqual((v[0], f"TC-2 {word} and names no plan ticket" in v[1]), ("PASS WITH NOTES", True), v)
+
     def test_a_blocked_ticket_names_two_reasons_and_counts_the_rest(self):  # mutation testing: the cut was unchecked
         silent = {"target": "/form", "status": "BLOCKED", "cases": []}  # a run that gave no summary
         testing = results.Testing(runs=[("form", silent)])
