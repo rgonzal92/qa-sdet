@@ -490,6 +490,24 @@ class R3Secrets(Case):
             ["playwright-cli --skills claude install", "playwright-cli -s=qa --skills agents install"], True, cwd=RUN
         )
 
+    def test_a_short_option_cluster_in_front_does_not_hide_the_verb(self):
+        """playwright-cli 0.1.24 (minimist) gives the last letter of a cluster the next word: `-ss qa cookie-list` runs
+        cookie-list in session qa, `-gs qa install` runs install --global. Only `-g` of the letters is a flag."""
+        self.table(
+            [
+                "playwright-cli -ss qa cookie-list",
+                "playwright-cli -ss qa goto https://evil.com",
+                "playwright-cli -ss qa run-code 'async page => 1'",
+                "playwright-cli -gs qa install",
+            ],
+            True,
+            cwd=RUN,
+        )
+        self.assertEqual(gt.pw_args(["-ss", "qa", "click", "e15"]), ["click", "e15"])
+        self.assertEqual(gt.pw_args(["-sg", "click", "e15"]), ["click", "e15"])  # -g is a flag: click is the verb
+        self.assertEqual(gt.pw_args(["-ss=qa", "click", "e15"]), ["click", "e15"])  # its value is glued on
+        self.table(["playwright-cli -ss qa snapshot", "playwright-cli -ss=qa snapshot"], False, cwd=RUN)
+
     def test_explorers_cannot_wipe_the_login_or_call_page_tools(self):
         cmds = [f"playwright-cli -s=qa {v}" for v in self.EXPLORER_ONLY_DENY]
         self.table(cmds, True, cwd=RUN, agents=(True,))

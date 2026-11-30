@@ -156,8 +156,17 @@ def pw_help(rest):
             return False
         if not skip and a in ("--help", "-h") and rest[k + 1 : k + 2] != ["false"]:
             return True
-        skip = not skip and a in PW_VALUE_OPTS
+        skip = not skip and pw_takes_value(a)
     return False
+
+
+_PW_CLUSTER_RE = re.compile(r"-[A-Za-z]+")  # short options with nothing glued on (`-s=qa` and `-s1` hold their value)
+
+
+def pw_takes_value(a):
+    """Whether playwright-cli gives option word `a` the next word as its value: a value option, or a cluster of letters
+    whose last letter is no flag (minimist: `-ss qa` is the session qa; of the letters only `g` is a flag)."""
+    return a in PW_VALUE_OPTS or (_PW_CLUSTER_RE.fullmatch(a) is not None and a[-1] != "g")
 
 
 def pw_args(rest):
@@ -171,7 +180,7 @@ def pw_args(rest):
         elif a == "--":
             end = True
         elif a.startswith("-"):
-            skip, flag = a in PW_VALUE_OPTS, "=" not in a
+            skip, flag = pw_takes_value(a), "=" not in a
         else:
             out += [] if flag and a in ("true", "false") else [a]  # the CLI reads `--raw true` as the option's value
             flag = False
