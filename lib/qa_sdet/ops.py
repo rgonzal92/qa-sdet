@@ -467,14 +467,20 @@ def _brief_cases(job: Job):
         if job.mode == "ticket":  # a case's "See Q1" needs Q1: found live, its behaviour was filed as a CONFIRMED bug
             from . import results  # results sits below this module
 
-            open_qs = [
-                q["text"]
+            qs = [
+                q
                 for q in results.question_items(job.plan, "plan")
-                if not q["resolved"] and (not q["ticket"] or _flat(q["ticket"]).upper() in keys)
+                if not q["ticket"] or _flat(q["ticket"]).upper() in keys
             ]
+            open_qs = [q["text"] for q in qs if not q["resolved"]]
             if open_qs:
                 out += ["", "## Open plan questions (a behaviour one asks about is a QUESTION naming it, never a bug)"]
                 out += [f"- {q}" for q in open_qs]
+            # from the plan itself: the card has them only once ingested, never on a first visit, and at most 5
+            answered = [f"- {q['text']} → {q['answer'] or '(answered)'}" for q in qs if q["resolved"]]
+            if answered:
+                out += ["", "## Answered plan questions (DECISIONS: oracles; an approval permits nothing now)"]
+                out += answered
     if job.order.known_bugs:
         out += [
             "",

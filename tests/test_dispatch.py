@@ -84,9 +84,24 @@ class Dispatch(Base):
         self.assertIn("## Open plan questions", briefs["ticket"])
         self.assertIn("- Q1 [BLOCKING] What should a typed hour 13 show?", briefs["ticket"])
         self.assertIn("- Q2 [HIGH] May PROJ-1 round it?", briefs["ticket"])
-        for gone in ("OTHER-7", "Is 0 allowed?"):
-            self.assertNotIn(gone, briefs["ticket"])
+        self.assertNotIn("OTHER-7", briefs["ticket"])
+        asked = briefs["ticket"].split("## Open plan questions")[1].split("\n## ")[0]
+        self.assertNotIn("Is 0 allowed?", asked)  # answered: a decision, not an open question
         self.assertNotIn("## Open plan questions", briefs["explore"])
+
+    def test_a_ticket_brief_holds_its_plans_answers_before_memory_has_them(self):
+        """A plan answered after its last ingest (the user's edit before `go`, a retest's answers from Jira) or a page
+        with no card yet: the brief listed the question neither as open nor among the card's DECISIONS."""
+        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
+        plan["questions"] = [
+            {"text": "Q1 [BLOCKING] Is 130 allowed?", "ticket": "PROJ-1", "status": "resolved", "answer": "Yes, saved"},
+            {"text": "Q2 [HIGH] May OTHER-7 delete it?", "ticket": "OTHER-7", "status": "resolved", "answer": "Yes"},
+        ]
+        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        brief = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
+        self.assertIn("- Q1 [BLOCKING] Is 130 allowed? → Yes, saved", brief)
+        self.assertNotIn("OTHER-7", brief)
+        self.assertNotIn("## Open plan questions", brief)
 
     def test_a_ticket_brief_drops_the_cards_open_ended_lists(self):  # 20 of 63 post-case minutes went to them
         from qa_sdet import cards
