@@ -232,6 +232,38 @@ class IngestPending(MemBase):
                          ("FIXED", 1, 0))  # fmt: skip
         con.close()
 
+    def test_a_carried_bug_seen_again_on_the_next_resume_is_a_new_sighting(self):
+        """Carried through one --resume (it keeps the first attempt's run_id), then re-sighted by its hash on the next:
+        that attempt saw it, so it counts, as it does when the very next attempt sees it."""
+        from qa_sdet import results
+
+        out = Path(self.tmp.name) / "qa-out"
+        f = runfile(out / "r")
+        bug = {"route": "/form", "title": "Save crashes", "symptom": "save 500", "draft_path": "bugs/BUG-1.md"}
+        first = {
+            **run(bugs=[bug]),
+            "run_id": "r-1",
+            "status": "INCOMPLETE",
+            "cases": [{"id": "TC-2", "status": "NOT_RUN"}],
+        }
+        f.write_text(json.dumps(first))
+        os.utime(f, (time.time() - 100, time.time() - 100))
+        self.assertEqual(ingest.ingest_pending(out), 1)
+        h = self.con.execute("SELECT hash FROM bugs").fetchone()[0]
+
+        def attempt(rid, bugs, age):
+            (f.parent / "prior-x.json").write_text(json.dumps({"given": ["TC-2"], "run": json.loads(f.read_text())}))
+            f.write_text(json.dumps({**first, "run_id": rid, "bugs": bugs}))
+            results.carry_prior(f.parent.parent, "x")
+            os.utime(f, (time.time() - age, time.time() - age))
+            self.assertEqual(ingest.ingest_pending(out), 1)
+
+        attempt("r-2", [], 50)  # not seen: carried with r-1's run id
+        attempt("r-3", [{"route": "/form", "title": "Save crashes", "hash": h[:12]}], 0)  # seen again by its hash
+        con = core.connect()
+        self.assertEqual(tuple(con.execute("SELECT seen_count, last_run FROM bugs").fetchone()), (2, "r-3"))
+        con.close()
+
     def test_deep_json_does_not_stop_other_ingests(self):  # a RecursionError in scrub used to abort the whole hook
         bad = self.rundir("a") / ".data/run-deep.json"
         bad.write_text("[" * 50000 + "]" * 50000)

@@ -640,9 +640,11 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
             title = lambda b: " ".join(core.as_text(b.get("title")).split())
             again = {title(b): b for b in entries(new, "bugs") if b.get("hash") and not bug_id(b)}
             same = {title(b) for b in carried if not b.get("hash")} & set(again)
-            # a bug only carried (not seen again) keeps the run id that saw it: ingest counts no new sighting
+            # a bug only carried (not seen again) keeps the run id that saw it: ingest counts no new sighting; one seen
+            # again is this attempt's, even when an earlier carry gave it an older attempt's run id
             rid = {"run_id": old["run_id"]} if isinstance(old.get("run_id"), str) and old["run_id"] else {}
-            carried = [{**b, "hash": again[title(b)]["hash"]} if title(b) in same else {**rid, **b} for b in carried]
+            seen_again = lambda b: {**{k: v for k, v in b.items() if k != "run_id"}, "hash": again[title(b)]["hash"]}
+            carried = [seen_again(b) if title(b) in same else {**rid, **b} for b in carried]
             if carried:
                 out["bugs"] = [b for b in entries(new, "bugs") if again.get(title(b)) is not b or title(b) not in same]
                 out["bugs"] += carried
