@@ -596,6 +596,17 @@ def set_bug_status(con: sqlite3.Connection, prefix: str, status: str, jira_key: 
     return True, f"updated {h} -> {status}" + (f" ({jira_key})" if jira_key else "")
 
 
+def stale_unverified(con: sqlite3.Connection, build: str) -> None:
+    """A fact that is not pinned, on a page no run gave a build (or on `*`), is stale once `build` is not its own, and
+    current again when it is: no page row carries its build."""
+    nowhere = "page NOT IN (SELECT route FROM pages WHERE build IS NOT NULL)"
+    con.execute(
+        f"UPDATE facts SET stale=1 WHERE pinned=0 AND build IS NOT NULL AND build NOT IN (?, ?) AND {nowhere}",
+        (build, core.UNKNOWN),
+    )
+    con.execute(f"UPDATE facts SET stale=0 WHERE build=? AND {nowhere}", (build,))
+
+
 def set_build(con: sqlite3.Connection, build: str) -> None:
     """`build` is the deployed build: what pages of other builds verified is stale (the user's pinned facts stay), and
     what this build verified is current again (a corrected build: stale 1.44 then stale 1.43). _store does the same per
@@ -613,6 +624,7 @@ def set_build(con: sqlite3.Connection, build: str) -> None:
                 f"UPDATE {table} SET stale=0 WHERE build=? AND page IN (SELECT route FROM pages WHERE build=?)",
                 (build, build),
             )
+        stale_unverified(con, build)
 
 
 def bug_sync(con, data):

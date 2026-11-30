@@ -241,6 +241,23 @@ class Curation(MemBase):
             "Is 0 valid? → No (PROJ-1)", memory.ticket_context(self.con, "Speed rules for PROJ-1")["decisions"][0]
         )
 
+    def test_a_build_scoped_fact_goes_stale_where_no_run_set_the_pages_build(self):
+        """`--build-scoped` is a normal fact: on a page no run verified, or on `*`, a new build makes it stale too."""
+        ingest.ingest(self.con, run("1.0"))
+        qa_mem("remember", "/fresh", "note", "Fresh rule", "--build-scoped")
+        qa_mem("remember", "*", "note", "Everywhere rule", "--build-scoped")
+        qa_mem("remember", "*", "note", "Pinned everywhere")
+        stale = lambda: dict(
+            self.con.execute("SELECT text, stale FROM facts WHERE text LIKE '%rule' OR text LIKE 'Pinned%'")
+        )
+        self.assertEqual(set(stale().values()), {0})
+        qa_mem("stale", "2.0")
+        self.assertEqual(stale(), {"Fresh rule": 1, "Everywhere rule": 1, "Pinned everywhere": 0})
+        qa_mem("stale", "1.0")  # a corrected build
+        self.assertEqual(set(stale().values()), {0})
+        ingest.ingest(self.con, run("3.0"))  # a run reports the new build
+        self.assertEqual(stale(), {"Fresh rule": 1, "Everywhere rule": 1, "Pinned everywhere": 0})
+
     def test_remembered_facts_are_pinned_and_forget_cleans_up(self):
         ingest.ingest(self.con, run("1.0"))  # the page is on build 1.0
         code, out, _ = qa_mem(
