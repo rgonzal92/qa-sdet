@@ -332,6 +332,8 @@ class Hooks(Base):
         note = self.draft(title="Speed 131 is saved again", actual="speed 131 saved without error again")
         self.assertNotIn("leave this draft out", note)
         self.assertIn(f"list it in the run JSON's bugs with its hash {fixed}", note)
+        # the stop check (audit_bugs) wants a regression's draft to carry the hash it is listed with
+        self.assertIn(f"**qa-mem hash:** {fixed}", note)
         invalid = self.stored("INVALID")
         note = self.draft()
         self.assertIn(invalid, note)

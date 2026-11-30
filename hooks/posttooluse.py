@@ -132,7 +132,7 @@ def draft_match(name, text):
     # stop check (audit.verify_run: every draft left in bugs/ is listed in the run JSON)
     then = {
         "FIXED": "list it in the run JSON's bugs with its hash {h}, its card severity, classification CONFIRMED and "
-        f"draft_path bugs/{name}, and keep this draft short, saying it is back",
+        f"draft_path bugs/{name}, and keep this draft short, saying it is back, with **qa-mem hash:** {{h}}",
         "INVALID": "remove this draft and its spec, leave it out of the run JSON's bugs and say so in notes",
     }
     return (
