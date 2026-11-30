@@ -61,6 +61,7 @@ class Bug(TypedDict, total=False):
     heuristic: str
     endpoint: str
     pattern: str
+    run_id: str  # written by results.carry_prior on a bug kept from an earlier attempt, never the agent
 
 
 class Page(TypedDict, total=False):

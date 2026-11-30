@@ -202,6 +202,36 @@ class IngestPending(MemBase):
         f.write_text(json.dumps(good))
         self.assertEqual(ingest.ingest_pending(d), 1)  # a run folder finds its qa-out
 
+    def test_a_bug_the_tool_carried_into_a_resumed_run_is_no_new_sighting(self):
+        """A page dispatched again: carry_prior puts the earlier attempt's bug back into the new run file, which goes
+        in under the new run id. Nothing saw the bug again: it counts once, and a FIXED one stays FIXED."""
+        from qa_sdet import results
+
+        out = Path(self.tmp.name) / "qa-out"
+        f = runfile(out / "r")
+        old = {
+            **run(bugs=[{"route": "/form", "title": "Save crashes", "symptom": "save 500"}]),
+            "status": "INCOMPLETE",
+            "cases": [{"id": "TC-1", "status": "FAIL", "bug": "BUG-1"}, {"id": "TC-2", "status": "NOT_RUN"}],
+        }
+        f.write_text(json.dumps(old))
+        os.utime(f, (time.time() - 100, time.time() - 100))
+        self.assertEqual(ingest.ingest_pending(out), 1)
+        con = core.connect()
+        con.execute("UPDATE bugs SET status='FIXED', fixed_ts=?", ("2000-01-01T00:00:00Z",))
+        con.commit()
+        con.close()
+        (f.parent / "prior-x.json").write_text(json.dumps({"given": ["TC-2"], "ran": "2026-11-30", "run": old}))
+        f.write_text(json.dumps({**old, "run_id": "r-again", "status": "COMPLETED", "bugs": [],
+                                 "cases": [{"id": "TC-2", "status": "PASS", "actual": "ok"}]}))  # fmt: skip
+        results.carry_prior(f.parent.parent, "x")
+        self.assertEqual(len(json.loads(f.read_text())["bugs"]), 1)  # the report still shows the bug
+        self.assertEqual(ingest.ingest_pending(out), 1)
+        con = core.connect()
+        self.assertEqual(tuple(con.execute("SELECT status, seen_count, regressed_count FROM bugs").fetchone()),
+                         ("FIXED", 1, 0))  # fmt: skip
+        con.close()
+
     def test_deep_json_does_not_stop_other_ingests(self):  # a RecursionError in scrub used to abort the whole hook
         bad = self.rundir("a") / ".data/run-deep.json"
         bad.write_text("[" * 50000 + "]" * 50000)

@@ -127,6 +127,7 @@ def check_run(run: object) -> tuple[str, str, bool, list[JsonObj], list[JsonObj]
             "heuristic",
             "endpoint",
             "pattern",
+            "run_id",
         ):
             core.txt(b.get(f), f"bugs.{f}")
         if b.get("annotated") is not None and not isinstance(b["annotated"], bool):
@@ -321,7 +322,8 @@ def _store_bugs(con, bug_list, stamp: Stamp):
     # saw it), and seen_count counts distinct run ids even when runs are re-ingested interleaved.
     src = str(stamp.src or "")
     before = {r[0] for r in con.execute("SELECT hash FROM sightings WHERE run_id=? AND src=?", (stamp.rid, src))}
-    ran = lambda h: con.execute("SELECT 1 FROM sightings WHERE run_id=? AND hash=?", (stamp.rid, h)).fetchone()
+    ran_as = lambda rid, h: con.execute("SELECT 1 FROM sightings WHERE run_id=? AND hash=?", (rid, h)).fetchone()
+    ran = lambda h: ran_as(stamp.rid, h)
     now_seen = set()
     for b in bug_list:
         symptom = core.cap(b.get("symptom")) or core.cap(b["title"])
@@ -334,6 +336,9 @@ def _store_bugs(con, bug_list, stamp: Stamp):
             hits = con.execute("SELECT hash FROM bugs WHERE substr(hash,1,?)=?", (len(given), given)).fetchall()
             h = hits[0][0] if len(hits) == 1 else None
         h = h or core.bug_hash(b["route"], symptom)
+        own = str(b.get("run_id") or "").strip()  # results.carry_prior put back a bug an earlier attempt saw
+        if own and own != stamp.rid and ran_as(own, h):
+            continue  # that attempt's sighting counts it: nothing saw it again
         # a new sighting counts once; a bug from before sightings existed counts this run via last_run
         fresh = int(
             not ran(h) and not con.execute("SELECT 1 FROM bugs WHERE hash=? AND last_run=?", (h, stamp.rid)).fetchone()
