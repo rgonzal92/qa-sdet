@@ -333,6 +333,24 @@ class Crawl(BrowserBase):
         )
         self.assertEqual(self.crawl("/spa.html"), {"/spa.html": ["Search"]})
 
+    def test_the_harvester_lists_plain_buttons_named_like_openers_and_none_that_writes(self):
+        """Found live: an app opens its dialogs and menus from plain buttons (no aria-haspopup, no aria-expanded), so
+        the harvester found 0 to 2 states on pages where a person counts six or more."""
+        self.open("/notes.html")
+        self.js(
+            "document.body.insertAdjacentHTML('beforeend', '<button>More</button><button>More</button>"
+            "<button data-testid=zone-settings-button></button><div role=button>Views</div>"
+            "<button>Export views</button><button>Save and add</button><button disabled>Edit</button>"
+            "<button hidden>Create</button><button aria-haspopup=menu>Filter</button><button>Preview</button>')"
+        )
+        states = json.loads(self.js(crawl.HARVESTER_JS))["states"]
+        self.assertEqual(
+            [t for kind, t in states if kind == "button"],
+            # Filter: the ARIA rule's, listed once. Not here: the hidden dialog's buttons, a disabled or hidden one,
+            # one that also exports or saves, one with no opener's name
+            ["Filter", "Add note", "More", "zone-settings-button", "Views"],
+        )
+
     def test_discover_maps_hash_routes_as_pages(self):
         code, _, err = cli("discover", str(self.run_dir), self.base + "/spa.html", "--depth", "1")
         self.assertEqual(code, 0, err)
