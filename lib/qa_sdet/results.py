@@ -256,7 +256,18 @@ def run_bugs(runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = N
         else:
             twin.setdefault("seen_on", []).extend((b["route"], b["target"]))
             twin.setdefault("hash", stored_hash(twin))  # a case may call it by that hash (bug_refs)
+            # seen again is a reproduction rated like a new bug (run-json.md): what it adds is the drafted one's
+            if tags := sorted(bug_tags(b) - bug_tags(twin) - {"NONE"}):
+                twin["ticket"] = ", ".join(sorted(bug_tags(twin) - {"NONE"}) + tags)
+            if first_word(b.get("classification")) == "confirmed":
+                twin["classification"] = b["classification"]
+            rank = lambda x: SEVERITY_RANK.get(first_word(x.get("severity")), -1)
+            if rank(b) > rank(twin):
+                twin["severity"] = b["severity"]
     return kept
+
+
+SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 
 
 def case_bugs(c):

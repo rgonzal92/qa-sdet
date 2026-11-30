@@ -811,6 +811,35 @@ class ReSightedDraft(Rendering):
         }  # a case calls it by the hash it re-sighted
         self.assertEqual([x["id"] for x in results.own_bugs("PROJ-2", [named], bugs)], ["BUG-1"])
 
+    def test_a_re_sighting_folded_into_its_draft_keeps_its_ticket_and_its_confirmation(self):
+        """Seen again is a reproduction rated like a new bug (run-json.md): a re-sighting tagged with the ticket, or
+        CONFIRMED where the draft was SUSPECTED, fails the ticket as it would without the draft in the folder."""
+        plan = {
+            "kind": "ticket",
+            "tickets": [{"key": "S-1", "acs": [{"id": "AC-1"}, {"id": "AC-2"}]}],
+            "cases": [
+                {"id": "TC-1", "ticket": "S-1", "ac": "AC-1", "route": "/a"},
+                {"id": "TC-2", "ticket": "S-1", "ac": "AC-2", "route": "/b"},
+            ],
+        }
+        drafted = {"title": "Save 500", "route": "/a", "symptom": "save 500", "severity": "HIGH"}
+        drafted.update(classification="CONFIRMED", draft_path="bugs/BUG-1.md")
+        seen = {"title": "Save 500", "route": "/b", "hash": results.stored_hash(drafted)[:12], "severity": "HIGH"}
+        seen.update(classification="CONFIRMED", ticket="S-1")
+
+        def verdict(draft):
+            runs = [
+                ("run-a.json", {"target": "/a", "cases": [{"id": "TC-1", "status": "PASS"}], "bugs": [draft]}),
+                ("run-b.json", {"target": "/b", "cases": [{"id": "TC-2", "status": "PASS"}], "bugs": [seen]}),
+            ]
+            bugs = results.run_bugs(runs)
+            self.assertEqual([b["id"] for b in bugs], ["BUG-1"])  # still listed once
+            return results.verdicts(plan, runs, results.merged_cases(plan, runs), bugs)["S-1"][0]
+
+        self.assertEqual(verdict({**drafted, "ticket": "S-1"}), "FAIL")  # control
+        self.assertEqual(verdict(drafted), "FAIL")  # found around, then by the ticket's AC
+        self.assertEqual(verdict({**drafted, "ticket": "S-1", "classification": "SUSPECTED"}), "FAIL")
+
 
 if __name__ == "__main__":
     unittest.main()
