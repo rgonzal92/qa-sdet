@@ -220,6 +220,12 @@ class PlaywrightCli(BrowserBase):
         self.assertIn("No active routes", self.pw("route-list"))
         self.assertEqual(self.js("fetch('/api/notes').then(r => r.status)"), "200")  # online, and no route
 
+    def test_session_check_keep_open_hands_its_browser_to_the_first_page_start(self):
+        self.assertEqual(cli("session-check", "--keep-open")[0], 0)
+        with mock.patch.object(session, "browser_open", wraps=session.browser_open) as cold:
+            self.assertEqual(self.open("/form.html")["status"], "ok")
+        cold.assert_not_called()
+
     def test_a_recording_left_running_means_a_cold_start(self):
         self.open("/index.html")
         self.pw("recording-start")

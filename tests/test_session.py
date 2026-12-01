@@ -133,8 +133,9 @@ class BrowserOpen(Base):
         with mock.patch.object(subprocess, "run", return_value=done(0)) as run:
             self.assertEqual(cli_mod.main(["browser-open"]), 0)
         self.assertEqual(
-            run.call_args[0][0], ["playwright-cli", "-s=qa", "open", "--browser=msedge", "--profile", str(profile)]
-        )
+            run.call_args[0][0],
+            ["playwright-cli", "-s=qa", "open", "--browser=msedge", "--profile", str(profile), "--idle-timeout=600000"],
+        )  # a run's browser, kept open between pages, shuts itself after 10 idle minutes (the sign-in window never)
         self.assertEqual(run.call_count, 1)  # qa-login isn't open: nothing to close (the test after next)
 
     TUNED = {
@@ -304,6 +305,26 @@ class SessionCheck(Base):
         self.assertIn("build=1.43.0", out)
         self.assertTrue(session.signed_in_stamp().exists())
         self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
+
+    def test_keep_open_leaves_the_browser_for_the_first_page_start(self):
+        """--keep-open: the check's browser opens the explorer's way (the default settle, recorded) and stays open, so
+        the first page-start reuses it; without it the check opens with no settle and closes."""
+        self.config(**self.CFG)
+        signed_in = [done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}\n')]
+        with mock.patch.object(subprocess, "run", side_effect=signed_in) as mrun:
+            code, out, err = cli("session-check", "--keep-open")
+        self.assertEqual((code, out.strip()), (0, "ok"), err)
+        self.assertEqual(mrun.call_count, 2)  # no close
+        self.assertNotIn("PLAYWRIGHT_MCP_TIMEOUT_SETTLE", mrun.call_args_list[0].kwargs["env"])
+        self.assertEqual(json.loads(session.open_stamp().read_text())["settle"], None)
+        with mock.patch.object(subprocess, "run", side_effect=[*signed_in, done(0)]) as mrun:
+            self.assertEqual(cli("session-check")[0], 0)
+        self.assertEqual(mrun.call_args_list[0].kwargs["env"]["PLAYWRIGHT_MCP_TIMEOUT_SETTLE"], "0")
+        self.assertEqual(mrun.call_args_list[-1].args[0], ["playwright-cli", "-s=qa", "close"])
+        expired = [done(0), done(0, out='{"host":"login.microsoftonline.com","hasPassword":false}'), done(0)]
+        with mock.patch.object(subprocess, "run", side_effect=expired) as mrun:
+            self.assertEqual(cli("session-check", "--keep-open")[0], 1)
+        self.assertEqual(mrun.call_args_list[-1].args[0], ["playwright-cli", "-s=qa", "close"])  # nothing to keep
 
     def test_expired_sso_host_or_password_form_returns_1_without_stamp(self):
         self.config(**self.CFG)
@@ -872,7 +893,17 @@ class WarmStart(Base):
                 self.assertEqual((code, out["status"]), (0, "ok"), out)
                 self.assertEqual(
                     calls[len(warm) : len(warm) + 2],
-                    [["close"], ["open", "--browser=chrome", "--profile", str(session.profile_dir()), self.URL]],
+                    [
+                        ["close"],
+                        [
+                            "open",
+                            "--browser=chrome",
+                            "--profile",
+                            str(session.profile_dir()),
+                            "--idle-timeout=600000",
+                            self.URL,
+                        ],
+                    ],
                 )
 
     def test_a_browser_opened_another_way_or_gone_is_not_reused(self):

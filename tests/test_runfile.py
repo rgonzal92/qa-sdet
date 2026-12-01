@@ -432,13 +432,14 @@ class Finish(RunFileBase):
             self.qa("case", f"TC-{n}", "PASS", "--note", said)
         self.qa("record", json.dumps({"stop_reason": "saturated", "summary": "2 cases pass", **fields}))
 
-    def test_nothing_to_judge_closes_the_run_and_the_browser_in_one_call(self):
+    def test_nothing_to_judge_closes_the_run_in_one_call_and_keeps_the_browser(self):
         self.ready()
         b = Browser(console="")
         code, out = self.qa("finish", browser=b)
         self.assertEqual(code, 0, out)
         self.assertEqual(self.doc()["status"], "COMPLETED")
-        self.assertTrue(b.closed())
+        self.assertFalse(b.closed())  # changed 2026-12-01: page-start reuses it; teardown closes it after the last page
+        self.assertIn("the browser stays open for the next page", out)
         self.assertTrue((self.d / ".data/console-form.log").is_file())
         self.assertTrue((self.d / ".data/requests-form.log").is_file())
         self.assertIn("COMPLETED", out)
@@ -457,7 +458,7 @@ class Finish(RunFileBase):
         self.qa("record", json.dumps({"notes": "GET /api/zones → 500: the QA env lacks zones (asked in Q1)"}))
         b = Browser(requests=self.FAILED)
         code, out = self.qa("finish", browser=b)
-        self.assertEqual((self.doc()["status"], b.closed()), ("COMPLETED", True), out)
+        self.assertEqual((self.doc()["status"], b.closed()), ("COMPLETED", False), out)
 
     def test_a_signal_the_user_ignored_needs_no_judgement(self):
         """Found by the perf review: finish and signals-triage asked the explorer to judge a signal the user had ignored
@@ -469,7 +470,7 @@ class Finish(RunFileBase):
         with mock.patch.object(signals, "signal_baseline", return_value=ignored):
             b = Browser(requests=self.FAILED)
             code, out = self.qa("finish", browser=b)
-            self.assertEqual((self.doc()["status"], b.closed()), ("COMPLETED", True), out)
+            self.assertEqual((self.doc()["status"], b.closed()), ("COMPLETED", False), out)
             self.assertNotIn("app signal", out)
             code, out, _ = cli("signals-triage", str(self.d), "--slug", "form")
         self.assertNotIn("/api/zones", out)
@@ -531,7 +532,7 @@ class Finish(RunFileBase):
         b = Browser()
         code, out = self.qa("finish", "--close", browser=b)
         self.assertEqual(code, 0, out)
-        self.assertTrue(b.closed())
+        self.assertFalse(b.closed())  # changed 2026-12-01: the browser stays for the next page
         self.assertEqual(self.doc()["status"], "INCOMPLETE")
         self.assertIn("TC-2", out)  # the case its brief gave and the run never recorded
         self.assertEqual(b.calls[0][:2], ["console", "error"])  # the signals are saved again before the close
@@ -580,7 +581,7 @@ class Finish(RunFileBase):
         self.ready()
         b = Browser(requests=self.FAILED)
         code, out = self.qa("finish", "--close", browser=b)
-        self.assertEqual((code, self.doc()["status"], b.closed()), (0, "COMPLETED", True), out)
+        self.assertEqual((code, self.doc()["status"], b.closed()), (0, "COMPLETED", False), out)
 
     def test_a_blocked_run_closes_blocked_with_its_cases_not_run(self):
         self.qa("record", json.dumps({"status": "BLOCKED", "block_scope": "session",
@@ -603,10 +604,11 @@ class Finish(RunFileBase):
         self.assertIn("boom", (self.d / ".data/console-form.log").read_text())
         self.assertIn("/api/zones", (self.d / ".data/requests-form.log").read_text())
 
-    def test_a_close_that_hangs_kills_the_browser(self):
-        self.ready()
-        with mock.patch("subprocess.run") as run:
-            self.qa("finish", browser=Browser(hangs=True))
+    def test_a_close_that_hangs_kills_the_browser(self):  # teardown's close (finish keeps the browser since 2026-12-01)
+        from qa_sdet import crawl, runfile
+
+        with mock.patch.object(crawl, "pw", side_effect=Browser(hangs=True)), mock.patch("subprocess.run") as run:
+            self.assertEqual(runfile._close_browser(), "browser close hung: killed")
         self.assertEqual(run.call_args[0][0], ["playwright-cli", "kill-all"])
 
     def test_the_readers_take_a_file_the_tool_wrote(self):

@@ -1,6 +1,6 @@
 # playwright-cli: cheap and fast
 
-Every command starts `playwright-cli -s=qa <cmd>` (the allow rules match that shape). Step 1's `qa-mem page-start` opened the browser: move with `goto` (never `open` or `qa-mem browser-open`: each restarts the browser and drops the request and console history step 9 saves), end with `close`. `goto` takes a full URL (`qaBaseUrl` + path): the guard checks the host, and a bare path like `/form` has none, so it is denied. Commands print the page status and a snapshot file path; `find` searches it; read snapshot files with `grep` or `head`. `--raw` prints only the value.
+Every command starts `playwright-cli -s=qa <cmd>` (the allow rules match that shape). Step 1's `qa-mem page-start` opened the browser: move with `goto` (never `open` or `qa-mem browser-open`: each restarts the browser and drops the request and console history step 9 saves); leave it open at the end: the next page's page-start reuses it. `goto` takes a full URL (`qaBaseUrl` + path): the guard checks the host, and a bare path like `/form` has none, so it is denied. Commands print the page status and a snapshot file path; `find` searches it; read snapshot files with `grep` or `head`. `--raw` prints only the value.
 
 | Need | Use | Avoid |
 |---|---|---|

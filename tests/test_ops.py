@@ -285,7 +285,20 @@ class Teardown(Base):
         self.assertIn(f"REPORT: {self.run / 'REPORT.md'}", out)
         nxt = json.loads(out.strip().splitlines()[-1].removeprefix("next-action: "))
         self.assertEqual(nxt["action"], "continue")
-        self.assertEqual(closing, 0)  # the explorer finished: nothing to close
+        self.assertEqual(closing, 1)  # changed 2026-12-01: finish keeps the browser; the last page's teardown closes it
+
+    def test_the_browser_stays_open_while_another_page_of_the_run_follows(self):
+        """`--no-index` says another teardown of this run follows: with next-action `continue` the browser stays for
+        that page's page-start; an `abort` (or a page that never finished) closes it all the same."""
+        from qa_sdet import runstate
+
+        code, out, err, closing = self.teardown("--no-index")
+        self.assertEqual((code, closing), (0, 0), err)
+        self.assertNotIn("browser", out.splitlines()[-2])
+        stop = {"action": "abort", "block_scope": "browser", "reason": "x"}
+        with mock.patch.object(runstate, "next_action", return_value=stop):
+            self.assertEqual(self.teardown("--no-index")[3], 1)
+        self.assertEqual(self.teardown("--no-index", status="INCOMPLETE")[3], 2)  # saved and closed
 
     def test_no_index_leaves_the_qa_out_index_alone(self):
         self.assertEqual(self.teardown("--no-index")[0], 0)

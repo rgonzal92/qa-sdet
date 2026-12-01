@@ -1113,8 +1113,10 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     """`qa-mem teardown <project> <run> <slug> [--no-index]`: the coordinator's one call after each explorer. An
     explorer that ended without `qa-mem finish` (its run file missing or INCOMPLETE) gets its browser signals saved
     and its browser closed (its run file is left as it is); then the run marker stops, the report is written in one
-    pass, the run's snapshots and temp files are pruned, and next-action says what comes next. Prints REPORT.md's
-    digest (report_digest), the path, the prune count and a last line `next-action: <json>`."""
+    pass, the run's snapshots and temp files are pruned, and next-action says what comes next. A finished explorer's
+    browser stays open for the next page's page-start only when another page of this run follows (`--no-index`, index
+    False) and next-action says `continue`: else it is closed here. Prints REPORT.md's digest (report_digest), the
+    path, the prune count and a last line `next-action: <json>`."""
     from . import report, runfile, runstate  # they sit below this module
 
     run = Path(run_dir).resolve()
@@ -1135,6 +1137,8 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     path = report.write_report(run, index=index)
     pruned = prune(project, run=run)
     nxt = runstate.next_action(run, slug)
+    if not closed and (index or nxt.get("action") != "continue"):  # no page of this run follows: nothing to keep it for
+        closed = runfile._close_browser()
     print(report_digest(path.read_text(encoding="utf-8")))
     print(f"\nREPORT: {path}")
     print(f"pruned {pruned} snapshot and temp files" + (f"; the explorer's browser: {closed}" if closed else ""))

@@ -74,10 +74,12 @@ def cmd_browser_open(args: list[str]) -> int | None:
 def cmd_session_check(args: list[str]) -> int | None:
     from . import session
 
-    o = usage.opts(args, flags=("--record", "--build"))
+    o = usage.opts(args, flags=("--record", "--build", "--keep-open"))
     if o["_"]:
         raise core.BadOption("session-check takes no positional arguments")
-    return session.session_check(record=o.get("--record", False), read_build=o.get("--build", False))
+    return session.session_check(
+        record=o.get("--record", False), read_build=o.get("--build", False), keep_open=o.get("--keep-open", False)
+    )
 
 
 def cmd_discover(args: list[str]) -> int | None:

@@ -459,9 +459,8 @@ def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
         if not blocked:
             doc["status"] = "INCOMPLETE" if left else "COMPLETED"
         _save(run, slug, doc)
-    shut = _close_browser()
-    status = doc["status"]
-    print(f"finish: run-{slug}.json is {status}; {shut}")
+    status = doc["status"]  # the browser stays open: the next page-start reuses it, the last page's teardown closes it
+    print(f"finish: run-{slug}.json is {status}; the browser stays open for the next page")
     if unexplained:
         print(f"{unexplained} app signal(s) no bug or note explains: the report lists them")
     if left:

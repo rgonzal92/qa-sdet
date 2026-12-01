@@ -98,10 +98,15 @@ def pw_client_way():
     return f"started directly ({c[1]})" if c else "through playwright-cli"
 
 
+IDLE_MS = 600_000  # a run's headless browser shuts itself after 10 minutes with no command (page-start keeps it open)
+
+
 def browser_cmd(session, headed, url, browser, profile):
-    """The arguments of the `open` of a session on the profile (pw_run adds the program)."""
+    """The arguments of the `open` of a session on the profile (pw_run adds the program). A run's headless browser gets
+    IDLE_MS: the backstop when no teardown closes it; a headed one (the user's sign-in window) never shuts by itself."""
     cmd = [f"-s={session}", "open", f"--browser={browser}", "--profile", str(profile)]
-    return cmd + (["--headed"] if headed else []) + ([url] if url else [])
+    idle = [f"--idle-timeout={IDLE_MS}"] if session == "qa" and not headed else []
+    return cmd + (["--headed"] if headed else []) + idle + ([url] if url else [])
 
 
 def _own_queries(text, hosts, sso=""):
@@ -528,10 +533,12 @@ def qa_config(what):
     return cfg, core.allowed_hosts(cfg)
 
 
-def session_check(record=False, read_build=False):
+def session_check(record=False, read_build=False, keep_open=False):
     """Headless check that the `main` browser profile is signed in at qaBaseUrl (not redirected to ssoHost or a login
     form). Exit 0 = signed in, 1 = session expired, 2 = config/browser/tool error. `record` (qa-login) writes the
-    sign-in stamp and deletes the captures of the sign-in page."""
+    sign-in stamp and deletes the captures of the sign-in page. `keep_open`: the browser opens the explorer's way (the
+    default settle) and, signed in, stays open for the first page-start to reuse (warm_start); else it opens with no
+    settle (nobody clicks in it) and closes."""
     cfg, hosts = qa_config("session-check")
     base_url = str(cfg.get("qaBaseUrl") or "").strip()
     if not core.url_allowed(base_url, hosts):
@@ -539,10 +546,10 @@ def session_check(record=False, read_build=False):
             f"session-check: qaBaseUrl {base_url!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})"
         )
     with contextlib.redirect_stdout(io.StringIO()):
-        rc = browser_open([base_url], settle=0)
+        rc = browser_open([base_url], settle=None if keep_open else 0)
     if rc:
         return 2
-    env = pw_env()
+    env, ok = pw_env(), False
     try:
         signed_in, problem, _, off, _ = _sign_in_state(cfg, hosts, env)
         if problem:
@@ -557,9 +564,11 @@ def session_check(record=False, read_build=False):
             core.write(signed_in_stamp(), datetime.now().strftime("%Y-%m-%d %H:%M") + "\n")  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
             _drop_sign_in_captures(cfg)
         print(f"ok  build={build}" if read_build else "ok")
+        ok = True
         return 0
     finally:
-        close_qa(env)
+        if not (ok and keep_open):
+            close_qa(env)
 
 
 def page_start(url):

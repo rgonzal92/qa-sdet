@@ -88,7 +88,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "[--init-explore [--title <text>]]",
     "marker": "start <project> [--faults] [--api-writes] | marker stop <project>",
     "browser-open": "[--session qa|qa-login] [--headed] [<url>]",
-    "session-check": "[--record] [--build]",
+    "session-check": "[--record] [--build] [--keep-open]",
     "page-start": "<url>",
     "crawl": "<run dir> [<route>...]",
     "discover": "<run dir> [<url>] [--depth D] [--max-pages N]",
