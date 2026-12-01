@@ -395,10 +395,16 @@ def home_of(path):
 
 
 def run_roots(bases):
-    """The folders run folders sit in, for the project folders `bases`: qa-out (tickets, plans) and <home>/runs."""
-    return {
-        r for b in bases if b for r in (os.path.realpath(os.path.join(b, "qa-out")), os.path.join(home_of(b), "runs"))
-    }
+    """The folders run folders sit in, for the project folders `bases`: qa-out (tickets, plans) and <home>/runs; a
+    base at or below a qa-out folder (a hook's cwd, as home_of reads it) is in that qa-out's project."""
+    out = set()
+    for b in filter(None, bases):
+        out |= {os.path.realpath(os.path.join(b, "qa-out")), os.path.join(home_of(b), "runs")}
+        parts = os.path.realpath(b).split(os.sep)
+        k = next((i for i in range(len(parts) - 1, 0, -1) if parts[i] == "qa-out"), None)
+        if k is not None:
+            out.add(os.sep.join(parts[: k + 1]))
+    return out
 
 
 # ---------- run marker ----------

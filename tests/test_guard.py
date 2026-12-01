@@ -364,6 +364,7 @@ class LibMirrorsGuard(Case):
                     self.assertEqual(gp.project_home(str(p)), str(core.project_home(p)))
                     self.assertEqual(gp.home_of(str(p)), str(core.home_of(p)))  # a cwd in qa-out is its project's
                     want = {os.path.realpath(p / "qa-out"), str(core.home_of(p) / "runs")}
+                    want |= {os.path.realpath(proj / "qa-out")} if p in inside else set()  # is_run_dir's qa-out/<run>
                     self.assertEqual(gp.run_roots({str(p), None, ""}), want)
             runs = (proj / "qa-out" / "PROJ-1", home / "runs" / "r", home / "r", home / "runs", proj / "r")
             for run in runs + (proj / "runs" / "r", home / "x" / "runs" / "r"):

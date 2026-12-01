@@ -661,6 +661,17 @@ class R4Explorer(Case):
             self.assertIn("coordinator", bash(f"rm {MK}", cwd, explorer=True) or "", cwd)
         self.assertIsNone(tool("Write", EX, cwd=RUN / "qa-out", file_path=f"{HR}/bugs/BUG-1.md", content="x"))
 
+    def test_a_ticket_runs_files_from_a_hook_run_inside_qa_out(self):  # found in audit: only the home's runs were
+        """With no CLAUDE_PROJECT_DIR and the cwd at or below qa-out, a ticket run in that qa-out is the project's run as
+        well (home_of reads the cwd so): its bug drafts are the explorer's to write and the reviewer's to read."""
+        r = RUN / "qa-out/r"
+        for cwd in (RUN / "qa-out", r, r / "evidence"):
+            self.assertIsNone(tool("Write", EX, cwd=cwd, file_path=f"{r}/bugs/BUG-1.md", content="x"), cwd)
+            self.assertIsNone(bash(f"echo x > '{r}/evidence/BUG-1-network.txt'", cwd, True), cwd)
+            self.assertIsNone(tool("Read", "qa-sdet:qa-reviewer", cwd=cwd, file_path=f"{r}/bugs/BUG-1.md"), cwd)
+            for p in (f"{r}/REPORT.md", f"{r}/.data/run-x.json", f"{RUN}/src/app.ts", f"{PROJ}/qa-out/r/bugs/BUG-1.md"):
+                self.assertIn("qa-explorer writes only", tool("Write", EX, cwd=cwd, file_path=p, content="x") or "", p)
+
     def test_an_explorer_in_a_home_beside_the_data_folder_is_still_approved(self):  # the default layout
         """With the homes in ~/.local/share/qa-sdet-projects, beside the data folder, an explorer's plain cd into its
         run folder and its writes there stay approved."""
