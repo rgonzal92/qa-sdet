@@ -296,17 +296,6 @@ def cmd_next_action(args: list[str]) -> int | None:
     return 0
 
 
-def cmd_explore_next(args: list[str]) -> int | None:
-
-    o = usage.opts(args, valued=("--run",))
-    if len(o["_"]) != 1:
-        raise core.BadInput("usage: qa-mem explore-next <project> [--run DIR]")
-    from . import runstate
-
-    print(json.dumps(runstate.explore_next(o["_"][0], o.get("--run"))))
-    return 0
-
-
 def cmd_dup_check(args: list[str]) -> int | None:
     from . import inbox
 
@@ -447,7 +436,6 @@ HANDLERS = {  # the commands that need no memory DB
     "finish": cmd_finish,
     "run-cases": cmd_run_cases,
     "next-action": cmd_next_action,
-    "explore-next": cmd_explore_next,
     "dup-check": cmd_dup_check,
     "audit-bugs": cmd_audit_bugs,
     "plan-find": cmd_plan_find,

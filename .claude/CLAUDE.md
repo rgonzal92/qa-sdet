@@ -45,7 +45,7 @@ Run folder
 - `report_blocks`: the pieces of REPORT.md (a case, an AC's results, a bug's entry, the checks before posting, notes, history)
 - `report_jira`: the Jira comment
 - `report`: `report` (REPORT.md assembled section by section, the run index)
-- `runstate`: `plan-find`, `next-action`, `explore-next`
+- `runstate`: `plan-find`, `next-action`
 - `inbox`: `inbox`, `inbox-sync`, `prep`, `dup-check --all`
 
 Entry points

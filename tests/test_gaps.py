@@ -158,7 +158,7 @@ class Gaps(MemBase):
 
     def test_a_route_the_coordinator_cannot_single_quote_is_no_batch_pick(self):
         """A link discover walked can carry a quote: qa-explore puts `pages` routes in `--route '<route>'`, so gaps
-        --json and Next: offer only routes explore-next's frontier would (runstate drops the same ones)."""
+        --json and Next: offer only routes it can quote."""
         bad = "/zones';id;'"
         self.row(bad, "rule", "name", "required", "src/Zones.jsx")
         self.row("/incidents/:id", "rule", "title", "required", "src/Detail.jsx")

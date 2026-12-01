@@ -1343,5 +1343,71 @@ class Escaping(Rendering):
         self.assertNotIn("<b>", r)
 
 
+class ExplorationNotes(Rendering):
+    """What an explore run's explorers leave for later: their leads and why they stopped, as REPORT.md shows them."""
+
+    def test_leads_are_checked_and_shown(self):
+        with self.assertRaises(ValueError):
+            ingest.check_report_fields({"leads": "look at /zones"})
+        plan = {"kind": "explore", "title": "/zones/new, /closures", "tickets": [], "cases": []}
+        lead = {
+            "route": "/zones/:id/history",
+            "kind": "child-route",
+            "target": "History tab",
+            "reason": "edits keep a log",
+            "priority": "HIGH",
+        }
+        runs = [
+            (
+                "zones-new",
+                {
+                    "target": "/zones/new",
+                    "status": "COMPLETED",
+                    "build": "1",
+                    "leads": [lead],
+                    "bugs": [
+                        {
+                            "route": "/zones/new",
+                            "title": "Speed 131 saved",
+                            "severity": "HIGH",
+                            "classification": "CONFIRMED",
+                        }
+                    ],
+                },
+            ),
+            ("closures", {"target": "/closures", "status": "INCOMPLETE", "build": "1"}),
+        ]
+        d = self.rundir("2026-11-25-explore-2pages", plan=plan, runs=runs)
+        r = report.render_report(d)
+        self.assertIn("<summary>Suggested follow-up leads (1)</summary>", r)
+        self.assertIn("- HIGH /zones/:id/history (child-route): History tab: edits keep a log", r)
+
+    def test_stop_reason_is_checked_at_ingest_and_shown_in_the_exploration_notes(self):
+        for ok in ingest.STOP_REASONS:
+            ingest.check_run({"run_id": "r", "stop_reason": ok})
+        self.assertEqual(
+            ingest.STOP_REASONS,
+            (
+                "saturated",
+                "charter_complete",
+                "diminishing_returns",
+                "blocked",
+            ),
+        )
+        ingest.check_run({"run_id": "r"})  # a run file from before the field
+        ingest.check_run({"run_id": "r", "stop_reason": ""})
+        for bad in ("bored", "Saturated", 5, ["saturated"], "turn_limit", "budget_limit", "time_limit"):
+            with self.assertRaises(ValueError, msg=bad):
+                ingest.check_run({"run_id": "r", "stop_reason": bad})
+        d, r = self.render_run(
+            [("form", {**RUN_FORM, "stop_reason": "diminishing_returns", "notes": "tried the form"})]
+        )
+        notes = r.split("## Exploration notes")[1]
+        self.assertIn("Stopped: diminishing_returns", notes)
+        self.assertIn("tried the form", notes)
+        d, r = self.render_run([("form", {**RUN_FORM, "notes": "tried the form"})])
+        self.assertNotIn("Stopped:", r)  # without the field the notes read as before
+
+
 if __name__ == "__main__":
     unittest.main()

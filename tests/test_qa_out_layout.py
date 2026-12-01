@@ -389,15 +389,13 @@ class HomeRuns(Base):
         with self.assertRaises(core.BadInput):
             evidence.evidence_png(self.home / "evidence/x.png", must_exist=False)  # the home is no run
 
-    def test_plan_find_and_explore_next_read_it(self):
+    def test_plan_find_reads_it(self):
         from qa_sdet import runstate
 
         for given in (str(self.run), self.run.name):  # a name alone: qa-out's, else the home's
             with self.subTest(given=given):
                 st = runstate.plan_find(self.proj, run_dir=given)["latest_run"]
                 self.assertEqual(st["run_dir"], str(self.run))
-        out = runstate.explore_next(self.proj)
-        self.assertEqual(out["run"], str(self.run))
         with self.assertRaises(core.BadInput):
             runstate.plan_find(self.proj, run_dir=str(self.home))
 

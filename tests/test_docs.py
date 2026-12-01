@@ -1086,15 +1086,6 @@ class Docs(unittest.TestCase):
         self.assertNotIn("<its reason>", step1)
         self.assertIn("qa-mem finish '<out>' --slug <slug> --close", step1)
 
-    def test_continue_and_adaptive_use_explore_next(self):
-        skill = text("skills/qa-explore/SKILL.md")
-        for flag in ("--continue", "--adaptive"):
-            self.assertIn(flag, skill.split("---")[1])  # in argument-hint
-            self.assertIn(f"**`{flag}", skill)
-        self.assertIn("qa-mem explore-next", skill)
-        self.assertIn("up to 2 more pages", skill)  # the settled cap on adaptive expansion
-        self.assertIn('"leads"', text("references/run-json.md"))
-
     def test_the_graph_surfaces_are_documented(self):
         for doc in ("docs/GUIDE.md", "skills/qa-memory/SKILL.md"):
             self.assertIn("impact <route|", text(doc))
@@ -1103,18 +1094,13 @@ class Docs(unittest.TestCase):
             self.assertIn("impacted_routes", text(doc))
         self.assertIn("impacted_routes", text("lib/qa_sdet/memory.py"))  # the key prep's context carries
 
-    def test_hypothesis_and_target_route_reach_the_cli_the_skill_the_setup_and_the_explorer(self):
-        for flag in ("--hypothesis", "--target-route"):
-            for doc in ("docs/GUIDE.md", "skills/qa-explore/SKILL.md", "references/run-setup.md"):
-                self.assertIn(flag, text(doc), f"{doc}: {flag}")
-            self.assertIn(flag, usage.COMMANDS["dispatch"])
+    def test_target_route_reaches_the_cli_the_skill_and_the_setup(self):
+        for doc in ("docs/GUIDE.md", "skills/qa-explore/SKILL.md", "references/run-setup.md"):
+            self.assertIn("--target-route", text(doc), doc)
+        self.assertIn("--target-route", usage.COMMANDS["dispatch"])
         skill = text("skills/qa-explore/SKILL.md")
-        for word in ("`frontier`", "`run_patterns`", "`entry_route`", "`entry_chain`"):
+        for word in ("`entry_route`", "`entry_chain`"):
             self.assertIn(word, skill)
-        self.assertIn("HYPOTHESIS:", text("agents/qa-explorer.md"))
-        self.assertIn("test data", text("agents/qa-explorer.md"))
-        for key in ("frontier", "run_patterns"):  # the keys explore-next writes
-            self.assertIn(f'"{key}"', text("lib/qa_sdet/runstate.py"))
 
     def test_the_user_guide_names_every_command(self):
         guide = text("docs/GUIDE.md")
@@ -1172,17 +1158,12 @@ class Docs(unittest.TestCase):
         # a run Claude Code or the user cuts short still keeps its results
         self.assertIn("INCOMPLETE", text("agents/qa-explorer.md").split("**Cases, then the check loop.**")[1])
 
-    def test_stop_reason_and_the_expansion_gate_are_documented(self):
+    def test_stop_reason_is_documented(self):
         from qa_sdet import ingest
 
         for reason in ingest.STOP_REASONS:
             self.assertIn(reason, text("references/run-json.md"), reason)
         self.assertIn("stop_reason", text("agents/qa-explorer.md"))
-        skill = text("skills/qa-explore/SKILL.md")
-        for word in ("expand_recommended", "stop_reason"):
-            self.assertIn(word, skill)
-        self.assertIn("expand_recommended", text("docs/GUIDE.md"))
-        self.assertIn('"expand_recommended"', text("lib/qa_sdet/runstate.py"))
 
     def test_observed_endpoints_are_documented_where_gaps_and_the_card_are(self):
         self.assertIn("unexercised_apis", text("docs/GUIDE.md"))

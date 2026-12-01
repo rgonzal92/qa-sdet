@@ -98,7 +98,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "--blocked '<reason>' --scope page|session|browser]",
     "dispatch": "<run dir> --route <route> [--mode ticket|explore|locators] [--focus <charter>] "
     "[--faults] [--api-writes] [--known-bugs <text>] [--open-record [--target-route <detail route>]] "
-    "[--hypothesis '<why this page>'] [--cases TC-2,TC-5 | --all]",
+    "[--cases TC-2,TC-5 | --all]",
     "evidence": "<png> (--selector <css> | --ref <ref>) --label <text>",
     "prune": "<project> [<run dir>]",
     "teardown": "<project> <run dir> <slug> [--no-index]",
@@ -108,7 +108,6 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "dup-check": "<run dir> <BUG-n>   (acli search JSON on stdin) | dup-check <run dir> --all",
     "inbox-sync": "<project>",
     "next-action": "<run dir> <slug>",
-    "explore-next": "<project> [--run DIR]",
     "signals-triage": "<run dir> --slug <slug> [--writes]",
     "body-check": "<run dir> --slug <slug> <#> | --all   (the response body of request <#> on stdin; --all reads "
     "every unchecked one from the open browser)",

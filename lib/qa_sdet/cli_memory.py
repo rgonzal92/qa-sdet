@@ -267,7 +267,6 @@ def cmd_dispatch(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
             "--focus",
             "--known-bugs",
             "--target-route",
-            "--hypothesis",
             "--cases",
         ),
     )
@@ -291,7 +290,6 @@ def cmd_dispatch(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
                     known_bugs=o.get("--known-bugs") or "",
                     open_record=o.get("--open-record", False),
                     api_writes=o.get("--api-writes", False),
-                    hypothesis=o.get("--hypothesis"),
                     target_route=o.get("--target-route"),
                     case_ids=ids,
                     all_cases=o.get("--all", False),
