@@ -102,7 +102,14 @@ SERVER_RE = re.compile(  # a server signal in a backend-language file: a route, 
     r"\b(body|query|param|check)\(\s*['\"][\w.]+['\"]\s*\)\s*\.(is\w+|not\w*|matches|exists)|"
     r"\bmongoose\.(Schema|model)\b|new\s+Schema\(|sequelize\.define|\bDataTypes\.|@(Column|Entity|"
     r"PrimaryGeneratedColumn)\b|@prisma/client|\bknex\.schema|\(\s*req\s*,\s*res\b|\breq\.(body|params|query)\b|"
-    r"module\.exports\s*=\s*\{?\s*\w*(Controller|Service|Model|Repository)"
+    r"module\.exports\s*=\s*\{?\s*\w*(Controller|Service|Model|Repository)|"
+    r"\bpydantic\b|\bcon(int|str|float)\(|@(validator|field_validator)\b"  # pydantic limits without Field(...)
+)
+# a test file that opens a page: a spec or page object, not a component's unit test (which reads locators too)
+PAGE_SIGNAL_RE = re.compile(
+    r"\.goto\(|GotoAsync\(|GoToUrl\(|cy\.visit\(|\bnavigate(To)?\(|driver\.get\(|browser\.url\(|"
+    r"\bclass\s+\w*(Page|Screen|Po|PO|Component|Dialog|Modal|Form|Panel|Section|Widget)(Object)?\b|"
+    r"(?i:(^|/)(pages|pom|po|steps?|page-?objects?|e2e|cypress|playwright)/)"
 )
 NOISE_FILE_RE = re.compile(
     r"(?i)\.(stories|story|fixtures?|mocks?)\.\w+$|(^|/)(__mocks__|mocks|__fixtures__|test-utils|"
@@ -333,7 +340,7 @@ def _may_be_source(rel):
 def classify_source(rel, text, folder=""):
     """The code-map area a source file feeds, or None, by its suffix and folder. folder = the scanned folder's own name
     (a folder given as `e2e/` still counts as tests). Two content checks: a test file (by name or folder) needs a
-    locator call, and a backend-language file a server signal (a route, a server import, request validation). A UI
+    locator call and a page it opens (PAGE_SIGNAL_RE), and a backend-language file a server signal (a route, a server import, request validation). A UI
     component file is never a test because of its folder; a JS/TS file is backend in a server folder or a framework's
     API route, frontend elsewhere."""
     name = rel.rsplit("/", 1)[-1]
@@ -358,8 +365,8 @@ def classify_source(rel, text, folder=""):
     ui_file = _ui_file(name)
     if TEST_NAME_RE.search(name) or (not ui_file and _tests_path(f"{folder}/{rel}")):
         return (
-            "tests" if TESTS_RE.search(text) else None
-        )  # specs and page objects; tests without locators teach nothing
+            "tests" if TESTS_RE.search(text) and PAGE_SIGNAL_RE.search(f"{folder}/{rel}\n{text}") else None
+        )  # specs and page objects; tests without locators, or that open no page (unit tests), teach nothing
     if NOISE_FILE_RE.search(f"/{rel}"):
         return None  # stories, mocks, fixtures, test helpers: not what users see
     if suffix in BACKEND_SUFFIXES:

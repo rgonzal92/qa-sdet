@@ -57,6 +57,9 @@ class Classify(unittest.TestCase):
                 ("config/routes.rb", "Rails.application.routes.draw do\n resources :zones\nend"),
                 ("routes/api.php", "Route::post('/zones', [ZoneController::class, 'store']);"),
                 ("zones/models.py", "class Zone(models.Model):\n    name = models.CharField(max_length=80)"),
+                ("app/schemas.py", "class Speed(BaseModel):\n    kmh: conint(le=130)"),  # pydantic, no Field(...)
+                ("app/models.py", "from pydantic import BaseModel\nclass Zone(BaseModel):\n    name: str"),
+                ("app/zone.py", "class Zone(BaseModel):\n    @field_validator('name')\n    def v(cls, n): return n"),
                 ("api/openapi.yaml", "openapi: 3.0.0\npaths:"),  # an API spec by its version key
             ],
             "backend",
@@ -86,7 +89,7 @@ class Classify(unittest.TestCase):
         # elsewhere a JS server file goes to the frontend mapper, which writes its endpoints as page `*` rows
         self.assertEqual(scan_mod.classify_source("routes/zones.js", "router.post('/api/zones', h)", "api"), "frontend")
 
-    def test_test_files_need_a_locator_call(self):
+    def test_test_files_need_a_locator_call_and_a_page_they_open(self):
         self.areas(
             [
                 ("e2e/zones.spec.ts", "await page.getByRole('button').click()"),
@@ -97,10 +100,12 @@ class Classify(unittest.TestCase):
                 ),
                 ("Tests/ZonePage.cs", "public class ZonePage { ILocator Save => _page.GetByRole(AriaRole.Button); }"),
                 ("qa-automation/pages/zone.ts", "export class ZonePage { s = page.getByRole('button') }"),
-                ("src/Form.test.tsx", "render(<Form/>); screen.getByRole('button')"),
             ],
             "tests",
         )
+        # a component's unit test reads locators but opens no page (no goto, no page class, no e2e or pages folder)
+        self.assertIsNone(scan_mod.classify_source("src/Form.test.tsx", "render(<Form/>); screen.getByRole('button')"))
+        self.assertIsNone(scan_mod.classify_source("tests/test_widget.py", "w.get_by_role('button').click()"))
         self.areas(
             [
                 ("src/util.test.ts", "expect(add(1, 2)).toBe(3)"),
