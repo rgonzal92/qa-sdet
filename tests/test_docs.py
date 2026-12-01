@@ -1294,6 +1294,18 @@ class Docs(unittest.TestCase):
             signals.read_only_calls(re.search(r"`(Read-only: [^`]+)`", step9).group(1)), {("POST", "/api/search")}
         )
 
+    def test_cases_test_the_tickets_acs_merged_where_steps_and_oracle_match(self):
+        """Laptop feedback: a plan tested a vendor date picker's own typing and Tab order, split boundary values with one
+        oracle into a case each, and built a fixture only to repeat a step another case covered. Cases test the ACs;
+        one case holds the values one oracle judges; no cap on the count."""
+        cases = text("references/planning.md").split("## Cases")[1].split("\n## ")[0]
+        for word in ("third-party", "unless an AC names it", "same steps and oracle", "one oracle", "fixture"):
+            self.assertIn(word, cases, word)
+        self.assertNotIn("(131 and 1000 are two cases)", cases)  # one oracle (rejected): one case
+        self.assertNotRegex(cases, r"(?i)at most \d+ cases|no more than \d+ cases")
+        for skill in ("skills/qa-plan/SKILL.md", "skills/qa-ticket/SKILL.md"):
+            self.assertIn("same steps and oracle", text(skill), skill)
+
     def test_a_plan_checks_the_data_facts_its_cases_rest_on(self):
         """Found live: a plan trusted a stale fact about a record's settings, and its explorer went looking for a setup
         that did not exist."""
