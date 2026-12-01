@@ -43,6 +43,12 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
     head += ["Reason: " + "; ".join(i.blocked)] if i.blocked else []
     # under any verdict: what failed or blocked was tested against the earlier requirements too
     head += [f"Requirements changed: {drift}"] if (drift := results.drift_of(t, jira=True)) else []
+    # no verdict counts a case whose ticket is no plan ticket's: PASSED WITH NOTES, and REPORT.md says which case failed
+    lost = [
+        " ".join(x for x in (flat(c["id"]), flat(c.get("title")), results.LOST_WORD.get(c["status"], "not run")) if x)
+        for c in results.unowned(folder.cases, folder.keys)
+    ]
+    head += ["Not counted, its ticket is not in this plan: " + "; ".join(lost)] if lost else []
     fix = t.get("fix_version")
     fix = (
         flat(fix) if isinstance(fix, (str, int, float)) and not isinstance(fix, bool) else ""

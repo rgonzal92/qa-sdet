@@ -455,6 +455,20 @@ def _failed_reason(fails):
 LOST_WORD = {"FAIL": "failed", "BLOCKED": "blocked", "NOT_RUN": "not run", "QUESTION": "has an open question"}
 
 
+def unowned(cases: list[JsonObj], known: Iterable[str]) -> list[JsonObj]:
+    """The cases that did not pass and whose ticket is no plan ticket's ('S1', 'S-1, S-2'): no verdict counts them, so
+    verdict() and the Jira comment name them."""
+    plan_keys = {str(k).strip().upper() for k in known}
+    return [
+        c
+        for c in cases
+        if plan_keys
+        and (c.get("status") or "NOT_RUN") != "PASS"
+        and c.get("ticket")
+        and not (isinstance(c["ticket"], str) and c["ticket"].strip().upper() in plan_keys)
+    ]
+
+
 @core.record
 class Testing:
     """What the plan and the run files say beyond one ticket's own cases and bugs. verdicts() fills it once for every
@@ -551,15 +565,7 @@ def verdict(
     drift = drift_of(ticket)
     acs = ticket.get("acs") if isinstance(ticket, dict) else None
     no_id = sum(not (isinstance(a, dict) and ac_id(a)) for a in (acs if isinstance(acs, list) else []))
-    plan_keys = {str(k).strip().upper() for k in testing.known}
-    lost = [  # a case that did not pass and whose ticket is no plan ticket's ('S1', 'S-1, S-2'): no verdict counts it
-        c
-        for c in cases
-        if plan_keys
-        and st(c) != "PASS"
-        and c.get("ticket")
-        and not (isinstance(c["ticket"], str) and c["ticket"].strip().upper() in plan_keys)
-    ]
+    lost = unowned(cases, testing.known)
     blocking = [
         q
         for q in testing.questions

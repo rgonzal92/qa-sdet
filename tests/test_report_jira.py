@@ -411,6 +411,20 @@ class JiraDraft(Rendering):
             (d / "jira-comment.txt").read_text(),
         )
 
+    def test_a_case_of_no_plan_ticket_that_did_not_pass_is_named(self):
+        """No verdict counts a case whose `ticket` is no plan ticket's ('PROJ-1, PROJ-2', a typo): REPORT.md's reason
+        says so, and a comment that said only PASSED WITH NOTES hid a failure from its Jira reader."""
+        stray = {**PLAN1["cases"][0], "id": "TC-3", "ticket": "PROJ-1, PROJ-2", "ac": "AC-1", "title": "Both"}
+        plan = {**PLAN1, "questions": [], "cases": PLAN1["cases"] + [stray]}
+        ran = RUN1["cases"] + [{"id": "TC-3", "status": "FAIL", "actual": "boom"}]
+        d, r = self.render_run([("form", {**RUN1, "cases": ran})], plan=plan)
+        self.assertIn("TC-3 failed and names no plan ticket", r)
+        draft = (d / "jira-comment.txt").read_text()
+        self.assertIn("\nNot counted, its ticket is not in this plan: TC-3 Both failed\n", draft)
+        ran[-1]["status"] = "PASS"  # control: it passed, nothing to say
+        d, _ = self.render_run([("form", {**RUN1, "cases": ran})], plan=plan)
+        self.assertNotIn("Not counted", (d / "jira-comment.txt").read_text())
+
     def test_a_case_of_no_ac_is_listed_under_other_checks(self):
         more = [
             {**PLAN1["cases"][0], "id": i, "ac": "", "title": t} for i, t in (("TC-3", "Tab order"), ("TC-4", "Paste"))
