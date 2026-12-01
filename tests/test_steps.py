@@ -13,9 +13,10 @@ from test_runfile import BASE, CFG, brief
 
 from support import PLAN, Base, cli
 
-from qa_sdet import core, crawl, steps
+from qa_sdet import core, crawl, signals, steps
 
 NOTHING = "MAY CHANGE: nothing (the user approved no change to the app's data)\n"
+MAY = "MAY CHANGE (the user approved exactly these):\n- create a note named qa-sdet-1\n"
 FRAMED = "locator('#prefs').contentFrame().getByLabel('Time zone')"
 ROOT = "locator('#prefs').contentFrame().locator(':root')"
 
@@ -111,11 +112,22 @@ class Refusals(RunCasesBase):
         brief(self.d, mode="explore", extra=NOTHING)
         self.refused({"TC-1": [["click", "e1"]]}, "ticket")
 
-    def test_only_when_the_run_may_change_nothing(self):
-        brief(self.d, extra="MAY CHANGE (the user approved exactly these):\n- create a note named qa-sdet-1\n")
-        self.refused({"TC-1": [["click", "e1"]]}, "MAY CHANGE")
+    def test_not_for_a_brief_with_no_may_change_block(self):
         brief(self.d)  # no block at all: it promised nothing either way
-        self.refused({"TC-1": [["click", "e1"]]}, "MAY CHANGE")
+        self.refused({"TC-1": [["click", "getByRole('button', { name: 'Save' })"]]}, "MAY CHANGE")
+
+    def test_a_brief_that_may_change_runs_one_case_a_call_and_clicks_by_name(self):
+        """A script may save what the MAY CHANGE lines approve (changed 2026-12-01: it was refused whole). One case a
+        call, so each change is judged before the next; a click names its control, so the guard can hold a Delete."""
+        brief(self.d, extra=MAY)
+        self.refused({"TC-1": [["click", "e1"]]}, "ref")
+        self.refused({"TC-1": [["fill", "e3", "x"], ["dblclick", "f1e4"]]}, "ref")
+        self.refused({"TC-1": [["press", "Tab"]], "TC-2": [["press", "Tab"]]}, "one case")
+        save = ["click", "getByRole('button', { name: 'Save' })"]
+        code, out, page = self.run_cases({"TC-2": [["fill", "e3", "qa-sdet-1"], save]})
+        self.assertEqual(code, 0, out)
+        self.assertIn(save, page.calls)
+        self.assertIn("TC-2:", out)
 
     def test_a_script_that_is_not_json_or_not_the_shape(self):
         self.refused("{'TC-1': []}", "not JSON")
@@ -414,6 +426,60 @@ class Runs(RunCasesBase):
                 "dialog-dismiss".split()),
         )  # fmt: skip
         self.assertTrue(core.FRAME_MARK)
+
+
+class BodiesBeforeANavigation(RunCasesBase):
+    """The browser drops a call's answer when the page navigates: run-cases reads the answers (body-check --all) before
+    each goto, reload and go-back it makes, a case's start included, so a save's error body survives the reload that
+    checks it (gql.html, notes.html)."""
+
+    def run_swept(self, script, result=None, url=""):
+        page = Page(self.clock, texts={"getByRole('status')": ["Saved"]})
+        page.url = url
+        result = result or {"checked": [], "gone": 0, "unread": 0, "why": "", "left": 0, "left_calls": []}
+
+        def sweep(run, slug, seconds):
+            page.calls.append(["body-check", slug, seconds])
+            return result
+
+        with mock.patch.object(signals, "sweep_bodies", side_effect=sweep):
+            code, out, page = self.run_cases(script, page)
+        self.assertEqual(code, 0, out)
+        return out, page
+
+    def test_each_navigation_comes_after_a_body_check_of_at_most_twenty_seconds(self):
+        script = {
+            "TC-1": [["click", "#save"], ["reload"], {"check": "getByRole('status')", "read": "text"}, ["go-back"],
+                     ["goto", f"{BASE}/form?tab=2"]],
+            "TC-2": [["press", "Tab"]],
+        }  # fmt: skip
+        out, page = self.run_swept(script)
+        navigations = [k for k, c in enumerate(page.calls) if c[0] in ("goto", "reload", "go-back")]
+        self.assertEqual(len(navigations), 5, page.calls)  # two case starts, three steps
+        for k in navigations:
+            self.assertEqual(page.calls[k - 1][:2], ["body-check", "form"], page.calls[k - 1 : k + 1])
+            self.assertLessEqual(page.calls[k - 1][2], 20)
+        self.assertEqual(sum(c[0] == "body-check" for c in page.calls), 5)
+
+    def test_no_body_check_when_the_first_case_starts_where_the_page_is(self):
+        calls = self.run_swept({"TC-1": [["press", "Tab"]]})[1].calls
+        self.assertEqual(sum(c[0] == "body-check" for c in calls), 1)  # the start's goto: the page was elsewhere
+        calls = self.run_swept({"TC-1": [["press", "Tab"]]}, url=f"{BASE}/form")[1].calls
+        self.assertEqual([c for c in calls if c[0] in ("body-check", "goto")], [])
+
+    def test_what_it_found_and_what_it_did_not_reach_are_printed(self):
+        result = {
+            "checked": [("3", "POST /graphql#Zones → 200", ["error body: errors: Not allowed"]), ("4", "GET /x", [])],
+            "gone": 1,
+            "unread": 0,
+            "why": "",
+            "left": 2,
+            "left_calls": ["#7 POST /api/notes", "#8 POST /graphql"],
+        }
+        out, _ = self.run_swept({"TC-1": [["reload"]]}, result)
+        self.assertIn("body-check before step 1 reload: 2 bodies read, 1 with a finding, 1 with no body left", out)
+        self.assertIn("#3 POST /graphql#Zones → 200: error body: errors: Not allowed", out)
+        self.assertIn("not reached (time cap): #7 POST /api/notes, #8 POST /graphql", out)
 
 
 if __name__ == "__main__":

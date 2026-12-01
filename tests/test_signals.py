@@ -643,6 +643,16 @@ class Signals(Rendering):
         self.assertIn("5 left", out)
         self.assertEqual(signals.triage_signals(d, "form", RUN1)["suspect_200"], [("POST /graphql", "31")])
 
+    def test_a_sweep_with_its_own_time_cap_names_the_calls_it_did_not_reach(self):
+        """run-cases sweeps before each navigation with a shorter cap: what it left is named, since the navigation
+        drops those answers."""
+        d = self.triage_dir(self.GQL_LOG)
+        closed = lambda cmd, **kw: done(1, err="Browser 'qa' is not open")
+        with mock.patch.object(subprocess, "run", side_effect=closed):
+            r = signals.sweep_bodies(d, "form", seconds=0)
+        self.assertEqual((r["checked"], r["left"]), ([], 4))
+        self.assertEqual(r["left_calls"], [f"#{i} POST /graphql" for i in range(1, 5)])
+
     def test_body_check_all_leaves_a_request_the_browser_dropped_as_a_suspect(self):
         d = self.triage_dir(self.GQL_LOG)
         code, out, _ = self.sweep(d, {"1": '{"data": {}}', "3": '{"data": {}}', "4": '{"data": {}}'})

@@ -417,12 +417,13 @@ class RunCases(BrowserBase):
     """`qa-mem run-cases` on the fixture's shell, where the module sits in an iframe: steps and checks reach into the
     frame their locator names, a count runs in that frame's document, and a failed step leaves a snapshot."""
 
-    def dispatch(self, route):
+    def dispatch(self, route, may_change=None):
         case = {"ticket": "P-1", "ac": "AC-1", "route": route, "steps": ["Open"], "expected": "Shown"}
         plan = {
             "kind": "ticket",
             "tickets": [{"key": "P-1", "summary": "Preferences", "acs": [{"id": "AC-1", "text": "A time zone"}]}],
             "cases": [{**case, "id": "TC-1", "title": "Pick a zone"}, {**case, "id": "TC-2", "title": "The zones"}],
+            **({"may_change": may_change} if may_change else {}),
         }
         (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
         code, out, err = cli("dispatch", str(self.run_dir), "--route", route, "--mode", "ticket")
@@ -461,6 +462,55 @@ class RunCases(BrowserBase):
         self.assertEqual(out.count("/console/preferences\n"), 2, out)  # each case's end URL
         for cid in ("TC-1", "TC-2"):
             self.assertTrue((self.run_dir / f"evidence/{cid}.png").stat().st_size, cid)
+
+    def run_script(self, slug, script):
+        code, out, err = cli("run-cases", str(self.run_dir), "--slug", slug, "--steps", json.dumps(script))
+        self.assertEqual(code, 0, err)
+        return out
+
+    def test_a_reload_step_keeps_the_graphql_error_bodies(self):
+        """gql.html: the page load's four GraphQL calls answer 200, three with an error in the body. A reload drops
+        those answers: the script reads them first."""
+        slug = self.dispatch("/gql.html")
+        self.open("/gql.html")
+        out = self.run_script(slug, {"TC-1": [["reload"], {"check": 'locator("body")', "read": "visible"}]})
+        self.assertIn("body-check before step 1 reload: 4 bodies read, 3 with a finding\n", out)
+        self.assertRegex(out, r"#\d+ POST /graphql#Zones → 200: error body: errors: Not allowed to read zones")
+        self.assertNotIn("no body left", out)
+        self.assertEqual(len(signals.triage_signals(self.run_dir, slug, {})["app"]), 3, out)
+
+    def test_a_save_then_a_reload_shows_the_lost_edit(self):
+        """notes.html, under an approved MAY CHANGE line: the edit is shown and said saved, and a reload shows the old
+        value (planted: it was never stored). The saves' answers are read before the reload."""
+        slug = self.dispatch("/notes.html", may_change=["create and edit a note named qa-sdet-n1"])
+        self.open("/notes.html")
+        press = lambda name: ["click", f'getByRole("button", {{ name: "{name}" }})']
+        priority = {"check": 'locator("#rows td:nth-child(2)")', "read": "text", "expect": "normal", "timeout": 2}
+        script = {
+            "TC-1": [press("Add note"), ["fill", 'getByLabel("Name")', "qa-sdet-n1"],
+                     ["select", 'getByLabel("Priority")', "high"], press("Save"),
+                     {"check": 'locator("#toast")', "read": "text", "expect": "Saved note qa-sdet-n1"},
+                     press("Edit"), ["select", 'getByLabel("Priority")', "normal"], press("Save"), priority,
+                     ["reload"], priority],
+        }  # fmt: skip
+        out = self.run_script(slug, script)
+        self.assertRegex(out, r"step 9 check text .*: 'normal' match\n", out)
+        self.assertRegex(out, r"body-check before step 10 reload: \d+ bodies read", out)
+        self.assertRegex(out, r"step 11 check text .*: 'high' NO MATCH \('normal'\)\n", out)  # planted
+
+    def test_typing_key_by_key_loses_the_hour(self):
+        """timefield.html: `type` and `press` stay step verbs (never a fill), so the planted bug shows."""
+        slug = self.dispatch("/timefield.html")
+        self.open("/timefield.html")
+        hours = 'getByLabel("Hours")'
+        script = {
+            "TC-1": [["click", 'getByRole("button", { name: "Edit schedule" })'], ["click", hours], ["type", "09"],
+                     ["press", "Tab"], ["type", "30"], {"check": hours, "read": "value", "expect": "09", "timeout": 1},
+                     {"check": 'locator("#err")', "read": "text", "expect": "Enter a time as HH:MM"}],
+        }  # fmt: skip
+        out = self.run_script(slug, script)
+        self.assertIn("check value getByLabel(\"Hours\"): '' NO MATCH ('09')", out)  # planted
+        self.assertIn("check text locator(\"#err\"): 'Enter a time as HH:MM' match", out)
 
 
 class Signals(BrowserBase):

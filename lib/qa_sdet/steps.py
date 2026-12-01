@@ -3,9 +3,10 @@ turns of 6.5 s a page, most of them one browser command each). The explorer writ
 the tool starts each case at the brief's target, runs its steps through playwright-cli, polls each check until its value
 comes (no fixed sleep), saves a snapshot where a step failed and takes the case's image, and prints what it read. It
 judges nothing: the explorer reads the checks and the image and records each case with `qa-mem case`. Only for a ticket
-run whose brief may change nothing: a script that saves would be a change nobody saw coming. This module checks each
-step itself: which verbs and options a step may use (STEP_VERBS, STEP_OPTS) and where a goto goes (allowedHosts); the
-guard only asks the user about a click step on a control named Delete or Remove."""
+run whose brief has a MAY CHANGE block; with approved lines in it, one case a call and no click by ref. Before each
+navigation it reads the answers the browser holds (body-check --all): the page leaving drops them. This module checks
+each step itself: which verbs and options a step may use (STEP_VERBS, STEP_OPTS) and where a goto goes (allowedHosts);
+the guard only asks the user about a click step on a control named Delete or Remove."""
 
 from __future__ import annotations
 
@@ -15,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import core, crawl, evidence, ops, results, session
+from . import core, crawl, evidence, ops, results, session, signals
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -41,6 +42,10 @@ STEP_VERBS = {
     "dialog-dismiss",
 }
 STEP_OPTS = {"--modifiers", "--submit", "--regex", "--max-results"}
+CLICKS = {"click", "dblclick"}
+# the steps that leave the page: the browser drops every answer it held, so they are read first (body-check --all)
+NAVIGATIONS = {"goto", "reload", "go-back"}
+SWEEP_SECONDS = 20  # a body-check before a navigation, at most: the call's BUDGET pays for it
 OPTION_RE = re.compile(r"--.|-[A-Za-z]|--$")  # a word playwright-cli reads as an option (minimist), or their end
 REF_RE = re.compile(r"(?:f\d+)?e\d+")  # a snapshot ref: every action numbers the elements again
 READS = ("text", "value", "visible", "count")
@@ -85,6 +90,7 @@ class CaseRun:
     """One case of a `run-cases` call."""
 
     run: Path  # the run folder, qa-out/<run> or <home>/runs/<run>
+    slug: str  # the brief's slug: the request log and the bodies read are the page's
     case_id: str  # TC-n, as the brief gives it
     target: str  # the brief's target URL: each case starts there
     steps: list  # its steps, as parse checked them
@@ -178,6 +184,25 @@ def parse(text: str, given: list[str], hosts: Collection[str]) -> dict[str, list
             else:
                 raise core.BadInput(f"{where}: a step is a playwright-cli argument list or a check object")
     return script
+
+
+def _may_change_rules(script: dict[str, list]) -> None:
+    """A brief with MAY CHANGE lines: its script may save what they approve, one case a call (each change is judged
+    before the next starts), and each click names its control (a ref says nothing the guard's Delete or Remove check
+    can read). BadInput otherwise."""
+    if len(script) > 1:
+        raise core.BadInput(
+            "run-cases: a brief with MAY CHANGE lines runs one case a call (judge and record each change before the "
+            "next): split the script"
+        )
+    for cid, case in script.items():
+        for k, step in enumerate(case, 1):
+            ref = isinstance(step, list) and step[0] in CLICKS and any(REF_RE.fullmatch(w.strip()) for w in step[1:])
+            if ref:
+                raise core.BadInput(
+                    f"run-cases: {cid} step {k}: under MAY CHANGE lines a click names its control by locator (the "
+                    "card's, or one `find` gave), never by a snapshot ref"
+                )
 
 
 # ---------- the browser ----------
@@ -309,13 +334,42 @@ def _image(run: Path, cid: str, found: tuple[int, int, int, int] | None, label: 
     return str(png) + ("" if drawn else " (no label: Pillow is missing)")
 
 
+def _read_bodies(cr: CaseRun, before: str) -> list[str]:
+    """`body-check --all` before a navigation (signals.sweep_bodies, at most SWEEP_SECONDS of what the call has left):
+    the answers the browser holds now are gone once the page leaves (found in the fixture: a save's error body, then a
+    reload). The lines to print: what it read and found, and the calls it left; none when there was nothing to read."""
+    seconds = min(SWEEP_SECONDS, cr.deadline - time.monotonic())
+    try:
+        r = signals.sweep_bodies(cr.run, cr.slug, seconds) if seconds > 0 else None
+    except core.BadInput:  # no browser and no request list: nothing was sent that it could read
+        r = None
+    if not r or not (r["checked"] or r["gone"] or r["unread"] or r["left"]):
+        return []
+    bad = [x for x in r["checked"] if x[2]]
+    return (
+        [
+            f"  body-check before {before}: {len(r['checked'])} bodies read, {len(bad)} with a finding"
+            + (f", {r['gone']} with no body left" if r["gone"] else "")
+            + (f", {r['unread']} not read ({r['why']})" if r["unread"] else "")
+        ]
+        + [f"  - #{index} {what}: " + "; ".join(findings) for index, what, findings in bad]
+        + ([f"  not reached (time cap): {', '.join(r['left_calls'])}"] if r["left_calls"] else [])
+    )
+
+
 def run_case(cr: CaseRun) -> list[str] | None:
     """One case: the target, its steps until one fails, then its end URL and image. The lines to print; None when there
     is no browser."""
+    bodies = _read_bodies(cr, "the case's start") if cr.goto else []
     ok, said = crawl.pw(["goto", cr.target], _left(cr.deadline)) if cr.goto else (True, "")
     if not ok and "is not open" in said:
         return None
-    lines, failed, loc, label = [f"{cr.case_id}:"], "" if ok else f"start: goto failed: {_error(said)}", "", cr.case_id
+    lines, failed, loc, label = (
+        [f"{cr.case_id}:", *bodies],
+        "" if ok else f"start: goto failed: {_error(said)}",
+        "",
+        cr.case_id,
+    )
     where = (
         "start"  # what stopped the case, as its image's label names it: the step, whole (its locator may hold a colon)
     )
@@ -336,6 +390,8 @@ def run_case(cr: CaseRun) -> list[str] | None:
             )
             loc, label = step["check"], f"{cr.case_id}: {core.short(' '.join(value.split()), 60)}"
             continue
+        if step[0] in NAVIGATIONS:
+            lines += _read_bodies(cr, f"step {k} {step[0]}")
         ok, said = crawl.pw(step, _left(cr.deadline))
         if not ok:
             where = f"step {k} {core.short(' '.join(step), 100)}"
@@ -364,16 +420,19 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
         raise core.BadInput(f"run-cases: no brief at {run / '.data' / f'brief-{slug}.md'} (dispatch writes it)")
     if fields.get("mode") != "ticket":
         raise core.BadInput(f"run-cases: a ticket run's tool; this brief's mode is {fields.get('mode') or '?'}")
-    if ops.brief_may_change(results.read_text(run / ".data" / f"brief-{slug}.md")) != []:
+    may = ops.brief_may_change(results.read_text(run / ".data" / f"brief-{slug}.md"))
+    if may is None:
         raise core.BadInput(
-            "run-cases: only for a brief that says `MAY CHANGE: nothing` (a script must not save what was approved "
-            "step by step): run these cases by hand"
+            "run-cases: this brief has no MAY CHANGE block, so nothing says what a script may save: run these cases "
+            "by hand"
         )
     hosts = session.qa_config("run-cases")[1]
     target = fields.get("target", "")
     if not core.url_allowed(target, hosts):
         raise core.BadInput(f"run-cases: the brief's target is not on allowedHosts: {target}")
     script = parse(text, results.given_cases(run, slug), hosts)
+    if may:
+        _may_change_rules(script)
     start = time.monotonic()
     deadline, left = start + BUDGET, []
     ok, said = crawl.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS)
@@ -386,7 +445,8 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
             left.append(cid)
             continue
         goto = k > 0 or here not in (target, f"{target}/")
-        lines = run_case(CaseRun(run=run, case_id=cid, target=target, steps=case, deadline=deadline, goto=goto))
+        cr = CaseRun(run=run, slug=slug, case_id=cid, target=target, steps=case, deadline=deadline, goto=goto)
+        lines = run_case(cr)
         if lines is None:
             print(f"run-cases: no browser open: run `qa-mem page-start '{target}'` first", file=sys.stderr)
             return 1

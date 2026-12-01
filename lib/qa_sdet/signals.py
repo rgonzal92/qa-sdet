@@ -409,17 +409,17 @@ def _saved_body(text):
     return ""
 
 
-def sweep_bodies(run_dir, slug):
+def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
     """`qa-mem body-check <run> --slug <slug> --all`: with the browser still open, save its request list as
     .data/requests-<slug>.log (merged_requests: the calls an earlier save listed stay), then read the body of every
     call triage would name (triage_signals'
     `unchecked`: GraphQL and RPC calls, writes, then failed calls; never a sign-in path) and record each verdict, at
-    most SWEEP_CALLS in SWEEP_SECONDS. A GraphQL call's request body is read first for its operation name and kind, and
+    most SWEEP_CALLS in `seconds`. A GraphQL call's request body is read first for its operation name and kind, and
     is never stored; an operation named like a sign-in or a profile call is settled without reading its answer. A body
     the browser no longer holds (the page navigated since the call) is counted as gone, never as clean: run this before
     a reload.
     Returns {"checked": [(request number, what it was, findings)], "gone": n, "unread": n, "why": the first reason one
-    could not be read, "left": calls past the cap}."""
+    could not be read, "left": calls past the cap, "left_calls": each of them, "#<n> METHOD /path"}."""
     from . import crawl  # the playwright-cli runner; crawl imports nothing from this module
 
     log = Path(run_dir) / ".data" / f"requests-{slug}.log"
@@ -432,10 +432,12 @@ def sweep_bodies(run_dir, slug):
             f"body-check --all: the browser isn't open and there is no {log} ({core.short(' '.join(listed.split()), 120)})"
         )
     todo = triage_signals(run_dir, slug, {})["unchecked"]
-    checked, gone, unread, why, deadline = [], 0, 0, "", time.monotonic() + SWEEP_SECONDS
+    checked, gone, unread, why, deadline = [], 0, 0, "", time.monotonic() + seconds
+    reached = 0
     for index, _method, path in todo[:SWEEP_CALLS]:
-        if time.monotonic() > deadline:
+        if time.monotonic() >= deadline:
             break
+        reached += 1
         op, mutation, body = "", None, "{}"  # (a sign-in or profile operation is settled as an empty answer, unread)
         if held is not None and index not in held:  # the log's alone by now: no body is left to read
             check_body(run_dir, slug, index, None)
@@ -461,8 +463,15 @@ def sweep_bodies(run_dir, slug):
             gone += 1
         else:
             checked.append((index, what, findings))
-    left = len(todo) - len(checked) - gone - unread
-    return {"checked": checked, "gone": gone, "unread": unread, "why": why, "left": left}
+    left_calls = [f"#{i} {method} {path}" for i, method, path in todo[reached:]]
+    return {
+        "checked": checked,
+        "gone": gone,
+        "unread": unread,
+        "why": why,
+        "left": len(left_calls),
+        "left_calls": left_calls,
+    }
 
 
 def _sent_url(url):
