@@ -1097,6 +1097,68 @@ class Remap(CodeMapCase):
             sorted(r[0] for r in self.con.execute("SELECT src FROM codemap")), [f"src/C{i}.jsx" for i in range(4)]
         )
 
+    @staticmethod
+    def entries(*repos):
+        """Repo entries as _area_entries makes them: repos = (path, {file: bytes}, deleted)."""
+        return [
+            {
+                "path": path,
+                "commit": "",
+                "full": False,
+                "files": sorted(sizes),
+                "deleted": deleted,
+                "hashes": dict.fromkeys(sizes, "h"),
+                "sizes": sizes,
+                "bytes": sum(sizes.values()),
+            }
+            for path, sizes, deleted in repos
+        ]
+
+    def test_a_large_area_is_split_into_even_chunks_of_about_38k_tokens(self):
+        shape = lambda chunks: [(sum(len(p["files"]) for p in c), sum(p["bytes"] for p in c) // 4) for c in chunks]
+        # 47 small files: two chunks of about half each, not 40 + 7
+        chunks = scan_mod._chunk(self.entries(("/r", {f"f{i:02}.js": 400 for i in range(47)}, [])), 40, 38_000)
+        self.assertEqual(shape(chunks), [(24, 2400), (23, 2300)])
+        # 50K tokens in 10 files: over the 38K target, so two chunks of 25K (one chunk of 60K was allowed before)
+        self.assertEqual((scan_mod.CHUNK_FILES, scan_mod.CHUNK_TOKENS), (40, 38_000))  # what the skill's scan uses
+        chunks = scan_mod._chunk(self.entries(("/r", {f"f{i}.js": 20_000 for i in range(10)}, [])), 40, 38_000)
+        self.assertEqual(shape(chunks), [(5, 25_000), (5, 25_000)])
+        # a file bigger than the target is a chunk of its own; the rest still share evenly
+        sizes = {"a.js": 8_000, "big.js": 200_000, "c.js": 8_000, "d.js": 8_000}
+        chunks = scan_mod._chunk(self.entries(("/r", sizes, [])), 40, 38_000)
+        self.assertIn(["big.js"], [[f for p in c for f in p["files"]] for c in chunks])
+        self.assertEqual(sum(len(p["files"]) for c in chunks for p in c), 4)
+
+    def test_even_chunks_keep_their_limits_and_deletions(self):
+        import random
+
+        rnd = random.Random(7)  # noqa: S311 - a fixed seed for test data, not for secrets
+        for _ in range(200):
+            repos = [
+                (f"/r{k}", {f"f{i}.js": rnd.choice((50, 2_000, 30_000, 150_000)) for i in range(rnd.randint(0, 90))},
+                 [f"gone{k}.js"] if rnd.random() < 0.5 else [])
+                for k in range(rnd.randint(1, 3))
+            ]  # fmt: skip
+            entries = self.entries(*repos)
+            if not any(e["files"] for e in entries):
+                continue
+            chunks = scan_mod._chunk(entries, 40, 38_000)
+            files = sum(len(e["files"]) for e in entries)
+            n = max(-(-files // 40), -(-sum(e["bytes"] for e in entries) // 4 // 38_000))
+            self.assertEqual(sorted(f for c in chunks for p in c for f in p["files"]),
+                             sorted(f for e in entries for f in e["files"]))  # fmt: skip
+            for c in chunks:
+                self.assertTrue(sum(len(p["files"]) for p in c), "no empty chunk")
+                self.assertLessEqual(sum(len(p["files"]) for p in c), 40)
+                many = sum(len(p["files"]) for p in c) > 1
+                self.assertTrue(not many or sum(p["bytes"] for p in c) // 4 <= 38_000, "only a lone file is bigger")
+            if n > 1 and all(s < 30_000 for e in entries for s in e["sizes"].values()):
+                self.assertEqual(len(chunks), n)  # small files: exactly the chunks the totals call for
+            for e in entries:  # each repo's deletions ride in its first chunk, and only there
+                parts = [p for c in chunks for p in c if p["path"] == e["path"]]
+                self.assertEqual(parts[0]["deleted"], e["deleted"])
+                self.assertFalse([d for p in parts[1:] for d in p["deleted"]])
+
     def test_route_moving_between_chunks_keeps_component_rows(self):
         files = {f"src/C{i}.jsx": f"<b data-testid='c{i}'/>" for i in range(2)}
         files["src/routes.js"] = "export const routes = [{ path: '/zones' }, { path: '/map' }]"

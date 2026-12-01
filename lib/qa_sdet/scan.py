@@ -460,7 +460,8 @@ def classify_source(rel, text, folder=""):
     return None
 
 
-CHUNK_FILES, CHUNK_TOKENS = 40, 60_000  # what one qa-mapper can read well; bigger areas are split across mappers
+# what one qa-mapper reads well (Haiku slows down well before 100K tokens of input); bigger areas are split evenly
+CHUNK_FILES, CHUNK_TOKENS = 40, 38_000
 
 
 def _clear_old_scans(out_dir):
@@ -740,11 +741,16 @@ def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_
 
 
 def _chunk(entries, chunk_files, chunk_tokens):
-    """Split an area's repo entries into mapper-sized chunks. A chunked area is replaced file by file: each chunk
-    re-maps its own files, and the deletions (files gone or no longer this area's) ride in the repo's first chunk,
-    so chunks can be ingested in any order without wiping each other's rows."""
-    if sum(len(e["files"]) for e in entries) <= chunk_files and sum(e["bytes"] for e in entries) // 4 <= chunk_tokens:
+    """Split an area's repo entries into mapper-sized chunks: as few as the limits allow (chunk_files files, chunk_tokens
+    estimated tokens), filled evenly (47 files are 24 + 23, not 40 + 7); a file bigger than the limit is a chunk of its
+    own. A chunked area is replaced file by file: each chunk re-maps its own files, and the deletions (files gone or no
+    longer this area's) ride in the repo's first chunk, so chunks can be ingested in any order without wiping each
+    other's rows."""
+    left_files = sum(len(e["files"]) for e in entries)  # not yet in a closed chunk (the open one's included)
+    left_bytes = sum(e["sizes"].get(rel, 0) for e in entries for rel in e["files"])
+    if left_files <= chunk_files and left_bytes // 4 <= chunk_tokens:
         return [entries]
+    n = max(-(-left_files // chunk_files), -(-left_bytes // 4 // chunk_tokens))  # ceilings: the chunks needed
     chunks, cur, n_files, n_bytes = [], [], 0, 0
 
     def part_for(e, first):
@@ -768,16 +774,23 @@ def _chunk(entries, chunk_files, chunk_tokens):
             part_for(e, True)
             continue
         for rel in e["files"]:
-            if n_files and (n_files + 1 > chunk_files or (n_bytes + e["sizes"].get(rel, 0)) // 4 > chunk_tokens):
+            size = e["sizes"].get(rel, 0)
+            share = max(1, n - len(chunks))  # the open chunk takes 1/share of what is left
+            if n_files and (
+                n_files + 1 > min(chunk_files, -(-left_files // share))
+                or (n_bytes + size) // 4 > chunk_tokens
+                or n_bytes + size / 2 > left_bytes / share  # most of this file lies past the share: the next chunk's
+            ):
                 chunks.append(cur)
+                left_files, left_bytes = left_files - n_files, left_bytes - n_bytes
                 cur, n_files, n_bytes = [], 0, 0
             part = part_for(e, first)
             first = False
             part["files"].append(rel)
             part["hashes"][rel] = e["hashes"].get(rel, "")
-            part["bytes"] += e["sizes"].get(rel, 0)
+            part["bytes"] += size
             n_files += 1
-            n_bytes += e["sizes"].get(rel, 0)
+            n_bytes += size
     if cur:
         chunks.append(cur)
     return chunks
