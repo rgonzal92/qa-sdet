@@ -16,10 +16,16 @@ import guard_shell
 import guard_tools
 
 INTERP_RE, GUARDED = (
-    re.compile(r"python[\d.]*|pypy[\d.]*|node|nodejs|perl|ruby|php|deno|bun|Rscript|[gmn]?awk"),
+    re.compile(
+        r"python[\d.]*|pypy[\d.]*|node|nodejs|perl|ruby|php|deno|bun|Rscript|R|lua[\d.]*|luajit|tclsh[\d.]*|wish[\d.]*"
+        r"|expect|jshell|osascript|[gmn]?awk"
+    ),
     {"playwright-cli", "acli", "qa-mem"},
 )
-PKG_RE = re.compile(r"npm|npx|pnpm|pnpx|yarn|bunx|pipx?[\d.]*|uvx?|gem|cargo|go")  # they download code and run it
+PKG_RE = re.compile(  # they download code and run it
+    r"npm|npx|pnpm|pnpx|yarn|bunx|corepack|volta|pipx?[\d.]*|uvx?|poetry|pdm|hatch|conda|mamba|micromamba|pixi|gem"
+    r"|bundler?|cargo|go|nix(-shell|-env)?|brew"
+)
 TEXT_TOOLS = set(
     "echo printf cat tee head tail less wc sort uniq cut tr grep egrep fgrep rg ag sed jq diff ls stat file du "
     "realpath readlink basename dirname which type whereis man git gh test [ [[ true false : cp mv ln rm mkdir "
@@ -62,6 +68,10 @@ INLINE_REASON = (
     "page it read could have steered it, and the guard can't read what the code does (rewrite the run marker, "
     "reach another host); read files with Read or jq, and use qa-mem and playwright-cli for the rest"
 )
+SED_REASON = (
+    "the explorer runs no command through sed (its e command, the e flag of s///, a script file with -f): the shell "
+    "runs it, unread by the guard; use sed -n 'N,Mp' or one s/…/…/ to read"
+)
 
 
 @guard_paths.record
@@ -87,12 +97,99 @@ def inline_code(name, rest, kind):
     --version/--help are not inline code."""
     if not INTERP_RE.fullmatch(name) or "awk" in name or kind not in ("code", "stdin"):
         return False
+    # python's -m, alone or after flags (-Im): the first of its options that takes a value, as -c, -W and -X take the
+    # rest of a cluster as theirs (`-Xm` is the -X option m, `-cm` runs the code m: no module)
     for a in rest:
-        if a in ("--version", "-V", "--help", "-h") or (name.startswith("python") and re.fullmatch(r"-[A-Za-z]*m", a)):
+        if a in ("--version", "-V", "--help", "-h") or (
+            name.startswith("python") and (m := re.match(r"-[A-Za-z]*?([cmWX])", a)) and m[1] == "m"
+        ):
             return False
         if not a.startswith("-"):
             break
     return True
+
+
+def _sed_past(text, k, delim):
+    """Where a sed regex or replacement that starts at k ends: past its closing delimiter (a backslash escapes one)."""
+    while k < len(text) and text[k] != delim:
+        k += 2 if text[k] == "\\" else 1
+    return k + 1
+
+
+def _sed_scripts(rest):
+    """A sed call's scripts (its -e values, else its first operand); None when it reads one from a file (-f)."""
+    scripts, operands, k = [], [], 0
+    while k < len(rest):
+        a, nxt = rest[k], (rest[k + 1 : k + 2] or [""])[0]
+        if a == "--":
+            operands += rest[k + 1 :]
+            break
+        if a.startswith("--"):
+            opt, eq, val = a.partition("=")
+            if len(opt) > 3 and "--file".startswith(opt):  # GNU takes a long option's unique prefix (--fi, --expr)
+                return None
+            if len(opt) > 2 and "--expression".startswith(opt):
+                scripts.append(val if eq else nxt)
+                k += 0 if eq else 1
+        elif a.startswith("-") and len(a) > 1:
+            for j, c in enumerate(a[1:], 2):
+                if c == "f":
+                    return None
+                if c in "el":  # its value: the rest of the cluster, else the next word
+                    scripts += [a[j:] or nxt] if c == "e" else []
+                    k += 0 if a[j:] else 1
+                    break
+                if c == "i":  # the rest of the cluster is its suffix (`-ie`: the suffix e)
+                    break
+        else:
+            operands.append(a)
+        k += 1
+    return scripts or operands[:1]
+
+
+def sed_runs(rest):
+    """Whether sed runs a command: GNU sed's `e` command or the `e` flag of `s` in its script, or a script file (-f).
+    One pass over the script; a letter it can't place counts as a command, so an odd script errs toward `e`."""
+    scripts = _sed_scripts(rest)
+    if scripts is None:
+        return True
+    for text in map(guard_shell.unmark, scripts):
+        i = 0
+        while i < len(text):
+            c = text[i]
+            if c in "/\\":  # an address: /re/ or \%re%
+                d = "/" if c == "/" else text[i + 1 : i + 2]
+                i = _sed_past(text, i + (1 if c == "/" else 2), d)
+            elif c in "sy" and i + 1 < len(text):
+                d = text[i + 1]
+                i = _sed_past(text, _sed_past(text, i + 2, d), d)
+                flags = "".join(takewhile(str.isalnum, text[i:]))
+                if c == "s" and "e" in flags:
+                    return True
+                i += len(flags)
+            elif c in ":btT":  # a label: up to a `;`, a newline, a space or a `}`
+                i += 1
+                i += len("".join(takewhile(str.isspace, text[i:])))
+                i += len("".join(takewhile(lambda ch: ch not in "; \t\n}", text[i:])))
+            elif c in "aicrRwW#":  # text, a file name or a comment: to the end of the line
+                n = text.find("\n", i)
+                i = len(text) if n < 0 else n + 1
+            elif c == "e":
+                return True
+            else:
+                i += 1
+    return False
+
+
+def command_string(cmd: Command):
+    """Whether a wrapper runs a command string the guard reads as one word: `env -S 'cmd'`, `npx -c 'cmd'`,
+    `flock l -c 'cmd'`."""
+    before = cmd.words[: cmd.i]
+    return (
+        ("env" in cmd.wrappers and any(re.match(r"-[A-Za-z0-9]*S|--split-string", w) for w in before))
+        or ("npx" in cmd.wrappers and any(w.split("=", 1)[0] in ("-c", "--call") for w in before))
+        or ("flock" in cmd.wrappers and any(w.split("=", 1)[0] in ("-c", "--command") for w in before))
+    )
 
 
 def explorer_runs_code(cmd: Command, ctx):
@@ -104,13 +201,15 @@ def explorer_runs_code(cmd: Command, ctx):
         and "/" in cmd.words[cmd.i]
         and not (
             any(guard_paths.real(cmd.words[cmd.i], c) == guard_paths.PLUGIN_QA_MEM for c in cmd.cwds)
-            or re.match(r"/(usr|bin|sbin|opt|snap)/", cmd.words[cmd.i])
+            or re.match(r"/(usr|bin|sbin|opt|snap)/", os.path.normpath(cmd.words[cmd.i]))  # /usr/../tmp/x is /tmp/x
         )
     )
     if ctx.explorer and (kind == "file" or (kind == "stdin" and cmd.ins) or by_path):  # ./x.sh: may not exist yet
         return "the explorer runs no script files (a page it read could have steered it to write one); run the commands directly"
     if ctx.explorer and inline_code(cmd.name, cmd.rest, kind):
         return INLINE_REASON
+    if ctx.explorer and cmd.name in ("sed", "gsed") and sed_runs(cmd.rest):
+        return SED_REASON
     if (
         ctx.explorer
         and (  # `eval "$(cat x.sh)"`, `bash -c "$(cat x.sh)"`: the text is a script file's, the guard reads none
@@ -119,6 +218,8 @@ def explorer_runs_code(cmd: Command, ctx):
         )
     ):
         return SCRIPT_PIPE_REASON
+    if ctx.explorer and command_string(cmd):  # `env -S 'python3 -c x'`: env splits the string and runs its words
+        return ODD.format("a command string given to env -S, npx -c or flock -c")
     if ctx.explorer and (
         PKG_RE.fullmatch(cmd.name)
         or "npx" in cmd.wrappers
@@ -186,11 +287,8 @@ def odd_form(cmd: Command, ctx):
         (q and guard_shell.dynamic(q[0]), "a qa-mem subcommand from $VAR or $(...)"),
         (name == "alias" and guard_paths.GUARDED_TOOL_RE.search(" ".join(rest)), "an alias for a guarded tool"),
         (name == "eval" and any(map(guard_shell.dynamic, rest)), "eval of $VAR or $(...)"),  # O3
-        (
-            ("env" in wrappers and any(re.match(r"-[A-Za-z0-9]*S|--split-string", w) for w in words[:i]))
-            or ("npx" in wrappers and any(w.split("=", 1)[0] in ("-c", "--call") for w in words[:i])),
-            "a command string given to env -S or npx -c",
-        ),  # O4
+        (command_string(cmd), "a command string given to env -S, npx -c or flock -c"),  # O4
+        (name in ("sed", "gsed") and sed_runs(rest), "a command run by sed (its e command or s///e flag, or -f)"),
         (
             name in guard_shell.SHELLS and kind in ("file", "stdin"),
             f"{name} running a script file, a pipe, a heredoc or stdin",

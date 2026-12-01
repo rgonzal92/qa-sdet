@@ -30,8 +30,22 @@ WRAPPERS = {
     "doas": {"-u", "-C"},
     "chronic": set(),
     "unbuffer": set(),
+    "busybox": set(),  # its first word is the applet it runs: busybox sh x.sh is sh x.sh
+    # found in audit: `flock /tmp/l rm -rf <data>` was flock's; these run their arguments as a command too
+    "flock": {"-w", "--wait", "--timeout", "-E", "--conflict-exit-code", "-c", "--command"},
+    "taskset": set(),
+    "chrt": {"-T", "--sched-runtime", "-P", "--sched-period", "-D", "--sched-deadline"},
+    "prlimit": {"-p", "--pid"},
+    "unshare": {"-S", "--setuid", "-G", "--setgid", "-R", "--root", "-w", "--wd", "--propagation", "--setgroups"}
+    | {"--map-user", "--map-group", "--map-users", "--map-groups", "--monotonic", "--boottime"},
+    "setpriv": {"--reuid", "--regid", "--ruid", "--rgid", "--euid", "--egid", "--groups", "--inh-caps"}
+    | {"--ambient-caps", "--bounding-set", "--securebits", "--pdeathsig", "--selinux-label", "--apparmor-profile"},
+    "strace": {"-o", "-e", "-p", "-s", "-u", "-E", "-a", "-b", "-I", "-O", "-P", "-S", "-X", "-U", "--output"},
+    "toybox": set(),
 }  # -> value options
-SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "source", "."}
+LEADING = {"flock", "taskset", "chrt"}  # one word before the command: the lock file, the CPU mask, the priority
+DIR_OPTS = {"env": ("C", "--chdir"), "unshare": ("w", "--wd")}  # the folder the command runs in
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "ash", "mksh", "csh", "tcsh", "rbash", "yash", "source", "."}
 SHELL_KEYWORDS = set("if then elif else do while until ! { } fi done esac coproc".split())
 HEREDOC_RE = re.compile(
     r"""(?<![<$(\d])<<(?!<)(-?)[ \t]*((?:[^\s<>;&|()'"\\]|\\.|'[^']*'|"[^"]*")+)"""

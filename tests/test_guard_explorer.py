@@ -107,6 +107,9 @@ class R4Explorer(Case):
         "python3 /tmp/x.py",
         "node x.js",
         "bash < /tmp/x.sh",
+        "/usr/../tmp/x.sh",  # found in audit: a program under /usr by its text, outside it once `..` is read
+        "/opt/../home/x/run.sh",
+        "/bin/./../tmp/x",
         # packages: downloaded from another host and run
         "npx cowsay hi",
         "timeout 60 npx x",
@@ -118,6 +121,19 @@ class R4Explorer(Case):
         "pnpm dlx x",
         "yarn add x",
         "uvx ruff",
+        "corepack pnpm dlx x",  # found in audit: package managers the list missed
+        "corepack enable",
+        "bundle exec x",
+        "poetry run x",
+        "pdm run x",
+        "hatch run x",
+        "conda run x",
+        "mamba install x",
+        "pixi run x",
+        "volta run x",
+        "nix run nixpkgs#x",
+        "nix-shell -p x",
+        "brew install x",
     ]
     ALLOW = [
         f"cat {cfg}",
@@ -194,6 +210,86 @@ class R4Explorer(Case):
         self.table(
             ["python3 -c 'print(1)'", "node -e 'x'", "echo 'print(1)' | python3"], False, RUN, agents=(False,)
         )  # your session
+
+    def test_a_value_option_ending_in_m_picks_no_module(self):  # found in audit: -Xm read as -m, so -c ran unchecked
+        # -X and -W take the rest of their cluster as their value: `-Xm` is the -X option `m`, then -c runs its code
+        for cmd in (
+            "python3 -Xm -c 'print(1)'",
+            "python3 -Wm -c 'print(1)'",
+            "python3 -IXm -c 'x'",
+            "python3 -Xm x.py",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(bash(cmd, RUN, True), cmd)
+        self.table(["python3 -Im json.tool f.json", "python3 -bm json.tool f.json"], False, RUN, agents=(True,))
+
+    def test_every_interpreter_is_one(self):  # found in audit: lua, tclsh, R ran inline code and script files unchecked
+        code = [
+            "lua -e 'os.execute(\"x\")'",
+            "luajit x.lua",
+            "echo 'exec ls' | tclsh",
+            "tclsh x.tcl",
+            "wish x.tcl",
+            "R -e 'system(\"x\")'",
+            "expect -c 'spawn x'",
+            "jshell x.jsh",
+            "osascript -e 'x'",
+        ]
+        for cmd in code:
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(bash(cmd, RUN, True), cmd)
+        self.table(code, False, RUN, agents=(False,))  # your session: Claude Code's own check
+        self.table(["lua -v", "R --version"], False, RUN, agents=(False,))
+        # piped into one, code that names a guarded tool is denied for every role ("Run guarded commands directly")
+        self.table(["echo 'os.execute(\"acli jira workitem create\")' | lua"], True, RUN)
+
+    def test_every_shell_is_one(self):  # found in audit: busybox sh, ash, mksh and csh ran script files unchecked
+        scripts = ["busybox sh x.sh", "busybox ash x.sh", "ash x.sh", "mksh x.sh", "tcsh x.csh", "csh x.csh", "rbash x"]
+        hidden = ["busybox sh -c \"python3 -c 'x'\"", "ash -c './x.sh'", "cat x.sh | busybox sh"]
+        for cmd in scripts + hidden:
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(bash(cmd, RUN, True), cmd)
+        self.table(["busybox sh -c 'ls -la'", "echo ls | ash", "busybox ls qa-out"], False, RUN, agents=(True,))
+        self.table(["busybox sh -c 'acli jira workitem create'", "ash -c 'acli jira workitem create'"], True, RUN)
+
+    def test_sed_runs_no_command(self):  # found in audit: GNU sed's e command and s///e flag run a shell command unread
+        runs = [
+            "sed 'e ./x.sh' qa-out/r/scratch/f",
+            "sed '1e python3 -c 1' f",
+            "sed 's/.*/bash x.sh/e' f",
+            "sed -n 's|a|./x|ep' f",
+            "sed -ne '$e ./x' f",
+            "sed --expression='/x/e ./x' f",
+            "sed -n '1p;e ./x' f",
+            "sed '/a/{e ./x\n}' f",
+            "sed -e1e./x f",
+            "sed -f x.sed f",  # a sed script file
+        ]
+        for cmd in runs:
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(bash(cmd, RUN, True), cmd)
+        reads = [
+            "sed -n '1,40p' qa-out/r/scratch/f",
+            "sed -n '/delete/,/end/p' f",
+            "sed 's/e/E/g' f",
+            "sed -E 's#(e+)#[\\1]#' f",
+            "sed '1i hello there' f",
+            "sed -ie 's/a/b/' f",  # -i's suffix is `e`
+            "sed 'y/abc/efg/' f",
+            "sed '$!d' f",
+        ]
+        self.table(reads, False, RUN, agents=(True,))
+        self.table(runs, False, RUN, agents=(False,))  # your session: Claude Code's own check
+        # a sed command that runs a guarded tool is denied for every role ("Run guarded commands directly")
+        self.table(["sed 'e acli jira workitem create' f", "sed 's/.*/qa-mem forget findings/e' f"], True, RUN)
+        self.table(["sed -n '/acli jira/p' f", "sed -n '/qa-mem/p' qa-out/r/scratch/f"], False, RUN)
+
+    def test_explorer_gives_env_no_command_string(self):  # found in audit: env -S 'python3 -c x' ran unread
+        for cmd in ("env -S \"python3 -c 'x'\"", "env -S './x.sh'", "env -iS 'bash x.sh'", "env --split-string='./x'"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(bash(cmd, RUN, True), cmd)
+        self.table(["env -S 'ls -la'"], False, RUN, agents=(False,))  # your session: Claude Code's own check
+        self.table(["env -i ls -la", "env -u X ls"], False, RUN, agents=(True,))
 
     def test_explorer_navigates_in_its_browser_not_a_new_one(
         self,
