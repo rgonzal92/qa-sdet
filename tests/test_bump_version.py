@@ -1,9 +1,16 @@
 """make bump (tools/bump_version.py): the level the commits since the last tag call for, and the version's three copies."""
 
+import contextlib
+import io
 import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from support import ROOT
 
@@ -61,6 +68,58 @@ class Level(unittest.TestCase):
 
     def test_bumped(self):
         self.assertEqual([bv.bumped("0.5.1", lv) for lv in ("patch", "minor", "major")], ["0.5.2", "0.6.0", "1.0.0"])
+
+
+class TempRepo(unittest.TestCase):
+    """`bv.main()` run against a throwaway git repo at 0.9.1, tagged v0.9.1, with `true` standing in for `uv lock`."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / ".claude-plugin").mkdir()
+        (self.root / "lib").mkdir()
+        (self.root / ".claude-plugin/plugin.json").write_text('{\n  "version": "0.9.1"\n}\n')
+        (self.root / "pyproject.toml").write_text('[project]\nversion = "0.9.1"\n')
+        (self.root / "uv.lock").write_text('name = "qa-sdet"\nversion = "0.9.1"\n')
+        self.git("init", "-q", "-b", "main")
+        for k, v in (("user.email", "a@a"), ("user.name", "a"), ("commit.gpgsign", "false"), ("tag.gpgsign", "false")):
+            self.git("config", k, v)
+        self.commit("chore: base")
+        self.git("tag", "-a", "v0.9.1", "-m", "v0.9.1")
+        for name, value in (
+            ("ROOT", self.root),
+            ("PLUGIN_JSON", self.root / ".claude-plugin/plugin.json"),
+            ("PYPROJECT", self.root / "pyproject.toml"),
+        ):
+            patcher = mock.patch.object(bv, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True).stdout
+
+    def commit(self, subject, path=None):
+        if path:
+            (self.root / path).write_text(path)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", subject)
+
+    def bump(self, uv="true"):
+        with mock.patch.dict(os.environ, {"UV": uv}), contextlib.redirect_stdout(io.StringIO()):
+            return bv.main()
+
+    def version(self):
+        return bv.read_version()
+
+
+class Main(TempRepo):
+    def test_a_runtime_file_with_a_non_ascii_name_is_a_runtime_file(self):
+        # git quotes such a path in its default output ("lib/\303\251.py"), so it matched no folder
+        self.commit("fix: handle a name", "lib/\u00e9.py")
+        self.assertEqual(self.bump(), 0)
+        self.assertEqual(self.version(), "0.9.2")
+        self.assertIn("v0.9.2", self.git("tag").split())
 
 
 class VersionCopies(unittest.TestCase):

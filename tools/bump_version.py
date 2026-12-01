@@ -79,7 +79,7 @@ def main() -> int:
         print("bump: no v* tag; tag the current version first: git tag -a vX.Y.Z -m vX.Y.Z", file=sys.stderr)
         return 1
     messages = [m.strip() for m in _git("log", f"{base}..HEAD", "--format=%B%x00").split("\0") if m.strip()]
-    paths = _git("diff", "--no-renames", "--name-only", f"{base}..HEAD").split("\n")
+    paths = _git("diff", "-z", "--no-renames", "--name-only", f"{base}..HEAD").split("\0")  # -z: no quoted paths
     version = read_version()
     lvl, reason = level(messages, [p for p in paths if p], version)
     print(f"since {base}: {reason}")
