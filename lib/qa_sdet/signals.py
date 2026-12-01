@@ -117,13 +117,7 @@ LEAKS = (  # what a server must never show a client: (label, pattern)
 )
 
 
-PROFILE_SEGMENTS = {
-    "me",
-    "profile",
-    "userinfo",
-    "whoami",
-    "currentuser",
-}  # the explorer never reads these bodies either
+PROFILE_SEGMENTS = probe.PROFILE_SEGMENTS  # the explorer never reads these bodies either; api-probe refuses them too
 
 
 def _credential_call(path):
@@ -598,9 +592,12 @@ def triage_signals(run_dir, slug, run, hosts=None):
         otel = method == "POST" and bool(TELEMETRY_PATH.search(path))
         if otel:  # no app data: listed apart, never a body to read (found live: 15 of them listed as writes)
             telemetry[f"{method} {shape}"] = telemetry.get(f"{method} {shape}", 0) + 1
-        # a sign-in is no data change; a profile call is (its body stays unread)
+        # a sign-in shape is no data change (a write elsewhere under an auth-named path is); a profile call is (its
+        # body stays unread)
         elif (
-            method in probe.API_WRITES and not probe.auth_segment(path) and not _sign_in_operation(names.get(index, ""))
+            method in probe.API_WRITES
+            and not probe.sign_in_call(method, path)
+            and not _sign_in_operation(names.get(index, ""))
         ):
             if rpc and index not in kinds:
                 unread_rpc += 1

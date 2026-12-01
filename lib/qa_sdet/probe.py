@@ -54,7 +54,37 @@ API_AUTH_SEGMENTS = {
     "saml",
     "password",
     "passwords",
-}  # a path segment (case, - and _ ignored): credentials
+    "authenticate",
+    "apikey",
+    "apikeys",
+}  # a path segment (case, - and _ ignored, so api-key and api_keys too): credentials
+# The segments of a sign-in call, which changes no data: the LAST segment of its path (a write under /api/auth/users or
+# /api/sessions/7 is one). A POST to /session or /sessions with no id after it signs in too.
+SIGN_IN_LAST = {
+    "login",
+    "logout",
+    "signin",
+    "signout",
+    "oauth",
+    "oauth2",
+    "token",
+    "tokens",
+    "refreshtoken",
+    "accesstoken",
+    "idtoken",
+    "jwt",
+    "auth",
+    "sso",
+    "saml",
+    "authenticate",
+}
+PROFILE_SEGMENTS = {
+    "me",
+    "profile",
+    "userinfo",
+    "whoami",
+    "currentuser",
+}  # the user's own profile: its answer is never read or probed either
 API_BODY_CAP = 4000  # characters of the scrubbed body printed
 API_PAGE_CAP = 200_000  # characters the page hands back (the record-scope check reads them)
 API_SCOPE = "qa-sdet-"  # the prefix of every record a run creates (agents/qa-explorer.md)
@@ -87,6 +117,25 @@ def segments(path):
 def auth_segment(url):
     """The login/session/token word a path segment of the URL is, or None (`/api/Sign-In.json` -> signin)."""
     return next((w for w in segments(urlsplit(url).path) if w in API_AUTH_SEGMENTS), None)
+
+
+def profile_segment(url):
+    """The profile word a path segment of the URL is (`/api/users/me` -> me), or None."""
+    return next((w for w in segments(urlsplit(url).path) if w in PROFILE_SEGMENTS), None)
+
+
+def sign_in_call(method, path):
+    """Whether a call is a sign-in shape, which changes no data: its path's last segment is a sign-in word
+    (`/api/auth/logout`, `/oauth/token`, an OAuth `callback` under an auth segment), or it is a POST to `/session` or
+    `/sessions` with no id after it. A write elsewhere under an auth-named path (`POST /api/auth/users`,
+    `DELETE /api/sessions/7`, `PUT /api/passwords/3`) is a data change."""
+    parts = segments(path)
+    last = parts[-1] if parts else ""
+    return (
+        last in SIGN_IN_LAST
+        or (method == "POST" and last in ("session", "sessions"))
+        or (last == "callback" and any(w in API_AUTH_SEGMENTS for w in parts[:-1]))
+    )
 
 
 def _safe_headers(headers):
@@ -279,6 +328,11 @@ def api_probe(method, url, body=None, content_type=None, headers=()):
         raise core.BadInput(
             f"api-probe: {urlsplit(url).path!r} looks like a login, session or token endpoint ({word}); "
             "credentials stay out of agent output, so it is not probed"
+        )
+    if word := profile_segment(url):
+        raise core.BadInput(
+            f"api-probe: {urlsplit(url).path!r} looks like the user's own profile ({word}); "
+            "its answer carries credentials and stays out of agent output, so it is not probed"
         )
     if any(k.lower() == "_method" for k, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True)):
         raise core.BadInput("api-probe: a `_method` parameter is refused: the method is the one given")

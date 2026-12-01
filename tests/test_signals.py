@@ -237,6 +237,71 @@ class Signals(Rendering):
         d = self.triage_dir("1. [GET] http://localhost:8765/api/profile.json => [500] Server Error\n")
         self.assertEqual(signals.triage_signals(d, "form", RUN1)["unchecked"], [])  # no sweep reads its body
 
+    def test_authenticate_and_api_key_paths_are_credential_calls_and_account_is_not(self):
+        """Their answers carry a token or a key: body-check never reads them, whatever the spelling."""
+        for path in (
+            "/api/authenticate",
+            "/api/apikey",
+            "/api/apikeys",
+            "/api/api-keys",
+            "/api/api_key",
+            "/api/ApiKeys.json",
+        ):
+            self.assertTrue(signals._credential_call(path), path)
+        for path in ("/api/account", "/api/accounts/7", "/api/keys", "/api/authors"):
+            self.assertFalse(signals._credential_call(path), path)
+        for op in ("Authenticate", "CreateApiKey", "ApiKeys", "api_keys"):
+            self.assertTrue(signals._credential_operation(op), op)
+        self.assertFalse(signals._credential_operation("GetAccount"))
+
+    def test_a_write_under_an_auth_named_path_is_a_data_change_unless_it_is_a_sign_in_shape(self):
+        """POST /api/auth/users, DELETE /api/sessions/7 and PUT /api/passwords/3 change data: the path's auth word does
+        not exempt them. Only a path whose LAST segment is a sign-in word (or a POST to /session or /sessions with no id
+        after it) is a sign-in, which changes none."""
+        writes = [
+            "POST /api/auth/users",
+            "DELETE /api/sessions/7",
+            "PUT /api/passwords/3",
+            "PATCH /api/auth/roles/2",
+            "POST /api/auth/password/reset",
+            "DELETE /api/session",  # only a POST to the collection is a sign-in
+            "POST /api/api-keys",
+        ]
+        signins = [
+            "POST /api/login",
+            "POST /api/auth/logout",
+            "POST /api/Sign-In.json",
+            "POST /api/signout",
+            "POST /oauth/token",
+            "POST /api/auth/refresh-token",
+            "POST /api/authenticate",
+            "POST /api/sessions",
+            "POST /api/session",
+            "POST /api/auth/callback",
+            "POST /oauth2/callback",
+            "POST /api/auth",
+        ]
+        d = self.triage_dir(
+            "".join(
+                f"{n}. [{call.split()[0]}] http://localhost:8765{call.split()[1]} => [200] OK\n"
+                for n, call in enumerate(writes + signins, 1)
+            )
+        )
+        t = signals.triage_signals(d, "form", {})
+        shown = [c for c, _ in t["writes"]]
+        self.assertEqual(
+            shown,
+            [
+                "POST /api/auth/users",
+                "DELETE /api/sessions/:id",
+                "PUT /api/passwords/:id",
+                "PATCH /api/auth/roles/:id",
+                "POST /api/auth/password/reset",
+                "DELETE /api/session",
+                "POST /api/api-keys",
+            ],
+        )
+
     def test_a_request_the_page_cancelled_is_no_severe_signal(self):
         """net::ERR_ABORTED is the browser dropping a request on navigation or an AbortController: listed, not severe."""
         sev = signals.signal_severity

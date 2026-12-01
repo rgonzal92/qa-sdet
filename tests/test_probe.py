@@ -164,8 +164,15 @@ class ApiProbe(Base):
             "api/access_token",
             "api/jwt",
             "api/login;jsessionid=1",
+            "api/authenticate",
+            "api/apikey",
+            "api/api-keys",
+            "api/api_key/3",
+            "api/ApiKeys.json",
         ):
             cases.append((f"the auth-like path {path}", ("GET", f"https://qa.example.com/{path}")))
+        for path in ("api/me", "api/users/me", "api/Profile.JSON", "api/user-info", "api/whoami", "api/current_user"):
+            cases.append((f"the profile path {path}", ("GET", f"https://qa.example.com/{path}")))
         for name in ("Authorization", "cookie", "PROXY-AUTHORIZATION"):
             cases.append((f"a {name} header", ("GET", self.URL, "--header", f"{name}: x")))
         for name in ("X-HTTP-Method-Override", "x-method-override", "X-HTTP-Method"):  # a POST that runs as a DELETE
@@ -186,7 +193,13 @@ class ApiProbe(Base):
             code, _, err, mrun = self.probe(*args)
             self.assertEqual(code, 2, why)
             mrun.assert_not_called()
-        for ok in ("https://qa.example.com/api/authors", "https://qa.example.com/api/zones/sessions-report"):
+        for ok in (
+            "https://qa.example.com/api/authors",
+            "https://qa.example.com/api/zones/sessions-report",
+            "https://qa.example.com/api/account",
+            "https://qa.example.com/api/members",
+            "https://qa.example.com/api/profiles",
+        ):
             self.assertEqual(self.probe("GET", ok, seq=[self.page()])[0], 0, ok)
 
     def test_writes_need_the_run_flag_in_a_live_marker(self):
