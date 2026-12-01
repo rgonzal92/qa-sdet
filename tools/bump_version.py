@@ -19,7 +19,7 @@ PLUGIN_JSON = ROOT / ".claude-plugin/plugin.json"
 PYPROJECT = ROOT / "pyproject.toml"
 RUNTIME = ("lib/", "hooks/", "bin/", "skills/", "agents/", "references/", ".claude-plugin/")
 RANKS = ("patch", "minor", "major")
-_HEAD = re.compile(r"^(\w+)(?:\([^)]*\))?(!)?:")
+_HEAD = re.compile(r"^(\w+)(?:\([^)]*\))?(!)?:", re.I)  # item 15: a type is not case sensitive
 _BREAKING = re.compile(r"(?m)^BREAKING[ -]CHANGE:")
 
 
@@ -32,7 +32,7 @@ def level(messages: list[str], paths: list[str], version: str) -> tuple[str | No
     rank, breaking = 0, False
     for msg in messages:
         m = _HEAD.match(msg)
-        kind = m.group(1) if m else "other"
+        kind = m.group(1).lower() if m else "other"
         counts[kind] = counts.get(kind, 0) + 1
         if (m and m.group(2)) or _BREAKING.search(msg):
             breaking = True

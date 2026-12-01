@@ -35,6 +35,17 @@ class Level(unittest.TestCase):
         for msgs, want in cases:
             self.assertEqual(bv.level(msgs, LIB, "1.2.3")[0], want, msgs)
 
+    def test_a_commit_type_is_not_case_sensitive(self):
+        # Conventional Commits 1.0.0, item 15: only BREAKING CHANGE is case sensitive
+        for msgs, want in (
+            (["Feat: add a flag"], "minor"),
+            (["FEAT(cli): add a flag"], "minor"),
+            (["Fix!: drop a flag"], "major"),
+        ):
+            lvl, reason = bv.level(msgs, LIB, "1.2.3")
+            self.assertEqual(lvl, want, msgs)
+        self.assertEqual(bv.level(["Feat: a", "feat: b"], LIB, "1.2.3")[1].split(";")[0], "minor: 2 feat commits")
+
     def test_a_breaking_change_is_a_minor_while_the_version_is_0x(self):
         lvl, reason = bv.level(["feat!: new log format"], LIB, "0.5.1")
         self.assertEqual(lvl, "minor")
