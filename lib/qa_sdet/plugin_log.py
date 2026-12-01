@@ -56,6 +56,10 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 # The secret forms hooks/guard.py mask() covers and scrub.py doesn't, so tool_fail and cli_error calls stay as clean as
 # denials; credential-shaped values only, so notes stay readable (tests/test_guard.py LibMirrorsGuard pins the two).
 _CLI_MASKS = (
+    (
+        re.compile(r"(?i)(\bauthorization\s*=\s*(?:(?:bearer|basic|token)\s+)?)(?!\[REDACTED)[^\s'\"&]+"),
+        r"\1[REDACTED]",
+    ),
     (re.compile(r"(?i)\b(basic)(\s+)(?!\[REDACTED)(?=[A-Za-z0-9+/]*[0-9+/=])[A-Za-z0-9+/]{8,}=*"), r"\1\2[REDACTED]"),
     (
         re.compile(r"(?i)(token|password|passwd|pwd|secret|api[_-]?key)(\\?['\"]?\s*[=:]\s*\\?['\"]?)[^\s'\"&\\]+"),

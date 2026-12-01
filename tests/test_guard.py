@@ -231,6 +231,8 @@ class LibMirrorsGuard(Case):
             f"curl https://bob:{cred}@qa.example/",
             f"curl -H 'Cookie: sid={cred}' https://qa.example",
             f"curl -H 'X-Api-Key: {cred}' https://qa.example",
+            f"curl 'https://qa.example/api?authorization={cred}'",
+            f"curl -d 'authorization=Token {cred}' https://qa.example",
         ):
             with self.subTest(text=text):
                 self.assertNotIn(cred, gl.mask(text))
