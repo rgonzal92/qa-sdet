@@ -72,7 +72,7 @@ def dev_route(route, cfg):
     `/developer` are not), and `devRoutes.keep` lists neither the route nor one above it."""
     dev = cfg.get("devRoutes") if isinstance(cfg.get("devRoutes"), dict) else {}
     r = core.norm_route(route).lower()
-    segments = DEV_SEGMENTS | {x.lower() for x in core.strs(dev, "segments")}
+    segments = DEV_SEGMENTS | {x.strip("/#!").lower() for x in core.strs(dev, "segments")}  # "/internal" too
     if not segments.intersection(re.split(r"[/#!]+", r)):
         return False
     keep = [k for k in (core.norm_route(x).lower() for x in core.strs(dev, "keep")) if k]

@@ -340,6 +340,13 @@ class Apply(CodeMapCase):
         self.assertTrue(codemap.dev_route("/#/Mock/list", {}))  # an SPA hash route too
         self.assertTrue(codemap.dev_route("/demo", {}))  # kept above by the config only
 
+    def test_a_devroutes_segment_written_with_its_slash_still_matches(self):
+        """`keep` takes `/demo` and the segments are bare words; `{"segments": ["/internal"]}` is the same mistake a
+        user makes by habit, and must not silently drop nothing."""
+        for written in ("internal", "/internal", "/internal/", "Internal"):
+            self.assertTrue(codemap.dev_route("/internal/x", {"devRoutes": {"segments": [written]}}), written)
+        self.assertFalse(codemap.dev_route("/internals", {"devRoutes": {"segments": ["/internal"]}}))
+
     def test_cap_never_evicts_route_rows(self):
         repo = git_repo(
             self.dir / "ui",
