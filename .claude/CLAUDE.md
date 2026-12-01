@@ -29,7 +29,7 @@ Memory DB
 - `ingest`: `ingest`, `ingest-pending`, `init-status`, `check_run`
 
 Browser
-- `session`: `browser-open`, `session-check`, `page-start`, the build read
+- `session`: `browser-open`, `session-check`, `page-start` (and its warm start in the open browser), the build read, how every playwright-cli command starts (`pw_run`: the client directly, else playwright-cli)
 - `doctor`: `doctor`, `browsers`, `setup-permissions`
 - `evidence`: `evidence`, `annotate`
 
