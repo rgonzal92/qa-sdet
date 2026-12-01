@@ -803,5 +803,98 @@ class PageStart(Base):
         mrun.assert_not_called()
 
 
+class WarmStart(Base):
+    """page-start reuses the `qa` browser an earlier page-start left open: a fresh tab at the url (its own requests,
+    console and session storage), the routes and offline mode undone, the other tabs closed. Anything unexpected, a
+    recording or video still running, or a browser opened another way (the crawl's settle, headed): a cold start."""
+
+    URL = "https://qa.example.com/app/form"
+    SIGNED_IN = [done(0, out='{"host":"qa.example.com","hasPassword":false}'), done(0, out="1.43.0\n"), NO_HITS]
+    IDLE = [
+        done(0, out="### Result\nNo videos were recorded.\n"),
+        done(1, out="### Error\nNo recording in progress, use recording-start to start one.\n"),
+        done(0, out="### Result\nRemoved all 1 route(s)\n"),
+        done(0, out="### Result\nNetwork is now online\n"),
+        done(
+            0,
+            out=f"### Result\n- 0: [Old](https://qa.example.com/app/old)\n- 1: [Pop](about:blank)\n- 2: (current) [Form]({URL})\n",
+        ),
+        done(0, out=f"### Result\n- 0: [Old](https://qa.example.com/app/old)\n- 1: (current) [Form]({URL})\n"),
+        done(0, out=f"### Result\n- 0: (current) [Form]({URL})\n"),
+    ]
+
+    def setUp(self):
+        super().setUp()
+        self.config(**SESSION_CFG)
+        session.ensure_profile_dir()
+
+    def start(self, seq, stamp=None, is_open=True):
+        if stamp is not None:
+            session.open_stamp().write_text(json.dumps(stamp))
+        with (
+            mock.patch.object(subprocess, "run", side_effect=seq) as mrun,
+            mock.patch.object(session, "_session_open", side_effect=lambda name: is_open and name == "qa"),
+        ):
+            code, out, err = cli("page-start", self.URL)
+        return code, json.loads(out), [c.args[0][2:] for c in mrun.call_args_list]
+
+    def explorers(self):
+        return {"browser": "chrome", "settle": None, "headed": False}
+
+    def test_a_browser_left_open_is_reused_in_a_fresh_tab(self):
+        code, out, calls = self.start([*self.IDLE, *self.SIGNED_IN], self.explorers())
+        self.assertEqual((code, out["status"], out["build"]), (0, "ok", "1.43.0"), out)
+        self.assertEqual(
+            calls[:7],
+            [["video-stop"], ["recording-stop"], ["unroute"], ["network-state-set", "online"], ["tab-new", self.URL],
+             ["tab-close", "1"], ["tab-close", "0"]],
+        )  # fmt: skip
+        self.assertNotIn("open", [c[0] for c in calls])
+
+    def test_a_cold_open_records_how_the_browser_was_opened(self):
+        opened = done(0, out="### Browser `qa` opened with pid 7.")
+        code, out, calls = self.start([opened, *self.SIGNED_IN], is_open=False)
+        self.assertEqual((code, calls[0][0]), (0, "open"), calls)
+        self.assertEqual(json.loads(session.open_stamp().read_text()), self.explorers())
+
+    def test_anything_unexpected_is_a_cold_start(self):
+        opened = done(0, out="### Browser `qa` opened with pid 7.")
+        filming = done(0, out="### Result\n- [Video](.playwright-cli/video-1.webm)\n")
+        recording = done(0, out="### Result\nRecording stopped. No actions were recorded.\n")
+        for why, warm in (
+            ("a video still running", [filming]),
+            ("a recording still running", [self.IDLE[0], recording]),
+            ("the tab would not open", [*self.IDLE[:4], done(1, out="### Error\nnet::ERR_FAILED")]),
+            ("a tab would not close", [*self.IDLE[:5], done(1, err="boom")]),
+        ):
+            with self.subTest(why):
+                code, out, calls = self.start([*warm, done(0), opened, *self.SIGNED_IN], self.explorers())
+                self.assertEqual((code, out["status"]), (0, "ok"), out)
+                self.assertEqual(
+                    calls[len(warm) : len(warm) + 2],
+                    [["close"], ["open", "--browser=chrome", "--profile", str(session.profile_dir()), self.URL]],
+                )
+
+    def test_a_browser_opened_another_way_or_gone_is_not_reused(self):
+        opened = done(0, out="### Browser `qa` opened with pid 7.")
+        for stamp, is_open in (
+            ({**self.explorers(), "settle": 0}, True),  # the crawl's: it waits for nothing after a click
+            ({**self.explorers(), "headed": True}, True),
+            ({**self.explorers(), "browser": "msedge"}, True),
+            (self.explorers(), False),  # closed (finish, the idle timeout): no session socket
+        ):
+            with self.subTest(stamp=stamp, is_open=is_open):
+                seq = [done(0), opened, *self.SIGNED_IN] if is_open else [opened, *self.SIGNED_IN]
+                code, out, calls = self.start(seq, stamp, is_open)
+                self.assertEqual((code, out["status"]), (0, "ok"), out)
+                self.assertNotIn(["video-stop"], calls)
+
+    def test_closing_the_browser_forgets_how_it_was_opened(self):
+        session.open_stamp().write_text(json.dumps(self.explorers()))
+        with mock.patch.object(subprocess, "run", return_value=done(0)):
+            session.close_qa(session.pw_env())
+        self.assertFalse(session.open_stamp().exists())
+
+
 if __name__ == "__main__":
     unittest.main()

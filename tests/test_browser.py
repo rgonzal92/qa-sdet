@@ -193,14 +193,48 @@ class PlaywrightCli(BrowserBase):
         self.assertNotIn("WARN-x", logs)
         self.assertIn("ERR-x", self.pw("console", "error", "--all"))
 
-    def test_a_page_start_replaces_a_browser_an_explorer_left_open(self):
-        """The coordinator closes no browser after an explorer (references/run-setup.md, Teardown): one that ended
-        without `finish --close` leaves the `qa` session open, and the next page-start's open stops it first."""
+    def test_a_page_start_reuses_a_browser_an_explorer_left_open(self):
+        """An explorer leaves the `qa` browser open (changed 2026-12-01: the next page-start's open stopped it); the
+        next page-start opens its page in a fresh tab of it and closes the others."""
         self.open("/index.html")
+        self.pw("tab-new", self.base + "/form.html")  # a popup the explorer left
         self.assertEqual(self.open("/spa.html#/list")["status"], "ok")
         self.assertEqual(self.js("document.title"), "Devices")
         listed = self.pw("list")
-        self.assertEqual(len(re.findall(r"^- qa:", listed, re.M)), 1, listed)  # one `qa` session, the new one
+        self.assertEqual(len(re.findall(r"^- qa:", listed, re.M)), 1, listed)  # one `qa` session
+        self.assertEqual(len(re.findall(r"^- \d+:", self.pw("tab-list"), re.M)), 1)  # one tab, the new page's
+
+    def test_the_next_page_starts_clean_in_the_warm_browser(self):
+        """Page 2 reuses page 1's browser (no new open), yet starts with its own request list and console, and the
+        fault injection page 1 set (a route, offline mode; both browser-wide) is gone."""
+        self.open("/gql.html")
+        self.js("(() => { console.error('PAGE-ONE'); return 1 })()")
+        self.pw("route", "**/api/**", "--status=500")
+        self.pw("network-state-set", "offline")
+        with mock.patch.object(session, "browser_open", wraps=session.browser_open) as cold:
+            self.assertEqual(self.open("/notes.html")["status"], "ok")
+        cold.assert_not_called()
+        self.assertNotIn("/graphql", self.pw("requests", "--all"))
+        self.assertIn("/api/notes", self.pw("requests", "--all"))
+        self.assertNotIn("PAGE-ONE", self.pw("console", "error", "--all"))
+        self.assertIn("No active routes", self.pw("route-list"))
+        self.assertEqual(self.js("fetch('/api/notes').then(r => r.status)"), "200")  # online, and no route
+
+    def test_a_recording_left_running_means_a_cold_start(self):
+        self.open("/index.html")
+        self.pw("recording-start")
+        with mock.patch.object(session, "browser_open", wraps=session.browser_open) as cold:
+            self.assertEqual(self.open("/form.html")["status"], "ok")
+        cold.assert_called_once()
+        self.assertEqual(self.js("location.pathname"), "/form.html")
+
+    def test_the_crawls_browser_is_not_reused(self):
+        """The crawl opens with no wait after an action (settle 0): the explorer's clicks need the default 500 ms."""
+        cfg, hosts = session.qa_config("test")
+        self.assertEqual(session.start_at(cfg, hosts, self.base + "/index.html", settle=0)["status"], "ok")
+        with mock.patch.object(session, "browser_open", wraps=session.browser_open) as cold:
+            self.open("/form.html")
+        self.assertEqual(cold.call_args.kwargs, {"settle": None})
 
     def test_role_locators_match_as_the_crawl_assumes(self):
         self.open("/spa.html")
@@ -500,16 +534,17 @@ class RunCases(BrowserBase):
     def test_a_save_then_a_reload_shows_the_lost_edit(self):
         """notes.html, under an approved MAY CHANGE line: the edit is shown and said saved, and a reload shows the old
         value (planted: it was never stored). The saves' answers are read before the reload."""
-        slug = self.dispatch("/notes.html", may_change=["create and edit a note named qa-sdet-n1"])
+        slug = self.dispatch("/notes.html", may_change=["create and edit a note named qa-sdet-rc1"])
         self.open("/notes.html")
         press = lambda name: ["click", f'getByRole("button", {{ name: "{name}" }})']
-        priority = {"check": 'locator("#rows td:nth-child(2)")', "read": "text", "expect": "normal", "timeout": 2}
+        row = 'getByRole("row", { name: "qa-sdet-rc1" })'  # the fixture keeps the other tests' notes
+        priority = {"check": f'{row}.locator("td").nth(1)', "read": "text", "expect": "normal", "timeout": 2}
         script = {
-            "TC-1": [press("Add note"), ["fill", 'getByLabel("Name")', "qa-sdet-n1"],
+            "TC-1": [press("Add note"), ["fill", 'getByLabel("Name")', "qa-sdet-rc1"],
                      ["select", 'getByLabel("Priority")', "high"], press("Save"),
-                     {"check": 'locator("#toast")', "read": "text", "expect": "Saved note qa-sdet-n1"},
-                     press("Edit"), ["select", 'getByLabel("Priority")', "normal"], press("Save"), priority,
-                     ["reload"], priority],
+                     {"check": 'locator("#toast")', "read": "text", "expect": "Saved note qa-sdet-rc1"},
+                     ["click", f'{row}.getByRole("button", {{ name: "Edit" }})'],
+                     ["select", 'getByLabel("Priority")', "normal"], press("Save"), priority, ["reload"], priority],
         }  # fmt: skip
         out = self.run_script(slug, script)
         self.assertRegex(out, r"step 9 check text .*: 'normal' match\n", out)

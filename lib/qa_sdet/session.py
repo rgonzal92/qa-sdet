@@ -165,7 +165,16 @@ def _session_open(name):
     return bool(glob.glob(os.path.join(glob.escape(base), "cli", "?" * 16 + f"-{name}.sock")))
 
 
+def open_stamp():
+    """How the `qa` browser open now was opened, {browser, settle, headed}: browser_open writes it, a close removes it.
+    page-start reuses only a browser the explorer's own way opened (warm_start). Next to the profile, out of agents'
+    reach (the guard protects the profiles folder)."""
+    return core.DATA_DIR / "profiles" / ".qa-open.json"
+
+
 def _close(session, env):
+    if session == "qa":
+        open_stamp().unlink(missing_ok=True)
     try:
         pw_run([f"-s={session}", "close"], env, 60)
     except (OSError, subprocess.TimeoutExpired):
@@ -213,6 +222,8 @@ def browser_open(args, settle=None):
     closed = other == "qa" or _session_open(other)
     if closed:
         _close(other, env)
+    if session == "qa":  # the browser it replaces, if any, was opened some other way
+        open_stamp().unlink(missing_ok=True)
     for _ in range(2):
         try:  # captured (the daemon gets its own stdio, so this returns) to translate the profile-in-use error
             # not a vulnerability (S6350): an argument list (no shell) from the user's own config, which agents can't
@@ -226,6 +237,8 @@ def browser_open(args, settle=None):
         _close(other, env)  # its socket wasn't where it was looked for
         closed = True
     code_ = r.returncode if r.returncode >= 0 else 128 - r.returncode  # killed by signal N: exit 128+N like a shell
+    if session == "qa" and not code_:
+        core.write(open_stamp(), json.dumps({"browser": browser, "settle": settle, "headed": headed}))
     hosts = core.allowed_hosts(cfg)
     sso = core.as_text(cfg.get("ssoHost"))
     r_out, r_err = _own_queries(r.stdout or "", hosts, sso), _own_queries(r.stderr or "", hosts, sso)
@@ -653,13 +666,66 @@ def _record_start(live, started, mapped):
     return f"run-{slug}.json"
 
 
+WARM_SECONDS = 15  # each command of a warm start; one that takes longer: a cold start
+
+
+def _tabs(out):
+    """[(index, current)] of the tab list a tab command printed (its `### Result` block: tab-new prints the list
+    twice)."""
+    block = out.split("### Result", 1)[-1].split("\n###", 1)[0]
+    return [(int(m.group(1)), bool(m.group(2))) for m in re.finditer(r"^- (\d+): (\(current\) )?", block, re.M)]
+
+
+def warm_start(cfg, url, env):
+    """Open url in a fresh tab of the `qa` browser an earlier page-start left open, and close its other tabs: the new
+    page has its own requests, console, session storage and window size, while the browser, its sign-in and its
+    cache stay warm. Only for a browser opened the explorer's way (open_stamp: this config's browser, headless, the
+    default settle; the crawl's waits for nothing after a click). A recording or video still running is stopped and
+    reported as not reusable, routes and offline mode (browser-wide) are undone first. True when the page is open in
+    the only tab; False on anything unexpected: the caller starts cold."""
+    try:
+        stamp = json.loads(open_stamp().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        stamp = None
+    if stamp != {"browser": cfg.get("browser"), "settle": None, "headed": False} or not _session_open("qa"):
+        return False
+    ok = lambda r: r.returncode == 0 and not (r.stdout or "").lstrip().startswith("### Error")
+    try:
+        r = pw_run(["-s=qa", "video-stop"], env, WARM_SECONDS)
+        if not ok(r) or "No videos were recorded" not in r.stdout:
+            return False
+        r = pw_run(["-s=qa", "recording-stop"], env, WARM_SECONDS)
+        if "No recording in progress" not in f"{r.stdout}{r.stderr}":
+            return False
+        if not all(
+            ok(pw_run(["-s=qa", *c], env, WARM_SECONDS)) for c in (["unroute"], ["network-state-set", "online"])
+        ):
+            return False
+        r = pw_run(["-s=qa", "tab-new", url], env, 60)
+        for _ in range(20):  # the explorer's popups too
+            others = [i for i, current in _tabs(r.stdout) if not current] if ok(r) else []
+            if not others:
+                break
+            r = pw_run(["-s=qa", "tab-close", str(max(others))], env, WARM_SECONDS)
+        return ok(r) and [current for _, current in _tabs(r.stdout)] == [True]
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def start_at(cfg, hosts, url, settle=None):
     """page-start's result for an allowed url: {status: ok, build, url} or {status: blocked, block_scope, reason}, plus
-    the browser it opens (a run file records it). `settle`: as pw_env's (0 for the crawl, which clicks nothing)."""
+    the browser it opens (a run file records it). `settle`: as pw_env's (0 for the crawl, which clicks nothing); with
+    the explorer's (None) a browser an earlier page-start left open is reused (warm_start), else it is closed and the
+    browser opens again."""
     out = lambda d: d | {"browser": cfg.get("browser")}
-    err = io.StringIO()
-    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-        rc = browser_open([url], settle=settle)
+    if settle is None and warm_start(cfg, url, pw_env()):
+        rc, err = 0, io.StringIO()
+    else:
+        if _session_open("qa"):
+            close_qa(pw_env())
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = browser_open([url], settle=settle)
     if rc:
         first = next((x.strip() for x in err.getvalue().splitlines() if x.strip()), f"browser-open exited {rc}")
         return out({"status": "blocked", "block_scope": "browser", "reason": core.short(first, 300)})
