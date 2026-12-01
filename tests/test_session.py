@@ -163,6 +163,23 @@ class SessionCheck(Base):
             self.assertFalse(session.signed_in_stamp().exists())
             self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
 
+    def test_a_page_on_a_host_outside_allowedHosts_is_no_sign_in(self):
+        """An expired session that lands on a sign-in page of a host other than ssoHost, with no password field (an
+        account picker), was `ok` and recorded as the sign-in: the page is not the app (crawl's _land skips it)."""
+        self.config(**self.CFG)
+        for payload in (
+            '{"host":"idp.corp.example","hasPassword":false,"status":200}',
+            '{"host":"qa.example.com.evil.example","hasPassword":false,"status":200}',
+        ):
+            session.signed_in_stamp().unlink(missing_ok=True)
+            seq = [done(0), done(0), done(0, out=payload), done(0)]
+            with mock.patch.object(subprocess, "run", side_effect=seq) as mrun:
+                code, out, err = cli("session-check", "--record")
+            self.assertEqual(code, 1, payload)
+            self.assertIn("outside allowedHosts", err)
+            self.assertFalse(session.signed_in_stamp().exists())
+            self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
+
     def test_an_ssoHost_written_with_its_default_port_still_names_the_sign_in_page(self):
         """doctor accepts ssoHost with a port; location.host leaves out 443 and 80, so the sign-in page read as signed in."""
         for sso, host in (
@@ -177,7 +194,10 @@ class SessionCheck(Base):
             with mock.patch.object(subprocess, "run", side_effect=seq):
                 code, _, err = cli("session-check")
             self.assertEqual((code, "session expired" in err), (1, True), sso)
-        self.config(**{**self.CFG, "ssoHost": "login.example.com:8443"})  # another port of that host is not it
+        # another port of that host is not it (the host is allowed here: a page outside allowedHosts is no sign-in either)
+        self.config(
+            **{**self.CFG, "ssoHost": "login.example.com:8443", "allowedHosts": ["qa.example.com", "login.example.com"]}
+        )
         seq = [done(0), done(0), done(0, out='{"host":"login.example.com:9443","hasPassword":false}'), done(0)]
         with mock.patch.object(subprocess, "run", side_effect=seq):
             self.assertEqual(cli("session-check")[0], 0)
@@ -344,6 +364,28 @@ class PageStart(Base):
         self.assertEqual((code, out["status"], out["block_scope"], out["browser"]), (1, "blocked", "session", "chrome"))
         self.assertIn("/qa-sdet:qa-login", out["reason"])
         self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
+
+    def test_a_page_that_lands_outside_allowedHosts_is_a_session_blocker_and_closes(self):
+        """The redirect of an expired session to a sign-in host that is not ssoHost, or of the page to another host:
+        the explorer would test (and click in) a page that is not the app. A host on allowedHosts, or under one, is fine."""
+        self.config(**self.CFG)
+        code, out, mrun = self.start(
+            [done(0), done(0), done(0, out='{"host":"idp.corp.example","hasPassword":false,"status":200}'), done(0)]
+        )
+        self.assertEqual((code, out["status"], out["block_scope"]), (1, "blocked", "session"), out)
+        self.assertIn("idp.corp.example", out["reason"])
+        self.assertIn("allowedHosts", out["reason"])
+        self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
+        for host in ("qa.example.com", "QA.example.com:443", "api.qa.example.com"):
+            code, out, _ = self.start(
+                [
+                    done(0),
+                    done(0),
+                    done(0, out=json.dumps({"host": host, "hasPassword": False, "status": 200})),
+                    done(0, out="1.43.0\n"),
+                ]
+            )
+            self.assertEqual((code, out["status"]), (0, "ok"), host)
 
     def test_an_error_status_is_a_page_blocker_that_leaves_the_browser_open(self):  # the explorer's step 9 closes it
         self.config(**self.CFG)

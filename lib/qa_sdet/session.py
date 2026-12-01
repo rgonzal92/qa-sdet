@@ -217,10 +217,11 @@ def page_signed_in(cfg, parsed):
     return not (is_sso or parsed.get("hasPassword")), status
 
 
-def _sign_in_state(cfg, env):
-    """(signed_in, problem, status) of the page the `qa` session shows: problem is a 'browser tool failed: …' line when
-    the check itself failed; signed_in is False on ssoHost or a page with a password field; status is the HTTP status of
-    the page's own document (0 when the browser doesn't expose it)."""
+def _sign_in_state(cfg, hosts, env):
+    """(signed_in, problem, status, off) of the page the `qa` session shows: problem is a 'browser tool failed: …' line
+    when the check itself failed; signed_in is False on ssoHost or a page with a password field; status is the HTTP
+    status of the page's own document (0 when the browser doesn't expose it); off is the page's host when it is outside
+    allowedHosts (a sign-in page of a host other than ssoHost, a redirect away from the app: not a page to test), else ''."""
     js = f"JSON.stringify({PAGE_STATE_JS})"
     try:
         r = subprocess.run(
@@ -232,17 +233,23 @@ def _sign_in_state(cfg, env):
             timeout=30,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
-        return None, f"browser tool failed: session-check eval failed ({e})", 0
+        return None, f"browser tool failed: session-check eval failed ({e})", 0, ""
     if r.returncode != 0:
         detail = core.short((r.stderr or r.stdout or f"exited {r.returncode}").strip(), 200)
-        return None, f"browser tool failed: session-check eval failed ({detail})", 0
+        return None, f"browser tool failed: session-check eval failed ({detail})", 0, ""
     parsed = unwrap_raw(r.stdout)
     if isinstance(parsed, str):
         parsed = unwrap_raw(parsed)
     if not isinstance(parsed, dict) or "host" not in parsed:
-        return None, f"browser tool failed: unexpected session-check output ({core.short(r.stdout.strip(), 120)})", 0
+        return (
+            None,
+            f"browser tool failed: unexpected session-check output ({core.short(r.stdout.strip(), 120)})",
+            0,
+            "",
+        )
     signed_in, status = page_signed_in(cfg, parsed)
-    return signed_in, None, status
+    host = str(parsed.get("host") or "")
+    return signed_in, None, status, "" if core.url_allowed(f"https://{host}/", hosts) else host or "?"
 
 
 def stored_build():
@@ -340,6 +347,17 @@ def _read_build(cfg, hosts, env):
     return "+".join(p if len(p) <= BUILD_PART else digest(p) for p in parts)
 
 
+def _expired_reason(signed_in, off):
+    """Why a page is no signed-in page of the app: a sign-in page (ssoHost, a password field), or a host that is none of
+    allowedHosts (the sign-in page of another provider, a redirect away): the page is named, its address is not."""
+    if not signed_in:
+        return "session expired, run /qa-sdet:qa-login"
+    return (
+        f"session expired, run /qa-sdet:qa-login: the page is on {core.short(off, 80)}, outside allowedHosts "
+        "(add that host to allowedHosts if it is the app)"
+    )
+
+
 def qa_config(what):
     try:
         cfg = core.config(strict=True)
@@ -364,12 +382,12 @@ def session_check(record=False, read_build=False):
         return 2
     env = pw_env()
     try:
-        signed_in, problem, _ = _sign_in_state(cfg, env)
+        signed_in, problem, _, off = _sign_in_state(cfg, hosts, env)
         if problem:
             print(problem, file=sys.stderr)
             return 2
-        if not signed_in:
-            print("session expired, run /qa-sdet:qa-login", file=sys.stderr)
+        if not signed_in or off:
+            print(_expired_reason(signed_in, off), file=sys.stderr)
             return 1
         build = _read_build(cfg, hosts, env) if read_build else None
         if record:
@@ -441,14 +459,14 @@ def start_at(cfg, hosts, url):
         first = next((x.strip() for x in err.getvalue().splitlines() if x.strip()), f"browser-open exited {rc}")
         return out({"status": "blocked", "block_scope": "browser", "reason": core.short(first, 300)})
     env = pw_env()
-    signed_in, problem, status = _sign_in_state(cfg, env)
-    if problem or not signed_in:
+    signed_in, problem, status, off = _sign_in_state(cfg, hosts, env)
+    if problem or not signed_in or off:
         close_qa(env)
         return out(
             {
                 "status": "blocked",
                 "block_scope": "browser" if problem else "session",
-                "reason": problem or "session expired, run /qa-sdet:qa-login",
+                "reason": problem or _expired_reason(signed_in, off),
             }
         )
     if status >= 400:  # this page only (a 403, 404 or 500): the coordinator goes on with the other pages
