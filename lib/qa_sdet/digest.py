@@ -833,7 +833,7 @@ def export_digest(
     cleared = 0
     if clear and not preview:
         cleared = plugin_log.drop_lines(home, [h for h, _ in selected])  # and the cursor: what is left is new
-    elif not preview:
+    elif not preview and not since:  # a window is a look at part of the log: older events stay unreported
         last_hash, last_ev = selected[-1]
         plugin_log.write_cursor(home, last_hash, str(last_ev.get("ts") or core.now()))
     counts = Counter(str(e.get("type")) for e in events)

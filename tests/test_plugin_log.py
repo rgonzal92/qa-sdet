@@ -795,6 +795,22 @@ class PluginLogAnonymizerAndExport(Base):
         since_res = digest.export_digest(self.proj, since=t3, preview=True)
         self.assertEqual(since_res["events"], 1)
 
+    def test_an_export_since_a_time_leaves_the_cursor_alone_so_older_events_are_still_to_report(self):
+        """A window is a look at part of the log, not a report of all of it: `export --since X` writes its digest but
+        moves no cursor (as --preview), so the events before X still come out of the next plain export."""
+        pl = self._mod()
+        home = core.project_home(self.proj, create=True)
+        t1, t2, t3 = "2026-11-25T10:00:00Z", "2026-11-25T10:05:00Z", "2026-11-25T10:10:00Z"
+        for n, ts in enumerate((t1, t2, t3)):
+            pl.append_event(home, "user_note", {"kind": "idea", "text": f"note number {n}"}, ts=ts)
+        window = digest.export_digest(self.proj, since=t3, day="2026-11-25")
+        self.assertEqual(window["events"], 1)
+        self.assertTrue(window["path"].is_file())  # the digest is written, unlike --preview
+        self.assertFalse((home / pl.CURSOR_NAME).exists())
+        plain = digest.export_digest(self.proj, day="2026-11-25")
+        self.assertEqual(plain["events"], 3)  # the two older events were never reported
+        self.assertTrue((home / pl.CURSOR_NAME).is_file())  # a plain export moves it, as before
+
     def test_build_detection_counts_only_runs_that_read_a_build(self):  # a code map reads source, never a build
         pl = self._mod()
         home = core.project_home(self.proj, create=True)  # the plugin log's folder

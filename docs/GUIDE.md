@@ -534,7 +534,7 @@ These are the building blocks the skills and explorer agents use during a run.
 **`qa-mem plugin-log ...`** — The same as `/qa-sdet:qa-feedback`:
 - `note [--kind bug|nuisance|idea] [--severity low|med|high] <text>` — log a note
 - `show [--limit N] [--type TYPE]` — recent events
-- `export [--all] [--since <ISO|Nd>] [--preview] [--stdout] [--clear]` — anonymized digest; `--clear` then drops the events it reported from the log
+- `export [--all] [--since <ISO|Nd>] [--preview] [--stdout] [--clear]` — anonymized digest; `--since` leaves the export cursor alone (older events still come out in the next plain export); `--clear` then drops the events it reported from the log
 - `clear` — empty the log
 ```
 qa-mem plugin-log show --limit 20
