@@ -31,10 +31,10 @@ Memory DB
 Browser
 - `session`: `browser-open`, `session-check`, `page-start` (and its warm start in the open browser), the build read, how every playwright-cli command starts (`pw_run`: the client directly, else playwright-cli)
 - `doctor`: `doctor`, `browsers`, `setup-permissions`
-- `evidence`: `evidence`, `annotate`
+- `evidence`: `evidence`, the red box and label drawn on an image
 
 Run folder
-- `ops`: `keys`, `rundir`, `marker`, `dispatch`, `teardown`, `prune`, the call trace
+- `ops`: `rundir`, `marker`, `dispatch`, `teardown`, `prune`, the call trace
 - `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows)
 - `crawl`: `crawl`, `discover`, `locators`, `locators-check`
 - `results`: plan and run files merged into cases, bugs, questions and the verdict
@@ -46,7 +46,7 @@ Run folder
 - `report_jira`: the Jira comment
 - `report`: `report` (REPORT.md assembled section by section, the run index)
 - `runstate`: `plan-find`, `next-action`, `explore-next`
-- `inbox`: `inbox`, `inbox-sync`, `prep`, `dup-check --all`, `trace`
+- `inbox`: `inbox`, `inbox-sync`, `prep`, `dup-check --all`
 
 Entry points
 - `usage`: the command table (`COMMANDS`), option parsing, usage errors

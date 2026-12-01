@@ -12,13 +12,6 @@ from pathlib import Path
 from . import core, usage
 
 
-def cmd_keys(args: list[str]) -> int | None:
-    from . import ops
-
-    print(json.dumps(ops.expand_keys(args, core.config().get("jiraKeyPrefix"))))
-    return 0
-
-
 def cmd_rundir(args: list[str]) -> int | None:
     from . import ops
 
@@ -160,21 +153,6 @@ def cmd_teardown(args: list[str]) -> int | None:
         raise core.BadInput(f"usage: qa-mem teardown {usage.COMMANDS['teardown']}")
     project, run, slug = o["_"]
     return ops.teardown(project, run, slug, index=not o.get("--no-index"))
-
-
-def cmd_annotate(args: list[str]) -> int | None:
-    from . import evidence
-
-    o = usage.opts(args, valued=("--label",), multi=("--box",))
-    if len(o["_"]) != 1 or not o.get("--label"):
-        raise core.BadInput("usage: qa-mem annotate <png> [--box x,y,w,h ...] --label <text>")
-    boxes = [evidence.parse_box(b) for b in o.get("--box") or []]  # none: the label's strip alone
-    png = evidence.evidence_png(o["_"][0])
-    if not evidence.annotate(png, boxes, o["--label"]):
-        print(evidence.NO_PILLOW)
-    else:
-        print(f"annotated {png}")
-    return 0
 
 
 def cmd_console_card(args: list[str]) -> int | None:
@@ -329,19 +307,6 @@ def cmd_explore_next(args: list[str]) -> int | None:
     return 0
 
 
-def cmd_trace(args: list[str]) -> int | None:
-    from . import ops
-
-    o = usage.opts(args, valued=("--keys", "--fix-version"))
-    if len(o["_"]) != 1:
-        raise core.BadInput("usage: qa-mem trace <project> [--keys K1,K2] [--fix-version VER]")
-    from . import inbox
-
-    keys = ops.expand_keys([o["--keys"]], core.config().get("jiraKeyPrefix")) if o.get("--keys") else None
-    print(inbox.trace(o["_"][0], keys, o.get("--fix-version")))
-    return 0
-
-
 def cmd_dup_check(args: list[str]) -> int | None:
     from . import inbox
 
@@ -462,7 +427,6 @@ def cmd_plugin_log(args: list[str]) -> int | None:
 
 
 HANDLERS = {  # the commands that need no memory DB
-    "keys": cmd_keys,
     "rundir": cmd_rundir,
     "marker": cmd_marker,
     "browser-open": cmd_browser_open,
@@ -474,7 +438,6 @@ HANDLERS = {  # the commands that need no memory DB
     "evidence": cmd_evidence,
     "prune": cmd_prune,
     "teardown": cmd_teardown,
-    "annotate": cmd_annotate,
     "console-card": cmd_console_card,
     "report": cmd_report,
     "signals-triage": cmd_signals_triage,
@@ -485,7 +448,6 @@ HANDLERS = {  # the commands that need no memory DB
     "run-cases": cmd_run_cases,
     "next-action": cmd_next_action,
     "explore-next": cmd_explore_next,
-    "trace": cmd_trace,
     "dup-check": cmd_dup_check,
     "audit-bugs": cmd_audit_bugs,
     "plan-find": cmd_plan_find,

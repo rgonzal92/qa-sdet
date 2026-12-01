@@ -194,7 +194,7 @@ class QaScope(unittest.TestCase):
             ("playwright-cli -s=qa goto https://google.com", "deny"),
             ("pla''ywright-cli -s=qa cookie-list", "deny"),  # named as bash reads it
             ("qa-mem forget findings", "ask"),
-            ("qa-mem keys", "allow"),
+            ("qa-mem where", "allow"),
             (f"rm -rf {D}", "deny"),
             ("rm -rf ~/.local/share/qa-sdet", "deny"),
             ("rm -rf ~/.local/share", "deny"),  # a folder that holds the data folder

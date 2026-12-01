@@ -361,59 +361,6 @@ def _case_in_chain(run_dir, cid, hops=10):
     return None
 
 
-def trace(project, keys=None, fix_version=None):
-    """Each ticket's latest run across qa-out (newest folder that ran it): verdict, date, builds, AC coverage, bugs,
-    and what it retested: a release or sprint sign-off view. Read-only."""
-    qa_out = ops.project_dir(project) / "qa-out"
-    want = {k.strip().upper() for k in keys or []}
-    rows, versions = {}, {}  # each ticket's newest run's row; the fix versions any of its runs gave it
-    for p in runstate.plan_folders(qa_out) if qa_out.is_dir() else []:
-        d = results.load_run(p)
-        plan, runs = d["plan"], d["runs"]
-        if not (runs or d["unread"]) or str(plan.get("kind")) == "plan":  # a run file that can't be read ran it too
-            continue
-        builds = ", ".join(sorted({core.norm_build(r.get("build")) for _, r in runs}))
-        if (lost := unread_plan_key(p, d)) and (not want or lost in want) and lost not in rows:
-            why = next((w for w in d["warnings"] if w.startswith("plan.json")), "plan.json names no ticket")
-            rows[lost] = md.row(lost, results.VERDICT_ICON["BLOCKED"], "?", builds, "?", p.name, "", why)
-            versions.setdefault(lost, set())
-        cases, bugs = results.merged_cases(plan, runs), results.run_bugs(runs)
-        vmap = results.verdicts(plan, runs, cases, bugs, d["unread"])
-        prior = results.prior_passed(plan, [t["key"] for t in results.plan_tickets(plan)], cases)
-        for t in results.plan_tickets(plan):
-            k = t["key"].strip().upper()  # case and spaces ignored, as plan-find and the inbox read it
-            if want and k not in want:
-                continue
-            versions.setdefault(k, set()).add(" ".join(str(t.get("fix_version") or "").split()))  # as the Jira comment
-            if k in rows:
-                continue
-            acs = [results.ac_key(results.ac_id(a)) for a in results.entries(t, "acs") if results.ac_id(a)]
-            covered = {
-                a for c in cases + prior if c.get("ticket") == t["key"] for a in results.case_acs(c)
-            }  # as verdict() counts
-            v, why = vmap[t["key"]]
-            rows[k] = md.row(
-                t["key"],
-                results.VERDICT_ICON[v],
-                f"{sum(a in covered for a in acs)}/{len(acs)} AC",
-                builds,
-                len(results.ticket_bugs(t["key"], cases, bugs, list(vmap))),
-                p.name,
-                str(plan.get("retest_of") or ""),
-                why,
-            )
-    shown = [r for k, r in rows.items() if not fix_version or fix_version in versions[k]]
-    if not shown:
-        return "no ticket runs match"
-    return "\n".join(
-        [
-            md.row("Ticket", "Verdict", "ACs covered", "Build", "Bugs", "Latest run", "Retest of", "Why"),
-            "|---|---|---|---|---|---|---|---|",
-        ]
-        + shown
-    )
-
-
 # an acli error that says it is not signed in, not that the ticket is wrong
 ACLI_AUTH_RE = re.compile(r"not (logged|signed) in|log ?in|sign ?in|auth|unauthori[sz]ed|\b401\b|credential", re.I)
 # what a ticket run needs from the config (references/run-setup.md, Config)

@@ -16,7 +16,7 @@ from qa_sdet import evidence, ops
 
 
 class Keys(Base):
-    """`qa-mem keys`: ticket numbers and keys become full Jira keys."""
+    """ops.expand_keys: ticket numbers and keys become full Jira keys (rundir --keys, prep, plan-find)."""
 
     def test_expansion_validation_and_order(self):
         self.assertEqual(
@@ -30,17 +30,6 @@ class Keys(Base):
         with self.assertRaisesRegex(core.BadInput, "jiraKeyPrefix"):
             ops.expand_keys(["1234"], None)
         self.assertEqual(ops.expand_keys(["OPS-7"], None), ["OPS-7"])  # full keys need no prefix
-
-    def test_cli(self):
-        self.config(jiraKeyPrefix="PROJ")
-        code, out, _ = cli("keys", "1234", "proj-1250")
-        self.assertEqual((code, json.loads(out)), (0, ["PROJ-1234", "PROJ-1250"]))
-        code, out, err = cli("keys", "12;rm")
-        self.assertEqual((code, out), (2, ""))
-        self.assertIn("12;rm", err)
-        self.assertEqual(cli("keys")[0], 2)
-        self.config()
-        self.assertIn("set jiraKeyPrefix", cli("keys", "5")[2])
 
     def test_only_ascii_digits(self):  # OPS-١٢٣ was accepted and would go to Jira as is
         for bad in ("OPS-\u0661\u0662", "\u0661\u0662"):

@@ -19,7 +19,6 @@ if TYPE_CHECKING:  # NOSONAR
     from typing import Any
 
 RED, WHITE = (224, 0, 0), (255, 255, 255)
-NO_PILLOW = "annotate: Pillow not installed (python3 -m pip install --user pillow); image left as is"
 
 
 def evidence_png(path, must_exist=True):
@@ -167,16 +166,6 @@ def evidence(path, label, selector=None, ref=None):
     annotate(png, [], label)  # Pillow there: the label's strip above the browser's box
     print(json.dumps({"path": str(png), "annotated": True, "method": "highlight"}))
     return 0
-
-
-def parse_box(text):
-    try:
-        x, y, w, h = (round(float(v)) for v in text.split(","))
-    except (ValueError, OverflowError):  # OverflowError: inf / 1e400
-        raise core.BadInput(f"annotate: --box must be x,y,w,h (got {text!r})") from None
-    if w <= 0 or h <= 0:
-        raise core.BadInput(f"annotate: --box width and height must be > 0 ({text!r})")
-    return x, y, w, h
 
 
 def _font(ImageFont, size):

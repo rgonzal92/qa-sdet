@@ -1,4 +1,4 @@
-"""Bug evidence images (qa_sdet.evidence): `qa-mem evidence`, and the red boxes and label `qa-mem annotate` draws."""
+"""Bug evidence images (qa_sdet.evidence): `qa-mem evidence`, and the red boxes and label `evidence.annotate` draws."""
 
 import builtins
 import importlib.util
@@ -13,7 +13,7 @@ from unittest import mock
 
 from support import Base, cli, done
 
-from qa_sdet import evidence
+from qa_sdet import core, evidence
 
 
 def white_png(w, h):
@@ -42,7 +42,8 @@ def no_pillow(name, *a, real=builtins.__import__, **k):
 
 
 class Annotate(Base):
-    """`qa-mem annotate` draws on evidence/*.png only, in place, and says so when Pillow is missing."""
+    """`evidence.annotate` draws in place (on the evidence/*.png `evidence_png` lets through) and does nothing when
+    Pillow is missing."""
 
     def png(self, w=200, h=120):
         p = self.rundir("r") / "evidence" / "BUG-1.png"
@@ -54,8 +55,7 @@ class Annotate(Base):
         from PIL import Image
 
         p = self.png()
-        code, out, _ = cli("annotate", str(p), "--label", "POST /api/zones 500 shown as Saved")
-        self.assertEqual(code, 0)
+        self.assertTrue(evidence.annotate(p, [], "POST /api/zones 500 shown as Saved"))
         img = Image.open(p).convert("RGB")
         self.assertEqual(img.getpixel((2, 2)), evidence.RED)  # the quiet top-left corner of a blank page
         self.assertIn(evidence.WHITE, [img.getpixel((x, y)) for x in range(0, 120) for y in range(0, 30)])
@@ -65,10 +65,7 @@ class Annotate(Base):
         from PIL import Image
 
         p = self.png()
-        code, out, _ = cli(
-            "annotate", str(p), "--box", "60,60,50,30", "--box", "5.4,5,10,10", "--label", "Speed accepts 999"
-        )
-        self.assertEqual(code, 0)
+        self.assertTrue(evidence.annotate(p, [(60, 60, 50, 30), (5, 5, 10, 10)], "Speed accepts 999"))
         img = Image.open(p).convert("RGB")
         sh = img.height - 120  # the label's strip on top: the page and its boxes moved down by it
         self.assertEqual(img.getpixel((57, sh + 75)), evidence.RED)  # outline just outside the first box's left edge
@@ -239,9 +236,10 @@ class Annotate(Base):
         tag_rows = [y for y in range(844) if sum(img.getpixel((x, y)) == evidence.RED for x in range(20, 200)) > 90]
         self.assertGreater(len(tag_rows), 40)  # two lines tall, not one line clipped at the right edge
         before = p.read_bytes()
-        code, _, err = cli("annotate", str(p), "--box", "800,1700,100,40", "--label", "x")  # a 2x box on a 1x image
-        self.assertEqual((code, p.read_bytes()), (2, before))
-        self.assertIn(f"outside the 390x{img.height} image", err)  # the image as it is now, strip included
+        with self.assertRaises(core.BadInput) as e:
+            evidence.annotate(p, [(800, 1700, 100, 40)], "x")  # a 2x box on a 1x image
+        self.assertEqual(p.read_bytes(), before)
+        self.assertIn(f"outside the 390x{img.height} image", str(e.exception))  # the image as it is now, strip included
 
     def test_no_pillow(self):
         p = self.png()
@@ -254,8 +252,7 @@ class Annotate(Base):
             return real(name, *a, **k)
 
         with mock.patch.object(builtins, "__import__", fake):
-            code, out, _ = cli("annotate", str(p), "--box", "1,1,5,5", "--label", "x")
-        self.assertEqual((code, out.strip()), (0, evidence.NO_PILLOW))
+            self.assertFalse(evidence.annotate(p, [(1, 1, 5, 5)], "x"))
         self.assertEqual(p.read_bytes(), before)
 
     def test_refuses_paths_outside_evidence(self):
@@ -272,12 +269,8 @@ class Annotate(Base):
             p.parent / "link.png",
             p.parent / "missing.png",
         ):
-            self.assertEqual(cli("annotate", str(target), "--box", "1,1,5,5", "--label", "x")[0], 2, target)
-        for argv in (("--box", "1,1,5"), ("--box", "1,1,0,5")):  # a label alone is a caption (its own test)
-            self.assertEqual(
-                cli("annotate", str(p), *argv, *(() if "--label" in argv else ("--label", "x")))[0], 2, argv
-            )
-        self.assertEqual(cli("annotate", str(p), "--box", "1,1,5,5")[0], 2)  # no label
+            with self.assertRaises(core.BadInput, msg=target):
+                evidence.evidence_png(target)
 
     def test_refuses_another_projects_evidence(self):  # a link to another project's evidence png was drawn on
         p = self.png()
@@ -288,9 +281,9 @@ class Annotate(Base):
         (self.proj / "qa-out" / "r2").symlink_to(other.parent)  # a whole run folder linked to the other project
         before = (other / "a.png").read_bytes()
         for target in (p.parent / "a.png", self.proj / "qa-out" / "r2" / "evidence" / "a.png"):
-            code, _, err = cli("annotate", str(target), "--box", "1,1,5,5", "--label", "x")
-            self.assertEqual(code, 2, target)
-            self.assertIn("of this project", err)
+            with self.assertRaises(core.BadInput, msg=target) as e:
+                evidence.evidence_png(target)
+            self.assertIn("of this project", str(e.exception))
         self.assertEqual((other / "a.png").read_bytes(), before)
         self.assertEqual(evidence.evidence_png(other / "a.png"), (other / "a.png").resolve())  # its own project: fine
         (p.parent / "same.png").symlink_to(p)  # a link within the same project stays allowed
@@ -315,25 +308,25 @@ class Annotate(Base):
             ev / "*.png",
             "-x.png",
         ):
-            self.assertEqual(cli("annotate", str(target), "--box", "1,1,5,5", "--label", "x")[0], 2, target)
+            with self.assertRaises(core.BadInput, msg=target):
+                evidence.evidence_png(target)
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
-    def test_bad_input_is_exit_2_and_image_kept(self):  # inf box, non-PNG, truncated, huge -> tracebacks
+    def test_an_unreadable_image_is_bad_input_and_kept(self):  # non-PNG, truncated, huge -> tracebacks
         from PIL import Image
 
         p = self.png()
-        for box in ("inf,1,5,5", "1e400,1,5,5", "nan,1,5,5"):
-            self.assertEqual(cli("annotate", str(p), "--box", box, "--label", "x")[0], 2, box)
         fake, cut = p.parent / "fake.png", p.parent / "cut.png"
         fake.write_text("<html>not a png</html>")
         cut.write_bytes(p.read_bytes()[:60])
         for f in (fake, cut):
             before = f.read_bytes()
-            code, _, err = cli("annotate", str(f), "--box", "1,1,5,5", "--label", "x")
-            self.assertEqual((code, f.read_bytes()), (2, before), f)
-            self.assertIn("can't read", err)
-        with mock.patch.object(Image, "MAX_IMAGE_PIXELS", 100):  # decompression-bomb guard
-            self.assertEqual(cli("annotate", str(p), "--box", "1,1,5,5", "--label", "x")[0], 2)
+            with self.assertRaises(core.BadInput, msg=f) as e:
+                evidence.annotate(f, [(1, 1, 5, 5)], "x")
+            self.assertEqual(f.read_bytes(), before, f)
+            self.assertIn("can't read", str(e.exception))
+        with mock.patch.object(Image, "MAX_IMAGE_PIXELS", 100), self.assertRaises(core.BadInput):  # decompression bomb
+            evidence.annotate(p, [(1, 1, 5, 5)], "x")
         self.assertEqual(sorted(x.name for x in p.parent.iterdir()), ["BUG-1.png", "cut.png", "fake.png"])
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
@@ -343,7 +336,7 @@ class Annotate(Base):
         victim.write_text("keep")
         (p.parent / ".BUG-1.png.tmp").symlink_to(victim)
         os.chmod(p, 0o644)
-        self.assertEqual(cli("annotate", str(p), "--box", "1,1,5,5", "--label", "x")[0], 0)
+        self.assertTrue(evidence.annotate(p, [(1, 1, 5, 5)], "x"))
         self.assertEqual(victim.read_text(), "keep")
         self.assertFalse(p.is_symlink())
         self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o644)  # mode kept

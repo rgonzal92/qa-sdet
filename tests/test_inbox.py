@@ -345,14 +345,11 @@ class Inbox(Base):
         for f in (older, older / ".data/plan.json", older / ".data/run-form.json"):
             os.utime(f, (t, t))
         own = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=ran("FAIL"))
-        trace = lambda: next(x for x in inbox.trace(str(self.proj)).splitlines() if x.startswith("| PROJ-1"))
         last_qa = lambda: inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"})
-        self.assertEqual((last_qa(), trace().split(" | ")[1]), ({"PROJ-1": "❌ FAIL"}, "❌ FAIL"))  # control
+        self.assertEqual(last_qa(), {"PROJ-1": "❌ FAIL"})  # control
         for broken in ('{"kind": "ticket", "tickets": [', "[]"):
             (own / ".data/plan.json").write_text(broken)
             self.assertEqual(last_qa(), {"PROJ-1": "⛔ BLOCKED"})
-            row = trace()
-            self.assertEqual((row.split(" | ")[1], row.split(" | ")[5]), ("⛔ BLOCKED", "PROJ-1"), row)
 
 
 def acli(views, comments=None, calls=None, barrier=None):
@@ -1122,69 +1119,6 @@ class Traceability(Rendering):
         self.assertEqual(lr["subset_of"], ["PROJ-1", "PROJ-2"])
         self.assertEqual([c["id"] for c in lr["retest_cases"]], ["TC-3"])
         self.assertEqual([c["id"] for c in lr["passed_cases"]], ["TC-4"])  # TC ids kept
-
-    def test_trace_rolls_up_each_tickets_latest_verdict(self):
-        from support import PLAN
-
-        plan = {
-            **PLAN,
-            "tickets": [{**PLAN["tickets"][0], "fix_version": "3.5"}, {**PLAN["tickets"][1], "fix_version": "3.6"}],
-        }
-        runs = [
-            (
-                "form",
-                {
-                    "target": "/form",
-                    "status": "COMPLETED",
-                    "build": "1",
-                    "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "PASS"}],
-                },
-            )
-        ]
-        self.rundir("2026-11-23-PROJ-1+PROJ-2", plan=plan, runs=runs)
-        code, out, _ = cli("trace", str(self.proj))
-        self.assertEqual(code, 0)
-        line = next(x for x in out.splitlines() if x.startswith("| PROJ-1"))
-        self.assertIn("✅ PASS", line)
-        self.assertIn("2/2 AC", line)
-        self.assertIn("2026-11-23-PROJ-1+PROJ-2", line)
-        rows = [
-            x for x in cli("trace", str(self.proj), "--fix-version", "3.6")[1].splitlines() if x.startswith("| PROJ")
-        ]
-        self.assertEqual([x.split(" | ")[0] for x in rows], ["| PROJ-2"])  # only the 3.6 ticket
-
-    def test_trace_counts_the_acs_a_partial_retest_carries_from_prior_passes(self):
-        plan = {
-            **PLAN1,
-            "retest_of": "2026-11-23-PROJ-1",
-            "cases": [PLAN1["cases"][1]],  # only TC-2 (AC-2) retested
-            "prior_passed": [{**PLAN1["cases"][0], "build": "1.42"}],
-        }  # TC-1 (AC-1) passed on the prior build
-        self.rundir(
-            "2026-11-24-PROJ-1",
-            plan=plan,
-            runs=[("form", {**RUN1, "build": "1.43", "cases": [{"id": "TC-2", "status": "PASS"}]})],
-        )
-        line = next(x for x in cli("trace", str(self.proj))[1].splitlines() if x.startswith("| PROJ-1"))
-        self.assertIn("2/2 AC", line)  # the verdict counts AC-1 too ("verified on prior build 1.42")
-
-    def test_trace_reads_a_plan_key_and_fix_version_however_they_are_written(self):
-        """Case and spaces ignored, as REPORT.md, the inbox and plan-find read them: a plan key written `PROJ-1 ` was
-        missed by --keys and listed apart from the ticket's newer run, and a fix version `3.5 ` by --fix-version."""
-        import os
-        import time
-
-        old = {**PLAN1_ANSWERED, "tickets": [{**PLAN1["tickets"][0], "key": "PROJ-1 ", "fix_version": "3.5 "}]}
-        first = self.rundir("2026-11-20-PROJ-1", plan=old, runs=[("form", RUN1)])
-        rows = lambda *a: [x.split(" | ")[:2] for x in cli("trace", str(self.proj), *a)[1].splitlines()[2:]]
-        self.assertEqual(rows("--keys", "PROJ-1"), [["| PROJ-1", "✅ PASS"]])
-        self.assertEqual(rows("--fix-version", "3.5"), [["| PROJ-1", "✅ PASS"]])
-        t = time.time() - 5000
-        for f in (first / ".data/plan.json", first / ".data/run-form.json"):
-            os.utime(f, (t, t))
-        failed = {**RUN1, "cases": [{"id": "TC-1", "status": "FAIL", "actual": "x"}, RUN1["cases"][1]]}
-        self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", failed)])
-        self.assertEqual(rows(), [["| PROJ-1", "❌ FAIL"]])  # its newest run only
 
 
 if __name__ == "__main__":

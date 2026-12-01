@@ -329,10 +329,9 @@ class NewestRun(Rendering):
         self.rundir("2026-11-25-PROJ-1", plan=PLAN1, runs=run("FAIL"))
         report.write_report(old)
         self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]["name"], "2026-11-25-PROJ-1")
-        line = next(x for x in cli("trace", str(self.proj))[1].splitlines() if x.startswith("| PROJ-1"))
-        self.assertIn("❌ FAIL", line)
+        self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "❌ FAIL"})
 
-    def test_trace_shows_the_newest_verdict_when_an_older_run_names_the_fix_version(self):
+    def test_the_newest_run_wins_when_only_an_older_run_names_the_fix_version(self):
         run = lambda st: [
             (
                 "form",
@@ -347,24 +346,16 @@ class NewestRun(Rendering):
         self.age(self.rundir("2026-11-20-PROJ-1", plan=PLAN1, runs=run("PASS")))  # fix_version 3.5
         no_version = {**PLAN1, "tickets": [{k: v for k, v in PLAN1["tickets"][0].items() if k != "fix_version"}]}
         self.rundir("2026-11-25-PROJ-1", plan=no_version, runs=run("FAIL"))
-        line = next(
-            x for x in cli("trace", str(self.proj), "--fix-version", "3.5")[1].splitlines() if x.startswith("| PROJ-1")
-        )
-        self.assertIn("❌ FAIL", line)
-        self.assertIn("2026-11-25-PROJ-1", line)
+        self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]["name"], "2026-11-25-PROJ-1")
+        self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "❌ FAIL"})
 
-    def test_trace_blocks_a_ticket_whose_newest_run_file_cannot_be_read(self):  # it showed the older folder's PASS
+    def test_a_ticket_whose_newest_run_file_cannot_be_read_is_blocked(self):  # it showed the older folder's PASS
         passed = {"target": "/form", "build": "1.42", "status": "COMPLETED", "cases": RUN1["cases"]}
         self.age(self.rundir("2026-11-20-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", passed)]))
         d = self.rundir("PROJ-1", plan=PLAN1_ANSWERED)
-        row = lambda: next(x for x in cli("trace", str(self.proj))[1].splitlines() if x.startswith("| PROJ-1"))
         for cut in ('{"target": "/form", "cases": [{"id": "TC-2", "status": "FA', "", "null"):
             (d / ".data/run-form.json").write_text(cut)  # the explorer was interrupted while it wrote
-            cells = [x.strip() for x in row().strip("|").split("|")]
-            self.assertEqual((cells[1], cells[5]), ("⛔ BLOCKED", "PROJ-1"), cut)  # its latest run, as the inbox says
-            self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"})["PROJ-1"], "⛔ BLOCKED")
-        (d / ".data/run-form.json").unlink()  # planned, not run: the older run is still its latest
-        self.assertIn("2026-11-20-PROJ-1", row())
+            self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"})["PROJ-1"], "⛔ BLOCKED", cut)
 
 
 class TicketFolder(Rendering):
@@ -483,9 +474,10 @@ class TicketFolder(Rendering):
     def test_the_newest_ticket_folder_is_the_tickets_latest_qa(self):
         self.age(self.rundir(plan=PLAN, runs=[("form", RUN_FORM)]))
         self.rundir("PROJ-1", plan=PLAN1, runs=[("form", self.ran(("TC-1", "PASS"), ("TC-2", "PASS")))])
-        line = next(x for x in cli("trace", str(self.proj))[1].splitlines() if x.startswith("| PROJ-1"))
-        cells = [x.strip() for x in line.strip("|").split("|")]
-        self.assertEqual((cells[1], cells[5]), ("⚠️ PASS WITH NOTES", "PROJ-1"))  # Latest run: the ticket's folder
+        self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]["name"], "PROJ-1")
+        self.assertEqual(
+            inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "⚠️ PASS WITH NOTES"}
+        )  # the ticket's folder
 
     def test_index_and_header_date_a_ticket_folder_by_its_newest_run_file(self):
         d = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN1)])

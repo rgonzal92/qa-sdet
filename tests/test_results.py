@@ -1032,8 +1032,6 @@ class CarryPrior(Rendering):
             self.assertIn("\nAC-2 (blocked) Rejects 131\n- TC-2 Reject 131: blocked. no zone to edit\n", draft)
             self.assertEqual(report.run_summary(d)[2], "PROJ-1 ⛔ BLOCKED")
             self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "⛔ BLOCKED"})
-            row = next(x for x in inbox.trace(str(self.proj)).splitlines() if x.startswith("| PROJ-1"))
-            self.assertEqual((row.split(" | ")[1], row.split(" | ")[-1]), ("⛔ BLOCKED", "TC-2 blocked |"), kept)
 
 
 class ReSightedDraft(Rendering):

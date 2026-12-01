@@ -386,7 +386,7 @@ class QaMemAsks(Case):
             "ask", ["qa-mem forget findings", "qa-mem codemap-forget frontend", "qa-mem setup-permissions --apply"]
         )
         self.assertEqual(run("qa-mem forget findings && playwright-cli -s=qa snapshot"), "ask")
-        self.each("allow", ["qa-mem setup-permissions", "qa-mem keys", "qa-mem card /form"])
+        self.each("allow", ["qa-mem setup-permissions", "qa-mem where", "qa-mem card /form"])
 
 
 class Explorer(Case):
@@ -601,10 +601,10 @@ class Approval(Case):
 
     def test_the_main_session(self):
         self.each(
-            "allow", ["qa-mem keys && playwright-cli -s=qa snapshot", "acli jira workitem view X-1 | qa-mem bug-sync"]
+            "allow", ["qa-mem where && playwright-cli -s=qa snapshot", "acli jira workitem view X-1 | qa-mem bug-sync"]
         )
-        self.each("allow", ["playwright-cli -s=qa snapshot | grep x", f"cd {RUN} && qa-mem keys"])  # filters: any role
-        self.each(None, ["git status", "cd /tmp && qa-mem keys"])
+        self.each("allow", ["playwright-cli -s=qa snapshot | grep x", f"cd {RUN} && qa-mem where"])  # filters: any role
+        self.each(None, ["git status", "cd /tmp && qa-mem where"])
 
     def test_write_approvals(self):
         self.assertIsNone(file_tool("Write", OUT / "bugs/BUG-2.md", "", content="x"))  # the main session's
