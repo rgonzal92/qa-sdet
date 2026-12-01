@@ -570,6 +570,14 @@ def check_qamem(args, ctx, cwds=(), start=None):
         return f"qa-mem {args[0]} is the user's call (a manual memory write); record what you saw in `notes` (qa-mem record)"
     if ctx.explorer and args[:1] and args[0] in MARKER_WRITES:
         return MARKER_REASON
+    # found in audit: --settings names the file --apply rewrites (the run marker, a run file, the config among them)
+    if (
+        ctx.explorer
+        and args[:1] == ["setup-permissions"]
+        and "--apply" in args
+        and any(a.split("=", 1)[0] == "--settings" for a in args[1:])
+    ):
+        return "qa-mem setup-permissions --settings writes the file it names; setting up permissions is the user's"
     if ctx.explorer and args[:1] and args[0] in CRAWLS:
         return (
             f"qa-mem {args[0]} drives a whole browser pass the guard can't see; it is the coordinator's. Test your "

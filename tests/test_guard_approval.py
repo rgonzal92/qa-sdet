@@ -568,6 +568,18 @@ class R8ApproveAndLog(Case):
         self.assertEqual(decision("playwright-cli -s=qa goto https://evil.com | tail -3"), "deny")
         self.assertIsNone(decision("git status"))  # not ours: Claude Code decides
 
+    def test_only_the_plugins_qa_mem_is_approved_by_path(self):
+        """The guide's Safety 8 approves the plugin's qa-mem. Found in audit: any file named qa-mem run by its path
+        (`./qa-mem`, `/tmp/x/qa-mem`) was approved as it, a script the guard never read; bare qa-mem (the plugin's bin/
+        on PATH) and a path to the plugin's own stay approved."""
+        other = TMP / "elsewhere-bin"
+        other.mkdir(exist_ok=True)
+        (other / "qa-mem").write_text("#!/bin/sh\n")
+        for cmd in (f"{other}/qa-mem card /x", f"cd {other} && ./qa-mem card /x", f"{other}/qa-mem card /x | head -1"):
+            self.assertNotEqual(decision(cmd), "allow", cmd)
+        for cmd in ("qa-mem card /x", f"{Q} card /x", f"python3 {Q} card /x"):
+            self.assertEqual(decision(cmd), "allow", cmd)
+
     def test_an_upload_of_the_plugins_own_fixtures_is_approved(self):
         """The guide's Safety 3 and the tips file's Uploads give the explorer the three files in references/upload-fixtures/:
         reading one writes nothing, so it is approved as any playwright-cli call (the guide's Safety 8)."""

@@ -846,7 +846,21 @@ def _approvable_in(cmd: Command, cwd, bases, explorer):
             and bool(re.fullmatch(r"\d+(?:\.\d+)?", cmd.rest[0]))
             and float(cmd.rest[0]) <= 30
         )
-        or (q is not None and not guard_tools.qamem_asks(q))
+        or (
+            q is not None
+            and not guard_tools.qamem_asks(q)
+            # the plugin's qa-mem: bare (its bin/ on PATH) or by a path to it, never another file of that name
+            and (
+                cmd.name != "qa-mem"
+                or (
+                    cmd.i is not None
+                    and (
+                        "/" not in cmd.words[cmd.i]
+                        or guard_paths.real(cmd.words[cmd.i], cwd) == guard_paths.PLUGIN_QA_MEM
+                    )
+                )
+            )
+        )
         or (  # never with a file redirect: `echo … > run-x.json` would be a write the guard hasn't read
             explorer
             and all(guard_shell.unmark(o) in ("/dev/null", "/dev/stdout", "/dev/stderr") for o in cmd.outs)
@@ -923,7 +937,8 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
     if words[:1] in (["case"], ["for"], ["select"]) and not (outs or ins or feeds):
         ctx.block(words[0])
         return None  # a list of words (a $(...) in it was checked as its own command)
-    q = guard_shell.qamem_args(name, rest, local)
+    # found in audit: a link of another name to the plugin's qa-mem ran exempt as the plugin's, read as no qa-mem
+    q = guard_shell.qamem_args(name, rest, local, word=words[i] if i is not None else None)
     run = (
         guard_shell.how_run(name, rest)
         if name in guard_shell.SHELLS or (INTERP_RE.fullmatch(name) and q is None)

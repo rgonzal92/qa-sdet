@@ -426,6 +426,43 @@ class R4Explorer(Case):
             self.assertIsNone(bash(cmd, RUN), cmd)  # the skill's main session runs setup and teardown
         self.assertIsNone(bash(f"cat {MK}", RUN, explorer=True))  # reading it is fine
 
+    def test_the_plugins_qa_mem_by_another_name_is_qa_mem(self):
+        """Found in audit: a link of another name to the plugin's bin/qa-mem (one the explorer may make outside qa-out,
+        `ln -s <plugin>/bin/qa-mem /tmp/qm`) ran as the plugin's own program but was read as no qa-mem at all: its
+        `marker start --api-writes`, `dispatch` and `forget findings` went to Claude Code's check instead of the deny,
+        and the main session's `forget findings` was not asked."""
+        from guard_support import decision
+
+        link = TMP / "qm-link"
+        if not link.is_symlink():
+            os.symlink(Q, link)
+        for cmd in (
+            f"{link} marker start '{RUN}' --api-writes",
+            f"{link} dispatch '{RUN}/qa-out/r' --route /x --api-writes",
+            f"{link} forget findings",
+            f"{link} case '{RUN}/qa-out/other' --slug x TC-1 PASS --note x",
+        ):
+            self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
+        self.assertEqual(decision(f"{link} forget findings", PROJ), "ask")
+        self.assertIsNone(bash(f"{link} card /x", RUN, explorer=True))  # a read stays a read
+
+    def test_setup_permissions_writes_no_file_the_explorer_names(self):
+        """Found in audit: `qa-mem setup-permissions --apply --settings <file>` rewrites the file it names (and leaves a
+        backup beside it): the explorer's run marker, its run file or the qa-sdet config were only asked about, where the
+        guide's Safety 4 refuses the explorer those writes by any command. The user's own session is still asked."""
+        from guard_support import decision
+
+        for f in (MK, f"{RUN}/qa-out/r/.data/run-form.json", CFG, f"{RUN}/.playwright/cli.config.json"):
+            for cmd in (
+                f"qa-mem setup-permissions --apply --settings '{f}'",
+                f"qa-mem setup-permissions --settings={f} --apply",
+            ):
+                self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
+                self.assertEqual(decision(cmd, RUN), "ask", cmd)
+        self.assertIsNone(bash("qa-mem setup-permissions", RUN, explorer=True))  # it only prints the rules
+        # without --settings it is the guide's Safety 8: asked
+        self.assertEqual(decision("qa-mem setup-permissions --apply", RUN, agent_type=EX), "ask")
+
     def test_an_http_client_short_option_reads_as_that_client_reads_it(self):  # found in audit: as --help lists them
         q = "https://qa.traffic.example/api/x"
         for cmd in (

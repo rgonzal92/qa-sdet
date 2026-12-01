@@ -496,9 +496,14 @@ def command_word(words):
     return (i if i < len(words) else None), wrappers, lookup, env_dir
 
 
-def qamem_args(name, rest, cwds=None, allow_var=True):
-    """The arguments after qa-mem when this command runs it (bare qa-mem, or python3 [-I…] <plugin>/bin/qa-mem), else None."""
-    if name == "qa-mem":
+def qamem_args(name, rest, cwds=None, allow_var=True, word=None):
+    """The arguments after qa-mem when this command runs it (bare qa-mem, or python3 [-I…] <plugin>/bin/qa-mem), else None.
+    word: the program as written, when a path to the plugin's bin/qa-mem by another name (a link) counts too."""
+    if name == "qa-mem" or (
+        word
+        and "/" in word
+        and any(guard_paths.real(word, c) == guard_paths.PLUGIN_QA_MEM for c in (cwds or (os.getcwd(),)))
+    ):
         return rest
     if not re.fullmatch(r"python[\d.]*", name):
         return None
