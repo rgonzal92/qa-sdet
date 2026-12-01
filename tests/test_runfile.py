@@ -236,6 +236,16 @@ class Record(RunFileBase):
     def record(self, fragment):
         return self.qa("record", fragment if isinstance(fragment, str) else json.dumps(fragment))
 
+    def test_notes_sent_again_are_not_added_twice_whatever_their_lines(self):
+        """`notes` gets the text as a new line unless it is there already: a resend (a retry after a lost answer) of
+        several lines was added a second time, and every `Read-only:` line with it."""
+        for text in ("Explored the speed field.", "Explored the speed field.\nRead-only: POST /api/search"):
+            with self.subTest(text=text):
+                self.record({"notes": text})
+                self.record({"notes": text})
+                self.assertEqual(self.doc()["notes"].count("Explored the speed field."), 1)
+                self.f.unlink()
+
     def test_it_merges_each_field_by_its_rule(self):
         bug = {"route": "/form", "title": "Speed accepts 131", "symptom": "131 saved", "severity": "HIGH",
                "classification": "SUSPECTED", "draft_path": str(self.d / "bugs/BUG-1.md")}  # fmt: skip

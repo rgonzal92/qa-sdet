@@ -273,7 +273,7 @@ def merged(doc: JsonObj, frag: JsonObj, route: str) -> JsonObj:
             out[k] = v
         elif k == "notes":
             old, add = str(out.get("notes") or ""), v.strip()
-            out[k] = old if not add or add in old.splitlines() else f"{old}\n{add}".strip()
+            out[k] = old if not add or f"\n{add}\n" in f"\n{old}\n" else f"{old}\n{add}".strip()  # lines already there
         elif k == "env":
             out[k] = {**(out.get("env") if isinstance(out.get("env"), dict) else {}), **v}
         elif k in (*LISTS, "cases", "bugs"):
