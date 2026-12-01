@@ -86,11 +86,26 @@ def main() -> int:
     if lvl is None:
         return 0
     new = bumped(version, lvl)
-    _replace_once(PLUGIN_JSON, r'"version": "[^"]+"', f'"version": "{new}"')
-    _replace_once(PYPROJECT, r'^version = "[^"]+"', f'version = "{new}"')
-    subprocess.run([os.environ.get("UV", "uv"), "lock", "--quiet"], cwd=ROOT, check=True)
-    _git("add", str(PLUGIN_JSON), str(PYPROJECT), str(ROOT / "uv.lock"))
-    subprocess.run(["git", "commit", "--quiet", "-m", f"chore(release): {new}"], cwd=ROOT, check=True)
+    if _git("tag", "--list", f"v{new}").strip():
+        print(
+            f"bump: tag v{new} exists already (an undone bump leaves its tag); delete it: git tag -d v{new}",
+            file=sys.stderr,
+        )
+        return 1
+    copies = [PLUGIN_JSON, PYPROJECT, ROOT / "uv.lock"]
+    saved = {f: f.read_bytes() for f in copies}
+    try:
+        _replace_once(PLUGIN_JSON, r'"version": "[^"]+"', f'"version": "{new}"')
+        _replace_once(PYPROJECT, r'^version = "[^"]+"', f'version = "{new}"')
+        subprocess.run([os.environ.get("UV", "uv"), "lock", "--quiet"], cwd=ROOT, check=True)
+        _git("add", *map(str, copies))
+        subprocess.run(["git", "commit", "--quiet", "-m", f"chore(release): {new}"], cwd=ROOT, check=True)
+    except (Exception, SystemExit):  # a lock or a commit hook that fails: the files go back, not half a bump
+        _git("reset", "-q", "--", *map(str, copies))
+        for f, data in saved.items():
+            f.write_bytes(data)
+        print("bump: failed; the version files are back as they were", file=sys.stderr)
+        raise
     _git("tag", "-a", f"v{new}", "-m", f"v{new}")
     print(f"bumped {version} -> {new} ({lvl}), tagged v{new}; push with: git push --follow-tags")
     return 0

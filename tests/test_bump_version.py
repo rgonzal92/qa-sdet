@@ -132,6 +132,36 @@ class Main(TempRepo):
         self.assertEqual(self.version(), "0.9.2")
         self.assertIn("v0.9.2", self.git("tag").split())
 
+    def assert_failed_bump_changes_nothing(self, uv="true", pre_commit=None):
+        self.commit("fix: a", "lib/a.py")
+        if pre_commit:  # the hook is installed after the commit it would refuse
+            hook = self.root / ".git/hooks/pre-commit"
+            hook.write_text(pre_commit)
+            hook.chmod(0o755)
+        before = (self.git("status", "--porcelain"), self.git("rev-parse", "HEAD"), self.git("tag"))
+        with self.assertRaises((subprocess.CalledProcessError, SystemExit)):
+            self.bump(uv=uv)
+        self.assertEqual((self.git("status", "--porcelain"), self.git("rev-parse", "HEAD"), self.git("tag")), before)
+        self.assertEqual(self.version(), "0.9.1")
+        self.assertIn('version = "0.9.1"', (self.root / "pyproject.toml").read_text())
+
+    def test_a_failed_uv_lock_puts_the_version_files_back(self):
+        # else the files stay edited and the next `make bump` says "commit or stash your changes first"
+        self.assert_failed_bump_changes_nothing(uv="false")
+
+    def test_a_refused_release_commit_puts_the_version_files_back(self):
+        self.assert_failed_bump_changes_nothing(pre_commit="#!/bin/sh\nexit 1\n")
+
+    def test_a_tag_left_by_an_undone_bump_is_found_before_anything_is_changed(self):
+        self.commit("fix: a", "lib/a.py")
+        self.assertEqual(self.bump(), 0)  # the bump the user then undoes with a reset, which leaves its tag
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.assertEqual(self.version(), "0.9.1")
+        before = (self.git("status", "--porcelain"), self.git("rev-parse", "HEAD"))
+        self.assertEqual(self.bump(), 1)
+        self.assertEqual((self.git("status", "--porcelain"), self.git("rev-parse", "HEAD")), before)
+        self.assertEqual(self.version(), "0.9.1")
+
 
 class VersionCopies(unittest.TestCase):
     def test_plugin_json_pyproject_and_uv_lock_agree(self):
