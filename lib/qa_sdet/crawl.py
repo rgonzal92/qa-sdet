@@ -487,8 +487,10 @@ def _crawl_plan(con, routes, base):
         else [
             r
             for r in routes
-            if probe.auth_segment(base + r)
-            or ("#" in r and probe.auth_segment(base + r.partition("#")[2].lstrip("!")))  # /#/login: discover's rule
+            if probe.auth_segment(base + r, probe.PAGE_AUTH_SEGMENTS)
+            or (
+                "#" in r and probe.auth_segment(base + r.partition("#")[2].lstrip("!"), probe.PAGE_AUTH_SEGMENTS)
+            )  # /#/login: discover's rule
             or SKIP_LINK_RE.search(r)
         ]
     )
@@ -700,8 +702,10 @@ def discover(run, url=None, depth=2, max_pages=25):
                 if (
                     not core.url_allowed(origin + to, hosts)
                     or (prefix and not under(urlsplit(raw).path))  # outside qaBaseUrl: no route of this app
-                    or probe.auth_segment(origin + to)
-                    or probe.auth_segment(origin + hash_route[1:].lstrip("!"))  # #/login is a sign-in page too
+                    or probe.auth_segment(origin + to, probe.PAGE_AUTH_SEGMENTS)
+                    or probe.auth_segment(
+                        origin + hash_route[1:].lstrip("!"), probe.PAGE_AUTH_SEGMENTS
+                    )  # #/login is a sign-in page too
                     or SKIP_LINK_RE.search(f"{to} {label}")
                 ):
                     continue

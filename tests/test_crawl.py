@@ -320,6 +320,23 @@ class Crawl(Base):
         for pg in ("/login", "/logout", "/Account/LogOff"):
             self.assertIn(f"{pg}: sign-in or sign-out page, not opened", run["notes"])
 
+    def test_an_api_keys_settings_page_is_opened_as_any_page(self):
+        """`apikeys` is a credential word for a request (body-check never reads the answer), not a sign-in page: a
+        settings page that lists API keys is the app's own page and is crawled (found in review: the shared word list
+        dropped it from the code map's crawl)."""
+        con = core.connect()
+        with con:
+            for kind, label, value in (("route", "Keys", ""), ("locator", "New key", "getByTestId('new-key')")):
+                con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    ("/settings/api-keys", kind, label, value, "src/x.tsx", "/repo", "frontend", "t", "s"),
+                )
+        con.close()
+        self.pages[f"{BASE}/settings/api-keys"] = page()
+        code, _, run, b, err = self.crawl()
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"{BASE}/settings/api-keys", b.gotos())
+
     def test_a_sign_in_hash_route_is_never_opened(self):  # found in audit: /#/login blocked the crawl as signed out
         con = core.connect()
         with con:

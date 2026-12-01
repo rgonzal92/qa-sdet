@@ -114,9 +114,13 @@ def segments(path):
     return [re.sub(r"[-_]", "", x) for x in parts]
 
 
-def auth_segment(url):
-    """The login/session/token word a path segment of the URL is, or None (`/api/Sign-In.json` -> signin)."""
-    return next((w for w in segments(urlsplit(url).path) if w in API_AUTH_SEGMENTS), None)
+PAGE_AUTH_SEGMENTS = API_AUTH_SEGMENTS - {"apikey", "apikeys"}  # a page named so lists keys: the app's own page
+
+
+def auth_segment(url, words=API_AUTH_SEGMENTS):
+    """The login/session/token word a path segment of the URL is, or None (`/api/Sign-In.json` -> signin). A page
+    route is checked against PAGE_AUTH_SEGMENTS: `/settings/api-keys` is no sign-in page."""
+    return next((w for w in segments(urlsplit(url).path) if w in words), None)
 
 
 def profile_segment(url):
