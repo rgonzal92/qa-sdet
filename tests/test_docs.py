@@ -1344,15 +1344,6 @@ class Docs(unittest.TestCase):
         meta = dict(re.findall(r"^([\w-]+): (.*)$", text("agents/qa-explorer.md").split("---\n")[1], re.M))
         self.assertEqual((meta["model"], meta["effort"]), ("haiku", "high"))
 
-    def test_the_critic_is_opt_in_and_read_only(self):
-        meta = dict(re.findall(r"^([\w-]+): (.*)$", text("agents/qa-reviewer.md").split("---\n")[1], re.M))
-        self.assertEqual((meta["tools"], meta["model"]), ("Read", "haiku"))
-        for skill in ("qa-ticket", "qa-explore"):
-            body = text(f"skills/{skill}/SKILL.md")
-            self.assertIn("--verify", body.split("---\n")[1])  # in argument-hint
-            self.assertIn("qa-sdet:qa-reviewer", body)
-            self.assertIn(".data/review.json", body)
-
     def test_plugin_log_and_feedback_skill_match_code(self):
         self.assertIn("plugin-log", usage.COMMANDS)
         self.assertTrue((ROOT / "skills/qa-feedback/SKILL.md").is_file())

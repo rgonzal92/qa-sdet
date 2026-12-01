@@ -25,7 +25,6 @@ from guard_support import (
     MAIN,
     MAPPER,
     PROJ,
-    REVIEWER,
     ROOT,
     RUN,
     TMP,
@@ -158,7 +157,7 @@ class Plumbing(unittest.TestCase):
 
 
 class QaScope(unittest.TestCase):
-    """The guard checks QA work only (docs/GUIDE.md, Safety): a qa-explorer, qa-mapper or qa-reviewer call, any call
+    """The guard checks QA work only (docs/GUIDE.md, Safety): a qa-explorer or qa-mapper call, any call
     while a run marker is live, a Bash call that names playwright-cli, qa-mem, the data or a profile folder (or a folder
     above the data folder, short of HOME), a file tool on one. Every other call gets no decision at all, so a rule or a
     crash of the guard never touches it. playwright-cli and qa-mem stay checked in every session: setup-permissions
@@ -213,7 +212,6 @@ class QaScope(unittest.TestCase):
             {"tool_name": self.MCP_W, "tool_input": {"summary": "x"}, "cwd": str(run)},
             {"tool_name": "Bash", "tool_input": {"command": ACLI_W}, "cwd": str(project()), "agent_type": EX},
             {"tool_name": self.MCP_W, "tool_input": {}, "cwd": str(project()), "agent_type": EX},
-            {"tool_name": self.MCP_W, "tool_input": {}, "cwd": str(project()), "agent_type": REVIEWER},
         ):
             with self.subTest(data=data):
                 self.assertEqual(call(data), "deny")

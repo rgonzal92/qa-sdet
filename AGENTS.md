@@ -7,7 +7,7 @@ qa-sdet is a Claude Code plugin. Its skills plan tests from Jira tickets and run
 | Path | What it holds |
 |---|---|
 | `skills/` | one folder per slash command; `skills/<name>/SKILL.md` is the procedure the main session follows |
-| `agents/` | the subagents the skills start: `qa-explorer`, `qa-mapper`, `qa-reviewer` |
+| `agents/` | the subagents the skills start: `qa-explorer`, `qa-mapper` |
 | `references/` | procedures and formats that skills and agents read when a step needs them (table below); `references/upload-fixtures/` holds the three files the explorer uploads |
 | `lib/` | `lib/qa_sdet/`, the code behind `qa-mem`; `lib/qa_sdet/usage.py` holds the command table, `COMMANDS` |
 | `bin/` | `bin/qa-mem`, the CLI entry; on the Bash `PATH` while the plugin is enabled |
@@ -29,8 +29,8 @@ What a run writes on the user's machine (`qa-out/`, the project's home, the memo
 | `/qa-sdet:qa-login` | the user signs in once in qa-sdet's own browser profile | |
 | `/qa-sdet:qa-inbox` | the user's open Jira tickets into `INBOX.md` | |
 | `/qa-sdet:qa-plan` | `plan.json` and the report, no browser | |
-| `/qa-sdet:qa-ticket` | plan, cases, one explorer per page, `REPORT.md` with a verdict per ticket | `qa-explorer`; `qa-reviewer` with `--verify` |
-| `/qa-sdet:qa-explore` | bug hunt on one or more pages | `qa-explorer`; `qa-reviewer` with `--verify`; `--discover` runs `qa-mem discover`, no agent |
+| `/qa-sdet:qa-ticket` | plan, cases, one explorer per page, `REPORT.md` with a verdict per ticket | `qa-explorer` |
+| `/qa-sdet:qa-explore` | bug hunt on one or more pages | `qa-explorer`; `--discover` runs `qa-mem discover`, no agent |
 | `/qa-sdet:qa-init` | the code map from source | `qa-mapper`; `--crawl` runs `qa-mem crawl`, no agent |
 | `/qa-sdet:qa-memory` | one `qa-mem` memory command | |
 | `/qa-sdet:qa-feedback` | the plugin log: notes, events, anonymized digests | |
@@ -47,7 +47,7 @@ What a run writes on the user's machine (`qa-out/`, the project's home, the memo
 | `heuristics.md` | `qa-explorer`, explore mode | choosing checks; its ids are `HEURISTICS` in `lib/qa_sdet/core.py` |
 | `run-json.md` | `qa-explorer`, explore and ticket modes | the run file's fields, written through `qa-mem case`, `qa-mem record` and `qa-mem finish` |
 | `locators.md` | `qa-explorer`, locators mode | the whole procedure of that mode |
-| `bug-draft.md` | `qa-explorer`, `qa-reviewer` | the first bug: severity, draft, repro spec, hash |
+| `bug-draft.md` | `qa-explorer` | the first bug: severity, draft, repro spec, hash |
 | `code-map.md` | `qa-mapper` | the format of `code-map-<area>.json` |
 
 ## Hard rules

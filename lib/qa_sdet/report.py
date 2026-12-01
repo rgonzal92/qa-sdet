@@ -47,16 +47,6 @@ def _history_stamp(run_dir, runs):
     return date, ", ".join(_run_builds(runs)) or core.UNKNOWN
 
 
-def _reviews(run_dir, warnings):
-    """{BUG-n: (verdict, notes)} from .data/review.json, the qa-reviewer's reply (--verify); {} when there is none."""
-    data = results.load_json(Path(run_dir) / ".data" / "review.json", warnings)
-    out = {}
-    for x in results.entries(data, "bugs"):
-        if isinstance(x.get("id"), str) and str(x.get("verdict")).strip().lower() in ("solid", "needs_check"):
-            out[x["id"]] = (str(x["verdict"]).strip().lower(), " ".join(str(x.get("notes") or "").split()))
-    return out
-
-
 def _db_bug_states():
     """{hash: (status, jira_key, the run ids that sighted it, the ones that had when its Jira key was stored or None)}
     from the memory DB, opened read-only; {} without one (the report renders without it)."""
@@ -431,8 +421,8 @@ def _history_blocks(rep: Report):
 
 def _folder(run_dir, cfg, keys, cases, bugs, d, triaged):
     """The folder as the report's blocks read it: its plan, cases and bugs, and beside the run files each bug's state in
-    memory, the saved Jira duplicate hits, the audit of its draft and spec (from the report's own load and triage), and
-    the reviewer's word."""
+    memory, the saved Jira duplicate hits, and the audit of its draft and spec (from the report's own load and
+    triage)."""
     dups = results.load_json(run_dir / ".data" / "jira-dups.json", [])
     return report_blocks.Folder(
         run_dir=run_dir,
@@ -445,7 +435,6 @@ def _folder(run_dir, cfg, keys, cases, bugs, d, triaged):
         states=_db_bug_states() if bugs or keys else {},
         dups=dups if isinstance(dups, dict) else {},
         audit=audit.audit_bugs(run_dir, d, triaged) if bugs else {},
-        reviews=_reviews(run_dir, d["warnings"]) if bugs else {},
     )
 
 

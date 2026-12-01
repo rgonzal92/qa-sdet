@@ -5,8 +5,8 @@ secrets, injects faults only with --faults, and a press on Delete or Remove asks
 the explorer's confirm right after one: the call trace keeps that press). 3 Nobody reads the browser
 profile or writes the data folder. 4 qa-mem removals and settings changes ask. 5 The qa-explorer writes only its run,
 runs no inline code, no other agent, no coordinator command, and fetches only from allowedHosts. 6 The qa-mapper reads
-no secret and writes only its code map. 7 The qa-reviewer reads only run files and references. 8 A plain call made of
-checked QA tools and read-only filters is approved at once. 9 A guard error on QA work denies it.
+no secret and writes only its code map. 7 A plain call made of checked QA tools and read-only filters is approved at
+once. 8 A guard error on QA work denies it.
 
 A command it can't read simply ($(…), a backquote, a heredoc, a subshell, &) gets no decision: Claude Code's own
 permission check decides it. Obfuscation is out of scope."""
@@ -280,7 +280,7 @@ TMP_DIRS = {"/tmp", os.path.realpath("/tmp")}  # noqa: S108 - the explorer may w
 
 def secret_roots(config=True):
     """The credentials folders in HOME, the browser profiles, the data folder and (config) the config folder: its
-    allowedHosts is no secret, so only the mapper and the reviewer are kept out of it."""
+    allowedHosts is no secret, so only the mapper is kept out of it."""
     found = {gp.real(s, gp.home()) for s in SECRET_HOME_PATHS} | gp.profiles() | {gp.DATA_DIR}
     return found | {os.path.realpath(gp.CONFIG.parent)} if config else found
 
@@ -464,7 +464,7 @@ EXPLORER_DATE = re.compile(
 
 
 def approvable(call, seg):
-    """Rule 8 for one command: its program first, no word the shell fills in, no input redirection, its outputs in a
+    """Rule 7 for one command: its program first, no word the shell fills in, no input redirection, its outputs in a
     run folder; and a checked playwright-cli call, qa-mem, a read of acli, sleep up to 30, a read-only filter of files
     in the project or a run (never a secret), or a cd into one."""
     words, outs = seg.words[1:], [call.real(o) for o in seg.outs if o not in STREAMS]
@@ -607,7 +607,7 @@ def run_file(call, p):
 
 
 def check_files(call, tool, tin):
-    """(deny reason, approve) for a file tool: rules 3, 5, 6 and 7."""
+    """(deny reason, approve) for a file tool: rules 3, 5 and 6."""
     paths = [call.real(p or ".") for p in gp.tool_paths(tin)]
     if tool == "Glob" and tin.get("pattern"):
         paths += [call.real(os.path.join(p or ".", gp.clean(tin["pattern"]))) for p in gp.tool_paths(tin)]
@@ -631,16 +631,6 @@ def check_files(call, tool, tin):
         if not all(run_file(call, p) for p in paths):
             return RUN_FILES, False
         return None, tool == "Write" and call.run is not None
-    roots = call.roots | {REFERENCES}
-    if (
-        call.role == "qa-reviewer"
-        and tool == "Read"
-        and not all(any(gp.under(p, r) for r in roots) and not is_secret(p) for p in paths)
-    ):
-        return (
-            "the qa-reviewer reads only run files (<project>/qa-out/, <home>/runs/) and the plugin's references",
-            False,
-        )
     return None, False
 
 

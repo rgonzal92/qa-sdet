@@ -15,8 +15,6 @@ from guard_support import (
     MAIN,
     MAPPER,
     PROF,
-    REVIEWER,
-    ROOT,
     RUN,
     TMP,
     D,
@@ -522,16 +520,8 @@ class Mapper(Case):
         )  # writes through
 
 
-class Reviewer(Case):
-    def test_reads_run_files_and_references_only(self):
-        self.assertIsNone(file_tool("Read", OUT / "bugs/BUG-1.md", REVIEWER))
-        self.assertIsNone(file_tool("Read", ROOT / "references/heuristics.md", REVIEWER))
-        self.assertEqual(file_tool("Read", ERUN / "src.ts", REVIEWER), "deny")
-        self.assertEqual(file_tool("Read", HOME / ".ssh/id_rsa", REVIEWER), "deny")
-
-
 class Approval(Case):
-    """R8: a call whose every command is a checked QA tool or (for the explorer) a read-only filter is approved at
+    """R7: a call whose every command is a checked QA tool or (for the explorer) a read-only filter is approved at
     once; any other call that nothing denies gets no decision. Approval is only a fast path."""
 
     def test_the_explorers_chains(self):

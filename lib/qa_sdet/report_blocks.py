@@ -24,8 +24,8 @@ COVERAGE_ICON = {"pass": "✅", "fail": "❌", "blocked": "⛔"}
 
 @core.record
 class Folder:
-    """A run folder as the report reads it: what its files hold, and what the config, memory, Jira, the audit and the
-    reviewer say about its bugs."""
+    """A run folder as the report reads it: what its files hold, and what the config, memory, Jira and the audit say
+    about its bugs."""
 
     run_dir: Path
     date: str  # the folder's day
@@ -37,7 +37,6 @@ class Folder:
     states: dict[str, Any]  # each bug's state in memory: (status, Jira key, the run ids that sighted it, at filing)
     dups: dict[str, Any]  # the saved Jira duplicate hits, by bug id
     audit: dict[str, Any]  # the audit of each bug's draft and spec
-    reviews: dict[str, Any]  # the reviewer's word on each bug
 
 
 @core.record
@@ -105,13 +104,12 @@ def draft_title(draft_path, fallback):
     return " ".join(str(fallback or "").split())
 
 
-def _repro_badge(bid, b, audit, reviews=None, run_dir=None):
-    """'repro ✓' or '⚠ <worst problem> (+n)' for a CONFIRMED or SUSPECTED draft, and the reviewer's word when there is
-    one (a note for the user: it never changes a verdict); '' otherwise."""
+def _repro_badge(bid, b, audit, run_dir=None):
+    """'repro ✓' or '⚠ <worst problem> (+n)' for a CONFIRMED or SUSPECTED draft; '' otherwise."""
     if not bid or results.first_word(b.get("classification")) not in ("confirmed", "suspected"):
         return ""
     issues = audit.get(bid, [])
-    badge = (
+    return (
         "repro ✓"
         if not issues
         else f"⚠ {issues[0][1]}"
@@ -121,12 +119,6 @@ def _repro_badge(bid, b, audit, reviews=None, run_dir=None):
             else ""
         )
     )
-    verdict, notes = (reviews or {}).get(bid, (None, ""))
-    if verdict == "solid":
-        badge += " · reviewed ✓"
-    elif verdict == "needs_check":
-        badge += f" · ⚠ check before filing: {notes or 'see .data/review.json'}"
-    return badge
 
 
 # ---------- REPORT.md blocks: each a string; the report joins them with a blank line, so every heading, list, table,
@@ -384,12 +376,10 @@ def rating(b):
 
 def filing_doubt(b, folder: Folder):
     """Why a bug's draft is checked before it is filed: the audit doubts what it rests on (its oracle, a change its run
-    was not approved to make: audit.DOUBTS), or the reviewer said needs_check; '' otherwise. Found live: such a draft
-    had its warning under Bugs while What to do said to file it."""
+    was not approved to make: audit.DOUBTS); '' otherwise. Found live: such a draft had its warning under Bugs while
+    What to do said to file it."""
     bid = b.get("id") or ""
-    doubt = next((p for _, p in folder.audit.get(bid, []) if p.startswith(audit.DOUBTS)), "")
-    verdict, notes = (folder.reviews or {}).get(bid, (None, ""))
-    return doubt or ((notes or "the reviewer says to check it") if verdict == "needs_check" else "")
+    return next((p for _, p in folder.audit.get(bid, []) if p.startswith(audit.DOUBTS)), "")
 
 
 def bug_todo(b, run_dir, states, doubt=""):
@@ -502,7 +492,7 @@ def bug_entry(b, owners, here, level, folder: Folder):
         f"[network](evidence/{bid}-network.txt)"
         if bid and (run_dir / "evidence" / f"{bid}-network.txt").is_file()
         else "",
-        md.cell(_repro_badge(bid, b, folder.audit, folder.reviews, run_dir)),
+        md.cell(_repro_badge(bid, b, folder.audit, run_dir)),
     ]
     lines = [f"- {x}" for x in (" · ".join(x for x in where if x), " · ".join(x for x in files if x)) if x]
     if jira_of(b, folder.states)[1] is None:

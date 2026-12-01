@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 from support import core, load_hook
 
 ACLI_W = "acli jira workitem create --summary x"
-EX, MAPPER, REVIEWER = "qa-sdet:qa-explorer", "qa-sdet:qa-mapper", "qa-sdet:qa-reviewer"
+EX, MAPPER = "qa-sdet:qa-explorer", "qa-sdet:qa-mapper"
 PROJECTS = Path(os.path.realpath(core.PROJECTS))  # the project homes (lib's, in tests): marker, plugin log, runs
 _ENV = {"HOME": str(HOME), "QA_SDET_DATA": str(D), "QA_SDET_CONFIG": str(CFG), "QA_SDET_PROJECTS": str(PROJECTS)}
 _DROP = ("CLAUDE_PROJECT_DIR", "XDG_DATA_HOME")  # a developer's own session may set these

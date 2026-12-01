@@ -21,7 +21,7 @@ _QA_TOOLS = r"(?<![.\w])playwright-cli|@playwright/cli|(?<![\w.-])qa-mem(?![\w-]
 QA_TOOL_RE = re.compile(_QA_TOOLS)  # checked in every session: setup-permissions allows them globally (in_scope)
 GUARDED_TOOL_RE = re.compile(_QA_TOOLS + r"|\bacli\b")
 EXPLORERS = {"qa-explorer"}  # the agent that reads untrusted pages
-QA_ROLES = {"qa-explorer", "qa-mapper", "qa-reviewer"}  # the plugin's subagents: each of their calls is QA work
+QA_ROLES = {"qa-explorer", "qa-mapper"}  # the plugin's subagents: each of their calls is QA work
 WRITE_TOOLS, PATH_KEYS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}, ("file_path", "notebook_path", "path")
 FILE_TOOLS = WRITE_TOOLS | {"Read", "Grep", "Glob", "LS"}
 RISKY_WORD = "Delete or Remove click"  # the guard's word for a held press in the call trace: posttooluse names it
@@ -209,8 +209,8 @@ def cwd_of(data):
 
 
 def in_scope(data):
-    """Whether a tool call is QA work, the only work the guard checks (docs/GUIDE.md, Safety): a call of a qa-explorer,
-    qa-mapper or qa-reviewer; any call while a run marker is live; a Bash call that names playwright-cli or qa-mem
+    """Whether a tool call is QA work, the only work the guard checks (docs/GUIDE.md, Safety): a call of a qa-explorer
+    or qa-mapper; any call while a run marker is live; a Bash call that names playwright-cli or qa-mem
     (acli alone is not QA work: Jira writes are the user's outside it), the data or a profile folder, or a folder above
     the data folder short of HOME (`rm -rf ~/.local`); a file tool on or above one of those folders, or that names one.
     Any error here counts as QA work: the guard decides."""

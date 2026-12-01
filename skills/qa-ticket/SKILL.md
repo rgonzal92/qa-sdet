@@ -1,7 +1,7 @@
 ---
 name: qa-ticket
 description: Test one or more Jira items in the QA app: test plan, test cases, a run per page, and a report with a verdict per ticket. Each ticket has its own folder, updated by every run: an interrupted run is resumed (--resume) and a fix retested (--retest) in place. Use when given Jira keys or ticket numbers to test, resume or retest ("test PROJ-123", "QA 1234", "retest 1234"). For a plan or cases without running them, use qa-plan.
-argument-hint: <ticket numbers or keys, e.g. 1234 1250 OPS-7> [--faults] [--api-writes] [--may-change '<what>'] [--review] [--resume] [--retest] [--all] [--verify]
+argument-hint: <ticket numbers or keys, e.g. 1234 1250 OPS-7> [--faults] [--api-writes] [--may-change '<what>'] [--review] [--resume] [--retest] [--all]
 ---
 
 Test these Jira items and report a verdict per ticket: $ARGUMENTS
@@ -42,8 +42,6 @@ With `--review`: do steps 1 and 2 for every ticket, write each `plan.json` and r
 ## 3. Test
 The may-change question was asked once for every ticket before step 3 (a `--review`: on `go`), and each `plan.json` holds its answer. For each route step 2 named (a new plan: every route with a case), one at a time, as run-setup says: `qa-mem dispatch '<run>' --route '<route>'` plus the row's flag (run-setup's Setup; it puts the route's cases, the ticket's AC and the plan's `known_bugs` in the brief, cases first), delegate with its brief, teardown.
 Each route's teardown (`qa-mem teardown '${CLAUDE_PROJECT_DIR}' '<run>' '<slug>'`, plus `--no-index` while another route of this ticket follows: it keeps the browser for that route) ends with `next-action:`, which says what comes next (run-setup's After each explorer): `continue` (a page-local blocker stays that route's BLOCKED; the other routes go on), `recover_sso` (sign in again, once per invocation, then that route again) or `abort` (skip the remaining routes and tickets, their cases stay NOT_RUN; keep its reason; the user continues later with the same command).
-
-With `--verify`: after a ticket's last teardown, run-setup's Second opinion (a `qa-sdet:qa-reviewer` read-only check of the serious drafts; its reply saved as `<run>/.data/review.json`).
 
 ## 4. Reply
 The renderer decides each ticket's verdict (docs/GUIDE.md, "Reading REPORT.md"): report it as rendered, never your own. Reply as run-setup's Reply says, but start with one line per ticket: its verdict as the top of its `<run>/REPORT.md` renders it, and that file's path. The one next step, in order: a BLOCKED explorer's fix (and the same command again to continue); for each ticket its `<run>/jira-comment.txt` (the result per acceptance criterion and its bugs, for any verdict) and the `acli jira workitem comment create` command REPORT.md's What to do shows (the user runs it after the checks listed in its item; the command is in the block after the list; never run it); for each CONFIRMED draft the filing command (or, for a bug already in Jira, the comment command; for one What to do marks `Check before filing`, its reason instead); else none.

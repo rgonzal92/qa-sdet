@@ -416,7 +416,7 @@ class AuditBugs(Rendering):
         self.assertEqual(self.issues(d), [])
         self.assertIn("\n1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)\n", report.render_report(d))
 
-    def test_a_draft_the_audit_or_the_reviewer_doubts_is_checked_before_it_is_filed(self):
+    def test_a_draft_the_audit_doubts_is_checked_before_it_is_filed(self):
         """A CONFIRMED draft whose oracle no AC holds had its warning under Bugs, and What to do said to file it."""
         d = self.folder(good_draft(self.H, oracle=' — **Oracle:** AC-1: "the typed-hour rule"'), GOOD_SPEC)
         doubt = "draft oracle quote is not the text of AC-1"
@@ -426,32 +426,19 @@ class AuditBugs(Rendering):
         for text in ("draft oracle x", "draft case TC-1 rests on open Q1", "found on a page whose run x"):
             self.assertTrue(text.startswith(audit.DOUBTS), text)  # what the report takes for a doubt
         self.assertFalse("draft names no **Oracle:**".startswith(audit.DOUBTS))  # the draft's form, not its truth
-        d = self.folder(good_draft(self.H), GOOD_SPEC, name="2026-11-25-reviewed")
-        review = {"bugs": [{"id": "BUG-1", "verdict": "needs_check", "notes": "the oracle cites the code"}]}
-        (d / ".data/review.json").write_text(json.dumps(review))
-        r = report.render_report(d)
-        self.assertIn(
-            "1. Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): the oracle cites the code\n", r
-        )
-        (d / ".data/review.json").write_text(json.dumps({"bugs": [{"id": "BUG-1", "verdict": "solid"}]}))
-        self.assertIn("1. File the bug: [BUG-1]", report.render_report(d))
 
-    def test_a_review_shows_next_to_its_bug_and_never_changes_the_verdict(self):
+    def test_a_leftover_review_from_the_removed_reviewer_is_ignored(self):  # a run folder from before 0.18.0
         d = self.folder(good_draft(self.H), GOOD_SPEC)
-        review = {
-            "bugs": [
-                {"id": "BUG-1", "verdict": "needs_check", "oracle_ok": False, "notes": "the oracle cites the code"}
-            ]
-        }
-        (d / ".data/review.json").write_text(json.dumps(review))
-        report.write_report(d)
-        r = (d / "REPORT.md").read_text()
-        self.assertIn("⚠ check before filing: the oracle cites the code", r)
-        self.assertIn("\n\n⚠️ PASS WITH NOTES · ", r)  # the review is a note for the user, not a verdict
-        (d / ".data/review.json").write_text(json.dumps({"bugs": [{"id": "BUG-1", "verdict": "solid"}]}))
-        self.assertIn("reviewed ✓", report.render_report(d))
-        (d / ".data/review.json").write_text("{oops")
-        self.assertIn("review.json unreadable", report.render_report(d))
+        for review in (
+            {"bugs": [{"id": "BUG-1", "verdict": "needs_check", "notes": "the oracle cites the code"}]},
+            {"bugs": [{"id": "BUG-1", "verdict": "solid"}]},
+            "{oops",
+        ):
+            (d / ".data/review.json").write_text(review if isinstance(review, str) else json.dumps(review))
+            r = report.render_report(d)
+            self.assertIn("1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)\n", r)
+            for gone in ("the oracle cites the code", "reviewed ✓", "review.json"):
+                self.assertNotIn(gone, r)
 
     def test_network_and_repro_are_linked_and_files_are_scrubbed_before_the_report(self):
         d = self.folder(good_draft(self.H) + "Authorization: Bearer abcdefghijklmnopqrst\n", GOOD_SPEC)
