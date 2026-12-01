@@ -547,6 +547,33 @@ class R8ApproveAndLog(Case):
             self.assertEqual(decision(cmd), "deny", cmd)
         self.assertEqual(decision("""playwright-cli -s=qa fill e3 '{"a":1,"b":2}'""", agent_type=EX), "allow")
 
+    def test_an_explorers_tilde_dash_is_the_folder_the_call_started_in_not_a_name_under_the_run_folder(self):
+        """Found in an audit: after `cd <run>` bash makes `~-` the folder the call started in, so `cat ~-/../x` reads
+        <start>/../x; the guard read `~-` as a name under the run folder and `..` as the run folder, and approved it."""
+        ex = {"agent_type": EX}
+        proj = project()
+        run = proj / "qa-out/r"
+        (run / "evidence").mkdir(parents=True)
+        (proj / ".env").write_text("K=1\n")
+        marker(proj, run_dir=str(run), slug="x")
+        up = os.path.relpath(HOME, proj)  # from the project to the user's home: ../home
+        try:
+            self.assertEqual(decision(f"cd {run} && cat evidence/../x.txt", proj, **ex), "allow")  # the control
+            for cmd in (
+                f"cd {run} && cat ~-/.env",
+                f"cd {run} && grep K ~-/.env",
+                f"cd {run} && head -1 ~-/{up}/.config/qa-sdet/config.json",
+                f"cd {run} && ls ~-/..",
+                f"cd {run} && sed -n '1,2p' ~-/.env",
+                f"cd {run} && qa-mem evidence ~-/../evidence/a.png",
+                f"cd {run} && cat ~1/.env",
+                f"cd {run} && cat ~-1/.env",
+            ):
+                self.assertNotEqual(decision(cmd, proj, **ex), "allow", cmd)
+        finally:
+            shutil.rmtree(proj)
+            shutil.rmtree(home(proj), ignore_errors=True)
+
     def test_a_line_the_shell_runs_is_never_joined_to_the_one_before(self):
         """bash joins a line ending in one backslash to the next, but not in a comment and not after an escaped
         backslash (`\\\\`): there the next line is a command of its own. Read as one line, it went unchecked and the

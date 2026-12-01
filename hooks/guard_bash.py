@@ -712,6 +712,11 @@ def run_case_steps(q, ctx, cwds, start):
     return None
 
 
+# `~-` is the shell's OLDPWD (the folder a cd left: where the call started) and `~1`, `~-1`, `~+1` its directory stack:
+# words the guard reads as a name under the folder the command runs in
+_OLD_TILDE_RE = re.compile(r"~(?:-|[+-]?\d+)(?=/|$)")
+
+
 def approvable(
     cmd: Command, start, explorer=False
 ):  # R8: playwright-cli, qa-mem, read-only acli, head/tail/grep, sleep <=30; for the explorer also _read_only
@@ -719,7 +724,7 @@ def approvable(
     run folder, cmd.cwds), its paths read from there; the run folders are those of the folder the call started in
     (qa-out/ and <home>/runs/, never the home itself: the marker and the plugin log sit there)."""
     bases = guard_paths.run_roots({start, os.environ.get("CLAUDE_PROJECT_DIR")})
-    if cmd.i != 0 or cmd.ins or cmd.feeds or cmd.ndocs:
+    if cmd.i != 0 or cmd.ins or cmd.feeds or cmd.ndocs or any(map(_OLD_TILDE_RE.match, (*cmd.words, *cmd.outs))):
         return False
     return bool(cmd.cwds) and all(_approvable_in(cmd, cwd, bases, explorer) for cwd in cmd.cwds)
 
