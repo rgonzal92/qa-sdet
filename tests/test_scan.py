@@ -966,6 +966,55 @@ class Remap(CodeMapCase):
         self.scan(repo, stamp="s3")  # nothing landed: the same full listing again, not an incremental one that forgot
         self.assertIn("src/A.jsx", json.loads((self.out / "scan-frontend.json").read_text())["repos"][0]["files"])
 
+    def test_a_moved_route_remaps_only_its_own_repos_frontend(self):
+        """Two UI repos: a router change in one re-maps that repo's frontend in full, not the other's. The tests area
+        stays full everywhere: a spec may open a page of any repo."""
+        repos = {}
+        for name in ("one", "two"):
+            repos[name] = git_repo(
+                self.dir / name,
+                {
+                    "src/routes.js": f"export const routes = [{{ path: '/{name}-a' }}, {{ path: '/{name}-b' }}]",
+                    "src/A.jsx": "export const A = () => <input data-testid='a'/>;\n",
+                    "e2e/a.spec.ts": "import { test } from '@playwright/test';\n"
+                    f"test('a', async ({{ page }}) => {{ await page.goto('/{name}-a'); "
+                    "await page.getByRole('row').click(); });\n",
+                },
+            )
+        self.scan(*repos.values())
+        rows = {"frontend": [], "tests": []}
+        for name, repo in repos.items():
+            rows["frontend"] += [
+                {"repo": str(repo), "page": f"/{name}-{x}", "kind": "route", "label": x, "value": "A",
+                 "file": "src/routes.js:1"}
+                for x in "ab"
+            ] + [{"repo": str(repo), "page": f"/{name}-a", "kind": "locator", "label": "A", "value": "#a",
+                  "file": "src/A.jsx:1"}]  # fmt: skip
+            rows["tests"].append(
+                {
+                    "repo": str(repo),
+                    "page": f"/{name}-a",
+                    "kind": "locator",
+                    "label": "Row",
+                    "value": "getByRole('row')",
+                    "file": "e2e/a.spec.ts:2",
+                }
+            )
+        for area, r in rows.items():
+            self.write_map(area, r)
+        self.ingest_all()
+        (repos["one"] / "src/routes.js").write_text("export const routes = [{ path: '/one-a' }, { path: '/one-c' }]")
+        git(repos["one"], "commit", "-qam", "rename a route")
+        self.scan(*repos.values(), stamp="s2")
+        scan = {
+            a: {Path(r["path"]).name: r for r in json.loads((self.out / f"scan-{a}.json").read_text())["repos"]}
+            for a in ("frontend", "tests")
+        }
+        self.assertTrue(scan["frontend"]["one"]["full"])
+        self.assertEqual(scan["frontend"]["one"]["files"], ["src/A.jsx", "src/routes.js"])
+        self.assertEqual(scan["frontend"]["two"]["files"], [])  # its routes stand: nothing of it to read again
+        self.assertEqual({k: r["files"] for k, r in scan["tests"].items()}, {k: ["e2e/a.spec.ts"] for k in repos})
+
     def test_route_rename_moves_component_rows(self):
         repo = git_repo(
             self.dir / "ui",

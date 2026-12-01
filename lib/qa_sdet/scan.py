@@ -579,34 +579,30 @@ def _reuse_twin(con, repos, summary):
 
 
 def _routes_moved(con, repos):
-    """Did a router change, or a route file go, since frontend was last mapped? Then rows elsewhere may sit on routes
-    that moved."""
-    routes_moved = False
-    for (
-        repo,
-        _head,
-        candidates,
-        routers,
-    ) in repos:  # did a router change, or a route file go, since frontend last mapped?
+    """The repos whose routes may have moved since frontend was last mapped (a router changed, or a route file went):
+    rows elsewhere in that repo may sit on routes that moved."""
+    moved = set()
+    for repo, _head, candidates, routers in repos:
         stored = codemap.file_hashes(con, "frontend", repo)
         by_file = codemap.route_pages_by_file(con, repo)
         for src, pages in by_file.items():
             cur = candidates.get(src)
             if cur is None or cur[0] not in ("frontend", "shell") or (len(pages) > 1 and stored.get(src) != cur[2]):
-                routes_moved = True
+                moved.add(repo)
         # a new router file, or a one-route file that now holds several: its new pages render components whose
         # files didn't change, so only a full pass puts their locators there
         if stored and any(
             rel not in stored or (len(by_file.get(rel, ())) <= 1 and stored[rel] != candidates[rel][2])
             for rel in routers
         ):
-            routes_moved = True
-    return routes_moved
+            moved.add(repo)
+    return moved
 
 
 def _area_entries(con, repos, full, routes_moved, summary):
     """{area: one entry per repo}: the files a mapper must read and those whose rows must go. An area with nothing to
-    read is settled here."""
+    read is settled here. routes_moved: the repos whose routes moved (_routes_moved): their frontend is read in full,
+    and every repo's tests (a spec may open a page of any repo)."""
     areas = {a: [] for a in codemap.CODEMAP_AREAS}
     for repo, head, candidates, _ in repos:
         for a in codemap.CODEMAP_AREAS:
@@ -618,7 +614,8 @@ def _area_entries(con, repos, full, routes_moved, summary):
             had = {
                 r[0] for r in con.execute("SELECT DISTINCT src FROM codemap WHERE repo=? AND area=?", (repo, a))
             } | set(stored)
-            if full or not had or (routes_moved and a in ("frontend", "tests")):
+            remap = repo in routes_moved if a == "frontend" else bool(routes_moved) and a == "tests"
+            if full or not had or remap:
                 # with a shell menu, replaced file by file (files + deleted cover the rest): its code-written rows stay
                 entry: dict[str, Any] = {
                     "path": repo,
@@ -709,8 +706,8 @@ def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_
     Incremental by content: per area and repo, a file is listed when its content differs from what was last mapped
     (new, edited, uncommitted), which also lists files whose map never landed. Files with
     rows that are gone or no longer this area's are listed as deleted. When a router (a file defining several routes)
-    changed or a route file is gone, frontend and tests are mapped in full (rows elsewhere sit on routes that may have
-    moved). A page renamed inside its own one-route file isn't noticed: its old rows stay until `--full`. Areas with
+    changed or a route file is gone, that repo's frontend and every repo's tests are mapped in full (rows elsewhere
+    sit on routes that may have moved). A page renamed inside its own one-route file isn't noticed: its old rows stay until `--full`. Areas with
     nothing to read are settled here. Rows on mock and dev routes (codemap.dev_route) go; `dev_routes_dropped` lists
     those routes. Returns a summary dict for the skill (`init_dir`: the folder, where the maps go too; made only when a
     mapper has files to read, and removed when the old files it held were all and nothing is left to read)."""
