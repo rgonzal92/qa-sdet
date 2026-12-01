@@ -615,6 +615,32 @@ class R8ApproveAndLog(Case):
         self.assertIn("explorer writes only", bash(joined, RUN, True) or "")
         self.assertEqual(decision(f"cat <<EOF \\\n| {ACLI_W}\nbody\nEOF"), "deny")  # the text starts after the line
 
+    def test_a_cd_in_a_pipeline_moves_no_folder_of_the_call(self):
+        """Found in an audit: bash runs each stage of a pipeline in a subshell, so `echo x | cd <run>; cat ../x` still
+        reads <start>/../x; the guard moved to the run folder and approved the read of what sits beside the project."""
+        ex = {"agent_type": EX}
+        proj = project()
+        run = proj / "qa-out/r"
+        (run / "evidence").mkdir(parents=True)
+        marker(proj, run_dir=str(run), slug="x")
+        up = os.path.relpath(HOME, proj)  # from the project to the user's home: ../home
+        try:
+            self.assertEqual(
+                decision(f"cd {run} && cat {up}/x.txt", proj, **ex), "allow"
+            )  # the control: here the cd does move
+            for cmd in (
+                f"echo x | cd {run} && cat {up}/.ssh/id_rsa",
+                f"echo x | cd {run}/evidence && cat ../{up}/.ssh/id_rsa",
+                f"cd {run} | cat {up}/.ssh/id_rsa",
+                f"cd {run} | cat; ls ..",
+                f"echo x | cd {run}; ls ..",
+                f"echo x | cd {run} && playwright-cli -s=qa find x",
+            ):
+                self.assertNotEqual(decision(cmd, proj, **ex), "allow", cmd)
+        finally:
+            shutil.rmtree(proj)
+            shutil.rmtree(home(proj), ignore_errors=True)
+
     def test_ansi_c_quoting_is_never_approved(self):
         """In `$'it\\'s'` the escaped quote doesn't end the text; read as a plain quote, it did, and what came after
         was read as quoted text until the next quote, a command the shell runs included. Now the guard reads $'…' as

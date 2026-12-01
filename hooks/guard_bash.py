@@ -414,7 +414,8 @@ def _check(cmd, cwd, ctx, depth, carried=(), dirs=None):
             ctx.block("a subshell or &")  # subshells, background jobs, a pipe with nothing before it
         if seg:
             ctx.segments += 1
-            if r := check_segment(seg, cwds, cwd, ctx, depth, (docs, after == "||")):
+            piped = any("|" in t and t != "||" for t in (after, tok))  # a stage of a pipeline runs in a subshell
+            if r := check_segment(seg, cwds, cwd, ctx, depth, (docs, after == "||", piped)):
                 return r
             seg = []
         after = tok
@@ -812,8 +813,9 @@ def into_run(rest, new, cwds, ctx, after_or):
 
 
 def check_segment(seg, cwds, start, ctx, depth, docs_or):
-    """Check one simple command. Mutates cwds on cd. docs_or: the heredoc bodies, and whether it runs after `||`."""
-    docs, after_or = docs_or
+    """Check one simple command. Mutates cwds on cd. docs_or: the heredoc bodies, whether it runs after `||`, whether it
+    is a stage of a pipeline."""
+    docs, after_or, piped = docs_or
     words, outs, ins, here, ndocs = guard_shell.split_redirects(seg)
     redirects = list(outs)  # check_pw adds the files playwright-cli reads and writes to outs
     feeds = here + (list(docs) if ndocs else [])  # what it reads on stdin from here-strings and heredocs
@@ -866,7 +868,9 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
             else {start} | (cwds if target == "-" else set())
             if target == "-" or name == "popd"
             else {guard_paths.real(target, c) for c in cwds} | cdpath_dirs(target, ctx.raw)
-        ) | (set(cwds) if after_or else set())  # `cd a || cd b`: b only when a failed
+        ) | (
+            set(cwds) if after_or or piped else set()
+        )  # `cd a || cd b`: b only when a failed; `x | cd a`: a subshell's
         if len(new) > MAX_DIRS:  # found in review: 16 `cd a || cd b` made 2^16 folders, 23 s for every path in them
             ctx.block(name)
             return ODD.format(f"a {name} that may land in more than {MAX_DIRS} folders")
