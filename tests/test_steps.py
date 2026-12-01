@@ -283,14 +283,39 @@ class Runs(RunCasesBase):
         self.assertTrue(all("setTimeout(ok, 300)" not in c[2] for c in counted))
         self.assertIn("setTimeout(ok, 300)", crawl.check_js([["css", "a"]], frame=True))  # the crawl's stays
 
-    def test_the_first_case_skips_its_goto_when_the_page_is_already_there(self):
+    def trace(self, *records, slug="form"):
+        """The explorer's call trace (hooks/posttooluse.py writes it after each Bash call), oldest first."""
+        (self.d / ".data" / f"trace-{slug}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+
+    def gotos(self, script):
         page = Page(self.clock, texts={"getByRole('status')": ["Saved"]})
         page.url = f"{BASE}/form"  # where page-start left it
-        script = {"TC-1": [{"check": "getByRole('status')", "read": "text"}], "TC-2": [["press", "Tab"]]}
         code, out, page = self.run_cases(script, page)
         self.assertEqual(code, 0, out)
-        self.assertEqual([c for c in page.calls if c[0] == "goto"], [["goto", f"{BASE}/form"]])  # TC-2's
+        return [c for c in page.calls if c[0] == "goto"], page
+
+    def test_the_first_case_skips_its_goto_when_nothing_drove_the_browser_since_page_start(self):
+        self.trace({"t": "pw", "v": "click"}, {"t": "o", "v": "qa-mem:page-start"}, {"t": "q", "k": "x"})
+        script = {"TC-1": [{"check": "getByRole('status')", "read": "text"}], "TC-2": [["press", "Tab"]]}
+        gotos, page = self.gotos(script)
+        self.assertEqual(gotos, [["goto", f"{BASE}/form"]])  # TC-2's
         self.assertLess(page.calls.index(["goto", f"{BASE}/form"]), page.calls.index(["press", "Tab"]))
+
+    def test_the_first_case_loads_its_page_when_the_explorer_acted_on_it_since_page_start(self):
+        """Same URL, other state (a dialog left open, a typed filter): only a fresh load starts the case clean."""
+        script = {"TC-1": [{"check": "getByRole('status')", "read": "text"}]}
+        for after in ({"t": "pw", "v": "click"}, {"t": "o", "v": "qa-mem:run-cases"}):
+            with self.subTest(after=after):
+                self.trace({"t": "o", "v": "qa-mem:page-start"}, after)
+                self.assertEqual(self.gotos(script)[0], [["goto", f"{BASE}/form"]])
+        self.trace({"t": "o", "v": "qa-mem:page-start qa-mem:run-cases"})  # one chained call ran both
+        self.assertEqual(self.gotos(script)[0], [["goto", f"{BASE}/form"]])
+
+    def test_the_first_case_loads_its_page_when_no_trace_says_what_happened(self):
+        script = {"TC-1": [{"check": "getByRole('status')", "read": "text"}]}
+        self.assertEqual(self.gotos(script)[0], [["goto", f"{BASE}/form"]])
+        (self.d / ".data" / "trace-form.jsonl").write_text("{not json\n")
+        self.assertEqual(self.gotos(script)[0], [["goto", f"{BASE}/form"]])
 
     def test_the_end_url_comes_with_the_box_of_the_last_checked_element(self):
         page = Page(self.clock, texts={"getByRole('status')": ["Saved"]})
@@ -464,6 +489,8 @@ class BodiesBeforeANavigation(RunCasesBase):
     def test_no_body_check_when_the_first_case_starts_where_the_page_is(self):
         calls = self.run_swept({"TC-1": [["press", "Tab"]]})[1].calls
         self.assertEqual(sum(c[0] == "body-check" for c in calls), 1)  # the start's goto: the page was elsewhere
+        # page-start left it at the target, the last call the trace shows: no load, so nothing to read before one
+        (self.d / ".data" / "trace-form.jsonl").write_text(json.dumps({"t": "o", "v": "qa-mem:page-start"}) + "\n")
         calls = self.run_swept({"TC-1": [["press", "Tab"]]}, url=f"{BASE}/form")[1].calls
         self.assertEqual([c for c in calls if c[0] in ("body-check", "goto")], [])
 

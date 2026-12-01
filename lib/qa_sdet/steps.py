@@ -408,6 +408,29 @@ def run_case(cr: CaseRun) -> list[str] | None:
     return lines
 
 
+def _fresh_from_page_start(run: Path, slug: str) -> bool:
+    """Whether the explorer's call trace (<run>/.data/trace-<slug>.jsonl, written after each Bash call) shows page-start
+    as the last call that drove the browser: no playwright-cli call and no run-cases after it. The URL alone can't say
+    so (a dialog left open, a typed filter). No trace, or one that can't be read: False, and the case loads its page."""
+    try:
+        lines = (run / ".data" / f"trace-{slug}.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            return False
+        if not isinstance(r, dict) or r.get("t") == "q":  # the guard's request line: no call of its own
+            continue
+        ran = str(r.get("v") or "").split()
+        if r.get("t") == "pw" or "qa-mem:run-cases" in ran:
+            return False
+        if "qa-mem:page-start" in ran:
+            return True
+    return False
+
+
 def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
     """`qa-mem run-cases <run> --slug S --steps '<json>'`: each case of the script (parse) from the brief's target, in
     order, while the call's BUDGET lasts; prints each check's value (and whether it matches `expect`), a failed step
@@ -439,7 +462,8 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
     if not ok and "is not open" in said:
         print(f"run-cases: no browser open: run `qa-mem page-start '{target}'` first", file=sys.stderr)
         return 1
-    here = session.unwrap_raw(said) if ok else None  # page-start left the page at the target: no second load then
+    # page-start left the page at the target and nothing drove the browser since: no second load then
+    here = session.unwrap_raw(said) if ok and _fresh_from_page_start(run, slug) else None
     for k, (cid, case) in enumerate(script.items()):
         if time.monotonic() >= deadline:
             left.append(cid)
