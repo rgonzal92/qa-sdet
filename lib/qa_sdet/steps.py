@@ -52,17 +52,31 @@ STEP_SECONDS, CLOSE_SECONDS = 30, 15
 MISSING = "does not match any elements"
 # a check's read, on the one element its locator names (a locator that matches several fails: narrow it)
 READ_JS = {
-    "text": "el => JSON.stringify({v: el.innerText ?? el.textContent ?? ''})",
-    "value": "el => JSON.stringify({v: el.tagName === 'SELECT' ? [...el.selectedOptions].map(o => o.text).join(', ') "
-    ": /^(checkbox|radio)$/.test(el.type) ? String(el.checked) : String(el.value ?? '')})",
-    "visible": "el => JSON.stringify({v: String(el.checkVisibility ? el.checkVisibility({checkVisibilityCSS: true, "
-    "visibilityProperty: true}) : el.getClientRects().length > 0)})",
+    "text": "el.innerText ?? el.textContent ?? ''",
+    "value": "el.tagName === 'SELECT' ? [...el.selectedOptions].map(o => o.text).join(', ') "
+    ": /^(checkbox|radio)$/.test(el.type) ? String(el.checked) : String(el.value ?? '')",
+    "visible": "String(el.checkVisibility ? el.checkVisibility({checkVisibilityCSS: true, visibilityProperty: true}) "
+    ": el.getClientRects().length > 0)",
 }
-BOX_JS = f"el => {{ {evidence.SCROLL}; const r = el.getBoundingClientRect(); return {evidence.BOX}; }}"
+# The read, again every 100 ms in the page until it matches the expected value (as _matches does) or the time is up, or
+# the element leaves the page (a re-render: the next read finds the new one). One playwright-cli process a check, not
+# one every POLL. The expected value enters as JSON data; the locator is the eval's target, never code.
+READ_POLL_JS = (
+    "async el => {{ const read = () => {read}, want = {want}, end = Date.now() + {ms}; "
+    "const norm = s => String(s).split(/\\s+/).filter(Boolean).join(' '); "
+    "const hit = v => want === null || ({contains}norm(v) === norm(want)); "
+    "let v = read(); while (!hit(v) && el.isConnected && Date.now() < end) {{ "
+    "await new Promise(ok => setTimeout(ok, 100)); v = read(); }} return JSON.stringify({{v}}); }}"
+)
+# the element's box and the page's URL in one read (the case's end: its image and where it ended)
+BOX_JS = (
+    f"el => {{ {evidence.SCROLL}; const r = el.getBoundingClientRect(); "
+    f"return JSON.stringify({{box: {evidence.BOX}, href: location.href}}); }}"
+)
 # the iframe's content box in the page that holds it: a box read inside the frame is in the frame's own coordinates
 FRAME_BOX_JS = (
-    "el => { const r = el.getBoundingClientRect(); return [r.x + el.clientLeft, r.y + el.clientTop, r.width, "
-    "r.height, innerWidth, innerHeight].map(Math.round).join(','); }"
+    "el => { const r = el.getBoundingClientRect(); return JSON.stringify({box: [r.x + el.clientLeft, "
+    "r.y + el.clientTop, r.width, r.height, innerWidth, innerHeight].map(Math.round).join(','), href: location.href}); }"
 )
 
 
@@ -75,6 +89,7 @@ class CaseRun:
     target: str  # the brief's target URL: each case starts there
     steps: list  # its steps, as parse checked them
     deadline: float  # time.monotonic() after which no step starts (BUDGET)
+    goto: bool  # False: the page is at the target already (the first case, right after page-start)
 
 
 # ---------- the script ----------
@@ -174,11 +189,18 @@ def _error(said: str) -> str:
     return core.short(" ".join(said.replace("### Error", "").split()), 300) or "failed"
 
 
-def _read(loc: str, read: str, deadline: float) -> tuple[str | None, str]:
-    """(the value read, "") or (None, why not)."""
+def read_js(read: str, want: str | None, ms: int) -> str:
+    """The eval of a text, value or visible check: READ_POLL_JS for `ms` milliseconds at most."""
+    contains = "want ? norm(v).includes(norm(want)) : " if read == "text" else ""
+    return READ_POLL_JS.format(read=READ_JS[read], want=json.dumps(want), ms=ms, contains=contains)
+
+
+def _read(loc: str, read: str, want: str | None, end: float) -> tuple[str | None, str]:
+    """(the value read, "") or (None, why not). A count is read once (check polls it); any other read waits in the
+    page until `end` for the expected value."""
     if read == "count":
         spec, root = count_target(loc)
-        ok, said = crawl.pw(["--raw", "eval", crawl.check_js([spec], frame=True), root], _left(deadline))
+        ok, said = crawl.pw(["--raw", "eval", crawl.check_js([spec], frame=True, poll=False), root], _left(end))
         r = crawl._parsed(said) if ok else None
         if r is None:
             return None, _error(said)
@@ -186,7 +208,8 @@ def _read(loc: str, read: str, deadline: float) -> tuple[str | None, str]:
             return None, "the page can't read this locator (a CSS or pattern error)"
         n = (r.get("counts") or [0])[0]
         return str(n if isinstance(n, int) else 0), ""
-    ok, said = crawl.pw(["--raw", "eval", READ_JS[read], loc], _left(deadline))
+    wait = max(0.0, end - time.monotonic())
+    ok, said = crawl.pw(["--raw", "eval", read_js(read, want, round(wait * 1000)), loc], _left(end) + CLOSE_SECONDS)
     if not ok:
         return ("false", "") if read == "visible" and MISSING in said else (None, _error(said))
     r = crawl._parsed(said)
@@ -201,13 +224,14 @@ def _matches(read: str, value: str, want: str) -> bool:
 
 
 def check(step: dict, deadline: float) -> tuple[str | None, str]:
-    """A check step: its value read every POLL seconds until it matches `expect` (with none: until there is one) or its
-    timeout ends. (the last value, "") then, a mismatch included: that is a result to judge. (None, why) when the element
-    never answered, or answered with an error no wait mends (several matches, a locator it can't parse)."""
+    """A check step: its value read until it matches `expect` (with none: until there is one) or its timeout ends; in the
+    page once the element is there (read_js), again every POLL seconds while it is missing or after it left the page.
+    (the last value, "") then, a mismatch included: that is a result to judge. (None, why) when the element never
+    answered, or answered with an error no wait mends (several matches, a locator it can't parse)."""
     loc, read, want = step["check"], step["read"], step.get("expect")
     end = min(deadline, time.monotonic() + float(step.get("timeout", WAIT)))
     while True:
-        value, err = _read(loc, read, end)
+        value, err = _read(loc, read, want, end)
         if err and MISSING not in err:
             return None, err
         if value is not None and (want is None or _matches(read, value, want)):
@@ -229,40 +253,52 @@ def _snapshot(run: Path, cid: str) -> str:
     return str(f)
 
 
-def _numbers(target: str, js: str) -> list[int] | None:
+def _box_read(target: str, js: str) -> tuple[list[int] | None, str | None]:
+    """(the six numbers of a BOX_JS or FRAME_BOX_JS read, or None; the URL of the document it ran in, or None)."""
     ok, said = crawl.pw(["--raw", "eval", js, target], CLOSE_SECONDS)
+    r = crawl._parsed(said) if ok else None
+    if r is None:
+        return None, None
+    href = r["href"] if isinstance(r.get("href"), str) else None
     try:
-        n = [round(float(v)) for v in str(session.unwrap_raw(said)).split(",")] if ok else []
+        n = [round(float(v)) for v in str(r.get("box")).split(",")]
     except (ValueError, OverflowError):
-        return None
-    return n if len(n) == 6 else None
+        return None, href
+    return (n if len(n) == 6 else None), href
 
 
-def box(loc: str) -> tuple[int, int, int, int] | None:
-    """(x, y, w, h) of the element a locator names, scrolled into view, in the page's viewport: in a frame, the frame's
-    place is added. None when there is no box on screen, or the element sits in a frame inside a frame."""
+def box(loc: str) -> tuple[tuple[int, int, int, int] | None, str | None]:
+    """((x, y, w, h) of the element a locator names, scrolled into view, in the page's viewport: in a frame, the
+    frame's place is added; the page's URL, read with it). The box is None when there is none on screen, or the element
+    sits in a frame inside a frame; the URL is None when no read of the page's own document answered."""
     prefix, mark, _ = loc.rpartition(core.FRAME_MARK)
-    n = _numbers(loc, BOX_JS) if core.FRAME_MARK not in prefix else None
+    n, href = _box_read(loc, BOX_JS) if core.FRAME_MARK not in prefix else (None, None)
+    if mark:  # a frame's own URL is not the page's: the read of the iframe element gives the page's
+        f, href = _box_read(prefix, FRAME_BOX_JS) if n is not None else (None, None)
+        if n is None or f is None:
+            return None, href
+        n = [n[0] + f[0], n[1] + f[1], n[2], n[3], f[4], f[5]]
     if n is None:
-        return None
+        return None, href
     x, y, w, h, vw, vh = n
-    if mark:
-        f = _numbers(prefix, FRAME_BOX_JS)
-        if f is None:
-            return None
-        x, y, vw, vh = x + f[0], y + f[1], f[4], f[5]
-    return (x, y, w, h) if x < vw and y < vh and x + w > 0 and y + h > 0 else None
+    return ((x, y, w, h) if x < vw and y < vh and x + w > 0 and y + h > 0 else None), href
 
 
-def _image(run: Path, cid: str, loc: str, label: str) -> str:
-    """The case's image, evidence/<id>.png: the screen with the last checked element boxed and the label in a strip
-    above it, or the label's strip alone when there is no box. Its path, or why there is none."""
+def _href() -> str | None:
+    """The page's URL, or None when the browser gave none."""
+    ok, said = crawl.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS)
+    v = session.unwrap_raw(said) if ok else None
+    return v if isinstance(v, str) else None
+
+
+def _image(run: Path, cid: str, found: tuple[int, int, int, int] | None, label: str) -> str:
+    """The case's image, evidence/<id>.png: the screen with the last checked element's box (found) drawn and the label
+    in a strip above it, or the label's strip alone when there is no box. Its path, or why there is none."""
     (run / "evidence").mkdir(exist_ok=True)
     try:
         png = evidence.evidence_png(run / "evidence" / f"{cid}.png", must_exist=False)
     except core.BadInput as e:
         return f"none ({e})"
-    found = box(loc) if loc else None
     ok, said = crawl.pw(["screenshot", f"--filename={png}"], CLOSE_SECONDS)
     if not ok:
         return f"none (screenshot failed: {_error(said)})"
@@ -276,7 +312,7 @@ def _image(run: Path, cid: str, loc: str, label: str) -> str:
 def run_case(cr: CaseRun) -> list[str] | None:
     """One case: the target, its steps until one fails, then its end URL and image. The lines to print; None when there
     is no browser."""
-    ok, said = crawl.pw(["goto", cr.target], _left(cr.deadline))
+    ok, said = crawl.pw(["goto", cr.target], _left(cr.deadline)) if cr.goto else (True, "")
     if not ok and "is not open" in said:
         return None
     lines, failed, loc, label = [f"{cr.case_id}:"], "" if ok else f"start: goto failed: {_error(said)}", "", cr.case_id
@@ -310,9 +346,9 @@ def run_case(cr: CaseRun) -> list[str] | None:
     if failed:
         lines += [f"  FAILED {failed}", f"  snapshot: {_snapshot(cr.run, cr.case_id)}"]
         label = f"{cr.case_id}: stopped, {where}"
-    ok, said = crawl.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS)
-    lines.append(f"  end: {session.unwrap_raw(said) if ok else '?'}")
-    lines.append(f"  image: {_image(cr.run, cr.case_id, '' if failed else loc, label)}")
+    found, href = box(loc) if loc and not failed else (None, None)
+    lines.append(f"  end: {href or _href() or '?'}")
+    lines.append(f"  image: {_image(cr.run, cr.case_id, found, label)}")
     return lines
 
 
@@ -340,11 +376,17 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
     script = parse(text, results.given_cases(run, slug), hosts)
     start = time.monotonic()
     deadline, left = start + BUDGET, []
-    for cid, case in script.items():
+    ok, said = crawl.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS)
+    if not ok and "is not open" in said:
+        print(f"run-cases: no browser open: run `qa-mem page-start '{target}'` first", file=sys.stderr)
+        return 1
+    here = session.unwrap_raw(said) if ok else None  # page-start left the page at the target: no second load then
+    for k, (cid, case) in enumerate(script.items()):
         if time.monotonic() >= deadline:
             left.append(cid)
             continue
-        lines = run_case(CaseRun(run=run, case_id=cid, target=target, steps=case, deadline=deadline))
+        goto = k > 0 or here not in (target, f"{target}/")
+        lines = run_case(CaseRun(run=run, case_id=cid, target=target, steps=case, deadline=deadline, goto=goto))
         if lines is None:
             print(f"run-cases: no browser open: run `qa-mem page-start '{target}'` first", file=sys.stderr)
             return 1

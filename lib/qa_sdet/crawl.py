@@ -153,7 +153,8 @@ const check = () => {
   return {found, invalid, many, counts};
 };
 let r = check();
-for (let t = 0, same = 0; t < 13 && same < 4 && r.found.length + r.invalid.length < spec.length; t++) {
+"""
+CHECK_POLL = r"""for (let t = 0, same = 0; t < 13 && same < 4 && r.found.length + r.invalid.length < spec.length; t++) {
   await new Promise(ok => setTimeout(ok, 300));
   const next = check();
   same = next.found.length === r.found.length ? same + 1 : 0;
@@ -162,10 +163,11 @@ for (let t = 0, same = 0; t < 13 && same < 4 && r.found.length + r.invalid.lengt
 """
 
 
-def check_js(spec, frame=False):
+def check_js(spec, frame=False, poll=True):
     """One eval that reports which of `spec` exist: the specs enter only as JSON data. The top document's also returns
-    its iframe count and page state (sign-in, host, HTTP status); a frame's runs on FRAME's element."""
-    body = CHECK_BODY.replace("__SPEC__", json.dumps(spec))
+    its iframe count and page state (sign-in, host, HTTP status); a frame's runs on FRAME's element. poll=False: one
+    read, no wait for a locator to appear (run-cases polls its count checks itself)."""
+    body = CHECK_BODY.replace("__SPEC__", json.dumps(spec)) + (CHECK_POLL if poll else "")
     if frame:
         return f"async el => {{ const d = el.ownerDocument; {body} return JSON.stringify(r); }}"
     return (

@@ -3,6 +3,8 @@ steps, polls each check, saves a snapshot where a step failed and takes each cas
 playwright-cli stands in for the browser and a fake clock for the time."""
 
 import json
+import shutil
+import subprocess
 import unittest
 from unittest import mock
 
@@ -66,7 +68,8 @@ class Page:
                 answer = {"found": [0] if n else [], "invalid": [], "many": [0] if n > 1 else [], "counts": [n]}
                 return True, json.dumps(json.dumps(answer)) + "\n"
             if "getBoundingClientRect" in js:
-                return (True, json.dumps(self.box)) if self.box else (False, "### Error\nno box")
+                answer = json.dumps({"box": self.box, "href": self.url})
+                return (True, json.dumps(answer) + "\n") if self.box else (False, "### Error\nno box")
             values = self.texts[target]
             v = values.pop(0) if len(values) > 1 else values[0]
             return True, json.dumps(json.dumps({"v": v})) + "\n"
@@ -203,7 +206,7 @@ class Runs(RunCasesBase):
         self.assertEqual(code, 0, out)
         gotos = [c for c in page.calls if c[0] == "goto"]
         self.assertEqual(gotos, [["goto", f"{BASE}/form"]] * 2)
-        self.assertEqual(page.calls[1], ["fill", "getByLabel('Speed')", "130"])
+        self.assertEqual(page.calls[page.calls.index(gotos[0]) + 1], ["fill", "getByLabel('Speed')", "130"])
         self.assertIn("TC-1", out)
         self.assertIn("'Saved 130'", out)
         self.assertIn("match", out)
@@ -222,6 +225,69 @@ class Runs(RunCasesBase):
         self.assertIn("'Saved 130'", out)
         self.assertNotIn("NO MATCH", out)
         self.assertTrue(self.clock.slept and all(s <= steps.POLL for s in self.clock.slept), self.clock.slept)
+
+    def test_a_text_check_waits_in_the_page_for_its_expected_text(self):
+        """One eval reads the element every 100 ms in the page until the text comes or the check's time ends: no new
+        playwright-cli process every POLL. The expected text enters the script as JSON data, the locator as the eval's
+        target (never as code)."""
+        page = Page(self.clock, texts={"getByRole('status')": ['Saved "1"']})
+        code, out, page = self.run_cases(
+            {"TC-1": [{"check": "getByRole('status')", "read": "text", "expect": 'Saved "1"', "timeout": 3}]}, page
+        )
+        self.assertEqual(code, 0, out)
+        reads = [c for c in page.calls if c[:2] == ["--raw", "eval"] and "const read" in c[2]]
+        self.assertEqual(len(reads), 1, page.calls)
+        self.assertEqual(reads[0][3:], ["getByRole('status')"])
+        js = reads[0][2]
+        self.assertIn(json.dumps('Saved "1"'), js)
+        self.assertIn("setTimeout(ok, 100)", js)
+        self.assertNotIn("getByRole", js)
+        self.assertRegex(js, r"Date\.now\(\) \+ (2[5-9]\d\d|3000)\b")  # the time the check has left, in ms
+
+    @unittest.skipUnless(shutil.which("node"), "needs node to run the page's read")
+    def test_the_page_read_waits_for_the_text_and_stops_when_the_element_leaves(self):
+        def page_read(read, want, ms, el):
+            js = f"const el = {el};\n({steps.read_js(read, want, ms)})(el).then(r => console.log(r))"
+            out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=20)
+            return json.loads(out.stdout or "{}").get("v"), out.stderr
+
+        # the text comes after ~300 ms: read in the same call
+        later = "{isConnected: true, t0: Date.now(), get innerText() { return Date.now() - this.t0 > 300 ? 'Saved  130' : 'Saving'; }}"
+        self.assertEqual(page_read("text", "Saved 130", 3000, later), ("Saved  130", ""))
+        self.assertEqual(page_read("text", "Saved", 200, later), ("Saving", ""))  # its time is up first
+        gone = "{isConnected: false, innerText: 'Saving'}"  # re-rendered: the next read finds the new element
+        self.assertEqual(page_read("text", "Saved", 3000, gone), ("Saving", ""))
+        self.assertEqual(page_read("value", "", 3000, "{isConnected: true, tagName: 'INPUT', value: ''}"), ("", ""))
+
+    def test_a_count_is_read_once_a_call(self):
+        """The crawl's count waits up to ~4 s in the page for a locator to appear; a count check polls itself."""
+        page = Page(self.clock, counts={":root": 0})
+        code, out, page = self.run_cases(
+            {"TC-1": [{"check": "getByRole('link')", "read": "count", "timeout": 1}]}, page
+        )
+        self.assertEqual(code, 0, out)
+        counted = [c for c in page.calls if c[:2] == ["--raw", "eval"] and "const spec" in c[2]]
+        self.assertTrue(counted)
+        self.assertTrue(all("setTimeout(ok, 300)" not in c[2] for c in counted))
+        self.assertIn("setTimeout(ok, 300)", crawl.check_js([["css", "a"]], frame=True))  # the crawl's stays
+
+    def test_the_first_case_skips_its_goto_when_the_page_is_already_there(self):
+        page = Page(self.clock, texts={"getByRole('status')": ["Saved"]})
+        page.url = f"{BASE}/form"  # where page-start left it
+        script = {"TC-1": [{"check": "getByRole('status')", "read": "text"}], "TC-2": [["press", "Tab"]]}
+        code, out, page = self.run_cases(script, page)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c for c in page.calls if c[0] == "goto"], [["goto", f"{BASE}/form"]])  # TC-2's
+        self.assertLess(page.calls.index(["goto", f"{BASE}/form"]), page.calls.index(["press", "Tab"]))
+
+    def test_the_end_url_comes_with_the_box_of_the_last_checked_element(self):
+        page = Page(self.clock, texts={"getByRole('status')": ["Saved"]})
+        code, out, page = self.run_cases({"TC-1": [{"check": "getByRole('status')", "read": "text"}]}, page)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"end: {BASE}/form", out)
+        hrefs = [k for k, c in enumerate(page.calls) if c[:3] == ["--raw", "eval", "location.href"]]
+        self.assertEqual(len(hrefs), 1, page.calls)  # the start's alone: the end's came with the box
+        self.assertLess(hrefs[0], page.calls.index(["goto", f"{BASE}/form"]), page.calls)
 
     def test_a_check_that_never_matches_stops_at_its_timeout_and_the_case_goes_on(self):
         page = Page(self.clock, texts={"getByRole('status')": ["Saving"]})
@@ -333,7 +399,7 @@ class Runs(RunCasesBase):
         self.assertEqual(code, 0, out)
         self.assertIn("time cap", out)
         self.assertIn("not reached: TC-2", out)
-        self.assertNotIn(["goto", f"{BASE}/form"], page.calls[1:])
+        self.assertEqual([c for c in page.calls if c[0] == "goto"], [["goto", f"{BASE}/form"]])  # TC-1's alone
 
     def test_no_browser_is_exit_1(self):
         code, out, page = self.run_cases({"TC-1": [["reload"]]}, Page(self.clock, is_open=False))
