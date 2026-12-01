@@ -8,7 +8,7 @@ import os
 import re
 import time
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import core, ops, probe, results, scrub
 
@@ -388,7 +388,21 @@ def credential_request(run_dir, slug, index):
         path = urlsplit(line.group(3)).path
     except ValueError:
         return False
-    return _credential_call(path) or _credential_operation(_body_ops(data, slug).get(index, ""))
+    return (
+        _credential_call(path)
+        or _credential_operation(_body_ops(data, slug).get(index, ""))
+        or _credential_operation(_url_operation(line.group(3))[0])
+    )
+
+
+def _url_operation(url):
+    """_gql_operation of a GraphQL call sent as a GET (Apollo's `useGETForQueries`, a persisted query): its operation is
+    in the URL's `operationName` and `query` parameters, and its request has no body to read."""
+    try:
+        sent = dict(parse_qsl(urlsplit(url).query))
+    except ValueError:
+        return "", None
+    return _gql_operation(json.dumps({k: v for k, v in sent.items() if k in ("operationName", "query")}))
 
 
 def _saved_body(text):
@@ -436,6 +450,9 @@ def sweep_bodies(run_dir, slug):
         if RPC_PATH.search(path):
             ok, sent = crawl.pw(["--raw", "request-body", index], SWEEP_CALL_SECONDS)
             op, mutation = _gql_operation(sent) if ok else ("", None)
+            line = _request_line(Path(run_dir) / ".data", slug, index)
+            said, kind = _url_operation(line.group(3)) if line and not op else ("", None)  # a GET: the URL says it
+            op, mutation = op or said, kind if mutation is None else mutation
         if not _credential_operation(op):
             ok, body = crawl.pw(["--raw", "response-body", index], SWEEP_CALL_SECONDS)
             if not ok:  # the browser dropped the request, or it is closed: the call stays a suspect

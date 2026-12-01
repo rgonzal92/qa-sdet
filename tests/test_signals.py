@@ -233,6 +233,21 @@ class Signals(Rendering):
         self.assertEqual(sev("GET /api/x → FAILED net::ERR_CONNECTION_RESET"), "severe")
         self.assertEqual(sev("GET /api/x → FAILED"), "severe")
 
+    def test_a_graphql_get_names_its_operation_in_the_url(self):
+        """A persisted query sent as a GET (`useGETForQueries`) has no request body: its operationName is in the URL,
+        and a CurrentUser one is a profile call whose answer nobody reads."""
+        url = "http://localhost:8765/graphql?operationName=%s&extensions=%%7B%%22persistedQuery%%22%%3A1%%7D"
+        d = self.triage_dir(f"1. [GET] {url % 'CurrentUser'} => [200] OK\n2. [GET] {url % 'Notes'} => [200] OK\n")
+        code, out, calls = self.sweep(d, {"1": '{"data": {"me": {"id": 1}}}', "2": '{"data": {"notes": []}}'})
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c for c in calls if c.startswith("response-body")], ["response-body 2"])
+        self.assertEqual(
+            [signals.credential_request(d, "form", i) for i in "12"], [True, False]
+        )  # and `body-check <#>` refuses the first
+        self.assertEqual(
+            json.loads((d / ".data/bodies-form.json").read_text())["ops"], {"1": "CurrentUser", "2": "Notes"}
+        )
+
     def test_a_write_to_the_users_own_profile_is_a_write_sent(self):
         """A profile call's body is never read, but a PUT on it changes data: WRITES SENT lists it. A sign-in is none."""
         d = self.triage_dir(
