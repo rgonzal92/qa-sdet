@@ -1,164 +1,593 @@
 #!/usr/bin/env python3
-"""PreToolUse guard for qa-sdet: a mistake-preventer for QA work (guard_paths.in_scope), not a sandbox. R1 Jira stays
-read-only (acli reads, Jira MCP reads). R2 The browser goes only to config allowedHosts and the QA browser (no other
-browser, config, install or PLAYWRIGHT_MCP_*/PWTEST_* variable; --profile only on `open`, only the main profile). R3
-Session secrets stay out: cookie/storage/header reads, traces, state-save, run-code, the profile folder, uploads of
-secret files. R4 The qa-explorer uses only its tools, changes only its run files, runs only allowed hosts' fetches and
-no script, inline code, package or other agent. R5 Nobody changes the qa-sdet data folder (sqlite3 on it only
--readonly). R6 Faults need the marker's `faults: true`; page JS sends no write. R7 The qa-mapper reads source (no
-secrets) and writes only its code map. R8 A plain call fully checked is approved, as is a checked Write of the explorer
-in its run folder or of the mapper's code map; a Delete or Remove press, a mouse button press, a brace list near a
-guarded area and a qa-mem removal ask the user; every denial is logged. A form the guard doesn't read is never
-approved: Claude Code's own permission check decides it.
+"""PreToolUse guard for qa-sdet: a mistake-preventer for QA work (guard_paths.in_scope), not a sandbox. Its rules, as
+docs/GUIDE.md "Safety" lists them: 1 Jira stays read-only. 2 The browser goes only to allowedHosts, keeps its session
+secrets, injects faults only with --faults, and a press on Delete or Remove asks the user. 3 Nobody reads the browser
+profile or writes the data folder. 4 qa-mem removals and settings changes ask. 5 The qa-explorer writes only its run,
+runs no inline code, no other agent, no coordinator command, and fetches only from allowedHosts. 6 The qa-mapper reads
+no secret and writes only its code map. 7 The qa-reviewer reads only run files and references. 8 A plain call made of
+checked QA tools and read-only filters is approved at once. 9 A guard error on QA work denies it.
 
-The rules live in the guard_*.py modules beside this file, each importing only the ones before it: paths, log,
-browser, bash. This file holds the rules of the file and MCP tools, the verdict and the hook's entry."""
+A command it can't read simply ($(…), a backquote, a heredoc, a subshell, &) gets no decision: Claude Code's own
+permission check decides it. Obfuscation is out of scope."""
 
 import json
 import os
 import re
+import shlex
 import sys
+from itertools import takewhile
 from pathlib import Path
 
-import guard_bash
 import guard_log
 import guard_paths
 
-MCP_JIRA_RE = re.compile(
-    r"^mcp__.*(atlassian|jira|confluence)", re.I
-)  # server or tool name (mcp__corp__createJiraIssue)
+gp = guard_paths  # the rules below use it on almost every line
+REFERENCES = os.path.realpath(Path(__file__).resolve().parent.parent / "references")
+MAX_TEXT, TOO_LONG = 100_000, "the command is too long to check; split it"
+MEMORY_WORD = "qa-mem removal or setup"
+HELD = {
+    gp.RISKY_WORD: "a click or drag on a control named Delete or Remove: confirm that it is yours to press",
+    MEMORY_WORD: "this qa-mem command removes what memory holds or changes Claude Code's settings",
+}
+EXPANDS = "a playwright-cli, acli or qa-mem call with a word the shell fills in ($VAR, $(…), a backquote) can't be "
+EXPANDS += "checked, and an allow rule would run it; write the words out, and put text with a $ in single quotes"
+PROFILE_REASON = "the qa-sdet browser profile holds the signed-in QA session; only qa-mem browser-open may use it"
+DB_REASON = "{} on the qa-sdet memory DB directory is blocked (only qa-mem writes it)"
+RUN_FILES = "the explorer writes only in its run folder: <run>/{bugs,repro,evidence,scratch}/<file> and its .data/ "
+RUN_FILES += "logs (its run file through qa-mem case, record and finish); a throwaway file goes in <run>/scratch/"
+
+# ---------- 1 Jira ----------
+ACLI_READ = {"view", "search", "list", "get", "help", "version", "whoami"}
+ACLI_WRITE = set(
+    "create edit delete transition assign update clone archive unarchive move add remove set import upload logout bulk "
+    "restore activate deactivate cancel-delete switch change-owner create-bulk feedback run".split()
+)
+MCP_JIRA_RE = re.compile(r"^mcp__.*(atlassian|jira|confluence)", re.I)  # server or tool name
 MCP_JIRA_READ_RE = re.compile(r"^(batch_)?(get|search|lookup|list|fetch|read|view|download)|^atlassianuserinfo$", re.I)
 MCP_WRITE_WORDS = set(
     "create edit update delete remove transition add assign archive unarchive move upload post put patch "
     "write set clone restore replace publish rank invoke run execute send import bulk upsert modify change".split()
 )
-# SubagentHandback only returns the finished report to the parent: no file, shell or network side effect
-MAPPER_TOOLS = set(
-    "Read Grep Glob LS Write ToolSearch TodoWrite TaskCreate TaskUpdate TaskGet TaskList SubagentHandback".split()
-)
-EXPLORER_TOOLS = MAPPER_TOOLS | {"Bash"}  # no MCP tool: the session's GitHub, Slack, ... servers are not the explorer's
 
 
-# ---------- other tools, the hook ----------
-def mcp_name_words(
-    name,
-):  # getJiraIssueWithEdit -> [get, jira, issue, with, edit]; jira_create_issue -> [jira, create, issue]
-    return [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", name)]
+def acli_action(args):
+    """(the command word that decides an acli call, or None; the words before its first option): a flag can't hide
+    the word."""
+    words = list(takewhile(lambda a: not a.startswith("-"), args))
+    read_like = re.compile(r"(list|get|view|search)-[a-z-]+")
+    return next((a for a in words if a in ACLI_READ | ACLI_WRITE or read_like.fullmatch(a)), None), words
+
+
+def check_acli(args):
+    """Rule 1: acli's reads, `auth status|login`, help and its version only."""
+    action, words = acli_action(args)
+    if (
+        all(a in ("--version", "-v", "--help", "-h") for a in args)
+        or args[-1:] in (["--help"], ["-h"])
+        or (action and action not in ACLI_WRITE)
+        or words[-2:] in (["auth", "login"], ["auth", "status"])
+    ):
+        return None
+    return "acli write command blocked: qa-sdet only reads Jira and drafts content; the user files it"
 
 
 def check_jira_mcp(tool):
-    """R1: an Atlassian/Jira MCP tool that isn't a read is denied; every other MCP tool passes."""
+    """An Atlassian/Jira MCP tool that isn't a read is denied; every other MCP tool passes."""
     name = tool[len("mcp__") :].rpartition("__")[2]
     bare = re.sub(r"^(jira|confluence)_", "", name, flags=re.I)
-    if MCP_JIRA_RE.match(tool) and (
-        not MCP_JIRA_READ_RE.search(bare) or MCP_WRITE_WORDS & set(mcp_name_words(bare)[1:])
-    ):
+    words = [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", bare)]  # getJiraIssue: get jira issue
+    if MCP_JIRA_RE.match(tool) and (not MCP_JIRA_READ_RE.search(bare) or MCP_WRITE_WORDS & set(words[1:])):
         return f"{name} writes to Jira/Confluence; Jira writes are yours: the bug draft ends with the command to run"
+    return None
 
 
-def braces(glob, limit=64):
-    """Each name a {a,b} list in a Grep or Glob filter stands for, innermost list first (ripgrep searches every one,
-    a dotted or ignored file too). None past `limit` names: too many to check."""
-    out, todo = [], [glob] if glob else []
-    while todo:
-        if len(out) + len(todo) > limit:
-            return None
-        g = todo.pop()
-        m = re.search(r"\{([^{}]*,[^{}]*)\}", g)
-        if not m:
-            out.append(g)
-            continue
-        todo += [g[: m.start()] + alt + g[m.end() :] for alt in m.group(1).split(",")]
-    return out
+# ---------- 2 the browser ----------
+PW_VALUE_OPTS = set("-s --session --browser --config --device --profile --user-data-dir --cdp --endpoint".split())
+PW_SOURCES = ("--config", "--cdp", "--endpoint", "--extension")  # a config file or someone else's browser
+SECRETS = "it prints session secrets; use requests / response-body, or one header with --raw eval and fetch"
+PW_DENY = {
+    "attach": "it connects to an unverified browser",
+    "run-code": "it runs Node with the page object and can reach the host; use eval (page sandbox)",
+    "delete-data": "it deletes the browser profile and with it the QA sign-in",
+    "tracing-start": "a trace records every request with its headers and cookies; use requests / response-body",
+    "state-save": "it writes the session's cookies to a file; the login lives in the main profile",
+    "install": "it writes a workspace config or skills; run it yourself (`! playwright-cli install`)",
+    **dict.fromkeys("cookie-list cookie-get request-headers response-headers".split(), SECRETS),
+    **dict.fromkeys("localstorage-list localstorage-get sessionstorage-list sessionstorage-get".split(), SECRETS),
+}
+PW_DENY_EXPLORER = {  # the user's own session may run these; pages steer the explorer
+    **dict.fromkeys(
+        "cookie-clear cookie-delete cookie-set localstorage-clear localstorage-delete sessionstorage-clear "
+        "sessionstorage-delete state-load".split(),
+        "it could sign the QA browser out or swap its session (the login lives in the main profile)",
+    ),
+    "webmcp-call": "it runs a tool the page registered; untrusted page text must not act in the QA session",
+    "install-browser": "it downloads a browser; installing one is the user's call",
+    "open": "it starts a new browser without the QA sign-in; navigate with goto <full URL>",
+}
+SECRET_JS = re.compile(
+    r"document\s*(\.\s*cookie|\[\s*['\"`]cookie['\"`]\s*\])(?!\s*\.\s*length\b)|cookieStore|\bgetItem\b|"
+    r"(local|session)Storage\s*(\[|\.\s*(?!(length|key|setItem|removeItem|clear)\b)\w)|"
+    r"(JSON\.stringify|Object\.(values|entries|assign))\s*\(\s*(local|session)Storage|\.\.\.\s*(local|session)Storage"
+)
+WRITE_JS = re.compile(r"\bXMLHttpRequest\b|\bsendBeacon\b")
+METHOD_JS = re.compile(r"(?i)\bmethod[^\w=!]*[:=](?!=)\s*['\"`]\s*(post|put|patch|delete)\b")  # not a comparison
+URL_JS = re.compile(r"(?i)https?://[^\s'\"`)]+")
+SCHEMELESS_JS = re.compile(r"(?i)[\"'`(=,]\s*//([a-z0-9][a-z0-9.-]*)(:\d+)?")  # '//host' (not XPath //td)
+RISKY_RE, STEP_PRESS_RE = re.compile(r"(?i)delete|remove"), re.compile(r'\[\s*"(?:click|dblclick|drag)"[^\]]*')
 
 
-def check_mapper(tool, tin, cwd):
-    """R7: reading tools on source (no secret files), and Write only to its code map."""
-    dirs = {
-        os.path.join(guard_paths.home_of(b), "init") for b in filter(None, (cwd, os.environ.get("CLAUDE_PROJECT_DIR")))
-    }
-    if tool not in MAPPER_TOOLS:
-        return f"the qa-mapper reads source files and writes its code map; {tool} is not one of its tools"
-    if tool == "Write" and any(
-        os.path.dirname(t) not in dirs
-        or not re.fullmatch(r"code-map-(frontend|backend|tests)(-\d+)?\.json", os.path.basename(t))
-        for t in (guard_paths.real(p, cwd) for p in guard_paths.tool_paths(tin))
-    ):
-        return "the qa-mapper writes only <home>/init/code-map-<area>[-<n>].json, the `out` its prompt names"
-    if tool in ("Read", "Grep", "Glob", "LS"):
-        extra = (
-            guard_paths.clean(tin.get("pattern") or "")
-            if tool == "Glob"
-            else guard_paths.clean(tin.get("glob") or "")
-            if tool == "Grep"
-            else ""
+def pw_words(args):
+    """(the verb, the positional words after it) of a playwright-cli call: an option's value is neither."""
+    pos, skip = [], False
+    for a in args:
+        pos += [] if skip or a.startswith("-") else [a]
+        skip = not skip and a in PW_VALUE_OPTS
+    return (pos or [""])[0], pos[1:]
+
+
+def check_eval(js, hosts):
+    if SECRET_JS.search(js):
+        return "playwright-cli eval reading cookie or web storage values blocked; read key names: Object.keys(localStorage)"
+    if WRITE_JS.search(js) or (re.search(r"\bfetch\b", js) and METHOD_JS.search(js)):
+        return (
+            "playwright-cli eval sending a write (fetch with POST/PUT/PATCH/DELETE, XMLHttpRequest, sendBeacon) is "
+            "blocked: qa-mem api-probe sends one; GET fetches and UI form submits are fine"
         )
-        names = braces(extra)
-        if names is None or any(
-            guard_paths.is_secret_path(guard_paths.real(p or ".", cwd))
-            or any(guard_paths.is_secret_path(guard_paths.real(os.path.join(p or ".", e), cwd)) for e in names)
-            # a search rooted above ~/.ssh or ~/.config/gh reads them too (a folder holding .env files: Known limits)
-            or (
-                tool == "Grep"
-                and any(guard_paths.ancestor(guard_paths.real(p or ".", cwd), r) for r in guard_paths.secret_roots())
-            )
-            for p in guard_paths.tool_paths(tin)
-        ):
-            return "the qa-mapper reads source only; secret files (.env, keys, credentials, qa-sdet data, config) stay closed: write [secret]"
+    named = ["http://" + h + p for h, p in SCHEMELESS_JS.findall(js) if "." in h or h == "localhost" or p]
+    bad = next((u for u in URL_JS.findall(js) + named if not gp.host_ok(u, hosts)), None)
+    return f"playwright-cli eval references non-allowlisted URL: {bad}" if bad else None
 
 
-def check_explorer(tool, tin, cwd, role="qa-explorer"):
-    """R4: the explorer's tools only, and Write only to its run files (run_file)."""
-    if tool not in EXPLORER_TOOLS:
-        return f"the {role} works through Bash (playwright-cli, qa-mem); {tool} is not one of its tools"
-    if tool == "Write" and any(
-        not guard_paths.run_file(guard_paths.real(p, cwd), {cwd}) for p in guard_paths.tool_paths(tin)
+def check_pw(call, args):
+    """Rule 2 for one playwright-cli call; a press on Delete or Remove is held (call.hold)."""
+    (verb, rest), hosts = pw_words(args), gp.allowed_hosts()
+    if opt := next((a.split("=", 1)[0] for a in args if a.split("=", 1)[0] in PW_SOURCES), None):
+        return f"playwright-cli {opt} picks another browser or config; open it with qa-mem browser-open"
+    if verb in PW_DENY:
+        return f"playwright-cli {verb} blocked: {PW_DENY[verb]}"
+    if call.explorer and verb in PW_DENY_EXPLORER and not (verb == "open" and "--profile" in " ".join(args)):
+        return f"playwright-cli {verb} blocked for the explorer: {PW_DENY_EXPLORER[verb]}"
+    if bad := next((u for u in rest if verb in ("goto", "open", "tab-new") and not gp.host_ok(u, hosts)), None):
+        return f"playwright-cli {verb} to non-allowlisted host: {bad} (allowed: {sorted(hosts)})"
+    if verb in ("route", "network-state-set") and call.marker.get("faults") is not True:
+        return f"playwright-cli {verb} is fault injection; rerun the skill with --faults to allow it"
+    if verb == "eval":
+        return check_eval(" ".join(rest), hosts)
+    if verb in ("click", "dblclick", "drag") and RISKY_RE.search(" ".join(rest)) and "qa-sdet-" not in " ".join(rest):
+        call.hold(gp.RISKY_WORD)
+    return None
+
+
+# ---------- 4 qa-mem; 5 what the explorer runs ----------
+MANUAL_WRITES = set(
+    "bug-status bug-sync stale answer remember forget signal-ignore signal-unignore codemap-forget plugin-log".split()
+)
+MARKER_WRITES, CRAWLS = {"dispatch", "marker"}, {"crawl", "discover"}
+COORDINATOR_CMDS = {"report", "ingest", "ingest-pending", "prune", "codemap-scan", "dup-check", "next-action"}
+SHELLS, INTERP_RE = {"bash", "sh", "zsh", "dash", "ksh", "fish"}, re.compile(r"python[\d.]*|node|nodejs|perl|ruby")
+AGENT_RE = re.compile(r"claude(-code)?|codex|gemini(-cli)?|aider(-chat)?")
+NET_TOOLS = set("nc ncat netcat socat telnet ssh scp sftp ftp aria2c".split())
+
+
+def check_qamem(call, args):
+    """Rule 4 (removals and settings ask), and rule 5: the explorer runs no coordinator or manual command."""
+    cmd, words = (args or [""])[0], [a for a in args[1:] if not a.startswith("-")]
+    if call.explorer and cmd in MANUAL_WRITES | MARKER_WRITES | CRAWLS | COORDINATOR_CMDS:
+        return f"qa-mem {cmd} is the coordinator's or the user's; your results go through qa-mem case, record, finish"
+    asks = {"forget": words[:1] == ["findings"], "codemap-forget": True, "setup-permissions": "--apply" in args}
+    if asks.get(cmd):
+        call.hold(MEMORY_WORD)
+    steps = next((args[k + 1] for k, a in enumerate(args[:-1]) if a == "--steps"), "") if cmd == "run-cases" else ""
+    if any(RISKY_RE.search(m) and "qa-sdet-" not in m for m in STEP_PRESS_RE.findall(steps)):
+        call.hold(gp.RISKY_WORD)
+    return None
+
+
+def check_explorer(seg):
+    """Rule 5 for one of the explorer's commands: no inline code, other agent, or fetch from another host."""
+    name, args = seg.name, seg.plain
+    opts = list(takewhile(lambda a: a.startswith("-"), args))  # the options before its script or code
+    stdin_code = seg.after == "|" and len(opts) == len(args)  # `… | python3` reads its code there
+    if (
+        name == "eval"
+        or ((INTERP_RE.fullmatch(name) or name in SHELLS) and stdin_code)
+        or (name in SHELLS and any(re.fullmatch(r"-[a-z]*c[a-z]*", a) for a in opts))
+        or (re.fullmatch(r"python[\d.]*", name) and any(re.fullmatch(r"-[A-Za-z]*c", a) for a in opts))
+        or (name in ("node", "nodejs") and any(re.fullmatch(r"-[a-z]*[ep]|--eval|--print", a) for a in opts))
     ):
-        return guard_paths.run_files_reason(role)
+        return (
+            "the explorer runs no inline code (python -c, node -e, bash -c, eval, a pipe into a shell or "
+            "interpreter): a page it read could have steered it; use qa-mem, playwright-cli and jq"
+        )
+    if AGENT_RE.fullmatch(name):
+        return "the explorer starts no other agent session (claude, codex, gemini, aider)"
+    if name in NET_TOOLS:
+        return f"{name} reaches other machines; the explorer fetches only from the QA app (curl to an allowed host)"
+    urls = [a.split("=", 1)[-1] for a in args if re.match(r"(?i)(--url=)?https?://", a)]
+    hosts = gp.allowed_hosts() if name in ("curl", "wget") else set()
+    if name in ("curl", "wget") and (bad := next((u for u in urls if not gp.host_ok(u, hosts)), None if urls else "-")):
+        return f"{name} to non-allowlisted host: {bad} (allowed: {sorted(hosts)}); pass the full URL of the QA app"
+    return None
 
 
-def check_reviewer(tool, tin, cwd):
-    """The qa-reviewer (a critic of untrusted drafts) only Reads: the project's run files and the plugin's references."""
-    roots = guard_paths.run_roots({cwd, os.environ.get("CLAUDE_PROJECT_DIR")})
-    roots.add(os.path.realpath(Path(guard_paths.PLUGIN_QA_MEM).parent.parent / "references"))
-    if tool not in ("Read", "ToolSearch", "TodoWrite", "SubagentHandback"):
-        return f"the qa-reviewer only reads run files; {tool} is not one of its tools"
-    if tool == "Read" and not all(
-        any(guard_paths.under(guard_paths.real(p, cwd), r) for r in roots)
-        and not guard_paths.is_secret_path(guard_paths.real(p, cwd))
-        for p in guard_paths.tool_paths(tin)
+# ---------- 3 paths: what a command reads and changes ----------
+SECRET_FILE_RE = re.compile(
+    r"(?i)^\.env|\.(pem|key|p12|pfx|jks|keystore|crt|cer|kdbx)$|^secrets?\.(json|ya?ml|env|"
+    r"properties|ini|toml|txt|xml)$|^credentials?\.(json|xml|ya?ml|ini|toml|txt)$|"
+    r"^id_(rsa|ed25519|ecdsa|dsa)|^\.(npmrc|netrc|pgpass|pypirc|dockercfg)$|^appsettings\.\w+\.json$|"
+    r"^secrets?\.(py|rb|php|go|java|kt|cs)$|^credentials?\.(py|rb|php|go)$|^wp-config\.php$"
+)
+SECRET_HOME_PATHS = (
+    ".ssh .aws .azure .config/gcloud .kube .docker .gnupg .password-store .config/gh .git-credentials "
+    ".claude/.credentials.json .local/share/keyrings .mozilla .config/google-chrome .config/chromium"
+).split()
+STREAMS = ("/dev/null", "/dev/stdout", "/dev/stderr")
+TMP_DIRS = {"/tmp", os.path.realpath("/tmp")}  # noqa: S108 - the explorer may write there: no deny
+
+
+def secret_roots(config=True):
+    """The credentials folders in HOME, the browser profiles, the data folder and (config) the config folder: its
+    allowedHosts is no secret, so only the mapper and the reviewer are kept out of it."""
+    found = {gp.real(s, gp.home()) for s in SECRET_HOME_PATHS} | gp.profiles() | {gp.DATA_DIR}
+    return found | {os.path.realpath(gp.CONFIG.parent)} if config else found
+
+
+def is_secret(p, roots=None):
+    """A key or secret file by name, or a path in a secret folder (secret_roots)."""
+    return bool(SECRET_FILE_RE.search(os.path.basename(p))) or any(gp.under(p, r) for r in roots or secret_roots())
+
+
+def opt_value(args, opt):
+    """The values args give `opt` (`--opt value` or `--opt=value`)."""
+    parts = [a.partition("=") for a in args]
+    return [v if eq else (args[k + 1 : k + 2] or [""])[0] for k, (n, eq, v) in enumerate(parts) if n == opt]
+
+
+def changes(name, args):
+    """(the paths a command writes, the ones it removes), as words: rm and kin, mv, cp's destination, tee, touch,
+    truncate, sed -i, sqlite3 without -readonly, and playwright-cli's --filename."""
+    pos = [a for a in args if not a.startswith("-")]
+    tdir = opt_value(args, "-t") + opt_value(args, "--target-directory")
+    return (
+        ([], pos)
+        if name in ("rm", "rmdir", "unlink", "shred")
+        else (tdir or pos[-1:], pos if tdir else pos[:-1])
+        if name == "mv"
+        else (tdir or pos[-1:], [])
+        if name == "cp"
+        else (pos, [])
+        if name in ("tee", "touch", "truncate")
+        else (pos[1:], [])
+        if name == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", a) for a in args)
+        else (pos[:1], [])
+        if name == "sqlite3" and not {"-readonly", "--readonly"} & set(args)
+        else (opt_value(args, "--filename"), [])
+        if name == "playwright-cli"
+        else ([], [])
+    )
+
+
+def check_paths(call, seg):
+    """Rules 3 and 5 for one command's paths: no word or redirection in a profile (but `open --profile <main>`), no
+    write into the data folder or removal of it, and the explorer's writes only in its run folder (or /tmp)."""
+    is_open = seg.name == "playwright-cli" and pw_words(seg.plain)[0] == "open"
+    main = {os.path.join(r, "main") for r in gp.profiles()} if is_open else set()
+    words = [v for a in [w.translate(PLAIN) for w in seg.words] + seg.outs + seg.ins for v in {a, a.split("=", 1)[-1]}]
+    if gp.in_profile(call.cwd) or any(gp.in_profile(p) and p not in main for p in map(call.real, words)):
+        return PROFILE_REASON
+    writes, removes = changes(seg.name, seg.plain)
+    writes, removes = [call.real(w) for w in writes + seg.outs if w not in STREAMS], list(map(call.real, removes))
+    above = [p for p in removes if p.startswith(gp.home() + os.sep) and gp.ancestor(p, gp.DATA_DIR)]
+    if above or any(gp.under(p, gp.DATA_DIR) for p in writes + removes):
+        return DB_REASON.format(seg.name or "a redirection")
+    if call.explorer and not all(call.in_run(p) or call.scratch(p) for p in writes + removes):
+        return RUN_FILES
+    return None
+
+
+# ---------- reading a Bash call ----------
+DOLLAR, OUT, IN = "", "", ""  # an expansion, an output and an input redirection, as read_bash marks them
+GLOBS = dict(zip("*?[{", ""))  # an unquoted glob or brace character
+PLAIN = str.maketrans({DOLLAR: "$", **{v: k for k, v in GLOBS.items()}})
+REDIRECT_RE = re.compile(r"&>>|&>|>>|>\||>&|<&|<>|<<|<\(|>\(|>|<")
+KEYWORDS = set("if then elif else do while until ! { } fi done esac time".split())
+WRAPPERS = {"env": ("-u", "--unset", "-C", "--chdir"), "timeout": ("-s", "-k"), "npx": ("-p", "--package")}
+
+
+class Segment:
+    """One simple command of a Bash call: its words (an expansion marked DOLLAR, an unquoted glob or brace by its
+    mark), the files it redirects to and from, the operator before it, and its program past VAR=x, env, timeout, npx."""
+
+    def __init__(self, text, after):
+        words, self.outs, self.ins, self.after = [], [], [], after
+        tokens = iter(shlex.split(text))
+        for w in tokens:
+            if w in (OUT, IN):
+                (self.outs if w == OUT else self.ins).append(next(tokens).translate(PLAIN))
+            else:
+                words.append(w)
+        self.words, self.i = words, program(words)
+        self.name = prog_name(words[self.i].translate(PLAIN)) if self.i is not None else ""
+        self.plain = [a.translate(PLAIN) for a in words[self.i + 1 :]] if self.i is not None else []
+
+
+def program(words):
+    """The index of the program in words, past VAR=x assignments, keywords and the WRAPPERS, or None."""
+    i, assigns = 0, re.compile(r"[A-Za-z_]\w*=")
+    while i < len(words):
+        w = prog_name(words[i])
+        if assigns.match(words[i]) or words[i] in KEYWORDS:
+            i += 1
+        elif w in WRAPPERS:
+            i += 1
+            while i < len(words) and (words[i].startswith("-") or assigns.match(words[i])):
+                i += 2 if words[i] in WRAPPERS[w] else 1
+            i += w == "timeout"  # its duration
+        else:
+            return i
+    return None
+
+
+def prog_name(word):
+    """A program word's name: its basename without `@version`; `@playwright/cli` runs playwright-cli."""
+    return "playwright-cli" if word.startswith("@playwright/cli") else re.sub(r"@[^/]*$", "", os.path.basename(word))
+
+
+def read_bash(cmd):
+    """(segments, substitutes): the call's simple commands cut at its unquoted ;, &&, ||, | and newlines (Segment), or
+    None for a form read here only roughly ($(…), a backquote, a heredoc, a subshell, &, an unclosed quote);
+    substitutes: it holds a $(…) or a backquote outside single quotes."""
+    parts, buf, q, i, odd, subst, after = [], [], None, 0, False, False, ""
+    while i < len(cmd):
+        c, nxt, step = cmd[i], cmd[i + 1 : i + 2], 1
+        if q == "'":
+            q = None if c == "'" else q
+            buf.append(c)
+        elif c == "\\":
+            buf.append("" if nxt == "\n" else cmd[i : i + 2])
+            step = 2
+        elif c == "`" or (c == "$" and nxt == "("):
+            odd = subst = True
+        elif c == "$" and re.match(r"[\w{@*#?$!-]" if q else r"[\w{@*#?$!'\"-]", nxt):
+            buf.append(DOLLAR)
+        elif q == '"' or c in "'\"":
+            q = None if c == q else q or c
+            buf.append(c)
+        elif c == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|"):  # a comment, to the line's end
+            end = cmd.find("\n", i)
+            step = (end if end >= 0 else len(cmd)) - i
+        elif c in GLOBS:
+            buf.append(GLOBS[c])
+        elif c in "<>" or cmd[i : i + 2] == "&>":
+            m = REDIRECT_RE.match(cmd, i)
+            op = m.group(0) if m else c
+            fd = re.match(r"\s*(\d+|-)(?=[\s;&|)]|$)", cmd[i + 2 :]) if op in (">&", "<&") else None
+            k = len(buf)
+            while k and buf[k - 1].isdigit():
+                k -= 1
+            if k == 0 or buf[k - 1][-1:] in " \t":  # the fd number in front: 2>&1, 2>/dev/null
+                del buf[k:]
+            odd = odd or op in ("<<", "<(", ">(")
+            buf.append("" if fd else f" {IN if op in ('<', '<&') else OUT} ")
+            step = len(op) + (len(fd.group(0)) if fd else 0)
+        elif c in ";\n|&()":
+            op = cmd[i : i + 2] if cmd[i : i + 2] in ("&&", "||") else c
+            odd = odd or op in ("&", "(", ")") or cmd[i : i + 2] in ("|&", ";;")
+            parts.append(("".join(buf), after))
+            buf, after, step = [], op, len(op)
+        else:
+            buf.append(c)
+        i += step
+    parts.append(("".join(buf), after))
+    if odd or q or any(not parts[k][0].strip() and parts[k + 1][1] in ("&&", "||", "|") for k in range(len(parts) - 1)):
+        return None, subst
+    try:
+        return [Segment(t, a) for t, a in parts if t.strip()], subst
+    except (ValueError, StopIteration):
+        return None, subst
+
+
+# ---------- 8 approval ----------
+FILTERS = set(
+    "grep egrep fgrep head tail sed cut sort uniq wc cat tr jq echo printf true : date test [ stat diff ls awk cd".split()
+)
+TEXT_ONLY = set("tr echo printf true : date".split())  # their words are text, never a file they read
+PATTERN_FIRST = set("grep egrep fgrep sed jq awk".split())  # the first operand is a pattern, script or filter
+FILTER_BAD = {  # a form that writes, runs or reads beyond its operands, matched on the words joined by spaces
+    "true": r".",
+    ":": r".",
+    "jq": r"(^| )(-[a-zA-Z]*[fL]|--from-file|--rawfile|--slurpfile)|\$ENV|\benv\b|\bimport\b|\binclude\b",
+    "date": r"(^| )(?!(-u|--utc|\+\S*)( |$))\S",
+    "sort": r"(^| )(-[a-zA-Z]*o|--output|--compress)",
+    "uniq": r"(^| )[^-\s]",  # uniq IN OUT writes OUT: stdin only
+    "wc": r"--files0",
+    "awk": r"(^| )-[^F]|system|getline|ENVIRON|close|[>|@]",
+    "sed": r"(^| )(-[a-zA-Z]*[ifes]|--)|^(?!-n( -[Er])* (\d+|\$|/[^/]*/)(,(\d+|\$|/[^/]*/))?p( |$))",  # sed -n 'N,Mp' [file]
+}
+
+
+def approvable(call, seg):
+    """Rule 8 for one command: its program first, no word the shell fills in, no input redirection, its outputs in a
+    run folder; and a checked playwright-cli call, qa-mem, a read of acli, sleep up to 30, a read-only filter of files
+    in the project or a run (never a secret), or a cd into one."""
+    words, outs = seg.words[1:], [call.real(o) for o in seg.outs if o not in STREAMS]
+    if seg.i != 0 or seg.ins or DOLLAR in "".join(seg.words) or not all(map(call.in_run, outs)):
+        return False
+    if seg.name in ("playwright-cli", "qa-mem"):
+        return not any(c in w for w in words for c in GLOBS.values())
+    if seg.name == "acli":  # checked already: a read, auth, help or the version; never a sign-in or a browser
+        return acli_action(seg.plain)[0] not in ACLI_WRITE and not {"--web", "login"} & set(seg.plain)
+    if seg.name == "sleep":
+        return len(words) == 1 and bool(re.fullmatch(r"\d+(\.\d+)?", words[0])) and float(words[0]) <= 30
+    if seg.name not in FILTERS or re.search(FILTER_BAD.get(seg.name, "(?!)"), " ".join(seg.plain)):
+        return False
+    files = [] if seg.name in TEXT_ONLY else seg.plain
+    if seg.name in PATTERN_FIRST and "-e" not in files:  # the pattern, script or filter is no file
+        files = [a for a in files if a is not next((a for a in files if not a.startswith("-")), None)]
+    paths = [call.real(w.split("=", 1)[-1]) for w in files if "/" in w or w[:1] in "~." or seg.name == "cd"]
+    roots, secrets = {*call.roots, call.run, call.project, REFERENCES} - {None}, secret_roots(config=False)
+    return (
+        all(map(glob_ok, words))
+        and all(any(gp.under(p, r) for r in roots) for p in paths)
+        and not any(is_secret(call.real(w), secrets) for w in seg.plain if len(w) < 256)
+    )
+
+
+def glob_ok(word):
+    """An unquoted glob only in a path's last part, not at its start when that is a dot (`.*` matches `..`); no brace."""
+    head, _, tail = word.rpartition("/")
+    marks = [c for c in GLOBS.values() if c in tail]
+    return GLOBS["{"] not in word and not any(c in head for c in GLOBS.values()) and not (marks and tail[:1] == ".")
+
+
+# ---------- one call ----------
+class Call:
+    """One tool call being decided: who makes it, where, its run marker, and what it is held for or kept from."""
+
+    def __init__(self, data):
+        self.cwd, self.role = gp.cwd_of(data), gp.agent_role(data)
+        self.explorer, self.marker = self.role in gp.EXPLORERS, gp.read_marker(self.cwd)[1] or {}
+        run, project = self.marker.get("run_dir"), os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or self.cwd)
+        self.run = os.path.realpath(run) if isinstance(run, str) and run else None
+        self.project = project if project not in ("/", gp.home()) else None  # the files a filter may read
+        self.roots = gp.run_roots({self.cwd, os.environ.get("CLAUDE_PROJECT_DIR")})
+        self.approve, self.blocker, self.ask = True, None, None
+
+    def real(self, p):
+        return gp.real(p, self.cwd) if len(p) < 4096 else ""
+
+    def in_run(self, p):
+        """p is in the marker's run folder, or with none, in a run folder of the project."""
+        return gp.under(p, self.run) if self.run else any(p.startswith(r + os.sep) for r in self.roots)
+
+    def scratch(self, p):
+        """p is in /tmp, outside the project, the project homes and HOME: the explorer's writes there are not denied."""
+        inside = any(gp.under(p, r) for r in (self.project, gp.PROJECTS, gp.home()) if r)
+        return any(gp.under(p, d) for d in TMP_DIRS) and not inside
+
+    def block(self, what):
+        """No approval; `what` (a program) is the first that kept it, which PostToolUse names to the explorer."""
+        self.blocker, self.approve = self.blocker if not self.approve else what, False
+
+    def hold(self, word):
+        """The user is asked (HELD says why): never left undecided, since an allow rule would run it unprompted."""
+        self.block(word)
+        self.ask = self.ask or word
+
+
+def check_bash(call, cmd):
+    segs, subst = read_bash(cmd)
+    if segs is None:
+        call.block("$(…)" if subst else "a form the guard doesn't read")
+        return EXPANDS if subst and gp.GUARDED_TOOL_RE.search(gp.as_read(cmd)) else None
+    for seg in segs:
+        word = seg.words[seg.i].translate(PLAIN) if seg.i is not None else ""
+        if seg.name == "qa-mem" and "/" in word and call.real(word) != gp.PLUGIN_QA_MEM:
+            seg.name = ""  # a script of that name, not the plugin's
+        name = seg.name
+        if name in ("playwright-cli", "acli", "qa-mem") and any(DOLLAR in w for w in seg.words[seg.i :]):
+            return EXPANDS
+        r = (
+            (call.explorer and check_explorer(seg))
+            or (name == "playwright-cli" and check_pw(call, seg.plain))
+            or (name == "acli" and check_acli(seg.plain))
+            or (name == "qa-mem" and check_qamem(call, seg.plain))
+            or check_paths(call, seg)
+        )
+        if r:
+            return r
+        if not approvable(call, seg):
+            call.block(name or (seg.words[0] if seg.words else "a redirection"))
+        call.cwd = call.real(seg.plain[0]) if name == "cd" and seg.plain else call.cwd
+    return None
+
+
+# ---------- 3, 5, 6, 7 the file tools ----------
+EXPLORER_FILES = {
+    "bugs": r"[^/]+",
+    "repro": r"[^/]+",
+    "evidence": r"[^/]+",  # agents/qa-explorer.md "Files you write"
+    "scratch": r"[^/]+",  # a snapshot to grep, a throwaway screenshot: the teardown empties it (ops.prune)
+    ".data": r"(requests|console)-[^/]+\.log|map-\d+\.png",  # never run-<slug>.json: qa-mem writes it
+}
+CODE_MAP_RE = re.compile(r"code-map-(frontend|backend|tests)(-\d+)?\.json")
+
+
+def linked(p):
+    """A second hard link: a write to it rewrites the other name (the marker, the config)."""
+    try:
+        return os.stat(p).st_nlink > 1
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+
+
+def run_file(call, p):
+    """One of the explorer's files (EXPLORER_FILES) in the marker's run folder, or with none, in a run of the project."""
+    sub = os.path.dirname(p)
+    name, run = EXPLORER_FILES.get(os.path.basename(sub)), os.path.dirname(sub)
+    pinned = run == call.run if call.run else os.path.dirname(run) in call.roots
+    return bool(name and re.fullmatch(name, os.path.basename(p)) and pinned and not linked(p))
+
+
+def check_files(call, tool, tin):
+    """(deny reason, approve) for a file tool: rules 3, 5, 6 and 7."""
+    paths = [call.real(p or ".") for p in gp.tool_paths(tin)]
+    if tool == "Glob" and tin.get("pattern"):
+        paths += [call.real(os.path.join(p or ".", gp.clean(tin["pattern"]))) for p in gp.tool_paths(tin)]
+    write = tool in gp.WRITE_TOOLS
+    if any(map(gp.in_profile, paths)):
+        return PROFILE_REASON, False
+    if write and any(gp.under(p, gp.DATA_DIR) for p in paths):
+        return DB_REASON.format(tool), False
+    if call.role == "qa-mapper":
+        init = {os.path.join(gp.home_of(b), "init") for b in (call.cwd, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
+        if write and not all(os.path.dirname(p) in init and CODE_MAP_RE.fullmatch(os.path.basename(p)) for p in paths):
+            return "the qa-mapper writes only <home>/init/code-map-<area>[-<n>].json, the `out` its prompt names", False
+        above = tool == "Grep" and any(gp.ancestor(p, r) for p in paths for r in secret_roots())
+        if not write and (above or any(map(is_secret, paths))):
+            return (
+                "the qa-mapper reads source only; secrets (.env, keys, credentials, qa-sdet data, config) stay closed",
+                False,
+            )
+        return None, tool == "Write" and not any(map(linked, paths))
+    if call.explorer and write:
+        if not all(run_file(call, p) for p in paths):
+            return RUN_FILES, False
+        return None, tool == "Write" and call.run is not None
+    roots = call.roots | {REFERENCES}
+    if (
+        call.role == "qa-reviewer"
+        and tool == "Read"
+        and not all(any(gp.under(p, r) for r in roots) and not is_secret(p) for p in paths)
     ):
-        return "the qa-reviewer reads only run files (<project>/qa-out/, <home>/runs/) and the plugin's references"
+        return (
+            "the qa-reviewer reads only run files (<project>/qa-out/, <home>/runs/) and the plugin's references",
+            False,
+        )
+    return None, False
 
 
-def check_files(tool, tin, cwd):
-    """R3, R5 for the file tools: the profile stays closed, the data folder unwritten.
-    A Glob pattern is read as each name its {a,b} lists stand for (the tool expands them)."""
-    names = braces(str(tin.get("pattern") or "")) if tool == "Glob" else []
-    if names is None:
-        return "a Glob pattern whose {a,b} lists make more than 64 names is too many to check; split it"
-    for raw in guard_paths.tool_paths(tin):
-        p = guard_paths.real(raw or ".", cwd)
-        if any(
-            map(
-                guard_paths.in_profile,
-                [h for n in names or [""] for h in guard_paths.path_hits(os.path.join(raw or ".", n), cwd)]
-                if tool == "Glob"
-                else [p],
-            )
-        ) or (  # in the data folder or below HOME above it, every mode: the names or counts it prints tell too
-            tool == "Grep"
-            and (
-                guard_paths.in_area(p)
-                or (
-                    str(tin.get("output_mode")).lower() == "content"
-                    and any(guard_paths.ancestor(p, r) for r in guard_paths.profiles())
-                )
-            )
-        ):
-            return guard_paths.PROFILE_REASON
-        if tool in guard_paths.WRITE_TOOLS and guard_paths.under(p, guard_paths.DATA_DIR):
-            return "the qa-sdet memory DB directory is written only by qa-mem"
+# ---------- the verdict, the hook ----------
+def verdict(data):
+    """(deny reason or None, approve, blocker, ask): the blocker is what kept a Bash call from being approved; ask is
+    the held kind the user is asked about, when nothing denies the call."""
+    tool, tin = gp.clean(data.get("tool_name") or ""), data.get("tool_input")
+    tin = {} if tin is None else tin
+    if not isinstance(tin, dict):
+        return "malformed tool input (not an object)", False, None, None
+    call = Call(data)
+    if tool == "Bash":
+        cmd = gp.clean(tin.get("command") or "")
+        if len(cmd) > MAX_TEXT:
+            return TOO_LONG, False, "its length", None
+        r = check_bash(call, cmd)
+        return r, not r and call.approve, call.blocker, None if r else call.ask
+    if tool in gp.FILE_TOOLS:
+        return (*check_files(call, tool, tin), None, None)
+    return check_jira_mcp(tool), False, None, None
 
 
 def evaluate(data):
@@ -166,59 +595,8 @@ def evaluate(data):
     return verdict(data)[:2]
 
 
-def verdict(data):
-    """(deny reason or None, approve, blocker, ask): the blocker is what kept a Bash call from being approved
-    (Ctx.block); ask is the held kind the user is asked about (Ctx.hold), when nothing denies the call."""
-    tool, tin, role = (
-        guard_paths.clean(data.get("tool_name") or ""),
-        data.get("tool_input"),
-        guard_paths.agent_role(data),
-    )
-    tin, cwd = {} if tin is None else tin, guard_paths.cwd_of(data)
-    if not isinstance(tin, dict):
-        return "malformed tool input (not an object)", False, None, None
-    if role == "qa-mapper" and (r := check_mapper(tool, tin, cwd)):
-        return r, False, None, None
-    if role in guard_paths.EXPLORERS and (r := check_explorer(tool, tin, cwd, role)):
-        return r, False, None, None
-    if role == "qa-reviewer" and (r := check_reviewer(tool, tin, cwd)):
-        return r, False, None, None
-    if tool == "Bash":
-        raw = guard_paths.clean(tin.get("command") or "")
-        if len(raw) > guard_bash.MAX_TEXT:  # before Ctx reads it: the reading itself took too long
-            return guard_bash.TOO_LONG, False, "its length", None
-        ctx = guard_bash.Ctx(cwd, role in guard_paths.EXPLORERS, raw)
-        r = guard_bash.check(ctx.raw, cwd, ctx)
-        return r, not r and ctx.approve and ctx.segments > 0, ctx.blocker, ctx.ask
-    if tool in guard_paths.WRITE_TOOLS | {"Read", "Grep", "Glob", "LS"}:
-        r = check_files(tool, tin, cwd)
-        return r, not r and tool == "Write" and write_approved(tin, cwd, role), None, None
-    return check_jira_mcp(tool), False, None, None
-
-
-def write_approved(tin, cwd, role):
-    """R8 for a Write that passed every check: the explorer's in the run folder its marker names (run_dir; a marker
-    without one approves none), the mapper's code map (check_mapper). Never to a hard link: it writes through."""
-    targets = [guard_paths.real(p, cwd) for p in guard_paths.tool_paths(tin)]
-    if role in guard_paths.EXPLORERS:
-        run = guard_paths.marker_run({cwd})
-        if not run or not all(guard_paths.under(t, run) for t in targets):
-            return False
-    elif role != "qa-mapper":
-        return False
-    for t in targets:
-        try:
-            if os.stat(t).st_nlink > 1:
-                return False
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError):
-            return False
-    return True
-
-
 def decide(data):
-    return evaluate(data)[0]
+    return verdict(data)[0]
 
 
 def main(data=None):
@@ -233,43 +611,15 @@ def main(data=None):
     blocker = ask = None
     try:
         reason, approve, blocker, ask = verdict(data)
-    except Exception as e:  # noqa: BLE001 - a crashing guard must not mean "allowed": any Bash call, anything guarded, the mapper
-        role, text = guard_paths.agent_role(data), json.dumps(data.get("tool_input"), ensure_ascii=False, default=str)
-        guarded = (
-            data.get("tool_name") == "Bash"  # found in review: a crash on a call that named nothing ran it unchecked
-            or guard_paths.mentions_guarded(text, role in guard_paths.EXPLORERS)
-            or role == "qa-mapper"
-        )
-        guard_log.log_event(
-            data,
-            "hook_error",
-            {
-                "hook": "pretooluse",
-                "agent": role or "main",
-                "error_type": type(e).__name__,
-                "detail": " ".join(guard_log.mask(str(e)).split())[:300],
-            },
-        )
-        reason, approve = (
-            f"guard error ({type(e).__name__}) on a Bash call or one that names a guarded tool or path"
-            if guarded
-            else None,
-            False,
-        )
-    why = reason or guard_bash.HELD.get(ask or "")
+    except Exception as e:  # noqa: BLE001 - a crashing guard must not mean "allowed" for QA work
+        error = {"hook": "pretooluse", "agent": gp.agent_role(data) or "main", "error_type": type(e).__name__}
+        guard_log.log_event(data, "hook_error", {**error, "detail": " ".join(guard_log.mask(str(e)).split())[:300]})
+        reason, approve = (f"guard error ({type(e).__name__}) on QA work" if gp.in_scope(data) else None), False
+    why = reason or HELD.get(ask or "")
     if why or approve:
-        print(
-            json.dumps(
-                {
-                    "hookSpecificOutput": {
-                        "hookEventName": "PreToolUse",
-                        "permissionDecision": "deny" if reason else "ask" if why else "allow",
-                        "permissionDecisionReason": f"qa-sdet guard: {why or 'checked'}",
-                    }
-                }
-            ),
-            flush=True,  # the decision is out before the log is written: a slow log never costs a deny
-        )
+        out = {"hookEventName": "PreToolUse", "permissionDecision": "deny" if reason else "ask" if why else "allow"}
+        out["permissionDecisionReason"] = f"qa-sdet guard: {why or 'checked'}"
+        print(json.dumps({"hookSpecificOutput": out}), flush=True)  # out before the log: a slow log never costs a deny
     if reason:
         guard_log.log_denial(data, reason)
     guard_log.trace_request(data, reason, approve, ask or blocker)  # a held call's word: posttooluse names it

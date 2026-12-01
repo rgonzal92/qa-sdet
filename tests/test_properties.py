@@ -119,10 +119,10 @@ else:
             self.assertEqual(core.url_allowed(url, HOSTS), want)
 
     class TokenizerMatchesShlex(unittest.TestCase):
-        """The guard's tokenizer (guard_bash.Scan) splits a call into the words the shell passes on: on text with no
+        """The guard's reader (guard.read_bash) splits a call into the words the shell passes on: on text with no
         `$`, backquote, operator, redirection, glob, brace or comment, its one segment's words are shlex.split's."""
 
-        guard = load_hook("guard_tokenizer").guard_bash
+        guard = load_hook("guard_tokenizer")
         PLAIN = st.text(string.ascii_letters + string.digits + " \t'\"\\-_./=:,@%+", max_size=40)
 
         @given(PLAIN)
@@ -133,8 +133,8 @@ else:
                 want = shlex.split(text)
             except ValueError:  # an unclosed quote: the shell refuses the line
                 assume(False)
-            scan = self.guard.Scan(text)
-            words = [w for s in scan.items for w in s.words]
+            segs, _ = self.guard.read_bash(text)
+            words = [w for s in segs for w in s.words]
             self.assertEqual(words, want, repr(text))
 
     class Normalisation(unittest.TestCase):

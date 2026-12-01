@@ -561,14 +561,6 @@ class Hooks(Base):
         self.assertNotIn("Approved at once:", note)  # nothing to rewrite: the call's form was fine
         self.assertEqual(self.pw("playwright-cli -s=qa click \"getByTestId('row-remove')\""), "")  # said once
 
-    def test_a_press_of_the_mouse_button_says_why_it_waited(self):
-        self.default_run()
-        note = self.pw("playwright-cli -s=qa mousemove 400 300 && playwright-cli -s=qa mousedown")
-        self.assertIn("a press of the mouse button", note)
-        self.assertIn("is never approved at once", note)
-        self.assertIn("by its locator or ref", note)  # what to do instead
-        self.assertNotIn("Approved at once:", note)
-
     def progress(self):
         """The result lines of the trace (the guard's request lines, t q, aside)."""
         lines = [json.loads(x) for x in (self.home / ".active.progress").read_text().splitlines()]
@@ -584,7 +576,7 @@ class Hooks(Base):
             "python3 \"/p/bin/qa-mem\" evidence x.png --label 'Saved 131'; playwright-cli -s=qa --raw generate-locator e1"
         )
         self.pw("grep -c Saved qa-out/x.log")
-        chain, mixed, other = self.progress()
+        chain, mixed, other = [r for r in self.progress() if r["t"] != "n"]  # a slow-call hint aside
         self.assertEqual(chain["v"], "click find")
         self.assertEqual(mixed["v"], "qa-mem:evidence generate-locator")
         self.assertNotIn("v", other)

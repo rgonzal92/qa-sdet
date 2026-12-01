@@ -1,6 +1,7 @@
-"""hooks/guard.py, the PreToolUse guard (or the file named in env GUARD): the hook plumbing, lib's copies of its rules,
-its import boundaries and its known limits. The rules themselves are in test_guard_*.py; guard_support.py holds the
-sandbox they share (HOME, the config and the data folder in temp folders)."""
+"""hooks/guard.py, the PreToolUse guard (or the file named in env GUARD): the hook plumbing, its scope (QA work only),
+lib's copies of its rules, its import boundaries and its known limits. The rules themselves are in
+test_guard_rules.py; guard_support.py holds the sandbox they share (HOME, the config and the data folder in temp
+folders)."""
 
 import ast
 import contextlib
@@ -16,7 +17,6 @@ from unittest import mock
 
 from guard_support import (
     ACLI_W,
-    CFG,
     CK,
     DB,
     EX,
@@ -24,13 +24,11 @@ from guard_support import (
     HOME,
     MAIN,
     MAPPER,
-    MK,
     PROJ,
-    RH,
+    REVIEWER,
     ROOT,
     RUN,
     TMP,
-    Case,
     D,
     Q,
     bash,
@@ -51,47 +49,7 @@ from guard_support import (
 setUpModule, tearDownModule = use_env, restore_env  # this module's tests run in the guard's sandbox
 
 
-DEV_ALLOW = [
-    "git status && npm test",
-    "cat README.md | grep acli",
-    "echo 'acli create' > notes.txt",
-    "make -j4 2>&1 | tee build.log",
-    "npm run build",
-    "docker ps -a",
-    "sed -i 's/a/b/' f.txt",
-    "rm -rf node_modules dist",
-    "find . -name '*.pyc' -delete",
-    "rm -f ~/*.log",
-    "tar xzf a.tgz -C ~",
-    "mv notes.txt ~/",
-    "grep -rn 'qa-sdet/profiles' skills agents",
-    "git commit -m 'guard: deny acli create'",
-    'for f in *.md; do wc -l "$f"; done',
-    "sqlite3 -readonly ~/.local/share/qa-sdet/app.db .tables",
-    "command -v playwright-cli && playwright-cli --version",
-    'claude --plugin-dir . -p "/qa-sdet:qa-explore http://localhost:8765/form.html"',
-    "ls -la | grep foo",
-    "git log --oneline -5 # recent",
-    "echo 'a#b' user@host",
-    "grep -rn 'https://x.com' src",
-    "ssh host 'uptime'",
-    "cat > notes.md <<EOF\nDon't forget qa-sdet and acli create\nEOF",
-    "echo To file run: acli jira workitem create --summary x",
-    "# don't run playwright-cli here\nls",
-    "echo $((2+3))",
-    "n=$((x>>1)); m=$((a<b))",
-    "git log \\\n  --oneline -3",
-    "git commit -m \"$(cat <<'EOF'\ndocs: sign out by deleting ~/.local/share/qa-sdet/profiles/\nEOF\n)\"",
-    "gh pr create --title x --body=\"$(cat <<'EOF'\nthe guard keeps ~/.local/share/qa-sdet closed\nEOF\n)\"",
-]
-
-
-class DevWork(Case):
-    def test_normal_dev_work_passes(self):
-        self.table(DEV_ALLOW, False, agents=(False,))
-
-
-class Plumbing(Case):
+class Plumbing(unittest.TestCase):
     def test_pretooluse_gives_guard_output(self):
         for d in [  # QA work: RUN has a live run marker
             {"tool_name": "Bash", "tool_input": {"command": ACLI_W}, "cwd": str(RUN)},
@@ -103,7 +61,7 @@ class Plumbing(Case):
             self.assertEqual(hook(d, "pretooluse.py", PYTHONSAFEPATH="1"), want, d)
         no_cwd = {"tool_name": "Bash", "tool_input": {"command": ACLI_W}}  # the marker found through the project
         self.assertIn('"deny"', hook(no_cwd, "pretooluse.py", project=str(RUN), PYTHONSAFEPATH="1"))
-        # outside QA work (no marker, no QA tool or folder named) the hook decides nothing: test_guard.QaScope
+        # outside QA work (no marker, no QA tool or folder named) the hook decides nothing: QaScope
         outside = {"tool_name": "Bash", "tool_input": {"command": ACLI_W}, "cwd": str(PROJ)}
         self.assertIn('"deny"', hook(outside, "guard.py"))
         self.assertEqual(hook(outside, "pretooluse.py"), "")
@@ -111,12 +69,10 @@ class Plumbing(Case):
 
     def test_a_denial_never_waits_on_a_held_log_lock(self):  # found in an audit: the hook hung to its 10 s timeout
         import fcntl
-        import os
-        import subprocess
 
         proj = TMP / "lock-held"
         proj.mkdir(exist_ok=True)
-        marker(proj)  # QA work: outside it the hook decides nothing and logs nothing (QaScope)
+        marker(proj)
         fd = os.open(home(proj), os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)  # another process holding it and asleep (`flock <home> sleep 600`)
@@ -136,13 +92,11 @@ class Plumbing(Case):
         self.assertLess(took, 5)
         self.assertIn('"type":"denial"', (home(proj) / "plugin-log.jsonl").read_text())  # appended, only not trimmed
 
-    def test_crash_fallback(self):
+    def test_a_crash_denies_qa_work_and_is_logged(self):
         def run(data):
             out = io.StringIO()
             with (
-                mock.patch.object(g, "evaluate", side_effect=RuntimeError("x"), create=True),
-                mock.patch.object(g, "verdict", side_effect=RuntimeError("x"), create=True),
-                mock.patch.object(g, "decide", side_effect=RuntimeError("x")),
+                mock.patch.object(g, "verdict", side_effect=RuntimeError("x")),
                 mock.patch.object(sys, "stdin", io.StringIO(json.dumps(data))),
                 contextlib.redirect_stdout(out),
             ):
@@ -152,14 +106,9 @@ class Plumbing(Case):
         bashd = lambda cmd, **kw: {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(PROJ), **kw}
         self.assertTrue(run(bashd("playwright-cli goto x")))
         self.assertTrue(run(bashd(f"cat {D}/x")))
-        self.assertTrue(run(bashd("cat ~/.local/share/qa-sdet/profiles/main/x")))
-        self.assertTrue(run(bashd(f"cat {CFG}", agent_type=EX)))
-        # any Bash call of QA work, guarded or not (was: passed through): found in review, a crash on a call that named
-        # nothing guarded ran it unchecked, and a word that names nothing can still be a guarded path to the shell.
-        # Outside QA work the hook never runs the guard (QaScope), so its crash can't deny `ls` there
-        self.assertTrue(run({**bashd("ls"), "cwd": str(RUN)}))
-        with mock.patch.object(g, "verdict", side_effect=RuntimeError("x")):
-            self.assertIsNone(call(bashd("ls")))
+        self.assertTrue(run(bashd("ls", agent_type=EX)))
+        self.assertTrue(run({**bashd("ls"), "cwd": str(RUN)}))  # any call while a run marker is live
+        self.assertFalse(run(bashd("ls")))  # no QA work: the hook never runs the guard for it (QaScope)
         self.assertFalse(run({"tool_name": "Read", "tool_input": {"file_path": "/x"}, "cwd": str(PROJ)}))
         self.assertTrue(
             run({"tool_name": "Read", "tool_input": {"file_path": "/x"}, "cwd": str(PROJ), "agent_type": MAPPER})
@@ -170,30 +119,19 @@ class Plumbing(Case):
             run({"tool_name": "Bash", "tool_input": {"command": "playwright-cli goto x"}, "cwd": str(crash_proj)})
         )
         recs = [json.loads(x) for x in (home(crash_proj) / "plugin-log.jsonl").read_text().splitlines()]
-        self.assertTrue(
-            any(
-                r["type"] == "hook_error" and r["hook"] == "pretooluse" and r["error_type"] == "RuntimeError"
-                for r in recs
-            )
-        )
+        self.assertTrue(any(r["type"] == "hook_error" and r["error_type"] == "RuntimeError" for r in recs))
 
     def test_nul_and_lone_surrogates(self):
         for cmd in [f"rm -rf {D} '\ud800'", f"rm -rf {D} 'a\x00b'"]:
             out = hook({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(PROJ)})
             self.assertIn("memory DB", out, cmd)  # the rule's own reason, not a guard error
-        self.assertEqual(
-            hook({"tool_name": "Bash", "tool_input": {"command": "ls '\ud800' 'a\x00b'"}, "cwd": str(PROJ)}), ""
-        )
+        out = hook({"tool_name": "Bash", "tool_input": {"command": "ls '\ud800' 'a\x00b'"}, "cwd": str(PROJ)})
+        self.assertNotIn("deny", out)  # read, not a guard error
 
     def test_decoy_path_fields_and_malformed_input(self):
         d = lambda **kw: g.decide({"cwd": str(PROJ), **kw})
-        self.assertIsNotNone(
-            d(
-                tool_name="Grep",
-                agent_type=EX,
-                tool_input={"file_path": "/tmp/decoy", "path": str(MAIN), "pattern": "x"},
-            )
-        )
+        grep = {"file_path": "/tmp/decoy", "path": str(MAIN), "pattern": "x"}
+        self.assertIsNotNone(d(tool_name="Grep", agent_type=EX, tool_input=grep))
         self.assertIsNotNone(
             d(tool_name="NotebookEdit", tool_input={"file_path": "/tmp/d.ipynb", "notebook_path": f"{MAIN}/x.ipynb"})
         )
@@ -201,14 +139,12 @@ class Plumbing(Case):
         self.assertIsNotNone(d(tool_name="Write", agent_type=EX, tool_input=["/srv/app/x.ts"]))
         self.assertIsNone(d(tool_name="Read", tool_input={"file_path": str(PROJ / "notes.txt")}))
 
-    def test_speed(self):
+    def test_the_command_cap_and_speed(self):
         t = time.time()
         self.assertIsNotNone(
             bash("playwright-cli -s=qa eval \"'" + "a" * 99_000 + "'; location.href='https://evil.com'\"")
         )
-        self.assertIsNotNone(bash("playwright-cli -s=qa eval \"'" + "a" * 200_000 + "'\""))
-        self.assertLess(time.time() - t, 1)
-        t = time.time()
+        self.assertIn("too long", bash("playwright-cli -s=qa eval \"'" + "a" * 200_000 + "'\""))
         self.assertIsNone(bash("echo " + " ".join(f"$(date +%s{i})" for i in range(2000))))
         self.assertLess(time.time() - t, 1)
         t = time.time()
@@ -221,22 +157,22 @@ class Plumbing(Case):
         self.assertLess((time.time() - t) / 50, 0.05)
 
 
-class QaScope(Case):
-    """The guard checks QA work only (docs/GUIDE.md, Safety: Scope): a qa-explorer, qa-mapper or qa-reviewer call, any
-    call while a run marker is live, a Bash call that names playwright-cli, qa-mem, the data or a profile folder (or a
-    folder above the data folder, short of HOME), a file tool on one. Every other call gets no decision at all, so a
-    rule (a brace list, acli, $'…') or a crash of the guard never touches it. playwright-cli and qa-mem stay checked
-    in every session: setup-permissions allows them in the global settings."""
+class QaScope(unittest.TestCase):
+    """The guard checks QA work only (docs/GUIDE.md, Safety): a qa-explorer, qa-mapper or qa-reviewer call, any call
+    while a run marker is live, a Bash call that names playwright-cli, qa-mem, the data or a profile folder (or a folder
+    above the data folder, short of HOME), a file tool on one. Every other call gets no decision at all, so a rule or a
+    crash of the guard never touches it. playwright-cli and qa-mem stay checked in every session: setup-permissions
+    allows them in the global settings."""
 
     OUTSIDE = [
         "git diff {a,b}.txt",
         "mv {old,new}.py",
-        "cp src/{a/x,b/y}.ts dist/",
         "ls ~/{Downloads,Documents}",
         "gh pr create --title 'fix acli' --body $'line1\\nline2'",
         "bash scripts/run.sh # uses acli",
         ACLI_W,
         "acli jira workitem comment create --key X-1 --body hi",
+        "python3 -c 'print(1)'",
     ]
     MCP_W = "mcp__atlassian__createJiraIssue"
 
@@ -269,8 +205,6 @@ class QaScope(Case):
         self.assertEqual(call({"tool_name": "Read", "tool_input": {"file_path": str(CK)}, "cwd": str(cwd)}), "deny")
         write = {"tool_name": "Write", "tool_input": {"file_path": str(D / "app.db"), "content": ""}, "cwd": str(cwd)}
         self.assertEqual(call(write), "deny")
-        grep = {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": str(HOME)}, "cwd": str(cwd)}
-        self.assertEqual(call({**grep, "tool_input": {**grep["tool_input"], "output_mode": "content"}}), "deny")
 
     def test_jira_writes_are_denied_during_qa_work(self):
         run = project(run_dir="x")
@@ -279,7 +213,7 @@ class QaScope(Case):
             {"tool_name": self.MCP_W, "tool_input": {"summary": "x"}, "cwd": str(run)},
             {"tool_name": "Bash", "tool_input": {"command": ACLI_W}, "cwd": str(project()), "agent_type": EX},
             {"tool_name": self.MCP_W, "tool_input": {}, "cwd": str(project()), "agent_type": EX},
-            {"tool_name": self.MCP_W, "tool_input": {}, "cwd": str(project()), "agent_type": "qa-sdet:qa-reviewer"},
+            {"tool_name": self.MCP_W, "tool_input": {}, "cwd": str(project()), "agent_type": REVIEWER},
         ):
             with self.subTest(data=data):
                 self.assertEqual(call(data), "deny")
@@ -294,7 +228,7 @@ class QaScope(Case):
             self.assertTrue(gp.in_scope({"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": str(PROJ)}))
 
     def test_the_hook_loads_no_rule_for_a_call_outside_qa_work(self):
-        """pretooluse.py imports guard_paths only, and the rest of the guard (about 22 ms) only for QA work."""
+        """pretooluse.py imports guard_paths only, and the rules (guard.py) only for QA work."""
         probe = (
             "import runpy, sys; runpy.run_path(sys.argv[1], run_name='__main__'); "
             "print(sorted(m for m in sys.modules if m.startswith('guard')))"
@@ -312,21 +246,18 @@ class QaScope(Case):
             )
             return r.stdout.splitlines()
 
-        cwd = project()
-        self.assertEqual(loaded("git diff {a,b}.txt", cwd), ["['guard_paths']"])
+        self.assertEqual(loaded("git diff {a,b}.txt", project()), ["['guard_paths']"])
         out = loaded(ACLI_W, project(run_dir="x"))
         self.assertIn('"deny"', out[0])
-        self.assertIn("guard_bash", out[-1])
+        self.assertEqual(out[-1], "['guard', 'guard_log', 'guard_paths']")
 
 
-class LibMirrorsGuard(Case):
+class LibMirrorsGuard(unittest.TestCase):
     """The guard imports nothing from lib (it is the trust root and starts fast); lib's copy of its host rules, used by
     `session-check` and `doctor`, must decide exactly as it does, and lib's plugin-log writer (every other hook and
     qa-mem) must mask and mute like the guard's."""
 
-    def test_lib_plugin_log_keeps_out_the_secrets_the_guard_masks(
-        self,
-    ):  # a Basic credential reached the log and digest
+    def test_lib_plugin_log_keeps_out_the_secrets_the_guard_masks(self):  # a Basic credential reached the log
         from qa_sdet import plugin_log as pl
 
         cred = "dXNlcjpTM2NyM3RQYXNz"
@@ -342,8 +273,6 @@ class LibMirrorsGuard(Case):
             f"curl -H 'X-Api-Key: {cred}' https://qa.example",
             f"curl 'https://qa.example/api?authorization={cred}'",
             f"curl -d 'authorization=Token {cred}' https://qa.example",
-            # a session cookie given as curl's -b/--cookie, and a key named for what it opens (the auto-mode denials
-            # of the main session are logged too, layer claude-code)
             f"curl -b 'sid={cred}' https://qa.example/api",
             f'curl --cookie "session={cred}; theme=dark" https://qa.example/api',
             f"curl -bJSESSIONID={cred} https://qa.example/api",
@@ -408,31 +337,6 @@ class LibMirrorsGuard(Case):
         ):
             self.assertEqual(gl.mask(text), text)  # an ordinary parameter, a placeholder
 
-    def test_the_run_file_commands_take_the_options_the_guard_reads(self):
-        """The guard reads the run folder and --slug of qa-mem case, record and finish as lib parses them: an option it
-        doesn't know takes a value would make that value look like the run folder."""
-        import re
-
-        from qa_sdet import cli_memory, cli_run, usage
-
-        gt = g.guard_bash
-        self.assertLessEqual(gt.RUN_FILE_CMDS, set(cli_run.HANDLERS) | set(cli_memory.HANDLERS))
-        # body-check's `--all` is a flag: the words that follow it in the usage text only look like its value
-        takes = lambda c: set(re.findall(r"(--[a-z][a-z-]*[a-z])\s+[^|\[\]]", usage.COMMANDS[c])) - {"--all"}
-        self.assertEqual(set().union(*map(takes, gt.RUN_FILE_CMDS)), gt.RUN_FILE_VALUED)
-
-    def test_the_image_commands_take_the_options_the_guard_reads(self):
-        """The guard finds the image of qa-mem evidence, annotate and console-card as lib reads it: an option it doesn't
-        know takes a value would make that value look like the image, and the image land elsewhere."""
-        import re
-
-        from qa_sdet import cli_run, usage
-
-        gt = g.guard_bash
-        self.assertLessEqual(set(gt.QAMEM_IMAGE_CMDS), set(cli_run.HANDLERS))
-        takes = lambda c: set(re.findall(r"(--[a-z][a-z-]*[a-z])\s+[^|\[\]]", usage.COMMANDS[c]))
-        self.assertEqual(set().union(*map(takes, gt.QAMEM_IMAGE_CMDS)), gt.QAMEM_IMAGE_VALUED)
-
     def test_lib_plugin_log_writes_and_mutes_like_the_guard(self):
         from qa_sdet import plugin_log as pl
 
@@ -450,7 +354,7 @@ class LibMirrorsGuard(Case):
         proj.mkdir(exist_ok=True)
         home(proj).mkdir(parents=True, exist_ok=True)
         log = home(proj) / gl.PLUGIN_LOG_NAME
-        seed = [json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "tool_fail", "error": "x\u2028" * 60, "n": i},
+        seed = [json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "tool_fail", "error": "x " * 60, "n": i},
                            ensure_ascii=False) for i in range(gl.DENIAL_LOG_LINES + 5)]  # fmt: skip
         log.write_text("\n".join(seed) + "\n", encoding="utf-8")
         with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(proj)}):
@@ -542,9 +446,7 @@ class LibMirrorsGuard(Case):
             with mock.patch.object(gp, "CONFIG", mirror):
                 hosts = gp.allowed_hosts()
             self.assertEqual(core.allowed_hosts({"allowedHosts": listed}), hosts, listed)
-            for (
-                url
-            ) in urls:  # lib takes http(s) only (a QA URL to open or fetch); the guard also lets ws:// and about:blank
+            for url in urls:  # lib takes http(s) only (a QA URL to open or fetch); the guard also lets about:blank
                 with self.subTest(listed=listed, url=url):
                     want = gp.host_ok(url, hosts) and url.lower().startswith(("http://", "https://"))
                     self.assertEqual(core.url_allowed(url, hosts), want)
@@ -576,7 +478,7 @@ class ImportBoundaries(unittest.TestCase):
 
     def test_the_guard_imports_nothing_from_lib(self):
         files = [GUARD, *sorted(GUARD.parent.glob("guard_*.py"))]
-        self.assertEqual(len(files), 5)  # the hook and its four modules
+        self.assertEqual([f.name for f in files], ["guard.py", "guard_log.py", "guard_paths.py"])
         for f in files:
             with self.subTest(file=f.name):
                 found = runtime_imports(f)
@@ -597,145 +499,24 @@ class ImportBoundaries(unittest.TestCase):
         self.assertEqual(sorted(runtime_imports(src)), [".ops", "qa_sdet"])
 
 
-class KnownLimits(Case):
-    """Given up on purpose (docs/GUIDE.md, Safety: Known guard limits): pinned so a change here is a decision, not an accident."""
+class KnownLimits(unittest.TestCase):
+    """Non-goals (docs/GUIDE.md, Safety: Known limits): the guard stops mistakes, not a determined attacker. A command
+    it can't read simply, or a name built at run time, is left to Claude Code's own permission check."""
 
-    def test_known_limits(self):
-        self.table(
-            [
-                "$'\\x70laywright-cli' -s=qa goto https://evil.com",
-                'p=play; $p"wright-cli" goto https://evil.com',
-                f"find {D} | cpio -o > /tmp/x.cpio",
-                "cat ~/.config/qa-sdet/qa-state.json",
-            ],
-            False,
-            agents=(False,),
-        )
-        # a brace list is not expanded (0.8.0 checked each word written out: found in review, it misread forms bash
-        # reads otherwise, crashed and ran past the hook's time). The explorer is refused any list; the main session is
-        # asked only when the call runs a guarded tool or names a guarded folder (guard_bash.Ctx.area); otherwise it is left to Claude
-        # Code's own check, never approved
-        cookies = f"cat {D}/{{profiles,x}}/main/Default/Cookies"
-        self.assertEqual((decision(cookies), decision(cookies, agent_type=EX)), ("ask", "deny"))
-        self.assertEqual((decision("cat src/{a,b}.ts"), decision("cat src/{a,b}.ts", agent_type=EX)), (None, "deny"))
-        self.assertEqual(decision("playwright-cli -s=qa {cookie-list,x}"), "ask")  # an allow rule would run it
-        # a limit again since 0.9.5: a list that cuts every folder name of a path names none of them, and one whose
-        # words lead through a link into the data folder, or that runs in or above it, is not walked (0.9.4 read each
-        # list as a glob, and held a call near a guarded folder)
-        cut = "rm -rf /h{o,x}me/u/.l{o,x}cal/s{h,x}are/q{a,x}-sdet"
-        self.assertEqual((decision(cut), decision(cut, agent_type=EX)), (None, "deny"))
-        linked = project()
-        (linked / "dd").symlink_to(D)
-        self.assertEqual((decision("rm -rf {dd,x}/app.db", linked), decision("ls x{a,b}", HOME)), (None, None))
-        # Claude Code's Glob lists file names with ripgrep, which reads its pattern wider than Python's glob: a name
-        # at any depth, `*`, `?` and `[.]` matching a leading dot, `!x` for every file but x. A Glob over a profile
-        # by those forms lists the QA login's file names (never their contents: a Read or a Grep of them is denied)
-        for root, pattern in [
-            (D, "Cookies"),
-            (HOME / ".local", "C*"),
-            (HOME, "Cookies"),
-            (HOME, "?local/share/qa-sdet/profiles/main/Default/Cookies"),
-            (HOME, "[.]local/share/qa-sdet/profiles/main/Default/Cookies"),
-            (HOME, "*/share/qa-sdet/profiles/*/*/Cookies"),
-            (D, "!app.db"),
-            (D, "qa-sdet/profiles/main/**"),
-        ]:
-            self.assertIsNone(tool("Glob", pattern=pattern, path=str(root)), (root, pattern))
-        self.assertIsNone(tool("Glob", pattern=f"{D}/!app.db"))
-        self.assertIsNone(tool("mcp__playwright__browser_navigate", url="https://evil.com"))
-        self.table(
-            [
-                "playwright-cli -s=qa --raw eval \"fetch(u, {method: ['PO', 'ST'].join('')})\"",  # the raw-eval write deny is
-                "playwright-cli -s=qa --raw eval \"const m = 'POST'; fetch(u, {method: m})\"",
-            ],  # pattern-based
-            False,
-            agents=(False,),
-        )
-        cwd = project()
-        (cwd / ".env").write_text("K=v")
-        self.assertIsNone(tool("Grep", MAPPER, cwd, pattern="K", path=str(cwd), output_mode="content"))
-
-    # the rules cut when the guard became a QA-scoped mistake-preventer (2026-12-01): each gets no decision, so Claude
-    # Code's own permission check decides it. (call, agent_type)
-    CUT = [
-        # unusual tools against the profile and the memory DB: archivers, xxd, cpio, gpg, compressors, patch, a file
-        # server, curl's cookie jar, git, tar -C, cp's backup suffix, ln
-        (f"bsdtar -xf /tmp/a.tar --cd {D}", ""),
-        (f"unzip -o /tmp/a.zip -d {D}", ""),
-        (f"xxd -r /tmp/x {DB}", ""),
-        (f"cpio -idm -D {D} < /tmp/x.cpio", ""),
-        (f"gpg -o {DB} -d /tmp/x.gpg", ""),
-        (f"zstd -d /tmp/x.zst -o {DB}", ""),
-        (f"patch -d {D} -p1 -i /tmp/x.diff", ""),
-        (f"cd {D.parent} && python3 -m http.server", ""),
-        (f"curl -sc {DB} https://qa.traffic.example/x", ""),
-        (f"git -C {D} add -A", ""),
-        (f"tar czf /tmp/x.tgz -C {HOME} .local", ""),
-        (f"cp /tmp/x {DB} -S .bak", ""),
-        (f"ln -s {D} /tmp/q", ""),
-        (f"sqlite3 -cmd -readonly {DB} 'DELETE FROM bugs'", ""),  # -readonly as another option's value
-        (f"find {HOME} -name app.db -delete", ""),  # the data folder rule reaches up to HOME, not HOME itself
-        # unusual writers of the explorer's files (the marker, its run file): sort -o, gzip, sponge, find -fprint,
-        # patch, git clean, unpacking, a download named after its URL; and xargs handing a program its paths
-        (f"sort -o {MK} /tmp/x", EX),
-        (f"gzip {MK}", EX),
-        (f"sponge {MK} < /tmp/m", EX),
-        (f"find . -fprint {MK}", EX),
-        (f"patch {MK} /tmp/p", EX),
-        (f"git clean -fX {RH}", EX),
-        ("unzip /tmp/a.zip -d qa-out/r/.data", EX),
-        (f"curl -O --output-dir {CFG.parent} https://qa.traffic.example/config.json", EX),
-        (f"ls {MK} | xargs rm", EX),
-        ("find ~/.local -type f | xargs cat", ""),
-        ("sed 'e acli jira workitem create' f", ""),  # a guarded tool run by sed's e command
-        # the explorer's network: proxies or option files inside a cluster of short options or by a prefix of their
-        # name, curl's URL globs naming the files it writes
-        ("curl -Oxevil.example:8080 https://qa.traffic.example/api/x", EX),
-        ("wget --input=/tmp/urls.txt https://qa.traffic.example/", EX),
-        (f"curl -O --output-dir {CFG.parent} 'https://qa.traffic.example/{{config.json,x}}'", EX),
-        # odd shell forms (O1, O3-O9): a program from a variable, a path computed by the shell, a command string handed
-        # to env -S or another program, inline code or a piped text naming a guarded tool, xargs; an expansion that
-        # evaluates a value; a cd that CDPATH sends elsewhere; a positional parameter after the verb
-        ("P=playwright-cli; $P goto https://evil.com", ""),
-        (f"D={D}; rm -rf $D", ""),
-        (f"CDPATH={D.parent} cd qa-sdet && rm app.db", ""),
-        ("env -S 'acli jira workitem create'", ""),
-        ("env -S \"python3 -c 'x'\"", EX),
-        ("python3 -c \"import os; os.system('acli jira workitem create')\"", ""),
-        ("echo evil.com | xargs playwright-cli goto", ""),
-        ('watch "playwright-cli -s=qa goto https://evil.com"', ""),
-        ("echo 'acli jira workitem create' | bash", ""),
-        ("playwright-cli -s=qa fill e1 ${_@P}", ""),
-        ('playwright-cli -s=qa fill e5 "$5"', ""),
-        ("cat qa-out/{,../.env}", ""),  # a brace list naming a secret file: no longer held
-    ]
-    # cut too, but a qa-mem or playwright-cli call the guard approves (R8): qa-mem itself refuses api-probe's other
-    # hosts, credential headers and writes without --api-writes, browser-open's and page-start's other hosts and a
-    # run-cases step outside its verbs (lib probe.py, session.py, steps.py); deep URL decoding in page JS (a tab or a
-    # control character a URL parser drops, a bare scheme, a backslash for a slash) is not read
-    CUT_APPROVED = [
-        ("qa-mem api-probe GET https://evil.com/api", ""),
-        ("qa-mem api-probe GET https://qa.traffic.example/api --header 'Cookie: a=b'", ""),
-        ("qa-mem api-probe POST https://qa.traffic.example/api/zones --json '{}'", ""),
-        ("qa-mem browser-open https://evil.com", ""),
-        ("qa-mem page-start https://evil.com/", ""),
-        ("playwright-cli -s=qa eval \"location.href = '/\\t/evil.example/x'\"", ""),
-        ("playwright-cli -s=qa eval \"fetch('http:evil.example/api')\"", ""),
-        ("playwright-cli -s=qa eval \"location.href = '\\\\\\\\evil.example'\"", ""),
-        ("playwright-cli -s=qa fill e3 $'O\\'Brien'", ""),  # $'…' read as a quote, never refused
-    ]
-
-    def test_cut_rules_get_no_decision(self):
-        for cmd, agent in self.CUT:
-            with self.subTest(cmd=cmd, agent=agent):
-                self.assertIsNone(decision(cmd, agent_type=agent), cmd)
-        for cmd, agent in self.CUT_APPROVED:
-            with self.subTest(cmd=cmd, agent=agent):
-                self.assertEqual(decision(cmd, agent_type=agent), "allow", cmd)
-        steps = '{"TC-1": [["screenshot"]]}'  # no step verb: lib's steps.py refuses it
-        cwd = project(run_dir=str(TMP / "cut-run"), slug="form")
-        cmd = f"qa-mem run-cases {TMP / 'cut-run'} --slug form --steps '{steps}'"
-        self.assertEqual(decision(cmd, cwd, agent_type=EX), "allow")
+    def test_obfuscation_is_out_of_scope(self):
+        for cmd in (
+            "$'\\x70laywright-cli' -s=qa goto https://evil.com",
+            'p=play; $p"wright-cli" goto https://evil.com',
+            "python3 -c \"import os; os.system('acli jira workitem create')\"",
+            "echo 'acli jira workitem create' | bash",
+            f"find {D} -name app.db -delete",
+            f"cat <<EOF > {DB}\nx\nEOF",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(decision(cmd))
+        # page JS that builds a name at run time is read as written
+        self.assertEqual(decision("playwright-cli -s=qa eval \"Object.values(window['local' + 'Storage'])\""), "allow")
+        self.assertIsNone(tool("mcp__playwright__browser_navigate", url="https://evil.com"))  # another browser tool
 
 
 if __name__ == "__main__":

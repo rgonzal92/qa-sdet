@@ -1,5 +1,5 @@
 """What the guard's test modules share: a sandbox (HOME, the config and the data folder in temp folders), one guard
-loaded in it, the calls that ask it for a decision, and the table-driven base class. Not a test module."""
+loaded in it, and the calls that ask it for a decision. Not a test module."""
 
 import atexit
 import contextlib
@@ -11,7 +11,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -29,11 +28,9 @@ Q = ROOT / "bin/qa-mem"
 sys.path.insert(0, str(ROOT / "lib"))
 from support import core, load_hook
 
-EVIL, ACLI_W = "playwright-cli -s=qa goto https://evil.com", "acli jira workitem create --summary x"
-EX, MAPPER = "qa-sdet:qa-explorer", "qa-sdet:qa-mapper"
-PROJECTS = Path(
-    os.path.realpath(core.PROJECTS)
-)  # the project homes (lib's, in tests): marker, plugin log, explore runs
+ACLI_W = "acli jira workitem create --summary x"
+EX, MAPPER, REVIEWER = "qa-sdet:qa-explorer", "qa-sdet:qa-mapper", "qa-sdet:qa-reviewer"
+PROJECTS = Path(os.path.realpath(core.PROJECTS))  # the project homes (lib's, in tests): marker, plugin log, runs
 _ENV = {"HOME": str(HOME), "QA_SDET_DATA": str(D), "QA_SDET_CONFIG": str(CFG), "QA_SDET_PROJECTS": str(PROJECTS)}
 _DROP = ("CLAUDE_PROJECT_DIR", "XDG_DATA_HOME")  # a developer's own session may set these
 _SAVED = {}
@@ -53,7 +50,7 @@ def restore_env():
 
 use_env()
 g = load_hook("guard_under_test", GUARD)
-gb, gl, gp, gt = g.guard_bash, g.guard_log, g.guard_paths, g.guard_bash.guard_browser  # its modules
+gl, gp = g.guard_log, g.guard_paths  # its modules
 restore_env()
 
 
@@ -63,24 +60,13 @@ def home(cwd):
 
 
 RH = home(RUN)  # RUN's home
-MK, MKP = RH / ".active", RH / ".active.progress"  # RUN's run marker, and the hooks' count of its calls
-MKR = os.path.relpath(MK, RUN)  # the marker as a path from RUN: ../projects/run-<hash>/.active
-HR = RH / "runs/r"  # an explore run in the home (RUN/qa-out/r is a ticket's)
-for _p in (
-    CK.parent,
-    CFG.parent,
-    PROJ,
-    RUN / "qa-out/r/evidence",
-    RUN / "qa-out/r/.data",
-    HR / "evidence",
-    HR / ".data",
-):
+MK = RH / ".active"  # RUN's run marker
+for _p in (CK.parent, CFG.parent, PROJ, RUN / "qa-out/r/evidence"):
     _p.mkdir(parents=True, exist_ok=True)
-for _p in (HR / "bugs", HR / "repro", HR / "scratch"):
-    _p.mkdir(exist_ok=True)
 CK.write_text("x")
 DB.write_text("")
 CFG.write_text(json.dumps({"allowedHosts": ["qa.traffic.example", "localhost"]}))
+MK.parent.mkdir(parents=True, exist_ok=True)
 MK.write_text(json.dumps({"expires": time.time() + 86400}))
 
 
@@ -107,7 +93,7 @@ def hook(data, script=None, project="", **env):
 
 
 def decision(cmd, cwd=RUN, **data):
-    """What main() prints for a Bash call, in-process: 'allow', 'deny' or None."""
+    """What main() prints for a Bash call, in-process: 'allow', 'deny', 'ask' or None."""
     out = io.StringIO()
     stdin = io.StringIO(json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(cwd), **data}))
     with mock.patch.object(sys, "stdin", stdin), contextlib.redirect_stdout(out):
@@ -138,11 +124,3 @@ def project(**m):
     if m:
         marker(cwd, **m)
     return cwd
-
-
-class Case(unittest.TestCase):
-    def table(self, cmds, denied, cwd=PROJ, agents=(False, True)):
-        for explorer in agents:
-            for cmd in cmds:
-                with self.subTest(cmd=cmd, explorer=explorer):
-                    (self.assertIsNotNone if denied else self.assertIsNone)(bash(cmd, cwd, explorer), cmd)

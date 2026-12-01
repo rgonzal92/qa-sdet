@@ -499,11 +499,7 @@ def run_feedback(data, who):
         )
     word = slow_word(data, recs, rec)
     if word and f"slow:{word}" not in given:
-        held = {
-            guard_paths.RISKY_WORD: "a click on a control named Delete or Remove",
-            guard_paths.POINTER_WORD: "a press of the mouse button (`mousedown`: it clicks whatever is under the "
-            "pointer; click an element by its locator or ref)",
-        }
+        held = {guard_paths.RISKY_WORD: "a click on a control named Delete or Remove"}
         notes.append(
             f"qa-sdet: {held[word]} is never approved at once: the user is asked to confirm it."
             if word in held

@@ -1,15 +1,12 @@
-"""`core.record` and the guard's own copy: what `dataclasses.dataclass` is to the type checker, at run time without its
+"""`core.record`: what `dataclasses.dataclass` is to the type checker, at run time without its
 import. Fields only. Each case is checked against the real dataclass, so what mypy believes is what runs."""
 
 import dataclasses
-import inspect
 import unittest
 
-from guard_support import gp as guard_paths  # the guard's modules, loaded once in the guard tests' sandbox
+from support import core  # it puts lib/ on sys.path
 
-from qa_sdet import core
-
-BOTH = (("core", core.record), ("guard_paths", guard_paths.record))
+BOTH = (("core", core.record),)
 
 
 def canvas(make):
@@ -82,9 +79,6 @@ class Record(unittest.TestCase):
             a, b = ours(3, 4), real(3, 4)
             a.label = b.label = "later"
             self.assertEqual(vars(a), vars(b))
-
-    def test_the_guard_keeps_the_same_code_as_lib(self):  # the guard imports nothing from lib: its copy must not drift
-        self.assertEqual(inspect.getsource(guard_paths.record), inspect.getsource(core.record))
 
 
 if __name__ == "__main__":

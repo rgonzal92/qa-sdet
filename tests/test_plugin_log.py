@@ -400,9 +400,9 @@ class PluginLogAnonymizerAndExport(Base):
         ):
             self.assertIn(keep, txt, f"missing {keep!r} in: {txt}")
         self.assertNotIn(
-            "ZoneDialog", anon.text("ZoneDialog.tsx throws; see guard_bash.py and src/zones/ZoneDialog.tsx")
+            "ZoneDialog", anon.text("ZoneDialog.tsx throws; see guard_log.py and src/zones/ZoneDialog.tsx")
         )
-        self.assertIn("see guard_bash.py and ", anon.text("ZoneDialog.tsx throws; see guard_bash.py and x"))
+        self.assertIn("see guard_log.py and ", anon.text("ZoneDialog.tsx throws; see guard_log.py and x"))
         self.assertEqual(anon.text("PASS/FAIL and/or 3/4 hooks/guard.py"), "PASS/FAIL and/or 3/4 hooks/guard.py")
         # found in an audit: the same words outside a path: a run file or a run id named alone, a dotted file name, a
         # selector by attribute

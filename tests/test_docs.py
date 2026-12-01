@@ -495,7 +495,7 @@ class Docs(unittest.TestCase):
         """The guard denies the explorer qa-mem report, ingest, ingest-pending, prune, codemap-scan, dup-check and
         next-action (the coordinator's): what it reads must not send it to them. run-json.md only says what the report renders from."""
         with tempfile.TemporaryDirectory() as d:
-            gt = load_guard(os.path.realpath(d))[0].guard_bash
+            gt = load_guard(os.path.realpath(d))[0]
         files = [
             "agents/qa-explorer.md",
             *(
@@ -1002,11 +1002,11 @@ class Docs(unittest.TestCase):
         self.assertNotIn("disallowedTools", meta)
         with tempfile.TemporaryDirectory() as d:
             g, _ = load_guard(os.path.realpath(d))
-        tools = {t.strip() for t in meta["tools"].split(",")}
-        self.assertLessEqual(tools, g.EXPLORER_TOOLS)
+        tools = {t.strip() for t in meta["tools"].split(",")}  # its only tools: the guard keeps no list of them
         self.assertNotIn("Agent", tools)
+        self.assertFalse([t for t in tools if t.startswith("mcp__")], tools)
         for name in re.findall(r"`<out>/(bugs|repro|evidence|\.data)/([^`]+)`", text("agents/qa-explorer.md")):
-            self.assertIn(name[0], g.guard_paths.EXPLORER_FILES)
+            self.assertIn(name[0], g.EXPLORER_FILES)
 
     def test_the_guides_scope_names_every_agent_the_guard_checks(self):
         """The guard decides QA work only: the guide's Scope paragraph names each subagent whose every call it checks,
@@ -1332,7 +1332,7 @@ class Docs(unittest.TestCase):
         self.assertIn("pluginLog", text("docs/GUIDE.md"))
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
-            self.assertIn("plugin-log", g.guard_bash.MANUAL_WRITES)
+            self.assertIn("plugin-log", g.MANUAL_WRITES)
             proj = Path(os.path.realpath(d)) / "proj"
             proj.mkdir()
             with mock.patch.dict(os.environ, env):

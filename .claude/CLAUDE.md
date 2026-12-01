@@ -5,7 +5,7 @@
 - The plugin runs on the user's system `python3` (3.9+) with the standard library only. Code in `lib/`, `hooks/` and `bin/` never imports a dev dependency and never relies on `.venv`; `make test-runtime` checks it on 3.9.
 - `hooks/guard.py` and its `guard_*.py` modules are the trust root and import nothing from `lib/` (`make architecture`). Rules lib keeps a copy of (host checks, plugin-log masks) are pinned to the guard's by `LibMirrorsGuard` in `tests/test_guard.py`.
 - Imports for annotations only go under a module-level `TYPE_CHECKING = False` / `if TYPE_CHECKING:` block: importing `typing` costs every `qa-mem` call about 5 ms. The JSON shapes agents write are typed in `lib/qa_sdet/contracts.py`; runtime validation stays in `ingest.check_run` and the hooks.
-- Arguments that travel together are a record: a class under `@core.record` (the guard has its own copy, `guard_paths.record`, pinned by `tests/test_record.py`) with one typed, commented field per line. mypy reads it as a dataclass; importing `dataclasses` costs every call about 6 ms. Its module starts with `from __future__ import annotations`, and a function that takes one annotates it (`stamp: Stamp`), so mypy checks every field it reads. `make lint` fails a function with 8 or more parameters.
+- Arguments that travel together are a record: a class under `@core.record` with one typed, commented field per line. mypy reads it as a dataclass; importing `dataclasses` costs every call about 6 ms. Its module starts with `from __future__ import annotations`, and a function that takes one annotates it (`stamp: Stamp`), so mypy checks every field it reads. `make lint` fails a function with 8 or more parameters.
 - A test that plants a secret-shaped string needs a reviewed entry in `.gitleaks.toml`.
 
 ## Module map
@@ -41,7 +41,7 @@ Run folder
 - `audit`: `audit-bugs`, the explorer's stop check
 - `signals`: `signals-triage`, `body-check`
 - `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)
-- `steps`: `run-cases` (a ticket run's given cases from one step script; the guard checks each step as the playwright-cli call it becomes)
+- `steps`: `run-cases` (a ticket run's given cases from one step script; it checks each step's verb, host and options itself)
 - `report_blocks`: the pieces of REPORT.md (a case, an AC's results, a bug's entry, the checks before posting, notes, history)
 - `report_jira`: the Jira comment
 - `report`: `report` (REPORT.md assembled section by section, the run index)
@@ -53,5 +53,5 @@ Entry points
 - `cli_run`: one handler per command that needs no memory DB (run folders, browser, reports, plugin log)
 - `cli_memory`: one handler per command that opens the memory DB
 - `cli`: `qa-mem` entry: checks the arguments, routes to a handler; `ingest-pending`, the hooks' command
-- `hooks/`, the PreToolUse guard, entered through `pretooluse`; each module imports only the ones before it: `guard_paths` (hosts, protected folders, run marker, hook input), `guard_log` (plugin log, call trace), `guard_browser` (playwright-cli rules, the presses the user is asked about), `guard_bash` (the check of one Bash command: its text read as the shell splits it, acli, qa-mem and network rules, what it reads or writes in the protected folders, what is approved at once), `guard` (the file and MCP tools, the verdict)
+- `hooks/`, the PreToolUse guard, entered through `pretooluse`; each module imports only the ones before it: `guard_paths` (hosts, protected folders, run marker, hook input, whether a call is QA work), `guard_log` (plugin log, call trace), `guard` (every rule: a Bash command read with `shlex`, the file and MCP tools, what is approved at once, the verdict)
 - `hooks/`, the others: `posttooluse` (feedback after Bash and Write, the call trace), `denied` (logs Claude Code's own denials)

@@ -3,9 +3,9 @@ turns of 6.5 s a page, most of them one browser command each). The explorer writ
 the tool starts each case at the brief's target, runs its steps through playwright-cli, polls each check until its value
 comes (no fixed sleep), saves a snapshot where a step failed and takes the case's image, and prints what it read. It
 judges nothing: the explorer reads the checks and the image and records each case with `qa-mem case`. Only for a ticket
-run whose brief may change nothing: a script that saves would be a change nobody saw coming. The guard checks each step
-as the playwright-cli call it becomes (hooks/guard_browser.py run_case_steps); which verbs and options a step may use is
-this module's to say (STEP_VERBS, STEP_OPTS)."""
+run whose brief may change nothing: a script that saves would be a change nobody saw coming. This module checks each
+step itself: which verbs and options a step may use (STEP_VERBS, STEP_OPTS) and where a goto goes (allowedHosts); the
+guard only asks the user about a click step on a control named Delete or Remove."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing s
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Collection
 
-# what a step may run (the guard keeps no copy: it checks each step's host, verb and eval as a direct call): acts and
+# what a step may run (the guard keeps no copy): acts and
 # reads, never a file, a script, a dialog accepted or a press of the mouse button wherever the pointer is
 STEP_VERBS = {
     "goto",
