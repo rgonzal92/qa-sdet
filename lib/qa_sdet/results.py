@@ -158,15 +158,21 @@ def older_build(build, now):
 
 
 def build_rank(runs):
-    """{build: rank}, the higher the newer: the newest run's (now_build) is the newest, the others go by the newest run
-    file on them (load_run's order), and a result a file kept from an earlier attempt (its own `build`) comes just
-    before its file. An unknown build has no rank: it can't be ordered."""
-    seen = []
-    for _, r in runs:
-        seen += [c["build"] for c in entries(r, "cases") if isinstance(c.get("build"), str)] + [r.get("build")]
-    rank = {b: n for n, b in enumerate(map(core.norm_build, seen)) if b != core.UNKNOWN}
+    """{build: (lowest, highest)} for each known build: the higher the newer. A build some run file reports is as new as
+    the newest run file on it (load_run's order) and the newest run's (now_build) is the newest. One only a file kept a
+    result from (its own `build`, from an earlier attempt of its page) is older than that file and can't be ordered
+    against the other files' builds: it counts as the oldest when it is a pass's and just before its file when it is a
+    skip's, so a skip never loses to a pass it may be newer than. An unknown build has no rank."""
+    own, kept = {}, {}
+    for n, (_, r) in enumerate(runs):
+        if (b := core.norm_build(r.get("build"))) != core.UNKNOWN:
+            own[b] = n
+        for c in entries(r, "cases"):
+            if isinstance(c.get("build"), str) and (b := core.norm_build(c["build"])) != core.UNKNOWN:
+                kept[b] = n - 0.5
+    rank = {b: (-1, at) for b, at in kept.items()} | {b: (n, n) for b, n in own.items()}
     if now := now_build(runs):
-        rank[now] = len(seen)
+        rank[now] = (len(runs), len(runs))
     return rank
 
 
@@ -187,7 +193,8 @@ def merged_cases(
     valid_id = lambda v: isinstance(v, (str, int, float)) and not isinstance(v, bool) and v != ""  # as core.txt
     rank = lambda c: MERGE_RANK.index(core.case_status(c.get("status")) or "NOT_RUN")
     order, passed, reported = build_rank(runs), MERGE_RANK.index("PASS"), {}
-    for _, r in runs:  # id -> [(result, its run file's build, its own build's rank: None when unknown)]
+    # id -> [(result, its run file's build, its own build's (lowest, highest) rank: None when unknown)]
+    for _, r in runs:
         for c in entries(r, "cases"):
             if valid_id(c.get("id")):
                 built = order.get(core.norm_build(c["build"] if isinstance(c.get("build"), str) else r.get("build")))
@@ -197,9 +204,9 @@ def merged_cases(
         # a BLOCKED or NOT_RUN result on a newer build than each of its passes: it ran again since. A pass from an
         # unknown build can't be ordered: the most decisive result, as before
         passes = [n for c, _, n in got if rank(c) == passed]
-        skips = [n for c, _, n in got if rank(c) < passed and n is not None]
-        known = [n for n in passes if n is not None]
-        since = bool(known) and len(known) == len(passes) and max(skips, default=-1) > max(known)
+        skips = [n[1] for c, _, n in got if rank(c) < passed and n is not None]
+        known = [n[0] for n in passes if n is not None]
+        since = bool(known) and len(known) == len(passes) and max(skips, default=-2) > max(known)
         for c, rb, _ in got:
             if since and rank(c) == passed:
                 continue

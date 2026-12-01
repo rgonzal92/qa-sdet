@@ -476,6 +476,28 @@ class MergedCases(Base):
         unsure = read(listed("unknown"), listed("1.41"), form("1.42", "BLOCKED"))  # its 1.41 pass still wins the tie
         self.assertEqual(unsure[:2], ("PASS", True))  # dropping it would leave a plain pass from an unknown build
 
+    def test_a_build_only_a_kept_result_names_is_older_than_a_skip_in_a_file_before_the_one_that_kept_it(self):
+        plan = {
+            "tickets": [{"key": "T-1"}],
+            "cases": [
+                {"id": "TC-1", "ticket": "T-1", "route": "/form"},
+                {"id": "TC-9", "ticket": "T-1", "route": "/c"},
+            ],
+        }
+        passed = {"id": "TC-1", "status": "PASS", "actual": "ok"}
+        blocked = {"id": "TC-1", "status": "BLOCKED", "notes": "no record"}
+        first = ("run-form.json", {"build": "1.42", "cases": [passed]})
+        second = ("run-form-record.json", {"build": "1.43", "cases": [blocked]})
+        # run-c.json is on 1.44 and keeps TC-9's pass from 1.42: 1.42 sits after 1.43 in the file order, yet it is older
+        kept = {"id": "TC-9", "status": "PASS", "actual": "ok", "build": "1.42"}
+        runs = [first, second, ("run-c.json", {"build": "1.44", "cases": [kept]})]
+        cases = results.merged_cases(plan, runs)
+        self.assertEqual(cases[0]["status"], "BLOCKED")  # it was a PASS kept from 1.42: PASS WITH NOTES
+        self.assertEqual(results.verdicts(plan, runs, cases, [])["T-1"], ("BLOCKED", "TC-1 blocked"))
+        # control: the same third file with nothing kept from 1.42 gave BLOCKED already
+        fresh = ("run-c.json", {"build": "1.44", "cases": [{**kept, "build": "1.44"}]})
+        self.assertEqual(results.merged_cases(plan, [first, second, fresh])[0]["status"], "BLOCKED")
+
     def test_a_pass_kept_from_an_earlier_build_does_not_hide_a_blocked_run_on_its_page(self):  # the verdict skipped it
         plan = {
             "tickets": [{"key": "T-1"}],
