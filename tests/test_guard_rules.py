@@ -2,6 +2,7 @@
 the ordinary form through in another. A call is decided as hooks/pretooluse.py decides it (guard_support.call):
 'deny', 'ask', 'allow' (approved at once) or None (no decision: Claude Code's own permission check)."""
 
+import json
 import os
 import unittest
 
@@ -214,6 +215,98 @@ class DeleteHold(Case):
             ],
             ex,
         )
+
+
+class DeleteConfirm(Case):
+    """A Delete or Remove press by the explorer directly after its press on a qa-sdet- record's Delete or Remove, at most
+    30 s later, is that delete's confirm dialog: not held. Only read-only browser calls (and read-only filters) may come
+    between; anything else, a later press, the main session and a lone confirm still ask."""
+
+    OWN = 'playwright-cli -s=qa click \'getByRole("row", {name: "qa-sdet-n1"}).getByRole("button", {name: "Delete"})\''
+    CONFIRM = 'playwright-cli -s=qa click \'getByRole("dialog").getByRole("button", {name: "Delete"})\''
+
+    def setUp(self):
+        self.cwd = project(run_dir=str(OUT), slug="form", mode="ticket")  # a call trace of its own
+
+    def mine(self, cmd):
+        return run(cmd, EX, self.cwd)
+
+    def age_last_request(self, seconds):
+        trace = home(self.cwd) / ".active.progress"
+        recs = [json.loads(x) for x in trace.read_text().splitlines()]
+        last = max(i for i, r in enumerate(recs) if r.get("t") == "q")
+        recs[last]["ts"] -= seconds
+        trace.write_text("".join(json.dumps(r) + "\n" for r in recs))
+
+    def test_the_confirm_of_its_own_records_delete_passes(self):
+        self.assertEqual(self.mine(self.CONFIRM), "ask")  # alone
+        self.assertEqual(self.mine(self.OWN), "allow")
+        self.assertEqual(self.mine(self.CONFIRM), "allow")  # its confirm
+        self.assertEqual(self.mine(self.CONFIRM), "ask")  # a second press is no confirm
+        self.assertEqual(self.mine(self.OWN), "allow")
+        self.assertEqual(self.mine("playwright-cli -s=qa snapshot | grep -n Delete"), "allow")  # reads between
+        self.assertEqual(self.mine("playwright-cli -s=qa find 'Delete'"), "allow")
+        self.assertEqual(self.mine(self.CONFIRM), "allow")
+        self.assertEqual(self.mine(f"{self.OWN} && playwright-cli -s=qa snapshot && {self.CONFIRM}"), "allow")
+        self.assertEqual(self.mine(f"{self.OWN} && {self.CONFIRM} && {self.CONFIRM}"), "ask")
+
+    def test_after_30_seconds_it_asks(self):
+        self.mine(self.OWN)
+        self.age_last_request(29)
+        self.assertEqual(self.mine(self.CONFIRM), "allow")
+        self.mine(self.OWN)
+        self.age_last_request(31)
+        self.assertEqual(self.mine(self.CONFIRM), "ask")
+
+    def test_another_action_between_keeps_the_hold(self):
+        between = [
+            "playwright-cli -s=qa click e5",
+            "playwright-cli -s=qa fill e3 x",
+            "playwright-cli -s=qa press Enter",
+            "playwright-cli -s=qa --raw eval 'document.title'",
+            "playwright-cli -s=qa goto https://qa.traffic.example/form",
+            "qa-mem probe broken",
+            f"{self.OWN} && playwright-cli -s=qa click e5",  # its own call ends with another action
+            f"cd /tmp && {self.OWN}",  # not approved at once: no confirm follows it
+        ]
+        for cmd in between:
+            with self.subTest(cmd=cmd):
+                self.setUp()
+                self.mine(self.OWN)
+                self.mine(cmd)
+                self.assertEqual(self.mine(self.CONFIRM), "ask")
+        self.setUp()
+        self.mine(self.OWN)
+        trace = home(self.cwd) / ".active.progress"
+        expires = json.loads((home(self.cwd) / ".active").read_text())["expires"]
+        with trace.open("a") as f:  # a Write between (posttooluse's line for it)
+            f.write(json.dumps({"e": expires, "t": "w", "p": 1}) + "\n")
+        self.assertEqual(self.mine(self.CONFIRM), "ask")
+
+    def test_the_main_session_still_asks(self):
+        self.assertEqual(run(self.OWN, cwd=self.cwd), "allow")
+        self.assertEqual(run(self.CONFIRM, cwd=self.cwd), "ask")
+        self.assertEqual(run(f"{self.OWN} && {self.CONFIRM}", cwd=self.cwd), "ask")
+
+    def test_a_run_cases_confirm_directly_after_its_qa_sdet_delete(self):
+        own = ["click", 'getByRole("row", {name: "qa-sdet-n1"}).getByText("Delete")']
+        confirm = ["click", 'getByRole("dialog").getByRole("button", {name: "Delete"})']
+        check = {"check": 'getByRole("dialog")', "read": "visible"}
+        rc = lambda script: f"qa-mem run-cases '{OUT}' --slug form --steps '{json.dumps(script)}'"
+        self.assertEqual(self.mine(rc({"TC-1": [own, confirm]})), "allow")
+        self.assertEqual(self.mine(rc({"TC-1": [own, check, ["find", "Delete"], confirm]})), "allow")
+        for script in (
+            {"TC-1": [confirm]},
+            {"TC-1": [own, confirm, confirm]},
+            {"TC-1": [own, ["click", "e5"], confirm]},
+            {"TC-1": [confirm, own]},
+            {"TC-1": [own], "TC-2": [confirm]},
+        ):
+            with self.subTest(script=script):
+                self.assertEqual(self.mine(rc(script)), "ask")
+        self.assertEqual(run(rc({"TC-1": [own, confirm]})), "ask")  # the main session's
+        self.mine(rc({"TC-1": [own]}))
+        self.assertEqual(self.mine(self.CONFIRM), "ask")  # a script's delete: no browser call's confirm
 
 
 class Expansions(Case):

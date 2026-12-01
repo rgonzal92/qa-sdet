@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """PreToolUse guard for qa-sdet: a mistake-preventer for QA work (guard_paths.in_scope), not a sandbox. Its rules, as
 docs/GUIDE.md "Safety" lists them: 1 Jira stays read-only. 2 The browser goes only to allowedHosts, keeps its session
-secrets, injects faults only with --faults, and a press on Delete or Remove asks the user. 3 Nobody reads the browser
+secrets, injects faults only with --faults, and a press on Delete or Remove asks the user (not a qa-sdet- record's, nor
+the explorer's confirm right after one: the call trace keeps that press). 3 Nobody reads the browser
 profile or writes the data folder. 4 qa-mem removals and settings changes ask. 5 The qa-explorer writes only its run,
 runs no inline code, no other agent, no coordinator command, and fetches only from allowedHosts. 6 The qa-mapper reads
 no secret and writes only its code map. 7 The qa-reviewer reads only run files and references. 8 A plain call made of
@@ -115,6 +116,8 @@ METHOD_JS = re.compile(r"(?i)\bmethod[^\w=!]*[:=](?!=)\s*['\"`]\s*(post|put|patc
 URL_JS = re.compile(r"(?i)https?://[^\s'\"`)]+")
 SCHEMELESS_JS = re.compile(r"(?i)[\"'`(=,]\s*//([a-z0-9][a-z0-9.-]*)(:\d+)?")  # '//host' (not XPath //td)
 RISKY_RE, PRESSES = re.compile(r"(?i)delete|remove"), {"click", "dblclick", "drag"}
+# what may come between a qa-sdet- record's Delete press and its confirm: reads of the page, no action on it
+PW_READS = set("snapshot screenshot find console requests network request-body response-body tab-list".split())
 
 
 def pw_words(args):
@@ -142,6 +145,8 @@ def check_eval(js, hosts):
 def check_pw(call, args):
     """Rule 2 for one playwright-cli call; a press on Delete or Remove is held (call.hold)."""
     (verb, rest), hosts = pw_words(args), gp.allowed_hosts()
+    if verb not in PW_READS | PRESSES:  # an action between a Delete press and its confirm (eval included)
+        call.own = False
     if opt := next((a.split("=", 1)[0] for a in args if a.split("=", 1)[0] in PW_SOURCES), None):
         return f"playwright-cli {opt} picks another browser or config; open it with qa-mem browser-open"
     if verb in PW_DENY:
@@ -154,8 +159,13 @@ def check_pw(call, args):
         return f"playwright-cli {verb} is fault injection; rerun the skill with --faults to allow it"
     if verb == "eval":
         return check_eval(" ".join(rest), hosts)
-    if verb in ("click", "dblclick", "drag") and RISKY_RE.search(" ".join(rest)) and "qa-sdet-" not in " ".join(rest):
-        call.hold(gp.RISKY_WORD)
+    if verb in PRESSES and RISKY_RE.search(" ".join(rest)):
+        own, confirm = "qa-sdet-" in " ".join(rest), call.explorer and call.after_own_delete()
+        if not (own or confirm):
+            call.hold(gp.RISKY_WORD)
+        call.own = own  # a confirm is no record's delete: the next press asks
+    elif verb in PRESSES:
+        call.own = False
     return None
 
 
@@ -188,7 +198,7 @@ def check_qamem(call, args):
     asks = {"forget": words[:1] == ["findings"], "codemap-forget": True, "setup-permissions": "--apply" in args}
     if asks.get(cmd):
         call.hold(MEMORY_WORD)
-    if cmd == "run-cases" and any(map(risky_steps, step_scripts(args))):
+    if cmd == "run-cases" and any(risky_steps(s, call.explorer) for s in step_scripts(args)):
         call.hold(gp.RISKY_WORD)
     return None
 
@@ -199,22 +209,30 @@ def step_scripts(args):
     return [v if a == "--steps" else a[len("--steps=") :] for a, v in pairs if a.split("=", 1)[0] == "--steps"]
 
 
-def risky_steps(text):
+def risky_steps(text, pair=False):
     """A step script with a press on a control named Delete or Remove (not a qa-sdet- record), read as run-cases reads
-    it (JSON): every step list at any depth. Text that is no JSON is held when it says Delete or Remove at all."""
+    it (JSON): every step list at any depth. With `pair` (the explorer's), a press that follows a qa-sdet- record's
+    Delete or Remove press in the same list, with only checks and finds between, is its confirm. Text that is no JSON
+    is held when it says Delete or Remove at all."""
     try:
         script = json.loads(text)
     except (ValueError, RecursionError):
         return bool(RISKY_RE.search(text))
-    todo = [script]
+    todo = [[script]]
     while todo:
         x = todo.pop()
         items = list(x.values()) if isinstance(x, dict) else x if isinstance(x, list) else []
         todo += items
-        words = " ".join(w for w in items[1:] if isinstance(w, str))
-        press = isinstance(x, list) and bool(x) and isinstance(x[0], str) and x[0] in PRESSES
-        if press and RISKY_RE.search(words) and "qa-sdet-" not in words:
-            return True
+        own = False  # the step before (checks and finds aside) pressed a qa-sdet- record's Delete or Remove
+        for step in items:
+            press = isinstance(step, list) and bool(step) and isinstance(step[0], str) and step[0] in PRESSES
+            words = " ".join(w for w in step[1:] if isinstance(w, str)) if press else ""
+            if press and RISKY_RE.search(words):
+                if "qa-sdet-" not in words and not (pair and own):
+                    return True
+                own = "qa-sdet-" in words and isinstance(x, list)
+            elif not (isinstance(step, dict) or (isinstance(step, list) and step[:1] == ["find"])):
+                own = False
     return False
 
 
@@ -488,7 +506,11 @@ class Call:
 
     def __init__(self, data):
         self.cwd, self.role = gp.cwd_of(data), gp.agent_role(data)
-        self.explorer, self.marker = self.role in gp.EXPLORERS, gp.read_marker(self.cwd)[1] or {}
+        self.marker_path, marker = gp.read_marker(self.cwd)
+        self.explorer, self.marker = self.role in gp.EXPLORERS, marker or {}
+        # the last action so far in this call pressed a qa-sdet- record's Delete or Remove (None: no action yet), and
+        # what the call trace records of it (guard_log.trace_request)
+        self.own, self.mark = None, None
         run, project = self.marker.get("run_dir"), os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or self.cwd)
         self.run = os.path.realpath(run) if isinstance(run, str) and run else None
         self.project = project if project not in ("/", gp.home()) else None  # the files a filter may read
@@ -516,6 +538,13 @@ class Call:
         self.block(word)
         self.ask = self.ask or word
 
+    def after_own_delete(self):
+        """The action before this one pressed a qa-sdet- record's Delete or Remove: earlier in this call, or with none
+        yet, in the explorer's request before this call (guard_log.own_delete_before)."""
+        if self.own is None:
+            return bool(self.marker_path) and guard_log.own_delete_before(self.marker_path, self.marker.get("expires"))
+        return self.own
+
 
 def check_bash(call, cmd):
     segs, subst = read_bash(cmd)
@@ -538,9 +567,13 @@ def check_bash(call, cmd):
         )
         if r:
             return r
-        if not approvable(call, seg):
+        ok = approvable(call, seg)
+        if not ok:
             call.block(name or (seg.words[0] if seg.words else "a redirection"))
+        if name != "playwright-cli" and not (ok and (name in FILTERS or name == "sleep")):
+            call.own = False  # something else than a read between a Delete press and its confirm
         call.cwd = call.real(seg.plain[0]) if name == "cd" and seg.plain else call.cwd
+    call.mark = "own" if call.own else "ro" if call.own is None else None
     return None
 
 
@@ -612,23 +645,28 @@ def check_files(call, tool, tin):
 
 
 # ---------- the verdict, the hook ----------
-def verdict(data):
-    """(deny reason or None, approve, blocker, ask): the blocker is what kept a Bash call from being approved; ask is
-    the held kind the user is asked about, when nothing denies the call."""
+def judge(data):
+    """(deny reason or None, approve, blocker, ask, mark): the blocker is what kept a Bash call from being approved; ask
+    is the held kind the user is asked about, when nothing denies the call; mark what the call trace records of it."""
     tool, tin = gp.clean(data.get("tool_name") or ""), data.get("tool_input")
     tin = {} if tin is None else tin
     if not isinstance(tin, dict):
-        return "malformed tool input (not an object)", False, None, None
+        return "malformed tool input (not an object)", False, None, None, None
     call = Call(data)
     if tool == "Bash":
         cmd = gp.clean(tin.get("command") or "")
         if len(cmd) > MAX_TEXT:
-            return TOO_LONG, False, "its length", None
+            return TOO_LONG, False, "its length", None, None
         r = check_bash(call, cmd)
-        return r, not r and call.approve, call.blocker, None if r else call.ask
+        return r, not r and call.approve, call.blocker, None if r else call.ask, None if r else call.mark
     if tool in gp.FILE_TOOLS:
-        return (*check_files(call, tool, tin), None, None)
-    return check_jira_mcp(tool), False, None, None
+        return (*check_files(call, tool, tin), None, None, None)
+    return check_jira_mcp(tool), False, None, None, None
+
+
+def verdict(data):
+    """(deny reason or None, approve, blocker, ask): judge without the trace's mark."""
+    return judge(data)[:4]
 
 
 def evaluate(data):
@@ -649,9 +687,9 @@ def main(data=None):
             data = None
     if not isinstance(data, dict):
         return 0
-    blocker = ask = None
+    blocker = ask = mark = None
     try:
-        reason, approve, blocker, ask = verdict(data)
+        reason, approve, blocker, ask, mark = judge(data)
     except Exception as e:  # noqa: BLE001 - a crashing guard must not mean "allowed" for QA work
         error = {"hook": "pretooluse", "agent": gp.agent_role(data) or "main", "error_type": type(e).__name__}
         guard_log.log_event(data, "hook_error", {**error, "detail": " ".join(guard_log.mask(str(e)).split())[:300]})
@@ -663,7 +701,7 @@ def main(data=None):
         print(json.dumps({"hookSpecificOutput": out}), flush=True)  # out before the log: a slow log never costs a deny
     if reason:
         guard_log.log_denial(data, reason)
-    guard_log.trace_request(data, reason, approve, ask or blocker)  # a held call's word: posttooluse names it
+    guard_log.trace_request(data, reason, approve, ask or blocker, mark)  # a held call's word: posttooluse names it
     return 0
 
 

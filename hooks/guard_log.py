@@ -212,13 +212,46 @@ def call_key(cmd):
     return hashlib.sha1(" ".join(str(cmd).split()).encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:12]
 
 
-def trace_request(data, reason, approve, blocker):
+CONFIRM_SECONDS = 30  # how long after its qa-sdet- record's Delete press a confirm press is that delete's
+TRACE_TAIL = 64 << 10  # bytes of the call trace own_delete_before reads: its latest records
+
+
+def own_delete_before(marker_path, expires, now=None):
+    """Whether the explorer's last request in this run's call trace, past read-only ones (`ro`), was a Delete or Remove
+    press on a qa-sdet- record the guard approved at once (`del`), at most CONFIRM_SECONDS ago, and no Write came after
+    it. Unreadable: False (the press is held)."""
+    try:
+        fd = os.open(marker_path.with_name(".active.progress"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return False
+            f.seek(max(0, os.fstat(f.fileno()).st_size - TRACE_TAIL))
+            lines = f.read(TRACE_TAIL).decode("utf-8", "replace").split("\n")
+    except OSError:
+        return False
+    now = time.time() if now is None else now
+    for line in reversed(lines):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict) or r.get("e") != expires or r.get("t") not in ("q", "w") or r.get("ro") == 1:
+            continue
+        ts = r.get("ts")
+        fresh = isinstance(ts, (int, float)) and -1 <= now - ts <= CONFIRM_SECONDS  # ts is rounded to the ms
+        return r.get("t") == "q" and r.get("del") == "own" and r.get("d") == "a" and fresh
+    return False
+
+
+def trace_request(data, reason, approve, blocker, mark=None):
     """One request line in <home>/.active.progress for an explorer's Bash call in a live run: when the guard saw it and
     what it decided (a approved, d denied, c left to Claude Code's own check or asked of the user), and what kept it
     from being approved (`w`: the held kind of an asked call, else the first blocker). PostToolUse adds the result line;
-    the time between the two is what a call waited, and its `w` is the word posttooluse names to the explorer. A rule or
-    a word and a hash only: no command, host, path or page text. Best effort: a trace that can't be written never
-    changes the decision."""
+    the time between the two is what a call waited, and its `w` is the word posttooluse names to the explorer. `mark`
+    (guard.Call.mark): `del` "own" on an approved call whose last browser action pressed Delete or Remove on a
+    qa-sdet- record, `ro` 1 on one with no action at all (own_delete_before reads both). A rule or a word and a hash
+    only: no command, host, path or page text. Best effort: a trace that can't be written never changes the
+    decision."""
     try:
         if (
             guard_paths.clean(data.get("tool_name") or "") != "Bash"
@@ -239,6 +272,10 @@ def trace_request(data, reason, approve, blocker):
             rec["w"] = str(reason).split(":", 1)[0][:40]
         elif not approve and blocker:
             rec["w"] = blocker_word(blocker)
+        if mark == "own" and approve:
+            rec["del"] = "own"
+        elif mark == "ro":
+            rec["ro"] = 1
         rec["k"] = call_key(tin.get("command") or "")
         if data.get("tool_use_id"):
             rec["id"] = guard_paths.clean(data["tool_use_id"])[:64]

@@ -96,7 +96,7 @@ class Plumbing(unittest.TestCase):
         def run(data):
             out = io.StringIO()
             with (
-                mock.patch.object(g, "verdict", side_effect=RuntimeError("x")),
+                mock.patch.object(g, "judge", side_effect=RuntimeError("x")),
                 mock.patch.object(sys, "stdin", io.StringIO(json.dumps(data))),
                 contextlib.redirect_stdout(out),
             ):
@@ -220,7 +220,7 @@ class QaScope(unittest.TestCase):
         self.assertEqual(self.bash("acli jira workitem view X-1", run), "allow")
 
     def test_a_crash_of_the_guard_denies_qa_work_only(self):
-        with mock.patch.object(g, "verdict", side_effect=RuntimeError("x")):
+        with mock.patch.object(g, "judge", side_effect=RuntimeError("x")):
             self.assertIsNone(self.bash("ls", project()))
             self.assertEqual(self.bash("ls", project(run_dir="x")), "deny")
             self.assertEqual(self.bash("playwright-cli -s=qa snapshot", project()), "deny")
