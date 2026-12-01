@@ -137,6 +137,9 @@ class R5DataFolder(Case):
             f"cat {D}.bak",
             f"ls {D}_old",
             f"ls {D}2",
+            # a plain $X is the path written (was: named, any `$` counted): only an operator cuts it, ${X%-projects}
+            # (found in review: `R=<home>/runs/r; ls $R/evidence` was denied to an explorer in its own run)
+            f"X={homes}; rm -rf $X/runs/old",
         ):
             with self.subTest(text=text):
                 self.assertFalse(gp.mentions_data_dir(text))
@@ -152,7 +155,7 @@ class R5DataFolder(Case):
             "X=~/.local/share/qa-sdet; rm -rf $X",
             "X=$HOME/.local/share/qa-sdet/app.db; rm $X",
             "X=${HOME}/.local/share/qa-sdet",
-            f"X={homes}; rm -rf $X/runs/old",  # a path built from $X may be ${X%-projects}: named, as on main
+            f"X={homes}; rm -rf ${{X%-projects}}/runs/old",
         ):
             with self.subTest(text=text):
                 self.assertTrue(gp.mentions_data_dir(text))
@@ -176,17 +179,22 @@ class R5DataFolder(Case):
         self.table(deny, True)
         self.table(main_deny, True, agents=(False,))
 
-    def test_a_brace_list_that_makes_the_data_folder_is_denied(self):  # found in review
-        for cmd in ("rm -rf ~/.local/share/qa-sdet{,-projects}", "rm -rf ~/.local/share/{qa-sdet,qa-sdet-projects}"):
-            self.table([cmd], True)
-        for cmd in (  # one word of 2^7 = 128: too many to check one by one, at or above the data folder
-            "rm -rf ~/.local/share/qa-sd{e,f}{t,u}{,a}{,b}{,c}{,d}{,e}",
+    def test_a_brace_list_that_may_make_the_data_folder_is_held(self):  # found in review
+        """The guard expands no list: one in a call that names ~/.local/share (by plain prefix: the data folder, the
+        homes' folder, or a folder above either) is denied to the explorer and asked of the main session. Was: denied to
+        both, each word written out (0.8.0's expander, which misread forms bash reads otherwise and crashed or ran past
+        the hook's time: found in review); the user now confirms the words the shell makes."""
+        for cmd in (
+            "rm -rf ~/.local/share/qa-sdet{,-projects}",
+            "rm -rf ~/.local/share/{qa-sdet,qa-sdet-projects}",
+            "rm -rf ~/.local/share/qa-sd{e,f}{t,u}{,a}{,b}{,c}{,d}{,e}",  # one word of 2^7 = 128
             "rm -rf ~/.local/share/qa-sde{s..u}",  # a sequence of letters
+            "rm -rf ~/.local/share/qa-sdet-projects/{a,b}",  # was: no decision; the homes' folder is beside the data's
         ):
-            self.table([cmd], True, agents=(False,))
-        self.table(
-            ["mkdir -p build/{a,b}/{c,d}", "rm -rf ~/.local/share/qa-sdet-projects/{a,b}"], False, agents=(False,)
-        )
+            with self.subTest(cmd=cmd):
+                self.assertEqual((decision(cmd), decision(cmd, agent_type=EX)), ("ask", "deny"))
+        cmd = "mkdir -p build/{a,b}/{c,d}"  # explorer: was None; it writes no list at all (second review)
+        self.assertEqual((decision(cmd), decision(cmd, agent_type=EX)), (None, "deny"))
 
     def test_a_spaced_redirection_to_both_streams_names_its_file(self):  # found in audit: `>& f` wrote the DB unchecked
         """bash reads `>& word` and `1>& word` as `&> word` when the word is no fd; the guard read the word as the

@@ -180,7 +180,10 @@ def verdict(data):
     if role == "qa-reviewer" and (r := check_reviewer(tool, tin, cwd)):
         return r, False, None, None
     if tool == "Bash":
-        ctx = guard_bash.Ctx(cwd, role in guard_paths.EXPLORERS, guard_paths.clean(tin.get("command") or ""))
+        raw = guard_paths.clean(tin.get("command") or "")
+        if len(raw) > guard_bash.guard_shell.MAX_TEXT:  # before Ctx reads it: the reading itself took too long
+            return guard_bash.TOO_LONG, False, "its length", None
+        ctx = guard_bash.Ctx(cwd, role in guard_paths.EXPLORERS, raw)
         r = guard_bash.check(ctx.raw, cwd, ctx)
         return r, not r and ctx.approve and ctx.segments > 0, ctx.blocker, ctx.ask
     if tool in guard_paths.WRITE_TOOLS | {"Read", "Grep", "Glob", "LS"}:
@@ -202,9 +205,13 @@ def main():
     blocker = ask = None
     try:
         reason, approve, blocker, ask = verdict(data)
-    except Exception as e:  # noqa: BLE001 - a crashing guard must not mean "allowed" for anything guarded (or the mapper)
+    except Exception as e:  # noqa: BLE001 - a crashing guard must not mean "allowed": any Bash call, anything guarded, the mapper
         role, text = guard_paths.agent_role(data), json.dumps(data.get("tool_input"), ensure_ascii=False, default=str)
-        guarded = guard_paths.mentions_guarded(text, role in guard_paths.EXPLORERS) or role == "qa-mapper"
+        guarded = (
+            data.get("tool_name") == "Bash"  # found in review: a crash on a call that named nothing ran it unchecked
+            or guard_paths.mentions_guarded(text, role in guard_paths.EXPLORERS)
+            or role == "qa-mapper"
+        )
         guard_log.log_event(
             data,
             "hook_error",
@@ -216,7 +223,9 @@ def main():
             },
         )
         reason, approve = (
-            f"guard error ({type(e).__name__}) on a call that names a guarded tool or path" if guarded else None,
+            f"guard error ({type(e).__name__}) on a Bash call or one that names a guarded tool or path"
+            if guarded
+            else None,
             False,
         )
     why = reason or guard_bash.HELD.get(ask or "")

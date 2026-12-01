@@ -31,6 +31,7 @@ from guard_support import (
     D,
     Q,
     bash,
+    decision,
     g,
     gl,
     gp,
@@ -145,7 +146,10 @@ class Plumbing(Case):
         self.assertTrue(run(bashd(f"cat {D}/x")))
         self.assertTrue(run(bashd("cat ~/.local/share/qa-sdet/profiles/main/x")))
         self.assertTrue(run(bashd(f"cat {CFG}", agent_type=EX)))
-        self.assertFalse(run(bashd("ls")))
+        # any Bash call, guarded or not (was: passed through): found in review, a crash on a call that named nothing
+        # guarded ran it unchecked, and a word that names nothing can still be a guarded path to the shell
+        self.assertTrue(run(bashd("ls")))
+        self.assertFalse(run({"tool_name": "Read", "tool_input": {"file_path": "/x"}, "cwd": str(PROJ)}))
         self.assertTrue(
             run({"tool_name": "Read", "tool_input": {"file_path": "/x"}, "cwd": str(PROJ), "agent_type": MAPPER})
         )
@@ -458,8 +462,18 @@ class KnownLimits(Case):
             False,
             agents=(False,),
         )
-        # no longer a limit: each word a brace list makes is checked as written out (found in review)
-        self.assertIsNotNone(bash(f"cat {D}/{{profiles,x}}/main/Default/Cookies"))
+        # a brace list is not expanded (0.8.0 checked each word written out: found in review, it misread forms bash
+        # reads otherwise, crashed and ran past the hook's time). The explorer is refused any list; the main session is
+        # asked when the call names a guarded area, a list word holds a glob, `..`, `$`, `~` or starts with its list,
+        # its lists read as globs reach a guarded folder, or it runs in or above one; otherwise it is left to Claude
+        # Code's own check, never approved
+        cookies = f"cat {D}/{{profiles,x}}/main/Default/Cookies"
+        self.assertEqual((decision(cookies), decision(cookies, agent_type=EX)), ("ask", "deny"))
+        self.assertEqual((decision("cat src/{a,b}.ts"), decision("cat src/{a,b}.ts", agent_type=EX)), (None, "deny"))
+        # no longer a limit: a list that cuts every folder name of a path (no decision on 0.9.0, whose expander took it
+        # for one word too many) is read as globs, or held past 3 lists in a word
+        cut = "rm -rf /h{o,x}me/u/.l{o,x}cal/s{h,x}are/q{a,x}-sdet"
+        self.assertEqual((decision(cut), decision(cut, agent_type=EX)), ("ask", "deny"))
         self.assertIsNone(tool("mcp__playwright__browser_navigate", url="https://evil.com"))
         self.table(
             [

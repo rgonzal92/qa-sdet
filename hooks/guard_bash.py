@@ -4,6 +4,7 @@ approves at once."""
 from __future__ import annotations
 
 import glob
+import itertools
 import json
 import os
 import re
@@ -15,7 +16,7 @@ import guard_shell
 import guard_tools
 
 INTERP_RE, GUARDED = (
-    re.compile(r"python[\d.]*|node|perl|ruby|php|deno|bun|[gmn]?awk"),
+    re.compile(r"python[\d.]*|pypy[\d.]*|node|nodejs|perl|ruby|php|deno|bun|Rscript|[gmn]?awk"),
     {"playwright-cli", "acli", "qa-mem"},
 )
 PKG_RE = re.compile(r"npm|npx|pnpm|pnpx|yarn|bunx|pipx?[\d.]*|uvx?|gem|cargo|go")  # they download code and run it
@@ -162,8 +163,8 @@ def odd_form(cmd: Command, ctx):
         (
             INTERP_RE.fullmatch(name)
             and q is None
-            and guard_paths.mentions_guarded(  # O5: inline code; stdin: the whole call
-                ctx.raw if kind == "stdin" else " ".join(rest + cmd.feeds), ctx.explorer
+            and guard_paths.mentions_guarded(  # O5: inline code, its interpreter named; stdin: the whole call
+                ctx.raw if kind == "stdin" else " ".join([name, *rest, *cmd.feeds]), ctx.explorer
             ),
             f"{name} code that names a guarded tool or path",
         ),
@@ -231,6 +232,9 @@ class Ctx:
             or (explorer and guard_paths.mentions_config(raw))
         )
         self.runs_pw, self.approve, self.segments, self.blocker, self.ask = False, True, 0, None, None
+        # a word may brace-expand; one of its words or the folders it runs in hold the call for the user (the budget,
+        # a glob, `..`, `$`, `~`, a leading list: braces(); near_guarded); whether it names a guarded area (brace_named)
+        self.braces, self.brace_hit, self.named = False, False, None
 
     def block(self, what):
         """No approval for this call. `what` (a program, or a shape) is kept from the first time only: it is what
@@ -246,60 +250,153 @@ class Ctx:
         self.ask = self.ask or word
 
 
+TOO_LONG = "the command is too long to check; split it"
+
+
 def check(cmd, cwd, ctx=None, depth=0, explorer=False):
-    """Deny reason for a Bash command, or None."""
-    ctx = ctx or Ctx(cwd, explorer, cmd)
+    """Deny reason for a Bash command, or None. Past MAX_TEXT: denied before anything reads it (found in review: the
+    reading itself ran past the hook's time)."""
     if len(cmd) > guard_shell.MAX_TEXT:
-        ctx.block("its length")
-        return "the command is too long to check; split it" if ctx.guarded else None
-    if not depth and guard_shell.brace_expands(cmd):
-        ctx.block("a brace expansion")  # the words checked below are not the words the shell runs
-        if ctx.explorer and ctx.guarded:  # as its `$VAR` there (odd_form): `cookie-{list,list}` is no refused verb
-            return "a {a,b} brace list makes other words than the ones checked here: write each word out"
-        if r := brace_check(cmd, cwd, ctx):
-            return r
+        if ctx:
+            ctx.block("its length")
+        return TOO_LONG
+    ctx = ctx or Ctx(cwd, explorer, cmd)
+    if not depth and (r := braces(cmd, ctx)):
+        return r
     if not depth and guard_shell.ansi_c(cmd):
         ctx.block("ANSI-C quoting")  # `$'O\\'Brien'`: the guard's quotes end where the shell's don't
+        if ctx.guarded:  # read as bash reads it (fold_ansi_c), but its escapes aren't: no $'…' in a guarded call
+            return ODD.format("ANSI-C quoting ($'…') in a call that names a guarded tool or path")
     if not depth and guard_shell.param_hides(cmd):
         ctx.block("a ${...} expansion")  # `${x:- #}`: no comment to the shell, and its quotes are its own
     if (reason := _check(cmd, cwd, ctx, depth)) or depth:
         return reason
     if ctx.runs_pw and PW_ENV_RE.search(cmd):
         return "PLAYWRIGHT_MCP_*/PWTEST_* variables change playwright-cli's browser or profile; use qa-mem browser-open without them"
+    if ctx.braces and brace_named(ctx):  # the words the shell makes are not the ones checked: the user confirms them
+        if ctx.explorer:
+            return BRACE_REASON
+        ctx.hold(BRACE_WORD)
     return None
 
 
-BRACE_REASON = "a {a,b} brace list too long to check names a folder at or above the qa-sdet data folder"
+# ---------- brace lists ----------
+BRACE_WORD = "a brace expansion"  # Ctx.block's and Ctx.hold's word for it: PostToolUse names it, the trace counts it
+BRACE_REASON = (
+    "the explorer writes no {a,b} or {1..3} brace list (the shell makes other words of it than the ones checked "
+    "here): write each word out"
+)
+# a list word whose words the guard can't bound: a glob, a way up (`..`, or `.` items that make one), $VAR or $(…), ~,
+# a process substitution
+_WIDE_RE = re.compile(r"[*?\[$~`]|(?<!\w)\.\.|\.\.(?!\w)|[<>]\(|[{,]\.{1,2}[,}]")  # {1..3}'s dots aren't
 
 
-def brace_check(cmd, cwd, ctx):
-    """Each command the shell makes of cmd's brace lists, checked as written out (found in review:
-    `rm -rf ~/.local/share/qa-sdet{,-projects}` passed): its denial, or the question it asks the user. Too many to
-    check: denied when it names the folder holding the data folder."""
-    variants = guard_shell.brace_variants(cmd)
-    if variants is None:
-        return BRACE_REASON if guard_paths.mentions(cmd, os.path.dirname(guard_paths.DATA_DIR)) else None
-    for v in variants:
-        written = Ctx(cwd, ctx.explorer, v)
-        if r := _check(v, cwd, written, 0):
-            return r
-        if written.ask:
-            ctx.hold(written.ask)
+def _list_shape(word):
+    """Whether a word starts with its list and goes on after it (`{,x}~/…`: the words bash makes start anywhere), or a
+    list item holds a `/` (a path of its own, which brace_links' globs don't follow)."""
+    depth = 0
+    for k, c in enumerate(word):
+        if c == "/" and depth:
+            return True
+        depth += (c == "{") - (c == "}" and depth > 0)
+        if not depth and word[:1] == "{" and k + 1 < len(word) and k:
+            return True
+    return False
+
+
+def braces(cmd, ctx):
+    """A brace list in cmd or its heredocs (guard_shell.brace_scan, on the text normalize() leaves): no approval, since the guard reads each word as written and the shell makes others of it.
+    The explorer's deny reason: it writes no list (second review: each exception let one reach a guarded file). For the
+    main session the call is held (brace_named) when a list word holds a glob, `..`, `$`, `~` or starts with its list,
+    or past the budget; one that names a guarded area is held at the end of check()."""
+    if "{" not in cmd:  # the fast path: most calls hold no brace
+        return None
+    text, docs, _ = guard_shell.split_heredocs(cmd)
+    found, deep = [], 0
+    for t in (guard_shell.normalize(guard_shell.join_lines(guard_shell.fold_ansi_c(text))), *docs):
+        w, d = guard_shell.brace_scan(t)
+        found, deep = found + w, max(deep, d)
+    if not found:
+        return None
+    ctx.block(BRACE_WORD)
+    ctx.braces = True
+    if ctx.explorer:
+        return BRACE_REASON
+    ctx.brace_hit = (
+        ctx.brace_hit
+        or len(found) > guard_shell.BRACE_WORDS
+        or deep > guard_shell.BRACE_DEPTH
+        or any(
+            _WIDE_RE.search(u) or (".{" in u and "}." in u) or _list_shape(u) for u in map(guard_paths.unquote, found)
+        )
+    )
     return None
 
 
-def _check(cmd, cwd, ctx, depth, carried=()):
+BRACE_GLOBS, BRACE_MATCHES = 3, 200  # lists in a word read as globs (2^3 patterns), matches per glob: past either, held
+
+
+def brace_links(words, cwds):
+    """Whether a list word of one command, each of its lists read as a glob (`*` or `.*`: wider than the list), matches
+    a path whose real place is the data or a profile folder, one between it and HOME, or a home's marker: a link the
+    shell would follow (0.9.0's written-out words caught it). Past BRACE_GLOBS lists in a word or BRACE_MATCHES matches
+    of a glob: yes."""
+    for w in filter(guard_shell.brace_shape, words):
+        lits, depth = [""], 0
+        for c in w:
+            if c == "{" and not depth:
+                lits.append("")
+            depth += (c == "{") - (c == "}" and depth > 0)
+            if not depth and c != "}":
+                lits[-1] += glob.escape(c)
+        if len(lits) - 1 > BRACE_GLOBS:
+            return True
+        for fill in itertools.product(("*", ".*"), repeat=len(lits) - 1):
+            pattern = "".join(a + b for a, b in zip(lits, (*fill, "")))
+            for c in cwds:
+                found = list(itertools.islice(glob.iglob(os.path.join(c, pattern)), BRACE_MATCHES + 1))
+                if len(found) > BRACE_MATCHES or any(_links_to_guarded(os.path.realpath(m)) for m in found):
+                    return True
+    return False
+
+
+def _links_to_guarded(p):
+    return guard_paths.in_area(p) or (
+        guard_paths.under(p, guard_paths.PROJECTS)
+        and os.path.basename(p) in (".active", ".active.progress", ".project")
+    )
+
+
+def brace_named(ctx):
+    """Whether the main session is asked about a call with a brace list: a list word or a folder it runs in held it
+    (braces(), near_guarded), or it names a guarded area (guard_paths.brace_names)."""
+    if ctx.named is None:
+        ctx.named = guard_paths.brace_names(ctx.raw, ctx.explorer)
+    return ctx.brace_hit or ctx.named
+
+
+def _check(cmd, cwd, ctx, depth, carried=(), dirs=None):
+    """The check of one command text; `dirs`: the folders of the call it runs in (eval's text moves the call)."""
     if depth:
         ctx.block("a nested command")
-    if depth > 4:
-        return ODD.format("nesting deeper than 4 levels") if ctx.guarded else None
-    cmd, docs = guard_shell.split_heredocs(cmd)  # first: a quote in a heredoc's text quotes nothing
-    cmd = guard_shell.join_lines(cmd)  # line continuations: bash joins the lines
+        if r := braces(cmd, ctx):  # a command string's own lists (`bash -c '… {a,b}'`)
+            return r
+    if (
+        depth > 4
+    ):  # was: denied only when it named a guarded path (review: `cd <share>; eval eval … rm -rf qa-sdet` passed)
+        return ODD.format("nesting deeper than 4 levels")
+    cmd, docs, live = guard_shell.split_heredocs(cmd)  # first: a quote in a heredoc's text quotes nothing
+    cmd = guard_shell.fold_ansi_c(guard_shell.join_lines(cmd))  # line continuations joined; $'…' as bash reads it
     cmd = cmd[:-1] if (len(cmd) - len(cmd.rstrip("\\"))) % 2 else cmd  # a lone trailing backslash: bash drops it
     docs += carried  # a substitution's heredoc bodies were split off the text around it
     bodies, cmd = guard_shell.substitutions(guard_shell.normalize(cmd))
+    bodies += [b for doc in live for b in guard_shell.substitutions(doc, heredoc=True)[0]]  # `cat <<E` runs its $(…)
     if docs or bodies:
         ctx.block("$(...) or a heredoc")
+    if guard_shell.UNREAD_HEREDOC_RE.search(cmd):  # `0<<E`, `sha256<<E`: its text or a command, the guard can't tell
+        ctx.block("a heredoc the guard can't line up")
+        if ctx.guarded or ctx.explorer:
+            return ODD.format("a heredoc right after a digit, $ or ( (`0<<E`, `x1<<E`)")
     for body in bodies:
         if r := _check(guard_shell.unmark(body), cwd, ctx, depth + 1, docs):
             return r
@@ -308,7 +405,7 @@ def _check(cmd, cwd, ctx, depth, carried=()):
     except ValueError:
         ctx.block("an unclosed quote")
         return ODD.format("text the shell can't parse (an unclosed quote)") if ctx.guarded else None
-    cwds, stack, seg, after = Dirs({cwd}), [], [], ";"
+    cwds, stack, seg, after = dirs if dirs is not None else Dirs({cwd}), [], [], ";"
     for tok in toks + [";"]:  # sentinel flushes the last segment
         if not tok or not set(tok) <= set(guard_shell.PUNCT):
             seg.append(tok)
@@ -526,6 +623,8 @@ RISKY_WORD = "Delete or Remove click"  # Ctx.block's word for it: PostToolUse te
 POINTER_WORD = "mouse button press"  # likewise, for a click on whatever is under the pointer
 MEMORY_WORD = "qa-mem removal or setup"  # likewise, for guard_tools.qamem_asks
 HELD = {  # why the user is asked (Ctx.hold)
+    BRACE_WORD: "a {a,b} brace list makes other words than the ones the guard checked, in a call that names a guarded "
+    "tool, folder, file or host: confirm the words it makes",
     RISKY_WORD: "a click on a control named Delete or Remove: confirm that it is yours to remove",
     POINTER_WORD: "a press of the mouse button clicks whatever is under the pointer, which the guard can't name",
     MEMORY_WORD: "this qa-mem command removes what memory holds or changes Claude Code's settings",
@@ -653,6 +752,9 @@ def _approvable_in(cmd: Command, cwd, bases, explorer):
     )
 
 
+MAX_DIRS = 32  # the folders a call's later commands may run in: past it, `cd a || cd b` fans out past checking
+
+
 class Dirs(set):
     """The folders a call's later commands may run in, and the ones `cd -` returns to after a cd (None: unknown, as
     the shell's OLDPWD before this call). Without it `cd a; cd -` grew the set, and every path in it, pair by pair."""
@@ -702,12 +804,18 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
     words, outs, ins, here, ndocs = guard_shell.split_redirects(seg)
     redirects = list(outs)  # check_pw adds the files playwright-cli reads and writes to outs
     feeds = here + (list(docs) if ndocs else [])  # what it reads on stdin from here-strings and heredocs
-    if words[:1] in (["case"], ["for"], ["select"]) and not (outs or ins or feeds):
-        ctx.block(words[0])
-        return None  # a list of words (a $(...) in it was checked as its own command)
     i, wrappers, lookup, env_dir = guard_shell.command_word(words)
     name, rest = (guard_shell.prog_name(words[i]), words[i + 1 :]) if i is not None else ("", [])
     local = {guard_paths.real(env_dir, c) for c in cwds} if env_dir else cwds
+    if ctx.braces and not ctx.brace_hit:  # a relative list word in or above a guarded folder may make a guarded path
+        ctx.brace_hit = (  # a list in the program or a wrapper's words makes the program (`env -u p{x,laywright-cli}`)
+            any(map(guard_shell.brace_shape, words if i is None else words[: i + 1]))
+            or any(map(guard_paths.near_guarded, local))
+            or brace_links(words + outs + ins, local)
+        )
+    if words[:1] in (["case"], ["for"], ["select"]) and not (outs or ins or feeds):
+        ctx.block(words[0])
+        return None  # a list of words (a $(...) in it was checked as its own command)
     q = guard_shell.qamem_args(name, rest, local)
     run = (
         guard_shell.how_run(name, rest)
@@ -746,6 +854,9 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
             if target == "-" or name == "popd"
             else {guard_paths.real(target, c) for c in cwds} | cdpath_dirs(target, ctx.raw)
         ) | (set(cwds) if after_or else set())  # `cd a || cd b`: b only when a failed
+        if len(new) > MAX_DIRS:  # found in review: 16 `cd a || cd b` made 2^16 folders, 23 s for every path in them
+            ctx.block(name)
+            return ODD.format(f"a {name} that may land in more than {MAX_DIRS} folders")
         here = {os.path.realpath(start)}  # the explorer's `cd <where the call already runs> && …` changes nothing
         first = ctx.explorer and i == 0 and name == "cd" and target != "-" and set(cwds) == {start}
         if not (first and (new == here or into_run(rest, new, cwds, ctx, after_or))):
@@ -756,18 +867,23 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
         return cwds.clear() or cwds.update(new)
     here_cwd = next(iter(local))  # `bash -c '…'` and `eval '…'`: their text is a command
     r = (
-        _check(guard_shell.unmark(run[1]), here_cwd, ctx, depth + 1, docs)
-        if run[0] == "c"
-        else _check(guard_shell.unmark(" ".join(rest)), here_cwd, ctx, depth + 1, docs)
-        if name == "eval"
-        else guard_tools.check_pw(rest, ctx, local, outs)
-        if name == "playwright-cli"
-        else guard_tools.check_acli(rest)
-        if name == "acli"
-        else guard_tools.check_qamem(q, ctx, local, start)
-        if q is not None
-        else None
-    ) or (guard_tools.explorer_net(name, rest, ctx.raw) if ctx.explorer and name in NET_CLIS else None)
+        (
+            _check(guard_shell.unmark(run[1]), here_cwd, ctx, depth + 1, docs)
+            if run[0] == "c"
+            else _check(guard_shell.unmark(" ".join(rest)), here_cwd, ctx, depth + 1, docs, cwds)
+            if name == "eval"  # it runs in this shell: its cd moves the call (found in review: `eval cd share`)
+            else _check(guard_shell.unmark(rest[0]), here_cwd, ctx, depth + 1, docs, cwds.snapshot())
+            if name == "trap" and rest and rest[0][:1] != "-" and isinstance(cwds, Dirs)  # its text runs at the signal
+            else guard_tools.check_pw(rest, ctx, local, outs)
+            if name == "playwright-cli"
+            else guard_tools.check_acli(rest)
+            if name == "acli"
+            else guard_tools.check_qamem(q, ctx, local, start)
+            if q is not None
+            else None
+        )
+        or (guard_tools.explorer_net(name, rest, ctx.raw) if ctx.explorer and name in NET_CLIS else None)
+    )
     if not r and q is not None and q[:1] == ["run-cases"]:
         r = run_case_steps(q, ctx, local, start)
     if name == "playwright-cli" and (

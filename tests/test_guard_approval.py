@@ -487,17 +487,20 @@ class R8ApproveAndLog(Case):
     def test_an_explorer_is_refused_a_brace_list_in_a_call_that_names_a_guarded_tool(self):
         """Found in an audit: `cookie-{list,list}` is `cookie-list` twice to the shell and no refused verb to the guard,
         which gave no decision; found live, a call with no decision runs unprompted where an allow rule covers the
-        command. An explorer's variable in that place was refused already. The main session's call gets what each
-        word the shell makes of it, written out, gets: denied, asked, or left to Claude Code (found in review)."""
-        for cmd, main in (
-            ("playwright-cli -s=qa cookie-{list,list}", "deny"),
-            ("playwright-cli -s=qa {cookie-list,snapshot}", "deny"),
-            ("playwright-cli -s=qa run-{code,code} 'x'", "deny"),
-            ("playwright-cli -s=qa state-{save,save} /tmp/s.json", "deny"),
-            ("playwright-cli -s=qa click {e14,left}", None),
-            ("playwright-cli -s=qa click e{1..3}", None),
-            ("playwright-cli -s=qa snapshot | grep -n x qa-out/{,../.env}", None),
+        command. An explorer's variable in that place was refused already. The main session is asked: the guard
+        expands no list (0.8.0's expander, which denied the words it wrote out, misread forms bash reads otherwise and
+        ran past the hook's time: found in review), and a call that names a guarded tool is never left without a
+        decision."""
+        for cmd, main in (  # main: "deny" (0.8.0's expander) or None (before it) -> "ask"; a deny as written stays
+            ("playwright-cli -s=qa cookie-{list,list}", "ask"),
+            ("playwright-cli -s=qa {cookie-list,snapshot}", "ask"),
+            ("playwright-cli -s=qa run-{code,code} 'x'", "ask"),
+            ("playwright-cli -s=qa state-{save,save} /tmp/s.json", "ask"),
+            ("playwright-cli -s=qa click {e14,left}", "ask"),
+            ("playwright-cli -s=qa click e{1..3}", "ask"),
+            ("playwright-cli -s=qa snapshot | grep -n x qa-out/{,../.env}", "ask"),
             ("qa-mem for{get,get} findings", "ask"),  # as `qa-mem forget findings`
+            ("acli jira workitem {view,create} X-1", "deny"),  # as written: `{view,create}` is no read
         ):
             self.assertEqual(decision(cmd, agent_type=EX), "deny", cmd)
             self.assertEqual(decision(cmd), main, cmd)
@@ -537,10 +540,12 @@ class R8ApproveAndLog(Case):
 
     def test_ansi_c_quoting_is_never_approved(self):
         """In `$'it\\'s'` the escaped quote doesn't end the text; read as a plain quote, it did, and what came after
-        was read as quoted text until the next quote, a command the shell runs included."""
+        was read as quoted text until the next quote, a command the shell runs included. Now the guard reads $'…' as
+        bash does: the command after it is checked (was: no decision; second review: it hid `rm -rf <data folder>`)."""
         cmd = f"playwright-cli -s=qa fill e3 $'O\\'Brien' ; {ACLI_W} #'"
         for who in ({}, {"agent_type": EX}):
-            self.assertIsNone(decision(cmd, **who), who)
+            self.assertEqual(decision(cmd, **who), "deny", who)
+            self.assertEqual(decision("playwright-cli -s=qa fill e3 $'O\\'Brien'", **who), "deny", who)  # as on 0.9.0
             self.assertEqual(decision("playwright-cli -s=qa fill e3 'O Brien$'", **who), "allow", who)  # quoted $
 
     def test_a_parameter_expansion_hides_no_command(self):
@@ -563,25 +568,28 @@ class R8ApproveAndLog(Case):
 
     def test_a_word_the_shell_expands_by_braces_is_never_approved(self):
         """The guard reads each word as written, and the shell makes several of `qa-out/{,../.env}`, one of them outside
-        the run folder. An approved call skips Claude Code's own permission check, so such a call is left to it."""
+        the run folder. An approved call skips Claude Code's own permission check, so such a call is never approved;
+        one that names a guarded area (a secret file, a way up out of the folder the list starts in) is denied to the
+        explorer and asked of the main session (found in review: left to Claude Code, it ran under an allow rule)."""
         ex = {"agent_type": "qa-sdet:qa-explorer"}
-        held = [
-            ("cat qa-out/{,../.env}", ex),
-            ("cat qa-out/{,..}/{,..}/notes.txt", ex),
-            ("ls qa-out/{,../..}", ex),
-            ("sed -n 1,5p qa-out/{,../.env}", ex),
-            ("cat .playwright-cli/{,../.env}", ex),
-            ("cut -d {:,../.env} qa-out/x", ex),  # an option's value becomes a second file
-            ("cat qa-out/r/page-{1..3}.yml", ex),  # a sequence is a list too
-            ("playwright-cli -s=qa snapshot | grep -n x qa-out/{,../.env}", {}),
-            ("head -n 5 qa-out/{,../.env}", {}),  # head, tail and grep are approved for every role
-            ("tail qa-out/{,../.env}", {}),
-            ("grep -rn KEY qa-out/{,..}", {}),
-            ("grep {KEY,../.env} qa-out/x", {}),  # the pattern word becomes a file
-            ("head -n {5,../.env} qa-out/x", {}),
+        held = [  # (call, the explorer's decision, the main session's): None before, now "deny" / "ask"
+            ("cat qa-out/{,../.env}", "deny", "ask"),
+            ("cat qa-out/{,..}/{,..}/notes.txt", "deny", "ask"),
+            ("ls qa-out/{,../..}", "deny", "ask"),
+            ("sed -n 1,5p qa-out/{,../.env}", "deny", "ask"),
+            ("cat .playwright-cli/{,../.env}", "deny", "ask"),
+            ("cut -d {:,../.env} qa-out/x", "deny", "ask"),  # an option's value becomes a second file
+            ("cat qa-out/r/page-{1..3}.yml", "deny", None),  # explorer: was None, now no list at all (second review)
+            ("playwright-cli -s=qa snapshot | grep -n x qa-out/{,../.env}", "deny", "ask"),
+            ("head -n 5 qa-out/{,../.env}", "deny", "ask"),  # head, tail and grep are approved for every role
+            ("tail qa-out/{,../.env}", "deny", "ask"),
+            ("grep -rn KEY qa-out/{,..}", "deny", "ask"),
+            ("grep {KEY,../.env} qa-out/x", "deny", "ask"),  # the pattern word becomes a file
+            ("head -n {5,../.env} qa-out/x", "deny", "ask"),
         ]
-        for cmd, who in held:
-            self.assertIsNone(decision(cmd, **who), cmd)
+        for cmd, explorer, main in held:
+            self.assertEqual(decision(cmd, **ex), explorer, cmd)
+            self.assertEqual(decision(cmd), main, cmd)
         for cmd in (  # no list: a quoted or escaped brace is text, and so is `{}`
             "cat 'qa-out/{,../.env}'",
             "cat qa-out/r/a\\{1,2\\}.txt",

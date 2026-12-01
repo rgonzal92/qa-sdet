@@ -236,21 +236,56 @@ def mentions(text, path):  # absolute, or as ~/…, $HOME/…, ${HOME}/…
     return path in text or (bool(rel) and any(f + rel in text for f in ("~", "$HOME", "${HOME}")))
 
 
-# a path the text may compute rather than write out: an expansion, a way up, inline code, a command line built elsewhere
-COMPUTED_RE = re.compile(
-    r"\.\.|[$`]|(?<![\w.-])(?:xargs|eval|exec|source|python[\d.]*|perl|node|ruby|php|deno|bun|lua|awk|gawk|sed|"
-    r"bash|sh|zsh|dash|ksh|fish)(?![\w.-])"
+# a path the text may really rewrite rather than write out: a way up; a ${…} with an operator or indirection (${P} is
+# P); a command's output ($(…), `…`, <(…)) or $'…'; a command line or a variable built elsewhere (xargs but for one
+# that only prints the names, parallel, eval, exec, source or `.`, read, mapfile, IFS, printf -v, +=, =~ and
+# BASH_REMATCH, a $VAR right after a / in a word, a cd or pushd to a $VAR); inline code of an interpreter or a shell (not
+# --version or --help); vim's commands. awk and sed count in computed() below. Each option list is bounded, and each
+# name starts a word: the search stays linear on a long call.
+_CODE_NAMES = (
+    r"python[\d.]*|pypy[\d.]*|node|nodejs|deno|bun|ruby|perl|php|Rscript|lua|bash|sh|zsh|dash|ksh|mksh|fish|tcsh|csh"
 )
+# xargs running a program that only prints or lists names; an option that takes a word (-I, -i, -J, -E, -e, -d, -a, a
+# long one) is read wide: its value could be read as that program
+_XARGS_PRINTS = r"(?:\s+(?:-(?![^\s]*[aEdeiIJ-])\S*|\d+)){0,8}\s+(?:basename|dirname|ls|echo|printf)(?=\s|$|[;&|)])"
+COMPUTED_RE = re.compile(
+    r"(?<![\w.-])\.\.(?![\w.-])|\$\{(?![A-Za-z_]\w*\})|\$\(|[<>]\(|`|\$'"
+    rf"|(?<![\w.-])(?:xargs(?!{_XARGS_PRINTS})|parallel|eval|exec|source|read|mapfile|readarray|IFS)(?![\w.-])"
+    r"|(?<![\w.-])printf\s+-v|(?:^|[;&|(\n])\s*\.\s|\w\+=|\s=~\s|BASH_REMATCH|/\$|(?<![\w.-])(?:cd|pushd)(?:\s+-\S+){0,4}\s+\$"
+    rf"|(?<![\w.-])(?:{_CODE_NAMES})(?![\w./-])(?!\s+(?:--version|-V|--help|-h)(?![\w-]))"
+    r"|(?<![\w+.-])(?:n?vim?|view|ex)(?![\w./-])(?:\s+-(?!c(?![\w-])|-cmd)\S*){0,8}\s+(?:-c|--cmd|\+)"
+)
+_AWK_RE, _AWK_RUNS_RE = re.compile(r"(?<![\w.-])[gmn]?awk(?![\w./-])"), re.compile(r"system|getline|[|>]|\s-f\b")
+_SED_RE = re.compile(r"(?<![\w.-])sed(?![\w./-])")
+# s///e, s#…##ge (a flag after a delimiter, never an -e option), 1e cmd, w file
+_SED_RUNS_RE = re.compile(r"(?<=\S)[^\w\s-][gIipmM\d]*[ewW](?![A-Za-z])|(?<![A-Za-z_-])[ewW](?=\s|['\";}]|$)")
+
+
+def unquote(text):
+    """text without its quotes and backslashes: `.loc''al` and `sys'"tem"'` are `.local` and `system` to bash."""
+    return re.sub(r"""[\\'"]""", "", text)
+
+
+def computed(text):
+    """Whether text, its quotes and backslashes aside, may compute a path rather than write it out (COMPUTED_RE; an
+    awk program that runs a command, reads one or writes a file; sed's e or w, whatever its delimiter)."""
+    if COMPUTED_RE.search(text):  # as written too: $'…' is a quote
+        return True
+    text = unquote(text)
+    if COMPUTED_RE.search(text):
+        return True
+    awk, sed = _AWK_RE.search(text), _SED_RE.search(text)
+    return bool((awk and _AWK_RUNS_RE.search(text, awk.end())) or (sed and _SED_RUNS_RE.search(text, sed.end())))
 
 
 def mentions_data_dir(text):
     """The data folder named (absolute, or as ~/…, $HOME/…, ${HOME}/…). Named whole only, followed by no -, . or word
     character, so the project homes beside it (~/.local/share/qa-sdet-projects) or a qa-sdet.bak are not it; but a
-    text that may compute a path (COMPUTED_RE: `${P%-projects}`, `$P/../qa-sdet`, inline code, xargs) names it by its
-    prefix too, as before. Only here: a secret file's name keeps plain substring matching."""
+    text that may compute a path (computed(): `${P%-projects}`, `$P/../qa-sdet`, inline code, xargs) names it by its
+    prefix too. Only here: a secret file's name keeps plain substring matching."""
     rel = DATA_DIR[len(home()) :] if DATA_DIR.startswith(home() + os.sep) else ""
     forms = [DATA_DIR, *(f + rel for f in ("~", "$HOME", "${HOME}") if rel)]
-    whole = r"(?![\w.-])" if not COMPUTED_RE.search(text) else ""
+    whole = r"(?![\w.-])" if not computed(text) else ""
     return any(re.search(re.escape(f) + whole, text) for f in forms)
 
 
@@ -273,6 +308,59 @@ def mentions_guarded(text, explorer=False):
         or mentions_data_dir(text)
         or mentions_profile(text)
         or (explorer and mentions_config(text))
+    )
+
+
+_MARKER_RE = re.compile(r"(?:^|[\s/{,=:;|&(<>])\.(?:active|project)(?![\w-])")  # a run marker or .project, as a name
+_URL_RE = re.compile(r"(?<![\w+.-])[A-Za-z][\w+.-]*://[^\s'\"/?#{},]*([^\s'\"{},]*)")  # group 1: from its path on
+_NAME_SPLIT_RE = re.compile(r"[\s/{},'\"=:;|&()<>@`$\\]+")  # what ends a file's name, a brace list's edges included
+
+
+def area_roots():
+    """The data folder and the project homes' folder, and each folder above either short of HOME (~/.local/share)."""
+    out, h = [], home()
+    for p in (DATA_DIR, PROJECTS):
+        while p not in out and p != h and not ancestor(p, h) and p != os.path.dirname(p):
+            out.append(p)
+            p = os.path.dirname(p)
+    return out
+
+
+def _named_folders():
+    """The folders of the data folder's and the homes' paths a call can name by themselves (`.local`, `qa-sdet`): the
+    first below HOME of each, and their own names."""
+    tops = {r[len(home()) + 1 :].split(os.sep)[0] for r in (DATA_DIR, PROJECTS) if r.startswith(home() + os.sep)}
+    names = sorted(tops | {os.path.basename(DATA_DIR), os.path.basename(PROJECTS)} - {""})
+    return re.compile(r"(?:^|[\s/{,=:;|&(<>])(?:" + "|".join(map(re.escape, names)) + r")(?![\w.-])")
+
+
+def brace_names(text, explorer=False):
+    """Whether a call with a brace list names a guarded area, its quotes and backslashes aside and read wide, as the
+    shell's words are not the ones written: a guarded tool; the data folder, the homes' folder or one above either, by
+    plain prefix (`~/.local/shar{e,x}`), or a folder of their paths by name (`.local`, `qa-sdet`); a profile, a secret
+    file or folder; a run marker or .project as a path's name (`x/.active`, not `tab.active`); a URL whose host is not
+    allowed or is a brace list; for the explorer, the config."""
+    text = unquote(text)
+    if GUARDED_TOOL_RE.search(text) or mentions_profile(text) or (explorer and mentions_config(text)):
+        return True
+    secret_dirs = (os.path.realpath(os.path.join(home(), s)) for s in SECRET_HOME_PATHS)
+    if any(mentions(text, a) for a in (*area_roots(), *secret_dirs)) or _MARKER_RE.search(text):
+        return True
+    if _named_folders().search(text) or any(SECRET_FILE_RE.search(f) for f in _NAME_SPLIT_RE.split(text)):
+        return True
+    hosts = None
+    for m in _URL_RE.finditer(text):  # a URL ends at a brace list's edge: `{https://a/x},https://b/y}` holds two
+        hosts = allowed_hosts() if hosts is None else hosts
+        if (not m.group(1) and text[m.end() : m.end() + 1] in ("{", "}", ",")) or not host_ok(m.group(0), hosts):
+            return True  # a list in the host (`https://qa.example{.evil.com,}/`), or a host not allowed
+    return False
+
+
+def near_guarded(cwd):
+    """Whether a folder a call runs in is in or above the data, homes' or a profile folder (HOME is above), or comes
+    from $VAR or $(…): a relative word of a brace list there may make a guarded path."""
+    return bool(re.search(r"[$`\x04]", cwd)) or any(
+        under(cwd, r) or ancestor(cwd, r) for r in (DATA_DIR, PROJECTS, *profiles())
     )
 
 

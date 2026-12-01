@@ -134,109 +134,111 @@ def param_hides(cmd):
     return False
 
 
-def brace_expands(cmd):
-    """Whether the shell makes several words of one of `cmd`'s: an unquoted `{a,b}` or `{1..3}`. The guard reads a word
-    as written, so a path it finds inside a folder can be, to the shell, a file outside it too."""
-    q, depth, i = None, 0, 0
+BRACE_WORDS, BRACE_DEPTH = 64, 16  # past either no real command goes: the call is held as one that names a guarded area
+
+
+def brace_scan(cmd):
+    """([the words of `cmd` that may brace-expand], the deepest `{` nesting in one), in one pass. A word may when it
+    holds an unquoted `{`, later an unquoted `,` or `..`, and after that an unquoted `}`: a shape bash could expand, read
+    wider than bash reads it (`{x},y}` and `{a,${b}}` count). Quotes ('…', "…", $'…', whose `\'` ends nothing) and a
+    backslash keep a character from counting; a $(…), `…`, ${…} or <(…) is part of the word around it, spaces included,
+    and holds quotes of its own (`"$(echo "'")"`). Run it on the text normalize() leaves: a comment is gone."""
+    if "{" not in cmd:  # the fast path: most calls hold no brace at all
+        return [], 0
+    found, deepest, depth, start = [], 0, 0, 0
+    stack = [("", "")]  # (closer, the quote it was opened in) of each context the scan is in; q "": no quote
+    q = ""
+    opened, sep, hit, i, esc = False, False, False, 0, -1
     while i < len(cmd):
-        c = cmd[i]
-        if c == "\\" and q != "'":
-            i += 2
+        c, two = cmd[i], cmd[i : i + 2]
+        if c == "\\" and q != "'":  # the next character is text (in $'…' too)
+            i, esc = i + 2, i + 1
             continue
-        if q:
-            q = None if c == q else q
-        elif c in "'\"":
-            q = c
-        elif c == "{" and cmd[i - 1 : i] != "$":
-            depth += 1
-        elif c == "}" and depth:
-            depth -= 1
-        elif c in " \t\n;&|()<>":
-            depth = 0  # a list is one word
-        elif depth and (c == "," or cmd.startswith("..", i)):
-            return True
-        i += 1
-    return False
-
-
-_SEQ_RE = re.compile(r"(-?\d+)\.\.(-?\d+)(?:\.\.-?\d+)?|([A-Za-z])\.\.([A-Za-z])(?:\.\.-?\d+)?")
-
-
-def _brace_items(inner, limit):
-    """What one brace list stands for: its top-level comma parts, a sequence's items (step ignored: wider), or None
-    when it is no list; [] past `limit` items."""
-    parts, depth, q, start, i = [], 0, None, 0, 0
-    while i < len(inner):
-        c = inner[i]
-        if c == "\\" and q != "'":
-            i += 2
+        if q in ("'", "$'"):
+            q = "" if c == "'" else q
+        elif q == '"' and c == '"':
+            q = ""
+        elif two in ("$(", "${") or (not q and two in ("<(", ">(")):  # a context with quotes of its own
+            stack.append((")" if two[1] == "(" else "}", q))
+            q, i = "", i + 2
             continue
-        if q:
-            q = None if c == q else q
+        elif c == "`":
+            if stack[-1][0] == "`":
+                q = stack.pop()[1]
+            else:
+                stack.append(("`", q))
+                q = ""
+        elif q == '"':
+            pass
         elif c in "'\"":
-            q = c
+            q = "$'" if c == "'" and cmd[i - 1 : i] == "$" and esc != i - 1 else c
+        elif c == "(" and stack[-1][0] == ")":
+            stack.append((")", ""))
+        elif c == ")" and stack[-1][0] == ")":
+            q = stack.pop()[1]
+        elif c in " \t\n;&|<>" and len(stack) == 1:  # the word ends
+            if hit:
+                found.append(cmd[start:i].strip())
+            opened = sep = hit = False
+            depth, start = 0, i + 1
         elif c == "{":
-            depth += 1
+            opened, depth = True, depth + 1
+            deepest = max(deepest, depth)
         elif c == "}":
-            depth -= 1
-        elif c == "," and not depth:
-            parts.append(inner[start:i])
-            start = i + 1
+            if opened and sep:
+                hit = True
+            if stack[-1][0] == "}":
+                q = stack.pop()[1]
+            else:
+                depth = max(depth - 1, 0)
+        elif opened and (c == "," or two == ".."):
+            sep = True
         i += 1
-    if parts:
-        return [*parts, inner[start:]]
-    m = _SEQ_RE.fullmatch(inner)
-    if not m:
-        return None
-    a, b = (int(m.group(1)), int(m.group(2))) if m.group(1) else (ord(m.group(3)), ord(m.group(4)))
-    if abs(b - a) >= limit:
-        return []
-    step = 1 if b >= a else -1
-    return [str(n) if m.group(1) else chr(n) for n in range(a, b + step, step)]
+    if hit:
+        found.append(cmd[start:].strip())
+    return found, deepest
 
 
-def _brace_at(cmd, limit):
-    """(start, end, items) of the first innermost brace list the shell expands (unquoted, not ${…}), or None."""
-    q, opens, i = None, [], 0
+def fold_ansi_c(cmd):
+    """cmd with each unquoted $'…' written as one single-quoted word, its escapes kept as written: there `\\'` is a quote
+    that ends nothing, so the words read past it were not bash's (found in review: `echo $'\\'' ; rm -rf <data> ;
+    echo \\'` hid the rm). Only where its words end matters here: their text is no path the guard resolves."""
+    if "$'" not in cmd:
+        return cmd
+    out, q, i = [], None, 0
     while i < len(cmd):
         c = cmd[i]
         if c == "\\" and q != "'":
+            out.append(cmd[i : i + 2])
             i += 2
             continue
         if q:
             q = None if c == q else q
+        elif c == "$" and cmd[i + 1 : i + 2] == "'":
+            j = i + 2
+            while j < len(cmd) and cmd[j] != "'":
+                j += 2 if cmd[j] == "\\" else 1
+            out.append(shlex.quote(cmd[i + 2 : j]))
+            i = j + 1
+            continue
         elif c in "'\"":
             q = c
-        elif c == "{" and cmd[i - 1 : i] != "$":
-            opens.append(i)
-        elif c == "}" and opens:
-            k = opens.pop()
-            items = _brace_items(cmd[k + 1 : i], limit)
-            if items is not None:
-                return k, i + 1, items
-        elif c in " \t\n;&|()<>":
-            opens = []  # a list is one word
+        out.append(c)
         i += 1
-    return None
+    return "".join(out)
 
 
-def brace_variants(cmd, limit=64):
-    """The commands the shell makes of `cmd` by its brace lists (`{a,b}`, `{1..3}`, `{a..c}`), or None past `limit`:
-    the guard checks each, since a word it reads inside a folder may be, to the shell, one outside it too."""
-    out, todo = [], [cmd]
-    while todo:
-        if len(out) + len(todo) > limit:
-            return None
-        text = todo.pop()
-        at = _brace_at(text, limit)
-        if at is None:
-            out.append(text)
-            continue
-        k, end, items = at
-        if not items:
-            return None
-        todo += [text[:k] + x + text[end:] for x in items]
-    return out
+# a `<<` right after a digit, `$` or `(` (`0<<E`, `sha256<<E`, `$<<E`, `(<<E`): HEREDOC_RE skips it, bash may read a
+# heredoc there; not the second `<` of `<<<` (quoted `<` are marked by normalize: none counts)
+UNREAD_HEREDOC_RE = re.compile(r"(?<=[\d$(])<<(?!<)")
+
+
+def brace_shape(word):
+    """Whether a word as shlex gives it (its quotes gone) has a brace list's shape: a `{`, later a `,` or `..`, and
+    after that a `}`. Wider than brace_scan: a quoted brace counts too."""
+    k = word.find("{")
+    seps = [j for j in (word.find(",", k), word.find("..", k)) if j >= 0] if k >= 0 else []
+    return bool(seps) and word.find("}", min(seps)) >= 0
 
 
 def match_paren(cmd, k):
@@ -256,14 +258,17 @@ def match_paren(cmd, k):
     return len(cmd)
 
 
-def substitutions(cmd):
+def substitutions(cmd, heredoc=False):
     """(bodies of $(...), <(...), >(...) and `...`, cmd with each replaced by a placeholder word).
     Single-quoted text is literal (JS template literals in `eval '...'` stay put); inside double quotes
-    substitutions still run, as in the shell."""
+    substitutions still run, as in the shell. In a heredoc's text (`heredoc`) a quote is text: its $(…) runs."""
     bodies, out, i, dq = [], [], 0, False
     while i < len(cmd):
         c = cmd[i]
-        if c == "'" and not dq:  # literal up to the closing quote
+        if c in "'\"" and heredoc:
+            out.append(c)
+            i += 1
+        elif c == "'" and not dq:  # literal up to the closing quote
             j = cmd.find("'", i + 1)
             j = len(cmd) - 1 if j == -1 else j
             out.append(cmd[i : j + 1])
@@ -308,14 +313,15 @@ def heredoc_end(word):
 
 
 def split_heredocs(cmd):
-    """(command text without heredoc bodies, [heredoc bodies]). A `<<EOF` inside quotes is text, not a heredoc;
-    quote state carries across lines, like the shell."""
-    out, docs, pending, q, cont = [], [], [], None, False
+    """(command text without heredoc bodies, [heredoc bodies], [the bodies whose delimiter is unquoted: bash runs their
+    $(…) and `…`]). A `<<EOF` inside quotes is text, not a heredoc; quote state carries across lines, like the shell."""
+    out, docs, live, pending, q, cont = [], [], [], [], None, False
     for line in cmd.split("\n"):
         if pending and not cont:  # a line continued by a backslash is still the command's: the text starts after it
-            strip_tabs, end, body = pending[0]
+            strip_tabs, end, body, expands = pending[0]
             if (line.lstrip("\t") if strip_tabs else line) == end:
                 docs.append("\n".join(body))
+                live += [docs[-1]] if expands else []
                 pending.pop(0)
             else:
                 body.append(line)
@@ -338,12 +344,13 @@ def split_heredocs(cmd):
             elif c == "#" and (i == 0 or (line[i - 1] in " \t;&|(" and not (i >= 2 and line[i - 2] == "\\"))):
                 break  # comment to end of line (not after an escaped space: `a\ #b` is one word)
             elif line.startswith("<<", i) and (m := HEREDOC_RE.match(line, i)):
-                pending.append((m.group(1) == "-", heredoc_end(m.group(2)), []))
+                expands = not re.search(r"""['"\\]""", m.group(2))
+                pending.append((m.group(1) == "-", heredoc_end(m.group(2)), [], expands))
                 i = m.end()
                 continue
             i += 1
-    docs += ["\n".join(body) for _, _, body in pending]  # unterminated: bash reads to EOF
-    return "\n".join(out), docs
+    rest = [("\n".join(body), expands) for _, _, body, expands in pending]  # unterminated: bash reads to EOF
+    return "\n".join(out), docs + [b for b, _ in rest], live + [b for b, x in rest if x]
 
 
 def tokens(cmd):

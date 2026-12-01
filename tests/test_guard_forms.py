@@ -199,7 +199,6 @@ class OddForms(Case):
         "ls ~/.local/share/qa-sdet",
         f"echo $(printf %s {MAIN})",
         "echo \"it's",
-        'echo "$(a "$(b "$(c "$(d "$(e)")")")")"',
         "alias ll='ls -la'",
         "bash -c 'playwright-cli -s=qa snapshot'",
         "bash -c -- 'playwright-cli -s=qa snapshot'",
@@ -209,7 +208,6 @@ class OddForms(Case):
         "docker run --rm img git rm cp mv tar",
         "for t in git tar unzip node bash sh; do command -v $t; done",
         "make test",
-        "echo '" + "a" * 100_001 + "'",
         "sudo install -o root -m 0755 acli /usr/local/bin/acli",
         "mv ~/Downloads/acli ~/.local/bin/",
         "which qa-mem",
@@ -218,15 +216,18 @@ class OddForms(Case):
     def test_odd_forms(self):
         self.table(self.DENY, True, ROOT)
         self.table(self.ALLOW, False, ROOT, agents=(False,))
+        # was: allowed, as they name nothing guarded; fail closed (second review: past 4 levels `eval` hid `rm -rf
+        # qa-sdet` run from ~/.local/share, and reading a 100 KB call ran past the hook's time)
+        self.table(['echo "$(a "$(b "$(c "$(d "$(e)")")")")"', "echo '" + "a" * 100_001 + "'"], True, ROOT)
 
-    def test_deep_nesting(self):  # 5 nested `bash -c`: checked down to 4, deeper only matters when guarded
+    def test_deep_nesting(self):  # 5 nested `bash -c`: checked down to 4, deeper is denied
         def nest(c):
             for _ in range(5):
                 c = "bash -c " + shlex.quote(c)
             return c
 
         self.assertIsNotNone(bash(nest(ACLI_W)))
-        self.assertIsNone(bash(nest("ls -la")))
+        self.assertIsNotNone(bash(nest("ls -la")))  # was: allowed when it named nothing guarded (fail closed)
 
 
 TOOL_HARD = [

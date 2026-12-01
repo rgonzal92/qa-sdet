@@ -12,6 +12,8 @@ Every command starts `playwright-cli -s=qa <cmd>` (the allow rules match that sh
 | Many input values | one `--raw eval` loop (below) | a fill and a read per value; `run-code` (denied) |
 | Several steps | one Bash call: `playwright-cli -s=qa fill "<locator>" 131 && playwright-cli -s=qa click "<locator>"`; a throwaway file in `<out>/scratch/` | one call per command; a variable, `$(…)`, a loop or `jq` in the call (it then waits about 5 s for a permission check) |
 
+Write each word out: a `{a,b}` or `{1..3}` brace list is refused (`cat page-1.yml page-2.yml`, never `cat page-{1,2}.yml`).
+
 Many values in one eval (it submits the form, so it is a change: only under a `MAY CHANGE:` line that names it); repeat a suspicious one with real `fill` / `click` before calling it a bug (the recording needs them; its code goes into the repro spec):
 ```
 playwright-cli -s=qa --raw eval "(async () => { const el = document.querySelector('[name=speed]'), out = {};
