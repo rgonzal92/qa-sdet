@@ -30,6 +30,9 @@ LISTS = ("questions", "not_tested", "leads", "changes", "plugin_feedback")
 TEXTS = ("stop_reason", "summary", "build", "block_scope")
 PAGE_LISTS = ("facts", "locators", "coverage", "states", "transitions")  # a page's; at the top: the brief's page
 RECORD_KEYS = (*LISTS, *TEXTS, *PAGE_LISTS, "bugs", "cases", "notes", "env", "pages", "status")
+# a bug's values, in any case (stored upper-case): the verdict counts a CONFIRMED CRITICAL or HIGH one (results.is_serious).
+# Checked here, not in ingest.check_run, so a run file written before the check is still ingested, never parked.
+BUG_VALUES = {"severity": ("CRITICAL", "HIGH", "MEDIUM", "LOW"), "classification": ("CONFIRMED", "SUSPECTED")}
 CONSOLE_SECONDS, CLOSE_SECONDS = 60, 60
 
 
@@ -240,7 +243,20 @@ def _shape(frag: object) -> JsonObj:
         "notes" in frag and not isinstance(frag["notes"], str)
     ):
         raise core.BadInput("record: `env` is an object and `notes` a string")
+    for b in frag.get("bugs") or []:
+        _bug_values(b)
     return frag
+
+
+def _bug_values(b: JsonObj) -> None:
+    """b's severity and classification upper-cased in place; BadInput for one outside BUG_VALUES (none sent: kept)."""
+    for k, allowed in BUG_VALUES.items():
+        if b.get(k) in (None, ""):
+            continue
+        said = " ".join(b[k].split()).upper() if isinstance(b[k], str) else None
+        if said not in allowed:
+            raise core.BadInput(f"record: `bugs.{k}` must be one of {', '.join(allowed)} (any case), not {b[k]!r}")
+        b[k] = said
 
 
 def _page(doc: JsonObj, pg: JsonObj) -> None:

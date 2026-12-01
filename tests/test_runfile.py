@@ -356,6 +356,48 @@ class Record(RunFileBase):
         self.qa("case", "TC-2", "PASS", "--note", "Error shown")
         self.assertEqual(self.doc()["status"], "BLOCKED")  # a case recorded after keeps the run blocked
 
+    def test_a_bug_severity_or_classification_outside_the_known_values_is_refused(self):
+        """Found in the docs audit: "Major" was stored, and the verdict, which knows CRITICAL and HIGH only, made a
+        CONFIRMED "Major" bug of the ticket a PASS WITH NOTES instead of a FAIL."""
+        self.record({"summary": "s"})
+        before = self.f.read_bytes()
+        bug = {"route": "/form", "title": "Speed accepts 131", "severity": "HIGH", "classification": "CONFIRMED"}
+        for field, bad, allowed in (
+            ("severity", "Major", "CRITICAL, HIGH, MEDIUM, LOW"),
+            ("severity", "Blocker", "CRITICAL, HIGH, MEDIUM, LOW"),
+            ("severity", "P1", "CRITICAL, HIGH, MEDIUM, LOW"),
+            ("severity", 3, "CRITICAL, HIGH, MEDIUM, LOW"),
+            ("classification", "LIKELY", "CONFIRMED, SUSPECTED"),
+            ("classification", "Confirmed (2/2)", "CONFIRMED, SUSPECTED"),
+        ):
+            with self.subTest(field=field, bad=bad):
+                code, out = self.record({"bugs": [{**bug, field: bad}]})
+                self.assertEqual(code, 2, out)
+                for said in (f"bugs.{field}", str(bad), allowed):
+                    self.assertIn(said, out)
+                self.assertEqual(self.f.read_bytes(), before)
+
+    def test_a_bug_severity_and_classification_in_any_case_are_stored_upper_case_and_judged(self):
+        """A "high" is HIGH: stored upper-case, and a CONFIRMED one the ticket's own case found FAILs the ticket."""
+        bug = {"route": "/form", "title": "Speed accepts 131", "ticket": "PROJ-1",
+               "severity": " high", "classification": "confirmed"}  # fmt: skip
+        code, out = self.record({"bugs": [bug]})
+        self.assertEqual(code, 0, out)
+        stored = self.doc()["bugs"]
+        self.assertEqual(stored, [{**bug, "severity": "HIGH", "classification": "CONFIRMED"}])
+        case = {"id": "TC-1", "ticket": "PROJ-1", "route": "/form", "status": "PASS", "notes": "", "actual": ""}
+        self.assertEqual(results.verdict("PROJ-1", [case], stored)[0], "FAIL")
+
+    def test_a_run_file_that_already_holds_an_old_severity_still_takes_records(self):
+        """Only what a fragment sends is checked: an earlier "Major" (written before the check) blocks nothing."""
+        self.record({"bugs": [{"route": "/form", "title": "t", "severity": "HIGH"}]})
+        doc = self.doc()
+        doc["bugs"][0]["severity"] = "Major"
+        self.f.write_text(json.dumps(doc))
+        code, out = self.record({"summary": "s"})
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.doc()["bugs"][0]["severity"], "Major")
+
     def test_what_the_tool_owns_or_a_bad_fragment_is_refused_and_leaves_the_file_as_it_was(self):
         self.record({"summary": "s"})
         before = self.f.read_bytes()
