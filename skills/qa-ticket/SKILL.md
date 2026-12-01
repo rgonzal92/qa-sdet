@@ -8,7 +8,7 @@ Test these Jira items and report a verdict per ticket: $ARGUMENTS
 
 Plugin root: `${CLAUDE_SKILL_DIR}/../..`. Project: `${CLAUDE_PROJECT_DIR}`. First read `${CLAUDE_SKILL_DIR}/../../references/run-setup.md` and `${CLAUDE_SKILL_DIR}/../../references/jira.md`.
 
-Flags: `--faults`, `--api-writes` (lets the explorer send POST, PUT, PATCH and DELETE with `qa-mem api-probe`, only on `qa-sdet-` records it created under a `may_change` line; reads always work), `--may-change '<what>'` (repeatable: a change to the app's data you approve for this run), `--review` (stop after the test cases), and for a ticket tested before: `--resume` (the cases still open), `--retest` (the cases that did not pass, and the passes the last verdict did not trust), `--all` (every case again). Every other argument is a ticket.
+Flags: `--faults`, `--api-writes` (lets the explorer send POST, PUT, PATCH and DELETE with `qa-mem api-probe`, only on `qa-sdet-` records it created under a `may_change` line; reads always work), `--may-change '<what>'` (repeatable: a change to the app's data you approve for this run), `--review` (stop after the test cases), and for a ticket tested before: `--resume` (the cases still open), `--retest` (the cases that did not pass, and the passes the last verdict did not trust, also on a new build), `--all` (every case again). Every other argument is a ticket.
 
 **One ticket at a time.** A ticket's folder `<run>` is `qa-out/<KEY>/`: its plan, cases, bugs, evidence and report, kept and updated by every run of that ticket. Do steps 1 to 3 for the first ticket, then for the next one; step 4 once, at the end. An argument that is a folder under `qa-out/` instead of a ticket: `qa-mem plan-find '${CLAUDE_PROJECT_DIR}' --run '<folder>'` gives its ticket keys.
 
@@ -22,12 +22,12 @@ Done when the ticket has numbered AC and every AC has a route: the page where it
 
 ## 2. Plan and cases
 `<run>` = `qa-mem rundir '${CLAUDE_PROJECT_DIR}' --keys <KEY>`. Take the first of these that fits `plan_state`:
-- **Tested here before** (`latest_run.run_dir` is `<run>` and `latest_run.has_runs`): keep `<run>/.data/plan.json`. When `plan_state.drift` names the ticket, its Jira summary, description, AC field or fix versions changed since that plan: tell the user what changed and ask once whether to regenerate its ACs and cases. Yes: regenerate them, keeping the ids of cases that stay, and treat this run as `--all`. No: set the ticket's `drift` in `plan.json` (planning.md). Then the first row that fits says what step 3 runs:
+- **Tested here before** (`latest_run.run_dir` is `<run>` and `latest_run.has_runs`): keep `<run>/.data/plan.json`. When `plan_state.drift` names the ticket, its Jira summary, description, AC field or fix versions changed since that plan: tell the user what changed and ask once whether to regenerate its ACs and cases. Yes: regenerate them, keeping the ids of cases that stay, and treat this run as `--all` (also in place of `--retest`). No: set the ticket's `drift` in `plan.json` (planning.md). Then the first row that fits says what step 3 runs:
 
   | When | Routes | Each dispatch gets |
   |---|---|---|
-  | `--all`, or the live build is known (not `unknown`) and not in `latest_run.builds` | every route with a case | `--all` |
   | `--retest` | the routes of `latest_run.retest_cases` | `--cases <that route's ids in retest_cases>` |
+  | `--all`, or the live build is known (not `unknown`) and not in `latest_run.builds` | every route with a case | `--all` |
   | `latest_run.incomplete_routes` is not empty (`--resume`, or no flag) | `incomplete_routes` | nothing more: it gives the open cases |
   | none of these | none | nothing runs, and the reply says so in these words: `<KEY>: already tested on build <build>, nothing was run`, then the verdict `<run>/REPORT.md` shows, then `--retest` with the case ids it would run again (`latest_run.retest_cases`, when it has any) and `--all` for every case; go on with the next ticket |
 
