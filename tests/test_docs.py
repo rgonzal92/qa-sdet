@@ -1216,6 +1216,14 @@ class Docs(unittest.TestCase):
             self.assertIn(heading, text("lib/qa_sdet/ops.py"))
         self.assertIn("Other acceptance criteria", step5)  # what the explorer does with the AC that are not its own
 
+    def test_the_checks_rules_ask_for_come_before_the_first_approved_change(self):
+        """Found live: the project's rules asked for a check before any change, and an explorer made its approved change
+        without it. The rule says so, beside the other RULES text, and the explorer reports it in its notes."""
+        explorer = text("agents/qa-explorer.md")
+        rule = next(x for x in explorer.splitlines() if x.startswith("- The caller's `RULES:`"))
+        for word in ("Before the first change", "`MAY CHANGE:`", "`notes`", "make no change"):
+            self.assertIn(word, rule, word)
+
     def test_a_run_changes_only_what_the_user_approved(self):
         """Found live: an explorer whose case lacked its precondition created a shared record nobody had approved. The
         brief's MAY CHANGE lines are the explorer's whole licence, and every file that tells it to save says so."""
