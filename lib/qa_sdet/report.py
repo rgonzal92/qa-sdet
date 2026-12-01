@@ -211,7 +211,7 @@ def _to_post(rep: Report):
 
 def _heading(t):
     """A ticket's heading: its key, and its summary when it has one."""
-    return md.one_line(t["key"]) + (f": {md.one_line(t['summary'])}" if t.get("summary") else "")
+    return md.one_line(t["key"]) + (f": {md.heading(t['summary'])}" if t.get("summary") else "")
 
 
 def _status_line(rep: Report, t, whole):
@@ -525,7 +525,7 @@ def render_report_parts(run_dir: str | Path, cfg: JsonObj | None = None) -> tupl
         run_abs=run_abs,
     )
     blocks = [
-        f"# {_heading(tickets[0])}" if single else f"# QA report: {md.one_line(plan.get('title') or run_dir.name)}"
+        f"# {_heading(tickets[0])}" if single else f"# QA report: {md.heading(plan.get('title') or run_dir.name)}"
     ]
     if not plan and not runs:
         blocks.append("_Nothing recorded yet: no plan and no test run in this folder._")

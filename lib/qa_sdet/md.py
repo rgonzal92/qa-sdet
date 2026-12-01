@@ -30,6 +30,13 @@ def one_line(v):
     return cell(" ".join(str(v if v is not None else "").split()))
 
 
+def heading(v):
+    """one_line() text that ends a heading: a trailing ` #` would be read as its closing sequence and dropped."""
+    s = one_line(v)
+    m = re.search(r"\s(#+)$", s)
+    return s[: m.start(1)] + "\\" + s[m.start(1) :] if m else s
+
+
 def row(*cols):
     return "| " + " | ".join(c if isinstance(c, Raw) else cell(c) for c in cols) + " |"
 

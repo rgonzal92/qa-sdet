@@ -1274,6 +1274,17 @@ class Escaping(Rendering):
         self.assertIn("- 1\\. Keyboard only\n- \\---\n", r)
         self.assertIn("- \\- Units?\n", r)
 
+    def test_a_heading_ending_in_a_hash_keeps_it(self):
+        """`Add column #` as a summary, a plan title or an AC text: a trailing ` #` closes an ATX heading and is dropped."""
+        plan = {**PLAN1, "title": "Rows #", "tickets": [{**PLAN1["tickets"][0], "summary": "Add column #"}]}
+        plan["tickets"][0]["acs"] = [{"id": "AC-1", "text": "Shows vehicle #"}]
+        _, r = self.render_run([], plan={**plan, "kind": "plan"})
+        self.assertTrue(r.startswith("# PROJ-1: Add column \\#\n"), r)
+        self.assertIn("\n### AC-1 Shows vehicle \\#\n", r)
+        many = {**plan, "tickets": [*plan["tickets"], {"key": "PROJ-2", "summary": "x"}]}
+        _, r = self.render_run([], plan=many)
+        self.assertTrue(r.startswith("# QA report: Rows \\#\n"), r)
+
     def test_summary_lines_are_html_escaped_once(self):  # `\|` showed as typed; a case title was escaped twice
         plan = {**PLAN1, "cases": [{**PLAN1["cases"][0], "title": "a|b <i>x</i> & c\\d"}, PLAN1["cases"][1]]}
         _, r = self.render_run([("form", {**RUN1, "target": "/f|g"})], plan=plan)

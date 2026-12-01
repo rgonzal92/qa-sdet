@@ -241,7 +241,7 @@ def ac_results(t, cases, run_dir, with_status, level):
             if now
             else "PASS on build " + ", ".join(sorted({str(c.get("build") or core.UNKNOWN) for c in covering}))
         )
-        title = " ".join(x for x in (md.one_line(aid), md.one_line(ac.get("text"))) if x) or "untitled"
+        title = " ".join(x for x in (md.one_line(aid), md.heading(ac.get("text"))) if x) or "untitled"
         blocks.append(f"{'#' * level} {title}" + (f": {md.one_line(state)}" if state else ""))
         items = []
         for c in covering:
