@@ -269,6 +269,18 @@ class NewestRun(Rendering):
         for f in (d, d / ".data/plan.json", *d.glob(".data/run-*.json")):
             os.utime(f, (t, t))
 
+    def test_a_ticket_folder_nothing_ran_in_does_not_hide_the_results_of_an_older_folder(self):
+        """qa-plan or --review makes qa-out/<KEY>/ with a plan and no run: the ticket's results still sit in the older
+        dated folder it was tested in (a --retest from there), and latest_run must say so."""
+        ran = {"target": "/list", "status": "COMPLETED", "build": "2", "cases": [{"id": "TC-3", "status": "FAIL"}]}
+        self.age(self.rundir("2026-11-23-PROJ-1+PROJ-2", plan=PLAN, runs=[("list", ran)]))
+        only = {**PLAN, "kind": "plan", "tickets": [PLAN["tickets"][1]]}
+        mine = self.rundir("PROJ-2", plan={**only, "cases": [c for c in PLAN["cases"] if c["ticket"] == "PROJ-2"]})
+        out = runstate.plan_find(self.proj, keys=["PROJ-2"])
+        self.assertEqual(out["reusable_plan"]["run_dir"], str(mine.resolve()))
+        self.assertEqual(out["latest_run"]["name"], "2026-11-23-PROJ-1+PROJ-2")
+        self.assertEqual([c["id"] for c in out["latest_run"]["retest_cases"]], ["TC-3", "TC-4"])  # FAIL, NOT_RUN
+
     def test_a_newer_multi_ticket_run_beats_an_older_run_of_the_ticket_alone(
         self,
     ):  # else a retest plans from stale results

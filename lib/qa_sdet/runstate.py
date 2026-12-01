@@ -244,10 +244,13 @@ def plan_find(project, keys=None, run_dir=None):
     reusable_kind = lambda s: (
         s["kind"] == "plan" or (s["kind"] == "ticket" and (not s["has_runs"] or s["zero_executed"]))
     )
-    if st:  # the ticket's folder is its run, re-run in place; its plan is reusable as long as nothing ran
+    if (
+        st and st["has_runs"]
+    ):  # the ticket's folder is its run, re-run in place; its plan is reusable as long as nothing ran
         return {"reusable_plan": st if reusable_kind(st) else None, "latest_run": st}
-    dirs = plan_folders(qa_out)  # no folder of its own (yet): an older dated or combined run, as before
-    reusable, latest = None, None
+    # no folder of its own (yet), or one nothing ran in (qa-plan, --review): an older dated or combined run, as before
+    dirs = plan_folders(qa_out)
+    reusable, latest = (st if st and reusable_kind(st) else None), None
     for p in dirs:
         st = _run_state(p)
         if not st:
@@ -261,7 +264,7 @@ def plan_find(project, keys=None, run_dir=None):
             latest = st if have == want else _slice(st, want)
         if reusable and latest:
             break
-    return {"reusable_plan": reusable, "latest_run": latest}
+    return {"reusable_plan": reusable, "latest_run": latest or st}
 
 
 def block_scope(run):
