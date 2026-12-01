@@ -118,6 +118,25 @@ else:
             want = self.guard.host_ok(url, HOSTS) and url.lower().startswith(("http://", "https://"))
             self.assertEqual(core.url_allowed(url, HOSTS), want)
 
+    class TokenizerMatchesShlex(unittest.TestCase):
+        """The guard's tokenizer (guard_bash.Scan) splits a call into the words the shell passes on: on text with no
+        `$`, backquote, operator, redirection, glob, brace or comment, its one segment's words are shlex.split's."""
+
+        guard = load_hook("guard_tokenizer").guard_bash
+        PLAIN = st.text(string.ascii_letters + string.digits + " \t'\"\\-_./=:,@%+", max_size=40)
+
+        @given(PLAIN)
+        def test_words_are_shlex_split(self, text):
+            import shlex
+
+            try:
+                want = shlex.split(text)
+            except ValueError:  # an unclosed quote: the shell refuses the line
+                assume(False)
+            scan = self.guard.Scan(text)
+            words = [w for s in scan.items for w in s.words]
+            self.assertEqual(words, want, repr(text))
+
     class Normalisation(unittest.TestCase):
         """Routes and builds are DB keys: normalising a stored value again must give the same key."""
 

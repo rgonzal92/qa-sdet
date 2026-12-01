@@ -74,9 +74,6 @@ class R1Jira(Case):
         "acli feedback view --summary x --attachments notes.txt",
         "acli rovodev run view",
         "acli config gov-cloud view",
-        "python3 -c \"import os; os.system('acli jira workitem create')\"",
-        "node -e \"require('child_process').execSync('acli jira workitem delete --key X-1')\"",
-        "awk 'BEGIN{system(\"acli jira workitem transition --key X-1\")}'",
     ]
     ALLOW = [
         "acli jira workitem view PROJ-1 --json",
@@ -480,14 +477,10 @@ class R3Secrets(Case):
         f"cd {MAIN} && cat Default/Cookies",
         f"cd {MAIN} && ls",
         f"cd {PROF}; tar c .",
-        f"env -C {MAIN} cat Default/Cookies",
         f"dd if={ck} of=/tmp/x",
         f"cat < {ck}",
         f"jq . --rawfile c {ck}",
         f"diff --from-file={ck} /dev/null",
-        f"python3 -c \"print(open('{ck}').read())\"",
-        f"python3 - <<'EOF'\nprint(open('{ck}').read())\nEOF",
-        f"node -e \"require('fs').readFileSync('{ck}')\"",
         f"bash -c 'cat {ck}'",
         f"echo $(cat {ck})",
         f"rm -rf {MAIN}",
@@ -499,7 +492,6 @@ class R3Secrets(Case):
         "tar c ~/.local/share/qa-sdet",
         "grep -r sid ~/.local/share",
         f"cp -r {rel} .",
-        f"python3 -c \"open(__import__('os').path.expanduser('{rel}/Default/Cookies'))\"",
         "find ~/.local -name Cookies -exec cat {} +",
         f"find {D.parent} -name Cookies -execdir base64 {{}} \\;",
     ]

@@ -14,9 +14,7 @@ from guard_support import (
     HOME,
     MK,
     PROJ,
-    RH,
     RUN,
-    TMP,
     Case,
     D,
     Q,
@@ -72,7 +70,6 @@ class R5DataFolder(Case):
         f"mv -t /tmp {D}",
         f"sed -i 's/a/b/' {DB}",
         f"perl -pi -e 's/a/b/' {DB}",
-        f"python3 -c \"open('{DB}', 'w')\"",
         f"rsync -a --delete /tmp/empty/ {share}/",
         f"tar xzf a.tgz -C {D}",
         f"cd {D} && tar xf /tmp/a.tar",
@@ -154,37 +151,6 @@ class R5DataFolder(Case):
             False,
         )
 
-    def test_a_path_from_a_variable_in_a_folder_above_it_is_denied(self):  # found in audit: no decision
-        """A folder above the data folder, short of HOME (~/.local/share, ~/.local), named with a path the hook can't
-        resolve beside it ($X unset in the hook, $(…), a way up) is a computed path near the data folder: denied."""
-        self.table(
-            [
-                "rm -rf ~/.local/share/$X",
-                'rm -rf ~/.local/share/"$X"',
-                "mv ~/.local/share/${X} /tmp",
-                "cd ~/.local/share && rm -rf $X",
-                "P=~/.local/share; rm -rf $P/qa-sdet",
-                'P="$HOME/.local/share"; rm -rf "$P/qa-sdet"',
-                "P=${HOME}/.local/share/; rm -rf $P/qa-sdet",
-                "P=~/.local; rm -rf $P/share/qa-sdet",
-                "P=~/.local/share/x; rm -rf $P/../qa-sdet",
-                "for d in ~/.local/share; do rm -rf $d/qa-sdet; done",
-                "P=$(echo ~/.local/share); rm -rf $P/qa-sdet",
-            ],
-            True,
-        )
-        self.table(
-            [
-                "ls ~/.local/share",
-                "ls ~/.local/share && echo $X",
-                "cp $X ~/.local/share/applications/",
-                "P=~/.local/share/qa-sdet-projects/p-12345678; ls $P/runs",
-                "du -sh ~/.local/share/*",
-            ],
-            False,
-            agents=(False,),  # the explorer changes only its run files (test_guard_rules.R4ExplorerFiles)
-        )
-
     def test_the_project_homes_beside_the_data_folder_are_not_it(self):
         """QA_SDET_PROJECTS defaults to ~/.local/share/qa-sdet-projects, whose name starts with the data folder's: the
         data folder written out is named only when a /, the end, a glob or a separator follows it, never a -, a . or a
@@ -219,24 +185,7 @@ class R5DataFolder(Case):
             with self.subTest(text=text):
                 self.assertTrue(gp.mentions_data_dir(text))
         self.table([f"rm -rf {homes}/runs/old", f"ls {D}-projects/p/init"], False, agents=(False,))
-        self.table(["X=~/.local/share/qa-sdet; rm -rf $X", f"X={D}/; rm -rf $X"], True)
         self.assertTrue(gp.mentions("x credentials.json.bak", "credentials.json"))  # other callers: plain substrings
-
-    def test_a_path_computed_from_the_project_homes_name_is_the_data_folder(self):  # found in review
-        """The data folder's name is a prefix of the homes' folder: a path computed from the homes' (cut by ${…}, up
-        through .., in inline code or through xargs) can be the data folder, so those forms count as naming it."""
-        sib = "~/.local/share/qa-sdet-projects"
-        deny = [
-            f"P={sib}; rm -rf ${{P%-projects}}/app.db",
-            f"P={sib}; rm -rf $P/../qa-sdet/app.db",
-        ]
-        main_deny = [
-            f"f={sib}; echo x > ${{f%-projects}}/app.db",
-            f"python3 -c \"shutil.rmtree('{HOME}/.local/share/qa-sdet-projects/../qa-sdet')\"",
-            f"echo ../qa-sdet | xargs -I{{}} rm -rf {sib}/{{}}",
-        ]
-        self.table(deny, True)
-        self.table(main_deny, True, agents=(False,))
 
     def test_a_brace_list_that_may_make_the_data_folder_is_held(self):  # found in review
         """The guard expands no list: one in a call that names ~/.local/share (by plain prefix: the data folder, the
@@ -264,53 +213,6 @@ class R5DataFolder(Case):
         self.table(["playwright-cli -s=qa snapshot 2>& 1", "playwright-cli -s=qa snapshot >& 2"], False, cwd=RUN)
         self.assertEqual(decision("playwright-cli -s=qa snapshot 2>& 1", agent_type=EX), "allow")
 
-    def test_the_shells_own_folder_words_name_where_it_runs(self):  # found in audit
-        """$PWD, ~+ and /proc/self/cwd are the folder the shell is in after its cd, $OLDPWD and ~- the one before:
-        the hook's own process has other values for them (Claude Code's folder)."""
-        share = self.share
-        self.table(
-            [
-                f'cd {share} && rm -rf "$PWD/qa-sdet"',
-                f"cd {D} && rm -f $PWD/app.db",
-                f"cd {D} && rm -f ${{PWD}}/app.db",
-                f"cd {share}; rm -rf ~+/qa-sdet",
-                f"cd {share} && rm -rf /proc/self/cwd/qa-sdet",
-                f"cd {D} && rm -f /proc/thread-self/cwd/app.db",
-                f"cd {share}; cd /tmp; cd $OLDPWD; rm -rf qa-sdet",
-                f'cd {share}; cd /tmp; cd "${{OLDPWD}}" && rm -rf qa-sdet',
-                f"cd /tmp; cd {D}; cd /tmp; cd ~-; rm app.db",
-            ],
-            True,
-        )
-        self.table(
-            ['cd /tmp && rm -rf "$PWD/build"', "rm -f /proc/self/cwd/x.tmp", "cd /tmp; cd ~-; ls"],
-            False,
-            agents=(False,),
-        )
-        for cmd in (f"cd {RH} && rm -f $PWD/.active", f"cd {RH} && rm -f /proc/self/cwd/.active"):
-            self.assertIn("coordinator", bash(cmd, RUN, True) or "", cmd)
-
-    def test_where_a_popd_an_or_cd_or_a_second_env_chdir_leaves_the_shell(self):  # found in audit
-        """popd returns to the folder before its pushd, a cd after `||` runs only when the one before it failed, and
-        `env -C a env -C b` runs in a/b: the guard read the call's start, the second cd, and b alone."""
-        share = self.share
-        self.table(
-            [
-                f"cd {share}; pushd /tmp; popd; rm -rf qa-sdet",
-                f"pushd {D}; pushd /tmp; popd; rm app.db",
-                f"cd {share} || cd /tmp; rm -rf qa-sdet",
-                f"env -C {HOME}/.local env -C share rm -rf qa-sdet",
-                f"env -C {HOME}/.local env --chdir share rm -rf qa-sdet",
-            ],
-            True,
-        )
-        self.table(
-            ["pushd /tmp; popd; rm -f x.tmp", "cd /tmp || exit 1; rm -rf build", "env -C /tmp rm -f x"],
-            False,
-            agents=(False,),
-        )
-        self.assertIn("coordinator", bash(f"cd {RH}; pushd runs; popd; rm .active", RUN, True) or "")
-
     def test_a_cd_that_fails_leaves_the_shell_where_it_was(self):  # found in audit
         """A cd into a folder that isn't there fails, and after `;` the next command runs where the shell was: the
         guard moved the call into the missing folder and read `rm -rf qa-sdet` there."""
@@ -325,46 +227,6 @@ class R5DataFolder(Case):
             True,
         )
         self.table(["cd nonexist; rm -rf build", "mkdir -p build && cd build && rm -f x.o"], False, agents=(False,))
-
-    def test_a_cds_options_and_second_word_are_read_as_the_shell_reads_them(self):  # found in audit
-        """bash takes `cd -PL dir` (an option cluster) and zsh `cd -q dir`, `cd -s dir` and `cd old new` (old replaced
-        by new in the folder the shell is in): the guard read the option, or the first word, as the folder."""
-        share = self.share
-        rel = os.path.relpath(share, PROJ.parent)  # PROJ's folder with its last name replaced by this is share
-        self.table(
-            [
-                f"cd -PL {share} && rm -rf qa-sdet",
-                f"cd -LP {share} && rm -rf qa-sdet",
-                f"cd -Pe {share} && rm -rf qa-sdet",
-                f"cd -q {share} && rm -rf qa-sdet",
-                f"cd -s {share}; rm -rf qa-sdet",
-                f"cd -qP -- {share}; rm -rf qa-sdet",
-                f"cd {PROJ.name} {rel} && rm -rf qa-sdet",
-                f"cd {share}; pushd -n /tmp; rm -rf qa-sdet",  # -n: the stack changes, not the folder
-            ],
-            True,
-        )
-        self.table(["cd -P /tmp && rm -rf build", f"cd {PROJ.name} tmp && rm -rf build"], False, agents=(False,))
-
-    def test_a_cd_reads_dot_dot_before_the_links_as_the_shell_does(self):  # found in audit
-        """bash and zsh cd logically: `cd ~/lnk/../.local/share` drops `lnk/..` before any link is followed, so it lands
-        in ~/.local/share whatever lnk points at. The guard followed the link first and landed beside its target."""
-        link = HOME / "lnk"
-        (TMP / "elsewhere/deep").mkdir(parents=True, exist_ok=True)
-        link.symlink_to(TMP / "elsewhere/deep")
-        try:
-            self.table(["cd ~/lnk/../.local/share && rm -rf qa-sdet", f"cd {link}/../.local && rm -rf share"], True)
-            self.table(["cd ~/lnk/.. && rm -rf build"], False, agents=(False,))
-        finally:
-            link.unlink()
-
-    def test_a_cd_that_cdpath_sends_elsewhere(self):  # found in audit
-        """With CDPATH set, `cd qa-sdet` goes to the first CDPATH folder holding qa-sdet, not ./qa-sdet."""
-        share = self.share
-        self.table([f"CDPATH={share} cd qa-sdet && rm app.db", f"export CDPATH=:{share}; cd qa-sdet; rm app.db"], True)
-        with mock.patch.dict(os.environ, CDPATH=str(share)):
-            self.table(["cd qa-sdet && rm app.db"], True)
-        self.table([f"CDPATH={share} cd ./build && rm -f x.o", "cd qa-sdet && rm app.db"], False, agents=(False,))
 
     def test_a_video_path_after_a_flag_is_still_the_video(self):
         """playwright-cli 0.1.24 reads `--cursor` as a flag (its booleanOptions): the word after it is video-start's

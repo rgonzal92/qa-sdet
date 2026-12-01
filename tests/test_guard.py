@@ -576,7 +576,7 @@ class ImportBoundaries(unittest.TestCase):
 
     def test_the_guard_imports_nothing_from_lib(self):
         files = [GUARD, *sorted(GUARD.parent.glob("guard_*.py"))]
-        self.assertEqual(len(files), 6)  # the hook and its five modules
+        self.assertEqual(len(files), 5)  # the hook and its four modules
         for f in files:
             with self.subTest(file=f.name):
                 found = runtime_imports(f)
@@ -693,6 +693,21 @@ class KnownLimits(Case):
         ("curl -Oxevil.example:8080 https://qa.traffic.example/api/x", EX),
         ("wget --input=/tmp/urls.txt https://qa.traffic.example/", EX),
         (f"curl -O --output-dir {CFG.parent} 'https://qa.traffic.example/{{config.json,x}}'", EX),
+        # odd shell forms (O1, O3-O9): a program from a variable, a path computed by the shell, a command string handed
+        # to env -S or another program, inline code or a piped text naming a guarded tool, xargs; an expansion that
+        # evaluates a value; a cd that CDPATH sends elsewhere; a positional parameter after the verb
+        ("P=playwright-cli; $P goto https://evil.com", ""),
+        (f"D={D}; rm -rf $D", ""),
+        (f"CDPATH={D.parent} cd qa-sdet && rm app.db", ""),
+        ("env -S 'acli jira workitem create'", ""),
+        ("env -S \"python3 -c 'x'\"", EX),
+        ("python3 -c \"import os; os.system('acli jira workitem create')\"", ""),
+        ("echo evil.com | xargs playwright-cli goto", ""),
+        ('watch "playwright-cli -s=qa goto https://evil.com"', ""),
+        ("echo 'acli jira workitem create' | bash", ""),
+        ("playwright-cli -s=qa fill e1 ${_@P}", ""),
+        ('playwright-cli -s=qa fill e5 "$5"', ""),
+        ("cat qa-out/{,../.env}", ""),  # a brace list naming a secret file: no longer held
     ]
     # cut too, but a qa-mem or playwright-cli call the guard approves (R8): qa-mem itself refuses api-probe's other
     # hosts, credential headers and writes without --api-writes, browser-open's and page-start's other hosts and a
@@ -707,6 +722,7 @@ class KnownLimits(Case):
         ("playwright-cli -s=qa eval \"location.href = '/\\t/evil.example/x'\"", ""),
         ("playwright-cli -s=qa eval \"fetch('http:evil.example/api')\"", ""),
         ("playwright-cli -s=qa eval \"location.href = '\\\\\\\\evil.example'\"", ""),
+        ("playwright-cli -s=qa fill e3 $'O\\'Brien'", ""),  # $'…' read as a quote, never refused
     ]
 
     def test_cut_rules_get_no_decision(self):

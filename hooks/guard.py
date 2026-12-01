@@ -195,7 +195,7 @@ def verdict(data):
         return r, False, None, None
     if tool == "Bash":
         raw = guard_paths.clean(tin.get("command") or "")
-        if len(raw) > guard_bash.guard_shell.MAX_TEXT:  # before Ctx reads it: the reading itself took too long
+        if len(raw) > guard_bash.MAX_TEXT:  # before Ctx reads it: the reading itself took too long
             return guard_bash.TOO_LONG, False, "its length", None
         ctx = guard_bash.Ctx(cwd, role in guard_paths.EXPLORERS, raw)
         r = guard_bash.check(ctx.raw, cwd, ctx)

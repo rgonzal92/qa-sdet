@@ -668,6 +668,7 @@ class DeleteHold(Rules):
             'playwright-cli -s=qa click "#del$X"',
             "playwright-cli -s=qa click e1?",
             "playwright-cli -s=qa eval \"document.querySelector('#x$Y').click()\"",
+            'playwright-cli -s=qa eval "$JS"',  # eval text wholly a variable: was denied, now asked as any built target
         ]
         self.expect(built, "ask")
         self.expect(built, "ask", explorer=True)

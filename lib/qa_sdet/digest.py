@@ -113,7 +113,7 @@ _FILE_TYPES = frozenset(
     "cjs vue py sh java cs go rb php kt sql db zip gz".split()
 )
 _MCP_RE = re.compile(r"\bmcp__([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*?)__(?=[A-Za-z0-9])")  # the server: a name of the user's
-# the host or URL a guard denial refused (guard_tools: `… to non-allowlisted host: <word> (allowed: …)`): a command's word
+# the host or URL a guard denial refused (guard_browser and guard_bash: `… to non-allowlisted host: <word> (allowed: …)`): a command's word
 _REFUSED_RE = re.compile(r"(non-allowlisted (?:host|URL): )(\S+?)(?=[;,]? \(allowed:|;|$)")
 _SLUG_FLAG_RE = re.compile(r"(?<!\S)(--slug[ =]['\"]?)([A-Za-z0-9_.-]+)")  # a slug holds its page's route words
 # What a command may show (Anonymizer.command): a keep-list, since every block-list of shapes missed the next shape

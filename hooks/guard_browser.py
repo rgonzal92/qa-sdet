@@ -100,7 +100,7 @@ def pw_help(rest):
     return False
 
 
-def _pw_positions(rest):
+def pw_positions(rest):
     """The indexes in rest of playwright-cli's positional words (the verb first), as it parses them."""
     out, skip, flag, end, short = [], False, False, False, False
     for k, a in enumerate(rest):
@@ -122,13 +122,13 @@ def _pw_positions(rest):
 
 def pw_args(rest):
     """playwright-cli's positional words (the verb first), as it parses them."""
-    return [rest[k] for k in _pw_positions(rest)]
+    return [rest[k] for k in pw_positions(rest)]
 
 
 def pw_lead(rest):
     """The indexes of the words up to playwright-cli's verb and the verb itself (all of them when it has none): the
     shell must hand these over as written, a word it builds moves the verb (`--session$x qa cookie-list`)."""
-    at = _pw_positions(rest)
+    at = pw_positions(rest)
     return range(at[0] + 1 if at else len(rest))
 
 
