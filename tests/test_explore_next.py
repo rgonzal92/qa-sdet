@@ -400,6 +400,39 @@ class Frontier(Rendering):
         out = self.nxt(ran, title="/m/zones, /form")
         self.assertEqual((out["incomplete_routes"], self.routes(out)), (["/form"], ["/form"]))
 
+    def dispatched(self, title, *orders):
+        """An explore run whose explorers were dispatched for real: [(route, flags...)], each ended with `status`."""
+        self.config(
+            browser="chrome",
+            qaBaseUrl="https://qa.example.com",
+            allowedHosts=["qa.example.com"],
+            ssoHost="sso.example.com",
+            mapRoute="/map",
+        )
+        plan = {"kind": "explore", "title": title, "tickets": [], "cases": [], "may_change": []}
+        run = self.rundir("2026-11-25-explore", plan=plan)
+        for route, status, *flags in orders:
+            code, out, err = cli("dispatch", str(run), "--route", route, *flags)
+            self.assertEqual((code, err), (0, ""))
+            slug = json.loads(out)["slug"]
+            self.assertEqual(cli("record", str(run), "--slug", slug, '{"summary": "x"}')[0], 0)
+            f = run / f".data/run-{slug}.json"
+            f.write_text(json.dumps({**json.loads(f.read_text()), "status": status}))
+        return run
+
+    def test_a_detail_page_opened_from_its_list_page_is_done_when_its_explorer_finished(self):
+        """--open-record starts on the list page: the run file's target is that list page, the brief's route the detail
+        page the explorer tested. Found by audit: explore-next kept calling the finished detail page unfinished, so every
+        --continue explored it again."""
+        detail = ("/incidents", "COMPLETED", "--open-record", "--target-route", "/incidents/:id")
+        run = self.dispatched("/incidents/:id", detail)
+        self.assertEqual(runstate.explore_next(self.proj, str(run))["incomplete_routes"], [])
+
+    def test_an_unfinished_list_page_is_not_hidden_by_the_detail_page_opened_from_it(self):
+        detail = ("/incidents", "COMPLETED", "--open-record", "--target-route", "/incidents/:id")
+        run = self.dispatched("/incidents, /incidents/:id", ("/incidents", "INCOMPLETE"), detail)
+        self.assertEqual(runstate.explore_next(self.proj, str(run))["incomplete_routes"], ["/incidents"])
+
 
 if __name__ == "__main__":
     unittest.main()

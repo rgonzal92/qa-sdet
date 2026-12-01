@@ -559,7 +559,14 @@ def explore_next(project, run_dir=None):
     spell = lambda x: (lambda k: k[0] + (f"?{k[1]}" if k[0] and k[1] else ""))(core.route_key(x))
     asked = [x for x in title.split(", ") if x.strip().startswith(("/", "http", "#"))]
     planned = [spell(x) for x in asked]
-    done = {spell(r.get("target")): r for _, r in d["runs"] if core.norm_route(r.get("target"))}
+    done = {}
+    for name, r in d["runs"]:
+        # the page an explorer tested is its brief's route: an --open-record run starts on the list page (its `target`)
+        # and tests the detail page that leads to
+        slug = name.removeprefix("run-").removesuffix(".json")
+        page = ops.brief_fields(folders[0], slug).get("route") or r.get("target")
+        if core.norm_route(page):
+            done[spell(page)] = r
     unfinished = lambda r: (
         results.first_word(r.get("status")) == "incomplete"
         or (results.first_word(r.get("status")) == "blocked" and block_scope(r) != "page")
