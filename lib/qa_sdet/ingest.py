@@ -878,9 +878,11 @@ def parked(f):
 
 
 def init_status(init_dir):
-    """{total, ingested, dropped_rows: {out: note}, retry: [{area, scan, out, reason}]} for the newest codemap-scan in
-    init_dir: a mapper chunk (a scan file with files to read) is settled when its code map, written for that scan, is
-    ingested. Maps written but not read yet are ingested first."""
+    """{total, ingested, dropped_rows: {out: note}, retry: [{area, scan, out, reason}], remap: [{repo, why,
+    scan_again}]} for the newest codemap-scan in init_dir: a mapper chunk (a scan file with files to read) is settled
+    when its code map, written for that scan, is ingested. Maps written but not read yet are ingested first. `remap`:
+    the repos whose routes moved once their map landed (codemap.check_routes); `scan_again`: the same codemap-scan
+    lists the files to map again."""
     d = Path(init_dir)
     if d.is_dir():
         ingest_pending(d)
@@ -934,6 +936,13 @@ def init_status(init_dir):
                 out["dropped_rows"][str(cm)] = note
         else:
             retry("not ingested (the memory DB was busy): run init-status again")
+    out["remap"] = []
+    if core.db_path().exists():
+        con = core.connect()
+        try:
+            out["remap"] = codemap.remap_notes(con)
+        finally:
+            con.close()
     return out
 
 

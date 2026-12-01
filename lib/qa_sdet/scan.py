@@ -134,7 +134,6 @@ SERVER_PATH_RE = re.compile(
     r"(?i)(^|/)(server|backend|controllers?|middlewares?)/|(^|/)(pages/api/|app/(.*/)?route\.(ts|js)$|"
     r"[^/]*\+server\.(ts|js)$)"
 )
-ROUTER_ENTRY_RE = re.compile(r"\bpath\s*:\s*['\"`]|<Route\b")  # two or more in a file: it is a router
 SCAN_MAX_BYTES = 400_000  # bigger files are generated or data, not hand-written source
 
 
@@ -262,7 +261,7 @@ def _shell_routes(cfg, lines, rel):
 def _apply_shell_menu(con, repos):
     """The app shell's menu maps shell page paths to module page paths. Code writes its route rows, in memory and
     straight into the DB, not a mapper: a mapper can fail to write them, and a full re-map deletes its rows. Never raises."""
-    for repo, _head, candidates, _routers in repos:
+    for repo, _head, candidates in repos:
         for rel, (area, _size, h) in candidates.items():
             if area != "shell":
                 continue
@@ -389,7 +388,7 @@ def _clear_old_scans(out_dir):
 
 def _scan_repo(raw, summary, repos):
     """One source folder: its files classified by area and hashed, added to `repos` as (repo, HEAD commit, {file: (area,
-    size, hash)}, router files); a folder that can't be scanned is noted in the summary instead."""
+    size, hash)}); a folder that can't be scanned is noted in the summary instead."""
     repo = os.path.realpath(os.path.expanduser(str(raw)))
     if not os.path.isdir(repo):
         summary["skipped"].append(f"{raw}: not a folder")
@@ -428,8 +427,7 @@ def _scan_repo(raw, summary, repos):
         if area:
             scanned[rel] = [area, size, text, hashlib.sha1(raw_bytes, usedforsecurity=False).hexdigest()]
     # hashed by bytes: an edit to a non-UTF-8 character is still an edit
-    routers = {rel for rel, c in scanned.items() if c[0] == "frontend" and len(ROUTER_ENTRY_RE.findall(c[2])) > 1}
-    repos.append((repo, head, {rel: (c[0], c[1], c[3]) for rel, c in scanned.items()}, routers))
+    repos.append((repo, head, {rel: (c[0], c[1], c[3]) for rel, c in scanned.items()}))
 
 
 def _git_place(repo):
@@ -447,7 +445,7 @@ def _reuse_twin(con, repos, summary):
     whose content differs (found live: a worktree 12 files away scanned as 915 new files, about 1.1M tokens).
     Notes {folder: the folder it reused} in the summary."""
     mapped = None
-    for repo, _head, candidates, _routers in repos:
+    for repo, _head, candidates in repos:
         # mapped already: a mapper read one of its files. The shell menu's rows are written by every scan, so a
         # folder scanned once and never mapped holds only those (found live: it was taken for mapped, 915 files again)
         menus = {rel for rel, (area, _, _) in candidates.items() if area == "shell"}
@@ -475,33 +473,11 @@ def _reuse_twin(con, repos, summary):
         summary.setdefault("reused", {})[repo] = twin[1]
 
 
-def _routes_moved(con, repos):
-    """The repos whose routes may have moved since frontend was last mapped (a router changed, or a route file went):
-    rows elsewhere in that repo may sit on routes that moved."""
-    moved = set()
-    for repo, _head, candidates, routers in repos:
-        stored = codemap.file_hashes(con, "frontend", repo)
-        by_file = codemap.route_pages_by_file(con, repo)
-        for src, pages in by_file.items():
-            cur = candidates.get(src)
-            if cur is None or cur[0] not in ("frontend", "shell") or (len(pages) > 1 and stored.get(src) != cur[2]):
-                moved.add(repo)
-        # a new router file, or a one-route file that now holds several: its new pages render components whose
-        # files didn't change, so only a full pass puts their locators there
-        if stored and any(
-            rel not in stored or (len(by_file.get(rel, ())) <= 1 and stored[rel] != candidates[rel][2])
-            for rel in routers
-        ):
-            moved.add(repo)
-    return moved
-
-
-def _area_entries(con, repos, full, routes_moved, summary):
+def _area_entries(con, repos, full, summary):
     """{area: one entry per repo}: the files a mapper must read and those whose rows must go. An area with nothing to
-    read is settled here. routes_moved: the repos whose routes moved (_routes_moved): their frontend is read in full,
-    and every repo's tests (a spec may open a page of any repo)."""
+    read is settled here (a frontend settled so checks its routes: codemap.check_routes)."""
     areas = {a: [] for a in codemap.CODEMAP_AREAS}
-    for repo, head, candidates, _ in repos:
+    for repo, head, candidates in repos:
         for a in codemap.CODEMAP_AREAS:
             mine = {rel: (size, h) for rel, (area, size, h) in candidates.items() if area == a}
             keep = set(mine) | (
@@ -511,8 +487,7 @@ def _area_entries(con, repos, full, routes_moved, summary):
             had = {
                 r[0] for r in con.execute("SELECT DISTINCT src FROM codemap WHERE repo=? AND area=?", (repo, a))
             } | set(stored)
-            remap = repo in routes_moved if a == "frontend" else bool(routes_moved) and a == "tests"
-            if full or not had or remap:
+            if full or not had:
                 # with a shell menu, replaced file by file (files + deleted cover the rest): its code-written rows stay
                 entry: dict[str, Any] = {
                     "path": repo,
@@ -553,6 +528,8 @@ def _area_entries(con, repos, full, routes_moved, summary):
                         repo,
                         {} if entry["full"] else {k: v for k, v in stored.items() if k not in entry["deleted"]},
                     )
+                    if a == "frontend":
+                        codemap.check_routes(con, repo)
                 entry["settled"] = True
             areas[a].append(entry)
     return areas
@@ -602,10 +579,9 @@ def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_
     project's home init/ unless --out names one).
     Incremental by content: per area and repo, a file is listed when its content differs from what was last mapped
     (new, edited, uncommitted), which also lists files whose map never landed. Files with
-    rows that are gone or no longer this area's are listed as deleted. When a router (a file defining several routes)
-    changed or a route file is gone, that repo's frontend and every repo's tests are mapped in full (rows elsewhere
-    sit on routes that may have moved). A page renamed inside its own one-route file isn't noticed: its old rows stay until `--full`. Areas with
-    nothing to read are settled here. Rows on mock and dev routes (codemap.dev_route) go; `dev_routes_dropped` lists
+    rows that are gone or no longer this area's are listed as deleted. Whether routes moved is read from the route rows
+    once a frontend map lands (codemap.check_routes): its file hashes go, so this scan lists those files again, and
+    `remap` names why (notes of the scan before are cleared). Areas with nothing to read are settled here. Rows on mock and dev routes (codemap.dev_route) go; `dev_routes_dropped` lists
     those routes. Returns a summary dict for the skill (`init_dir`: the folder, where the maps go too; made only when a
     mapper has files to read, and removed when the old files it held were all and nothing is left to read)."""
     stamp = stamp or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
@@ -619,13 +595,15 @@ def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_
     with con:
         full = full or codemap.dev_routes_loosened(con, core.config())  # rows dropped before come back by a full pass
     _reuse_twin(con, repos, summary)
-    routes_moved = _routes_moved(con, repos)
-    areas = _area_entries(con, repos, full, routes_moved, summary)
+    with con:  # a note of the last map's: this scan lists what it asked for
+        con.executemany("DELETE FROM meta WHERE key=?", [(f"codemap_remap:{r[0]}",) for r in repos])
+    areas = _area_entries(con, repos, full, summary)
     _apply_shell_menu(con, repos)
     with con:
         summary["dev_routes_dropped"] = codemap.drop_dev_routes(con, core.config())
         codemap.drop_code_only_pages(con)
     _write_scans(areas, chunk_files, chunk_tokens, stamp, out_dir, summary)
+    summary["remap"] = codemap.remap_notes(con, {r[0] for r in repos})  # routes moved as an area settled: scan again
     if cleared and not summary["total_files"]:  # nothing for a mapper: the folder the old files left empty goes
         try:
             out_dir.rmdir()

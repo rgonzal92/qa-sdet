@@ -130,7 +130,7 @@ class ShellMenu(CodeMapCase):
         self.assertEqual(s["areas"]["frontend"]["files"], 1)
         self.assertEqual(self.routes(), [])
 
-    def test_renamed_menu_path_remaps_the_tests_in_full(self):  # a changed multi-route file moves routes
+    def test_renamed_menu_path_remaps_the_tests(self):  # a menu path gone: rows may sit on it
         ui = git_repo(
             self.dir / "ui",
             {
@@ -160,9 +160,11 @@ class ShellMenu(CodeMapCase):
         nav["nav"][0]["key"] = "start"
         (ui / "public/config.json").write_text(json.dumps(nav))
         git(ui, "commit", "-qam", "rename")
-        self.scan(ui, stamp="s2")  # the menu holds several routes and changed: the tests are mapped in full
+        s = self.scan(ui, stamp="s2")  # /home went as the scan applied the menu: the same scan again maps the tests
+        self.assertEqual([(x["why"][:12], x["scan_again"]) for x in s["remap"]], [("route /home ", True)])
+        self.scan(ui, stamp="s3")
         t = json.loads((self.out / "scan-tests.json").read_text())["repos"][0]
-        self.assertEqual((t["full"], t["files"]), (True, ["e2e/home.spec.ts"]))
+        self.assertEqual(t["files"], ["e2e/home.spec.ts"])
         self.write_map(
             "tests",
             [
@@ -241,14 +243,15 @@ class ShellMenu(CodeMapCase):
         self.ingest_all()
         (ui / "public/config.json").write_text('{"nav": [{"key": "a", "module": {"url": "/x"} BROKEN')
         git(ui, "commit", "-qam", "broken")
-        self.scan(ui, stamp="s2")  # the menu changed: one full pass, as for any changed multi-route menu
+        self.assertTrue(self.scan(ui, stamp="s2")["remap"][0]["scan_again"])  # the menu's routes went: one pass
         self.assertEqual(self.routes(), [("/m/daily", "D")])  # the menu's two routes are gone, the router's stays
+        self.scan(ui, stamp="s3")
         self.write_map(
             "frontend",
             [{"page": "/m/daily", "kind": "route", "label": "Daily", "value": "D", "file": "src/routes.js:1"}],
         )
         self.ingest_all()
-        s = self.scan(ui, stamp="s3")  # and not on every scan after it
+        s = self.scan(ui, stamp="s4")  # and not on every scan after it
         self.assertTrue(s["incremental"])
         self.assertEqual(s["areas"]["frontend"]["files"], 0)
 

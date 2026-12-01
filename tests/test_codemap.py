@@ -206,14 +206,17 @@ class Apply(CodeMapCase):
         self.ingest_all()
         (ui / "src/routes.js").write_text("export const routes = [{ path: '/home' }, { path: '/new' }]")
         git(ui, "commit", "-qam", "move")
-        self.scan(ui, stamp="s2")
+        routes = [
+            {"page": "/home", "kind": "route", "label": "Home", "value": "H", "file": "src/routes.js:1"},
+            {"page": "/new", "kind": "route", "label": "New", "value": "N", "file": "src/routes.js:1"},
+        ]
+        self.scan(ui, stamp="s2")  # the router alone
+        self.write_map("frontend", routes)
+        self.ingest_all()
+        self.scan(ui, stamp="s3")  # /old went: the frontend is listed again
         self.write_map(
             "frontend",
-            [
-                {"page": "/home", "kind": "route", "label": "Home", "value": "H", "file": "src/routes.js:1"},
-                {"page": "/new", "kind": "route", "label": "New", "value": "N", "file": "src/routes.js:1"},
-                {"page": "/new", "kind": "locator", "label": "O", "value": "#o", "file": "src/Old.jsx:1"},
-            ],
+            routes + [{"page": "/new", "kind": "locator", "label": "O", "value": "#o", "file": "src/Old.jsx:1"}],
         )
         self.ingest_all()
         self.assertIsNone(codemap.find_page(self.con, "/old"))

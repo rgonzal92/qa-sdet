@@ -14,16 +14,6 @@ CODEMAP_KINDS = ("route", "locator", "rule", "api")
 CODEMAP_PAGE_CAP = 200  # rows per page and source folder, route rows not counted; page '*' (the backend) is exempt
 
 
-def route_pages_by_file(con, repo):
-    """{src: {pages}} for the files that define routes (frontend route rows)."""
-    out = {}
-    for src, page in con.execute(
-        "SELECT src, page FROM codemap WHERE repo=? AND kind='route' AND area='frontend' AND page!='*'", (repo,)
-    ):
-        out.setdefault(src, set()).add(page)
-    return out
-
-
 def file_hashes(con, area, repo):
     """{file: sha1 of its content when last mapped} for one area of one repo."""
     try:
@@ -56,6 +46,109 @@ def set_waiting(con, area, repo, files):
         core.set_meta(con, f"codemap_waiting:{area}:{repo}", json.dumps(dict(sorted(files.items()))))
     else:
         con.execute("DELETE FROM meta WHERE key=?", (f"codemap_waiting:{area}:{repo}",))
+
+
+def _route_names(con, repo):
+    """{route: [the names its route rows give]} of a repo's frontend, the shell menu's (`module <id> at <url>`) too."""
+    out: dict = {}
+    for page, value in con.execute(
+        "SELECT page, coalesce(value, '') FROM codemap WHERE repo=? AND area='frontend' AND kind='route' AND page!='*'",
+        (repo,),
+    ):
+        out.setdefault(page, set()).add(value)
+    return {p: sorted(v) for p, v in sorted(out.items())}
+
+
+def _name_key(text):
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+ROUTE_FILE_STEMS = {"index", "page", "+page", "route", "layout", "default"}  # a file named for its folder's route
+
+
+def _file_key(rel):
+    """'speedzoneform' from 'src/zones/SpeedZoneForm.tsx' or 'src/speed-zone-form/index.tsx'."""
+    parts = rel.split("/")
+    stem = parts[-1].split(".", 1)[0]
+    return _name_key(parts[-2] if stem.lower() in ROUTE_FILE_STEMS and len(parts) > 1 else stem)
+
+
+def _route_keys(route, names):
+    """The file names a new route's page may be in: its last static segment ('zones' from '/admin/zones/:id') and the
+    component its route rows name ('SpeedZoneForm', './pages/Zones.jsx')."""
+    segs = [x for x in re.split(r"[/#!]+", route) if x and not x.startswith(":") and not re.search(r"[*\[\]{}]", x)]
+    keys = {_name_key(segs[-1].split(".", 1)[0])} if segs else set()
+    for name in names:
+        words = re.findall(r"[A-Za-z_$][\w$-]*", re.sub(r"\.\w+$", "", name.strip()))
+        if words:
+            keys.add(_name_key(words[-1]))
+    return keys - {""}
+
+
+def check_routes(con, repo):
+    """Once a repo's frontend map has landed whole (its waiting list empty): its route pages against the ones it had
+    the last time (meta codemap_routes:<repo>; none yet, as in a DB from an older plugin: saved, nothing flagged). A
+    route gone (removed, or renamed; a shell menu path too): the repo's frontend and every repo's tests lose their file
+    hashes, so the next scan lists them all (their rows may sit on the route that went). A new route (not a shell menu
+    path: its module page is the page): the repo's frontend files named like it (_route_keys) lose theirs, unless their
+    rows are on it already. Either way codemap_remap:<repo> says why
+    ({why, scan_again}) for init-status; a new route no file name matched is named there, for `--full`."""
+    now, key = _route_names(con, repo), f"codemap_routes:{repo}"
+    try:
+        was = json.loads(core.meta(con, key) or "null")
+    except ValueError:
+        was = None
+    core.set_meta(con, key, json.dumps(now))
+    if not isinstance(was, dict):
+        return
+    gone = sorted(set(was) - set(now))
+    new = sorted(r for r in set(now) - set(was) if not all(MODULE_RE.fullmatch(v) for v in now[r]))
+    if gone:
+        set_file_hashes(con, "frontend", repo, {})
+        for (k,) in con.execute("SELECT key FROM meta WHERE key LIKE 'codemap_hashes:tests:%'").fetchall():
+            core.set_meta(con, k, "{}")
+        note = {
+            "why": f"route {', '.join(gone[:5])} gone or renamed: this frontend and every tests area are listed again",
+            "scan_again": True,
+        }
+    elif new:
+        stored = file_hashes(con, "frontend", repo)
+        relist, unmatched = set(), []
+        for route in new:
+            named = {rel for rel in stored if _file_key(rel) in _route_keys(route, now[route])}
+            on_it = {
+                src
+                for (src,) in con.execute(
+                    "SELECT DISTINCT src FROM codemap WHERE repo=? AND area='frontend' AND page=?", (repo, route)
+                )
+            }
+            relist |= named - on_it
+            if not named:
+                unmatched.append(route)
+        parts = [f"new route: {', '.join(sorted(relist)[:5])} listed again"] if relist else []
+        if unmatched:
+            parts.append(f"new route {', '.join(unmatched[:5])}: no file is named like it (`--full` maps its page)")
+        if not parts:
+            return
+        set_file_hashes(con, "frontend", repo, {k: v for k, v in stored.items() if k not in relist})
+        note = {"why": "; ".join(parts), "scan_again": bool(relist)}
+    else:
+        return
+    core.set_meta(con, f"codemap_remap:{repo}", json.dumps(note))
+
+
+def remap_notes(con, repos=None):
+    """[{repo, why, scan_again}] of check_routes' notes (only `repos`' when given)."""
+    out = []
+    for k, v in con.execute("SELECT key, value FROM meta WHERE key LIKE 'codemap_remap:%' ORDER BY key"):
+        repo = k[len("codemap_remap:") :]
+        try:
+            note = json.loads(v)
+        except ValueError:
+            continue
+        if isinstance(note, dict) and (repos is None or repo in repos):
+            out.append({"repo": repo, "why": str(note.get("why") or ""), "scan_again": bool(note.get("scan_again"))})
+    return out
 
 
 def drop_code_only_pages(con):
@@ -284,6 +377,8 @@ def apply_codemap(con, cm, scan, ts=None):
             set_waiting(con, area, path, waiting)
             if core.COMMIT_RE.fullmatch(str(r.get("commit") or "")) and not waiting:
                 core.set_meta(con, f"codemap_commit:{area}:{path}", r["commit"])
+            if area == "frontend" and not waiting:  # the whole map landed: did its routes move?
+                check_routes(con, path)
         drop_code_only_pages(con)
     return dropped
 
@@ -651,6 +746,7 @@ def codemap_forget(con, repo):
                     "DELETE FROM meta WHERE key IN (?,?,?)",
                     (f"codemap_commit:{a}:{key}", f"codemap_hashes:{a}:{key}", f"codemap_waiting:{a}:{key}"),
                 )
+            con.execute("DELETE FROM meta WHERE key IN (?,?)", (f"codemap_routes:{key}", f"codemap_remap:{key}"))
         drop_code_only_pages(con)
     return n
 

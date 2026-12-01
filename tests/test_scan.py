@@ -9,7 +9,7 @@ from unittest import mock
 
 from support import FIX, CodeMapCase, git, git_repo
 
-from qa_sdet import cli, codemap, core
+from qa_sdet import cli, codemap, core, ingest
 from qa_sdet import scan as scan_mod
 
 
@@ -680,7 +680,45 @@ class InitDir(CodeMapCase):
 
 
 class Remap(CodeMapCase):
-    """A changed router re-maps the frontend in full; chunks that never land are listed again."""
+    """Route rows decide a re-map, once a repo's frontend map has landed: a route gone or renamed re-maps that repo's
+    frontend and every repo's tests (the next scan lists them); a new route re-lists the frontend files named like it.
+    Chunks that never land are listed again."""
+
+    def remap(self):
+        """init-status's `remap` entries, as {repo folder name: (why, scan_again)}."""
+        return {Path(x["repo"]).name: (x["why"], x["scan_again"]) for x in ingest.init_status(self.out)["remap"]}
+
+    def test_a_file_with_two_path_keys_that_defines_no_route_does_not_remap(self):
+        """Found live: a breadcrumbs config with two `path:` keys was taken for a router, so each edit of it re-mapped
+        the whole frontend."""
+        repo = git_repo(
+            self.dir / "ui",
+            {
+                "src/routes.js": "export const routes = [{ path: '/zones' }, { path: '/map' }]",
+                "src/Breadcrumbs.jsx": "const trail = [{ path: '/', label: 'Home' }, { path: '/zones', label: 'Zones' }]",
+                "src/Zones.jsx": "<input data-testid='speed'/>",
+            },
+        )
+        self.scan(repo)
+        self.write_map(
+            "frontend",
+            [
+                {"page": p, "kind": "route", "label": p, "value": "Zones", "file": "src/routes.js:1"}
+                for p in ("/zones", "/map")
+            ],
+        )
+        self.ingest_all()
+        (repo / "src/Breadcrumbs.jsx").write_text(
+            "const trail = [{ path: '/', label: 'Start' }, { path: '/zones', label: 'Speed zones' }]"
+        )
+        git(repo, "commit", "-qam", "rename a crumb")
+        self.scan(repo, stamp="s2")
+        r = json.loads((self.out / "scan-frontend.json").read_text())["repos"][0]
+        self.assertEqual((r["full"], r["files"]), (False, ["src/Breadcrumbs.jsx"]))
+        self.write_map("frontend", [])
+        self.ingest_all()
+        self.assertEqual(self.remap(), {})
+        self.assertEqual(self.scan(repo, stamp="s3")["areas"]["frontend"]["files"], 0)
 
     def test_a_page_file_edit_does_not_remap_everything(self):
         repo = git_repo(
@@ -706,7 +744,7 @@ class Remap(CodeMapCase):
         self.assertFalse(r["full"])
         self.assertEqual(r["files"], ["src/pages/zones.jsx"])
 
-    def test_a_dirty_router_does_not_remap_everything_every_time(self):
+    def test_a_new_route_no_file_name_matches_is_named_and_remaps_nothing(self):
         files = {f"src/C{i}.jsx": f"<b data-testid='c{i}'/>" for i in range(3)}
         files["src/routes.js"] = "export const routes = [{ path: '/zones' }, { path: '/map' }]"
         repo = git_repo(self.dir / "ui", files)
@@ -722,7 +760,7 @@ class Remap(CodeMapCase):
         (repo / "src/routes.js").write_text(
             "export const routes = [{ path: '/zones' }, { path: '/map' }, { path: '/debug' }]"
         )
-        self.assertEqual(self.scan(repo, stamp="s2")["areas"]["frontend"]["files"], 4)  # the router changed: full
+        self.assertEqual(self.scan(repo, stamp="s2")["areas"]["frontend"]["files"], 1)  # the router alone
         self.write_map(
             "frontend",
             [
@@ -731,15 +769,21 @@ class Remap(CodeMapCase):
             ],
         )
         self.ingest_all()
-        self.assertEqual(self.scan(repo, stamp="s3")["areas"]["frontend"]["files"], 0)  # still dirty, but mapped as is
+        why, again = self.remap()["ui"]
+        self.assertIn("/debug", why)
+        self.assertFalse(again)
+        self.assertEqual(self.scan(repo, stamp="s3")["areas"]["frontend"]["files"], 0)  # still dirty, mapped as is
+        self.assertEqual(self.remap(), {})  # a new scan clears the note
 
-    def test_new_router_file_remaps_frontend_in_full(self):
+    def test_a_new_route_relists_the_files_named_like_it(self):
         repo = self.dir / "ui"
-        (repo / "src").mkdir(parents=True)
+        (repo / "src/zones").mkdir(parents=True)
         (repo / "src/routes.js").write_text(
             "export default [{ path: '/a', component: A }, { path: '/b', component: A }];\n"
         )
         (repo / "src/A.jsx").write_text('export const A = () => <input data-testid="x"/>;\n')
+        (repo / "src/zones/index.jsx").write_text('export const Z = () => <input data-testid="z"/>;\n')
+        (repo / "src/Other.jsx").write_text('export const O = () => <input data-testid="o"/>;\n')
         self.scan(repo)
         self.write_map(
             "frontend",
@@ -750,16 +794,30 @@ class Remap(CodeMapCase):
             ],
         )
         self.ingest_all()
-        # a second router file sends new pages to the unchanged component: A.jsx must be read again to land on them
+        # a second router file sends new pages to unchanged components: the files named like them are read again
         (repo / "src/admin.routes.js").write_text(
-            "export default [{ path: '/c', component: A }, { path: '/d', component: A }];\n"
+            "export default [{ path: '/c', component: A }, { path: '/admin/zones', component: Zones }];\n"
         )
         self.scan(repo, stamp="s2")
         entry = json.loads((self.out / "scan-frontend.json").read_text())["repos"][0]
-        self.assertTrue(entry["full"])
-        self.assertIn("src/A.jsx", entry["files"])
-        self.scan(repo, stamp="s3")  # nothing landed: the same full listing again, not an incremental one that forgot
-        self.assertIn("src/A.jsx", json.loads((self.out / "scan-frontend.json").read_text())["repos"][0]["files"])
+        self.assertEqual((entry["full"], entry["files"]), (False, ["src/admin.routes.js"]))
+        self.write_map(
+            "frontend",
+            [
+                {"page": "/c", "kind": "route", "label": "C", "value": "A", "file": "src/admin.routes.js:1"},
+                {
+                    "page": "/admin/zones",
+                    "kind": "route",
+                    "label": "Z",
+                    "value": "Zones",
+                    "file": "src/admin.routes.js:1",
+                },
+            ],
+        )
+        self.ingest_all()
+        self.assertTrue(self.remap()["ui"][1])
+        entry = json.loads((self.scan(repo, stamp="s3") and (self.out / "scan-frontend.json")).read_text())["repos"][0]
+        self.assertEqual(entry["files"], ["src/A.jsx", "src/zones/index.jsx"])  # by the component and the last segment
 
     def test_a_moved_route_remaps_only_its_own_repos_frontend(self):
         """Two UI repos: a router change in one re-maps that repo's frontend in full, not the other's. The tests area
@@ -800,12 +858,24 @@ class Remap(CodeMapCase):
         self.ingest_all()
         (repos["one"] / "src/routes.js").write_text("export const routes = [{ path: '/one-a' }, { path: '/one-c' }]")
         git(repos["one"], "commit", "-qam", "rename a route")
-        self.scan(*repos.values(), stamp="s2")
+        s = self.scan(*repos.values(), stamp="s2")
+        self.assertEqual((s["areas"]["frontend"]["files"], s["areas"]["tests"]["files"]), (1, 0))  # the router alone
+        one = str(repos["one"].resolve())
+        self.write_map(
+            "frontend",
+            [
+                {"repo": one, "page": p, "kind": "route", "label": "x", "value": "A", "file": "src/routes.js:1"}
+                for p in ("/one-a", "/one-c")
+            ],
+        )
+        self.ingest_all()
+        self.assertEqual(list(self.remap()), ["one"])
+        self.assertIn("/one-b", self.remap()["one"][0])
+        self.scan(*repos.values(), stamp="s3")
         scan = {
             a: {Path(r["path"]).name: r for r in json.loads((self.out / f"scan-{a}.json").read_text())["repos"]}
             for a in ("frontend", "tests")
         }
-        self.assertTrue(scan["frontend"]["one"]["full"])
         self.assertEqual(scan["frontend"]["one"]["files"], ["src/A.jsx", "src/routes.js"])
         self.assertEqual(scan["frontend"]["two"]["files"], [])  # its routes stand: nothing of it to read again
         self.assertEqual({k: r["files"] for k, r in scan["tests"].items()}, {k: ["e2e/a.spec.ts"] for k in repos})
@@ -844,7 +914,22 @@ class Remap(CodeMapCase):
         git(repo, "commit", "-qam", "rename route")
         self.scan(repo, stamp="s2")
         r = json.loads((self.out / "scan-frontend.json").read_text())["repos"][0]
-        self.assertTrue(r["full"])  # a router changed: components are re-placed in the same run
+        self.assertEqual(r["files"], ["src/routes.js"])
+        routes = [
+            {
+                "page": "/speed-zones",
+                "kind": "route",
+                "label": "Speed zones",
+                "value": "Zones",
+                "file": "src/routes.js:1",
+            },
+            {"page": "/map", "kind": "route", "label": "Map", "value": "Map", "file": "src/routes.js:1"},
+        ]
+        self.write_map("frontend", routes)
+        self.ingest_all()
+        self.assertTrue(self.remap()["ui"][1])  # /zones is gone: the components are placed again by the next scan
+        r = json.loads((self.scan(repo, stamp="s3") and (self.out / "scan-frontend.json")).read_text())["repos"][0]
+        self.assertEqual(r["files"], ["src/Zones.jsx", "src/routes.js"])
         self.write_map(
             "frontend",
             [
@@ -869,7 +954,7 @@ class Remap(CodeMapCase):
         self.assertIsNone(codemap.find_page(self.con, "/zones"))
         self.assertEqual(codemap.find_page(self.con, "speed zones")["route"], "/speed-zones")
 
-    def test_a_page_renamed_inside_its_own_one_route_file_keeps_stale_rows_until_full(self):  # accepted loss
+    def test_a_page_renamed_inside_its_own_one_route_file_remaps_the_tests(self):  # was an accepted loss
         ui = git_repo(
             self.dir / "ui",
             {
@@ -898,14 +983,29 @@ class Remap(CodeMapCase):
         (ui / "src/routes.js").write_text("export const routes = [{ path: '/areas' }]")
         git(ui, "commit", "-qam", "rename")
         s = self.scan(ui, stamp="s2")
-        self.assertEqual((s["areas"]["frontend"]["files"], s["areas"]["tests"]["files"]), (1, 0))  # no full re-map
+        self.assertEqual((s["areas"]["frontend"]["files"], s["areas"]["tests"]["files"]), (1, 0))
         self.write_map(
             "frontend", [{"page": "/areas", "kind": "route", "label": "Areas", "value": "A", "file": "src/routes.js:1"}]
         )
         self.ingest_all()
-        self.assertIn("Row", codemap.code(self.con, "/zones"))  # stale until `qa-init --full`
-        s = self.scan(ui, full=True, stamp="s3")
+        self.assertIn("/zones", self.remap()["ui"][0])
+        s = self.scan(ui, stamp="s3")  # the same scan again, as qa-init runs it
         self.assertEqual(s["areas"]["tests"]["files"], 1)
+        self.write_map(
+            "tests",
+            [
+                {
+                    "page": "/areas",
+                    "kind": "locator",
+                    "label": "Row",
+                    "value": "getByRole('row')",
+                    "file": "e2e/zones.spec.ts:2",
+                }
+            ],
+        )
+        self.ingest_all()
+        self.assertNotIn("Row", codemap.code(self.con, "/zones"))
+        self.assertIn("Row", codemap.code(self.con, "/areas"))
 
     def test_large_areas_are_chunked_and_chunks_ingest_in_any_order(self):
         repo = git_repo(self.dir / "ui", {f"src/C{i}.jsx": f"<b data-testid='c{i}'/>" for i in range(5)})
@@ -1042,6 +1142,24 @@ class Remap(CodeMapCase):
         self.assertIsNone(core.meta(self.con, f"codemap_waiting:frontend:{key}"))
         self.assertEqual(self.scan(repo, stamp="s2")["areas"]["frontend"]["files"], 2)  # unknown hashes: read again
 
+    def test_a_db_from_an_older_plugin_has_no_route_snapshot_and_raises_no_flag(self):
+        repo = git_repo(self.dir / "ui", {"src/routes.js": "export const r = [{ path: '/a' }]", "src/A.jsx": "<b/>"})
+        self.scan(repo)
+        self.write_map(
+            "frontend", [{"page": "/a", "kind": "route", "label": "A", "value": "A", "file": "src/routes.js:1"}]
+        )
+        self.ingest_all()
+        with self.con:  # as an older plugin left it: rows and hashes, no snapshot
+            self.con.execute("DELETE FROM meta WHERE key LIKE 'codemap_routes:%'")
+        (repo / "src/routes.js").write_text("export const r = [{ path: '/b' }]")
+        self.scan(repo, stamp="s2")
+        self.write_map(
+            "frontend", [{"page": "/b", "kind": "route", "label": "B", "value": "B", "file": "src/routes.js:1"}]
+        )
+        self.ingest_all()
+        self.assertEqual(ingest.init_status(self.out)["remap"], [])  # no snapshot to compare: saved now, no flag
+        self.assertIsNotNone(core.meta(self.con, f"codemap_routes:{repo.resolve()}"))
+
     def test_route_moving_between_chunks_keeps_component_rows(self):
         files = {f"src/C{i}.jsx": f"<b data-testid='c{i}'/>" for i in range(2)}
         files["src/routes.js"] = "export const routes = [{ path: '/zones' }, { path: '/map' }]"
@@ -1058,7 +1176,9 @@ class Remap(CodeMapCase):
         self.map_chunks(s, lambda f: route_rows(f) + comp(f))
         self.ingest_all()
         git(repo, "mv", "src/routes.js", "src/router.js")  # the routes move to a file that lands in another chunk
-        git(repo, "commit", "-qm", "rename router")
+        for i in range(2):
+            (repo / f"src/C{i}.jsx").write_text(f"<b data-testid='c{i}x'/>")
+        git(repo, "commit", "-qam", "rename router")
         s = scan_mod.codemap_scan(self.con, [str(repo)], self.out, False, "s2", chunk_files=2, chunk_tokens=10**9)
         mappers = self.map_chunks(s, lambda f: route_rows(f) + comp(f))
         self.assertGreater(len(mappers), 1)
@@ -1068,6 +1188,7 @@ class Remap(CodeMapCase):
             sorted(r[0] for r in self.con.execute("SELECT label FROM codemap WHERE kind='locator'")),
             ["src/C0.jsx", "src/C1.jsx"],
         )
+        self.assertEqual(self.remap(), {})  # the same routes, from another file: nothing to re-map
 
     def test_a_chunk_that_never_lands_is_listed_again(self):
         repo = git_repo(self.dir / "ui", {f"src/C{i}.jsx": f"<b data-testid='c{i}'/>" for i in range(4)})
@@ -1119,15 +1240,18 @@ class Remap(CodeMapCase):
             ),
         )
         self.ingest_all()
-        (repo / "src/routes.js").write_text("export const routes = [{ path: '/zones', c: B }, { path: '/map', c: A }]")
-        git(repo, "commit", "-qam", "swap")  # a router change: frontend is mapped in full, in two chunks
-        s2 = scan_mod.codemap_scan(self.con, [str(repo)], self.out, False, "s2", chunk_files=2, chunk_tokens=10**9)
-        mappers = self.map_chunks(
-            s2,
-            lambda f: (
-                route_rows(f) or [{"page": "/map", "kind": "locator", "label": f, "value": "#" + f, "file": f + ":1"}]
-            ),
+        (repo / "src/routes.js").write_text("export const routes = [{ path: '/zones', c: A }, { path: '/maps', c: B }]")
+        git(repo, "commit", "-qam", "rename")  # a route renamed: frontend is mapped again in full, in two chunks
+        s2 = scan_mod.codemap_scan(self.con, [str(repo)], self.out, False, "s2", chunk_files=10, chunk_tokens=10**9)
+        renamed = lambda f: (
+            [{"page": p, "kind": "route", "label": p, "value": "X", "file": f + ":1"} for p in ("/zones", "/maps")]
+            if f.endswith("routes.js")
+            else [{"page": "/maps", "kind": "locator", "label": f, "value": "#" + f, "file": f + ":1"}]
         )
+        self.map_chunks(s2, renamed)
+        self.ingest_all()
+        s2 = scan_mod.codemap_scan(self.con, [str(repo)], self.out, False, "s2b", chunk_files=2, chunk_tokens=10**9)
+        mappers = self.map_chunks(s2, renamed)
         self.assertEqual(len(mappers), 2)
         Path(mappers[0]["out"]).unlink()  # the components' chunk never landed; the router's did
         self.ingest_all()
@@ -1149,7 +1273,7 @@ class Remap(CodeMapCase):
         )
         self.scan(ui)
         self.assertIsNone(core.meta(self.con, f"codemap_commit:frontend:{ui.resolve()}"))
-        # 2. 0-route file edited into a multi-route router triggers full frontend remap
+        # 2. 0-route file edited into a multi-route router: its new routes re-list the files named like them
         ui2 = git_repo(
             self.dir / "zero-route",
             {
@@ -1162,9 +1286,16 @@ class Remap(CodeMapCase):
         self.ingest_all()
         (ui2 / "src/routes.js").write_text("export const r = [{ path: '/a' }, { path: '/b' }];\n")
         self.scan(ui2, stamp="z2")
-        r = json.loads((self.out / "scan-frontend.json").read_text())["repos"][0]
-        self.assertTrue(r["full"])
-        self.assertIn("src/A.jsx", r["files"])
+        self.assertEqual(
+            json.loads((self.out / "scan-frontend.json").read_text())["repos"][0]["files"], ["src/routes.js"]
+        )
+        self.write_map(
+            "frontend",
+            [{"page": p, "kind": "route", "label": p, "value": "X", "file": "src/routes.js:1"} for p in ("/a", "/b")],
+        )
+        self.ingest_all()
+        self.scan(ui2, stamp="z3")
+        self.assertEqual(json.loads((self.out / "scan-frontend.json").read_text())["repos"][0]["files"], ["src/A.jsx"])
         # 3. _chunk never emits an empty 0-file chunk before a large file
         entries = [
             {
