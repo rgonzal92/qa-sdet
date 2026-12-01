@@ -35,8 +35,17 @@ def _frame_line(con, route, own=()):
         (route, core.FRAME_MARK),
     ):
         pages.setdefault(_frame(x["locator"]), set()).add(x["page"])
-    if not pages:
-        return []
+    if not pages:  # after a deploy no locator is fresh yet: the frame the newest framed one sat in
+        x = con.execute(
+            "SELECT locator, build FROM locators WHERE instr(locator, ?) ORDER BY last_verified DESC LIMIT 1",
+            (core.FRAME_MARK,),
+        ).fetchone()
+        if not x:
+            return []
+        return [
+            f"FRAME: no locator confirmed on this build names a frame; the newest that does (build {x['build']}) sat "
+            f"in one: try `{_frame(x['locator'])}` in front of a locator that lacks it (a FROM CODE one too)"
+        ]
     frame = max(pages, key=lambda f: len(pages[f]))  # a tie: this page's own, then the one seen last
     if frame in own:
         return [
@@ -150,14 +159,46 @@ def _card_questions(con, r, ids, tickets):
     return out
 
 
+LOCATORS_SHOWN, LOCATORS_CHARS = 20, 2000  # a LOCATORS line's cap: the rest are named by their count
+
+
+def _newest_first(rows):
+    """One locator saved under several names, or behind its frame spelled two ways (a crawl's and `generate-locator`'s),
+    is one locator (its newest); the ones that carry their frame come first: in an app shell a page sits in an iframe,
+    and a locator without it fails as given."""
+    newest = {}
+    for x in rows:
+        newest.setdefault((core.FRAME_MARK in x["locator"], core.frame_tail(x["locator"])), x)
+    return sorted(newest.values(), key=lambda x: core.FRAME_MARK not in x["locator"])  # stable: newest first
+
+
+def _forms(locator):
+    """A locator as the code map may write it: without the frame, its CSS in locator('…') or called on `page.`."""
+    return {locator, core.frame_tail(locator), core.bare_locator(locator)}
+
+
+def _locator_entries(rows):
+    """`name=locator` of the newest rows within the line's cap (locators stay whole: a cut one is useless), and the
+    note of the ones left out."""
+    locs, size = [], 0
+    for x in rows:
+        entry = f"{core.short(x['name'], 40)}={x['locator']}"
+        if len(locs) >= LOCATORS_SHOWN or size + len(entry) > LOCATORS_CHARS:
+            break
+        locs.append(entry)
+        size += len(entry)
+    more = f" (+{len(rows) - len(locs)} more verified: `find '<name>'` gives a ref)" if len(rows) > len(locs) else ""
+    return locs, more
+
+
 def _card_locators(con, current, r, b):
-    """LOCATORS, and with it the locators shown (FROM CODE leaves them out) and the frames they name. A shell route and
-    the module page it mounts are one page (codemap.page_group), as in confirmed_locators: the other one's count when
-    memory saw it on `b`."""
+    """LOCATORS, and with it the locators confirmed (FROM CODE leaves every one out, printed or not) and the frames they
+    name. A shell route and the module page it mounts are one page (codemap.page_group), as in confirmed_locators: the
+    other one's count when memory saw it on `b`. After a deploy, the ones the last build confirmed come next, to try
+    first: a run marks them stale on a new build until it confirms them again."""
     out = []
     shown, own = set(), []
     if current:
-        locs, size = [], 0
         group = [r] + [
             p
             for p in sorted(codemap.page_group(con, r) - {r})
@@ -165,36 +206,45 @@ def _card_locators(con, current, r, b):
             and x[0] in (b, core.UNKNOWN)
         ]
         # a run that couldn't read the build confirmed them for a week, as its coverage (ON_BUILD): a deploy since may drop them
-        rows = con.execute(
-            f"SELECT name,locator FROM locators WHERE page IN ({','.join('?' * len(group))}) AND stale=0 AND "
-            "(build IS NOT 'unknown' OR last_verified >= ?) ORDER BY last_verified DESC",
-            (*group, week_ago()),
-        ).fetchall()
-        # one locator saved under several names, or behind its frame spelled two ways (a crawl's and
-        # `generate-locator`'s), is one locator (its newest); the ones that carry their frame come first: in an app
-        # shell a page sits in an iframe, and a locator without it fails as given
-        newest = {}
+        rows = _newest_first(
+            con.execute(
+                f"SELECT name,locator FROM locators WHERE page IN ({','.join('?' * len(group))}) AND stale=0 AND "
+                "(build IS NOT 'unknown' OR last_verified >= ?) ORDER BY last_verified DESC",
+                (*group, week_ago()),
+            ).fetchall()
+        )
         for x in rows:
-            newest.setdefault((core.FRAME_MARK in x["locator"], core.frame_tail(x["locator"])), x)
-        rows = sorted(newest.values(), key=lambda x: core.FRAME_MARK not in x["locator"])  # stable: newest first
-        for x in rows:
-            entry = f"{core.short(x['name'], 40)}={x['locator']}"  # locators stay whole: a cut one is useless
-            if len(locs) >= 20 or size + len(entry) > 2000:
-                break
-            locs.append(entry)
-            # the code map has it without the frame, and may write its CSS in locator('…') or call it on `page.`
-            shown |= {x["locator"], core.frame_tail(x["locator"]), core.bare_locator(x["locator"])}
-            size += len(entry)
+            shown |= _forms(x["locator"])
+        locs, more = _locator_entries(rows)
         if locs:
-            more = (
-                f" (+{len(rows) - len(locs)} more verified: `find '<name>'` gives a ref)"
-                if len(rows) > len(locs)
-                else ""
-            )
             out.append("LOCATORS (fresh): " + "; ".join(locs) + more)
             # as `generate-locator` prints it: locator('iframe[name="module"]').contentFrame().getByTestId('save')
             own = list(dict.fromkeys(_frame(x["locator"]) for x in rows if core.FRAME_MARK in x["locator"]))
+    out += _prior_locators(con, r, current, shown)
     return out, shown, own
+
+
+def _prior_locators(con, r, current, shown):
+    """LOCATORS (seen on build X): the page's locators of the newest build before the one deployed now, when a deploy
+    left them unconfirmed (stale, or the page last seen on an older build), apart from the fresh ones. They join
+    `shown`."""
+    group = sorted(codemap.page_group(con, r) | {r})
+    rows = con.execute(
+        f"SELECT name,locator,build FROM locators WHERE page IN ({','.join('?' * len(group))}) "
+        + ("AND stale=1 " if current else "")
+        + "ORDER BY last_verified DESC",
+        group,
+    ).fetchall()
+    rows = [x for x in rows if not _forms(x["locator"]) & shown]
+    if not rows:
+        return []
+    build = rows[0]["build"]
+    rows = _newest_first([x for x in rows if x["build"] == build])
+    for x in rows:
+        shown |= _forms(x["locator"])
+    locs, more = _locator_entries(rows)
+    on = f"build {build}" if build and build != core.UNKNOWN else "an earlier build"
+    return [f"LOCATORS (seen on {on}; try first — a miss means re-find, not a bug): " + "; ".join(locs) + more]
 
 
 def _card_screen(con, r, b, shown, ids):

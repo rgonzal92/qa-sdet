@@ -347,6 +347,58 @@ class Card(MemBase):
         c = cards.card(self.con, "/form")
         self.assertRegex(c, r"\(\+\d+ more verified")
 
+    def test_after_a_deploy_the_last_builds_locators_are_tried_first(self):
+        """Found by the perf plan: on a new build the card dropped every locator (they wait to be confirmed again), and
+        the explorer spent a snapshot and a find per control. The last build's are listed to try first: a miss means
+        re-find, not a bug."""
+        save = {"name": "Save", "locator": "getByRole('button', { name: 'Save' })"}
+        frame = {"name": "Speed", "locator": "locator('#module').contentFrame().getByLabel('Speed')"}
+        ingest.ingest(self.con, run("1.0", locators=[save, frame]), "2026-01-01T00:00:00Z")
+        ingest.ingest(self.con, run("2.0"), "2026-01-02T00:00:00Z")  # a run on the new build confirmed none yet
+        c = cards.card(self.con, "/form")
+        self.assertNotIn("LOCATORS (fresh)", c)
+        line = next(x for x in c.splitlines() if x.startswith("LOCATORS (seen on build 1.0"))
+        self.assertIn("try first", line)
+        self.assertIn("a miss means re-find, not a bug", line)
+        self.assertIn(save["locator"], line)
+        self.assertIn(frame["locator"], line)
+        frame_line = next(x for x in c.splitlines() if x.startswith("FRAME:"))  # the newest framed one, stale or not
+        self.assertIn("`locator('#module').contentFrame().`", frame_line)
+        self.assertIn("build 1.0", frame_line)
+        ingest.ingest(self.con, run("2.0", locators=[save]), "2026-01-03T00:00:00Z")
+        c = cards.card(self.con, "/form")
+        self.assertIn(f"LOCATORS (fresh): Save={save['locator']}", c)
+        older = next(x for x in c.splitlines() if x.startswith("LOCATORS (seen on build 1.0"))
+        self.assertNotIn(save["locator"], older)  # the fresh one once
+        self.assertIn(frame["locator"], older)
+
+    def test_a_page_last_seen_on_an_older_build_lists_its_locators_to_try_first(self):
+        ingest.ingest(
+            self.con, run("1.0", locators=[{"name": "Save", "locator": "getByRole('button')"}]), "2026-01-01T00:00:00Z"
+        )
+        cli.run_cmd(self.con, "stale", ["2.0"])  # the deployed build moved on; no run saw the page on it
+        c = cards.card(self.con, "/form")
+        self.assertIn("LOCATORS (seen on build 1.0; try first", c)
+        self.assertIn("Save=getByRole('button')", c)
+
+    def test_every_confirmed_locator_stays_out_of_from_code(self):
+        """Only the 20 printed confirmed locators were left out of FROM CODE: the rest came back as unverified hints."""
+        locs = [
+            {"name": f"btn{i}", "locator": f"getByRole('button', {{ name: 'Button number {i} {'x' * 60}' }})"}
+            for i in range(25)
+        ]
+        ingest.ingest(self.con, run("1.0", locators=locs))
+        printed = next(x for x in cards.card(self.con, "/form").splitlines() if x.startswith("LOCATORS (fresh)"))
+        hidden = next(x["locator"] for x in locs if x["locator"] not in printed)  # past the cap
+        with self.con:
+            self.con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                ("/form", "locator", "first", hidden, "src/F.jsx:1", "/repo", "frontend", core.now(), "src/F.jsx"),
+            )
+        c = cards.card(self.con, "/form")
+        self.assertRegex(c, r"\(\+\d+ more verified")
+        self.assertNotIn(hidden, c.split("FROM CODE", 1)[1] if "FROM CODE" in c else "")
+
     def fixed_bug(self, draft="/proj/qa-out/run/bugs/BUG-1.md"):
         ingest.ingest(
             self.con,

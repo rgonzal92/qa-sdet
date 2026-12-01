@@ -25,7 +25,8 @@ class Builds(MemBase):
         c = cards.card(self.con, "/form")
         self.assertIn("old rule *", c)
         self.assertNotIn("new rule *", c)
-        self.assertNotIn("LOCATORS", c)  # stale locator hidden
+        self.assertNotIn("LOCATORS (fresh)", c)  # a stale locator is no confirmed one: offered to try first
+        self.assertIn("LOCATORS (seen on build 1.0; try first — a miss means re-find, not a bug): Save=x", c)
         # coverage from build 1.0 no longer counts
         self.assertIn("boundary", c.split("UNTRIED: ")[1])
 
