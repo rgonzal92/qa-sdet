@@ -116,6 +116,21 @@ class Dispatch(Base):
             self.assertIn(line, briefs["explore"])
         self.assertIn("NOTE: kept", briefs["ticket"])
 
+    def test_a_brief_card_is_focused_on_the_given_cases_and_prints_every_rule_and_endpoint(self):
+        """Found by the perf plan: a ticket brief's card ordered its facts and untested fields by the charter only, and
+        cut its rules at 6: the explorer ran `qa-mem code` for the rest. A ticket brief focuses the card on its given
+        cases too; every brief prints all rules and endpoints."""
+        from qa_sdet import cards
+
+        with mock.patch.object(cards, "card", return_value="PAGE /list") as card:
+            self.dispatch("/list?a=1", "--focus", "rounding")
+            self.dispatch("/list?a=1", "--mode", "explore", "--focus", "rounding")
+        (ticket, explore) = [c.kwargs for c in card.call_args_list]
+        self.assertEqual((ticket["full_rules"], explore["full_rules"]), (True, True))
+        self.assertIn("rounding", ticket["focus"])
+        self.assertIn("Save 130", ticket["focus"])  # TC-1's title
+        self.assertEqual(explore["focus"], "rounding")
+
     def test_brief_holds_this_routes_cases_its_tickets_acs_rules_and_card(self):
         code, out, _ = self.dispatch("/list?a=1", "--known-bugs", "PROJ-77 Sort breaks on ties")
         self.assertEqual(code, 0)

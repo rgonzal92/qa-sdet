@@ -497,8 +497,15 @@ def _brief_card(job: Job):
         return _brief_locators(job)
     out = []
     keys = t if isinstance(t := job.plan.get("tickets"), list) else []
+    focus = job.order.focus
+    if job.mode == "ticket":  # its cases are its charter: their facts and untested fields first
+        focus = " ".join(x for x in [focus or "", *(_flat(c.get("title")) for c in job.given)] if x) or None
     card = cards.card(  # a plan's answers (an approval among them) go to its own ticket's runs
-        job.con, job.page, focus=job.order.focus, tickets=[t.get("key") for t in keys if isinstance(t, dict)]
+        job.con,
+        job.page,
+        focus=focus,
+        tickets=[t.get("key") for t in keys if isinstance(t, dict)],
+        full_rules=True,  # every rule and endpoint: no `qa-mem code` turn for the ones a cap left out
     )
     if (
         job.mode == "ticket"

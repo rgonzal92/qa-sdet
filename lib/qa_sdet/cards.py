@@ -349,14 +349,19 @@ def confirmed_locators(con, route, deployed=None):
     return have, build
 
 
-def _card_code(con, r, b, pg, shown, focus_words):
-    """FROM CODE, CHANGED SINCE LAST VISIT, COVERED, UNTRIED and UNTESTED TARGETS."""
+def _card_code(con, r, b, pg, shown, focus_words, full_rules=False):
+    """FROM CODE (every rule and endpoint with `full_rules`), CHANGED SINCE LAST VISIT, COVERED, UNTRIED and UNTESTED
+    TARGETS."""
     out = []
     cov, tried, targets = coverage(con, r, b)
     untested = untested_rules(con, r, targets)
     changed, in_changed = _changed_here(con, r, pg)
     out += codemap.codemap_block(
-        con, r, shown, first=set(untested) | {x.removeprefix("[server] ") for x in untested} | in_changed
+        con,
+        r,
+        shown,
+        first=set(untested) | {x.removeprefix("[server] ") for x in untested} | in_changed,
+        full_rules=full_rules,
     )
     if changed:
         out.append(
@@ -481,7 +486,9 @@ def _card_routes(con, r):
     return out
 
 
-def card(con, q, focus=None, ids=False, tickets=None):
+def card(con, q, focus=None, ids=False, tickets=None, full_rules=False):
+    """`qa-mem card <route|name>`: what memory knows about one page. `focus` (a charter, a ticket run's case titles)
+    puts its facts and untested fields first; `full_rules` (a brief's card) prints every code rule and endpoint."""
     pg = codemap.find_page(con, q)
     if (
         not pg
@@ -529,7 +536,7 @@ def card(con, q, focus=None, ids=False, tickets=None):
     out += lines
     out += _frame_line(con, r, own)
     out += _card_screen(con, r, b, shown, ids)
-    out += _card_code(con, r, b, pg, shown, focus_words)
+    out += _card_code(con, r, b, pg, shown, focus_words, full_rules)
     out += _card_hints(con, r)
     out += _card_bugs(con, r, b)
     out += _card_unvisited(con, r, b, code_only)

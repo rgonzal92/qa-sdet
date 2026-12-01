@@ -4,7 +4,7 @@ that call the same endpoint."""
 import shutil
 import unittest
 
-from support import FIX, CodeMapCase, core, git, git_repo
+from support import FIX, CodeMapCase, cli, core, git, git_repo
 
 from qa_sdet import cards, codemap, ingest, memory
 
@@ -55,6 +55,66 @@ class Card(CodeMapCase):
         self.assertIn("LOCATORS (fresh): field 00=#f0", c)
         self.assertNotIn("field 00=#f0;", c.split("FROM CODE")[1])  # confirmed: not repeated as a hint
         self.assertIn("+1 more", c)
+
+    def test_rule_and_api_overflow_is_its_own_line_and_a_brief_card_prints_them_all(self):
+        """Found by the perf plan: one `+N more` line summed locators, rules and endpoints, so an explorer ran
+        `qa-mem code` for a rule it could not tell was missing. Rules and endpoints get their own overflow line (with
+        `--kind rule,api`), and a brief's card (full_rules) prints every one."""
+        self.scan(FIX / "frontend")
+        rows = [{"page": "/form.html", "kind": "route", "label": "Speed zone", "value": "F", "file": "src/routes.js:4"}]
+        rows += [
+            {
+                "page": "/form.html",
+                "kind": "locator",
+                "label": f"field {i:02}",
+                "value": f"#f{i}",
+                "file": "src/components/SpeedZoneForm.jsx:8",
+            }
+            for i in range(17)
+        ]
+        rows += [
+            {
+                "page": "/form.html",
+                "kind": "rule",
+                "label": f"rule {i:02}",
+                "value": "max 9",
+                "file": "src/components/SpeedZoneForm.jsx:8",
+            }
+            for i in range(8)
+        ]
+        rows += [
+            {
+                "page": "/form.html",
+                "kind": "api",
+                "label": f"GET api/x{i}",
+                "value": "load",
+                "file": "src/components/SpeedZoneForm.jsx:8",
+            }
+            for i in range(5)
+        ]
+        self.write_map("frontend", rows)
+        self.ingest_all()
+        c = cards.card(self.con, "speed zone")
+        self.assertIn("- (+2 more locators: qa-mem code '/form.html')", c)
+        self.assertIn("- (+3 more rules and endpoints: qa-mem code '/form.html' --kind rule,api)", c)
+        rules_in_code = lambda card: next(x for x in card.splitlines() if x.startswith("- rules in code: "))
+        self.assertNotIn("rule 07", rules_in_code(c))
+        full = cards.card(self.con, "speed zone", full_rules=True)
+        self.assertIn("rule 07", rules_in_code(full))
+        for i in range(8):
+            self.assertIn(f"rule {i:02}: max 9", full)
+        for i in range(5):
+            self.assertIn(f"GET api/x{i}: load", full)
+        self.assertIn("- (+2 more locators: qa-mem code '/form.html')", full)
+        self.assertNotIn("more rules and endpoints", full)
+        only = codemap.code(self.con, "/form.html", kinds={"rule", "api"})
+        self.assertIn("[rule] rule 07 = max 9", only)
+        self.assertIn("[api] GET api/x4 = load", only)
+        self.assertNotIn("[locator]", only)
+        self.assertNotIn("[route]", only)
+        code, out, _ = cli("code", "/form.html", "--kind", "rule,api")
+        self.assertEqual((code, out.strip()), (0, only))
+        self.assertEqual(cli("code", "/form.html", "--kind", "rule,nope")[0], 2)
 
     def test_card_says_when_the_map_is_behind(self):
         repo = self.dir / "ui"

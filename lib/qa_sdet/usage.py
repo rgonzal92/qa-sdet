@@ -79,7 +79,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "stale": "<build>",
     "ingest": "<run.json>",
     "ingest-pending": "<dir>...",
-    "code": "[route] | code --repos",
+    "code": "[route] [--kind route,locator,rule,api] | code --repos",
     "codemap-scan": "[--full] [--out DIR] <source folder>...",
     "init-status": "<init dir>",
     "codemap-forget": "<source folder>",

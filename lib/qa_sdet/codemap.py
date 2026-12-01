@@ -684,10 +684,11 @@ def component_neighbors(con, route):
     return [{"route": r, "why": w} for r, w in sorted(found.items())]
 
 
-def codemap_block(con, route, shown, first=()):
-    """Card lines for the code map: compact (about 12 lines); `qa-mem code <route>` has everything. `shown`: the verified
-    locators the card already printed (any it had no room for still show here as hints). Rules whose label is in `first`
-    (untested, or in a file changed since the last visit) come before the others within the cap."""
+def codemap_block(con, route, shown, first=(), full_rules=False):
+    """Card lines for the code map: compact (about 12 lines); `qa-mem code <route>` has everything. `shown`: the
+    locators runs confirmed, which are left out. Rules whose label is in `first` (untested, or in a file changed since
+    the last visit) come before the others within the cap; `full_rules` (a brief's card) prints every rule and endpoint.
+    The locators left out and the rules and endpoints left out each say so on a line of their own."""
     all_rows = codemap_rows(con, route)
     rows = [x for x in all_rows if x["kind"] != "route"]
     if not rows:
@@ -700,7 +701,8 @@ def codemap_block(con, route, shown, first=()):
         if x["value"] not in shown and core.bare_locator(x["value"]) not in shown:
             uniq.setdefault(x["value"], x)
     by["locator"] = list(uniq.values())
-    limits, out = {"locator": 15, "rule": 6, "api": 4}, []
+    limits = {"locator": 15, "rule": len(by["rule"]) if full_rules else 6, "api": len(by["api"]) if full_rules else 4}
+    out = []
     out.append(f"FROM CODE (hints from source, not requirements; unverified; {_codemap_behind(con, all_rows)}):")
     if by["locator"]:
         out.append(
@@ -713,9 +715,10 @@ def codemap_block(con, route, shown, first=()):
                 f"- {title}: "
                 + "; ".join(f"{core.short(x['label'], 50)}: {core.short(x['value'], 80)}" for x in by[k][: limits[k]])
             )
-    more = sum(max(0, len(by[k]) - limits[k]) for k in limits)
-    if more:
-        out.append(f"- (+{more} more: qa-mem code '{route}')")
+    if more := max(0, len(by["locator"]) - limits["locator"]):
+        out.append(f"- (+{more} more locators: qa-mem code '{route}')")
+    if more := sum(max(0, len(by[k]) - limits[k]) for k in ("rule", "api")):
+        out.append(f"- (+{more} more rules and endpoints: qa-mem code '{route}' --kind rule,api)")
     return out if len(out) > 1 else []
 
 
@@ -749,9 +752,10 @@ def codemap_forget(con, repo):
     return n
 
 
-def code(con, q=""):
-    """`code`: every route known from source. `code <route|name>`: every code-map row for that page.
-    `code --repos`: the source folders mapped (a folder that no longer exists is flagged)."""
+def code(con, q="", kinds=None):
+    """`code`: every route known from source. `code <route|name>`: every code-map row for that page, or with `kinds`
+    (`--kind rule,api`) only the rows of those kinds. `code --repos`: the source folders mapped (a folder that no
+    longer exists is flagged)."""
     if q.strip() == "--repos" and codemap_repos(con):  # also folders with bookkeeping only (a map that never landed)
         return "MAPPED SOURCE FOLDERS:\n" + "\n".join(
             f"{repo}  {n} rows" + ("" if exists else "  (folder no longer exists: qa-mem codemap-forget '<it>')")
@@ -779,9 +783,9 @@ def code(con, q=""):
     else:
         pg = find_page(con, q)
         route = pg["route"] if pg else core.norm_route(q)
-    rows = codemap_rows(con, route)
+    rows = [x for x in codemap_rows(con, route) if not kinds or x["kind"] in kinds]
     if not rows:
-        return f"no code-map rows for '{q}'"
+        return f"no code-map rows for '{q}'" + (f" of kind {','.join(sorted(kinds))}" if kinds else "")
     return f"CODE MAP {route} ({_codemap_behind(con, rows)}; hints from source, not requirements):\n" + "\n".join(
         f"[{x['kind']}] {x['label']} = {x['value']}  ({x['file']})" for x in rows
     )

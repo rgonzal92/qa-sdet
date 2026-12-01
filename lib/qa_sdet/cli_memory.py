@@ -167,10 +167,13 @@ def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_code(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--repos",))
-    if o.get("--repos") and o["_"]:
-        raise core.BadOption("--repos takes no route")
-    print(codemap.code(con, "--repos" if o.get("--repos") else " ".join(o["_"])))
+    o = usage.opts(args, flags=("--repos",), valued=("--kind",))
+    if o.get("--repos") and (o["_"] or "--kind" in o):
+        raise core.BadOption("--repos takes no route or --kind")
+    kinds = {k.strip() for k in o.get("--kind", "").split(",") if k.strip()} if "--kind" in o else None
+    if kinds is not None and (not kinds or kinds - set(codemap.CODEMAP_KINDS) or not o["_"]):
+        raise core.BadOption(f"--kind takes a route and one or more of {','.join(codemap.CODEMAP_KINDS)}")
+    print(codemap.code(con, "--repos" if o.get("--repos") else " ".join(o["_"]), kinds=kinds))
     return 0
 
 
