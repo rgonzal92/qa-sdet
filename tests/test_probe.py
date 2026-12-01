@@ -168,6 +168,11 @@ class ApiProbe(Base):
             cases.append((f"the auth-like path {path}", ("GET", f"https://qa.example.com/{path}")))
         for name in ("Authorization", "cookie", "PROXY-AUTHORIZATION"):
             cases.append((f"a {name} header", ("GET", self.URL, "--header", f"{name}: x")))
+        for name in ("X-HTTP-Method-Override", "x-method-override", "X-HTTP-Method"):  # a POST that runs as a DELETE
+            cases.append(
+                (f"a {name} header", ("POST", self.URL + "/9", "--json", "qa-sdet-", "--header", f"{name}: DELETE"))
+            )
+        cases.append(("a _method parameter", ("POST", self.URL + "/9?_method=DELETE", "--json", "qa-sdet-")))
         cases.append(("a header without a name", ("GET", self.URL, "--header", "no colon")))
         cases.append(("a header with a line break", ("GET", self.URL, "--header", "X-A: b\nC: d")))
         cases.append(

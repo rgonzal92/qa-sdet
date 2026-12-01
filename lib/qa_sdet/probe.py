@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 import time
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import core, ops, scrub, session
 
@@ -16,6 +16,11 @@ API_FORBIDDEN_HEADERS = (
     "cookie",
     "proxy-authorization",
 )  # the browser holds the session: never sent by hand
+API_OVERRIDE_HEADERS = (
+    "x-http-method-override",
+    "x-http-method",
+    "x-method-override",
+)  # make a POST run as a DELETE or a PUT: the record rules below are read from the method word
 API_SAFE_HEADERS = (
     "content-type",
     "etag",
@@ -222,6 +227,10 @@ def _probe_headers(headers, content_type, body, method):
             raise core.BadInput(
                 f"api-probe: the {name} header is refused: the browser's own session authenticates the request"
             )
+        if name.lower() in API_OVERRIDE_HEADERS:
+            raise core.BadInput(
+                f"api-probe: the {name} header is refused: the method is the one given, so a write is checked as it is"
+            )
         if name.lower() in (k.lower() for k in out):
             raise core.BadInput(f"api-probe: header {name} given twice")
         out[name] = value.strip()
@@ -271,6 +280,8 @@ def api_probe(method, url, body=None, content_type=None, headers=()):
             f"api-probe: {urlsplit(url).path!r} looks like a login, session or token endpoint ({word}); "
             "credentials stay out of agent output, so it is not probed"
         )
+    if any(k.lower() == "_method" for k, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True)):
+        raise core.BadInput("api-probe: a `_method` parameter is refused: the method is the one given")
     hdrs = _probe_headers(headers, content_type, body, method)
     if method in API_WRITES:
         if not _api_writes_on():
