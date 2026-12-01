@@ -178,9 +178,10 @@ def _read(loc: str, read: str, deadline: float) -> tuple[str | None, str]:
 
 
 def _matches(read: str, value: str, want: str) -> bool:
-    """A text holds the expected text (whitespace collapsed, as a person reads it); a value, a count or visible is it."""
+    """A text holds the expected text (whitespace collapsed, as a person reads it; an empty expected text is an empty
+    text, not every text); a value, a count or visible is it."""
     got, want = " ".join(value.split()), " ".join(want.split())
-    return want in got if read == "text" else got == want
+    return want in got if read == "text" and want else got == want
 
 
 def check(step: dict, deadline: float) -> tuple[str | None, str]:

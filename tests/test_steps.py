@@ -229,6 +229,18 @@ class Runs(RunCasesBase):
         self.assertLess(sum(self.clock.slept), 2.0 + steps.POLL)
         self.assertLess(self.clock.t - start, 10)
 
+    def test_an_empty_expected_text_is_an_empty_text_not_every_text(self):
+        """`expect: ""` on a text check says the element holds no text: "contains the empty string" matched anything."""
+        check = {"check": "getByRole('alert')", "read": "text", "expect": "", "timeout": 1}
+        code, out, _ = self.run_cases(
+            {"TC-1": [check]}, Page(self.clock, texts={"getByRole('alert')": ["Name is required"]})
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("NO MATCH", out)
+        code, out, _ = self.run_cases({"TC-1": [check]}, Page(self.clock, texts={"getByRole('alert')": [""]}))
+        self.assertIn("'' match", out)
+        self.assertNotIn("NO MATCH", out)
+
     def test_visible_is_false_for_an_element_that_is_not_there(self):
         page = Page(self.clock, missing={"getByRole('dialog')"})
         code, out, _ = self.run_cases(
