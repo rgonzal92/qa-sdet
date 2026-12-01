@@ -56,8 +56,8 @@ def entry_chain(con, route, max_depth=ENTRY_DEPTH):
 def _last_visits(con, pages):
     """{route: when it was last visited}: its last verification, or its last run when no run could read the build."""
     verified = {pg["route"]: pg["last_verified"] for pg in pages if pg["last_verified"]}
-    visits = {}  # a page whose build was never read has no last_verified: its last run is the visit
-    for target, ts in con.execute("SELECT target, ts FROM runs WHERE ts IS NOT NULL"):
+    visits = {}  # a page whose build was never read has no last_verified: its last test run is the visit
+    for target, ts in con.execute(f"SELECT target, ts FROM runs WHERE ts IS NOT NULL AND {cards.TESTED}"):
         r = core.norm_route(target)
         visits[r] = max(visits.get(r, ""), ts)
     verified |= {

@@ -154,9 +154,11 @@ def _newest(col):
     )
 
 
-def _store_page(con, pg, explored, stamp: Stamp):
+def _store_page(con, pg, explored, stamp: Stamp, tested=True):
     """One page of a run: the page row, its facts, locators, states and coverage. A run older than what memory holds
-    (ingested late) adds what is new and never rolls the page back."""
+    (ingested late) adds what is new and never rolls the page back. A run that tested nothing (`tested` False: a crawl
+    or locators run, mode map) takes the page's build but is no visit: last_verified, what CHANGED SINCE LAST VISIT
+    and gaps' 'source changed' count from, stays the last test run's."""
     route = pg["route"]
     old = con.execute("SELECT build, last_verified FROM pages WHERE route=?", (route,)).fetchone()
     # A run older than what we already know (ingested late) must not roll the page back.
@@ -175,8 +177,8 @@ def _store_page(con, pg, explored, stamp: Stamp):
         con.execute(
             "INSERT INTO pages(route, name, build, last_verified) VALUES(?,?,?,?) ON CONFLICT(route) DO UPDATE SET "
             "name=coalesce(excluded.name, name), build=excluded.build, "
-            "last_verified=excluded.last_verified",
-            (route, core.cap(pg.get("name")) or None, stamp.build, stamp.ts),
+            "last_verified=coalesce(excluded.last_verified, last_verified)",
+            (route, core.cap(pg.get("name")) or None, stamp.build, stamp.ts if tested else None),
         )
     else:  # e.g. a plan from a ticket: knows the page, verified nothing
         con.execute(
@@ -469,9 +471,10 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
         # the read-only map (qa-mem crawl and discover) and a blocked start test nothing
         from . import results  # the status by its first word, as every other reader: 'BLOCKED (sign-in expired)'
 
-        explored = core.norm(run.get("mode")) != "map" and results.first_word(run.get("status")) != "blocked"
+        tested = core.norm(run.get("mode")) != "map"
+        explored = tested and results.first_word(run.get("status")) != "blocked"
         for pg in pages:
-            _store_page(con, pg, explored, stamp)
+            _store_page(con, pg, explored, stamp, tested)
         _cap_pages(con, pages)
         _store_bugs(con, bug_list, stamp)
         target = (

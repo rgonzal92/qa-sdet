@@ -184,6 +184,36 @@ class Gaps(MemBase):
         self.assertIn("src/Form.jsx", line)
         self.assertIn("speed", line)  # the rule defined in the changed file
 
+    def test_a_crawl_is_no_visit(self):
+        """Found by the perf review: a crawl or locators run (mode map) that read the build set last_verified, so a page
+        tested before a commit and crawled after it no longer said CHANGED SINCE LAST VISIT, and gaps dropped its
+        'source changed'. A map run tests nothing: it takes the page's build, never its visit, whether the test run
+        before it read the build or not."""
+        os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = "2026-01-01T00:00:00Z"
+        repo = git_repo(self.t / "app", {"src/Form.jsx": "a", "src/List.jsx": "a"})
+        self.row("/form", "rule", "speed", "max 130", "src/Form.jsx", os.path.realpath(repo))
+        self.row("/list", "rule", "rows", "max 50", "src/List.jsx", os.path.realpath(repo))
+        self.visit("/form", "1.0", "2026-01-05T00:00:00Z")
+        listed = {"run_id": "r-list", "target": "http://qa/list", "build": "unknown", "pages": [{"route": "/list"}]}
+        ingest.ingest(self.con, listed, "2026-01-05T00:00:00Z")  # its build was never read: its run is the visit
+        self.commit(repo, "src/Form.jsx", "2026-01-06T00:00:00Z")
+        self.commit(repo, "src/List.jsx", "2026-01-06T00:00:00Z")
+        for route, build in (("/form", "1.1"), ("/list", "unknown")):
+            crawl = {"run_id": f"map-{route}", "mode": "map", "target": f"http://qa{route}", "build": build}
+            ingest.ingest(self.con, {**crawl, "pages": [{"route": route}]}, "2026-01-07T00:00:00Z")
+        self.assertEqual(
+            tuple(self.con.execute("SELECT build, last_verified FROM pages WHERE route='/form'").fetchone()),
+            ("1.1", "2026-01-05T00:00:00Z"),  # the crawl's build, the test run's visit
+        )
+        for route, src in (("/form", "src/Form.jsx"), ("/list", "src/List.jsx")):
+            line = next((x for x in cards.card(self.con, route).splitlines() if x.startswith("CHANGED SINCE")), "")
+            self.assertIn(src, line, route)
+        out = gaps.gaps(self.con)
+        self.assertIn("source changed (src/Form.jsx)", next(x for x in self.lines(out) if x.startswith("- /form ")))
+        crawled = {"run_id": "map-new", "mode": "map", "target": "http://qa/new", "build": "1.1"}
+        ingest.ingest(self.con, {**crawled, "pages": [{"route": "/new"}]}, "2026-01-07T00:00:00Z")
+        self.assertIn("verified=never", cards.card(self.con, "/new"))  # crawled, never tested
+
     def test_tiers_changed_new_with_forms_old_build_current_and_history_breaks_ties(self):
         self.row("/static", "locator", "Help", "getByText('Help')", "src/Help.jsx")  # never explored, nothing to submit
         self.row("/new-form", "rule", "speed", "max 130", "src/New.jsx")  # never explored, a validated form

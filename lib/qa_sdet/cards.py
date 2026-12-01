@@ -55,6 +55,8 @@ def _frame_line(con, route, own=()):
     return [f"FRAME: no locator of this page names a frame yet; {loads} in one: try `{frame}` {tip}"]
 
 
+# a run that tested its page: a crawl or locators run (mode map) only looked at it, and is no visit
+TESTED = "lower(coalesce(mode, '')) != 'map'"
 # one of these added to a fact reverses or narrows it ("t": can't, isn't, as core.norm splits them)
 NOT_A_RESTATEMENT = frozenset("not no never only without except unless non t".split())
 
@@ -505,12 +507,13 @@ ADVERSARIAL = {
 
 
 def _visited(con, pg):
-    """When the page was last visited: last_verified, else (build never read) its last run's time."""
+    """When the page was last visited: last_verified, else (build never read) its last test run's time (a crawl or
+    locators run, mode map, is no visit)."""
     if pg["last_verified"]:
         return pg["last_verified"]
     times = [
         ts
-        for target, ts in con.execute("SELECT target, ts FROM runs WHERE ts IS NOT NULL")
+        for target, ts in con.execute(f"SELECT target, ts FROM runs WHERE ts IS NOT NULL AND {TESTED}")
         if core.norm_route(target) == pg["route"]
     ]
     return max(times, default=None)
