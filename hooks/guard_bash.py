@@ -244,7 +244,10 @@ def explorer_runs_code(cmd: Command, ctx):
 
 # playwright-cli verbs whose words after the verb name the control a click presses or the code an eval runs (a fill's
 # text and a goto's path may hold a variable: the host check reads the URL, the text presses nothing)
-TARGET_VERBS = {"click", "dblclick", "eval"}
+TARGET_VERBS = {"click", "dblclick", "drag", "eval"}
+# playwright-cli verbs that press a control, and how many words after the verb name one: a drag presses its source
+# and lets go on its target (a row dropped on a Delete zone deletes it as a click would)
+PRESS_VERBS = {"click": 1, "dblclick": 1, "drag": 2}
 
 
 def live_target(pos, live):
@@ -255,11 +258,11 @@ def live_target(pos, live):
 
 
 def globbed_target(pos, cwds):
-    """Whether a click or dblclick target or an eval's target (the words after its code) is a glob that matches a file
-    where the call runs (_expands): the shell passes the file's name instead (found in an audit: with a file e15 in
-    the evidence folder, `click e1?` clicked e15, Delete, while the guard looked up `e1?`). Quoted or not: the guard
+    """Whether a click, dblclick or drag target or an eval's target (the words after its code) is a glob that matches a
+    file where the call runs (_expands): the shell passes the file's name instead (found in an audit: with a file e15
+    in the evidence folder, `click e1?` clicked e15, Delete, while the guard looked up `e1?`). Quoted or not: the guard
     can't tell, and a glob that matches nothing is one word either way."""
-    targets = pos[1:] if pos[:1] in (["click"], ["dblclick"]) else pos[2:] if pos[:1] == ["eval"] else []
+    targets = pos[1:] if pos[:1] and pos[0] in PRESS_VERBS else pos[2:] if pos[:1] == ["eval"] else []
     return any(_expands(targets, c) for c in cwds)
 
 
@@ -849,11 +852,13 @@ MEMORY_WORD = "qa-mem removal or setup"  # likewise, for guard_tools.qamem_asks
 HELD = {  # why the user is asked (Ctx.hold)
     BRACE_WORD: "a {a,b} brace list makes other words than the ones the guard checked, in a call that names a guarded "
     "tool, folder, file or host: confirm the words it makes",
-    RISKY_WORD: "a click on a control named Delete or Remove: confirm that it is yours to remove",
+    RISKY_WORD: "a click or drag on a control named Delete or Remove: confirm that it is yours to remove",
     POINTER_WORD: "a press of the mouse button clicks whatever is under the pointer, which the guard can't name",
     MEMORY_WORD: "this qa-mem command removes what memory holds or changes Claude Code's settings",
 }
-LOCATORS_CLICK = "a locators run saves nothing and deletes nothing: no click on a control named Delete or Remove"
+LOCATORS_CLICK = (
+    "a locators run saves nothing and deletes nothing: no click or drag on a control named Delete or Remove"
+)
 SNAPSHOTS, SNAPSHOT_CAP = 5, 2 << 20  # the newest page-*.yml files read for a ref's name, and how much of each
 
 
@@ -888,8 +893,8 @@ def ref_label(ref, cwd):
 
 
 def risky_click(rest, cwd):
-    """Whether a playwright-cli click, dblclick or pressing eval (_risky_eval) is on a control named Delete or Remove: its locator says so, or a
-    saved snapshot gives its ref that name (ref_label). Such a call is never approved, so Claude Code's own permission
+    """Whether a playwright-cli click, dblclick, drag (its source or target) or pressing eval (_risky_eval) is on a
+    control named Delete or Remove: its locator says so, or a saved snapshot gives its ref that name (ref_label). Such a call is never approved, so Claude Code's own permission
     check decides it (found live: an approved click opened a Delete dialog on another user's record). A ref no saved
     snapshot holds is not held back: `find` prints refs and saves none. A call that only prints help presses nothing."""
     args = guard_tools.pw_args(rest)
@@ -897,9 +902,9 @@ def risky_click(rest, cwd):
         return False
     if args[:1] == ["eval"]:
         return _risky_eval(rest, args, cwd)
-    if len(args) < 2 or args[0] not in ("click", "dblclick"):
+    if len(args) < 2 or args[0] not in PRESS_VERBS:
         return False
-    named = _target_names(args[1:2], cwd)
+    named = _target_names(args[1 : 1 + PRESS_VERBS[args[0]]], cwd)
     return named is None or _names_risky(named)
 
 

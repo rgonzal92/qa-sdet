@@ -660,6 +660,34 @@ class R8ApproveAndLog(Case):
             )
         )
 
+    def test_a_drag_from_or_onto_delete_or_remove_is_held_as_the_click_is(self):
+        """A drag presses its source and lets go on its target: a row dropped on a Delete or Remove zone (a trash can,
+        a Remove column) deletes it as a click would, but `drag` was approved at once. Its source and target are read
+        as a click target is: locator words, a ref looked up in the newest saved snapshot, ref spellings, escapes."""
+        self.snapshots()
+        quote = lambda s: "'" + s.replace("'", "'\\''") + "'"
+        self.assert_held(
+            (
+                "playwright-cli -s=qa drag e16 e15",  # onto Delete
+                "playwright-cli -s=qa drag e15 e16",  # from Delete
+                "playwright-cli -s=qa drag e16 " + quote("getByTestId('trash_remove_zone')"),
+                "playwright-cli -s=qa drag e16 " + quote("getByRef('e15')"),
+                "playwright-cli -s=qa drag e16 " + quote("get_by_ref('e15')"),
+                "playwright-cli -s=qa drag e16 " + quote("#\\64 elete"),
+                "playwright-cli -s=qa drag e16 " + quote("getByText('R\\x65move')"),
+                "playwright-cli -s=qa drag " + quote("getByRole('row', { name: 'qa-sdet-1' })") + " '#deleteZone'",
+            )
+        )
+        self.assert_approved(
+            (
+                "playwright-cli -s=qa drag e16 e17",
+                "playwright-cli -s=qa drag " + quote("getByText('Card 1')") + " " + quote("getByText('Done')"),
+                "playwright-cli -s=qa drag --help",
+            )
+        )
+        for cmd in ('playwright-cli -s=qa drag e16 "#del$@eteZone"', 'playwright-cli -s=qa drag "e1$@5" e16'):
+            self.assertEqual(decision(cmd), "deny", cmd)  # the shell changes the target: as a click's (live_target)
+
     @staticmethod
     def ev(js, *more):
         """A playwright-cli eval of js, written in double quotes, with more words after it."""
