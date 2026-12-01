@@ -358,6 +358,28 @@ class Hooks(Base):
         good = dict(run(facts=[{"kind": "note", "text": "ok"}]))
         self.assertEqual(self.written(".data/run-form.json", json.dumps(good)), "")
 
+    def test_a_plan_hears_what_of_may_change_its_briefs_leave_out(self):
+        """Found by the documentation audit: a brief passes on only the first MAY_CHANGE_LINES `may_change` lines, each
+        cut to LINE_CHARS characters. The rest never reached the explorer, and its cases ended BLOCKED with no word why.
+        """
+        from qa_sdet import ops
+
+        n, chars = ops.MAY_CHANGE_LINES, ops.LINE_CHARS
+        plan = lambda v: json.dumps({"kind": "ticket", "tickets": [{"key": "P-1"}], "cases": [], "may_change": v})
+        said = self.written(".data/plan.json", plan([f"create zone {i}" for i in range(n + 3)]), agent="")
+        self.assertIn(f"`may_change` has {n + 3} lines", said)
+        self.assertIn(f"only the first {n}", said)
+        self.assertIn("the other 3 are not passed to the explorer", said)
+        self.assertNotIn("must be a list of plain lines", said)  # they are plain lines, just too many
+        said = self.written(".data/plan.json", plan(["create zones", "create a zone named " + "x" * chars]), agent="")
+        self.assertIn(f"1 `may_change` line is over {chars} characters", said)
+        self.assertIn("the rest of it is not passed to the explorer", said)
+        said = self.written(".data/plan.json", plan(["a" * (chars + 1), "b" * (chars + 1)]), agent="")
+        self.assertIn(f"2 `may_change` lines are over {chars} characters", said)
+        self.assertIn("the rest of each is not passed to the explorer", said)
+        for fine in ([f"create zone {i}" for i in range(n)], ["y" * chars]):  # right at the limits
+            self.assertEqual(self.written(".data/plan.json", plan(fine), agent=""), "", fine)
+
     GOOD_DRAFT = (
         "# {title}\n\n**Classification:** CONFIRMED · **Severity:** LOW · **Env:** http://localhost:8765 · "
         "**Route:** {route} · **Build:** 1 · **Browser:** x\n\n## Steps\n1. Open http://localhost:8765{route}\n\n"

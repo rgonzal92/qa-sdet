@@ -152,6 +152,30 @@ def draft_match(name, text):
     )
 
 
+def may_change_cut(ops, plan):
+    """What of plan.json's `may_change` no brief passes on to the explorer, as warnings. Found by audit: lines past the
+    limit never reached the brief's MAY CHANGE block, and the cases that needed them ended BLOCKED with no word why."""
+    extra, long = ops.may_change_cut(plan)
+    n, chars = ops.MAY_CHANGE_LINES, ops.LINE_CHARS
+    out = []
+    if extra:
+        out.append(
+            f"`may_change` has {n + extra} lines: a brief passes on only the first {n}; the other {extra} are not passed "
+            "to the explorer, so a case that needs one ends BLOCKED. Merge or drop lines."
+        )
+    if long:
+        what, rest, it = (
+            ("1 `may_change` line is", "the rest of it is", "it")
+            if long == 1
+            else (f"{long} `may_change` lines are", "the rest of each is", "them")
+        )
+        out.append(
+            f"{what} over {chars} characters: a brief passes on only the first {chars}; {rest} not passed to the "
+            f"explorer. Shorten {it}."
+        )
+    return out
+
+
 def file_lint(data):
     """Problems of a draft, spec, run JSON or plan.json just written into a run folder, as one note; else None."""
     tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
@@ -221,6 +245,8 @@ def file_lint(data):
                         "`may_change` must be a list of plain lines, one change the user approved each (no `none`, no "
                         "number, no object): the brief says MAY CHANGE: nothing for what it can't read."
                     )
+                if isinstance(doc, dict):
+                    warnings += may_change_cut(ops, doc)
                 note = f"qa-sdet: {name}: {' '.join(warnings)}" if warnings else None
     if note:
         _log_event(

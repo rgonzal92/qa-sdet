@@ -347,21 +347,42 @@ class Job:
     held: list[str]  # the ids of the cases it leaves alone
 
 
+MAY_CHANGE_LINES = 20  # the most `may_change` lines a brief passes on to its explorer
+LINE_CHARS = 300  # plain_lines cuts each line to this many characters
+
+
 def may_change(plan: JsonObj) -> tuple[list[str], bool]:
     """(The plan's `may_change` lines: what the user approved this run to create, edit or delete in the app; whether
     the field holds anything but such lines.) A line is one plain text; `none` approves nothing, and neither does a
     number or an object. Found live: an explorer whose case lacked its precondition created a shared record nobody had
     approved; the plan's test data and the charter said otherwise and bound nothing."""
     v = plan.get("may_change")
-    items = v if isinstance(v, list) else [] if v is None else [v]
+    items = _may_change_items(v)
     lines = plain_lines(items)
-    return lines[:20], not isinstance(v, (list, type(None))) or len(lines) != len(items) or len(lines) > 20
+    return lines[:MAY_CHANGE_LINES], not isinstance(v, (list, type(None))) or len(lines) != len(items)
+
+
+def may_change_cut(plan: JsonObj) -> tuple[int, int]:
+    """(How many of the plan's `may_change` lines come after the first MAY_CHANGE_LINES: no brief passes them on; how
+    many of the lines it does pass on are longer than LINE_CHARS characters: it passes on only their start.)"""
+    lines = _full_lines(_may_change_items(plan.get("may_change")))
+    return max(0, len(lines) - MAY_CHANGE_LINES), sum(len(x) > LINE_CHARS for x in lines[:MAY_CHANGE_LINES])
+
+
+def _may_change_items(v: object) -> list[object]:
+    """A plan's `may_change` as a list: one text written alone is one item."""
+    return v if isinstance(v, list) else [] if v is None else [v]
 
 
 def plain_lines(v: object) -> list[str]:
-    """The lines of a list an agent wrote (a plan's `may_change`, a run's `changes`), each as one line of at most 300
-    characters: only text counts, and a line that says none says nothing."""
-    lines = [core.short(_flat(x), 300) for x in (v if isinstance(v, list) else []) if isinstance(x, str)]
+    """The lines of a list an agent wrote (a plan's `may_change`, a run's `changes`), each as one line of at most
+    LINE_CHARS characters: only text counts, and a line that says none says nothing."""
+    return [core.short(x, LINE_CHARS) for x in _full_lines(v)]
+
+
+def _full_lines(v: object) -> list[str]:
+    """plain_lines before the cut: each text item of the list on one line, the ones that say none left out."""
+    lines = [_flat(x) for x in (v if isinstance(v, list) else []) if isinstance(x, str)]
     return [x for x in lines if x and not re.fullmatch(r"(?:none|nothing|n/a|-)\.?", x, re.I)]
 
 
