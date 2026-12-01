@@ -563,6 +563,15 @@ def _spelled(name):
 
 
 REJECTED = {_spelled(x) for x in REJECTED_RESOLUTIONS}
+# a name that only holds one of these says rejected too ("Closed as Duplicate"), in the same letters-only spelling
+REJECTION_WORDS = ("duplicate", "wont", "invalid", "cancel", "obsolete", "rejected", "notabug", "cannotreproduce")
+
+
+def _says_rejected(name):
+    spelled = _spelled(name)
+    return spelled in REJECTED or any(w in spelled for w in REJECTION_WORDS)
+
+
 FIXED = {_spelled(x) for x in FIXED_RESOLUTIONS}
 
 
@@ -712,8 +721,8 @@ def bug_sync(con, data):
                 unread.append(key)
                 continue
             # a status that says rejected is no fix, whatever resolution the workflow sets on closing (Done, often)
-            how = st_name if _spelled(st_name) in REJECTED else res_name or st_name
-            if _spelled(how) in REJECTED:
+            how = st_name if _says_rejected(st_name) else res_name or st_name
+            if _says_rejected(how):
                 for b in filed[key]:
                     triage.append(
                         f"- {b['hash']} {key} ({b['page']}) closed as {how} -> qa-mem bug-status {b['hash']} INVALID"

@@ -496,6 +496,46 @@ class BugSync(MemBase):
         self.assertEqual(statuses[h_done], "FIXED")
         self.assertIn(f"- {hashes[4]} PROJ-54 (/p4) closed as WONTFIX -> qa-mem bug-status {hashes[4]} INVALID", out)
 
+    def test_a_done_name_that_holds_a_rejection_word_is_never_marked_fixed(self):
+        """Policy: a status or resolution that only CONTAINS duplicate, won't, invalid, cancel, obsolete, rejected,
+        not a bug or cannot reproduce is a rejection too ("Closed as Duplicate" with the resolution Done), however it
+        is cased or punctuated. It goes to triage with INVALID as the way out, not to a regression re-check."""
+        item = lambda key, status, res: {
+            "key": key,
+            "fields": {"status": {"name": status, "statusCategory": {"key": "done"}}, "resolution": res},
+        }
+        closes = [
+            ("Closed as Duplicate", {"name": "Done"}),
+            ("Resolved - WON\u2019T FIX", {"name": "Done"}),
+            ("Wont-do (PM)", {"name": "Fixed"}),
+            ("Cancelled by PM", None),
+            ("Closed: invalid ticket", {"name": "Done"}),
+            ("Done", {"name": "Duplicate of PROJ-1"}),
+            ("Done", {"name": "Obsolete after redesign"}),
+            ("Closed as Not-A-Bug", {"name": "Done"}),
+            ("Closed - cannot reproduce", {"name": "Done"}),
+            ("Rejected by QA", {"name": "Done"}),
+        ]
+        hashes = [self.add_bug(f"/p{n}", f"symptom {n}", "FILED", f"PROJ-7{n}") for n in range(len(closes))]
+        h_done = self.add_bug("/form", "speed 131 saved", "FILED", "PROJ-31")
+        out = memory.bug_sync(
+            self.con,
+            [item(f"PROJ-7{n}", st, res) for n, (st, res) in enumerate(closes)]
+            + [item("PROJ-31", "Closed", {"name": "Done"})],
+        )
+        statuses = dict(self.con.execute("SELECT hash, status FROM bugs").fetchall())
+        self.assertEqual([statuses[h] for h in hashes], ["FILED"] * len(closes), out)
+        self.assertEqual(statuses[h_done], "FIXED")  # Closed + Done is still a fix
+        self.assertIn(
+            f"- {hashes[0]} PROJ-70 (/p0) closed as Closed as Duplicate -> qa-mem bug-status {hashes[0]} INVALID", out
+        )
+        self.assertIn(
+            f"- {hashes[5]} PROJ-75 (/p5) closed as Duplicate of PROJ-1 -> qa-mem bug-status {hashes[5]} INVALID", out
+        )
+        for h in hashes:
+            self.assertIn(f"qa-mem bug-status {h} INVALID", out)
+            self.assertNotIn(f"bug-status {h} FIXED", out)
+
     def test_a_resolution_bug_sync_does_not_know_as_a_fix_is_the_users_to_triage(self):
         """Found by audit: any resolution but a rejected one marked the bug FIXED, so Can't Reproduce, Works as Designed
         or a translated Won't Fix sent it to a regression re-check. Only a fixed resolution marks FIXED, however it is

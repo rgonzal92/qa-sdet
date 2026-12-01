@@ -367,7 +367,7 @@ qa-mem bug-status a1b2c3 FILED --jira PROJ-999
 qa-mem bug-status a1b2c3 FIXED
 ```
 
-**`qa-mem bug-sync [--jql]`** — Marks your filed bugs `FIXED` once Jira resolves them as Fixed, Done, Resolved or Complete; any other close (Won't Do, Can't Reproduce, a resolution it doesn't know) is listed for you to decide. `--jql` prints the Jira query; the Jira search results go in on stdin. The easy way: `/qa-sdet:qa-memory bug-sync` (or `/qa-sdet:qa-inbox`, which runs it too).
+**`qa-mem bug-sync [--jql]`** — Marks your filed bugs `FIXED` once Jira resolves them as Fixed, Done, Resolved or Complete; any other close (Won't Do, Can't Reproduce, a resolution it doesn't know, or a status or resolution whose name holds a word like duplicate, invalid, cancelled or obsolete, even with the resolution Done) is listed for you to decide. `--jql` prints the Jira query; the Jira search results go in on stdin. The easy way: `/qa-sdet:qa-memory bug-sync` (or `/qa-sdet:qa-inbox`, which runs it too).
 ```
 qa-mem bug-sync --jql
 acli jira workitem search --jql '<that query>' --fields "key,status" --paginate --json | qa-mem bug-sync
