@@ -400,6 +400,27 @@ class Prep(Base):
         self.assertIn("never click Confirm", data["rules"])
         self.assertIsNotNone(data["plan_state"]["reusable_plan"])
 
+    def test_prep_takes_qa_rules_as_the_brief_does_blank_lines_first_then_the_cap(self):
+        """doctor counts the stripped text against RULES_CAP, as the brief cuts it: prep must not lose rules that fit."""
+        import subprocess
+
+        from support import done
+
+        from qa_sdet import ops
+
+        self.config(jiraProject="PROJ", jiraKeyPrefix="PROJ", qaBaseUrl="https://qa.example")
+        rules = "r" * ops.RULES_CAP
+        (self.proj / "qa-rules.md").write_text("\n\n\n" + rules + "\n")
+        view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Speed"}})
+        seq = [done(0), done(0, out=view), done(0, out=json.dumps({"comments": []}))]
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=seq),
+        ):
+            code, out, err = cli("prep", str(self.proj), "1")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["rules"], rules)
+
     def test_prep_keeps_of_a_linked_issue_what_a_plan_reads(self):
         """Found live: prep was 31 KB for a ticket with 5 links: Jira gives each linked issue its status, priority and
         type as objects with their icon URLs. A plan reads its key, summary, status and how it is linked."""

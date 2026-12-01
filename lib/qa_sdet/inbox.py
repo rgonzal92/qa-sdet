@@ -464,7 +464,7 @@ def prep(con, project, key_args):
     rules = ""
     if rules_path.is_file() and not rules_path.is_symlink():
         try:
-            rules = rules_path.read_text(encoding="utf-8", errors="replace")[: ops.RULES_CAP]
+            rules = rules_path.read_text(encoding="utf-8", errors="replace").strip()[: ops.RULES_CAP]
         except OSError:
             rules = ""
     said = []  # the tickets' own words: what memory should look up for this plan
