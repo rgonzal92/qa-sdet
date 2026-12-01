@@ -12,6 +12,13 @@ from support import SESSION_CFG, Base, cli, cli_mod, core, done
 
 from qa_sdet import session
 
+NO_HITS = done(0, out=json.dumps(json.dumps({"v": [], "frames": 0})) + "\n")  # the broken-output probe: nothing
+
+
+def raw(value):
+    """What `playwright-cli --raw eval` prints for a script that returns JSON.stringify(value)."""
+    return done(0, out=json.dumps(json.dumps(value)) + "\n")
+
 
 class BrowserOpen(Base):
     """`qa-mem browser-open`: playwright-cli on the qa-sdet profile."""
@@ -317,7 +324,8 @@ class PageStart(Base):
     CFG = SESSION_CFG
 
     def start(self, seq, url="https://qa.example.com/app/form"):
-        with mock.patch.object(subprocess, "run", side_effect=seq) as mrun:
+        """page-start with the browser's answers in seq, then a clean broken-output probe (an open page gets one)."""
+        with mock.patch.object(subprocess, "run", side_effect=[*seq, NO_HITS]) as mrun:
             code, out, err = cli("page-start", url)
         return code, (json.loads(out) if out.strip() else None), mrun
 
@@ -332,7 +340,16 @@ class PageStart(Base):
         )
         self.assertEqual(
             (code, out),
-            (0, {"status": "ok", "build": "1.43.0", "url": "https://qa.example.com/app/form", "browser": "chrome"}),
+            (
+                0,
+                {
+                    "status": "ok",
+                    "build": "1.43.0",
+                    "url": "https://qa.example.com/app/form",
+                    "browser": "chrome",
+                    "broken": [],
+                },
+            ),
         )
         self.assertNotIn(["playwright-cli", "-s=qa", "close"], [c[0][0] for c in mrun.call_args_list])
 
@@ -401,7 +418,9 @@ class PageStart(Base):
         self.start([*signed_in, done(0, out="\n")])  # read, but empty: the selector found nothing
         self.assertEqual(notices()[-1]["kind"], "build_unreadable")
         self.assertIn("empty", notices()[-1]["detail"])
-        with mock.patch.object(subprocess, "run", side_effect=[*signed_in, subprocess.TimeoutExpired("x", 20)]):
+        with mock.patch.object(
+            subprocess, "run", side_effect=[*signed_in, subprocess.TimeoutExpired("x", 20), NO_HITS]
+        ):
             cli("page-start", "https://qa.example.com/app/form")
         self.assertEqual(len(notices()), 3)
 
@@ -438,7 +457,8 @@ class PageStart(Base):
         both = done(0, out=json.dumps({**state, "builds": [{"text": "1.43.0\n"}, {"text": "mod-1.0"}]}))
         code, out, mrun = self.start([done(0, out="opened"), both])
         self.assertEqual((code, out["status"], out["build"]), (0, "ok", "1.43.0+mod-1.0"))
-        self.assertEqual(len(mrun.call_args_list), 2)  # open, one eval
+        self.assertEqual(len(mrun.call_args_list), 3)  # open, one eval, then the broken-output probe
+        self.assertIn("elementFromPoint", mrun.call_args_list[2][0][0][-1])
         js = mrun.call_args_list[1][0][0][-1]
         for part in (
             "Promise.all",
@@ -454,7 +474,7 @@ class PageStart(Base):
         self.home.mkdir(parents=True)  # a project with a home: the notice goes in its plugin log
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
         code, out, mrun = self.start([done(0, out="opened"), failed])
-        self.assertEqual((code, out["build"], len(mrun.call_args_list)), (0, "unknown", 2))
+        self.assertEqual((code, out["build"], len(mrun.call_args_list)), (0, "unknown", 3))  # the probe's the third
         notice = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()][-1]
         self.assertEqual((notice["kind"], notice["source"]), ("build_unreadable", "url"))
         self.assertIn("Failed to fetch", notice["detail"])
@@ -553,6 +573,82 @@ class PageStart(Base):
             ]
         )  # 0: the browser doesn't expose it, so no blocker
         self.assertEqual((code, out["status"]), (0, "ok"))
+
+    def test_an_open_page_gets_the_broken_output_probe_and_a_blocked_one_none(self):
+        """Found by the perf plan: every explorer's first look at a page was the broken-output probe, retyped from the
+        tips file. page-start runs it once the page opened (its frames too) and prints what it found."""
+        self.config(**self.CFG)
+        state = {"host": "qa.example.com", "hasPassword": False, "status": 200, "builds": [{"text": "1.43.0"}]}
+        hits = {"v": ["text: NaN km/h"], "frames": 0}
+        code, out, mrun = self.start([done(0, out="opened"), done(0, out=json.dumps(state)), raw(hits)])
+        self.assertEqual((code, out["status"], out["broken"]), (0, "ok", ["text: NaN km/h"]))
+        self.assertIn("elementFromPoint", mrun.call_args_list[2][0][0][-1])
+        code, out, mrun = self.start([done(0, out="opened"), done(0, out=json.dumps({**state, "status": 404}))])
+        self.assertEqual((code, out["block_scope"], "broken" in out, len(mrun.call_args_list)), (1, "page", False, 2))
+        failed = done(1, err="Error: Target crashed")
+        with mock.patch.object(
+            subprocess, "run", side_effect=[done(0, out="opened"), done(0, out=json.dumps(state)), failed]
+        ):
+            code, out, _ = cli("page-start", "https://qa.example.com/app/form")
+        out = json.loads(out)
+        self.assertEqual((code, out["status"], out["broken"]), (0, "ok", []))  # a lead finder: the start stands
+        self.assertIn("Target crashed", out["probe_failed"])
+
+    def test_an_explore_page_start_maps_the_page_into_its_run_file(self):
+        """Explore mode: page-start also maps the page's in-page states and same-host links, as unvisited states and
+        transitions in the run file (one the explorer already recorded keeps its status); a ticket run gets none."""
+        from qa_sdet import ops
+
+        self.config(**self.CFG)
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        url = "https://qa.example.com/app/form"
+        d = self.rundir("2026-12-01-explore-form")
+        state = {"host": "qa.example.com", "hasPassword": False, "status": 200, "builds": [{"text": "1.43.0"}]}
+        harvest = {
+            "links": [["/app/list", "List"], ["/app/logout", "Log out"], ["/other/x", "X"], ["/app/form", "Form"]],
+            "states": [["tab", "Details"], ["tab", "History"], ["menuitem", "Delete all"]],
+            "frames": 0,
+        }
+        for mode in ("explore", "ticket"):
+            (d / ".data/brief-form.md").write_text(
+                f"# Explorer brief\nroute: /form\ntarget: {url}\nslug: form\nrun_id: {mode}-form-1\nmode: {mode}\n"
+            )
+            ops.marker_start(self.proj, run_dir=d, slug="form")
+            rf = d / ".data/run-form.json"
+            rf.write_text(
+                json.dumps(
+                    {
+                        "run_id": f"{mode}-form-1",
+                        "mode": mode,
+                        "target": "/form",
+                        "build": "unknown",
+                        "status": "INCOMPLETE",
+                        "pages": [
+                            {
+                                "route": "/form",
+                                "states": [
+                                    {"key": "tab: History", "kind": "tab", "trigger": "History", "status": "visited"}
+                                ],
+                            }
+                        ],
+                    }
+                )
+            )
+            seq = [done(0, out="opened"), done(0, out=json.dumps(state)), raw({"v": [], "frames": 0}), raw(harvest)]
+            code, out, mrun = self.start(seq, url=url)
+            self.assertEqual((code, out["recorded"]), (0, "run-form.json"))
+            (page,) = json.loads(rf.read_text())["pages"]
+            if mode == "ticket":
+                self.assertNotIn("map", out)
+                self.assertEqual(len(mrun.call_args_list), 3)  # open, the sign-in and build eval, broken
+                self.assertEqual((len(page["states"]), "transitions" in page), (1, False))
+                continue
+            self.assertEqual(out["map"], {"states": ["tab: Details", "tab: History"], "links": 1})
+            states = {x["key"]: x["status"] for x in page["states"]}
+            self.assertEqual(states, {"tab: History": "visited", "tab: Details": "unvisited"})
+            self.assertEqual(
+                page["transitions"], [{"to": "/list", "trigger": "List", "kind": "link", "sample_path": "/list"}]
+            )
 
     def test_a_blocker_is_recorded_in_the_run_file_of_the_page_the_marker_names(self):
         """Found in review: step 1 had the explorer paste page-start's reason into a JSON fragment in single quotes, and

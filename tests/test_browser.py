@@ -655,6 +655,13 @@ class PageProbe(BrowserBase):
             self.assertIn(want, hits)
         self.assertTrue(all(h.startswith("in frame ") for h in res["hits"]), res["hits"])
 
+    def test_page_start_prints_what_the_probe_found_in_the_frame(self):
+        code, out, err = cli("page-start", self.base + "/leaks.html")
+        self.assertEqual(code, 0, err)
+        hits = " | ".join(json.loads(out)["broken"])
+        for want in ("raw timestamp: 2026-11-15T14:30:00Z", "internal name: IN_PROGRESS", "over 100%: 800%"):
+            self.assertIn(want, hits)
+
     def test_broken_catches_a_failed_layer_shown_as_zero(self):
         self.open("/map.html")
         self.pw("select", "#layer", "closures")  # its data call answers 404; the page says "0 closures shown"

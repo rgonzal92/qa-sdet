@@ -594,6 +594,31 @@ def _map(hosts):
     return res | ({"notes": notes} if notes else {}), None
 
 
+def map_transitions(links, base_url, hosts, here=""):
+    """The run file's transitions from `probe map`'s links ([path, text]): a path on the app's own host, under qaBaseUrl
+    (memory keeps routes below it), never a sign-in, sign-out or delete link, nor one to `here` (the page itself), one
+    per route."""
+    base = urlsplit(str(base_url or ""))
+    origin, prefix = f"{base.scheme}://{base.netloc}", base.path.rstrip("/")
+    out = {}
+    for raw, label in links:
+        path, _, frag = raw.partition("#")
+        hash_route = core.route_hash(frag)
+        if not raw.startswith("/") or raw.startswith("//") or (prefix and not (path + "/").startswith(prefix + "/")):
+            continue
+        to = (path[len(prefix) :] or "/") + hash_route
+        if (
+            not core.url_allowed(origin + path, hosts)
+            or auth_segment(origin + path + hash_route, PAGE_AUTH_SEGMENTS)
+            or auth_segment(origin + hash_route[1:].lstrip("!"), PAGE_AUTH_SEGMENTS)  # #/login is a sign-in page too
+            or core.SKIP_LINK_RE.search(f"{to} {label}")
+            or core.norm_route(to) == core.norm_route(here)
+        ):
+            continue
+        out.setdefault(core.norm_route(to), {"to": to, "trigger": label, "kind": "link", "sample_path": to})
+    return list(out.values())
+
+
 def page_probe(kind, arg=None):
     """(the result of `qa-mem probe <kind>` as a dict, None) or (None, why it couldn't run). Read-only: nothing is
     clicked or typed; narrow and dark put the window size and the color scheme back."""

@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 from datetime import datetime
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import core
@@ -510,51 +511,106 @@ def session_check(record=False, read_build=False):
 
 def page_start(url):
     """The explorer's start in one call: open the `qa` session at `url` in the signed-in profile, check the sign-in, read
-    the build. Prints one JSON line: {status: ok, build, url} with the browser left open (exit 0), or {status: blocked,
-    block_scope: browser|session|page, reason} (exit 1; a sign-in page closes the browser, an HTTP error page leaves it open
-    for the explorer's finish)."""
+    the build, then look for broken output (`probe broken`, its frames too) and, in explore mode, map the page's states
+    and links (`probe map`) into the run file. Prints one JSON line: {status: ok, build, url, broken, map} with the
+    browser left open (exit 0), or {status: blocked, block_scope: browser|session|page, reason} (exit 1; a sign-in page
+    closes the browser, an HTTP error page leaves it open for the explorer's finish)."""
     cfg, hosts = qa_config("page-start")
     if not core.url_allowed(url, hosts):
         raise core.BadInput(f"page-start: {url!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     started = start_at(cfg, hosts, url)
-    if f := _record_start(url, started):
+    live = _live_brief(url)
+    mode = live[2].get("mode") if live else None
+    mapped: dict = {}
+    if started["status"] == "ok" and mode != "locators":  # a locators run tests nothing: no lead to find
+        mapped = _start_probes(cfg, hosts, started, live if mode == "explore" else None)
+    if live and (f := _record_start(live, started, mapped)):
         started["recorded"] = f
     print(json.dumps(started))
     return 0 if started["status"] == "ok" else 1
 
 
-def _record_start(url, started):
-    """What page-start found, recorded in the run file of the page the live run marker names, when that page's brief
-    targets url: a blocker (status BLOCKED, block_scope, the reason as summary: its explorer only closes the run,
-    `qa-mem finish --close`; a locators run's file is closed as `locators-check --blocked` does), or the build of a
-    page that opened (the explorer's step 3 was a turn to copy it; a locators run gives it to `locators-check`). Found
-    in review: the reason pasted into a quoted JSON fragment or argument (`can't start`) broke the shell. The run
-    file's name, or "" (no such run)."""
-    from . import ops, runfile  # they sit below this module
+def _live_brief(url):
+    """(run, slug, brief fields) of the page the live run marker names, when its brief targets url; else None."""
+    from . import ops  # it sits below this module
 
     found = ops.live_run()
-    if found:
-        _, run, slug = found
-        fields = ops.brief_fields(run, slug)
-        if fields.get("target") != url or fields.get("mode") not in ("explore", "ticket", "locators"):
-            return ""
-        if started["status"] != "blocked":
-            if fields.get("mode") == "locators":
-                return ""
-            fragment = {"build": started.get("build") or core.UNKNOWN}
-        elif fields.get("mode") == "locators":  # its file is locators-check's: closed the same way
-            from . import crawl
+    if not found:
+        return None
+    _, run, slug = found
+    fields = ops.brief_fields(run, slug)
+    if fields.get("target") != url or fields.get("mode") not in ("explore", "ticket", "locators"):
+        return None
+    return run, slug, fields
 
-            crawl.close_blocked(run, slug, started["reason"], started["block_scope"])
-            return f"run-{slug}.json"
-        else:
-            fragment = {"status": "BLOCKED", "block_scope": started["block_scope"], "summary": started["reason"]}
-        try:
-            runfile.merge(run, slug, json.dumps(fragment))
-        except core.BadInput:
+
+def _start_probes(cfg, hosts, started, explore):
+    """The page's first look, added to `started`: `broken` (probe broken's hits, the explorer's step 5 first check), and
+    with `explore` (an explore run's live brief) `map`: the states and same-host links probe map found, as the run-file
+    fragment returned (states unvisited, links as transitions). A probe that fails leaves the start as it is: it finds
+    leads, it judges nothing."""
+    from . import probe  # it sits below this module
+
+    res, problem = probe.page_probe("broken")
+    started["broken"] = res["hits"] if res else []
+    if problem or (res or {}).get("notes"):
+        started["probe_failed"] = problem or "; ".join(res["notes"])
+    if not explore:
+        return {}
+    res, problem = probe.page_probe("map")
+    if res is None:
+        started["probe_failed"] = "; ".join(x for x in (started.get("probe_failed"), problem) if x)
+        return {}
+    states = [{"key": f"{k}: {t}", "kind": k, "trigger": t, "status": "unvisited"} for k, t in res["states"]]
+    links = probe.map_transitions(res["links"], cfg.get("qaBaseUrl"), hosts, explore[2].get("route") or "")
+    started["map"] = {"states": [x["key"] for x in states][:15], "links": len(links)}
+    return {"states": states, "transitions": links}
+
+
+def _record_start(live, started, mapped):
+    """What page-start found, recorded in the run file of the page the live run marker names (live: _live_brief): a
+    blocker (status BLOCKED, block_scope, the reason as summary: its explorer only closes the run, `qa-mem finish
+    --close`; a locators run's file is closed as `locators-check --blocked` does), or the build of a page that opened
+    (the explorer's step 3 was a turn to copy it; a locators run gives it to `locators-check`) with the states and links
+    an explore run's page-start mapped (one the run file has already keeps its own entry). Found in review: the reason
+    pasted into a quoted JSON fragment or argument (`can't start`) broke the shell. The run file's name, or "" (none)."""
+    from . import runfile  # it sits below this module
+
+    run, slug, fields = live
+    if started["status"] != "blocked":
+        if fields.get("mode") == "locators":
             return ""
+        fragment = {"build": started.get("build") or core.UNKNOWN}
+        try:
+            have = json.loads((Path(run) / ".data" / f"run-{slug}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            have = {}
+        pages = have.get("pages") if isinstance(have, dict) else None
+        pages = pages if isinstance(pages, list) else []
+        page = next(
+            (
+                p
+                for p in pages
+                if isinstance(p, dict) and core.norm_route(p.get("route")) == core.norm_route(fields.get("route"))
+            ),
+            {},
+        )
+        for key, field, norm in (("states", "key", str), ("transitions", "to", core.norm_route)):
+            known = {norm(x.get(field)) for x in page.get(key) or [] if isinstance(x, dict)}
+            if new := [x for x in mapped.get(key) or [] if norm(x[field]) not in known]:
+                fragment[key] = new
+    elif fields.get("mode") == "locators":  # its file is locators-check's: closed the same way
+        from . import crawl
+
+        crawl.close_blocked(run, slug, started["reason"], started["block_scope"])
         return f"run-{slug}.json"
-    return ""
+    else:
+        fragment = {"status": "BLOCKED", "block_scope": started["block_scope"], "summary": started["reason"]}
+    try:
+        runfile.merge(run, slug, json.dumps(fragment))
+    except core.BadInput:
+        return ""
+    return f"run-{slug}.json"
 
 
 def start_at(cfg, hosts, url, settle=None):
