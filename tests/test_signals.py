@@ -685,6 +685,20 @@ class Signals(Rendering):
             ],
         )
 
+    def test_a_probe_write_the_saved_log_does_not_list_is_still_a_change(self):
+        """The browser's request list drops the oldest requests of a long run (found live: a log that began in the
+        middle of its run); `probes-<slug>.jsonl` is the explorer's own record of what `qa-mem api-probe` sent."""
+        d = self.triage_dir("1. [GET] http://localhost:8765/api/zones => [200] OK\n")
+        rows = [
+            {"method": "DELETE", "url": "http://localhost:8765/api/zones/9", "status": 204},
+            {"method": "POST", "url": "http://localhost:8765/api/zones", "status": 400},  # refused: changed nothing
+            {"method": "GET", "url": "http://localhost:8765/api/zones", "status": 200},
+        ]
+        (d / ".data/probes-form.jsonl").write_text("".join(json.dumps(x) + "\n" for x in rows))
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual(t["changing"], [("DELETE /api/zones/:id (qa-mem api-probe)", 1)])
+        self.assertIn("- DELETE /api/zones/:id (qa-mem api-probe)", signals.writes_lines(t, d, "form")[0])
+
     def test_writes_sent_lists_every_call_the_stop_check_counts(self):
         """Found by audit: the stop check sends an explorer to `signals-triage --writes` for the calls it counts, and a
         record made and deleted with `qa-mem api-probe` showed there as WRITES SENT: none."""

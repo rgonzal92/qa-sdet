@@ -625,6 +625,14 @@ def triage_signals(run_dir, slug, run, hosts=None):
     for (method, shape), (n, index) in calls.items():
         if n >= STORM_CALLS:
             found[f"{method} {shape} ×{n} (the same call {n} times: a request loop?)"] = [(method, shape), 1, index]
+    for method, url, status in probes:  # a probe the saved log no longer lists (its list drops the oldest requests)
+        if method in probe.API_WRITES and not status.startswith("4"):
+            try:
+                path = urlsplit(url).path or url
+            except ValueError:
+                path = url
+            call = f"{method} {core.mask_ids(path) or path}{PROBE_WRITE}"
+            changing[call] = changing.get(call, 0) + 1
     _console_errors(data, slug, probe_failed, found)
     drafts = "".join(map(results.read_text, sorted((Path(run_dir) / "bugs").glob("*.md"))))
     named = (json.dumps(run, ensure_ascii=False) + drafts).lower()  # a console message: any mention in the run
