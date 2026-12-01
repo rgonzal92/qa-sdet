@@ -308,6 +308,12 @@ def substitutions(cmd, heredoc=False):
     return bodies, "".join(out)
 
 
+ARITH_OPEN_RE, CLOSER = (
+    re.compile(r"\$(?:\(\(|\[|\{)"),
+    {"$((": "))", "$[": "]", "${": "}"},
+)  # `<<` in them is no heredoc
+
+
 def heredoc_end(word):
     return re.sub(r"""\\(.)|['"]""", lambda m: m.group(1) or "", word)
 
@@ -327,9 +333,16 @@ def split_heredocs(cmd):
                 body.append(line)
             continue
         out.append(line)
-        i, cont = 0, False
+        i, cont, opened = 0, False, []  # opened: the closers of the `$((`, `$[` and `${` the scan is inside
         while i < len(line):
             c = line[i]
+            if not q and c == "$" and (m := ARITH_OPEN_RE.match(line, i)):
+                opened.append(CLOSER[m.group(0)])
+                i = m.end()
+                continue
+            if not q and opened and line.startswith(opened[-1], i):
+                i += len(opened.pop())
+                continue
             if q:
                 if c == "\\" and q == '"':
                     i, cont = i + 2, i + 1 == len(line)
@@ -343,7 +356,9 @@ def split_heredocs(cmd):
                 continue
             elif c == "#" and (i == 0 or (line[i - 1] in " \t;&|(" and not (i >= 2 and line[i - 2] == "\\"))):
                 break  # comment to end of line (not after an escaped space: `a\ #b` is one word)
-            elif line.startswith("<<", i) and (m := HEREDOC_RE.match(line, i)):
+            elif (
+                line.startswith("<<", i) and not opened and (m := HEREDOC_RE.match(line, i))
+            ):  # in `$((x<<EOF))` a shift
                 expands = not re.search(r"""['"\\]""", m.group(2))
                 pending.append((m.group(1) == "-", heredoc_end(m.group(2)), [], expands))
                 i = m.end()

@@ -431,6 +431,14 @@ class HiddenCommands(Case):
         self.assertNotEqual(decision("cat a1<<<x", **EXPLORER), "deny")  # after a digit too: no heredoc
         self.assertEqual(decision("cat a1<<E\nx\nE", **EXPLORER), "deny")  # the explorer's, guarded or not
 
+    def test_a_shift_is_no_heredoc(self):  # found in audit: the lines after `$((x<<EOF))` were read as its text
+        """In `$((x<<EOF))`, `$[x<<EOF]` and `${x:-a<<EOF}` the `<<` is no heredoc: bash runs the next lines."""
+        for head in ("echo $((x<<EOF))", "echo $(( x <<EOF ))", "echo $[x<<EOF]", "echo ${x:-a<<EOF}"):
+            cmd = head + "\nrm -rf ~/.local/share/qa-sdet\nEOF"
+            with self.subTest(cmd=cmd):
+                self.assertEqual((decision(cmd), decision(cmd, **EXPLORER)), ("deny", "deny"))
+        self.assertIsNone(decision("echo $((1+2)) <<EOF\nrm -rf ~/.local/share/qa-sdet\nEOF"))  # a heredoc after it
+
     def test_lists_the_scan_missed_are_held(self):
         for cmd in ("rm -rf qa-sde{t,<(true)}", ': "$(echo "\'")" ; rm -rf qa-sde{t,x} ; : "\'"'):
             with self.subTest(cmd=cmd):
