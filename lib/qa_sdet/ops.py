@@ -208,6 +208,7 @@ def _brief_slug(data, route, tag=""):
 
 
 HYPOTHESIS_CAP = 400
+RULES_CAP = 4000  # characters of the project's qa-rules.md a brief or prep takes (doctor names a longer one)
 
 
 def _dicts(o, k):
@@ -433,7 +434,7 @@ def _brief_head(job: Job):
     project = core.project_of(job.run)
     rules = project / "qa-rules.md" if project else None
     if rules and rules.is_file() and not rules.is_symlink():
-        out += ["", "RULES:", rules.read_text(encoding="utf-8", errors="replace").strip()[:4000]]
+        out += ["", "RULES:", rules.read_text(encoding="utf-8", errors="replace").strip()[:RULES_CAP]]
     return out
 
 

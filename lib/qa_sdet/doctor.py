@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import core, session
+from . import core, plugin_log, session
 
 
 def installed_browsers(names=core.BROWSERS):
@@ -244,6 +244,34 @@ def _check_config_optional(line, cfg):
         )
 
 
+def _check_rules(line):
+    """The project's qa-rules.md as the brief takes it (ops): a symlink is skipped, a long one cut at RULES_CAP."""
+    from . import ops
+
+    rules = plugin_log.resolve_project() / "qa-rules.md"
+    if os.path.islink(rules):
+        line(
+            False,
+            "qa-rules.md is a symlink: runs ignore it",
+            f"replace the link {rules} with a real file holding its rules",
+        )
+        return
+    if not rules.is_file():
+        return
+    try:
+        size = len(rules.read_text(encoding="utf-8", errors="replace").strip())
+    except OSError as e:
+        line(False, f"qa-rules.md readable ({e.strerror})", f"chmod u+r {rules}")
+        return
+    line(
+        size <= ops.RULES_CAP,
+        f"qa-rules.md ({size} of {ops.RULES_CAP} characters)"
+        if size <= ops.RULES_CAP
+        else f"qa-rules.md is {size} characters: runs read only the first {ops.RULES_CAP}",
+        f"shorten {rules} to {ops.RULES_CAP} characters or fewer (the rest never reaches the explorer)",
+    )
+
+
 def _check_pillow_and_profile(line):
     """Pillow, the signed-in browser profile, and the cookie file of older versions."""
     try:
@@ -333,6 +361,7 @@ def doctor():
     else:
         _check_config_required(line, cfg)
         _check_config_optional(line, cfg)
+    _check_rules(line)
     _check_pillow_and_profile(line)
     try:
         _check_memory_db(line, cfg)

@@ -373,6 +373,42 @@ class Doctor(Base):
             self.config(**{**good, **bad})
             self.assertIn(want, self.doctor_out(), bad)
 
+    def test_qa_rules_over_the_brief_limit_or_a_symlink_get_a_fix_line(self):
+        """Found in the docs audit: the brief takes the project's qa-rules.md cut at ops.RULES_CAP characters and skips
+        a symlinked one, both silently, so a rule past the cut or in a linked file never reached the explorer."""
+        self.config(app="x")
+        rules = self.proj / "qa-rules.md"
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        self.assertNotIn("qa-rules.md", self.doctor_out())  # no rules file: nothing to say
+        rules.write_text("\n" + "r" * ops.RULES_CAP + "\n\n")  # the brief strips it first: all of it fits
+        out = self.doctor_out()
+        self.assertIn(f"ok   qa-rules.md ({ops.RULES_CAP} of {ops.RULES_CAP} characters)", out)
+        self.assertNotIn("FIX  qa-rules.md", out)
+        rules.write_text("r" * (ops.RULES_CAP + 1))
+        out = self.doctor_out()
+        self.assertIn(
+            f"FIX  qa-rules.md is {ops.RULES_CAP + 1} characters: runs read only the first {ops.RULES_CAP}  -> shorten "
+            f"{rules} to {ops.RULES_CAP} characters or fewer (the rest never reaches the explorer)\n",
+            out,
+        )
+        real = self.t / "shared-rules.md"
+        real.write_text("never click Confirm\n")
+        rules.unlink()
+        rules.symlink_to(real)
+        out = self.doctor_out()
+        self.assertIn(
+            f"FIX  qa-rules.md is a symlink: runs ignore it  -> replace the link {rules} with a real file holding "
+            "its rules\n",
+            out,
+        )
+        del os.environ["CLAUDE_PROJECT_DIR"]  # without it, the working folder is the project (plugin_log's rule)
+        cwd = os.getcwd()
+        os.chdir(self.proj)
+        try:
+            self.assertIn("FIX  qa-rules.md is a symlink", self.doctor_out())
+        finally:
+            os.chdir(cwd)
+
 
 class Browsers(Base):
     """Which browsers are installed, and the chosen one."""
