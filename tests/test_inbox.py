@@ -648,6 +648,54 @@ class Prep(Base):
         self.assertIn("TC-1", [c["id"] for c in lr["retest_cases"]])  # its pass is rerun
         self.assertNotIn("TC-1", [c["id"] for c in lr["passed_cases"]])
 
+    def test_a_flipped_operator_or_sign_in_the_ticket_text_is_drift(self):
+        """`<= 130` to `>= 130` changes what the ticket asks for; the fingerprint read punctuation as noise, so the
+        earlier passes stayed carried against the old requirement. A snapshot an older version took is still read."""
+        import hashlib
+        import subprocess
+
+        from support import PLAN, done
+
+        self.config(jiraKeyPrefix="PROJ")
+        self.rundir(
+            "PROJ-1",
+            plan={**PLAN, "tickets": [PLAN["tickets"][0]], "cases": PLAN["cases"][:2]},
+            runs=[
+                (
+                    "form",
+                    {
+                        "target": "/form",
+                        "status": "COMPLETED",
+                        "build": "1",
+                        "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "PASS"}],
+                    },
+                )
+            ],
+        )
+        plan_file = self.proj / "qa-out/PROJ-1/.data/plan.json"
+
+        def prep(description):
+            view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Speed", "description": description}})
+            with (
+                mock.patch("shutil.which", return_value="/usr/bin/acli"),
+                mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=view), done(0, out="[]")]),
+            ):
+                return json.loads(cli("prep", str(self.proj), "1")[1])
+
+        def plan_from(snapshot):
+            plan = json.loads(plan_file.read_text())
+            plan["tickets"][0]["source_snapshot"] = snapshot
+            plan_file.write_text(json.dumps(plan))
+
+        plan_from(prep("Speed must be <= 130")["tickets"][0]["source_snapshot"])
+        self.assertEqual(prep("Speed  must be <= 130 ")["plan_state"]["drift"], {})  # control: layout is no change
+        for later in ("Speed must be >= 130", "Speed must be <= -130", "Speed must be <= 130!"):
+            self.assertEqual(list(prep(later)["plan_state"]["drift"]), ["PROJ-1"], later)
+        legacy = hashlib.sha1(b"speed\nspeed must be 130\n", usedforsecurity=False).hexdigest()  # the old fingerprint
+        plan_from({"fields_sha1": legacy, "captured_at": "2026-11-20T00:00:00Z"})
+        self.assertEqual(prep("Speed must be <= 130")["plan_state"]["drift"], {})  # same text: no drift from the format
+        self.assertEqual(list(prep("Speed must be 120")["plan_state"]["drift"]), ["PROJ-1"])
+
     def test_a_drifted_tickets_carried_pass_comes_back_with_its_case(self):
         """A pass carried by an earlier partial retest has no case object in that plan: the original plan has it."""
         import os

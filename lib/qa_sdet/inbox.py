@@ -277,10 +277,13 @@ def _trim_links(raw):
     return out
 
 
-def _ticket_fingerprint(fields, ac_field=""):
-    """sha1 of what a ticket asks for: summary, description, the AC field and fix versions (rich text flattened)."""
+def _ticket_fingerprint(fields, ac_field="", legacy=False):
+    """sha1 of what a ticket asks for: summary, description, the AC field and fix versions (rich text flattened). Only
+    case and spacing are noise: `<=` to `>=`, a sign or a `!` changes a requirement. legacy: the form that read all
+    punctuation as noise (core.norm), kept to recognise the snapshots plans already hold."""
     import hashlib
 
+    same = core.norm if legacy else lambda s: " ".join(s.casefold().split())
     text = lambda v: _adf_text(v) if isinstance(v, dict) else v if isinstance(v, str) else ""
     fixes = sorted(
         str(x.get("name") if isinstance(x, dict) else x)
@@ -292,10 +295,10 @@ def _ticket_fingerprint(fields, ac_field=""):
         text(fields.get("description")),
         text(fields.get(ac_field)) if ac_field else "",
     ]
-    return hashlib.sha1("\n".join(core.norm(x) for x in parts + fixes).encode(), usedforsecurity=False).hexdigest()
+    return hashlib.sha1("\n".join(same(x) for x in parts + fixes).encode(), usedforsecurity=False).hexdigest()
 
 
-def _with_drift(state, tickets):
+def _with_drift(state, tickets, ac_field=""):
     """plan_state plus `drift` {KEY: {fields_changed, prior_captured_at}} for tickets whose Jira text changed since the
     plan's source_snapshot. A drifted ticket's carried passes move to retest_cases: they were checked against the old
     requirements."""
@@ -315,7 +318,15 @@ def _with_drift(state, tickets):
     drift = {}
     for t in tickets:
         snap, old = t.get("source_snapshot"), before.get(str(t.get("key")).upper())
-        if snap and old and old.get("fields_sha1") and old.get("fields_sha1") != snap["fields_sha1"]:
+        was = (old or {}).get("fields_sha1")
+        # a snapshot an older version took holds the legacy form: the same text still matches it
+        if (
+            snap
+            and old
+            and was
+            and was != snap["fields_sha1"]
+            and was != _ticket_fingerprint(t["fields"], ac_field, True)
+        ):
             drift[t["key"]] = {"fields_changed": True, "prior_captured_at": old.get("captured_at")}
     lr = state.get("latest_run")
     if drift and lr:
@@ -486,7 +497,7 @@ def prep(con, project, key_args):
             if cfg.get(k) is not None
         },
         "tickets": tickets,
-        "plan_state": _with_drift(runstate.plan_find(proj, keys=keys), tickets),
+        "plan_state": _with_drift(runstate.plan_find(proj, keys=keys), tickets, ac_field),
         "rules": rules,
         "routes": codemap.code(con),
         "bugs_open": "\n".join(open_bugs) or "no OPEN bugs",
