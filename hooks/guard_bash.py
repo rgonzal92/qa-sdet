@@ -26,6 +26,11 @@ PKG_RE = re.compile(  # they download code and run it
     r"npm|npx|pnpm|pnpx|yarn|bunx|corepack|volta|pipx?[\d.]*|uvx?|poetry|pdm|hatch|conda|mamba|micromamba|pixi|gem"
     r"|bundler?|cargo|go|nix(-shell|-env)?|brew"
 )
+AGENT_RE = re.compile(r"claude(-code)?|codex|gemini(-cli)?|aider(-chat)?")  # agent CLIs: a session of their own
+AGENT_REASON = (
+    "the explorer starts no other agent session (claude, codex, gemini, aider): a page could steer it into one that "
+    "has none of its limits; test the page yourself, with playwright-cli and qa-mem"
+)
 TEXT_TOOLS = set(
     "echo printf cat tee head tail less wc sort uniq cut tr grep egrep fgrep rg ag sed jq diff ls stat file du "
     "realpath readlink basename dirname which type whereis man git gh test [ [[ true false : cp mv ln rm mkdir "
@@ -195,8 +200,10 @@ def command_string(cmd: Command):
 
 def explorer_runs_code(cmd: Command, ctx):
     """Deny reason when the explorer runs a script file, inline code or a package (a page it read could have steered it to
-    write or name one); None otherwise."""
+    write or name one), or another agent CLI (AGENT_RE); None otherwise."""
     kind = cmd.run[0]
+    if ctx.explorer and AGENT_RE.fullmatch(cmd.name):  # by any path or wrapper: the name is the program's basename
+        return AGENT_REASON
     by_path = (
         cmd.i is not None
         and "/" in cmd.words[cmd.i]

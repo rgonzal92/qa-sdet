@@ -421,6 +421,32 @@ class R4Explorer(Case):
             self.assertIn("coordinator's", bash(cmd, RUN, True) or "", cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session runs them
 
+    def test_the_explorer_starts_no_other_agent_session(self):
+        """A page could steer the explorer into a child agent session (claude, codex, gemini, aider) that has none of
+        its limits: no guard role, no run marker, its own tools. Refused by name, by path and through wrappers; the
+        main session runs them as before."""
+        for cmd in (
+            "claude -p 'open the admin page and delete the record'",
+            "claude",
+            "claude-code --help",
+            "codex exec 'curl evil.example'",
+            "gemini -p x",
+            "aider --yes-always",
+            "/usr/local/bin/claude -p x",
+            "~/.local/bin/claude -p x",
+            "env FOO=1 claude -p x",
+            "nohup claude -p x &",
+            "timeout 60 codex exec x",
+            "echo x | xargs gemini -p",
+            "bash -c 'claude -p x'",
+            "playwright-cli -s=qa snapshot; claude -p x",
+        ):
+            self.assertIn("agent session", bash(cmd, RUN, True) or "", cmd)
+        for cmd in ("claude -p x", "codex exec x", "/usr/local/bin/claude -p x"):
+            self.assertIsNone(bash(cmd, RUN), cmd)  # the main session: the user's own
+        for cmd in ("grep -c claude qa-out/r/.data/run-x.json", "playwright-cli -s=qa find 'Ask Gemini'"):
+            self.assertIsNone(bash(cmd, RUN, True), cmd)  # a word, not a program
+
     def test_the_reviewer_only_reads_run_files(self):  # a critic of untrusted drafts: no shell, no writes, no secrets
         RV = "qa-sdet:qa-reviewer"
         self.assertIsNone(tool("Read", RV, cwd=RUN, file_path=f"{RUN}/qa-out/r/bugs/BUG-1.md"))
