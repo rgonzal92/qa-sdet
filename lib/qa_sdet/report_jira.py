@@ -5,6 +5,8 @@ import re
 from . import core, ops, report_blocks, results
 
 VERDICT_WORD = {"PASS": "PASSED", "PASS WITH NOTES": "PASSED WITH NOTES", "FAIL": "FAILED", "BLOCKED": "BLOCKED"}
+# a question's id and priority tags, in either order, as results.QUESTION_TAG reads them: `Q1: [BLOCKING] `, `[blocking] Q1 `
+QUESTION_LEAD = re.compile(r"(?:\s*(?:q\d+\b|\[(?:blocking|high|low)\])[\s:.)–-]*)*", re.I)
 AC_WORD = {"PASS": "passed", "FAIL": "FAILED", "BLOCKED": "blocked", "QUESTION": "open question", "NOT_RUN": "not run"}
 
 
@@ -123,7 +125,7 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
     ]  # a case's BUG-n is this folder's draft, listed above: only a Jira key is one more
     groups += ["\n".join(found)] if found else []
     qs = [
-        re.sub(r"^\s*(Q\d+\s*)?(\[[A-Z]+\]\s*)*", "", q["text"])
+        QUESTION_LEAD.sub("", q["text"], 1) or q["text"]
         for q in results.question_items(folder.plan, "test plan")
         if not q["resolved"] and "[BLOCKING]" in q["text"].upper() and results.question_of(q, t["key"], folder.keys)
     ]

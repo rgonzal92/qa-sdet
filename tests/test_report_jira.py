@@ -279,6 +279,17 @@ class JiraDraft(Rendering):
         self.assertNotIn("Open question", (d / "jira-comment-PROJ-1.txt").read_text())
         self.assertIn("\n\nOpen question: Is 0 a valid speed?\n", (d / "jira-comment-PROJ-2.txt").read_text())
 
+    def test_a_question_is_quoted_without_its_id_and_tags_however_they_are_punctuated(self):
+        """The plan writes `Q1 [BLOCKING] text`; `Q1: [BLOCKING] text`, `q1 [blocking] …` and `[BLOCKING] Q1 …` are the
+        same question (results.QUESTION_TAG reads them so): the Jira comment quoted the leftover tag and colon."""
+        for said in ("Q1 [BLOCKING] Is 0 a valid speed?", "Q1: [BLOCKING] Is 0 a valid speed?",
+                     "q1. [blocking] Is 0 a valid speed?", "[BLOCKING] Q1 Is 0 a valid speed?",
+                     "Q1 - [BLOCKING] [HIGH] Is 0 a valid speed?"):  # fmt: skip
+            with self.subTest(said):
+                d, _ = self.render_run([("form", RUN1)], plan={**PLAN1, "questions": [said]})
+                draft = (d / "jira-comment.txt").read_text()
+                self.assertTrue(draft.endswith("\n\nOpen question: Is 0 a valid speed?\n"), draft)
+
     def test_release_names_fill_the_version(self):
         self.assertEqual(report_jira._release_names(["A-{version}"], "3.5"), (["A-3.5.0"], ""))
         self.assertEqual(report_jira._release_names(["A-{version}"], "3.5.1"), (["A-3.5.1"], ""))
