@@ -431,6 +431,22 @@ class HiddenCommands(Case):
         self.assertNotEqual(decision("cat a1<<<x", **EXPLORER), "deny")  # after a digit too: no heredoc
         self.assertEqual(decision("cat a1<<E\nx\nE", **EXPLORER), "deny")  # the explorer's, guarded or not
 
+    def test_quotes_inside_a_substitution_in_double_quotes_are_its_own(self):  # found in audit: the newline stayed text
+        """In `"$(echo "'")"` and "`echo '"'`" the quotes in the substitution are bash's own context. Read as the
+        outer ones, they left the next line inside a quote: no `;`, so `rm -rf <data>` was an argument of echo."""
+        rm = "rm -rf ~/.local/share/qa-sdet"
+        for head in (
+            'echo "$(echo "$(echo "\'")")"',
+            'echo "$(echo "\'")"',
+            'echo "$(echo \'"\')"',
+            'echo "`echo \'"\'`"',
+            'echo "$(echo "x" \'"\')"',
+        ):
+            for cmd in (f"{head}\n{rm}", f"{head}\necho x\n{rm}"):
+                with self.subTest(cmd=cmd):
+                    self.assertEqual((decision(cmd), decision(cmd, **EXPLORER)), ("deny", "deny"))
+        self.assertIsNone(decision('echo "$(echo hi)"\necho x'))
+
     def test_a_hash_inside_a_substitution_comments_out_nothing_after_it(self):  # found in audit: approved, then rm ran
         """Inside backticks and `$((…))` a `#` is no comment that reaches the end of the line: bash ends it at the
         closing backtick, and reads none in arithmetic. Read as one, `playwright-cli … `echo # `; rm -rf <data>` was

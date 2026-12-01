@@ -40,6 +40,17 @@ REDIR_OP_RE = re.compile(r"<<<?|<>|>>?|<")  # unquoted redirection operators (qu
 
 
 # ---------- text pre-processing ----------
+_QUOTED_MARKS = str.maketrans({">": QUOTED_GT, "<": QUOTED_LT})
+
+
+def _backtick_end(cmd, k):
+    """Index of the backtick closing the one at cmd[k] (the last character when unclosed); `\\`` closes nothing."""
+    j = k + 1
+    while j < len(cmd) and cmd[j] != "`":
+        j += 2 if cmd[j] == "\\" else 1
+    return min(j, len(cmd) - 1)
+
+
 def normalize(cmd):
     """Drop '#' comments, unquoted newline -> ';', mark quoted '<' '>' as data, `2>&1` -> `2>` FD_DUP `1`, `&>f`/`>|f` -> `>f`.
     A '#' inside backticks or `$((…))` is no comment to the end of the line (bash ends one at the closing backtick and
@@ -49,6 +60,13 @@ def normalize(cmd):
         c, nxt = cmd[i], cmd[i + 1 : i + 2]
         if c == "\\" and nxt and q != "'":
             c, i = cmd[i : i + 2], i + 1
+        elif q == '"' and (
+            c == "`" or cmd.startswith("$(", i)
+        ):  # a substitution in double quotes has quotes of its own
+            j = match_paren(cmd, i + 1) if c == "$" else _backtick_end(cmd, i)
+            out.append(cmd[i : j + 1].translate(_QUOTED_MARKS))
+            i = j + 1
+            continue
         elif q or c in "'\"":
             c, q = {">": QUOTED_GT, "<": QUOTED_LT}.get(c, c) if q else c, None if c == q else q or c
         elif c == "`" or (c == "$" and cmd.startswith("$((", i)) or (opened and cmd.startswith(opened[-1], i)):
@@ -256,6 +274,10 @@ def match_paren(cmd, k):
         c = cmd[j]
         if c == "\\" and q != "'":
             j += 1
+        elif q == '"' and (
+            c == "`" or cmd.startswith("$(", j)
+        ):  # a substitution in double quotes has quotes of its own
+            j = match_paren(cmd, j + 1) if c == "$" else _backtick_end(cmd, j)
         elif q or c in "'\"":
             q = None if c == q else q or c
         elif c in "()":
