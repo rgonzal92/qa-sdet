@@ -437,9 +437,12 @@ class Docs(unittest.TestCase):
         """One word the guard doesn't approve sends a whole call to Claude Code's slow permission check: the explorer's
         Bash paragraph names the words that run at once, and a chain of them is approved for it."""
         para = next(x for x in text("agents/qa-explorer.md").splitlines() if x.startswith("Write each Bash call"))
-        words = "grep head tail cut sort uniq wc tr awk echo date ls".split()
-        for word in (*words, "sed -n 'N,Mp'", "`<out>/scratch/`", "slow permission check"):
+        words = "grep head tail cut sort uniq wc tr awk echo date ls jq".split()
+        for word in (*words, "sed -n 'N,Mp'", "`|| true`", "`<out>/scratch/`", "slow permission check"):
             self.assertIn(word, para)
+        slow = para.split("Anything else in it")[1].split("sends the whole call")[0]
+        for word in ("`jq`", "`|| true`"):  # approved for it now: the slow list names neither
+            self.assertNotIn(word, slow)
         self.assertNotIn("Read the `.playwright-cli/page-", para)  # a whole snapshot in the context: grep it instead
         self.assertIn("`<out>/scratch/", text("agents/qa-explorer.md").split("## Files you write")[1].split("\n\n")[0])
         steps_row = text("references/playwright-cli-tips.md").split("| Several steps |")[1].split("\n")[0]
@@ -453,13 +456,13 @@ class Docs(unittest.TestCase):
                 f"playwright-cli -s=qa snapshot > '{proj}/qa-out/run/scratch/page.yml'; "
                 f"grep -n Save '{proj}/qa-out/run/scratch/page.yml' | head -5 | tail -2; ls '{proj}/qa-out/run/scratch'; "
                 "playwright-cli -s=qa snapshot | sed -n '1,40p' | cut -c1-200 | tr -s ' ' | awk '{print $1}' "
-                "| sort | uniq -c | wc -l"
+                "| sort | uniq -c | wc -l || true; playwright-cli -s=qa --raw eval 'JSON.stringify(1)' | jq -r ."
             )
             call = {"tool_name": "Bash", "tool_input": {"command": chain}, "cwd": str(proj)}
             with mock.patch.dict(os.environ, env):
                 self.assertEqual(g.evaluate(call | {"agent_type": "qa-sdet:qa-explorer"}), (None, True))
                 find = "playwright-cli -s=qa find Save"
-                for slow in ("X=1; " + chain, chain + " | jq .", chain + " || true", "cd /tmp && " + find):
+                for slow in ("X=1; " + chain, chain + " | jq -f x", chain + " || true x", "cd /tmp && " + find):
                     self.assertEqual(
                         g.evaluate(call | {"agent_type": "qa-explorer", "tool_input": {"command": slow}}), (None, False)
                     )

@@ -7,7 +7,7 @@ Each turn costs more than the commands in it, so one Bash call does a whole step
 ```
 playwright-cli -s=qa click "<locator>"; playwright-cli -s=qa --raw eval "<the wait script>"; playwright-cli -s=qa find --regex '/error|invalid|saved/i'
 ```
-- Start the call with `playwright-cli` or `qa-mem`: never a shell variable or `VAR=x` in front, and no `$(…)`, loop or `jq` in it (each sends the whole call to a permission check of about 5 s).
+- Start the call with `playwright-cli` or `qa-mem`: never a shell variable or `VAR=x` in front, and no `$(…)` or loop in it (each sends the whole call to a permission check of about 5 s).
 - No fixed `sleep`: `click`, `fill`, `press` and `goto` return once the page has settled; what comes late is waited for with the script in "Settled, not just loaded" below.
 - Act with the card's locator as written: `click "getByRole('button', { name: 'Save' })"`.
 

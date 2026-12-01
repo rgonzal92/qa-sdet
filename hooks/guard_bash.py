@@ -714,6 +714,10 @@ def _read_only(name, rest, cwd, bases):
         return all(f == "-" or in_roots(f) for f in files)
     if name == "tr":  # stdin to stdout, whatever its sets say
         return plain(rest)
+    if name in ("true", ":"):  # `|| true`: with an argument it is no longer the no-op explorers write
+        return not rest
+    if name == "jq":
+        return plain(rest) and _jq_read_only(rest, in_roots)
     if name == "echo":
         return plain(rest) and not any(guard_paths.GLOB_RE.search(a) for a in rest)
     if name == "date":  # the time, in a format: -f, -r and -s read a file or set the clock
@@ -750,6 +754,34 @@ def _read_only(name, rest, cwd, bases):
         and not guard_files.AWK_WRITES.search(text)
         and not _AWK_READS.search(text)
     )
+
+
+_JQ_FLAGS = "rcesnjaSM"  # jq's printing options, alone or in a cluster (-rc), and their long forms below
+_JQ_LONG = set(
+    "--raw-output --compact-output --exit-status --slurp --null-input --join-output --ascii-output --sort-keys "
+    "--monochrome-output".split()
+)
+# a variable ($ENV, $__loc__, --arg's), the environment, a module, or the name of the file it reads
+_JQ_READS = re.compile(r"\$|env|import|include|modulemeta|input_filename")
+
+
+def _jq_read_only(rest, in_roots):
+    """A jq call with only its printing options (never -f, --rawfile, --slurpfile, --arg, -L: a file read or a value
+    from elsewhere), a filter that reads no variable, environment or module (_JQ_READS), and files only in the run
+    folders (in_roots); none: stdin."""
+    words = []
+    for a in rest:
+        if a.startswith("--"):
+            if a not in _JQ_LONG:
+                return False
+        elif a.startswith("-") and len(a) > 1:
+            if not set(a[1:]) <= set(_JQ_FLAGS):
+                return False
+        else:
+            words.append(guard_shell.unmark(a))
+    if words and _JQ_READS.search(words[0]):
+        return False
+    return all(map(in_roots, words[1:]))
 
 
 SNAPSHOTS_GLOB = "page-*.yml"  # the snapshots playwright-cli saves, as agents/qa-explorer.md has the explorer grep them
