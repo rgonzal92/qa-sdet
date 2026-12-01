@@ -968,6 +968,33 @@ class R4Explorer(Case):
             self.assertIn("run file only", bash(cmd, cwd, explorer=True) or "", cmd)
             self.assertIsNone(bash(cmd, cwd), cmd)  # the main session may (the user's own commands)
 
+    def test_body_check_writes_only_the_markers_run_and_slug(self):
+        """Found in audit: qa-mem body-check writes .data/bodies-<slug>.json (and reads the request log) for any run
+        folder and slug it is given, and the guard approved it for any: an explorer could plant findings in another
+        page's file. It is held to its own run folder and slug, as case, record and finish are."""
+        from guard_support import decision, marker
+
+        cwd = project()
+        out = cwd / "qa-out/r"
+        (out / ".data").mkdir(parents=True)
+        marker(cwd, run_dir=str(out), slug="form")
+        for cmd in (
+            f"playwright-cli -s=qa response-body 4 | qa-mem body-check '{out}' --slug form 4",
+            f"playwright-cli -s=qa response-body 4 | qa-mem body-check '{out}' --slug=form 4",
+            f"qa-mem body-check '{out}' --slug form --all",
+        ):
+            self.assertEqual(decision(cmd, cwd, agent_type=EX), "allow", cmd)
+        for cmd in (
+            f"playwright-cli -s=qa response-body 4 | qa-mem body-check '{out}' --slug zones 4",  # another page
+            f"playwright-cli -s=qa response-body 4 | qa-mem body-check '{cwd}/qa-out/other' --slug form 4",  # another run
+            f"qa-mem body-check '{out}' --slug zones --all",
+            f"qa-mem body-check '{out}' --slug form --slug zones --all",
+            f"qa-mem body-check '{out}' --all",  # no slug: the guard cannot tell whose
+            f"qa-mem body-check --all '{out}' --slug zones",
+        ):
+            self.assertIn("run file only", bash(cmd, cwd, explorer=True) or "", cmd)
+            self.assertIsNone(bash(cmd, cwd), cmd)  # the main session may (the user's own commands)
+
     def test_explorer_has_only_its_tools(self):  # it inherited every MCP server of the session (GitHub, Slack, ...)
         for name in (
             "mcp__github__create_issue",

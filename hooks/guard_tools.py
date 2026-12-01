@@ -176,7 +176,8 @@ MARKER_REASON = (
 MARKER_WRITES = {"dispatch", "marker"}  # qa-mem commands that (re)write or remove the run marker
 # qa-mem commands that write the explorer's run file (lib runfile, lib crawl's locators-check) or its run folder from a
 # step script (lib steps)
-RUN_FILE_CMDS = {"case", "record", "finish", "run-cases", "locators-check"}
+# (body-check writes .data/bodies-<slug>.json and reads the run's request log)
+RUN_FILE_CMDS = {"case", "record", "finish", "run-cases", "locators-check", "body-check"}
 # their options that take a value (cli_run, cli_memory)
 RUN_FILE_VALUED = {"--slug", "--note", "--evidence", "--bug", "--steps", "--build", "--done", "--blocked", "--scope"}
 # what a `qa-mem run-cases` step may run (lib steps keeps the same sets: tests/test_guard.py pins them): acts and reads,
@@ -554,9 +555,9 @@ def check_qamem(args, ctx, cwds=(), start=None):
 
 
 def check_run_file_cmd(args, ctx, cwds):
-    """qa-mem case, record and finish of the explorer: they write .data/run-<slug>.json, so only for the run folder and
-    slug the run marker names (dispatch wrote them): page text must not steer a write into another page's file or
-    another project's."""
+    """qa-mem case, record and finish of the explorer: they write .data/run-<slug>.json (body-check, .data/bodies-<slug>.json),
+    so only for the run folder and slug the run marker names (dispatch wrote them): page text must not steer a write
+    into another page's file or another project's."""
     m = ctx.marker or {}
     run_dir, slug = str(m.get("run_dir") or ""), str(m.get("slug") or "")
     pos, slugs, skip = [], [], None
@@ -578,7 +579,7 @@ def check_run_file_cmd(args, ctx, cwds):
         and all(guard_paths.real(pos[0], c) == os.path.realpath(run_dir) for c in cwds)
     )
     if same:
-        if args[0] in ("finish", "run-cases", "locators-check"):  # they run playwright-cli
+        if args[0] in ("finish", "run-cases", "locators-check", "body-check"):  # they run playwright-cli
             ctx.runs_pw = True
         return None
     if slugs != [slug]:  # an explorer of another page, resumed after this one was dispatched: never steered into it

@@ -275,7 +275,8 @@ class LibMirrorsGuard(Case):
 
         gt = g.guard_bash.guard_tools
         self.assertLessEqual(gt.RUN_FILE_CMDS, set(cli_run.HANDLERS) | set(cli_memory.HANDLERS))
-        takes = lambda c: set(re.findall(r"(--[a-z][a-z-]*[a-z])\s+[^|\[\]]", usage.COMMANDS[c]))
+        # body-check's `--all` is a flag: the words that follow it in the usage text only look like its value
+        takes = lambda c: set(re.findall(r"(--[a-z][a-z-]*[a-z])\s+[^|\[\]]", usage.COMMANDS[c])) - {"--all"}
         self.assertEqual(set().union(*map(takes, gt.RUN_FILE_CMDS)), gt.RUN_FILE_VALUED)
 
     def test_the_image_commands_take_the_options_the_guard_reads(self):

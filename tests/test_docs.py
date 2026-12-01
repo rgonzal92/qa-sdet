@@ -467,7 +467,11 @@ class Docs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
             proj = Path(os.path.realpath(d)) / "proj"
-            (proj / "qa-out/run/.data").mkdir(parents=True)
+            (proj / "qa-out/run").mkdir(parents=True)
+            (proj / "qa-out/run/.data").mkdir()
+            marker_file(g, proj).write_text(  # body-check is held to the marker's run folder and slug
+                json.dumps({"expires": time.time() + 3600, "run_dir": str(proj / "qa-out/run"), "slug": "form"})
+            )
             with mock.patch.dict(os.environ, env):
                 os.environ.pop("CLAUDE_PROJECT_DIR", None)
                 self.assertIsNone(g.guard_bash.check(cmd.replace("/p/", f"{proj}/"), str(proj), explorer=True), cmd)
