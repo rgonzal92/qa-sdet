@@ -75,21 +75,6 @@ def cmd_session_check(args: list[str]) -> int | None:
     )
 
 
-def cmd_discover(args: list[str]) -> int | None:
-
-    o = usage.opts(args, valued=("--depth", "--max-pages"))
-    if len(o["_"]) not in (1, 2):
-        raise core.BadInput(f"usage: qa-mem discover {usage.COMMANDS['discover']}")
-    from . import crawl
-
-    return crawl.discover(
-        o["_"][0],
-        o["_"][1] if len(o["_"]) == 2 else None,
-        usage.count(o, "--depth", 5) if "--depth" in o else 2,
-        (usage.count(o, "--max-pages", 200) if "--max-pages" in o else 25) or 25,
-    )
-
-
 def cmd_page_start(args: list[str]) -> int | None:
     from . import session
 
@@ -420,7 +405,6 @@ HANDLERS = {  # the commands that need no memory DB
     "marker": cmd_marker,
     "browser-open": cmd_browser_open,
     "session-check": cmd_session_check,
-    "discover": cmd_discover,
     "page-start": cmd_page_start,
     "api-probe": cmd_api_probe,
     "probe": cmd_probe,

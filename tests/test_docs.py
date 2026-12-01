@@ -775,7 +775,7 @@ class Docs(unittest.TestCase):
         # found live: a create dialog built without a <form>, where `el.form.checkValidity()` threw and no value
         # got an answer
         self.assertLess(recipe.index("if (!el.form) return"), recipe.index("el.form.checkValidity()"))
-        from qa_sdet import crawl  # `qa-mem probe map` and `qa-mem discover` run this harvester: one copy
+        from qa_sdet import crawl  # `qa-mem probe map` runs this harvester: one copy
 
         self.assertIn("qa-mem probe map", tips.split("## Map the page's states and links")[1].split("\n## ")[0])
         harvester = said = crawl.HARVESTER_JS
@@ -1061,16 +1061,13 @@ class Docs(unittest.TestCase):
         for form in re.findall(r"forget \w+", "forget " + usage.COMMANDS["forget"]):
             self.assertIn(form, hint)
 
-    def test_crawl_and_discover_are_qa_mem_commands_not_an_agent(self):
+    def test_crawl_is_a_qa_mem_command_not_an_agent(self):
         # found live: one 20-turn agent for 19 routes and ~1,280 locators ran out of turns twice and saved almost nothing
         self.assertFalse((ROOT / "agents/qa-crawler.md").exists())
-        init, explore = text("skills/qa-init/SKILL.md"), text("skills/qa-explore/SKILL.md")
+        init = text("skills/qa-init/SKILL.md")
         self.assertIn("qa-mem crawl '<run>'", init)
-        self.assertIn("qa-mem discover '<run>'", explore)
-        for skill in (init, explore):
-            self.assertIn("run_in_background", skill)  # minutes long: a foreground Bash call ends at 10 minutes
+        self.assertIn("run_in_background", init)  # minutes long: a foreground Bash call ends at 10 minutes
         self.assertIn("crawl", usage.COMMANDS)
-        self.assertIn("discover", usage.COMMANDS)
         hooks = json.loads(text("hooks/hooks.json"))["hooks"]
         self.assertNotIn("qa-crawler", hooks["SubagentStop"][0]["matcher"])
         self.assertNotIn("Mode `map`", text("agents/qa-explorer.md"))

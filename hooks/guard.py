@@ -174,7 +174,7 @@ MANUAL_WRITES = set(
     "bug-status bug-sync inbox-sync stale answer remember forget signal-ignore signal-unignore codemap-forget "
     "plugin-log".split()
 )
-MARKER_WRITES, CRAWLS = {"dispatch", "marker", "teardown"}, {"crawl", "discover"}
+MARKER_WRITES, CRAWLS = {"dispatch", "marker", "teardown"}, {"crawl"}
 COORDINATOR_CMDS = {
     "report",
     "ingest",

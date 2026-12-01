@@ -90,7 +90,6 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "session-check": "[--record] [--build] [--keep-open]",
     "page-start": "<url>",
     "crawl": "<run dir> [<route>...]",
-    "discover": "<run dir> [<url>] [--depth D] [--max-pages N]",
     "api-probe": "<GET|HEAD|OPTIONS|POST|PUT|PATCH|DELETE> <url> [--json '<body>'] [--content-type <type>] [--header 'Name: value' ...]",
     "probe": "broken|map|narrow|dark | probe canary <typed text> | probe rows <css of a row>",
     "locators": "[route|page name]",

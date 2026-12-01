@@ -1,4 +1,4 @@
-"""`qa-mem crawl` and `qa-mem discover`: the read-only map passes (qa-init --crawl, qa-explore --discover), run by the
+"""`qa-mem crawl`: the read-only map pass of qa-init --crawl, run by the
 coordinator in one Bash call. Python drives playwright-cli as page-start does: no agent, and no model retypes a
 locator. Page text never steers it: a page only answers which locators exist and which links it holds, and every link is
 checked against allowedHosts before it is followed."""
@@ -8,10 +8,9 @@ import re
 import subprocess
 import sys
 import time
-from collections import Counter, deque
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from . import cards, codemap, core, ops, probe, session
 
@@ -196,10 +195,6 @@ HARVESTER_JS = """(() => { const out = {links: [], states: []}, seen = new Set()
       && !/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove|save|send|export|upload|download|import|sync|deploy|publish|share|apply|reset|clear|submit|activate/i.test(name)) { const k = id ? 'id ' + id : 'text ' + t, g = words.get(k) || {label: t || id, id, n: 0}; g.n++; words.set(k, g); } }
   for (const g of words.values()) out.states.push(['button-by-word', (g.n > 1 && g.id ? g.id.slice(0, 33) + ' (x' + g.n + ')' : g.label).slice(0, 40)]);
   return JSON.stringify({links: out.links.slice(0, 40), states: out.states.slice(0, 40)}); })()"""
-HARVEST_JS = (
-    f"JSON.stringify({{...JSON.parse({HARVESTER_JS}), frames: document.querySelectorAll('iframe').length, "
-    f"...{session.PAGE_STATE_JS}}})"
-)
 # run on FRAME's element: `document` and `location` are the frame's
 FRAME_HARVEST_JS = f"el => JSON.stringify({{...JSON.parse({HARVESTER_JS}), host: location.host}})"
 
@@ -267,17 +262,17 @@ def _run_dir(run, what):
     return run
 
 
-def _session(run, slug, url, cfg, hosts, walk, page_blocks):
+def _session(run, slug, url, cfg, hosts, walk):
     """Open the browser at url (page-start), run walk(rec) -> (status, fields), and finish on every path: save
-    the browser signals, close it, write the final run file. A start page with an HTTP error blocks only when
-    page_blocks (discover starts there; a crawl goes on to its routes)."""
+    the browser signals, close it, write the final run file. A start page with an HTTP error doesn't block: a crawl
+    goes on to its routes."""
     rec, opened = _Run(run, slug, url, cfg), False
     status, fields = "INCOMPLETE", {}
     try:
         started = session.start_at(cfg, hosts, url, settle=0)  # goto and evals that poll: no clicks
         opened = started["status"] == "ok" or started["block_scope"] == "page"
         rec.doc["build"] = started.get("build") or core.UNKNOWN
-        if started["status"] != "ok" and (started["block_scope"] != "page" or page_blocks):
+        if started["status"] != "ok" and started["block_scope"] != "page":
             status, fields = (
                 "BLOCKED",
                 {"block_scope": started["block_scope"], "stop_reason": "blocked", "summary": started["reason"]},
@@ -485,7 +480,7 @@ def _crawl_plan(con, routes, base):
             if probe.auth_segment(base + r, probe.PAGE_AUTH_SEGMENTS)
             or (
                 "#" in r and probe.auth_segment(base + r.partition("#")[2].lstrip("!"), probe.PAGE_AUTH_SEGMENTS)
-            )  # /#/login: discover's rule
+            )  # /#/login is a sign-in page too
             or SKIP_LINK_RE.search(r)
         ]
     )
@@ -599,126 +594,8 @@ def crawl(con, run, routes=()):
             )
         }
 
-    rec = _session(run, "init-crawl", base, cfg, hosts, walk, page_blocks=False)
+    rec = _session(run, "init-crawl", base, cfg, hosts, walk)
     return _summary(rec, n, skipped=len(skipped))
-
-
-# ---------- qa-mem discover ----------
-def _frame_states(frames, rec, path, hosts, found_states):
-    """The page's states plus those of the module an app shell shows in its frames (frames of other hosts left out)."""
-    for f in range(min(frames, MAX_FRAMES)):  # an app shell: the tabs and menus of the module it shows
-        ok, out = pw(["--raw", "eval", FRAME_HARVEST_JS, FRAME.format(f)], EVAL_SECONDS)
-        fh = _parsed(out) if ok else None
-        if fh is None:  # no such frame (hidden, or it went away) is no failure
-            if "does not match any elements" not in out:
-                rec.notes.append(f"{path}: frame {f} failed ({core.short(' '.join(out.split()), 120)})")
-            break
-        # an embedded widget of another host is not the app. The frame's links are left out too: a module's
-        # own URL is no page users open (it may not load alone)
-        if core.url_allowed(f"https://{fh.get('host') or ''}/", hosts):
-            found_states = found_states + (fh.get("states") if isinstance(fh.get("states"), list) else [])
-    return found_states
-
-
-def _page_states(found_states, states):
-    """Fills `states` with the states found on the page, one per kind and trigger; one that deletes or signs out is left out."""
-    for st in found_states:  # a state that deletes or signs out is never opened (the harvester drops it too)
-        if (
-            isinstance(st, list)
-            and len(st) == 2
-            and all(isinstance(x, str) for x in st)
-            and st[1].strip()
-            and not SKIP_LINK_RE.search(st[1])
-        ):
-            states.setdefault(
-                f"{st[0]}: {st[1]}",
-                {"key": f"{st[0]}: {st[1]}", "kind": st[0], "trigger": st[1], "status": "unvisited"},
-            )
-
-
-def discover(run, url=None, depth=2, max_pages=25):
-    """`qa-mem discover <run> [<url>] [--depth D] [--max-pages N]`: breadth-first over same-host links from url (default
-    qaBaseUrl), one sample per detail pattern, recording each page's states and links in <run>/.data/run-discover.json.
-    The states of the iframes a page shows are the page's (an app shell's module); a frame's links are not followed.
-    Never follows logout, delete or sign-in links; never clicks or types. Prints one JSON line; exit 0, or 1 BLOCKED."""
-    run = _run_dir(run, "discover")
-    cfg, hosts = session.qa_config("discover")
-    start = url or str(cfg.get("qaBaseUrl") or "").rstrip("/")
-    if not core.url_allowed(start, hosts):
-        raise core.BadInput(f"discover: {start!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
-    origin = "{0.scheme}://{0.netloc}".format(urlsplit(start))
-    prefix = urlsplit(str(cfg.get("qaBaseUrl") or "")).path.rstrip("/")  # routes are kept under qaBaseUrl, as crawl's
-
-    def under(path):
-        return path == prefix or path.startswith(prefix + "/")
-
-    def app(p):
-        path, mark, hash_route = p.partition("#")
-        return ((path[len(prefix) :] or "/") if prefix and under(path) else path) + mark + hash_route
-
-    n = dict(pages=0, states=0, links=0)
-
-    def walk(rec):
-        first = (urlsplit(start).path or "/") + core.route_hash(urlsplit(start).fragment)
-        queue, seen, fails, opened = deque([(first, 0)]), {core.norm_route(first)}, 0, True
-        while queue and len(rec.doc["pages"]) < max_pages:
-            path, level = queue.popleft()
-            ok, out = True, ""
-            if not opened:  # page-start already opened the first page
-                ok, out = pw(["goto", origin + path], GOTO_SECONDS)
-            opened = False
-            if ok:
-                ok, out = pw(["--raw", "eval", HARVEST_JS], EVAL_SECONDS)
-            h = _parsed(out) if ok else None
-            if h is None:
-                fails += 1
-                rec.notes.append(f"{path}: failed ({core.short(' '.join(out.split()), 120)})")
-                if fails >= FAILS_IN_A_ROW:
-                    return "INCOMPLETE", {"summary": f"{FAILS_IN_A_ROW} pages in a row failed to load or answer"}
-                continue
-            fails = 0
-            landed = _land(rec, cfg, hosts, path, h)
-            if landed and landed[0] == "blocked":
-                return "BLOCKED", landed[1]
-            if landed:
-                continue
-            frames = h.get("frames") if isinstance(h.get("frames"), int) else 0
-            found_states = h.get("states") if isinstance(h.get("states"), list) else []
-            found_states = _frame_states(frames, rec, path, hosts, found_states)
-            links, states = [], {}
-            for link in h.get("links") if isinstance(h.get("links"), list) else []:
-                if not (isinstance(link, list) and len(link) == 2 and all(isinstance(x, str) for x in link)):
-                    continue
-                raw, label = link
-                if not raw.startswith("/") or raw.startswith("//"):  # a path on this host only
-                    continue
-                hash_route = core.route_hash(urlsplit(raw).fragment)
-                to = urlsplit(raw).path + hash_route
-                if (
-                    not core.url_allowed(origin + to, hosts)
-                    or (prefix and not under(urlsplit(raw).path))  # outside qaBaseUrl: no route of this app
-                    or probe.auth_segment(origin + to, probe.PAGE_AUTH_SEGMENTS)
-                    or probe.auth_segment(
-                        origin + hash_route[1:].lstrip("!"), probe.PAGE_AUTH_SEGMENTS
-                    )  # #/login is a sign-in page too
-                    or SKIP_LINK_RE.search(f"{to} {label}")
-                ):
-                    continue
-                links.append({"to": app(to), "trigger": label, "kind": "link", "sample_path": app(to)})
-                if (
-                    level < depth and core.norm_route(to) not in seen
-                ):  # one sample per pattern: /x/12 and /x/34 are /x/:id
-                    seen.add(core.norm_route(to))
-                    queue.append((to, level + 1))
-            _page_states(found_states, states)
-            rec.doc["pages"].append({"route": app(path), "states": list(states.values()), "transitions": links})
-            n.update(pages=n["pages"] + 1, states=n["states"] + len(states), links=n["links"] + len(links))
-            print(f"discover {n['pages']} {path}: {len(links)} links, {len(states)} states", file=sys.stderr)
-            rec.save()
-        return "COMPLETED", {"summary": f"{n['pages']} pages mapped, {n['states']} states, {n['links']} links"}
-
-    rec = _session(run, "discover", start, cfg, hosts, walk, page_blocks=True)
-    return _summary(rec, n)
 
 
 # ---------- locators mode: qa-mem locators, qa-mem locators-check ----------

@@ -614,7 +614,7 @@ class AuditFollowUps(MemBase):
         ingest.ingest(self.con, {**other, "bugs": []}, "2026-01-03T00:06:00Z", src="b")  # no run sees it now
         self.assertEqual(tuple(self.con.execute("SELECT status, regressed_count FROM bugs").fetchone()), ("FIXED", 0))
 
-    def test_a_page_only_the_crawler_mapped_is_still_never_explored(self):  # --discover / qa-init --crawl test nothing
+    def test_a_page_only_the_crawler_mapped_is_still_never_explored(self):  # qa-init --crawl tests nothing
         self.con.execute(
             "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
             ("/zones", "rule", "speed max 130", "", "a.js:1", "/repo", "frontend", core.now(), "a.js"),

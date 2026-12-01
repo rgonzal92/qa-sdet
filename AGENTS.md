@@ -30,7 +30,7 @@ What a run writes on the user's machine (`qa-out/`, the project's home, the memo
 | `/qa-sdet:qa-inbox` | the user's open Jira tickets into `INBOX.md` | |
 | `/qa-sdet:qa-plan` | `plan.json` and the report, no browser | |
 | `/qa-sdet:qa-ticket` | plan, cases, one explorer per page, `REPORT.md` with a verdict per ticket | `qa-explorer` |
-| `/qa-sdet:qa-explore` | bug hunt on one or more pages | `qa-explorer`; `--discover` runs `qa-mem discover`, no agent |
+| `/qa-sdet:qa-explore` | bug hunt on one or more pages | `qa-explorer` |
 | `/qa-sdet:qa-init` | the code map from source | `qa-mapper`; `--crawl` runs `qa-mem crawl`, no agent |
 | `/qa-sdet:qa-memory` | one `qa-mem` memory command | |
 | `/qa-sdet:qa-feedback` | the plugin log: notes, events, anonymized digests | |

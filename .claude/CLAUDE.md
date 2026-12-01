@@ -36,7 +36,7 @@ Browser
 Run folder
 - `ops`: `rundir`, `marker`, `dispatch`, `teardown`, `prune`, the call trace
 - `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows)
-- `crawl`: `crawl`, `discover`, `locators`, `locators-check`
+- `crawl`: `crawl`, `locators`, `locators-check`
 - `results`: plan and run files merged into cases, bugs, questions and the verdict
 - `audit`: `audit-bugs`, the explorer's stop check
 - `signals`: `signals-triage`, `body-check`

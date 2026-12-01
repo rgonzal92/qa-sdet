@@ -381,7 +381,7 @@ class Marker(Base):
         self.assertNotIn("Saved", kept)
 
     def test_a_crawl_or_a_planted_link_leaves_no_trace(self):
-        ops.marker_start(self.proj)  # crawl and discover: no run file to keep it beside
+        ops.marker_start(self.proj)  # a crawl: no run file to keep it beside
         self.lines(1, {"t": "o"})
         ops.marker_stop(self.proj)
         self.assertEqual([p.name for p in self.home.iterdir()], [".project"])

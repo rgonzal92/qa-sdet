@@ -694,7 +694,7 @@ class Dispatch(Base):
         other = self.rundir("PROJ-9", plan={"kind": "ticket", "tickets": [], "cases": []})
         for named, live in (
             (str(other), lambda: ops.marker_start(self.proj, run_dir=other, slug="zones")),
-            ("qa-mem marker start", lambda: ops.marker_start(self.proj)),  # a crawl or discover
+            ("qa-mem marker start", lambda: ops.marker_start(self.proj)),  # a crawl
         ):
             live()
             before = (self.home / ".active").read_text()

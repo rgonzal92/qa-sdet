@@ -253,7 +253,7 @@ class PlaywrightCli(BrowserBase):
 
 
 class Crawl(BrowserBase):
-    """`qa-mem crawl` and `qa-mem discover` on the fixture's shell: three module iframes stay mounted, one is shown."""
+    """`qa-mem crawl` on the fixture's shell: three module iframes stay mounted, one is shown."""
 
     SHELL = (
         ("/console/schedules", "route", "Schedules", "module schedules at /modules/schedules.html"),
@@ -451,24 +451,6 @@ class Crawl(BrowserBase):
             # with no opener's name; the three chips are one state
             ["Add note", "More", "zone-settings-button", "Views", "status-filter-chip (x3)"],
         )
-
-    def test_discover_maps_hash_routes_as_pages(self):
-        code, _, err = cli("discover", str(self.run_dir), self.base + "/spa.html", "--depth", "1")
-        self.assertEqual(code, 0, err)
-        run = json.loads((self.run_dir / ".data/run-discover.json").read_text())
-        # one sample of the two device pages; the `#top` anchor is no page
-        self.assertEqual([p["route"] for p in run["pages"]], ["/spa.html", "/spa.html#/list", "/spa.html#/items/42"])
-
-    def test_discover_maps_the_shown_modules_states_onto_the_shell_page(self):
-        code, _, err = cli("discover", str(self.run_dir), self.base + "/console/schedules", "--depth", "1")
-        self.assertEqual(code, 0, err)
-        run = json.loads((self.run_dir / ".data/run-discover.json").read_text())
-        pages = {p["route"]: p for p in run["pages"]}
-        self.assertEqual(sorted(pages), ["/console/preferences", "/console/schedules", "/console/signs"])
-        self.assertEqual([s["key"] for s in pages["/console/schedules"]["states"]], ["tab: Active", "tab: Archived"])
-        self.assertEqual(pages["/console/signs"]["states"], [])
-        links = {t["to"] for p in run["pages"] for t in p["transitions"]}
-        self.assertEqual(links, {"/console/signs", "/console/schedules", "/console/preferences"})  # no module URL
 
 
 class RunCases(BrowserBase):
