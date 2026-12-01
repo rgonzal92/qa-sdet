@@ -844,6 +844,39 @@ class Docs(unittest.TestCase):
                         else:
                             self.assertEqual(got, (None, True), cmd)
 
+    def test_every_eval_recipe_of_the_tips_passes_the_guard_unheld(self):
+        """Found in review: the read-only map of the page (its exclusion /delete|remove|…|submit/i) was held as a Delete
+        or Remove click, and refused to every locators run. Every eval call the two tips files show, in a code block or
+        inline, is held in no role; one with no <placeholder> left in it is approved at once in each."""
+        cmds = []
+        for rel in ("references/playwright-cli-tips.md", "references/ticket-tips.md"):
+            parts = text(rel).split("```")
+            for block in parts[1::2]:
+                cmds += re.split(r"\n(?=playwright-cli |qa-mem )", block.split("\n", 1)[1].strip())
+            for prose in parts[0::2]:
+                for span in re.findall(r"`((?:playwright-cli |--raw eval |eval )[^`\n]*)`", prose):
+                    cmds.append(span if span.startswith("playwright-cli") else f"playwright-cli -s=qa {span}")
+        cmds = [c for c in dict.fromkeys(cmds) if c.startswith("playwright-cli") and re.search(r"\beval\b", c)]
+        self.assertGreaterEqual(len(cmds), 10)
+        with tempfile.TemporaryDirectory() as d:
+            g, env = load_guard(os.path.realpath(d))
+            proj = Path(os.path.realpath(d)) / "proj"
+            (proj / "qa-out").mkdir(parents=True)
+            with mock.patch.dict(os.environ, env):
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+                for role, mode in (
+                    (None, None),
+                    ("qa-sdet:qa-explorer", "ticket"),
+                    ("qa-sdet:qa-explorer", "locators"),
+                ):
+                    marker_file(g, proj).write_text(json.dumps({"expires": time.time() + 3600, "mode": mode}))
+                    for cmd in cmds:
+                        data = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(proj)}
+                        reason, approve, _, ask = g.verdict({**data, **({"agent_type": role} if role else {})})
+                        self.assertIsNone(ask, (mode, cmd))
+                        if not re.search(r"<[A-Za-z][^<>\n]*>", cmd):
+                            self.assertEqual((reason, approve), (None, True), (mode, cmd))
+
     def test_frontmatter(self):
         fm = lambda p: dict(re.findall(r"^([\w-]+): (.*)$", p.read_text().split("---\n")[1], re.M))
         for path in SKILLS:

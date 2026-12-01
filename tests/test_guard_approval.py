@@ -260,16 +260,10 @@ class R8ApproveAndLog(Case):
         Delete by another door. An eval whose code clicks, submits or dispatches an event and names delete or remove (by
         the click rule's words, or a ref a saved snapshot names so) is held as that click is: asked in every role,
         refused to a locators run. One that only reads, or clicks another control, is approved as before."""
-        snaps = RUN / ".playwright-cli"
-        locators = project(mode="locators")
-        for folder in (snaps, locators / ".playwright-cli"):
-            folder.mkdir(exist_ok=True)
-            (folder / "page-2026-11-30T10-00-00-000Z.yml").write_text(
-                '- button "Delete" [ref=e15]\n- button "Save" [ref=e16]\n'
-            )
-        ev = lambda js, *more: " ".join(["playwright-cli -s=qa eval", f'"{js}"', *more])
-        try:
-            for cmd in (
+        self.snapshots()
+        ev = self.ev
+        self.assert_held(
+            (
                 ev("document.querySelector('#deleteButton').click()"),
                 ev("[...document.querySelectorAll('button')].find(b=>b.textContent=='Delete').click()"),
                 ev("document.querySelector('[data-testid=REMOVE]').click()"),
@@ -282,11 +276,10 @@ class R8ApproveAndLog(Case):
                 ev("el => el.click()", "'#deleteButton'"),
                 ev("const b = document.querySelector('#deleteButton'); b.removeAttribute('disabled'); b.click()"),
                 "playwright-cli -s=qa --raw eval \"document.querySelector('#deleteButton').click()\"",
-            ):
-                self.assertEqual(decision(cmd), "ask", cmd)
-                self.assertEqual(decision(cmd, agent_type=EX), "ask", cmd)
-                self.assertEqual(decision(cmd, locators, agent_type=EX), "deny", cmd)
-            for cmd in (
+            )
+        )
+        self.assert_approved(
+            (
                 ev("document.querySelector('#saveButton').click()"),
                 ev("document.querySelectorAll('.deleteCount').length"),
                 ev("window.deleteCount"),
@@ -298,13 +291,157 @@ class R8ApproveAndLog(Case):
                     "const f = document.forms[0]; f.querySelector('[name=a]').removeAttribute('max'); f.requestSubmit()"
                 ),
                 ev("const b = document.querySelector('#saveButton'); b.classList.remove('busy'); b.click()"),
-            ):
+            )
+        )
+
+    def test_an_eval_presses_only_where_its_code_calls_a_press(self):
+        """Found in review: an eval that only reads, but mentions submit or click and delete or remove (the tips file's
+        read-only map of the page excludes /delete|remove|…|submit/i), was held, and refused to every locators run.
+        A press counts where the eval's code calls it: `.click(`, `?.click(`, `['click'](`, `.onclick(`,
+        `.dblclick(`, `.trigger(`, `.submit(`, `.requestSubmit(`, `.dispatchEvent(`, `.click.call(`."""
+        self.snapshots()
+        ev, ev1 = self.ev, lambda js, *more: " ".join(["playwright-cli -s=qa eval", f"'{js}'", *more])
+        self.assert_held(
+            (
+                ev("document.querySelector('#deleteButton').onclick()"),
+                ev("document.querySelector('#deleteButton').onclick.call(document.querySelector('#deleteButton'))"),
+                ev("jQuery('#deleteButton').dblclick()"),
+                ev("jQuery('#deleteButton').trigger('click')"),
+                ev("htmx.trigger('#deleteButton', 'click')"),
+                ev("document.querySelector('#deleteButton').click?.()"),
+                ev("document.querySelector('#deleteButton')?.click()"),
+                ev("HTMLElement.prototype.click.call(document.querySelector('#deleteButton'))"),
+                ev1('document.querySelector("#deleteButton")[`click`]()'),
+                ev("document.querySelector('#deleteButton')[ 'click' ] ()"),
+            )
+        )
+        self.assert_approved(
+            (
+                ev(
+                    "[...document.querySelectorAll('a, button')].filter(b => !/delete|remove|submit/i.test(b.textContent)).length"
+                ),
+                "playwright-cli -s=qa --raw eval \"document.querySelector('.delete-dialog [type=submit]').disabled\"",
+                'playwright-cli -s=qa --raw eval "el => el.textContent" "getByTestId(\'delete-submit\')"',
+                'playwright-cli -s=qa --raw eval "el => el.disabled" "locator(\'#delete-form [type=submit]\')"',
+                "playwright-cli -s=qa --raw eval \"document.body.innerText.includes('click Delete to confirm')\"",
+                ev("typeof document.querySelector('#deleteButton').onclick"),
+                ev("document.querySelector('#deleteButton').click"),  # names the method, calls nothing
+            )
+        )
+
+    def test_a_run_cases_check_on_a_submit_control_named_delete_is_approved(self):
+        """A check step reads text through an eval on its locator: a locator that names a submit control and delete or
+        remove presses nothing (found in review: it was held)."""
+        cwd = project()
+        out = cwd / "qa-out/r"
+        (out / ".data").mkdir(parents=True)
+        marker(cwd, run_dir=str(out), slug="form", mode="ticket")
+        self.addCleanup(shutil.rmtree, cwd)
+        self.addCleanup(shutil.rmtree, home(cwd), True)
+        for loc in (
+            'getByTestId("delete-submit")',
+            'locator("#delete-form [type=submit]")',
+            'getByText("click Remove")',
+        ):
+            steps = json.dumps({"TC-1": [{"check": loc, "read": "text", "expect": "x"}]})
+            cmd = f"qa-mem run-cases '{out}' --slug form --steps '{steps}'"
+            self.assertEqual(decision(cmd, cwd, agent_type=EX), "allow", cmd)
+            self.assertEqual(decision(cmd, cwd), "allow", cmd)
+
+    def test_an_eval_sees_through_js_escapes(self):
+        """A JS escape spells the same press or name: `['cl\\x69ck']()`, `.\\u0063lick()`, `#de\\x6ceteButton`,
+        `#\\u{64}eleteButton`, `'#d\\eleteButton'` (found in review: each was approved at once)."""
+        self.snapshots()
+        ev = self.ev
+        self.assert_held(
+            (
+                ev(r"document.querySelector('#deleteButton')['cl\x69ck']()"),
+                ev(r"document.querySelector('#deleteButton').click()"),
+                ev(r"document.querySelector('#de\x6ceteButton').click()"),
+                ev(r"document.querySelector('#deleteButton').click()"),
+                ev(r"document.querySelector('#\u{64}eleteButton').click()"),
+                ev(r"document.querySelector('#d\eleteButton').click()"),
+                ev(r"[...document.querySelectorAll('button')].find(b=>b.textContent=='\x44elete').click()"),
+                ev(r"[...document.querySelectorAll('a')].find(a=>a.title=='Line one\nremove').click()"),
+            )
+        )
+        self.assert_approved((ev(r"document.querySelector('#s\x61veButton').click()"),))
+
+    def test_a_removing_method_in_a_string_still_names_the_control(self):
+        """The removal exception (`b.removeAttribute(…)` names no control) holds only for a call in the code: inside a
+        string the same text names the control (`[ng-click="vm.delete(item)"]`), as the direct click reads it. Found in
+        review: those clicks were approved. `?.(` and `['remove'](` are calls in the code too."""
+        self.snapshots()
+        ev = self.ev
+        self.assert_held(
+            (
+                ev("document.querySelector('[ng-click=\\\"vm.delete(item)\\\"]').click()"),
+                ev("document.querySelector('[onclick=\\\"return app.removeUser(3)\\\"]').click()"),
+                ev("document.querySelector('a[href=\\\"javascript:cart.remove(1)\\\"]').click()"),
+                ev("document.querySelector('#x').removeUser(3); document.querySelector('#saveButton').click()"),
+            )
+        )
+        self.assert_approved(
+            (
+                ev("const b = document.querySelector('#saveButton'); b.removeAttribute?.('disabled'); b.click()"),
+                ev("const b = document.querySelector('#saveButton'); b.classList['remove']('busy'); b.click()"),
+                ev("const b = document.querySelector('#saveButton'); b.classList?.remove('busy'); b.click()"),
+            )
+        )
+
+    def test_an_eval_with_many_refs_reads_few_snapshots_and_help_holds_nothing(self):
+        """Found in review: every ref-shaped word of an eval re-read the saved snapshots, so 4500 of them ran past the
+        hook's time. At most REF_LOOKUPS refs are looked up; an eval that presses and names more is held. A call that
+        only prints help presses nothing."""
+        self.snapshots()
+        many = self.ev("el => el.click()", *(f"e{i}" for i in range(1, 4500)))
+        with mock.patch.object(gb, "ref_label", wraps=gb.ref_label) as looked:
+            self.assertEqual(decision(many), "ask")
+        self.assertLessEqual(looked.call_count, 3 * gb.REF_LOOKUPS)  # three folders at most: held_in
+        self.assert_held((self.ev("el => el.click()", "e16", "e16", "e16"),))
+        self.assert_approved(
+            (
+                self.ev("el => el.click()", "e16", "e16"),
+                self.ev("document.querySelector('#deleteButton').click()", "--help"),
+                "playwright-cli -s=qa click '#deleteButton' --help",
+            )
+        )
+
+    @staticmethod
+    def ev(js, *more):
+        """A playwright-cli eval of js, written in double quotes, with more words after it."""
+        return " ".join(["playwright-cli -s=qa eval", f'"{js}"', *more])
+
+    def snapshots(self):
+        """A saved snapshot that names e15 Delete and e16 Save, in RUN and in a locators run's project (that run's
+        folder, returned and kept as self.locators); both go when the test ends."""
+        self.locators = project(mode="locators")
+        for folder in (RUN / ".playwright-cli", self.locators / ".playwright-cli"):
+            folder.mkdir(exist_ok=True)
+            (folder / "page-2026-11-30T10-00-00-000Z.yml").write_text(
+                '- button "Delete" [ref=e15]\n- button "Save" [ref=e16]\n'
+            )
+        self.addCleanup(shutil.rmtree, RUN / ".playwright-cli")
+        self.addCleanup(shutil.rmtree, self.locators)
+        self.addCleanup(shutil.rmtree, home(self.locators), True)
+        return self.locators
+
+    def assert_held(self, cmds):
+        """Each call is held as a Delete or Remove click: asked in the main session and of the explorer, refused to a
+        locators run."""
+        for cmd in cmds:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd), "ask", cmd)
+                self.assertEqual(decision(cmd, agent_type=EX), "ask", cmd)
+                self.assertEqual(decision(cmd, self.locators, agent_type=EX), "deny", cmd)
+
+    def assert_approved(self, cmds):
+        """Each call is approved at once in the main session, for the explorer and in a locators run."""
+        for cmd in cmds:
+            with self.subTest(cmd=cmd):
                 self.assertEqual(decision(cmd), "allow", cmd)
                 self.assertEqual(decision(cmd, agent_type=EX), "allow", cmd)
-        finally:
-            shutil.rmtree(snaps)
-            shutil.rmtree(locators)
-            shutil.rmtree(home(locators), ignore_errors=True)
+                self.assertEqual(decision(cmd, self.locators, agent_type=EX), "allow", cmd)
 
     def test_checked_calls_are_approved(self):
         outside = TMP / "outside.txt"

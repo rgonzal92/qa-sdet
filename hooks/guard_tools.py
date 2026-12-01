@@ -106,6 +106,64 @@ EVAL_RESET_REASON = (
     "playwright-cli eval clearing web storage, cookies, IndexedDB or caches blocked for the explorer: it could sign "
     "the QA browser out (an app may keep its sign-in there); setItem and reads of key names are fine"
 )
+_PRESS = r"(?:click|dblclick|onclick|submit|requestSubmit|dispatchEvent|trigger)"
+# an eval's code calling a press: `.click(`, `?.click(`, `.click?.(`, `['click'](`, `.click.call(`, `.onclick(`,
+# `.dblclick(`, jQuery's and htmx's `.trigger(`, `.submit(`, `.requestSubmit(`, `.dispatchEvent(`. Only a call:
+# `/delete|remove|submit/i`, `[type=submit]`, 'click Delete to confirm' press nothing
+EVAL_PRESS_RE = re.compile(
+    rf"(?:\.\s*{_PRESS}|\[\s*(['\"`]){_PRESS}\1\s*\])\s*(?:\.\s*(?:call|apply|bind)\s*)?(?:\?\.\s*)?\("
+)
+_REMOVER = (
+    r"(?:remove|delete|removeAttribute(?:NS|Node)?|removeChild|removeEventListener|removeProperty|removeAllRanges)"
+)
+# a call of a DOM or JS method that removes on the page and names no control: `e.removeAttribute(a)` (the tips
+# file's server-boundary recipe), `classList.remove(…)`, `classList['remove'](…)`, `.removeAttribute?.(…)`, `m.delete(…)`
+JS_REMOVAL_CALL_RE = re.compile(rf"(?:\.\s*{_REMOVER}|\[\s*(['\"`]){_REMOVER}\1\s*\])\s*(?:\?\.\s*)?\(")
+_JS_ESCAPE_RE = re.compile(r"\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))", re.S)
+_CSS_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n]?")  # `#\64 elete` as querySelector reads it
+
+
+def _char(hexa):
+    n = int(hexa, 16)
+    return chr(n) if n <= 0x10FFFF else " "
+
+
+def js_unescape(code):
+    """The text JS reads in code's escapes, as the words a press or a name is matched in: `\\x69`, `\\u0069`, `\\u{69}`
+    are the character, `\\n` and the other control escapes a space, any other escaped character itself; then a CSS
+    escape left in a selector (`'#\\\\64 elete'`) its character (found in review: `['cl\\x69ck']()` was approved)."""
+    one = lambda m: (
+        _char(h) if (h := m.group(1) or m.group(2) or m.group(3)) else " " if m.group(4) in "nrtbfv0\n" else m.group(4)
+    )
+    return _CSS_ESCAPE_RE.sub(lambda m: _char(m.group(1)), _JS_ESCAPE_RE.sub(one, code))
+
+
+def _in_js_strings(code):
+    """For each character of code, whether it stands in a '…', "…" or `…` literal (a template's ${…} counted in)."""
+    inside, q, i = [False] * len(code), None, 0
+    while i < len(code):
+        c = code[i]
+        if q or c in "'\"`":
+            inside[i] = True
+            if q and c == "\\" and i + 1 < len(code):
+                inside[i + 1], i = True, i + 2
+                continue
+            q = None if c == q else q or c
+        i += 1
+    return inside
+
+
+def js_strip_removals(code):
+    """code less the calls of JS_REMOVAL_CALL_RE in the code itself: in a string literal the same text names a control
+    (`'[ng-click="vm.delete(item)"]'`, found in review: those clicks were approved)."""
+    inside, out, last = _in_js_strings(code), [], 0
+    for m in JS_REMOVAL_CALL_RE.finditer(code):
+        if not inside[m.start()]:
+            out += [code[last : m.start()], " "]
+            last = m.end()
+    return "".join([*out, code[last:]])
+
+
 ACLI_READ, ACLI_AUTH_OK = {"view", "search", "list", "get", "help", "version", "whoami"}, {"login", "status"}
 ACLI_WRITE = {
     "create",

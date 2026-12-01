@@ -637,12 +637,7 @@ RISKY_CLICK = {"delete", "remove"}  # a control's name holds one of them, as a w
 # the words of a name or an id: zone-remove-button, btn_delete, deleteButton, DELETE_ROW ("Removed" is another word)
 _WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _REF_RE = re.compile(r"(?:f\d+)?e\d+")  # a snapshot's ref (e15), behind its frame's (f2e15)
-# an eval's code that presses a control: `.click()`, `['click']()`, `form.submit()`, `.requestSubmit()`,
-# `.dispatchEvent(…)`, `new MouseEvent('click')`, named as a whole word (`onclick`, `clickCount` are other words)
-_EVAL_PRESS_RE = re.compile(r"(?<![\w$])(?:click|submit|requestSubmit|dispatchEvent)(?![\w$])")
-# a call of a DOM or JS method that removes on the page, no control's name: `e.removeAttribute(a)` (the tips file's
-# server-boundary recipe), `classList.remove(…)`, `.removeChild(…)`, `map.delete(…)`
-_JS_REMOVAL_CALL_RE = re.compile(r"\.\s*(?:remove|delete)(?:[A-Z][\w$]*)?\s*\(")
+REF_LOOKUPS = 2  # refs one call's targets may name and have looked up; a pressing call that names more is held
 RISKY_WORD = "Delete or Remove click"  # Ctx.block's word for it: PostToolUse tells the explorer, the trace counts it
 POINTER_WORD = "mouse button press"  # likewise, for a click on whatever is under the pointer
 MEMORY_WORD = "qa-mem removal or setup"  # likewise, for guard_tools.qamem_asks
@@ -691,27 +686,48 @@ def risky_click(rest, cwd):
     """Whether a playwright-cli click, dblclick or pressing eval (_risky_eval) is on a control named Delete or Remove: its locator says so, or a
     saved snapshot gives its ref that name (ref_label). Such a call is never approved, so Claude Code's own permission
     check decides it (found live: an approved click opened a Delete dialog on another user's record). A ref no saved
-    snapshot holds is not held back: `find` prints refs and saves none."""
+    snapshot holds is not held back: `find` prints refs and saves none. A call that only prints help presses nothing."""
     args = guard_tools.pw_args(rest)
+    if guard_tools.pw_help(rest):
+        return False
     if args[:1] == ["eval"]:
         return _risky_eval(rest, args, cwd)
     if len(args) < 2 or args[0] not in ("click", "dblclick"):
         return False
-    target = guard_shell.unmark(args[1])
-    return _names_risky(ref_label(target, cwd) if _REF_RE.fullmatch(target) else target)
+    named = _target_names(args[1:2], cwd)
+    return named is None or _names_risky(named)
 
 
 def _risky_eval(rest, args, cwd):
     """risky_click for an eval, the same click by another door (found in an audit: `eval
-    "document.querySelector('#deleteButton').click()"` was approved): its code presses (_EVAL_PRESS_RE), and the call's
-    words, or a target ref a saved snapshot names (`eval "el => el.click()" e15`), say Delete or Remove. The whole call
-    is read, as check_pw reads an eval's code, less its removing method calls (_JS_REMOVAL_CALL_RE); a name built at
-    run time ('Del' + 'ete') is not seen."""
-    js = guard_shell.unmark(" ".join(rest))
-    if not _EVAL_PRESS_RE.search(js):
+    "document.querySelector('#deleteButton').click()"` was approved): its code (the word after `eval`) calls a press
+    (guard_tools.EVAL_PRESS_RE), and the call's words, less the code's own removing method calls
+    (guard_tools.js_strip_removals), or a target ref a saved snapshot names (`eval "el => el.click()" e15`), say Delete
+    or Remove. JS escapes are read as JS reads them; a name built at run time ('Del' + 'ete') is not seen."""
+    if len(args) < 2:
         return False
-    refs = (ref_label(t, cwd) for t in map(guard_shell.unmark, args[2:]) if _REF_RE.fullmatch(t))
-    return _names_risky(" ".join([_JS_REMOVAL_CALL_RE.sub(" ", js), *refs]))
+    code = guard_shell.unmark(args[1])
+    if not guard_tools.EVAL_PRESS_RE.search(guard_tools.js_unescape(code)):
+        return False
+    named = _target_names(args[2:], cwd)
+    others = list(rest)
+    others.remove(args[1])
+    return named is None or _names_risky(
+        " ".join(
+            [guard_tools.js_unescape(guard_tools.js_strip_removals(code)), guard_shell.unmark(" ".join(others)), named]
+        )
+    )
+
+
+def _target_names(words, cwd):
+    """The text that names what these target words point at: the words, and the line a saved snapshot has for each ref
+    among them (ref_label). None when they name more than REF_LOOKUPS refs: each lookup reads the snapshots again
+    (found in review: an eval with 4500 refs ran past the hook's time)."""
+    words = [guard_shell.unmark(w) for w in words]
+    refs = [w for w in words if _REF_RE.fullmatch(w)]
+    if len(refs) > REF_LOOKUPS:
+        return None
+    return " ".join([*words, *(ref_label(r, cwd) for r in refs)])
 
 
 def _names_risky(named):
