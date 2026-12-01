@@ -158,6 +158,20 @@ class Apply(CodeMapCase):
         self.ingest_all()
         self.assertIsNone(codemap.find_page(self.con, "/old.html"))
 
+    def test_a_page_known_from_a_link_outlives_a_scan(self):
+        """A page only a run's link named (a transition target, no visit yet) is a page `gaps` offers to explore: a
+        scan of the code must not drop it, only pages that exist because of the code map go."""
+        ingest.ingest(
+            self.con,
+            {"run_id": "r1", "build": "1", "pages": [{"route": "/home", "transitions": [{"to": "/billing"}]}]},
+        )
+        self.scan(FIX / "frontend")
+        self.write_map("frontend", [])
+        self.ingest_all()
+        self.assertIsNotNone(codemap.find_page(self.con, "/billing"))
+        codemap.codemap_forget(self.con, str(FIX / "frontend"))
+        self.assertIsNotNone(codemap.find_page(self.con, "/billing"))
+
     def test_a_route_moved_in_the_router_drops_its_old_page(self):
         ui = git_repo(
             self.dir / "ui",

@@ -53,9 +53,11 @@ def set_waiting(con, area, repo, files):
 
 
 def drop_code_only_pages(con):
-    """Pages that exist only because of the code map, once their rows are gone (a route removed from the code)."""
+    """Pages that exist only because of the code map, once their rows are gone (a route removed from the code). A page
+    a run's link named (a transition target, not visited yet) is known from the run: it stays."""
     con.execute(
         "DELETE FROM pages WHERE build IS NULL AND route NOT IN (SELECT page FROM codemap) "
+        "AND route NOT IN (SELECT to_route FROM transitions) "
         "AND route NOT IN (SELECT page FROM facts) AND route NOT IN (SELECT page FROM locators) "
         "AND route NOT IN (SELECT page FROM coverage) AND route NOT IN (SELECT coalesce(page,'') FROM bugs)"
     )
