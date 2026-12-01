@@ -858,8 +858,10 @@ class Recipes(BrowserBase):
             f"document.body.insertAdjacentHTML('beforeend', `<div style='position:relative'>${{{rows}.join('')}}</div>`)"
         )
         self.assertEqual(self.js("[...document.querySelectorAll('.vrow')].map(r => r.textContent).join('')"), "CAB")
-        shown = self.recipe("A grid that draws only the rows in view", **{"css of a row": ".vrow"})
+        shown = self.recipe("A grid that draws only the rows in view", 1, **{"css of a row": ".vrow"})  # by hand
         self.assertEqual(json.loads(session.unwrap_raw(shown)), ["A", "B", "C"])
+        code, out, err = cli("probe", "rows", ".vrow")  # the recipe's first line
+        self.assertEqual((code, json.loads(out)["rows"]), (0, ["A", "B", "C"]), err)
 
     def test_the_wait_recipe_returns_what_appeared(self):
         self.open("/form.html")

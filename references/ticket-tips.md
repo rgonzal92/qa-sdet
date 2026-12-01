@@ -15,7 +15,7 @@ playwright-cli -s=qa click "<locator>"; playwright-cli -s=qa --raw eval "<the wa
 `find 'Save'` or `find --regex '/error|invalid/i'` says whether it is on the page and prints each match with its ref (`f1e…` in a frame). A ref is good for the call right after the one that printed it: every action and snapshot numbers the elements again, so `find` it again. One value: `--raw eval "document.querySelector('#x').textContent"`. Structure only: `snapshot --depth=4`, piped into `grep`.
 
 ## A page inside a frame
-**A page inside a frame** (an app shell): every eval in this file reads the top document, so give it the frame's root as its target, the card's `FRAME:` prefix and `locator(':root')` (no `find` turn first; without a `FRAME:` line, the ref of an element inside the frame, `f1e…` from `find`), and wrap the script: `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. It then runs in the frame, where `document` is the frame's.
+**A page inside a frame** (an app shell): every eval in this file reads the top document (`qa-mem probe` reads each shown frame itself), so give it the frame's root as its target, the card's `FRAME:` prefix and `locator(':root')` (no `find` turn first; without a `FRAME:` line, the ref of an element inside the frame, `f1e…` from `find`), and wrap the script: `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. It then runs in the frame, where `document` is the frame's.
 A card locator that starts with its frame (`locator('…').contentFrame().…`) works as written; with no `FRAME:` line on the card, or when it does not match, act by the `find` ref.
 
 ## Settled, not just loaded
@@ -87,6 +87,6 @@ qa-mem record '<out>' --slug <slug> '<fragment>' && qa-mem finish '<out>' --slug
 Never Read the whole file: Grep `<refs>/playwright-cli-tips.md` for `^## ` with line numbers, then Read a section from its line (offset) up to the next `## ` line (limit).
 - "Bug video": the clean-state repro of a new bug (never for a known one).
 - "Network evidence": a new bug in an API call.
-- "Look for broken output": the probe after the page loads and after each submit.
+- "Look for broken output": what `qa-mem probe broken` lists; page-start ran it (`broken`), run it after each submit.
 - "Server-boundary probes": a limit a case's AC names, held by the server.
 - "Browser conditions", "Second tab or popup", "Type key by key", "A control that moved", "A grid that draws only the rows in view": when a case needs one.

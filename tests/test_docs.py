@@ -534,6 +534,8 @@ class Docs(unittest.TestCase):
         self.assertNotRegex(probe, r"\$[{(\w]")
         step5 = text("agents/qa-explorer.md").split("5. **Cases, then the check loop.**")[1].split("\n6. ")[0]
         self.assertIn("Look for broken output", step5)
+        self.assertIn("qa-mem probe broken", step5)  # the tool runs it, in the page and each shown frame
+        self.assertIn("qa-mem probe broken", tips.split("## Look for broken output")[1].split("```")[0])
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
             with mock.patch.dict(os.environ, env):
@@ -557,12 +559,12 @@ class Docs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
             cmds = []
-            for block in section.split("```")[1::2]:  # a command starts at `playwright-cli`; a script may span lines
-                for line in block.strip().splitlines():
-                    cmds.append(line) if line.startswith("playwright-cli") else cmds.__setitem__(
+            for block in section.split("```")[1::2]:  # a command starts at `playwright-cli` or `qa-mem`; a script may
+                for line in block.strip().splitlines():  # span lines
+                    cmds.append(line) if line.startswith(("playwright-cli", "qa-mem")) else cmds.__setitem__(
                         -1, cmds[-1] + "\n" + line
                     )
-            self.assertEqual(len(cmds), 7)  # window size, narrow chain, dark eval, dark chain, three uploads
+            self.assertEqual(len(cmds), 6)  # qa-mem probe narrow, dark eval, dark chain, three uploads
             with mock.patch.dict(os.environ, env):
                 os.environ.pop("CLAUDE_PROJECT_DIR", None)
                 for cmd in cmds:
@@ -576,6 +578,9 @@ class Docs(unittest.TestCase):
         self.assertIn("Never `dialog-accept`", section)
         self.assertIn("FOCUS:", section.split("**Dark mode**")[1].split("**Unsaved edits**")[0])
         self.assertIn("Browser conditions", text("agents/qa-explorer.md"))
+        for kind in ("narrow", "dark"):  # the tool resizes and restores, sets and clears the scheme
+            self.assertIn(f"qa-mem probe {kind}", section)
+            self.assertIn(f"qa-mem probe {kind}", text("agents/qa-explorer.md"))
 
     def test_the_tab_typing_and_settling_recipes_pass_the_guard_and_the_explorer_names_them(self):
         """A popup tab, a field typed key by key, a count read until it settles, a control that moved: the explorer is

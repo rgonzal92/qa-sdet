@@ -29,7 +29,7 @@ playwright-cli -s=qa --raw eval "(async () => { const el = document.querySelecto
     out[v] = status() + (status() === before ? ' (unchanged: the earlier value\'s text, or none)' : ''); }
   return JSON.stringify(out); })()"
 ```
-**A page inside a frame** (an app shell): every eval in this file reads the top document, so give it the frame's root as its target, the card's `FRAME:` prefix and `locator(':root')` (no `find` turn first; without a `FRAME:` line, the ref of an element inside the frame, `f1e…` from `find`), and wrap the script: `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. It then runs in the frame, where `document` is the frame's.
+**A page inside a frame** (an app shell): every eval in this file reads the top document (`qa-mem probe` reads each shown frame itself), so give it the frame's root as its target, the card's `FRAME:` prefix and `locator(':root')` (no `find` turn first; without a `FRAME:` line, the ref of an element inside the frame, `f1e…` from `find`), and wrap the script: `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. It then runs in the frame, where `document` is the frame's.
 
 A value the browser blocks (`min`, `max`, `maxlength`, `required`) is reported as blocked, not as the previous value's result; one that never changes the status text shows as unchanged: repeat it with real `fill` / `click`. A field in no `<form>` (a dialog built without one) answers with `error`: use real `fill` and `click` for each value. Many apps add the toast's container only while a toast shows, so an empty text before the submit is normal.
 
@@ -63,7 +63,7 @@ It reads the body from stdin and prints what is wrong with it; the verdict, clea
 - A 4xx whose body says so (`{"error": "…"}`) is the right answer; only its leaks count.
 
 ## Map the page's states and links (one call, read-only)
-Once after the page loads: its same-host links and the triggers of in-page states (tabs, dialogs, menus, expanders), for the `states` and `transitions` you record. A shown, enabled button with no ARIA state is listed too (kind `button-by-word`; the buttons that share one test id are one state, with their count) when its text or test id holds an opener's word (create, add, new, edit, settings, views, filter, more) and no word of a button that acts at once (delete, remove, save, send, export, upload, download, import, sync, deploy, publish, share, apply, reset, clear, submit, activate): many apps open a dialog from a plain button. The name is a guess, so read what such a button did before you go on. Open the ones the card lists under UNVISITED STATES (explore mode); never follow a logout or delete link or open a delete, remove or sign-out state (the script leaves them out). A link's query string is dropped: `/list?page=2` and `/list?sort=name` are the page `/list` (a query view that shows other content is an in-page state, not a page). A hash that is a route is kept (`/#/zones` and `/#/zones/12` are two pages); a plain anchor (`#top`) is the page itself.
+`qa-mem probe map` runs the script below in the page and in each shown frame (frames of hosts outside `allowedHosts` left out); in explore mode page-start ran it and recorded what it found (`map`). Run it again when a state shows new content. It lists the page's same-host links and the triggers of in-page states (tabs, dialogs, menus, expanders), for the `states` and `transitions` you record. A shown, enabled button with no ARIA state is listed too (kind `button-by-word`; the buttons that share one test id are one state, with their count) when its text or test id holds an opener's word (create, add, new, edit, settings, views, filter, more) and no word of a button that acts at once (delete, remove, save, send, export, upload, download, import, sync, deploy, publish, share, apply, reset, clear, submit, activate): many apps open a dialog from a plain button. The name is a guess, so read what such a button did before you go on. Open the ones the card lists under UNVISITED STATES (explore mode); never follow a logout or delete link or open a delete, remove or sign-out state (the tool leaves them out). A link's query string is dropped: `/list?page=2` and `/list?sort=name` are the page `/list` (a query view that shows other content is an in-page state, not a page). A hash that is a route is kept (`/#/zones` and `/#/zones/12` are two pages); a plain anchor (`#top`) is the page itself.
 ```
 playwright-cli -s=qa --raw eval "(() => { const out = {links: [], states: []}, seen = new Set();
   for (const a of document.querySelectorAll('a[href]')) { try { const u = new URL(a.href, location.href), t = (a.textContent || a.getAttribute('aria-label') || '').trim(),
@@ -81,7 +81,7 @@ playwright-cli -s=qa --raw eval "(() => { const out = {links: [], states: []}, s
 ```
 
 ## Look for broken output (one call, read-only)
-Step 5 runs this once after the page loads and after each submit or big state change (explore and ticket mode alike). One `--raw eval` lists visible breakage the page doesn't report: `NaN`, `undefined`, `[object Object]` or `Invalid Date` in visible text (a fixed toast, modal or banner included: visibility comes from the element's box and style, not `offsetParent`, which is `null` for every `position: fixed` element), leaked template or i18n text (`{{code}}`, `${price}`, `{0}`, `errors.settings.save_failed`), a count that says `0 … shown` (check the request behind it), a value shown as the machine keeps it (a raw timestamp `2026-11-15T14:30:00Z`, an internal name `IN_PROGRESS`; the first two of each), a percentage over 100 (a part larger than its total: look for a filter or another page changing the total), broken images, a page wider than the window, a region still busy, controls with no accessible name, duplicate `id`s, and a visible button or field another element covers (a sticky bar or an overlay: `elementFromPoint` at its centre hits something else). Code blocks and text areas are skipped. Each hit is a lead, never a bug by itself: check it like any other result (oracle, 2/2 repro).
+page-start ran it as the page opened (`broken`); after each submit or big state change run `qa-mem probe broken` (explore and ticket mode alike): it runs the script below in the page and in each shown frame (a frame's hits start `in frame <its prefix>`). It lists visible breakage the page doesn't report: `NaN`, `undefined`, `[object Object]` or `Invalid Date` in visible text (a fixed toast, modal or banner included: visibility comes from the element's box and style, not `offsetParent`, which is `null` for every `position: fixed` element), leaked template or i18n text (`{{code}}`, `${price}`, `{0}`, `errors.settings.save_failed`), a count that says `0 … shown` (check the request behind it), a value shown as the machine keeps it (a raw timestamp `2026-11-15T14:30:00Z`, an internal name `IN_PROGRESS`; the first two of each), a percentage over 100 (a part larger than its total: look for a filter or another page changing the total), broken images, a page wider than the window, a region still busy, controls with no accessible name, duplicate `id`s, and a visible button or field another element covers (a sticky bar or an overlay: `elementFromPoint` at its centre hits something else). Code blocks and text areas are skipped. Each hit is a lead, never a bug by itself: check it like any other result (oracle, 2/2 repro).
 ```
 playwright-cli -s=qa --raw eval "(() => { const out = [], vis = el => { if (!el || !el.isConnected) return false; const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
     return (r.width > 0 || r.height > 0) && cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0'; };
@@ -109,14 +109,13 @@ playwright-cli -s=qa --raw eval "(() => { const out = [], vis = el => { if (!el 
 ## Browser conditions: narrow window, dark mode, unsaved edits, uploads
 Every hit is a lead: give it an oracle and repro it twice.
 
-**Narrow window** (once per page, after the given cases). Note the window size, then in one Bash call resize, run the broken-output probe above, and restore the size even when the probe fails (`;`, not `&&`):
+**Narrow window** (once per page, after the given cases). The broken-output probe at a phone's width (390x844); the tool puts the window size back, even when the probe fails:
 ```
-playwright-cli -s=qa --raw eval "innerWidth + ' ' + innerHeight"
-playwright-cli -s=qa resize 390 844; playwright-cli -s=qa --raw eval "<the broken-output probe's script>"; playwright-cli -s=qa resize <the width> <the height>
+qa-mem probe narrow
 ```
 A page wider than the window, or a button or field another element covers, at phone width is a QUESTION (does this app support a window that narrow?) unless an AC, the card or `RULES:` says it does: then it is a bug (`ui-state`).
 
-**Dark mode** (only when the brief's `FOCUS:` names dark mode, theme, colour scheme or contrast). Run this read-only eval in light, then dark, then clear the emulation:
+**Dark mode** (only when the brief's `FOCUS:` names dark mode, theme, colour scheme or contrast). `qa-mem probe dark` runs the script below in light, then dark, and clears the emulation (`ignores_dark_mode` true: the background is the same in both); by hand:
 ```
 playwright-cli -s=qa --raw eval "(() => { const num = c => /^rgba?\(/.test(c) ? c.match(/[\d.]+/g).slice(0, 3).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }) : null,
     lum = c => { const x = num(c); return x ? 0.2126 * x[0] + 0.7152 * x[1] + 0.0722 * x[2] : NaN; };
@@ -178,10 +177,12 @@ It returns the text as soon as there is one. `timeout` is a result to judge by y
 A toolbar control the card names that `find` doesn't show: before calling it missing, open the toolbar's overflow menu (`More`, `…`) and look there; toolbars move controls in and out with the window's width and with counts. Keep the card's locator (role and name); a snapshot ref is never saved. Dialogs stack: act in the top one by naming it, `getByRole('dialog', { name: 'Delete note' }).getByRole('button', { name: 'Delete' })` (a bare `Delete` matches every row's button too), and close them one at a time: Escape must close only the top layer and leave the form under it as it was. A menu or popover Escape leaves open: click its own trigger again, and if it stays, an element that does nothing (the page's heading); never a place on screen (`mousedown`).
 
 ## A grid that draws only the rows in view
-A grid for long lists keeps a row's element and moves it as you scroll: the rows in the page's markup are in the order the grid made them, not the order shown, and only the ones in view exist. Before judging a sort or an order, read the rows by their place on screen:
+A grid for long lists keeps a row's element and moves it as you scroll: the rows in the page's markup are in the order the grid made them, not the order shown, and only the ones in view exist. Before judging a sort or an order, read the rows by their place on screen (in the page and each shown frame):
 ```
+qa-mem probe rows '<css of a row>'
 playwright-cli -s=qa --raw eval "JSON.stringify([...document.querySelectorAll('<css of a row>')].map(r => [r.getBoundingClientRect().top, r.textContent.trim().slice(0, 60)]).sort((a, b) => a[0] - b[0]).map(x => x[1]))"
 ```
+The second line is the same read by hand (the tool reads the shown frames too).
 - An order that is wrong only in the markup is no bug. To judge more rows than the view holds, scroll the grid and read again; the count the grid states (`1-20 of 65`) says how many there are.
 - A cell is found by its column, never by its place in the row: columns move, hide and are drawn out of order too. Use the attribute the grid gives a cell for its column (`[col-id="speed"]`, `[data-field="speed"]`), and save its locator that way, never with `nth`.
 
@@ -224,8 +225,10 @@ qa-mem api-probe DELETE '<qaBaseUrl>/api/zones/<id>'
 
 **HTML-encoding canary** (harmless markup, entered through the UI like any value; the save is a change like any other): type `qa-sdet-canary <b>b</b> & &amp; "q"` in a text field, save, then read it back where it is shown (the list, the detail page, a toast):
 ```
+qa-mem probe canary 'qa-sdet-canary'
 playwright-cli -s=qa --raw eval "JSON.stringify([...document.querySelectorAll('body *')].filter(e => e.textContent.includes('qa-sdet-canary') && ![...e.children].some(c => c.textContent.includes('qa-sdet-canary'))).slice(0, 5).map(e => ({tag: e.tagName, text: e.textContent.slice(0, 80), injected: e.querySelectorAll('b').length})))"
 ```
+The second line is the same read by hand (the tool reads the shown frames too).
 It must show the text as typed (`<b>b</b> & &amp; "q"`) and `injected` 0. A `<b>` element built from it (`injected` above 0, bold text) is unescaped output; `&amp;amp;` or `&lt;b&gt;` shown as text is double-encoding. Never a `<script>` tag or an event handler.
 
 ## Evidence image (bug or case)
