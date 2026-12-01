@@ -586,7 +586,7 @@ def check_files(call, tool, tin):
                 "the qa-mapper reads source only; secrets (.env, keys, credentials, qa-sdet data, config) stay closed",
                 False,
             )
-        return None, tool == "Write" and not any(map(linked, paths))
+        return None, tool in ("Write", "Edit") and not any(map(linked, paths))  # Edit: fixing a rejected map
     if call.explorer and write:
         if not all(run_file(call, p) for p in paths):
             return RUN_FILES, False

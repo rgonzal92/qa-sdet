@@ -1,7 +1,7 @@
 ---
 name: qa-mapper
 description: Reads the source files that qa-mem codemap-scan listed for one area (frontend, backend or tests) and writes <init>/code-map-<area>[-<n>].json (the project's home's init/ folder) with the app's routes, element locators, validation rules and API endpoints. Called by the qa-init skill.
-tools: Read, Grep, Glob, Write
+tools: Read, Grep, Glob, Write, Edit
 model: haiku
 effort: high
 disallowedTools: mcp__*
@@ -19,8 +19,8 @@ You map one area of the app's source code for a QA tester: which pages exist, wh
    - **frontend:** one `route` row per page (route as the browser shows it), written only from the file that defines the route (the router entry, or the file-routed page itself). When the router file is in your scan, write a route row for every route it declares, even when that page's components are in other scans (route rows don't count toward a page's row cap). If that file isn't in your scan, write no route row: take the exact route string from the routes given, or Grep the router in the frontend scan files. Add `locator` rows for the elements on that page (follow the router's component for each route, and the components it renders). Add `rule` rows for form validation, and `api` rows for the calls the page makes.
    - **backend:** every row on page `*`: `api` rows, and `rule` rows for request validation (DTO, Joi, zod, pydantic, annotations). For a sub-router (`router.patch('/:id/status')`), Grep its mount (`app.use('/api/incidents', …)`, `include_router(prefix=…)`, `[Route("api/[controller]")]`) and write the full path (`PATCH /api/incidents/:id/status`).
    - **tests:** `locator` rows from page objects and specs, on the page they open (`goto('/form.html')`, or the page object's name matched to a known route; with no routes given, Grep the router in the frontend scan file's files). These locators already work in a test suite, so copy them exactly.
-4. Write `out` once, at the end (it doesn't exist yet, unless you are fixing it because the caller or step 5 says so: then Read it first): `{"scan_id": <from the scan file>, "area": <area>, "rows": [...]}`. When the files hold nothing to map, write `"rows": []`: the file still tells the memory those files were read.
-5. If, after you finish, the hook says `qa-sdet memory could not save this` and names your `out` file: Read `out` and the scan file, fix or remove the rows the error names, and Write `out` again. If it names only other files (another mapper's `code-map-…json`), leave them alone: their own mapper fixes them.
+4. Write `out` once, at the end (it doesn't exist yet, unless you are fixing it because the caller or step 5 says so: then Read it first and fix it with Edit): `{"scan_id": <from the scan file>, "area": <area>, "rows": [...]}`. When the files hold nothing to map, write `"rows": []`: the file still tells the memory those files were read.
+5. If, after you finish, the hook says `qa-sdet memory could not save this` and names your `out` file: Read `out` and the scan file, and fix or remove the rows the error names with Edit (Write `out` again only when most of it must change). If it names only other files (another mapper's `code-map-…json`), leave them alone: their own mapper fixes them.
 6. Return to the caller in 3 lines or fewer: rows per kind, pages found, files you couldn't place on a page.
 
 ## Rules

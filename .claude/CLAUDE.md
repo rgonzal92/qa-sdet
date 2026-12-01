@@ -54,4 +54,4 @@ Entry points
 - `cli_memory`: one handler per command that opens the memory DB
 - `cli`: `qa-mem` entry: checks the arguments, routes to a handler; `ingest-pending`, the hooks' command
 - `hooks/`, the PreToolUse guard, entered through `pretooluse`; each module imports only the ones before it: `guard_paths` (hosts, protected folders, run marker, hook input, whether a call is QA work), `guard_log` (plugin log, call trace), `guard` (every rule: a Bash command read with `shlex`, the file and MCP tools, what is approved at once, the verdict)
-- `hooks/`, the others: `posttooluse` (feedback after Bash and Write, the call trace), `denied` (logs Claude Code's own denials)
+- `hooks/`, the others: `posttooluse` (feedback after Bash and Write, and after the mapper's Edit; the call trace), `denied` (logs Claude Code's own denials)

@@ -14,7 +14,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Bash|Write",
+        "matcher": "Bash|Write|Edit",
         "hooks": [
           {
             "type": "command",

@@ -1010,6 +1010,10 @@ class Docs(unittest.TestCase):
         self.assertFalse([t for t in tools if t.startswith("mcp__")], tools)
         for name in re.findall(r"`<out>/(bugs|repro|evidence|\.data)/([^`]+)`", text("agents/qa-explorer.md")):
             self.assertIn(name[0], g.EXPLORER_FILES)
+        # the mapper fixes a rejected map with Edit: the guard approves it on its code map, and PostToolUse re-reads it
+        self.assertEqual({t.strip() for t in mapper["tools"].split(",")}, {"Read", "Grep", "Glob", "Write", "Edit"})
+        self.assertIn("Edit", json.loads(text("hooks/hooks.json"))["hooks"]["PostToolUse"][0]["matcher"].split("|"))
+        self.assertIn("at most 10 at a time", text("skills/qa-init/SKILL.md"))  # Haiku mappers, the laptop's cap
 
     def test_the_guides_scope_names_every_agent_the_guard_checks(self):
         """The guard decides QA work only: the guide's Scope paragraph names each subagent whose every call it checks,

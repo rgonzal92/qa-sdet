@@ -411,6 +411,23 @@ class Mapper(Case):
         for path in (init / "code-map-x.json", src / "code-map-frontend.json", init / "scan-frontend.json"):
             self.assertEqual(file_tool("Write", path, MAPPER, src, content="{}"), "deny", path)
 
+    def test_fixes_its_code_map_with_edit(self):  # a rejected map: one row fixed, not the whole file written again
+        src = project()
+        init = home(src) / "init"
+        init.mkdir(parents=True, exist_ok=True)
+        (init / "code-map-frontend-2.json").write_text("{}")
+        fix = {"old_string": "a", "new_string": "b"}
+        self.assertEqual(file_tool("Edit", init / "code-map-frontend-2.json", MAPPER, src, **fix), "allow")
+        for path in (init / "code-map-x.json", src / "code-map-frontend.json", init / "scan-frontend.json"):
+            self.assertEqual(file_tool("Edit", path, MAPPER, src, **fix), "deny", path)
+        self.assertIsNone(
+            file_tool("Edit", init / "code-map-frontend-2.json", "", src, **fix)
+        )  # the main session's: asked
+        os.link(init / "code-map-frontend-2.json", init / "code-map-tests.json")
+        self.assertNotEqual(
+            file_tool("Edit", init / "code-map-tests.json", MAPPER, src, **fix), "allow"
+        )  # writes through
+
 
 class Reviewer(Case):
     def test_reads_run_files_and_references_only(self):

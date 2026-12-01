@@ -86,8 +86,8 @@ def code_map_feedback(data):
     )
     refs = os.path.join(os.path.dirname(HERE), "references", "code-map.md")
     return (
-        f"qa-sdet memory could not save {p.name}: {err}. Fix the rows or fields it names (rules: {refs}), then Write "
-        "the whole file again; it is re-read automatically."
+        f"qa-sdet memory could not save {p.name}: {err}. Fix the rows or fields it names (rules: {refs}) with Edit, "
+        "or Write the whole file again; it is re-read automatically."
     )
 
 
@@ -566,7 +566,7 @@ def main():
                 " ".join(x for x in (run_feedback(data, who), file_lint(data) if tool == "Write" else None) if x)
                 or None
             )
-        elif tool == "Write" and who == "qa-mapper":
+        elif tool in ("Write", "Edit") and who == "qa-mapper":  # Edit: its fix of a rejected map
             note = code_map_feedback(data)
         elif tool == "Write":
             note = file_lint(data)

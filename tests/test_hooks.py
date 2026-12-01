@@ -206,7 +206,7 @@ class Hooks(Base):
     def test_post_tool_use_wiring(self):
         hooks = json.loads((ROOT / "hooks/hooks.json").read_text())["hooks"]
         entry = hooks["PostToolUse"][0]
-        self.assertEqual(entry["matcher"], "Bash|Write")
+        self.assertEqual(entry["matcher"], "Bash|Write|Edit")  # Edit: a mapper fixing its rejected code map
         self.assertIn("/hooks/posttooluse.py", entry["hooks"][0]["command"])
         self.assertTrue(entry["hooks"][0]["command"].startswith(GATE))  # no Python start in unrelated projects
         failed = hooks["PostToolUseFailure"][0]  # a failed Bash call fires only this event
@@ -300,6 +300,14 @@ class Hooks(Base):
         self.assertIn(mine.name, note)
         self.assertNotIn(sibling.name, note)  # a sibling's file is the sibling's to fix
         self.assertTrue(mine.with_name(mine.name + ".error").exists())
+        # its fix with Edit is read again at once, and a fix that still fails says so
+        mine.write_text('{"area": "frontend", "scan_id": "still-missing"}')
+        edit = {"file_path": str(mine), "old_string": "missing", "new_string": "still-missing"}
+        note = self.post(
+            {"tool_name": "Edit", "agent_type": "qa-sdet:qa-mapper", "cwd": str(self.proj), "tool_input": edit}, env
+        )
+        self.assertIn(mine.name, note)
+        self.assertIn("with Edit", note)
 
     def test_a_sibling_mappers_stop_no_longer_takes_the_authors_feedback(self):
         env = dict(os.environ, QA_MEM_DB=str(Path(self.tmp.name) / "hook.db"))
