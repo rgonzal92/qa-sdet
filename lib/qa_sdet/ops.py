@@ -556,6 +556,8 @@ def _brief_card(job: Job):
         focus=focus,
         tickets=[t.get("key") for t in keys if isinstance(t, dict)],
         full_rules=True,  # every rule and endpoint: no `qa-mem code` turn for the ones a cap left out
+        # a duplicate save is a change: with none approved, `finish` records it as not tested (runfile)
+        skip=None if may_change(job.plan)[0] else {"duplicate": "nothing may change: a duplicate save is a change"},
     )
     if (
         job.mode == "ticket"

@@ -1,6 +1,7 @@
 """The page card (qa_sdet.cards): `qa-mem card` and the states it lists."""
 
 import json
+import re
 import unittest
 from unittest import mock
 
@@ -684,6 +685,19 @@ class Yield(MemBase):
         c = cards.card(self.con, "/never-seen")
         self.assertIn("first visit. Untried heuristics: happy-path, duplicate, keyboard-a11y, boundary,", c)
         self.assertIn("\nTRY FIRST (most bugs in this app): duplicate 3 bugs\n", c)
+
+    def test_a_heuristic_the_brief_rules_out_leaves_both_lists(self):
+        self.history(bugs=[("duplicate", 3)])
+        skip = {"duplicate": "nothing may change"}
+        for route in ("/form", "/never-seen"):  # a card, and a first visit's
+            c = cards.card(self.con, route, skip=skip)
+            self.assertNotIn("duplicate", re.search(r"(?:UNTRIED|Untried heuristics): ([^\n]*)", c).group(1), route)
+            self.assertIn(
+                "\nNOT APPLICABLE (the tool records it at finish): duplicate (nothing may change)\n", c + "\n"
+            )
+            self.assertNotIn("TRY FIRST", c)  # its only ranked heuristic is out
+        ingest.ingest(self.con, run(coverage=[{"target": "x", "heuristic": "duplicate", "result": "pass"}]))
+        self.assertNotIn("NOT APPLICABLE", cards.card(self.con, "/form", skip=skip))  # tried already: nothing to say
 
     def test_the_card_stays_bounded_with_try_first(self):
         self.history(bugs=[(h, 40) for h in core.HEURISTICS], fails=[(h, 40) for h in core.HEURISTICS])

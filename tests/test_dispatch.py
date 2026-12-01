@@ -276,6 +276,22 @@ class Dispatch(Base):
         self.assertIn(approved + "- create zones named qa-sdet-…\n", brief())
         self.assertNotIn("MAY CHANGE", brief("--mode", "locators"))  # that run sends no write: locators.md
 
+    def test_duplicate_is_not_applicable_when_nothing_may_change(self):
+        """A duplicate save is a change: with `MAY CHANGE: nothing` the card leaves it out of UNTRIED and says finish
+        records it; with an approved change it stays a heuristic to try."""
+        plan = self.run_dir / ".data/plan.json"
+        data = json.loads(plan.read_text())
+        na = "NOT APPLICABLE (the tool records it at finish): duplicate"
+        untried = lambda text: re.search(r"(?:UNTRIED|Untried heuristics): ([^\n]*)", text).group(1).split(", ")
+        for mode in ("ticket", "explore"):
+            text = Path(self.dispatch("/list?a=1", "--mode", mode)[1]["brief"]).read_text()
+            self.assertIn(f"\n{na} (nothing may change: a duplicate save is a change)\n", text, mode)
+            self.assertNotIn("duplicate", untried(text), mode)
+        plan.write_text(json.dumps({**data, "may_change": ["create zones named qa-sdet-…"]}))
+        text = Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text()
+        self.assertNotIn(na, text)
+        self.assertIn("duplicate", untried(text))
+
     def test_a_ticket_brief_marks_the_acs_its_cases_check(self):
         """Found live: an explorer given one case checked three other AC of its ticket, 35 minutes of another page's
         work: the brief listed every AC alike. The AC its cases name are its own; the others are context."""

@@ -402,10 +402,17 @@ def try_first(untried, ranked):
     return "TRY FIRST (most bugs in this app): " + ", ".join(count(h) for h in top)
 
 
-def _card_code(con, r, b, pg, shown, focus_words, full_rules=False):
-    """FROM CODE (every rule and endpoint with `full_rules`), CHANGED SINCE LAST VISIT, COVERED, UNTRIED and UNTESTED
-    TARGETS."""
-    out = []
+def not_applicable(skip):
+    """'NOT APPLICABLE (the tool records it at finish): duplicate (why)' for the heuristics a brief rules out, or ''."""
+    if not skip:
+        return ""
+    return "NOT APPLICABLE (the tool records it at finish): " + "; ".join(f"{h} ({why})" for h, why in skip.items())
+
+
+def _card_code(con, pg, b, shown, focus_words, full_rules=False, skip=None):
+    """FROM CODE (every rule and endpoint with `full_rules`), CHANGED SINCE LAST VISIT, COVERED, UNTRIED (less the
+    heuristics `skip` rules out: NOT APPLICABLE) and UNTESTED TARGETS."""
+    r, out = pg["route"], []
     cov, tried, targets = coverage(con, r, b)
     untested = untested_rules(con, r, targets)
     changed, in_changed = _changed_here(con, r, pg)
@@ -431,9 +438,10 @@ def _card_code(con, r, b, pg, shown, focus_words, full_rules=False):
             )
         )
     ranked = heuristic_yield(con)
-    untried = untried_order([h for h in core.HEURISTICS if h not in tried], ranked)
+    untried = untried_order([h for h in core.HEURISTICS if h not in tried and h not in (skip or {})], ranked)
     out.append("UNTRIED: " + (", ".join(untried) or "none"))
     out.append(try_first(untried, ranked))
+    out.append(not_applicable({h: why for h, why in (skip or {}).items() if h not in tried}))
     if focus_words:  # the charter's fields first ('date filters' puts 'Date' and 'Filter' ahead)
         stems = {w.rstrip("s") for w in focus_words}
         untested.sort(key=lambda label: not ({w.rstrip("s") for w in core.norm(label).split()} & stems))
@@ -542,9 +550,10 @@ def _card_routes(con, r):
     return out
 
 
-def card(con, q, focus=None, ids=False, tickets=None, full_rules=False):
+def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=None):
     """`qa-mem card <route|name>`: what memory knows about one page. `focus` (a charter, a ticket run's case titles)
-    puts its facts and untested fields first; `full_rules` (a brief's card) prints every code rule and endpoint."""
+    puts its facts and untested fields first; `full_rules` (a brief's card) prints every code rule and endpoint; `skip`
+    ({heuristic: why}, a brief's) takes heuristics that can't apply out of UNTRIED: `finish` records them."""
     pg = codemap.find_page(con, q)
     if (
         not pg
@@ -561,10 +570,10 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False):
             else "tip: /qa-sdet:qa-init maps routes and locators from your source, so pages resolve by name\n"
         )
         ranked = heuristic_yield(con)
-        untried = untried_order(core.HEURISTICS, ranked)
+        untried = untried_order([h for h in core.HEURISTICS if h not in (skip or {})], ranked)
         return (
             f"NO CARD for '{q}': first visit. Untried heuristics: {', '.join(untried)}\n"
-            + "".join(f"{x}\n" for x in [try_first(untried, ranked), *_frame_line(con, "")] if x)
+            + "".join(f"{x}\n" for x in [try_first(untried, ranked), not_applicable(skip), *_frame_line(con, "")] if x)
             + tip
             + bug_lines(con, None)
         )
@@ -594,7 +603,7 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False):
     out += lines
     out += _frame_line(con, r, own)
     out += _card_screen(con, r, b, shown, ids)
-    out += _card_code(con, r, b, pg, shown, focus_words, full_rules)
+    out += _card_code(con, pg, b, shown, focus_words, full_rules, skip)
     out += _card_hints(con, r)
     out += _card_bugs(con, r, b)
     out += _card_unvisited(con, r, b, code_only)

@@ -25,6 +25,8 @@ SPEC_CHECKS = [
     (False, "waits with waitForTimeout (wait for the element instead)", lambda t: "waitForTimeout" in t),
 ]
 DRAFT_SECTIONS = ("## Steps", "## Expected", "## Actual", "## Evidence")
+# what `qa-mem finish` records on its own (runfile): the target of its coverage, the end of its not_tested lines
+FINISH_TARGET, FINISH_NOTE = "every step (qa-mem finish)", "(recorded by qa-mem finish)"
 
 
 def spec_issues(text):
@@ -287,8 +289,13 @@ def verify_run(run_dir, slug, since=0, closing=False):
         open_items
         and status == "completed"
         and mode == "explore"
-        and not any(results.entries(pg, "coverage") for pg in results.entries(run, "pages"))
-        and not results.not_tested(run)
+        # what finish records itself is no check of the explorer's: a second `finish --close` counted the first one's
+        and not any(
+            c.get("target") != FINISH_TARGET
+            for pg in results.entries(run, "pages")
+            for c in results.entries(pg, "coverage")
+        )
+        and not [text for _, text in results.not_tested(run) if not text.endswith(FINISH_NOTE)]
     ):
         todo.append(
             f"your card listed {', '.join(open_items)}, but `coverage` and `not_tested` are both empty: check them, or add a "
