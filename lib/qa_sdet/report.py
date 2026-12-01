@@ -115,7 +115,7 @@ def _questions(plan, runs):
     open_qs = sorted([q for q in merged if not q["resolved"]], key=results.question_rank)
     answered = [q for q in merged if q["resolved"]]
     answers = "\n".join(
-        f"- {md.cell(q['text'])}" + (f" — answer: {md.cell(q['answer'])}" if q["answer"] else "") for q in answered
+        f"- {md.paragraph(q['text'])}" + (f" — answer: {md.cell(q['answer'])}" if q["answer"] else "") for q in answered
     )
     resolved_fold = [report_blocks.fold(f"Resolved questions ({len(answered)})", [answers])] if answered else []
     return open_qs, resolved_fold
@@ -362,7 +362,7 @@ def _untested_and_signals(runs, triaged):
             group = [x for k, x in not_tested if k == key]
             if group:
                 blocks.append(
-                    report_blocks.fold(f"{label} ({len(group)})", ["\n".join(f"- {md.cell(x)}" for x in group)])
+                    report_blocks.fold(f"{label} ({len(group)})", ["\n".join(f"- {md.paragraph(x)}" for x in group)])
                 )
     unexplained = [(route, key, n) for route, (sig, _) in triaged for key, n in sig]
     third = sum(n for _, (_, n) in triaged)

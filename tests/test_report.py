@@ -1255,6 +1255,25 @@ class Escaping(Rendering):
         self.assertIn("\n  \\```js<br>alert(1)\n", r)  # escaped, inside the case's fold
         self.assertEqual(spacing_problems(r), [])
 
+    def test_a_list_item_cannot_open_a_list_a_heading_or_a_fence(self):
+        """An agent's own `1. `, `- `, `# ` or ``` at the start of a step, a risk, a not-tested item or a resolved question
+        shows as typed, not as a list in the list item, a heading or a fence."""
+        step = "1. Open form"
+        plan = {**PLAN1, "cases": [{**PLAN1["cases"][0], "steps": [step, "2) Type 130"]}, PLAN1["cases"][1]]}
+        plan["tickets"] = [
+            {**PLAN1["tickets"][0], "plan": {"risks": ["- rounding", "# loud"], "out_of_scope": ["```x"]}}
+        ]
+        run = {
+            **RUN1,
+            "not_tested": ["1. Keyboard only", "---"],
+            "questions": [{"text": "- Units?", "status": "resolved"}],
+        }
+        _, r = self.render_run([("form", run)], plan=plan)
+        self.assertIn("  1. 1\\. Open form\n  2. 2\\) Type 130\n", r)
+        self.assertIn("  - \\- rounding\n  - \\# loud\n- **Out of scope:**\n  - \\```x\n", r)
+        self.assertIn("- 1\\. Keyboard only\n- \\---\n", r)
+        self.assertIn("- \\- Units?\n", r)
+
     def test_summary_lines_are_html_escaped_once(self):  # `\|` showed as typed; a case title was escaped twice
         plan = {**PLAN1, "cases": [{**PLAN1["cases"][0], "title": "a|b <i>x</i> & c\\d"}, PLAN1["cases"][1]]}
         _, r = self.render_run([("form", {**RUN1, "target": "/f|g"})], plan=plan)

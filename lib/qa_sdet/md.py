@@ -1,6 +1,7 @@
 """Text made safe for Markdown: table cells and rows, list lines, paragraphs and <summary> lines."""
 
 import html
+import re
 
 
 def cell(v):
@@ -34,8 +35,11 @@ def row(*cols):
 
 
 def paragraph(v):
-    """cell() text that stands alone on its line: a leading ``` or # would fence off or head the rest of the report."""
+    """cell() text that starts a line or a list item: a leading ``` or # would fence off or head the rest of the report,
+    and a leading `- ` or `1. ` would open a list inside the item."""
     s = cell(v)
+    if m := re.match(r"\d{1,9}(?=[.)](\s|$))", s):  # a number marker: its `.` or `)` escaped
+        return s[: m.end()] + "\\" + s[m.end() :]
     return ("\\" if s[:1] in tuple("#`~>-+*=_") else "") + s
 
 

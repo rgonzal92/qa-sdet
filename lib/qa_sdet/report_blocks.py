@@ -75,7 +75,7 @@ def _plan_lines(t):
         v = plan.get(key)
         if isinstance(v, list) and v:
             out.append(f"- **{label}:**")
-            out += [f"  - {md.cell(x)}" for x in v]
+            out += [f"  - {md.paragraph(x)}" for x in v]
         elif v and not isinstance(v, (list, dict)):
             out.append(f"- **{label}:** {md.cell(v)}")
     return out
@@ -645,4 +645,6 @@ def history_table(run_dir, key, now):
 def question_text(q, bare=False):
     """A question, and where it was asked unless bare."""
     labels = ", ".join(str(w) for w in q["where"])
-    return md.cell(q["text"]) + (f" _(from {md.cell(labels)})_" if labels and not bare else "")
+    return (md.paragraph if bare else md.cell)(q["text"]) + (
+        f" _(from {md.cell(labels)})_" if labels and not bare else ""
+    )
