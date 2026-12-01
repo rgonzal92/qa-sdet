@@ -729,6 +729,45 @@ class R4Explorer(Case):
         )
         self.assertIn("PLAYWRIGHT_MCP_", said or "")
 
+    def test_find_and_json_tool_write_the_file_they_are_given(self):
+        """Found in audit: `find -fprint FILE` (also -fprint0, -fprintf, -fls) and `python3 -m json.tool IN OUT` write a
+        file the command text names, and neither was read as a write: the run file (json.tool: a python call that
+        names the marker, the config or the DB is refused anyway) and, for find, the marker, the config and the memory
+        DB were open to them."""
+        from guard_support import marker
+
+        cwd = project()
+        out = cwd / "qa-out/r"
+        (out / ".data").mkdir(parents=True)
+        (out / "scratch").mkdir()
+        (out / ".data/run-form.json").write_text("{}")
+        marker(cwd, run_dir=str(out), slug="form")
+        for target, said in (
+            (f"{out}/.data/run-form.json", "qa-mem case, record and finish"),
+            (str(home(cwd) / ".active"), "run marker"),
+            (str(CFG), "config"),
+        ):
+            for cmd in (
+                f"find {out} -name x -fprint {target}",
+                f"find {out} -fprint0 {target}",
+                f"find {out} -fprintf {target} '%p'",
+                f"find {out} -fls {target}",
+                f"python3 -m json.tool {out}/scratch/x.json {target}",
+                f"python3 -m json.tool --indent 2 --sort-keys {out}/scratch/x.json {target}",
+                f"python3 -I -m json.tool {out}/scratch/x.json {target}",
+            ):
+                # a python call that names the marker or the config is refused for that already: any denial counts
+                said_here = said if "json.tool" not in cmd or "run-form" in target else ""
+                self.assertIn(said_here, bash(cmd, cwd, explorer=True) or "\0", cmd)
+        self.assertIn("memory DB", bash(f"find {cwd} -fprint {DB}", cwd) or "")  # the user's own session too
+        for cmd in (  # no file written, or one of its own
+            f"find {out} -name x -fprint {out}/scratch/found.txt",
+            f"python3 -m json.tool {out}/.data/run-form.json",
+            f"python3 -m json.tool {out}/.data/run-form.json {out}/scratch/pretty.json",
+            f"find {out} -name 'run-*.json' -print",
+        ):
+            self.assertIsNone(bash(cmd, cwd, explorer=True), cmd)
+
     def test_the_run_file_is_the_tools_to_write(self):  # qa-mem case, record and finish write it
         """Found live: the hand-written run JSON was about half of an explorer's finish window. The tool writes it now,
         so a Write or a redirect of the explorer's into it is denied, as into any file not its own."""

@@ -471,7 +471,8 @@ def git_command(rest):
 def named_writes(name, rest):
     """Files a program writes because a word names them: xxd's outfile, iconv -o, openssl's output files, the archive
     tar c/r/u, zip and 7z a/u/d/rn write, zip's -lf log, tar -g's snapshot, git's --output (git archive -o too), the
-    file git config -f changes and the one git bundle create makes (git's from each -C folder)."""
+    file git config -f changes and the one git bundle create makes (git's from each -C folder), find's -fprint files and
+    the output file of python -m json.tool."""
     if name == "xxd":
         return xxd_writes(rest)
     if name == "iconv":
@@ -484,6 +485,11 @@ def named_writes(name, rest):
         return zip_writes(rest)
     if name in ("7z", "7za", "7zr", "7zz"):
         return sevenzip_writes(rest)
+    if name == "find":  # -fprint FILE, -fprint0 FILE, -fls FILE and -fprintf FILE FORMAT write FILE
+        return guard_shell.opt_values(rest, "-fprint", "-fprint0", "-fls", "-fprintf")
+    if re.fullmatch(r"python[\d.]*", name) and "-m" in rest:  # json.tool IN OUT writes OUT
+        after = rest[rest.index("-m") + 1 :]
+        return pos_args(after[1:], {"--indent"})[1:2] if after[:1] == ["json.tool"] else []
     if name != "git":
         return []
     sub, args, dirs = git_command(rest)
