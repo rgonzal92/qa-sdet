@@ -308,6 +308,122 @@ class Gaps(MemBase):
             self.assertEqual(qa_mem("gaps", "--top", bad)[0], 2, bad)
 
 
+def days_ago(n):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - n * 86400))
+
+
+class CarryOver(MemBase):
+    """Coverage of an earlier build still counts on a new one when git shows no mapped source file of the page changed
+    since, for 14 days after each test (P10). States are never carried."""
+
+    row, commit = Gaps.row, Gaps.commit
+
+    def setUp(self):
+        super().setUp()
+        os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = days_ago(20)
+        self.repo = git_repo(self.t / "app", {"src/Form.jsx": "a", "src/Other.jsx": "b"})
+        self.row("/form", "rule", "speed", "max 130", "src/Form.jsx", os.path.realpath(self.repo))
+        self.row("/form", "rule", "name", "required", "src/Form.jsx", os.path.realpath(self.repo))
+
+    def tested(self, days=3, build="1.0", coverage=None, states=None):
+        page = {"route": "/form", "name": "Form", "states": states or []}
+        page["coverage"] = coverage or [
+            {"target": "speed", "heuristic": "boundary", "result": "pass"},
+            {"target": "name", "heuristic": "empty-null", "result": "fail"},
+            {"target": "x", "heuristic": "sequence-repeat", "result": "blocked"},
+            {"target": "abc123", "heuristic": "regression", "result": "pass"},
+        ]
+        ingest.ingest(self.con, {"run_id": f"r{days}{build}", "build": build, "pages": [page]}, days_ago(days))
+
+    def new_build(self):  # another page's run reads the new build: /form was last verified on 1.0
+        ingest.ingest(self.con, {"run_id": "r2", "build": "2.0", "pages": [{"route": "/other"}]}, days_ago(1))
+
+    def untried(self):
+        """(the card's UNTRIED, gaps' untried count for /form)."""
+        card = cards.card(self.con, "/form")
+        line = card.split("UNTRIED: ")[1].splitlines()[0]
+        info = {p["route"]: p for p in json.loads(gaps.gaps(self.con, as_json=True))["pages"]}["/form"]
+        return line.split(", "), info["untried"], info["untested_fields"], card
+
+    def test_unchanged_source_carries_coverage_to_the_new_build(self):
+        self.tested()
+        self.new_build()
+        untried, n, untested, card = self.untried()
+        self.assertNotIn("boundary", untried)
+        self.assertNotIn("empty-null", untried)
+        self.assertIn("sequence-repeat", untried)  # only blocked: retried
+        self.assertEqual((n, untested), (len(untried), 0))  # gaps agrees with the card
+        self.assertNotIn("UNTESTED TARGETS", card)  # speed and name were checked on 1.0
+        line = next(x for x in card.splitlines() if x.startswith("COVERED EARLIER"))
+        self.assertTrue(
+            line.startswith(
+                f"COVERED EARLIER (builds 1.0; no mapped source changed since {days_ago(3)[:10]}; each expires 14 days "
+                "after its test): "
+            ),
+            line,
+        )
+        self.assertIn("boundary(speed:pass)", line)
+        self.assertIn("empty-null(name:fail)", line)
+        self.assertNotIn("regression", line)  # a fixed bug's re-check belongs to its build
+        self.assertNotIn("sequence-repeat", line)
+        self.assertNotIn("COVERED on build", card)  # nothing on 2.0 itself
+        self.assertIn("NOTE: current build is 2.0; facts and locators below are from build 1.0: re-verify", card)
+        self.assertEqual(cards.carry_since(self.con, "/form", "2.0"), days_ago(3))
+
+    def test_a_commit_to_a_mapped_file_since_the_test_carries_nothing(self):
+        self.tested()
+        self.new_build()
+        self.commit(self.repo, "src/Other.jsx", days_ago(2))  # another page's file: still carried
+        self.assertNotIn("boundary", self.untried()[0])
+        self.commit(self.repo, "src/Form.jsx", days_ago(2))
+        untried, n, untested, card = self.untried()
+        self.assertIn("boundary", untried)
+        self.assertEqual((n, untested), (len(untried), 2))
+        self.assertNotIn("COVERED EARLIER", card)
+        self.assertIn("NOTE: current build is 2.0; everything below is from build 1.0: re-verify.", card)
+
+    def test_nothing_is_carried_past_14_days_or_without_a_known_build(self):
+        self.tested(days=15)
+        self.new_build()
+        self.assertIn("boundary", self.untried()[0])
+        self.assertIsNone(cards.carry_since(self.con, "/form", "2.0"))
+        self.tested(days=3, build="unknown")  # a run that couldn't read its build: counts for a week as it is
+        self.assertIsNone(cards.carry_since(self.con, "/form", "2.0"))
+        self.tested(days=3)
+        self.assertIsNone(cards.carry_since(self.con, "/form", "unknown"))  # the current build unknown
+        self.assertIsNone(cards.carry_since(self.con, "/form", None))
+
+    def test_each_row_expires_14_days_after_its_test(self):
+        self.tested(days=15, coverage=[{"target": "speed", "heuristic": "boundary", "result": "pass"}])
+        self.tested(days=3, coverage=[{"target": "name", "heuristic": "empty-null", "result": "pass"}])
+        self.new_build()
+        untried = self.untried()[0]
+        self.assertIn("boundary", untried)
+        self.assertNotIn("empty-null", untried)
+
+    def test_no_code_map_or_git_that_cannot_answer_carries_nothing(self):
+        with self.con:
+            self.con.execute("UPDATE codemap SET repo='/nowhere/repo'")  # git can't read it: counts as changed
+        self.tested()
+        self.new_build()
+        self.assertIsNone(cards.carry_since(self.con, "/form", "2.0"))
+        with self.con:
+            self.con.execute("UPDATE codemap SET repo=?", (os.path.realpath(self.repo),))
+        self.assertIsNotNone(cards.carry_since(self.con, "/form", "2.0"))
+        with mock.patch.object(core, "GIT_SLOW", True):  # a slow or hung git: as unreadable
+            self.assertIsNone(cards.carry_since(self.con, "/form", "2.0"))
+            self.assertIn("boundary", self.untried()[0])
+        with self.con:
+            self.con.execute("DELETE FROM codemap")
+        self.assertIsNone(cards.carry_since(self.con, "/form", "2.0"))  # no mapped file: nothing to compare
+
+    def test_states_are_not_carried(self):
+        self.tested(states=[{"key": "tab: Layers", "status": "visited"}])
+        self.new_build()
+        self.assertEqual([x["state_key"] for x in cards.due_states(self.con, "/form", "2.0")], ["tab: Layers"])
+        self.assertIn("UNVISITED STATES", cards.card(self.con, "/form"))
+
+
 class History(MemBase):
     """Bug build lifecycle, run counters, `qa-mem history` (build over build, a page's timeline) and `qa-mem hotspots`."""
 

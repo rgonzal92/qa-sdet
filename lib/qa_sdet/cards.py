@@ -409,11 +409,18 @@ def not_applicable(skip):
     return "NOT APPLICABLE (the tool records it at finish): " + "; ".join(f"{h} ({why})" for h, why in skip.items())
 
 
-def _card_code(con, pg, b, shown, focus_words, full_rules=False, skip=None):
-    """FROM CODE (every rule and endpoint with `full_rules`), CHANGED SINCE LAST VISIT, COVERED, UNTRIED (less the
-    heuristics `skip` rules out: NOT APPLICABLE) and UNTESTED TARGETS."""
-    r, out = pg["route"], []
-    cov, tried, targets = coverage(con, r, b)
+def _current_build(con, pg):
+    """The build a page's coverage counts on: the one deployed now, else the page's own."""
+    return core.meta(con, "build") or pg["build"]
+
+
+def _card_code(con, pg, since, shown, focus_words, full_rules=False, skip=None):
+    """FROM CODE (every rule and endpoint with `full_rules`), CHANGED SINCE LAST VISIT, COVERED, COVERED EARLIER (the
+    checks carried over `since`: carried_since), UNTRIED (less the heuristics `skip` rules out: NOT APPLICABLE) and
+    UNTESTED TARGETS."""
+    r, b, out = pg["route"], _current_build(con, pg), []
+    cov = coverage(con, r, b)[0]
+    _, tried, targets = coverage(con, r, b, since)  # checks carried over from earlier builds count too
     untested = untested_rules(con, r, targets)
     changed, in_changed = _changed_here(con, r, pg)
     out += codemap.codemap_block(
@@ -435,6 +442,15 @@ def _card_code(con, pg, b, shown, focus_words, full_rules=False, skip=None):
             f"COVERED on build {b} (only-blocked ones are retried, listed in UNTRIED): "
             + " | ".join(
                 f"{h}({', '.join(t[:4])}{f', +{len(t) - 4} more' if len(t) > 4 else ''})" for h, t in cov.items()
+            )
+        )
+    earlier, builds = covered_earlier(con, r, b, since) if since else ({}, [])
+    if earlier:
+        out.append(
+            f"COVERED EARLIER (builds {', '.join(builds)}; no mapped source changed since {since[:10]}; each expires "
+            f"{CARRY_DAYS} days after its test): "
+            + " | ".join(
+                f"{h}({', '.join(t[:4])}{f', +{len(t) - 4} more' if len(t) > 4 else ''})" for h, t in earlier.items()
             )
         )
     ranked = heuristic_yield(con)
@@ -578,7 +594,8 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=Non
             + bug_lines(con, None)
         )
     r = pg["route"]
-    b = core.meta(con, "build") or pg["build"]  # coverage only counts on the build deployed now
+    b = _current_build(con, pg)  # coverage only counts on the build deployed now (or carried over to it)
+    since = carry_since(con, r, b)
     unknown_page = pg["build"] == core.UNKNOWN  # no run read its build (a map page without the footer, a planned page)
     code_only = pg["build"] is None  # known from the code map only: nothing observed yet, nothing to re-verify
     current = pg["build"] == b or unknown_page or code_only
@@ -588,6 +605,11 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=Non
     ]
     if code_only:
         out.append("NOTE: known from source code (or a link) only; no run has visited it yet.")
+    elif not current and since:
+        out.append(
+            f"NOTE: current build is {b}; facts and locators below are from build {pg['build']}: re-verify them "
+            "(COVERED EARLIER is checks no mapped source change has touched since)."
+        )
     elif not current:
         out.append(f"NOTE: current build is {b}; everything below is from build {pg['build']}: re-verify.")
     elif unknown_page and b != core.UNKNOWN:
@@ -603,7 +625,7 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=Non
     out += lines
     out += _frame_line(con, r, own)
     out += _card_screen(con, r, b, shown, ids)
-    out += _card_code(con, pg, b, shown, focus_words, full_rules, skip)
+    out += _card_code(con, pg, since, shown, focus_words, full_rules, skip)
     out += _card_hints(con, r)
     out += _card_bugs(con, r, b)
     out += _card_unvisited(con, r, b, code_only)
@@ -965,14 +987,72 @@ def pattern_line(g):
     )
 
 
-def coverage(con, route, build):
-    """({heuristic: ['target:result', ...]}, heuristics tried, normalised targets checked) on `build`. Coverage from
-    runs that couldn't read the build counts for a week, then it is retried."""
-    cov, targets = {}, set()
+CARRY_DAYS = 14  # a check carried over to a new build counts this long after it ran (P10): a full re-test, staggered
+# a check carried over (params: the current build, since): one on another known build, not blocked, a heuristic of the
+# card's (a fixed bug's re-check, other:regression, belongs to its build)
+CARRIED = (
+    "(build IS NOT NULL AND build NOT IN ('unknown', ?) AND ts >= ? AND result IS NOT 'blocked' "
+    f"AND heuristic IN ({','.join('?' * len(core.HEURISTICS))}))"
+)
+
+
+def carried_since(con, build, routes=None):
+    """{route: since} for the pages (all, or `routes`) whose checks on earlier builds still count on `build`: since is
+    the oldest such check under CARRY_DAYS old, and no file the code map ties to the page (source_changes: its rows and
+    the backend rows of its calls) changed in git since then. Nothing for an unknown build, a page without a mapped
+    source file, or a repo git can't read (or a slow git: core.GIT_SLOW), which counts as changed, as for settled().
+    Source HEAD may be ahead of the deployed build, and the first run of a new deploy is what tells memory its build:
+    a hint, like CHANGED SINCE LAST VISIT. Page states are never carried."""
+    if not build or build == core.UNKNOWN:
+        return {}
+    cutoff = datetime.fromtimestamp(time.time() - CARRY_DAYS * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    pick = f" AND page IN ({','.join('?' * len(routes))})" if routes is not None else ""
+    oldest = {
+        page: ts
+        for page, ts in con.execute(
+            f"SELECT page, min(ts) FROM coverage WHERE {CARRIED}{pick} GROUP BY page",
+            (build, cutoff, *core.HEURISTICS, *(routes or ())),
+        )
+        if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", ts or "")  # source_changes skips any other: unchecked
+    }
+    repos = {p: {x["repo"] for x in codemap.codemap_rows(con, p) if x["src"]} for p in oldest}
+    oldest = {p: ts for p, ts in oldest.items() if repos[p]}
+    if not oldest:
+        return {}
+    changed, failed = source_changes(con, oldest)
+    return {p: ts for p, ts in oldest.items() if p not in changed and not repos[p] & set(failed)}
+
+
+def carry_since(con, route, build):
+    """When the page's carried checks start (carried_since), or None: nothing of an earlier build counts here."""
+    return carried_since(con, build, [route]).get(route)
+
+
+def covered_earlier(con, route, build, since):
+    """({heuristic: ['target:result', ...]}, [builds]) of the checks carried over to `build` (carried_since) that no
+    check on `build` itself repeats."""
+    cov, builds = {}, set()
     for c in con.execute(
-        f"SELECT heuristic, target, result FROM coverage WHERE page=? AND {ON_BUILD} "
+        f"SELECT heuristic, target, result, build FROM coverage c WHERE page=? AND {CARRIED} AND NOT EXISTS (SELECT 1 "
+        "FROM coverage n WHERE n.page=c.page AND n.heuristic=c.heuristic AND n.target=c.target AND n.build=?) "
         "ORDER BY heuristic, result='pass', ts DESC",
-        (route, build, week_ago()),
+        (route, build, since, *core.HEURISTICS, build),
+    ):  # failures first
+        cov.setdefault(c["heuristic"], []).append(f"{core.short(c['target'], 40)}:{core.short(c['result'], 12)}")
+        builds.add(c["build"])
+    return cov, sorted(builds)
+
+
+def coverage(con, route, build, since=None):
+    """({heuristic: ['target:result', ...]}, heuristics tried, normalised targets checked) on `build`. Coverage from
+    runs that couldn't read the build counts for a week, then it is retried. `since` (carried_since): checks on earlier
+    builds from then on count too."""
+    cov, targets = {}, set()
+    carried, params = (f" OR {CARRIED}", (build, since, *core.HEURISTICS)) if since else ("", ())
+    for c in con.execute(
+        f"SELECT heuristic, target, result FROM coverage WHERE page=? AND ({ON_BUILD}{carried}) "
+        "ORDER BY heuristic, result='pass', ts DESC",
+        (route, build, week_ago(), *params),
     ):  # failures first
         cov.setdefault(c["heuristic"], []).append(f"{core.short(c['target'], 40)}:{core.short(c['result'], 12)}")
         if c["result"] != "blocked" and c["heuristic"] in ADVERSARIAL:

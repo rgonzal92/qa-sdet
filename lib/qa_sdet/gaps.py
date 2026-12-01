@@ -90,6 +90,7 @@ class Survey:
     current: str | None  # the build memory has as the current one; None: no run has read it yet
     bound: dict[str, tuple[str, str]]  # {shell route: (module id, module page)}: codemap.module_bindings
     changed: dict[str, list[str]]  # {page: its source files a commit touched since its last visit}
+    carried: dict[str, str]  # {page: since when its checks on earlier builds count on this one}: cards.carried_since
     changed_only: bool  # only the pages whose source changed are wanted
     forms: set[str]  # the pages with something to submit
     hot: dict[str, int]  # {page: its hotspot score, from its bug history}
@@ -102,7 +103,7 @@ def _ranked_page(ctx: Survey, pg):
     r, b = pg["route"], ctx.current or pg["build"]
     never, unread = pg["explored"] is None, pg["build"] == core.UNKNOWN
     old = not never and not unread and pg["build"] != b
-    _, tried, targets = cards.coverage(ctx.con, r, b)
+    _, tried, targets = cards.coverage(ctx.con, r, b, ctx.carried.get(r))  # (carried: only with a current build)
     untried, untested = sum(h not in tried for h in core.HEURISTICS), len(cards.untested_rules(ctx.con, r, targets))
     open_bugs = ctx.con.execute(
         "SELECT count(*) FROM bugs WHERE page=? AND status IN (?,?,?)", (r, *core.VISIBLE)
@@ -205,6 +206,7 @@ def gaps(con, changed_only=False, top=None, as_json=False):
         current=current,
         bound=bound,
         changed=changed,
+        carried=cards.carried_since(con, current),  # one git pass for every page, as the card reads one page's
         changed_only=changed_only,
         forms=forms,
         hot=hot,
