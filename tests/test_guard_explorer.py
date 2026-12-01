@@ -975,6 +975,22 @@ class R4Explorer(Case):
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session may
         self.assertIsNone(bash(f"cat {MK}.progress", RUN, explorer=True))
 
+    def test_the_marker_files_keep_their_mode(self):  # chmod 000 left the hooks unable to count or trace a single call
+        for cmd in (
+            f"chmod 000 {MK}.progress",
+            f"chmod a-w {MKR}.progress",
+            f"chmod 000 {MK}",
+            f"chmod -R a-w {RH}",
+            f"chmod 0 {RH.parent}",  # the folder above every home: no hook reaches the marker through it
+            f"setfacl -m u::--- {MK}.progress",
+            f"chown nobody {MK}.progress",
+            f"chattr +i {MK}.progress",
+        ):
+            self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
+            self.assertIsNone(bash(cmd, RUN), cmd)  # the main session may
+        for cmd in (f"chmod 644 {RUN}/qa-out/r/evidence/x.png", f"ls -l {MK}.progress"):
+            self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
+
     def test_explorer_writes_stay_in_its_run_files(
         self,
     ):  # as its Write tool: redirects, playwright-cli files, evidence
@@ -1414,6 +1430,21 @@ class R7Mapper(Case):
             ("Glob", {"pattern": "src/**/*.{vue,svelte}"}),
         ]:
             self.assertIsNone(m(name, **tin), (name, tin))
+
+    def test_a_search_above_a_credential_folder_is_refused(self):  # Grep over ~/.config read ~/.config/gh/hosts.yml
+        cwd = project()
+        m = lambda **tin: tool("Grep", MAPPER, cwd, pattern="oauth_token", **tin)
+        for tin in (
+            {"path": "~/.config", "output_mode": "content"},
+            {"path": "~/.config", "glob": "**/hosts.yml", "output_mode": "content"},
+            {"path": "~/.config"},  # which files hold the word is read from them too
+            {"path": str(Path.home()), "glob": "**/*.yml"},
+            {"path": "~/.claude", "output_mode": "content"},
+        ):
+            self.assertIsNotNone(m(**tin), tin)
+        for tin in ({"path": str(cwd), "output_mode": "content"}, {"path": "~/.config/nvim", "output_mode": "content"}):
+            self.assertIsNone(m(**tin), tin)
+        self.assertIsNone(tool("Grep", "", cwd, pattern="x", path="~/.config", output_mode="content"))  # your session's
 
     def test_secret_names_match_codemap_scan(self):
         self.assertEqual(gp.SECRET_FILE_RE.pattern, scan.SECRET_FILE_RE.pattern)

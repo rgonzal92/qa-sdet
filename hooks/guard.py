@@ -101,6 +101,11 @@ def check_mapper(tool, tin, cwd):
         if names is None or any(
             guard_paths.is_secret_path(guard_paths.real(p or ".", cwd))
             or any(guard_paths.is_secret_path(guard_paths.real(os.path.join(p or ".", e), cwd)) for e in names)
+            # a search rooted above ~/.ssh or ~/.config/gh reads them too (a folder holding .env files: Known limits)
+            or (
+                tool == "Grep"
+                and any(guard_paths.ancestor(guard_paths.real(p or ".", cwd), r) for r in guard_paths.secret_roots())
+            )
             for p in guard_paths.tool_paths(tin)
         ):
             return "the qa-mapper reads source only; secret files (.env, keys, credentials, qa-sdet data, config) stay closed: write [secret]"

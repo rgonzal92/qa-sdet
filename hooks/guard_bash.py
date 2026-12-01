@@ -1154,7 +1154,10 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
         or (
             guard_tools.MARKER_REASON
             if ctx.explorer  # the marker as read_marker finds it: under the folder the call started in, too
-            and any(guard_files.changes(name, rest, outs, local, f) for f in guard_files.marker_files(local | {start}))
+            and any(
+                guard_files.changes(name, rest, outs, local, f) or guard_files.changes_mode(name, rest, local, f)
+                for f in guard_files.marker_files(local | {start})
+            )
             else None
         )
         or (

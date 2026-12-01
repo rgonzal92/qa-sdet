@@ -364,14 +364,24 @@ def near_guarded(cwd):
     )
 
 
-def is_secret_path(p):
-    """A key/secret file by name, or a path in a credentials, qa-sdet data or config folder."""
-    roots = (
+def secret_roots():
+    """The credentials folders and files in HOME, the browser profiles, the qa-sdet data and config folders."""
+    return (
         {os.path.realpath(os.path.join(home(), s)) for s in SECRET_HOME_PATHS}
         | profiles()
         | {DATA_DIR, os.path.realpath(CONFIG.parent)}
     )
-    return bool(SECRET_FILE_RE.search(os.path.basename(p))) or any(under(p, r) for r in roots)
+
+
+def is_secret_path(p):
+    """A key/secret file by name, or a path in a credentials, qa-sdet data or config folder."""
+    return bool(SECRET_FILE_RE.search(os.path.basename(p))) or any(under(p, r) for r in secret_roots())
+
+
+def holds_secrets(p):
+    """p is a folder above a credentials, qa-sdet data or config folder (~/.local, ~/.config, HOME, /): a folder
+    upload sends every file below it."""
+    return any(ancestor(p, r) for r in secret_roots())
 
 
 # ---------- a project's home ----------

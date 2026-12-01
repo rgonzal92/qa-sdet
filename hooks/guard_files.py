@@ -634,6 +634,21 @@ def marker_files(cwds):
     return {os.path.join(guard_paths.home_of(b), n) for b in bases for n in names}
 
 
+MODE_CHANGERS = {"chmod", "chown", "chgrp", "chattr", "setfacl"}
+
+
+def changes_mode(name, rest, cwds, root):
+    """Does it change the mode, owner or attributes of root or of a folder above it? `chmod 000` on the progress file
+    leaves the hooks unable to count a call (no spin or failure nudge, no trace), on the marker unable to read the run."""
+    return name in MODE_CHANGERS and any(
+        guard_paths.under(p, root) or guard_paths.ancestor(p, root)
+        for a in rest
+        if not a.startswith("-")
+        for c in cwds
+        for p in guard_paths.path_hits(a, c)
+    )
+
+
 RUN_FILE_REASON = (
     "the explorer's run file .data/run-<slug>.json is written by qa-mem case, record and finish, its brief "
     ".data/brief-<slug>.md by dispatch and the run's .data/plan.json by the plan: no command of the explorer's writes, "

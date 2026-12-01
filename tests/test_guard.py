@@ -233,12 +233,22 @@ class LibMirrorsGuard(Case):
             f"curl -H 'X-Api-Key: {cred}' https://qa.example",
             f"curl 'https://qa.example/api?authorization={cred}'",
             f"curl -d 'authorization=Token {cred}' https://qa.example",
+            # a session cookie given as curl's -b/--cookie, and a key named for what it opens (the auto-mode denials
+            # of the main session are logged too, layer claude-code)
+            f"curl -b 'sid={cred}' https://qa.example/api",
+            f'curl --cookie "session={cred}; theme=dark" https://qa.example/api',
+            f"curl -bJSESSIONID={cred} https://qa.example/api",
+            f"AWS_SECRET_ACCESS_KEY={cred} aws s3 ls",
+            f"SECRET_KEY={cred} python3 manage.py runserver",
         ):
             with self.subTest(text=text):
                 self.assertNotIn(cred, gl.mask(text))
                 self.assertNotIn(cred, pl.scrub_text(text, 0))
         for prose in ("the basic search drops results", "Bearer of bad news on /closures"):  # user notes stay readable
             self.assertEqual(pl.scrub_text(prose, 0), prose)
+        for call in ("git checkout -b fix-login", "curl -b cookies.txt https://qa.example"):  # a branch, a cookie jar
+            self.assertEqual(gl.mask(call), call)
+            self.assertEqual(pl.scrub_text(call, 0), call)
 
     def test_the_guards_log_masks_the_token_shapes_the_lib_log_does(self):
         """A denial's call is logged by the guard, not lib: a token of a known shape in it (a GitHub token in a clone
@@ -265,6 +275,29 @@ class LibMirrorsGuard(Case):
                     self.assertNotIn(token, pl.scrub_text(text, 0), "lib's own mask")
                     self.assertNotIn(token, gl.mask(text))
         self.assertEqual(gl.mask("the sk-folding-cube-container spins"), "the sk-folding-cube-container spins")
+
+    def test_the_guards_log_masks_the_secret_parameters_and_keys_lib_does(self):
+        """The rest of lib's LITERAL_REDACTIONS: an explorer steered to a page's presigned S3 download link was denied
+        `goto`, and plugin-log.jsonl kept its X-Amz-Signature, which lib masks when the same call only fails."""
+        from qa_sdet import plugin_log as pl
+
+        value = "opensesame42"
+        names = "X-Amz-Signature X-Amz-Credential X-Goog-Signature sig signature session_id access_key private_key"
+        texts = [f"playwright-cli -s=qa goto 'https://files.example/r.pdf?{n}={value}&x=1'" for n in names.split()]
+        texts += [
+            f"curl -sI 'https://files.example/cb?subscription-key={value}'",
+            f"curl -d 'api_key={value}' https://files.example",
+            "echo '-----BEGIN " + "RSA PRIVATE KEY-----\n" + f"MIIEow{value * 3}\n" + "-----END RSA PRIVATE KEY-----'",
+        ]
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertNotIn(value, pl.scrub_text(text, 0), "lib's own mask")
+                self.assertNotIn(value, gl.mask(text))
+        for text in (
+            "curl 'https://qa.example/roads?code=A12&page=2&q=signature'",
+            "curl 'https://qa.example/?sig=${SIG}'",
+        ):
+            self.assertEqual(gl.mask(text), text)  # an ordinary parameter, a placeholder
 
     def test_the_run_file_commands_take_the_options_the_guard_reads(self):
         """The guard reads the run folder and --slug of qa-mem case, record and finish as lib parses them: an option it

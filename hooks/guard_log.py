@@ -20,9 +20,13 @@ _MASKS = [
     (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]+"), r"\1 [masked]"),
     # anywhere in a name (JIRA_API_TOKEN=, accessToken:), also as a JSON key ("password": "…", escaped in a dumped string)
     (
-        re.compile(r"(?i)(token|password|passwd|pwd|secret|api[_-]?key)(\\?['\"]?\s*[=:]\s*\\?['\"]?)[^\s'\"&\\]+"),
+        re.compile(
+            r"(?i)(token|password|passwd|pwd|secret|(?:api|secret|access|private)[_-]?key)"
+            r"(\\?['\"]?\s*[=:]\s*\\?['\"]?)[^\s'\"&\\]+"
+        ),
         r"\1\2[masked]",
     ),
+    (re.compile(r"(\s(?:-b|--cookie)(?:\s+|=)?['\"]?)[^\s'\"=;]+=[^\s'\"]+"), r"\1[masked]"),  # curl -b 'sid=…'
     (
         re.compile(r"(?i)(\s--?[\w-]*(?:token|password|passwd|secret|api[_-]?key)\s+['\"]?)[^\s'\"]+"),
         r"\1[masked]",
@@ -36,6 +40,24 @@ _MASKS = [
             r"|xox[abprs]-[A-Za-z0-9-]{10,}|ATATT[\w=-]{20,}|glpat-[\w-]{20,}|sk-(?=[A-Za-z_-]*\d)[\w-]{20,})"
         ),
         "[masked]",
+    ),
+    # the rest of LITERAL_REDACTIONS: a private key, and a secret URL parameter (a presigned link's X-Amz-Signature)
+    (
+        re.compile(
+            r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,20000}?-----END [A-Z ]*PRIVATE KEY-----|"
+            r"(?:\s*[A-Za-z0-9+/=]{16,})*)"
+        ),
+        "[masked]",
+    ),
+    (
+        re.compile(
+            r"(?i)([?&](?:[A-Za-z0-9_-]{0,40}?(?:password|passwd|pwd|secret|token|api[ _-]?key|private[ _-]?key|"
+            r"secret[ _-]?key|access[ _-]?key|account[ _-]?key|subscription[ _-]?key|session[ _-]?id|"
+            r"password[ _-]?(?:confirm(?:ation)?|repeat))|sig|signature|x-amz-signature|x-amz-credential|"
+            r"x-amz-security-token|x-goog-signature|x-goog-credential)=|\b(?:access_token|id_token|api_key|apikey)=)"
+            r"(?!\[masked|<|\$\{|\{|:\w)[^&\s\"'`#]+"
+        ),
+        r"\1[masked]",
     ),
 ]
 DENIAL_LOG_LINES = 2000
