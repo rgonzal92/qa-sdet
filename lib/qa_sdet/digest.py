@@ -190,6 +190,8 @@ class Anonymizer:
         self._host_n = 0
         self._tickets = {}
         self._ticket_n = 0
+        # the user's own project keys: a key that reads as a tech token (API-123, ES-5) is still their ticket
+        self._keys = {str(cfg.get(k) or "").strip().upper() for k in ("jiraKeyPrefix", "jiraProject")} - {""}
         self._app = ""
         self._paths = []
         self._words = {}
@@ -257,7 +259,7 @@ class Anonymizer:
 
     def _alias_ticket(self, match):
         prefix, full = match.group(1), match.group(0)
-        if prefix in _TECH_PREFIXES:
+        if prefix in _TECH_PREFIXES and prefix not in self._keys:
             return full
         if full not in self._tickets:
             self._ticket_n += 1

@@ -440,6 +440,16 @@ class PluginLogAnonymizerAndExport(Base):
             self.assertNotIn("Zone", anon.command(cmd), cmd)
         self.assertEqual(anon.command("grep -c FAIL qa-out/plan.json"), "grep -c FAIL qa-out/plan.json")
 
+    def test_a_jira_project_key_that_is_also_a_tech_prefix_is_still_masked(self):
+        """`API-123`, `ES-5` and `SSO-9` pass as tech tokens (HTTP-500, UTF-8) unless the config names the key as the
+        project's: then they are the user's tickets, whatever else the prefix reads as."""
+        text = "API-123 failed after ES-5 and SSO-9 (HTTP-500, UTF-8)"
+        self.config(jiraKeyPrefix="API", jiraProject="ES")
+        out = digest.Anonymizer(self.proj, core.config()).text(text)
+        self.assertEqual(out, "TICKET-1 failed after TICKET-2 and SSO-9 (HTTP-500, UTF-8)")
+        self.config()  # no project key named: the old reading
+        self.assertEqual(digest.Anonymizer(self.proj, core.config()).text(text), text)
+
     def test_a_command_keeps_only_what_is_known_safe(self):
         """Found in an audit: the mask of a command hid the shapes it knew (a `fill` value, a `--jql`), so every other
         typed text showed in the digest's failed and refused calls: a `type` value, a `hasText` filter, a bug's
