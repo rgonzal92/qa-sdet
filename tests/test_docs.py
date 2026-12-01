@@ -53,6 +53,12 @@ def load_guard(tmp):
         return load_hook("guard_docs"), env
 
 
+def bash_denial(g, cmd, cwd, explorer=False):
+    """The guard's deny reason for a Bash call, or None, as its verdict gives it (an explorer's, or the main session's)."""
+    data = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(cwd)}
+    return g.verdict({**data, "agent_type": "qa-sdet:qa-explorer" if explorer else ""})[0]
+
+
 def marker_file(g, proj):
     """The run marker of the project folder proj, in its home as the loaded guard names it (made here)."""
     home = Path(g.guard_paths.project_home(str(proj)))
@@ -225,10 +231,10 @@ class Docs(unittest.TestCase):
                     self.assertEqual(ev(""), (None, True), cmd)
                     self.assertIn("coordinator", ev("qa-sdet:qa-explorer")[0] or "", cmd)  # they set the run marker
                     self.assertIn(
-                        "host", g.guard_bash.check("playwright-cli -s=qa goto /form", str(proj))
+                        "host", bash_denial(g, "playwright-cli -s=qa goto /form", str(proj))
                     )  # a bare path has no host
                     self.assertIn(
-                        "--faults", g.guard_bash.check("playwright-cli -s=qa route '**/api/*'", str(proj))
+                        "--faults", bash_denial(g, "playwright-cli -s=qa route '**/api/*'", str(proj))
                     )  # also with no run
 
     def test_inbox_command_passes_a_custom_jql_whole(self):  # doctor's own example broke the double-quoted --jql
@@ -483,7 +489,7 @@ class Docs(unittest.TestCase):
             )
             with mock.patch.dict(os.environ, env):
                 os.environ.pop("CLAUDE_PROJECT_DIR", None)
-                self.assertIsNone(g.guard_bash.check(cmd.replace("/p/", f"{proj}/"), str(proj), explorer=True), cmd)
+                self.assertIsNone(bash_denial(g, cmd.replace("/p/", f"{proj}/"), str(proj), explorer=True), cmd)
 
     def test_the_explorers_files_never_tell_it_to_run_a_coordinator_command(self):
         """The guard denies the explorer qa-mem report, ingest, ingest-pending, prune, codemap-scan, dup-check and
@@ -528,7 +534,7 @@ class Docs(unittest.TestCase):
             g, env = load_guard(os.path.realpath(d))
             with mock.patch.dict(os.environ, env):
                 os.environ.pop("CLAUDE_PROJECT_DIR", None)
-                self.assertIsNone(g.guard_bash.check(probe, os.path.realpath(d), explorer=True), probe[:80])
+                self.assertIsNone(bash_denial(g, probe, os.path.realpath(d), explorer=True), probe[:80])
 
     def test_the_browser_condition_recipes_pass_the_guard_and_the_fixtures_are_the_ones_named(self):
         """Narrow window, dark mode, dirty-form dialog and uploads: every command the tips give is allowed to the explorer,
@@ -562,7 +568,7 @@ class Docs(unittest.TestCase):
                         .replace("<refs>", str(ROOT / "references"))
                         .replace("<the width> <the height>", "1280 800")
                     )
-                    self.assertIsNone(g.guard_bash.check(cmd, os.path.realpath(d), explorer=True), cmd[:120])
+                    self.assertIsNone(bash_denial(g, cmd, os.path.realpath(d), explorer=True), cmd[:120])
         self.assertIn("Never `dialog-accept`", section)
         self.assertIn("FOCUS:", section.split("**Dark mode**")[1].split("**Unsaved edits**")[0])
         self.assertIn("Browser conditions", text("agents/qa-explorer.md"))
@@ -599,7 +605,7 @@ class Docs(unittest.TestCase):
                         for mark, value in fill.items():
                             cmd = cmd.replace(mark, value)
                         self.assertNotIn("<", cmd.split("--raw eval")[0], cmd)  # every placeholder has a stand-in here
-                        self.assertIsNone(g.guard_bash.check(cmd, os.path.realpath(d), explorer=True), cmd[:120])
+                        self.assertIsNone(bash_denial(g, cmd, os.path.realpath(d), explorer=True), cmd[:120])
         self.assertIn(
             "tab-select 0", tips.split("## Second tab or popup")[1].split("\n## ")[0]
         )  # back to the first tab
@@ -740,7 +746,7 @@ class Docs(unittest.TestCase):
             g, env = load_guard(os.path.realpath(d))
             with mock.patch.dict(os.environ, env):
                 os.environ.pop("CLAUDE_PROJECT_DIR", None)
-                self.assertIsNone(g.guard_bash.check(cmd, os.path.realpath(d)), cmd)
+                self.assertIsNone(bash_denial(g, cmd, os.path.realpath(d)), cmd)
 
     def test_no_mcp_fallback_and_no_assumed_browser(self):
         for f in DOCS:

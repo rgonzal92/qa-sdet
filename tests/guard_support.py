@@ -85,7 +85,9 @@ MK.write_text(json.dumps({"expires": time.time() + 86400}))
 
 
 def bash(cmd, cwd=PROJ, explorer=False):
-    return gb.check(cmd, str(cwd), explorer=explorer)
+    """The deny reason for a Bash call, or None, as the hook's verdict gives it (the explorer's: agent_type EX)."""
+    data = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(cwd), "agent_type": EX if explorer else ""}
+    return g.verdict(data)[0]
 
 
 def tool(name, agent="", cwd=PROJ, **tin):
