@@ -403,6 +403,65 @@ class IngestPending(MemBase):
             hashlib.sha1(rf.read_bytes(), usedforsecurity=False).hexdigest(),
         )
 
+    def test_pi_subagent_usage_brief_and_mapper_out_work_without_transcript(self):
+        """Pi subagents pass structured `usage`, `brief` and `out` on stdin instead of a Claude transcript file."""
+        from qa_sdet import plugin_log
+
+        out = Path(self.tmp.name) / "qa-out"
+        run_dir = out / "PROJ-1"
+        (run_dir / ".data").mkdir(parents=True)
+        brief = run_dir / ".data/brief-form.md"
+        brief.write_text("# brief\n")
+        home = core.home_of(out)
+        home.mkdir(parents=True, exist_ok=True)
+        (home / ".active").write_text(
+            json.dumps({"expires": time.time() + 3600, "run_dir": str(run_dir), "slug": "other"})
+        )
+        (run_dir / ".data/run-form.json").write_text(json.dumps(run(summary="ok")))
+
+        usage = {
+            "models": ["github-copilot/gpt-6.2-sol"],
+            "requests": 3,
+            "peak_prompt": 42000,
+            "over_100k": 0,
+            "input": 30000,
+            "cache_read": 10000,
+            "cache_write": 2000,
+            "output": 1200,
+        }
+        exp_in = {
+            "hook_event_name": "SubagentStop",
+            "agent_type": "qa-explorer",
+            "agent_id": "pi-exp-1",
+            "brief": str(brief),
+            "stop_hook_active": True,
+            "usage": usage,
+        }
+        with mock.patch.object(cli, "hook_input", return_value=exp_in):
+            self.assertEqual(cli._ingest_pending([str(out)]), 0)
+
+        map_in = {
+            "hook_event_name": "SubagentStop",
+            "agent_type": "qa-mapper",
+            "agent_id": "pi-map-1",
+            "out": str(home / "init/code-map-frontend.json"),
+            "stop_hook_active": True,
+            "usage": {**usage, "models": ["github-copilot/gemini-4-hydrogen"]},
+        }
+        with mock.patch.object(cli, "hook_input", return_value=map_in):
+            self.assertEqual(cli._ingest_pending([str(out)]), 0)
+
+        events = [e for _, e in plugin_log.read_events(out)[0] if e["type"] == "agent_usage"]
+        self.assertEqual(len(events), 2, events)
+        self.assertEqual(
+            (events[0]["role"], events[0]["slug"], events[0]["models"]),
+            ("qa-explorer", "form", ["github-copilot/gpt-6.2-sol"]),
+        )
+        self.assertEqual(
+            (events[1]["role"], events[1]["out"], events[1]["models"]),
+            ("qa-mapper", "code-map-frontend.json", ["github-copilot/gemini-4-hydrogen"]),
+        )
+
 
 class InitStatus(MemBase):
     """`qa-mem init-status <init dir>`: which mapper chunks of the newest scan are settled, and which to start again."""

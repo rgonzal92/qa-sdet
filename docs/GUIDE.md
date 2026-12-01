@@ -615,6 +615,25 @@ claude plugin marketplace update qa-sdet && claude plugin update qa-sdet@qa-sdet
 ```
 Then restart Claude Code.
 
+### Install in Pi (including GitHub Copilot models)
+
+qa-sdet also ships as a zero-dependency Pi package (`package.json` + `pi/`).
+
+From GitHub:
+```sh
+pi install git:github.com/rgonzal92/qa-sdet
+```
+
+From a local clone:
+```sh
+pi install /any/folder/qa-sdet
+```
+
+To update: `pi update --extensions` (or `/reload` inside Pi after pulling a local clone).
+
+1. Sign in to GitHub Copilot in Pi with `/login github-copilot` (or export `COPILOT_GITHUB_TOKEN`), then pick any Copilot model via `/model` (Claude, GPT, Gemini, Grok, MAI-Code, Kimi, or org/enterprise models).
+2. Run `/qa-setup` (all 9 commands work as `/qa-*`, `/skill:qa-*`, and `/qa-sdet:qa-*`). Pi skips Claude Code's `~/.claude/settings.json` allow rules because `pi/index.ts` enforces `hooks/pretooluse.py`, `hooks/posttooluse.py`, and `qa-mem ingest-pending` directly on every tool call and stop boundary.
+
 > **Upgrading from 0.3.0:** a pre-0.4 memory DB is refused with its file path. Move it aside; `qa-mem` creates a new DB and `/qa-sdet:qa-init` maps the code again.
 
 ## Commands
@@ -775,6 +794,31 @@ What the choices rest on (fixture runs, 2026-11-30, Claude Code 2.1.332):
 - **Mapper:** at medium effort it wrote every frontend endpoint in the wrong field and found 25 rules against 33, so it stays at high.
 
 Each explorer's and mapper's token use is in the plugin log when it stops (`agent_usage`; `qa-mem plugin-log export` sums it per role): its largest prompt and its requests over 100K show whether your app's pages pass the price step.
+
+### Pi agent and GitHub Copilot models
+
+In Pi, `qa-explorer` and `qa-mapper` run as isolated Pi child processes via the `qa_agent` tool (`qa-explorer` sequentially in RPC mode so Delete/Remove guard confirmations forward to your TUI; `qa-mapper` up to 10 in parallel in JSON mode). Both default to **inheriting the active session's model and thinking level**, so every GitHub Copilot model (and any other Pi provider) works with zero hardcoded model IDs.
+
+To pin separate subagent models or thinking levels, add an optional `"pi"` block to `~/.config/qa-sdet/config.json`:
+
+```json
+{
+  "pi": {
+    "models": {
+      "explorer": "github-copilot/claude-haiku-4.5",
+      "mapper": "github-copilot/gpt-5.4-nano"
+    },
+    "thinking": {
+      "explorer": "high",
+      "mapper": "medium"
+    },
+    "copilotAgentInitiator": true
+  }
+}
+```
+
+- Configured models are checked against Pi's live available model list (including dynamic Copilot account/enterprise models); an unavailable model falls back to the active session model with a warning.
+- `copilotAgentInitiator` (default `true`) sets `X-Initiator: agent` on `github-copilot` requests made inside spawned `qa-explorer`/`qa-mapper` subagents so subagent turns count as agent-initiated requests rather than separate user prompts. Set it to `false` to leave Pi's default header untouched.
 
 ## Memory DB
 

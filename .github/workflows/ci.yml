@@ -96,6 +96,7 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
       - run: make validate
+      - run: make test-pi
 
   security:
     name: Secrets and dependency audit

@@ -1,19 +1,21 @@
 # qa-sdet
 
-A Claude Code plugin for SDET work: it reads your Jira tickets, writes a test plan and test cases, runs them in the QA app with `playwright-cli`, hunts bugs around them, and renders one readable report per run with a verdict per ticket. A local SQLite memory of the app updates itself after every run.
+A Claude Code plugin and Pi package for SDET work: it reads your Jira tickets, writes a test plan and test cases, runs them in the QA app with `playwright-cli`, hunts bugs around them, and renders one readable report per run with a verdict per ticket. A local SQLite memory of the app updates itself after every run.
 
 New here? Read the [user guide](docs/GUIDE.md): what qa-sdet does, how to use it, and every command in plain words. Its Technical reference holds the full detail: every flag, the report and verdict rules, config, the guard, privacy, development and known limits. Agents working in this repo start at [AGENTS.md](AGENTS.md).
 
 ## Install
 
-**Needs:** Linux, Claude Code, Python 3.9+ as `python3` with sqlite3's FTS5 (distro Pythons have it), and `playwright-cli` (`npm i -g @playwright/cli`). **Optional:** `acli` signed in for Jira reads (step 3 below needs it; without it you paste the ticket text), `git`, and Pillow for labelled screenshots.
+**Needs:** Linux, Claude Code or Pi (`@earendil-works/pi-coding-agent`), Python 3.9+ as `python3` with sqlite3's FTS5 (distro Pythons have it), and `playwright-cli` (`npm i -g @playwright/cli`). **Optional:** `acli` signed in for Jira reads (step 3 below needs it; without it you paste the ticket text), `git`, and Pillow for labelled screenshots.
 
 ```sh
-claude plugin marketplace add rgonzal92/qa-sdet
-claude plugin install qa-sdet@qa-sdet
+# Claude Code
+claude plugin marketplace add rgonzal92/qa-sdet && claude plugin install qa-sdet@qa-sdet
+# Pi (works with all GitHub Copilot and Pi models; run /login github-copilot and use /qa-* commands)
+pi install git:github.com/rgonzal92/qa-sdet
 ```
 
-To update, run `claude plugin marketplace update qa-sdet && claude plugin update qa-sdet@qa-sdet`, then restart Claude Code. A local clone and the upgrade notes: the guide's "Install (per machine)".
+To update: `claude plugin marketplace update qa-sdet && claude plugin update qa-sdet@qa-sdet` (Claude Code) or `pi update --extensions` (Pi). Local clones and upgrade notes: the guide's "Install (per machine)".
 
 ## Quick start
 

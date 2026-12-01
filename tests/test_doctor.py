@@ -234,6 +234,46 @@ class Doctor(Base):
         core.CONFIG.write_text("{bad")
         self.assertIn("-> fix the JSON (", self.doctor_out())
 
+    def test_pi_config_validation_and_host_info(self):
+        good = dict(
+            app="x",
+            qaBaseUrl="https://qa.example.com",
+            allowedHosts=["qa.example.com"],
+            ssoHost="login.x.com",
+            buildSource={"type": "selector", "value": "footer"},
+        )
+        self.config(
+            **good,
+            pi={
+                "models": {"explorer": "github-copilot/claude-haiku-4.5", "mapper": "inherit"},
+                "thinking": {"explorer": "high", "mapper": "low"},
+                "copilotAgentInitiator": True,
+            },
+        )
+        self.assertNotIn("FIX  pi", self.doctor_out())
+
+        for bad_pi in (
+            "not-an-object",
+            {"models": {"explorer": 123}},
+            {"thinking": {"mapper": "turbo"}},
+            {"copilotAgentInitiator": "yes"},
+        ):
+            self.config(**good, pi=bad_pi)
+            self.assertIn("FIX  pi", self.doctor_out(), bad_pi)
+
+        self.config(**good)
+        with (
+            mock.patch.dict(os.environ, {"QA_SDET_HOST": "pi"}),
+            mock.patch("shutil.which", side_effect=lambda cmd: "/usr/bin/pi" if cmd == "pi" else None),
+            mock.patch("subprocess.run", side_effect=[done(0, out="1.7.0\n"), done(1, out="not_ready\n")]),
+        ):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                doctor.doctor()
+        text = buf.getvalue()
+        self.assertIn("info pi 1.7.0", text)
+        self.assertIn("/login github-copilot", text)
+
     def test_profile_pillow_and_old_cookie_lines(self):
         self.config(app="x")
         core.CONFIG.with_name("qa-state.json").write_text("{}")

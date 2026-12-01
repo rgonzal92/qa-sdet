@@ -16,8 +16,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_JSON = ROOT / ".claude-plugin/plugin.json"
+PACKAGE_JSON = ROOT / "package.json"
 PYPROJECT = ROOT / "pyproject.toml"
-RUNTIME = ("lib/", "hooks/", "bin/", "skills/", "agents/", "references/", ".claude-plugin/")
+RUNTIME = ("lib/", "hooks/", "bin/", "skills/", "agents/", "references/", ".claude-plugin/", "pi/", "package.json")
 RANKS = ("patch", "minor", "major")
 _HEAD = re.compile(r"^(\w+)(?:\([^)]*\))?(!)?:", re.I)  # item 15: a type is not case sensitive
 _BREAKING = re.compile(r"(?m)^BREAKING[ -]CHANGE:")
@@ -25,7 +26,7 @@ _BREAKING = re.compile(r"(?m)^BREAKING[ -]CHANGE:")
 
 def level(messages: list[str], paths: list[str], version: str) -> tuple[str | None, str]:
     """(patch | minor | major, or None for no bump; the reason) for these commit messages and changed paths."""
-    folders = sorted({p for p in RUNTIME for f in paths if f.startswith(p)})
+    folders = sorted({p for p in RUNTIME for f in paths if (f.startswith(p) if p.endswith("/") else f == p)})
     if not folders:
         return None, "no bump: no file the plugin runs or reads changed (lib/, hooks/, bin/, skills/, agents/, ...)"
     counts: dict[str, int] = {}
@@ -92,10 +93,11 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
-    copies = [PLUGIN_JSON, PYPROJECT, ROOT / "uv.lock"]
+    copies = [PLUGIN_JSON, PACKAGE_JSON, PYPROJECT, ROOT / "uv.lock"]
     saved = {f: f.read_bytes() for f in copies}
     try:
         _replace_once(PLUGIN_JSON, r'"version": "[^"]+"', f'"version": "{new}"')
+        _replace_once(PACKAGE_JSON, r'"version": "[^"]+"', f'"version": "{new}"')
         _replace_once(PYPROJECT, r'^version = "[^"]+"', f'version = "{new}"')
         subprocess.run([os.environ.get("UV", "uv"), "lock", "--quiet"], cwd=ROOT, check=True)
         _git("add", *map(str, copies))

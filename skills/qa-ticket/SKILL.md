@@ -1,6 +1,6 @@
 ---
 name: qa-ticket
-description: Test one or more Jira items in the QA app: test plan, test cases, a run per page, and a report with a verdict per ticket. Each ticket has its own folder, updated by every run: an interrupted run is resumed (--resume) and a fix retested (--retest) in place. Use when given Jira keys or ticket numbers to test, resume or retest ("test PROJ-123", "QA 1234", "retest 1234"). For a plan or cases without running them, use qa-plan.
+description: 'Test one or more Jira items in the QA app: test plan, test cases, a run per page, and a report with a verdict per ticket. Each ticket has its own folder, updated by every run: an interrupted run is resumed (--resume) and a fix retested (--retest) in place. Use when given Jira keys or ticket numbers to test, resume or retest ("test PROJ-123", "QA 1234", "retest 1234"). For a plan or cases without running them, use qa-plan.'
 argument-hint: <ticket numbers or keys, e.g. 1234 1250 OPS-7> [--faults] [--may-change '<what>'] [--review] [--resume] [--retest] [--all]
 ---
 

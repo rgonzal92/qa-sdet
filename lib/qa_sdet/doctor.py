@@ -255,6 +255,73 @@ def _check_config_optional(line, cfg):
             "jiraBugLinkType names a Jira link type",
             'e.g. "jiraBugLinkType": "Blocks" (acli jira workitem link type)',
         )
+    _check_config_pi(line, cfg)
+
+
+_PI_ROLES = ("explorer", "mapper")
+_PI_THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+
+def _check_config_pi(line, cfg):
+    """Optional `pi` config block: subagent model/thinking overrides and Copilot initiator header toggle."""
+    pi_cfg = cfg.get("pi")
+    if pi_cfg is None:
+        return
+    if not isinstance(pi_cfg, dict):
+        line(False, "pi config is an object", 'e.g. "pi": {"models": {"explorer": "inherit"}}')
+        return
+    models = pi_cfg.get("models")
+    if models is not None:
+        ok_m = isinstance(models, dict) and all(
+            k in _PI_ROLES and isinstance(v, str) and bool(v.strip()) for k, v in models.items()
+        )
+        line(
+            ok_m,
+            "pi.models maps explorer/mapper to model strings",
+            'e.g. "pi": {"models": {"explorer": "github-copilot/claude-haiku-4.5"}}',
+        )
+    thinking = pi_cfg.get("thinking")
+    if thinking is not None:
+        ok_t = isinstance(thinking, dict) and all(
+            k in _PI_ROLES and isinstance(v, str) and v.strip().lower() in _PI_THINKING for k, v in thinking.items()
+        )
+        line(
+            ok_t,
+            "pi.thinking maps explorer/mapper to valid thinking levels",
+            "valid levels: off, minimal, low, medium, high, xhigh, max",
+        )
+    init = pi_cfg.get("copilotAgentInitiator")
+    if init is not None:
+        line(
+            isinstance(init, bool),
+            "pi.copilotAgentInitiator is a boolean",
+            'set true or false in "pi": {"copilotAgentInitiator": true}',
+        )
+
+
+def _check_pi_host():
+    """Info-only Pi host readiness when running inside Pi (never fails a Claude-only setup)."""
+    if os.environ.get("QA_SDET_HOST") != "pi":
+        return
+    if not shutil.which("pi"):
+        print("info pi CLI not on PATH")
+        return
+    try:
+        ver = subprocess.run(["pi", "--version"], capture_output=True, text=True, errors="replace", timeout=5)
+        v = (ver.stdout or "").strip().splitlines()[0] if ver.returncode == 0 and (ver.stdout or "").strip() else "?"
+        auth = subprocess.run(
+            ["pi", "auth", "check", "--provider", "github-copilot"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=5,
+        )
+        copilot = (
+            "github-copilot ready" if auth.returncode == 0 else "github-copilot not signed in (/login github-copilot)"
+        )
+        print(f"info pi {v} ({copilot})")
+    except (OSError, subprocess.TimeoutExpired):
+        print("info pi host detected (version/auth check skipped)")
 
 
 def _check_rules(line):
@@ -394,6 +461,7 @@ def doctor():
         cfg_err = e
     _check_browser_tool(line, cfg)
     _check_acli(line)
+    _check_pi_host()
     if cfg_err:
         line(
             False,

@@ -160,6 +160,27 @@ def _transcript_usage(transcript: object) -> JsonObj | None:
     }
 
 
+_USAGE_INT_KEYS = ("requests", "peak_prompt", "over_100k", "input", "cache_read", "cache_write", "output")
+
+
+def _direct_usage(raw: object) -> JsonObj | None:
+    """Validated token usage passed directly by a non-Claude host (e.g. Pi), or None."""
+    if not isinstance(raw, dict):
+        return None
+    models = raw.get("models")
+    if not isinstance(models, list) or not all(isinstance(m, str) and m.strip() for m in models):
+        return None
+    ints: JsonObj = {}
+    for k in _USAGE_INT_KEYS:
+        v = raw.get(k)
+        if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+            return None
+        ints[k] = v
+    if not ints["requests"]:
+        return None
+    return {"models": sorted({m.strip() for m in models}), **ints}
+
+
 def _log_usage(roots: list[str], marker: JsonObj | None, hin: JsonObj, role: str) -> None:
     """One `agent_usage` event when an explorer or a mapper stops. Best effort: never breaks the hook."""
     from . import plugin_log
@@ -168,16 +189,20 @@ def _log_usage(roots: list[str], marker: JsonObj | None, hin: JsonObj, role: str
         if hin.get("hook_event_name") != "SubagentStop" or role not in USAGE_ROLES:
             return
         path = hin.get("agent_transcript_path")
-        use = _transcript_usage(path)
+        use = _transcript_usage(path) or _direct_usage(hin.get("usage"))
         qa_out = next((Path(r) for r in roots if Path(r).is_dir()), None)
         if use is None or qa_out is None:
             return
-        agent = str(hin.get("agent_id") or Path(str(path)).stem)
+        agent = str(hin.get("agent_id") or (Path(str(path)).stem if path else role))
         where: JsonObj = {}
         if role == "qa-explorer" and marker:
             where = {"slug": marker.get("slug")}
-        elif role == "qa-mapper" and (m := re.search(r"^out=(.+)$", _prompt_of(path), re.M)):
-            where = {"out": Path(m.group(1).strip()).name}  # the chunk's file name: no local path in the log
+        elif role == "qa-mapper":
+            direct_out = hin.get("out") if isinstance(hin.get("out"), str) and hin.get("out") else ""
+            if direct_out:
+                where = {"out": Path(direct_out.strip()).name}
+            elif m := re.search(r"^out=(.+)$", _prompt_of(path), re.M):
+                where = {"out": Path(m.group(1).strip()).name}  # the chunk's file name: no local path in the log
         plugin_log.append_event(qa_out, "agent_usage", {"role": role, "agent": agent, **where, **use}, create=False)
     except Exception:  # noqa: BLE001 - a hook step must never break the session
         return
@@ -188,7 +213,15 @@ def _own_run(marker: JsonObj, hin: JsonObj) -> JsonObj:
     brief (ops.dispatch). The marker names the newest dispatch, so an explorer resumed after the next page was
     dispatched was checked on that page (found live). A brief outside the marker's qa-out folder, or none: the
     marker's own."""
-    m = re.search(r"^brief=(.+/\.data/brief-([\w.-]+)\.md)\s*$", _prompt_of(hin.get("agent_transcript_path")), re.M)
+    raw = hin.get("brief")
+    raw_brief = raw.strip() if isinstance(raw, str) else ""
+    m = (
+        re.fullmatch(r"(.+/\.data/brief-([\w.-]+)\.md)", raw_brief)
+        if raw_brief
+        else re.search(
+            r"^brief=(.+/\.data/brief-([\w.-]+)\.md)\s*$", _prompt_of(hin.get("agent_transcript_path")), re.M
+        )
+    )
     if not m:
         return marker
     brief = Path(m.group(1))

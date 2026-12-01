@@ -1,0 +1,25 @@
+{
+  "name": "qa-sdet",
+  "version": "0.19.0",
+  "description": "SDET helper for Claude Code and Pi: Jira test plans, playwright-cli test runs, exploratory bug hunting with annotated evidence, and an auto-updating SQLite memory.",
+  "private": true,
+  "type": "module",
+  "keywords": [
+    "pi-package"
+  ],
+  "pi": {
+    "extensions": [
+      "./pi/index.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-agent-core": "*",
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  }
+}

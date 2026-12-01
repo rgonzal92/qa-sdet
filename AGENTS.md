@@ -1,6 +1,6 @@
 # qa-sdet for agents
 
-qa-sdet is a Claude Code plugin. Its skills plan tests from Jira tickets and run them in a QA web app with `playwright-cli`; its subagents explore one page each or map source code; `qa-mem` (Python, standard library only) keeps a SQLite memory of the app and renders the reports. `README.md` and `docs/GUIDE.md` are for people. This file is the map for an agent working in the repo. Before you change code, read `.claude/CLAUDE.md`: the development rules, the commit gate and the module map of `lib/qa_sdet/`.
+qa-sdet is a Claude Code plugin and Pi package. Its skills plan tests from Jira tickets and run them in a QA web app with `playwright-cli`; its subagents explore one page each or map source code; `qa-mem` (Python, standard library only) keeps a SQLite memory of the app and renders the reports. `README.md` and `docs/GUIDE.md` are for people. This file is the map for an agent working in the repo. Before you change code, read `.claude/CLAUDE.md`: the development rules, the commit gate and the module map of `lib/qa_sdet/`.
 
 ## Folder map
 
@@ -12,6 +12,7 @@ qa-sdet is a Claude Code plugin. Its skills plan tests from Jira tickets and run
 | `lib/` | `lib/qa_sdet/`, the code behind `qa-mem`; `lib/qa_sdet/usage.py` holds the command table, `COMMANDS` |
 | `bin/` | `bin/qa-mem`, the CLI entry; on the Bash `PATH` while the plugin is enabled |
 | `hooks/` | `hooks/hooks.json` and the hooks it runs: the `PreToolUse` guard (`hooks/pretooluse.py`, the script `hooks.json` runs, entering `hooks/guard.py`, which holds every rule, and its two `guard_*.py` modules, `guard_paths` and `guard_log`: the trust root, a QA-scoped mistake-preventer), `hooks/posttooluse.py`, `hooks/denied.py`, `hooks/when-qa.sh` |
+| `pi/` | the Pi agent extension (`pi/index.ts`, `pi/bridge.ts`, `pi/subagent.ts`, `pi/ask.ts`), loaded from `package.json`: bridges Pi tools/events to `hooks/` and `bin/qa-mem`, runs isolated `qa-explorer`/`qa-mapper` subagents on any Pi or GitHub Copilot model, and registers `/qa-*` commands |
 | `tests/` | the unittest suite; `tests/test_docs.py` checks the docs against the code; `tests/fixture/` is a small app with planted bugs, `tests/fixture-src/` its source for `qa-init` |
 | `tools/` | `tools/bump_version.py`, run by `make bump` |
 | `docs/` | `docs/GUIDE.md`, the user guide with its Technical reference |

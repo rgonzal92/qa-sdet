@@ -1280,6 +1280,41 @@ class Docs(unittest.TestCase):
             needs = {a.name for n in top if isinstance(n, ast.Import) for a in n.names if a.name.startswith("guard")}
             self.assertEqual(needs - set(guards[:i]), set(), f"{name} imports a guard module the map lists after it")
 
+    def test_pi_package_manifest_matches_plugin(self):
+        """package.json exposes qa-sdet as a zero-dependency Pi package aligned with plugin.json and Pi's skill spec."""
+        plugin = json.loads(text(".claude-plugin/plugin.json"))
+        pkg = json.loads(text("package.json"))
+        self.assertEqual(pkg["name"], plugin["name"])
+        self.assertEqual(pkg["version"], plugin["version"])
+        self.assertIn("pi-package", pkg.get("keywords", []))
+        self.assertNotIn("dependencies", pkg)
+        pi_manifest = pkg.get("pi", {})
+        self.assertTrue(pi_manifest.get("extensions"))
+        self.assertTrue(pi_manifest.get("skills"))
+        for key in ("extensions", "skills"):
+            for rel in pi_manifest[key]:
+                self.assertTrue((ROOT / rel).exists(), f"package.json pi.{key}: {rel}")
+        for skill in SKILLS:
+            fm = skill.read_text().split("---\n", 2)[1]
+            meta = dict(re.findall(r"^([\w-]+): (.*)$", fm, re.M))
+            self.assertRegex(meta["name"], r"^[a-z0-9]+(-[a-z0-9]+)*$", skill.parent.name)
+            self.assertLessEqual(len(meta["name"]), 64, skill.parent.name)
+            desc = meta["description"].strip().strip("'\"")
+            self.assertLessEqual(len(desc), 1024, skill.parent.name)
+            # Pi uses a strict YAML parser: unquoted ': ' inside description or unquoted leading '[' breaks discovery
+            if ": " in meta["description"]:
+                self.assertTrue(
+                    (meta["description"].startswith("'") and meta["description"].endswith("'"))
+                    or (meta["description"].startswith('"') and meta["description"].endswith('"')),
+                    f"{skill.parent.name}: quote YAML description containing ': '",
+                )
+            hint = meta.get("argument-hint", "")
+            if hint.startswith("["):
+                self.assertTrue(
+                    (hint.startswith('"') and hint.endswith('"')) or (hint.startswith("'") and hint.endswith("'")),
+                    f"{skill.parent.name}: quote YAML argument-hint starting with '['",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-"""make bump (tools/bump_version.py): the level the commits since the last tag call for, and the version's three copies."""
+"""make bump (tools/bump_version.py): the level the commits since the last tag call for, and the version's four copies."""
 
 import contextlib
 import io
@@ -69,6 +69,8 @@ class Level(unittest.TestCase):
             "agents/a.md",
             "references/r.md",
             ".claude-plugin/plugin.json",
+            "pi/index.ts",
+            "package.json",
         ):
             self.assertEqual(bv.level(["chore: x"], [p], "0.5.1")[0], "patch", p)
         self.assertIsNone(bv.level(["chore: x"], ["libs/x.py", "tools/bump_version.py"], "0.5.1")[0])
@@ -91,6 +93,7 @@ class TempRepo(unittest.TestCase):
         (self.root / ".claude-plugin").mkdir()
         (self.root / "lib").mkdir()
         (self.root / ".claude-plugin/plugin.json").write_text('{\n  "version": "0.9.1"\n}\n')
+        (self.root / "package.json").write_text('{\n  "name": "qa-sdet",\n  "version": "0.9.1"\n}\n')
         (self.root / "pyproject.toml").write_text('[project]\nversion = "0.9.1"\n')
         (self.root / "uv.lock").write_text('name = "qa-sdet"\nversion = "0.9.1"\n')
         self.git("init", "-q", "-b", "main")
@@ -101,6 +104,7 @@ class TempRepo(unittest.TestCase):
         for name, value in (
             ("ROOT", self.root),
             ("PLUGIN_JSON", self.root / ".claude-plugin/plugin.json"),
+            ("PACKAGE_JSON", self.root / "package.json"),
             ("PYPROJECT", self.root / "pyproject.toml"),
         ):
             patcher = mock.patch.object(bv, name, value)
@@ -144,6 +148,7 @@ class Main(TempRepo):
         self.assertEqual((self.git("status", "--porcelain"), self.git("rev-parse", "HEAD"), self.git("tag")), before)
         self.assertEqual(self.version(), "0.9.1")
         self.assertIn('version = "0.9.1"', (self.root / "pyproject.toml").read_text())
+        self.assertIn('"version": "0.9.1"', (self.root / "package.json").read_text())
 
     def test_a_failed_uv_lock_puts_the_version_files_back(self):
         # else the files stay edited and the next `make bump` says "commit or stash your changes first"
@@ -166,9 +171,12 @@ class Main(TempRepo):
 class VersionCopies(unittest.TestCase):
     def test_plugin_json_pyproject_and_uv_lock_agree(self):
         plugin = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())["version"]
+        pkg = json.loads((ROOT / "package.json").read_text())["version"]
         pyproject = re.search(r'(?m)^version = "([^"]+)"', (ROOT / "pyproject.toml").read_text()).group(1)
         lock = re.search(r'name = "qa-sdet"\nversion = "([^"]+)"', (ROOT / "uv.lock").read_text()).group(1)
-        self.assertEqual((pyproject, lock), (plugin, plugin), "run `make bump`, or `uv lock` after a version edit")
+        self.assertEqual(
+            (pkg, pyproject, lock), (plugin, plugin, plugin), "run `make bump`, or `uv lock` after a version edit"
+        )
         self.assertEqual(bv.read_version(), plugin)
 
 

@@ -1,0 +1,439 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  SKILL_NAMES,
+  buildSubagentArgs,
+  createLfLineSplitter,
+  createUsageAccumulator,
+  expandSkill,
+  normalizeToolCall,
+  parsePromptField,
+  parseSlashAlias,
+  prependBinToPath,
+  readPiConfig,
+  resolveSubagentModel,
+  runPostToolUse,
+  runPreToolUse,
+  shouldSetCopilotAgentInitiator,
+  type PiModelRef,
+} from "../../pi/bridge.ts";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+function makeTempEnv(): { dir: string; env: NodeJS.ProcessEnv; cleanup: () => void } {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "qa-sdet-pi-test-")));
+  const cfgPath = path.join(dir, "config.json");
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      app: "demo",
+      qaBaseUrl: "https://qa.example.com",
+      allowedHosts: ["qa.example.com"],
+      ssoHost: "sso.example.com",
+    }),
+  );
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: dir,
+    QA_SDET_CONFIG: cfgPath,
+    QA_SDET_DATA: path.join(dir, "data"),
+    QA_SDET_PROJECTS: path.join(dir, "projects"),
+    PATH: prependBinToPath(ROOT, process.env.PATH),
+  };
+  delete env.CLAUDE_PROJECT_DIR;
+  return {
+    dir,
+    env,
+    cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+describe("prependBinToPath", () => {
+  it("prepends plugin bin once without duplicating", () => {
+    const bin = path.join(ROOT, "bin");
+    const once = prependBinToPath(ROOT, "/usr/bin:/bin");
+    assert.equal(once.split(path.delimiter)[0], bin);
+    assert.equal(prependBinToPath(ROOT, once), once);
+  });
+});
+
+describe("normalizeToolCall", () => {
+  it("maps Pi built-in tool names and file paths to Claude hook schema", () => {
+    const cwd = "/tmp/proj";
+    assert.deepEqual(
+      normalizeToolCall({ toolName: "bash", input: { command: "qa-mem where" }, cwd, toolCallId: "t1" }),
+      {
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_input: { command: "qa-mem where" },
+        tool_use_id: "t1",
+        cwd,
+        agent_type: "",
+      },
+    );
+    const wr = normalizeToolCall({
+      toolName: "write",
+      input: { path: "bugs/BUG-1.md", content: "# Bug" },
+      cwd,
+      agentType: "qa-explorer",
+    });
+    assert.equal(wr.tool_name, "Write");
+    assert.equal(wr.tool_input.file_path, "bugs/BUG-1.md");
+    assert.equal(wr.agent_type, "qa-explorer");
+
+    assert.equal(normalizeToolCall({ toolName: "find", input: { pattern: "*.ts", path: "src" }, cwd }).tool_name, "Glob");
+    assert.equal(normalizeToolCall({ toolName: "grep", input: { pattern: "foo", path: "src" }, cwd }).tool_name, "Grep");
+    assert.equal(normalizeToolCall({ toolName: "edit", input: { path: "a.json" }, cwd }).tool_name, "Edit");
+    assert.equal(normalizeToolCall({ toolName: "read", input: { path: "a.json" }, cwd }).tool_name, "Read");
+    assert.equal(normalizeToolCall({ toolName: "ls", input: { path: "." }, cwd }).tool_name, "LS");
+    assert.equal(
+      normalizeToolCall({ toolName: "mcp__atlassian__createJiraIssue", input: {}, cwd }).tool_name,
+      "mcp__atlassian__createJiraIssue",
+    );
+  });
+});
+
+describe("live Python hook integration", () => {
+  it("enforces allowedHosts, Jira read-only, profile protection, and ask confirmations via pretooluse.py", async () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      fs.mkdirSync(path.join(proj, "qa-out"), { recursive: true });
+
+      // Blocked: host outside allowedHosts
+      const badHost = await runPreToolUse(
+        ROOT,
+        normalizeToolCall({
+          toolName: "bash",
+          input: { command: "playwright-cli -s=qa goto https://evil.example.org" },
+          cwd: proj,
+        }),
+        env,
+      );
+      assert.equal(badHost.decision, "deny");
+      assert.match(badHost.reason ?? "", /allowedHosts|host/i);
+
+      // Allowed: host in allowedHosts
+      const okHost = await runPreToolUse(
+        ROOT,
+        normalizeToolCall({
+          toolName: "bash",
+          input: { command: "playwright-cli -s=qa goto https://qa.example.com/list" },
+          cwd: proj,
+        }),
+        env,
+      );
+      assert.equal(okHost.decision, "allow");
+
+      // Blocked: Jira write
+      const jiraWrite = await runPreToolUse(
+        ROOT,
+        normalizeToolCall({
+          toolName: "bash",
+          input: { command: "acli jira workitem create --project DEMO --type Bug --summary 'x'" },
+          cwd: proj,
+          agentType: "qa-explorer",
+        }),
+        env,
+      );
+      assert.equal(jiraWrite.decision, "deny");
+      assert.match(jiraWrite.reason ?? "", /acli|jira/i);
+
+      // Blocked: reading browser profile via Pi read tool
+      const profileRead = await runPreToolUse(
+        ROOT,
+        normalizeToolCall({
+          toolName: "read",
+          input: { path: path.join(dir, "data", "profiles", "main", "Cookies") },
+          cwd: proj,
+        }),
+        env,
+      );
+      assert.equal(profileRead.decision, "deny");
+      assert.match(profileRead.reason ?? "", /profile/i);
+
+      // Ask: Delete click on non-qa-sdet record
+      const delAsk = await runPreToolUse(
+        ROOT,
+        normalizeToolCall({
+          toolName: "bash",
+          input: { command: `playwright-cli -s=qa click "getByRole('button', { name: 'Delete' })"` },
+          cwd: proj,
+          agentType: "qa-explorer",
+        }),
+        env,
+      );
+      assert.equal(delAsk.decision, "ask");
+      assert.match(delAsk.reason ?? "", /Delete or Remove/i);
+
+      // Ask: qa-mem forget findings
+      const forgetAsk = await runPreToolUse(
+        ROOT,
+        normalizeToolCall({
+          toolName: "bash",
+          input: { command: "qa-mem forget findings" },
+          cwd: proj,
+        }),
+        env,
+      );
+      assert.equal(forgetAsk.decision, "ask");
+
+      // Blocked: qa-explorer writing outside run folder
+      const badWrite = await runPreToolUse(
+        ROOT,
+        normalizeToolCall({
+          toolName: "write",
+          input: { path: path.join(proj, "src", "app.ts"), content: "x" },
+          cwd: proj,
+          agentType: "qa-explorer",
+        }),
+        env,
+      );
+      assert.equal(badWrite.decision, "deny");
+
+      // Non-QA tool outside run marker: undecided (never interfered with)
+      const nonQa = await runPreToolUse(
+        ROOT,
+        normalizeToolCall({
+          toolName: "bash",
+          input: { command: "git status" },
+          cwd: proj,
+        }),
+        env,
+      );
+      assert.equal(nonQa.decision, "undecided");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("returns posttooluse.py additionalContext for malformed bug drafts", async () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const runDir = path.join(dir, "proj", "qa-out", "DEMO-1");
+      const bugsDir = path.join(runDir, "bugs");
+      fs.mkdirSync(bugsDir, { recursive: true });
+      const draftPath = path.join(bugsDir, "BUG-1.md");
+      fs.writeFileSync(draftPath, "# Missing sections\n");
+
+      const note = await runPostToolUse(
+        ROOT,
+        normalizeToolCall({
+          hookEventName: "PostToolUse",
+          toolName: "write",
+          input: { path: draftPath, content: "# Missing sections\n" },
+          cwd: path.join(dir, "proj"),
+          agentType: "qa-explorer",
+        }),
+        env,
+      );
+      assert.ok(note && note.includes("BUG-1.md"), `expected lint note, got: ${note}`);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("GitHub Copilot & Pi model resolution", () => {
+  const copilotModels: PiModelRef[] = [
+    { provider: "github-copilot", id: "claude-haiku-4.5", reasoning: true, input: ["text", "image"] },
+    { provider: "github-copilot", id: "claude-sonnet-5.5", reasoning: true, input: ["text", "image"] },
+    { provider: "github-copilot", id: "gpt-5.4-nano", reasoning: true, input: ["text", "image"] },
+    { provider: "github-copilot", id: "gpt-6.2-sol", reasoning: true, input: ["text", "image"] },
+    { provider: "github-copilot", id: "gemini-4-hydrogen", reasoning: true, input: ["text", "image"] },
+    { provider: "github-copilot", id: "grok-4.7", reasoning: true, input: ["text", "image"] },
+    { provider: "github-copilot", id: "mai-code-2-flash", reasoning: true, input: ["text", "image"] },
+    { provider: "github-copilot", id: "kimi-k3", reasoning: true, input: ["text", "image"] },
+    { provider: "github-copilot", id: "custom-text-only", reasoning: false, input: ["text"] },
+    { provider: "openai", id: "gpt-6.2-sol", reasoning: true, input: ["text", "image"] },
+  ];
+
+  it("inherits any active GitHub Copilot model and thinking level by default", () => {
+    for (const active of copilotModels.filter((m) => m.provider === "github-copilot" && m.reasoning)) {
+      const res = resolveSubagentModel({
+        role: "qa-explorer",
+        activeModel: active,
+        activeThinking: "high",
+        availableModels: copilotModels,
+      });
+      assert.equal(res.modelSpec, `github-copilot/${active.id}`);
+      assert.equal(res.thinking, "high");
+      assert.equal(res.supportsImages, true);
+      assert.equal(res.warning, undefined);
+    }
+  });
+
+  it("applies config.pi.models overrides and prefers active provider on bare IDs", () => {
+    const res = resolveSubagentModel({
+      role: "qa-mapper",
+      activeModel: copilotModels[1],
+      activeThinking: "high",
+      availableModels: copilotModels,
+      config: { models: { mapper: "gpt-6.2-sol" }, thinking: { mapper: "low" } },
+    });
+    assert.equal(res.modelSpec, "github-copilot/gpt-6.2-sol");
+    assert.equal(res.thinking, "low");
+  });
+
+  it("falls back to active session model with a warning when configured model is unavailable", () => {
+    const res = resolveSubagentModel({
+      role: "qa-explorer",
+      activeModel: copilotModels[3],
+      activeThinking: "medium",
+      availableModels: copilotModels,
+      config: { models: { explorer: "github-copilot/disabled-by-org" } },
+    });
+    assert.equal(res.modelSpec, "github-copilot/gpt-6.2-sol");
+    assert.equal(res.thinking, "medium");
+    assert.match(res.warning ?? "", /disabled-by-org/);
+  });
+
+  it("omits thinking on non-reasoning models and detects text-only models", () => {
+    const res = resolveSubagentModel({
+      role: "qa-explorer",
+      explicitModel: "github-copilot/custom-text-only",
+      explicitThinking: "high",
+      activeModel: copilotModels[3],
+      availableModels: copilotModels,
+    });
+    assert.equal(res.modelSpec, "github-copilot/custom-text-only");
+    assert.equal(res.thinking, undefined);
+    assert.equal(res.supportsImages, false);
+  });
+
+  it("sets X-Initiator: agent only for Copilot subagents unless opted out", () => {
+    assert.equal(shouldSetCopilotAgentInitiator({ isSubagent: true, provider: "github-copilot" }), true);
+    assert.equal(shouldSetCopilotAgentInitiator({ isSubagent: false, provider: "github-copilot" }), false);
+    assert.equal(shouldSetCopilotAgentInitiator({ isSubagent: true, provider: "anthropic" }), false);
+    assert.equal(
+      shouldSetCopilotAgentInitiator({
+        isSubagent: true,
+        provider: "github-copilot",
+        config: { copilotAgentInitiator: false },
+      }),
+      false,
+    );
+  });
+
+  it("reads optional pi config block safely", () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      assert.deepEqual(readPiConfig(env), {});
+      fs.writeFileSync(
+        path.join(dir, "config.json"),
+        JSON.stringify({
+          pi: {
+            models: { explorer: "github-copilot/claude-haiku-4.5" },
+            thinking: { explorer: "high" },
+            copilotAgentInitiator: false,
+          },
+        }),
+      );
+      assert.deepEqual(readPiConfig(env), {
+        models: { explorer: "github-copilot/claude-haiku-4.5" },
+        thinking: { explorer: "high" },
+        copilotAgentInitiator: false,
+      });
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("skill expansion and slash aliases", () => {
+  it("parses /skill:qa-* and /qa-sdet:qa-* aliases for all 9 skills", () => {
+    for (const skill of SKILL_NAMES) {
+      assert.deepEqual(parseSlashAlias(`/skill:${skill} 123 --retest`), { skill, args: "123 --retest" });
+      assert.deepEqual(parseSlashAlias(`/qa-sdet:${skill}`), { skill, args: "" });
+    }
+    assert.equal(parseSlashAlias("/skill:other-skill foo"), null);
+    assert.equal(parseSlashAlias("plain text"), null);
+  });
+
+  it("expands all 9 SKILL.md files with zero leftover Claude placeholders", () => {
+    for (const skill of SKILL_NAMES) {
+      const expanded = expandSkill(ROOT, skill, "1234", "/tmp/my proj");
+      assert.ok(!expanded.includes("${CLAUDE_SKILL_DIR}"), `${skill} still contains CLAUDE_SKILL_DIR`);
+      assert.ok(!expanded.includes("${CLAUDE_PROJECT_DIR}"), `${skill} still contains CLAUDE_PROJECT_DIR`);
+      assert.ok(!expanded.includes("$ARGUMENTS"), `${skill} still contains $ARGUMENTS`);
+      assert.ok(expanded.includes("qa_agent") || skill === "qa-login" || skill === "qa-inbox" || skill === "qa-memory" || skill === "qa-feedback" || skill === "qa-plan" || skill === "qa-setup");
+    }
+  });
+});
+
+describe("subagent CLI args, prompt parsing, usage accumulator, and LF framing", () => {
+  it("builds isolated RPC args for qa-explorer and JSON args for qa-mapper", () => {
+    const exp = buildSubagentArgs({
+      role: "qa-explorer",
+      pluginRoot: ROOT,
+      promptFilePath: "/tmp/p.md",
+      modelSpec: "github-copilot/gpt-6.2-sol",
+      thinking: "high",
+    });
+    assert.ok(exp.includes("--mode") && exp[exp.indexOf("--mode") + 1] === "rpc");
+    assert.ok(exp.includes("--no-approve"));
+    assert.ok(exp.includes("--no-context-files"));
+    assert.ok(exp.includes("--no-mcp"));
+    assert.ok(exp.includes("--no-extensions"));
+    assert.equal(exp[exp.indexOf("--tools") + 1], "read,bash,write,grep,find");
+    assert.equal(exp[exp.indexOf("--model") + 1], "github-copilot/gpt-6.2-sol");
+    assert.equal(exp[exp.indexOf("--thinking") + 1], "high");
+
+    const map = buildSubagentArgs({
+      role: "qa-mapper",
+      pluginRoot: ROOT,
+      promptFilePath: "/tmp/m.md",
+      modelSpec: "github-copilot/gemini-4-hydrogen",
+      task: "area=frontend\nout=/tmp/init/code-map-frontend.json",
+    });
+    assert.ok(map.includes("--mode") && map[map.indexOf("--mode") + 1] === "json");
+    assert.ok(map.includes("-p"));
+    assert.ok(!map.includes("--no-context-files"));
+    assert.equal(map[map.indexOf("--tools") + 1], "read,grep,find,write,edit");
+    assert.equal(map[map.length - 1], "area=frontend\nout=/tmp/init/code-map-frontend.json");
+  });
+
+  it("extracts brief= and out= lines from subagent prompts", () => {
+    assert.equal(parsePromptField("brief=/a/b/.data/brief-form.md\nmode=ticket", "brief"), "/a/b/.data/brief-form.md");
+    assert.equal(parsePromptField("area=backend\nout=/x/init/code-map-backend.json\n", "out"), "/x/init/code-map-backend.json");
+  });
+
+  it("splits JSONL strictly on LF without breaking on U+2028 or U+2029", () => {
+    const lines: string[] = [];
+    const splitter = createLfLineSplitter((line) => lines.push(line));
+    splitter.push('{"text":"a\u2028b\u2029c"}\r\n{"n":');
+    splitter.push("2}\n");
+    splitter.flush();
+    assert.deepEqual(lines, ['{"text":"a\u2028b\u2029c"}', '{"n":2}']);
+    assert.equal(JSON.parse(lines[0]).text, "a\u2028b\u2029c");
+  });
+
+  it("accumulates assistant token usage in cli._log_usage shape", () => {
+    const acc = createUsageAccumulator();
+    acc.record({
+      provider: "github-copilot",
+      model: "gpt-6.2-sol",
+      usage: { input: 1000, output: 200, cacheRead: 500, cacheWrite: 100 },
+    });
+    acc.record({
+      provider: "github-copilot",
+      model: "gpt-6.2-sol",
+      usage: { input: 90000, output: 300, cacheRead: 20000, cacheWrite: 0 },
+    });
+    assert.deepEqual(acc.summary(), {
+      models: ["github-copilot/gpt-6.2-sol"],
+      requests: 2,
+      peak_prompt: 110000,
+      over_100k: 1,
+      input: 91000,
+      cache_read: 20500,
+      cache_write: 100,
+      output: 500,
+    });
+  });
+});

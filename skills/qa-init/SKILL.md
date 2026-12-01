@@ -1,7 +1,7 @@
 ---
 name: qa-init
 description: Warm up the QA memory from the app's source code. Maps routes, element locators, validation rules and API endpoints. Use when asked to init, map or pre-warm the project, or when cards say NO CARD for known pages.
-argument-hint: [source folder…] [--full]
+argument-hint: "[source folder…] [--full]"
 ---
 
 Map the app from its source: $ARGUMENTS

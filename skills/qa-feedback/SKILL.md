@@ -1,7 +1,7 @@
 ---
 name: qa-feedback
 description: Log a qa-sdet plugin bug, nuisance, or improvement idea, inspect the local plugin log, or export a work-safe anonymized Markdown digest to share back for plugin improvements. Use when the user wants to report a qa-sdet bug or nuisance, log plugin feedback, check plugin denials/errors, or export plugin logs to share.
-argument-hint: [note [--kind bug|nuisance|idea] [--severity low|med|high] <text> | export [--all] [--since <ISO|Nd>] [--preview] [--stdout] | report | show [--limit N] [--type TYPE] | clear]
+argument-hint: "[note [--kind bug|nuisance|idea] [--severity low|med|high] <text> | export [--all] [--since <ISO|Nd>] [--preview] [--stdout] | report | show [--limit N] [--type TYPE] | clear]"
 ---
 
 Manage the project's qa-sdet plugin self-improvement log for: $ARGUMENTS
