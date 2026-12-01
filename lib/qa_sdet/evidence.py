@@ -46,6 +46,16 @@ SCROLL = "el.scrollIntoView({block: 'center', behavior: 'instant'})"
 BOX = "[r.x, r.y, Math.max(1, r.width), Math.max(1, r.height), innerWidth, innerHeight].map(Math.round).join(',')"
 
 
+def has_pillow():
+    """Whether Pillow imports: checked before a screenshot only Pillow would draw on (without it, the browser draws the
+    box and its screenshot is the image)."""
+    try:
+        from PIL import Image  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def _numbers(text):
     """The six numbers of the page's 'x,y,w,h,viewport width,viewport height', or None."""
     try:
@@ -107,13 +117,14 @@ def evidence(path, label, selector=None, ref=None):
         box = _on_screen(got)
         if box is None:
             return fail(f"the element {selector!r} is not on screen after scrolling to it: nothing saved")
-        r = pw("screenshot", f"--filename={png}")
-        if r.returncode:
-            return fail("screenshot failed", r)
-        if annotate(png, [box], label):
-            print(json.dumps({"path": str(png), "annotated": True, "method": "pillow"}))
-            return 0
-        target = selector  # no Pillow: take it again with the browser's own box
+        if has_pillow():
+            r = pw("screenshot", f"--filename={png}")
+            if r.returncode:
+                return fail("screenshot failed", r)
+            if annotate(png, [box], label):
+                print(json.dumps({"path": str(png), "annotated": True, "method": "pillow"}))
+                return 0
+        target = selector  # no Pillow: the screenshot with the browser's own box
     else:
         # A ref may sit in a frame, where a selector can't reach. Its box in the page's own coordinates takes
         # Playwright's locator, so this one fixed script runs through `run-code` (the guard keeps that verb from agents;
@@ -133,10 +144,10 @@ def evidence(path, label, selector=None, ref=None):
         if box is None and _numbers(got) is not None:  # a box, but off screen: as for a selector, nothing saved
             return fail(f"the element {ref!r} is not on screen after scrolling to it: nothing saved")
         if box is not None:
-            r = pw("screenshot", f"--filename={png}")
-            if r.returncode:
+            r = pw("screenshot", f"--filename={png}") if has_pillow() else None
+            if r is not None and r.returncode:
                 return fail("screenshot failed", r)
-            if annotate(png, [box], label):
+            if r is not None and annotate(png, [box], label):
                 print(json.dumps({"path": str(png), "annotated": True, "method": "pillow"}))
                 return 0
         else:  # the browser tool gave no box (an older one, a ref that is gone): scroll to it, or say it is gone

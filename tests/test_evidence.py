@@ -384,6 +384,7 @@ class Evidence(Base):
         with (
             mock.patch.object(subprocess, "run", side_effect=fake),
             mock.patch.object(evidence, "annotate", return_value=annotate) as ann,
+            mock.patch.object(evidence, "has_pillow", return_value=annotate),  # annotate draws only with Pillow
         ):
             code, out, err = cli("evidence", str(self.png), *args)
         return code, (json.loads(out) if out.strip() else None), calls, ann, err
@@ -477,6 +478,25 @@ class Evidence(Base):
         self.assertIn(["playwright-cli", "-s=qa", "highlight", "#msg", "--style", evidence.HIGHLIGHT_STYLE], calls)
         self.assertEqual(calls[-1], ["playwright-cli", "-s=qa", "highlight", "--hide"])
         self.assertEqual(self.png.read_bytes(), b"png")  # the browser's screenshot, as taken
+
+    def test_without_pillow_one_screenshot_is_taken(self):
+        """Pillow is checked before the first screenshot: without it, that screenshot was taken, dropped and taken again
+        with the browser's box (5 browser commands for a selector, now 4)."""
+        for how, box in ((("--selector", "#msg"), '"1,2,3,4,1280,720"'), (("--ref", "f1e3"), '"1,2,3,4,1280,720"')):
+            outs, calls = [done(0, out=box)], []
+
+            def fake(cmd, outs=outs, calls=calls, **kw):
+                calls.append(cmd)
+                return outs.pop(0) if outs else done(0)
+
+            with (
+                mock.patch.object(subprocess, "run", side_effect=fake),
+                mock.patch.object(builtins, "__import__", no_pillow),
+            ):
+                code, out, _ = cli("evidence", str(self.png), *how, "--label", "x")
+            self.assertEqual((code, json.loads(out)["method"]), (0, "highlight"), how)
+            self.assertEqual(sum("screenshot" in c for c in calls), 1, calls)
+            self.assertEqual(calls[-1], ["playwright-cli", "-s=qa", "highlight", "--hide"])
 
     def test_a_ref_gets_the_same_box_and_label_as_a_selector(self):
         """Found in an audit: for a ref, so for every element inside a frame, the browser's own highlight marked the
