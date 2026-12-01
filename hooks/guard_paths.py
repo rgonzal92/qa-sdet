@@ -380,14 +380,6 @@ def brace_names(text, explorer=False):
     return False
 
 
-def near_guarded(cwd):
-    """Whether a folder a call runs in is in or above the data, homes' or a profile folder (HOME is above), or comes
-    from $VAR or $(…): a relative word of a brace list there may make a guarded path."""
-    return bool(re.search(r"[$`\x04]", cwd)) or any(
-        under(cwd, r) or ancestor(cwd, r) for r in (DATA_DIR, PROJECTS, *profiles())
-    )
-
-
 def secret_roots():
     """The credentials folders and files in HOME, the browser profiles, the qa-sdet data and config folders."""
     return (

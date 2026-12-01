@@ -1317,13 +1317,14 @@ class R8ApproveAndLog(Case):
     def test_a_word_the_shell_expands_by_braces_is_never_approved(self):
         """The guard reads each word as written, and the shell makes several of `qa-out/{,../.env}`, one of them outside
         the run folder. An approved call skips Claude Code's own permission check, so such a call is never approved;
-        one that names a guarded area (a secret file, a way up out of the folder the list starts in) is denied to the
-        explorer and asked of the main session (found in review: left to Claude Code, it ran under an allow rule)."""
+        any is denied to the explorer, and one that names a guarded area (a secret file) is asked of the main session
+        (found in review: left to Claude Code, it ran under an allow rule). A list word that only climbs out of the
+        folder (`..`) names nothing guarded: 0.9.4 asked about it, now Claude Code's own check decides it."""
         ex = {"agent_type": "qa-sdet:qa-explorer"}
         held = [  # (call, the explorer's decision, the main session's): None before, now "deny" / "ask"
             ("cat qa-out/{,../.env}", "deny", "ask"),
-            ("cat qa-out/{,..}/{,..}/notes.txt", "deny", "ask"),
-            ("ls qa-out/{,../..}", "deny", "ask"),
+            ("cat qa-out/{,..}/{,..}/notes.txt", "deny", None),
+            ("ls qa-out/{,../..}", "deny", None),
             ("sed -n 1,5p qa-out/{,../.env}", "deny", "ask"),
             ("cat .playwright-cli/{,../.env}", "deny", "ask"),
             ("cut -d {:,../.env} qa-out/x", "deny", "ask"),  # an option's value becomes a second file
@@ -1331,7 +1332,7 @@ class R8ApproveAndLog(Case):
             ("playwright-cli -s=qa snapshot | grep -n x qa-out/{,../.env}", "deny", "ask"),
             ("head -n 5 qa-out/{,../.env}", "deny", "ask"),  # head, tail and grep are approved for every role
             ("tail qa-out/{,../.env}", "deny", "ask"),
-            ("grep -rn KEY qa-out/{,..}", "deny", "ask"),
+            ("grep -rn KEY qa-out/{,..}", "deny", None),
             ("grep {KEY,../.env} qa-out/x", "deny", "ask"),  # the pattern word becomes a file
             ("head -n {5,../.env} qa-out/x", "deny", "ask"),
         ]

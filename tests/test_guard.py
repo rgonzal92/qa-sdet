@@ -633,16 +633,35 @@ class KnownLimits(Case):
         )
         # a brace list is not expanded (0.8.0 checked each word written out: found in review, it misread forms bash
         # reads otherwise, crashed and ran past the hook's time). The explorer is refused any list; the main session is
-        # asked when the call names a guarded area, a list word holds a glob, `..`, `$`, `~` or starts with its list,
-        # its lists read as globs reach a guarded folder, or it runs in or above one; otherwise it is left to Claude
+        # asked only when the call names a guarded area (guard_paths.brace_names); otherwise it is left to Claude
         # Code's own check, never approved
         cookies = f"cat {D}/{{profiles,x}}/main/Default/Cookies"
         self.assertEqual((decision(cookies), decision(cookies, agent_type=EX)), ("ask", "deny"))
         self.assertEqual((decision("cat src/{a,b}.ts"), decision("cat src/{a,b}.ts", agent_type=EX)), (None, "deny"))
-        # no longer a limit: a list that cuts every folder name of a path (no decision on 0.9.0, whose expander took it
-        # for one word too many) is read as globs, or held past 3 lists in a word
+        self.assertEqual(decision("playwright-cli -s=qa {cookie-list,x}"), "ask")  # an allow rule would run it
+        # a limit again since 0.9.5: a list that cuts every folder name of a path names none of them, and one whose
+        # words lead through a link into the data folder, or that runs in or above it, is not walked (0.9.4 read each
+        # list as a glob, and held a call near a guarded folder)
         cut = "rm -rf /h{o,x}me/u/.l{o,x}cal/s{h,x}are/q{a,x}-sdet"
-        self.assertEqual((decision(cut), decision(cut, agent_type=EX)), ("ask", "deny"))
+        self.assertEqual((decision(cut), decision(cut, agent_type=EX)), (None, "deny"))
+        linked = project()
+        (linked / "dd").symlink_to(D)
+        self.assertEqual((decision("rm -rf {dd,x}/app.db", linked), decision("ls x{a,b}", HOME)), (None, None))
+        # Claude Code's Glob lists file names with ripgrep, which reads its pattern wider than Python's glob: a name
+        # at any depth, `*`, `?` and `[.]` matching a leading dot, `!x` for every file but x. A Glob over a profile
+        # by those forms lists the QA login's file names (never their contents: a Read or a Grep of them is denied)
+        for root, pattern in [
+            (D, "Cookies"),
+            (HOME / ".local", "C*"),
+            (HOME, "Cookies"),
+            (HOME, "?local/share/qa-sdet/profiles/main/Default/Cookies"),
+            (HOME, "[.]local/share/qa-sdet/profiles/main/Default/Cookies"),
+            (HOME, "*/share/qa-sdet/profiles/*/*/Cookies"),
+            (D, "!app.db"),
+            (D, "qa-sdet/profiles/main/**"),
+        ]:
+            self.assertIsNone(tool("Glob", pattern=pattern, path=str(root)), (root, pattern))
+        self.assertIsNone(tool("Glob", pattern=f"{D}/!app.db"))
         self.assertIsNone(tool("mcp__playwright__browser_navigate", url="https://evil.com"))
         self.table(
             [

@@ -4,7 +4,6 @@ approves at once."""
 from __future__ import annotations
 
 import glob
-import itertools
 import json
 import os
 import re
@@ -400,9 +399,7 @@ class Ctx:
             for t in dict.fromkeys((raw, guard_paths.as_read(raw)))
         )
         self.runs_pw, self.approve, self.segments, self.blocker, self.ask = False, True, 0, None, None
-        # a word may brace-expand; one of its words or the folders it runs in hold the call for the user (the budget,
-        # a glob, `..`, `$`, `~`, a leading list: braces(); near_guarded); whether it names a guarded area (brace_named)
-        self.braces, self.brace_hit, self.named = False, False, None
+        self.braces = False  # a word may brace-expand: never approved; held when it names a guarded area
         self.piped: list[str] | None = None  # the words of the command whose output the segment being read takes in
         self.live: set[str] = set()  # the words an expansion changes, in each text of the call the shell runs (_check)
         self.upstream: list[str] = []  # the words of every earlier stage of its pipeline (`find ~/.local | grep x |`)
@@ -453,7 +450,9 @@ def check(cmd, cwd, ctx=None, depth=0, explorer=False):
         return reason
     if ctx.runs_pw and pw_env(cmd):
         return "PLAYWRIGHT_MCP_*/PWTEST_* variables change playwright-cli's browser or profile; use qa-mem browser-open without them"
-    if ctx.braces and brace_named(ctx):  # the words the shell makes are not the ones checked: the user confirms them
+    # the words the shell makes are not the ones checked: the user confirms them when they name a guarded area (an
+    # allow rule for `playwright-cli -s=qa *` would run `playwright-cli -s=qa {cookie-list,x}` unprompted)
+    if ctx.braces and guard_paths.brace_names(ctx.raw, ctx.explorer):
         if ctx.explorer:
             return BRACE_REASON
         ctx.hold(BRACE_WORD)
@@ -466,99 +465,24 @@ BRACE_REASON = (
     "the explorer writes no {a,b} or {1..3} brace list (the shell makes other words of it than the ones checked "
     "here): write each word out"
 )
-# a list word whose words the guard can't bound: a glob, a way up (`..`, or `.` items that make one), $VAR or $(…), ~,
-# a process substitution
-_WIDE_RE = re.compile(r"[*?\[$~`]|(?<!\w)\.\.|\.\.(?!\w)|[<>]\(|[{,]\.{1,2}[,}]")  # {1..3}'s dots aren't
-
-
-def _list_shape(word):
-    """Whether a word starts with its list and goes on after it (`{,x}~/…`: the words bash makes start anywhere), or a
-    list item holds a `/` (a path of its own, which brace_links' globs don't follow)."""
-    depth = 0
-    for k, c in enumerate(word):
-        if c == "/" and depth:
-            return True
-        depth += (c == "{") - (c == "}" and depth > 0)
-        if not depth and word[:1] == "{" and k + 1 < len(word) and k:
-            return True
-    return False
 
 
 def braces(cmd, ctx):
-    """A brace list in cmd or its heredocs (guard_shell.brace_scan, on the text normalize() leaves): no approval, since the guard reads each word as written and the shell makes others of it.
-    The explorer's deny reason: it writes no list (second review: each exception let one reach a guarded file). For the
-    main session the call is held (brace_named) when a list word holds a glob, `..`, `$`, `~` or starts with its list,
-    or past the budget; one that names a guarded area is held at the end of check()."""
+    """A brace list in cmd or its heredocs (guard_shell.brace_scan, on the text normalize() leaves): no approval, since
+    the guard reads each word as written and the shell makes others of it. The explorer's deny reason: it writes no
+    list (second review: each exception let one reach a guarded file). The main session's call is held at the end of
+    check() when it names a guarded area (guard_paths.brace_names); otherwise Claude Code's own check decides it."""
     if "{" not in cmd:  # the fast path: most calls hold no brace
         return None
     text, docs, _ = guard_shell.split_heredocs(cmd)
-    found, deep = [], 0
+    found = []
     for t in (guard_shell.normalize(guard_shell.join_lines(guard_shell.fold_ansi_c(text))), *docs):
-        w, d = guard_shell.brace_scan(t)
-        found, deep = found + w, max(deep, d)
+        found += guard_shell.brace_scan(t)[0]
     if not found:
         return None
     ctx.block(BRACE_WORD)
     ctx.braces = True
-    if ctx.explorer:
-        return BRACE_REASON
-    ctx.brace_hit = (
-        ctx.brace_hit
-        or len(found) > guard_shell.BRACE_WORDS
-        or deep > guard_shell.BRACE_DEPTH
-        or any(
-            _WIDE_RE.search(u) or (".{" in u and "}." in u) or _list_shape(u) for u in map(guard_paths.unquote, found)
-        )
-    )
-    return None
-
-
-BRACE_GLOBS, BRACE_MATCHES = 3, 200  # lists in a word read as globs (2^3 patterns), matches per glob: past either, held
-
-
-def brace_links(words, cwds):
-    """Whether a list word of one command, each of its lists read as a glob (`*` or `.*`: wider than the list), matches
-    a path whose real place is the data or a profile folder, a folder above one (HOME and above too), or a home's
-    marker: a link the shell would follow (0.9.0's written-out words caught it). Past BRACE_GLOBS lists in a word or
-    BRACE_MATCHES matches of a glob: yes."""
-    for w in filter(guard_shell.brace_shape, words):
-        lits, depth = [""], 0
-        for c in w:
-            if c == "{" and not depth:
-                lits.append("")
-            depth += (c == "{") - (c == "}" and depth > 0)
-            if not depth and c != "}":
-                lits[-1] += glob.escape(c)
-        if len(lits) - 1 > BRACE_GLOBS:
-            return True
-        for fill in itertools.product(("*", ".*"), repeat=len(lits) - 1):
-            pattern = "".join(a + b for a, b in zip(lits, (*fill, "")))
-            for c in cwds:
-                found = list(itertools.islice(glob.iglob(os.path.join(c, pattern)), BRACE_MATCHES + 1))
-                if len(found) > BRACE_MATCHES or any(_links_to_guarded(os.path.realpath(m)) for m in found):
-                    return True
-    return False
-
-
-def _links_to_guarded(p):
-    """The data or a profile folder, a path in one or a folder above one (HOME and the folders above it too: removing
-    it removes them), or a home's marker."""
-    return (
-        guard_paths.in_area(p)
-        or any(guard_paths.ancestor(p, r) for r in (guard_paths.DATA_DIR, *guard_paths.profiles()))
-        or (
-            guard_paths.under(p, guard_paths.PROJECTS)
-            and os.path.basename(p) in (".active", ".active.progress", ".project")
-        )
-    )
-
-
-def brace_named(ctx):
-    """Whether the main session is asked about a call with a brace list: a list word or a folder it runs in held it
-    (braces(), near_guarded), or it names a guarded area (guard_paths.brace_names)."""
-    if ctx.named is None:
-        ctx.named = guard_paths.brace_names(ctx.raw, ctx.explorer)
-    return ctx.brace_hit or ctx.named
+    return BRACE_REASON if ctx.explorer else None
 
 
 def _check(cmd, cwd, ctx, depth, carried=(), dirs=None):
@@ -1194,12 +1118,6 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
     i, wrappers, lookup, env_dir = guard_shell.command_word(words)
     name, rest = (guard_shell.prog_name(words[i]), words[i + 1 :]) if i is not None else ("", [])
     local = {guard_paths.real(env_dir, c) for c in cwds} if env_dir else cwds
-    if ctx.braces and not ctx.brace_hit:  # a relative list word in or above a guarded folder may make a guarded path
-        ctx.brace_hit = (  # a list in the program or a wrapper's words makes the program (`env -u p{x,laywright-cli}`)
-            any(map(guard_shell.brace_shape, words if i is None else words[: i + 1]))
-            or any(map(guard_paths.near_guarded, local))
-            or brace_links(words + outs + ins, local)
-        )
     if words[:1] in (["case"], ["for"], ["select"]) and not (outs or ins or feeds):
         ctx.block(words[0])
         return None  # a list of words (a $(...) in it was checked as its own command)

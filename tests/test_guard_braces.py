@@ -1,8 +1,7 @@
 """The guard's reading of brace lists, its errors and the paths a call may compute (found in two security reviews of
 0.8.0): a brace list is never expanded. The explorer is refused any word that may brace-expand; the main session is
-asked when such a call names a guarded area (quotes and backslashes aside), when a list word holds a glob, `..`, `$` or
-`~` or starts with its list, or when it runs in or above a guarded folder. An error in the Bash checks denies the call;
-the data folder's name is matched by prefix only where the text can really rewrite a path."""
+asked only when such a call names a guarded area (quotes and backslashes aside). An error in the Bash checks denies the
+call; the data folder's name is matched by prefix only where the text can really rewrite a path."""
 
 import shutil
 import time
@@ -137,12 +136,15 @@ class BraceLists(Case):
 
     def test_the_second_reviews_forms_are_held(self):
         for cmd in (
-            "rm -rf ~/.loca?/shar?/qa-sde{t,x}",  # a glob in the word
-            "cat ~/.loca?/share/qa-sde{t,x}/profiles/main/Default/Cookies",
-            "rm -rf {,x}~/.loca{l,x}/share/qa-sdet",  # starts with its list, then ~
+            "rm -rf {,x}~/.loca{l,x}/share/qa-sdet",  # names qa-sdet as a folder
             "cat {,x}~/.loc''al/share/qa-sdet/pro''files/main/Default/Cookies",  # names it, quotes aside
         ):
             self.decide(cmd, "ask")
+        for cmd in (  # a glob in a list word that names no guarded area: Claude Code's own check (Known limits)
+            "rm -rf ~/.loca?/shar?/qa-sde{t,x}",
+            "cat ~/.loca?/share/qa-sde{t,x}/profiles/main/Default/Cookies",
+        ):
+            self.decide(cmd, None)
 
     def test_words_the_shell_makes_into_one_command_are_held(self):  # found in review: checked apart, run as one
         for cmd in (
@@ -165,44 +167,48 @@ class BraceLists(Case):
         ):
             self.decide(cmd, "ask", cwd=cwd)
 
-    def test_a_path_the_list_builds_from_pieces_is_held(self):
-        """No piece names the data folder in full: but a folder of its path is named (`.local`, `qa-sdet`), a word of
-        the list climbs (`..`, or `.` items that make one), starts with its list or comes from a variable, or the call
-        runs in or above a guarded folder."""
+    def test_a_path_the_list_builds_from_pieces_is_held_when_it_names_a_folder_of_it(self):
+        """No piece names the data folder in full: but a folder of its path is named (`.local`, `qa-sdet`), quotes
+        aside. A list word that climbs (`..`, or `.` items that make one), starts with its list, holds a glob, `~` or a
+        variable, or a call that runs in or above a guarded folder, names nothing guarded by that alone: the main
+        session leaves it to Claude Code's own check (0.9.4 held it; Known limits). The explorer is refused each."""
         (HOME / "a/b").mkdir(parents=True, exist_ok=True)
         (D / "logs").mkdir(exist_ok=True)
         for cmd, cwd in (
             (f"rm -rf {str(HOME)[:4]}{{{str(HOME)[4:5]},x}}{str(HOME)[5:]}/.local/share/qa-sdet", RUN),
             ("rm -rf /h{o,x}me/u/.l{o,x}cal/share/qa-sdet", RUN),  # its last folder named
-            ("cd ~ && rm -rf .loca{l,x}/share/qa-sdet", RUN),  # runs in HOME: above the data folder
+            ("cd ~ && rm -rf .loca{l,x}/share/qa-sdet", RUN),
             ("rm -rf .loca{l,x}/share/qa-sdet", HOME),
             ("cd .. && cd .. && rm -rf .loca{l,x}/share/qa-sdet", HOME / "a/b"),
-            ("rm -rf qa-sde{t,x}", SHARE),
             ("cat x/{a,../../../../../.local/share/qa-sdet/app.db}", RUN),
+            ("cat {~,x}/.local/share/qa-sdet/app.db", RUN),
+            ("for f in {..,x}/{..,x}/.local/share/qa-sdet; do rm -rf $f; done", HOME / "a/b"),
+            ("ls /x{a,b}/.local/bin", RUN),  # a folder of the data folder's path by name
+            ("cat x/{a,b} ~/.loc''al/share/qa-sdet/app.db", RUN),  # names it, quotes aside
+            ("cat x/{a,b} ~/.loc''al/bin", RUN),  # above the data folder, quotes aside
+        ):
+            self.decide(cmd, "ask", cwd=cwd)
+        for cmd, cwd in (
+            ("rm -rf qa-sde{t,x}", SHARE),  # runs above the data folder
             ("rm -rf x/{.,a}{.,b}/y", RUN),  # `..` made of two lists
             ("rm -rf x/.{,x}.y/z", RUN),
-            ("cat {~,x}/.local/share/qa-sdet/app.db", RUN),
             ("cat {/,x}tmp/x", RUN),  # starts with its list
             ("cat x/{a,$P}", RUN),
-            ("cd $P && rm -rf qa-sde{t,x}", RUN),  # a folder from $VAR: where it runs is unknown
+            ("cd $P && rm -rf qa-sde{t,x}", RUN),  # a folder from $VAR
             ("rm -rf $(printf %s ~/.lo; echo cal)/share/qa-sde{t,x}", RUN),
             ("rm -rf `printf %s ~/.lo; echo cal`/share/qa-sde{t,x}", RUN),
-            ("for f in {..,x}/{..,x}/.local/share/qa-sdet; do rm -rf $f; done", HOME / "a/b"),
             ("cat x/*{a,b}", RUN),
-            ("cat x/{a,../../y}", RUN),  # each of these is held by one rule alone: a way up
+            ("cat x/{a,../../y}", RUN),  # a way up
             ("cat x/{a,.''./y}", RUN),  # quotes aside
             ("cmd --dir={~,x}/z", RUN),  # ~
             ("cat x{a,<(true)}", RUN),  # a process substitution
             ("cat {a,b}x", RUN),  # starts with its list
-            ("ls /x{a,b}/.local/bin", RUN),  # a folder of the data folder's path by name
-            ("cat x/{a,b} ~/.loc''al/share/qa-sdet/app.db", RUN),  # names it, quotes aside
             ("ls x{a,b}", HOME),  # runs above the data folder
             ("ls x{a,b}", D / "logs"),  # runs in a folder of it (below no profile)
             ("cat ../x{a,b}", RUN),  # a way up before the list
             ("cat .''./x{a,b}", RUN),  # quotes aside
-            ("cat x/{a,b} ~/.loc''al/bin", RUN),  # above the data folder, quotes aside
         ):
-            self.decide(cmd, "ask", cwd=cwd)
+            self.decide(cmd, None, cwd=cwd)
 
     def test_a_list_inside_a_command_string_or_heredoc_is_read_too(self):
         for cmd in (
@@ -215,7 +221,10 @@ class BraceLists(Case):
         # bash keeps `'"'` inside "${…}" as its own quotes, the scan doesn't: a list after it is read wide
         self.decide('rm -rf "${x#\'"\'}" ~/.local/share/{a,qa-sdet}', "ask")
 
-    def test_a_list_in_the_program_or_a_wrappers_words_is_held(self):  # third review: env -u ate the list
+    def test_a_list_in_the_program_or_a_wrappers_words(self):  # third review: env -u ate the list
+        """The explorer is refused each; the main session leaves one that names no guarded tool written whole to
+        Claude Code's own check (0.9.4 held it): the allow rules setup-permissions writes start with the tool's name,
+        so none covers a call whose program or wrapper is a list (Known limits)."""
         for cmd in (
             "env -u p{x,laywright-cli} -s=qa cookie-list",
             "env -u a{x,cli} jira workitem create --summary x",
@@ -226,11 +235,12 @@ class BraceLists(Case):
             "pl{x,aywright-cli} -s=qa snapshot",
             "X={a,b} ls",
             "X={a,b}",  # no program at all
-            "{python3,-c} 'print(1)'",  # was: no decision (third review: the program from a list)
+            "{python3,-c} 'print(1)'",
+            "ls x/{a,b}",  # an argument of the program
+            "env FOO=1 ls x/{a,b}",
         ):
-            self.decide(cmd, "ask")
-        self.decide("ls x/{a,b}", None)  # an argument of the program: read as before
-        self.decide("env FOO=1 ls x/{a,b}", None)
+            self.decide(cmd, None)
+        self.decide("env -u x{a,b} playwright-cli -s=qa snapshot", "ask")  # the tool named whole
 
     def test_a_list_after_a_comment_is_read(self):  # second review: an apostrophe in a comment hid the list
         for cmd in (
@@ -278,56 +288,36 @@ class BraceLists(Case):
             self.decide(cmd, None, None)
         self.assertIsNone(decision('curl -d \'{"a":1,"b":2}\' https://qa.traffic.example/api', RUN))
 
-    def test_a_list_that_reaches_a_guarded_folder_through_a_link_is_held(self):
-        """0.9.0 wrote each word out and resolved it: a link to the data folder was denied. Each list read as a glob
-        (`*` or `.*`), a match whose real place is guarded holds the call."""
-        proj = project()
-        hidden = project()  # its one link has a dot name: a glob's * finds no dot name, .* does
-        (hidden / "h").mkdir()
-        (hidden / "h/.dd").symlink_to(D)
-        self.decide("rm -rf h/{.dd,x}/app.db", "ask", cwd=hidden)
-        marked = project()  # a link to a home's run marker
-        (marked / "p").mkdir()
-        (marked / "p/mk").symlink_to(gp.project_home(str(RUN)) + "/.active")
-        self.decide("rm -f p/{mk,x}", "ask", cwd=marked)
+    def test_a_list_that_names_nothing_guarded_is_not_walked(self):
+        """0.9.4 read each list as a glob and held a call whose matches led (through a link too) into the data or a
+        profile folder, or made HOME or a folder above it, or that matched past 200 files. That walk is gone: a list
+        that names no guarded area is the main session's to confirm with Claude Code's own check (Known limits); the
+        explorer is refused any list."""
+        proj, many = project(), project()
         for link in ("dd", "a/dd", ".dd"):
             (proj / link).parent.mkdir(exist_ok=True)
             (proj / link).symlink_to(D)
-        for cmd in (
-            f"rm -rf {proj}/{{dd,x}}/app.db",
-            f"rm -rf {proj}/{{a,b}}/dd/app.db",
-            f"rm -rf {proj}/{{.dd,x}}/app.db",
-            "rm -rf a/{dd,x}/app.db",
-        ):
-            self.decide(cmd, "ask", cwd=proj)
-        bare = project()  # no link in it: an item with a / is a path of its own, and a glob's * crosses no /
-        (bare / "q/a").mkdir(parents=True)
-        (bare / "q/a/dd").symlink_to(D)
-        for cmd in ("rm -rf q/{a/dd,x}/app.db", "cp -r src/{a/b,c} /tmp/d"):
-            self.decide(cmd, "ask", cwd=bare)
-        self.decide("rm -rf src/{a,b}/x", None, cwd=proj)
-        parts = str(D).split("/")  # its folders' names cut by lists: only the globs find it
-        for k in (-1, -3, -4):
-            parts[k] = parts[k][:1] + "{" + parts[k][1:2] + ",x}" + parts[k][2:]
-        self.decide("rm -rf " + "/".join(parts), "ask")
-        self.decide(f"ls {proj}/{{a,b}}{{c,d}}{{e,f}}{{g,h}}", "ask", cwd=proj)  # past 3 lists in a word: not read
-        many = project()
+        (proj / "p").mkdir()
+        (proj / "p/mk").symlink_to(gp.project_home(str(RUN)) + "/.active")
         for k in range(201):
             (many / f"f{k}").touch()
-        self.decide("cat {f1,f2}", "ask", cwd=many)  # past 200 matches: not all read
-
-    def test_a_list_that_makes_home_or_a_folder_above_it_is_held(self):  # found in audit
-        """`rm -rf <home>{,x}` removes HOME and the data folder in it, as `rm -rf <home>` (denied) does: its glob
-        matched only folders between HOME and the data folder, never HOME or one above it."""
         top = "/" + HOME.parts[1]
-        for cmd in (
-            f"rm -rf {HOME}{{,x}}",
-            f"rm -rf {str(HOME)[:-1]}{{{str(HOME)[-1]},x}}",
-            f"rm -rf {HOME.parent}/{{{HOME.name},x}}",
-            f"rm -rf /{{{top[1:]},x}}",
+        for cmd, cwd in (
+            (f"rm -rf {proj}/{{dd,x}}/app.db", proj),
+            ("rm -rf {.dd,x}/app.db", proj),
+            ("rm -rf a/{dd,x}/app.db", proj),
+            ("rm -f p/{mk,x}", proj),
+            (f"ls {proj}/{{a,b}}{{c,d}}{{e,f}}{{g,h}}", proj),
+            ("cat {f1,f2}", many),
+            (f"rm -rf {HOME}{{,x}}", RUN),
+            (f"rm -rf {HOME.parent}/{{{HOME.name},x}}", RUN),
+            (f"rm -rf /{{{top[1:]},x}}", RUN),
         ):
-            self.decide(cmd, "ask")
-        self.decide(f"ls {HOME.parent}/{{{HOME.name},x}}/src", None)  # a folder inside HOME: as before
+            self.decide(cmd, None, cwd=cwd)
+        parts = str(D).split("/")  # its folders' names cut by lists, all but its last
+        for k in (-3, -4):
+            parts[k] = parts[k][:1] + "{" + parts[k][1:2] + ",x}" + parts[k][2:]
+        self.decide("rm -rf " + "/".join(parts), "ask")  # qa-sdet, as a folder's name
 
     def test_the_marker_names_count_as_a_paths_name(self):
         for cmd in ("rm x/{a,b}/.active", "rm {a,b} .project", "cat x/{.active,y}"):
@@ -386,11 +376,13 @@ class BoundedWork(Case):
             self.assertEqual(decision(long), "deny")
         ctx.assert_not_called()
 
-    def test_past_the_budget_a_call_is_held_whatever_it_names(self):
-        """No real command nests braces 17 deep or holds 65 words with lists: past either the call is held."""
+    def test_past_the_budget_a_call_is_held_when_it_names_a_guarded_area(self):
+        """Braces 17 deep or 65 words with lists: the explorer is refused them; the main session is asked only when the
+        call names a guarded area (0.9.4 held any), whose reading is linear in the call's length."""
         for cmd in ("ls " + "{" * 17 + "a,b" + "}" * 17, "ls " + " ".join(["x{a,b}"] * 65)):
             with self.subTest(cmd=cmd[:40]):
-                self.assertEqual(decision(cmd), "ask")
+                self.assertIsNone(decision(cmd))
+                self.assertEqual(decision(cmd + " ~/.local/share/qa-sdet/x"), "ask")
                 self.assertEqual(decision(cmd, **EXPLORER), "deny")
 
     def test_an_error_in_the_bash_checks_denies_the_call(self):
@@ -479,10 +471,13 @@ class HiddenCommands(Case):
                 self.assertEqual((decision(cmd), decision(cmd, **EXPLORER)), ("deny", "deny"))
         self.assertIsNone(decision("echo $((1+2)) <<EOF\nrm -rf ~/.local/share/qa-sdet\nEOF"))  # a heredoc after it
 
-    def test_lists_the_scan_missed_are_held(self):
+    def test_lists_the_scan_missed_are_seen(self):
+        """Seen as lists: refused to the explorer, never approved; the main session, in a folder above the data folder
+        but naming none (0.9.4 held it there), leaves them to Claude Code's own check (Known limits)."""
         for cmd in ("rm -rf qa-sde{t,<(true)}", ': "$(echo "\'")" ; rm -rf qa-sde{t,x} ; : "\'"'):
             with self.subTest(cmd=cmd):
-                self.assertEqual((decision(cmd, SHARE), decision(cmd, SHARE, **EXPLORER)), ("ask", "deny"))
+                self.assertEqual((decision(cmd, SHARE), decision(cmd, SHARE, **EXPLORER)), (None, "deny"))
+                self.assertEqual(decision(cmd + " ~/.local/x", SHARE), "ask")
 
 
 class ComputedPaths(Case):

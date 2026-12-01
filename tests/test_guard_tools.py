@@ -959,26 +959,16 @@ class R3Secrets(Case):
         self.assertIsNone(tool("Read", file_path=str(DB)))
         self.assertIsNone(tool("Write", file_path=f"{PROJ}/notes.md", content="x"))
 
-    def test_glob_patterns_read_as_ripgrep_reads_them(self):
-        """Claude Code's Glob runs `rg --files --hidden --glob <pattern>`: a name without `/` matches at any depth,
-        `*`, `?` and `[.]` match a leading dot, `{a,b}` is each of a and b, and `!x` lists every file but x. Each of
-        these, rooted above a profile, lists the QA login's files (found in review: all of them passed)."""
+    def test_glob_patterns_that_name_a_profile_file(self):
+        """A Glob whose pattern, each name its `{a,b}` lists make, names a file in a profile (the walk of the ripgrep
+        reading, 0.9.4, is gone: test_guard.KnownLimits)."""
         for agent in ("", EX, MAPPER):
             for root, pattern in [
-                (D, "Cookies"),
-                (HOME / ".local", "C*"),
-                (HOME, "Cookies"),
                 (D, "{profiles,x}/**"),
                 (D, "pro{files,}/main/Default/Cookies"),
                 (HOME, "{.local,x}/share/qa-sdet/profiles/main/Default/*"),
-                (HOME, "?local/share/qa-sdet/profiles/main/Default/Cookies"),
-                (HOME, "[.]local/share/qa-sdet/profiles/main/Default/Cookies"),
-                (HOME, "*/share/qa-sdet/profiles/*/*/Cookies"),
-                (D, "!app.db"),
-                (D, "qa-sdet/profiles/main/**"),  # Claude Code drops the folder that repeats the path
             ]:
                 self.assertIsNotNone(tool("Glob", agent, pattern=pattern, path=str(root)), (agent, root, pattern))
-            self.assertIsNotNone(tool("Glob", agent, pattern=f"{D}/!app.db"), agent)  # the folder in the pattern
             self.assertIsNotNone(tool("Glob", agent, pattern=f"{D}/pro{{files,x}}/main/*/*"), agent)
         for root, pattern in [(D, "*.db"), (D, "Default/Cookies"), (ROOT, "**/*.md"), (ROOT, "*.{md,py}")]:
             self.assertIsNone(tool("Glob", pattern=pattern, path=str(root)), (root, pattern))  # names no profile file

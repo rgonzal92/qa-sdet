@@ -326,14 +326,6 @@ def fold_ansi_c(cmd):
 UNREAD_HEREDOC_RE = re.compile(r"(?<=[\d$(])<<(?!<)")
 
 
-def brace_shape(word):
-    """Whether a word as shlex gives it (its quotes gone) has a brace list's shape: a `{`, later a `,` or `..`, and
-    after that a `}`. Wider than brace_scan: a quoted brace counts too."""
-    k = word.find("{")
-    seps = [j for j in (word.find(",", k), word.find("..", k)) if j >= 0] if k >= 0 else []
-    return bool(seps) and word.find("}", min(seps)) >= 0
-
-
 def match_paren(cmd, k):
     """Index of the ')' closing the '(' at cmd[k] (len(cmd) if unclosed); parens inside quotes close nothing."""
     depth, j, q = 0, k, None
