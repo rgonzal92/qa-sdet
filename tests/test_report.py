@@ -292,6 +292,16 @@ class Report(Base):
         )
         self.assertIn("2026-11-23-good", idx)
 
+    def test_a_ticket_folder_whose_plan_cant_be_read_is_blocked_in_the_index_as_in_the_inbox(self):
+        """The inbox and trace read it as BLOCKED (no verdict can be made); the index said the run's own status."""
+        run = {**RUN_FORM, "cases": [{"id": "TC-1", "status": "FAIL"}, {"id": "TC-2", "status": "PASS"}]}
+        d = self.rundir("PROJ-1", plan=PLAN, runs=[("form", run)])
+        row = lambda: next(x for x in report.render_index(self.proj / "qa-out").splitlines() if "PROJ-1" in x)
+        self.assertIn("PROJ-1 ❌ FAIL", row())  # control: the plan is readable
+        (d / ".data/plan.json").write_text('{"kind": "ticket", "tickets": [')
+        self.assertIn("PROJ-1 ⛔ BLOCKED", row())
+        self.assertNotIn("COMPLETED", row())
+
     def test_index_newest_first(self):
         a = self.rundir("2026-11-20-PROJ-1", plan=PLAN, runs=[("form", RUN_FORM)])
         b = self.rundir("2026-11-23-plan-PROJ-9", plan={**PLAN, "kind": "plan"})

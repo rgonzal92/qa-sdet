@@ -550,6 +550,8 @@ def render_report(run_dir: str | Path) -> str:
 def run_summary(run_dir: str | Path) -> tuple[str, str, str, int, str]:
     """(date, kind, verdict text, bug count, label) for the qa-out/README.md index: the label is `KEY — summary` for a
     one-ticket plan (a ticket's folder), else the folder's name."""
+    from .inbox import unread_plan_key  # below report in the module map: imported where used
+
     d = results.load_run(run_dir)
     plan, runs = d["plan"], d["runs"]
     kind = str(plan.get("kind") or (runs[0][1].get("mode") if runs else "") or "explore")
@@ -560,6 +562,8 @@ def run_summary(run_dir: str | Path) -> tuple[str, str, str, int, str]:
     elif tickets:
         vmap = results.verdicts(plan, runs, cases, bugs, d["unread"])
         verdicts = ", ".join(f"{t['key']} {results.VERDICT_ICON[vmap[t['key']][0]]}" for t in tickets)
+    elif lost := unread_plan_key(Path(run_dir), d):  # its plan.json can't be read: BLOCKED, as the inbox says
+        verdicts = f"{lost} {results.VERDICT_ICON['BLOCKED']}"
     else:
         verdicts = ", ".join(str(r.get("status") or "?") for _, r in runs) or "not run yet"
     t = tickets[0] if len(tickets) == 1 else {}

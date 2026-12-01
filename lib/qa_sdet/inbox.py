@@ -57,7 +57,7 @@ def _seen_map(raw):
     return {}
 
 
-def _unread_plan_key(p, d):
+def unread_plan_key(p, d):
     """The key of a ticket's own folder (qa-out/<KEY>/, `d` its load_run) that ran but whose plan.json gives no ticket a
     verdict (it can't be read): that ticket's newest run is BLOCKED, and no older folder's verdict stands in for it."""
     name = p.name.upper()
@@ -79,7 +79,7 @@ def _qa_verdicts_by_key(qa_out, keys):
         plan, runs = d["plan"], d["runs"]
         tickets = results.plan_tickets(plan)
         matching = [t for t in tickets if t["key"].strip().upper() in keys and t["key"].strip().upper() not in found]
-        if (lost := _unread_plan_key(p, d)) in keys and lost not in found:
+        if (lost := unread_plan_key(p, d)) in keys and lost not in found:
             found[lost] = results.VERDICT_ICON["BLOCKED"]
         if not matching:
             continue
@@ -367,7 +367,7 @@ def trace(project, keys=None, fix_version=None):
         if not (runs or d["unread"]) or str(plan.get("kind")) == "plan":  # a run file that can't be read ran it too
             continue
         builds = ", ".join(sorted({core.norm_build(r.get("build")) for _, r in runs}))
-        if (lost := _unread_plan_key(p, d)) and (not want or lost in want) and lost not in rows:
+        if (lost := unread_plan_key(p, d)) and (not want or lost in want) and lost not in rows:
             why = next((w for w in d["warnings"] if w.startswith("plan.json")), "plan.json names no ticket")
             rows[lost] = md.row(lost, results.VERDICT_ICON["BLOCKED"], "?", builds, "?", p.name, "", why)
             versions.setdefault(lost, set())
