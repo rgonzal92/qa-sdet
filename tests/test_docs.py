@@ -1004,7 +1004,13 @@ class Docs(unittest.TestCase):
 
     def test_explorer_tools_are_the_ones_the_guard_allows(self):  # a denylist inherited every MCP server of the session
         meta = dict(re.findall(r"^([\w-]+): (.*)$", text("agents/qa-explorer.md").split("---\n")[1], re.M))
-        self.assertNotIn("disallowedTools", meta)
+        mapper = dict(re.findall(r"^([\w-]+): (.*)$", text("agents/qa-mapper.md").split("---\n")[1], re.M))
+        # beside the allowlist, never instead of it: no MCP tool, however a session or plugin offers one
+        for agent in (meta, mapper):
+            self.assertEqual(agent.get("disallowedTools"), "mcp__*", agent["name"])
+            self.assertIn("tools", agent, agent["name"])
+        # the explorer's input is its brief and procedure; the mapper reads the project's CLAUDE.md for its conventions
+        self.assertEqual((meta.get("omitClaudeMd"), mapper.get("omitClaudeMd")), ("true", None))
         with tempfile.TemporaryDirectory() as d:
             g, _ = load_guard(os.path.realpath(d))
         tools = {t.strip() for t in meta["tools"].split(",")}  # its only tools: the guard keeps no list of them

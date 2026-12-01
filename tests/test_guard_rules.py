@@ -222,6 +222,9 @@ class Expansions(Case):
     def test_single_quotes_and_other_programs(self):
         self.assertEqual(ex("playwright-cli -s=qa fill e5 '$5'"), "allow")
         self.assertEqual(ex('playwright-cli -s=qa fill e5 "5 $"'), "allow")  # a $ the shell leaves as it is
+        # a price in a step script: single-quoted, as the explorer's step 5 teaches (denied before 0.12.0)
+        steps = """'{"TC-1": [["fill", "getByLabel(\\"Price\\")", "$5"], {"check": "getByRole(\\"status\\")", "read": "text", "expect": "$5.00"}]}'"""
+        self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps {steps}"), "allow")
         self.assertIsNone(run("echo $HOME; playwright-cli -s=qa snapshot"))  # the $ is echo's
 
 
