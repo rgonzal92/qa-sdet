@@ -698,28 +698,31 @@ def bug_sync(con, data):
     if not filed:
         return "no FILED bugs with a Jira key to sync"
     fixed, triage, unread, unchanged = [], [], [], 0
+    closed = []  # (key, status, resolution) of each done item, read before the write lock (acli takes up to 20 s)
+    for it in data:
+        if not isinstance(it, dict):
+            continue
+        key = str(it.get("key") or "").strip().upper()
+        if key not in filed:
+            continue
+        fields = f if isinstance(f := it.get("fields"), dict) else {}
+        st_obj = fields.get("status") if fields.get("status") is not None else it.get("status")
+        st_name = _jira_str(st_obj).strip()
+        cat = st_obj.get("statusCategory") if isinstance(st_obj, dict) else None
+        cat_key = str((cat.get("key") or cat.get("name") or "") if isinstance(cat, dict) else "").strip().lower()
+        is_done = cat_key == "done" or st_name.lower() in DONE_STATUSES
+        if not is_done:
+            unchanged += len(filed[key])
+            continue
+        has_res = "resolution" in fields or "resolution" in it
+        res_obj = fields.get("resolution") if "resolution" in fields else it.get("resolution")
+        res_name = _jira_str(res_obj).strip() if has_res else _view_resolution(key)
+        if res_name is None:  # unknown is not 'Fixed': a Won't Do must not become FIXED because acli failed
+            unread.append(key)
+            continue
+        closed.append((key, st_name, res_name))
     with con:
-        for it in data:
-            if not isinstance(it, dict):
-                continue
-            key = str(it.get("key") or "").strip().upper()
-            if key not in filed:
-                continue
-            fields = f if isinstance(f := it.get("fields"), dict) else {}
-            st_obj = fields.get("status") if fields.get("status") is not None else it.get("status")
-            st_name = _jira_str(st_obj).strip()
-            cat = st_obj.get("statusCategory") if isinstance(st_obj, dict) else None
-            cat_key = str((cat.get("key") or cat.get("name") or "") if isinstance(cat, dict) else "").strip().lower()
-            is_done = cat_key == "done" or st_name.lower() in DONE_STATUSES
-            if not is_done:
-                unchanged += len(filed[key])
-                continue
-            has_res = "resolution" in fields or "resolution" in it
-            res_obj = fields.get("resolution") if "resolution" in fields else it.get("resolution")
-            res_name = _jira_str(res_obj).strip() if has_res else _view_resolution(key)
-            if res_name is None:  # unknown is not 'Fixed': a Won't Do must not become FIXED because acli failed
-                unread.append(key)
-                continue
+        for key, st_name, res_name in closed:
             # a status that says rejected is no fix, whatever resolution the workflow sets on closing (Done, often)
             how = st_name if _says_rejected(st_name) else res_name or st_name
             if _says_rejected(how):

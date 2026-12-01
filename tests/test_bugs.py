@@ -403,6 +403,41 @@ class BugSync(MemBase):
         self.assertEqual(statuses[h_local], "OPEN")
         self.assertEqual(qa_mem("bug-sync", stdin="{bad")[0], 2)
 
+    def test_no_write_lock_is_held_while_acli_reads_a_resolution(self):
+        """Found by the perf review: a resolution the search left out is read with acli (up to 20 s each) inside the
+        write transaction, after an earlier bug's UPDATE took the lock: every other qa-mem write waited, or failed
+        after its 10 s busy timeout. Resolutions are read first; the DB is written after."""
+        done = {"name": "Done", "statusCategory": {"key": "done"}}
+        h_fixed = self.add_bug("/form", "speed 131 saved", "FILED", "PROJ-50")
+        h_viewed = self.add_bug("/list", "header align", "FILED", "PROJ-51")
+        h_unread = self.add_bug("/map", "zoom drift", "FILED", "PROJ-52")
+        locked = []
+
+        def view(key):  # another qa-mem process writes while acli runs
+            other = sqlite3.connect(core.db_path(), timeout=0)
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                other.rollback()
+            except sqlite3.OperationalError as e:
+                locked.append((key, str(e)))
+            finally:
+                other.close()
+            return {"PROJ-51": "Fixed", "PROJ-52": None}[key]
+
+        items = [
+            {"key": "PROJ-50", "fields": {"status": done, "resolution": {"name": "Fixed"}}},
+            {"key": "PROJ-51", "fields": {"status": done}},
+            {"key": "PROJ-52", "fields": {"status": done}},
+        ]
+        with mock.patch.object(memory, "_view_resolution", side_effect=view) as viewed:
+            out = memory.bug_sync(self.con, items)
+        self.assertEqual(locked, [])
+        self.assertEqual(sorted(c.args[0] for c in viewed.call_args_list), ["PROJ-51", "PROJ-52"])
+        statuses = dict(self.con.execute("SELECT hash, status FROM bugs").fetchall())
+        self.assertEqual([statuses[h] for h in (h_fixed, h_viewed, h_unread)], ["FIXED", "FIXED", "FILED"])
+        self.assertIn("Marked FIXED (2;", out)
+        self.assertIn("couldn't read the resolution of PROJ-52", out)
+
     def test_a_bug_closed_without_a_resolution_in_a_status_of_the_team_is_never_marked_fixed(self):
         """Found live: a team closes a rejected bug in its own status (category Done, no resolution). bug-sync marked
         it FIXED and offered it for a regression re-check. A status that says rejected goes to triage as one; a status
