@@ -382,7 +382,15 @@ def extras_note(path, m, recs, who, given):
         secs = 0.0
     if len(after) < EXTRAS_CALLS and secs < EXTRAS_S:
         return None
-    append_progress(path.with_name(".active.progress"), m.get("expires"), {"t": "n", "n": "extras"})
+    state, claim = path.with_name(".active.progress"), f"{os.getpid()}-{time.time_ns()}"
+    append_progress(state, m.get("expires"), {"t": "n", "n": "extras", "c": claim})
+    # calls sent together run their hooks side by side, each having read the file before the other's line: the first
+    # claim in the file speaks, the others stay silent
+    first = next(
+        (r for r in read_progress(state, m.get("expires")) if r.get("t") == "n" and r.get("n") == "extras"), None
+    )
+    if first is not None and first.get("c") != claim:
+        return None
     _log_event(
         path.parent,
         "nudge",

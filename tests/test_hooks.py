@@ -663,6 +663,34 @@ class Hooks(Base):
         self.assertEqual(len(nudges), 1)
         self.assertEqual((nudges[0]["type"], nudges[0]["agent"], nudges[0]["slug"]), ("nudge", "qa-explorer", "form"))
 
+    def test_two_calls_sent_together_that_cross_the_extras_budget_together_get_one_nudge(self):
+        """Parallel calls run their hooks side by side: each read the progress file before the other wrote its line, so
+        each saw the budget spent by its own call and both said so (two notes, two plugin-log lines)."""
+        self.cases_recorded()
+        for n in range(1, 10):
+            self.pw(f"playwright-cli -s=qa click e{n}")  # 9 calls after the cases: the next one is the 10th
+        script = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import posttooluse
+call = lambda n: {"tool_name": "Bash", "agent_type": "qa-sdet:qa-explorer", "cwd": sys.argv[2],
+                  "hook_event_name": "PostToolUse", "tool_input": {"command": f"playwright-cli -s=qa click e{n}"}}
+real, state = posttooluse.read_progress, sys.argv[3]
+marker = json.load(open(sys.argv[4]))["expires"]
+stale = real(__import__("pathlib").Path(state), marker)  # what both hooks read before either wrote its line
+heard = [posttooluse.run_feedback(call(10), "qa-explorer")]
+reads = iter([stale])  # the second hook's first read is the old one; a later read sees the file as it is
+posttooluse.read_progress = lambda path, expires: next(reads, None) or real(path, expires)
+heard.append(posttooluse.run_feedback(call(11), "qa-explorer"))
+print(json.dumps(heard))
+"""
+        args = [str(ROOT / "hooks"), str(self.proj), str(self.home / ".active.progress"), str(self.home / ".active")]
+        r = subprocess.run([sys.executable, "-c", script, *args], capture_output=True, text=True, cwd=self.proj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        heard = json.loads(r.stdout)
+        self.assertEqual(len([h for h in heard if h]), 1, heard)
+        self.assertEqual(len([e for e in self._read_plugin_log() if e.get("kind") == "extras"]), 1)
+
     def test_a_ticket_run_hears_it_two_minutes_after_its_cases_by_the_progress_times(self):
         import time
 
