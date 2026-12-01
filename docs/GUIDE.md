@@ -849,7 +849,7 @@ make check          # the routine gate: lint, typecheck, test, test-runtime, val
 |---|---|
 | `make format` | `ruff format` and safe `ruff check --fix` |
 | `make lint` | `ruff check`, `ruff format --check`, `actionlint` on `.github/workflows/` |
-| `make typecheck` | `mypy` against the Python 3.9 floor (`lib/qa_sdet/contracts.py` holds the typed JSON shapes) |
+| `make typecheck` | `mypy` against the Python 3.9 floor (`lib/qa_sdet/contracts.py` holds the JSON types the code imports) |
 | `make test` | the unittest suite in `.venv`, property tests (Hypothesis) included |
 | `make test-runtime` | the same suite on Python 3.9 with the standard library only: the runtime contract |
 | `make test-browser` | `qa-mem` against the fixture app in a real browser (needs playwright-cli and Chrome or Edge; not part of `make check` or CI; never beside a QA run) |

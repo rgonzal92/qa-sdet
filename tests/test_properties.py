@@ -9,17 +9,13 @@ import unittest
 
 from support import load_hook
 
-from qa_sdet import contracts, core, ingest, results, scrub
+from qa_sdet import contracts, core, results, scrub
 
 
 class ContractsMatchCode(unittest.TestCase):
-    """contracts.py describes the JSON shapes for the type checker; its Literals must stay the runtime's values."""
+    """contracts.py describes the JSON types for the type checker; its Verdict must stay the runtime's values."""
 
     def test_each_literal_is_its_runtime_tuple(self):
-        self.assertEqual(typing.get_args(contracts.CaseStatus), core.CASE_STATUSES)
-        self.assertEqual(set(typing.get_args(contracts.BugStatus)), core.STATUSES)
-        self.assertEqual(typing.get_args(contracts.StopReason), ingest.STOP_REASONS)
-        self.assertEqual(typing.get_args(contracts.BlockScope), ingest.BLOCK_SCOPES)
         self.assertEqual(set(typing.get_args(contracts.Verdict)), set(results.VERDICT_ICON))
 
 
