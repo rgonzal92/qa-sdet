@@ -442,6 +442,32 @@ class R8ApproveAndLog(Case):
             )
         )
 
+    def test_a_ref_spelled_as_a_locator_is_looked_up_as_a_bare_ref_is(self):
+        """Found in review: `click "getByRef('e15')"` and `aria-ref=e15` point at the same element as `click e15`, but
+        only a bare ref was looked up in the saved snapshot, so a click on Delete that way was approved at once. The ref
+        in getByRef('…') / getByRef("…") and aria-ref=… is looked up too, within REF_LOOKUPS."""
+        self.snapshots()
+        aria = lambda r: f"locator('aria-ref={r}')"
+        self.assert_held(
+            (
+                "playwright-cli -s=qa click \"getByRef('e15')\"",
+                "playwright-cli -s=qa click 'getByRef(\"e15\")'",
+                "playwright-cli -s=qa dblclick aria-ref=e15",
+                f'playwright-cli -s=qa click "{aria("e15")}"',
+                self.ev("el => el.click()", "\"getByRef('e15')\""),
+                self.ev("el => el.click()", "aria-ref=e15"),
+                f'playwright-cli -s=qa click "{aria("e16")}.or({aria("e16")}).or({aria("e16")})"',  # past the cap
+            )
+        )
+        self.assert_approved(
+            (
+                "playwright-cli -s=qa click \"getByRef('e16')\"",
+                "playwright-cli -s=qa click aria-ref=e16",
+                self.ev("el => el.textContent", "\"getByRef('e15')\""),
+                f'playwright-cli -s=qa click "{aria("e16")}.or({aria("e16")})"',
+            )
+        )
+
     @staticmethod
     def ev(js, *more):
         """A playwright-cli eval of js, written in double quotes, with more words after it."""

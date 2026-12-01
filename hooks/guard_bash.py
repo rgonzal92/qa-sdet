@@ -654,6 +654,8 @@ RISKY_CLICK = {"delete", "remove"}  # a control's name holds one of them, as a w
 _WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _REF_RE = re.compile(r"(?:f\d+)?e\d+")  # a snapshot's ref (e15), behind its frame's (f2e15)
 REF_LOOKUPS = 2  # refs one call's targets may name and have looked up; a pressing call that names more is held
+# a ref spelled as a locator: getByRef('e15'), getByRef("e15"), aria-ref=e15 (alone or in locator('…'))
+_REF_SPELLED_RE = re.compile(r"getByRef\(\s*(['\"`])((?:f\d+)?e\d+)\1\s*\)|aria-ref\s*=\s*['\"`]?((?:f\d+)?e\d+)")
 RISKY_WORD = "Delete or Remove click"  # Ctx.block's word for it: PostToolUse tells the explorer, the trace counts it
 POINTER_WORD = "mouse button press"  # likewise, for a click on whatever is under the pointer
 MEMORY_WORD = "qa-mem removal or setup"  # likewise, for guard_tools.qamem_asks
@@ -737,10 +739,11 @@ def _risky_eval(rest, args, cwd):
 
 def _target_names(words, cwd):
     """The text that names what these target words point at: the words, and the line a saved snapshot has for each ref
-    among them (ref_label). None when they name more than REF_LOOKUPS refs: each lookup reads the snapshots again
-    (found in review: an eval with 4500 refs ran past the hook's time)."""
+    among them (ref_label), bare or spelled as a locator (_REF_SPELLED_RE). None when they name more than REF_LOOKUPS
+    refs: each lookup reads the snapshots again (found in review: an eval with 4500 refs ran past the hook's time)."""
     words = [guard_shell.unmark(w) for w in words]
     refs = [w for w in words if _REF_RE.fullmatch(w)]
+    refs += [m.group(2) or m.group(3) for w in words for m in _REF_SPELLED_RE.finditer(w)]
     if len(refs) > REF_LOOKUPS:
         return None
     return " ".join([*words, *(ref_label(r, cwd) for r in refs)])
