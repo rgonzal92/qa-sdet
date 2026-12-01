@@ -943,6 +943,9 @@ class Docs(unittest.TestCase):
                 "none of these",
             ],
         )
+        # --retest with nothing to retest must say so, not end silently (a new build no longer turns it into --all)
+        retest_row = next(r for r in table.splitlines() if r.startswith("  | `--retest` |"))
+        self.assertIn("`latest_run.retest_cases` is empty: the last row's reply", retest_row)
 
     def test_batch_explore_skips_routes_that_need_a_record_id(self):
         """`gaps --json` lists detail routes under `needs_id`; the batch must leave them out, not open '/x/:id'."""

@@ -26,7 +26,7 @@ Done when the ticket has numbered AC and every AC has a route: the page where it
 
   | When | Routes | Each dispatch gets |
   |---|---|---|
-  | `--retest` | the routes of `latest_run.retest_cases` | `--cases <that route's ids in retest_cases>` |
+  | `--retest` | the routes of `latest_run.retest_cases` (when `latest_run.retest_cases` is empty: the last row's reply, nothing runs) | `--cases <that route's ids in retest_cases>` |
   | `--all`, or the live build is known (not `unknown`) and not in `latest_run.builds` | every route with a case | `--all` |
   | `latest_run.incomplete_routes` is not empty (`--resume`, or no flag) | `incomplete_routes` | nothing more: it gives the open cases |
   | none of these | none | nothing runs, and the reply says so in these words: `<KEY>: already tested on build <build>, nothing was run`, then the verdict `<run>/REPORT.md` shows, then `--retest` with the case ids it would run again (`latest_run.retest_cases`, when it has any) and `--all` for every case; go on with the next ticket |
