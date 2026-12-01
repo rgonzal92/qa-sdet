@@ -187,6 +187,21 @@ class DeleteHold(Case):
         steps = """'{"TC-1": [["click", "getByRole(\\"button\\", {name: \\"Delete\\"})"]]}'"""
         self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps {steps}"), "ask")
 
+    def test_a_run_cases_press_on_delete_asks_in_every_spelling(self):
+        """--steps=… is the same option to qa-mem; a locator holding `[x]` before the name still names it."""
+        press = """'{"TC-1": [["click", "getByRole(\\"button\\", {name: \\"Delete\\"})"]]}'"""
+        self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps={press}"), "ask")
+        bracket = """'{"TC-1": [["click", "#rows [data-x] >> getByText(\\"Remove\\")"]]}'"""
+        self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps {bracket}"), "ask")
+        later = """'{"TC-1": [["fill", "e3", "a"], {"check": "e4", "read": "text"}, ["dblclick", "text=Delete"]]}'"""
+        self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps {later}"), "ask")
+
+    def test_a_run_cases_script_without_a_risky_press_is_not_held(self):
+        own = """'{"TC-1": [["click", "getByRole(\\"row\\", {name: \\"qa-sdet-n1\\"}).getByText(\\"Delete\\")"]]}'"""
+        typed = """'{"TC-1": [["fill", "getByLabel(\\"Note\\")", "remove me"], ["click", "#save"]]}'"""
+        for steps in (own, typed):
+            self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps={steps}"), "allow")
+
     def test_other_presses_are_not_held(self):
         self.each(
             "allow",

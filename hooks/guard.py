@@ -114,7 +114,7 @@ WRITE_JS = re.compile(r"\bXMLHttpRequest\b|\bsendBeacon\b")
 METHOD_JS = re.compile(r"(?i)\bmethod[^\w=!]*[:=](?!=)\s*['\"`]\s*(post|put|patch|delete)\b")  # not a comparison
 URL_JS = re.compile(r"(?i)https?://[^\s'\"`)]+")
 SCHEMELESS_JS = re.compile(r"(?i)[\"'`(=,]\s*//([a-z0-9][a-z0-9.-]*)(:\d+)?")  # '//host' (not XPath //td)
-RISKY_RE, STEP_PRESS_RE = re.compile(r"(?i)delete|remove"), re.compile(r'\[\s*"(?:click|dblclick|drag)"[^\]]*')
+RISKY_RE, PRESSES = re.compile(r"(?i)delete|remove"), {"click", "dblclick", "drag"}
 
 
 def pw_words(args):
@@ -188,10 +188,34 @@ def check_qamem(call, args):
     asks = {"forget": words[:1] == ["findings"], "codemap-forget": True, "setup-permissions": "--apply" in args}
     if asks.get(cmd):
         call.hold(MEMORY_WORD)
-    steps = next((args[k + 1] for k, a in enumerate(args[:-1]) if a == "--steps"), "") if cmd == "run-cases" else ""
-    if any(RISKY_RE.search(m) and "qa-sdet-" not in m for m in STEP_PRESS_RE.findall(steps)):
+    if cmd == "run-cases" and any(map(risky_steps, step_scripts(args))):
         call.hold(gp.RISKY_WORD)
     return None
+
+
+def step_scripts(args):
+    """Each --steps value of a run-cases call, in either spelling qa-mem reads (--steps X, --steps=X)."""
+    pairs = zip(args, [*args[1:], ""])
+    return [v if a == "--steps" else a[len("--steps=") :] for a, v in pairs if a.split("=", 1)[0] == "--steps"]
+
+
+def risky_steps(text):
+    """A step script with a press on a control named Delete or Remove (not a qa-sdet- record), read as run-cases reads
+    it (JSON): every step list at any depth. Text that is no JSON is held when it says Delete or Remove at all."""
+    try:
+        script = json.loads(text)
+    except (ValueError, RecursionError):
+        return bool(RISKY_RE.search(text))
+    todo = [script]
+    while todo:
+        x = todo.pop()
+        items = list(x.values()) if isinstance(x, dict) else x if isinstance(x, list) else []
+        todo += items
+        words = " ".join(w for w in items[1:] if isinstance(w, str))
+        press = isinstance(x, list) and bool(x) and isinstance(x[0], str) and x[0] in PRESSES
+        if press and RISKY_RE.search(words) and "qa-sdet-" not in words:
+            return True
+    return False
 
 
 def check_explorer(seg):
