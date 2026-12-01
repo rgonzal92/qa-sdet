@@ -858,13 +858,24 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
             ctx.block(name)
             return ODD.format(f"a {name} that may land in more than {MAX_DIRS} folders")
         here = {os.path.realpath(start)}  # the explorer's `cd <where the call already runs> && …` changes nothing
-        first = ctx.explorer and i == 0 and name == "cd" and target != "-" and set(cwds) == {start}
+        # a redirection is made before the cd runs, in the folders the call was in: `cd <run> > file` truncates file
+        quiet = not (ins or feeds) and all(
+            guard_shell.unmark(o) in ("/dev/null", "/dev/stdout", "/dev/stderr") for o in outs
+        )
+        first = ctx.explorer and i == 0 and name == "cd" and target != "-" and set(cwds) == {start} and quiet
         if not (first and (new == here or into_run(rest, new, cwds, ctx, after_or))):
             ctx.block(name)
+        before = set(cwds)
         if isinstance(cwds, Dirs):
             cwds.old = set(cwds)
             cwds.pushed = pushed[:-1] if name == "popd" else (*pushed, frozenset(cwds)) if name == "pushd" else pushed
-        return cwds.clear() or cwds.update(new)
+        cwds.clear()
+        cwds.update(new)
+        if quiet:
+            return None
+        local = (
+            before  # its redirections go through the checks below (a file of the data folder, the config, a run file)
+        )
     here_cwd = next(iter(local))  # `bash -c '…'` and `eval '…'`: their text is a command
     r = (
         (

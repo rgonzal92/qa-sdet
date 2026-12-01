@@ -21,6 +21,7 @@ from guard_support import (
     HOME,
     MAIN,
     MAPPER,
+    MK,
     PROJ,
     RH,
     ROOT,
@@ -483,6 +484,35 @@ class R8ApproveAndLog(Case):
             shutil.rmtree(proj)
             shutil.rmtree(home(proj), ignore_errors=True)
             shutil.rmtree(TMP / "qa-out", ignore_errors=True)
+
+    def test_a_redirect_on_an_explorers_cd_is_never_approved_and_hits_the_same_denials(self):
+        """Found in an audit: bash makes `cd <run> > <file>`'s redirection before it moves, so the cd truncates or
+        creates <file>; the guard approved the call because only a command after the cd was checked for its redirects."""
+        ex = {"agent_type": EX}
+        proj = project()
+        run = proj / "qa-out/r"
+        (run / "evidence").mkdir(parents=True)
+        marker(proj, run_dir=str(run), slug="x")
+        try:
+            for cmd in (f"cd {run} && ls", f"cd {run} 2>/dev/null && ls", f"cd {run} >/dev/null; ls"):
+                self.assertEqual(decision(cmd, proj, **ex), "allow", cmd)  # the control: no file written
+            for cmd in (
+                f"cd {run} > {proj}/x.txt && ls",
+                f"cd {run} > ../../x.txt && ls",
+                f"cd {run} 2> {proj}/x.txt && ls",
+                f"cd {run} &> {proj}/x.txt && ls",
+                f"cd {run} > {run}/evidence/a.png && ls",
+                f"cd {run} < {proj}/x.txt && ls",
+                f"cd {run} <<< x && ls",
+                f"cd . > {proj}/x.txt && ls",
+            ):
+                self.assertNotEqual(decision(cmd, proj, **ex), "allow", cmd)
+            for cmd in (f"cd {run} > {DB} && ls", f"cd {run} 2> {CFG} && ls", f"cd {run} > {MK} && ls"):
+                self.assertEqual(decision(cmd, proj, **ex), "deny", cmd)  # what `echo > <file>` is refused too
+            self.assertEqual(decision(f"cd {run} > {DB}", proj), "deny")  # the main session too
+        finally:
+            shutil.rmtree(proj)
+            shutil.rmtree(home(proj), ignore_errors=True)
 
     def test_an_explorer_is_refused_a_brace_list_in_a_call_that_names_a_guarded_tool(self):
         """Found in an audit: `cookie-{list,list}` is `cookie-list` twice to the shell and no refused verb to the guard,
