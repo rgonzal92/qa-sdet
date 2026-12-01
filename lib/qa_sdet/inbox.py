@@ -146,11 +146,12 @@ def inbox(con, project, data, prefix=None, today=None):
     never_ran = (None, "plan", results.VERDICT_ICON["NOT STARTED"])
     untested = [x["key"] for x in items if qa_map.get(x["key"]) in never_ran] if qa_map else []
     fresh = [k for k in urgent if k in untested] or untested[:3]
-    pick = fresh or urgent or unpassed[:3] or [x["key"] for x in items[:3]]
+    pick = fresh or urgent or unpassed[:3]  # every ticket passed here, none new or changed: nothing to pick
     p = str(prefix or "").strip().rstrip("-")
     p = p.upper() if p.isascii() else ""
     nums = [k[len(p) + 1 :] if p and k.startswith(p + "-") else k for k in pick]
-    lines += ["", f"Next: /qa-sdet:qa-ticket {' '.join(nums)}" if nums else "Next: nothing to test"]
+    done = "Next: nothing to test: every listed ticket already passed QA here (they are still open in Jira)"
+    lines += ["", f"Next: /qa-sdet:qa-ticket {' '.join(nums)}" if nums else done if items else "Next: nothing to test"]
     text = "\n".join(lines) + "\n"
     core.write(inbox_path(proj, create=True), text)
     # remembered only once INBOX.md is written (a failed write keeps them NEW); today's keys are always kept, older

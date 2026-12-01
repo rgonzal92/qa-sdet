@@ -110,7 +110,7 @@ Opens qa-sdet's own browser. You sign in yourself (your password never passes th
 
 ### `/qa-sdet:qa-inbox` — your Jira tickets
 
-Lists your open tickets, newest first. Marks tickets **NEW** or **CHANGED** since you last looked, and shows the last QA verdict for each. Saves the list to `INBOX.md` in the project's home (the reply gives the path). Read-only.
+Lists your open tickets, newest first. Marks tickets **NEW** or **CHANGED** since you last looked, and shows the last QA verdict for each. Saves the list to `INBOX.md` in the project's home (the reply gives the path). Its `Next:` line names the tickets to test (new or changed ones first, then untested, then any that did not pass); when every listed ticket already has a ✅ PASS here and none is new or changed, it says there is nothing to test and that they are still open in Jira. Read-only.
 
 ```
 /qa-sdet:qa-inbox

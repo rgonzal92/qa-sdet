@@ -135,6 +135,36 @@ class Inbox(Base):
         self.assertIn("| PROJ-3 | t3 | In QA |  | ⏳ NOT STARTED |", out)
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-ticket PROJ-2 PROJ-3 PROJ-4")
 
+    def test_next_says_nothing_to_test_when_every_ticket_already_passed_here(self):
+        """Found by audit: with every listed ticket PASS, Next fell back to the first 3, as if they needed testing."""
+        from support import PLAN1_ANSWERED as PLAN1
+        from support import RUN1
+
+        passed = [{"id": "TC-1", "status": "PASS", "actual": "x"}, {"id": "TC-2", "status": "PASS", "actual": "x"}]
+        for key in ("PROJ-1", "PROJ-2"):
+            self.rundir(
+                key,
+                plan={
+                    **PLAN1,
+                    "title": key,
+                    "tickets": [{**PLAN1["tickets"][0], "key": key}],
+                    "cases": [{**c, "ticket": key} for c in PLAN1["cases"]],
+                },
+                runs=[("form", {**RUN1, "cases": passed})],
+            )
+        items = [{"key": f"PROJ-{n}", "fields": {"summary": f"t{n}", "status": {"name": "In QA"}}} for n in (1, 2, 3)]
+        cli("inbox", str(self.proj), stdin=json.dumps(items))  # the first look: every ticket is NEW
+        passing = items[:2]
+        nothing = "Next: nothing to test: every listed ticket already passed QA here (they are still open in Jira)"
+        out = cli("inbox", str(self.proj), stdin=json.dumps(passing))[1]
+        self.assertIn("| PROJ-1 | t1 | In QA |  | ✅ PASS |", out)
+        self.assertEqual(out.splitlines()[-1], nothing)
+        out = cli("inbox", str(self.proj), stdin=json.dumps(items))[1]  # one never run here: it is the one to test
+        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-ticket PROJ-3")
+        moved = {**passing[0], "fields": {**passing[0]["fields"], "status": {"name": "Ready for QA"}}}
+        out = cli("inbox", str(self.proj), stdin=json.dumps([moved, passing[1]]))[1]  # a changed ticket still counts
+        self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-ticket PROJ-1")
+
     def test_bad_input(self):
         self.assertEqual(cli("inbox", str(self.proj), stdin="not json")[0], 2)
         code, _, err = cli("inbox", str(self.proj), stdin='[{"id": "10001", "self": "https://x/issue/10001"}]')
