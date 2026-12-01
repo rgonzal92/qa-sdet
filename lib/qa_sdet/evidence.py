@@ -289,7 +289,8 @@ def annotate(path, boxes, label):
     scale = min(max(W / 1280, 1.0), 4.0)
     cv = Canvas(draw=ImageDraw.Draw(img), width=W, height=H, scale=scale, lw=max(2, round(3 * scale)))
     _draw_outlines(boxes, cv)
-    text = " ".join(str(label).split())
+    # redacted as the console card is: an image is never scrubbed afterwards (scrub_tree reads text)
+    text = " ".join(scrub.redact_json_text(scrub.redact(str(label))).split())
     if text:
         img = _draw_label(ImageDraw, ImageFont, text, img, cv)
     # a fresh temp file (O_EXCL): a planted .tmp symlink must not redirect the write outside evidence/

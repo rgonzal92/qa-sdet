@@ -121,6 +121,17 @@ class Annotate(Base):
         self.assertNotIn((200, 200, 200), strip)
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_the_label_is_redacted_as_the_console_card_is_before_it_is_drawn(self):
+        # the image is never scrubbed afterwards (scrub_tree reads text): a label that quotes a request, a URL or a
+        # JSON body reaches the file as it is drawn
+        label = 'POST /x?token=abc123secret answered {"password": "abc123secret", "name": "Ann"} 500'
+        _, _, drawn = self.annotated(1200, 300, [], label)
+        shown = " ".join(t for _, t, _ in drawn)
+        self.assertNotIn("abc123secret", shown)
+        self.assertIn("token=[REDACTED]", shown)
+        self.assertIn("Ann", shown)  # only the secret-named key's value goes
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_a_character_the_bundled_font_cannot_draw_is_written_as_its_code_not_left_a_box(self):
         # Pillow's bundled font has no glyph for an accented letter, a euro sign or a dash: each came out as a box
         label = "Zone \u00fcberschneidet sich \u2013 Preis 5 \u20ac, \u00bfqu\u00e9?"
