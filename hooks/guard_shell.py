@@ -41,16 +41,24 @@ REDIR_OP_RE = re.compile(r"<<<?|<>|>>?|<")  # unquoted redirection operators (qu
 
 # ---------- text pre-processing ----------
 def normalize(cmd):
-    """Drop '#' comments, unquoted newline -> ';', mark quoted '<' '>' as data, `2>&1` -> `2>` FD_DUP `1`, `&>f`/`>|f` -> `>f`."""
-    out, q, i = [], None, 0
+    """Drop '#' comments, unquoted newline -> ';', mark quoted '<' '>' as data, `2>&1` -> `2>` FD_DUP `1`, `&>f`/`>|f` -> `>f`.
+    A '#' inside backticks or `$((…))` is no comment to the end of the line (bash ends one at the closing backtick and
+    reads none in arithmetic): the text after it is left for the guard to read."""
+    out, q, i, opened = [], None, 0, []  # opened: the closers of the backtick or `$((` the scan is inside
     while i < len(cmd):
         c, nxt = cmd[i], cmd[i + 1 : i + 2]
         if c == "\\" and nxt and q != "'":
             c, i = cmd[i : i + 2], i + 1
         elif q or c in "'\"":
             c, q = {">": QUOTED_GT, "<": QUOTED_LT}.get(c, c) if q else c, None if c == q else q or c
+        elif c == "`" or (c == "$" and cmd.startswith("$((", i)) or (opened and cmd.startswith(opened[-1], i)):
+            if opened and cmd.startswith(opened[-1], i):
+                opened.pop()
+            else:
+                opened.append("`" if c == "`" else "))")
         elif (
             c == "#"
+            and not opened
             and (i == 0 or cmd[i - 1] in " \t\n;&|(")
             and not (out and len(out[-1]) == 2 and out[-1][0] == "\\")
         ):

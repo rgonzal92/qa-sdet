@@ -431,6 +431,23 @@ class HiddenCommands(Case):
         self.assertNotEqual(decision("cat a1<<<x", **EXPLORER), "deny")  # after a digit too: no heredoc
         self.assertEqual(decision("cat a1<<E\nx\nE", **EXPLORER), "deny")  # the explorer's, guarded or not
 
+    def test_a_hash_inside_a_substitution_comments_out_nothing_after_it(self):  # found in audit: approved, then rm ran
+        """Inside backticks and `$((…))` a `#` is no comment that reaches the end of the line: bash ends it at the
+        closing backtick, and reads none in arithmetic. Read as one, `playwright-cli … `echo # `; rm -rf <data>` was
+        approved and the shell ran the rm."""
+        rm = "rm -rf ~/.local/share/qa-sdet"
+        for head in (
+            "playwright-cli -s=qa snapshot `echo # `",
+            "qa-mem keys `echo # `",
+            "echo `echo # `",
+            "echo $(( 2 # 1 ))",
+        ):
+            for cmd in (f"{head}; {rm}", f"{head} && {rm}", f"{head}\n{rm}\n)"):
+                with self.subTest(cmd=cmd):
+                    self.assertEqual((decision(cmd), decision(cmd, **EXPLORER)), ("deny", "deny"))
+        cmd = "playwright-cli -s=qa snapshot `echo hi` # rm -rf x"
+        self.assertIsNone(decision(cmd))  # a comment after the substitution is one: nothing to read in it
+
     def test_a_shift_is_no_heredoc(self):  # found in audit: the lines after `$((x<<EOF))` were read as its text
         """In `$((x<<EOF))`, `$[x<<EOF]` and `${x:-a<<EOF}` the `<<` is no heredoc: bash runs the next lines."""
         for head in ("echo $((x<<EOF))", "echo $(( x <<EOF ))", "echo $[x<<EOF]", "echo ${x:-a<<EOF}"):
