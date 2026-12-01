@@ -662,6 +662,18 @@ class DeleteHold(Rules):
             "allow",
         )
 
+    def test_a_target_the_shell_builds_asks_the_user(self):  # was denied: the user decided it is asked (2026-12-01)
+        (self.cwd / "e15").write_text("x")  # a file the glob below makes the target
+        built = [
+            'playwright-cli -s=qa click "#del$X"',
+            "playwright-cli -s=qa click e1?",
+            "playwright-cli -s=qa eval \"document.querySelector('#x$Y').click()\"",
+        ]
+        self.expect(built, "ask")
+        self.expect(built, "ask", explorer=True)
+        marker(self.cwd, run_dir=str(self.run), slug="form", mode="locators")
+        self.expect(built[:1], "deny", explorer=True)  # a locators run presses no control it can't name
+
     def test_a_run_cases_step_on_delete_asks_and_a_locators_run_never_presses_it(self):
         steps = json.dumps({"TC-1": [["click", "getByRole('button', { name: 'Delete' })"]]})
         cmd = f"qa-mem run-cases {self.run} --slug form --steps '{steps}'"

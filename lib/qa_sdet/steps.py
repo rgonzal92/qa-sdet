@@ -4,7 +4,8 @@ the tool starts each case at the brief's target, runs its steps through playwrig
 comes (no fixed sleep), saves a snapshot where a step failed and takes the case's image, and prints what it read. It
 judges nothing: the explorer reads the checks and the image and records each case with `qa-mem case`. Only for a ticket
 run whose brief may change nothing: a script that saves would be a change nobody saw coming. The guard checks each step
-as the playwright-cli call it becomes (hooks/guard_bash.py run_case_steps) and keeps the same verb and option sets."""
+as the playwright-cli call it becomes (hooks/guard_browser.py run_case_steps); which verbs and options a step may use is
+this module's to say (STEP_VERBS, STEP_OPTS)."""
 
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing s
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Collection
 
-# what a step may run, as guard_tools.STEP_VERBS and STEP_OPTS have it (tests/test_guard.py pins the copies): acts and
+# what a step may run (the guard keeps no copy: it checks each step's host, verb and eval as a direct call): acts and
 # reads, never a file, a script, a dialog accepted or a press of the mouse button wherever the pointer is
 STEP_VERBS = {
     "goto",

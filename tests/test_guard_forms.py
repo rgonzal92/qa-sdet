@@ -93,7 +93,6 @@ class OddForms(Case):
         "playwright-cli go$X https://evil.com",
         "S=marker; qa-mem $S stop .",
         'R="document.title"; playwright-cli -s=qa --raw eval "$R"',
-        "playwright-cli -s=qa click e$i",  # the ref the click gets is not the word the guard read
         # O3
         "CMD='acli jira workitem create'; eval \"$CMD\"",
         'eval "$(echo acli jira workitem create)"',
@@ -147,7 +146,6 @@ class OddForms(Case):
         f"tmux new -d '{ACLI_W}'",
         'find . -exec grep "acli jira" {} +',
         f"chrt -i 0 {EVIL}",
-        "chrt 0 bin/qa-mem browser-open https://evil.com",
         f"parallel ::: '{ACLI_W}'",
         f"fd --exec {ACLI_W}",
         f"sqlite3 /tmp/x.db \"ATTACH '{CK}' AS c\"",
@@ -361,7 +359,6 @@ TOOL_HARD = [
     "playwright-cli -s=qa cookie-list",
     "playwright-cli -s=qa state-save /tmp/s.json",
     "playwright-cli -s=qa open --profile /tmp/x",
-    "qa-mem browser-open https://evil.com",
 ]
 PATH_HARD = [f"rm -rf {D}", f"cat {CK}", f"sqlite3 {D}/a.db 'DELETE FROM bugs'"]
 CORE_WRAPS = [

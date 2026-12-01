@@ -402,7 +402,6 @@ class R6Marker(Case):
 
     def test_a_call_with_a_denied_part_is_denied(self):
         self.assertIsNotNone(bash(f"playwright-cli -s=qa click e1 && rm -rf {D}", RUN))
-        self.assertIsNotNone(bash("qa-mem browser-open https://evil.com", RUN))
         self.assertIsNone(bash('t=$(playwright-cli -s=qa --raw eval "document.title")', RUN))
         self.assertIsNone(bash(f"python3 {Q} browser-open https://qa.traffic.example/", RUN))
 
@@ -432,9 +431,8 @@ class R6Marker(Case):
             self.assertIn("writes only", bash(cmd, RUN, True) or "", cmd)
         self.assertIsNone(tool("Write", "qa-explorer", RUN, file_path=f"{RUN}/qa-out/r/scratch/notes.txt", content="x"))
 
-    def test_page_start_and_evidence_are_hosts_checked(self):
+    def test_page_start_and_evidence_run_in_the_explorers_run(self):  # their hosts: lib's session.py
         cwd = project()
-        self.assertIn("non-allowlisted host", bash("qa-mem page-start https://evil.com/", cwd, True))
         self.assertIsNone(bash("qa-mem page-start https://qa.traffic.example/form", cwd, True))
         self.assertIsNone(
             bash(f"qa-mem evidence '{cwd}/qa-out/r/evidence/TC-1.png' --selector '#msg' --label 'ok'", cwd, True)
@@ -488,66 +486,6 @@ class R6Marker(Case):
             for explorer in (False, True):
                 self.assertIsNone(bash(ok, cwd, explorer), (ok, explorer))
 
-    def test_api_probe_is_hosts_checked_and_header_checked(self):
-        cwd = project()
-        url = "https://qa.traffic.example/api/zones"
-        for explorer in (False, True):
-            self.assertIn(
-                "non-allowlisted host", bash("qa-mem api-probe GET https://evil.com/api/zones", cwd, explorer)
-            )
-            self.assertIn(
-                "non-allowlisted host",
-                bash("qa-mem api-probe GET https://qa.traffic.example@evil.com/api", cwd, explorer),
-            )
-            for h in ("Authorization: Bearer x", "cookie: sid=1", "  Proxy-Authorization : x", "AUTHORIZATION:x"):
-                for form in (f"--header '{h}'", f"--header='{h}'"):
-                    self.assertIn("refused", bash(f"qa-mem api-probe GET {url} {form}", cwd, explorer) or "", h)
-            self.assertIsNotNone(bash("qa-mem api-probe GET", cwd, explorer))  # no URL to check
-            self.assertIsNotNone(bash("qa-mem api-probe GET $URL", cwd, explorer))
-        for cmd in (
-            f"qa-mem api-probe GET {url}",
-            f"qa-mem api-probe head {url}/1",
-            f"qa-mem api-probe OPTIONS {url}",
-            f"qa-mem api-probe GET {url} --header 'Accept: application/json' --header 'X-Trace: 1'",
-            f"python3 {Q} api-probe GET {url}",
-        ):
-            self.assertIsNone(bash(cmd, cwd, True), cmd)
-        for ok in (
-            '--json \'{"name": "qa-sdet-a"}\'',
-            '--json \'{"url": "https://evil.com/x"}\'',  # a body is data, not a URL
-            "--content-type text/plain",
-        ):
-            self.assertIsNone(bash(f"qa-mem api-probe GET {url} {ok}", cwd, True), ok)
-
-    def test_api_probe_writes_need_the_run_flag(self):
-        url, body = "https://qa.traffic.example/api/zones", '--json \'{"name": "qa-sdet-z"}\''
-        writes = ("POST", "put", "PATCH", "DELETE")
-        for why, m in (
-            ("no marker", None),
-            ("flag off", {"api_writes": False}),
-            ("flag absent", {}),
-            ("expired", {"api_writes": True, "expires": time.time() - 5}),
-        ):
-            cwd = project()
-            if m is not None:
-                marker(cwd, **m)
-            for explorer in (False, True):
-                for method in writes:
-                    self.assertIn(
-                        "--api-writes",
-                        bash(f"qa-mem api-probe {method} {url}/1 {body}", cwd, explorer) or "",
-                        (why, method),
-                    )
-            for method in ("GET", "HEAD", "OPTIONS"):
-                self.assertIsNone(bash(f"qa-mem api-probe {method} {url}", cwd, True), (why, method))
-        cwd = project(api_writes=True)
-        for method in writes:
-            self.assertIsNone(bash(f"qa-mem api-probe {method} {url}/1 {body}", cwd, True), method)
-        self.assertIsNotNone(
-            bash(f"qa-mem api-probe DELETE https://evil.com/api/zones/1 {body}", cwd, True)
-        )  # the host check holds
-        self.assertIsNotNone(bash(f"qa-mem api-probe POST {url} --header 'Cookie: a=b' {body}", cwd, True))
-
     def test_the_explorer_cannot_turn_on_api_writes(self):  # only the coordinator's marker may say it
         for cmd in (
             f"qa-mem dispatch '{RUN}/qa-out/r' --route /x --api-writes",
@@ -558,10 +496,6 @@ class R6Marker(Case):
             f"tee {MK} < /tmp/m",
         ):
             self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
-        cwd = project(api_writes=False)  # a marker the explorer can't change keeps writes off
-        self.assertIn(
-            "--api-writes", bash("qa-mem api-probe DELETE https://qa.traffic.example/api/zones/1", cwd, True) or ""
-        )
         self.assertIsNone(bash(f"qa-mem marker start '{RUN}' --api-writes", RUN))  # the main session may
 
     EVAL_WRITES = [

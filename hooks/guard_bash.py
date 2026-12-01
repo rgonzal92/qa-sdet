@@ -4,14 +4,15 @@ approves at once."""
 from __future__ import annotations
 
 import glob
-import json
 import os
 import re
 from itertools import takewhile
 
+import guard_browser
 import guard_paths
 import guard_shell
-import guard_tools
+
+URL_RE = guard_browser.URL_RE
 
 INTERP_RE, GUARDED = (
     re.compile(
@@ -36,7 +37,7 @@ TEXT_TOOLS = set(
 )
 NET_CLIS = set(
     "curl wget http https xh httpie nc ncat netcat telnet socat aria2c ssh scp sftp ftp lynx w3m links elinks".split()
-)
+)  # aria2c, ssh and the rest: no HTTP client the guard reads
 SOCKET_REASON = (
     "a /dev/tcp or /dev/udp redirection reaches other machines outside the browser; the explorer fetches only from "
     "the QA app (the browser, or curl/wget to an allowed host)"
@@ -224,12 +225,15 @@ def odd_form(cmd: Command, ctx):
     reason = explorer_runs_code(cmd, ctx)
     if reason is not None:
         return reason
-    pos = guard_tools.pw_args(rest)
-    if name == "playwright-cli" and not guard_tools.pw_help(rest):  # also where the call reads as naming none
-        if live_target(pos, ctx.live):  # (`play''wright-cli`): the target is what the Delete hold reads
-            return ODD.format('a playwright-cli verb, eval text or arguments from $VAR, $(...) or "$@"')
-        if globbed_target(pos, cmd.cwds):
-            return ODD.format("a click or eval target that is a glob matching a file (the shell passes its name)")
+    pos = guard_browser.pw_args(rest)
+    if (  # the page gets other words than the ones read here: asked, as a press on Delete is
+        name == "playwright-cli"
+        and not guard_browser.pw_help(rest)
+        and (live_target(pos, ctx.live) or globbed_target(pos, cmd.cwds))
+    ):
+        ctx.hold(RISKY_WORD)
+        if ctx.explorer and (ctx.marker or {}).get("mode") == "locators":
+            return guard_browser.LOCATORS_CLICK
     if not ctx.guarded:
         return None
     runs_pkg = name in ("bunx", "pnpx") or bool({"exec", "x", "dlx"} & set(rest))  # `npm i @playwright/cli` installs it
@@ -241,9 +245,11 @@ def odd_form(cmd: Command, ctx):
         ),  # O1: `$HOME/bin/qa-mem` writes its name; `$_` does not
         (
             name == "playwright-cli"
-            and not guard_tools.pw_help(rest)
+            and not guard_browser.pw_help(rest)
             and (
-                any(map(guard_shell.computed_word, guard_tools.pw_lead(rest)))  # the verb, a word before it
+                any(
+                    guard_shell.computed_word(rest[k]) for k in guard_browser.pw_lead(rest)
+                )  # the verb, a word before it
                 or any(POS_PARAM_RE.match(a) and a in ctx.live for a in rest)  # O2; '$5' is text (live_target)
                 or (pos[:1] == ["eval"] and any(ONLY_VARS_RE.fullmatch(a) for a in pos[1:]))
             ),
@@ -251,12 +257,12 @@ def odd_form(cmd: Command, ctx):
         ),
         (  # the shell makes it the names of files where the call runs: a saved file named cookie-list, as the verb
             name == "playwright-cli"
-            and not guard_tools.pw_help(rest)
-            and any(guard_paths.GLOB_RE.search(w) for w in guard_tools.pw_lead(rest)),
+            and not guard_browser.pw_help(rest)
+            and any(guard_paths.GLOB_RE.search(rest[k]) for k in guard_browser.pw_lead(rest)),
             "a glob (*, ?, [) in a playwright-cli verb or an option before it",
         ),
         (
-            name == "acli" and any(map(guard_shell.computed_word, guard_tools.acli_head(rest))),
+            name == "acli" and any(map(guard_shell.computed_word, rest[: acli_head(rest)])),
             "acli command words from $VAR or $(...)",
         ),
         (q and guard_shell.computed_word(q[0]), "a qa-mem subcommand from $VAR or $(...)"),
@@ -576,10 +582,260 @@ def explorer_files(name, rest, writes, removes, cwds, start):
     if any(guard_paths.under(p, guard_paths.DATA_DIR) for p in bad):
         return DB_REASON.format(name or "a redirection")
     if any(near(p, marks) or os.path.basename(p) in MARKER_NAMES for p in bad):
-        return guard_tools.MARKER_REASON
+        return MARKER_REASON
     if any(near(p, configs) or os.path.basename(p) == "cli.config.json" for p in bad):
         return CONFIG_REASON
     return guard_paths.run_files_reason() if bad else None
+
+
+# ---------- acli (R1), qa-mem, other network clients (R4) ----------
+ACLI_READ, ACLI_AUTH_OK = {"view", "search", "list", "get", "help", "version", "whoami"}, {"login", "status"}
+ACLI_WRITE = set(  # acli 1.3's verbs that write, so a read word after one (`project restore view`) decides nothing
+    "create edit delete transition assign update clone archive unarchive link unlink move add remove set import upload "
+    "logout bulk restore activate deactivate cancel-delete switch change-owner reset-columns add-favourite "
+    "create-bulk visibility feedback run gov-cloud".split()
+)  # feedback sends files to Atlassian, rovodev run is an agent that edits files, gov-cloud switches the site
+MANUAL_WRITES = set(  # the user's own memory writes; bug-sync's Jira JSON marks filed bugs FIXED: bug-status again
+    "bug-status bug-sync stale answer remember forget signal-ignore signal-unignore codemap-forget plugin-log".split()
+)
+MARKER_REASON = (
+    "the run marker (<home>/.active) is the coordinator's: it sets fault injection and API writes; "
+    "finish with what you have (qa-mem finish)"
+)
+MARKER_WRITES = {"dispatch", "marker"}  # qa-mem commands that (re)write or remove the run marker
+# qa-mem commands that write the explorer's run file (lib runfile, crawl's locators-check, steps, body-check's bodies)
+RUN_FILE_CMDS = {"case", "record", "finish", "run-cases", "locators-check", "body-check"}
+# their options that take a value (cli_run, cli_memory)
+RUN_FILE_VALUED = {"--slug", "--note", "--evidence", "--bug", "--steps", "--build", "--done", "--blocked", "--scope"}
+CRAWLS = {"crawl", "discover"}  # whole browser passes run from Python, out of the guard's sight
+# the coordinator's run commands: they write REPORT.md, memory, a run folder's files or the project's init/ folder;
+# dup-check (the Jira hits REPORT.md shows) and next-action (whether the batch goes on) are its steps between pages
+COORDINATOR_CMDS = {"report", "ingest", "ingest-pending", "prune", "codemap-scan", "dup-check", "next-action"}
+QAMEM_IMAGE_CMDS = ("evidence", "annotate", "console-card")  # qa-mem commands that write one image, their positional
+QAMEM_IMAGE_VALUED = {"--selector", "--ref", "--label", "--box", "--match"}  # their options with a value (cli_run)
+HTTP_CLIENTS = {"curl", "wget", "http", "https", "xh", "httpie"}  # the explorer may fetch from allowedHosts
+# options that send a request elsewhere, or take URLs or options from a file or a variable the guard doesn't read;
+# read at a word's start (`--proxy=x`, `-xhost`), not inside a cluster of short options
+REROUTE_OPTS = (
+    "-x --proxy --preproxy --socks --resolve --connect-to --doh-url --dns-servers --alt-svc -K --config "
+    "--unix-socket --abstract-unix-socket --variable".split()
+)
+WGET_REROUTE = ("-i", "--input-file", "-e", "--execute", "--use-askpass")  # wget's: URL files, commands, a program
+HTTP_VALUE_OPTS = set(
+    "--output --data --data-raw --data-binary --data-urlencode --header --request --user --user-agent --referer "
+    "--cookie --cookie-jar --form --upload-file --write-out --max-time --connect-timeout --range --dump-header --cert "
+    "--cacert --key --output-document --directory-prefix --post-data --post-file --password --tries --timeout --retry "
+    "--retry-delay --retry-max-time --limit-rate --output-dir --json --max-filesize --url-query --wait --level".split()
+)  # not hosts
+HTTP_SHORT_VALUES = {"curl": "AbcCdDeEFhHKmoPQrtTuUwxXyYz", "wget": "aABeiIDloOPQRtTUwX"}  # as their --help lists them
+PROXY_ENV_RE = re.compile(
+    r"(?:^|(?<=[\s;&|(`]))['\"\\]*((?i:(https?|all|ftp)_proxy)|CURL_HOME|(SYSTEM_)?WGETRC|XDG_CONFIG_HOME|HOME)(?![\w-])"
+)  # or an rc file ($HOME/.curlrc, .wgetrc), named as the shell sets it, at a word's start (never `-d '{"tab":"HOME"}'`)
+HOSTISH_RE = re.compile(
+    r"(?i)(localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\]|[\w-]+(\.[\w-]+)*\.[a-z]{2,})(:\d+)?([/?#]\S*)?"
+)
+
+
+def is_acli_read(word):
+    """view, list, ... and their hyphenated forms (list-sprints, get-transitions, list-workitems)."""
+    return word in ACLI_READ or re.fullmatch(r"(list|get|view|search)-[a-z-]+", word) is not None
+
+
+def acli_words(positional):
+    """Positional words with entity nouns that look like verbs dropped: `workitem link list` -> the action is
+    `list`; `link type` lists link types."""
+    out = []
+    for k, a in enumerate(positional):
+        nxt = positional[k + 1] if k + 1 < len(positional) else ""
+        if a == "link" and (is_acli_read(nxt) or nxt in ACLI_WRITE or nxt == "type"):
+            continue
+        out.append("list" if a == "type" and not nxt and positional[k - 1 : k] == ["link"] else a)
+    return out
+
+
+def acli_head(rest):
+    """How many acli words, up to and including the action (view, create, ...), decide read vs write."""
+    head = []
+    for a in rest:
+        if a.startswith("-"):
+            break
+        head.append(a)
+        if (is_acli_read(a) or a in ACLI_WRITE) and acli_words(head)[-1:] == [a]:
+            break
+    return len(head)
+
+
+def check_acli(rest):
+    """R1: acli reads Jira only (its command words first, so a flag can't hide them)."""
+    positional = list(takewhile(lambda a: not a.startswith("-"), rest))
+    # help only when it isn't the value of a preceding flag (`--summary -h` would create the issue)
+    if rest and rest[-1] in ("--help", "-h") and (len(rest) < 2 or not rest[-2].startswith("-")) and "--" not in rest:
+        return None
+    words = [a for k, a in enumerate(acli_words(positional)) if k == 0 or a not in ("help", "version")]
+    action = next((a for a in words if is_acli_read(a) or a in ACLI_WRITE), None)
+    if not positional and all(a in ("--version", "-v", "--help", "-h") for a in rest):  # `acli --version`
+        return None
+    if not positional:  # `acli --profile p jira workitem create …`: a flag before the verb hides it
+        return "acli: put the command words first (acli jira workitem view KEY …); a flag before them can't be checked"
+    if action and is_acli_read(action):  # reads; the first action word decides
+        return None
+    if action is None and "auth" in positional:  # never after a write action (`workitem create auth login`)
+        nxt = positional[positional.index("auth") + 1 : positional.index("auth") + 2]
+        if nxt and nxt[0] in ACLI_AUTH_OK:
+            return None
+    return "acli write command blocked: qa-sdet only reads Jira and drafts content; the user files it"
+
+
+def acli_approvable(rest):
+    """Strictly read-only acli calls that never change the sign-in or open a browser (`--web`, `-w` in a cluster)."""
+    if any(a == "--web" or a.startswith("--web=") or re.match(r"-[^-=]*w", a) for a in rest):
+        return False
+    pos = list(takewhile(lambda a: not a.startswith("-"), rest))
+    if not pos and rest and all(a in ("--version", "-v", "--help", "-h") for a in rest):
+        return True
+    return (
+        pos[:3] == ["jira", "auth", "status"]
+        or pos[:3] in (["jira", "workitem", "view"], ["jira", "workitem", "search"])
+        or pos[:4] == ["jira", "workitem", "comment", "list"]
+    )
+
+
+def qamem_asks(q):
+    """Whether a qa-mem call is never approved at once and the user is asked about it (Ctx.hold): it changes Claude
+    Code's settings (`setup-permissions --apply`) or removes what memory holds (`forget findings`, `forget page …
+    --force`, `codemap-forget`)."""
+    words = [a for a in q[1:] if not a.startswith("-")]
+    return (
+        (q[:1] == ["setup-permissions"] and "--apply" in q)
+        or q[:1] == ["codemap-forget"]
+        or (q[:1] == ["forget"] and (words[:1] == ["findings"] or (words[:1] == ["page"] and "--force" in q)))
+    )
+
+
+def check_qamem(args, ctx, cwds, start):
+    """The explorer's qa-mem (R4): no manual memory write, no marker write, no crawl, no coordinator command; the image
+    of evidence, annotate and console-card is one of its run files (in a run folder of a folder the command may run
+    in, or of `start`, where the call started); the run-file commands only for the marker's run folder and slug."""
+    cmd = args[0] if args else ""
+    if not ctx.explorer:
+        return None
+    if cmd in MANUAL_WRITES:
+        return (
+            f"qa-mem {cmd} is the user's call (a manual memory write); record what you saw in `notes` (qa-mem record)"
+        )
+    if cmd in MARKER_WRITES:
+        return MARKER_REASON
+    if cmd == "setup-permissions" and "--apply" in args and any(a.split("=", 1)[0] == "--settings" for a in args):
+        return "qa-mem setup-permissions --settings writes the file it names; setting up permissions is the user's"
+    if cmd in CRAWLS:
+        return f"qa-mem {cmd} drives a whole browser pass the guard can't see; it is the coordinator's. Test your page with playwright-cli"
+    if cmd in COORDINATOR_CMDS:
+        return (
+            f"qa-mem {cmd} is the coordinator's (it writes the report, memory or a folder beyond your run file); "
+            "your results go through qa-mem case, record and finish"
+        )
+    if cmd in QAMEM_IMAGE_CMDS:  # its positionals as usage.opts reads them: an option's value is none of them
+        pos, skip = [], False
+        for a in args[1:]:
+            if skip:
+                skip = False
+            elif a.split("=", 1)[0] in QAMEM_IMAGE_VALUED:
+                skip = "=" not in a
+            elif not a.startswith("--"):
+                pos.append(a)
+        png = pos[0] if len(pos) == 1 else ""
+        homes = {*cwds, start} - {None}
+        if not png or "$" in png or not any(guard_paths.run_file(guard_paths.real(png, c), homes) for c in cwds):
+            return guard_paths.run_files_reason()
+    if cmd in RUN_FILE_CMDS:
+        return check_run_file_cmd(args, ctx, cwds)
+    return None
+
+
+def check_run_file_cmd(args, ctx, cwds):
+    """qa-mem case, record, finish and kin of the explorer write .data/run-<slug>.json (body-check its bodies file), so
+    only for the run folder and slug the run marker names (dispatch wrote them): page text must not steer a write
+    into another page's file or another project's."""
+    m = ctx.marker or {}
+    run_dir, slug = str(m.get("run_dir") or ""), str(m.get("slug") or "")
+    pos, slugs, skip = [], [], None
+    for a in args[1:]:  # as usage.opts reads them: an option's value is no positional
+        name, eq, value = a.partition("=")
+        if skip:
+            slugs += [a] if skip == "--slug" else []
+            skip = None
+        elif name in RUN_FILE_VALUED:
+            slugs += [value] if eq and name == "--slug" else []
+            skip = None if eq else name
+        elif not a.startswith("--"):
+            pos.append(a)
+    if (
+        run_dir
+        and slug
+        and pos
+        and "$" not in pos[0]
+        and slugs == [slug]
+        and all(guard_paths.real(pos[0], c) == os.path.realpath(run_dir) for c in cwds)
+    ):
+        return None
+    if slugs != [slug]:  # an explorer of another page, resumed after this one was dispatched: never steered into it
+        return (
+            f"qa-mem {args[0]} writes your own run file only: give it the `out` folder of your brief and --slug with "
+            "the `slug:` line of your brief as written, never another page's"
+        )
+    return (
+        f"qa-mem {args[0]} writes your own run file only: give it the `out` folder and slug of your brief, "
+        f"'{run_dir or '<out>'}' --slug {slug or '<slug>'}"
+    )
+
+
+def _valued(a, short_val):
+    """Does the word after a take a value: a long option that has one, or a short cluster that ends in one (-so)?"""
+    if a.startswith("--"):
+        return a in HTTP_VALUE_OPTS
+    return bool(re.fullmatch(r"-[A-Za-z]+", a)) and a[-1] in short_val and not set(a[1:-1]) & set(short_val)
+
+
+def explorer_net(name, rest, raw):
+    """R4: deny reason for a network program the explorer runs, or None. An HTTP client may fetch from the allowed hosts
+    (an API check), with no proxy, resolve override, option file or proxy variable; nothing else reaches out."""
+    if name not in HTTP_CLIENTS:
+        return (
+            f"{name} reaches other machines outside the browser; the explorer fetches only from the QA app "
+            "(the browser, or curl/wget to an allowed host)"
+        )
+    opts = (*REROUTE_OPTS, *(WGET_REROUTE if name == "wget" else ()))
+    if PROXY_ENV_RE.search(raw) or any(
+        a == o or a.startswith(o + "=") or (len(o) == 2 and a.startswith(o)) or (len(o) > 2 and a.startswith(o))
+        for a in takewhile(lambda x: x != "--", rest)
+        for o in opts
+    ):
+        return (
+            f"{name} with a proxy, a resolve override, an option file or a program it runs can send the request "
+            "elsewhere; call the URL directly"
+        )
+    short_val, urls, end = HTTP_SHORT_VALUES.get(name, ""), [], False
+    for k, a in enumerate(rest):  # bare hosts and IPs too (`curl -s qa.example/api`, `169.254.169.254`)
+        if not end and a == "--":
+            end = True
+        elif not end and a.startswith("--url="):
+            urls.append(a[6:])
+        elif (
+            (end or not a.startswith("-"))
+            and not (not end and k and _valued(rest[k - 1], short_val))
+            and (name in ("curl", "wget") or URL_RE.match(a) or HOSTISH_RE.fullmatch(a))
+        ):
+            urls.append(a)  # every bare word curl and wget get is a URL (curl reads `intranet` as a host)
+    if not urls:
+        return f"{name} without a URL the guard can check; pass the full URL (https://<allowed host>/…)"
+    hosts = guard_paths.allowed_hosts()
+    for u in urls:
+        full = u if URL_RE.match(u) else "http://" + u  # NOSONAR - a scheme only to parse a bare host
+        if re.search(r"[$`\x04]", re.split(r"[/?#]", full.split("://", 1)[-1])[0]):
+            return f"{name} to a host the shell fills in ($VAR, $(...)): {u}; write the allowed host out"
+        if not guard_paths.host_ok(full, hosts):
+            return f"{name} to non-allowlisted host: {u} (allowed: {sorted(hosts)}); the explorer fetches only from the QA app"
+    return None
 
 
 def _check(cmd, cwd, ctx, depth, carried=(), dirs=None):
@@ -893,39 +1149,9 @@ def _filter_ok(name, rest, cwd, bases, explorer=False):
     )
 
 
-def _acli_approvable(rest):
-    """Strictly read-only acli calls that never mutate auth state or open a browser (`--web` / `-w`, also in a cluster
-    of short options: acli reads `-wf summary` as `--web --fields summary`, `-w=true` as `--web`)."""
-    if any(a == "--web" or a.startswith("--web=") or re.match(r"-[^-=]*w", a) for a in rest):
-        return False
-    pos = list(takewhile(lambda a: not a.startswith("-"), rest))
-    if not pos and rest and all(a in ("--version", "-v", "--help", "-h") for a in rest):
-        return True
-    return (
-        pos[:3] == ["jira", "auth", "status"]
-        or pos[:3] in (["jira", "workitem", "view"], ["jira", "workitem", "search"])
-        or pos[:4] == ["jira", "workitem", "comment", "list"]
-    )
-
-
-RISKY_CLICK = {"delete", "remove"}  # a control's name holds one of them, as a word
-# the words of a name or an id: zone-remove-button, btn_delete, deleteButton, DELETE_ROW ("Removed" is another word)
-_WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
-_REF_RE = re.compile(r"(?:f\d+)?e\d+")  # a snapshot's ref (e15), behind its frame's (f2e15)
-REF_LOOKUPS = 2  # refs one call's targets may name and have looked up; a pressing call that names more is held
-# refs the click steps of one `qa-mem run-cases` call may name in all and have looked up; a script that names more is
-# held unread (found in an audit: 250 steps of refs took 19 s with big snapshots, past the hook's 10 s)
-RUN_CASE_REFS = 8
-# a ref spelled as a locator, in each language playwright-cli reads one in: getByRef('e15'), get_by_ref(r'e15'),
-# GetByRef(@"e15"), getByRef ("e15"), aria-ref=e15 (alone or in locator('…')); matched with its JS escapes decoded
-_REF_SPELLED_RE = re.compile(
-    r"get_?by_?ref\s*\(\s*[r@]?(['\"`])((?:f\d+)?e\d+)\1\s*\)|aria-ref\s*=\s*['\"`]?((?:f\d+)?e\d+)", re.I
-)
-# a ref method or engine: each needs its ref read (_REF_SPELLED_RE), or the call is held (not `#aria-reference`)
-_REF_METHOD_RE = re.compile(r"(?<![\w$])get_?by_?ref\s*\(|(?<![\w-])aria-ref\s*=", re.I)
 RISKY_WORD = guard_paths.RISKY_WORD  # Ctx.block's word for it: PostToolUse tells the explorer, the trace counts it
 POINTER_WORD = guard_paths.POINTER_WORD  # likewise, for a click on whatever is under the pointer
-MEMORY_WORD = "qa-mem removal or setup"  # likewise, for guard_tools.qamem_asks
+MEMORY_WORD = "qa-mem removal or setup"  # likewise, for qamem_asks
 HELD = {  # why the user is asked (Ctx.hold)
     BRACE_WORD: "a {a,b} brace list makes other words than the ones the guard checked, in a call that names a guarded "
     "tool, folder, file or host: confirm the words it makes",
@@ -933,170 +1159,6 @@ HELD = {  # why the user is asked (Ctx.hold)
     POINTER_WORD: "a press of the mouse button clicks whatever is under the pointer, which the guard can't name",
     MEMORY_WORD: "this qa-mem command removes what memory holds or changes Claude Code's settings",
 }
-LOCATORS_CLICK = (
-    "a locators run saves nothing and deletes nothing: no click or drag on a control named Delete or Remove"
-)
-SNAPSHOTS, SNAPSHOT_CAP = 5, 2 << 20  # the newest page-*.yml files read for a ref's name, and how much of each
-
-
-def ref_label(ref, cwd):
-    """The line the newest snapshot playwright-cli saved (.playwright-cli/page-*.yml, under the call's folder or the
-    project's) has for `ref`, without the ref, or "": the element's role and name, and its text when it has no name
-    (`- generic [ref=e15]: Delete`). After another page loads the refs start again, so the newest file that holds the
-    ref stands. Never through a link, never more than SNAPSHOT_CAP of a file; any trouble is no line."""
-    files = []
-    for base in dict.fromkeys(b for b in (cwd, os.environ.get("CLAUDE_PROJECT_DIR")) if b):
-        try:
-            with os.scandir(os.path.join(base, ".playwright-cli")) as found:
-                files += [
-                    (e.stat(follow_symlinks=False).st_mtime, e.path)
-                    for e in found
-                    if e.name.startswith("page-") and e.name.endswith(".yml") and e.is_file(follow_symlinks=False)
-                ]
-        except OSError:
-            continue
-    mark = f"[ref={ref}]"
-    for _, path in sorted(files, reverse=True)[:SNAPSHOTS]:
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as f:
-                text = f.read(SNAPSHOT_CAP).decode("utf-8", "replace")
-        except OSError:
-            continue
-        line = next((x for x in text.splitlines() if mark in x), "")
-        if line:
-            return line.replace(mark, " ")
-    return ""
-
-
-def risky_click(rest, cwd):
-    """Whether a playwright-cli click, dblclick, drag (its source or target) or pressing eval (_risky_eval) is on a
-    control named Delete or Remove: its locator says so, or a saved snapshot gives its ref that name (ref_label). Such a call is never approved, so Claude Code's own permission
-    check decides it (found live: an approved click opened a Delete dialog on another user's record). A ref no saved
-    snapshot holds is not held back: `find` prints refs and saves none. A call that only prints help presses nothing."""
-    args = guard_tools.pw_args(rest)
-    if guard_tools.pw_help(rest):
-        return False
-    if args[:1] == ["eval"]:
-        return _risky_eval(rest, args, cwd)
-    if len(args) < 2 or args[0] not in PRESS_VERBS:
-        return False
-    named = _target_names(args[1 : 1 + PRESS_VERBS[args[0]]], cwd)
-    return named is None or _names_risky(named)
-
-
-def _risky_eval(rest, args, cwd):
-    """risky_click for an eval, the same click by another door (found in an audit: `eval
-    "document.querySelector('#deleteButton').click()"` was approved): its code (the word after `eval`) calls a press
-    (guard_tools.EVAL_PRESS_RE), and the call's words, less the code's own removing method calls
-    (guard_tools.js_strip_removals), or a target ref a saved snapshot names (`eval "el => el.click()" e15`), say Delete
-    or Remove. JS escapes are read as JS reads them, and the press also with the code's comments taken out
-    (guard_tools.js_strip_comments); a name built at run time ('Del' + 'ete') is not seen."""
-    if len(args) < 2:
-        return False
-    code = guard_shell.unmark(args[1])
-    if not any(
-        guard_tools.EVAL_PRESS_RE.search(guard_tools.js_unescape(c))
-        for c in (code, guard_tools.js_strip_comments(code))
-    ):
-        return False
-    named = _target_names(args[2:], cwd)
-    others = list(rest)
-    others.remove(args[1])
-    return named is None or _names_risky(
-        " ".join(
-            [guard_tools.js_unescape(guard_tools.js_strip_removals(code)), guard_shell.unmark(" ".join(others)), named]
-        )
-    )
-
-
-def _target_names(words, cwd):
-    """The text that names what these target words point at: the words, as written and with their escapes decoded
-    (found in an audit: `name: '\\u0044elete'` was approved; playwright-cli decodes it), and the line a saved snapshot
-    has for each ref among them (ref_label), bare or spelled as a locator (_REF_SPELLED_RE). None when they name more
-    than REF_LOOKUPS refs: each lookup reads the snapshots again (found in review: an eval with 4500 refs ran past the
-    hook's time); and when a ref method names a ref it can't read (found in an audit: `get_by_ref('\\U00000065…')`)."""
-    words = [guard_shell.unmark(w) for w in words]
-    refs = target_refs(words)
-    if refs is None or len(refs) > REF_LOOKUPS:
-        return None
-    decoded = [guard_tools.js_unescape(w) for w in words]
-    css = [guard_tools.css_unescape(w) for w in words]  # a selector as written: `#\64 elete`
-    readings = dict.fromkeys(d for d in (*decoded, *css) if d not in words)
-    return " ".join([*words, *readings, *(ref_label(r, cwd) for r in refs)])
-
-
-def target_refs(words):
-    """The refs these target words name, bare or spelled as a locator (_REF_SPELLED_RE, read with its JS escapes
-    decoded), or None when a ref method names a ref it can't read."""
-    refs = [w for w in words if _REF_RE.fullmatch(w)]
-    for w in map(guard_tools.js_unescape, words):
-        spelled = [m.group(2) or m.group(3) for m in _REF_SPELLED_RE.finditer(w)]
-        if len(spelled) < len(_REF_METHOD_RE.findall(w)):
-            return None
-        refs += spelled
-    return refs
-
-
-def _names_risky(named):
-    """Whether a name, an id or a text holds Delete or Remove as a word (_WORD_RE)."""
-    return any(w.lower() in RISKY_CLICK for w in _WORD_RE.findall(named))
-
-
-def held_word(rest, cwd):
-    """Ctx.hold's word for a playwright-cli call the user is asked about, or None: a click on Delete or Remove (risky_click), and a `mousedown`. That one clicks whatever is under
-    the pointer, which the guard can't name (found live: a click by screen coordinates the first rule never saw).
-    Moving the pointer, `mouseup` and the wheel press nothing."""
-    if guard_tools.pw_args(rest)[:1] == ["mousedown"]:
-        return POINTER_WORD
-    return RISKY_WORD if risky_click(rest, cwd) else None
-
-
-def held_in(rest, cwds, start, ctx):
-    """held_word over the folders playwright-cli may have saved its snapshots in: where the call runs, where it started
-    and the run folder (an earlier call that ran `cd <run> && playwright-cli …` saved them there)."""
-    run_dir = (ctx.marker or {}).get("run_dir")
-    folders = {*cwds, start, *([run_dir] if isinstance(run_dir, str) and run_dir else [])}
-    return next(filter(None, (held_word(rest, c) for c in sorted(folders))), None)
-
-
-def run_case_steps(q, ctx, cwds, start):
-    """qa-mem run-cases runs a step script from Python, out of the guard's sight: each step is checked here as the
-    playwright-cli call it becomes (check_pw: allowedHosts, the denied verbs, the eval rules, its files), and a step a
-    direct call would hold for the user (held_word: a Delete or Remove click) holds the whole call. A script the
-    guard can't read as lib reads it is denied."""
-    values = guard_shell.opt_values(q, "--steps")
-    # any `$`, not only one dynamic() can't resolve: the shell expands `$_` or `$HOME` in "…" with values the call
-    # itself may set (`echo Delete >/dev/null && …`), and the words lose their quotes before the guard reads them
-    if len(values) != 1 or "$" in values[0] or guard_shell.dynamic(values[0]):
-        return guard_tools.STEPS_REASON
-    try:
-        script = json.loads(guard_shell.unmark(values[0]))
-    except (ValueError, RecursionError):
-        return guard_tools.STEPS_REASON
-    if not isinstance(script, dict) or not all(isinstance(v, list) for v in script.values()):
-        return guard_tools.STEPS_REASON
-    ctx.runs_pw, named = True, 0  # named: the refs the click steps so far name (RUN_CASE_REFS)
-    for cid, steps in script.items():
-        for k, step in enumerate(steps, 1):
-            words, why = guard_tools.step_words(step)
-            rest, files = ["-s=qa", *(words or [])], []
-            why = why or guard_tools.check_pw(rest, ctx, cwds, files)
-            if why or files:
-                return f"qa-mem run-cases {cid} step {k}: {why or 'a step writes no file'}"
-            args = guard_tools.pw_args(rest)
-            if args[:1] in (["click"], ["dblclick"]):
-                refs = target_refs([guard_shell.unmark(w) for w in args[1:2]])
-                named += RUN_CASE_REFS + 1 if refs is None else len(refs)  # an unreadable ref is held
-            if named > RUN_CASE_REFS:
-                ctx.hold(RISKY_WORD)  # each lookup reads the snapshots again: past the cap, held unread
-            elif held := held_in(rest, cwds, start, ctx):
-                ctx.hold(held)
-    return None
-
-
-# `~-` is the shell's OLDPWD (the folder a cd left: where the call started) and `~1`, `~-1`, `~+1` its directory stack:
-# words the guard reads as a name under the folder the command runs in
 _OLD_TILDE_RE = re.compile(r"~(?:-|[+-]?\d+)(?=/|$)")
 
 
@@ -1123,7 +1185,7 @@ def _approvable_in(cmd: Command, cwd, bases, explorer):
     q = guard_shell.qamem_args(cmd.name, cmd.rest, {cwd}, allow_var=False)
     return (
         cmd.name == "playwright-cli"
-        or (cmd.name == "acli" and _acli_approvable(cmd.rest))
+        or (cmd.name == "acli" and acli_approvable(cmd.rest))
         or (cmd.name in ("head", "tail", "grep") and _filter_ok(cmd.name, cmd.rest, cwd, bases, explorer))
         or (
             cmd.name == "sleep"
@@ -1133,7 +1195,7 @@ def _approvable_in(cmd: Command, cwd, bases, explorer):
         )
         or (
             q is not None
-            and not guard_tools.qamem_asks(q)
+            and not qamem_asks(q)
             # the plugin's qa-mem: bare (its bin/ on PATH) or by a path to it, never another file of that name
             and (
                 cmd.name != "qa-mem"
@@ -1248,6 +1310,7 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
         if name in guard_shell.SHELLS or (INTERP_RE.fullmatch(name) and q is None)
         else (None, None)
     )
+    plain = [guard_shell.unmark(a) for a in rest]  # the words playwright-cli gets
     cmd = Command(
         words=words,
         i=i,
@@ -1321,28 +1384,33 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
             if name == "trap" and rest and rest[0][:1] != "-" and isinstance(cwds, Dirs)  # its text runs at the signal
             else shell_text(cmd, ctx, here_cwd, depth, docs)
             if name in guard_shell.SHELLS and run[0] == "stdin"
-            else guard_tools.check_pw(rest, ctx, local, outs)
+            else guard_browser.check_pw(plain, ctx.explorer, ctx.marker, local, outs)
             if name == "playwright-cli"
-            else guard_tools.check_acli(rest)
+            else check_acli(rest)
             if name == "acli"
-            else guard_tools.check_qamem(q, ctx, local, start)
+            else check_qamem(q, ctx, local, start)
             if q is not None
             else None
         )
-        or (guard_tools.explorer_net(name, rest, ctx.raw) if ctx.explorer and name in NET_CLIS else None)
+        or (explorer_net(name, rest, ctx.raw) if ctx.explorer and name in NET_CLIS else None)
         or (
             SOCKET_REASON  # found in audit: bash opens a connection for `< /dev/tcp/<host>/<port>`, any program reads it
             if ctx.explorer and any(guard_shell.unmark(p).startswith(("/dev/tcp/", "/dev/udp/")) for p in outs + ins)
             else None
         )
     )
+    ctx.runs_pw = ctx.runs_pw or name == "playwright-cli" or q is not None
     if not r and q is not None and q[:1] == ["run-cases"]:
-        r = run_case_steps(q, ctx, local, start)
-    if name == "playwright-cli" and (held := held_in(rest, local, start, ctx)):
+        r, held = guard_browser.run_case_steps(
+            [guard_shell.unmark(a) for a in q], ctx.explorer, ctx.marker, local, start
+        )
+        if held:
+            ctx.hold(held)
+    if name == "playwright-cli" and (held := guard_browser.held_in(plain, local, start, ctx.marker)):
         ctx.hold(held)
         if held == RISKY_WORD and ctx.explorer and (ctx.marker or {}).get("mode") == "locators":
-            r = r or LOCATORS_CLICK
-    if q is not None and guard_tools.qamem_asks(q):
+            r = r or guard_browser.LOCATORS_CLICK
+    if q is not None and qamem_asks(q):
         ctx.hold(MEMORY_WORD)
     if not approvable(cmd, start, ctx.explorer):
         ctx.block(name if i == 0 and name else "a prefix or wrapper")
@@ -1350,12 +1418,12 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
         return r
     writes, removes = changed(name, rest, redirects, local)
     if name == "playwright-cli":
-        writes += pw_written(rest)
+        writes += guard_browser.pw_written(plain)
     # R4 holds the explorer to the changers it names: a find that deletes and sqlite3 count for the data folder only
     mine = ([w for w in redirects if w not in STREAMS], []) if name in ("find", "sqlite3") else (writes, removes)
     return (
         profile_rule(
-            name, rest, outs, ins, local, guard_tools.pw_profile_values(rest) if name == "playwright-cli" else ()
+            name, rest, outs, ins, local, guard_browser.pw_profile_values(plain) if name == "playwright-cli" else ()
         )
         or data_rule(name, writes, removes, local)
         or (explorer_files(name, rest, mine[0], mine[1], local, start) if ctx.explorer else None)
@@ -1382,11 +1450,3 @@ def shell_text(cmd: Command, ctx, cwd, depth, docs):
         if r := _check(guard_shell.unmark(text), cwd, ctx, depth + 1, docs):
             return r
     return None
-
-
-def pw_written(rest):
-    """The files a playwright-cli command writes (not the ones upload, drop or state-load read)."""
-    args = guard_tools.pw_args(rest)
-    return guard_shell.opt_values(rest, "--filename") + (
-        args[1:] if (args or [""])[0] in ("video-start", "pdf") else []
-    )

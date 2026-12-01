@@ -495,7 +495,7 @@ class Docs(unittest.TestCase):
         """The guard denies the explorer qa-mem report, ingest, ingest-pending, prune, codemap-scan, dup-check and
         next-action (the coordinator's): what it reads must not send it to them. run-json.md only says what the report renders from."""
         with tempfile.TemporaryDirectory() as d:
-            gt = load_guard(os.path.realpath(d))[0].guard_bash.guard_tools
+            gt = load_guard(os.path.realpath(d))[0].guard_bash
         files = [
             "agents/qa-explorer.md",
             *(
@@ -812,8 +812,8 @@ class Docs(unittest.TestCase):
         self.assertIn("api_writes", text("agents/qa-explorer.md"))  # the brief line it reads
 
     def test_server_boundary_recipes_pass_the_guard_and_replace_curl(self):
-        """Every command of the tips file's "Server-boundary probes" is approved for the explorer in a run with api_writes
-        (and its writes are refused without it); the explorer no longer sends curl for a server rule."""
+        """Every command of the tips file's "Server-boundary probes" is approved for the explorer (qa-mem api-probe itself
+        refuses its writes in a run without api_writes); the explorer no longer sends curl for a server rule."""
         explorer = text("agents/qa-explorer.md")
         self.assertNotIn("curl to an allowed host", explorer)
         for token in ("Server-boundary probes", "qa-mem api-probe", "api_writes: yes", "Left in the app"):
@@ -844,14 +844,10 @@ class Docs(unittest.TestCase):
                 ]
                 writes = [c for c in cmds if re.match(r"qa-mem api-probe (POST|PUT|PATCH|DELETE) ", c)]
                 self.assertEqual(len(writes), 2)
-                for api_writes in (True, False):
+                for api_writes in (True, False):  # qa-mem api-probe refuses a write without it (lib probe.py)
                     marker(api_writes=api_writes)
                     for cmd in cmds:
-                        got = ev(cmd)
-                        if cmd in writes and not api_writes:
-                            self.assertIn("--api-writes", got[0] or "", cmd)
-                        else:
-                            self.assertEqual(got, (None, True), cmd)
+                        self.assertEqual(ev(cmd), (None, True), cmd)
 
     def test_every_eval_recipe_of_the_tips_passes_the_guard_unheld(self):
         """Found in review: the read-only map of the page (its exclusion /delete|remove|…|submit/i) was held as a Delete
@@ -1336,7 +1332,7 @@ class Docs(unittest.TestCase):
         self.assertIn("pluginLog", text("docs/GUIDE.md"))
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
-            self.assertIn("plugin-log", g.guard_bash.guard_tools.MANUAL_WRITES)
+            self.assertIn("plugin-log", g.guard_bash.MANUAL_WRITES)
             proj = Path(os.path.realpath(d)) / "proj"
             proj.mkdir()
             with mock.patch.dict(os.environ, env):
