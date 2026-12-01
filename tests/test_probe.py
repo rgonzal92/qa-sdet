@@ -257,7 +257,7 @@ NO_FRAME = done(1, err="Error: locator.evaluate: does not match any elements")
 
 class PageProbe(Base):
     """`qa-mem probe <kind>`: the tips file's read-only page checks, run by the tool in the top document and in each
-    shown iframe (crawl.FRAME), so the explorer retypes no script and misses no frame."""
+    shown iframe (session.FRAME), so the explorer retypes no script and misses no frame."""
 
     CFG = SESSION_CFG
 
@@ -271,7 +271,7 @@ class PageProbe(Base):
         return code, (json.loads(out) if out.strip() else None), err, [c[0][0] for c in mrun.call_args_list]
 
     def test_broken_reads_the_top_document_and_each_shown_frame(self):
-        from qa_sdet import crawl
+        from qa_sdet import session
 
         code, out, err, calls = self.probe(
             "broken",
@@ -295,10 +295,10 @@ class PageProbe(Base):
                 ],
             },
         )
-        self.assertEqual(calls[1][-1], crawl.FRAME.format(0))
+        self.assertEqual(calls[1][-1], session.FRAME.format(0))
         self.assertTrue(calls[1][-2].startswith("el => "))
-        self.assertEqual(calls[3][-1], crawl.FRAME.format(1))
-        self.assertIn("checkVisibility", calls[0][-1])  # the shown frames only, as crawl.FRAME matches them
+        self.assertEqual(calls[3][-1], session.FRAME.format(1))
+        self.assertIn("checkVisibility", calls[0][-1])  # the shown frames only, as session.FRAME matches them
         for part in ("elementFromPoint", "zero count", "raw timestamp", "over 100%", "no accessible name"):
             self.assertIn(part, calls[0][-1])
 
@@ -309,7 +309,7 @@ class PageProbe(Base):
         _, out, _, _ = self.probe("broken", seq=[raw({"v": [], "frames": 1}), done(1, err="Error: Target crashed")])
         self.assertIn("frame 0 failed", out["notes"][0])
         _, out, _, calls = self.probe("broken", seq=[raw({"v": [], "frames": 9}), *[raw({"v": []})] * 9])
-        self.assertEqual(len(calls), 1 + crawl_max_frames())
+        self.assertEqual(len(calls), 1 + max_frames())
 
     def test_no_open_browser_is_exit_1_without_a_stack_trace(self):
         for seq in ([done(1, err="Error: the browser 'qa' is not open")], [done(0, out="garbage")]):
@@ -379,10 +379,10 @@ class PageProbe(Base):
             self.assertEqual((code, out, calls), (2, None, []), args)
 
 
-def crawl_max_frames():
-    from qa_sdet import crawl
+def max_frames():
+    from qa_sdet import session
 
-    return crawl.MAX_FRAMES
+    return session.MAX_FRAMES
 
 
 if __name__ == "__main__":

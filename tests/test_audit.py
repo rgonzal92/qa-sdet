@@ -76,7 +76,7 @@ class ExploreStopCheck(Base):
 
         from support import PLAN, cli
 
-        from qa_sdet import crawl
+        from qa_sdet import session
 
         self.config(qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"])
         d = self.rundir("2026-11-30-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
@@ -84,7 +84,7 @@ class ExploreStopCheck(Base):
             "route: /form\ntarget: https://qa.example.com/form\nrun_id: t-1\nmode: ticket\n"
         )
         q = lambda *a: cli(a[0], str(d), "--slug", "form", *a[1:])
-        with mock.patch.object(crawl, "pw", return_value=(True, "")):
+        with mock.patch.object(session, "pw", return_value=(True, "")):
             q("case", "TC-1", "PASS", "--note", "Saved")
             self.assertIn("TC-2", " ".join(audit.verify_run(d, "form")))
             q("case", "TC-2", "QUESTION", "--note", "see Q1")

@@ -313,7 +313,7 @@ def pw_env(settle=None):
     playwright-cli call starts Node; a call of the explorer's own, which this env doesn't reach, compiles as before).
     `settle` (ms): how long each action waits for what it set off, read when the session opens. None keeps
     playwright-cli's 500, which the explorer's session needs (at 200 a click on a filter that waits 300 ms read the old
-    list); 0 for a session nobody clicks in (session-check, the crawl)."""
+    list); 0 for a session nobody clicks in (session-check)."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PLAYWRIGHT_MCP_", "PWTEST_"))}
     env.update(PW_TUNING, NODE_COMPILE_CACHE=str(core.DATA_DIR / "node-cache"))
     if settle is not None:
@@ -681,7 +681,7 @@ def warm_start(cfg, url, env):
     """Open url in a fresh tab of the `qa` browser an earlier page-start left open, and close its other tabs: the new
     page has its own requests, console, session storage and window size, while the browser, its sign-in and its
     cache stay warm. Only for a browser opened the explorer's way (open_stamp: this config's browser, headless, the
-    default settle; the crawl's waits for nothing after a click). A recording or video still running is stopped and
+    default settle; session-check's waits for nothing after a click). A recording or video still running is stopped and
     reported as not reusable, routes and offline mode (browser-wide) are undone first. True when the page is open in
     the only tab; False on anything unexpected: the caller starts cold."""
     try:
@@ -715,7 +715,7 @@ def warm_start(cfg, url, env):
 
 def start_at(cfg, hosts, url, settle=None):
     """page-start's result for an allowed url: {status: ok, build, url} or {status: blocked, block_scope, reason}, plus
-    the browser it opens (a run file records it). `settle`: as pw_env's (0 for the crawl, which clicks nothing); with
+    the browser it opens (a run file records it). `settle`: as pw_env's (0 for a session that clicks nothing); with
     the explorer's (None) a browser an earlier page-start left open is reused (warm_start), else it is closed and the
     browser opens again."""
     out = lambda d: d | {"browser": cfg.get("browser")}
@@ -747,3 +747,68 @@ def start_at(cfg, hosts, url, settle=None):
         return out({"status": "blocked", "block_scope": "page", "reason": f"the page returned HTTP {status}"})
     build = _start_build(cfg, hosts, env, pairs, parsed) if pairs else build
     return out({"status": "ok", "build": build or core.UNKNOWN, "url": url})
+
+
+# ---------- the playwright-cli runner of qa-mem's own browser calls (probe, run-cases, finish, body-check) ----------
+EVAL_SECONDS = 30
+MAX_FRAMES = 5  # shown iframes read per page, by index
+# eval inside a frame, cross-origin too. Only a frame that is shown: an app shell keeps every module's iframe mounted
+# and hides all but one, and a hidden module's elements are not this page's
+FRAME = "iframe:visible >> nth={} >> internal:control=enter-frame >> :root"
+FRAME_EL = "iframe:visible >> nth={}"  # the iframe element FRAME enters, in the page that holds it
+FRAME_ID_JS = "el => JSON.stringify([el.id, el.getAttribute('name') || ''])"
+
+
+def pw(args, timeout):
+    """(ok, output) of one `playwright-cli -s=qa` command: its stdout, or the error text."""
+    try:
+        r = pw_run(["-s=qa", *args], pw_env(), timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+    if r.returncode or (r.stdout or "").lstrip().startswith("### Error"):
+        return False, (r.stderr or r.stdout or f"exited {r.returncode}").strip()
+    return True, r.stdout or ""
+
+
+def raw_json(out):
+    """The dict a `--raw` command printed (as a JSON string, quoted or not), or None."""
+    v = unwrap_raw(out)
+    v = unwrap_raw(v) if isinstance(v, str) else v  # --raw prints the JSON string, quoted or not
+    return v if isinstance(v, dict) else None
+
+
+def frame_ident(f):
+    """[id, name] of the nth shown iframe, read on the iframe element in the page that holds it ([] when it can't be
+    read). From inside, a frame of another origin sees neither: its `frameElement` is null (found live: every framed
+    locator a crawl saved kept the frame's place)."""
+    ok, out = pw(["--raw", "eval", FRAME_ID_JS, FRAME_EL.format(f)], EVAL_SECONDS)
+    v = unwrap_raw(out) if ok else ""  # --raw prints the JSON string, quoted or not
+    try:
+        v = json.loads(v) if isinstance(v, str) else v
+    except ValueError:
+        v = None
+    return [x for x in v[:2] if isinstance(x, str)] if isinstance(v, list) else []
+
+
+# The harvester of references/playwright-cli-tips.md ("Map the page's states and links"), verbatim: tests/test_docs.py
+# pins the two together. A link is its path, plus its hash when the hash is a route (#/zones, #!/zones): an app routed
+# by the hash is many pages at one path. A plain anchor (#top) is the page itself. A state is an element with an ARIA
+# state, or a shown button named like an opener and not like one that acts at once: a write, an import, a command to
+# a device (found live: an app whose dialogs open from plain buttons gave 0 to 2 states a page). Such a button's kind
+# is `button-by-word`, a guess, and the buttons that share one test id are one state (found live: status chips with
+# one test id were 7 of a page's 9 hits).
+HARVESTER_JS = """(() => { const out = {links: [], states: []}, seen = new Set();
+  for (const a of document.querySelectorAll('a[href]')) { try { const u = new URL(a.href, location.href), t = (a.textContent || a.getAttribute('aria-label') || '').trim(),
+      to = u.pathname + (u.hash.startsWith('#/') || u.hash.startsWith('#!/') ? u.hash.split('?')[0] : '');
+    if (u.host === location.host && !/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove/i.test(to + ' ' + t) && !seen.has(to)) { seen.add(to); out.links.push([to, t.slice(0, 40)]); } } catch (e) {} }
+  for (const el of document.querySelectorAll('[role=tab], [aria-haspopup], [aria-expanded], [role=menuitem], details > summary')) { const t = (el.textContent || el.getAttribute('aria-label') || '').trim();
+    if (!/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove/i.test(t + ' ' + (el.getAttribute('aria-label') || ''))) out.states.push([el.getAttribute('role') || el.tagName.toLowerCase(), t.slice(0, 40)]); }
+  const words = new Map();
+  for (const el of document.querySelectorAll('button:not([role]):not([aria-haspopup]):not([aria-expanded]), [role=button]:not([aria-haspopup]):not([aria-expanded])')) {
+    const t = (el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim(), id = el.getAttribute('data-testid') || '', name = (' ' + t + ' ' + id + ' ').replace(/[^a-zA-Z]+|(?<=[a-z])(?=[A-Z])/g, ' ');
+    if (!el.disabled && (el.checkVisibility ? el.checkVisibility() : el.getClientRects().length) && / (create|add|new|edit|settings?|views?|filters?|more) /i.test(name)
+      && !/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove|save|send|export|upload|download|import|sync|deploy|publish|share|apply|reset|clear|submit|activate/i.test(name)) { const k = id ? 'id ' + id : 'text ' + t, g = words.get(k) || {label: t || id, id, n: 0}; g.n++; words.set(k, g); } }
+  for (const g of words.values()) out.states.push(['button-by-word', (g.n > 1 && g.id ? g.id.slice(0, 33) + ' (x' + g.n + ')' : g.label).slice(0, 40)]);
+  return JSON.stringify({links: out.links.slice(0, 40), states: out.states.slice(0, 40)}); })()"""
+# run on FRAME's element: `document` and `location` are the frame's
+FRAME_HARVEST_JS = f"el => JSON.stringify({{...JSON.parse({HARVESTER_JS}), host: location.host}})"

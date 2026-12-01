@@ -601,7 +601,7 @@ class NextAction(Rendering):
         import time
         from unittest import mock
 
-        from qa_sdet import crawl
+        from qa_sdet import session
 
         self.config(qaBaseUrl="https://qa.example.com")
         d = self.folder()
@@ -613,7 +613,7 @@ class NextAction(Rendering):
             ("session", "session expired, run /qa-sdet:qa-login", "recover_sso"),
             ("browser", "browser profile in use: another qa-sdet browser", "abort"),
         ):
-            with mock.patch.object(crawl, "pw", return_value=(False, "not open")):
+            with mock.patch.object(session, "pw", return_value=(False, "not open")):
                 self.assertEqual(
                     q("record", json.dumps({"status": "BLOCKED", "block_scope": scope, "summary": summary}))[0], 0
                 )

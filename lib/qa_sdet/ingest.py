@@ -468,7 +468,7 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
             core.set_meta(con, "build", stamp.build)
             core.set_meta(con, "build_ts", stamp.ts)
             memory.stale_unverified(con, stamp.build)  # before this run's pages get their build
-        # the read-only map (qa-mem crawl, and the discover of older versions) and a blocked start test nothing
+        # the read-only map (the crawl and the discover of older versions) and a blocked start test nothing
         from . import results  # the status by its first word, as every other reader: 'BLOCKED (sign-in expired)'
 
         tested = core.norm(run.get("mode")) != "map"

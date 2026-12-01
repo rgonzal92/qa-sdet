@@ -1,14 +1,22 @@
-"""`qa-mem locators`: the page's code-map locators, confirmed or not, and the module routes the crawl and dispatch
-open at the shell route that shows them."""
+"""`qa-mem locators`: the page's code-map locators, confirmed or not, and the module routes dispatch opens at the
+shell route that shows them."""
 
 import json
 import unittest
 
-from test_crawl import BASE, CFG, page
-
 from support import Base, cli
 
 from qa_sdet import core, ingest
+
+CFG = dict(
+    app="x",
+    browser="chrome",
+    qaBaseUrl="https://qa.example.com/app",
+    allowedHosts=["qa.example.com"],
+    ssoHost="login.microsoftonline.com",
+    buildSource={"type": "selector", "value": "footer .version"},
+)
+BASE = CFG["qaBaseUrl"]
 
 PLAN = {"kind": "explore", "title": "/zones", "tickets": [], "cases": [], "questions": []}
 ROWS = [
@@ -33,7 +41,6 @@ class Locators(Base):
                 [(pg, kind, label, value, file, "/repo", "frontend", "t", file.split(":")[0]) for pg, kind, label, value, file in ROWS],
             )  # fmt: skip
         con.close()
-        self.pages = {BASE: page(), f"{BASE}/zones": page(found=["getByRole('button', { name: 'Add zone' })", "#msg"])}
 
     def test_a_shell_page_and_its_module_page_count_their_confirmations_together(self):
         """Found live: a shell route and the module page it mounts map the same locators, but each counted only what
@@ -57,7 +64,7 @@ class Locators(Base):
         """Found live: the module router mounts an area at /admin/x-admin/..., the shell serves it at /admin/x/...,
         and a module route no menu item names answered 404 when opened as it is. The menu's own bindings show the
         swap: each item's module path and shell path share their end and differ in the area before it."""
-        from qa_sdet import codemap, crawl, gaps
+        from qa_sdet import codemap, gaps
 
         rows = [
             ("/admin/x/zones", "route", "Zones", "module z at /admin/x-admin/zones"),
@@ -81,15 +88,6 @@ class Locators(Base):
         self.assertEqual(codemap.shell_alias(con, "/a-b/c/history"), ["/d/c/history"])
         self.assertEqual(codemap.shell_alias(con, "/m/other"), [])  # two swaps for one area: none is guessed
         self.assertIn("Upload", {x["label"] for x in codemap.codemap_rows(con, "/admin/x/zones/import")})
-        plan, skipped = crawl._crawl_plan(con, (), BASE)
-        mine = [p for p in plan if p[0] != "/zones"]  # the setup's own page
-        self.assertEqual([p[0] for p in mine], ["/admin/x/zones/import"])
-        self.assertEqual(mine[0][3], {0})  # the module's locator: only its frame confirms it
-        opened = [x.split(":")[0] for x in skipped]
-        self.assertFalse([x for x in opened if x.startswith(("/admin/x-admin", "/a-b"))], skipped)  # never opened as is
-        self.assertEqual(
-            [p[0] for p in crawl._crawl_plan(con, ("/admin/x-admin/zones/import",), BASE)[0]], ["/admin/x/zones/import"]
-        )
         ingest.ingest(con, {"run_id": "r1", "build": "1.43.0", "pages": [{"route": "/a-b/c/history"}]})
         self.assertIn("/a-b/c/history", gaps.gaps(con))  # its shell route is no page yet: it stays listed
         con.close()
@@ -103,7 +101,7 @@ class Locators(Base):
         """Found live: the menu binds only area roots (/admin/x -> /admin/x-admin), which share no end, and the pages
         under them have locator rows but no route row: none got a shell path, and the crawl opened them as they are
         (a 'Page not found' page)."""
-        from qa_sdet import codemap, crawl
+        from qa_sdet import codemap
 
         rows = [
             ("/admin/x", "route", "Admin", "module ax at /admin/x-admin"),
@@ -119,8 +117,6 @@ class Locators(Base):
         self.assertEqual(codemap.shell_alias(con, "/admin/x-admin/reports"), ["/admin/x/reports"])
         self.assertEqual(codemap.shell_alias(con, "/admin/x-admin"), ["/admin/x"])  # the binding itself
         self.assertEqual(codemap.shell_alias(con, "/modules/a.html"), [])
-        given = crawl._crawl_plan(con, ("/admin/x-admin/reports",), BASE)[0]
-        self.assertEqual([(p[0], p[3]) for p in given], [("/admin/x/reports", {0})])  # its frame confirms it
         con.close()
 
     def test_locators_with_no_route_gives_every_pages_totals(self):
@@ -133,14 +129,14 @@ class Locators(Base):
         con.close()
         out = cli("locators")[1]
         self.assertIn("LOCATORS on build 1.43.0: 1 of 5 mapped locators confirmed on 1 page", out)
-        self.assertIn("\n/zones: 1 of 5 confirmed, 1 the tool can't check, 1 saved by its frame's place\n", out + "\n")
+        self.assertIn("\n/zones: 1 of 5 confirmed, 1 saved by its frame's place\n", out + "\n")
         self.assertIn("VERIFIED IN MEMORY: 1 locator on 1 page", out)
 
     def test_locators_lists_what_is_confirmed_and_what_is_not(self):
         code, out, _ = cli("locators", "/zones")
         self.assertEqual(code, 0)
         self.assertIn("LOCATORS /zones: 0 of 5 mapped locators confirmed on this build", out)
-        con = core.connect()  # what a crawl of the page confirmed
+        con = core.connect()  # what a crawl of an older version confirmed: its map run still loads
         found = [
             {"name": "Add zone", "locator": "getByRole('button', { name: 'Add zone' })"},
             {"name": "Msg", "locator": "#msg"},
@@ -154,9 +150,29 @@ class Locators(Base):
         self.assertIn("LOCATORS /zones: 2 of 5 mapped locators confirmed on build 1.43.0", out)
         self.assertIn("NOT CONFIRMED (3):\n", out)
         self.assertIn("- Save = this.page.getByTestId('save')  (src/zones/ZoneDialog.tsx:12)\n", out)
-        self.assertIn("- Hi = getByTestId('hi').first()  (src/zones/Zones.tsx:31; a form the tool can't check)\n", out)
+        self.assertIn("- Hi = getByTestId('hi').first()  (src/zones/Zones.tsx:31)\n", out)
         self.assertIn("CONFIRMED (2): Add zone; Msg", out)
         self.assertIn("no code-map locators for '/nope'", cli("locators", "/nope")[1])
+
+
+class LocatorCap(Base):
+    def test_two_hundred_confirmed_locators_on_one_page_survive_ingest(self):
+        con = core.connect()
+        locs = [{"name": f"L{n}", "locator": f"getByTestId('l{n}')"} for n in range(200)]
+        ingest.ingest(
+            con,
+            {
+                "run_id": "map-1",
+                "mode": "map",
+                "target": BASE,
+                "build": "1.0",
+                "status": "COMPLETED",
+                "summary": "s",
+                "pages": [{"route": "/zones", "locators": locs}],
+            },
+        )
+        self.assertEqual(con.execute("SELECT count(*) FROM locators WHERE page='/zones'").fetchone()[0], 200)
+        con.close()
 
 
 if __name__ == "__main__":

@@ -1033,3 +1033,80 @@ def source_changes(con, verified):
         if hit:
             changed[page] = hit
     return changed, failed
+
+
+# ---------- qa-mem locators: the page's code-map locators, confirmed or not ----------
+def page_locators(con, route):
+    """The route's code-map locators as [(label, value, file)], one per label and value (a shell route's include its
+    module page's)."""
+    files = {}
+    for x in codemap.codemap_rows(con, route):
+        if x["kind"] == "locator" and x["value"]:
+            files.setdefault((x["label"], x["value"]), x["file"])
+    return [(label, value, file) for (label, value), file in files.items()]
+
+
+def to_confirm(con, route, deployed=None):
+    """page_locators(route), the indices no run has confirmed on the build deployed now (`deployed`, when known), and
+    that build."""
+    locs = page_locators(con, route)
+    have, build = confirmed_locators(con, route, deployed)
+    return locs, [i for i, loc in enumerate(locs) if core.bare_locator(loc[1]) not in have], build
+
+
+def locators(con, q):
+    """`qa-mem locators <route|page name>`: the page's code-map locators, the ones no run confirmed on this build
+    first and in full. With no route: every page's totals, the most left first (found live: the coordinator counted
+    them with sqlite3, which the guard holds back)."""
+    if not q.strip():
+        return _locator_totals(con)
+    pg = codemap.find_page(con, q)
+    route = pg["route"] if pg else core.norm_route(q)
+    locs, left, build = to_confirm(con, route)
+    if not locs:
+        return f"no code-map locators for '{q}'"
+    done = [locs[i][0] for i in range(len(locs)) if i not in left]
+    on = f"build {build}" if build and build != core.UNKNOWN else "this build"
+    out = [f"LOCATORS {route}: {len(done)} of {len(locs)} mapped locators confirmed on {on}"]
+    shells = codemap.shell_alias(con, route)
+    if shells:  # a module page: users open it, and a run tests it, at its shell route
+        out.append(f"OPENED AS: {', '.join(shells)} (the module page is shown there)")
+    if left:
+        out += [f"NOT CONFIRMED ({len(left)}):"] + [f"- {locs[i][0]} = {locs[i][1]}  ({locs[i][2]})" for i in left]
+    return "\n".join(out + ([f"CONFIRMED ({len(done)}): " + "; ".join(done)] if done else []))
+
+
+def _locator_totals(con):
+    """Every page with code-map locators as one line of counts, a module page under the shell route that shows it,
+    and what memory holds as verified."""
+    bound = codemap.module_bindings(con)
+    shell = {m: s for s, (_, m) in sorted(bound.items(), reverse=True)}
+    pages = {
+        shell.get(p, p) for (p,) in con.execute("SELECT DISTINCT page FROM codemap WHERE kind='locator' AND page!='*'")
+    }
+    lines, total, done, build = [], 0, 0, None
+    for route in sorted(pages):
+        locs, left, build = to_confirm(con, route)
+        if not locs:
+            continue
+        have = confirmed_locators(con, route)[0]
+        placed = sum(core.by_place(v) for v in have.values())
+        lines.append(
+            (
+                len(left),
+                f"{route}: {len(locs) - len(left)} of {len(locs)} confirmed"
+                + (f", {placed} saved by {'its' if placed == 1 else 'their'} frame's place" if placed else ""),
+            )
+        )
+        total, done = total + len(locs), done + len(locs) - len(left)
+    if not lines:
+        return "no code-map locators yet: /qa-sdet:qa-init maps them from the source"
+    n, pg = con.execute("SELECT count(*), count(DISTINCT page) FROM locators WHERE stale=0").fetchone()
+    on = f"build {build}" if build and build != core.UNKNOWN else "this build"
+    return "\n".join(
+        [
+            f"LOCATORS on {on}: {done} of {total} mapped locators confirmed on {len(lines)} page{'' if len(lines) == 1 else 's'}"
+        ]
+        + [text for _, text in sorted(lines, key=lambda x: (-x[0], x[1]))]
+        + [f"VERIFIED IN MEMORY: {n} locator{'' if n == 1 else 's'} on {pg} page{'' if pg == 1 else 's'}"]
+    )

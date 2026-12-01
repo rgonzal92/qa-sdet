@@ -16,12 +16,12 @@ from unittest import mock
 
 from support import ROOT, Base, cli, load_hook
 
-from qa_sdet import core, crawl, doctor, probe, session, signals
+from qa_sdet import core, doctor, probe, session, signals
 
 serve = load_hook("fixture_serve", ROOT / "tests/fixture/serve.py")
 # a system browser: Playwright's own builds live under the real HOME, which the sandbox replaces
 BROWSER = next((b for b, (ok, _) in doctor.installed_browsers(("chrome", "msedge")).items() if ok), None)
-FRAME = crawl.FRAME
+FRAME = session.FRAME
 # Playwright's own downloads (ffmpeg, which a video needs) live under the real HOME: read before the sandbox replaces it
 PW_CACHE = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or os.path.expanduser("~/.cache/ms-playwright")
 
@@ -72,7 +72,7 @@ class BrowserBase(Base):
 
     def pw(self, *args):
         """The output of one playwright-cli command on the `qa` session; a failed command fails the test."""
-        ok, out = crawl.pw(list(args), 60)
+        ok, out = session.pw(list(args), 60)
         self.assertTrue(ok, out)
         return out
 
@@ -119,7 +119,7 @@ class PlaywrightCli(BrowserBase):
         self.assertIn({"errors": [{"message": "Not allowed to read zones"}], "data": None}, bodies)
         sent = json.loads(self.pw("--raw", "request-body", calls[0].split(".")[0].strip()))
         self.assertIn("operationName", sent)
-        ok, out = crawl.pw(["--raw", "response-body", "9999"], 60)  # a request the browser doesn't hold
+        ok, out = session.pw(["--raw", "response-body", "9999"], 60)  # a request the browser doesn't hold
         self.assertEqual((ok, "not found" in out), (False, True), out)
 
     def test_a_binary_response_body_is_saved_to_a_file(self):
@@ -133,7 +133,7 @@ class PlaywrightCli(BrowserBase):
         self.open("/console/schedules")  # four iframes: two hidden modules, the shown one, a 0x0 session frame
         self.assertEqual(self.js("document.querySelectorAll('iframe').length"), "4")
         self.assertEqual(self.js("el => el.ownerDocument.title", FRAME.format(0)), "Schedules")
-        ok, out = crawl.pw(["--raw", "eval", "el => 1", FRAME.format(1)], 60)
+        ok, out = session.pw(["--raw", "eval", "el => 1", FRAME.format(1)], 60)
         self.assertEqual((ok, "does not match any elements" in out), (False, True), out)
 
     def test_an_eval_on_a_frame_reads_the_frames_document(self):  # the tips file's `el => (<script>)` wrap
@@ -234,173 +234,41 @@ class PlaywrightCli(BrowserBase):
         cold.assert_called_once()
         self.assertEqual(self.js("location.pathname"), "/form.html")
 
-    def test_the_crawls_browser_is_not_reused(self):
-        """The crawl opens with no wait after an action (settle 0): the explorer's clicks need the default 500 ms."""
+    def test_a_browser_opened_with_no_settle_is_not_reused(self):
+        """session-check opens with no wait after an action (settle 0): the explorer's clicks need the default 500 ms."""
         cfg, hosts = session.qa_config("test")
         self.assertEqual(session.start_at(cfg, hosts, self.base + "/index.html", settle=0)["status"], "ok")
         with mock.patch.object(session, "browser_open", wraps=session.browser_open) as cold:
             self.open("/form.html")
         self.assertEqual(cold.call_args.kwargs, {"settle": None})
 
-    def test_role_locators_match_as_the_crawl_assumes(self):
-        self.open("/spa.html")
-        tag = "el => el.tagName"
-        self.assertEqual(self.js(tag, "getByRole('searchbox', { name: 'Find a device' })"), "INPUT")
-        self.assertEqual(self.js(tag, '[data-qa-item="close-btn"]'), "BUTTON")
-        for missing in ("getByRole('textbox')", "getByRole('button', { name: 'Ghost' })", "getByTestId('close-btn')"):
-            ok, out = crawl.pw(["--raw", "eval", tag, missing], 60)
-            self.assertEqual((ok, "does not match any elements" in out), (False, True), missing)
+
+class FrameNames(BrowserBase):
+    """session.frame_ident: what the probes find in a frame is named by the frame's id, else its name, before its
+    place among the shown ones (moved here from the crawl's tests, 2026-12-01)."""
+
+    def test_a_frame_is_named_by_its_id_or_its_name_and_acts_as_written(self):
+        """A frame's place shifts while a dialog or a panel shows another. Found live: a shell loads its modules from
+        another origin, where `frameElement` is null from inside: the id is read on the iframe element, from the page."""
+        for route, want, path in (
+            ("/console/preferences", "locator('#prefs').contentFrame().", "/modules/preferences.html"),
+            ("/console/signs", "locator('iframe[name=signs]').contentFrame().", "/modules/signs.html"),
+            ("/remote.html", "locator('#remote-signs').contentFrame().", "/modules/signs.html"),  # another origin
+        ):
+            self.open(route)
+            prefix = core.frame_prefix(0, *session.frame_ident(0))
+            self.assertEqual(prefix, want, route)
+            self.assertEqual(self.js("el => location.pathname", prefix + "locator(':root')"), path, route)
 
 
-class Crawl(BrowserBase):
-    """`qa-mem crawl` on the fixture's shell: three module iframes stay mounted, one is shown."""
-
-    SHELL = (
-        ("/console/schedules", "route", "Schedules", "module schedules at /modules/schedules.html"),
-        ("/console/preferences", "route", "Preferences", "module preferences at /modules/preferences.html"),
-        ("/console/schedules", "locator", "Shell preview", "getByRole('button', { name: 'Preview' })"),
-        ("/modules/schedules.html", "locator", "Preview", "getByRole('button', { name: 'Preview' })"),
-        ("/modules/schedules.html", "locator", "Save schedule", "getByTestId('schedule-save')"),
-        ("/modules/schedules.html", "locator", "Archived tab", "getByRole('tab', { name: 'Archived' })"),
-        ("/modules/schedules.html", "locator", "Sign save", "getByTestId('sign-save')"),  # the hidden Signs module's
-        ("/modules/schedules.html", "locator", "Signs link", "getByRole('link', { name: 'Signs' })"),  # the shell's
-        ("/modules/preferences.html", "locator", "Time zone", "getByLabel('Time zone')"),
-        ("/modules/preferences.html", "locator", "UTC", "getByRole('option', { name: 'UTC' })"),
-    )
-
-    def codemap(self, *rows):
-        con = core.connect()
-        with con:
-            con.executemany(
-                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
-                [(*r, "src/x.tsx", "/repo", "frontend", "t", "s") for r in rows],
-            )
-        con.close()
-
-    def crawl(self, *routes):
-        """{route: the names of its confirmed locators} of a crawl of `routes`."""
-        code, _, err = cli("crawl", str(self.run_dir), *routes)
-        self.assertEqual(code, 0, err)
-        run = json.loads((self.run_dir / ".data/run-init-crawl.json").read_text())
-        self.assertEqual(run["status"], "COMPLETED", run["notes"])
-        self.assertNotIn("failed", run["notes"])
-        return {p["route"]: sorted(x["name"] for x in p["locators"]) for p in run["pages"]}
-
-    def test_a_shell_route_confirms_what_its_shown_module_holds(self):
-        self.codemap(*self.SHELL)
-        found = self.crawl("/console/schedules", "/console/preferences")
-        # not the hidden module's test id, not the shell's own link; each Preview button in its own document
-        self.assertEqual(found["/console/schedules"], ["Archived tab", "Preview", "Save schedule", "Shell preview"])
-        self.assertEqual(found["/console/preferences"], ["Time zone", "UTC"])  # an option of a closed select counts
-
-    def test_what_a_crawl_saves_acts_as_written(self):
-        """A locator confirmed in the module's frame is saved with that frame in front: playwright-cli takes it as
-        written and lands in the module. One of the shell's own stays in the shell."""
-        self.codemap(*self.SHELL, ("/modules/schedules.html", "locator", "Search box", '[name="q"]'))
-        self.crawl("/console/schedules")
-        run = json.loads((self.run_dir / ".data/run-init-crawl.json").read_text())
-        saved = {x["name"]: x["locator"] for x in run["pages"][0]["locators"]}
-        frame = "locator('iframe:visible').nth(0).contentFrame()."
-        self.assertEqual(saved["Save schedule"], f"{frame}getByTestId('schedule-save')")
-        self.assertEqual(saved["Search box"], f"{frame}locator('[name=\"q\"]')")
-        self.assertEqual(saved["Shell preview"], "getByRole('button', { name: 'Preview' })")
-        self.open("/console/schedules")
-        where = {name: self.js("el => el.ownerDocument.location.pathname", loc) for name, loc in saved.items()}
-        self.assertEqual(where.pop("Shell preview"), "/console/schedules")
-        self.assertEqual(set(where.values()), {"/modules/schedules.html"}, where)
-
-    def test_the_page_check_counts_what_more_than_one_element_matches(self):
-        self.open("/console/schedules")
-        specs = [["css", "iframe"], ["role", "link", None, False], ["css", "#build"], ["testid", "nope"]]
-        specs.append(["role", "button", "Preview", False])  # the shell's own: the module's is in another document
-        (found, invalid, _, many), err = crawl._check(list(range(len(specs))), specs)
-        self.assertEqual((found, invalid, many), ({0, 1, 2, 4}, set(), {0, 1}), err)
-        self.open("/console/preferences")
-        specs = [["label", "Time zone", False], ["role", "option", None, False]]
-        (found, _, _, many), err = crawl._check([0, 1], specs, FRAME.format(0))
-        self.assertEqual((found, many), ({0, 1}, {1}), err)  # a labelled control is one match; the options are several
-
-    def test_the_page_check_reads_texts_titles_placeholders_and_test_id_patterns(self):
-        self.open("/notes.html")
-        specs = [
-            ["text", "Shift notes", False],  # the heading
-            ["text", "note", False],  # several elements hold it
-            ["text", "Add note", True],
-            ["text", "add note", True],  # exact is case-sensitive
-            ["attr", "title", "shift note", False],
-            ["attr", "placeholder", "Note name", True],  # in a dialog that is not open: there all the same
-            ["attr", "title", "nothing", False],
-        ]
-        (found, invalid, _, many), err = crawl._check(list(range(len(specs))), specs)
-        self.assertEqual((found, invalid, many), ({0, 1, 2, 4, 5}, set(), {1}), err)
-        self.open("/console/schedules")
-        specs = [
-            ["testidre", "-save$", ""],
-            ["testidre", "^SCHEDULE", "i"],
-            ["testidre", "^zzz", ""],
-            ["testidre", "(", ""],
-        ]
-        (found, invalid, _, many), err = crawl._check([0, 1, 2, 3], specs, FRAME.format(0))
-        self.assertEqual((found, invalid, many), ({0, 1}, {3}, set()), err)  # a pattern the page can't read: unchecked
-
-    def test_a_frame_with_an_id_or_a_name_is_saved_by_it_and_acts_as_written(self):
-        """A frame's place among the shown ones shifts while a dialog or a panel shows another: its id (read from inside
-        through `frameElement`) or its name (`window.name`) goes in front instead, and playwright-cli lands in it."""
-        self.codemap(
-            *self.SHELL,
-            ("/console/signs", "route", "Signs", "module signs at /modules/signs.html"),
-            ("/modules/signs.html", "locator", "Sign save", "getByTestId('sign-save')"),
-        )
-        self.crawl("/console/preferences", "/console/signs")
-        run = json.loads((self.run_dir / ".data/run-init-crawl.json").read_text())
-        saved = {p["route"]: {x["name"]: x["locator"] for x in p["locators"]} for p in run["pages"]}
-        zone, sign = saved["/console/preferences"]["Time zone"], saved["/console/signs"]["Sign save"]
-        self.assertEqual(zone, "locator('#prefs').contentFrame().getByLabel('Time zone')")
-        self.assertEqual(sign, "locator('iframe[name=signs]').contentFrame().getByTestId('sign-save')")
-        where = "el => el.ownerDocument.location.pathname"
-        self.open("/console/preferences")
-        self.assertEqual(self.js(where, zone), "/modules/preferences.html")
-        self.open("/console/signs")
-        self.assertEqual(self.js(where, sign), "/modules/signs.html")
-
-    def test_a_frame_of_another_origin_is_saved_by_its_id_and_acts_as_written(self):
-        """Found live: an app shell loads its modules from another origin, so from inside the frame `frameElement` is
-        null and the name empty, and the crawl saved every framed locator by the frame's place. The id is read on the
-        iframe element, from the shell's page."""
-        self.codemap(
-            ("/remote.html", "route", "Remote", ""),
-            ("/remote.html", "locator", "Sign save", "getByTestId('sign-save')"),
-        )
-        self.crawl("/remote.html")
-        run = json.loads((self.run_dir / ".data/run-init-crawl.json").read_text())
-        saved = run["pages"][0]["locators"][0]["locator"]
-        self.assertEqual(saved, "locator('#remote-signs').contentFrame().getByTestId('sign-save')")
-        self.open("/remote.html")
-        self.assertEqual(
-            self.js("el => location.host.split(':')[0] + location.pathname", saved), "localhost/modules/signs.html"
-        )
-
-    def test_a_role_locator_skips_what_assistive_technology_cannot_see(self):
-        self.codemap(
-            ("/spa.html", "route", "Devices", ""),
-            ("/spa.html", "locator", "Ghost", "getByRole('button', { name: 'Ghost' })"),  # inside aria-hidden
-            ("/spa.html", "locator", "Close", "getByRole('button', { name: 'Close' })"),
-            ("/spa.html", "locator", "Close by attribute", '[data-qa-item="close-btn"]'),
-        )
-        self.assertEqual(self.crawl("/spa.html"), {"/spa.html": ["Close", "Close by attribute"]})
-
-    def test_a_search_input_is_a_searchbox_not_a_textbox(self):
-        self.codemap(
-            ("/spa.html", "route", "Devices", ""),
-            ("/spa.html", "locator", "Search", "getByRole('searchbox', { name: 'Find a device' })"),
-            ("/spa.html", "locator", "Search as text", "getByRole('textbox', { name: 'Find a device' })"),
-        )
-        self.assertEqual(self.crawl("/spa.html"), {"/spa.html": ["Search"]})
+class Harvester(BrowserBase):
+    """`qa-mem probe map`'s harvester (session.HARVESTER_JS) on the fixture's pages."""
 
     def test_the_harvester_lists_plain_buttons_named_like_openers_and_none_that_writes(self):
         """Found live: an app opens its dialogs and menus from plain buttons (no aria-haspopup, no aria-expanded), so
         the harvester found 0 to 2 states on pages where a person counts six or more."""
         self.open("/notes.html")
+        self.js("document.getElementById('rows').replaceChildren()")  # notes another test saved: their Edit buttons
         self.js(
             "document.body.insertAdjacentHTML('beforeend', '<button>More</button><button>More</button>"
             "<button data-testid=zone-settings-button></button><div role=button>Views</div>"
@@ -413,7 +281,7 @@ class Crawl(BrowserBase):
             "<button data-testid=status-filter-chip>Online</button><button data-testid=status-filter-chip>Offline"
             "</button><button data-testid=status-filter-chip>Fault</button>')"
         )
-        states = json.loads(self.js(crawl.HARVESTER_JS))["states"]
+        states = json.loads(self.js(session.HARVESTER_JS))["states"]
         self.assertEqual([t for kind, t in states if kind == "button"], ["Filter"])  # the ARIA rule's, listed once
         self.assertEqual(
             [t for kind, t in states if kind == "button-by-word"],  # a guess by its name: a kind of its own
@@ -477,6 +345,27 @@ class RunCases(BrowserBase):
         code, out, err = cli("run-cases", str(self.run_dir), "--slug", slug, "--steps", json.dumps(script))
         self.assertEqual(code, 0, err)
         return out
+
+    def test_a_count_reads_texts_titles_placeholders_and_test_id_patterns(self):
+        """A count builds the locator again with Playwright's own calls (moved from the crawl's DOM check, 2026-12-01):
+        exact text is case-sensitive, a placeholder in a dialog that is not open counts, a pattern the page can't
+        read says so."""
+        slug = self.dispatch("/notes.html")
+        self.open("/notes.html")
+        count = lambda loc, want=None: {"check": loc, "read": "count", **({"expect": want} if want else {})}
+        script = {
+            "TC-1": [
+                count('getByText("Shift notes", { exact: true })', "1"),
+                count('getByTitle("shift note")', "1"),
+                count('getByPlaceholder("Note name", { exact: true })', "1"),
+                count('getByText("add note", { exact: true })', "0"),
+                count("getByTestId(/^nothing-/)", "0"),
+            ],
+            "TC-2": [count("getByTestId(/(/)")],
+        }
+        out = self.run_script(slug, script)
+        self.assertEqual(len(re.findall(r"^  step \d check count .* match$", out, re.M)), 5, out)
+        self.assertIn("can't read this locator", out)
 
     def test_a_reload_step_keeps_the_graphql_error_bodies(self):
         """gql.html: the page load's four GraphQL calls answer 200, three with an error in the body. A reload drops
@@ -677,7 +566,7 @@ class Probe(BrowserBase):
     def test_raw_machine_values_inside_a_frame_are_leads(self):
         self.open("/leaks.html")
         self.assertEqual(self.probe(), "none")  # the shell document holds none of it
-        hits = self.probe(crawl.FRAME.format(0))
+        hits = self.probe(session.FRAME.format(0))
         for want in (
             "raw timestamp: 2026-11-15T14:30:00Z",
             "internal name: IN_PROGRESS",

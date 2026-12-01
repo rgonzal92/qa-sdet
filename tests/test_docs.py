@@ -708,10 +708,10 @@ class Docs(unittest.TestCase):
         # found live: a create dialog built without a <form>, where `el.form.checkValidity()` threw and no value
         # got an answer
         self.assertLess(recipe.index("if (!el.form) return"), recipe.index("el.form.checkValidity()"))
-        from qa_sdet import crawl  # `qa-mem probe map` runs this harvester: one copy
+        from qa_sdet import session  # `qa-mem probe map` runs this harvester: one copy
 
         self.assertIn("qa-mem probe map", tips.split("## Map the page's states and links")[1].split("\n## ")[0])
-        harvester = said = crawl.HARVESTER_JS
+        harvester = said = session.HARVESTER_JS
         self.assertNotIn("u.search", harvester)  # one path is one page: ?page=2 and ?sort=x are not new pages
         self.assertIn("'button-by-word'", harvester)  # a plain button named like an opener: a state, a kind of its own
         self.assertRegex(harvester, r"delete\|remove\|save\|send\|export\|upload\|download\|import\|sync\|deploy")
@@ -978,13 +978,12 @@ class Docs(unittest.TestCase):
         for form in re.findall(r"forget \w+", "forget " + usage.COMMANDS["forget"]):
             self.assertIn(form, hint)
 
-    def test_crawl_is_a_qa_mem_command_not_an_agent(self):
-        # found live: one 20-turn agent for 19 routes and ~1,280 locators ran out of turns twice and saved almost nothing
+    def test_the_crawl_is_gone(self):  # removed 2026-12-01 with its locator emulator; no agent either
         self.assertFalse((ROOT / "agents/qa-crawler.md").exists())
-        init = text("skills/qa-init/SKILL.md")
-        self.assertIn("qa-mem crawl '<run>'", init)
-        self.assertIn("run_in_background", init)  # minutes long: a foreground Bash call ends at 10 minutes
-        self.assertIn("crawl", usage.COMMANDS)
+        self.assertNotIn("crawl", usage.COMMANDS)
+        for doc in ALL:
+            for gone in ("qa-mem crawl", "--crawl"):
+                self.assertNotIn(gone, doc.read_text(), f"{doc.name}: {gone}")
         hooks = json.loads(text("hooks/hooks.json"))["hooks"]
         self.assertNotIn("qa-crawler", hooks["SubagentStop"][0]["matcher"])
         self.assertNotIn("Mode `map`", text("agents/qa-explorer.md"))

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import core, ops, probe, results, scrub
+from . import core, ops, probe, results, scrub, session
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -430,10 +430,9 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
     a reload.
     Returns {"checked": [(request number, what it was, findings)], "gone": n, "unread": n, "why": the first reason one
     could not be read, "left": calls past the cap, "left_calls": each of them, "#<n> METHOD /path"}."""
-    from . import crawl  # the playwright-cli runner; crawl imports nothing from this module
 
     log = Path(run_dir) / ".data" / f"requests-{slug}.log"
-    ok, listed = crawl.pw(["requests", "--all"], SWEEP_CALL_SECONDS)
+    ok, listed = session.pw(["requests", "--all"], SWEEP_CALL_SECONDS)
     asked = {str(i) for i in _numbered(listed)} if ok else None  # the requests the browser can still be asked about
     if ok:
         core.write(log, merged_requests(results.read_text(log), listed))
@@ -455,13 +454,13 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
             gone += 1
             continue
         if RPC_PATH.search(path):
-            ok, sent = crawl.pw(["--raw", "request-body", index], SWEEP_CALL_SECONDS)
+            ok, sent = session.pw(["--raw", "request-body", index], SWEEP_CALL_SECONDS)
             op, mutation = _gql_operation(sent) if ok else ("", None)
             line = h.lines.get(index)
             said, kind = _url_operation(line.group(3)) if line and not op else ("", None)  # a GET: the URL says it
             op, mutation = op or said, kind if mutation is None else mutation
         if not _credential_operation(op):
-            ok, body = crawl.pw(["--raw", "response-body", index], SWEEP_CALL_SECONDS)
+            ok, body = session.pw(["--raw", "response-body", index], SWEEP_CALL_SECONDS)
             if not ok:  # the browser dropped the request, or it is closed: the call stays a suspect
                 unread, why = unread + 1, why or core.short(" ".join(body.split()), 120)
                 if op or mutation is not None:  # what its request said is known all the same

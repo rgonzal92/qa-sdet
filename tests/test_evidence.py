@@ -388,7 +388,7 @@ class Evidence(Base):
         self.assertIn("--ref", err)
 
     def test_a_browser_command_that_hangs_or_is_not_installed_is_exit_1_with_a_message_not_a_traceback(self):
-        """`evidence` says exit 1 when a browser command fails; crawl.pw (console-card, finish) already turns a timeout
+        """`evidence` says exit 1 when a browser command fails; session.pw (console-card, finish) already turns a timeout
         and a missing playwright-cli into its failure, but `evidence` let both escape as a traceback."""
         for exc in (subprocess.TimeoutExpired("playwright-cli", 60), FileNotFoundError("playwright-cli")):
             for how in (("--selector", "#msg"), ("--ref", "e12")):

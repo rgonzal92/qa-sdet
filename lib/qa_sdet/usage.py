@@ -88,7 +88,6 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "browser-open": "[--session qa|qa-login] [--headed] [<url>]",
     "session-check": "[--record] [--build] [--keep-open]",
     "page-start": "<url>",
-    "crawl": "<run dir> [<route>...]",
     "api-probe": "<GET|HEAD|OPTIONS> <url> [--header 'Name: value' ...]",
     "probe": "broken|map|narrow|dark | probe canary <typed text> | probe rows <css of a row>",
     "locators": "[route|page name]",

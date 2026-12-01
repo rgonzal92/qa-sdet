@@ -1,5 +1,5 @@
 """Handlers of the `qa-mem` commands that open the memory DB: the card and the other readers, the user's writes,
-ingest, the crawl and dispatch. One function per command; `HANDLERS` maps the command names to them."""
+ingest and dispatch. One function per command; `HANDLERS` maps the command names to them."""
 
 from __future__ import annotations
 
@@ -219,20 +219,10 @@ def cmd_gaps(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     return 0
 
 
-def cmd_crawl(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    if not args:
-        return usage.error(cmd)
-    from . import crawl
-
-    return crawl.crawl(con, args[0], args[1:])
-
-
 def cmd_locators(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if len(args) > 1:
         return usage.error(cmd)
-    from . import crawl
-
-    print(crawl.locators(con, args[0] if args else ""))
+    print(cards.locators(con, args[0] if args else ""))
     return 0
 
 
@@ -404,7 +394,6 @@ HANDLERS = {  # the commands that open the memory DB
     "codemap-scan": cmd_codemap_scan,
     "blindspots": cmd_blindspots,
     "gaps": cmd_gaps,
-    "crawl": cmd_crawl,
     "locators": cmd_locators,
     "dispatch": cmd_dispatch,
     "search": cmd_search,

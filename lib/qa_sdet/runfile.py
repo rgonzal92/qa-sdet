@@ -342,11 +342,11 @@ def _save_signals(run: Path, slug: str) -> list[str]:
     """The browser's console errors as .data/console-<slug>.log and its requests as requests-<slug>.log, with every body
     triage would name read (signals.sweep_bodies). No browser: what an earlier save kept stays, else empty files. The
     lines to print: bodies still unread."""
-    from . import crawl, signals
+    from . import session, signals
 
     data = run / ".data"
     console = data / f"console-{slug}.log"
-    ok, said = crawl.pw(["console", "error", "--all"], CONSOLE_SECONDS)
+    ok, said = session.pw(["console", "error", "--all"], CONSOLE_SECONDS)
     if ok or not console.is_file():
         core.write(console, said if ok else "")
     try:
@@ -363,9 +363,9 @@ def _save_signals(run: Path, slug: str) -> list[str]:
 
 def _close_browser() -> str:
     """Close the `qa` browser; one that hangs is killed (playwright-cli kill-all)."""
-    from . import crawl, session
+    from . import session
 
-    ok, why = crawl.pw(["close"], CLOSE_SECONDS)
+    ok, why = session.pw(["close"], CLOSE_SECONDS)
     if ok:
         return "browser closed"
     if "timed out" not in why:

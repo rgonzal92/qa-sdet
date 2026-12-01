@@ -391,7 +391,7 @@ class QaMemAsks(Case):
 
 class Explorer(Case):
     def test_coordinator_and_manual_qa_mem_commands(self):
-        for cmd in sorted(g.COORDINATOR_CMDS | g.MANUAL_WRITES | g.MARKER_WRITES | g.CRAWLS):
+        for cmd in sorted(g.COORDINATOR_CMDS | g.MANUAL_WRITES | g.MARKER_WRITES):
             self.assertEqual(ex(f"qa-mem {cmd} x"), "deny", cmd)
         self.assertEqual(run("qa-mem report x"), "allow")  # the coordinator's own
         self.assertEqual(ex(f"qa-mem case '{OUT}' --slug form TC-1 PASS"), "allow")
@@ -406,7 +406,7 @@ class Explorer(Case):
     def test_the_page_probes_are_the_explorers_and_approved_at_once(self):
         for cmd in ("qa-mem probe broken", "qa-mem probe narrow", "qa-mem probe rows '[role=row]'"):
             self.assertEqual(ex(cmd), "allow", cmd)
-        self.assertNotIn("probe", g.COORDINATOR_CMDS | g.MANUAL_WRITES | g.MARKER_WRITES | g.CRAWLS)
+        self.assertNotIn("probe", g.COORDINATOR_CMDS | g.MANUAL_WRITES | g.MARKER_WRITES)
 
     def test_no_inline_code_no_other_agent(self):
         cmds = [

@@ -182,7 +182,7 @@ MARKER_HOURS = 8  # the guard ignores a marker after this (a crashed run)
 
 def other_live_run(run: str | Path) -> str:
     """Why `run` may not start an explorer now: another live run marker (one younger than MARKER_HOURS, as the guard
-    reads it) in its project's home names another run folder, or none (a crawl). "" when there is none, or
+    reads it) in its project's home names another run folder, or none (`qa-mem marker start` by hand). "" when there is none, or
     it names `run` itself (a crashed explorer dispatched again)."""
     run = Path(run).resolve()
     try:
@@ -199,7 +199,7 @@ def other_live_run(run: str | Path) -> str:
     if not live or other == run:
         return ""
     project = f"'{run.parent.parent}'" if run.parent.name == "qa-out" else "<project>"
-    named = f"{other} (page {m.get('slug') or '?'})" if other else "a crawl (qa-mem marker start)"
+    named = f"{other} (page {m.get('slug') or '?'})" if other else "a marker with no run folder (qa-mem marker start)"
     return (
         f"dispatch: another run is live: {named}. One explorer at a time: let it finish (its teardown stops its "
         f"marker), or stop it with `qa-mem marker stop {project}`; a marker older than {MARKER_HOURS} hours no "
@@ -761,8 +761,8 @@ def _held_notice(run, slug, given, held):
 
 
 def run_of(home):
-    """(marker, run folder, slug) of the explorer run the marker in the project's home names, or None (a crawl,
-    a malformed marker, a run folder of another project)."""
+    """(marker, run folder, slug) of the explorer run the marker in the project's home names, or None (a marker with no
+    run folder, a malformed marker, a run folder of another project)."""
     try:
         m = json.loads((Path(home) / ".active").read_text())
     except (OSError, ValueError):

@@ -392,10 +392,9 @@ def console_card(path, match=""):
     a card at path (<run>/evidence/<name>.png). Prints {path, made} (made false with a note when Pillow is missing: no
     image, the draft keeps its Console line); exit 1 when the console can't be read or no error holds `match` (nothing
     is saved then)."""
-    from . import crawl
 
     png = evidence_png(path, must_exist=False)
-    ok, said = crawl.pw(["console", "error", "--all"], CONSOLE_SECONDS)
+    ok, said = session.pw(["console", "error", "--all"], CONSOLE_SECONDS)
     if not ok:
         print(f"console-card: the browser's console could not be read: {core.short(said, 200)}", file=sys.stderr)
         return 1

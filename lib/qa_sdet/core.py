@@ -59,7 +59,7 @@ MAX_FACTS, MAX_COVERAGE, MAX_RUNS = 100, 400, 2000  # per page, per page, total
 MAX_LOCATORS = 200  # confirmed locators kept per page: a crawl confirms every mapped one (about 90 on a busy page)
 UNKNOWN = "unknown"
 # a link or in-page state that ends the session or destroys data: never followed, opened or listed (the in-page
-# harvester of crawl.HARVESTER_JS has the same pattern)
+# harvester of session.HARVESTER_JS has the same pattern)
 SKIP_LINK_RE = re.compile(r"log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove", re.I)
 STATUSES = {"OPEN", "FILED", "FIXED", "INVALID", "REGRESSED"}
 BROWSERS = ("chrome", "msedge", "firefox", "webkit")  # playwright-cli --browser values
@@ -492,7 +492,7 @@ def short(s: object, n: int) -> str:
 
 
 FRAME_MARK = ".contentFrame()."  # in a locator that names its frame, as `playwright-cli generate-locator` prints it
-SHOWN_FRAME = "locator('iframe:visible').nth({}).contentFrame()."  # crawl.FRAME, as a locator spells it
+SHOWN_FRAME = "locator('iframe:visible').nth({}).contentFrame()."  # session.FRAME, as a locator spells it
 
 
 def by_place(locator: str) -> bool:

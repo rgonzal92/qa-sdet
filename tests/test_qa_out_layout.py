@@ -1,5 +1,5 @@
 """qa-out holds tickets only: a project's other output (the plugin log, INBOX.md, the init map, the run marker,
-explore and crawl runs) goes to its home under QA_SDET_PROJECTS. The home helpers, and every writer end to end."""
+explore runs) goes to its home under QA_SDET_PROJECTS. The home helpers, and every writer end to end."""
 
 import hashlib
 import json
@@ -363,16 +363,13 @@ class HomeRuns(Base):
         self.run = ops.make_rundir(self.proj, "explore-form")
         (self.run / ".data/plan.json").write_text(json.dumps({"kind": "explore", "title": "/form", "cases": []}))
 
-    def test_the_run_file_tools_and_the_crawl_take_it(self):
-        from qa_sdet import crawl, runfile
+    def test_the_run_file_tools_and_run_cases_take_it(self):
+        from qa_sdet import runfile
 
         self.assertEqual(runfile._run_dir(self.run, "case"), self.run)
-        self.assertEqual(crawl._run_dir(self.run, "run-cases"), self.run)
         for bad in (self.home, self.home / "runs", self.proj):
             with self.subTest(bad=bad), self.assertRaises(core.BadInput):
-                runfile._run_dir(bad, "case")
-            with self.subTest(bad=bad), self.assertRaises(core.BadInput):
-                crawl._run_dir(bad, "crawl")
+                runfile._run_dir(bad, "run-cases")
 
     def test_evidence_of_a_home_run_stays_in_that_home(self):
         from qa_sdet import evidence

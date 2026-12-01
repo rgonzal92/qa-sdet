@@ -29,7 +29,7 @@ To update, run `claude plugin marketplace update qa-sdet && claude plugin update
 | `/qa-sdet:qa-ticket 1234 [--review] [--resume] [--retest] [--all]` | Tests tickets end to end, each in its own folder `qa-out/<KEY>/`, reused by every re-run |
 | `/qa-sdet:qa-plan 1234` or `"text"` | Test plan and test cases only, no browser |
 | `/qa-sdet:qa-explore <page>... \| --changed \| --top N` | Exploratory bug hunt on one or more pages; with no page, offers the top 5 |
-| `/qa-sdet:qa-init [folders] [--crawl]` | Maps routes, locators, rules and endpoints from source into memory |
+| `/qa-sdet:qa-init [folders] [--full]` | Maps routes, locators, rules and endpoints from source into memory |
 | `/qa-sdet:qa-memory <subcommand>` | Queries or updates memory (`card`, `gaps`, `bugs`, `bug-status`, `stale`, …) |
 | `/qa-sdet:qa-feedback [note \| show \| export \| report]` | Logs a plugin problem or exports an anonymized digest of the plugin log |
 

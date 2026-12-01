@@ -192,7 +192,6 @@ def _probe_page(method, url, headers):
     is a JSON string in the script, so page or caller text can't break out of it. A URL on another host than the
     page's is sent from the shown frame that host serves (an app shell's module): from the shell's page the browser's
     cross-origin rule refuses it, which read like an outage of the app (found live)."""
-    from . import crawl  # the frame target; crawl sits below this module
 
     init = {"method": method, "credentials": "include", "headers": headers}
     want = f"new URL({json.dumps(url)}).host"
@@ -216,8 +215,8 @@ def _probe_page(method, url, headers):
     if res.get("in_frame"):
         res = None
         in_frame = f"async el => {{ if ({want} !== location.host) return JSON.stringify({{skip: true}}); {send} }}"
-        for n in range(crawl.MAX_FRAMES):
-            got, problem = _eval(in_frame, crawl.FRAME.format(n))
+        for n in range(session.MAX_FRAMES):
+            got, problem = _eval(in_frame, session.FRAME.format(n))
             if problem:  # no such frame (the module is mounted and hidden, or it went away)
                 break
             if not got.get("skip"):
@@ -312,7 +311,7 @@ def api_probe(method, url, headers=()):
 # ---------- qa-mem probe: the read-only checks of the page the explorer has open ----------
 PAGE_PROBES = ("broken", "map", "narrow", "dark", "canary", "rows")
 NARROW = ("390", "844")  # a phone's window
-# the iframes crawl.FRAME can enter (`iframe:visible`: a box, and not hidden): an app shell keeps hidden modules mounted
+# the iframes session.FRAME can enter (`iframe:visible`: a box, and not hidden): an app shell keeps hidden modules mounted
 VISIBLE_FRAMES_JS = (
     "[...document.querySelectorAll('iframe')].filter(f => { const r = f.getBoundingClientRect(); "
     "return r.width > 0 && r.height > 0 && (f.checkVisibility ? f.checkVisibility() : true) "
@@ -365,9 +364,8 @@ ROWS_JS = (
 
 def _page_value(expr, target=None):
     """(the parsed JSON object one `--raw eval` of expr returned, None) or (None, the error text)."""
-    from . import crawl  # it sits below this module
 
-    ok, out = crawl.pw(["--raw", "eval", expr] + ([target] if target else []), crawl.EVAL_SECONDS)
+    ok, out = session.pw(["--raw", "eval", expr] + ([target] if target else []), session.EVAL_SECONDS)
     v = session.unwrap_raw(out) if ok else None
     v = session.unwrap_raw(v) if isinstance(v, str) else v  # --raw prints the JSON string, quoted or not
     if isinstance(v, dict):
@@ -376,25 +374,24 @@ def _page_value(expr, target=None):
 
 
 def _everywhere(expr):
-    """expr (a JS expression whose value is JSON) in the top document, then in each shown iframe as crawl.FRAME enters
-    it, at most crawl.MAX_FRAMES: (([(where, value)], notes, shown frames), None), where "" is the top document and a
+    """expr (a JS expression whose value is JSON) in the top document, then in each shown iframe as session.FRAME enters
+    it, at most session.MAX_FRAMES: (([(where, value)], notes, shown frames), None), where "" is the top document and a
     frame is named by the prefix a locator takes in it (core.frame_prefix); (None, error text) when the top document
     can't be read."""
-    from . import crawl
 
     top, err = _page_value(f"JSON.stringify({{v: {expr}, frames: {VISIBLE_FRAMES_JS}}})")
     if top is None:
         return None, err
     found, notes = [("", top.get("v"))], []
     frames = top.get("frames") if isinstance(top.get("frames"), int) else 0
-    for f in range(min(frames, crawl.MAX_FRAMES)):
-        res, err = _page_value(f"el => JSON.stringify({{v: {expr}}})", crawl.FRAME.format(f))
+    for f in range(min(frames, session.MAX_FRAMES)):
+        res, err = _page_value(f"el => JSON.stringify({{v: {expr}}})", session.FRAME.format(f))
         if res is None:  # no such frame (it went away) is no failure
             if "does not match any elements" not in err:
                 notes.append(f"frame {f} failed ({core.short(' '.join(err.split()), 120)})")
             break
         if res.get("v"):  # one more call, only for a frame that holds something
-            found.append((core.frame_prefix(f, *crawl._frame_ident(f)), res["v"]))
+            found.append((core.frame_prefix(f, *session.frame_ident(f)), res["v"]))
     return (found, notes, frames), None
 
 
@@ -413,17 +410,16 @@ def _broken():
 
 def _narrow():
     """The broken-output probe at a phone's width; the window size is put back whatever happens."""
-    from . import crawl
 
     size, err = _page_value("JSON.stringify({w: innerWidth, h: innerHeight})")
     if size is None:
         return None, err
     back = [str(int(size.get("w") or 1280)), str(int(size.get("h") or 800))]
     try:
-        ok, out = crawl.pw(["resize", *NARROW], crawl.EVAL_SECONDS)
+        ok, out = session.pw(["resize", *NARROW], session.EVAL_SECONDS)
         res, err = _broken() if ok else (None, out)
     finally:
-        crawl.pw(["resize", *back], crawl.EVAL_SECONDS)
+        session.pw(["resize", *back], session.EVAL_SECONDS)
     if res is None:
         return None, err
     return res | {"probe": "narrow", "size": "x".join(NARROW), "restored": "x".join(back)}, None
@@ -431,16 +427,15 @@ def _narrow():
 
 def _dark():
     """The contrast read in light, then in dark mode; the emulation is cleared whatever happens."""
-    from . import crawl
 
     light, err = _everywhere(DARK_JS)
     if light is None:
         return None, err
     try:
-        ok, out = crawl.pw(["set-color-scheme", "dark"], crawl.EVAL_SECONDS)
+        ok, out = session.pw(["set-color-scheme", "dark"], session.EVAL_SECONDS)
         dark, err = _everywhere(DARK_JS) if ok else (None, out)
     finally:
-        crawl.pw(["clear-color-scheme"], crawl.EVAL_SECONDS)
+        session.pw(["clear-color-scheme"], session.EVAL_SECONDS)
     if dark is None:
         return None, err
     lt, dk = ({where or "top": v for where, v in got[0]} for got in (light, dark))
@@ -465,18 +460,17 @@ def _found_in(expr, key, kind):
 
 
 def _map(hosts):
-    """The page's same-host links and the triggers of its in-page states (crawl.HARVESTER_JS), with the states of the
+    """The page's same-host links and the triggers of its in-page states (session.HARVESTER_JS), with the states of the
     shown frames on allowedHosts (a frame's own links are no page users open)."""
-    from . import crawl
 
-    top, err = _page_value(f"JSON.stringify({{...JSON.parse({crawl.HARVESTER_JS}), frames: {VISIBLE_FRAMES_JS}}})")
+    top, err = _page_value(f"JSON.stringify({{...JSON.parse({session.HARVESTER_JS}), frames: {VISIBLE_FRAMES_JS}}})")
     if top is None:
         return None, err
     pairs = lambda v: [x for x in (v if isinstance(v, list) else []) if isinstance(x, list) and len(x) == 2]
     states, notes = pairs(top.get("states")), []
     frames = top.get("frames") if isinstance(top.get("frames"), int) else 0
-    for f in range(min(frames, crawl.MAX_FRAMES)):
-        fh, err = _page_value(crawl.FRAME_HARVEST_JS, crawl.FRAME.format(f))
+    for f in range(min(frames, session.MAX_FRAMES)):
+        fh, err = _page_value(session.FRAME_HARVEST_JS, session.FRAME.format(f))
         if fh is None:
             if "does not match any elements" not in err:
                 notes.append(f"frame {f} failed ({core.short(' '.join(err.split()), 120)})")

@@ -47,9 +47,7 @@ class DirectClient(Base):
             session.pw_argv(["-s=qa", "snapshot"]), [str(self.node), str(self.client), "-s=qa", "snapshot"]
         )
         with mock.patch.object(subprocess, "run", return_value=done(0, out="### Page")) as run:
-            from qa_sdet import crawl
-
-            self.assertEqual(crawl.pw(["snapshot"], 5), (True, "### Page"))
+            self.assertEqual(session.pw(["snapshot"], 5), (True, "### Page"))
         self.assertEqual(run.call_args.args[0][:3], [str(self.node), str(self.client), "-s=qa"])
 
     def test_playwright_cli_itself_when_the_client_is_missing_or_switched_off(self):

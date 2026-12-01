@@ -16,7 +16,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import core, crawl, evidence, ops, results, session, signals
+from . import core, evidence, ops, results, runfile, session, signals
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -115,6 +115,74 @@ class CaseRun:
     goto: bool  # False: the page is at the target already (the first case, right after page-start)
 
 
+# ---------- a count's locator: the documented forms (references/code-map.md), and the ones tests commonly write ----------
+_STR = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*\""""
+_BY = "getByTestId|getByRole|getByLabel|getByText|getByTitle|getByPlaceholder|getByAltText|locator"
+_CALL_RE = re.compile(rf"(?:[A-Za-z_$][\w$]*\.)*({_BY})\(\s*({_STR})\s*(?:,\s*\{{(.*)\}}\s*)?\)", re.S)
+# a test id by a pattern: getByTestId(/^row-\d+$/i)
+_TESTID_RE = re.compile(r"(?:[A-Za-z_$][\w$]*\.)*getByTestId\(\s*/((?:[^/\\\n]|\\.)+)/([dgimsuy]*)\s*\)")
+_ATTR = {"getByTitle": "title", "getByPlaceholder": "placeholder", "getByAltText": "alt"}
+_OPT_RE = re.compile(rf"\s*(name|exact)\s*:\s*({_STR}|true|false)\s*,?\s*", re.S)
+
+
+def _js_str(token):
+    """The value of a quoted JS string token."""
+    return re.sub(
+        r"\\(u[0-9a-fA-F]{4}|.)",
+        lambda m: (
+            chr(int(m.group(1)[1:], 16)) if len(m.group(1)) == 5 else {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1))
+        ),
+        token[1:-1],
+        flags=re.S,
+    )
+
+
+def _options(body):
+    """{name|exact: token} of a locator's options object, or None when it holds anything else (a regex, `checked`, …)."""
+    opts, pos, body = {}, 0, (body or "").strip()
+    while pos < len(body):
+        m = _OPT_RE.match(body, pos)
+        if not m or m.group(1) in opts:
+            return None
+        opts[m.group(1)] = m.group(2)
+        pos = m.end()
+    return opts
+
+
+def parse_locator(text):
+    """The spec of a locator COUNT_JS builds again with Playwright's own calls, or None for a form a count can't read
+    (a chain, a filter, a regex name): ["testid", id] | ["testidre", pattern, flags] | ["role", role, name or None,
+    exact] | ["label", text, exact] | ["text", text, exact] | ["attr", title|placeholder|alt, text, exact] |
+    ["css", selector] (bare, or in `locator('…')`)."""
+    t = str(text or "").strip()
+    by_pattern = _TESTID_RE.fullmatch(t)
+    if by_pattern:
+        return ["testidre", by_pattern.group(1), by_pattern.group(2)]
+    m = _CALL_RE.fullmatch(t)
+    if m:
+        kind, arg, opts = m.group(1), _js_str(m.group(2)), _options(m.group(3))
+        if (
+            opts is None
+            or opts.get("exact", "false") not in ("true", "false")
+            or ("name" in opts and opts["name"] in ("true", "false"))
+        ):
+            return None
+        exact = opts.get("exact") == "true"
+        if kind in ("getByTestId", "locator"):
+            return [("testid" if kind == "getByTestId" else "css"), arg] if not opts else None
+        if kind == "getByText":
+            return ["text", arg, exact] if "name" not in opts else None
+        if kind in _ATTR:
+            return ["attr", _ATTR[kind], arg, exact] if "name" not in opts else None
+        if kind == "getByLabel":
+            return ["label", arg, exact] if "name" not in opts else None
+        name = _js_str(opts["name"]) if "name" in opts else None
+        return ["role", arg, name, exact] if re.fullmatch(r"[a-z]+", arg) else None  # the role goes into a selector
+    if not t or "getBy" in t or "`" in t or re.match(r"[\w$.]+\s*\(", t):  # another method, a chain, a template
+        return None
+    return ["css", t]
+
+
 # ---------- the script ----------
 def count_target(loc: str) -> list | None:
     """[frames, spec] of a count check's locator (COUNT_JS's data): each frame it names, in order, as [spec of the
@@ -126,11 +194,11 @@ def count_target(loc: str) -> list | None:
     frames = []
     for part in parts:
         m = NTH_RE.fullmatch(part.strip())
-        spec = crawl.parse_locator(m.group(1) if m else part)
+        spec = parse_locator(m.group(1) if m else part)
         if spec is None:
             return None
         frames.append([spec, int(m.group(2)) if m else None])
-    spec = crawl.parse_locator(tail)
+    spec = parse_locator(tail)
     return [frames, spec] if spec else None
 
 
@@ -252,8 +320,8 @@ def _read(loc: str, read: str, want: str | None, end: float) -> tuple[str | None
     page until `end` for the expected value."""
     if read == "count":
         code = COUNT_JS.format(data=json.dumps(count_target(loc)))
-        ok, said = crawl.pw(["--raw", "run-code", code], _left(end))
-        r = crawl._parsed(said) if ok else None
+        ok, said = session.pw(["--raw", "run-code", code], _left(end))
+        r = session.raw_json(said) if ok else None
         if r is None:
             return None, _error(said)
         if r.get("invalid"):
@@ -261,10 +329,10 @@ def _read(loc: str, read: str, want: str | None, end: float) -> tuple[str | None
         n = r.get("n")
         return str(n if isinstance(n, int) else 0), ""
     wait = max(0.0, end - time.monotonic())
-    ok, said = crawl.pw(["--raw", "eval", read_js(read, want, round(wait * 1000)), loc], _left(end) + CLOSE_SECONDS)
+    ok, said = session.pw(["--raw", "eval", read_js(read, want, round(wait * 1000)), loc], _left(end) + CLOSE_SECONDS)
     if not ok:
         return ("false", "") if read == "visible" and MISSING in said else (None, _error(said))
-    r = crawl._parsed(said)
+    r = session.raw_json(said)
     return (str(r["v"]), "") if r is not None and "v" in r else (None, f"no answer from the page: {_error(said)}")
 
 
@@ -299,7 +367,7 @@ def _snapshot(run: Path, cid: str) -> str:
     if folder.is_symlink():
         return "none (scratch/ is a link)"
     folder.mkdir(exist_ok=True)
-    ok, said = crawl.pw(["snapshot"], CLOSE_SECONDS)
+    ok, said = session.pw(["snapshot"], CLOSE_SECONDS)
     f = folder / f"{cid}-fail.yml"
     core.write(f, said if ok else f"no snapshot: {_error(said)}\n")
     return str(f)
@@ -307,8 +375,8 @@ def _snapshot(run: Path, cid: str) -> str:
 
 def _box_read(target: str, js: str) -> tuple[list[int] | None, str | None]:
     """(the six numbers of a BOX_JS or FRAME_BOX_JS read, or None; the URL of the document it ran in, or None)."""
-    ok, said = crawl.pw(["--raw", "eval", js, target], CLOSE_SECONDS)
-    r = crawl._parsed(said) if ok else None
+    ok, said = session.pw(["--raw", "eval", js, target], CLOSE_SECONDS)
+    r = session.raw_json(said) if ok else None
     if r is None:
         return None, None
     href = r["href"] if isinstance(r.get("href"), str) else None
@@ -338,7 +406,7 @@ def box(loc: str) -> tuple[tuple[int, int, int, int] | None, str | None]:
 
 def _href() -> str | None:
     """The page's URL, or None when the browser gave none."""
-    ok, said = crawl.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS)
+    ok, said = session.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS)
     v = session.unwrap_raw(said) if ok else None
     return v if isinstance(v, str) else None
 
@@ -351,7 +419,7 @@ def _image(run: Path, cid: str, found: tuple[int, int, int, int] | None, label: 
         png = evidence.evidence_png(run / "evidence" / f"{cid}.png", must_exist=False)
     except core.BadInput as e:
         return f"none ({e})"
-    ok, said = crawl.pw(["screenshot", f"--filename={png}"], CLOSE_SECONDS)
+    ok, said = session.pw(["screenshot", f"--filename={png}"], CLOSE_SECONDS)
     if not ok:
         return f"none (screenshot failed: {_error(said)})"
     try:
@@ -388,7 +456,7 @@ def run_case(cr: CaseRun) -> list[str] | None:
     """One case: the target, its steps until one fails, then its end URL and image. The lines to print; None when there
     is no browser."""
     bodies = _read_bodies(cr, "the case's start") if cr.goto else []
-    ok, said = crawl.pw(["goto", cr.target], _left(cr.deadline)) if cr.goto else (True, "")
+    ok, said = session.pw(["goto", cr.target], _left(cr.deadline)) if cr.goto else (True, "")
     if not ok and "is not open" in said:
         return None
     lines, failed, loc, label = (
@@ -419,7 +487,7 @@ def run_case(cr: CaseRun) -> list[str] | None:
             continue
         if step[0] in NAVIGATIONS:
             lines += _read_bodies(cr, f"step {k} {step[0]}")
-        ok, said = crawl.pw(step, _left(cr.deadline))
+        ok, said = session.pw(step, _left(cr.deadline))
         if not ok:
             where = f"step {k} {core.short(' '.join(step), 100)}"
             failed = f"{where}: {_error(said)}"
@@ -462,7 +530,7 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
     """`qa-mem run-cases <run> --slug S --steps '<json>'`: each case of the script (parse) from the brief's target, in
     order, while the call's BUDGET lasts; prints each check's value (and whether it matches `expect`), a failed step
     with the snapshot saved there, the end URL and the image. Exit 1: no browser open (page-start opens it)."""
-    run = crawl._run_dir(run_dir, "run-cases")
+    run = runfile._run_dir(run_dir, "run-cases")
     if not re.fullmatch(r"[\w.-]+", slug):
         raise core.BadInput("run-cases: --slug is the brief's `slug:` line")
     fields = ops.brief_fields(run, slug)
@@ -485,7 +553,7 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
         _may_change_rules(script)
     start = time.monotonic()
     deadline, left = start + BUDGET, []
-    ok, said = crawl.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS)
+    ok, said = session.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS)
     if not ok and "is not open" in said:
         print(f"run-cases: no browser open: run `qa-mem page-start '{target}'` first", file=sys.stderr)
         return 1

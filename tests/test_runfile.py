@@ -12,7 +12,7 @@ from unittest import mock
 
 from support import PLAN, Base, cli
 
-from qa_sdet import audit, crawl, ops, results
+from qa_sdet import audit, ops, results, session
 
 BASE = "https://qa.example.com"
 CFG = {"qaBaseUrl": BASE, "allowedHosts": ["qa.example.com"], "browser": "chrome"}
@@ -32,7 +32,7 @@ def brief(d, slug="form", route="/form", mode="ticket", rid=RID, extra=""):
 
 
 class Browser:
-    """playwright-cli as crawl.pw runs it: the request list, the console, response bodies, close."""
+    """playwright-cli as session.pw runs it: the request list, the console, response bodies, close."""
 
     def __init__(self, requests="", console="", is_open=True, bodies=None, hangs=False):
         self.requests, self.console, self.open, self.bodies, self.hangs = (
@@ -78,7 +78,7 @@ class RunFileBase(Base):
     def qa(self, *args, browser=None, slug="form"):
         """(exit code, stdout + stderr) of one qa-mem command on this run folder."""
         cmd, rest = args[0], args[1:]
-        with mock.patch.object(crawl, "pw", side_effect=browser or Browser()):
+        with mock.patch.object(session, "pw", side_effect=browser or Browser()):
             code, out, err = cli(cmd, str(self.d), "--slug", slug, *rest)
         return code, out + err
 
@@ -240,7 +240,7 @@ class Case(RunFileBase):
         def one(n):
             cli("case", str(self.d), "--slug", "form", f"TC-{n}", "PASS", "--note", f"seen {n}")
 
-        with mock.patch.object(crawl, "pw", side_effect=Browser()):
+        with mock.patch.object(session, "pw", side_effect=Browser()):
             threads = [threading.Thread(target=one, args=(n,)) for n in range(1, 9)]
             for t in threads:
                 t.start()
@@ -652,9 +652,9 @@ class Finish(RunFileBase):
         self.assertIn("/api/zones", (self.d / ".data/requests-form.log").read_text())
 
     def test_a_close_that_hangs_kills_the_browser(self):  # teardown's close (finish keeps the browser since 2026-12-01)
-        from qa_sdet import crawl, runfile
+        from qa_sdet import runfile, session
 
-        with mock.patch.object(crawl, "pw", side_effect=Browser(hangs=True)), mock.patch("subprocess.run") as run:
+        with mock.patch.object(session, "pw", side_effect=Browser(hangs=True)), mock.patch("subprocess.run") as run:
             self.assertEqual(runfile._close_browser(), "browser close hung: killed")
         self.assertEqual(run.call_args[0][0], ["playwright-cli", "kill-all"])
 

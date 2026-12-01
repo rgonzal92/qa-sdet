@@ -31,7 +31,7 @@ What a run writes on the user's machine (`qa-out/`, the project's home, the memo
 | `/qa-sdet:qa-plan` | `plan.json` and the report, no browser | |
 | `/qa-sdet:qa-ticket` | plan, cases, one explorer per page, `REPORT.md` with a verdict per ticket | `qa-explorer` |
 | `/qa-sdet:qa-explore` | bug hunt on one or more pages | `qa-explorer` |
-| `/qa-sdet:qa-init` | the code map from source | `qa-mapper`; `--crawl` runs `qa-mem crawl`, no agent |
+| `/qa-sdet:qa-init` | the code map from source | `qa-mapper` |
 | `/qa-sdet:qa-memory` | one `qa-mem` memory command | |
 | `/qa-sdet:qa-feedback` | the plugin log: notes, events, anonymized digests | |
 
@@ -39,7 +39,7 @@ What a run writes on the user's machine (`qa-out/`, the project's home, the memo
 
 | Reference | Read by | When |
 |---|---|---|
-| `run-setup.md` | `qa-ticket`, `qa-explore`, `qa-init --crawl`; its Config section `qa-setup` and `qa-login` | before a browser run: setup, delegating to the explorer, teardown, the reply; its Quoting rule for any shell command |
+| `run-setup.md` | `qa-ticket`, `qa-explore`; its Config section `qa-setup` and `qa-login` | before a browser run: setup, delegating to the explorer, teardown, the reply; its Quoting rule for any shell command |
 | `planning.md` | `qa-plan`, `qa-ticket`, `qa-explore` | writing `plan.json`: cases, questions, `may_change`, a retest from an older folder |
 | `jira.md` | `qa-plan`, `qa-ticket` | reading a ticket |
 | `playwright-cli-tips.md` | `qa-explorer`, explore mode | browser recipes, evidence images, probes, browser conditions |

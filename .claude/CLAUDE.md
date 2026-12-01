@@ -23,25 +23,24 @@ Shared
 Memory DB
 - `codemap`: the stored code map, `code`, `codemap-forget`
 - `scan`: the source classifier, `codemap-scan`
-- `cards`: `card`, and the page-knowledge helpers the other readers share
+- `cards`: `card`, `locators`, and the page-knowledge helpers the other readers share
 - `memory`: `search`, `bugs`, `patterns`, `bug-match`, `bug-status`, `bug-sync`, `stale`, questions, facts, the signal baseline
 - `gaps`: `gaps`, `blindspots`, `hotspots`, `history`
 - `ingest`: `ingest`, `ingest-pending`, `init-status`, `check_run`
 
 Browser
-- `session`: `browser-open`, `session-check`, `page-start` (and its warm start in the open browser), the build read, how every playwright-cli command starts (`pw_run`: the client directly, else playwright-cli)
+- `session`: `browser-open`, `session-check`, `page-start` (and its warm start in the open browser), the build read, how every playwright-cli command starts (`pw_run`: the client directly, else playwright-cli), qa-mem's own browser calls (`pw`), the shown frames and the page harvester
 - `doctor`: `doctor`, `browsers`, `setup-permissions`
 - `evidence`: `evidence`, the red box and label drawn on an image
 
 Run folder
 - `ops`: `rundir`, `marker`, `dispatch`, `teardown`, `prune`, the call trace
 - `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows)
-- `crawl`: `crawl`, `locators`
 - `results`: plan and run files merged into cases, bugs, questions and the verdict
 - `audit`: `audit-bugs`, the explorer's stop check
 - `signals`: `signals-triage`, `body-check`
 - `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)
-- `steps`: `run-cases` (a ticket run's given cases from one step script; it checks each step's verb, host and options itself)
+- `steps`: `run-cases` (a ticket run's given cases from one step script; it checks each step's verb, host and options itself; a count check runs Playwright's own locator through `run-code`)
 - `report_blocks`: the pieces of REPORT.md (a case, an AC's results, a bug's entry, the checks before posting, notes, history)
 - `report_jira`: the Jira comment
 - `report`: `report` (REPORT.md assembled section by section, the run index)

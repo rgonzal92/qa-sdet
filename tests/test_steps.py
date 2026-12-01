@@ -14,7 +14,7 @@ from test_runfile import BASE, CFG, brief
 
 from support import PLAN, Base, cli
 
-from qa_sdet import core, crawl, signals, steps
+from qa_sdet import core, session, signals, steps
 
 NOTHING = "MAY CHANGE: nothing (the user approved no change to the app's data)\n"
 MAY = "MAY CHANGE (the user approved exactly these):\n- create a note named qa-sdet-1\n"
@@ -36,7 +36,7 @@ class Clock:
 
 
 class Page:
-    """playwright-cli as crawl.pw runs it for run-cases. texts: {locator: values read in turn, the last one stays};
+    """playwright-cli as session.pw runs it for run-cases. texts: {locator: values read in turn, the last one stays};
     counts: {the counted locator's first argument (a role, a test id, a CSS selector): elements counted, or an error
     text Playwright throws}; missing: locators that match nothing. `counted`: each count's (frames, locator) data."""
 
@@ -97,7 +97,7 @@ class RunCasesBase(Base):
         """(exit code, stdout + stderr, the fake page) of one run-cases call."""
         page = page or Page(self.clock)
         text = script if isinstance(script, str) else json.dumps(script)
-        with mock.patch.object(crawl, "pw", side_effect=page), mock.patch.object(steps, "time", self.clock):
+        with mock.patch.object(session, "pw", side_effect=page), mock.patch.object(steps, "time", self.clock):
             code, out, err = cli("run-cases", str(self.d), "--slug", slug, "--steps", text)
         return code, out + err, page
 
@@ -539,6 +539,75 @@ class BodiesBeforeANavigation(RunCasesBase):
         self.assertIn("body-check before step 1 reload: 2 bodies read, 1 with a finding, 1 with no body left", out)
         self.assertIn("#3 POST /graphql#Zones → 200: error body: errors: Not allowed", out)
         self.assertIn("not reached (time cap): #7 POST /api/notes, #8 POST /graphql", out)
+
+
+class ParseLocator(unittest.TestCase):
+    """parse_locator: the documented forms and the common ones become the spec a count builds with Playwright's own
+    calls; anything else is no count (refused when the script is read)."""
+
+    def test_the_four_forms_translate(self):
+        p = steps.parse_locator
+        self.assertEqual(p("getByTestId('save')"), ["testid", "save"])
+        self.assertEqual(p('getByTestId("save")'), ["testid", "save"])
+        self.assertEqual(p("getByRole('button', { name: 'Save' })"), ["role", "button", "Save", False])
+        self.assertEqual(p("getByRole('button', { name: 'Save', exact: true })"), ["role", "button", "Save", True])
+        self.assertEqual(p("getByRole('heading')"), ["role", "heading", None, False])
+        self.assertEqual(p("getByLabel('Speed limit (km/h)')"), ["label", "Speed limit (km/h)", False])
+        self.assertEqual(p("getByLabel('Speed', { exact: true })"), ["label", "Speed", True])
+        self.assertEqual(p("page.getByTestId('save')"), ["testid", "save"])  # a page object's line, copied as written
+        self.assertEqual(p("[name=speed]"), ["css", "[name=speed]"])
+        self.assertEqual(p("#msg"), ["css", "#msg"])
+
+    def test_quotes_reach_the_page_as_json_data(self):
+        self.assertEqual(steps.parse_locator(r"""getByLabel('Driver\'s "id"')"""), ["label", 'Driver\'s "id"', False])
+        target = steps.count_target("getByTestId('x\\'); fetch(\\'//evil')")
+        self.assertEqual(target, [[], ["testid", "x'); fetch('//evil"]])
+        js = steps.COUNT_JS.format(data=json.dumps(target))
+        self.assertIn(
+            'const [frames, spec] = [[], ["testid", "x\'); fetch(\'//evil"]];', js
+        )  # a JSON literal, never code
+        self.assertEqual(json.JSONDecoder().raw_decode(js, js.index("= [") + 2)[0], target)
+
+    def test_five_more_forms_translate(self):
+        """Found live: 246 of 276 unchecked locators of one app were five forms nothing read: a CSS selector in
+        locator(), a text, a test id by a pattern, a title and a placeholder."""
+        p = steps.parse_locator
+        self.assertEqual(p("page.locator('#x .row')"), ["css", "#x .row"])
+        self.assertEqual(p("locator(\"[data-col='name']\")"), ["css", "[data-col='name']"])
+        self.assertEqual(p("getByText('Save changes')"), ["text", "Save changes", False])
+        self.assertEqual(p("this.page.getByText('Save', { exact: true })"), ["text", "Save", True])
+        self.assertEqual(p("getByTestId(/^row-\\d+$/)"), ["testidre", "^row-\\d+$", ""])
+        self.assertEqual(p("getByTestId(/save/i)"), ["testidre", "save", "i"])
+        self.assertEqual(p("getByTitle('Close')"), ["attr", "title", "Close", False])
+        self.assertEqual(p("getByPlaceholder('Search', { exact: true })"), ["attr", "placeholder", "Search", True])
+        self.assertEqual(p("getByAltText('Logo')"), ["attr", "alt", "Logo", False])
+        for loc in (
+            "locator('#x', { hasText: 'a' })",  # an option that filters: not this check's
+            "locator('#a').locator('#b')",
+            "getByText(/save/i)",
+            "getByText('Save', { name: 'x' })",
+            "getByTestId(/a/, { exact: true })",
+        ):
+            self.assertIsNone(p(loc), loc)
+
+    def test_the_code_maps_way_of_writing_a_locator_and_a_runs_are_one_locator(self):
+        """With `page.` and the frame or without."""
+        same = ("#msg", "locator('#msg')", "page.locator('#msg')", "locator('#m').contentFrame().locator('#msg')")
+        self.assertEqual({core.bare_locator(x) for x in same}, {"#msg"})
+        self.assertEqual(core.bare_locator("this.page.getByTestId('hi').first()"), "getByTestId('hi').first()")
+        self.assertEqual(core.bare_locator("locator('#a').locator('#b')"), "locator('#a').locator('#b')")
+
+    def test_other_forms_are_unchecked_never_missing(self):
+        for loc in (
+            "getByRole('button', { name: /save/i })",
+            "getByRole('button', { name: 'Save' }).first()",
+            "getByRole('checkbox', { checked: true })",
+            "getByTestId(id)",
+            "getByRole('b\"]x', { name: 'y' })",
+            "",
+            "getByLabel(`Name ${n}`)",
+        ):
+            self.assertIsNone(steps.parse_locator(loc), loc)
 
 
 if __name__ == "__main__":
