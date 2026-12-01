@@ -276,6 +276,41 @@ class Dispatch(Base):
         self.assertIn(approved + "- create zones named qa-sdet-…\n", brief())
         self.assertNotIn("MAY CHANGE", brief("--mode", "locators"))  # that run sends no write: locators.md
 
+    def test_a_ticket_brief_carries_the_test_data_of_its_cases_tickets(self):
+        """Found live: the plan named the records a ticket's cases use, the brief didn't pass them on, and an explorer
+        opened another record of the shared QA data. A ticket brief carries the test data of the tickets whose cases it
+        gives (scrubbed, capped); an explore or locators brief has none, nor has a brief whose plan names none."""
+        from qa_sdet import ops
+
+        plan = self.run_dir / ".data/plan.json"
+        data = json.loads(plan.read_text())
+        brief = lambda route, *more: Path(self.dispatch(route, *more)[1]["brief"]).read_text()
+        self.assertNotIn("TEST DATA", brief("/list?a=1"))  # the plan names none
+        tickets = [
+            {
+                **data["tickets"][0],
+                "plan": {"test_data": "role editor;\nqa-sdet-zone-10 Authorization: Bearer abcdefghijklmnopqrst"},
+            },
+            {**data["tickets"][1], "plan": {"test_data": ["site North", "record qa-sdet-incident-3"]}},
+        ]
+        plan.write_text(json.dumps({**data, "tickets": tickets}))
+        head = "\nTEST DATA (the plan's: your cases use only the records, targets, roles and tenants named here):\n"
+        one = brief("/list?a=1")  # TC-1, a PROJ-1 case
+        self.assertIn(head + "- PROJ-1: role editor; qa-sdet-zone-10 Authorization: [REDACTED]\n\n", one)
+        self.assertNotIn("abcdefghijklmnopqrst", one)
+        self.assertNotIn("qa-sdet-incident-3", one)  # PROJ-2's: no case of it here
+        self.assertLess(one.index("MAY CHANGE"), one.index("TEST DATA"))
+        self.assertLess(one.index("TEST DATA"), one.index("RULES:"))
+        self.assertIn(head + "- PROJ-2: site North; record qa-sdet-incident-3\n", brief("/list?a=2"))
+        self.assertEqual(ops.brief_may_change(one), [])  # the block after MAY CHANGE is none of its lines
+        for mode in ("explore", "locators"):
+            self.assertNotIn("TEST DATA", brief("/list?a=1", "--mode", mode), mode)
+        tickets[0]["plan"]["test_data"] = "x" * 9000
+        plan.write_text(json.dumps({**data, "tickets": tickets}))
+        block = brief("/list?a=1").split("TEST DATA")[1].split("\n\n")[0]
+        self.assertLessEqual(len(block), ops.TEST_DATA_CAP + 200)
+        self.assertIn("x" * 100, block)
+
     def test_duplicate_is_not_applicable_when_nothing_may_change(self):
         """A duplicate save is a change: with `MAY CHANGE: nothing` the card leaves it out of UNTRIED and says there
         is nothing to record; with an approved change it stays a heuristic to try."""

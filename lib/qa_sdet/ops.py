@@ -259,6 +259,7 @@ def _brief_slug(data, route, tag=""):
 
 HYPOTHESIS_CAP = 400
 RULES_CAP = 4000  # characters of the project's qa-rules.md a brief or prep takes (doctor names a longer one)
+TEST_DATA_CAP = 2000  # characters of the plan's test data a ticket brief takes
 
 
 def _dicts(o, k):
@@ -460,6 +461,22 @@ def _may_change(plan):
     ]
 
 
+def _test_data(job: Job) -> list[str]:
+    """A ticket brief's TEST DATA block: the plan's `test_data` of each ticket whose cases it gives, one line a ticket.
+    Found live: the plan named a ticket's records, the brief didn't, and an explorer opened another shared record."""
+    keys = {_flat(c.get("ticket")).upper() for c in job.given}
+    lines = []
+    for t in _dicts(job.plan, "tickets"):
+        v = (t.get("plan") if isinstance(t.get("plan"), dict) else {}).get("test_data")
+        said = re.sub(r"[\x00-\x1f\x7f]", " ", "; ".join(x for x in map(_flat, v if isinstance(v, list) else [v]) if x))
+        if said.strip() and _flat(t.get("key")).upper() in keys:
+            lines.append(f"- {_flat(t.get('key'))}: {said}")
+    if not lines:
+        return []
+    head = "TEST DATA (the plan's: your cases use only the records, targets, roles and tenants named here):"
+    return ["", head, core.short("\n".join(lines), TEST_DATA_CAP)]
+
+
 def _brief_head(job: Job):
     """The brief's first part: the target and flags, how to open a record, the config, what the run may change, the
     charter, the hypothesis and the project's qa-rules.md."""
@@ -493,6 +510,8 @@ def _brief_head(job: Job):
     out += ["", "## Config (read only)"] + [f"{k}: {_flat(job.cfg.get(k))}" for k in BRIEF_CONFIG if job.cfg.get(k)]
     if job.mode != "locators":  # that run opens and closes states and sends no write (references/locators.md)
         out += _may_change(job.plan)
+    if job.mode == "ticket":
+        out += _test_data(job)
     if job.order.focus:
         out += ["", f"FOCUS: {_flat(job.order.focus)}"]
     if job.order.hypothesis and _flat(job.order.hypothesis):
@@ -640,8 +659,8 @@ def _brief_cases(job: Job):
 
 def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order | None = None) -> dict[str, object]:
     """One explorer's setup: starts the run marker, picks the route's slug, writes <run>/.data/brief-<slug>.md (target,
-    run_id, flags, config, card, the cases it gives and their tickets' AC, the project's qa-rules.md, the charter, known
-    Jira bugs; scrubbed) and returns {slug, target, brief, mode, case_count (given), held}. Mode `locators`: the brief
+    run_id, flags, config, card, the cases it gives and their tickets' AC and test data, the project's qa-rules.md, the
+    charter, known Jira bugs; scrubbed) and returns {slug, target, brief, mode, case_count (given), held}. Mode `locators`: the brief
     has the page's unconfirmed code-map locators in place of a card and no case, under the slug `<route>-locators`. Which cases: case_ids exactly,
     all_cases every one; else, on a re-run, those the route's run file doesn't show as PASS, FAIL or QUESTION, or all
     when that file can't be read, ended BLOCKED (its PASS is not trusted) or is from an earlier build than the folder's

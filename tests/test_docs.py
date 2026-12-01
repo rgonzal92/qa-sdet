@@ -1223,6 +1223,9 @@ class Docs(unittest.TestCase):
 
         explorer = text("agents/qa-explorer.md")
         self.assertIn("`MAY CHANGE:`", explorer.split("## Input", 1)[1].split("\n## ", 1)[0])  # the brief's label
+        self.assertIn("`TEST DATA:`", explorer.split("## Input", 1)[1].split("\n## ", 1)[0])
+        self.assertIn('"TEST DATA (', text("lib/qa_sdet/ops.py"))
+        self.assertTrue(any(x.startswith("- `TEST DATA:`") for x in explorer.splitlines()))  # its rule, Working style
         self.assertIn("MAY CHANGE", text("lib/qa_sdet/ops.py"))
         self.assertIn("`MAY CHANGE:`", text("references/run-setup.md").split("## Delegate", 1)[1].split("\n## ", 1)[0])
         rule = next(x for x in explorer.splitlines() if x.startswith("- QA data is shared"))
