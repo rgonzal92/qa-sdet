@@ -314,8 +314,16 @@ class Docs(unittest.TestCase):
         step5 = re.search(r"^5\. \*\*Cases.*?(?=^6\. )", explorer, re.M | re.S).group(0)
         calls = re.findall(r"`(qa-mem run-cases '<out>'[^`]*)`", step5)
         self.assertEqual(len(calls), 1, calls)
-        for said in ("`MAY CHANGE: nothing`", "qa-mem case", "<out>/scratch/TC-<n>-fail.yml", '`\\"`', "`'\\''`"):
+        for said in (
+            "`MAY CHANGE: nothing`",
+            "qa-mem case",
+            "<out>/scratch/TC-<n>-fail.yml",
+            '`\\"`',
+            "`'\\''`",
+            "`\\u0024`",
+        ):
             self.assertIn(said, step5)
+        self.assertIn("`\\u0024`", text("references/ticket-tips.md"))  # the tips' quoting line says it too
         script = steps.parse(shlex.split(calls[0])[-1], ["TC-1", "TC-2"], {"qa.example.com"})
         self.assertEqual(list(script), ["TC-1", "TC-2"])
         self.assertEqual(script["TC-1"][0], ["click", 'getByRole("tab", { name: "Archived" })'])

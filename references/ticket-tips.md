@@ -66,7 +66,7 @@ It reads the body from stdin and prints what is wrong with it; the verdict, clea
 qa-mem run-cases '<out>' --slug <slug> --steps '{"TC-<n>": [["click", "getByRole(\"tab\", { name: \"Archived\" })"], {"check": "getByRole(\"row\")", "read": "count", "expect": "3"}]}'
 ```
 - A step is playwright-cli's words; a check reads `text`, `value`, `visible` or `count` until `expect` matches (`timeout` at most 8 s): no `sleep`. Rules: the explorer's step 5.
-- In the JSON a locator's `'` is `\"`; a `'` in page text is `'\''`.
+- In the JSON a locator's `'` is `\"`; a `'` in page text is `'\''`; a `$` is `\u0024` (the guard refuses a literal one).
 - A failed step: `grep` `<out>/scratch/TC-<n>-fail.yml`, fix that case and run it alone.
 
 ## Case, record, finish

@@ -199,7 +199,8 @@ STEP_VERBS = {
 STEP_OPTS = {"--modifiers", "--submit", "--regex", "--max-results"}
 STEPS_REASON = (
     "qa-mem run-cases: --steps is one JSON object written out in '…', {\"TC-1\": [step, ...]}: each step a "
-    'playwright-cli argument list or a {"check": "<locator>", "read": ...} object, with no $ in it'
+    'playwright-cli argument list or a {"check": "<locator>", "read": ...} object, with no $ in it (write a $ in a '
+    "value as the JSON escape \\u0024)"
 )
 CRAWLS = {"crawl", "discover"}  # whole browser passes run from Python, out of the guard's sight
 UPLOAD_REASON = (

@@ -875,6 +875,20 @@ class RunCases(Case):
                 with self.subTest(step=step, explorer=explorer):
                     self.assertIn("non-allowlisted", self.said({"TC-1": [step]}, explorer)[0] or "")
 
+    def test_a_dollar_in_the_script_is_denied_and_the_reason_says_how_to_write_it(self):
+        """A price in a fill or a check's expect is a literal `$` in '…': the guard can't tell it from an expansion and
+        refuses the whole call, so its reason must name the way through, the JSON escape \\u0024 (also in the docs)."""
+        for step in (
+            ["fill", 'getByLabel("Price")', "$12.50"],
+            {"check": 'getByTestId("total")', "read": "text", "expect": "$1,234"},
+        ):
+            with self.subTest(step=step):
+                reason = self.said({"TC-1": [step]})[0] or ""
+                self.assertIn("\\u0024", reason)
+        escaped = '{"TC-1": [["fill", "getByLabel(\\"Price\\")", "\\u002412.50"]]}'
+        self.assertEqual(self.said(escaped), (None, "allow"))
+        self.assertEqual(json.loads(escaped)["TC-1"][0][2], "$12.50")
+
     def test_a_script_the_guard_cant_read_is_denied(self):
         for steps in ("{'TC-1': []}", '{"TC-1": [["click", "e1"]]', "[]", '{"TC-1": "click e1"}', '{"TC-1": [{"read": "text"}]}',
                       '{"TC-1": [["goto", "$URL"]]}'):  # fmt: skip
