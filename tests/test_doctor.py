@@ -183,6 +183,26 @@ class Doctor(Base):
         self.config(**{**good, "buildSource": both})  # a shell and a module deployed on its own
         self.assertNotIn("FIX  buildSource", self.doctor_out())
 
+    def test_a_build_url_the_page_start_will_not_read_is_named(self):
+        """page-start reads a `url` buildSource only from the app's own path (`/version.txt`) or an allowedHosts URL: any
+        other reads `unknown` (a notice in the plugin log) and makes every page look stale. doctor said `ok`."""
+        good = dict(app="x", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"], ssoHost="login.x.com")
+        for value in (
+            "https://other.example.org/v.txt",
+            "//other.example.org/v.txt",
+            "version.txt",
+            "qa.example.com/v",
+        ):
+            for source in (
+                {"type": "url", "value": value},
+                [{"type": "selector", "value": "f"}, {"type": "url", "value": value}],
+            ):
+                self.config(**good, buildSource=source)
+                self.assertIn("FIX  buildSource", self.doctor_out(), (value, source))
+        for value in ("/version.txt", "https://qa.example.com/v.txt", "https://api.qa.example.com/v.txt"):
+            self.config(**good, buildSource={"type": "url", "value": value})
+            self.assertNotIn("FIX  buildSource", self.doctor_out(), value)
+
     def test_odd_config_values_get_a_fix_line_not_a_crash(self):
         good = dict(
             app="x",

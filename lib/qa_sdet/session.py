@@ -272,7 +272,7 @@ def stored_build():
 BUILD_PART = 60  # characters of one buildSource's text kept in a joined build; a longer one goes in as its digest
 
 
-def _build_js(bs, hosts):
+def build_js(bs, hosts):
     """The eval that reads one buildSource ({type: selector|url|header, value}), or None for anything else."""
     bs = bs if isinstance(bs, dict) else {}
     btype, bval = bs.get("type"), str(bs.get("value") or "").strip()
@@ -313,7 +313,7 @@ def _read_build(cfg, hosts, env):
     if listed is None or listed == "":  # unset, as doctor reads it
         return stored_build() or core.UNKNOWN
     sources = listed if isinstance(listed, list) else [listed]
-    scripts = [_build_js(bs, hosts) for bs in sources]
+    scripts = [build_js(bs, hosts) for bs in sources]
     if not scripts or not all(scripts):  # configured but not readable as written: no build is claimed
         bad = next((bs for bs, bjs in zip(sources, scripts) if not bjs), None)
         _build_notice(

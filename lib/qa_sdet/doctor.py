@@ -146,9 +146,10 @@ def _check_config_required(line, cfg):
                 and x.get("type") in ("selector", "url", "header")
                 and isinstance(x.get("value"), str)
                 and bool(x["value"].strip())
+                and bool(session.build_js(x, core.allowed_hosts(cfg)))  # a url the build read refuses reads `unknown`
                 for x in (bs if isinstance(bs, list) else [bs])
             ),
-            "buildSource is {type: selector|url|header, value}, or a list of them",
+            "buildSource is {type: selector|url|header, value}, or a list of them (a url on this app's path or allowedHosts)",
             'e.g. {"type": "selector", "value": "footer .version"}',
         )
     hosts = cfg.get("allowedHosts")
