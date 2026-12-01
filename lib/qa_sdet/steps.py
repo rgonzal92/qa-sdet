@@ -85,9 +85,22 @@ def count_target(loc: str) -> tuple[list | None, str]:
     return spec, (f"{prefix}{mark}locator(':root')" if mark else ":root")
 
 
+def _unsendable(word: str) -> bool:
+    """A word no command line can carry: it holds a NUL, or a lone surrogate that has no UTF-8 form. subprocess raises
+    ValueError for either, in the middle of the call."""
+    try:
+        return b"\0" in word.encode()
+    except UnicodeEncodeError:
+        return True
+
+
 def _list_step(step: list, where: str, hosts: Collection[str]) -> None:
     if not step or not all(isinstance(w, str) for w in step):
         raise core.BadInput(f"{where}: a step is a playwright-cli argument list of strings, or a check object")
+    if any(map(_unsendable, step)):
+        raise core.BadInput(
+            f"{where}: a step word can't hold a NUL or a lone surrogate (a command line can't carry it)"
+        )
     if step[0] not in STEP_VERBS:
         raise core.BadInput(f"{where}: {step[0]!r} is no step verb (one of {', '.join(sorted(STEP_VERBS))})")
     if bad := next((w for w in step[1:] if OPTION_RE.match(w) and w.split("=", 1)[0] not in STEP_OPTS), None):
@@ -102,6 +115,8 @@ def _check_step(step: dict, where: str) -> None:
         raise core.BadInput(f"{where}: a check takes check, read, expect and timeout only, not {', '.join(extra)}")
     if not isinstance(loc, str) or not loc.strip() or loc.startswith("-"):
         raise core.BadInput(f"{where}: `check` is the locator of the element to read")
+    if _unsendable(loc):
+        raise core.BadInput(f"{where}: a locator can't hold a NUL or a lone surrogate (a command line can't carry it)")
     if read not in READS:
         raise core.BadInput(f"{where}: `read` is one of {', '.join(READS)}")
     if want is not None and not isinstance(want, str):

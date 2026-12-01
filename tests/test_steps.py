@@ -151,6 +151,19 @@ class Refusals(RunCasesBase):
         )
         self.assertEqual(code, 0, out)
 
+    def test_a_word_no_command_line_can_carry_is_refused_before_anything_runs(self):
+        """A NUL or a lone surrogate in a step is a ValueError from subprocess: a traceback in the middle of the call,
+        the case's lines lost and the later cases never run."""
+        for step in (
+            ["fill", "e1", "a\x00b"],
+            ["type", "x\ud800y"],
+            {"check": "getByText('a\x00b')", "read": "text"},
+            {"check": "getByText('x\udfffy')", "read": "text"},
+        ):
+            with self.subTest(step=step):
+                texts = {step["check"]: ["x"]} if isinstance(step, dict) else {}
+                self.refused({"TC-1": [step]}, "TC-1 step 1", Page(self.clock, texts=texts))
+
     def test_a_goto_stays_on_the_allowed_hosts(self):
         self.refused({"TC-1": [["goto", "https://evil.example/x"]]}, "allowedHosts")
         self.refused({"TC-1": [["goto", "/form"]]}, "allowedHosts")
