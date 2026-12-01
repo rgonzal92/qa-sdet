@@ -122,6 +122,21 @@ def explorer_runs_code(cmd: Command, ctx):
         )
 
 
+# playwright-cli verbs whose words after the verb name the control a click presses or the code an eval runs (a fill's
+# text and a goto's path may hold a variable: the host check reads the URL, the text presses nothing)
+TARGET_VERBS = {"click", "dblclick", "eval"}
+
+
+def live_target(pos, raw):
+    """Whether a word after one of TARGET_VERBS holds an expansion the shell makes in the call (live_expansions): the
+    page then gets other text than the guard read (found in review: `click "#del$@eteButton"` clicked #deleteButton,
+    `eval "document.coo$@kie"` read the cookies)."""
+    if pos[:1] == [] or pos[0] not in TARGET_VERBS or "$" not in "".join(pos[1:]):
+        return False
+    live = guard_shell.live_expansions(raw)
+    return any(e in w for w in pos[1:] for e in live)
+
+
 def odd_form(cmd: Command, ctx):
     """Deny reason for a form the guard doesn't read (O1-O9, in a guarded call), or the explorer running a script file or inline code."""
     name, rest, words, i, q, wrappers = cmd.name, cmd.rest, cmd.words, cmd.i, cmd.q, cmd.wrappers
@@ -149,6 +164,7 @@ def odd_form(cmd: Command, ctx):
                 (pos and guard_shell.dynamic(pos[0]))
                 or any(map(POS_PARAM_RE.match, rest))  # O2
                 or (pos[:1] == ["eval"] and any(ONLY_VARS_RE.fullmatch(a) for a in pos[1:]))
+                or live_target(pos, ctx.raw)
             ),
             'a playwright-cli verb, eval text or arguments from $VAR, $(...) or "$@"',
         ),

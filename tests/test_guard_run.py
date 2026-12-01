@@ -276,7 +276,7 @@ class R6Marker(Case):
         for cmd in (
             "playwright-cli -s=qa goto http://localhost:1/a",
             " && ".join(["playwright-cli -s=qa click e1"] * 9),
-            "for b in ID Road; do playwright-cli -s=qa click e$b; done",
+            "for b in ID Road; do playwright-cli -s=qa find $b; done",  # a click on e$b is refused: its ref is unread
             "snap() { playwright-cli -s=qa snapshot; }; snap; snap",
             "for u in a b; do qa-mem browser-open https://qa.traffic.example/$u; done",
             "qa-mem api-probe GET https://qa.traffic.example/api/zones",

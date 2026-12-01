@@ -88,6 +88,7 @@ class OddForms(Case):
         "playwright-cli go$X https://evil.com",
         "S=marker; qa-mem $S stop .",
         'R="document.title"; playwright-cli -s=qa --raw eval "$R"',
+        "playwright-cli -s=qa click e$i",  # the ref the click gets is not the word the guard read
         # O3
         "CMD='acli jira workitem create'; eval \"$CMD\"",
         'eval "$(echo acli jira workitem create)"',
@@ -172,7 +173,7 @@ class OddForms(Case):
     ALLOW = [
         "CMD=ls; $CMD -la",
         'acli jira workitem view "$KEY"',
-        "playwright-cli -s=qa click e$i",
+        "playwright-cli -s=qa click 'e$i'",  # in '…' the $ is text
         "playwright-cli eval '() => `${document.title}`'",
         "for v in goto open; do playwright-cli $v --help; done",
         'eval "$(fnm env)"',

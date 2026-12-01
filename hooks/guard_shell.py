@@ -520,6 +520,32 @@ def dynamic(w):
     return SUBST in w or "$" in os.path.expandvars(w)
 
 
+_LIVE_PARAM_RE = re.compile(r"\$(?:\{[^}]*\}?|[A-Za-z_]\w*|[@*#?!$0-9-])")
+
+
+def live_expansions(text):
+    """The parameter expansions the shell makes in text, as written: `$@`, `$*`, `$1`, `$!`, `$name`, `${…}`, bare or
+    in "…"; never in '…' or after a backslash, where the `$` is text. `$/` and a `$` at the end are text too."""
+    out, q, i = set(), None, 0
+    while i < len(text):
+        c = text[i]
+        if q == "'":
+            q = None if c == "'" else q
+        elif c == "\\":
+            i += 2
+            continue
+        elif c == "$" and (m := _LIVE_PARAM_RE.match(text, i)):
+            out.add(m.group())
+            i = m.end()
+            continue
+        elif c == '"':
+            q = None if q == '"' else '"'
+        elif c == "'" and q is None:
+            q = "'"
+        i += 1
+    return out
+
+
 def opt_values(rest, *opts):
     """Values of these options, given as `--opt value` or `--opt=value` ("" when the value is missing)."""
     return [

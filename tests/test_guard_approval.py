@@ -407,6 +407,41 @@ class R8ApproveAndLog(Case):
             )
         )
 
+    def test_a_live_shell_expansion_in_a_target_or_eval_code_is_refused(self):
+        """Found in review: in "…" or bare, the shell makes `$@`, `$*`, `$1`, `$!`, `$name`, `${…}` (`${EMPTY:-}`) into
+        other text than the guard read, so `click "#del$@eteButton"` reached the page as #deleteButton, `document.coo$@kie`
+        as document.cookie and 'PO$@ST' as POST, all approved at once. Such a target or eval code is refused as a word
+        that is only variables is, in every role; in '…' or after a backslash the `$` is text and keeps today's answer."""
+        self.snapshots()
+        for cmd in (
+            'playwright-cli -s=qa click "#del$@eteButton"',
+            "playwright-cli -s=qa click e1$@5",
+            'playwright-cli -s=qa dblclick "#del${X}eteButton"',
+            self.ev("document.querySelector('#deleteButton').cl$@ick()"),
+            self.ev("document.coo$@kie"),
+            self.ev("fetch('/x', {method: 'PO$@ST'})"),
+            self.ev("document.querySelector('#del${EMPTY:-}eteButton').click()"),
+            self.ev("document.querySelector('#del$1eteButton').click()"),
+            self.ev("document.querySelector('#del$*eteButton').click()"),
+            self.ev("document.querySelector('#del$!eteButton').click()"),
+            self.ev("el => el.click()", "e1$@5"),
+            "for b in 1 2; do playwright-cli -s=qa click e$b; done",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd), "deny", cmd)
+                self.assertEqual(decision(cmd, agent_type=EX), "deny", cmd)
+                self.assertEqual(decision(cmd, self.locators, agent_type=EX), "deny", cmd)
+        self.assert_approved(
+            (
+                "playwright-cli -s=qa eval 'a$@b'",
+                "playwright-cli -s=qa click '#del$@eteButton'",
+                'playwright-cli -s=qa click "#price\\$5"',
+                self.ev("/^(a|b)$/.test(document.title)"),
+                self.ev("document.title.replace(/x$/, '')"),
+                'playwright-cli -s=qa fill e3 "${N}"',  # a fill's text presses nothing (test_a_parameter_expansion_…)
+            )
+        )
+
     @staticmethod
     def ev(js, *more):
         """A playwright-cli eval of js, written in double quotes, with more words after it."""
