@@ -255,6 +255,57 @@ class R8ApproveAndLog(Case):
         finally:
             shutil.rmtree(snaps)
 
+    def test_an_eval_that_clicks_or_submits_delete_or_remove_is_held_as_the_click_is(self):
+        """Found in an audit: `eval "document.querySelector('#deleteButton').click()"` was approved at once, a click on
+        Delete by another door. An eval whose code clicks, submits or dispatches an event and names delete or remove (by
+        the click rule's words, or a ref a saved snapshot names so) is held as that click is: asked in every role,
+        refused to a locators run. One that only reads, or clicks another control, is approved as before."""
+        snaps = RUN / ".playwright-cli"
+        locators = project(mode="locators")
+        for folder in (snaps, locators / ".playwright-cli"):
+            folder.mkdir(exist_ok=True)
+            (folder / "page-2026-11-30T10-00-00-000Z.yml").write_text(
+                '- button "Delete" [ref=e15]\n- button "Save" [ref=e16]\n'
+            )
+        ev = lambda js, *more: " ".join(["playwright-cli -s=qa eval", f'"{js}"', *more])
+        try:
+            for cmd in (
+                ev("document.querySelector('#deleteButton').click()"),
+                ev("[...document.querySelectorAll('button')].find(b=>b.textContent=='Delete').click()"),
+                ev("document.querySelector('[data-testid=REMOVE]').click()"),
+                ev("document.getElementById('btn_remove').click()"),
+                ev("document.querySelector('form#delete_form').submit()"),
+                ev("document.forms.removeMember.requestSubmit()"),
+                ev("document.getElementById('removeLink').dispatchEvent(new MouseEvent('click', {bubbles: true}))"),
+                ev("document.querySelector('#deleteButton')['click']()"),
+                ev("el => el.click()", "e15"),  # the element a saved snapshot names Delete
+                ev("el => el.click()", "'#deleteButton'"),
+                ev("const b = document.querySelector('#deleteButton'); b.removeAttribute('disabled'); b.click()"),
+                "playwright-cli -s=qa --raw eval \"document.querySelector('#deleteButton').click()\"",
+            ):
+                self.assertEqual(decision(cmd), "ask", cmd)
+                self.assertEqual(decision(cmd, agent_type=EX), "ask", cmd)
+                self.assertEqual(decision(cmd, locators, agent_type=EX), "deny", cmd)
+            for cmd in (
+                ev("document.querySelector('#saveButton').click()"),
+                ev("document.querySelectorAll('.deleteCount').length"),
+                ev("window.deleteCount"),
+                ev("[...document.querySelectorAll('button')].map(b => b.textContent)"),
+                ev("el => el.click()", "e16"),
+                ev("el => el.textContent", "e15"),  # reading the Delete control clicks nothing
+                # a method that removes on the page names no control: the tips file's server-boundary recipe
+                ev(
+                    "const f = document.forms[0]; f.querySelector('[name=a]').removeAttribute('max'); f.requestSubmit()"
+                ),
+                ev("const b = document.querySelector('#saveButton'); b.classList.remove('busy'); b.click()"),
+            ):
+                self.assertEqual(decision(cmd), "allow", cmd)
+                self.assertEqual(decision(cmd, agent_type=EX), "allow", cmd)
+        finally:
+            shutil.rmtree(snaps)
+            shutil.rmtree(locators)
+            shutil.rmtree(home(locators), ignore_errors=True)
+
     def test_checked_calls_are_approved(self):
         outside = TMP / "outside.txt"
         outside.write_text("secret\n")
