@@ -29,6 +29,14 @@ _MASKS = [
     ),  # --password x
     (re.compile(r"(\s(?:-u|--user)\s*['\"]?[^\s:'\"]+:)[^\s'\"]+"), r"\1[masked]"),  # curl -u user:password
     (re.compile(r"://[^\s/?#:@'\"]+:[^\s/?#@'\"]+@"), "://[masked]@"),
+    # a token by its own shape, anywhere (a clone URL, a header of any name): lib/qa_sdet/scrub.py LITERAL_REDACTIONS
+    (
+        re.compile(
+            r"\b(?:eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*|AKIA[0-9A-Z]{16}\b|gh[pousr]_[A-Za-z0-9]{30,}\b|github_pat_\w{30,}"
+            r"|xox[abprs]-[A-Za-z0-9-]{10,}|ATATT[\w=-]{20,}|glpat-[\w-]{20,}|sk-(?=[A-Za-z_-]*\d)[\w-]{20,})"
+        ),
+        "[masked]",
+    ),
 ]
 DENIAL_LOG_LINES = 2000
 PLUGIN_LOG_NAME = "plugin-log.jsonl"

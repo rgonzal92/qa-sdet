@@ -240,6 +240,32 @@ class LibMirrorsGuard(Case):
         for prose in ("the basic search drops results", "Bearer of bad news on /closures"):  # user notes stay readable
             self.assertEqual(pl.scrub_text(prose, 0), prose)
 
+    def test_the_guards_log_masks_the_token_shapes_the_lib_log_does(self):
+        """A denial's call is logged by the guard, not lib: a token of a known shape in it (a GitHub token in a clone
+        URL, an AWS key, a JWT) must not stay in plugin-log.jsonl, where `plugin-log show` prints it."""
+        from qa_sdet import plugin_log as pl
+
+        body = "Ab3dEf6hIj9lMn2pQr5tUv8xYz1BcDeFgHi"  # built here: a test file holds no secret-shaped string
+        shapes = (
+            "gh" + "p_" + body,
+            "github_" + "pat_" + body,
+            "AK" + "IA" + body[:16].upper(),
+            "ey" + "J" + body[:12] + "." + body[:12] + "." + body[:10],
+            "xo" + "xb-" + "123456789012-" + body[:12],
+            "ATA" + "TT" + body,
+            "gl" + "pat-" + body,
+            "sk" + "-proj-" + body,
+        )
+        for token in shapes:
+            for text in (
+                f"git clone https://{token}@github.com/x/y",
+                f"curl -H 'X-Custom: {token}' https://qa.example",
+            ):
+                with self.subTest(text=text):
+                    self.assertNotIn(token, pl.scrub_text(text, 0), "lib's own mask")
+                    self.assertNotIn(token, gl.mask(text))
+        self.assertEqual(gl.mask("the sk-folding-cube-container spins"), "the sk-folding-cube-container spins")
+
     def test_the_run_file_commands_take_the_options_the_guard_reads(self):
         """The guard reads the run folder and --slug of qa-mem case, record and finish as lib parses them: an option it
         doesn't know takes a value would make that value look like the run folder."""
