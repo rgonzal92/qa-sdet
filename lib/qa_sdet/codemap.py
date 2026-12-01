@@ -77,6 +77,30 @@ def dev_route(route, cfg):
     return not any(r == k or r.startswith(k + "/") for k in keep)
 
 
+def _dev_rules(cfg):
+    """The config's devRoutes as sorted, lower-cased lists, for comparing one scan's rules with the last one's."""
+    dev = cfg.get("devRoutes") if isinstance(cfg.get("devRoutes"), dict) else {}
+    keep = {k for k in (core.norm_route(x).lower() for x in core.strs(dev, "keep")) if k}
+    return {"segments": sorted({x.lower() for x in core.strs(dev, "segments")}), "keep": sorted(keep)}
+
+
+def dev_routes_loosened(con, cfg):
+    """Whether the config's devRoutes lets routes through that the last scan dropped (a `keep` added, a segment taken
+    out): their rows are gone and their files count as mapped, so only a full pass brings them back. Notes the rules for
+    the next scan. False when no scan noted any before."""
+    rules, old = _dev_rules(cfg), core.meta(con, "codemap_devroutes")
+    core.set_meta(con, "codemap_devroutes", json.dumps(rules))
+    try:
+        was = json.loads(old) if old else None
+    except ValueError:
+        was = None
+    if not isinstance(was, dict):
+        return False
+    return bool(
+        set(rules["keep"]) - set(core.strs(was, "keep")) or set(core.strs(was, "segments")) - set(rules["segments"])
+    )
+
+
 def drop_dev_routes(con, cfg):
     """Delete every code-map row on a mock or dev route (dev_route): a mapper stored it before, or the config named its
     segment since. Returns those routes, sorted."""

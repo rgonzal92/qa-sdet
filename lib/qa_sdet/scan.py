@@ -692,6 +692,8 @@ def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_
     repos = []
     for raw in paths:
         _scan_repo(raw, summary, repos)
+    with con:
+        full = full or codemap.dev_routes_loosened(con, core.config())  # rows dropped before come back by a full pass
     _reuse_twin(con, repos, summary)
     routes_moved = _routes_moved(con, repos)
     areas = _area_entries(con, repos, full, routes_moved, summary)

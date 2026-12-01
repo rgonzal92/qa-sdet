@@ -363,6 +363,30 @@ class Scan(CodeMapCase):
         self.assertFalse({"/dev/x", "/internal/y"} & pages, pages)
         self.assertEqual(self.scan(FIX / "frontend", stamp="s2")["dev_routes_dropped"], [])
 
+    def test_a_keep_added_to_devroutes_maps_the_dropped_routes_again(self):
+        """The qa-init skill tells the user `devRoutes.keep` keeps a route. The rows a scan or ingest dropped are gone and
+        their files count as mapped, so the next scan lists them again when the config now lets a route through (a
+        `keep` added, a segment taken out), and only then."""
+        ui = git_repo(
+            self.dir / "ui", {"src/routes.js": "export const routes = [{ path: '/zones' }, { path: '/demo/x' }]"}
+        )
+        rows = [
+            {"page": p, "kind": "route", "label": p, "value": "x", "file": "src/routes.js:1"}
+            for p in ("/zones", "/demo/x")
+        ]
+        self.scan(ui)
+        self.write_map("frontend", rows)
+        self.ingest_all()
+        self.assertEqual(self.scan(ui, stamp="s2")["areas"]["frontend"]["files"], 0)  # control: nothing changed
+        self.config(devRoutes={"keep": ["/demo"]})
+        self.assertEqual(self.scan(ui, stamp="s3")["areas"]["frontend"]["files"], 1)
+        self.write_map("frontend", rows)
+        self.ingest_all()
+        self.assertIsNotNone(codemap.find_page(self.con, "/demo/x"))
+        self.assertEqual(self.scan(ui, stamp="s4")["areas"]["frontend"]["files"], 0)  # settled again
+        self.config(devRoutes={"keep": ["/demo"], "segments": ["internal"]})  # a stricter config maps nothing again
+        self.assertEqual(self.scan(ui, stamp="s5")["areas"]["frontend"]["files"], 0)
+
     def test_a_worktree_of_a_mapped_repo_maps_only_the_files_that_differ(self):
         """Found live: a git worktree at the deployed tag, 12 files away from the mapped checkout, was scanned as new:
         915 files, about 1.1M tokens and 28 mappers, because what was mapped is kept per folder. A folder never mapped
