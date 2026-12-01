@@ -57,6 +57,38 @@ class RunDir(Base):
             [".well-known", "form", "home", "a-b.c"],
         )
 
+    def test_init_explore_writes_the_explore_plan_once(self):
+        """qa-explore's main session wrote plan.json by hand, with a `date -u` turn for `created`."""
+        self.config(qaBaseUrl="https://qa.example/app", browser="chrome")
+        code, out, err = cli("rundir", str(self.proj), "--route", "/form", "--init-explore")
+        self.assertEqual(code, 0, err)
+        plan_file = Path(out.strip()) / ".data/plan.json"
+        plan = json.loads(plan_file.read_text())
+        self.assertRegex(plan.pop("created"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(
+            plan,
+            {
+                "kind": "explore",
+                "title": "/form",
+                "env": {"url": "https://qa.example/app/form", "browser": "chrome"},
+                "tickets": [],
+                "cases": [],
+                "questions": [],
+                "may_change": [],
+            },
+        )
+        plan_file.write_text(json.dumps({**plan, "may_change": ["x"]}))  # one there already is never replaced
+        ops.init_explore_plan(plan_file.parent.parent, "/form", "/form")
+        self.assertEqual(json.loads(plan_file.read_text())["may_change"], ["x"])
+        code, out, _ = cli(
+            "rundir", str(self.proj), "--label", "explore-2pages", "--init-explore", "--title", "/a, /b, focus: dates"
+        )
+        plan = json.loads((Path(out.strip()) / ".data/plan.json").read_text())
+        self.assertEqual((plan["title"], plan["env"]["url"]), ("/a, /b, focus: dates", "https://qa.example/app"))
+        for bad in (("--keys", "PROJ-1", "--init-explore"), ("--route", "/x", "--prefix", "plan-", "--init-explore"),
+                    ("--route", "/x", "--title", "t")):  # fmt: skip
+            self.assertEqual(cli("rundir", str(self.proj), *bad)[0], 2, bad)
+
     def test_labels(self):
         self.assertEqual(ops.run_label(["A-1", "B-2"]), "A-1+B-2")
         self.assertEqual(ops.run_label(["A-1", "A-2", "A-3", "A-4", "A-5"]), "A-1+A-2+A-3+2more")

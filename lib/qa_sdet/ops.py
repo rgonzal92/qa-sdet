@@ -133,6 +133,29 @@ def make_rundir(project, label, day=None, plan=False):
     return run
 
 
+def init_explore_plan(run, route, title):
+    """<run>/.data/plan.json of an explore run (references/planning.md), unless it has one: kind explore, `title`,
+    `created` now, env (qaBaseUrl + the route, or qaBaseUrl; the config's browser), no ticket, case or question, and no
+    `may_change` yet (run-setup's What the run may change fills it)."""
+    f = Path(run) / ".data" / "plan.json"
+    if f.exists() or f.is_symlink():
+        return
+    cfg = core.config()
+    base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
+    url = base + (("" if route.startswith("/") else "/") + route if route else "")
+    plan = {
+        "kind": "explore",
+        "title": title,
+        "created": core.now(),
+        "env": {"url": url, "browser": cfg.get("browser")},
+        "tickets": [],
+        "cases": [],
+        "questions": [],
+        "may_change": [],
+    }
+    core.write(f, json.dumps(plan, indent=1) + "\n")
+
+
 def ticket_rundir(project, key):
     """<project>/qa-out/<KEY>/: one folder per ticket, made once and reused by every re-run (results stay in its run
     files). A path of that name that is no real folder is refused: a planted link must not take the run's files."""
@@ -155,6 +178,33 @@ def ticket_rundir(project, key):
 
 
 MARKER_HOURS = 8  # the guard ignores a marker after this (a crashed run)
+
+
+def other_live_run(run: str | Path) -> str:
+    """Why `run` may not start an explorer now: another live run marker (one younger than MARKER_HOURS, as the guard
+    reads it) in its project's home names another run folder, or none (a crawl or discover). "" when there is none, or
+    it names `run` itself (a crashed explorer dispatched again)."""
+    run = Path(run).resolve()
+    try:
+        m = json.loads((core.home_of(run) / ".active").read_text())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(m, dict):
+        return ""
+    try:
+        live = float(m.get("expires") or 0) > time.time()
+    except (TypeError, ValueError):
+        live = False
+    other = Path(str(m["run_dir"])).resolve() if m.get("run_dir") else None
+    if not live or other == run:
+        return ""
+    project = f"'{run.parent.parent}'" if run.parent.name == "qa-out" else "<project>"
+    named = f"{other} (page {m.get('slug') or '?'})" if other else "a crawl or discover (qa-mem marker start)"
+    return (
+        f"dispatch: another run is live: {named}. One explorer at a time: let it finish (its teardown stops its "
+        f"marker), or stop it with `qa-mem marker stop {project}`; a marker older than {MARKER_HOURS} hours no "
+        "longer counts"
+    )
 
 
 def marker_start(
@@ -603,6 +653,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
 
     order = order or Order()
     run, data, plan = _plan_of_run(run)
+    if why := other_live_run(run):  # marker_start below would take over that run's marker
+        raise core.BadInput(why)
     cfg, hosts = session.qa_config("dispatch")
     base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
     asked = route

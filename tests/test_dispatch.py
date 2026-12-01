@@ -646,6 +646,32 @@ class Dispatch(Base):
         self.assertEqual(code, 2)
         self.assertIn("--target-route", err)
 
+    def test_a_second_live_run_is_refused_and_a_re_dispatch_or_a_stale_marker_is_not(self):
+        """Found by the perf plan: dispatch rewrote the run marker of another live run, whose explorer then ran under
+        this run's marker. It refuses, naming the live run; the same run folder (a crashed explorer dispatched again)
+        and a marker past the guard's 8 hours are fine."""
+        from qa_sdet import ops
+
+        other = self.rundir("PROJ-9", plan={"kind": "ticket", "tickets": [], "cases": []})
+        for named, live in (
+            (str(other), lambda: ops.marker_start(self.proj, run_dir=other, slug="zones")),
+            ("qa-mem marker start", lambda: ops.marker_start(self.proj)),  # a crawl or discover
+        ):
+            live()
+            before = (self.home / ".active").read_text()
+            code, _, err = self.dispatch("/list?a=1")
+            self.assertEqual(code, 2)
+            self.assertIn("another run is live", err)
+            self.assertIn(named, err)
+            self.assertIn(f"qa-mem marker stop '{self.proj}'", err)
+            self.assertEqual((self.home / ".active").read_text(), before)  # its marker stays
+            self.assertFalse((self.run_dir / ".data/brief-list.md").exists())
+        ops.marker_start(
+            self.proj, t=0, run_dir=other, slug="zones"
+        )  # started 8 hours ago or more: the guard ignores it
+        self.assertEqual(self.dispatch("/list?a=1")[0], 0)
+        self.assertEqual(self.dispatch("/list?a=2")[0], 0)  # its own run: the marker names this folder
+
     def test_refusals(self):
         self.assertEqual(cli("dispatch", str(self.proj), "--route", "/x")[0], 2)  # not a run folder
         code, _, err = self.dispatch("https://evil.example.com/x")

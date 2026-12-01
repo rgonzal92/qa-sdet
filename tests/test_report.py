@@ -880,6 +880,7 @@ class Layout(Rendering):
                 (d / ".data/run-form.json").write_text(json.dumps(run))
                 results.carry_prior(d, "form", keep=True)  # the stop hook
             report.write_report(d)
+            cli("marker", "stop", str(self.proj))  # its teardown: the next folder's dispatch finds no live run
             return (d / "REPORT.md").read_text()
 
         r = resumed([], ["create notes named qa-sdet-…"])
@@ -927,6 +928,7 @@ class Layout(Rendering):
                 self.assertEqual(results.earlier_attempt(d / ".data", "form"), not written)  # the batch stops
                 said = "Check what the run on /form changed in the app" in (d / "REPORT.md").read_text()
                 self.assertEqual(said, flagged, (first, written))
+            cli("marker", "stop", str(self.proj))  # its teardown: the next folder's dispatch finds no live run
 
     def test_setup_a_run_lacked_is_something_to_approve(self):
         """An explorer builds no setup of its own: what its blocked case needs is the user's to approve or set up, and

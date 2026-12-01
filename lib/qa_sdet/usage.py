@@ -84,7 +84,8 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "init-status": "<init dir>",
     "codemap-forget": "<source folder>",
     "keys": "<number|KEY>...",
-    "rundir": "<project> (--keys KEY | --route <route> [--prefix plan-] | --label <text> [--prefix plan-])",
+    "rundir": "<project> (--keys KEY | --route <route> [--prefix plan-] | --label <text> [--prefix plan-]) "
+    "[--init-explore [--title <text>]]",
     "marker": "start <project> [--faults] [--api-writes] | marker stop <project>",
     "browser-open": "[--session qa|qa-login] [--headed] [<url>]",
     "session-check": "[--record] [--build]",
