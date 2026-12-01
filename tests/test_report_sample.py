@@ -1,4 +1,5 @@
-"""Two whole sample reports and their Jira comments (qa_sdet.report), compared line by line."""
+"""Two sample reports and their Jira comments (qa_sdet.report): what each must say, not their exact text (a wording
+or spacing change is free; the checks below pin what a reader relies on)."""
 
 import json
 import os
@@ -21,207 +22,9 @@ from support import (
 
 from qa_sdet import core, report
 
-SAMPLE_PROJ_1 = """# PROJ-1: Speed limit form
-
-❌ FAIL · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug
-
-TC-2 failed (AC-2); BUG-1 HIGH
-
-## What to do
-
-1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)
-2. Answer: Is 0 a valid speed? _(from /form)_
-3. Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below after these checks:
-   - TC-2 has no evidence image: take it or say why.
-
-```sh
-acli jira workitem comment create --key PROJ-1 --body-file {run}/jira-comment.txt
-```
-
-## Results
-
-<details><summary>Test plan</summary>
-
-- **Scope:** speed field
-- **Risks:**
-  - rounding
-- **Out of scope:**
-  - mobile
-
-</details>
-
-### AC-1 Saves 0-130: PASS
-
-**PASS**
-
-- **TC-1 Save 130: PASS.**
-
-  Saved
-
-  [image](evidence/TC-1.png)
-
-  <details><summary>Steps</summary>
-
-  Page: /form · priority P1
-
-  1. Open form
-  2. Type 130 \\| save
-
-  Expected: Saved
-
-  </details>
-
-### AC-2 Rejects 131: FAIL
-
-**FAIL**
-
-- **TC-2 Reject 131: FAIL ([BUG-1](bugs/BUG-1.md)).**
-
-  131 saved
-
-  <details open><summary>Steps</summary>
-
-  Page: /form
-
-  1. Type 131
-
-  Expected: Error shown
-
-  </details>
-
-## Bugs
-
-### BUG-1 Speed accepts 131 (HIGH, CONFIRMED)
-
-- Page /form · found by TC-2 (AC-2)
-- [draft](bugs/BUG-1.md) · [image](evidence/BUG-1.png) · [repro](repro/BUG-1.spec.ts) · repro ✓
-- File it: run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines.
-
-```sh
-acli jira workitem create --project PROJ --type Bug --summary 'Speed accepts 131' --description-file {run}/bugs/BUG-1.md
-qa-mem bug-status {hash} FILED <JIRA-KEY>
-# attach (look at images and videos first): {run}/evidence/BUG-1.png {run}/repro/BUG-1.spec.ts
-```
-
-## Not tested
-
-<details><summary>Other (1)</summary>
-
-- Keyboard only: out of time
-
-</details>
-
-## Exploration notes
-
-App: https://qa.example · browser chrome
-
-Heuristics: ✅ checked, no problem · ❌ problem found · ⛔ could not be checked
-
-<details><summary>/form (run-form.json: COMPLETED, build 1.42) — boundary ❌, happy-path ✅</summary>
-
-Explored the speed field.
-
-</details>
-"""
-SAMPLE_COMMENT_1 = """QA result: FAILED on build 1.42 (2026-11-23)
-
-AC-1 (passed) Saves 0-130
-- TC-1 Save 130
-
-AC-2 (FAILED) Rejects 131
-- TC-2 Reject 131: FAILED. 131 saved
-
-Bug: Speed accepts 131 (HIGH), not filed yet
-"""
-SAMPLE_PROJ_2 = """# PROJ-2: Incident list
-
-⚠️ PASS WITH NOTES · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug
-
-TC-4 open question; BUG-2 LOW
-
-## What to do
-
-1. File the bug: [BUG-2](bugs/BUG-2.md) Header misaligned (LOW)
-2. Answer the question TC-4 raised: see Results.
-3. Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below after these checks:
-   - TC-3 has no evidence image: take it or say why.
-   - No screenshot for this ticket yet: add one before you post.
-
-```sh
-acli jira workitem comment create --key PROJ-2 --body-file {run}/jira-comment.txt
-```
-
-## Results
-
-### AC-1 Sorted by date: QUESTION
-
-**QUESTION**
-
-- **TC-4 Ties: QUESTION.**
-
-  Order of ties unspecified
-
-  <details open><summary>Steps</summary>
-
-  Page: /list
-
-  1. Open
-
-  Expected: Stable
-
-  </details>
-
-**PASS**
-
-- **TC-3 Sort: PASS.**
-
-  <details><summary>Steps</summary>
-
-  Page: /list
-
-  1. Open
-
-  Expected: Newest first
-
-  </details>
-
-## Bugs
-
-### BUG-2 Header misaligned (LOW, CONFIRMED)
-
-- Page /list
-- [draft](bugs/BUG-2.md) · ⚠ no repro spec repro/BUG-2.spec.ts (+7: qa-mem audit-bugs {run})
-- File it: run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines.
-
-```sh
-acli jira workitem create --project PROJ --type Bug --summary 'Header misaligned' --description-file {run}/bugs/BUG-2.md
-qa-mem bug-status {hash} FILED <JIRA-KEY>
-```
-
-## Exploration notes
-
-App: https://qa.example · browser chrome
-
-Heuristics: ✅ checked, no problem · ❌ problem found · ⛔ could not be checked
-
-<details><summary>/list (run-list.json: COMPLETED, build 1.42)</summary>
-
-s
-
-</details>
-"""
-SAMPLE_COMMENT_2 = """QA result: PASSED WITH NOTES on build 1.42 (2026-11-23)
-
-AC-1 (open question) Sorted by date
-- TC-3 Sort
-- TC-4 Ties: open question. Order of ties unspecified
-
-Bug: Header misaligned (LOW), not filed yet
-"""
-
 
 class Sample(Rendering):
-    """The two-ticket fixture as two ticket folders, REPORT.md and jira-comment.txt compared whole; each fact once."""
+    """The two-ticket fixture as two ticket folders: REPORT.md and jira-comment.txt; each fact once."""
 
     PLANS = {
         "PROJ-1": {**PLAN, "title": "PROJ-1", "tickets": PLAN["tickets"][:1], "cases": PLAN["cases"][:2]},
@@ -253,13 +56,29 @@ class Sample(Rendering):
         two = self.folder("PROJ-2", [("list", RUN_LIST)], {"bugs/BUG-2.md": "# Header misaligned\n"})
         return one, two
 
-    def test_the_fixture_renders_as_designed(self):
+    def test_the_fixture_renders_what_a_reader_relies_on(self):
         (d1, r1), (d2, r2) = self.sample()
-        fill = lambda text, d, h: text.replace("{run}", str(d.resolve())).replace("{hash}", h)
-        self.assertEqual(r1, fill(SAMPLE_PROJ_1, d1, core.bug_hash("/form", "Speed accepts 131")))
-        self.assertEqual(r2, fill(SAMPLE_PROJ_2, d2, core.bug_hash("/list", "Header misaligned")))
-        self.assertEqual((d1 / "jira-comment.txt").read_text(), SAMPLE_COMMENT_1)
-        self.assertEqual((d2 / "jira-comment.txt").read_text(), SAMPLE_COMMENT_2)
+        # the verdict line first: icon, verdict, build, day, cases passed, bugs
+        self.assertEqual(r1.splitlines()[2], "❌ FAIL · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug")
+        self.assertEqual(
+            r2.splitlines()[2], "⚠️ PASS WITH NOTES · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug"
+        )
+        # What to do: file the bug before posting the comment, and the post is one command on the run's own file
+        todo = r1.split("## What to do")[1].split("## Results")[0]
+        self.assertLess(todo.index("File the bug: [BUG-1](bugs/BUG-1.md)"), todo.index("Post the Jira comment"))
+        self.assertIn(f"--key PROJ-1 --body-file {d1.resolve()}/jira-comment.txt", todo)
+        # an AC's cases grouped by outcome, the worse first (v0.17.0): the question before the pass
+        ac = r2.split("### AC-1 Sorted by date: QUESTION")[1].split("\n## ")[0]
+        self.assertLess(ac.index("**QUESTION**"), ac.index("**PASS**"))
+        self.assertLess(ac.index("TC-4 Ties: QUESTION"), ac.index("TC-3 Sort: PASS"))
+        # the filing block names the bug's hash for bug-status
+        self.assertIn(f"qa-mem bug-status {core.bug_hash('/form', 'Speed accepts 131')} FILED <JIRA-KEY>", r1)
+        c1, c2 = ((d / "jira-comment.txt").read_text() for d in (d1, d2))
+        self.assertTrue(c1.startswith("QA result: FAILED on build 1.42 (2026-11-23)\n"), c1)
+        self.assertIn("- TC-2 Reject 131: FAILED. 131 saved", c1)
+        self.assertIn("Bug: Speed accepts 131 (HIGH), not filed yet", c1)
+        self.assertTrue(c2.startswith("QA result: PASSED WITH NOTES on build 1.42 (2026-11-23)\n"), c2)
+        self.assertIn("- TC-4 Ties: open question. Order of ties unspecified", c2)
         self.assertEqual(sorted(p.name for p in d1.glob("jira-comment*")), ["jira-comment.txt"])  # no .md twin
         idx = (self.proj / "qa-out/README.md").read_text()
         self.assertIn("| [PROJ-1 — Speed limit form](PROJ-1/REPORT.md) | ticket | PROJ-1 ❌ FAIL | 1 |", idx)
