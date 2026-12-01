@@ -882,6 +882,23 @@ class PluginLogAnonymizerAndExport(Base):
         nxt = digest.export_digest(self.proj, preview=True)  # the late line, same second as the reported ones
         self.assertEqual(nxt["events"], 1)
 
+    def test_export_clear_leaves_what_an_earlier_export_reported_out_of_the_next_one(self):
+        """`export` moves the cursor past what it reported and leaves those lines in the log; a later `export --clear`
+        drops only its own, so the cursor still holds, or the next export would report the first batch a second time."""
+        pl = self._mod()
+        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        pl.append_event(home, "user_note", {"kind": "bug", "text": "first"}, ts="2026-11-25T10:00:00Z")
+        pl.append_event(home, "user_note", {"kind": "bug", "text": "second"}, ts="2026-11-25T10:01:00Z")
+        digest.export_digest(self.proj, day="2026-11-25")  # plain: both reported, both stay in the log
+        pl.append_event(home, "user_note", {"kind": "bug", "text": "third"}, ts="2026-11-25T10:02:00Z")
+        res = digest.export_digest(self.proj, clear=True, day="2026-11-25")
+        self.assertEqual((res["events"], res["cleared"]), (1, 1))
+        pl.append_event(home, "user_note", {"kind": "bug", "text": "fourth"}, ts="2026-11-25T10:03:00Z")
+        nxt = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertIn("fourth", nxt)
+        self.assertNotIn("first", nxt)
+        self.assertNotIn("second", nxt)
+
     def test_export_clear_with_nothing_new_changes_nothing(self):
         pl = self._mod()
         home = core.project_home(self.proj, create=True)  # the plugin log's folder

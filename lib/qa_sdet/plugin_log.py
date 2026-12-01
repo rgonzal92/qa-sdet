@@ -413,9 +413,13 @@ def clear_log(project: Path) -> str:
 
 
 def drop_lines(where: Path, hashes: list[str]) -> int:
-    """Remove the reported lines (by read_events' hash, once per time reported) and the cursor; lines logged since the
-    report stay, all of them unreported. Returns how many went."""
+    """Remove the reported lines (by read_events' hash, once per time reported); lines logged since the report stay,
+    all of them unreported. The cursor goes with its line: one that still stands in the log keeps marking what an
+    earlier export reported. Returns how many went."""
     left = Counter(hashes)
+    home = core.home_of(where)
+    cursor = read_cursor(home).get("line_hash")
+    standing = []  # whether the cursor's line is still in the log
 
     def keep(lines):
         out = []
@@ -425,10 +429,11 @@ def drop_lines(where: Path, hashes: list[str]) -> int:
                 left[h] -= 1
             else:
                 out.append(ln)
+                standing.append(h == cursor)
         return out
 
-    home = core.home_of(where)
     with _locked(home):  # a hook's append in between would be lost
         gone = _rewrite_log(home / LOG_NAME, keep)
-        (home / CURSOR_NAME).unlink(missing_ok=True)
+        if not (cursor and any(standing)):
+            (home / CURSOR_NAME).unlink(missing_ok=True)
     return gone
