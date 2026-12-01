@@ -181,8 +181,8 @@ def worst_status(cases):
 
 
 def case_item(c, run_dir, with_status):
-    """A case as a list item: id, title and result in bold, then what it saw and its image; its page, steps and expected
-    result folded (open when it did not pass)."""
+    """A case as a list item: id, title and result in bold, then what it saw and its image (with a result: each on its
+    own line); its page, steps and expected result folded (open when it did not pass)."""
     esc = lambda v: md.one_line(v).replace("*", "\\*")
     head = " ".join(x for x in (esc(c["id"]), esc(c.get("title"))) if x)
     if with_status:
@@ -192,14 +192,14 @@ def case_item(c, run_dir, with_status):
         head += f": {word}" + (f" ({bug_link(c['bug'], run_dir)})" if c.get("bug") else "")
     actual, notes = md.cell(c.get("actual")), md.cell(c.get("notes"))
     img = _evidence_file(run_dir, c["id"]) if with_status else ""
-    shown = " · ".join(
+    said = [
         x
         for x in (
             f"{actual}{'' if actual[-1] in '.!?:…' else '.'} Notes: {notes}" if actual and notes else actual or notes,
             f"[image]({img})" + (" (not highlighted)" if c.get("annotated") is False else "") if img else "",
         )
         if x
-    )
+    ]
     inner = [
         " · ".join(
             x
@@ -217,15 +217,29 @@ def case_item(c, run_dir, with_status):
         inner.append(md.paragraph(steps))
     inner += [f"Expected: {md.cell(c['expected'])}"] if c.get("expected") else []
     inner = [b for b in inner if b]
-    line = f"- **{head}.**" + (f" {shown}" if shown else "")
-    if not inner:
-        return line
-    return line + "\n\n" + _indent(fold("Steps", inner, with_status and c["status"] != "PASS"), 2)
+    folded = [fold("Steps", inner, with_status and c["status"] != "PASS")] if inner else []
+    if with_status:  # one block: what it saw and its image each on a line of their own
+        return f"- **{head}.**" + "".join("\n\n" + _indent(b, 2) for b in [*said, *folded])
+    line = f"- **{head}.**" + (f" {' · '.join(said)}" if said else "")
+    return line + "".join("\n\n" + _indent(b, 2) for b in folded)
+
+
+def case_list(items, with_status):
+    """Blocks for a list of (case, its item): with results, by outcome, worst first (a bold label for each outcome
+    present), one block per case with a blank line between; without, one list."""
+    if not with_status:
+        return [bullets([text for _, text in items])] if items else []
+    out = []
+    for status in STATUS_RANK:
+        group = [text for c, text in items if c["status"] == status]
+        out += [f"**{CASE_RESULT_WORD[status]}**", "\n\n".join(group)] if group else []
+    return out
 
 
 def ac_results(t, cases, run_dir, with_status, level):
     """Blocks for a ticket's cases: its test plan folded, a heading per AC with the cases that cover it (a case under the
-    first AC it names, the others pointing there), then the ticket's cases that name none of its ACs."""
+    first AC it names, the others pointing there), then the ticket's cases that name none of its ACs; with results,
+    each group's cases by outcome (case_list)."""
     blocks = [fold("Test plan", ["\n".join(_plan_lines(t))])] if _plan_lines(t) else []
     placed, acs = {}, results.entries(t, "acs")
     for ac in acs:
@@ -246,15 +260,15 @@ def ac_results(t, cases, run_dir, with_status, level):
         items = []
         for c in covering:
             if c["id"] in placed:
-                items.append(f"- See {md.one_line(c['id'])} under {placed[c['id']]}.")
+                items.append((c, f"- See {md.one_line(c['id'])} under {placed[c['id']]}."))
             else:
                 placed[c["id"]] = md.one_line(aid)
-                items.append(case_item(c, run_dir, with_status))
-        blocks += [bullets(items)] if items else []
+                items.append((c, case_item(c, run_dir, with_status)))
+        blocks += case_list(items, with_status)
     rest = [c for c in cases if c["id"] not in placed]
     if rest:
         blocks += [f"{'#' * level} Other cases"] if acs else []
-        blocks.append(bullets([case_item(c, run_dir, with_status) for c in rest]))
+        blocks += case_list([(c, case_item(c, run_dir, with_status)) for c in rest], with_status)
     return blocks
 
 

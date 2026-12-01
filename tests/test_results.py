@@ -158,7 +158,8 @@ class Verdict(unittest.TestCase):
             [b for b in blocks if b.startswith("#")],
             ["### AC-1: PASS", "### AC-2: PASS", "### AC-3 x: not covered by a case"],
         )
-        self.assertEqual(blocks[3], "- See TC-1 under AC-1.")  # listed once, under its first AC
+        at = blocks.index("### AC-2: PASS")
+        self.assertEqual(blocks[at + 1 : at + 3], ["**PASS**", "- See TC-1 under AC-1."])  # once, under its first AC
         # a route skipped after another explorer was BLOCKED: say which route has no result
         self.assertEqual(
             v("T-1", [self.case("TC-1", "NOT_RUN", route="/list")], []),
@@ -207,7 +208,7 @@ class Verdict(unittest.TestCase):
         self.assertEqual(results.verdict("T-1", [stuck], [])[1], "TC-12 not run")
         item = report_blocks.case_item({**stuck, "title": "t"}, "/x", True)
         self.assertTrue(
-            item.startswith("- **TC-12 t: NOT RUN.** Not testable: faults are off. Notes: The 0 seen"), item
+            item.startswith("- **TC-12 t: NOT RUN.**\n\n  Not testable: faults are off. Notes: The 0 seen"), item
         )
         nine = [self.case(f"TC-{i}", "FAIL") for i in range(1, 10)]
         self.assertEqual(
@@ -911,7 +912,8 @@ class CarryPrior(Rendering):
             ],
         )
         self.assertIn(
-            "### AC-1 Saves 0-130: PASS on build 1.42\n\n- **TC-1 Save 130: PASS on build 1.42, not re-run here.** Saved",
+            "### AC-1 Saves 0-130: PASS on build 1.42\n\n**PASS**\n\n"
+            "- **TC-1 Save 130: PASS on build 1.42, not re-run here.**\n\n  Saved",
             r,
         )
         self.assertEqual(r.count("**TC-1 "), 1)  # not also a current pass
@@ -1020,7 +1022,10 @@ class CarryPrior(Rendering):
             d, r = self.render_run([("list", listed), ("form", form)], plan=plan)
             draft = (d / "jira-comment.txt").read_text()
             self.assertEqual(r.split("\n\n")[2], "TC-2 blocked", kept)
-            self.assertIn("### AC-2 Rejects 131: BLOCKED\n\n- **TC-2 Reject 131: BLOCKED.** no zone to edit", r)
+            self.assertIn(
+                "### AC-2 Rejects 131: BLOCKED\n\n**BLOCKED**\n\n- **TC-2 Reject 131: BLOCKED.**\n\n  no zone to edit",
+                r,
+            )
             for text in (r, draft):  # no pass from 1.42 stands for this run
                 self.assertNotRegex(text, "not re-run|prior build|(PASS|passed) on build 1.42")
             self.assertIn("QA result: BLOCKED on build ", draft)

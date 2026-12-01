@@ -341,7 +341,9 @@ def _ticket_blocks(rep: Report):
     if other:
         blocks += [
             "## Other test cases" if rep.tickets else "## Cases",
-            report_blocks.bullets([report_blocks.case_item(c, rep.folder.run_dir, rep.with_status) for c in other]),
+            *report_blocks.case_list(
+                [(c, report_blocks.case_item(c, rep.folder.run_dir, rep.with_status)) for c in other], rep.with_status
+            ),
         ]
     if not rep.single:
         rest = [(b, o) for b, o in zip(rep.folder.bugs, rep.owners) if not (o and o[0] in rep.folder.keys)]

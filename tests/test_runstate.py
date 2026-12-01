@@ -243,7 +243,9 @@ class PlanFindAndRetest(Rendering):
         )
         self.assertIn("1 case verified on prior build 1.42; not re-run here", r)
         self.assertIn(
-            "### AC-1 Saves 0-130: PASS on build 1.42\n\n- **TC-1 Save 130: PASS on build 1.42, not re-run here.**", r
+            "### AC-1 Saves 0-130: PASS on build 1.42\n\n**PASS**\n\n"
+            "- **TC-1 Save 130: PASS on build 1.42, not re-run here.**",
+            r,
         )
         self.assertIn(
             "   - TC-1 passed on build 1.42 and was not re-run here (retest of 2026-11-23-PROJ-1): the comment says so.\n",

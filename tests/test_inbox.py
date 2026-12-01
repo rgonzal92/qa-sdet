@@ -1079,7 +1079,7 @@ class Traceability(Rendering):
             ],
         }
         d, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
-        self.assertIn("### AC-2 Rejects 131: FAIL\n\n- **TC-2 Reject 131: FAIL (BUG-1).**", r)  # no draft: no link
+        self.assertIn("### AC-2 Rejects 131: FAIL\n\n**FAIL**\n\n- **TC-2 Reject 131: FAIL (BUG-1).**", r)  # no link
         self.assertIn("### BUG-1 Speed accepts 131 (HIGH, CONFIRMED)\n\n- Page /form · found by TC-2 (AC-2)\n", r)
 
     def test_a_ticket_whose_requirements_changed_says_so(self):

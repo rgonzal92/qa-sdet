@@ -321,7 +321,7 @@ class JiraDraft(Rendering):
         }
         d2 = self.rundir("2026-11-23-ODD", plan=plan_odd, runs=[("form", run_zero)])
         r2 = report.render_report(d2)
-        self.assertIn("- **TC-1 Save 130: PASS.** 0\n", r2)
+        self.assertIn("- **TC-1 Save 130: PASS.**\n\n  0\n", r2)
         self.assertNotIn("True", r2)
         self.assertNotIn("['x']", r2)
         self.assertNotIn("other:", r2)

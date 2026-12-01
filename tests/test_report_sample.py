@@ -52,7 +52,13 @@ acli jira workitem comment create --key PROJ-1 --body-file {run}/jira-comment.tx
 
 ### AC-1 Saves 0-130: PASS
 
-- **TC-1 Save 130: PASS.** Saved · [image](evidence/TC-1.png)
+**PASS**
+
+- **TC-1 Save 130: PASS.**
+
+  Saved
+
+  [image](evidence/TC-1.png)
 
   <details><summary>Steps</summary>
 
@@ -67,7 +73,11 @@ acli jira workitem comment create --key PROJ-1 --body-file {run}/jira-comment.tx
 
 ### AC-2 Rejects 131: FAIL
 
-- **TC-2 Reject 131: FAIL ([BUG-1](bugs/BUG-1.md)).** 131 saved
+**FAIL**
+
+- **TC-2 Reject 131: FAIL ([BUG-1](bugs/BUG-1.md)).**
+
+  131 saved
 
   <details open><summary>Steps</summary>
 
@@ -145,6 +155,24 @@ acli jira workitem comment create --key PROJ-2 --body-file {run}/jira-comment.tx
 
 ### AC-1 Sorted by date: QUESTION
 
+**QUESTION**
+
+- **TC-4 Ties: QUESTION.**
+
+  Order of ties unspecified
+
+  <details open><summary>Steps</summary>
+
+  Page: /list
+
+  1. Open
+
+  Expected: Stable
+
+  </details>
+
+**PASS**
+
 - **TC-3 Sort: PASS.**
 
   <details><summary>Steps</summary>
@@ -154,18 +182,6 @@ acli jira workitem comment create --key PROJ-2 --body-file {run}/jira-comment.tx
   1. Open
 
   Expected: Newest first
-
-  </details>
-
-- **TC-4 Ties: QUESTION.** Order of ties unspecified
-
-  <details open><summary>Steps</summary>
-
-  Page: /list
-
-  1. Open
-
-  Expected: Stable
 
   </details>
 
