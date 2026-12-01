@@ -13,7 +13,7 @@ class Code(CodeMapCase):
 
     def test_code_lists_totals_even_with_only_a_backend(self):
         """with only backend rows, `code` printed a bare header; qa-init's reply takes its counts from it."""
-        api = git_repo(self.dir / "api", {"routes/zones.js": "router.post('/api/zones', h)\n"})
+        api = git_repo(self.dir / "backend", {"routes/zones.js": "router.post('/api/zones', h)\n"})
         self.scan(api)
         self.write_map(
             "backend",
@@ -204,7 +204,7 @@ class Code(CodeMapCase):
 
     def test_backend_linking_is_method_aware_and_handles_more_path_shapes(self):
         ui = git_repo(self.dir / "ui", {"src/Z.jsx": "fetch('/zones')"})
-        api = git_repo(self.dir / "api", {"r.js": "router.get('/zones', h)"})
+        api = git_repo(self.dir / "backend", {"r.js": "router.get('/zones', h)"})
         self.scan(ui, api)
         self.write_map(
             "frontend",
@@ -257,7 +257,7 @@ class Code(CodeMapCase):
 
     def test_backend_links_need_the_same_resource(self):
         ui = git_repo(self.dir / "ui", {"src/I.jsx": "fetch('/api/incidents/1/status', {method: 'PATCH'})"})
-        api = git_repo(self.dir / "api", {"r.js": "router.patch('/:id/status', h)"})
+        api = git_repo(self.dir / "backend", {"r.js": "router.patch('/:id/status', h)"})
         self.scan(ui, api)
         self.write_map(
             "frontend",
@@ -368,7 +368,7 @@ class Code(CodeMapCase):
                 {"page": "/#/zones/:id", "kind": "route", "label": "Zone", "value": "Z", "file": "src/A.jsx:1"},
             ],
         )
-        api = git_repo(self.dir / "api", {"r.js": "router.get('/api/x', h)"})
+        api = git_repo(self.dir / "backend", {"r.js": "router.get('/api/x', h)"})
         self.scan(repo, api, stamp="s2")
         self.write_map(
             "frontend",

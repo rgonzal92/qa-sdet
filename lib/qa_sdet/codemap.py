@@ -178,8 +178,8 @@ def _placeable_rows(rows, with_files, repos, read, area, cfg):
             if src not in read[repo]
             else "route outside frontend"
             if kind == "route" and (area != "frontend" or page_raw in ("*", ""))
-            else "page * outside backend (no card shows it)"
-            if area != "backend" and page_raw in ("*", "")
+            else "page * locator or route (no card shows it)"
+            if page_raw in ("*", "") and (area == "tests" or kind not in ("api", "rule"))
             else "mock or dev route (devRoutes)"
             if page_raw != "*" and dev_route(page_raw, cfg)
             else None

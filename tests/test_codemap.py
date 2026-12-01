@@ -57,7 +57,15 @@ class Apply(CodeMapCase):
                     "label": "Save",
                     "value": "getByRole('button')",
                     "file": "src/components/SpeedZoneForm.jsx:1",
-                },  # page * is for backend rows: dropped, said so
+                },  # a page * locator: no card shows it: dropped, said so
+                {
+                    "repo": fe,
+                    "page": "*",
+                    "kind": "api",
+                    "label": "POST /api/zones",
+                    "value": "create zone (a server file the frontend mapper read)",
+                    "file": "src/api/client.js:3",
+                },  # page * endpoints and rules from a frontend map are kept: a JS server file goes to that mapper
                 {
                     "repo": fe,
                     "page": "/form.html",
@@ -104,7 +112,11 @@ class Apply(CodeMapCase):
         self.assertNotIn("bogus", everything)
         note = (self.out / "code-map-frontend.json.ingested").read_text()
         self.assertIn("'unknown kind': 1", note)
-        self.assertIn("'page * outside backend (no card shows it)': 1", note)
+        self.assertIn("'page * locator or route (no card shows it)': 1", note)
+        self.assertEqual(
+            self.con.execute("SELECT area FROM codemap WHERE page='*' AND label='POST /api/zones'").fetchall()[0][0],
+            "frontend",
+        )
         self.assertEqual(codemap.find_page(self.con, "speed zone")["route"], "/form.html")  # resolves by name now
         idx = codemap.code(self.con, "/index.html")
         self.assertIn("GET /api/incidents", idx)  # backend endpoint linked through the frontend call
@@ -139,7 +151,7 @@ class Apply(CodeMapCase):
         self.assertFalse((stray.parent / "code-map-frontend.json.ingested").exists())
 
     def test_ingest_pending_accepts_the_init_folder(self):  # qa-out/init loaded nothing, silently
-        api = git_repo(self.dir / "api", {"routes/zones.js": "router.post('/api/zones', h)\n"})
+        api = git_repo(self.dir / "backend", {"routes/zones.js": "router.post('/api/zones', h)\n"})
         self.scan(api)
         self.write_map(
             "backend",
@@ -231,7 +243,7 @@ class Apply(CodeMapCase):
         self.assertEqual(self.con.execute("SELECT stale FROM facts").fetchone()[0], 0)
 
     def test_backend_rows_are_not_capped(self):
-        repo = git_repo(self.dir / "api", {"routes/zones.js": "router.get('/api/zones', h)\n"})
+        repo = git_repo(self.dir / "backend", {"routes/zones.js": "router.get('/api/zones', h)\n"})
         self.scan(repo)
         rows = [
             {"page": "*", "kind": "api", "label": f"GET /api/r{i}", "value": "x", "file": "routes/zones.js:1"}
@@ -259,7 +271,7 @@ class Apply(CodeMapCase):
 
     def test_paths_are_normalised_and_wrong_paths_park_the_file(self):
         repo = git_repo(self.dir / "ui", {"src/Form.jsx": "<input data-testid='a'/>"})
-        other = git_repo(self.dir / "api", {"r.js": "router.get('/api/x', h)"})
+        other = git_repo(self.dir / "backend", {"r.js": "router.get('/api/x', h)"})
         self.scan(repo, other)
         rows = [
             {"page": "/form", "kind": "locator", "label": "A", "value": "#a", "file": "./src/Form.jsx:1"},
@@ -371,7 +383,7 @@ class Apply(CodeMapCase):
 
     def test_route_rows_only_come_from_the_frontend(self):
         ui = git_repo(self.dir / "ui", {"src/routes.js": "export const routes = [{ path: '/zones' }]"})
-        api = git_repo(self.dir / "api", {"r.js": "router.get('/api/zones', h)"})
+        api = git_repo(self.dir / "backend", {"r.js": "router.get('/api/zones', h)"})
         self.scan(ui, api)
         self.write_map(
             "frontend",
@@ -455,7 +467,7 @@ class Apply(CodeMapCase):
             self.assertNotIn(secret, out)
 
     def test_secret_config_rows_are_redacted_by_label(self):
-        repo = git_repo(self.dir / "api", {"r.js": "router.get('/x', h)"})
+        repo = git_repo(self.dir / "backend", {"r.js": "router.get('/x', h)"})
         self.scan(repo)
         self.write_map(
             "backend",

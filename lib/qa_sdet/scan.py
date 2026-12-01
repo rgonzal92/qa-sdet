@@ -47,7 +47,7 @@ SCAN_SKIP_DIRS = {
 }
 # folders named like a page of the app (/vendor, /build, /coverage) are routes inside these, not build output
 ROUTE_NAMED_DIRS = {"dist", "build", "out", "target", "bin", "obj", "vendor", "coverage"}
-ROUTE_ROOT_DIRS = {"app", "pages", "routes", "views", "screens"}  # where file-system routing starts (PAGE_DIR_RE)
+ROUTE_ROOT_DIRS = {"app", "pages", "routes", "views", "screens"}  # where file-system routing starts
 FRONTEND_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".html"}
 TEMPLATE_SUFFIXES = {
     ".cshtml",
@@ -75,10 +75,6 @@ GENERATED_FILE_RE = re.compile(
 )
 TEST_WORDS = {"test", "tests", "spec", "specs", "cypress", "playwright", "selenium", "pageobject", "pageobjects", "pom"}
 TEST_NAME_RE = re.compile(r"(?i)\.(spec|test|cy|e2e|po)\.\w+$")
-UNIT_TEST_RE = re.compile(
-    r"(?i)\.(spec|test)\.\w+$|(^|/)test_\w+\.py$|\b(describe|it|test)\(\s*['\"`]|import\s+pytest|"
-    r"@Test\b|\[Fact\]|\[Test\]"
-)
 TESTS_RE = re.compile(
     r"get_by_(test_id|role|label|text|placeholder|alt_text|title)\(|GetBy(TestId|Role|Label|Text|Placeholder|"
     r"AltText|Title)\(|\.Locator\(|By\.(ID|CSS_SELECTOR|XPATH|NAME|CLASS_NAME|LINK_TEXT)\b|"
@@ -87,21 +83,7 @@ TESTS_RE = re.compile(
     r"selectOption)\(|\.locator\(|cy\.(get|findBy\w+|contains)\(|By\.(id|css|cssSelector|xpath|name|"
     r"className|linkText|tagName)\(|@FindBy\(|\$\$?\(['\"`]|data-testid|data-test|data-cy"
 )
-TESTS_IMPORT_RE = re.compile(
-    r"""from\s+['"]@playwright/test['"]|require\(\s*['"]@playwright/test|from\s+['"]cypress|"""
-    r"""\bcy\.(visit|get)\(|^from\s+selenium|^import\s+org\.openqa\.selenium|webdriverio|"""
-    r"""from\s+['"]@testing-library|\bbrowser\.\$\(|^from\s+playwright\.(sync_api|async_api)|"""
-    r"""^using\s+(Microsoft\.Playwright|OpenQA\.Selenium)|^import\s+com\.microsoft\.playwright|"""
-    r"""^(from|import)\s+behave\b|pytest_bdd""",
-    re.M,
-)
-PO_CLASS_RE = re.compile(r"\bclass\s+\w*(Page|Screen|Po|PO)(Object)?\b")
-PO_CALL_RE = re.compile(
-    r"\bpage\.getBy\w+\(|\.locator\(|\bGetBy(Role|TestId|Label|Text|Placeholder|AltText|Title)\(|"
-    r"\.Locator\(|FindElement\(By\.|@FindBy\(|\bget_by_(role|test_id|label|text|placeholder|alt_text|"
-    r"title)\(|\bcy\.get\("
-)  # not repository calls (GetByIdAsync, get_by_email)
-BACKEND_RE = re.compile(
+SERVER_RE = re.compile(  # a server signal in a backend-language file: a route, a server import, validation
     r"@(Get|Post|Put|Patch|Delete|RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|Controller|"
     r"RestController|Path|GET|POST|PUT|DELETE|PATCH)\b|"  # Spring, Nest, JAX-RS
     r"\b(router|app|server|fastify|v1|api_router|blueprint)\.(get|post|put|patch|delete|route)\(\s*['\"`]/|"  # express-ish
@@ -117,42 +99,14 @@ BACKEND_RE = re.compile(
     r"Rails\.application\.routes|\bresources\s+:|\bvalidates\s+:|params\.require\(|"  # Rails
     r"Route::(get|post|put|patch|delete|resource|apiResource)\(|extends\s+FormRequest|->validate\(\[|"  # Laravel
     r"\bmodels\.\w+Field\(|forms\.ModelForm|\bmarshmallow\b|\brouting\s*\{|"  # Django, Ktor
-    r"\b(body|query|param|check)\(\s*['\"][\w.]+['\"]\s*\)\s*\.(is\w+|not\w*|matches|exists)"
-)
-FRONTEND_RE = re.compile(
-    r"\bpath\s*:\s*['\"`]|<Route\b|createBrowserRouter|createHashRouter|RouterModule|\bRoutes\b|"
-    r"createRouter\(|vue-router|data-testid|data-test=|data-cy|aria-label|formControlName|"
-    r"Validators\.|\bv-model|\bng-model|\byup\.|\bz\.(object|string|number)|useForm\(|register\(|"
-    r"\b(required|maxLength|minLength|pattern)\b|\b(min|max)=|\bfetch\(|\baxios\b|HttpClient|\$http|"
-    r"\buseQuery\(|\bapiClient\b|['\"`]/api/|<template\b|@Component\(|export\s+default\s+defineComponent|"
-    r"\b\w{0,40}(api|http|client|request)\w{0,40}\.(get|post|put|patch|delete)\s*(<[^()]{0,200}?>)?\s*\("
-)  # api.post<Z>('/zones')
-PAGE_DIR_RE = re.compile(
-    r"(^|/)(app|pages|routes|views|screens)/"
-)  # file-system routing (Next, Nuxt, SvelteKit, Remix)
-UI_SIGNAL_RE = re.compile(
-    r"export\s+((async\s+)?function|const|let)\s+(load|loader|action|generateMetadata|"
-    r"getServerSideProps|getStaticProps)\b|['\"]use client['\"]|@Component\(|defineComponent|<template\b"
-)
-UI_TAG_RE = re.compile(r"<[A-Za-z][\w.-]*[\s/>]")  # a tag; in .ts it would be a generic (Promise<Zone>)
-NOISE_FILE_RE = re.compile(
-    r"(?i)\.(stories|story|fixtures?|mocks?)\.\w+$|(^|/)(__mocks__|mocks|__fixtures__|test-utils|"
-    r"testing)/|(^|/)setupTests\.\w+$"
-)
-BACKEND_WEAK_RE = re.compile(r"\b(openapi|swagger)\b|\bJoi\.|\bcelebrate\(|\bpydantic\b")  # backend languages only
-SERVER_SIGNAL_RE = re.compile(
+    r"\b(body|query|param|check)\(\s*['\"][\w.]+['\"]\s*\)\s*\.(is\w+|not\w*|matches|exists)|"
     r"\bmongoose\.(Schema|model)\b|new\s+Schema\(|sequelize\.define|\bDataTypes\.|@(Column|Entity|"
     r"PrimaryGeneratedColumn)\b|@prisma/client|\bknex\.schema|\(\s*req\s*,\s*res\b|\breq\.(body|params|query)\b|"
     r"module\.exports\s*=\s*\{?\s*\w*(Controller|Service|Model|Repository)"
 )
-SCHEMA_RE = re.compile(
-    r"from\s+['\"](zod|yup|joi|class-validator|valibot|superstruct)['\"]|\bz\.object\(|\byup\.object\(|"
-    r"\bJoi\.object\(|\bmarshmallow\b|validate:\""
-)
-PAGE_SIGNAL_RE = re.compile(
-    r"\.goto\(|GotoAsync\(|GoToUrl\(|cy\.visit\(|\bnavigate(To)?\(|driver\.get\(|browser\.url\(|"
-    r"\bclass\s+\w*(Page|Screen|Po|PO|Component|Dialog|Modal|Form|Panel|Section|Widget)(Object)?\b|"
-    r"(?i:(^|/)(pages|pom|po|steps?|page-?objects?|e2e|cypress|playwright)/)"
+NOISE_FILE_RE = re.compile(
+    r"(?i)\.(stories|story|fixtures?|mocks?)\.\w+$|(^|/)(__mocks__|mocks|__fixtures__|test-utils|"
+    r"testing)/|(^|/)setupTests\.\w+$"
 )
 SPEC_VERSION_RE = re.compile(
     r"(?m)(?:^\s*['\"]?(openapi|swagger)['\"]?\s*:\s*['\"]?\d)|(?:[{,]\s*\"(openapi|swagger)\"\s*:\s*\"\d)"
@@ -174,24 +128,13 @@ CONFIG_SECRET_RE = re.compile(
     r"(?:\b|(?<=[a-z])(?=[A-Z])|(?<=_))(?i:secret\w*|pass(word|wd|phrase)?|pwd|private_?key\w*|api_?key\w*|\w*token)"
     r"['\"]?\s*[:=]\s*['\"][^'\"\s]{6,}['\"]"
 )  # in a config/ folder: a literal credential, its word alone or ending a name (jwtSecret, DB_PASSWORD)
-SERVER_ROUTE_PATH_RE = re.compile(
-    r"(^|/)(pages/api/|app/(.*/)?route\.(ts|js)$|[^/]*\+server\.(ts|js)$|server/(api|routes|"
-    r"middleware)/)"
+# where a JS/TS file is server code: a framework's API route (Next pages/api and route.ts, SvelteKit +server, Nuxt
+# server/), or a server's own folder. Elsewhere a JS server file goes to the frontend mapper, which writes page `*` rows
+SERVER_PATH_RE = re.compile(
+    r"(?i)(^|/)(server|backend|controllers?|middlewares?)/|(^|/)(pages/api/|app/(.*/)?route\.(ts|js)$|"
+    r"[^/]*\+server\.(ts|js)$)"
 )
-SERVER_ROUTE_RE = re.compile(
-    r"export\s+(async\s+)?(function|const)\s+(GET|POST|PUT|PATCH|DELETE)\b|defineEventHandler\(|"
-    r"NextApiRequest|\(\s*req\b[^,)]*,\s*res\b"
-)
-JSX_RE = re.compile(r"<[A-Z][\w.]*[\s/>]|return\s*\(?\s*<(div|form|input|button|table|section|main|ul|span|a)[\s>]")
-STRONG_UI_RE = re.compile(
-    r"<[A-Z][\w.]*[\s/>]|<(div|form|input|button|table|select|textarea)\b|<template\b|@Component\(|"
-    r"['\"]use client['\"]"
-)
-STRONG_UI_TS_RE = re.compile(
-    r"<template\b|@Component\(|['\"]use client['\"]"
-)  # .ts can't hold JSX: <Zone> is a generic
 ROUTER_ENTRY_RE = re.compile(r"\bpath\s*:\s*['\"`]|<Route\b")  # two or more in a file: it is a router
-PKG_CONTAINERS = {"packages", "apps", "services", "libs", "modules", "projects"}
 SCAN_MAX_BYTES = 400_000  # bigger files are generated or data, not hand-written source
 
 
@@ -255,11 +198,6 @@ def _decode_source(data):
         if data.startswith(bom):
             return data.decode(enc, "ignore")
     return data.decode("utf-8-sig", "ignore")
-
-
-def _strong_backend(text):
-    """A real server signal: a route, a server import, request validation; not just a word like 'swagger'."""
-    return bool(BACKEND_RE.search(text) or SERVER_SIGNAL_RE.search(text))
 
 
 def _tests_path(path):
@@ -384,16 +322,6 @@ def _ui_file(name):
     )
 
 
-def _strong_ui(rel, text):
-    return bool((STRONG_UI_TS_RE if rel.endswith((".ts", ".mts", ".cts")) else STRONG_UI_RE).search(text))
-
-
-def _pkg(rel):
-    """The top folder a file belongs to ('' at the root; packages/<x> in a monorepo)."""
-    parts = rel.split("/")[:-1]
-    return "/".join(parts[:2] if parts and parts[0] in PKG_CONTAINERS else parts[:1])
-
-
 def _may_be_source(rel):
     """Whether classify_source could take a file with this path, whatever it holds: checked before a file is read (a
     repo's images and data files are never opened)."""
@@ -404,9 +332,11 @@ def _may_be_source(rel):
 
 
 def classify_source(rel, text, folder=""):
-    """The code-map area a source file feeds, or None. folder = the scanned folder's own name (a folder given as
-    `e2e/` still counts as tests). Tests are page objects and specs with locators; backend needs a server-side
-    signal (and backend languages never go to the frontend); frontend components are taken by file type."""
+    """The code-map area a source file feeds, or None, by its suffix and folder. folder = the scanned folder's own name
+    (a folder given as `e2e/` still counts as tests). Two content checks: a test file (by name or folder) needs a
+    locator call, and a backend-language file a server signal (a route, a server import, request validation). A UI
+    component file is never a test because of its folder; a JS/TS file is backend in a server folder or a framework's
+    API route, frontend elsewhere."""
     name = rel.rsplit("/", 1)[-1]
     if (
         SECRET_FILE_RE.search(name)
@@ -427,37 +357,17 @@ def classify_source(rel, text, folder=""):
     if re.search(r"(^|/)config/", rel) and CONFIG_SECRET_RE.search(text):
         return None  # a config module holding credentials (config/index.js with a jwt secret)
     ui_file = _ui_file(name)
-    # a component is a component wherever it sits (tests/, inspections/): only a test import or name makes it a test
-    testish = (
-        TESTS_IMPORT_RE.search(text) or TEST_NAME_RE.search(name) or (not ui_file and _tests_path(f"{folder}/{rel}"))
-    )
-    if testish and TESTS_RE.search(text) and PAGE_SIGNAL_RE.search(f"{folder}/{rel}\n{text}"):
-        return "tests"  # e2e specs and page objects (they open pages); component unit tests don't
-    if testish and (UNIT_TEST_RE.search(f"{folder}/{rel}") or UNIT_TEST_RE.search(text)):
-        return None  # unit tests without locators teach nothing about pages
+    if TEST_NAME_RE.search(name) or (not ui_file and _tests_path(f"{folder}/{rel}")):
+        return (
+            "tests" if TESTS_RE.search(text) else None
+        )  # specs and page objects; tests without locators teach nothing
     if NOISE_FILE_RE.search(f"/{rel}"):
         return None  # stories, mocks, fixtures, test helpers: not what users see
-    if SERVER_ROUTE_PATH_RE.search(f"/{rel}") and (SERVER_ROUTE_RE.search(text) or BACKEND_RE.search(text)):
-        return (
-            "backend"  # API routes inside UI frameworks (Next pages/api and route.ts, SvelteKit +server, Nuxt server/)
-        )
-    if ui_file:
-        return "frontend"  # UI components, whatever words they contain
-    if PO_CLASS_RE.search(text) and PO_CALL_RE.search(text) and not _strong_backend(text):
-        return "tests"  # a page object outside a test folder (this.page.getBy…, FindElement(By.…))
-    if _strong_backend(text) or (suffix in BACKEND_SUFFIXES and BACKEND_WEAK_RE.search(text)):
-        return "backend"
     if suffix in BACKEND_SUFFIXES:
-        return None  # server code with no routes or validation
-    if (
-        PAGE_DIR_RE.search(f"/{rel}")
-        and suffix in (".ts", ".js")
-        and (UI_SIGNAL_RE.search(text) or (suffix == ".js" and UI_TAG_RE.search(text)))
-    ) or (suffix in (".js", ".mjs") and JSX_RE.search(text)):
-        return "frontend"  # file-routed pages, and React components in .js files (no TS generics to confuse JSX)
-    if FRONTEND_RE.search(text) or SCHEMA_RE.search(text):
-        return "frontend"  # (a schema file beside server code is moved to backend by the scan)
-    return None
+        return "backend" if SERVER_RE.search(text) else None
+    if not ui_file and SERVER_PATH_RE.search(f"/{folder}/{rel}"):
+        return "backend"
+    return "frontend"
 
 
 # what one qa-mapper reads well (Haiku slows down well before 100K tokens of input); bigger areas are split evenly
@@ -517,19 +427,6 @@ def _scan_repo(raw, summary, repos):
             area = "shell"  # written by code (_write_shell_menu), not by a mapper
         if area:
             scanned[rel] = [area, size, text, hashlib.sha1(raw_bytes, usedforsecurity=False).hexdigest()]
-    # a server folder (a real route or server import, not a stray word): its schema files are request rules
-    # (in a repo with UI components too, only schemas in the server's own top folder: client/ form schemas stay)
-    be_pkgs = {_pkg(rel) for rel, c in scanned.items() if c[0] == "backend" and _strong_backend(c[2])}
-    if be_pkgs:
-        ui_pkgs = {_pkg(rel) for rel, c in scanned.items() if c[0] == "frontend" and _ui_file(rel.rsplit("/", 1)[-1])}
-        for rel, c in scanned.items():
-            if (
-                c[0] == "frontend"
-                and SCHEMA_RE.search(c[2])
-                and not _strong_ui(rel, c[2])
-                and (not ui_pkgs or (_pkg(rel) in be_pkgs and _pkg(rel) not in ui_pkgs))
-            ):
-                c[0] = "backend"
     # hashed by bytes: an edit to a non-UTF-8 character is still an edit
     routers = {rel for rel, c in scanned.items() if c[0] == "frontend" and len(ROUTER_ENTRY_RE.findall(c[2])) > 1}
     repos.append((repo, head, {rel: (c[0], c[1], c[3]) for rel, c in scanned.items()}, routers))

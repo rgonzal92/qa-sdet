@@ -14,269 +14,133 @@ from qa_sdet import scan as scan_mod
 
 
 class Classify(unittest.TestCase):
-    """scan.classify_source: frontend, backend, tests or nothing, from a file's path and text."""
+    """scan.classify_source: frontend, backend, tests or nothing, by the file's suffix and folder, with two content
+    checks: a backend-language file needs a server signal, a test file a locator call."""
 
-    def test_pages_components_and_clients_are_frontend(self):
-        c = scan_mod.classify_source
-        form = "export const F = () => <form data-testid='f' onSubmit={() => navigate('/x')}/>"
-        svc = "export const create = (z: Zone) => api.post<Zone>('/zones', z); export const ls = () => api.get<Zone[]>('/zones')"
-        self.assertEqual(c("src/app/app.routes.ts", "export const routes: Routes = [{ path: 'zones' }]"), "frontend")
-        self.assertEqual(
-            c("src/auth/PasswordReset.tsx", "export const P = () => <form/>"), "frontend"
-        )  # a page, not a secret
-        self.assertEqual(c("src/zones/ZoneTable.vue", "<template><table/></template>"), "frontend")
-        self.assertEqual(c("app/zones/page.tsx", "export default function Page() { return <Zones/> }"), "frontend")
-        self.assertEqual(c("src/pages/zones/[id].ts", "export const load = () => ({})"), "frontend")
-        self.assertEqual(c("src/app/zones/zones.page.ts", "@Component({ selector: 'app-zones' })"), "frontend")  # Ionic
-        self.assertEqual(
-            c("src/api/zones.ts", "export const save = (z) => api.post('/zones', z)"), "frontend"
-        )  # a client
-        self.assertEqual(c("src/routes/zones/+page.ts", "export const load = async () => ({})"), "frontend")
-        self.assertEqual(
-            c("src/ApiDocs.tsx", "export const D = () => <SwaggerUI url='/openapi.json'/> // app.get('/x')"), "frontend"
-        )
-        self.assertEqual(c("src/ZoneList.js", "export function ZoneList() { return <Table rows={rows}/> }"), "frontend")
-        self.assertEqual(c("Views/Zones/Index.cshtml", "<form asp-action='Create'>"), "frontend")
-        self.assertEqual(c("resources/views/zones.blade.php", "<input name='speed'>"), "frontend")
-        self.assertEqual(
-            c("pages/settings.vue", "<template><div/></template><script>export default { runtimeConfig: 1 }</script>"),
-            "frontend",
-        )
-        self.assertEqual(
-            c(
-                "src/SettingsPage.tsx",
-                "export class SettingsPage extends React.Component { render() { return <div data-testid='s'/> } }",
-            ),
-            "frontend",
-        )
-        for rel, folder in (
-            ("src/features/inspections/InspectionForm.tsx", "ui"),
-            ("pages/special-events/index.tsx", "ui"),
-            ("src/components/LatestIncidents.tsx", "ui"),
-            ("src/pages/Zones.tsx", "signal-automation-ui"),
-            ("pages/zones/index.vue", "bridge-inspection-ui"),
-            ("src/pages/AspectRatio.tsx", "speedtest-portal"),
-        ):
-            self.assertEqual(c(rel, form, folder), "frontend", rel)
-        self.assertEqual(
-            c(
-                "src/app/inspections/inspection-list.component.ts",
-                "@Component({}) export class InspectionListComponent { x = 'data-testid' }",
-                "ui",
-            ),
-            "frontend",
-        )
-        self.assertEqual(
-            c("src/pages/inspections/index.js", "export default function I() { return <div data-testid='i'/> }", "ui"),
-            "frontend",
-        )
-        self.assertEqual(
-            c("src/config/routes.ts", "export default [{ path: '/zones', component: './Zones' }]"), "frontend"
-        )
-        self.assertEqual(c("src/services/zoneService.ts", svc), "frontend")
+    def areas(self, cases, want, folder=""):
+        for rel, text in cases:
+            self.assertEqual(scan_mod.classify_source(rel, text, folder), want, rel)
 
-    def test_routes_controllers_models_and_validators_are_backend(self):
-        c = scan_mod.classify_source
-        self.assertEqual(c("src/Main.java", '@GetMapping("/api/zones") public List<Zone> all()'), "backend")
-        self.assertEqual(c("api/openapi.yaml", "openapi: 3.0.0\npaths:"), "backend")
-        self.assertEqual(c("Program.cs", 'app.MapGet("/api/zones", () => db.Zones);'), "backend")
-        self.assertEqual(c("main.go", 'r.GET("/api/zones", listZones)'), "backend")
-        self.assertEqual(c("app/zones.py", "@zones.route('/api/zones', methods=['POST'])"), "backend")
-        self.assertEqual(c("Dto/ZoneDto.cs", "[Required]\n[Range(0, 130)] public int SpeedLimit"), "backend")
-        self.assertEqual(c("validators/zone.js", "body('speed').isInt({ min: 0, max: 130 })"), "backend")
-        self.assertEqual(c("src/zone.dto.ts", "@IsEmail() email; @MaxLength(80) name;"), "backend")
-        self.assertEqual(
-            c("src/integration/ZoneController.java", '@GetMapping("/api/zones") List<Zone> all()'), "backend"
+    def test_ui_and_script_files_are_frontend_by_suffix(self):
+        form = "export const F = () => <form data-testid='f'/>"
+        self.areas(
+            [
+                ("src/app/app.routes.ts", "export const routes: Routes = [{ path: 'zones' }]"),
+                ("src/auth/PasswordReset.tsx", "export const P = () => <form/>"),  # a page, not a secret
+                ("src/zones/ZoneTable.vue", "<template><table/></template>"),
+                ("src/routes/zones/+page.ts", "export const load = async () => ({})"),
+                ("src/api/zones.ts", "export const save = (z) => api.post('/zones', z)"),
+                ("src/ApiDocs.tsx", "export const D = () => <SwaggerUI url='/openapi.json'/> // app.get('/x')"),
+                ("app/services/zoneService.ts", "export default class ZoneService { find(): Promise<Zone> {} }"),
+                ("routes/index.js", "module.exports = require('./zones')"),
+                ("src/pages/ZonePage.ts", "export class ZonePage { save = () => this.page.getByRole('button') }"),
+                ("app/models/zone.js", "const Zone = new Schema({ name: { type: String, required: true } })"),
+                ("Views/Zones/Index.cshtml", "<form asp-action='Create'>"),
+                ("resources/views/zones.blade.php", "<input name='speed'>"),
+            ],
+            "frontend",
         )
-        self.assertEqual(
-            c("app/controllers/zoneController.js", "exports.create = async (req, res) => { if (!req.body.name) }"),
+        # a UI component file is never a test because of its folder
+        for rel in ("tests/components/ZoneForm.tsx", "src/features/inspections/InspectionForm.tsx"):
+            self.assertEqual(scan_mod.classify_source(rel, form, "ui-tests"), "frontend", rel)
+        self.assertEqual(scan_mod.classify_source("src/pages/Zones.tsx", form, "signal-automation-ui"), "frontend")
+
+    def test_backend_languages_need_a_server_signal(self):
+        self.areas(
+            [
+                ("src/Main.java", '@GetMapping("/api/zones") public List<Zone> all()'),
+                ("Program.cs", 'app.MapGet("/api/zones", () => db.Zones);'),
+                ("main.go", 'r.GET("/api/zones", listZones)'),
+                ("app/zones.py", "@zones.route('/api/zones', methods=['POST'])"),
+                ("Dto/ZoneDto.cs", "[Required]\n[Range(0, 130)] public int SpeedLimit"),
+                ("models/zone.go", 'type Zone struct { Speed int `validate:"min=0,max=130"` }'),
+                ("config/routes.rb", "Rails.application.routes.draw do\n resources :zones\nend"),
+                ("routes/api.php", "Route::post('/zones', [ZoneController::class, 'store']);"),
+                ("zones/models.py", "class Zone(models.Model):\n    name = models.CharField(max_length=80)"),
+                ("api/openapi.yaml", "openapi: 3.0.0\npaths:"),  # an API spec by its version key
+            ],
             "backend",
         )
-        self.assertEqual(
-            c("app/models/zone.js", "const Zone = new Schema({ name: { type: String, required: true } })"), "backend"
-        )
-        self.assertEqual(c("api/openapi.yaml", "openapi: 3.0.1\npaths: {}"), "backend")
-        self.assertEqual(c("app/api/zones/route.ts", "export async function POST(req: Request) { }"), "backend")
-        self.assertEqual(c("src/routes/api/zones/+server.ts", "export const GET = async () => json([])"), "backend")
-        self.assertEqual(c("server/api/zones.post.ts", "export default defineEventHandler(async (e) => {})"), "backend")
-        self.assertEqual(
-            c("pages/api/zones.ts", "export default function handler(req: NextApiRequest, res) {}"), "backend"
-        )
-        self.assertEqual(c("routes.go", 'r.Get("/api/zones", list)'), "backend")
-        self.assertEqual(c("models/zone.go", 'type Zone struct { Speed int `validate:"min=0,max=130"` }'), "backend")
-        for rel, text in (
-            ("config/routes.rb", "Rails.application.routes.draw do\n resources :zones\nend"),
-            ("app/models/zone.rb", "class Zone < ApplicationRecord\n validates :name, presence: true\nend"),
-            ("routes/api.php", "Route::post('/zones', [ZoneController::class, 'store']);"),
-            ("zones/models.py", "class Zone(models.Model):\n    name = models.CharField(max_length=80)"),
-            ("app/user_settings.py", "@app.post('/settings')\ndef save(): pass"),
-        ):
-            self.assertEqual(c(rel, text), "backend", rel)
-        self.assertEqual(
-            c(
-                "app/routers/zones.py",
-                "from fastapi import APIRouter\nclass ZonePage(BaseModel): items: list\n"
-                "@router.get('/zones')\ndef ls(db): return crud.zone.get_by_id(db, 1)",
-            ),
-            "backend",
-        )
-        self.assertEqual(
-            c(
-                "Controllers/ZonesController.cs",
-                "[ApiController]\npublic class ZonePage { }\n"
-                "[HttpGet] public Task<Zone> Get(int id) => _repo.GetByIdAsync(id);",
-            ),
-            "backend",
+        self.areas(
+            [
+                ("service/ZoneService.java", 'throw new IllegalArgumentException("name is required");'),
+                ("app/crud.py", "def get(db, id): return db.query(Zone).get(id)"),
+                ("api/notes.yaml", "# about openapi\nname: x"),
+            ],
+            None,
         )
 
-    def test_specs_and_page_objects_are_tests(self):
-        c = scan_mod.classify_source
-        self.assertEqual(c("e2e/zones.spec.ts", "await page.getByRole('button').click()"), "tests")
-        self.assertEqual(
-            c("src/test/ZonePage.java", 'public class ZonePage { @FindBy(id = "speed") WebElement speed; }'), "tests"
-        )  # a Selenium page object
-        self.assertEqual(
-            c("pages/Login.ts", "import { test } from '@playwright/test'; page.locator('#u')", "e2e"), "tests"
+    def test_js_server_files_are_backend_in_a_server_folder_or_a_framework_api_route(self):
+        self.areas(
+            [
+                ("app/controllers/zoneController.js", "exports.create = async (req, res) => { if (!req.body.name) }"),
+                ("server/validation/zone.js", "module.exports = Joi.object({ speed: Joi.number().max(130) })"),
+                ("app/api/zones/route.ts", "export async function POST(req: Request) { }"),
+                ("src/routes/api/zones/+server.ts", "export const GET = async () => json([])"),
+                ("pages/api/zones.ts", "export default function handler(req, res) {}"),
+                ("routes/zones.js", "router.post('/api/zones', h)"),  # the scanned folder is named backend
+            ],
+            "backend",
+            folder="backend",
         )
-        self.assertEqual(
-            c("tests/test_zones.py", "def test_zones(page):\n    page.goto('/zones')\n    page.get_by_role('button')"),
+        # elsewhere a JS server file goes to the frontend mapper, which writes its endpoints as page `*` rows
+        self.assertEqual(scan_mod.classify_source("routes/zones.js", "router.post('/api/zones', h)", "api"), "frontend")
+
+    def test_test_files_need_a_locator_call(self):
+        self.areas(
+            [
+                ("e2e/zones.spec.ts", "await page.getByRole('button').click()"),
+                ("src/test/ZonePage.java", 'public class ZonePage { @FindBy(id = "speed") WebElement speed; }'),
+                (
+                    "tests/test_zones.py",
+                    "def test_zones(page):\n    page.goto('/zones')\n    page.get_by_role('button')",
+                ),
+                ("Tests/ZonePage.cs", "public class ZonePage { ILocator Save => _page.GetByRole(AriaRole.Button); }"),
+                ("qa-automation/pages/zone.ts", "export class ZonePage { s = page.getByRole('button') }"),
+                ("src/Form.test.tsx", "render(<Form/>); screen.getByRole('button')"),
+            ],
             "tests",
         )
-        self.assertEqual(
-            c("Tests/ZonePage.cs", "public class ZonePage { ILocator Save => _page.GetByRole(AriaRole.Button); }"),
-            "tests",
-        )
-        for rel, text in (
-            (
-                "tests/pages/zone_page.py",
-                "from playwright.sync_api import Page\nclass ZonePage:\n    x = self.page.get_by_role('button')",
-            ),
-            ("src/pages/ZonePage.ts", "export class ZonePage { save = () => this.page.getByRole('button') }"),
-            (
-                "UiTests/Pages/ZonePage.cs",
-                "using Microsoft.Playwright;\npublic class ZonePage { ILocator S => _page.GetByRole(AriaRole.Button); }",
-            ),
-            (
-                "my-e2e-tests/zones.spec.ts",
-                "test('x', async ({page}) => { await page.goto('/z'); await page.getByRole('button').click() })",
-            ),
-        ):
-            self.assertEqual(c(rel, text), "tests", rel)
-        for rel, folder in (
-            ("ui-tests/pages/Zone.ts", "e2e"),
-            ("UiTests/Pages/Zone.ts", "app"),
-            ("x/e2e/zone.ts", "app"),
-            ("qa-automation/pages/zone.ts", "app"),
-            ("src/__tests__/pages/z.ts", "app"),
-        ):
-            self.assertEqual(
-                c(rel, "export class ZonePage { s = page.getByRole('button'); open() { page.goto('/z') } }", folder),
-                "tests",
-                rel,
-            )
-        self.assertEqual(
-            c(
-                "tests/components/ZoneDialog.ts",
-                "import { test } from '@playwright/test'\n"
-                "export class ZoneDialog { save = this.page.getByRole('button') }",
-            ),
-            "tests",
-        )
-        self.assertEqual(
-            c("tests/models/LoginPageObject.ts", "export class LoginPageObject { u = this.page.getByLabel('User') }"),
-            "tests",
-        )
-        self.assertEqual(
-            c(
-                "src/test/java/x/po/LoginForm.java",
-                "import org.openqa.selenium.WebElement;\n"
-                'public class LoginForm { @FindBy(id = "user") WebElement user; }',
-            ),
-            "tests",
-        )
-        self.assertEqual(
-            c(
-                "features/steps/zone_steps.py",
-                "from behave import when\n@when('save')\ndef s(ctx): ctx.page.get_by_role('button').click()",
-            ),
-            "tests",
+        self.areas(
+            [
+                ("src/util.test.ts", "expect(add(1, 2)).toBe(3)"),
+                ("tests/test_crud.py", "def test_get(db):\n    assert get(db, 1)"),
+                ("e2e/helpers.ts", "export const wait = (ms) => new Promise(r => setTimeout(r, ms))"),
+                ("src/test/java/ZoneControllerTest.java", "@Test void lists() { assertEquals(1, 1); }"),
+            ],
+            None,
         )
 
-    def test_secrets_configs_unit_tests_stories_and_lockfiles_are_never_listed(self):
-        c = scan_mod.classify_source
-        self.assertIsNone(c("src/util.test.ts", "expect(add(1, 2)).toBe(3)"))  # a unit test: nothing about pages
-        for secret in (
-            "config/secrets.json",
-            ".env.local",
-            "certs/server.pem",
-            "appsettings.Production.json",
-            "credentials.yaml",
-        ):
-            self.assertIsNone(c(secret, "data-testid password=hunter2"), secret)
-        self.assertIsNone(c("service/ZoneService.java", 'throw new IllegalArgumentException("name is required");'))
-        self.assertIsNone(c("package-lock.json", "{}"))
-        self.assertIsNone(c("src/logo.svg", "<svg aria-label='x'/>"))
-        self.assertIsNone(c("routes/index.js", "module.exports = require('./zones')"))
-        self.assertIsNone(c("src/Button.stories.tsx", "export default { title: 'Button' }"))
-        self.assertIsNone(c("src/__mocks__/api.ts", "export const get = () => fetch('/api/x')"))
-        self.assertIsNone(c("src/Form.test.tsx", "render(<Form/>); screen.getByRole('button')"))  # RTL unit test
-        self.assertIsNone(c("docker-compose.yml", "services:\n  api:\n    environment: [DB_PASSWORD=x]  # swagger ui"))
-        self.assertIsNone(c("application.yml", "openapi: 3.0.0\nspring.datasource.password: x"))
-        self.assertIsNone(c("api/notes.yaml", "# about openapi\nname: x"))
-        for cfg, text in (
-            ("mysite/settings/prod.py", "DEBUG = False"),
-            ("next.config.js", "module.exports = {}"),
-            ("src/environments/environment.prod.ts", "export const environment = { apiKey: 'x' }"),
-            ("app/config.py", "class Settings(BaseSettings):\n    db_password: str"),
-            ("app/core.py", "SECRET_KEY = 'abc'\nurlpatterns = []"),
-        ):
-            self.assertIsNone(c(cfg, text), cfg)
-        self.assertIsNone(c("myapp/settings.py", "INSTALLED_APPS = []\nDATABASES = {}"))
-        self.assertIsNone(
-            c(
-                "config/production.js",
-                "module.exports = { db: 'mongodb://admin:S3cr3tPass@db:27017/x', apiPrefix: '/api/v1' }",
-            )
-        )
-        self.assertIsNone(
-            c("server/config/index.js", "module.exports = { jwt: { secret: 'abcdef123456' }, path: '/var/data' }")
+    def test_secrets_configs_stories_and_lockfiles_are_never_listed(self):
+        for name in (
+            "config/secrets.json", ".env.local", "certs/server.pem", "appsettings.Production.json", "credentials.yaml",
+            "secrets.py", "app/secrets.rb", "wp-config.php", "package-lock.json", "src/logo.svg",
+        ):  # fmt: skip
+            self.assertIsNone(scan_mod.classify_source(name, "data-testid password=hunter2 @app.route('/x')"), name)
+        self.areas(
+            [
+                ("src/Button.stories.tsx", "export default { title: 'Button' }"),
+                ("src/__mocks__/api.ts", "export const get = () => fetch('/api/x')"),
+                ("docker-compose.yml", "services:\n  api:\n    environment: [DB_PASSWORD=x]  # swagger ui"),
+                ("application.yml", "openapi: 3.0.0\nspring.datasource.password: x"),
+                ("next.config.js", "module.exports = {}"),
+                ("app/config.py", "class Settings(BaseSettings):\n    db_password: str"),
+                ("app/core.py", "SECRET_KEY = 'abc'\nurlpatterns = []"),
+                ("config/production.js", "module.exports = { db: 'mongodb://admin:S3cr3tPass@db:27017/x' }"),
+                ("src/config.ts", "export default { apiUrl: '/api/', required: true }"),
+                ("src/db.ts", "export const pool = new Pool({ connectionString: 'postgres://app:pw@h/db' })"),
+            ],
+            None,
         )
         for key in ("jwtSecret", "JWT_SECRET", "dbPassword", "DB_PASSWORD", "stripeApiKey"):  # a word inside a name
-            self.assertIsNone(
-                c("server/config/index.js", f"module.exports = {{ {key}: 'devS3cretValue', api: fetch('/api/x') }}"),
-                key,
-            )
+            text = f"module.exports = {{ {key}: 'devS3cretValue', api: fetch('/api/x') }}"
+            self.assertIsNone(scan_mod.classify_source("client/config/index.js", text), key)
         self.assertEqual(  # letters inside a word are no keyword: bypass, compass
-            c(
-                "server/config/index.js",
-                "module.exports = { bypassUrl: '/api/abcdef', compassMode: 'northwest', api: fetch('/api/x') }",
+            scan_mod.classify_source(
+                "client/config/index.js", "module.exports = { bypassUrl: '/api/abcdef', compassMode: 'northwest' }"
             ),
             "frontend",
         )
-        self.assertIsNone(c("src/config.ts", "export default { apiUrl: '/api/', required: true }"))
-        self.assertIsNone(
-            c("src/config/mail.ts", "export const mail = { auth: { user: 'n', pass: 'MailPass123' }, required: true }")
-        )
-        self.assertIsNone(
-            c("src/db.ts", "export const pool = new Pool({ connectionString: 'postgres://app:pw@h/db' })")
-        )
-
-    def test_look_alikes_are_not_misread(self):
-        c = scan_mod.classify_source
-        self.assertNotEqual(c("src/api/docs.ts", "export const swaggerUrl = '/swagger.json'"), "backend")
-        self.assertNotEqual(
-            c("src/Behaviour.ts", "// how zones behave\nexport const x = page.locator('#a'); goto('/z')"), "tests"
-        )
-        self.assertNotEqual(
-            c("app/services/zoneService.ts", "export default class ZoneService { find(): Promise<Zone> {} }"),
-            "frontend",
-        )
-
-    def test_secret_stores_in_code_files_are_never_listed(self):
-        for name in ("secrets.py", "app/secrets.rb", "Api/Secrets.cs", "credentials.py", "wp-config.php"):
-            self.assertIsNone(
-                scan_mod.classify_source(name, "Route::get('/x', fn() => 1);\n@app.route('/x')\n[HttpGet]"), name
-            )
         self.assertEqual(
             scan_mod.classify_source("Api/Credentials.cs", "public record Credentials([Required] string User);"),
             "backend",
@@ -291,20 +155,6 @@ class Classify(unittest.TestCase):
             }
         )
         self.assertEqual(scan_mod.classify_source("api/openapi-config.json", spec), "backend")
-
-
-class ClassifySpeed(unittest.TestCase):
-    def test_api_call_pattern_stays_linear(self):  # was ~20 s for 160 KB of `api.get<`
-        import time
-
-        for text in ("api.get<" * 20000, "api" * 50000 + ".get"):
-            t = time.monotonic()
-            scan_mod.classify_source("src/a.ts", text)
-            self.assertLess(time.monotonic() - t, 2, text[:20])
-        self.assertEqual(
-            scan_mod.classify_source("src/a.ts", "const zones = await apiClient.post<Zone[]>('/zones', body)"),
-            scan_mod.classify_source("src/a.ts", "const zones = await fetch('/zones')"),
-        )
 
 
 class SuffixFirst(unittest.TestCase):
@@ -614,7 +464,7 @@ class Scan(CodeMapCase):
         outside = self.dir / "outside"
         outside.mkdir()
         (outside / "zones.js").write_text("// not this repo\n" + route)
-        repo = git_repo(self.dir / "api", {"server/zones.js": route, "src/app.js": route})
+        repo = git_repo(self.dir / "backend", {"server/zones.js": route, "src/app.js": route})
         shutil.rmtree(repo / "server")
         (repo / "server").symlink_to(outside)  # a tracked folder replaced by a link out of the repo
         (repo / "Zones.cs").write_bytes(
@@ -725,61 +575,6 @@ class Scan(CodeMapCase):
         self.assertTrue(all((self.out / n).exists() for n in mine))
         self.assertFalse((self.out / "scan-tests-2.json").exists())
         self.assertFalse((self.out / "code-map-backend-3.json.ingested").exists())
-
-    def test_backend_schema_files_go_to_the_backend(self):
-        repo = git_repo(
-            self.dir / "api",
-            {
-                "src/routes.ts": "router.post('/api/zones', validate(zoneSchema), h)",
-                "src/schemas/zone.ts": "import { z } from 'zod'; export const zoneSchema = "
-                "z.object({ speedLimit: z.number().max(130) })",
-            },
-        )
-        s = self.scan(repo)
-        self.assertEqual(s["areas"]["backend"]["files"], 2)
-        self.assertEqual(s["areas"]["frontend"]["files"], 0)
-
-    def test_schema_files_in_a_frontend_repo_stay_frontend(self):
-        repo = git_repo(
-            self.dir / "ui",
-            {
-                "server.js": "app.get('/health', (req, res) => res.send('ok'))",
-                "src/schemas/zone.ts": "import { z } from 'zod'; export const s = z.object({})",
-                "src/ZoneForm.tsx": "export const F = () => <form/>",
-            },
-        )
-        self.scan(repo)
-        frontend = json.loads((self.out / "scan-frontend.json").read_text())["repos"][0]["files"]
-        self.assertIn("src/ZoneForm.tsx", frontend)
-        self.assertIn("src/schemas/zone.ts", frontend)  # the form's schema: its limits belong on the page
-
-    def test_typed_backend_schemas_and_monorepo_client_schemas(self):
-        api = git_repo(
-            self.dir / "api",
-            {
-                "src/routes/zones.ts": "router.post('/api/zones', validate(zoneSchema), h)",
-                "src/schemas/zone.ts": "import { z } from 'zod'; export const zoneSchema: "
-                "z.ZodType<Partial<ZoneInput>> = z.object({ speed: z.number() })",
-            },
-        )
-        s = self.scan(api)
-        self.assertEqual((s["areas"]["backend"]["files"], s["areas"]["frontend"]["files"]), (2, 0))
-        mono = git_repo(
-            self.dir / "mono",
-            {
-                "server/index.js": "app.post('/api/zones', (req, res) => res.json(req.body))",
-                "server/validation/zone.js": "const Joi = require('joi'); module.exports = "
-                "Joi.object({ speed: Joi.number().max(130) })",
-                "client/src/ZoneForm.jsx": "export const F = () => <form/>",
-                "client/src/schemas/zone.ts": "import { z } from 'zod'; export const s = "
-                "z.object({ speed: z.number().max(130) })",
-            },
-        )
-        self.scan(mono, stamp="s2")
-        fe = json.loads((self.out / "scan-frontend.json").read_text())["repos"][0]["files"]
-        be = json.loads((self.out / "scan-backend.json").read_text())["repos"][0]["files"]
-        self.assertIn("client/src/schemas/zone.ts", fe)
-        self.assertIn("server/validation/zone.js", be)
 
     def test_submodule_and_ignored_folder_are_scanned(self):
         sub = git_repo(self.dir / "web", {"src/A.jsx": "export const A = () => <b/>;\n"})

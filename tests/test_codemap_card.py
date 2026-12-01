@@ -146,7 +146,7 @@ class Card(CodeMapCase):
     def test_behind_note_covers_the_backend_rows_on_the_card(self):
         """the note named only the page's own repo, so a backend 3 commits on looked current beside its rules."""
         ui = git_repo(self.dir / "ui", {"src/routes.js": "const r = [{ path: '/zones', element: <Z/> }]\n"})
-        api = git_repo(self.dir / "api", {"routes/zones.js": "router.post('/api/zones', h)\n"})
+        api = git_repo(self.dir / "backend", {"routes/zones.js": "router.post('/api/zones', h)\n"})
         self.scan(ui, api)
         self.write_map(
             "frontend",
@@ -181,8 +181,8 @@ class Card(CodeMapCase):
         git(ui, "commit", "-qam", "u")
         c = cards.card(self.con, "/zones")
         self.assertIn("POST /api/zones speed: max 130", c)
-        self.assertRegex(c, r"api [0-9a-f]{7}, 3 commits behind; ui [0-9a-f]{7}, 1 commits behind")
-        self.assertIn("api ", codemap.code(self.con, "/zones").splitlines()[0])
+        self.assertRegex(c, r"backend [0-9a-f]{7}, 3 commits behind; ui [0-9a-f]{7}, 1 commits behind")
+        self.assertIn("backend ", codemap.code(self.con, "/zones").splitlines()[0])
 
     def test_behind_note_clears_and_ignores_other_folders(self):
         mono = self.dir / "mono"
@@ -306,7 +306,7 @@ class Card(CodeMapCase):
 
     def test_search_lists_page_rows_before_backend_rows(self):
         repo = git_repo(self.dir / "ui", {"src/Z.jsx": "<input name='speed'/>"})
-        api = git_repo(self.dir / "api", {"r.js": "router.get('/x', h)"})
+        api = git_repo(self.dir / "backend", {"r.js": "router.get('/x', h)"})
         self.scan(repo, api)
         self.write_map(
             "backend",

@@ -17,7 +17,7 @@ files and writes the matching `<init>/code-map-<area>[-<n>].json`; the plugin's 
 }
 ```
 
-A backend map (its own scan, `area` `backend`) holds only page `*` rows:
+A backend map (its own scan, `area` `backend`) holds only page `*` rows (a frontend map may hold some too: JS server code outside a `server/`, `backend/`, `controllers/` or `middleware/` folder is listed for the frontend mapper; a page `*` row is an `api` or `rule` row, never a locator or route):
 
 ```json
 {
