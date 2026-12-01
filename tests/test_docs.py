@@ -472,6 +472,23 @@ class Docs(unittest.TestCase):
                 os.environ.pop("CLAUDE_PROJECT_DIR", None)
                 self.assertIsNone(g.guard_bash.check(cmd.replace("/p/", f"{proj}/"), str(proj), explorer=True), cmd)
 
+    def test_the_explorers_files_never_tell_it_to_run_a_coordinator_command(self):
+        """The guard denies the explorer qa-mem report, ingest, ingest-pending, prune and codemap-scan (the
+        coordinator's): what it reads must not send it to them. run-json.md only says what the report renders from."""
+        with tempfile.TemporaryDirectory() as d:
+            gt = load_guard(os.path.realpath(d))[0].guard_bash.guard_tools
+        files = [
+            "agents/qa-explorer.md",
+            *(
+                f"references/{n}.md"
+                for n in ("playwright-cli-tips", "ticket-tips", "heuristics", "bug-draft", "locators", "run-json")
+            ),
+        ]
+        for name in files:
+            body = text(name).replace("`qa-mem report` renders from it", "")
+            for cmd in sorted(gt.COORDINATOR_CMDS):
+                self.assertNotRegex(body, rf"qa-mem[`'\"]?\s+{cmd}\b", f"{name}: qa-mem {cmd}")
+
     def test_the_broken_output_probe_sees_fixed_elements_and_the_explorer_runs_it(self):
         """D#3: the probe was never called, and `offsetParent` is null for every position: fixed toast and modal."""
         tips = text("references/playwright-cli-tips.md")

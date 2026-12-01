@@ -205,6 +205,8 @@ STEPS_REASON = (
     "value as the JSON escape \\u0024)"
 )
 CRAWLS = {"crawl", "discover"}  # whole browser passes run from Python, out of the guard's sight
+# the coordinator's run commands: they write REPORT.md, memory, a run folder's files or the project's init/ folder
+COORDINATOR_CMDS = {"report", "ingest", "ingest-pending", "prune", "codemap-scan"}
 UPLOAD_REASON = (
     "an upload of a secret (key, .env, credentials, qa-sdet data or config) or a glob; upload a test file, by name"
 )
@@ -513,6 +515,11 @@ def check_qamem(args, ctx, cwds=(), start=None):
         return (
             f"qa-mem {args[0]} drives a whole browser pass the guard can't see; it is the coordinator's. Test your "
             "page with playwright-cli"
+        )
+    if ctx.explorer and args[:1] and args[0] in COORDINATOR_CMDS:
+        return (
+            f"qa-mem {args[0]} is the coordinator's (it writes the report, memory or a folder beyond your run file); "
+            "your results go through qa-mem case, record and finish"
         )
     if ctx.explorer and args[:1] and args[0] in QAMEM_IMAGE_CMDS:  # the image it writes: one of its run files
         # its positionals as usage.opts reads them: an option's value (`--label <a run file>`) is none of them

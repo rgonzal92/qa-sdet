@@ -136,7 +136,6 @@ class R4Explorer(Case):
         "git status",
         "python3 -m unittest discover -s tests",
         f"python3 {Q} card /x",
-        "qa-mem report qa-out/r",
         "echo hi | bash",
         "bash -c 'ls -la'",
         "playwright-cli kill-all",
@@ -289,6 +288,22 @@ class R4Explorer(Case):
         self.assertIsNone(
             tool("Bash", "qa-sdet:qa-crawler", RUN, command="bash /tmp/x.sh")
         )  # no such agent: not an explorer
+
+    def test_explorers_cannot_run_the_coordinators_run_commands(self):
+        """Found in audit: report, ingest, ingest-pending, prune and codemap-scan write outside the explorer's own run
+        file (REPORT.md and the Jira comment, memory, another run's folder, the project's init/ folder) and none of them
+        was held back from it: they are the coordinator's, as crawl, discover and dispatch are."""
+        for cmd in (
+            f"qa-mem report '{RUN}/qa-out/r'",
+            f"qa-mem ingest '{RUN}/qa-out/r/.data/run-form.json'",
+            f"qa-mem ingest-pending '{RUN}/qa-out'",
+            f"qa-mem prune '{RUN}' '{RUN}/qa-out/r'",
+            f"qa-mem codemap-scan '{RUN}'",
+            f"qa-mem codemap-scan --full --out '{RUN}/qa-out/scan' '{RUN}'",
+            f"qa-mem codemap-scan --out='{RUN}/qa-out/scan' '{RUN}'",
+        ):
+            self.assertIn("coordinator's", bash(cmd, RUN, True) or "", cmd)
+            self.assertIsNone(bash(cmd, RUN), cmd)  # the main session runs them
 
     def test_the_reviewer_only_reads_run_files(self):  # a critic of untrusted drafts: no shell, no writes, no secrets
         RV = "qa-sdet:qa-reviewer"
