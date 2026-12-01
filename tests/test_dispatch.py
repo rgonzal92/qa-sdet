@@ -144,6 +144,30 @@ class Dispatch(Base):
         m = json.loads((self.home / ".active").read_text())
         self.assertEqual((m["run_dir"], m["slug"]), (str(self.run_dir), "list"))
 
+    def test_the_explorers_prompt_names_what_its_first_turn_needs(self):
+        """Found by the perf review: the prompt named only the brief, so the explorer's first turn read it and its
+        second read its mode's files and opened the page. Four lines name the brief, the mode, the references and the
+        target: one turn does all three. The stop hook still finds the brief by its `brief=` line."""
+        from qa_sdet import cli as cli_mod
+
+        for mode in ("ticket", "explore", "locators"):
+            code, out, _ = self.dispatch("/list?a=1", "--mode", mode)
+            self.assertEqual(
+                out["prompt"].split("\n"),
+                [
+                    f"brief={out['brief']}",
+                    f"mode={mode}",
+                    f"refs={ROOT / 'references'}",
+                    f"target={out['target']}",
+                ],
+            )
+        said = {"type": "user", "message": {"role": "user", "content": out["prompt"]}}
+        t = self.t / "transcript.jsonl"
+        t.write_text(json.dumps(said) + "\n")
+        marker = {"run_dir": str(self.run_dir), "slug": "other"}
+        own = cli_mod._own_run(marker, {"agent_transcript_path": str(t)})
+        self.assertEqual((own["run_dir"], own["slug"]), (str(self.run_dir), out["slug"]))
+
     def test_an_explore_run_in_the_home_gets_the_projects_rules_and_its_marker(self):
         """An explore run sits in the project's home, which names the project only by its hash: the brief still holds
         the project's qa-rules.md, and the marker names the run."""

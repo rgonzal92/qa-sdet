@@ -1,5 +1,7 @@
 """The `qa` browser session: `browser-open`, `session-check`, `page-start`, the sign-in state and the build read."""
 
+from __future__ import annotations
+
 import contextlib
 import glob
 import hashlib
@@ -268,12 +270,14 @@ def page_signed_in(cfg, parsed):
     return not (is_sso or parsed.get("hasPassword")), status
 
 
-def _sign_in_state(cfg, hosts, env):
-    """(signed_in, problem, status, off) of the page the `qa` session shows: problem is a 'browser tool failed: …' line
-    when the check itself failed; signed_in is False on ssoHost or a page with a password field; status is the HTTP
-    status of the page's own document (0 when the browser doesn't expose it); off is the page's host when it is outside
-    allowedHosts (a sign-in page of a host other than ssoHost, a redirect away from the app: not a page to test), else ''."""
-    js = f"JSON.stringify({PAGE_STATE_JS})"
+def _sign_in_state(cfg, hosts, env, js=None):
+    """(signed_in, problem, status, off, parsed) of the page the `qa` session shows: problem is a 'browser tool failed:
+    …' line when the check itself failed; signed_in is False on ssoHost or a page with a password field; status is the
+    HTTP status of the page's own document (0 when the browser doesn't expose it); off is the page's host when it is
+    outside allowedHosts (a sign-in page of a host other than ssoHost, a redirect away from the app: not a page to test),
+    else ''; parsed is the eval's whole result. `js`: an eval whose result holds PAGE_STATE_JS's (start_js), else that
+    alone."""
+    js = js or f"JSON.stringify({PAGE_STATE_JS})"
     try:
         r = subprocess.run(
             ["playwright-cli", "-s=qa", "--raw", "eval", js],
@@ -284,10 +288,10 @@ def _sign_in_state(cfg, hosts, env):
             timeout=30,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
-        return None, f"browser tool failed: session-check eval failed ({e})", 0, ""
+        return None, f"browser tool failed: session-check eval failed ({e})", 0, "", {}
     if r.returncode != 0:
         detail = core.short((r.stderr or r.stdout or f"exited {r.returncode}").strip(), 200)
-        return None, f"browser tool failed: session-check eval failed ({detail})", 0, ""
+        return None, f"browser tool failed: session-check eval failed ({detail})", 0, "", {}
     parsed = unwrap_raw(r.stdout)
     if isinstance(parsed, str):
         parsed = unwrap_raw(parsed)
@@ -297,10 +301,11 @@ def _sign_in_state(cfg, hosts, env):
             f"browser tool failed: unexpected session-check output ({core.short(r.stdout.strip(), 120)})",
             0,
             "",
+            {},
         )
     signed_in, status = page_signed_in(cfg, parsed)
     host = str(parsed.get("host") or "")
-    return signed_in, None, status, "" if core.url_allowed(f"https://{host}/", hosts) else host or "?"
+    return signed_in, None, status, "" if core.url_allowed(f"https://{host}/", hosts) else host or "?", parsed
 
 
 def stored_build():
@@ -327,8 +332,12 @@ def build_js(bs, hosts):
     """The eval that reads one buildSource ({type: selector|url|header, value}), or None for anything else."""
     bs = bs if isinstance(bs, dict) else {}
     btype, bval = bs.get("type"), str(bs.get("value") or "").strip()
-    if btype == "selector" and bval:
-        return f"document.querySelector({json.dumps(bval)})?.textContent || ''"
+    if btype == "selector" and bval:  # up to 2 s for a page that draws it after loading (page-start reads it early)
+        return (
+            "(async () => { for (let i = 0; i < 20; i++) { "
+            f"const t = (document.querySelector({json.dumps(bval)})?.textContent || '').trim(); "
+            "if (t) return t; await new Promise(r => setTimeout(r, 100)); } return ''; })()"
+        )
     own_path = bval.startswith("/") and bval[1:2] not in ("/", "\\")  # "//host" and "/\\host" fetch that host
     if btype == "url" and bval and (own_path or core.url_allowed(bval, hosts)):
         return f"fetch({json.dumps(bval)}).then(r => r.text())"
@@ -353,16 +362,13 @@ def _build_notice(bs, error):
         pass
 
 
-def _read_build(cfg, hosts, env):
-    """The build per config buildSource (selector, url or header), or core.UNKNOWN. With no buildSource, the build
-    recorded by `qa-mem stale`; with one, only the live read, so a broken buildSource isn't hidden by an old build.
-    A list of sources (an app shell and the modules deployed on their own) is read in order and joined with '+': a
-    deploy of any part is a new build, and a part that can't be read leaves the build unknown.
-    shortcut: one build for the whole app, so a module's deploy marks every page stale; keep a build per module
-    (compared per page in memory) when re-verifying the other modules costs too much."""
+def _build_sources(cfg, hosts):
+    """([(buildSource, its eval)], build): the sources the build is read from in the page, or none and the build
+    itself: with no buildSource, the build recorded by `qa-mem stale`; with one not readable as written, unknown (and a
+    notice)."""
     listed = cfg.get("buildSource")
     if listed is None or listed == "":  # unset, as doctor reads it
-        return stored_build() or core.UNKNOWN
+        return [], stored_build() or core.UNKNOWN
     sources = listed if isinstance(listed, list) else [listed]
     scripts = [build_js(bs, hosts) for bs in sources]
     if not scripts or not all(scripts):  # configured but not readable as written: no build is claimed
@@ -370,9 +376,38 @@ def _read_build(cfg, hosts, env):
         _build_notice(
             bad if isinstance(bad, dict) else {}, "not {type: selector|url|header, value} (a url on allowedHosts)"
         )
-        return core.UNKNOWN
+        return [], core.UNKNOWN
+    return list(zip(sources, scripts)), None
+
+
+def _joined_build(sources, reads):
+    """The build from each source's read, in order ((text, None), or (None, why) for one that failed): joined with '+';
+    a part that failed or read empty leaves it unknown, with a notice naming its source."""
     parts = []
-    for bs, bjs in zip(sources, scripts):
+    for bs, (text, error) in zip(sources, reads):
+        if error is not None:
+            _build_notice(bs, error)
+            return core.UNKNOWN  # as a timeout: session-check --build prints it, page-start too
+        parts.append(core.norm_build(text))
+        if parts[-1] == core.UNKNOWN:
+            _build_notice(bs, "the source read as empty (no such element, or no text)")
+    if len(parts) == 1 or core.UNKNOWN in parts:
+        return parts[0] if len(parts) == 1 else core.UNKNOWN
+    digest = lambda p: hashlib.sha1(p.encode(), usedforsecurity=False).hexdigest()[:10]
+    return "+".join(p if len(p) <= BUILD_PART else digest(p) for p in parts)
+
+
+def _read_build(cfg, hosts, env):
+    """The build per config buildSource (selector, url or header), or core.UNKNOWN. With no buildSource, the build
+    recorded by `qa-mem stale`; with one, only the live read, so a broken buildSource isn't hidden by an old build.
+    A list of sources (an app shell and the modules deployed on their own) is read in order and joined with '+': a
+    deploy of any part is a new build, and a part that can't be read leaves the build unknown. An eval per source:
+    page-start reads them all in its sign-in check's eval (start_js).
+    shortcut: one build for the whole app, so a module's deploy marks every page stale; keep a build per module
+    (compared per page in memory) when re-verifying the other modules costs too much."""
+    pairs, build = _build_sources(cfg, hosts)
+    reads: list[tuple[str | None, str | None]] = []
+    for _, bjs in pairs:
         try:
             br = subprocess.run(
                 ["playwright-cli", "-s=qa", "--raw", "eval", bjs],
@@ -383,19 +418,42 @@ def _read_build(cfg, hosts, env):
                 timeout=20,
             )
         except (OSError, subprocess.TimeoutExpired) as e:
-            _build_notice(bs, str(e))
-            return core.UNKNOWN
+            reads.append((None, str(e)))
+            break
         if br.returncode != 0:
-            _build_notice(bs, br.stderr or br.stdout or f"the eval exited {br.returncode}")
-            return core.UNKNOWN  # as a timeout: session-check --build prints it, page-start too
+            reads.append((None, br.stderr or br.stdout or f"the eval exited {br.returncode}"))
+            break
         raw_b = unwrap_raw(br.stdout)
-        parts.append(core.norm_build(raw_b if isinstance(raw_b, str) else br.stdout))
-        if parts[-1] == core.UNKNOWN:
-            _build_notice(bs, "the source read as empty (no such element, or no text)")
-    if len(parts) == 1 or core.UNKNOWN in parts:
-        return parts[0] if len(parts) == 1 else core.UNKNOWN
-    digest = lambda p: hashlib.sha1(p.encode(), usedforsecurity=False).hexdigest()[:10]
-    return "+".join(p if len(p) <= BUILD_PART else digest(p) for p in parts)
+        reads.append((raw_b if isinstance(raw_b, str) else br.stdout, None))
+    return _joined_build([bs for bs, _ in pairs], reads) if pairs else build
+
+
+def start_js(url, scripts):
+    """page-start's one eval: the page state (PAGE_STATE_JS) and, on the target's own host with no password field and
+    no HTTP error, every build source's script at once (`builds`: [{text} or {error}] in order; null where they didn't
+    run, so a sign-in page or another host never gets them). Each script fails on its own."""
+    host = _norm_host(urlsplit(url).netloc)[0]
+    reads = ", ".join(f"async () => ({bjs})" for bjs in scripts)
+    return (
+        f"(async () => {{ const s = {PAGE_STATE_JS}; let builds = null; "
+        f"if (location.host === {json.dumps(host)} && !s.hasPassword && !(s.status >= 400)) "
+        f"builds = await Promise.all([{reads}].map(async f => {{ try {{ return {{text: String((await f()) ?? '')}}; }} "
+        "catch (e) { return {error: String((e && e.message) || e)}; } })); "
+        "return JSON.stringify({...s, builds}); })()"
+    )
+
+
+def _start_build(cfg, hosts, env, pairs, parsed):
+    """The build of a page that opened signed in: from start_js's `builds`; read source by source when they didn't run
+    there (the page went on to another allowed host than the target's)."""
+    builds = parsed.get("builds")
+    if not isinstance(builds, list) or len(builds) != len(pairs):
+        return _read_build(cfg, hosts, env)
+    reads: list[tuple[str | None, str | None]] = []
+    for b in builds:
+        b = b if isinstance(b, dict) else {}
+        reads.append((str(b["text"]), None) if isinstance(b.get("text"), str) else (None, str(b.get("error") or b)))
+    return _joined_build([bs for bs, _ in pairs], reads)
 
 
 def _expired_reason(signed_in, off):
@@ -433,7 +491,7 @@ def session_check(record=False, read_build=False):
         return 2
     env = pw_env()
     try:
-        signed_in, problem, _, off = _sign_in_state(cfg, hosts, env)
+        signed_in, problem, _, off, _ = _sign_in_state(cfg, hosts, env)
         if problem:
             print(problem, file=sys.stderr)
             return 2
@@ -460,17 +518,19 @@ def page_start(url):
     if not core.url_allowed(url, hosts):
         raise core.BadInput(f"page-start: {url!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     started = start_at(cfg, hosts, url)
-    if started["status"] == "blocked" and (f := _record_block(url, started)):
+    if f := _record_start(url, started):
         started["recorded"] = f
     print(json.dumps(started))
     return 0 if started["status"] == "ok" else 1
 
 
-def _record_block(url, started):
-    """A blocker recorded in the run file of the page the live run marker names (status BLOCKED, block_scope, the
-    reason as summary), when that page's brief targets url: its explorer only closes the run (`qa-mem finish --close`;
-    a locators run's file is closed as `locators-check --blocked` does). Found in review: the reason pasted into a
-    quoted JSON fragment or argument (`can't start`) broke the shell. The run file's name, or "" (no such run)."""
+def _record_start(url, started):
+    """What page-start found, recorded in the run file of the page the live run marker names, when that page's brief
+    targets url: a blocker (status BLOCKED, block_scope, the reason as summary: its explorer only closes the run,
+    `qa-mem finish --close`; a locators run's file is closed as `locators-check --blocked` does), or the build of a
+    page that opened (the explorer's step 3 was a turn to copy it; a locators run gives it to `locators-check`). Found
+    in review: the reason pasted into a quoted JSON fragment or argument (`can't start`) broke the shell. The run
+    file's name, or "" (no such run)."""
     from . import ops, runfile  # they sit below this module
 
     for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
@@ -485,12 +545,17 @@ def _record_block(url, started):
             live = False
         if not live or fields.get("target") != url or fields.get("mode") not in ("explore", "ticket", "locators"):
             return ""
-        if fields.get("mode") == "locators":  # its file is locators-check's: closed the same way
+        if started["status"] != "blocked":
+            if fields.get("mode") == "locators":
+                return ""
+            fragment = {"build": started.get("build") or core.UNKNOWN}
+        elif fields.get("mode") == "locators":  # its file is locators-check's: closed the same way
             from . import crawl
 
             crawl.close_blocked(run, slug, started["reason"], started["block_scope"])
             return f"run-{slug}.json"
-        fragment = {"status": "BLOCKED", "block_scope": started["block_scope"], "summary": started["reason"]}
+        else:
+            fragment = {"status": "BLOCKED", "block_scope": started["block_scope"], "summary": started["reason"]}
         try:
             runfile.merge(run, slug, json.dumps(fragment))
         except core.BadInput:
@@ -510,7 +575,9 @@ def start_at(cfg, hosts, url, settle=None):
         first = next((x.strip() for x in err.getvalue().splitlines() if x.strip()), f"browser-open exited {rc}")
         return out({"status": "blocked", "block_scope": "browser", "reason": core.short(first, 300)})
     env = pw_env()
-    signed_in, problem, status, off = _sign_in_state(cfg, hosts, env)
+    pairs, build = _build_sources(cfg, hosts)
+    js = start_js(url, [bjs for _, bjs in pairs]) if pairs else None
+    signed_in, problem, status, off, parsed = _sign_in_state(cfg, hosts, env, js)
     if problem or not signed_in or off:
         close_qa(env)
         return out(
@@ -522,4 +589,5 @@ def start_at(cfg, hosts, url, settle=None):
         )
     if status >= 400:  # this page only (a 403, 404 or 500): the coordinator goes on with the other pages
         return out({"status": "blocked", "block_scope": "page", "reason": f"the page returned HTTP {status}"})
-    return out({"status": "ok", "build": _read_build(cfg, hosts, env) or core.UNKNOWN, "url": url})
+    build = _start_build(cfg, hosts, env, pairs, parsed) if pairs else build
+    return out({"status": "ok", "build": build or core.UNKNOWN, "url": url})

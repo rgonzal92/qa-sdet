@@ -131,7 +131,7 @@ class Docs(unittest.TestCase):
 
     def test_explorer_reports_the_categories_browser_open_prints(self):
         step1, session_src = (
-            re.search(r"^1\. \*\*Start.*", text("agents/qa-explorer.md"), re.M).group(0),
+            re.search(r"^1\. \*\*Start.*\n2\. \*\*Its result.*", text("agents/qa-explorer.md"), re.M).group(0),
             text("lib/qa_sdet/session.py"),
         )
         for category in ("browser profile in use:", "can't start:", "browser tool failed:"):
@@ -1071,7 +1071,7 @@ class Docs(unittest.TestCase):
             self.assertNotIn("qa-crawler", f.read_text(), f.name)
 
     def test_the_explorer_stops_on_every_page_start_blocker(self):  # found live: it reached a 404 target via goto
-        step1 = re.search(r"^1\. \*\*Start.*", text("agents/qa-explorer.md"), re.M).group(0)
+        step1 = re.search(r"^1\. \*\*Start.*\n2\. \*\*Its result.*", text("agents/qa-explorer.md"), re.M).group(0)
         for scope in ("`browser`", "`session`", "`page`"):
             self.assertIn(scope, step1)
         self.assertIn("don't reach it another way", step1)

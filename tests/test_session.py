@@ -428,6 +428,75 @@ class PageStart(Base):
         code, out, mrun = self.start(list(signed_in))
         self.assertEqual(out["build"], "unknown")  # a source that can't be read as configured: none is read
 
+    def test_the_sign_in_check_and_every_build_source_are_one_eval(self):
+        """Found by the perf review: the sign-in check and each build source were an eval each (a Node start and the
+        session's settle wait apiece). One eval checks the sign-in and, on the target's own host with no password
+        field, reads every source at once; a source that fails is named in the notice, and leaves the build unknown."""
+        sources = [{"type": "selector", "value": "footer .version"}, {"type": "url", "value": "/version.txt"}]
+        self.config(**{**self.CFG, "buildSource": sources})
+        state = {"host": "qa.example.com", "hasPassword": False, "status": 200}
+        both = done(0, out=json.dumps({**state, "builds": [{"text": "1.43.0\n"}, {"text": "mod-1.0"}]}))
+        code, out, mrun = self.start([done(0, out="opened"), both])
+        self.assertEqual((code, out["status"], out["build"]), (0, "ok", "1.43.0+mod-1.0"))
+        self.assertEqual(len(mrun.call_args_list), 2)  # open, one eval
+        js = mrun.call_args_list[1][0][0][-1]
+        for part in (
+            "Promise.all",
+            "footer .version",
+            "/version.txt",
+            "hasPassword",
+            'location.host === "qa.example.com"',
+        ):
+            self.assertIn(part, js)
+        failed = done(
+            0, out=json.dumps({**state, "builds": [{"text": "1.43.0"}, {"error": "TypeError: Failed to fetch"}]})
+        )
+        self.home.mkdir(parents=True)  # a project with a home: the notice goes in its plugin log
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        code, out, mrun = self.start([done(0, out="opened"), failed])
+        self.assertEqual((code, out["build"], len(mrun.call_args_list)), (0, "unknown", 2))
+        notice = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()][-1]
+        self.assertEqual((notice["kind"], notice["source"]), ("build_unreadable", "url"))
+        self.assertIn("Failed to fetch", notice["detail"])
+
+    def test_a_page_sign_in_blocks_reports_no_build(self):
+        """The build sources run only on the target's own host with no password field: a sign-in page (or a host
+        outside allowedHosts) never gets them, and a build that came back anyway is not reported."""
+        self.config(**self.CFG)
+        sso = {"host": "login.microsoftonline.com", "hasPassword": False, "builds": None}
+        code, out, mrun = self.start([done(0, out="opened"), done(0, out=json.dumps(sso)), done(0)])
+        self.assertEqual((code, out["block_scope"], "build" in out), (1, "session", False))
+        self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])  # no build eval
+        form = {"host": "qa.example.com", "hasPassword": True, "builds": [{"text": "1.43.0"}]}
+        code, out, _ = self.start([done(0, out="opened"), done(0, out=json.dumps(form)), done(0)])
+        self.assertEqual((code, out["block_scope"], "build" in out), (1, "session", False))
+
+    def test_an_open_page_records_its_build_in_the_run_file(self):
+        """Found by the perf review: the explorer's step 3 was a turn of its own to copy page-start's build into its
+        run file. page-start records it there, for the page the live run marker names, as it records a blocker."""
+        from qa_sdet import ops
+
+        self.config(**self.CFG)
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        url = "https://qa.example.com/app/form"
+        d = self.rundir("2026-11-30-PROJ-1")
+        for mode in ("ticket", "locators"):
+            (d / ".data/brief-form.md").write_text(
+                f"# Explorer brief\nroute: /form\ntarget: {url}\nslug: form\nrun_id: {mode}-form-1\nmode: {mode}\n"
+            )
+            ops.marker_start(self.proj, run_dir=d, slug="form")
+            state = {"host": "qa.example.com", "hasPassword": False, "status": 200, "builds": [{"text": "1.43.0"}]}
+            code, out, _ = self.start([done(0, out="opened"), done(0, out=json.dumps(state))], url=url)
+            self.assertEqual((code, out["build"]), (0, "1.43.0"))
+            if mode == "locators":  # its file is locators-check's: it takes the build page-start printed
+                self.assertNotIn("recorded", out)
+                self.assertFalse((d / ".data/run-form.json").exists())
+                continue
+            self.assertEqual(out["recorded"], "run-form.json")
+            run = json.loads((d / ".data/run-form.json").read_text())
+            self.assertEqual((run["run_id"], run["build"], run["status"]), ("ticket-form-1", "1.43.0", "INCOMPLETE"))
+            (d / ".data/run-form.json").unlink()
+
     def test_sign_in_page_is_a_session_blocker_and_closes(self):
         self.config(**self.CFG)
         code, out, mrun = self.start(

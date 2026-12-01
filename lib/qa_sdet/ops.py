@@ -663,6 +663,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         "mode": mode,
         "case_count": len(given),
         "held": len(held),
+        # the explorer's prompt, as it is: what its first turn reads and opens, at once (the stop hook reads `brief=`)
+        "prompt": f"brief={brief}\nmode={mode}\nrefs={REFS}\ntarget={target}",
     }
 
 
