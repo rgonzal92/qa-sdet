@@ -579,6 +579,22 @@ class Signals(Rendering):
         self.assertEqual((t["suspect_200"], t["unchecked"]), ([], []))  # settled unread
         self.assertIn(("POST /graphql#UpdateProfile", 1), t["writes"])  # a profile write still changes data
 
+    def test_a_graphql_sign_in_or_sign_out_operation_is_read_as_the_sign_in_path_is(self):
+        """`/sign-in` and `/signin` are one path word; so are the operations SignIn, signIn and LogOut. Their answer
+        carries the token, so body-check --all never reads it, and a sign-in changes no data."""
+        for name in ("SignIn", "signIn", "LogIn", "SignOut", "LogOut", "SignInWithGoogle"):
+            self.assertTrue(signals._sign_in_operation(name), name)
+            self.assertTrue(signals._credential_operation(name), name)
+        for name in ("Design", "AssignItem", "SignatureInfo", "LogInfo", "Insign"):
+            self.assertFalse(signals._credential_operation(name), name)
+        sent = {"1": '{"operationName": "SignIn", "query": "mutation SignIn { signIn { token } }"}'}
+        d = self.triage_dir("1. [POST] http://localhost:8765/graphql => [200] OK\n")
+        code, out, calls = self.sweep(d, {"1": '{"data": {"signIn": {"token": "x"}}}'}, sent)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c for c in calls if c.startswith("response-body")], [])
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual((t["writes"], t["changing"]), ([], []))
+
     def test_a_credential_request_is_known_by_its_path_or_its_recorded_operation(self):
         d = self.triage_dir(
             "1. [GET] http://localhost:8765/api/users/me => [200] OK\n"

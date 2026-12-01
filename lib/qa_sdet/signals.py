@@ -355,19 +355,23 @@ def _op_words(name):
     return [w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)]
 
 
+def _op_terms(name):
+    """The words of an operation name and every run of them joined, as the path rules read a segment (`sign-in` is
+    signin): SignIn -> sign, in, signin."""
+    words = _op_words(name)
+    return {"".join(words[i:j]) for i in range(len(words)) for j in range(i + 1, len(words) + 1)}
+
+
 def _sign_in_operation(name):
-    """Whether a GraphQL operation is named like a sign-in call (RefreshToken, login): its answer carries credentials,
-    and it changes no data."""
-    return any(w in probe.API_AUTH_SEGMENTS for w in _op_words(name))
+    """Whether a GraphQL operation is named like a sign-in call (RefreshToken, login, SignIn): its answer carries
+    credentials, and it changes no data."""
+    return not _op_terms(name).isdisjoint(probe.API_AUTH_SEGMENTS)
 
 
 def _credential_operation(name):
     """Whether a GraphQL operation is named like a sign-in or a profile call (GetCurrentUser, Me, WhoAmI): its answer
     carries credentials, so nobody reads it. A profile write still changes data (_sign_in_operation says no)."""
-    words = _op_words(name)
-    return _sign_in_operation(name) or any(
-        "".join(words[i:j]) in PROFILE_SEGMENTS for i in range(len(words)) for j in range(i + 1, len(words) + 1)
-    )
+    return _sign_in_operation(name) or not _op_terms(name).isdisjoint(PROFILE_SEGMENTS)
 
 
 def credential_request(run_dir, slug, index):
