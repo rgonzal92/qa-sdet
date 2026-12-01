@@ -31,7 +31,7 @@ def load_hook(name, path=ROOT / "hooks/guard.py"):
     """A hook script (the guard by default) as a fresh module named `name`, registered in sys.modules as an import
     would. SourceFileLoader.load_module, which this replaces, is gone in Python 3.15. The guard's own modules
     (guard_*.py beside it) are loaded fresh with it: each loaded guard reads the environment of its own test module,
-    and reaches them as its attributes (`g.guard_bash`)."""
+    and reaches them as its attributes (`g.guard_paths`)."""
     folder = str(Path(path).resolve().parent)
     for sibling in Path(folder).glob("guard_*.py"):
         sys.modules.pop(sibling.stem, None)

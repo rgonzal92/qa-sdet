@@ -332,10 +332,10 @@ class Docs(unittest.TestCase):
             "<out>/scratch/TC-<n>-fail.yml",
             '`\\"`',
             "`'\\''`",
-            "`\\u0024`",
         ):
             self.assertIn(said, step5)
-        self.assertIn("`\\u0024`", text("references/ticket-tips.md"))  # the tips' quoting line says it too
+        for doc in (step5, text("references/ticket-tips.md")):  # a single-quoted $ is text: no workaround
+            self.assertNotIn("u0024", doc)
         script = steps.parse(shlex.split(calls[0])[-1], ["TC-1", "TC-2"], {"qa.example.com"})
         self.assertEqual(list(script), ["TC-1", "TC-2"])
         self.assertEqual(script["TC-1"][0], ["click", 'getByRole("tab", { name: "Archived" })'])

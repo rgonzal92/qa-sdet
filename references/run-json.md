@@ -1,6 +1,6 @@
 # run-<slug>.json and `qa-mem record`
 
-Your run file, `<out>/.data/run-<slug>.json`, is written by the tool, never by you (the guard denies a Write or a redirect into it): `qa-mem case` records one case as it ends, `qa-mem record '<out>' --slug <slug> '<json fragment>'` merges a fragment (one JSON object holding any of the fields below), and `qa-mem finish` closes the run (agents/qa-explorer.md, step 9). The first call starts the file from your brief, `INCOMPLETE`. The plugin's hook ingests it (the only way knowledge reaches the memory) and `qa-mem report` renders from it. Text fields: at most 300 characters.
+Your run file, `<out>/.data/run-<slug>.json`, is written by the tool, never by you (the guard denies a Write into it): `qa-mem case` records one case as it ends, `qa-mem record '<out>' --slug <slug> '<json fragment>'` merges a fragment (one JSON object holding any of the fields below), and `qa-mem finish` closes the run (agents/qa-explorer.md, step 9). The first call starts the file from your brief, `INCOMPLETE`. The plugin's hook ingests it (the only way knowledge reaches the memory) and `qa-mem report` renders from it. Text fields: at most 300 characters.
 
 ```
 qa-mem record '<out>' --slug <slug> '{"bugs": [{"route": "/form", "title": "Speed accepts 131", "symptom": "131 saved", "severity": "HIGH", "classification": "CONFIRMED", "draft_path": "<out>/bugs/BUG-1.md", "evidence": "<out>/evidence/BUG-1.png", "annotated": true}], "coverage": [{"target": "Speed limit field", "heuristic": "boundary", "result": "fail"}]}'
