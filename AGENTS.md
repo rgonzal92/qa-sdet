@@ -11,7 +11,7 @@ qa-sdet is a Claude Code plugin. Its skills plan tests from Jira tickets and run
 | `references/` | procedures and formats that skills and agents read when a step needs them (table below); `references/upload-fixtures/` holds the three files the explorer uploads |
 | `lib/` | `lib/qa_sdet/`, the code behind `qa-mem`; `lib/qa_sdet/usage.py` holds the command table, `COMMANDS` |
 | `bin/` | `bin/qa-mem`, the CLI entry; on the Bash `PATH` while the plugin is enabled |
-| `hooks/` | `hooks/hooks.json` and the hooks it runs: the `PreToolUse` guard (`hooks/pretooluse.py`, the script `hooks.json` runs, entering `hooks/guard.py` and its `guard_*.py` modules, the trust root), `hooks/posttooluse.py`, `hooks/denied.py`, `hooks/when-qa.sh` |
+| `hooks/` | `hooks/hooks.json` and the hooks it runs: the `PreToolUse` guard (`hooks/pretooluse.py`, the script `hooks.json` runs, entering `hooks/guard.py` and its four `guard_*.py` modules, `guard_paths`, `guard_log`, `guard_browser` and `guard_bash`: the trust root, a QA-scoped mistake-preventer), `hooks/posttooluse.py`, `hooks/denied.py`, `hooks/when-qa.sh` |
 | `tests/` | the unittest suite; `tests/test_docs.py` checks the docs against the code; `tests/fixture/` is a small app with planted bugs, `tests/fixture-src/` its source for `qa-init` |
 | `tools/` | `tools/bump_version.py`, run by `make bump` |
 | `docs/` | `docs/GUIDE.md`, the user guide with its Technical reference |
@@ -70,6 +70,6 @@ What a run writes on the user's machine (`qa-out/`, the project's home, the memo
 | a verdict rule | `lib/qa_sdet/results.py` and `docs/GUIDE.md`, "Reading REPORT.md" |
 | the allow rules `qa-mem setup-permissions` writes | `lib/qa_sdet/doctor.py` and `docs/GUIDE.md`, "Work laptop / auto mode" |
 | a memory cap | `lib/qa_sdet/core.py` and `docs/GUIDE.md`, "Memory DB" |
-| what the guard allows, refuses or asks | `hooks/`, `tests/test_guard*.py` and `docs/GUIDE.md`, "Safety" |
+| what the guard allows, refuses or asks | `hooks/`, `tests/test_guard_rules.py` (one class per rule), `tests/test_guard.py` (scope, known limits) and `docs/GUIDE.md`, "Safety" |
 | a heuristic | `HEURISTICS` in `lib/qa_sdet/core.py` and `references/heuristics.md` |
 | a `lib/qa_sdet/` module | the module map in `.claude/CLAUDE.md` |

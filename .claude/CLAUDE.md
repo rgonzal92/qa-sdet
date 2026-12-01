@@ -41,7 +41,7 @@ Run folder
 - `audit`: `audit-bugs`, the explorer's stop check
 - `signals`: `signals-triage`, `body-check`
 - `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)
-- `steps`: `run-cases` (a ticket run's given cases from one step script; the guard keeps a copy of its step rules)
+- `steps`: `run-cases` (a ticket run's given cases from one step script; the guard checks each step as the playwright-cli call it becomes)
 - `report_blocks`: the pieces of REPORT.md (a case, an AC's results, a bug's entry, the checks before posting, notes, history)
 - `report_jira`: the Jira comment
 - `report`: `report` (REPORT.md assembled section by section, the run index)
