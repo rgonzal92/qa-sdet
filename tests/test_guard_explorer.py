@@ -23,8 +23,10 @@ from guard_support import (
     D,
     Q,
     bash,
+    g,
     gp,
     home,
+    marker,
     project,
     restore_env,
     tool,
@@ -392,6 +394,53 @@ class R4Explorer(Case):
             self.assertIn("qa-explorer writes only", tool("Write", EX, cwd=RUN, file_path=str(link), content="x") or "")
         finally:
             link.unlink()
+
+    def test_the_explorer_writes_in_the_markers_run_and_is_approved_there(self):  # the review's open lead
+        """With a run_dir in the marker, the explorer's run files are that run's only (a Write, a redirection, a
+        playwright-cli or qa-mem image), and a Write there that passes every check is approved at once. A marker
+        without a run_dir pins nothing and approves no Write."""
+        cwd = project()
+        out, other = cwd / "qa-out/r", cwd / "qa-out/other"
+        for d in (out, other):
+            for sub in ("bugs", "evidence", "scratch", ".data"):
+                (d / sub).mkdir(parents=True, exist_ok=True)
+        marker(cwd, run_dir=str(out), slug="form")
+        write = lambda p, agent=EX: g.evaluate(
+            {
+                "tool_name": "Write",
+                "tool_input": {"file_path": str(p), "content": "x"},
+                "cwd": str(cwd),
+                "agent_type": agent,
+            }
+        )
+        for rel in ("bugs/BUG-1.md", "evidence/TC-1.png", "scratch/page.yml", ".data/requests-form.log"):
+            self.assertEqual(write(out / rel), (None, True), rel)
+        for p in (other / "bugs/BUG-1.md", home(cwd) / "runs/r/bugs/BUG-1.md"):  # another run of the project
+            self.assertIn("qa-explorer writes only", write(p)[0] or "", p)
+        link = out / "bugs/BUG-9.md"
+        link.symlink_to(other / "bugs/BUG-9.md")  # its target is the other run's file
+        self.assertIn("qa-explorer writes only", write(link)[0] or "")
+        self.assertEqual(write(out / "bugs/BUG-1.md", ""), (None, False))  # the main session: no approval
+        for cmd in (
+            f"playwright-cli -s=qa requests --all > {other}/.data/requests-form.log",
+            f"playwright-cli -s=qa screenshot --filename={other}/evidence/TC-1.png",
+            f"qa-mem evidence {other}/evidence/TC-1.png --selector '#f' --label x",
+        ):
+            self.assertIn("run files", bash(cmd, cwd, explorer=True) or "", cmd)
+        self.assertIsNone(bash(f"playwright-cli -s=qa requests --all > {out}/.data/requests-form.log", cwd, True))
+        loose = project(slug="form")  # no run_dir: any run's files, as before, and no Write approved
+        (loose / "qa-out/r/bugs").mkdir(parents=True)
+        self.assertEqual(
+            g.evaluate(
+                {
+                    "tool_name": "Write",
+                    "tool_input": {"file_path": str(loose / "qa-out/r/bugs/BUG-1.md"), "content": "x"},
+                    "cwd": str(loose),
+                    "agent_type": EX,
+                }
+            ),
+            (None, False),
+        )
 
     def test_explorers_cannot_run_crawl_or_discover(self):  # whole browser passes the guard can't count
         for cmd in (
@@ -1590,6 +1639,23 @@ class R7Mapper(Case):
         self.assertIsNotNone(m("Write", file_path=f"{init}/code-map-tests.json", content="{}"))  # a link out
         for at in ("QA-MAPPER ", " qa-mapper", "qa-sdet:QA-Mapper"):
             self.assertIsNotNone(tool("Bash", at, cwd, command="ls"), at)
+
+    def test_the_mappers_code_map_write_is_approved(self):  # each map write waited on Claude Code's own check
+        cwd = project()
+        data = lambda p, agent=MAPPER: {
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(p), "content": "{}"},
+            "cwd": str(cwd),
+            "agent_type": agent,
+        }
+        cmap = home(cwd) / "init/code-map-frontend-2.json"
+        self.assertEqual(g.evaluate(data(cmap)), (None, True))
+        self.assertEqual(g.evaluate(data(cmap, "")), (None, False))  # the main session: checked, never approved
+        self.assertIsNotNone(g.evaluate(data(home(cwd) / "init/scan-frontend.json"))[0])
+        cmap.parent.mkdir(parents=True, exist_ok=True)
+        (cwd / "x.json").write_text("{}")
+        os.link(cwd / "x.json", cmap)  # a hard link writes through to its other name: no approval
+        self.assertEqual(g.evaluate(data(cmap)), (None, False))
 
     def test_a_brace_filter_naming_a_secret_file_is_refused(self):
         # ripgrep's -g matches a {a,b} list and searches the file even when .gitignore or a dot hides it

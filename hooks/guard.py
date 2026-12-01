@@ -10,7 +10,8 @@ runs no script file, inline code or package (a page it read could have steered i
 (memory DB); sqlite3 on it only -readonly. R6 The run marker (<home>/.active): faults need `faults: true`, API writes
 `api_writes: true`; the explorer neither writes nor removes it. R7 The qa-mapper reads source
 (no secrets) and writes only its code map. R8 A Bash
-call fully checked in one parse is approved; every denial is logged. It doesn't emulate the shell: a call that names a
+call fully checked in one parse is approved, and so is a checked Write of the explorer in its marker's run_dir or of
+the mapper's code map (write_approved); every denial is logged. It doesn't emulate the shell: a call that names a
 guarded tool or path and hides something in an odd form ($VAR program or verb, eval of a variable, a script fed to a
 shell, inline code, xargs, a command string handed to another program, a computed path) is denied: run it directly.
 
@@ -240,8 +241,30 @@ def verdict(data):
         r = guard_bash.check(ctx.raw, cwd, ctx)
         return r, not r and ctx.approve and ctx.segments > 0, ctx.blocker, ctx.ask
     if tool in guard_paths.WRITE_TOOLS | {"Read", "Grep", "Glob", "LS"}:
-        return check_files(tool, tin, cwd, role in guard_paths.EXPLORERS), False, None, None
+        r = check_files(tool, tin, cwd, role in guard_paths.EXPLORERS)
+        return r, not r and tool == "Write" and write_approved(tin, cwd, role), None, None
     return check_jira_mcp(tool), False, None, None
+
+
+def write_approved(tin, cwd, role):
+    """R8 for a Write that passed every check: the explorer's in the run folder its marker names (run_dir; a marker
+    without one approves none), the mapper's code map (check_mapper). Never to a hard link: it writes through."""
+    targets = [guard_paths.real(p, cwd) for p in guard_paths.tool_paths(tin)]
+    if role in guard_paths.EXPLORERS:
+        run = guard_paths.marker_run({cwd})
+        if not run or not all(guard_paths.under(t, run) for t in targets):
+            return False
+    elif role != "qa-mapper":
+        return False
+    for t in targets:
+        try:
+            if os.stat(t).st_nlink > 1:
+                return False
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return False
+    return True
 
 
 def decide(data):

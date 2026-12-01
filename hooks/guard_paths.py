@@ -466,11 +466,23 @@ def read_marker(cwd):
 
 
 # ---------- an explorer's run files (R4) ----------
+def marker_run(cwds):
+    """The real path of the run folder the live marker of these folders names (its run_dir), or None."""
+    for c in sorted(filter(None, cwds)) or [""]:  # "": the project's (CLAUDE_PROJECT_DIR), as read_marker reads it
+        run_dir = (read_marker(c)[1] or {}).get("run_dir")
+        if isinstance(run_dir, str) and run_dir:
+            return os.path.realpath(run_dir)
+    return None
+
+
 def run_file(p, cwds):
     """R4: p (a real path) is one of the explorer's run files: <run>/{bugs,repro,evidence}/<file> or its
     .data/requests-/console-*.log, map-<n>.png (never run-*.json, which qa-mem writes, REPORT.md, plan.json, the
-    marker or source), of a run in <project>/qa-out or <home>/runs."""
+    marker or source), of a run in <project>/qa-out or <home>/runs; of the marker's run when it names one (run_dir)."""
     roots = run_roots((*cwds, os.environ.get("CLAUDE_PROJECT_DIR")))
+    pinned = marker_run(cwds)
+    if pinned and not under(p, pinned):
+        return False
     sub = os.path.dirname(p)
     name = EXPLORER_FILES.get(os.path.basename(sub))
     try:
