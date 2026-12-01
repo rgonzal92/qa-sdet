@@ -83,6 +83,11 @@ def run(build="1.0", bugs=None, **page):
     }
 
 
+DEFAULT_UNTRIED = ["happy-path", "boundary", "keyboard-a11y"] + [
+    h for h in core.HEURISTICS if h not in ("happy-path", "boundary", "keyboard-a11y")
+]  # a card's UNTRIED with no bug yield to rank by: keyboard checks moved up to third (cards.untried_order)
+
+
 PLAN = {
     "kind": "ticket",
     "title": "PROJ-1, PROJ-2",

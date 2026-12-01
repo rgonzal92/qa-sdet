@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest import mock
 
-from support import MemBase, core, run
+from support import DEFAULT_UNTRIED, MemBase, core, run
 
 from qa_sdet import cards, cli, gaps, ingest, memory
 
@@ -428,7 +428,7 @@ class Card(MemBase):
         self.assertTrue(self.fixed_line(c, h).endswith(" | re-checked on build 1.0"), c)
         self.assertIn(f"other:regression({h}:pass)", c)
         self.assertEqual(
-            c.split("UNTRIED: ")[1].splitlines()[0], ", ".join(core.HEURISTICS)
+            c.split("UNTRIED: ")[1].splitlines()[0], ", ".join(DEFAULT_UNTRIED)
         )  # regression is no heuristic
         ingest.ingest(self.con, run("2.0"), "2026-01-03T00:00:00Z")  # a new build: check it again
         self.assertNotIn("re-checked", self.fixed_line(cards.card(self.con, "/form"), h))
@@ -600,6 +600,96 @@ class Card(MemBase):
         c = cards.card(self.con, "/form")
         self.assertIn("BUGS ON PAGES SHARING AN ENDPOINT", c)
         self.assertLess(len(c), 15000)  # ~3.5k tokens at worst
+
+
+class Yield(MemBase):
+    """UNTRIED in the order this app's bugs say pays off (P19 part 1): happy-path first, keyboard-a11y in the first 3."""
+
+    def history(self, bugs=(), fails=()):
+        """Bugs and failed checks on other pages: (heuristic, count) each."""
+        with self.con:
+            for h, n in bugs:
+                for i in range(n):
+                    self.con.execute(
+                        "INSERT INTO bugs(hash, page, title, status, heuristic) VALUES(?,?,?,?,?)",
+                        (f"{h}{i}", f"/p{i}", "t", "OPEN", h),
+                    )
+            for h, n in fails:
+                for i in range(n):
+                    self.con.execute(
+                        "INSERT INTO coverage VALUES(?,?,?,?,?,?,?)", (f"/p{i}", f"t{i}", h, "fail", "1.0", "r", "")
+                    )
+        ingest.ingest(self.con, run())  # the page itself, nothing tried
+
+    @staticmethod
+    def untried(card):
+        return card.split("UNTRIED: ")[1].splitlines()[0].split(", ")
+
+    @staticmethod
+    def try_first(card):
+        return next((x for x in card.splitlines() if x.startswith("TRY FIRST")), None)
+
+    def test_untried_follows_the_apps_bug_yield(self):
+        self.history(bugs=[("duplicate", 3), ("unicode-whitespace", 1), ("happy-path", 5), ("console-errors", 9)],
+                     fails=[("back-refresh", 2), ("unicode-whitespace", 1)])  # fmt: skip
+        with self.con:  # an invalid bug and a blocked check count for nothing
+            self.con.execute("INSERT INTO bugs(hash, page, status, heuristic) VALUES('x','/q','INVALID','permissions')")
+            self.con.execute("INSERT INTO coverage VALUES('/q','t','sequence-repeat','blocked','1.0','r','')")
+        c = cards.card(self.con, "/form")
+        order = self.untried(c)
+        self.assertEqual(order[:5], ["happy-path", "duplicate", "keyboard-a11y", "unicode-whitespace", "back-refresh"])
+        self.assertEqual(sorted(order), sorted(core.HEURISTICS))  # every one still listed, once
+        rest = [h for h in core.HEURISTICS if h not in order[:5]]
+        self.assertEqual(order[5:], rest)  # never-productive ones in the default order
+        self.assertEqual(
+            self.try_first(c),
+            "TRY FIRST (most bugs in this app): duplicate 3 bugs, unicode-whitespace 1 bug, back-refresh 2 failed checks",
+        )
+
+    def test_tries_break_a_tie_and_tried_ones_leave_both_lists(self):
+        self.history(bugs=[("boundary", 2), ("empty-null", 2)], fails=[("empty-null", 1), ("boundary", 1)])
+        with self.con:  # boundary was tried more often for the same yield
+            self.con.execute("INSERT INTO coverage VALUES('/q','t9','boundary','pass','1.0','r','')")
+        ingest.ingest(self.con, run(coverage=[{"target": "x", "heuristic": "invalid-format", "result": "pass"}]))
+        c = cards.card(self.con, "/form")
+        self.assertEqual(self.untried(c)[:4], ["happy-path", "empty-null", "keyboard-a11y", "boundary"])
+        self.assertNotIn("invalid-format", self.untried(c))
+        ingest.ingest(self.con, run(coverage=[{"target": "x", "heuristic": "empty-null", "result": "pass"}]))
+        c = cards.card(self.con, "/form")
+        self.assertEqual(self.untried(c)[:3], ["happy-path", "boundary", "keyboard-a11y"])
+        self.assertTrue(self.try_first(c).endswith("): boundary 2 bugs"), c)  # only what is still untried here
+
+    def test_keyboard_checks_stay_in_the_first_three(self):
+        self.history(bugs=[(h, 3) for h in ("boundary", "duplicate", "permissions", "empty-null")])
+        self.assertEqual(self.untried(cards.card(self.con, "/form"))[:3], ["happy-path", "boundary", "keyboard-a11y"])
+        ingest.ingest(self.con, run(coverage=[{"target": "x", "heuristic": "happy-path", "result": "pass"}]))
+        self.assertEqual(self.untried(cards.card(self.con, "/form"))[:3], ["boundary", "empty-null", "keyboard-a11y"])
+        with self.con:
+            self.con.execute("INSERT INTO bugs(hash, page, status, heuristic) VALUES('k','/q','OPEN','keyboard-a11y')")
+            self.con.execute("UPDATE bugs SET heuristic='keyboard-a11y' WHERE hash LIKE 'permissions%'")
+        self.assertEqual(self.untried(cards.card(self.con, "/form"))[:2], ["keyboard-a11y", "boundary"])  # earned
+
+    def test_too_little_history_keeps_the_default_order_and_no_try_first(self):
+        self.history(bugs=[("duplicate", 2)], fails=[("boundary", 4)])  # under 3 bugs and under 5 failed checks
+        c = cards.card(self.con, "/form")
+        self.assertEqual(self.untried(c), DEFAULT_UNTRIED)
+        self.assertIsNone(self.try_first(c))
+        self.history(fails=[("sort-filter-paginate", 1)])  # 5 failed checks: enough
+        c = cards.card(self.con, "/form")
+        self.assertEqual(self.untried(c)[:4], ["happy-path", "duplicate", "keyboard-a11y", "boundary"])
+        self.assertIsNotNone(self.try_first(c))
+
+    def test_a_first_visit_card_lists_them_in_the_same_order(self):
+        self.history(bugs=[("duplicate", 3)])
+        c = cards.card(self.con, "/never-seen")
+        self.assertIn("first visit. Untried heuristics: happy-path, duplicate, keyboard-a11y, boundary,", c)
+        self.assertIn("\nTRY FIRST (most bugs in this app): duplicate 3 bugs\n", c)
+
+    def test_the_card_stays_bounded_with_try_first(self):
+        self.history(bugs=[(h, 40) for h in core.HEURISTICS], fails=[(h, 40) for h in core.HEURISTICS])
+        line = self.try_first(cards.card(self.con, "/form"))
+        self.assertEqual(line.split("): ", 1)[1].count(" bugs"), 5)  # the top 5 only
+        self.assertLess(len(line), 200)
 
 
 class States(MemBase):

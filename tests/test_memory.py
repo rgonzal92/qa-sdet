@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import MemBase, core, run, runfile
+from support import DEFAULT_UNTRIED, MemBase, core, run, runfile
 from support import cli as qa_mem
 
 from qa_sdet import cards, cli, gaps, ingest, memory
@@ -432,7 +432,7 @@ class Curation(MemBase):
         )
         card = cards.card(con, "/form")
         self.assertNotIn("KNOWN BUGS", card)
-        self.assertIn("UNTRIED: " + ", ".join(core.HEURISTICS), card)  # nothing counts as tried
+        self.assertIn("UNTRIED: " + ", ".join(DEFAULT_UNTRIED), card)  # nothing counts as tried (keyboard-a11y third)
         for kept in ("Save=getByTestId('save')", "Speed is at most 130", "Is 130 inclusive?"):
             self.assertIn(kept, card)
         self.assertNotIn("Saves 131", memory.search(con, "saves"))  # the search index too

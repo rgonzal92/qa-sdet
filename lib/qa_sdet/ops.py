@@ -561,7 +561,9 @@ def _brief_card(job: Job):
         job.mode == "ticket"
     ):  # a ticket run stops after its cases: the card's open-ended lists kept it going for an hour
         card = "\n".join(
-            x for x in card.splitlines() if not x.startswith(("UNVISITED STATES (", "UNEXERCISED ENDPOINTS ("))
+            x
+            for x in card.splitlines()
+            if not x.startswith(("UNVISITED STATES (", "UNEXERCISED ENDPOINTS (", "TRY FIRST ("))
         )
     out += ["", "## Card", card]
     if job.held and job.earlier:  # what an explorer doesn't run it must not rewrite: carry_prior puts it back

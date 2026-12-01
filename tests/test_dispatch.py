@@ -106,12 +106,15 @@ class Dispatch(Base):
     def test_a_ticket_brief_drops_the_cards_open_ended_lists(self):  # 20 of 63 post-case minutes went to them
         from qa_sdet import cards
 
-        card = "PAGE /list\nUNVISITED STATES (on this page: …): tab: Active\nUNEXERCISED ENDPOINTS (…): GET /api/x\nNOTE: kept"
+        card = (
+            "PAGE /list\nUNVISITED STATES (on this page: …): tab: Active\nUNEXERCISED ENDPOINTS (…): GET /api/x\n"
+            "TRY FIRST (most bugs in this app): boundary 4 bugs\nNOTE: kept"
+        )  # TRY FIRST: a ticket run tries its cases' fields, not the app's best heuristics
         with mock.patch.object(cards, "card", return_value=card):
             briefs = {
                 m: Path(self.dispatch("/list?a=1", "--mode", m)[1]["brief"]).read_text() for m in ("ticket", "explore")
             }
-        for line in ("UNVISITED STATES (", "UNEXERCISED ENDPOINTS ("):
+        for line in ("UNVISITED STATES (", "UNEXERCISED ENDPOINTS (", "TRY FIRST ("):
             self.assertNotIn(line, briefs["ticket"])
             self.assertIn(line, briefs["explore"])
         self.assertIn("NOTE: kept", briefs["ticket"])

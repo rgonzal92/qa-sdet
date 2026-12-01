@@ -350,6 +350,58 @@ def confirmed_locators(con, route, deployed=None):
     return have, build
 
 
+# this app's history must hold this many bugs, or failed checks, before it reorders UNTRIED: fewer is noise
+YIELD_MIN_BUGS, YIELD_MIN_FAILS = 3, 5
+TRY_FIRST_N = 5
+KEYBOARD_BY = 3  # keyboard-a11y stays within the first 3 untried: a low bug count (few look) must not bury it
+
+
+def heuristic_yield(con):
+    """{heuristic: (bugs, failed checks)} of this app (one memory DB = one app), most productive first: most bugs (not
+    INVALID), then most failed checks, then fewest tries (a blocked check is no try), then the default order. Only the
+    ones that found something, and nothing until the app's history holds YIELD_MIN_BUGS bugs or YIELD_MIN_FAILS failed
+    checks. happy-path (the baseline) and console-errors / network-failures (`finish` records them) are never ranked."""
+    rows = con.execute(
+        "SELECT h, sum(bugs), sum(fails), sum(tries) FROM ("
+        " SELECT heuristic h, count(*) bugs, 0 fails, 0 tries FROM bugs"
+        "  WHERE heuristic IS NOT NULL AND status IS NOT 'INVALID' GROUP BY heuristic"
+        " UNION ALL"
+        " SELECT heuristic, 0, sum(result='fail'), count(*) FROM coverage WHERE result IS NOT 'blocked' GROUP BY heuristic)"
+        " WHERE h NOT IN ('happy-path','console-errors','network-failures') GROUP BY h"
+    ).fetchall()
+    rows = [(h, b, f, t) for h, b, f, t in rows if h in core.HEURISTICS and (b or f)]  # (no other:… label)
+    if sum(r[1] for r in rows) < YIELD_MIN_BUGS and sum(r[2] for r in rows) < YIELD_MIN_FAILS:
+        return {}
+    rows.sort(key=lambda r: (-r[1], -r[2], r[3], core.HEURISTICS.index(r[0])))
+    return {h: (b, f) for h, b, f, _ in rows}
+
+
+def untried_order(untried, ranked):
+    """The untried heuristics in the order to try them: happy-path first, then the app's productive ones (ranked:
+    heuristic_yield), then the rest in the default order; keyboard-a11y moved up to third at the latest."""
+    rest = [h for h in untried if h != "happy-path"]
+    out = [h for h in ("happy-path",) if h in untried]
+    out += [h for h in ranked if h in rest] + [h for h in rest if h not in ranked]
+    if "keyboard-a11y" in out[KEYBOARD_BY:]:
+        out.remove("keyboard-a11y")
+        out.insert(KEYBOARD_BY - 1, "keyboard-a11y")
+    return out
+
+
+def try_first(untried, ranked):
+    """'TRY FIRST (most bugs in this app): …': the top TRY_FIRST_N of the untried ones the app's history ranks, or ''."""
+    top = [h for h in ranked if h in untried][:TRY_FIRST_N]
+    if not top:
+        return ""
+
+    def count(h):
+        bugs, fails = ranked[h]
+        n, what = (bugs, "bug") if bugs else (fails, "failed check")
+        return f"{h} {n} {what}{'' if n == 1 else 's'}"
+
+    return "TRY FIRST (most bugs in this app): " + ", ".join(count(h) for h in top)
+
+
 def _card_code(con, r, b, pg, shown, focus_words, full_rules=False):
     """FROM CODE (every rule and endpoint with `full_rules`), CHANGED SINCE LAST VISIT, COVERED, UNTRIED and UNTESTED
     TARGETS."""
@@ -378,7 +430,10 @@ def _card_code(con, r, b, pg, shown, focus_words, full_rules=False):
                 f"{h}({', '.join(t[:4])}{f', +{len(t) - 4} more' if len(t) > 4 else ''})" for h, t in cov.items()
             )
         )
-    out.append("UNTRIED: " + (", ".join(h for h in core.HEURISTICS if h not in tried) or "none"))
+    ranked = heuristic_yield(con)
+    untried = untried_order([h for h in core.HEURISTICS if h not in tried], ranked)
+    out.append("UNTRIED: " + (", ".join(untried) or "none"))
+    out.append(try_first(untried, ranked))
     if focus_words:  # the charter's fields first ('date filters' puts 'Date' and 'Filter' ahead)
         stems = {w.rstrip("s") for w in focus_words}
         untested.sort(key=lambda label: not ({w.rstrip("s") for w in core.norm(label).split()} & stems))
@@ -505,9 +560,11 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False):
             if con.execute("SELECT 1 FROM codemap LIMIT 1").fetchone()
             else "tip: /qa-sdet:qa-init maps routes and locators from your source, so pages resolve by name\n"
         )
+        ranked = heuristic_yield(con)
+        untried = untried_order(core.HEURISTICS, ranked)
         return (
-            f"NO CARD for '{q}': first visit. Untried heuristics: {', '.join(core.HEURISTICS)}\n"
-            + "".join(f"{x}\n" for x in _frame_line(con, ""))
+            f"NO CARD for '{q}': first visit. Untried heuristics: {', '.join(untried)}\n"
+            + "".join(f"{x}\n" for x in [try_first(untried, ranked), *_frame_line(con, "")] if x)
             + tip
             + bug_lines(con, None)
         )
