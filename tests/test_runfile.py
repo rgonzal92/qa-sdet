@@ -144,6 +144,21 @@ class Case(RunFileBase):
         self.assertIn("--bug", out)
         self.assertFalse(self.f.exists())
 
+    def test_a_fail_names_a_bug_not_a_placeholder(self):
+        """The bug is BUG-<n>, a known bug's hash or a Jira key (the error says so): `n/a` or `none` named no bug, and
+        the stop check let the run close with a FAIL that traces to nothing."""
+        for bug in ("n/a", "none", "TBD", "see below"):
+            with self.subTest(bug=bug):
+                code, out = self.qa("case", "TC-2", "FAIL", "--note", "131 saved", "--bug", bug)
+                self.assertEqual(code, 2, out)
+                self.assertFalse(self.f.exists())
+        for bug in ("BUG-1", "see BUG-2", "a1b2c3d4e5f6", "PROJ-9"):
+            with self.subTest(bug=bug):
+                self.assertEqual(self.qa("case", "TC-2", "FAIL", "--note", "131 saved", "--bug", bug)[0], 0)
+        # a file written another way (`qa-mem record`) is held to it by the stop check
+        self.qa("record", json.dumps({"cases": [{"id": "TC-2", "status": "FAIL", "actual": "x", "bug": "n/a"}]}))
+        self.assertTrue(any("TC-2 failed without a `bug`" in t for t in audit.verify_run(self.d, "form")))
+
     def test_bad_input_changes_nothing(self):
         for args in (
             ("TC-1", "PASSED", "--note", "x"),

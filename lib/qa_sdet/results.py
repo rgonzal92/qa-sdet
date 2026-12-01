@@ -321,6 +321,11 @@ def case_bugs(c):
     return set(re.findall(r"BUG-\d+", t)) | {h.lower() for h in re.findall(r"\b[0-9a-fA-F]{12}\b", t)}
 
 
+def names_bug(text):
+    """Whether a case's `bug` names one: BUG-n, a known bug's hash or a Jira key; `n/a`, `none` and `TBD` name none."""
+    return bool(case_bugs({"bug": text}) or re.search(r"\b[A-Za-z][A-Za-z0-9]*-\d+\b", str(text or "")))
+
+
 def bug_refs(b):
     """What a case may call this bug by: its BUG-n id and, for a known bug, its hash."""
     m = re.match(r"#?\s*([0-9a-fA-F]{4,})\b", str(b.get("hash") or "").strip())

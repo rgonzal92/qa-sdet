@@ -162,7 +162,7 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
         raise core.BadInput(f"case: the status is one of {', '.join(CASE_SAID)}")
     if not note:
         raise core.BadInput("case: --note says what you saw (PASS, FAIL) or which step stopped it and why")
-    if status == "FAIL" and not bug:
+    if status == "FAIL" and not results.names_bug(bug):
         raise core.BadInput("case: a FAIL names its bug: --bug BUG-<n>, a known bug's hash or a Jira key")
     if result.evidence:
         _case_image(run, cid, result.evidence)
