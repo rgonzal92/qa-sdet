@@ -13,11 +13,11 @@ if TYPE_CHECKING:  # NOSONAR
 
 
 def _unrechecked_fixed(con, route, build):
-    """Count of FIXED bugs on `route` not yet re-checked on `build`."""
+    """Count of FIXED bugs on `route` not yet re-checked on `build`, apart from the settled ones (cards.settled)."""
     rows = [r[0] for r in con.execute("SELECT hash FROM bugs WHERE page=? AND status='FIXED'", (route,))]
     if not rows:
         return 0
-    checked = cards.rechecked(con, route, build)
+    checked = cards.rechecked(con, route, build) | set(cards.settled(con, route))
     return sum(h.lower() not in checked for h in rows)
 
 

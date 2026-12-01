@@ -4,8 +4,9 @@ page-knowledge helpers the other readers share live here too."""
 import re
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
-from . import codemap, core
+from . import codemap, core, scrub
 
 
 def endpoint(raw):
@@ -794,6 +795,31 @@ def rechecked(con, route, build):
     }
 
 
+def settled(con, route):
+    """{hash: build} of the page's FIXED bugs that need no more re-checks: re-checked (coverage `regression`, not
+    blocked) since the fix on a known build other than the one the fix was marked on, never REGRESSED, and no file the
+    code map ties to the page changed since that re-check (source_changes; a repo git can't read counts as changed).
+    The build is the newest such re-check's."""
+    rows = con.execute(
+        "SELECT b.hash AS hash, c.build AS build, c.ts AS ts FROM bugs b JOIN coverage c ON c.page=b.page AND "
+        "lower(trim(c.target))=b.hash WHERE b.page=? AND b.status='FIXED' AND coalesce(b.regressed_count, 0)=0 AND "
+        "c.heuristic='other:regression' AND c.result!='blocked' AND coalesce(b.fixed_build, 'unknown') NOT IN "
+        "('unknown', '') AND c.build IS NOT NULL AND c.build NOT IN ('unknown', b.fixed_build) AND "
+        "c.ts >= coalesce(b.fixed_ts, '') ORDER BY c.ts",
+        (route,),
+    ).fetchall()
+    newest = {x["hash"]: (x["build"], x["ts"]) for x in rows}  # in time order: the last one stays
+    changed: dict[str, bool] = {}
+    out = {}
+    for h, (build, ts) in newest.items():
+        if ts not in changed:
+            files, failed = source_changes(con, {route: ts})
+            changed[ts] = bool(files.get(route) or failed)
+        if not changed[ts]:
+            out[h] = build
+    return out
+
+
 def near_pages(con, route):
     """The pages a bug without an endpoint may also show on: those sharing a call, and those sharing a component file."""
     return sorted(
@@ -917,7 +943,26 @@ def untested_rules(con, route, targets):
     return out
 
 
-BUG_COLS = "hash,page,severity,status,title,symptom,seen_count,jira_key"
+BUG_COLS = "hash,page,severity,status,title,symptom,seen_count,jira_key,draft_path"
+STEPS_CAP = 350  # characters of a fixed bug's draft steps on its PREVIOUSLY FIXED line
+DRAFT_PATH_CAP = 300
+
+
+def draft_steps(path):
+    """' | draft <path> | steps: <its `## Steps`, one line, scrubbed, at most STEPS_CAP characters>', for a PREVIOUSLY
+    FIXED line: the explorer re-checks the bug by them without a `bugs FIXED` call and a Read. '' without a draft;
+    the path alone when the file can't be read or has no steps."""
+    if not path:
+        return ""
+    if len(path) > DRAFT_PATH_CAP:  # a cut path opens nothing
+        return " | draft: qa-mem bugs FIXED names it"
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")[:20_000]
+    except (OSError, ValueError):
+        return f" | draft {path}"
+    m = re.search(r"^## Steps[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    steps = " ".join(m.group(1).split()) if m else ""
+    return f" | draft {path}" + (f" | steps: {core.short(scrub.redact(steps), STEPS_CAP)}" if steps else "")
 
 
 def bug_line(x, with_page, n=100):
@@ -948,13 +993,17 @@ def bug_lines(con, route, build=None):
     if rows:
         out += ["KNOWN BUGS (don't re-draft; to report a sighting put its hash in run.json):"] + [line(x) for x in rows]
     done = rechecked(con, route, build) if route is not None else set()
+    settle = settled(con, route) if route is not None and fixed else {}
     # the ones still to re-check first: a bug fixed today keeps its old last_seen, and gaps counts it
-    fixed = sorted(fixed, key=lambda x: x["hash"] in done)
+    fixed = sorted(fixed, key=lambda x: x["hash"] in done or x["hash"] in settle)
     more, fixed = len(fixed) - 5, fixed[:5]
     if fixed:
         on = f" on build {build}" if build and build != core.UNKNOWN else ""
+        status = lambda h: (
+            f" | re-checked{on}" if h in done else f" | settled: re-checked on build {settle[h]}" if h in settle else ""
+        )
         out += ["PREVIOUSLY FIXED (seen again = regression: put its hash in run.json):"] + [
-            line(x) + (f" | re-checked{on}" if x["hash"] in done else "") for x in fixed
+            line(x) + draft_steps(x["draft_path"]) + status(x["hash"]) for x in fixed
         ]
         if more > 0:
             out.append(f"(+{more} more FIXED: qa-mem bugs FIXED)")

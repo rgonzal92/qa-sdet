@@ -433,6 +433,74 @@ class Card(MemBase):
         ingest.ingest(self.con, run("2.0"), "2026-01-03T00:00:00Z")  # a new build: check it again
         self.assertNotIn("re-checked", self.fixed_line(cards.card(self.con, "/form"), h))
 
+    def test_a_previously_fixed_line_names_its_draft_and_its_steps(self):
+        """Found by the perf plan: re-checking a fixed bug took `qa-mem bugs FIXED` and a Read of its draft. The line
+        names the draft and its steps (scrubbed, about 350 characters)."""
+        draft = self.t / "BUG-1.md"
+        draft.write_text(
+            "# Speed 999 saved\n\n**Classification:** CONFIRMED\n\n## Steps\n1. Open https://qa.example/form\n"
+            "2. Send it with Cookie: plainvalue\n3. " + "Type 999 and save, " * 40 + "\n\n## Expected\nRefused\n"
+        )
+        h = self.fixed_bug(draft=str(draft))
+        line = self.fixed_line(cards.card(self.con, "/form"), h)
+        self.assertIn(
+            f"| draft {draft} | steps: 1. Open https://qa.example/form 2. Send it with Cookie: [REDACTED]", line
+        )
+        steps = line.split("| steps: ")[1]
+        self.assertLessEqual(len(steps), 350)
+        self.assertNotIn("plainvalue", line)
+        self.assertNotIn("Refused", steps)  # the steps only
+        draft.unlink()  # a draft that is gone: its path, no steps
+        line = self.fixed_line(cards.card(self.con, "/form"), h)
+        self.assertTrue(line.endswith(f"| draft {draft}"), line)
+
+    def recheck(self, h, build, day, result="pass"):
+        ingest.ingest(
+            self.con,
+            run(build, coverage=[{"target": h, "heuristic": "regression", "result": result}]),
+            f"2026-01-{day:02}T00:00:00Z",
+        )
+
+    def test_a_fixed_bug_rechecked_on_a_later_build_is_settled(self):
+        """A FIXED bug is re-checked on every new build until one re-check on a build after its fix build: then it is
+        settled, and neither the card nor gaps asks for it again."""
+        h = self.fixed_bug(draft=None)
+        self.assertEqual(self.con.execute("SELECT fixed_build FROM bugs").fetchone()[0], "1.0")
+        self.recheck(h, "2.0", 2)
+        ingest.ingest(self.con, run("3.0"), "2026-01-03T00:00:00Z")
+        self.assertTrue(
+            self.fixed_line(cards.card(self.con, "/form"), h).endswith(" | settled: re-checked on build 2.0")
+        )
+        self.assertEqual(gaps._unrechecked_fixed(self.con, "/form", "3.0"), 0)
+
+    def test_a_recheck_on_the_fix_build_settles_nothing(self):
+        h = self.fixed_bug(draft=None)
+        self.recheck(h, "1.0", 2)  # the build the fix was marked on
+        ingest.ingest(self.con, run("2.0"), "2026-01-03T00:00:00Z")
+        self.assertNotIn("settled", self.fixed_line(cards.card(self.con, "/form"), h))
+        self.assertEqual(gaps._unrechecked_fixed(self.con, "/form", "2.0"), 1)
+
+    def test_a_bug_that_regressed_or_whose_source_changed_is_not_settled(self):
+        h = self.fixed_bug(draft=None)
+        self.recheck(h, "2.0", 2)
+        ingest.ingest(self.con, run("3.0"), "2026-01-03T00:00:00Z")
+        changed = ({"/form": ["src/SpeedForm.jsx"]}, [])
+        with mock.patch.object(cards, "source_changes", return_value=changed):
+            self.assertNotIn("settled", self.fixed_line(cards.card(self.con, "/form"), h))
+            self.assertEqual(gaps._unrechecked_fixed(self.con, "/form", "3.0"), 1)
+        ingest.ingest(
+            self.con,
+            run("3.0", bugs=[{"route": "/form", "title": "t", "symptom": "speed 999 saved"}]),
+            "2026-01-04T00:00:00Z",
+        )
+        self.assertEqual(self.con.execute("SELECT status FROM bugs").fetchone()[0], "REGRESSED")
+        with mock.patch.object(core, "now", return_value="2026-01-05T00:00:00Z"):
+            cli.run_cmd(self.con, "bug-status", [h, "FIXED"])
+        self.recheck(h, "4.0", 6)
+        ingest.ingest(self.con, run("5.0"), "2026-01-07T00:00:00Z")
+        self.assertNotIn("settled", self.fixed_line(cards.card(self.con, "/form"), h))  # it came back once
+        self.assertEqual(gaps._unrechecked_fixed(self.con, "/form", "5.0"), 1)
+
     def test_a_recheck_before_the_bug_was_fixed_again_is_no_recheck_of_the_fix(self):
         """A FIXED bug that regressed and is marked FIXED again is due once more on the same build: the re-check a run
         made before the new fix checked the old one (found by audit: the card kept `re-checked`, gaps counted 0)."""
