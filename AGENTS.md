@@ -14,7 +14,7 @@ qa-sdet is a Claude Code plugin. Its skills plan tests from Jira tickets and run
 | `hooks/` | `hooks/hooks.json` and the hooks it runs: the `PreToolUse` guard (`hooks/guard.py` and its `guard_*.py` modules, the trust root), `hooks/posttooluse.py`, `hooks/denied.py`, `hooks/when-qa.sh` |
 | `tests/` | the unittest suite; `tests/test_docs.py` checks the docs against the code; `tests/fixture/` is a small app with planted bugs, `tests/fixture-src/` its source for `qa-init` |
 | `tools/` | `tools/bump_version.py`, run by `make bump` |
-| `docs/` | `docs/GUIDE.md`, the user guide with its Technical reference; `docs/verification/`, a finished verification round |
+| `docs/` | `docs/GUIDE.md`, the user guide with its Technical reference |
 | `.claude-plugin/` | `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` |
 | `.claude/` | `.claude/CLAUDE.md`, the rules for developing this repo |
 | `.github/` | the CI and CodeQL workflows, Dependabot |
