@@ -169,14 +169,6 @@ qa-mem api-probe GET '<qaBaseUrl>/api/admin/stats'
 - Check what the UI hides: the status, `content-type` (JSON, not an HTML error page), `cache-control` and `etag` on data, `location` after a create, and `allow`. An endpoint the card lists for another page or for no page (`page *`) that answers 200 with data to this role while the AC says it is restricted is a `permissions` bug; with no AC it is a QUESTION.
 - It refuses login, session and token paths, the user's own profile paths (`/me`, `/profile`), credential headers, method-override headers (`X-HTTP-Method-Override` and the like), a `_method` parameter, and a URL outside `allowedHosts`. A 401 or 403 on an app that attaches its token in JavaScript only means the probe has no token: add a `not_tested` line, category `needs_setup`, and use the UI route (1) instead. Never a bug. A URL on the host of a module the page shows in a frame is sent from inside that frame. A failure that says `sent from <host> to another host` is the browser's cross-origin rule, not the app: open a page that shows a frame of that host and probe again, or write the same `not_tested` line. Never a bug.
 
-**3. Writes with `qa-mem api-probe`, only when the brief says `api_writes: yes`** (otherwise the tool refuses them). One mass-assignment probe per write endpoint, on a record you created this run: add one field the form never sends (the read-only fields a GET of the record shows: `approved`, `status`, `role`, `createdBy`, `id`), then read the record back. The tool allows a POST only with a `qa-sdet-` value in the body and only to a collection (`/zones`, also under a parent id: `/projects/7/zones`): a POST whose last path segment is a record id (digits, a UUID or a long hex id), or an action word right after one (`/zones/42/archive`), is refused. A PUT, PATCH or DELETE goes only to a record that shows `qa-sdet-` (it reads the record first, so each costs 2 browser commands). A bulk or list URL is refused:
-```
-qa-mem api-probe POST '<qaBaseUrl>/api/zones' --json '{"name": "qa-sdet-zone-1", "speedLimit": 50, "approved": true}'
-qa-mem api-probe GET '<qaBaseUrl>/api/zones/<id>'
-qa-mem api-probe DELETE '<qaBaseUrl>/api/zones/<id>'
-```
-- A stored extra field (`approved` true although the form can't set it) is a bug (permissions); a malformed body or a wrong `--content-type text/plain` that gives 500 instead of 400 or 415 is another. Delete what you created in step 9 the same way (`DELETE`), or list it as `Left in the app:`.
-
 **HTML-encoding canary** (harmless markup, entered through the UI like any value; the save is a change like any other): type `qa-sdet-canary <b>b</b> & &amp; "q"` in a text field, save, then read it back where it is shown (the list, the detail page, a toast):
 ```
 qa-mem probe canary 'qa-sdet-canary'

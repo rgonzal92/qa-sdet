@@ -727,31 +727,17 @@ class Docs(unittest.TestCase):
         for f in ALL:
             self.assertNotRegex(f.read_text(), r"video-show-actions[^\n`]*--cursor", f.name)
 
-    def test_api_writes_flag_reaches_the_marker_the_brief_and_every_doc(self):
-        self.assertIn("--api-writes", usage.COMMANDS["dispatch"])
-        self.assertIn("--api-writes", usage.COMMANDS["marker"])
-        for rel in (
-            "skills/qa-explore/SKILL.md",
-            "skills/qa-ticket/SKILL.md",
-            "references/run-setup.md",
-            "docs/GUIDE.md",
-        ):
-            self.assertIn("--api-writes", text(rel), rel)
-        for rel in ("skills/qa-explore/SKILL.md", "skills/qa-ticket/SKILL.md"):
-            self.assertIn("--api-writes", text(rel).split("---\n")[1], rel)  # the argument-hint
-        self.assertIn("api_writes", text("agents/qa-explorer.md"))  # the brief line it reads
-
     def test_server_boundary_recipes_pass_the_guard_and_replace_curl(self):
         """Every command of the tips file's "Server-boundary probes" is approved for the explorer (qa-mem api-probe itself
-        refuses its writes in a run without api_writes); the explorer no longer sends curl for a server rule."""
+        sends reads only); the explorer no longer sends curl for a server rule."""
         explorer = text("agents/qa-explorer.md")
         self.assertNotIn("curl to an allowed host", explorer)
-        for token in ("Server-boundary probes", "qa-mem api-probe", "api_writes: yes", "Left in the app"):
+        for token in ("Server-boundary probes", "qa-mem api-probe", "Left in the app"):
             self.assertIn(token, explorer)
         self.assertIn("Server-boundary probes", text("references/heuristics.md"))
         section = text("references/playwright-cli-tips.md").split("## Server-boundary probes")[1].split("\n## ")[0]
         blocks = re.findall(r"```\n(.*?)```", section, re.S)
-        self.assertEqual(len(blocks), 4)  # the UI bypass, the reads, the writes, the encoding canary
+        self.assertEqual(len(blocks), 3)  # the UI bypass, the reads, the encoding canary
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
             proj = Path(os.path.realpath(d)) / "proj"
@@ -772,12 +758,10 @@ class Docs(unittest.TestCase):
                     for b in blocks
                     for c in re.split(r"\n(?=playwright-cli |qa-mem )", b.strip())
                 ]
-                writes = [c for c in cmds if re.match(r"qa-mem api-probe (POST|PUT|PATCH|DELETE) ", c)]
-                self.assertEqual(len(writes), 2)
-                for api_writes in (True, False):  # qa-mem api-probe refuses a write without it (lib probe.py)
-                    marker(api_writes=api_writes)
-                    for cmd in cmds:
-                        self.assertEqual(ev(cmd), (None, True), cmd)
+                self.assertFalse([c for c in cmds if re.match(r"qa-mem api-probe (POST|PUT|PATCH|DELETE) ", c)])
+                marker()
+                for cmd in cmds:
+                    self.assertEqual(ev(cmd), (None, True), cmd)
 
     def test_every_eval_recipe_of_the_tips_passes_the_guard_unheld(self):
         """Found in review: the read-only map of the page (its exclusion /delete|remove|…|submit/i) was held as a Delete

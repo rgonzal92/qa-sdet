@@ -137,6 +137,8 @@ class Browser(Case):
         self.each("deny", [self.PW + "route '**/api/*' --status 500", self.PW + "network-state-set offline"])
         faults = project(faults=True)
         self.assertEqual(run(self.PW + "route '**/api/*' --status 500", cwd=faults), "allow")
+        older = project(faults=True, api_writes=True)  # an older version's marker: still the run's
+        self.assertEqual(run(self.PW + "route '**/api/*' --status 500", cwd=older), "allow")
 
     def test_eval(self):
         js = lambda code: f'{self.PW}--raw eval "{code}"'

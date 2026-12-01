@@ -161,8 +161,8 @@ def run_roots(bases):
 
 
 def read_marker(cwd):
-    """(path, marker) of the active run, or (None, None): an expired or malformed marker is no run (no faults, no API
-    writes)."""
+    """(path, marker) of the active run, or (None, None): an expired or malformed marker is no run (no faults). The
+    api_writes key older versions wrote may stay: such a marker is still the run's."""
     for base in dict.fromkeys(filter(None, (cwd, os.environ.get("CLAUDE_PROJECT_DIR")))):
         path = Path(home_of(base), ".active")
         try:

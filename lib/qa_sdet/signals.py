@@ -75,7 +75,6 @@ def read_only_calls(notes):
 
 
 STORM_CALLS = 5  # the same call this often in one page visit: a fetch loop, likely
-PROBE_WRITE = " (qa-mem api-probe)"  # how a write the explorer sent itself is named among the calls that change data
 SUSPECT_200_SHOWN = 3  # calls triage names for a response-body check: each one costs a browser command
 # `qa-mem body-check --all`: the bodies one Bash call reads, well inside its two-minute limit
 SWEEP_CALLS, SWEEP_SECONDS, SWEEP_CALL_SECONDS = 30, 60, 15
@@ -598,8 +597,6 @@ def triage_signals(run_dir, slug, run, hosts=None):
         refused = code.startswith("4")  # the server said no: the call changed nothing
         if [method, _sent_url(url), code] in probes:  # one log line for each probe: the page's own calls stay
             probes.remove([method, _sent_url(url), code])
-            if method in probe.API_WRITES and not refused:  # the explorer's own write changed data like any other
-                changing[f"{method} {shape}{PROBE_WRITE}"] = changing.get(f"{method} {shape}{PROBE_WRITE}", 0) + 1
             continue
         if hosts and url.lower().startswith(("http://", "https://")) and not core.url_allowed(url, hosts):
             third += code == "FAILED" or int(code) >= 400
@@ -646,14 +643,6 @@ def triage_signals(run_dir, slug, run, hosts=None):
     for (method, shape), (n, index) in calls.items():
         if n >= STORM_CALLS:
             found[f"{method} {shape} ×{n} (the same call {n} times: a request loop?)"] = [(method, shape), 1, index]
-    for method, url, status in probes:  # a probe the saved log no longer lists (its list drops the oldest requests)
-        if method in probe.API_WRITES and not status.startswith("4"):
-            try:
-                path = urlsplit(url).path or url
-            except ValueError:
-                path = url
-            call = f"{method} {core.mask_ids(path) or path}{PROBE_WRITE}"
-            changing[call] = changing.get(call, 0) + 1
     _console_errors(data, slug, probe_failed, found)
     drafts = "".join(map(results.read_text, sorted((Path(run_dir) / "bugs").glob("*.md"))))
     named = (json.dumps(run, ensure_ascii=False) + drafts).lower()  # a console message: any mention in the run
@@ -738,12 +727,10 @@ def counted(calls):
 
 def writes_lines(t, run_dir, slug):
     """The WRITES SENT and TELEMETRY lines of a triage_signals result, and how many GraphQL calls nobody read yet. The
-    browser's request list leaves out a page load that answered, so a form posted that way is not in it. The writes the
-    explorer sent with `qa-mem api-probe` are listed too: the stop check counts them (audit._unlisted_changes)."""
+    browser's request list leaves out a page load that answered, so a form posted that way is not in it."""
     import shlex
 
-    own = [(call, n) for call, n in t["changing"] if call.endswith(PROBE_WRITE)]
-    sent = [f"- {call}" + (f" (×{n})" if n > 1 else "") for call, n in t["writes"] + own]
+    sent = [f"- {call}" + (f" (×{n})" if n > 1 else "") for call, n in t["writes"]]
     lines = [
         "WRITES SENT (the fetch and XHR calls of this run that change data):\n" + "\n".join(sent)
         if sent
@@ -782,9 +769,9 @@ def signal_baseline():
 
 def _read_only(call, read_only):
     """Whether a call of triage_signals' `changing` is one of read_only_calls: by its method and path. Never a GraphQL or
-    RPC call (it is there because its body showed a mutation), nor the explorer's own api-probe write."""
+    RPC call (it is there because its body showed a mutation)."""
     method, _, path = call.partition(" ")
-    return not call.endswith(PROBE_WRITE) and not RPC_PATH.search(path) and (method, path.lower()) in read_only
+    return not RPC_PATH.search(path) and (method, path.lower()) in read_only
 
 
 def run_changes(run_dir, name, run, hosts=None, triaged=None):

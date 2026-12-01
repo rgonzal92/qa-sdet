@@ -85,16 +85,16 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "codemap-forget": "<source folder>",
     "rundir": "<project> (--keys KEY | --route <route> [--prefix plan-] | --label <text> [--prefix plan-]) "
     "[--init-explore [--title <text>]]",
-    "marker": "start <project> [--faults] [--api-writes] | marker stop <project>",
+    "marker": "start <project> [--faults] | marker stop <project>",
     "browser-open": "[--session qa|qa-login] [--headed] [<url>]",
     "session-check": "[--record] [--build] [--keep-open]",
     "page-start": "<url>",
     "crawl": "<run dir> [<route>...]",
-    "api-probe": "<GET|HEAD|OPTIONS|POST|PUT|PATCH|DELETE> <url> [--json '<body>'] [--content-type <type>] [--header 'Name: value' ...]",
+    "api-probe": "<GET|HEAD|OPTIONS> <url> [--header 'Name: value' ...]",
     "probe": "broken|map|narrow|dark | probe canary <typed text> | probe rows <css of a row>",
     "locators": "[route|page name]",
     "dispatch": "<run dir> --route <route> [--mode ticket|explore] [--focus <charter>] "
-    "[--faults] [--api-writes] [--known-bugs <text>] [--open-record [--target-route <detail route>]] "
+    "[--faults] [--known-bugs <text>] [--open-record [--target-route <detail route>]] "
     "[--cases TC-2,TC-5 | --all]",
     "evidence": "<png> (--selector <css> | --ref <ref>) --label <text>",
     "prune": "<project> [<run dir>]",

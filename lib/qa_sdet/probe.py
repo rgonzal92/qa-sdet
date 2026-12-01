@@ -1,4 +1,4 @@
-"""`api-probe`: one request sent from inside the signed-in `qa` browser, with its write, header and body rules. `probe`:
+"""`api-probe`: one read sent from inside the signed-in `qa` browser, with its header rules. `probe`:
 the read-only checks of the page the explorer has open (broken output, its states and links, a narrow window, dark mode,
 typed markup read back, rows in the order shown), in the top document and each shown iframe."""
 
@@ -7,7 +7,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import core, ops, scrub, session
@@ -88,22 +87,8 @@ PROFILE_SEGMENTS = {
     "currentuser",
 }  # the user's own profile: its answer is never read or probed either
 API_BODY_CAP = 4000  # characters of the scrubbed body printed
-API_PAGE_CAP = 200_000  # characters the page hands back (the record-scope check reads them)
-API_SCOPE = "qa-sdet-"  # the prefix of every record a run creates (agents/qa-explorer.md)
+API_PAGE_CAP = 200_000  # characters the page hands back
 _HEADER_NAME_RE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
-
-
-def _api_writes_on():
-    """Whether the live run marker (<home>/.active of the working folder or CLAUDE_PROJECT_DIR) has api_writes: true.
-    An expired, malformed or missing marker is no run: writes stay off."""
-    for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
-        try:
-            m = json.loads((core.home_of(base) / ".active").read_text())
-            if isinstance(m, dict) and float(m.get("expires") or 0) > time.time():
-                return m.get("api_writes") is True
-        except (OSError, ValueError, TypeError):
-            continue
-    return False
 
 
 def segments(path):
@@ -142,24 +127,6 @@ def sign_in_call(method, path):
         or (method == "POST" and last in ("session", "sessions"))
         or (last == "callback" and any(w in API_AUTH_SEGMENTS for w in parts[:-1]))
     )
-
-
-def _record_id(seg):
-    """Whether a path segment is a record id: digits, a UUID, a long hex id, or 8+ letters and digits with a digit."""
-    return bool(core.ID_SEGMENT.fullmatch(seg) or re.fullmatch(r"(?=[a-z]*\d)[a-z0-9]{8,}", seg))
-
-
-def post_on_record(path):
-    """The segment of a POST path that names an existing record (`/zones/42`, `/zones/42/notes/7`) or an action on one
-    (`/zones/42/archive`), or None for a collection (`/zones`, `/projects/7/zones`, `/graphql`)."""
-    parts = [unquote(x).partition(";")[0].lower() for x in path.split("/") if x]
-    if parts:
-        parts[-1] = parts[-1].rsplit(".", 1)[0]  # an extension: /zones/42.json
-    *_, prev, last = ["", ""] + parts
-    # an id last is a record; after an id, only a plural (ends in s, not ss: zones, not process) is a collection
-    if _record_id(last) or (_record_id(prev) and not (last.endswith("s") and not last.endswith("ss"))):
-        return last
-    return None
 
 
 def _safe_headers(headers):
@@ -220,26 +187,21 @@ def _eval(js, target=None):
     return res, None
 
 
-def _probe_page(method, url, headers, body, needle=None):
+def _probe_page(method, url, headers):
     """One fetch inside the signed-in `qa` browser: (result, None), or (None, 'api-probe: …' problem). Every value
     is a JSON string in the script, so page or caller text can't break out of it. A URL on another host than the
     page's is sent from the shown frame that host serves (an app shell's module): from the shell's page the browser's
     cross-origin rule refuses it, which read like an outage of the app (found live)."""
     from . import crawl  # the frame target; crawl sits below this module
 
-    init = {
-        "method": method,
-        "credentials": "include",
-        "headers": headers,
-        **({"body": body} if body is not None else {}),
-    }
+    init = {"method": method, "credentials": "include", "headers": headers}
     want = f"new URL({json.dumps(url)}).host"
     send = (
         f"try {{ const r = await fetch({json.dumps(url)}, {json.dumps(init)}), h = {{}}, "
-        f"ok = {json.dumps(list(API_SAFE_HEADERS))}, needle = {json.dumps(needle)}; "
+        f"ok = {json.dumps(list(API_SAFE_HEADERS))}; "
         "r.headers.forEach((v, k) => { if (ok.includes(k) || k.startsWith('x-ratelimit-')) h[k] = v; }); "
         "const t = await r.text(), out = {status: r.status, ok: r.ok, url: r.url, headers: h, "
-        f"body: t.slice(0, {API_PAGE_CAP})}}; if (needle) out.contains = t.includes(needle); "
+        f"body: t.slice(0, {API_PAGE_CAP})}}; "
         "return JSON.stringify(out); } catch (e) { return JSON.stringify({error: String(e), from: location.host, "
         f"cross: {want} !== location.host}}); }}"
     )
@@ -281,8 +243,8 @@ def _probe_page(method, url, headers, body, needle=None):
     return res, None
 
 
-def _probe_headers(headers, content_type, body, method):
-    """The request headers from --header 'Name: value' words and --content-type, or BadInput."""
+def _probe_headers(headers):
+    """The request headers from --header 'Name: value' words, or BadInput."""
     out = {}
     for h in headers:
         name, colon, value = str(h).partition(":")
@@ -295,49 +257,26 @@ def _probe_headers(headers, content_type, body, method):
             )
         if name.lower() in API_OVERRIDE_HEADERS:
             raise core.BadInput(
-                f"api-probe: the {name} header is refused: the method is the one given, so a write is checked as it is"
+                f"api-probe: the {name} header is refused: the method is the one given, so a read stays a read"
             )
         if name.lower() in (k.lower() for k in out):
             raise core.BadInput(f"api-probe: header {name} given twice")
         out[name] = value.strip()
-    has_type = lambda: "content-type" in (k.lower() for k in out)
-    if content_type is not None:
-        if has_type():
-            raise core.BadInput("api-probe: give the content type once (--content-type or --header 'Content-Type: …')")
-        out["Content-Type"] = content_type
-    if body is not None:
-        if method in API_READS:
-            raise core.BadInput(f"api-probe: a {method} takes no body")
-        if not has_type():
-            out["Content-Type"] = "application/json"
     return out
 
 
-def _own_record(text):
-    """Is this GET body one record of the run: a JSON object (or the object in its `data`, or that object's JSON:API
-    `attributes`) with a text field of its own named qa-sdet-…? An enveloped list or a real record holding a qa-sdet-
-    child is not; an object with an id of its own is a record, so its `data` is a child (an event's payload)."""
-    try:
-        doc = json.loads(text)
-    except (ValueError, RecursionError):
-        return False
-    envelope = isinstance(doc, dict) and isinstance(doc.get("data"), dict) and not {"id", "_id", "uuid"} & doc.keys()
-    doc = doc["data"] if envelope else doc
-    if not isinstance(doc, dict):
-        return False
-    fields = list(doc.values()) + (list(doc["attributes"].values()) if isinstance(doc.get("attributes"), dict) else [])
-    return any(isinstance(v, str) and v.startswith(API_SCOPE) for v in fields)
-
-
-def api_probe(method, url, body=None, content_type=None, headers=()):
-    """One authenticated request from inside the signed-in `qa` browser (the session stays in the browser: no cookie or
-    token is read or printed), sent by the page or by the shown frame the URL's host serves. Prints {status, ok, headers, body}: only contract headers, the body scrubbed and cut at
-    API_BODY_CAP characters. GET/HEAD/OPTIONS always; POST/PUT/PATCH/DELETE only under a run marker with api_writes, on
-    qa-sdet- records: a POST body must hold one and its URL name a collection, not a record; for PUT/PATCH/DELETE a GET of the same URL must show one (and not be a
-    list). Exit 0 = the request ran (any HTTP status), 1 = browser trouble, 2 = refused."""
+def api_probe(method, url, headers=()):
+    """One authenticated read from inside the signed-in `qa` browser (the session stays in the browser: no cookie or
+    token is read or printed), sent by the page or by the shown frame the URL's host serves. Prints {status, ok,
+    headers, body}: only contract headers, the body scrubbed and cut at API_BODY_CAP characters. GET, HEAD and OPTIONS
+    only: a write goes through the app's UI. Exit 0 = the request ran (any HTTP status), 1 = browser trouble, 2 =
+    refused."""
     method = str(method).upper()
-    if method not in API_READS + API_WRITES:
-        raise core.BadInput(f"api-probe: method must be one of {', '.join(API_READS + API_WRITES)} (got {method!r})")
+    if method not in API_READS:
+        raise core.BadInput(
+            f"api-probe: method must be one of {', '.join(API_READS)} (got {method!r}): it sends reads only; a change "
+            "goes through the app's UI"
+        )
     _, hosts = session.qa_config("api-probe")
     if not core.url_allowed(url, hosts):
         raise core.BadInput(f"api-probe: {url!r} must be a full http(s) URL in allowedHosts ({sorted(hosts)})")
@@ -353,42 +292,7 @@ def api_probe(method, url, body=None, content_type=None, headers=()):
         )
     if any(k.lower() == "_method" for k, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True)):
         raise core.BadInput("api-probe: a `_method` parameter is refused: the method is the one given")
-    hdrs = _probe_headers(headers, content_type, body, method)
-    if method in API_WRITES:
-        if not _api_writes_on():
-            raise core.BadInput(
-                f"api-probe: {method} writes data: only a run started with --api-writes may send it "
-                "(rerun /qa-sdet:qa-explore or /qa-sdet:qa-ticket with --api-writes)"
-            )
-        if method == "POST" and API_SCOPE not in (body or ""):
-            raise core.BadInput(
-                f"api-probe: POST refused: the body must hold a {API_SCOPE}… value (only records this run creates)"
-            )
-        if method == "POST" and (seg := post_on_record(urlsplit(url).path)):
-            raise core.BadInput(
-                f"api-probe: POST refused: {urlsplit(url).path!r} names one record or an action on one ({seg}), "
-                "which may not be this run's; POST to a collection (/api/zones) to create a record"
-            )
-        if method != "POST":  # the record it names must be one of the run's, and one record, not a list
-            before, problem = _probe_page(
-                "GET", url, {k: v for k, v in hdrs.items() if k.lower() != "content-type"}, None, API_SCOPE
-            )
-            if problem:
-                print(problem, file=sys.stderr)
-                return 1
-            try:
-                is_list = isinstance(json.loads(before.get("body") or ""), list)
-            except (ValueError, RecursionError):
-                is_list = False
-            own = _own_record(str(before.get("body") or ""))
-            if not (before.get("ok") and before.get("contains") is True and own) or is_list:
-                raise core.BadInput(
-                    f"api-probe: {method} refused: a GET of {url} (HTTP {before['status']}) doesn't show one "
-                    f"{API_SCOPE}… record"
-                    + (" (it is a list: name one record)" if is_list else "")
-                    + "; only records this run created are changed"
-                )
-    res, problem = _probe_page(method, url, hdrs, body)
+    res, problem = _probe_page(method, url, _probe_headers(headers))
     if problem:
         print(problem, file=sys.stderr)
         return 1

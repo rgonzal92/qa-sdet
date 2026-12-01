@@ -139,7 +139,6 @@ class Plan(TypedDict, total=False):  # <run>/.data/plan.json
 class Marker(TypedDict, total=False):  # <home>/.active, written by ops.marker_start, read by hooks/guard.py
     expires: int
     faults: bool
-    api_writes: bool
     run_dir: str
     slug: str
     mode: str  # "ticket" or "explore"; from dispatch

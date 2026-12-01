@@ -322,7 +322,7 @@ class Marker(Base):
         m = json.loads((self.home / ".active").read_text())
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out), m)
-        self.assertEqual(sorted(m), ["api_writes", "expires", "faults"])  # no budget, deadline or turn count
+        self.assertEqual(sorted(m), ["expires", "faults"])  # no budget, deadline or turn count
         self.assertIs(m["faults"], False)
         self.assertAlmostEqual(m["expires"], time.time() + 8 * 3600, delta=5)
         cli("marker", "start", str(self.proj), "--faults")
@@ -456,18 +456,13 @@ class Marker(Base):
         )
         self.assertEqual((s["denials"], s["blockers"]), ({}, {}))
 
-    def test_api_writes_is_a_flag_of_the_run_and_off_by_default(self):
-        cli("marker", "start", str(self.proj))
-        self.assertIs(json.loads((self.home / ".active").read_text())["api_writes"], False)
-        cli("marker", "start", str(self.proj), "--api-writes")
-        self.assertIs(json.loads((self.home / ".active").read_text())["api_writes"], True)
-
     def test_bad_input(self):
         for argv in (
             ("marker",),
             ("marker", "go", str(self.proj)),
             ("marker", "start", str(self.proj), "--bogus"),
             ("marker", "start", str(self.proj), "--budget", "5"),  # the run limits are gone
+            ("marker", "start", str(self.proj), "--api-writes"),  # and api-probe's writes
             ("marker", "start", str(self.proj), "--minutes", "5"),
             ("marker", "start", str(self.proj), "--max-turns", "5"),
         ):

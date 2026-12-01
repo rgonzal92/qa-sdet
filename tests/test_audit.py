@@ -162,10 +162,6 @@ class ExploreStopCheck(Base):
         gql = "1. [POST] https://qa.example.com/graphql => [200] OK\n"
         todo = self.stop(head=self.NOTHING, requests=gql, notes="Read-only: POST /graphql#SaveNote, POST /graphql")
         self.assertEqual(len(todo), 1, todo)
-        sent = {"method": "POST", "url": "https://qa.example.com/api/Search?q=x", "status": "200"}
-        (self.proj / "qa-out/2026-11-25-explore/.data/probes-form.jsonl").write_text(json.dumps(sent) + "\n")
-        todo = self.stop(head=self.NOTHING, requests=search, notes="Read-only: POST /api/search")
-        self.assertEqual(len(todo), 1, todo)  # an api-probe write is the explorer's own: its note clears it never
 
     def test_a_completed_explore_page_that_mentions_none_of_the_cards_open_items_is_sent_back_once(self):
         todo = self.stop(["states", "apis"])

@@ -1,12 +1,12 @@
 ---
 name: qa-explore
 description: Exploratory bug hunt on one or more pages of the QA web app (or changed/top pages from memory gaps), no ticket needed, with annotated bug images, repro specs and a readable report. Use when asked to explore or find bugs on a page, URL, changed pages or feature, or what to explore next.
-argument-hint: <url | route | page name>... | --changed | --top N [--faults] [--api-writes] [--may-change '<what>'] [--focus '<charter>']
+argument-hint: <url | route | page name>... | --changed | --top N [--faults] [--may-change '<what>'] [--focus '<charter>']
 ---
 
 Explore and find bugs: $ARGUMENTS
 
-Plugin root: `${CLAUDE_SKILL_DIR}/../..`. Project: `${CLAUDE_PROJECT_DIR}`. **Your first turn is one turn of parallel calls:** Read `${CLAUDE_SKILL_DIR}/../../references/run-setup.md`, Read `${CLAUDE_SKILL_DIR}/../../references/planning.md`, and step 1's `qa-mem gaps` call when it needs one. `--faults` and `--api-writes` are optional and apply per page (they go to `qa-mem dispatch`); without them there is no fault injection and no write through `qa-mem api-probe` (reads always work). `--api-writes` lets the explorer send POST, PUT, PATCH and DELETE with `qa-mem api-probe`, only on `qa-sdet-` records it created: the mass-assignment probe. A run has no limit: each explorer goes until it reaches its verdict. `--focus '<charter>'` (optional, e.g. `--focus 'date filters across time zones'`) narrows the session to that charter: it goes to dispatch too, which puts it in the brief as `FOCUS: <charter>`. `--may-change '<what>'` (optional, repeatable) approves a change to the app's data: without it, or words to that effect in the request, the run changes nothing and lists the checks that need a change as `needs_setup`.
+Plugin root: `${CLAUDE_SKILL_DIR}/../..`. Project: `${CLAUDE_PROJECT_DIR}`. **Your first turn is one turn of parallel calls:** Read `${CLAUDE_SKILL_DIR}/../../references/run-setup.md`, Read `${CLAUDE_SKILL_DIR}/../../references/planning.md`, and step 1's `qa-mem gaps` call when it needs one. `--faults` is optional and applies per page (it goes to `qa-mem dispatch`); without it there is no fault injection. A run has no limit: each explorer goes until it reaches its verdict. `--focus '<charter>'` (optional, e.g. `--focus 'date filters across time zones'`) narrows the session to that charter: it goes to dispatch too, which puts it in the brief as `FOCUS: <charter>`. `--may-change '<what>'` (optional, repeatable) approves a change to the app's data: without it, or words to that effect in the request, the run changes nothing and lists the checks that need a change as `needs_setup`.
 
 1. **Config and target(s):**
    - No target and neither `--changed` nor `--top`: run `qa-mem gaps`, show its header and first 5 page lines, and ask which page(s) to explore (its `Next:` line is the top pick); go on with the answer.

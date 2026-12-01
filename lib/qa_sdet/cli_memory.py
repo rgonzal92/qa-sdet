@@ -247,7 +247,7 @@ def cmd_locators(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 def cmd_dispatch(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.opts(
         args,
-        flags=("--faults", "--open-record", "--api-writes", "--all"),
+        flags=("--faults", "--open-record", "--all"),
         valued=(
             "--route",
             "--mode",
@@ -276,7 +276,6 @@ def cmd_dispatch(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
                     faults=o.get("--faults", False),
                     known_bugs=o.get("--known-bugs") or "",
                     open_record=o.get("--open-record", False),
-                    api_writes=o.get("--api-writes", False),
                     target_route=o.get("--target-route"),
                     case_ids=ids,
                     all_cases=o.get("--all", False),

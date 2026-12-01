@@ -213,15 +213,13 @@ def marker_start(
     t: float | None = None,
     run_dir: str | Path | None = None,
     slug: str | None = None,
-    api_writes: bool = False,
     mode: str | None = None,
 ) -> Marker:
     """<home>/.active (the project's home) for the guard, written atomically. run_dir and slug (from dispatch) name the explorer's run for the
-    hooks. faults and api_writes are the run's opt-in flags (route / network-state-set; POST, PUT, PATCH, DELETE through
-    api-probe). mode is the run's ("ticket" or "explore": the hooks read it). A run has no limit: it goes until the agent reaches its verdict."""
+    hooks. faults is the run's opt-in flag (route / network-state-set). mode is the run's ("ticket" or "explore": the hooks read it). A run has no limit: it goes until the agent reaches its verdict."""
     t = time.time() if t is None else t
     root = core.project_home(project_dir(project), create=True)
-    data: Marker = {"expires": int(t + MARKER_HOURS * 3600), "faults": bool(faults), "api_writes": bool(api_writes)}
+    data: Marker = {"expires": int(t + MARKER_HOURS * 3600), "faults": bool(faults)}
     if run_dir:
         data |= {"run_dir": str(run_dir), "slug": str(slug)}
     if mode:
@@ -369,7 +367,6 @@ class Order:
     faults: bool = False  # the run marker lets the explorer inject faults
     known_bugs: str = ""  # Jira bugs it names and never lists as its own
     open_record: bool = False  # it starts on the list page and tests the detail page that leads to
-    api_writes: bool = False  # the run marker lets it write through the API
     target_route: str | None = None  # the detail page, named exactly
     case_ids: list[str] | None = None  # the cases it gets
     all_cases: bool = False  # it gets every case, also on a re-run
@@ -492,7 +489,6 @@ def _brief_head(job: Job):
         f"refs: {REFS}",
         f"mode: {job.mode}",
         f"faults: {'yes' if job.order.faults else 'no'}",
-        f"api_writes: {'yes' if job.order.api_writes else 'no'}",
     ]
     if job.order.open_record:
         out.append(
@@ -645,11 +641,6 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         raise core.BadInput(f"dispatch: {target!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     page, tag = _tested_page(con, route, order.target_route, order.open_record)
     mode = order.mode or ("explore" if plan.get("kind") == "explore" else "ticket")
-    if order.api_writes and not may_change(plan)[0]:  # the one write the tool itself can hold back
-        raise core.BadInput(
-            "dispatch: --api-writes needs a `may_change` line in plan.json (references/planning.md): without one this "
-            "run may change nothing in the app"
-        )
     keys = {core.route_key(page), core.route_key(asked)}
     cases = [c for c in _dicts(plan, "cases") if core.route_key(c.get("route")) in keys]
     slug = _brief_slug(data, page, tag)
@@ -688,7 +679,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     core.write(brief, scrub.redact("\n".join(out)) + "\n")
     if held:
         _held_notice(run, slug, len(given), len(held))
-    marker_start(run.parent.parent, order.faults, run_dir=run, slug=slug, api_writes=order.api_writes, mode=mode)
+    marker_start(run.parent.parent, order.faults, run_dir=run, slug=slug, mode=mode)
     return {
         "slug": slug,
         "target": target,

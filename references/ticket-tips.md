@@ -7,7 +7,6 @@ One Bash call does a whole step (act, wait, read), joined by `;` or `&&`:
 ```
 playwright-cli -s=qa click "<locator>"; playwright-cli -s=qa --raw eval "<the wait script>"; playwright-cli -s=qa find --regex '/error|invalid|saved/i'
 ```
-- Start the call with `playwright-cli` or `qa-mem`: no `VAR=x` in front, no `$(…)` or loop (each costs a permission check of about 5 s).
 - No `sleep`: actions return once the page settles; for what comes late see "Settled, not just loaded".
 - Act with the card's locator as written: `click "getByRole('button', { name: 'Save' })"`.
 
@@ -65,10 +64,7 @@ It prints what is wrong with the body and saves the verdict: triage shows a bad 
 ```
 qa-mem run-cases '<out>' --slug <slug> --steps '{"TC-<n>": [["click", "getByRole(\"tab\", { name: \"Archived\" })"], {"check": "getByRole(\"row\")", "read": "count", "expect": "3"}]}'
 ```
-- A step is playwright-cli's words; a check reads `text`, `value`, `visible` or `count` until `expect` matches (at most 8 s). Rules: the explorer's step 5.
-- MAY CHANGE lines: one case a call, no click by ref.
-- In the JSON a locator's `'` is `\"`; a `'` in page text is `'\''`; a `$` stays as it is (the script is in single quotes).
-- A failed step: `grep` `<out>/scratch/TC-<n>-fail.yml`, fix that case and run it alone.
+- Steps, checks, quoting and a failed step: the explorer's step 5. MAY CHANGE lines: one case a call, no click by ref.
 
 ## Case, record, finish
 Record as you go; `run-cases`' cases in one call joined by `;`.

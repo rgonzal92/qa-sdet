@@ -1,7 +1,6 @@
 """Browser signals (qa_sdet.signals): `signals-triage`, `body-check` and the report's unexplained signals."""
 
 import json
-import os
 import subprocess
 import unittest
 from unittest import mock
@@ -767,18 +766,14 @@ class Signals(Rendering):
         self.assertEqual(got, {"1": True, "2": True, "3": False, "4": True, "5": False, "6": False})
 
     def test_triage_lists_the_calls_that_can_have_changed_data(self):
-        """What a report says a run changed: a write the server refused changed nothing, and a write the explorer sent
-        itself with `qa-mem api-probe` did."""
+        """What a report says a run changed: a write the server refused changed nothing."""
         d = self.triage_dir(
-            "1. [POST] http://localhost:8765/api/zones => [201] Created\n"  # the probe's (the first that matches)
-            "2. [PUT] http://localhost:8765/api/zones/9 => [400] Bad Request\n"
-            "3. [DELETE] http://localhost:8765/api/zones/9 => [500] Internal Server Error\n"  # it may have stored
-            "4. [POST] http://localhost:8765/api/zones => [201] Created\n"
-            "5. [GET] http://localhost:8765/api/zones => [200] OK\n"
-            "6. [PATCH] http://localhost:8765/api/zones/9 => [FAILED] net::ERR_FAILED\n"
+            "1. [PUT] http://localhost:8765/api/zones/9 => [400] Bad Request\n"
+            "2. [DELETE] http://localhost:8765/api/zones/9 => [500] Internal Server Error\n"  # it may have stored
+            "3. [POST] http://localhost:8765/api/zones => [201] Created\n"
+            "4. [GET] http://localhost:8765/api/zones => [200] OK\n"
+            "5. [PATCH] http://localhost:8765/api/zones/9 => [FAILED] net::ERR_FAILED\n"
         )
-        probe = {"method": "POST", "url": "http://localhost:8765/api/zones", "status": "201"}
-        (d / ".data/probes-form.jsonl").write_text(json.dumps(probe) + "\n")
         t = signals.triage_signals(d, "form", RUN1)
         self.assertEqual(
             t["writes"],
@@ -792,48 +787,11 @@ class Signals(Rendering):
         self.assertEqual(
             t["changing"],
             [
-                ("POST /api/zones (qa-mem api-probe)", 1),
                 ("DELETE /api/zones/:id", 1),
                 ("POST /api/zones", 1),
                 ("PATCH /api/zones/:id", 1),
             ],
         )
-
-    def test_a_probe_write_the_saved_log_does_not_list_is_still_a_change(self):
-        """The browser's request list drops the oldest requests of a long run (found live: a log that began in the
-        middle of its run); `probes-<slug>.jsonl` is the explorer's own record of what `qa-mem api-probe` sent."""
-        d = self.triage_dir("1. [GET] http://localhost:8765/api/zones => [200] OK\n")
-        rows = [
-            {"method": "DELETE", "url": "http://localhost:8765/api/zones/9", "status": 204},
-            {"method": "POST", "url": "http://localhost:8765/api/zones", "status": 400},  # refused: changed nothing
-            {"method": "GET", "url": "http://localhost:8765/api/zones", "status": 200},
-        ]
-        (d / ".data/probes-form.jsonl").write_text("".join(json.dumps(x) + "\n" for x in rows))
-        t = signals.triage_signals(d, "form", RUN1)
-        self.assertEqual(t["changing"], [("DELETE /api/zones/:id (qa-mem api-probe)", 1)])
-        self.assertIn("- DELETE /api/zones/:id (qa-mem api-probe)", signals.writes_lines(t, d, "form")[0])
-
-    def test_writes_sent_lists_every_call_the_stop_check_counts(self):
-        """Found by audit: the stop check sends an explorer to `signals-triage --writes` for the calls it counts, and a
-        record made and deleted with `qa-mem api-probe` showed there as WRITES SENT: none."""
-        from qa_sdet import audit
-
-        d = self.triage_dir(
-            "1. [POST] http://localhost:8765/api/zones => [201] Created\n"
-            "2. [DELETE] http://localhost:8765/api/zones/9 => [204] No Content\n"
-        )
-        probes = [("POST", "/api/zones", "201"), ("DELETE", "/api/zones/9", "204")]
-        (d / ".data/probes-form.jsonl").write_text(
-            "".join(
-                json.dumps({"method": m, "url": f"http://localhost:8765{u}", "status": s}) + "\n" for m, u, s in probes
-            )
-        )
-        (d / ".data/console-form.log").write_text("")
-        (d / ".data/brief-form.md").write_text("mode: ticket\n\nMAY CHANGE (approved):\n- create zones\n\n## Card\n")
-        os.utime(d / ".data/brief-form.md", (0, 0))  # dispatched before the explorer wrote its files
-        self.assertIn("2 kind(s) of call", audit.verify_run(d, "form")[0])
-        out = cli("signals-triage", str(d), "--slug", "form", "--writes")[1]
-        self.assertIn("\n- POST /api/zones (qa-mem api-probe)\n- DELETE /api/zones/:id (qa-mem api-probe)\n", out)
 
     def test_a_binary_body_playwright_saved_to_a_file_is_removed_not_read(self):
         dump = self.proj / ".playwright-cli" / "response-2026-11-25T10-00-00-000Z.png"

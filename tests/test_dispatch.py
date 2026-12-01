@@ -238,16 +238,17 @@ class Dispatch(Base):
         self.assertEqual(json.loads((self.home / ".active").read_text())["run_dir"], str(run))
         self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), [self.run_dir.name, "PROJ-1"])
 
-    def test_api_writes_goes_to_the_marker_and_the_brief(self):
+    def test_faults_goes_to_the_marker_and_the_brief(self):
         marker = lambda: json.loads((self.home / ".active").read_text())
         out = self.dispatch("/list?a=1")[1]
-        self.assertIs(marker()["api_writes"], False)
-        self.assertIn("faults: no\napi_writes: no", Path(out["brief"]).read_text())
-        plan = self.run_dir / ".data/plan.json"  # a write through the API is a change the user approved
-        plan.write_text(json.dumps({**json.loads(plan.read_text()), "may_change": ["create zones named qa-sdet-…"]}))
-        out = self.dispatch("/list?a=1", "--faults", "--api-writes")[1]
-        self.assertIs(marker()["api_writes"], True)
-        self.assertIn("faults: yes\napi_writes: yes", Path(out["brief"]).read_text())
+        self.assertIs(marker()["faults"], False)
+        self.assertIn("faults: no\n", Path(out["brief"]).read_text())
+        out = self.dispatch("/list?a=1", "--faults")[1]
+        self.assertIs(marker()["faults"], True)
+        self.assertIn("faults: yes\n", Path(out["brief"]).read_text())
+        for said in (marker(), Path(out["brief"]).read_text()):
+            self.assertNotIn("api_writes", said)  # api-probe sends reads only
+        self.assertEqual(self.dispatch("/list?a=1", "--api-writes")[0], 2)  # an option an older version had
 
     def test_the_brief_says_what_the_run_may_change(self):
         """Found live: an explorer whose case lacked its precondition created a shared record nobody had approved. A run
@@ -264,13 +265,10 @@ class Dispatch(Base):
         for odd in ([], "", None, {"a": 1}, [None, " ", {}, [], 7], ["none"], ["Nothing."], "n/a"):  # names no change
             plan.write_text(json.dumps({**data, "may_change": odd}))
             self.assertIn(nothing, brief(), odd)
-            code, _, err = self.dispatch("/list?a=1", "--api-writes")  # a write through the API is a change too
-            self.assertEqual(code, 2, odd)
-            self.assertIn("--api-writes needs a `may_change` line in plan.json", err)
         approved = "\nMAY CHANGE (the user approved exactly these; any other change to the app's data is not yours):\n"
         lines = ["create zones named qa-sdet-…", " group North:\nswitch Mixed on, then off ", 7, "none"]
         plan.write_text(json.dumps({**data, "may_change": lines}))
-        said = brief("--api-writes")
+        said = brief()
         self.assertIn(approved + "- create zones named qa-sdet-…\n- group North: switch Mixed on, then off\n\n", said)
         self.assertNotIn("MAY CHANGE: nothing", said)
         self.assertLess(said.index("MAY CHANGE"), said.index("RULES:"))

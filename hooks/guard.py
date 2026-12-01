@@ -135,7 +135,7 @@ def check_eval(js, hosts):
     if WRITE_JS.search(js) or (re.search(r"\bfetch\b", js) and METHOD_JS.search(js)):
         return (
             "playwright-cli eval sending a write (fetch with POST/PUT/PATCH/DELETE, XMLHttpRequest, sendBeacon) is "
-            "blocked: qa-mem api-probe sends one; GET fetches and UI form submits are fine"
+            "blocked: make the change through the app's UI; GET fetches and UI form submits are fine"
         )
     named = ["http://" + h + p for h, p in SCHEMELESS_JS.findall(js) if "." in h or h == "localhost" or p]
     bad = next((u for u in URL_JS.findall(js) + named if not gp.host_ok(u, hosts)), None)

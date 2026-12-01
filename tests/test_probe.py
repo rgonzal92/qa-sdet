@@ -107,12 +107,10 @@ class ApiProbe(Base):
     def test_every_value_reaches_the_page_as_a_json_string(self):
         evil = "\");alert(1);//\u2028'`${x}"
         url = "https://qa.example.com/api/zones?q=%22);alert(1);//"
-        body = '{"name":"qa-sdet-' + evil + '"}'
-        self.marker(api_writes=True)
-        code, _, _, mrun = self.probe("POST", url, "--json", body, "--header", "X-Note: " + evil, seq=[self.page()])
+        code, _, _, mrun = self.probe("GET", url, "--header", "X-Note: " + evil, seq=[self.page()])
         js = mrun.call_args[0][0][4]
         self.assertEqual(code, 0)
-        for v in (url, body, evil, "X-Note"):
+        for v in (url, evil, "X-Note"):
             self.assertIn(json.dumps(v)[1:-1], js)  # as the JSON-escaped text of a string literal
         self.assertNotIn(evil, js)  # never as raw text
 
@@ -144,8 +142,10 @@ class ApiProbe(Base):
             ("not http(s)", ("GET", "file:///etc/passwd")),
             ("a relative url", ("GET", "/api/zones")),
             ("a method it doesn't send", ("TRACE", self.URL)),
-            ("a body on a GET", ("GET", self.URL, "--json", "{}")),
+            ("a body (an option it no longer takes)", ("GET", self.URL, "--json", "{}")),
         ]
+        for method in probe.API_WRITES:  # reads only: a change goes through the app's UI
+            cases.append((f"the write method {method}", (method, self.URL + "/9")))
         for path in (
             "login",
             "logout",
@@ -175,20 +175,12 @@ class ApiProbe(Base):
             cases.append((f"the profile path {path}", ("GET", f"https://qa.example.com/{path}")))
         for name in ("Authorization", "cookie", "PROXY-AUTHORIZATION"):
             cases.append((f"a {name} header", ("GET", self.URL, "--header", f"{name}: x")))
-        for name in ("X-HTTP-Method-Override", "x-method-override", "X-HTTP-Method"):  # a POST that runs as a DELETE
-            cases.append(
-                (f"a {name} header", ("POST", self.URL + "/9", "--json", "qa-sdet-", "--header", f"{name}: DELETE"))
-            )
-        cases.append(("a _method parameter", ("POST", self.URL + "/9?_method=DELETE", "--json", "qa-sdet-")))
+        for name in ("X-HTTP-Method-Override", "x-method-override", "X-HTTP-Method"):  # a GET that runs as a DELETE
+            cases.append((f"a {name} header", ("GET", self.URL + "/9", "--header", f"{name}: DELETE")))
+        cases.append(("a _method parameter", ("GET", self.URL + "/9?_method=DELETE")))
         cases.append(("a header without a name", ("GET", self.URL, "--header", "no colon")))
         cases.append(("a header with a line break", ("GET", self.URL, "--header", "X-A: b\nC: d")))
-        cases.append(
-            (
-                "two content types",
-                ("POST", self.URL, "--json", "qa-sdet-", "--content-type", "text/plain", "--header", "content-type: x"),
-            )
-        )
-        self.marker(api_writes=True)
+        self.marker(api_writes=True)  # an older version's marker that allowed writes: none is sent either
         for why, args in cases:
             code, _, err, mrun = self.probe(*args)
             self.assertEqual(code, 2, why)
@@ -201,131 +193,6 @@ class ApiProbe(Base):
             "https://qa.example.com/api/profiles",
         ):
             self.assertEqual(self.probe("GET", ok, seq=[self.page()])[0], 0, ok)
-
-    def test_writes_need_the_run_flag_in_a_live_marker(self):
-        body = '{"name":"qa-sdet-zone-1"}'
-        for why, setup in (
-            ("no marker", None),
-            ("flag off", dict(api_writes=False)),
-            ("flag absent", {}),
-            ("expired", dict(api_writes=True, expires=int(time.time()) - 5)),
-            ("a string", dict(api_writes="yes")),
-        ):
-            (self.home / ".active").unlink(missing_ok=True)
-            if setup is not None:
-                self.marker(**setup)
-            for m in ("POST", "PUT", "PATCH", "DELETE"):
-                code, _, err, mrun = self.probe(m, self.URL + "/1", "--json", body)
-                self.assertEqual(code, 2, (why, m))
-                self.assertIn("--api-writes", err)
-                mrun.assert_not_called()
-        for m in ("GET", "HEAD", "OPTIONS"):  # reads never need it
-            self.assertEqual(self.probe(m, self.URL, seq=[self.page()])[0], 0)
-
-    def test_a_post_body_must_hold_a_qa_sdet_value(self):
-        self.marker(api_writes=True)
-        code, _, err, mrun = self.probe("POST", self.URL, "--json", '{"name":"Main street"}')
-        self.assertEqual(code, 2)
-        self.assertIn("qa-sdet-", err)
-        self.assertEqual(self.probe("POST", self.URL)[0], 2)  # no body at all
-        mrun.assert_not_called()
-        code, out, _, mrun = self.probe(
-            "POST", self.URL, "--json", '{"name":"qa-sdet-zone-1","approved":true}', seq=[self.page(201)]
-        )
-        self.assertEqual((code, out["status"]), (0, 201))
-        self.assertEqual(mrun.call_count, 1)
-        self.assertIn('"Content-Type": "application/json"', mrun.call_args[0][0][4])  # the default for a body
-        code, _, _, mrun = self.probe(
-            "POST", self.URL, "--json", "qa-sdet-{broken", "--content-type", "text/plain", seq=[self.page(415)]
-        )
-        self.assertEqual(code, 0)  # a malformed body is a probe, not a refusal
-        self.assertIn('"Content-Type": "text/plain"', mrun.call_args[0][0][4])
-
-    def test_a_post_names_a_collection_not_one_record_or_an_action_on_it(self):
-        """Found in audit: a qa-sdet- value in the body let `POST /api/zones/42/archive` act on a real record."""
-        self.marker(api_writes=True)
-        body = '{"note":"qa-sdet-x"}'
-        for path in (
-            "api/zones/42",
-            "api/zones/42/",  # a trailing slash
-            "api/zones/42?draft=1",  # the query is no segment
-            "api/zones/42.json",
-            "api/zones/42/archive",
-            "api/zones/42/Archive/",
-            "api/zones/42/process",  # ends in s, but no plural
-            "api/zones/3f2b8c1e-9d4a-4b7e-a1c2-5e6f7a8b9c0d",
-            "api/zones/3F2B8C1E-9D4A-4B7E-A1C2-5E6F7A8B9C0D/approve",
-            "api/zones/a1b2c3d4",  # an alphanumeric id with a digit
-            "api/zones/507f1f77bcf86cd799439011/clone",  # a 24-hex id
-            "api/zones/42/notes/7",
-        ):
-            code, _, err, mrun = self.probe("POST", f"https://qa.example.com/{path}", "--json", body)
-            self.assertEqual(code, 2, path)
-            self.assertIn("POST refused", err)
-            self.assertIn("one record", err)
-            mrun.assert_not_called()
-        for path in ("api/zones", "api/zones/", "api/projects/7/zones", "api/v2/zones", "graphql", "api/zones?x=42"):
-            code, _, _, mrun = self.probe(
-                "POST", f"https://qa.example.com/{path}", "--json", body, seq=[self.page(201)]
-            )
-            self.assertEqual(code, 0, path)
-            self.assertEqual(mrun.call_count, 1, path)
-
-    def test_put_patch_delete_first_read_the_record_and_need_qa_sdet_in_it(self):
-        self.marker(api_writes=True)
-        url = self.URL + "/7"
-        for m in ("PUT", "PATCH", "DELETE"):
-            args = (m, url) + (("--json", '{"speed": 5}') if m != "DELETE" else ())
-            code, out, _, mrun = self.probe(
-                *args, seq=[self.page(200, '{"name":"qa-sdet-zone-1"}', contains=True), self.page(204)]
-            )
-            self.assertEqual((code, out["status"]), (0, 204), m)
-            first, second = (c[0][0][4] for c in mrun.call_args_list)
-            self.assertIn('"method": "GET"', first)
-            self.assertIn('"qa-sdet-"', first)  # the page does the search over the whole text
-            self.assertIn(f'"method": "{m}"', second)
-            for why, pre in (
-                ("someone else's record", self.page(200, '{"name":"Main street"}', contains=False)),
-                ("no such record", self.page(404, "qa-sdet- not found", contains=True)),
-                ("a collection", self.page(200, '[{"name":"qa-sdet-a"},{"name":"B"}]', contains=True)),
-                (  # found in audit: most APIs wrap a list in an object
-                    "an enveloped list",
-                    self.page(200, '{"items": [{"name": "qa-sdet-a"}, {"name": "Main"}], "total": 2}', contains=True),
-                ),
-                (  # a real record holding a qa-sdet- child
-                    "a parent record",
-                    self.page(200, '{"id": 17, "name": "Main St", "segments": [{"name": "qa-sdet-s"}]}', contains=True),
-                ),
-                (  # found in audit: a record of its own with a `data` member (an event, a notification) is no envelope
-                    "a parent record with a data child",
-                    self.page(200, '{"id": 55, "event": "zone.created", "data": {"name": "qa-sdet-z"}}', contains=True),
-                ),
-                ("not JSON", self.page(200, "<p>qa-sdet-a</p>", contains=True)),
-            ):
-                code, _, err, mrun = self.probe(*args, seq=[pre])
-                self.assertEqual(code, 2, (m, why))
-                self.assertIn("qa-sdet-", err)
-                self.assertEqual(mrun.call_count, 1, "the write itself never ran")
-
-    def test_a_record_inside_a_data_envelope_is_still_one_record(self):  # {"data": {...}}, JSON:API attributes
-        self.marker(api_writes=True)
-        for body in (
-            '{"data": {"id": 7, "name": "qa-sdet-zone-1"}}',
-            '{"data": {"id": "7", "type": "zones", "attributes": {"name": "qa-sdet-zone-1"}}}',
-        ):
-            code, out, _, _ = self.probe(
-                "DELETE", self.URL + "/7", seq=[self.page(200, body, contains=True), self.page(204)]
-            )
-            self.assertEqual((code, out["status"]), (0, 204), body)
-
-    def test_a_write_whose_record_check_fails_is_never_sent(self):  # no proof the record is the run's: no write
-        self.marker(api_writes=True)
-        for m in ("PUT", "PATCH", "DELETE"):
-            args = (m, self.URL + "/7") + (("--json", '{"speed": 5}') if m != "DELETE" else ())
-            code, out, err, mrun = self.probe(*args, seq=[done(1, err="Error: the browser 'qa' is not open")])
-            self.assertEqual((code, out), (1, None), m)
-            self.assertIn("api-probe", err)
-            self.assertEqual(mrun.call_count, 1, "only the record check ran")
 
     def raw(self, **fields):
         return done(0, out=json.dumps(json.dumps(fields)) + "\n")

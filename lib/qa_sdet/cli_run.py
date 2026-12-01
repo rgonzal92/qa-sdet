@@ -43,13 +43,11 @@ def cmd_rundir(args: list[str]) -> int | None:
 def cmd_marker(args: list[str]) -> int | None:
     from . import ops
 
-    o = usage.opts(args[1:], flags=("--faults", "--api-writes"))
+    o = usage.opts(args[1:], flags=("--faults",))
     if not args or args[0] not in ("start", "stop") or len(o["_"]) != 1:
-        raise core.BadInput("usage: qa-mem marker start <project> [--faults] [--api-writes] | marker stop <project>")
+        raise core.BadInput("usage: qa-mem marker start <project> [--faults] | marker stop <project>")
     if args[0] == "start":
-        print(
-            json.dumps(ops.marker_start(o["_"][0], o.get("--faults", False), api_writes=o.get("--api-writes", False)))
-        )
+        print(json.dumps(ops.marker_start(o["_"][0], o.get("--faults", False))))
     else:
         if len(o) > 1:
             raise core.BadOption("marker stop takes no options")
@@ -86,12 +84,10 @@ def cmd_page_start(args: list[str]) -> int | None:
 def cmd_api_probe(args: list[str]) -> int | None:
     from . import probe
 
-    o = usage.opts(args, valued=("--json", "--content-type"), multi=("--header",))
+    o = usage.opts(args, multi=("--header",))
     if len(o["_"]) != 2:
-        raise core.BadInput(
-            "usage: qa-mem api-probe <METHOD> <url> [--json '<body>'] [--content-type <type>] [--header 'Name: value' ...]"
-        )
-    return probe.api_probe(o["_"][0], o["_"][1], o.get("--json"), o.get("--content-type"), o.get("--header", []))
+        raise core.BadInput(f"usage: qa-mem api-probe {usage.COMMANDS['api-probe']}")
+    return probe.api_probe(o["_"][0], o["_"][1], o.get("--header", []))
 
 
 def cmd_probe(args: list[str]) -> int | None:
