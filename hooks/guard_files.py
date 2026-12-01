@@ -600,13 +600,23 @@ def git_removes(rest):
     return None
 
 
+# curl 8.3+: -w '%output{file}…' writes the rest to file, '%output{>>file}' appends (a quoted `>` reads as QUOTED_GT)
+CURL_OUTPUT_RE = re.compile(rf"%output\{{[>{guard_shell.QUOTED_GT}]{{0,2}}([^}}]*)\}}")
+
+
 def http_writes(rest, cwds):
     """Paths an HTTP client may write: any argument (also after `=`, or glued to a short option: -o<file>, -so <file>),
-    and each URL's file name in the cwd or a folder argument (curl -O, wget, aria2c save under the remote name)."""
+    the file of a curl -w `%output{file}`, and each URL's file name in the cwd or a folder argument (curl -O, wget,
+    aria2c save under the remote name)."""
     words = [
         w
         for a in rest
-        for w in {a, a.split("=", 1)[-1], *(a[k:] for k in range(2, len(a)) if re.match(r"-[^-]", a))}
+        for w in {
+            a,
+            a.split("=", 1)[-1],
+            *(a[k:] for k in range(2, len(a)) if re.match(r"-[^-]", a)),
+            *CURL_OUTPUT_RE.findall(a),
+        }
         if w
     ]
     names = {os.path.basename(re.split(r"[?#]", w)[0]) for w in words} - {""}  # every name: -o x under --output-dir

@@ -34,8 +34,9 @@ TEXT_TOOLS = set(
 NET_CLIS = set(
     "curl wget http https xh httpie nc ncat netcat telnet socat aria2c ssh scp sftp ftp lynx w3m links elinks".split()
 )
-PW_ENV_RE = re.compile(
-    r"(PLAYWRIGHT_MCP_|PWTEST_)\w*=|\b(export|declare|typeset|readonly|local)\b[^;&|\n]*?\b(PLAYWRIGHT_MCP_|PWTEST_)"
+SOCKET_REASON = (
+    "a /dev/tcp or /dev/udp redirection reaches other machines outside the browser; the explorer fetches only from "
+    "the QA app (the browser, or curl/wget to an allowed host)"
 )
 PW_ENV_RE = re.compile(r"(?<![\w$])(?:PLAYWRIGHT_MCP_|PWTEST_)")  # any name of theirs, however it is set: NAME=,
 # NAME+=, env, export or declare, read or printf -v under `set -a`, ${NAME:=…} (found in an audit: all but `=` passed)
@@ -1118,6 +1119,11 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
             else None
         )
         or (guard_tools.explorer_net(name, rest, ctx.raw) if ctx.explorer and name in NET_CLIS else None)
+        or (
+            SOCKET_REASON  # found in audit: bash opens a connection for `< /dev/tcp/<host>/<port>`, any program reads it
+            if ctx.explorer and any(guard_shell.unmark(p).startswith(("/dev/tcp/", "/dev/udp/")) for p in outs + ins)
+            else None
+        )
     )
     if not r and q is not None and q[:1] == ["run-cases"]:
         r = run_case_steps(q, ctx, local, start)

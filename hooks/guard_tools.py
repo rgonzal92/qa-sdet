@@ -206,7 +206,16 @@ HTTP_REROUTE_OPTS = set(
     "--resolve --connect-to --doh-url --alt-svc -K --config --unix-socket "  # elsewhere,
     "--abstract-unix-socket --variable".split()
 )  # or URLs / options from a file or variable the guard doesn't see
-WGET_FILE_OPTS = {"-i", "--input-file", "-e", "--execute"}  # wget only (curl -i/-e: headers, referer)
+_URL_FILE_OPTS = {"-i", "--input-file", "-e", "--execute"}  # wget and aria2c only (curl -i/-e: headers, referer)
+CLIENT_OPTS = {  # per client, besides HTTP_REROUTE_OPTS: URL or option files, proxies, and a program it runs
+    "wget": _URL_FILE_OPTS | {"--use-askpass"},
+    "aria2c": _URL_FILE_OPTS
+    | set(
+        "--all-proxy --http-proxy --https-proxy --ftp-proxy --conf-path --async-dns-server --on-download-start "
+        "--on-download-pause --on-download-stop --on-download-complete --on-download-error "
+        "--on-bt-download-complete".split()
+    ),
+}
 HTTP_VALUE_OPTS = set(
     "-o -O -d -H -X -u -A -e -b -c -F -T -w -m -r -C -D -E -P -U -t -a --output --data --data-raw "
     "--data-binary --data-urlencode --header --request --user --user-agent --referer --cookie --cookie-jar "
@@ -222,10 +231,10 @@ SCHEMELESS_URL_RE = re.compile(r"[\"'`(]\s*//([a-z0-9][a-z0-9.-]*)(:\d+)?", re.I
 JS_ESCAPE_RE = re.compile(r"\\([^'\"`])", re.S)
 BARE_SCHEME_RE = re.compile(r"(['\"`]\s*)(https?|wss?):/?(?=[^\s'\"`)/])", re.I)
 PROXY_ENV_RE = re.compile(
-    r"(?i)\b((https?|all|ftp)_proxy|CURL_HOME|(SYSTEM_)?WGETRC|XDG_CONFIG_HOME)\s*="
-)  # or an rc file
+    r"(?<![\w$/.=?&-])(?<!\$\{)((?i:(https?|all|ftp)_proxy)|CURL_HOME|(SYSTEM_)?WGETRC|XDG_CONFIG_HOME|HOME)(?![\w-])"
+)  # or an rc file ($HOME/.curlrc, .wgetrc), named as the shell sets it: `X=`, `export X`, `read X`, `for X in`
 HOSTISH_RE = re.compile(
-    r"(?i)(localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\]|[\w-]+(\.[\w-]+)*\.[a-z]{2,})(:\d+)?(/\S*)?"
+    r"(?i)(localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\]|[\w-]+(\.[\w-]+)*\.[a-z]{2,})(:\d+)?([/?#]\S*)?"
 )
 MARKER_REASON = (
     "the run marker (<home>/.active) is the coordinator's: it sets fault injection and API writes; "
@@ -731,6 +740,20 @@ def _valued(a, short_val):
     return next((k for k, c in enumerate(a[1:], 1) if c in short_val), None) == len(a) - 1
 
 
+def _option_values(rest, letter, long, short_val):
+    """The values an option gets, written long (`--write-out v`, `--write-out=v`) or short (`-w v`, `-wv`, `-sw v`)."""
+    out, words = [], list(takewhile(lambda x: x != "--", rest))
+    for k, a in enumerate(words):
+        nxt = words[k + 1] if k + 1 < len(words) else ""
+        if a == long or a.startswith(long + "="):
+            out.append(a.split("=", 1)[1] if "=" in a else nxt)
+        elif re.match(r"-[^-]", a):
+            j = next((j for j, c in enumerate(a[1:], 1) if c in short_val), None)
+            if j is not None and a[j] == letter:
+                out.append(a[j + 1 :] or nxt)
+    return out
+
+
 def explorer_net(name, rest, raw):
     """Deny reason for a network tool the explorer runs, or None: an HTTP client may fetch from the allowed hosts
     (an API check), nothing else reaches out. shortcut: a proxy set in ~/.curlrc or ~/.wgetrc by an earlier command
@@ -740,7 +763,7 @@ def explorer_net(name, rest, raw):
             f"{name} reaches other machines outside the browser; the explorer fetches only from the QA app "
             "(the browser, or curl/wget to an allowed host)"
         )
-    opts = HTTP_REROUTE_OPTS | (WGET_FILE_OPTS if name in ("wget", "aria2c") else set())
+    opts = HTTP_REROUTE_OPTS | CLIENT_OPTS.get(name, set())
     bad_short = {o[1] for o in opts if len(o) == 2 and o[0] == "-"}  # glued/bundled short flags: -x, -sx, -sK, -qi
     short_val = HTTP_SHORT_VALUES.get(name, _HTTP_SHORT_VAL)
     reroute = PROXY_ENV_RE.search(raw) is not None
@@ -757,7 +780,14 @@ def explorer_net(name, rest, raw):
                 if c in short_val:
                     break  # rest of cluster is a value (e.g. -dx is --data x, not -x proxy)
     if reroute:
-        return f"{name} with a proxy, a resolve override or an option file can send the request elsewhere; call the URL directly"
+        return (
+            f"{name} with a proxy, a resolve override, an option file or a program it runs can send the request "
+            "elsewhere; call the URL directly"
+        )
+    if name == "curl" and any(v.startswith("@") for v in _option_values(rest, "w", "--write-out", short_val)):
+        return (  # found in audit: a %output{<file>} in it writes that file (the marker), unseen
+            "curl -w @file takes its format from a file the guard doesn't read; write the format out"
+        )
     hosts, urls, end = guard_paths.allowed_hosts(), URL_RE.findall(" ".join(rest)), False
     for k, a in enumerate(
         rest
@@ -765,18 +795,57 @@ def explorer_net(name, rest, raw):
         if not end and a == "--":
             end = True
             continue
-        if not end and a.startswith("--url=") and not URL_RE.search(a):
+        # a word is a URL from its start: `evil.example?r=https://<allowed host>/` goes to evil.example
+        if not end and a.startswith("--url=") and not URL_RE.match(a, 6):
             urls.append(a.split("=", 1)[1])
         elif (
             (end or not a.startswith("-"))
             and not (not end and k and _valued(rest[k - 1], short_val))
-            and not URL_RE.search(a)
+            and not URL_RE.match(a)
             and (name in ALL_URLS or HOSTISH_RE.fullmatch(a))  # curl reads `intranet`, `0xa9fea9fe` as hosts
         ):
             urls.append(a)
     if not urls:
         return f"{name} without a URL the guard can check; pass the full URL (https://<allowed host>/…)"
     for u in urls:
-        if not guard_paths.host_ok(u, hosts):
+        full = u if URL_RE.match(u) else "http://" + u  # a bare host: its query may hold a `://` of its own
+        if any(c in re.split(r"[/?#]", full.split("://", 1)[-1])[0] for c in ("$", "`", guard_shell.SUBST)):
+            # found in audit: `H=evil.example/; curl "https://$H.<allowed host>/"` reads as a subdomain of it
+            return f"{name} to a host the shell fills in ($VAR, $(...)): {u}; write the allowed host out"
+        if not guard_paths.host_ok(full, hosts):
             return f"{name} to non-allowlisted host: {u} (allowed: {sorted(hosts)}); the explorer fetches only from the QA app"
+    if name == "curl" and _names_from_glob(rest, urls):
+        return (  # found in audit: -O --output-dir <config folder> 'https://<host>/{config.json,x}' wrote the config
+            "curl names the files of a URL glob ({a,b}, [1-3]) after the glob (-O, -o '#1'): the guard can't read "
+            "those names; fetch one URL into one named file, or turn globbing off (-g)"
+        )
     return None
+
+
+CURL_IPV6_RE = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?\[[\w:.%-]*\]", re.I)  # an IPv6 host, which curl doesn't glob
+
+
+def _names_from_glob(rest, urls):
+    """Does curl write a file it names after a URL glob: -O, --remote-name(-all), or an -o/--output template (`#1`),
+    for a URL with {a,b} or [1-3] in it, globbing on (no -g)? The guard expands none of those names."""
+    shorts, longs, skip = set(), set(), False
+    for a in takewhile(lambda x: x != "--", rest):
+        if skip:  # the value of the option before it (`-H -g` sends a header)
+            skip = False
+        elif a.startswith("--"):
+            longs.add(a.split("=", 1)[0])
+            skip = "=" not in a and _valued(a, HTTP_SHORT_VALUES["curl"])
+        elif re.match(r"-[^-]", a):
+            for k, c in enumerate(a[1:], 1):
+                shorts.add(c)
+                if c in HTTP_SHORT_VALUES["curl"]:
+                    skip = k == len(a) - 1
+                    break
+    if ("g" in shorts or "--globoff" in longs) and "--no-globoff" not in longs:
+        return False
+    named = (
+        "O" in shorts
+        or {"--remote-name", "--remote-name-all"} & longs
+        or any("#" in v for v in _option_values(rest, "o", "--output", HTTP_SHORT_VALUES["curl"]))
+    )
+    return bool(named) and any(re.search(r"[{\[]", CURL_IPV6_RE.sub("", u)) for u in urls)
