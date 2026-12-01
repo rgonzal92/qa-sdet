@@ -91,6 +91,14 @@ class CardText(unittest.TestCase):
         self.assertNotIn(SECRET, json.dumps(lines))
         self.assertIn(("src", "source: https://api.qa.example/x?token=[REDACTED]"), lines)
 
+    def test_a_secret_in_a_json_body_the_message_logs_is_redacted_as_the_saved_console_log_redacts_it(self):
+        # the card is an image: nothing scrubs it afterwards (scrub_tree reads text), so it needs the same redaction
+        # the console log and the draft get (scrub.redact_json_text on top of scrub.redact)
+        body = json.dumps({"email": "a@b.example", "password": SECRET})
+        lines = evidence.console_card_lines(f"[ERROR] Login failed {body} @ http://localhost:8765/src/login.js:9\n")
+        self.assertNotIn(SECRET, json.dumps(lines))
+        self.assertIn("a@b.example", json.dumps(lines))  # only the secret-named key's value goes
+
     def test_a_message_is_cut_only_past_the_cap_and_messages_past_the_shown_ones_are_counted(self):
         cap = evidence.CONSOLE_CHARS
         whole = "x" * cap

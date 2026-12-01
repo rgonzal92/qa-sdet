@@ -316,7 +316,8 @@ def console_card_lines(text, match=""):
     with where it came from, and a "more" counting the messages left out. [] when no error holds `match`."""
     from . import signals
 
-    groups = console_groups(signals.console_errors(scrub.redact(text)), match)
+    # as scrub_file redacts the saved console log: an image is never scrubbed afterwards
+    groups = console_groups(signals.console_errors(scrub.redact_json_text(scrub.redact(text))), match)
     if not groups:
         return []
     total = sum(n for _, _, n in groups)
