@@ -220,6 +220,20 @@ class OddForms(Case):
         # qa-sdet` run from ~/.local/share, and reading a 100 KB call ran past the hook's time)
         self.table(['echo "$(a "$(b "$(c "$(d "$(e)")")")")"', "echo '" + "a" * 100_001 + "'"], True, ROOT)
 
+    def test_the_text_a_shell_reads_is_checked_as_a_command(self):  # found in audit: `qa-s''det` named nothing guarded
+        """`bash <<EOF` and `echo … | bash` run their text. A call that named the data folder was denied for it; one that
+        wrote the name as the shell reads it (`qa-s''det`) was never read, and `rm -rf` ran on it."""
+        rm = "rm -rf ~/.local/share/qa-s''det"
+        self.table(
+            [f"bash <<EOF\n{rm}\nEOF", f"sh <<'E'\n{rm}\nE", f'bash <<< "{rm}"', f'echo "{rm}" | bash'],
+            True,
+            ROOT,
+            agents=(False,),
+        )
+        self.table(
+            ["bash <<EOF\nls -la\nEOF", "echo ls | bash", "cat <<EOF | sh\ndate\nEOF"], False, ROOT, agents=(False,)
+        )
+
     def test_deep_nesting(self):  # 5 nested `bash -c`: checked down to 4, deeper is denied
         def nest(c):
             for _ in range(5):

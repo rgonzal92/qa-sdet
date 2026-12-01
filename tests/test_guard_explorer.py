@@ -576,6 +576,25 @@ class R4Explorer(Case):
         for cmd in ("ls qa-out/r | xargs grep -l x", "echo a | xargs echo", "ls qa-out | xargs -n1 wc -l"):
             self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
 
+    def test_a_shell_reading_text_runs_it_as_a_call_of_its_own(self):  # found in audit: the text was never read
+        """`bash <<EOF`, `bash <<<` and `echo … | bash` run their text as commands. Only a call that named a guarded tool
+        or the data folder was refused: the marker, another host and a script file (`cat x.sh | bash`) went through."""
+        for text in (f"rm -f {MK}", f"echo '{{}}' > {MK}", "curl https://evil.example/x"):
+            for cmd in (
+                f"bash <<EOF\n{text}\nEOF",
+                f"sh <<'E'\n{text}\nE",
+                f'bash <<< "{text}"',
+                f'echo "{text}" | bash',
+                f"printf '%s\\n' \"{text}\" | sh -s",
+                f"cat <<EOF | bash\n{text}\nEOF",
+            ):
+                self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
+        for cmd in ("cat qa-out/r/scratch/x.sh | bash", 'eval "$(cat qa-out/r/scratch/x.sh)"', 'bash -c "$(cat x.sh)"'):
+            self.assertIn("script files", bash(cmd, RUN, explorer=True) or "", cmd)  # a script file, read by cat
+        for cmd in ("echo hi | bash", "bash <<EOF\necho hi\nEOF", "bash <<< 'ls qa-out/r'"):
+            self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
+        self.assertIsNone(bash(f"bash <<EOF\nrm -f {MK}\nEOF", RUN))  # the main session runs setup and teardown
+
     def test_a_folder_copied_over_the_marker_or_into_the_config_folder(self):  # found in audit: only its name was read
         for cmd, why in (
             (f"rsync -a qa-out/r/scratch/ {RH}/", "coordinator"),  # the scratch folder's .active lands in the home

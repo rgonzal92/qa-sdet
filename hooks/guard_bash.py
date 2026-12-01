@@ -35,6 +35,10 @@ MSG_OPT_RE = re.compile(r"(-m|--message|--body|--title)(=|$)")  # its value is t
 POS_PARAM_RE = re.compile(r"^\$(\{?[@*]\}?|\{?[1-9]\}?)$")  # "$@", $1: a function passing its arguments through
 ONLY_VARS_RE = re.compile(r"(?:\s*(?:\$\{?\w+\}?|\x04))+\s*")  # wholly $VAR / $(...); one way to split spaces: linear
 ODD = "{} can't be checked; run the guarded command directly (spell out program, verb and paths)"
+SCRIPT_PIPE_REASON = (
+    "the explorer runs no script files (a page it read could have steered it to write one): a shell or eval that runs "
+    'what another command prints (`cat x.sh | bash`, `eval "$(cat x.sh)"`) runs one; run the commands directly'
+)
 CONFIG_REASON = (
     "the qa-sdet config holds allowedHosts (cli.config.json picks the browser): read them, but leave them unchanged"
 )
@@ -96,6 +100,14 @@ def explorer_runs_code(cmd: Command, ctx):
         return "the explorer runs no script files (a page it read could have steered it to write one); run the commands directly"
     if ctx.explorer and inline_code(cmd.name, cmd.rest, kind):
         return INLINE_REASON
+    if (
+        ctx.explorer
+        and (  # `eval "$(cat x.sh)"`, `bash -c "$(cat x.sh)"`: the text is a script file's, the guard reads none
+            (cmd.name == "eval" and any(map(guard_shell.dynamic, cmd.rest)))
+            or (kind == "c" and guard_shell.dynamic(cmd.run[1] or ""))
+        )
+    ):
+        return SCRIPT_PIPE_REASON
     if ctx.explorer and (
         PKG_RE.fullmatch(cmd.name)
         or "npx" in cmd.wrappers
@@ -235,6 +247,7 @@ class Ctx:
         # a word may brace-expand; one of its words or the folders it runs in hold the call for the user (the budget,
         # a glob, `..`, `$`, `~`, a leading list: braces(); near_guarded); whether it names a guarded area (brace_named)
         self.braces, self.brace_hit, self.named = False, False, None
+        self.piped: list[str] | None = None  # the words of the command whose output the segment being read takes in
 
     def block(self, what):
         """No approval for this call. `what` (a program, or a shape) is kept from the first time only: it is what
@@ -405,7 +418,7 @@ def _check(cmd, cwd, ctx, depth, carried=(), dirs=None):
     except ValueError:
         ctx.block("an unclosed quote")
         return ODD.format("text the shell can't parse (an unclosed quote)") if ctx.guarded else None
-    cwds, stack, seg, after = dirs if dirs is not None else Dirs({cwd}), [], [], ";"
+    cwds, stack, seg, after, prev = dirs if dirs is not None else Dirs({cwd}), [], [], ";", []
     for tok in toks + [";"]:  # sentinel flushes the last segment
         if not tok or not set(tok) <= set(guard_shell.PUNCT):
             seg.append(tok)
@@ -415,9 +428,10 @@ def _check(cmd, cwd, ctx, depth, carried=(), dirs=None):
         if seg:
             ctx.segments += 1
             piped = any("|" in t and t != "||" for t in (after, tok))  # a stage of a pipeline runs in a subshell
+            ctx.piped = prev if after == "|" else None
             if r := check_segment(seg, cwds, cwd, ctx, depth, (docs, after == "||", piped)):
                 return r
-            seg = []
+            seg, prev = [], seg
         after = tok
         for ch in tok:  # subshells: a cd inside ( ) doesn't leak out
             if ch == "(":
@@ -905,6 +919,8 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
             if name == "eval"  # it runs in this shell: its cd moves the call (found in review: `eval cd share`)
             else _check(guard_shell.unmark(rest[0]), here_cwd, ctx, depth + 1, docs, cwds.snapshot())
             if name == "trap" and rest and rest[0][:1] != "-" and isinstance(cwds, Dirs)  # its text runs at the signal
+            else shell_text(cmd, ctx, here_cwd, depth, docs)
+            if name in guard_shell.SHELLS and run[0] == "stdin"
             else guard_tools.check_pw(rest, ctx, local, outs)
             if name == "playwright-cli"
             else guard_tools.check_acli(rest)
@@ -966,6 +982,28 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
         )
         or (explorer_link(cmd) if ctx.explorer else None)
     )
+
+
+def shell_text(cmd: Command, ctx, cwd, depth, docs):
+    """A shell that reads its commands on stdin (`bash <<EOF`, `bash <<< '…'`, `echo '…' | bash`) runs text no segment
+    of the call spells as a command: each text it reads is checked as one (a `bash -c` string's way). What the guard
+    can't read, a file piped in (`cat x.sh | bash`), is a script file to the explorer."""
+    texts, src = list(cmd.feeds), ctx.piped
+    if src is not None:
+        words, _, _, _, _ = guard_shell.split_redirects(src)
+        k, _, _, _ = guard_shell.command_word(words)
+        prog, args = (guard_shell.prog_name(words[k]), words[k + 1 :]) if k is not None else ("", [])
+        if prog in ("echo", "printf"):
+            fmt = prog == "printf" and "%" in "".join(args[:1])  # printf '%s\n' 'cmd': the format is no command
+            texts.append(" ".join(args[fmt:]))
+        elif prog == "cat" and not [a for a in args if not a.startswith("-")]:
+            texts += list(docs)  # `cat <<EOF | bash`
+        elif ctx.explorer:
+            return SCRIPT_PIPE_REASON
+    for text in texts:
+        if r := _check(guard_shell.unmark(text), cwd, ctx, depth + 1, docs):
+            return r
+    return None
 
 
 LINK_REASON = (
