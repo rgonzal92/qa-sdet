@@ -797,14 +797,34 @@ def run_changes(run_dir, name, run, hosts=None):
     }
 
 
+def _ignored(key, page, baseline):
+    """Whether the user ignored app signal `key` on `page` (`qa-mem signal-ignore`): the baseline's status."""
+    from . import memory
+
+    return (baseline or {}).get((page, *(memory.signal_key(key) or ("", ""))), (None,))[0] == "IGNORED"
+
+
+def _page_of(run):
+    target = str(run.get("target") or "")
+    return core.norm_route(target) if target.startswith(("/", "http", "#")) else "*"
+
+
+def drop_ignored(t, run, baseline=None):
+    """triage_signals' result `t` without the app signals the user ignored on the run's page, as run_signals and the
+    report leave them out: `finish` and `signals-triage` ask for no judgement on them (found by the perf review: each
+    such signal bounced `finish` once more). baseline: signal_baseline() (None: read it)."""
+    baseline = signal_baseline() if baseline is None else baseline
+    page = _page_of(run)
+    return {**t, "app": [x for x in t["app"] if not _ignored(x[0], page, baseline)]}
+
+
 def run_signals(run_dir, name, run, hosts=None, baseline=None):
     """([(signal, count)], third-party count) of run file `name` (triage_signals). With the memory's baseline: a signal
     the user ignored is left out, one first seen in this run is marked [NEW], one seen before says in how many runs."""
     from . import memory
 
     t = triage_signals(run_dir, name[len("run-") : -len(".json")], run, hosts)
-    target = str(run.get("target") or "")
-    page = core.norm_route(target) if target.startswith(("/", "http", "#")) else "*"
+    page = _page_of(run)
     out = []
     for key, n, _ in t["app"]:
         status, runs, first = (baseline or {}).get((page, *(memory.signal_key(key) or ("", ""))), (None, 0, None))

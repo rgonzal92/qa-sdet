@@ -386,11 +386,12 @@ def _blocked_close(run: Path, slug: str, doc: JsonObj) -> None:
     doc["stop_reason"] = doc.get("stop_reason") or "blocked"
 
 
-def _to_judge(run: Path, slug: str, doc: JsonObj) -> tuple[list[str], int]:
-    """(the lines that need the explorer's judgement before the run closes, the app signals no bug or note explains)."""
+def _to_judge(run: Path, slug: str, doc: JsonObj) -> tuple[list[str], int, JsonObj]:
+    """(the lines that need the explorer's judgement before the run closes, the app signals no bug or note explains,
+    the triage), the signals the user ignored left out."""
     from . import signals
 
-    t = signals.triage_signals(run, slug, doc)
+    t = signals.drop_ignored(signals.triage_signals(run, slug, doc), doc)
     lines = signals.triage_lines(t, run, slug, quiet=True)
     if not doc.get("stop_reason"):
         lines.append(
@@ -398,7 +399,16 @@ def _to_judge(run: Path, slug: str, doc: JsonObj) -> tuple[list[str], int]:
         )
     if not str(doc.get("summary") or "").strip():
         lines.append("- no `summary` yet: record one line on what this run found")
-    return lines, len(t["app"])
+    return lines, len(t["app"]), t
+
+
+def _writes(run: Path, slug: str, doc: JsonObj, t: JsonObj) -> list[str]:
+    """The calls the stop check asks the run to account for (audit._unlisted_changes), as `signals-triage --writes`
+    prints them, when it asks: found by the perf review, the explorer spent a turn at its largest context running
+    that command. Printed by finish only: the stop hook's copy in the plugin log names no call."""
+    from . import signals
+
+    return signals.writes_lines(t, run, slug) if audit._unlisted_changes(run, slug, doc) else []
 
 
 def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
@@ -417,15 +427,16 @@ def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
         if blocked:
             _blocked_close(run, slug, doc)
         _save(run, slug, doc)
-    judge, unexplained = _to_judge(run, slug, doc)
+    judge, unexplained, t = _to_judge(run, slug, doc)
     # the run as it would be closed: a check of a completed run fires here, not in the stop hook after (found in review)
     left = audit.verify_run(run, slug, results.mtime(run / ".data" / f"brief-{slug}.md"), closing=True)
+    writes = _writes(run, slug, doc, t) if left else []
     if not close and (judge or said or left):
         print(
             "\n".join(
                 ["FINISH: judge each below (a bug gets a draft, a known or harmless one a `notes` line, by method and "
                  "path), record it with `qa-mem record`, undo your changes, then run `qa-mem finish "
-                 f"'{run}' --slug {slug} --close`:", *judge, *said, *(f"- {x}" for x in left)]
+                 f"'{run}' --slug {slug} --close`:", *judge, *said, *(f"- {x}" for x in left), *writes]
             )
         )  # fmt: skip
         return 0
@@ -441,5 +452,5 @@ def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
         print(f"{unexplained} app signal(s) no bug or note explains: the report lists them")
     if left:
         print("The stop check still lists (record each, then `qa-mem finish … --close` again):")
-        print("\n".join(f"- {x}" for x in left))
+        print("\n".join([*(f"- {x}" for x in left), *writes]))
     return 0

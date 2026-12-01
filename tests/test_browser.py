@@ -165,6 +165,15 @@ class PlaywrightCli(BrowserBase):
         self.assertNotIn("WARN-x", logs)
         self.assertIn("ERR-x", self.pw("console", "error", "--all"))
 
+    def test_a_page_start_replaces_a_browser_an_explorer_left_open(self):
+        """The coordinator closes no browser after an explorer (references/run-setup.md, Teardown): one that ended
+        without `finish --close` leaves the `qa` session open, and the next page-start's open stops it first."""
+        self.open("/index.html")
+        self.assertEqual(self.open("/spa.html#/list")["status"], "ok")
+        self.assertEqual(self.js("document.title"), "Devices")
+        listed = self.pw("list")
+        self.assertEqual(len(re.findall(r"^- qa:", listed, re.M)), 1, listed)  # one `qa` session, the new one
+
     def test_role_locators_match_as_the_crawl_assumes(self):
         self.open("/spa.html")
         tag = "el => el.tagName"

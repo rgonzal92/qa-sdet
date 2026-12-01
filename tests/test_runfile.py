@@ -459,6 +459,40 @@ class Finish(RunFileBase):
         code, out = self.qa("finish", browser=b)
         self.assertEqual((self.doc()["status"], b.closed()), ("COMPLETED", True), out)
 
+    def test_a_signal_the_user_ignored_needs_no_judgement(self):
+        """Found by the perf review: finish and signals-triage asked the explorer to judge a signal the user had ignored
+        (`qa-mem signal-ignore`), which the report leaves out: a bounce of finish over nothing."""
+        from qa_sdet import signals
+
+        self.ready()
+        ignored = {("/form", "request", "GET /api/zones 500"): ("IGNORED", 3, "r0")}
+        with mock.patch.object(signals, "signal_baseline", return_value=ignored):
+            b = Browser(requests=self.FAILED)
+            code, out = self.qa("finish", browser=b)
+            self.assertEqual((self.doc()["status"], b.closed()), ("COMPLETED", True), out)
+            self.assertNotIn("app signal", out)
+            code, out, _ = cli("signals-triage", str(self.d), "--slug", "form")
+        self.assertNotIn("/api/zones", out)
+        code, out, _ = cli("signals-triage", str(self.d), "--slug", "form")  # not ignored: it is named
+        self.assertIn("GET /api/zones → 500", out)
+
+    def test_writes_the_stop_check_asks_about_are_printed_with_it(self):
+        """Found by the perf review: finish said `signals-triage --writes` lists the calls a run sent that can change
+        data, and the explorer spent a turn running it, at its largest context. finish prints them."""
+        brief(self.d, extra="\nMAY CHANGE: nothing (the user approved no change to the app's data)\n")
+        self.ready()
+        wrote = "1. [POST] https://qa.example.com/api/zones => [201] Created\n"
+        code, out = self.qa("finish", browser=Browser(requests=wrote))
+        self.assertIn("kind(s) of call that can change the app's data", out)
+        self.assertIn("WRITES SENT (the fetch and XHR calls of this run that change data):\n- POST /api/zones", out)
+        self.assertEqual(self.doc()["status"], "INCOMPLETE")
+        code, out = self.qa("finish", "--close", browser=Browser(requests=wrote))
+        self.assertIn("- POST /api/zones", out)  # still owed after --close: said again, with the calls
+        self.qa("record", json.dumps({"changes": ["created zone qa-sdet-1, deleted it again"]}))
+        code, out = self.qa("finish", browser=Browser(requests=wrote))
+        self.assertNotIn("WRITES SENT", out)
+        self.assertEqual(self.doc()["status"], "COMPLETED", out)
+
     def test_missing_stop_reason_and_summary_need_judgement(self):
         for n, said in ((1, "Saved"), (2, "Error shown")):
             self.qa("case", f"TC-{n}", "PASS", "--note", said)

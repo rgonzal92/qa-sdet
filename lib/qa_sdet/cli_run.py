@@ -174,7 +174,8 @@ def cmd_signals_triage(args: list[str]) -> int | None:
         run = json.loads((data / f"run-{o['--slug']}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         run = {}  # no run file yet: nothing named
-    t = signals.triage_signals(o["_"][0], o["--slug"], run if isinstance(run, dict) else {})
+    run = run if isinstance(run, dict) else {}
+    t = signals.drop_ignored(signals.triage_signals(o["_"][0], o["--slug"], run), run)
     print("\n".join(signals.triage_lines(t, o["_"][0], o["--slug"])))
     if o.get("--writes"):  # what a run told to save nothing shows for it
         print("\n".join(signals.writes_lines(t, o["_"][0], o["--slug"])))

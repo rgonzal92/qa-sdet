@@ -285,8 +285,12 @@ class Docs(unittest.TestCase):
         for gone in ("console error --all >", "requests --all >", "playwright-cli -s=qa close", "run JSON"):
             self.assertNotIn(gone, explorer)
         calls = re.findall(r"`(qa-mem (?:case|record|finish) '<out>'[^`]*)`", explorer)
-        self.assertIn("qa-mem finish '<out>' --slug <slug>", calls)
-        self.assertIn("qa-mem finish '<out>' --slug <slug> --close", calls)
+        # each finish chained onto the record before it: one call, approved at once as a whole (the loop below)
+        self.assertIn("qa-mem record '<out>' --slug <slug> '<fragment>' && qa-mem finish '<out>' --slug <slug>", calls)
+        chained_close = (
+            "qa-mem record '<out>' --slug <slug> '<fragment>' && qa-mem finish '<out>' --slug <slug> --close"
+        )
+        self.assertIn(chained_close, calls)
         self.assertTrue(any(c.startswith("qa-mem case ") for c in calls), calls)
         self.assertTrue(any(c.startswith("qa-mem record ") for c in calls), calls)
         step9 = re.search(r"^9\. \*\*Finish.*", explorer, re.M).group(0)

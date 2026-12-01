@@ -34,9 +34,9 @@ One explorer at a time (they share the `qa` browser session). No summary back: t
 
 ## Teardown: one Bash call after each explorer, errors too
 ```
-playwright-cli -s=qa close; qa-mem marker stop '<project>'; qa-mem report '<run>'; qa-mem prune '<project>' '<run>'
+qa-mem marker stop '<project>'; qa-mem report '<run>'; qa-mem prune '<project>' '<run>'
 ```
-If `close` hangs, run `playwright-cli kill-all` (it ends only Playwright's browsers), then the rest. `report` renders `<run>/REPORT.md` (keep it as written) and, for a ticket's or a plan's folder, `<project>/qa-out/README.md`; `prune` drops this run's page snapshots, map screenshots, `scratch/` and `.playwright-cli/` folders (and `qa-out/.playwright-cli/`), its `bugs/`, `evidence/` and `repro/` when empty, and snapshots older than 7 days.
+No browser close: the explorer's `qa-mem finish --close` closed it, and one an explorer left open (it ended without finish) is stopped by the next `page-start`, `crawl` or `session-check`. `report` renders `<run>/REPORT.md` (keep it as written) and, for a ticket's or a plan's folder, `<project>/qa-out/README.md`; `prune` drops this run's page snapshots, map screenshots, `scratch/` and `.playwright-cli/` folders (and `qa-out/.playwright-cli/`), its `bugs/`, `evidence/` and `repro/` when empty, and snapshots older than 7 days.
 
 ## Second opinion (`--verify`, after the last teardown)
 Run `qa-mem audit-bugs '<run>'`. When the run has a CONFIRMED CRITICAL or HIGH draft, a SUSPECTED one, or audit-bugs lists a problem: delegate to the Agent tool, subagent type `qa-sdet:qa-reviewer` (or `qa-reviewer`), with, as literal text: `refs=<plugin>/references`, the `<run>/.data/plan.json` path, the audit-bugs output, and those bugs, each with its `<run>/bugs/BUG-<n>.md` and `<run>/repro/BUG-<n>.spec.ts` path. Write its JSON reply as is to `<run>/.data/review.json`, then `qa-mem report '<run>'` again: REPORT.md shows `reviewed ✓` or `⚠ check before filing: …` in each bug's entry under Bugs, and What to do says `Check before filing` for a draft the reviewer or the audit doubts. The review never changes a verdict; nothing to review: skip it and say so.
