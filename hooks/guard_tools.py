@@ -262,8 +262,9 @@ _JS_CONTROLS = {"t": "\t", "n": "\n", "r": "\r", "b": "\b", "f": "\f", "v": "\v"
 _URL_DROPPED_RE = re.compile(r"[\t\n\r]")
 BARE_SCHEME_RE = re.compile(r"(['\"`]\s*)(https?|wss?):/?(?=[^\s'\"`)/])", re.I)
 PROXY_ENV_RE = re.compile(
-    r"(?<![\w$/.=?&-])(?<!\$\{)((?i:(https?|all|ftp)_proxy)|CURL_HOME|(SYSTEM_)?WGETRC|XDG_CONFIG_HOME|HOME)(?![\w-])"
-)  # or an rc file ($HOME/.curlrc, .wgetrc), named as the shell sets it: `X=`, `export X`, `read X`, `for X in`
+    r"(?:^|(?<=[\s;&|(`]))['\"\\]*((?i:(https?|all|ftp)_proxy)|CURL_HOME|(SYSTEM_)?WGETRC|XDG_CONFIG_HOME|HOME)(?![\w-])"
+)  # or an rc file ($HOME/.curlrc, .wgetrc), named as the shell sets it: `X=`, `export X`, `read X`, `for X in`; at a
+# word's start, behind its quotes (`export 'HOME=…'`), never inside one (`-d '{"tab":"HOME"}'`, `?tab=HOME`)
 HOSTISH_RE = re.compile(
     r"(?i)(localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-f:.]+\]|[\w-]+(\.[\w-]+)*\.[a-z]{2,})(:\d+)?([/?#]\S*)?"
 )

