@@ -1096,6 +1096,82 @@ class R4Explorer(Case):
         ):
             self.assertIsNone(bash(cmd, cwd, explorer=True), cmd)
 
+    def test_python_zipfile_and_tarfile_write_what_they_unpack_and_pack(self):  # found in audit
+        """`python3 -m <module>` stays open to the explorer, and `-m zipfile -e` / `-m tarfile -e` unpack an archive into
+        the folder they are given, as `unzip -d` and `tar x -C` do: one the explorer packed in its scratch folder with a
+        `.active` in it rewrote the run marker (faults, API writes). `-c` writes the archive it names, as `tar c` does."""
+        from guard_support import marker
+
+        cwd = project()
+        out = cwd / "qa-out/r"
+        (out / ".data").mkdir(parents=True)
+        (out / "scratch").mkdir()
+        marker(cwd, run_dir=str(out), slug="form")
+        sc, hm = f"{out}/scratch", home(cwd)
+        for cmd, said in (
+            (f"python3 -m zipfile -e {sc}/a.zip {hm}", "run marker"),
+            (f"python3 -m zipfile --extract {sc}/a.zip {hm}/", "run marker"),
+            (f"python3 -I -m zipfile -e {sc}/a.zip {hm}", "run marker"),
+            (f"python3 -mzipfile -e {sc}/a.zip {hm}", "run marker"),
+            (f"python3 -m tarfile -e {sc}/a.tar {hm}", "run marker"),
+            (f"cd {hm} && python3 -m tarfile -e {sc}/a.tar", "run marker"),  # tarfile unpacks into . by default
+            (f"python3 -m zipfile -e {sc}/a.zip {out}/.data", "qa-mem case, record and finish"),
+            (f"python3 -m zipfile -e {sc}/a.zip {CFG.parent}", ""),  # a python call naming the config: refused anyway
+            (f"python3 -m zipfile -c {hm}/.active {sc}/x", "run marker"),
+            (f"python3 -m tarfile -c {out}/.data/run-form.json {sc}/x", "qa-mem case, record and finish"),
+        ):
+            self.assertIn(said, bash(cmd, cwd, explorer=True) or "\0", cmd)
+        for cmd in (  # its own folders, and reads
+            f"python3 -m zipfile -e {sc}/a.zip {sc}/a",
+            f"python3 -m tarfile -e {sc}/a.tar {sc}/t",
+            f"python3 -m zipfile -c {sc}/a.zip {out}/evidence",
+            f"python3 -m zipfile -l {sc}/a.zip",
+            f"python3 -m tarfile -l {sc}/a.tar",
+        ):
+            self.assertIsNone(bash(cmd, cwd, explorer=True), cmd)
+
+    def test_compressors_and_gpg_write_the_file_they_are_given(self):  # found in audit
+        """`zstd -d x.zst -o F`, `lz4 -d x.lz4 F`, `brotli -d x.br -o F` and `gpg -o F --dearmor x` write F, as `xxd -r x F`
+        does: with x packed in its scratch folder, the explorer rewrote the run marker (faults, API writes) or its run
+        file, and any session the memory DB."""
+        from guard_support import marker
+
+        cwd = project()
+        out = cwd / "qa-out/r"
+        (out / ".data").mkdir(parents=True)
+        (out / "scratch").mkdir()
+        marker(cwd, run_dir=str(out), slug="form")
+        sc = f"{out}/scratch"
+        forms = (
+            "zstd -d {sc}/m.zst -o {t}",
+            "zstd -df {sc}/m.zst -o{t}",
+            "unzstd -q {sc}/m.zst -o {t}",
+            "zstd -d {sc}/{n}.zst --output-dir-flat {d}",
+            "zstd -d --output-dir-mirror={d} {sc}/{n}.zst",
+            "lz4 -d {sc}/m.lz4 {t}",
+            "lz4 -df {sc}/m.lz4 {t}",
+            "brotli -d {sc}/m.br -o {t}",
+            "brotli -d {sc}/m.br --output={t}",
+            "gpg -o {t} --dearmor {sc}/m.asc",
+            "gpg --batch --output {t} -d {sc}/m.gpg",
+            "gpg --output={t} -d {sc}/m.gpg",
+        )
+        for t, said in ((home(cwd) / ".active", "run marker"), (out / ".data/run-form.json", "qa-mem case, record")):
+            for f in forms:
+                cmd = f.format(sc=sc, t=t, d=t.parent, n=t.name)
+                self.assertIn(said, bash(cmd, cwd, explorer=True) or "", cmd)
+        for f in forms:
+            cmd = f.format(sc="/tmp/x", t=DB, d=DB.parent, n=DB.name)
+            self.assertIn("memory DB", bash(cmd, cwd) or "", cmd)  # the user's own session too
+        for cmd in (  # files of its own, and stdout
+            f"zstd -d {sc}/m.zst -o {sc}/m",
+            f"zstd -dc {sc}/m.zst",
+            f"lz4 -d {sc}/m.lz4 {sc}/m",
+            f"brotli -d {sc}/m.br -o {sc}/m",
+            f"gpg -o {sc}/m --dearmor {sc}/m.asc",
+        ):
+            self.assertIsNone(bash(cmd, cwd, explorer=True), cmd)
+
     def test_the_run_file_is_the_tools_to_write(self):  # qa-mem case, record and finish write it
         """Found live: the hand-written run JSON was about half of an explorer's finish window. The tool writes it now,
         so a Write or a redirect of the explorer's into it is denied, as into any file not its own."""
@@ -1198,6 +1274,34 @@ class R4Explorer(Case):
             f"touch {out}/scratch/plan.json",
             f"cat {out}/.data/plan.json",
         ):
+            self.assertIsNone(bash(cmd, cwd, explorer=True), cmd)
+
+    def test_no_command_of_the_explorers_makes_or_changes_the_prior_copy(self):  # found in audit
+        """dispatch keeps the earlier run file as .data/prior-<slug>.json and the stop hook (or qa-mem report) merges
+        it back: a case it lists and the new attempt was not given keeps its result. So a prior copy the explorer
+        writes is a run file it wrote: `cp scratch/p.json .data/prior-form.json` gave a case it never ran a PASS."""
+        from guard_support import marker
+
+        cwd = project()
+        out = cwd / "qa-out/r"
+        (out / ".data").mkdir(parents=True)
+        (out / "scratch").mkdir()
+        (out / ".data/prior-zones.json").write_text("{}")
+        marker(cwd, run_dir=str(out), slug="form")
+        for name in ("prior-form.json", "prior-zones.json", "prior-other.json"):  # the marker's, an existing one, new
+            t = f"{out}/.data/{name}"
+            for cmd in (
+                f"cp {out}/scratch/p.json {t}",
+                f"cp {out}/scratch/{name} {out}/.data/",
+                f"mv {out}/scratch/p.json {t}",
+                f"echo '{{}}' | tee {t}",
+                f"sed -i s/FAIL/PASS/ {t}",
+                f"rm {t}",
+                f"touch {t}",
+            ):
+                self.assertIn("qa-mem case, record and finish", bash(cmd, cwd, explorer=True) or "", cmd)
+                self.assertIsNone(bash(cmd, cwd), cmd)  # the main session: the user's own commands
+        for cmd in (f"cat {out}/.data/prior-zones.json", f"cp {out}/.data/prior-zones.json {out}/scratch/p.json"):
             self.assertIsNone(bash(cmd, cwd, explorer=True), cmd)
 
     def test_case_record_and_finish_write_only_the_markers_run_and_slug(self):
@@ -1343,6 +1447,37 @@ class R4Explorer(Case):
         self.assertIsNone(bash("ln -s ~/.bashrc /tmp/b", RUN))  # the main session's own
         self.assertIsNone(bash("ln -s /tmp/a /tmp/b", RUN, True))  # nowhere near a run folder
         self.assertIsNone(bash("cp -r qa-out/r/evidence qa-out/r/scratch/e", RUN, True))
+
+    def test_a_relative_link_target_is_read_from_the_links_folder(self):  # found in audit
+        """A symbolic link's relative target is resolved from the folder the link is in, not from the one the call runs
+        in: `ln -s ../../<home>/.active /x/l` points at the marker though the same words read from the call's folder
+        name nothing guarded, and a `cp` through the link in the same call rewrites the marker."""
+        ld = TMP / "elsewhere/sub"  # the link's folder: nowhere guarded
+        for target in (MK, RH, CFG):
+            rel = os.path.relpath(target, ld)
+            self.assertFalse(os.path.realpath(RUN / rel).startswith(str(target)), rel)  # from RUN: somewhere else
+            for cmd in (
+                f"ln -s {rel} {ld}/l",
+                f"ln -sf {rel} {ld}/l && cp qa-out/r/scratch/m {ld}/l",
+                f"ln -s -t {ld} {rel}",
+                f"cd {ld} && ln -s {rel} l",
+                f"cd {ld} && ln -s {target} l",  # the home of the folder the call started in, after a cd
+            ):
+                self.assertIn("link", bash(cmd, RUN, True) or "", cmd)
+        self.assertIsNone(bash(f"ln -s ../x {ld}/l", RUN, True))  # a relative target that stays nowhere guarded
+
+    def test_rsync_link_dest_makes_links_as_cp_al_does(self):  # found in audit
+        """`rsync -a --link-dest=<home> src/ qa-out/r/scratch/` hard-links each file of src that matches the home's
+        (a `cp -p` of the marker into src does) instead of copying it: scratch/.active is then the marker, and a write
+        to it in the same call rewrites the marker, as through a `cp -al` copy."""
+        sc = "qa-out/r/scratch"
+        for cmd in (
+            f"cp -p {MK} {sc}/src/.active && rsync -a --link-dest={RH} {sc}/src/ {sc}/ && echo x > {sc}/.active",
+            f"rsync -a --link-dest {RH} {sc}/src/ {sc}/",
+            f"rsync -a --link-dest={RH} /tmp/src/ /tmp/dst/",  # the target in the home
+        ):
+            self.assertIn("link", bash(cmd, RUN, True) or "", cmd)
+        self.assertIsNone(bash(f"rsync -a {sc}/src/ {sc}/dst/", RUN, True))  # a plain copy of its own
 
 
 class R7Mapper(Case):

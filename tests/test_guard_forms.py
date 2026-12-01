@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 from guard_support import (
     ACLI_W,
@@ -14,6 +15,7 @@ from guard_support import (
     CK,
     DB,
     EVIL,
+    EX,
     GUARD,
     MAIN,
     MK,
@@ -25,6 +27,9 @@ from guard_support import (
     Case,
     D,
     bash,
+    decision,
+    marker,
+    project,
     restore_env,
     use_env,
 )
@@ -221,6 +226,61 @@ class OddForms(Case):
         # qa-sdet` run from ~/.local/share, and reading a 100 KB call ran past the hook's time)
         self.table(['echo "$(a "$(b "$(c "$(d "$(e)")")")")"', "echo '" + "a" * 100_001 + "'"], True, ROOT)
 
+    def test_an_expansion_before_the_playwright_cli_verb_is_denied(self):  # was a Known guard limit; found in audit
+        """The shell rebuilds a word before the verb: `--session$x qa cookie-list` runs `--session qa cookie-list` (x
+        empty), the guard read the verb `qa` and approved a cookie read. A value moves it too: `-s "$S" qa cookie-list`
+        with S=--session (playwright-cli gives -s no value that starts with `--`), or unquoted S='qa localstorage-get'."""
+        cmds = [
+            "playwright-cli --session$x qa cookie-list",
+            "playwright-cli -s$x qa cookie-list",
+            "playwright-cli --$x qa cookie-list",
+            "playwright-cli --${x} qa cookie-list",
+            'playwright-cli "--session$x" qa cookie-list',
+            "playwright-cli --$(echo session) qa cookie-list",
+            "USER=session; playwright-cli --$USER qa cookie-list",  # a variable the hook's own environment has
+            'playwright-cli -s "$S" qa cookie-list',
+            "playwright-cli -s $S token",
+            "playwright-cli -s=qa$x token",
+            "playwright-cli -s $S",  # no verb the guard sees: S='qa cookie-list' makes one
+            "playwright-cli --session$x qa goto https://evil.com",
+        ]
+        for cmd in cmds:
+            for agent in ("", EX):
+                with self.subTest(cmd=cmd, agent=agent):
+                    self.assertEqual(decision(cmd, agent_type=agent), "deny")
+        for cmd in (  # the forms the skills print, and a `$` the shell leaves as text after the verb, stay approved
+            "playwright-cli -s=qa --raw eval \"innerWidth + ' ' + innerHeight\"",
+            "playwright-cli -s=qa-login close",
+            "playwright-cli -s=qa click 'e$i'",
+            "playwright-cli --version",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd, agent_type=EX), "allow")
+
+    def test_a_glob_in_or_before_the_playwright_cli_verb_is_denied(self):  # found in audit
+        """The shell turns a glob into the names of files where the call runs. The explorer saves a file named
+        cookie-list in its run folder (`screenshot --filename=cookie-list`, approved); then `cookie-lis?` there ran
+        cookie-list, approved, as the guard read the verb `cookie-lis?`. A file named --session moves the verb too."""
+        cwd = project()
+        ev = cwd / "qa-out/T-1/evidence"
+        ev.mkdir(parents=True)
+        marker(cwd, run_dir=str(ev.parent), slug="home")
+        save = f"cd {ev} && playwright-cli -s=qa screenshot --filename=cookie-list"
+        self.assertEqual(decision(save, cwd=cwd, agent_type=EX), "allow")  # a run file: stays approved
+        for words in (
+            "-s=qa cookie-lis?",
+            "-s=qa [c]ookie-list",
+            "-s=qa cookie-*",
+            "-s=qa *",
+            "-s=qa -- cookie-lis?",
+            "--sessio? qa cookie-list",
+            "-s * token",
+        ):
+            for agent in ("", EX):
+                with self.subTest(words=words, agent=agent):
+                    self.assertEqual(decision(f"cd {ev} && playwright-cli {words}", cwd=cwd, agent_type=agent), "deny")
+        self.assertEqual(decision(f"cd {ev} && playwright-cli -s=qa snapshot", cwd=cwd, agent_type=EX), "allow")
+
     def test_the_text_a_shell_reads_is_checked_as_a_command(self):  # found in audit: `qa-s''det` named nothing guarded
         """`bash <<EOF` and `echo … | bash` run their text. A call that named the data folder was denied for it; one that
         wrote the name as the shell reads it (`qa-s''det`) was never read, and `rm -rf` ran on it."""
@@ -234,6 +294,42 @@ class OddForms(Case):
         self.table(
             ["bash <<EOF\nls -la\nEOF", "echo ls | bash", "cat <<EOF | sh\ndate\nEOF"], False, ROOT, agents=(False,)
         )
+
+    def test_a_tool_named_through_quotes_is_guarded(self):  # found in audit: `pla''ywright-cli -s=qa ${X:-…}` approved
+        """bash reads `pla''ywright-cli`, `playwright-cl\\i` and `play\\<newline>wright-cli` as playwright-cli, and
+        `~/.loc''al/share/qa-sdet` as the data folder. The guard looked for them in the text as written, so it never
+        looked for the odd forms: `pla''ywright-cli -s=qa ${X:-cookie-list}` was approved (bash runs cookie-list)."""
+        for cmd in (
+            "pla''ywright-cli -s=qa ${X:-cookie-list}",
+            "playwright-cl\\i -s=qa ${X:-cookie-list}",
+            "play\\\nwright-cli -s=qa ${X:-state-save}",
+            'pla""ywright-cli -s=qa eval "$JS"',
+            "qa-m''em ${S:-marker} stop .",
+            "printf 'cookie-list\\n' | xargs pla''ywright-cli -s=qa",
+        ):
+            for agent in ("", EX):
+                with self.subTest(cmd=cmd, agent=agent):
+                    self.assertEqual(decision(cmd, ROOT, agent_type=agent), "deny")
+        self.assertIsNotNone(bash("D=~/.loc''al/share/qa-sdet; rm -rf $D", ROOT))
+        self.assertEqual(decision("pla''ywright-cli -s=qa snapshot", ROOT), "allow")  # what it runs is read
+
+    def test_a_verb_from_a_variable_the_hook_has_too_is_denied(self):  # found in audit: `… $_` was approved
+        """A variable the hook's own environment sets ($_, $HOME) is still the call's to set: bash's `$_` is the last
+        word of the command before. Read as written text, `playwright-cli -s=qa fill e1 cookie-list; playwright-cli
+        -s=qa $_` was approved, and bash runs cookie-list."""
+        with mock.patch.dict(os.environ, {"_": "/usr/bin/python3"}):
+            for cmd in (
+                "playwright-cli -s=qa fill e1 cookie-list; playwright-cli -s=qa $_",
+                'playwright-cli -s=qa fill e1 cookie-list && playwright-cli -s=qa "${_}"',
+                "echo cookie-list && playwright-cli -s=qa $_",
+                "qa-mem search marker; qa-mem $_ stop .",
+                "true playwright-cli; $_ -s=qa cookie-list",
+                "read HOME <<< cookie-list; playwright-cli -s=qa $HOME",
+            ):
+                for agent in ("", EX):
+                    with self.subTest(cmd=cmd, agent=agent):
+                        self.assertEqual(decision(cmd, ROOT, agent_type=agent), "deny")
+            self.assertIsNone(bash('"$HOME/bin/qa-mem" search x', ROOT))  # its name is written: qa-mem
 
     def test_deep_nesting(self):  # 5 nested `bash -c`: checked down to 4, deeper is denied
         def nest(c):
@@ -317,7 +413,27 @@ class Matrix(Case):
 
     def test_launchers_that_run_their_arguments_as_a_command(self):  # found in audit: setsid rm -f <db> passed
         launchers = ["setsid ", "setsid -f ", "ionice -c3 ", "ionice -c 3 ", "doas -u root ", "chronic ", "unbuffer "]
+        launchers += [  # found in audit: `flock /tmp/l rm -rf <data>` and the others below passed
+            "flock /tmp/l ",
+            "flock -w 5 -x /tmp/l ",
+            "taskset 1 ",
+            "taskset -c 0 ",
+            "chrt -o 0 ",
+            "chrt -T 5 -d 0 ",
+            "prlimit --nofile=64 ",
+            "prlimit -p 1 ",
+            "unshare -r ",
+            "unshare --map-user 0 ",
+            "setpriv --reuid 1000 ",
+            "strace -f -o /tmp/t ",
+            "busybox ",
+            "toybox ",
+        ]
         self.assertEqual(self.run_matrix(PATH_HARD, ["{}"], launchers), [])
+        moved = [f"unshare -w {D.parent} rm -rf qa-sdet", f"unshare --wd={D.parent} rm -rf qa-sdet"]
+        self.assertEqual([c for c in moved if bash(c, RUN) is None], [])  # its -w folder: where the command runs
+        strings = [f"flock /tmp/l -c 'rm -rf {D}'", f"flock /tmp/l --command 'rm -rf {D}'"]
+        self.assertEqual([c for c in strings if bash(c, RUN) is None], [])  # a command string, as env -S's
         marker_writes = [f"cp /tmp/m.json {MK}", f"cp /tmp/c.json {CFG}"]
         self.assertEqual(self.run_matrix(marker_writes, ["{}"], launchers, explorer=True), [])
         self.assertEqual([c for c in (p + "ls -la" for p in launchers) if bash(c, RUN) is not None], [])

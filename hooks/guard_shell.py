@@ -12,6 +12,17 @@ _PY_SAFE_FLAG_RE = re.compile(r"-[ISsEOuBPqvbdix]+")
 PUNCT, MAX_TEXT = ";&|()\n", 100_000
 QUOTED_GT, QUOTED_LT = "\x01", "\x02"  # quoted '>' / '<' are data, not redirections
 FD_DUP, SUBST = "\x03", "\x04"  # `2>&1` -> `2>` FD_DUP `1`: an fd, never a file; SUBST: a $(...), `...` or <(...)
+# a quoted or escaped `;&|()` or newline is a word's text, not an operator (found in audit: `grep x f ';' qa-mem …` read
+# as two commands was approved): normalize marks it, word() gives it back once tokens() has made the words
+_PUNCT_MARKS = dict(zip(PUNCT, "\x05\x06\x07\x0e\x0f\x10"))
+_PUNCT_BACK = str.maketrans({m: c for c, m in _PUNCT_MARKS.items()})
+
+
+def word(tok):
+    """A token of tokens() as the shell's word: its quoted or escaped operators given back."""
+    return tok.translate(_PUNCT_BACK)
+
+
 WRAPPERS = {
     "sudo": {"-u", "-g", "-h", "-p", "-C", "-U", "-D", "-r", "-t", "-T"},
     "nohup": set(),
@@ -55,6 +66,7 @@ REDIR_OP_RE = re.compile(r"<<<?|<>|>>?|<")  # unquoted redirection operators (qu
 
 # ---------- text pre-processing ----------
 _QUOTED_MARKS = str.maketrans({">": QUOTED_GT, "<": QUOTED_LT})
+_IN_QUOTES = {">": QUOTED_GT, "<": QUOTED_LT, **_PUNCT_MARKS}  # what a quote makes text: redirections and operators
 
 
 def _backtick_end(cmd, k):
@@ -66,14 +78,15 @@ def _backtick_end(cmd, k):
 
 
 def normalize(cmd):
-    """Drop '#' comments, unquoted newline -> ';', mark quoted '<' '>' as data, `2>&1` -> `2>` FD_DUP `1`, `&>f`/`>|f` -> `>f`.
+    """Drop '#' comments, unquoted newline -> ';', mark quoted '<' '>' and quoted or escaped operators (`';'`, `\\;`) as
+    data, `2>&1` -> `2>` FD_DUP `1`, `&>f`/`>|f` -> `>f`.
     A '#' inside backticks or `$((…))` is no comment to the end of the line (bash ends one at the closing backtick and
     reads none in arithmetic): the text after it is left for the guard to read."""
     out, q, i, opened = [], None, 0, []  # opened: the closers of the backtick or `$((` the scan is inside
     while i < len(cmd):
         c, nxt = cmd[i], cmd[i + 1 : i + 2]
         if c == "\\" and nxt and q != "'":
-            c, i = cmd[i : i + 2], i + 1
+            c, i = "\\" + _PUNCT_MARKS[nxt] if q is None and nxt in ";&|()" else cmd[i : i + 2], i + 1
         elif q == '"' and (
             c == "`" or cmd.startswith("$(", i)
         ):  # a substitution in double quotes has quotes of its own
@@ -82,7 +95,7 @@ def normalize(cmd):
             i = j + 1
             continue
         elif q or c in "'\"":
-            c, q = {">": QUOTED_GT, "<": QUOTED_LT}.get(c, c) if q else c, None if c == q else q or c
+            c, q = _IN_QUOTES.get(c, c) if q else c, None if c == q else q or c
         elif c == "`" or (c == "$" and cmd.startswith("$((", i)) or (opened and cmd.startswith(opened[-1], i)):
             if opened and cmd.startswith(opened[-1], i):
                 opened.pop()
@@ -166,6 +179,46 @@ def param_hides(cmd):
         elif c == "$" and cmd[i + 1 : i + 2] == "{":
             end = cmd.find("}", i)
             if end < 0 or re.search(r"""[\s'"`\\;&|()<>]""", cmd[i + 2 : end]):
+                return True
+            i = end
+        elif c in "'\"":
+            q = None if c == q else q or c
+        i += 1
+    return False
+
+
+# a ${…} that reads a variable's value as code: `${!x}` (names a variable by it), `${x@P}` (a prompt; any @ transform),
+# a subscript or an offset naming a variable (`${a[i]}`, `${y:i}`: arithmetic). Not `${x:-a}`, `${a[@]}`, `${x:1:2}`
+_EVAL_PARAM_RE = re.compile(r"^!|@[A-Za-z]$|\[[^]]*[A-Za-z_][^]]*\]|^#?\w+:(?![-=?+])[^}]*[A-Za-z_]")
+
+
+def evaluates(cmd):
+    """Whether an expansion outside single quotes reads a variable's value as code, where bash runs the `$(…)` it holds
+    (`a[$(cmd)]` runs cmd): arithmetic naming a variable (`$((x))`, `$[x]`) or an _EVAL_PARAM_RE `${…}`. Found in audit:
+    `$_` is the last word of the command before, so `playwright-cli -s=qa fill e1 '$(…)'; playwright-cli -s=qa fill e1
+    ${_@P}` ran the command the guard read as quoted text."""
+    q, i, budget = None, 0, 4 * len(cmd)  # the characters the scans for a closing `)` may read: past it, yes
+    while i < len(cmd):
+        c = cmd[i]
+        if c == "\\" and q != "'":
+            i += 2
+            continue
+        if q == "'":
+            q = None if c == "'" else q
+        elif c == "$" and cmd.startswith(("$((", "$["), i):
+            start, end = (i + 2, cmd.find("]", i)) if cmd[i + 1] == "[" else (i + 3, match_paren(cmd, i + 2))
+            budget -= end - i
+            if end < 0 or end >= len(cmd) or budget < 0:  # unclosed, or nested past reading
+                return True
+            if cmd[i + 1] == "(" and cmd[end + 1 : end + 2] != ")":
+                i += 1  # `$((cmd) )`: a command substitution holding a subshell (substitutions() reads it so)
+                continue
+            if re.search(r"[A-Za-z_]", cmd[start:end]):
+                return True
+            i = end  # past it: no letter in it, so no ${…} either (one pass, however deep `$((` nests)
+        elif c == "$" and cmd.startswith("${", i):
+            end = cmd.find("}", i)
+            if end < 0 or _EVAL_PARAM_RE.search(cmd[i + 2 : end]):
                 return True
             i = end
         elif c in "'\"":
@@ -378,6 +431,7 @@ def split_heredocs(cmd):
             continue
         out.append(line)
         i, cont, opened = 0, False, []  # opened: the closers of the `$((`, `$[` and `${` the scan is inside
+        escaped = -1  # the index of the last character a backslash made text
         while i < len(line):
             c = line[i]
             if not q and c == "$" and (m := ARITH_OPEN_RE.match(line, i)):
@@ -396,15 +450,16 @@ def split_heredocs(cmd):
             elif c in "'\"":
                 q = c
             elif c == "\\":
-                i, cont = i + 2, i + 1 == len(line)
+                i, cont, escaped = i + 2, i + 1 == len(line), i + 1
                 continue
-            elif c == "#" and (i == 0 or (line[i - 1] in " \t;&|(" and not (i >= 2 and line[i - 2] == "\\"))):
-                break  # comment to end of line (not after an escaped space: `a\ #b` is one word)
+            elif c == "#" and (i == 0 or (line[i - 1] in " \t;&|(" and escaped != i - 1)):
+                break  # comment to end of line (not after an escaped space: `a\ #b` is one word; `\\ #b` is a comment)
             elif (
                 line.startswith("<<", i) and not opened and (m := HEREDOC_RE.match(line, i))
             ):  # in `$((x<<EOF))` a shift
                 expands = not re.search(r"""['"\\]""", m.group(2))
-                pending.append((m.group(1) == "-", heredoc_end(m.group(2)), [], expands))
+                if line[m.end() :] != "\\":  # `<<E\` and `X` on the next line: bash's delimiter is EX; the guard reads
+                    pending.append((m.group(1) == "-", heredoc_end(m.group(2)), [], expands))  # its lines as commands
                 i = m.end()
                 continue
             i += 1
@@ -450,8 +505,8 @@ def split_redirects(seg):
 
 
 def unmark(text):
-    """A quoted string a shell runs again (bash -c, eval): its '<' '>' are redirections there."""
-    return text.replace(QUOTED_GT, ">").replace(QUOTED_LT, "<")
+    """A quoted string a shell runs again (bash -c, eval): its '<' '>' are redirections there, its `;` operators."""
+    return word(text.replace(QUOTED_GT, ">").replace(QUOTED_LT, "<"))
 
 
 # ---------- programs ----------
@@ -476,7 +531,7 @@ def short_value(tok, letters):
 
 def command_word(words):
     """(index of the real program or None, wrappers seen, lookup only (`command -v`), env -C folder)."""
-    i, wrappers, env_dir, duration, lookup = 0, [], None, False, False
+    i, wrappers, env_dir, duration, lookup, lead = 0, [], None, False, False, False
     while i < len(words):
         tok, w = words[i], wrappers[-1] if wrappers else None
         if re.match(r"[A-Za-z_]\w*\+?=", tok) or (tok in SHELL_KEYWORDS and not w):
@@ -487,14 +542,15 @@ def command_word(words):
             if w == "command" and re.fullmatch(r"-p*[vV]p*", tok):
                 lookup = True
             short = short_value(tok, {o[1] for o in WRAPPERS[w] if len(o) == 2})  # `env -iu X`, `sudo -nu root`
-            if w == "env":
+            if w in DIR_OPTS:
+                letter, long = DIR_OPTS[w]
                 d = (
                     words[i + 1]
-                    if (tok == "--chdir" or short == ("C", "")) and i + 1 < len(words)
+                    if (tok == long or short == (letter, "")) and i + 1 < len(words)
                     else tok.split("=", 1)[1]
-                    if tok.startswith("--chdir=")
+                    if tok.startswith(long + "=")
                     else short[1]
-                    if short and short[0] == "C"
+                    if short and short[0] == letter
                     else None
                 )
                 if d is not None:  # `env -C a env -C b`: the second runs in a/b
@@ -502,9 +558,11 @@ def command_word(words):
             i += 2 if tok in WRAPPERS[w] or (short and not short[1]) else 1
         elif duration and re.fullmatch(r"[\d.]+[smhd]?", tok):
             i, duration = i + 1, False
+        elif lead:
+            i, lead = i + 1, False
         elif prog_name(tok) in WRAPPERS:
             wrappers.append(prog_name(tok))
-            i, duration = i + 1, wrappers[-1] == "timeout"
+            i, duration, lead = i + 1, wrappers[-1] == "timeout", wrappers[-1] in LEADING
         else:
             break
     return (i if i < len(words) else None), wrappers, lookup, env_dir
@@ -539,30 +597,62 @@ def dynamic(w):
     return SUBST in w or "$" in os.path.expandvars(w)
 
 
-_LIVE_PARAM_RE = re.compile(r"\$(?:\{[^}]*\}?|[A-Za-z_]\w*|[@*#?!$0-9-])")
+def computed_word(w):
+    """A program name, verb or subcommand the shell computes: any `$` or substitution in it. Not dynamic(): a variable the
+    hook's own environment sets is the call's to set too (found in audit: bash's `$_` is the last word of the command
+    before, so `playwright-cli -s=qa fill e1 cookie-list; playwright-cli -s=qa $_` ran cookie-list)."""
+    return SUBST in w or "$" in w
 
 
-def live_expansions(text):
-    """The parameter expansions the shell makes in text, as written: `$@`, `$*`, `$1`, `$!`, `$name`, `${…}`, bare or
-    in "…"; never in '…' or after a backslash, where the `$` is text. `$/` and a `$` at the end are text too."""
-    out, q, i = set(), None, 0
+LIVE = "\x05"  # live_words' mark of an expansion the shell makes, in front of it
+# zsh reads `$~x`, `$=x`, `$^x` and `$+x` as $x (globbed, split, ...); bash leaves them text: counted live either way
+_LIVE_PARAM_RE = re.compile(r"\$[~=^+]*(?:\{[^}]*\}?|[A-Za-z_]\w*|[@*#?!$0-9-])")
+_LIVE_ANY_RE = re.compile(r"[$`]|[<>]\(")
+
+
+def live_words(text):
+    """The words of text, as tokens() and split_redirects() give them, that the shell changes with an expansion: `$@`,
+    `$*`, `$1`, `$!`, `$name`, `${…}` (zsh's `$~name` too), `$(…)`, `…` and `$((…))` or `$[…]` (arithmetic), bare or
+    in "…", a bare `<(…)` or `>(…)`, and `$"…"` (bash's locale string, which the guard reads as `$…`); never in '…' or
+    after a backslash, where the `$` is text. `$/` and a `$` at the end are text too. Run it on the text normalize()
+    leaves (comments gone, lines joined, heredocs split off): a quote in a comment or a heredoc's text quotes nothing."""
+    if not _LIVE_ANY_RE.search(text):
+        return set()
+    out, q, i = [], None, 0
     while i < len(text):
-        c = text[i]
+        c, nxt = text[i], text[i + 1 : i + 2]
         if q == "'":
             q = None if c == "'" else q
         elif c == "\\":
+            out.append(text[i : i + 2])
             i += 2
             continue
+        elif c == "`" or (c == "$" and nxt in ("(", "[")) or (q is None and c in "<>" and nxt == "("):
+            # a substitution or arithmetic, its own quotes inside: its text is checked as a command of its own
+            j = _backtick_end(text, i) if c == "`" else match_paren(text, i + 1) if nxt == "(" else text.find("]", i)
+            j = len(text) - 1 if j < 0 else j
+            out.append(LIVE + text[i : j + 1])
+            i = j + 1
+            continue
+        elif c == "$" and nxt == '"' and q is None:
+            out.append(LIVE + c)
+            i += 1
+            continue
         elif c == "$" and (m := _LIVE_PARAM_RE.match(text, i)):
-            out.add(m.group())
+            out.append(LIVE + m.group())
             i = m.end()
             continue
         elif c == '"':
             q = None if q == '"' else '"'
         elif c == "'" and q is None:
             q = "'"
+        out.append(c)
         i += 1
-    return out
+    try:
+        toks = tokens(substitutions("".join(out))[1])
+    except ValueError:  # an unclosed quote: the call is refused when it names a guarded tool (_check)
+        return set()
+    return {word(w.replace(LIVE, "")) for t in toks if LIVE in t for w in (t, *REDIR_OP_RE.split(t))}
 
 
 def opt_values(rest, *opts):

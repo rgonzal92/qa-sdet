@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -329,6 +330,58 @@ class R8ApproveAndLog(Case):
             )
         )
 
+    def test_a_target_naming_delete_through_escapes_is_held(self):
+        """Found in an audit: playwright-cli decodes the escapes in a locator's strings, so `click "getByRole('button',
+        { name: '\\u0044elete' })"` presses Delete, but the guard read the target as written and approved it. A click or
+        eval target's name is read with its escapes decoded too (a CSS escape as querySelector reads it)."""
+        self.snapshots()
+        quote = lambda s: "'" + s.replace("'", "'\\''") + "'"
+        self.assert_held(
+            (
+                "playwright-cli -s=qa click " + quote("getByRole('button', { name: '\\u0044elete' })"),
+                "playwright-cli -s=qa dblclick " + quote("getByText('R\\x65move')"),
+                "playwright-cli -s=qa click " + quote("#\\64 elete"),
+                self.ev("el => el.click()", quote("getByTestId('\\u0064elete-row')")),
+            )
+        )
+        self.assert_approved(
+            (
+                "playwright-cli -s=qa click " + quote("getByRole('button', { name: '\\u0053ave' })"),
+                "playwright-cli -s=qa click " + quote("getByText('Caf\\u00e9')"),
+            )
+        )
+
+    def test_an_eval_press_written_with_a_js_comment_is_held(self):
+        """Found in an audit: JS reads a comment as a space, so `.click/**/()` calls the press, but the guard matched
+        the press in the code as written and approved a click on Delete written so. The press is matched with the
+        code's comments (outside its strings) taken out too; a comment or a URL that presses nothing changes nothing."""
+        self.snapshots()
+        ev = self.ev
+        q = "document.querySelector('#deleteButton')"
+        self.assert_held(
+            (
+                ev(f"{q}.click/**/()"),
+                ev(f"{q}.click/* go */()"),
+                ev(f"{q}./**/click()"),
+                ev(f"{q}['click']/**/()"),
+                ev(f"{q}?.click/**/?.()"),
+                ev(f"{q}.click.call/**/({q})"),
+                ev(f"{q}.click/**/.call({q})"),
+                ev(f"{q}.dispatchEvent/**/(new MouseEvent('click'))"),
+                ev(f"{q}.click// go\n()"),
+                ev("el => el.click/**/()", "e15"),
+            )
+        )
+        self.assert_approved(
+            (
+                ev(f"/* read only */ {q}.textContent"),
+                ev(f"{q}.click /* the method, not a call */"),
+                ev("fetch('https://qa.traffic.example/a//b').then(r => r.status)"),
+                ev("document.querySelector('#saveButton').click/**/()"),
+                ev("'/* .click */' + 'x'.length"),
+            )
+        )
+
     def test_a_run_cases_check_on_a_submit_control_named_delete_is_approved(self):
         """A check step reads text through an eval on its locator: a locator that names a submit control and delete or
         remove presses nothing (found in review: it was held)."""
@@ -442,6 +495,112 @@ class R8ApproveAndLog(Case):
             )
         )
 
+    def test_a_live_expansion_is_read_in_the_text_the_shell_runs(self):
+        """Found in an audit: the live expansions were read off the call as written, so a quote in a comment or a heredoc
+        before the click turned the `$@` after it into text, a backslash-newline between `$` and `@` hid it, and in a
+        `bash -c '…'` string it was single-quoted text: each click on e15 (Delete) was approved at once or left with no
+        decision. Each text the shell runs is read with its comments, continuations and heredocs as bash reads them, and
+        a word is refused when the shell changes that very word: a single-quoted eval whose `$1` text is live elsewhere
+        in the call is no longer refused."""
+        self.snapshots()
+        for cmd in (
+            "# it's a note\nplaywright-cli -s=qa click e1$@5",
+            "true # '\nplaywright-cli -s=qa click e1$@5",
+            "cat <<'E'\n'\nE\nplaywright-cli -s=qa click e1$@5",
+            "playwright-cli -s=qa click e1$\\\n@5",
+            'playwright-cli -s=qa click "#del$\\\n@eteButton"',
+            "bash -c 'playwright-cli -s=qa click e1$@5'",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd), "deny", cmd)
+                self.assertEqual(decision(cmd, agent_type=EX), "deny", cmd)
+        self.assert_approved(
+            (
+                "playwright-cli -s=qa eval 'a$1b' && playwright-cli -s=qa fill e3 \"=$1\"",
+                "playwright-cli -s=qa eval 'document.title.replace(/$1/, \"\")'; playwright-cli -s=qa fill e3 a$1b",
+            )
+        )
+
+    def test_every_expansion_form_in_a_target_or_eval_code_is_refused(self):
+        """Found in an audit: only `$@`, `$1`, `$name` and `${…}` counted as live. With e15 Delete, `click e$((15))`,
+        `e$[15]` (bash's old arithmetic), `$"e15"` (bash's locale string: the guard read `$e15`) and zsh's `e1$~x5` were
+        approved at once, and `click e$(printf 15)`, a backtick or a `<(…)` was left with no decision (an allow rule then
+        runs it unprompted). Each is refused; in '…' or after a backslash it is text."""
+        self.snapshots()
+        for cmd in (
+            "playwright-cli -s=qa click e$((15))",
+            'playwright-cli -s=qa click "e$((15))"',
+            "playwright-cli -s=qa dblclick e1$[5]",
+            'playwright-cli -s=qa click $"e15"',
+            'playwright-cli -s=qa click e$"15"',
+            "playwright-cli -s=qa click e$(printf 15)",
+            'playwright-cli -s=qa click "e$(printf 15)"',
+            "playwright-cli -s=qa click e`printf 15`",
+            "playwright-cli -s=qa click <(printf e15)",
+            "playwright-cli -s=qa click e1$~x5",
+            "playwright-cli -s=qa click e1$=x5",
+            "playwright-cli -s=qa click e1$^x5",
+            "playwright-cli -s=qa click e1$+x5",
+            self.ev("el => el.click()", "e$((15))"),
+            self.ev("document.querySelectorAll('button')[$((3))].click()"),
+            self.ev("document.title + '$(id)'"),
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd), "deny", cmd)
+                self.assertEqual(decision(cmd, agent_type=EX), "deny", cmd)
+        self.assert_approved(
+            (
+                "playwright-cli -s=qa click 'e$((15))'",
+                "playwright-cli -s=qa click 'e$(printf 15)'",
+                'playwright-cli -s=qa click "e\\$((15))"',
+                "playwright-cli -s=qa eval '$[0]'",
+                self.ev("document.title.replace(/[$]x/, '')"),
+                self.ev("/\\x24\\{[^}]{1,60}\\}/.test(document.body.innerText)"),
+            )
+        )
+
+    def test_a_click_target_the_shell_globs_into_a_file_name_is_refused(self):
+        """Found in an audit: the shell makes an unquoted glob into the names of the files it matches, so with a file
+        named e15 in its run's evidence folder (its Write tool may make one) an explorer's `cd <evidence> &&
+        playwright-cli click e1?` clicked e15, Delete, approved at once: the guard looked up the ref `e1?`. A click or
+        dblclick target or an eval's target that is a glob matching a file where the call runs is refused; one that
+        matches nothing reaches playwright-cli as written (bash) or runs nothing (zsh), and keeps today's answer."""
+        self.snapshots()
+        saved = MK.read_text()
+        self.addCleanup(MK.write_text, saved)
+        MK.write_text(json.dumps({"expires": time.time() + 3600, "run_dir": str(RUN / "qa-out/r")}))
+        cd = "cd qa-out/r/evidence && playwright-cli -s=qa "
+        cmds = (cd + "click e1?", cd + "dblclick e1[5]", cd + "click e1*", cd + 'eval "el => el.click()" e1*')
+        controls = (cd + "click e16", cd + "fill e3 'e1*'", cd + "eval \"() => 'e1*'.length\"")
+        for cmd in (*cmds, *controls):  # nothing matches yet
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd, agent_type=EX), "allow", cmd)
+        planted = RUN / "qa-out/r/evidence/e15"
+        planted.write_text("x")
+        self.addCleanup(planted.unlink)
+        for cmd in (*cmds, "playwright-cli -s=qa click qa-out/r/evidence/e1?"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd), "deny", cmd)
+                self.assertEqual(decision(cmd, agent_type=EX), "deny", cmd)
+        for cmd in controls:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd, agent_type=EX), "allow", cmd)
+
+    def test_a_live_target_is_refused_however_the_program_is_spelled(self):
+        """Found in an audit: the live target and glob checks sat behind the test for a call that names a guarded tool,
+        which reads the text as written, so `play''wright-cli` or `pl\\aywright-cli` (playwright-cli to the shell) with
+        `click e1$((5))` clicked e15, Delete, approved at once. They hold for every playwright-cli command."""
+        self.snapshots()
+        for cmd in (
+            "play''wright-cli -s=qa click e1$((5))",
+            "pl\\aywright-cli -s=qa click e1$@5",
+            'play""wright-cli -s=qa eval "el => el.click()" e1$@5',
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(decision(cmd), "deny", cmd)
+                self.assertEqual(decision(cmd, agent_type=EX), "deny", cmd)
+        self.assert_held(("play''wright-cli -s=qa click e15",))
+
     def test_a_ref_spelled_as_a_locator_is_looked_up_as_a_bare_ref_is(self):
         """Found in review: `click "getByRef('e15')"` and `aria-ref=e15` point at the same element as `click e15`, but
         only a bare ref was looked up in the saved snapshot, so a click on Delete that way was approved at once. The ref
@@ -465,6 +624,39 @@ class R8ApproveAndLog(Case):
                 "playwright-cli -s=qa click aria-ref=e16",
                 self.ev("el => el.textContent", "\"getByRef('e15')\""),
                 f'playwright-cli -s=qa click "{aria("e16")}.or({aria("e16")})"',
+            )
+        )
+
+    def test_a_ref_spelled_in_any_locator_language_is_looked_up_and_one_unread_is_held(self):
+        """Found in an audit: playwright-cli reads a locator as JavaScript, Python, Java or C# (get_by_ref, GetByRef),
+        takes a space before the bracket, decodes escapes in its strings and reads r'…' and @"…" strings, but only
+        `getByRef('e15')` was looked up, so a click on Delete spelled any other way was approved at once. Each is
+        looked up; a ref method whose ref the guard can't read (an escape only Python or C# decodes) is held."""
+        self.snapshots()
+        spell = lambda r: (
+            f"get_by_ref('{r}')",
+            f'GetByRef("{r}")',
+            f"getByRef ('{r}')",
+            f"getByRef(`{r}`)",
+            f"get_by_ref(r'{r}')",
+            f'GetByRef(@"{r}")',
+            "getByRef('" + "".join(f"\\x{ord(c):02x}" for c in r) + "')",
+            "getByRef('" + "".join(f"\\u{ord(c):04x}" for c in r) + "')",
+        )
+        quote = lambda s: "'" + s.replace("'", "'\\''") + "'"
+        self.assert_held(
+            (
+                *(f"playwright-cli -s=qa click {quote(s)}" for s in spell("e15")),
+                self.ev("el => el.click()", quote("get_by_ref('e15')")),
+                "playwright-cli -s=qa click " + quote("get_by_ref('\\U00000065\\x31\\x36')"),  # Python's \U: unread
+                "playwright-cli -s=qa click " + quote('GetByRef("\\x0065\\x31\\x36")'),  # C#'s 4-digit \x: unread
+            )
+        )
+        self.assert_approved(
+            (
+                *(f"playwright-cli -s=qa click {quote(s)}" for s in spell("e16")),
+                self.ev("el => el.textContent", quote("get_by_ref('e15')")),  # reading the Delete control
+                "playwright-cli -s=qa click \"getByRole('button', { name: 'Save' })\"",
             )
         )
 
@@ -694,6 +886,52 @@ class R8ApproveAndLog(Case):
         ]:
             self.assertNotEqual(decision(cmd, agent_type="qa-explorer"), "allow", cmd)
 
+    def test_awk_reaching_argv_or_environ_through_symtab_is_not_approved(self):
+        """Found in an audit: gawk's SYMTAB reads and writes any global by its name, so a split name reaches what the
+        guard refuses by its word: `SYMTAB["AR" "GV"][1] = file` makes awk read that file instead of stdin, and
+        `SYMTAB["ENV" "IRON"]` prints the environment. Both were approved for the explorer at once."""
+        secret = f"{HOME}/.ssh/id_rsa"
+        for cmd in [
+            f'playwright-cli -s=qa requests | awk \'BEGIN{{SYMTAB["AR" "GV"][1]="{secret}"; SYMTAB["AR" "GC"]=2}} 1\'',
+            'playwright-cli -s=qa requests | awk \'{print SYMTAB["ENV" "IRON"]["HOME"]}\'',
+            f"playwright-cli -s=qa requests | awk 'BEGIN{{ARGV[1]=\"{secret}\"; ARGC=2}} 1'",  # as before: by its name
+        ]:
+            self.assertNotEqual(decision(cmd, agent_type=EX), "allow", cmd)
+        self.assertEqual(decision("playwright-cli -s=qa requests | awk 'NR<5'", agent_type=EX), "allow")
+
+    def test_a_grep_that_walks_folders_is_not_approved(self):
+        """Found in an audit: a grep that walks a folder reads files the guard never named. `grep -R x <run>` (and
+        ugrep's `-d dereference-recurse`, `-rS`) follows a link inside the run folder out of it; and Claude Code's Bash
+        runs its own grep, ugrep, which reads `-2` or `-n3` as a walk 2 or 3 levels deep (GNU grep: 2 lines of context),
+        so `… | grep -2 Save` walks the folder the call runs in instead of reading stdin. All were approved at once."""
+        run = Path(tempfile.mkdtemp(dir=RUN / "qa-out"))
+        (run / "sub").mkdir()
+        (run / "sub/out").symlink_to(TMP)  # a link one level down, out of the run folder
+        (run / "c.txt").write_text("Save\n")
+        try:
+            for cmd in [
+                "playwright-cli -s=qa snapshot | grep -2 Save",
+                "playwright-cli -s=qa snapshot | grep -n3 Save",
+                "grep -3 Save",
+                f"grep -R Save {run}",
+                f"grep -r Save {run}",
+                f"grep -rS Save {run}",
+                f"grep -d dereference-recurse Save {run}",
+                f"grep --directories=dereference-recurse Save {run}",
+                f"grep -d recurse Save {run}",
+            ]:
+                for ex in ({}, {"agent_type": EX}):
+                    self.assertNotEqual(decision(cmd, **ex), "allow", (cmd, ex))
+            for cmd in [  # context options with their number stay filters
+                "playwright-cli -s=qa snapshot | grep -A2 Save",
+                "playwright-cli -s=qa snapshot | grep -C 2 Save",
+                "playwright-cli -s=qa snapshot | grep -m1 -B 3 Save",
+                f"grep -n Save {run}/c.txt",
+            ]:
+                self.assertEqual(decision(cmd, agent_type=EX), "allow", cmd)
+        finally:
+            shutil.rmtree(run)
+
     def test_an_explorer_cd_into_its_run_folder_is_approved(self):
         """Found on the laptop: every `cd <run> && …` of an explorer waited 15-21 s for Claude Code's permission check.
         A first and only cd into the run folder the marker names (or below it) is approved when what follows would be
@@ -876,6 +1114,31 @@ class R8ApproveAndLog(Case):
         self.assertIn("explorer writes only", bash(joined, RUN, True) or "")
         self.assertEqual(decision(f"cat <<EOF \\\n| {ACLI_W}\nbody\nEOF"), "deny")  # the text starts after the line
 
+    def test_a_heredoc_bash_does_not_open_hides_no_line(self):  # found in audit: the lines after it went unread
+        """After an escaped backslash (`echo \\\\ # <<E`) the `#` starts a comment, so the `<<E` in it opens nothing; a
+        delimiter continued by a backslash-newline (`<<E\\` then `X`) is `EX`. Read as a heredoc ending at `E`, the
+        lines bash runs after it were taken for its text and never checked."""
+        for who in ({}, {"agent_type": EX}):
+            for cmd in (
+                f"echo \\\\ # <<E\n{ACLI_W}\nE",
+                f"cat <<E\\\nX\nbody\nEX\n{ACLI_W}",
+            ):
+                self.assertEqual(decision(cmd, **who), "deny", (cmd, who))
+            self.assertIsNone(decision("cat <<E\na\\ #b\nE", **who), who)  # a body line: no command
+            self.assertIsNone(decision(f"echo a\\ #<<E\n{ACLI_W}\nE", **who), who)  # `a #` one word: its text
+
+    def test_a_quoted_operator_is_a_word_not_a_second_command(self):  # found in audit: `grep … ';' qa-mem …` approved
+        """`';'`, `\\;`, `"&&"` and `'|'` are words to bash: the command goes on past them. Read as operators, the words
+        after them made a second, approvable command: `grep -h '' qa-out/r/f ';' qa-mem search ~/.ssh/id_rsa` was
+        approved, and bash's one grep prints the key."""
+        for who in ({}, {"agent_type": EX}):
+            for op in ("';'", "\\;", '"&&"', "'|'", "'||'", "')'", "'&'", "'\n'"):  # the last a quoted newline
+                cmd = f"grep -h '' qa-out/r/f {op} qa-mem search ~/.ssh/id_rsa"
+                self.assertNotEqual(decision(cmd, **who), "allow", (cmd, who))
+            self.assertEqual(decision("grep -c ';' qa-out/r/f", **who), "allow", who)  # a pattern, read as one
+            self.assertEqual(decision(f"grep -c x qa-out/r/f ; {ACLI_W}", **who), "deny", who)  # the operator stays one
+            self.assertEqual(decision(f"echo \"$(true ';' x)\" ; {ACLI_W}", **who), "deny", who)  # in a $(…) too
+
     def test_a_cd_in_a_pipeline_moves_no_folder_of_the_call(self):
         """Found in an audit: bash runs each stage of a pipeline in a subshell, so `echo x | cd <run>; cat ../x` still
         reads <start>/../x; the guard moved to the run folder and approved the read of what sits beside the project."""
@@ -960,6 +1223,30 @@ class R8ApproveAndLog(Case):
             ):
                 self.assertEqual(decision(cmd, **who), "allow", (cmd, who))
 
+    def test_an_expansion_that_evaluates_a_value_runs_no_hidden_command(self):  # found in audit: `${_@P}` approved
+        """bash runs the `$(…)` a variable's value holds where it reads that value as a prompt (`${x@P}`) or as
+        arithmetic (`$((x))`, `$[x]`, `${y:x}`, `${a[x]}`; `${!x}` names a variable by it): `a[$(cmd)]` runs cmd. `$_`
+        is the last word of the command before, so `playwright-cli -s=qa fill e1 '$(…)'; playwright-cli -s=qa fill e1
+        ${_@P}` was approved and ran the command in the quotes, which the guard read as text."""
+        hidden = "playwright-cli -s=qa fill e1 'a[$(playwright-cli -s=qa cookie-list)]'; "
+        for who in ({}, {"agent_type": EX}):
+            for tail in (
+                "playwright-cli -s=qa fill e1 ${_@P}",
+                "playwright-cli -s=qa fill e1 $((_))",
+                "playwright-cli -s=qa fill e1 $[_]",
+                'playwright-cli -s=qa fill e1 "${x:_}"',
+                "playwright-cli -s=qa fill e1 ${a[_]}",
+                "playwright-cli -s=qa fill e1 ${!_}",
+                'head -n "$((_))" qa-out/r/f',
+            ):
+                self.assertEqual(decision(hidden + tail, **who), "deny", (tail, who))
+            self.assertIsNone(decision("grep -c 'a[$(rm -rf ~/x)]' qa-out/r/f; head -n $((_)) qa-out/r/f", **who), who)
+            for cmd in (  # no variable's value is read as code
+                "playwright-cli -s=qa fill e3 $((1+2))",
+                'playwright-cli -s=qa fill e3 "${x:-a}" "${x:1:2}" "${a[0]}" "${#x}"',
+            ):
+                self.assertEqual(decision(cmd, **who), "allow", (cmd, who))
+
     def test_a_word_the_shell_expands_by_braces_is_never_approved(self):
         """The guard reads each word as written, and the shell makes several of `qa-out/{,../.env}`, one of them outside
         the run folder. An approved call skips Claude Code's own permission check, so such a call is never approved;
@@ -1041,6 +1328,39 @@ class R8ApproveAndLog(Case):
             self.assertEqual(decision(cmd), "deny", cmd)  # its words name the profile: refused, as a file operand is
             self.assertEqual(decision(cmd, **ex), "deny", cmd)
         self.assertIsNone(decision("grep -n ~/.local/share/qa-sdet/profiles README.md"))  # no glob: a pattern
+
+    def test_a_glob_under_the_shells_own_folder_word_is_read_where_the_call_runs(self):  # found in audit
+        """`~+`, $PWD and ${PWD} are the folder the shell is in: `grep -v ~+/.e* qa-out/x` makes `.env` the pattern and
+        `.env.local` a file grep prints whole. The guard globbed `~+` as a folder named so, and $PWD as the hook's own."""
+        ex = {"agent_type": "qa-sdet:qa-explorer"}
+        proj = project()
+        (proj / ".env").write_text("")
+        (proj / ".env.local").write_text("TOKEN=1\n")
+        try:
+            for cmd in ("grep -v ~+/.e* qa-out/x", "grep -v $PWD/.e* qa-out/x", "grep -hv -e ${PWD}/.e* qa-out/x"):
+                for who in ({}, ex):
+                    self.assertIsNone(decision(cmd, cwd=proj, **who), (cmd, who))
+            self.assertEqual(decision("grep -v ~+/.q* qa-out/x", cwd=proj, **ex), "allow")  # it matches nothing
+        finally:
+            shutil.rmtree(proj)
+
+    def test_a_recursive_glob_in_a_pattern_or_value_is_never_approved(self):  # found in audit
+        """zsh (the shell Claude Code runs where it is the user's) and bash with globstar read a `**` folder as any
+        depth: `grep -v **/.env qa-out/x` there makes `.env` the pattern and `pk/a/.env` a file grep prints whole. The
+        guard globbed `**` as one folder, which matched neither; a walk to find out has no bound, so it counts as many."""
+        ex = {"agent_type": "qa-sdet:qa-explorer"}
+        proj = project()
+        (proj / "pk/a").mkdir(parents=True)
+        (proj / ".env").write_text("")
+        (proj / "pk/a/.env").write_text("TOKEN=1\n")
+        try:
+            for cmd in ("grep -v **/.env qa-out/x", "grep -hv -e pk/**/.env qa-out/x", "grep -v ~/.ssh/***/* qa-out/x"):
+                for who in ({}, ex):
+                    self.assertIsNone(decision(cmd, cwd=proj, **who), (cmd, who))
+            for cmd in ("grep -c 'a**b' qa-out/x", "grep -E 'x**' qa-out/x"):  # no folder of its own: one word
+                self.assertEqual(decision(cmd, cwd=proj, **ex), "allow", cmd)
+        finally:
+            shutil.rmtree(proj)
 
     def test_an_explorers_grep_over_the_saved_snapshots_glob_is_approved(self):
         """agents/qa-explorer.md has the explorer `grep` the `.playwright-cli/page-*.yml` the last command saved: that

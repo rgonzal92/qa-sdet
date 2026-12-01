@@ -17,10 +17,13 @@ shell, inline code, xargs, a command string handed to another program, a compute
 The rules live in the guard_*.py modules beside this file, each importing only the ones before it: paths, shell,
 tools, files, bash, log. This file holds the rules of the file and MCP tools, the verdict and the hook's entry."""
 
+import glob
 import json
 import os
 import re
 import sys
+from fnmatch import fnmatch
+from itertools import islice, takewhile
 from pathlib import Path
 
 import guard_bash
@@ -74,6 +77,38 @@ def braces(glob, limit=64):
             continue
         todo += [g[: m.start()] + alt + g[m.end() :] for alt in m.group(1).split(",")]
     return out
+
+
+def rg_lists_profile(pattern, path, cwd):
+    """Whether Claude Code's Glob, which runs `rg --files --hidden --glob <pattern>` in `path` (an absolute pattern: in
+    the folder before its first glob character), can list a file in a browser profile. ripgrep reads the glob as a
+    .gitignore line: one without an inner `/` matches a name at any depth, `*`, `?` and `[.]` match a leading dot,
+    `{a,b}` is each of a and b, and `!x` lists every file but x. Claude Code also drops the pattern's first folders
+    when they repeat the last ones of `path` (path ~/.local/share/qa-sdet, pattern qa-sdet/profiles/**)."""
+    if os.path.isabs(pattern):
+        m = re.search(r"[*?\[{]", pattern)
+        cut = pattern.rfind("/", 0, m.start() if m else len(pattern))
+        path, pattern = pattern[:cut] or "/", pattern[cut + 1 :]
+    root = guard_paths.real(path or ".", cwd)
+    if not any(guard_paths.ancestor(root, r) for r in guard_paths.profiles()):
+        return False
+    names = braces(pattern)
+    if names is None or any(n.startswith("!") for n in names):
+        return True
+    tails = {tuple(filter(None, p.split(os.sep))) for p in (root, os.path.normpath(os.path.join(cwd, path or ".")))}
+    base, pats = glob.escape(root.rstrip(os.sep)), []
+    for n in map(guard_paths.bash_glob, names):
+        parts = n.split("/")
+        lead = len(list(takewhile(lambda s: s and not re.search(r"[*?\[\]{}!]", s), parts[:-1])))
+        for k in range(lead, 0, -1):  # the folders Claude Code may drop
+            if any(t[-k:] == tuple(parts[:k]) for t in tails):
+                pats.append(base + "/" + "/".join(parts[k:]))
+        if "/" in n.rstrip("/"):  # anchored at the search folder
+            pats.append(base + "/" + n.lstrip("/"))
+        else:  # a name, at any depth
+            pats += [base + "/" + n, base + "/*/" + n]
+    files = (os.path.join(d, f) for r in guard_paths.profiles() for d, _, fs in os.walk(r) for f in fs)
+    return any(fnmatch(f, p) for f in islice(files, 200_000) for p in pats)
 
 
 def check_mapper(tool, tin, cwd):
@@ -136,20 +171,33 @@ def check_reviewer(tool, tin, cwd):
 
 
 def check_files(tool, tin, cwd, explorer):
-    """R3, R4, R5 for the file tools: the profile stays closed, the data folder unwritten, the config the explorer's."""
+    """R3, R4, R5 for the file tools: the profile stays closed, the data folder unwritten, the config the explorer's.
+    A Glob pattern is read as each name its {a,b} lists stand for (the tool expands them)."""
+    names = braces(str(tin.get("pattern") or "")) if tool == "Glob" else []
+    if names is None:
+        return "a Glob pattern whose {a,b} lists make more than 64 names is too many to check; split it"
     for raw in guard_paths.tool_paths(tin):
         p = guard_paths.real(raw or ".", cwd)
-        if any(
-            map(
-                guard_paths.in_profile,
-                guard_paths.path_hits(os.path.join(raw or ".", str(tin.get("pattern") or "")), cwd)
-                if tool == "Glob"
-                else [p],
+        if (
+            any(
+                map(
+                    guard_paths.in_profile,
+                    [h for n in names or [""] for h in guard_paths.path_hits(os.path.join(raw or ".", n), cwd)]
+                    if tool == "Glob"
+                    else [p],
+                )
             )
-        ) or (
-            tool == "Grep"
-            and str(tin.get("output_mode")).lower() == "content"
-            and (guard_paths.in_area(p) or any(guard_paths.ancestor(p, r) for r in guard_paths.profiles()))
+            or (tool == "Glob" and rg_lists_profile(guard_paths.clean(tin.get("pattern") or ""), raw, cwd))
+            or (  # in the data folder or below HOME above it, every mode: the names or counts it prints tell too
+                tool == "Grep"
+                and (
+                    guard_paths.in_area(p)
+                    or (
+                        str(tin.get("output_mode")).lower() == "content"
+                        and any(guard_paths.ancestor(p, r) for r in guard_paths.profiles())
+                    )
+                )
+            )
         ):
             return guard_files.PROFILE_REASON
         if tool in guard_paths.WRITE_TOOLS and guard_paths.under(p, guard_paths.DATA_DIR):

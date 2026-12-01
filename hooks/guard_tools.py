@@ -79,10 +79,12 @@ API_WRITE_METHODS, API_FORBIDDEN_HEADERS = (
     {"POST", "PUT", "PATCH", "DELETE"},
     {"authorization", "cookie", "proxy-authorization"},
 )
-EVAL_FETCH_RE = re.compile(r"\bfetch\s*\(")
+EVAL_FETCH_RE = re.compile(
+    r"\bfetch\b"
+)  # any use: `window['fetch'](`, `fetch.call(`, `fetch?.(`, `f = fetch` call it too (found in an audit)
 EVAL_METHOD_RE = re.compile(
-    r"(?i)\bmethod\W*[:=]\s*['\"`]\s*(post|put|patch|delete)\b"
-)  # {method: 'POST'}, "method" : `put`, o.method = 'Patch'
+    r"(?i)\bmethod[^\w=!]*[:=](?!=)\s*['\"`]\s*(post|put|patch|delete)\b"
+)  # {method: 'POST'}, "method" : `put`, o.method = 'Patch'; not a comparison (f.method === 'post')
 EVAL_WRITE_RE = re.compile(
     r"\bXMLHttpRequest\b|\bsendBeacon\b"
 )  # pattern-based: a method built at run time (['PO','ST'].join('')) is not seen
@@ -92,7 +94,7 @@ EVAL_WRITE_REASON = (
 )
 SECRET_JS = re.compile(
     r"[dD]ocument\s*(\.\s*cookie|\[\s*['\"`]cookie)|cookieStore|"  # also el.ownerDocument.cookie
-    r"\.\s*cookie\b(?![-\w'\"`])|['\"`]cookie['\"`]|[{,]\s*cookie\s*[,}:]|"  # d=document; d.cookie / Reflect.get(document,'cookie') / ({cookie}) =>
+    r"\.\s*cookie\b(?![-\w'\"`])|['\"`]cookie['\"`]|[{,]\s*cookie\s*(?:[,}:]|=(?!=))|"  # d=document; d.cookie / Reflect.get(document,'cookie') / ({cookie}) => / {cookie = ''}
     r"(local|session)Storage\s*(\.\s*getItem\b|\[)|\.\.\.\s*(local|session)Storage|"
     r"(JSON\.stringify|Object\.(values|entries|assign|fromEntries))\s*\(\s*(local|session)Storage"
 )
@@ -119,7 +121,9 @@ _REMOVER = (
 # a call of a DOM or JS method that removes on the page and names no control: `e.removeAttribute(a)` (the tips
 # file's server-boundary recipe), `classList.remove(…)`, `classList['remove'](…)`, `.removeAttribute?.(…)`, `m.delete(…)`
 JS_REMOVAL_CALL_RE = re.compile(rf"(?:\.\s*{_REMOVER}|\[\s*(['\"`]){_REMOVER}\1\s*\])\s*(?:\?\.\s*)?\(")
-_JS_ESCAPE_RE = re.compile(r"\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))", re.S)
+_JS_ESCAPE_RE = re.compile(
+    r"\\(?:u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|([0-3][0-7]{0,2}|[4-7][0-7]?)|(.))", re.S
+)  # the 4th: a legacy octal escape, which a sloppy-mode string still reads (`'\143'` is 'c')
 _CSS_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n]?")  # `#\64 elete` as querySelector reads it
 
 
@@ -130,12 +134,35 @@ def _char(hexa):
 
 def js_unescape(code):
     """The text JS reads in code's escapes, as the words a press or a name is matched in: `\\x69`, `\\u0069`, `\\u{69}`
-    are the character, `\\n` and the other control escapes a space, any other escaped character itself; then a CSS
-    escape left in a selector (`'#\\\\64 elete'`) its character (found in review: `['cl\\x69ck']()` was approved)."""
+    and the octal `\\151` are the character, `\\n` and the other control escapes a space, any other escaped character
+    itself; then a CSS escape left in a selector (`'#\\\\64 elete'`) its character (found in review: `['cl\\x69ck']()`
+    was approved). The eval read, reset and write checks read it too (found in an audit: `document.\\u0063ookie`)."""
     one = lambda m: (
-        _char(h) if (h := m.group(1) or m.group(2) or m.group(3)) else " " if m.group(4) in "nrtbfv0\n" else m.group(4)
+        _char(h)
+        if (h := m.group(1) or m.group(2) or m.group(3))
+        else (chr(n) if (n := int(m.group(4), 8)) >= 32 else " ")
+        if m.group(4)
+        else " "
+        if m.group(5) in "nrtbfv\n"
+        else m.group(5)
     )
-    return _CSS_ESCAPE_RE.sub(lambda m: _char(m.group(1)), _JS_ESCAPE_RE.sub(one, code))
+    return css_unescape(_JS_ESCAPE_RE.sub(one, code))
+
+
+def css_unescape(text):
+    """text with each CSS escape (`#\\64 elete`) the character a selector reads in it."""
+    return _CSS_ESCAPE_RE.sub(lambda m: _char(m.group(1)), text)
+
+
+_JS_COMMENT_RE = re.compile(  # /* … */, // …, and a script's HTML-like <!-- … and --> … (\x02, \x01: a quoted < >)
+    r"/\*.*?\*/|//[^\n]*|[<\x02]!--[^\n]*|^[ \t]*--[>\x01][^\n]*", re.S | re.M
+)
+
+
+def js_strip_comments(code):
+    """code with each JS comment a space, as JS reads it (`document./**/cookie` is document.cookie). Strings are not
+    told apart: a `//` in a URL drops the rest of its line, which only takes text out of this extra reading."""
+    return _JS_COMMENT_RE.sub(" ", code)
 
 
 def _in_js_strings(code):
@@ -225,10 +252,14 @@ HTTP_VALUE_OPTS = set(
 )  # not hosts; long ones only here: a short one would change how a cluster (-sx) reads for every client
 ALL_URLS = {"curl", "wget", "aria2c"}  # every bare word they get is a URL (httpie's are request items: a:b, a=b)
 URL_RE = re.compile(r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}://[^\s'\"`)]+", re.I)
-SCHEMELESS_URL_RE = re.compile(r"[\"'`(]\s*//([a-z0-9][a-z0-9.-]*)(:\d+)?", re.I)  # '//host:port/path' in JS
-# a URL as the browser reads it: in JS text `\/` is `/`, `\.` is `.`, and `\\` a backslash, which a URL reads as `/`;
+# '//host:port/path' in JS, or in markup it writes as a bare attribute (`<img src=//host>`, `srcset="a 1x, //host"`),
+# after the control characters or spaces a URL parser strips from a URL's start
+SCHEMELESS_URL_RE = re.compile(r"[\"'`(=,][\s\x00-\x20]*//([a-z0-9][a-z0-9.-]*)(:\d+)?", re.I)
+# a URL as the browser reads it: in JS text `\/` is `/`, `\x2f`, `\u002f` and `\u{2f}` too, `\t` a tab, and `\\` a
+# backslash, which a URL reads as `/`; a tab or newline, escaped or not, the URL parser drops wherever it stands;
 # and a string that starts `http:host` or `https:/host` goes to that host from a page of the other scheme
-JS_ESCAPE_RE = re.compile(r"\\([^'\"`])", re.S)
+_JS_CONTROLS = {"t": "\t", "n": "\n", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+_URL_DROPPED_RE = re.compile(r"[\t\n\r]")
 BARE_SCHEME_RE = re.compile(r"(['\"`]\s*)(https?|wss?):/?(?=[^\s'\"`)/])", re.I)
 PROXY_ENV_RE = re.compile(
     r"(?<![\w$/.=?&-])(?<!\$\{)((?i:(https?|all|ftp)_proxy)|CURL_HOME|(SYSTEM_)?WGETRC|XDG_CONFIG_HOME|HOME)(?![\w-])"
@@ -313,12 +344,12 @@ _PW_OPTION_RE = re.compile(r"--.|-[A-Za-z]")  # minimist: an option word; `-/x`,
 _PW_NOT_VALUE_RE = re.compile(r"--?[^-]")  # minimist gives no option a word that starts so: `--x`, `-x`, `-1`
 
 
-def pw_args(rest):
-    """playwright-cli's positional words (the verb first), as it parses them."""
+def _pw_positions(rest):
+    """The indexes in rest of playwright-cli's positional words (the verb first), as it parses them."""
     out, skip, flag, end, short = [], False, False, False, False
-    for a in rest:
+    for k, a in enumerate(rest):
         if end:
-            out.append(a)
+            out.append(k)
         elif a == "--":
             end = True
         elif skip and not _PW_NOT_VALUE_RE.match(a) and (a or not short):
@@ -327,11 +358,23 @@ def pw_args(rest):
             skip, short = pw_takes_value(a), _PW_CLUSTER_RE.fullmatch(a) is not None  # a cluster takes no ''
             flag = short or (a.startswith("--") and "=" not in a and not a.startswith("--no-"))  # reads true/false
         else:
-            out += [] if flag and a in ("true", "false") else [a]  # the CLI reads `--raw true` as the option's value
+            out += [] if flag and a in ("true", "false") else [k]  # the CLI reads `--raw true` as the option's value
             skip = flag = False
     return (
-        out[1:] if out and guard_shell.prog_name(out[0]) == "playwright-cli" else out
+        out[1:] if out and guard_shell.prog_name(rest[out[0]]) == "playwright-cli" else out
     )  # npx --package @playwright/cli playwright-cli
+
+
+def pw_args(rest):
+    """playwright-cli's positional words (the verb first), as it parses them."""
+    return [rest[k] for k in _pw_positions(rest)]
+
+
+def pw_lead(rest):
+    """The words up to playwright-cli's verb and the verb itself (all of them when it has none). The shell must hand
+    these over as written: a word it rebuilds moves the verb (`--session$x qa cookie-list` runs cookie-list)."""
+    at = _pw_positions(rest)
+    return rest[: at[0] + 1] if at else rest
 
 
 def pw_profile_values(rest):
@@ -364,16 +407,17 @@ def check_pw(rest, ctx, cwds, outs):
         h.strip("[]").lower() not in ("localhost", "127.0.0.1", "::1") for h in guard_shell.opt_values(rest, "--host")
     ):
         return "playwright-cli show --host would expose the logged-in QA browser to the network; keep it on localhost"
-    if verb == "eval" and ctx.explorer and EVAL_RESET_JS.search(re.sub(r"\s+", "", " ".join(rest))):
-        return EVAL_RESET_REASON
-    if verb == "eval" and secret_js(" ".join(rest)):
-        return "playwright-cli eval reading cookie or web storage values blocked; read key names: Object.keys(localStorage)"
-    if (
-        verb == "eval"
-        and (js := " ".join(rest))
-        and (EVAL_WRITE_RE.search(js) or (EVAL_FETCH_RE.search(js) and EVAL_METHOD_RE.search(js)))
-    ):
-        return EVAL_WRITE_REASON
+    # the page JS the call hands the browser: an eval's, or a mocked response's (a goto renders a route's --body on the
+    # QA host, its script running with the session, and a --header such as Location sends the browser on)
+    js = (
+        " ".join(rest)
+        if verb == "eval"
+        else " ".join(guard_shell.opt_values(rest, "--body", "--header"))
+        if verb == "route"
+        else ""
+    )
+    if js and (r := eval_rule(js, ctx.explorer)):
+        return r if verb == "eval" else f"playwright-cli route --body/--header is page JS the browser runs: {r}"
     if any(
         verb != "open"
         or not v
@@ -383,8 +427,8 @@ def check_pw(rest, ctx, cwds, outs):
     ):
         return "playwright-cli --profile/--user-data-dir: only `open` with the qa-sdet main profile, spelled out (qa-mem browser-open)"
     sent = args[1:] + guard_shell.opt_values(rest, "--path") if verb in ("upload", "drop") else []
-    if any(guard_paths.GLOB_RE.search(f) for f in sent) or any(
-        map(guard_paths.is_secret_path, guard_paths.paths(sent, cwds))
+    if any(guard_paths.GLOB_RE.search(f) for f in sent) or any(  # a folder sends every file below it
+        guard_paths.is_secret_path(p) or guard_paths.holds_secrets(p) for p in guard_paths.paths(sent, cwds)
     ):
         return UPLOAD_REASON
     outs += [  # the plugin's own upload fixtures are read, never written: R8 may approve them
@@ -396,8 +440,8 @@ def check_pw(rest, ctx, cwds, outs):
         (t for t in args[1:] if verb in NAV_VERBS and not guard_paths.host_ok(t, hosts)), None
     ):  # unknown flags may shift the URL
         return f"playwright-cli {verb} to non-allowlisted host: {bad} (allowed: {sorted(hosts)})"
-    if bad := next(
-        (u for u in js_urls(" ".join(rest)) if verb in NAV_VERBS | {"eval"} and not guard_paths.host_ok(u, hosts)), None
+    if bad := next(  # a route's pattern sends nothing anywhere: only what it serves is read
+        (u for u in js_urls(" ".join(rest) if verb in NAV_VERBS else js) if not guard_paths.host_ok(u, hosts)), None
     ):
         return f"playwright-cli {verb} references non-allowlisted URL: {bad}"
     if verb in FAULT_VERBS and not (ctx.marker and ctx.marker.get("faults") is True):
@@ -406,8 +450,15 @@ def check_pw(rest, ctx, cwds, outs):
 
 def js_urls(text):
     """Full URLs (not ones only compared) and `//host` references in page JS or arguments, with their slashes as the
-    browser reads them (`https:\\/\\/host`, `http:host`, `\\\\host`)."""
-    text = JS_ESCAPE_RE.sub(lambda m: "/" if m.group(1) == "\\" else m.group(1), text)
+    browser reads them (`https:\\/\\/host`, `\\x2f\\x2fhost`, `/\\t/host`, `http:host`, `\\\\host`)."""
+    one = lambda m: (
+        _char(h)
+        if (h := m.group(1) or m.group(2) or m.group(3))
+        else chr(int(m.group(4), 8))
+        if m.group(4)
+        else _JS_CONTROLS.get(m.group(5), m.group(5))
+    )
+    text = _URL_DROPPED_RE.sub("", _JS_ESCAPE_RE.sub(one, text)).replace("\\", "/")
     text = BARE_SCHEME_RE.sub(r"\1\2://", text)
     hosts = [  # not XPath //td: no XPath name has a digit first (0xa9fea9fe, 2852039166) or a port
         h + port
@@ -479,8 +530,8 @@ def storage_value_read(js):
         # Look back at most 200 chars (pos/endpos keep \b honest at the window edge): a scan of the whole
         # prefix per match made long evals quadratic. More than 200 spaces before the word just counts as a read.
         lo, after = max(0, m.start() - 200), js[m.end() : m.end() + 200]
-        if _KEY_READ_RE.search(js, lo, m.start()):
-            continue  # key names / existence checks
+        if _KEY_READ_RE.search(js, lo, m.start()) and not re.match(r"\s*(\?\.|\.|\[)", after):
+            continue  # key names / existence checks; not `'x' in localStorage.token` (found in an audit: a value read)
         if re.match(
             r"\s*\??\.\s*databases\b"
             if m.group(1) == "indexedDB"
@@ -512,6 +563,20 @@ def secret_js(js):
             continue
         return True
     return storage_value_read(js)
+
+
+def eval_rule(js, explorer):
+    """Deny reason for page JS (R3, R6): the explorer clearing storage or cookies, any role reading their values or
+    sending a write itself; else None. Read as written, with its JS escapes read (`document.\\u0063ookie`), and its
+    comments out too (`document./**/cookie`)."""
+    codes = (js, js_unescape(js), js_unescape(js_strip_comments(js)))
+    if explorer and any(EVAL_RESET_JS.search(re.sub(r"\s+", "", c)) for c in codes):
+        return EVAL_RESET_REASON
+    if any(map(secret_js, codes)):
+        return "playwright-cli eval reading cookie or web storage values blocked; read key names: Object.keys(localStorage)"
+    if any(EVAL_WRITE_RE.search(c) or (EVAL_FETCH_RE.search(c) and EVAL_METHOD_RE.search(c)) for c in codes):
+        return EVAL_WRITE_REASON
+    return None
 
 
 def is_acli_read(word):

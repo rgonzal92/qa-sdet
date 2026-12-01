@@ -13,10 +13,20 @@ import guard_tools
 
 PRINTERS, GREP_TOOLS = set("echo printf test [ [[ true :".split()), {"grep", "egrep", "fgrep", "rg", "ag"}
 TREE_READERS = {"tar", "rsync", "rg", "ag", "tree", "git", "ln", "7z"}  # walk a folder: always, or with these flags
-RECURSIVE = {"cp": "rRa", "scp": "r", "ls": "R", "du": "a", "grep": "rR", "egrep": "rR", "fgrep": "rR", "zip": "r"}
+RECURSIVE = {
+    "cp": "rRa",
+    "scp": "r",
+    "ls": "R",
+    "du": "a",
+    "grep": "rR",
+    "egrep": "rR",
+    "fgrep": "rR",
+    "zip": "r",
+    "diff": "r",
+}
 FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
 REMOVERS = {"rm", "rmdir", "unlink", "mv", "shred", "truncate", "dd", "trash", "trash-put", "gio"}
-WRITERS, INPLACE = {"cp", "tee", "install", "ln", "rsync"}, {"sed", "perl", "ruby", "gawk", "awk"}
+WRITERS, INPLACE = {"cp", "scp", "tee", "install", "ln", "rsync"}, {"sed", "perl", "ruby", "gawk", "awk"}
 EDITORS = {"sponge", "patch", "ed", "ex", "vi", "vim", "nvim", "rename"}  # write (or rename) every file they name
 SQUEEZERS = {
     "gzip",
@@ -32,6 +42,7 @@ SQUEEZERS = {
     "zstd",
     "unzstd",
     "lz4",
+    "unlz4",
 }
 SQUEEZED = re.compile(r"\.(gz|bz2|xz|lzma|lz|zst|lz4)$")  # what gunzip x.gz writes: x
 PROFILE_REASON = (
@@ -56,12 +67,16 @@ _RECURSIVE_LONG = {
     "egrep": (("--recursive", 5), ("--dereference-recursive", 5)),
     "fgrep": (("--recursive", 5), ("--dereference-recursive", 5)),
     "zip": (("--recurse-paths", 5),),
+    "diff": (("--recursive", 5),),  # -N prints a file the other side lacks whole
 }
 
 
 def _long_is(opt, full, min_len=5):
     """Match a GNU getopt_long unambiguous option prefix (`--reg` -> `--regexp`)."""
     return len(opt) >= min_len and full.startswith(opt)
+
+
+_WALK_ACTIONS = ("rec", "deref")  # -d recurse, and ugrep's -d dereference-recurse (-R)
 
 
 def grep_parse(rest):
@@ -73,7 +88,7 @@ def grep_parse(rest):
         elif pending is not None:
             if pending == "f":
                 pat_files.append(a)
-            elif pending == "d" and a.startswith("rec"):
+            elif pending == "d" and a.startswith(_WALK_ACTIONS):
                 rec = True
             pending = None
         elif a == "--":
@@ -93,7 +108,7 @@ def grep_parse(rest):
                 rec = True
             elif _long_is(opt, "--directories", 5):
                 if eq:
-                    rec = rec or val.startswith("rec")
+                    rec = rec or val.startswith(_WALK_ACTIONS)
                 else:
                     pending = "d"
             elif opt in _GREP_VAL_OPTS:
@@ -117,7 +132,7 @@ def grep_parse(rest):
                             pending = "f"
                     elif c == "d":
                         if val:
-                            rec = rec or val.startswith("rec")
+                            rec = rec or val.startswith(_WALK_ACTIONS)
                         else:
                             pending = "d"
                     elif not val:
@@ -162,7 +177,7 @@ def _target_dirs(rest):
 
 
 def tar_dirs(rest):
-    """tar's -C / --directory folders (glued -Cdir, bundled -xzC dir, --dir= prefixes)."""
+    """tar's -C / --directory folders (glued -Cdir, bundled -xzC dir, --dir= prefixes; bsdtar's --cd)."""
     dirs, skip = [], False
     for a in rest:
         if skip:
@@ -172,7 +187,7 @@ def tar_dirs(rest):
             break
         elif a.startswith("--"):
             opt, eq, val = a.partition("=")
-            if _long_is(opt, "--directory", 5):
+            if _long_is(opt, "--directory", 5) or opt == "--cd":
                 if eq:
                     dirs.append(val)
                 else:
@@ -185,8 +200,82 @@ def tar_dirs(rest):
     return dirs
 
 
+def py_module(name, rest):
+    """(module, its arguments) of `python -m <module> …` (-m<module>, -Im, after python's own options), else None."""
+    if not re.fullmatch(r"python[\d.]*", name):
+        return None
+    skip = False
+    for k, a in enumerate(rest):
+        if skip:
+            skip = False
+        elif m := re.fullmatch(r"-[A-Za-z]*m(.*)", a, re.S):
+            return (m.group(1), rest[k + 1 :]) if m.group(1) else ((rest[k + 1 : k + 2] or [""])[0], rest[k + 2 :])
+        elif a in ("-X", "-W", "--check-hash-based-pycs"):  # their value is the next word
+            skip = True
+        elif not a.startswith("-"):
+            return None  # a script file
+    return None
+
+
+def _py_archive(name, rest, flag):
+    """The positional words of `python -m zipfile|tarfile` given -e/--extract (flag "e") or -c/--create ("c")."""
+    mod, args = py_module(name, rest) or ("", [])
+    full = "--extract" if flag == "e" else "--create"
+    if mod not in ("zipfile", "tarfile") or not any(
+        a == f"-{flag}" or (len(a) > 2 and full.startswith(a.split("=", 1)[0])) for a in args
+    ):
+        return None
+    return [a for a in args if not a.startswith("-")]
+
+
+CPIO_VALUED, CPIO_LONG_VALUED = "CDEFHIMOR", {"--directory", "--file", "--format", "--owner", "--pattern-file"}
+AR_LONG_VALUED = ("--plugin", "--target", "--output", "--record-libdeps")
+
+
+def cpio_mode(rest):
+    """cpio's mode: i (copy-in, unpacks), o (copy-out, writes an archive), p (pass-through, copies), or ''."""
+    for a in takewhile(lambda x: x != "--", rest):
+        if a.startswith("--"):
+            opt = a.split("=", 1)[0]
+            for full, mode in (("--extract", "i"), ("--create", "o"), ("--pass-through", "p")):
+                if _long_is(opt, full, 4):
+                    return mode
+        elif a.startswith("-"):
+            for c in a[1:]:
+                if c in "iop":
+                    return c
+                if c in CPIO_VALUED:
+                    break
+    return ""
+
+
+def ar_words(rest):
+    """ar's key (its operation and modifiers, a dash or not) and the words after it, its long options aside."""
+    words, skip = [], False
+    for a in rest:
+        if skip:
+            skip = False
+        elif a.startswith("--"):
+            skip = "=" not in a and any(_long_is(a, f, 5) for f in AR_LONG_VALUED)
+        else:
+            words.append(a)
+    return (words[0].lstrip("-"), words[1:]) if words else ("", [])
+
+
 def unpack_dirs(name, rest):
-    """Folders an archiver unpacks into (tar x -C, unzip -d, 7z x -o), or None when it doesn't unpack."""
+    """Folders an archiver unpacks into (tar x -C, unzip -d, 7z x -o, python -m zipfile|tarfile -e), or None when it
+    doesn't unpack."""
+    if (pos := _py_archive(name, rest, "e")) is not None:  # -e <archive> <folder>; tarfile's folder defaults to .
+        return pos[1:] or ["."]
+    if name == "cpio":
+        mode = cpio_mode(rest)
+        if mode not in ("i", "p"):
+            return None
+        dirs = short_values(rest, CPIO_VALUED, "D") + long_values(rest, "--directory", 5)
+        dest = pos_args(rest, {"-" + c for c in CPIO_VALUED} | CPIO_LONG_VALUED)[:1] if mode == "p" else []
+        return dirs + dest or ["."]
+    if name == "ar":
+        return (long_values(rest, "--output", 5) or ["."]) if "x" in ar_words(rest)[0] else None
     first, pos0 = next((a for a in rest if a != "--"), ""), next((a for a in rest if not a.startswith("-")), "")
     old_tar = name in ("tar", "bsdtar") and bool(first) and not first.startswith("-") and "x" in first
     if not (
@@ -208,6 +297,18 @@ def unpack_dirs(name, rest):
         if old_tar and "C" in first:
             dirs += [a for a in rest[rest.index(first) + 1 :] if not a.startswith("-")]
     return dirs or ["."]
+
+
+def served_dirs(rest):
+    """`python3 -m http.server`'s --directory values: -d DIR, -dDIR, and argparse's prefixes (--dir DIR, --d=DIR)."""
+    out = []
+    for k, a in enumerate(rest):
+        opt, eq, val = a.partition("=")
+        if opt == "-d" or (len(opt) >= 3 and "--directory".startswith(opt)):
+            out.append(val if eq else (rest[k + 1 : k + 2] or [""])[0])
+        elif a.startswith("-d") and len(a) > 2:
+            out.append(a[2:])
+    return out
 
 
 def check_profile(name, rest, outs, ins, cwds, skip=()):
@@ -245,8 +346,25 @@ def check_profile(name, rest, outs, ins, cwds, skip=()):
             )
         )
     )
+    serves = (
+        re.fullmatch(r"python[\d.]*", name)
+        and any(  # python3 -m http.server: its folder, to the network
+            a == "-mhttp.server" or (a == "http.server" and rest[k - 1 : k] == ["-m"]) for k, a in enumerate(rest)
+        )
+    )
+    walks = walks or serves
     dest = name in ("cp", "scp", "rsync", "ln") and not _target_dirs(rest)
-    srcs = (args if name in ("git", "tar") else pos[1:] if name == "zip" else pos[:-1] if dest else pos) or ["."]
+    srcs = (
+        [".", *served_dirs(rest)]
+        if serves
+        else args
+        if name in ("git", "tar")
+        else pos[1:]
+        if name == "zip"
+        else pos[:-1]
+        if dest
+        else pos
+    ) or ["."]
     src_cwds = (
         cwds | {guard_paths.real(d, c) for d in tar_dirs(rest) for c in cwds} if name in ("tar", "bsdtar") else cwds
     )  # `-C ~ .local`
@@ -256,6 +374,15 @@ def check_profile(name, rest, outs, ins, cwds, skip=()):
         or (walks and any(map(guard_paths.in_area, guard_paths.paths(srcs, src_cwds))))
     ):  # `tar c ~/.local/share/qa-sdet`, `grep -r x ~/.local`
         return PROFILE_REASON
+
+
+_NAME_PRINTERS = {"basename", "dirname", "echo", "printf", "ls"}  # run by xargs, they open no file
+
+
+def xargs_opens(name, wrappers):
+    """Whether xargs runs a program that opens the files whose names it reads from stdin (not one that only prints or
+    lists them): no word of the call names those files, the command before it does (`find ~/.local | xargs cat`)."""
+    return "xargs" in wrappers and name not in _NAME_PRINTERS
 
 
 _COPY_VAL_OPTS = set(
@@ -333,6 +460,8 @@ ZIP_LONG_VALUED = (
     "--temp-path --suffixes --from-date --before-date --output-file --password --compression-method --split-size "
     "--dot-size --logfile-path --unzip-command --unicode".split()
 )
+LZ4_NO_OUTPUT = {"--stdout", "--to-stdout", "--multiple", "--test", "--list"}
+PATCH_VALUED = "BDFYdgiopVrz"  # GNU patch's short options that take a value
 GIT_CONFIG_VALUED = ("--file", "--blob", "--type", "--default", "--comment", "--value", "--url")
 GIT_CONFIG_WRITES = "--add --unset --unset-all --replace-all --rename-section --remove-section --edit".split()
 
@@ -459,6 +588,14 @@ def git_bundle_writes(args):
     return []
 
 
+def patch_dirs(rest):
+    """The folders patch writes the files its diff names in: its -d / --directory folder (else the one it runs in), and
+    the folder of its -B / --prefix backups."""
+    dirs = short_values(rest, PATCH_VALUED, "d") + long_values(rest, "--directory", 4)
+    backups = short_values(rest, PATCH_VALUED, "B") + long_values(rest, "--prefix", 4)
+    return (dirs or ["."]) + [os.path.dirname(b) or "." for b in backups]
+
+
 def git_command(rest):
     """git's subcommand, its words, and the -C folders before it: `git -C <dir> -c k=v clean ...`."""
     k, dirs = 0, []
@@ -468,11 +605,35 @@ def git_command(rest):
     return (rest[k], rest[k + 1 :], dirs) if k < len(rest) else ("", [], dirs)
 
 
+def squeezer_writes(name, rest):
+    """The file a (de)compressor or gpg writes by name: zstd -o and each input's name in its --output-dir-flat|-mirror
+    folder, lz4's output operand, brotli -o/--output, gpg -o/--output."""
+    if re.fullmatch(r"(un)?zstd(mt)?", name):
+        dirs = long_values(rest, "--output-dir-flat", 17) + long_values(rest, "--output-dir-mirror", 19)
+        ins = pos_args(rest, {"-o", "-D", "--output-dir-flat", "--output-dir-mirror"})
+        names = {n for i in ins for n in (SQUEEZED.sub("", i), i + ".zst")}
+        dirs_names = [os.path.join(d, n) for d in dirs for i in names for n in {os.path.basename(i), i.lstrip("/")}]
+        return short_values(rest, "oD", "o") + dirs_names
+    if re.fullmatch(r"(un)?lz4c?", name):  # lz4 [arg] [input] [output], unless to stdout, testing or several inputs
+        opts = [a for a in takewhile(lambda a: a != "--", rest) if a.startswith("-")]
+        if any(o in LZ4_NO_OUTPUT or re.fullmatch(r"-[a-zA-Z\d]*[cmt][a-zA-Z\d]*", o) for o in opts):
+            return []
+        return pos_args(rest, {"-D"})[1:2]
+    if name == "brotli":
+        return short_values(rest, "oqwSD", "o") + long_values(rest, "--output", 5)
+    if re.fullmatch(r"gpg2?", name):
+        return short_values(rest, "o", "o") + long_values(rest, "--output", 5)
+    return []
+
+
 def named_writes(name, rest):
     """Files a program writes because a word names them: xxd's outfile, iconv -o, openssl's output files, the archive
     tar c/r/u, zip and 7z a/u/d/rn write, zip's -lf log, tar -g's snapshot, git's --output (git archive -o too), the
     file git config -f changes and the one git bundle create makes (git's from each -C folder), find's -fprint files and
-    the output file of python -m json.tool."""
+    the output file of python -m json.tool, the archive python -m zipfile|tarfile -c makes, the output of zstd, lz4,
+    brotli and gpg."""
+    if squeezed := squeezer_writes(name, rest):
+        return squeezed
     if name == "xxd":
         return xxd_writes(rest)
     if name == "iconv":
@@ -485,11 +646,26 @@ def named_writes(name, rest):
         return zip_writes(rest)
     if name in ("7z", "7za", "7zr", "7zz"):
         return sevenzip_writes(rest)
+    if name == "cpio":  # copy-out writes its -F / -O archive
+        files = short_values(rest, CPIO_VALUED, "FO") + long_values(rest, "--file", 4)
+        return files if cpio_mode(rest) == "o" else []
+    if name == "ar":  # r, q, d, m and s rewrite the archive: the word after the key, past a/b/i's member and N's count
+        key, words = ar_words(rest)
+        if not set(key) & set("rqdms") or set(key) & set("xtp"):
+            return []
+        return words[bool(set(key) & set("abi")) + ("N" in key) :][:1]
+    if name == "patch":  # -o / --output, -r / --reject-file
+        return (
+            short_values(rest, PATCH_VALUED, "or")
+            + long_values(rest, "--output", 3)
+            + long_values(rest, "--reject-file", 11)
+        )
     if name == "find":  # -fprint FILE, -fprint0 FILE, -fls FILE and -fprintf FILE FORMAT write FILE
         return guard_shell.opt_values(rest, "-fprint", "-fprint0", "-fls", "-fprintf")
-    if re.fullmatch(r"python[\d.]*", name) and "-m" in rest:  # json.tool IN OUT writes OUT
-        after = rest[rest.index("-m") + 1 :]
-        return pos_args(after[1:], {"--indent"})[1:2] if after[:1] == ["json.tool"] else []
+    if (made := _py_archive(name, rest, "c")) is not None:  # python -m zipfile|tarfile -c <archive> <files>
+        return made[:1]
+    if py := py_module(name, rest):  # json.tool IN OUT writes OUT
+        return pos_args(py[1], {"--indent"})[1:2] if py[0] == "json.tool" else []
     if name != "git":
         return []
     sub, args, dirs = git_command(rest)
@@ -514,8 +690,19 @@ def changes(name, rest, outs, cwds, root):
         return True
     if name in guard_tools.HTTP_CLIENTS and any(hit(w) for w in http_writes(rest, cwds)):
         return True
-    if (dirs := unpack_dirs(name, rest)) is not None:  # into it, or over it
-        return any(hit(d) or hit(os.path.join(d, os.path.basename(root))) for d in dirs)
+    h = guard_paths.home() + os.sep
+
+    def lands(d):  # files unpacked in d reach root: into it, over it, or above it short of HOME (`tar x -C ~/.local`:
+        return (  # its members' paths, share/qa-sdet/app.db)
+            hit(d)
+            or hit(os.path.join(d, os.path.basename(root)))
+            or any(guard_paths.ancestor(p, root) and p.startswith(h) for c in cwds for p in guard_paths.path_hits(d, c))
+        )
+
+    if name == "patch" and any(map(lands, patch_dirs(rest))):  # the files its diff names, there
+        return True
+    if (dirs := unpack_dirs(name, rest)) is not None:
+        return any(map(lands, dirs))
     if name == "find":  # `find ~ -name '*.pyc' -delete` is fine, `find ~ -name '*.db' -delete` isn't
         names = {os.path.basename(root)} | (set(os.listdir(root)) if os.path.isdir(root) else set())
         pats = [(a, guard_paths.bash_glob(rest[k + 1])) for k, a in enumerate(rest[:-1]) if a in ("-name", "-iname")]
@@ -532,7 +719,7 @@ def changes(name, rest, outs, cwds, root):
         keep = any(
             o in ("--stdout", "--to-stdout", "--keep", "--test", "--list") or re.fullmatch(r"-[a-zA-Z\d]*[cktl]\w*", o)
             for o in opts
-        ) or (name in ("zstd", "unzstd", "lz4") and "--rm" not in opts)
+        ) or (name in ("zstd", "unzstd", "lz4", "unlz4") and "--rm" not in opts)
         return not keep and any(hit(w, True) for a in pos for w in {a, SQUEEZED.sub("", a)})
     if name == "zip" and any(o == "--move" or re.fullmatch(r"-[a-zA-Z\d]*m\w*", o) for o in opts):
         return any(hit(a, True) for a in pos[1:])  # zip -m deletes what it packed
@@ -583,8 +770,26 @@ def changes(name, rest, outs, cwds, root):
             )
             and any(hit(a) for a in pos)
         )  # sed -i / perl -pi rewrite the file in place
-        or (name == "sqlite3" and "-readonly" not in takewhile(lambda a: a != "--", rest) and any(hit(a) for a in pos))
+        or (name == "sqlite3" and not sqlite_readonly(rest) and any(hit(a) for a in pos))
     )
+
+
+# sqlite3's options that take the next word (-pagecache and -lookaside two), with one dash or two
+SQLITE_VALUED = set(
+    "cmd init separator nullvalue newline vfs mmap heap maxsize escape nonce threadsafe sorterref".split()
+)
+
+
+def sqlite_readonly(rest):
+    """Whether sqlite3 opens its DB read-only: -readonly (or --readonly) as an option, not as the value of another
+    (`-cmd -readonly` runs a command named so, and the DB opens for writing)."""
+    k = 0
+    while k < len(rest) and rest[k] != "--":
+        opt = rest[k].lstrip("-") if re.match(r"--?[a-z]", rest[k]) else None
+        if opt == "readonly":
+            return True
+        k += 1 + (2 if opt in ("pagecache", "lookaside") else opt in SQLITE_VALUED)
+    return False
 
 
 def git_removes(rest):
@@ -651,20 +856,22 @@ def changes_mode(name, rest, cwds, root):
 
 RUN_FILE_REASON = (
     "the explorer's run file .data/run-<slug>.json is written by qa-mem case, record and finish, its brief "
-    ".data/brief-<slug>.md by dispatch and the run's .data/plan.json by the plan: no command of the explorer's writes, "
-    "moves, removes or touches any of them"
+    ".data/brief-<slug>.md and the earlier attempt's copy .data/prior-<slug>.json by dispatch and the run's "
+    ".data/plan.json by the plan: no command of the explorer's writes, moves, removes or touches any of them"
 )
 TOUCH_VALUED = {"-r", "-d", "-t", "--reference", "--date"}
-RUN_FILE_NAMES = {"run-*.json", "brief-*.md", "plan.json"}
-RUN_FILE_NAME_RE = re.compile(r"run-[^/\s'\"=;|&<>]+\.json|brief-[^/\s'\"=;|&<>]+\.md|plan\.json")
+# prior-<slug>.json: the run file dispatch saved, merged back into run-<slug>.json when the explorer stops
+RUN_FILE_NAMES = {"run-*.json", "brief-*.md", "prior-*.json", "plan.json"}
+RUN_FILE_NAME_RE = re.compile(r"(?:run|prior)-[^/\s'\"=;|&<>]+\.json|brief-[^/\s'\"=;|&<>]+\.md|plan\.json")
 
 
 def run_files(cwds, marker, words=()):
     """R4: the run files, briefs and plans of the runs in qa-out and <home>/runs (of a folder the call may run in or the
-    project, or the one a folder is in), <run>/.data/run-*.json, brief-*.md and plan.json, and the marker's own two
-    before they exist; also each such name the command's words give, in every one of those .data folders: a run file
-    or brief of a page not run yet, a plan.json, are made by `cp x <run>/.data/` as well. Found in review: a touched
-    brief makes the run file look like an earlier attempt's, and the next `qa-mem case` restarts it."""
+    project, or the one a folder is in), <run>/.data/run-*.json, brief-*.md, prior-*.json and plan.json, and the
+    marker's own three before they exist; also each such name the command's words give, in every one of those .data
+    folders: a run file or brief of a page not run yet, a plan.json, are made by `cp x <run>/.data/` as well. Found in
+    review: a touched brief makes the run file look like an earlier attempt's, and the next `qa-mem case` restarts it.
+    Found in audit: a prior copy is merged back into the run file, so writing one wrote the run file."""
     homes = {b for b in (*cwds, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
     roots = guard_paths.run_roots(homes) | {
         os.sep.join(parts[: parts.index("qa-out") + 1])
@@ -685,7 +892,10 @@ def run_files(cwds, marker, words=()):
     if m.get("run_dir") and m.get("slug"):
         data = os.path.join(str(m["run_dir"]), ".data")
         datas.add(os.path.realpath(data))
-        found |= {guard_paths.real(f"{k}-{m['slug']}{x}", data) for k, x in (("run", ".json"), ("brief", ".md"))}
+        found |= {
+            guard_paths.real(f"{k}-{m['slug']}{x}", data)
+            for k, x in (("run", ".json"), ("brief", ".md"), ("prior", ".json"))
+        }
     named = {n for w in words for n in RUN_FILE_NAME_RE.findall(w)}
     return found | {os.path.join(d, n) for d in datas for n in named}
 

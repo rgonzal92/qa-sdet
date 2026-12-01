@@ -320,6 +320,19 @@ class BraceLists(Case):
             (many / f"f{k}").touch()
         self.decide("cat {f1,f2}", "ask", cwd=many)  # past 200 matches: not all read
 
+    def test_a_list_that_makes_home_or_a_folder_above_it_is_held(self):  # found in audit
+        """`rm -rf <home>{,x}` removes HOME and the data folder in it, as `rm -rf <home>` (denied) does: its glob
+        matched only folders between HOME and the data folder, never HOME or one above it."""
+        top = "/" + HOME.parts[1]
+        for cmd in (
+            f"rm -rf {HOME}{{,x}}",
+            f"rm -rf {str(HOME)[:-1]}{{{str(HOME)[-1]},x}}",
+            f"rm -rf {HOME.parent}/{{{HOME.name},x}}",
+            f"rm -rf /{{{top[1:]},x}}",
+        ):
+            self.decide(cmd, "ask")
+        self.decide(f"ls {HOME.parent}/{{{HOME.name},x}}/src", None)  # a folder inside HOME: as before
+
     def test_the_marker_names_count_as_a_paths_name(self):
         for cmd in ("rm x/{a,b}/.active", "rm {a,b} .project", "cat x/{.active,y}"):
             self.decide(cmd, "ask")
@@ -364,8 +377,9 @@ class BoundedWork(Case):
         (main, ex), took = self.timed(fan)
         self.assertEqual((main, ex), ("deny", "deny"))
         self.assertLess(took, 1)
-        self.assertEqual(self.timed("cd a || cd b; " * 6 + "ls")[0], ("deny", "deny"))  # 64 folders: past the cap
-        self.assertEqual(self.timed("cd a || cd b; " * 4 + "ls")[0], (None, None))  # 16: read
+        # a and b are missing: each cd may also leave the shell where it was, so a round makes 4 folders of one
+        self.assertEqual(self.timed("cd a || cd b; " * 3 + "ls")[0], ("deny", "deny"))  # 64 folders: past the cap
+        self.assertEqual(self.timed("cd a || cd b; " * 2 + "ls")[0], (None, None))  # 16: read
         (main, ex), took = self.timed("cat x/{a,b} " + "a" * 60_000)  # the names of a long call are read at once
         self.assertEqual((main, ex), (None, "deny"))
         self.assertLess(took, 1)

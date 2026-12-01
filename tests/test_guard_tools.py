@@ -20,6 +20,7 @@ from guard_support import (
     EX,
     HOME,
     MAIN,
+    MAPPER,
     PROF,
     PROJ,
     ROOT,
@@ -30,6 +31,7 @@ from guard_support import (
     Q,
     bash,
     decision,
+    gb,
     gt,
     marker,
     project,
@@ -241,6 +243,42 @@ class R2Hosts(Case):
             "location.href = 'https:\\/\\/qa.traffic.example\\/x'",
             "location.protocol === 'http:'",
             "/^https:\\/\\/qa\\.traffic\\.example\\//.test(location.href)",
+        ]
+        self.table([f"playwright-cli -s=qa --raw eval {shlex.quote(js)}" for js in allowed], False)
+
+    EVAL_ESCAPED_DENY = [  # found in audit: a URL written out with JS escapes, or a tab or newline the URL parser drops
+        "location.href = '\\x2f\\x2fevil.example/x'",
+        "location.href = '\\u002f\\u002fevil.example/x'",
+        "location.href = '\\u{2f}\\u{2f}evil.example/x'",
+        "location.href = '/\\t/evil.example/x'",
+        "location.href = '\\n//evil.example/x'",
+        "location.href = '\\x01//evil.example/x'",  # leading control characters are stripped too
+        "location.href = 'https://qa.traffic.example\t.evil.example/x'",  # a raw tab: qa.traffic.example.evil.example
+    ]
+
+    def test_an_eval_url_is_read_with_its_js_escapes_and_tabs_as_the_browser_reads_it(self):
+        self.table([f"playwright-cli -s=qa --raw eval {shlex.quote(js)}" for js in self.EVAL_ESCAPED_DENY], True)
+        allowed = [
+            "location.href = '\\x2f\\x2fqa.traffic.example/x'",
+            "location.href = '/\\t/qa.traffic.example/x'",
+            "const u = 'https://qa.traffic.example/a'\nfetch(u).then(r => r.status)",
+            "[...document.links].filter(a =>\n  a.href.startsWith('https://docs.example.org/')).length",
+        ]
+        self.table([f"playwright-cli -s=qa --raw eval {shlex.quote(js)}" for js in allowed], False)
+
+    EVAL_UNQUOTED_DENY = [  # found in audit: markup an eval writes loads or opens a //host given as a bare attribute
+        "document.body.insertAdjacentHTML('beforeend', '<img src=//evil.example/p.png>')",
+        "document.body.innerHTML += '<a id=z href= //evil.example/>x</a>'; z.click()",
+        "document.body.innerHTML += '<meta http-equiv=refresh content=0;url=//evil.example/>'",
+        "document.body.innerHTML += '<img srcset=\"a.png 1x, //evil.example/b.png 2x\">'",
+    ]
+
+    def test_an_eval_url_in_an_unquoted_attribute_is_checked(self):
+        self.table([f"playwright-cli -s=qa --raw eval {shlex.quote(js)}" for js in self.EVAL_UNQUOTED_DENY], True)
+        allowed = [
+            "document.body.insertAdjacentHTML('beforeend', '<img src=//qa.traffic.example/p.png>')",
+            "document.evaluate('//td[@id=//th]', document, null, 9, null).singleNodeValue",
+            "location.href = location.origin + '/x'",
         ]
         self.table([f"playwright-cli -s=qa --raw eval {shlex.quote(js)}" for js in allowed], False)
 
@@ -730,6 +768,47 @@ class R3Secrets(Case):
         self.assertIsNone(bash(evals(["caches" + " " * 5000 + ".keys()"])[0], RUN, explorer=True))
         self.assertLess(time.perf_counter() - start, 1)
 
+    def test_a_key_name_check_reads_no_member_of_the_storage(self):
+        """`'k' in localStorage`, `typeof localStorage` and `Object.keys(localStorage)` read key names, but the same
+        words before a member read its value (found in an audit: approved): `'x' in localStorage.token` throws an error
+        that quotes the token, and typeof or Object.keys evaluate a call on it that can copy it into the page."""
+        evals = lambda js: [f"playwright-cli -s=qa --raw eval {shlex.quote(j)}" for j in js]
+        self.table(
+            evals(
+                [
+                    "'x' in localStorage.token",
+                    "'x' in window.sessionStorage?.jwt",
+                    "typeof localStorage.token.replace(/.+/, v => document.title = v)",
+                    "Object.keys(localStorage.token.replace(/.+/, v => document.title = v))",
+                    "typeof indexedDB.open('x')",
+                ]
+            ),
+            True,
+            cwd=RUN,
+        )
+        self.table(
+            evals(
+                [
+                    "'k' in localStorage ? 1 : 0",
+                    "typeof localStorage.length",
+                    "Object.keys(window.localStorage).length",
+                    "typeof indexedDB",
+                ]
+            ),
+            False,
+            cwd=RUN,
+        )
+
+    def test_destructuring_cookie_with_a_default_reads_it(self):
+        """`const {cookie = ''} = document` reads document.cookie as `{cookie}` does (found in an audit: approved)."""
+        evals = lambda js: [f"playwright-cli -s=qa --raw eval {shlex.quote(j)}" for j in js]
+        self.table(
+            evals(["const {cookie = ''} = document; cookie", "(({title, cookie='x'}) => cookie)(document)"]),
+            True,
+            cwd=RUN,
+        )
+        self.table(evals(["const {title = ''} = document; title"]), False, cwd=RUN)
+
     def test_a_module_frame_is_read_by_eval_on_a_frame_target_not_run_code(self):
         """An app shell loads its pages in a cross-origin iframe `document` can't reach: the way in is eval with a
         frame-piercing target (qa-mem crawl's too); the frame's own cookie stays closed and run-code stays denied."""
@@ -749,6 +828,109 @@ class R3Secrets(Case):
                 self.assertIsNone(tool("Bash", agent, RUN, command=cmd), (agent, cmd))
             for cmd in deny:
                 self.assertIsNotNone(tool("Bash", agent, RUN, command=cmd), (agent, cmd))
+
+    def test_eval_checks_read_js_escapes_as_the_browser_does(self):
+        """An escape in a name or a string is the character it stands for (`document.\\u0063ookie` is document.cookie,
+        `'\\143'` a legacy octal 'c'), for the read, reset and write checks as for the press check (found in an
+        audit: every one of these was approved)."""
+        evals = lambda js: [f"playwright-cli -s=qa --raw eval {shlex.quote(j)}" for j in js]
+        reads = [
+            "document.\\u0063ookie",
+            "document.\\u{63}ookie",
+            "document['\\x63ookie']",
+            "document['\\143ookie']",
+            "l\\u006fcalStorage.getItem('t')",
+            "indexed\\u0044B.open('x')",
+            "cookie\\u0053tore.getAll()",
+        ]
+        writes = [
+            "fetch(u, {method: 'P\\x4fST'})",
+            "fetch(u, {method: 'P\\u004fST'})",
+            "fetch(u, {method: 'P\\117ST'})",
+            "navigator['send\\x42eacon'](u, 'x')",
+            "new XMLHttp\\u0052equest()",
+        ]
+        self.table(evals(reads + writes), True, cwd=RUN)
+        for js in ("caches.d\\u0065lete('v1')", "caches['d\\x65lete']('v1')", "document.\\u0063ookie = 'a=b'"):
+            with self.subTest(js=js):
+                self.assertIn("could sign the QA browser out", bash(evals([js])[0], RUN, explorer=True) or "", js)
+        self.table(  # the word searched for in page text, escaped or not, still reads no value
+            evals(["document.body.innerText.includes('\\x63ookie')", "fetch(u, {method: 'G\\x45T'})"]), False, cwd=RUN
+        )
+
+    def test_eval_checks_read_past_js_comments(self):
+        """A comment between two tokens is whitespace to JS (`document./**/cookie` is document.cookie), so the read,
+        reset and write checks read the code with its comments out too (found in an audit: these were approved)."""
+        evals = lambda js: [f"playwright-cli -s=qa --raw eval {shlex.quote(j)}" for j in js]
+        reads = ["document./**/cookie", "with/**/(document) cookie", "document.//x\ncookie", "document.<!--x\ncookie"]
+        writes = [
+            "fetch /**/ (u, {method: 'POST'})",
+            "fetch(u, {method: /**/ 'POST'})",
+            "fetch(u, {method: //x\n'PUT'})",
+        ]
+        self.table(evals(reads + writes), True, cwd=RUN)
+        for js in ("caches /**/ .delete('v1')", "caches./* x */delete('v1')"):
+            with self.subTest(js=js):
+                self.assertIn("could sign the QA browser out", bash(evals([js])[0], RUN, explorer=True) or "", js)
+        self.table(  # a comment-like run inside a string is text: it hides nothing
+            evals(["fetch('https://qa.traffic.example/a/*b').then(r => r.status)", "'/*' + document.title + '*/'"]),
+            False,
+            cwd=RUN,
+        )
+
+    def test_recursive_diff_walks_the_profile(self):
+        """`diff -r` reads every file below both folders, and with -N prints a missing side's file whole: from the data
+        folder or above it in HOME it prints the QA login, as `grep -r` there would (found in review: it passed)."""
+        self.table(
+            [
+                f"diff -rN {D} /tmp/e",
+                f"diff --recursive --new-file {D} /tmp/e",
+                f"diff -qr /tmp/e {HOME}/.local",
+                "diff -ruN ~/.local/share /tmp/e",
+            ],
+            True,
+        )
+        self.table([f"diff -r {ROOT}/skills {ROOT}/agents", f"diff {D}/app.db /tmp/e"], False)
+
+    def test_xargs_fed_from_above_the_profile(self):
+        """A program xargs runs opens what the stage before it listed: a listing from above the data folder in HOME
+        (`find ~/.local`, allowed alone, names no guarded folder) feeds it the QA login, as `find ~/.local -exec cat`,
+        which the guard refuses, would (found in review: it passed)."""
+        self.table(
+            [
+                f"find {HOME}/.local -name Cookies | xargs base64",
+                "find ~/.local -type f -print0 | xargs -0 cat",
+                f"cd {HOME} && find .local -type f | xargs cat",
+                f"find {HOME}/.local -type f | grep Cook | xargs cat",
+                f"find {HOME}/.local/share -name Cookies | xargs -I{{}} cp {{}} /tmp/x",
+            ],
+            True,
+        )
+        self.table(
+            [
+                f"find {D} -name '*.db'",  # a listing alone prints names only
+                f"find {HOME}/.local -name '*.db' | xargs ls -la",
+                f"find {ROOT}/skills -name '*.md' | xargs grep -l qa-mem",
+                f"find {HOME} -name Cookies | xargs cat",  # a walk of HOME: a stated limit
+            ],
+            False,
+        )
+
+    def test_file_server_above_the_profile(self):
+        """`python3 -m http.server` serves every file below the folder it runs in (or its --directory) to the network:
+        run in the data folder or above it in HOME it serves the QA login, as `tar c` of that folder would hand it out
+        (found in review: `cd <data folder> && python3 -m http.server` passed)."""
+        self.table(
+            [
+                f"cd {D} && python3 -m http.server",
+                f"cd {HOME}/.local && python3 -m http.server 8000",
+                f"cd {HOME}/.local/share && python3.12 -mhttp.server",
+                f"python3 -m http.server --directory {HOME}/.local",
+                f"python3 -m http.server -d {HOME}/.local/share",
+            ],
+            True,
+        )
+        self.table([f"cd {ROOT} && python3 -m http.server", f"python3 -m http.server -d {ROOT}/tests/fixture"], False)
 
     def test_profile_folder_stays_closed(self):
         self.table(self.PATH_DENY, True)
@@ -776,6 +958,59 @@ class R3Secrets(Case):
         self.assertIsNone(tool("Glob", pattern="**/*.md", path=str(ROOT)))
         self.assertIsNone(tool("Read", file_path=str(DB)))
         self.assertIsNone(tool("Write", file_path=f"{PROJ}/notes.md", content="x"))
+
+    def test_glob_patterns_read_as_ripgrep_reads_them(self):
+        """Claude Code's Glob runs `rg --files --hidden --glob <pattern>`: a name without `/` matches at any depth,
+        `*`, `?` and `[.]` match a leading dot, `{a,b}` is each of a and b, and `!x` lists every file but x. Each of
+        these, rooted above a profile, lists the QA login's files (found in review: all of them passed)."""
+        for agent in ("", EX, MAPPER):
+            for root, pattern in [
+                (D, "Cookies"),
+                (HOME / ".local", "C*"),
+                (HOME, "Cookies"),
+                (D, "{profiles,x}/**"),
+                (D, "pro{files,}/main/Default/Cookies"),
+                (HOME, "{.local,x}/share/qa-sdet/profiles/main/Default/*"),
+                (HOME, "?local/share/qa-sdet/profiles/main/Default/Cookies"),
+                (HOME, "[.]local/share/qa-sdet/profiles/main/Default/Cookies"),
+                (HOME, "*/share/qa-sdet/profiles/*/*/Cookies"),
+                (D, "!app.db"),
+                (D, "qa-sdet/profiles/main/**"),  # Claude Code drops the folder that repeats the path
+            ]:
+                self.assertIsNotNone(tool("Glob", agent, pattern=pattern, path=str(root)), (agent, root, pattern))
+            self.assertIsNotNone(tool("Glob", agent, pattern=f"{D}/!app.db"), agent)  # the folder in the pattern
+            self.assertIsNotNone(tool("Glob", agent, pattern=f"{D}/pro{{files,x}}/main/*/*"), agent)
+        for root, pattern in [(D, "*.db"), (D, "Default/Cookies"), (ROOT, "**/*.md"), (ROOT, "*.{md,py}")]:
+            self.assertIsNone(tool("Glob", pattern=pattern, path=str(root)), (root, pattern))  # names no profile file
+
+    def test_grep_in_the_data_folder_lists_no_profile_match(self):
+        """A Grep rooted in the data folder or between it and HOME searches the profile's files in every output mode:
+        the file names or counts it prints say what the QA login holds, as `grep -rl` or `rg -c` there would, which
+        the guard denies (found in review: only content mode was refused)."""
+        for agent in ("", EX, MAPPER):
+            for root in (D, HOME / ".local", HOME / ".local/share"):
+                for mode in ({}, {"output_mode": "files_with_matches"}, {"output_mode": "count"}):
+                    self.assertIsNotNone(
+                        tool("Grep", agent, pattern="sid", path=str(root), **mode), (agent, root, mode)
+                    )
+            self.assertIsNotNone(tool("Grep", agent, D, pattern="sid"), agent)  # run in the data folder
+        for cmd in (f"grep -rl sid {D}", f"rg -c sid {HOME}/.local"):  # the Bash twins, refused already
+            self.assertEqual(decision(cmd, PROJ), "deny", cmd)
+        self.assertIsNone(tool("Grep", pattern="sid", path=str(HOME)))  # a walk of HOME: a stated limit
+        self.assertIsNone(tool("Grep", pattern="sid", path=str(ROOT), output_mode="count"))
+
+    def test_a_glob_brace_list_that_names_the_profile_is_refused(self):  # found in audit
+        """The Glob tool expands `{a,b}` (as ripgrep does for the mapper's Grep): `prof{iles,x}/main/*` lists the
+        profile's files. The guard read the braces as part of a folder's name, which matched nothing."""
+        for agent in ("", EX):
+            for tin in (
+                {"pattern": "prof{iles,x}/main/*", "path": str(D)},
+                {"pattern": "{profiles,x}/main/Default/Cookies", "path": str(D)},
+                {"pattern": "{.local,x}/share/qa-sdet/profiles/**", "path": str(HOME)},
+                {"pattern": "{x,{b,profiles}}/main/*", "path": str(D)},  # nested: the inner list first
+            ):
+                self.assertIsNotNone(tool("Glob", agent, **tin), (tin, agent))
+            self.assertIsNone(tool("Glob", agent, pattern="**/*.{md,py}", path=str(ROOT)), agent)
 
     def test_recursive_glob_above_a_large_profile(self):
         """A Chrome profile holds thousands of files, and Cookies sits deep in it (Default/Network/Cookies): a `**`
@@ -828,6 +1063,22 @@ class R3Secrets(Case):
             cwd,
         )
 
+    def test_folder_uploads_never_send_secrets(self):
+        """A [webkitdirectory] input takes a folder, and Playwright sends every file below it: a folder that holds the
+        data folder, a profile or a credentials folder (~/.local, ~/.config, HOME) uploads the QA login or a key
+        (found in review: only the secret folders themselves were refused)."""
+        self.table(
+            [
+                f"playwright-cli -s=qa upload {f}"
+                for f in (HOME / ".local", f"{HOME}/.local/share/", "~/.config", HOME, "~", "/", HOME.parent)
+            ]
+            + [f"playwright-cli -s=qa drop e5 --path {HOME}/.local"],
+            True,
+        )
+        self.table(
+            [f"playwright-cli -s=qa upload {ROOT}/references/upload-fixtures", "playwright-cli -s=qa upload ."], False
+        )
+
 
 class RunCases(Case):
     """`qa-mem run-cases` runs a whole step script from Python: the guard reads every step as the playwright-cli call it
@@ -874,6 +1125,20 @@ class RunCases(Case):
         self.assertEqual(self.said({"TC-1": [["click", "e12"]]})[1], "ask")  # a ref a saved snapshot names Delete
         self.assertEqual(self.said({"TC-1": [["click", "e14"]]})[1], "allow")
 
+    def test_a_script_naming_many_refs_is_held_unread(self):
+        """Each ref a step names reads the newest snapshots again (ref_label): 10 cases of 25 steps that name refs no
+        snapshot holds took 19 s with big snapshots, past the hook's 10 s, and a killed hook decides nothing. Found in an
+        audit: like a direct call naming more than REF_LOOKUPS refs, past gb.RUN_CASE_REFS the call is held unread."""
+        snaps = self.cwd / ".playwright-cli"
+        snaps.mkdir()
+        (snaps / "page-1.yml").write_text('- button "Edit" [ref=e14]\n')
+        few = {"TC-1": [["click", "e14"]] * gb.RUN_CASE_REFS}
+        self.assertEqual(self.said(few)[1], "allow")  # an Edit ref a step at a time, as many as the cap: read
+        many = {f"TC-{c}": [["click", f"aria-ref=e{c}99 >> aria-ref=e{c}98"]] * 25 for c in range(1, 11)}
+        with mock.patch.object(gb, "ref_label", wraps=gb.ref_label) as looked:
+            self.assertEqual(self.said(many)[1], "ask")
+        self.assertLessEqual(looked.call_count, 2 * 3 * gb.RUN_CASE_REFS)  # two decisions, at most 3 folders each
+
     def test_a_mouse_button_press_is_no_step_and_would_be_held(self):
         self.assertIn("mousedown", self.said({"TC-1": [["mousedown"]]})[0] or "")
         with mock.patch.object(gt, "STEP_VERBS", gt.STEP_VERBS | {"mousedown"}):  # every step meets held_word
@@ -917,6 +1182,23 @@ class RunCases(Case):
         escaped = '{"TC-1": [["fill", "getByLabel(\\"Price\\")", "\\u002412.50"]]}'
         self.assertEqual(self.said(escaped), (None, "allow"))
         self.assertEqual(json.loads(escaped)["TC-1"][0][2], "$12.50")
+
+    def test_a_dollar_the_hook_could_resolve_is_denied_too(self):
+        """The shell expands `$_` (the previous command's last word) or `$HOME` in "…" with values the call itself sets,
+        while the guard read the step as written: `echo Delete >/dev/null && qa-mem run-cases … "…{ name: '$_' }…"`
+        clicks Delete. Found in an audit: approved, because the hook's own environment has `_` and `HOME`."""
+        run = f"qa-mem run-cases '{self.out}' --slug form --steps "
+        with mock.patch.dict(os.environ, {"_": "/usr/bin/python3"}):
+            for cmd in (
+                "echo Delete >/dev/null && "
+                + run
+                + '"{\\"TC-1\\": [[\\"click\\", \\"getByRole(\'button\', { name: \'$_\' })\\"]]}"',
+                run + '"{\\"TC-1\\": [[\\"click\\", \\"$HOME\\"]]}"',
+                self.call('{"TC-1": [["fill", "getByLabel(\\"Path\\")", "$HOME"]]}'),  # a literal one, in '…'
+            ):
+                with self.subTest(cmd=cmd):
+                    self.assertIn("\\u0024", bash(cmd, self.cwd, True) or "")
+                    self.assertEqual(decision(cmd, self.cwd, agent_type=EX), "deny")
 
     def test_a_script_the_guard_cant_read_is_denied(self):
         for steps in ("{'TC-1': []}", '{"TC-1": [["click", "e1"]]', "[]", '{"TC-1": "click e1"}', '{"TC-1": [{"read": "text"}]}',

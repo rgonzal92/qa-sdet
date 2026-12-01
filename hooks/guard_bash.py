@@ -240,14 +240,20 @@ def explorer_runs_code(cmd: Command, ctx):
 TARGET_VERBS = {"click", "dblclick", "eval"}
 
 
-def live_target(pos, raw):
-    """Whether a word after one of TARGET_VERBS holds an expansion the shell makes in the call (live_expansions): the
-    page then gets other text than the guard read (found in review: `click "#del$@eteButton"` clicked #deleteButton,
-    `eval "document.coo$@kie"` read the cookies)."""
-    if pos[:1] == [] or pos[0] not in TARGET_VERBS or "$" not in "".join(pos[1:]):
-        return False
-    live = guard_shell.live_expansions(raw)
-    return any(e in w for w in pos[1:] for e in live)
+def live_target(pos, live):
+    """Whether a word after one of TARGET_VERBS is one the shell changes with an expansion (`live`: Ctx.live, from
+    guard_shell.live_words): the page then gets other text than the guard read (found in review: `click
+    "#del$@eteButton"` clicked #deleteButton, `eval "document.coo$@kie"` read the cookies)."""
+    return pos[:1] != [] and pos[0] in TARGET_VERBS and any(w in live for w in pos[1:])
+
+
+def globbed_target(pos, cwds):
+    """Whether a click or dblclick target or an eval's target (the words after its code) is a glob that matches a file
+    where the call runs (_expands): the shell passes the file's name instead (found in an audit: with a file e15 in
+    the evidence folder, `click e1?` clicked e15, Delete, while the guard looked up `e1?`). Quoted or not: the guard
+    can't tell, and a glob that matches nothing is one word either way."""
+    targets = pos[1:] if pos[:1] in (["click"], ["dblclick"]) else pos[2:] if pos[:1] == ["eval"] else []
+    return any(_expands(targets, c) for c in cwds)
 
 
 def odd_form(cmd: Command, ctx):
@@ -263,29 +269,42 @@ def odd_form(cmd: Command, ctx):
         and name in guard_files.REMOVERS | guard_files.WRITERS | guard_files.INPLACE
     ):
         return ODD.format(f"{name} run by xargs (its paths come from stdin, so no rule reads them: the run marker)")
+    pos = guard_tools.pw_args(rest)
+    if name == "playwright-cli" and not guard_tools.pw_help(rest):  # also where the call reads as naming none
+        if live_target(pos, ctx.live):  # (`play''wright-cli`): the target is what the Delete hold reads
+            return ODD.format('a playwright-cli verb, eval text or arguments from $VAR, $(...) or "$@"')
+        if globbed_target(pos, cmd.cwds):
+            return ODD.format("a click or eval target that is a glob matching a file (the shell passes its name)")
     if not ctx.guarded:
         return None
-    pos = guard_tools.pw_args(rest)
     runs_pkg = name in ("bunx", "pnpx") or bool({"exec", "x", "dlx"} & set(rest))  # `npm i @playwright/cli` installs it
     hidden = lambda t: guard_paths.mentions_guarded(t, ctx.explorer) or (ctx.area and guard_shell.dynamic(t))
     forms = [
-        (i is not None and guard_shell.dynamic(words[i]), "a program name from $VAR or $(...)"),  # O1
+        (
+            i is not None and (guard_shell.dynamic(words[i]) or guard_shell.computed_word(os.path.basename(words[i]))),
+            "a program name from $VAR or $(...)",
+        ),  # O1: `$HOME/bin/qa-mem` writes its name; `$_` does not
         (
             name == "playwright-cli"
             and not guard_tools.pw_help(rest)
             and (
-                (pos and guard_shell.dynamic(pos[0]))
+                any(map(guard_shell.computed_word, guard_tools.pw_lead(rest)))  # the verb, a word before it
                 or any(map(POS_PARAM_RE.match, rest))  # O2
                 or (pos[:1] == ["eval"] and any(ONLY_VARS_RE.fullmatch(a) for a in pos[1:]))
-                or live_target(pos, ctx.raw)
             ),
-            'a playwright-cli verb, eval text or arguments from $VAR, $(...) or "$@"',
+            'a playwright-cli verb, an option before it, eval text or arguments from $VAR, $(...) or "$@"',
+        ),
+        (  # the shell makes it the names of files where the call runs: a saved file named cookie-list, as the verb
+            name == "playwright-cli"
+            and not guard_tools.pw_help(rest)
+            and any(guard_paths.GLOB_RE.search(w) for w in guard_tools.pw_lead(rest)),
+            "a glob (*, ?, [) in a playwright-cli verb or an option before it",
         ),
         (
-            name == "acli" and any(map(guard_shell.dynamic, guard_tools.acli_head(rest))),
+            name == "acli" and any(map(guard_shell.computed_word, guard_tools.acli_head(rest))),
             "acli command words from $VAR or $(...)",
         ),
-        (q and guard_shell.dynamic(q[0]), "a qa-mem subcommand from $VAR or $(...)"),
+        (q and guard_shell.computed_word(q[0]), "a qa-mem subcommand from $VAR or $(...)"),
         (name == "alias" and guard_paths.GUARDED_TOOL_RE.search(" ".join(rest)), "an alias for a guarded tool"),
         (name == "eval" and any(map(guard_shell.dynamic, rest)), "eval of $VAR or $(...)"),  # O3
         (command_string(cmd), "a command string given to env -S, npx -c or flock -c"),  # O4
@@ -364,16 +383,19 @@ class Ctx:
         self.explorer, self.raw = explorer, raw
         self.marker = guard_paths.read_marker(cwd)[1]
         self.guarded = guard_paths.mentions_guarded(raw, explorer)
-        self.area = (
-            guard_paths.mentions_data_dir(raw)
-            or guard_paths.mentions_profile(raw)
-            or (explorer and guard_paths.mentions_config(raw))
+        self.area = any(  # as written or as bash reads it: `D=~/.loc''al/share/qa-sdet; rm -rf $D`
+            guard_paths.mentions_data_dir(t)
+            or guard_paths.mentions_profile(t)
+            or (explorer and guard_paths.mentions_config(t))
+            for t in dict.fromkeys((raw, guard_paths.as_read(raw)))
         )
         self.runs_pw, self.approve, self.segments, self.blocker, self.ask = False, True, 0, None, None
         # a word may brace-expand; one of its words or the folders it runs in hold the call for the user (the budget,
         # a glob, `..`, `$`, `~`, a leading list: braces(); near_guarded); whether it names a guarded area (brace_named)
         self.braces, self.brace_hit, self.named = False, False, None
         self.piped: list[str] | None = None  # the words of the command whose output the segment being read takes in
+        self.live: set[str] = set()  # the words an expansion changes, in each text of the call the shell runs (_check)
+        self.upstream: list[str] = []  # the words of every earlier stage of its pipeline (`find ~/.local | grep x |`)
 
     def block(self, what):
         """No approval for this call. `what` (a program, or a shape) is kept from the first time only: it is what
@@ -410,6 +432,13 @@ def check(cmd, cwd, ctx=None, depth=0, explorer=False):
         ctx.block("a ${...} expansion")  # `${x:- #}`: no comment to the shell, and its quotes are its own
         if ctx.guarded:  # what the guard reads past it is not what the shell runs: no such ${…} in a guarded call
             return ODD.format("a ${…} with a space, quote or operator in a call that names a guarded tool or path")
+    if not depth and guard_shell.evaluates(cmd):
+        ctx.block("an expansion that evaluates a value")  # `${_@P}`, `$((_))`: a `$(…)` in the value runs
+        if ctx.guarded:
+            return ODD.format(
+                "an expansion that reads a variable's value as code ($((x)), $[x], ${a[x]}, ${y:x}, ${!x}, ${x@P}) "
+                "in a call that names a guarded tool or path"
+            )
     if (reason := _check(cmd, cwd, ctx, depth)) or depth:
         return reason
     if ctx.runs_pw and pw_env(cmd):
@@ -479,9 +508,9 @@ BRACE_GLOBS, BRACE_MATCHES = 3, 200  # lists in a word read as globs (2^3 patter
 
 def brace_links(words, cwds):
     """Whether a list word of one command, each of its lists read as a glob (`*` or `.*`: wider than the list), matches
-    a path whose real place is the data or a profile folder, one between it and HOME, or a home's marker: a link the
-    shell would follow (0.9.0's written-out words caught it). Past BRACE_GLOBS lists in a word or BRACE_MATCHES matches
-    of a glob: yes."""
+    a path whose real place is the data or a profile folder, a folder above one (HOME and above too), or a home's
+    marker: a link the shell would follow (0.9.0's written-out words caught it). Past BRACE_GLOBS lists in a word or
+    BRACE_MATCHES matches of a glob: yes."""
     for w in filter(guard_shell.brace_shape, words):
         lits, depth = [""], 0
         for c in w:
@@ -502,9 +531,15 @@ def brace_links(words, cwds):
 
 
 def _links_to_guarded(p):
-    return guard_paths.in_area(p) or (
-        guard_paths.under(p, guard_paths.PROJECTS)
-        and os.path.basename(p) in (".active", ".active.progress", ".project")
+    """The data or a profile folder, a path in one or a folder above one (HOME and the folders above it too: removing
+    it removes them), or a home's marker."""
+    return (
+        guard_paths.in_area(p)
+        or any(guard_paths.ancestor(p, r) for r in (guard_paths.DATA_DIR, *guard_paths.profiles()))
+        or (
+            guard_paths.under(p, guard_paths.PROJECTS)
+            and os.path.basename(p) in (".active", ".active.progress", ".project")
+        )
     )
 
 
@@ -530,7 +565,9 @@ def _check(cmd, cwd, ctx, depth, carried=(), dirs=None):
     cmd = guard_shell.fold_ansi_c(guard_shell.join_lines(cmd))  # line continuations joined; $'…' as bash reads it
     cmd = cmd[:-1] if (len(cmd) - len(cmd.rstrip("\\"))) % 2 else cmd  # a lone trailing backslash: bash drops it
     docs += carried  # a substitution's heredoc bodies were split off the text around it
-    bodies, cmd = guard_shell.substitutions(guard_shell.normalize(cmd))
+    cmd = guard_shell.normalize(cmd)
+    ctx.live |= guard_shell.live_words(cmd)  # in this text, as the shell runs it: odd_form refuses such a target
+    bodies, cmd = guard_shell.substitutions(cmd)
     bodies += [b for doc in live for b in guard_shell.substitutions(doc, heredoc=True)[0]]  # `cat <<E` runs its $(…)
     if docs or bodies:
         ctx.block("$(...) or a heredoc")
@@ -549,7 +586,7 @@ def _check(cmd, cwd, ctx, depth, carried=(), dirs=None):
     cwds, stack, seg, after, prev = dirs if dirs is not None else Dirs({cwd}), [], [], ";", []
     for tok in toks + [";"]:  # sentinel flushes the last segment
         if not tok or not set(tok) <= set(guard_shell.PUNCT):
-            seg.append(tok)
+            seg.append(guard_shell.word(tok))  # a quoted `';'` is a word: normalize marked it
             continue
         if tok not in (";", "&&", "||", "|") or (not seg and tok != ";"):
             ctx.block("a subshell or &")  # subshells, background jobs, a pipe with nothing before it
@@ -557,6 +594,7 @@ def _check(cmd, cwd, ctx, depth, carried=(), dirs=None):
             ctx.segments += 1
             piped = any("|" in t and t != "||" for t in (after, tok))  # a stage of a pipeline runs in a subshell
             ctx.piped = prev if after == "|" else None
+            ctx.upstream = ctx.upstream + prev if after == "|" else []
             if r := check_segment(seg, cwds, cwd, ctx, depth, (docs, after == "||", piped)):
                 return r
             seg, prev = [], seg
@@ -596,16 +634,27 @@ _SED_RE = r"(?:[^/\\$\n]|\\.|\$(?![\w{(]))*"
 _SED_ADDR = rf"(?:\d+|\$|/{_SED_RE}/)"
 _SED_PRINT = re.compile(rf"{_SED_ADDR}(?:,{_SED_ADDR})?p")  # 1,40p  5p  /dialog/,$p
 _SED_SUBST = re.compile(rf"s/{_SED_RE}/{_SED_RE}/[gIip\d]*")  # s/a/b/g: no w (a file) or e (a command) flag
-_AWK_READS = re.compile(r"getline|ENVIRON|ARGV|ARGC|PROCINFO|close|@")  # other files, the environment, loaded code
+# other files, the environment, loaded code; gawk's SYMTAB reaches any of those by a name built at run time
+_AWK_READS = re.compile(r"getline|ENVIRON|ARGV|ARGC|PROCINFO|SYMTAB|close|@")
+# a `**` folder: any depth to zsh, and to bash with globstar (`**/.env` is `.env` and `pk/a/.env`, not `*/.env`)
+_RECURSIVE_RE = re.compile(r"(?:^|/)\*{2,}(?:/|$)")
 
 
 def _expands(words, cwd):
     """Whether the shell makes several words of one of these: an unquoted glob that matches a file. The guard reads
     a pattern or an option's value as one word; the shell's other words are files (`grep .[a-e]* qa-out/x` reads
-    .env). The guard can't tell a quoted glob from one that isn't: one that matches nothing is one word either way."""
+    .env). The guard can't tell a quoted glob from one that isn't: one that matches nothing is one word either way.
+    `~+`, $PWD and ${PWD} are the folder the command runs in (guard_paths.at), not a folder so named or the hook's.
+    A `**` folder counts as many words: the walk that would tell has no bound."""
     return any(
         guard_paths.GLOB_RE.search(a)
-        and next(glob.iglob(guard_paths.bash_glob(os.path.join(cwd, guard_paths.expand(a)))), None) is not None
+        and (
+            bool(_RECURSIVE_RE.search(a))
+            or next(
+                glob.iglob(guard_paths.bash_glob(os.path.join(cwd, guard_paths.expand(guard_paths.at(a, cwd))))), None
+            )
+            is not None
+        )
         for a in words
     )
 
@@ -707,6 +756,20 @@ def _snapshots_glob(word, cwd):
     return snaps in _run_roots(cwd, set()) and all(os.path.realpath(f).startswith(snaps + os.sep) for f in found)
 
 
+def _grep_depth(rest):
+    """Whether a grep option is ugrep's walk depth: Claude Code's Bash runs ugrep as grep, which reads `-2` or `-n3`
+    as a walk 2 or 3 levels deep (GNU grep: lines of context), so a grep with no path walks the cwd. A digit in a
+    cluster of short options before one that takes a value (`-A2`, `-m1` keep their number)."""
+    for a in takewhile(lambda x: x != "--", rest):
+        if a.startswith("-") and not a.startswith("--"):
+            for c in a[1:]:
+                if c.isdigit():
+                    return True
+                if c in guard_files._GREP_SHORT_VAL:
+                    break
+    return False
+
+
 def _filter_ok(name, rest, cwd, bases, explorer=False):
     """head/tail/grep auto-approve only as stdin filters, or reading files in a run folder or .playwright-cli/; for the
     explorer, grep also over the snapshots' glob (_snapshots_glob), as a file it reads, with no pattern file or walk."""
@@ -729,11 +792,9 @@ def _filter_ok(name, rest, cwd, bases, explorer=False):
         files = guard_files.pos_args(rest, _HEAD_VAL_OPTS)
     else:
         has_pat, pos, pat_files, rec, unknown_long = guard_files.grep_parse(rest)
-        if unknown_long:
-            return False
+        if unknown_long or rec or _grep_depth(rest):
+            return False  # a walk: with no path the whole cwd, with one a link inside it leads out (`grep -R`)
         files = (pos if has_pat else pos[1:]) + pat_files
-        if not files and rec:
-            return False  # `grep -r` / `-d recurse` with no path walks the whole cwd
     return all(
         f in snaps
         or (
@@ -765,8 +826,16 @@ RISKY_CLICK = {"delete", "remove"}  # a control's name holds one of them, as a w
 _WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _REF_RE = re.compile(r"(?:f\d+)?e\d+")  # a snapshot's ref (e15), behind its frame's (f2e15)
 REF_LOOKUPS = 2  # refs one call's targets may name and have looked up; a pressing call that names more is held
-# a ref spelled as a locator: getByRef('e15'), getByRef("e15"), aria-ref=e15 (alone or in locator('…'))
-_REF_SPELLED_RE = re.compile(r"getByRef\(\s*(['\"`])((?:f\d+)?e\d+)\1\s*\)|aria-ref\s*=\s*['\"`]?((?:f\d+)?e\d+)")
+# refs the click steps of one `qa-mem run-cases` call may name in all and have looked up; a script that names more is
+# held unread (found in an audit: 250 steps of refs took 19 s with big snapshots, past the hook's 10 s)
+RUN_CASE_REFS = 8
+# a ref spelled as a locator, in each language playwright-cli reads one in: getByRef('e15'), get_by_ref(r'e15'),
+# GetByRef(@"e15"), getByRef ("e15"), aria-ref=e15 (alone or in locator('…')); matched with its JS escapes decoded
+_REF_SPELLED_RE = re.compile(
+    r"get_?by_?ref\s*\(\s*[r@]?(['\"`])((?:f\d+)?e\d+)\1\s*\)|aria-ref\s*=\s*['\"`]?((?:f\d+)?e\d+)", re.I
+)
+# a ref method or engine: each needs its ref read (_REF_SPELLED_RE), or the call is held (not `#aria-reference`)
+_REF_METHOD_RE = re.compile(r"(?<![\w$])get_?by_?ref\s*\(|(?<![\w-])aria-ref\s*=", re.I)
 RISKY_WORD = "Delete or Remove click"  # Ctx.block's word for it: PostToolUse tells the explorer, the trace counts it
 POINTER_WORD = "mouse button press"  # likewise, for a click on whatever is under the pointer
 MEMORY_WORD = "qa-mem removal or setup"  # likewise, for guard_tools.qamem_asks
@@ -832,11 +901,15 @@ def _risky_eval(rest, args, cwd):
     "document.querySelector('#deleteButton').click()"` was approved): its code (the word after `eval`) calls a press
     (guard_tools.EVAL_PRESS_RE), and the call's words, less the code's own removing method calls
     (guard_tools.js_strip_removals), or a target ref a saved snapshot names (`eval "el => el.click()" e15`), say Delete
-    or Remove. JS escapes are read as JS reads them; a name built at run time ('Del' + 'ete') is not seen."""
+    or Remove. JS escapes are read as JS reads them, and the press also with the code's comments taken out
+    (guard_tools.js_strip_comments); a name built at run time ('Del' + 'ete') is not seen."""
     if len(args) < 2:
         return False
     code = guard_shell.unmark(args[1])
-    if not guard_tools.EVAL_PRESS_RE.search(guard_tools.js_unescape(code)):
+    if not any(
+        guard_tools.EVAL_PRESS_RE.search(guard_tools.js_unescape(c))
+        for c in (code, guard_tools.js_strip_comments(code))
+    ):
         return False
     named = _target_names(args[2:], cwd)
     others = list(rest)
@@ -849,15 +922,31 @@ def _risky_eval(rest, args, cwd):
 
 
 def _target_names(words, cwd):
-    """The text that names what these target words point at: the words, and the line a saved snapshot has for each ref
-    among them (ref_label), bare or spelled as a locator (_REF_SPELLED_RE). None when they name more than REF_LOOKUPS
-    refs: each lookup reads the snapshots again (found in review: an eval with 4500 refs ran past the hook's time)."""
+    """The text that names what these target words point at: the words, as written and with their escapes decoded
+    (found in an audit: `name: '\\u0044elete'` was approved; playwright-cli decodes it), and the line a saved snapshot
+    has for each ref among them (ref_label), bare or spelled as a locator (_REF_SPELLED_RE). None when they name more
+    than REF_LOOKUPS refs: each lookup reads the snapshots again (found in review: an eval with 4500 refs ran past the
+    hook's time); and when a ref method names a ref it can't read (found in an audit: `get_by_ref('\\U00000065…')`)."""
     words = [guard_shell.unmark(w) for w in words]
-    refs = [w for w in words if _REF_RE.fullmatch(w)]
-    refs += [m.group(2) or m.group(3) for w in words for m in _REF_SPELLED_RE.finditer(w)]
-    if len(refs) > REF_LOOKUPS:
+    refs = target_refs(words)
+    if refs is None or len(refs) > REF_LOOKUPS:
         return None
-    return " ".join([*words, *(ref_label(r, cwd) for r in refs)])
+    decoded = [guard_tools.js_unescape(w) for w in words]
+    css = [guard_tools.css_unescape(w) for w in words]  # a selector as written: `#\64 elete`
+    readings = dict.fromkeys(d for d in (*decoded, *css) if d not in words)
+    return " ".join([*words, *readings, *(ref_label(r, cwd) for r in refs)])
+
+
+def target_refs(words):
+    """The refs these target words name, bare or spelled as a locator (_REF_SPELLED_RE, read with its JS escapes
+    decoded), or None when a ref method names a ref it can't read."""
+    refs = [w for w in words if _REF_RE.fullmatch(w)]
+    for w in map(guard_tools.js_unescape, words):
+        spelled = [m.group(2) or m.group(3) for m in _REF_SPELLED_RE.finditer(w)]
+        if len(spelled) < len(_REF_METHOD_RE.findall(w)):
+            return None
+        refs += spelled
+    return refs
 
 
 def _names_risky(named):
@@ -888,7 +977,9 @@ def run_case_steps(q, ctx, cwds, start):
     direct call would hold for the user (held_word: a Delete or Remove click) holds the whole call. A script the
     guard can't read as lib reads it is denied."""
     values = guard_shell.opt_values(q, "--steps")
-    if len(values) != 1 or guard_shell.dynamic(values[0]):
+    # any `$`, not only one dynamic() can't resolve: the shell expands `$_` or `$HOME` in "…" with values the call
+    # itself may set (`echo Delete >/dev/null && …`), and the words lose their quotes before the guard reads them
+    if len(values) != 1 or "$" in values[0] or guard_shell.dynamic(values[0]):
         return guard_tools.STEPS_REASON
     try:
         script = json.loads(guard_shell.unmark(values[0]))
@@ -896,7 +987,7 @@ def run_case_steps(q, ctx, cwds, start):
         return guard_tools.STEPS_REASON
     if not isinstance(script, dict) or not all(isinstance(v, list) for v in script.values()):
         return guard_tools.STEPS_REASON
-    ctx.runs_pw = True
+    ctx.runs_pw, named = True, 0  # named: the refs the click steps so far name (RUN_CASE_REFS)
     for cid, steps in script.items():
         for k, step in enumerate(steps, 1):
             words, why = guard_tools.step_words(step)
@@ -904,7 +995,13 @@ def run_case_steps(q, ctx, cwds, start):
             why = why or guard_tools.check_pw(rest, ctx, cwds, files)
             if why or files:
                 return f"qa-mem run-cases {cid} step {k}: {why or 'a step writes no file'}"
-            if held := held_in(rest, cwds, start, ctx):
+            args = guard_tools.pw_args(rest)
+            if args[:1] in (["click"], ["dblclick"]):
+                refs = target_refs([guard_shell.unmark(w) for w in args[1:2]])
+                named += RUN_CASE_REFS + 1 if refs is None else len(refs)  # an unreadable ref is held
+            if named > RUN_CASE_REFS:
+                ctx.hold(RISKY_WORD)  # each lookup reads the snapshots again: past the cap, held unread
+            elif held := held_in(rest, cwds, start, ctx):
                 ctx.hold(held)
     return None
 
@@ -994,6 +1091,31 @@ def cdpath_dirs(target, raw):
     return {guard_paths.real(os.path.join(d, target), "/") for v in listed for d in v.split(":") if d}
 
 
+def logical(target, cwd):
+    """Where a cd lands as bash and zsh cd by default (-L): `lnk/..` is dropped before any link is followed, so
+    `cd ~/lnk/../.local` is ~/.local whatever lnk points at (guard_paths.real follows lnk first)."""
+    return os.path.realpath(os.path.normpath(os.path.join(cwd, guard_paths.expand(guard_paths.at(target, cwd)))))
+
+
+def cd_words(rest):
+    """(the folder words of a cd, pushd or popd, zsh's (old, new) pair or (), whether it may fail and leave the shell
+    where it was). bash takes option clusters of -L, -P, -e and -@ (`cd -PL dir`), zsh of -q, -s, -L and -P; a word
+    either one rejects (bash: `cd -q dir`, `cd a b`; pushd's -n moves nothing) leaves the shell where it was. zsh reads
+    the first word that isn't one of its options as a folder: given two, `cd old new` replaces old with new in the
+    folder the shell is in."""
+    k = 0
+    while k < len(rest) and re.fullmatch(r"-[A-Za-z@]+", rest[k]):
+        k += 1
+    operands = rest[k + 1 if rest[k : k + 1] == ["--"] else k :]
+    z = 0
+    while z < len(rest) and re.fullmatch(r"-[qsLP]+", rest[z]):
+        z += 1
+    zsh = rest[z + 1 if rest[z : z + 1] == ["--"] else z :]
+    letters = set("".join(w[1:] for w in rest[:k]))
+    swaps = tuple(guard_shell.unmark(w) for w in zsh) if len(zsh) == 2 else ()
+    return operands, swaps, len(operands) > 1 or not letters <= {"L", "P"}
+
+
 def into_run(rest, new, cwds, ctx, after_or):
     """The explorer's first and only cd of a call, into the run folder its marker names or below it: every folder it
     may reach (CDPATH's too, links and `..` resolved) is there and exists, so the cd can't fail and leave the rest
@@ -1021,6 +1143,7 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
     """Check one simple command. Mutates cwds on cd. docs_or: the heredoc bodies, whether it runs after `||`, whether it
     is a stage of a pipeline."""
     docs, after_or, piped = docs_or
+    upstream = ctx.upstream  # read first: a `bash -c` below reads its own pipelines
     words, outs, ins, here, ndocs = guard_shell.split_redirects(seg)
     redirects = list(outs)  # check_pw adds the files playwright-cli reads and writes to outs
     feeds = here + (list(docs) if ndocs else [])  # what it reads on stdin from here-strings and heredocs
@@ -1061,7 +1184,8 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
         ctx.block(name or "its form")
         return r  # `command -v x` runs nothing
     if name in ("cd", "pushd", "popd"):  # where the later commands run
-        target = next((a for a in rest if a not in ("-L", "-P", "-e", "-@", "--")), "~")
+        operands, swaps, may_stay = cd_words(rest)
+        target = operands[0] if operands else "~"
         if target in ("$OLDPWD", "${OLDPWD}", "~-"):  # the shell's, not the hook's: where `cd -` goes
             target = "-"
         old = getattr(cwds, "old", None)  # where `cd -` goes, once a cd in this call set it
@@ -1073,10 +1197,15 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
             if target == "-" and old is not None
             else {start} | (cwds if target == "-" else set())
             if target == "-" or name == "popd"
-            else {guard_paths.real(target, c) for c in cwds} | cdpath_dirs(target, ctx.raw)
+            else {guard_paths.real(target, c) for c in cwds}
+            | {logical(target, c) for c in cwds}
+            | cdpath_dirs(target, ctx.raw)
+            | {guard_paths.real(c.replace(*swaps, 1), "/") for c in cwds if swaps and swaps[0] in c}
         ) | (
-            set(cwds) if after_or or piped else set()
+            set(cwds) if after_or or piped or may_stay else set()
         )  # `cd a || cd b`: b only when a failed; `x | cd a`: a subshell's
+        if not all(map(os.path.isdir, new)):  # a cd into a missing folder fails: after `;` the call stays where it was
+            new |= set(cwds)
         if len(new) > MAX_DIRS:  # found in review: 16 `cd a || cd b` made 2^16 folders, 23 s for every path in them
             ctx.block(name)
             return ODD.format(f"a {name} that may land in more than {MAX_DIRS} folders")
@@ -1140,6 +1269,12 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
         or guard_files.check_profile(
             name, rest, outs, ins, local, guard_tools.pw_profile_values(rest) if name == "playwright-cli" else ()
         )
+        or (  # `find ~/.local | xargs cat`: as `find ~/.local -exec cat`, its names come from the stage before it
+            guard_files.PROFILE_REASON
+            if guard_files.xargs_opens(name, wrappers)
+            and (ctx.area or any(map(guard_paths.in_area, guard_paths.paths(upstream, local))))
+            else None
+        )
         or (
             DB_REASON.format(name or "a redirection")
             if guard_files.changes(name, rest, outs, local, guard_paths.DATA_DIR)
@@ -1177,7 +1312,7 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
             )
             else None
         )
-        or (explorer_link(cmd) if ctx.explorer else None)
+        or (explorer_link(cmd, start) if ctx.explorer else None)
     )
 
 
@@ -1204,19 +1339,21 @@ def shell_text(cmd: Command, ctx, cwd, depth, docs):
 
 
 LINK_REASON = (
-    "the explorer makes no link (ln, link, cp -s/-l) in or above its qa-out folder or project home or to the config: "
-    "the guard reads "
+    "the explorer makes no link (ln, link, cp -s/-l, rsync --link-dest) in or above its qa-out folder or project home "
+    "or to the config: the guard reads "
     "the call's later paths before the link exists, and a hard link writes through to its file"
 )
 
 
-def explorer_link(cmd: Command):
-    """R4/R6: a link whose name or target is in or above a qa-out folder or a project home, or is a config file.
+def explorer_link(cmd: Command, start=None):
+    """R4/R6: a link whose name or target is in or above a qa-out folder or a project home (of a folder the call may
+    run in, or of the one it started in: `cd /x && ln -s <home> q`), or is a config file.
     `ln -s ~/.bashrc evidence/b.txt; echo x >> evidence/b.txt` writes ~/.bashrc; `ln -s <home> q; rm q/.active`
-    removes the marker."""
+    removes the marker. `rsync --link-dest=<home>` hard-links what matches the home's files, as `cp -al` does."""
     opts = list(takewhile(lambda a: a != "--", cmd.rest))
     if not (
         cmd.name in ("ln", "link")
+        or (cmd.name == "rsync" and any(guard_files._long_is(a.split("=", 1)[0], "--link-dest", 7) for a in opts))
         or (
             cmd.name == "cp"
             and any(
@@ -1227,7 +1364,7 @@ def explorer_link(cmd: Command):
         )
     ):
         return None
-    bases = (*cmd.cwds, os.environ.get("CLAUDE_PROJECT_DIR"))
+    bases = (*cmd.cwds, start, os.environ.get("CLAUDE_PROJECT_DIR"))
     roots = (
         {guard_paths.real("qa-out", b) for b in bases if b}
         | {guard_paths.home_of(b) for b in bases if b}
@@ -1236,9 +1373,12 @@ def explorer_link(cmd: Command):
     words = [a for a in cmd.rest if not a.startswith("-")] + [
         a.split("=", 1)[1] for a in cmd.rest if a.startswith("--") and "=" in a
     ]
-    hit = any(
-        guard_paths.under(p, r) or guard_paths.ancestor(p, r) for p in guard_paths.paths(words, cmd.cwds) for r in roots
-    )
+    found = guard_paths.paths(words, cmd.cwds)
+    # a symbolic link's relative target is read from the link's folder, not the call's: `ln -s ../../<home>/.active
+    # /x/l`. Each word is read from every folder an operand names or is in (the link's name, or its -t folder)
+    link_dirs = {d for p in found for d in (p, os.path.dirname(p))}
+    found += guard_paths.paths([w for w in words if not os.path.isabs(guard_paths.expand(w))], link_dirs)
+    hit = any(guard_paths.under(p, r) or guard_paths.ancestor(p, r) for p in found for r in roots)
     return LINK_REASON if hit else None
 
 

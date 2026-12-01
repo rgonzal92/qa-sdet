@@ -282,11 +282,26 @@ def mentions_data_dir(text):
     """The data folder named (absolute, or as ~/…, $HOME/…, ${HOME}/…). Named whole only, followed by no -, . or word
     character, so the project homes beside it (~/.local/share/qa-sdet-projects) or a qa-sdet.bak are not it; but a
     text that may compute a path (computed(): `${P%-projects}`, `$P/../qa-sdet`, inline code, xargs) names it by its
-    prefix too. Only here: a secret file's name keeps plain substring matching."""
-    rel = DATA_DIR[len(home()) :] if DATA_DIR.startswith(home() + os.sep) else ""
-    forms = [DATA_DIR, *(f + rel for f in ("~", "$HOME", "${HOME}") if rel)]
+    prefix too. So does a folder above it short of HOME (~/.local/share, ~/.local) in a text with a $ or a backquote,
+    where its own name ends (`P=~/.local/share; rm -rf $P/qa-sdet`, `rm -rf ~/.local/share/$X`; not before a name, a
+    glob or a brace list), or anywhere in a text with a way up (`$P/../qa-sdet`). Only here: a secret file's name keeps
+    plain substring matching."""
+    h = home()
+
+    def spelled(p):  # absolute, or as ~/…, $HOME/…, ${HOME}/…
+        rel = p[len(h) :] if p.startswith(h + os.sep) else ""
+        return [p, *(f + rel for f in ("~", "$HOME", "${HOME}") if rel)]
+
     whole = r"(?![\w.-])" if not computed(text) else ""
-    return any(re.search(re.escape(f) + whole, text) for f in forms)
+    if any(re.search(re.escape(f) + whole, text) for f in spelled(DATA_DIR)):
+        return True
+    if not re.search(r"[$`]", text):
+        return False
+    ups, p = [], os.path.dirname(DATA_DIR)
+    while p.startswith(h + os.sep):
+        ups, p = ups + spelled(p), os.path.dirname(p)
+    end = "" if re.search(r"(?<![\w.-])\.\.(?![\w.-])", unquote(text)) else r"/*(?![\w./{*?\[-])"
+    return any(re.search(re.escape(f) + end, text) for f in ups)
 
 
 def mentions_profile(text):
@@ -301,13 +316,19 @@ def mentions_config(text):
     )
 
 
+def as_read(text):
+    """text as bash reads its names: without quotes, backslashes and line continuations (`pla''ywright-cli`,
+    `playwright-cl\\i`, `play\\<newline>wright-cli` and `~/.loc''al` are playwright-cli and ~/.local to it)."""
+    return unquote(text.replace("\\\n", ""))
+
+
 def mentions_guarded(text, explorer=False):
-    """Does text name a guarded tool, the data or a profile folder, or (for the explorer) the config?"""
-    return bool(
-        GUARDED_TOOL_RE.search(text)
-        or mentions_data_dir(text)
-        or mentions_profile(text)
-        or (explorer and mentions_config(text))
+    """Does text, as written or as bash reads it (as_read), name a guarded tool, the data or a profile folder, or (for
+    the explorer) the config? Found in audit: `pla''ywright-cli -s=qa ${X:-cookie-list}` named nothing as written, so no
+    odd form was looked for, and it was approved."""
+    return any(
+        GUARDED_TOOL_RE.search(t) or mentions_data_dir(t) or mentions_profile(t) or (explorer and mentions_config(t))
+        for t in dict.fromkeys((text, as_read(text)))
     )
 
 
