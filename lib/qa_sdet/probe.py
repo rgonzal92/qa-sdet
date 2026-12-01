@@ -1,4 +1,6 @@
-"""`api-probe`: one request sent from inside the signed-in `qa` browser, with its write, header and body rules."""
+"""`api-probe`: one request sent from inside the signed-in `qa` browser, with its write, header and body rules. `probe`:
+the read-only checks of the page the explorer has open (broken output, its states and links, a narrow window, dark mode,
+typed markup read back, rows in the order shown), in the top document and each shown iframe."""
 
 import json
 import os
@@ -408,3 +410,207 @@ def api_probe(method, url, body=None, content_type=None, headers=()):
         out |= {"headers": {}, "redirected_to": urlsplit(final).hostname or "?"}
     print(json.dumps(out, ensure_ascii=False))
     return 0
+
+
+# ---------- qa-mem probe: the read-only checks of the page the explorer has open ----------
+PAGE_PROBES = ("broken", "map", "narrow", "dark", "canary", "rows")
+NARROW = ("390", "844")  # a phone's window
+# the iframes crawl.FRAME can enter (`iframe:visible`: a box, and not hidden): an app shell keeps hidden modules mounted
+VISIBLE_FRAMES_JS = (
+    "[...document.querySelectorAll('iframe')].filter(f => { const r = f.getBoundingClientRect(); "
+    "return r.width > 0 && r.height > 0 && (f.checkVisibility ? f.checkVisibility() : true) "
+    "&& getComputedStyle(f).visibility !== 'hidden'; }).length"
+)
+# Visible breakage the page doesn't report (agents/qa-explorer.md step 5). Visibility comes from the element's box and
+# style, not `offsetParent` (null for every position: fixed toast or modal); code blocks and text areas are skipped.
+BROKEN_JS = r"""(() => { const out = [], vis = el => { if (!el || !el.isConnected) return false; const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+    return (r.width > 0 || r.height > 0) && cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0'; };
+  const bad = /\b(NaN|undefined|Invalid Date)\b|\[object Object\]/, tpl = /\{\{[^}]{1,60}\}\}|\x24\{[^}]{1,60}\}|\{\d\}/,
+    key = /\b(?:errors?|labels?|common|messages?|validation|buttons?|tooltips?|placeholders?)(?:\.[a-z][a-z0-9_-]*)+\b/, zero = /\b0 \w+ (?:shown|found|loaded)\b/i,
+    iso = /\b\d{4}-\d\d-\d\dT\d\d:\d\d/, name = /\b[A-Z]{2,}(?:_[A-Z]{2,})+\b/, pct = /(\d{3,})(?:[.,]\d+)?\s?%/, seen = {};
+  const raw = (kind, t) => { seen[kind] = (seen[kind] || 0) + 1; if (seen[kind] < 3) out.push(kind + ': ' + t.slice(0, 60)); };
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n; (n = w.nextNode());) { const t = n.textContent.trim(), p = n.parentElement; if (!t || !p || /^(SCRIPT|STYLE|TEXTAREA|PRE|CODE|NOSCRIPT)$/.test(p.tagName) || !vis(p)) continue;
+    if (bad.test(t)) out.push('text: ' + t.slice(0, 80)); if (tpl.test(t) || key.test(t)) out.push('leaked template or key: ' + t.slice(0, 80)); if (zero.test(t)) out.push('zero count (see the request behind it): ' + t.slice(0, 60));
+    if (iso.test(t)) raw('raw timestamp', t); if (name.test(t)) raw('internal name', t); const m = t.match(pct); if (m && +m[1] > 100) raw('over 100%', t); }
+  for (const i of document.images) if (i.complete && !i.naturalWidth && vis(i)) out.push('broken image: ' + (i.alt || i.src).slice(0, 80));
+  if (document.documentElement.scrollWidth > innerWidth + 2) out.push('wider than the window');
+  for (const b of document.querySelectorAll('[aria-busy=true]')) if (vis(b)) out.push('still busy: ' + (b.id || b.tagName));
+  const ids = {}; for (const e of document.querySelectorAll('[id]')) if (!e.closest('svg')) ids[e.id] = (ids[e.id] || 0) + 1;
+  for (const k in ids) if (ids[k] > 1) out.push('duplicate id: ' + k + ' x' + ids[k]);
+  for (const e of document.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea')) { if (!vis(e)) continue;
+    if (!(e.getAttribute('aria-label') || e.getAttribute('aria-labelledby') || e.textContent.trim() || (e.labels && e.labels.length) || e.title || e.placeholder || (/^(submit|button|reset)$/.test(e.type) && e.value))) out.push('no accessible name: ' + e.outerHTML.slice(0, 60));
+    const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (e.matches('button, [type=submit], input:not([type=hidden]), select, textarea') && x > 0 && y > 0 && x < innerWidth && y < innerHeight) { const t = document.elementFromPoint(x, y);
+      if (t && t !== e && !e.contains(t) && !t.contains(e) && !(t.closest('label') && t.closest('label').control === e)) out.push('covered: ' + (e.id || e.name || e.textContent.trim().slice(0, 30) || e.tagName) + ' by ' + (t.id || t.tagName)); } }
+  return out.slice(0, 20); })()"""
+# text that can barely be read on its background (contrast ratio under 1.5), and the page's background
+DARK_JS = r"""(() => { const num = c => /^rgba?\(/.test(c) ? c.match(/[\d.]+/g).slice(0, 3).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }) : null,
+    lum = c => { const x = num(c); return x ? 0.2126 * x[0] + 0.7152 * x[1] + 0.0722 * x[2] : NaN; };
+  const bgOf = el => { for (; el; el = el.parentElement) { const c = getComputedStyle(el).backgroundColor, a = c.match(/[\d.]+/g); if (a && (a.length < 4 || +a[3] > 0.5)) return c; } return 'rgb(255, 255, 255)'; };
+  const out = [], w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n; (n = w.nextNode()) && out.length < 8;) { const p = n.parentElement, t = n.textContent.trim(); if (!t || !p || /^(SCRIPT|STYLE|NOSCRIPT)$/.test(p.tagName)) continue;
+    const r = p.getBoundingClientRect(), cs = getComputedStyle(p); if (!(r.width > 0 && r.height > 0) || cs.visibility === 'hidden' || cs.opacity === '0') continue;
+    const a = lum(cs.color) + 0.05, b = lum(bgOf(p)) + 0.05, ratio = Math.max(a, b) / Math.min(a, b); if (ratio < 1.5) out.push(t.slice(0, 30) + ' (' + ratio.toFixed(1) + ')'); }
+  return {background: bgOf(document.body), faint: out}; })()"""
+# where typed text shows: the innermost elements holding it, and whether markup in it became elements
+CANARY_JS = (
+    "(m => [...document.querySelectorAll('body *')].filter(e => e.textContent.includes(m) && "
+    "![...e.children].some(c => c.textContent.includes(m))).slice(0, 5).map(e => ({tag: e.tagName, "
+    "text: e.textContent.slice(0, 80), injected: e.querySelectorAll('b').length})))(__TEXT__)"
+)
+# a grid that draws only the rows in view moves its row elements: the order the user sees is their place on screen
+ROWS_JS = (
+    "(css => [...document.querySelectorAll(css)].map(r => [r.getBoundingClientRect().top, "
+    "r.textContent.trim().slice(0, 60)]).sort((a, b) => a[0] - b[0]).map(x => x[1]).slice(0, 60))(__CSS__)"
+)
+
+
+def _page_value(expr, target=None):
+    """(the parsed JSON object one `--raw eval` of expr returned, None) or (None, the error text)."""
+    from . import crawl  # it sits below this module
+
+    ok, out = crawl.pw(["--raw", "eval", expr] + ([target] if target else []), crawl.EVAL_SECONDS)
+    v = session.unwrap_raw(out) if ok else None
+    v = session.unwrap_raw(v) if isinstance(v, str) else v  # --raw prints the JSON string, quoted or not
+    if isinstance(v, dict):
+        return v, None
+    return None, (out if not ok else f"unexpected browser output ({core.short(' '.join(out.split()), 120)})")
+
+
+def _everywhere(expr):
+    """expr (a JS expression whose value is JSON) in the top document, then in each shown iframe as crawl.FRAME enters
+    it, at most crawl.MAX_FRAMES: (([(where, value)], notes, shown frames), None), where "" is the top document and a
+    frame is named by the prefix a locator takes in it (core.frame_prefix); (None, error text) when the top document
+    can't be read."""
+    from . import crawl
+
+    top, err = _page_value(f"JSON.stringify({{v: {expr}, frames: {VISIBLE_FRAMES_JS}}})")
+    if top is None:
+        return None, err
+    found, notes = [("", top.get("v"))], []
+    frames = top.get("frames") if isinstance(top.get("frames"), int) else 0
+    for f in range(min(frames, crawl.MAX_FRAMES)):
+        res, err = _page_value(f"el => JSON.stringify({{v: {expr}}})", crawl.FRAME.format(f))
+        if res is None:  # no such frame (it went away) is no failure
+            if "does not match any elements" not in err:
+                notes.append(f"frame {f} failed ({core.short(' '.join(err.split()), 120)})")
+            break
+        if res.get("v"):  # one more call, only for a frame that holds something
+            found.append((core.frame_prefix(f, *crawl._frame_ident(f)), res["v"]))
+    return (found, notes, frames), None
+
+
+def _broken():
+    got, err = _everywhere(BROKEN_JS)
+    if got is None:
+        return None, err
+    found, notes, frames = got
+    hits = [
+        (f"in frame {where}: " if where else "") + str(h)
+        for where, v in found
+        for h in (v if isinstance(v, list) else [])
+    ]
+    return {"probe": "broken", "frames": frames, "hits": hits} | ({"notes": notes} if notes else {}), None
+
+
+def _narrow():
+    """The broken-output probe at a phone's width; the window size is put back whatever happens."""
+    from . import crawl
+
+    size, err = _page_value("JSON.stringify({w: innerWidth, h: innerHeight})")
+    if size is None:
+        return None, err
+    back = [str(int(size.get("w") or 1280)), str(int(size.get("h") or 800))]
+    try:
+        ok, out = crawl.pw(["resize", *NARROW], crawl.EVAL_SECONDS)
+        res, err = _broken() if ok else (None, out)
+    finally:
+        crawl.pw(["resize", *back], crawl.EVAL_SECONDS)
+    if res is None:
+        return None, err
+    return res | {"probe": "narrow", "size": "x".join(NARROW), "restored": "x".join(back)}, None
+
+
+def _dark():
+    """The contrast read in light, then in dark mode; the emulation is cleared whatever happens."""
+    from . import crawl
+
+    light, err = _everywhere(DARK_JS)
+    if light is None:
+        return None, err
+    try:
+        ok, out = crawl.pw(["set-color-scheme", "dark"], crawl.EVAL_SECONDS)
+        dark, err = _everywhere(DARK_JS) if ok else (None, out)
+    finally:
+        crawl.pw(["clear-color-scheme"], crawl.EVAL_SECONDS)
+    if dark is None:
+        return None, err
+    lt, dk = ({where or "top": v for where, v in got[0]} for got in (light, dark))
+    res = {"probe": "dark", "light": lt.pop("top", None), "dark": dk.pop("top", None)}
+    res["ignores_dark_mode"] = (res["light"] or {}).get("background") == (res["dark"] or {}).get("background")
+    if lt or dk:
+        res["frames"] = {"light": lt, "dark": dk}
+    return res, None
+
+
+def _found_in(expr, key, kind):
+    """canary and rows: what the top document holds, and what each shown frame holds."""
+    got, err = _everywhere(expr)
+    if got is None:
+        return None, err
+    found, notes, _ = got
+    res = {"probe": kind, key: next((v for where, v in found if v and not where), [])}
+    framed = {where: v for where, v in found if where and v}
+    if framed:
+        res["in_frames"] = framed
+    return res | ({"notes": notes} if notes else {}), None
+
+
+def _map(hosts):
+    """The page's same-host links and the triggers of its in-page states (crawl.HARVESTER_JS), with the states of the
+    shown frames on allowedHosts (a frame's own links are no page users open)."""
+    from . import crawl
+
+    top, err = _page_value(f"JSON.stringify({{...JSON.parse({crawl.HARVESTER_JS}), frames: {VISIBLE_FRAMES_JS}}})")
+    if top is None:
+        return None, err
+    pairs = lambda v: [x for x in (v if isinstance(v, list) else []) if isinstance(x, list) and len(x) == 2]
+    states, notes = pairs(top.get("states")), []
+    frames = top.get("frames") if isinstance(top.get("frames"), int) else 0
+    for f in range(min(frames, crawl.MAX_FRAMES)):
+        fh, err = _page_value(crawl.FRAME_HARVEST_JS, crawl.FRAME.format(f))
+        if fh is None:
+            if "does not match any elements" not in err:
+                notes.append(f"frame {f} failed ({core.short(' '.join(err.split()), 120)})")
+            break
+        if core.url_allowed(f"https://{fh.get('host') or ''}/", hosts):
+            states += pairs(fh.get("states"))
+    kept = {}  # one per kind and trigger; one that deletes or signs out is never opened
+    for st in states:
+        if all(isinstance(x, str) for x in st) and st[1].strip() and not core.SKIP_LINK_RE.search(st[1]):
+            kept.setdefault((st[0], st[1]), st)
+    res = {"probe": "map", "links": pairs(top.get("links")), "states": list(kept.values())}
+    return res | ({"notes": notes} if notes else {}), None
+
+
+def page_probe(kind, arg=None):
+    """(the result of `qa-mem probe <kind>` as a dict, None) or (None, why it couldn't run). Read-only: nothing is
+    clicked or typed; narrow and dark put the window size and the color scheme back."""
+    _, hosts = session.qa_config("probe")
+    if kind == "broken":
+        res, err = _broken()
+    elif kind == "narrow":
+        res, err = _narrow()
+    elif kind == "dark":
+        res, err = _dark()
+    elif kind == "map":
+        res, err = _map(hosts)
+    elif kind == "canary":
+        res, err = _found_in(CANARY_JS.replace("__TEXT__", json.dumps(arg)), "found", kind)
+    else:
+        res, err = _found_in(ROWS_JS.replace("__CSS__", json.dumps(arg)), "rows", kind)
+    if res is None:
+        hint = "is the browser open? (qa-mem page-start)"
+        return None, f"probe {kind}: browser tool failed ({core.short(' '.join(str(err).split()), 200)}); {hint}"
+    return res, None

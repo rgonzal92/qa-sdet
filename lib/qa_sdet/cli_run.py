@@ -107,6 +107,21 @@ def cmd_api_probe(args: list[str]) -> int | None:
     return probe.api_probe(o["_"][0], o["_"][1], o.get("--json"), o.get("--content-type"), o.get("--header", []))
 
 
+def cmd_probe(args: list[str]) -> int | None:
+    from . import probe
+
+    kind, rest = (args[0], args[1:]) if args else ("", [])
+    takes = kind in ("canary", "rows")  # the text typed, or the row's selector
+    if kind not in probe.PAGE_PROBES or len(rest) != int(takes) or (takes and not rest[0].strip()):
+        raise core.BadInput(f"usage: qa-mem probe {usage.COMMANDS['probe']}")
+    res, problem = probe.page_probe(kind, rest[0] if takes else None)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 1
+    print(json.dumps(res, ensure_ascii=False))
+    return 0
+
+
 def cmd_evidence(args: list[str]) -> int | None:
     from . import evidence
 
@@ -464,6 +479,7 @@ HANDLERS = {  # the commands that need no memory DB
     "discover": cmd_discover,
     "page-start": cmd_page_start,
     "api-probe": cmd_api_probe,
+    "probe": cmd_probe,
     "evidence": cmd_evidence,
     "prune": cmd_prune,
     "annotate": cmd_annotate,

@@ -633,6 +633,69 @@ class Probe(BrowserBase):
         self.assertIn("over 100%: Active: 8 (800%)", self.probe())
 
 
+class PageProbe(BrowserBase):
+    """`qa-mem probe <kind>` on the fixture pages: the planted bugs it must catch, the frames it reads by itself."""
+
+    def probe(self, *args):
+        code, out, err = cli("probe", *args)
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def test_broken_reads_the_shown_frame_by_itself(self):
+        self.open("/leaks.html")  # the shell document holds none of it: the job list is in its iframe
+        res = self.probe("broken")
+        self.assertEqual(res["frames"], 1)
+        hits = " | ".join(res["hits"])
+        for want in (
+            "raw timestamp: 2026-11-15T14:30:00Z",
+            "internal name: IN_PROGRESS",
+            "over 100%: 800%",
+            "no accessible name: <button>",
+        ):
+            self.assertIn(want, hits)
+        self.assertTrue(all(h.startswith("in frame ") for h in res["hits"]), res["hits"])
+
+    def test_broken_catches_a_failed_layer_shown_as_zero(self):
+        self.open("/map.html")
+        self.pw("select", "#layer", "closures")  # its data call answers 404; the page says "0 closures shown"
+        self.assertIn("zero count (see the request behind it): 0 closures shown", self.probe("broken")["hits"])
+
+    def test_broken_catches_a_percentage_over_100(self):
+        self.open("/dashboard.html#/signals")
+        self.pw("fill", "getByRole('searchbox', { name: 'Filter signals' })", "Signal 10")
+        self.pw("click", "getByRole('link', { name: 'Summary' })")
+        self.assertIn("over 100%: Active: 8 (800%)", self.probe("broken")["hits"])
+
+    def test_a_hidden_module_frame_is_not_read(self):
+        self.open("/console/schedules")  # four iframes: two hidden modules, the shown one, a 0x0 session frame
+        self.assertEqual(self.probe("broken")["frames"], 1)
+
+    def test_narrow_and_dark_put_the_window_back(self):
+        self.open("/form.html")
+        size = self.js("innerWidth + 'x' + innerHeight")
+        res = self.probe("narrow")
+        self.assertEqual((res["size"], res["restored"]), ("390x844", size))
+        self.assertEqual(self.js("innerWidth + 'x' + innerHeight"), size)
+        res = self.probe("dark")
+        self.assertTrue(res["ignores_dark_mode"], res)  # the fixture has no dark theme
+        self.assertEqual(self.js("matchMedia('(prefers-color-scheme: dark)').matches"), "false")
+
+    def test_map_lists_links_and_states(self):
+        self.open("/map.html")
+        res = self.probe("map")
+        self.assertIn(["/form.html", "Speed zone"], res["links"])
+
+    def test_rows_and_canary_read_what_is_shown(self):
+        self.open("/grid.html")
+        rows = "[['C', 44], ['A', 0], ['B', 22]].map(([t, y]) => `<p class=vrow style='position:absolute;top:${y}px'>${t}</p>`)"
+        self.js(
+            f"document.body.insertAdjacentHTML('beforeend', `<div style='position:relative'>${{{rows}.join('')}}</div>`)"
+        )
+        self.assertEqual(self.probe("rows", ".vrow")["rows"], ["A", "B", "C"])
+        self.js("document.body.insertAdjacentHTML('beforeend', '<p>qa-sdet-canary <b>b</b></p>')")
+        self.assertEqual(self.probe("canary", "qa-sdet-canary")["found"][0]["injected"], 1)
+
+
 class ApiProbe(BrowserBase):
     """`qa-mem api-probe` against the fixture's API on another origin (localhost, not 127.0.0.1)."""
 

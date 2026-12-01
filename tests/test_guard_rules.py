@@ -288,6 +288,11 @@ class Explorer(Case):
         self.assertEqual(run("qa-mem report x"), "allow")  # the coordinator's own
         self.assertEqual(ex(f"qa-mem case '{OUT}' --slug form TC-1 PASS"), "allow")
 
+    def test_the_page_probes_are_the_explorers_and_approved_at_once(self):
+        for cmd in ("qa-mem probe broken", "qa-mem probe narrow", "qa-mem probe rows '[role=row]'"):
+            self.assertEqual(ex(cmd), "allow", cmd)
+        self.assertNotIn("probe", g.COORDINATOR_CMDS | g.MANUAL_WRITES | g.MARKER_WRITES | g.CRAWLS)
+
     def test_no_inline_code_no_other_agent(self):
         cmds = [
             "python3 -c 'print(1)'",
