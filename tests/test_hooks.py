@@ -716,6 +716,25 @@ print(json.dumps(heard))
         self.assertEqual(self.pw(f"qa-mem finish '{d}' --slug form --close"), "")
         self.assertFalse([e for e in self._read_plugin_log() if e.get("kind") == "extras"])
 
+    def test_a_qa_mem_finish_that_failed_does_not_silence_the_extras_budget(self):
+        """Found in audit: any call whose verbs named qa-mem:finish counted as `finish has run`, a failed one too (it
+        saved nothing and closed nothing), so the notice that tells the explorer to run it again never came."""
+        d = self.cases_recorded()
+        self.assertEqual([self.pw(f"playwright-cli -s=qa click e{n}") for n in range(1, 9)], [""] * 8)
+        self.assertEqual(self.pw(f"qa-mem finish '{d}' --slug form", failed=True), "")  # the 9th call: failed
+        self.assertEqual(
+            self.pw("playwright-cli -s=qa click e9"),
+            f"qa-sdet: extras budget spent: run qa-mem finish '{d}' --slug form",
+        )
+        calls = [r for r in self.progress() if r["t"] in ("o", "pw")]
+        self.assertEqual([r["ok"] for r in calls][-2:], [0, 1])  # the line says which call failed
+
+    def test_a_qa_mem_finish_chained_with_a_browser_call_that_failed_is_not_one_that_ran(self):
+        d = self.cases_recorded()
+        self.assertEqual([self.pw(f"playwright-cli -s=qa click e{n}") for n in range(1, 9)], [""] * 8)
+        self.pw(f"qa-mem finish '{d}' --slug form; playwright-cli -s=qa click e8", failed=True)
+        self.assertIn("extras budget spent", self.pw("playwright-cli -s=qa click e9"))
+
     def test_an_empty_search_is_not_a_failed_tool_call(self):
         """grep exits 1 when it finds nothing: an answer, not a failure worth a plugin-log line."""
         self.home.mkdir(parents=True, exist_ok=True)  # the plugin log's folder

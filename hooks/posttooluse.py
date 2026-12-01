@@ -277,6 +277,7 @@ def classify(data, recs):
         return {
             "t": "o",
             "k": key,
+            "ok": int(ok),
             "p": int(ok and bool(re.search(r"\bqa-mem\s+(evidence|annotate|case|record|run-cases)\b", cmd))),
             **verbs,
         }
@@ -374,7 +375,8 @@ def extras_note(path, m, recs, who, given):
         return None
     at = next((i for i, r in enumerate(recs) if r.get("f") == "run"), None)
     after = [r for r in recs[at + 1 :] if r.get("t") in ("pw", "w", "o")] if at is not None else []
-    if not after or any("qa-mem:finish" in str(r.get("v") or "").split() for r in after):
+    # a finish that failed (`ok` 0: a PostToolUseFailure) saved nothing and closed nothing: it is no finish
+    if not after or any("qa-mem:finish" in str(r.get("v") or "").split() and r.get("ok", 1) for r in after):
         return None
     try:
         secs = float(after[-1]["ts"]) - float(recs[at]["ts"])
