@@ -344,6 +344,20 @@ class Curation(MemBase):
         ingest.ingest(self.con, run("3.0"))  # a run reports the new build
         self.assertEqual(stale(), {"Fresh rule": 1, "Everywhere rule": 1, "Pinned everywhere": 0})
 
+    def test_an_app_wide_build_scoped_fact_is_on_every_card_and_marked_stale_after_a_new_build(self):
+        """`*` is every page: a `--build-scoped` fact on `*` shows on any card, after the pinned ones, and a run on the
+        next build marks it stale there as it marks the page's own."""
+        ingest.ingest(self.con, run("1.0"))
+        qa_mem("remember", "*", "note", "Everywhere rule", "--build-scoped")
+        qa_mem("remember", "*", "note", "Pinned everywhere")
+        lines = qa_mem("card", "/form")[1].splitlines()
+        self.assertIn("- [note] Everywhere rule", lines)
+        self.assertLess(lines.index("- [note] [pinned] Pinned everywhere"), lines.index("- [note] Everywhere rule"))
+        ingest.ingest(self.con, run("2.0"))  # /form verified on 2.0: the app-wide 1.0 fact was not
+        c = qa_mem("card", "/form")[1]
+        self.assertNotIn("re-verify.", c)  # the page itself is current: the mark is the fact's own
+        self.assertIn("- [note] Everywhere rule *", c.splitlines())
+
     def test_a_build_scoped_fact_goes_stale_on_a_page_whose_build_no_run_could_read(self):
         """A page only an `unknown`-build run saw has no build either: a run reporting the next build makes its
         build-scoped fact stale, as `qa-mem stale` does, also when that run is the one that reads the page's build."""

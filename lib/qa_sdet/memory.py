@@ -385,7 +385,7 @@ FACT_KINDS = ("rule", "flow", "api", "validation", "note")
 
 def remember(con, route, kind, text, pin=True, source="user"):
     """A fact the user states (scrubbed). Pinned by default: a new build doesn't make it stale and the per-page cap
-    never drops it. route '*' is app-wide (shown on every card while pinned). Returns the fact's id."""
+    never drops it. route '*' is app-wide (shown on every card). Returns the fact's id."""
     if kind not in FACT_KINDS:
         raise core.BadInput(f"remember: kind must be one of {', '.join(FACT_KINDS)}")
     page = "*" if route.strip() == "*" else core.norm_route(route)

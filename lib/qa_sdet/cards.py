@@ -78,8 +78,8 @@ def _card_facts(con, r, focus_words, ids, current):
         "SELECT id,kind,text,stale,source FROM facts WHERE pinned=1 AND page IN (?, '*') ORDER BY ts DESC LIMIT 10",
         (r,),
     ).fetchall()  # the user's own (qa-mem remember), app-wide ones included
-    rest = con.execute(
-        "SELECT id,kind,text,stale,source FROM facts WHERE page=? ORDER BY stale, CASE WHEN kind IN "
+    rest = con.execute(  # the page's own and the app-wide build-scoped ones (`*` is every page)
+        "SELECT id,kind,text,stale,source FROM facts WHERE page IN (?, '*') ORDER BY stale, CASE WHEN kind IN "
         "('rule','validation','flow','api','precondition') OR lower(coalesce(source,'')) NOT IN ('','observed') THEN 0 "
         "ELSE 1 END, ts DESC LIMIT 60",
         (r,),
