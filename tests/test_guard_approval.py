@@ -680,14 +680,18 @@ class R8ApproveAndLog(Case):
     def test_a_parameter_expansion_hides_no_command(self):
         """Inside `${...}` bash reads no comment and keeps its own quotes: in `${x:- #}` the `#` is text, and in
         `"${x#'"'}"` the single quotes hold the double one. Read as a comment, or as quotes that end elsewhere, what
-        came after was never read, a command the shell runs included, and the call was approved."""
+        came after was never read, a command the shell runs included, and the call was approved. In a call that names a
+        guarded tool or path it is denied, as $'…' is (found in an audit: with no decision, `echo ${x:- #}; rm -rf
+        <data folder>` ran wherever Claude Code's own check lets calls through)."""
         for who in ({}, {"agent_type": EX}):
             for cmd in (
                 f"playwright-cli -s=qa snapshot ${{x:- #}}; {ACLI_W}",
                 f"playwright-cli -s=qa snapshot ${{x:-\t#}}; {ACLI_W}",
                 f"qa-mem keys \"${{x#'\"'}}\"; {ACLI_W}; echo '\\'",
+                "echo ${x:- #}; rm -rf ~/.local/share/qa-sdet",
             ):
-                self.assertIsNone(decision(cmd, **who), (cmd, who))
+                self.assertEqual(decision(cmd, **who), "deny", (cmd, who))
+            self.assertIsNone(decision("echo ${x:- #}; ls", **who), who)  # names nothing guarded: Claude Code decides
             for cmd in (  # an expansion with no space, quote or operator in it reads as the shell reads it
                 "playwright-cli -s=qa fill e3 ${N}",
                 'playwright-cli -s=qa fill e3 "${x:-a}"',

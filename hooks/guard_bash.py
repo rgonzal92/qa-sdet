@@ -282,6 +282,8 @@ def check(cmd, cwd, ctx=None, depth=0, explorer=False):
             return ODD.format("ANSI-C quoting ($'…') in a call that names a guarded tool or path")
     if not depth and guard_shell.param_hides(cmd):
         ctx.block("a ${...} expansion")  # `${x:- #}`: no comment to the shell, and its quotes are its own
+        if ctx.guarded:  # what the guard reads past it is not what the shell runs: no such ${…} in a guarded call
+            return ODD.format("a ${…} with a space, quote or operator in a call that names a guarded tool or path")
     if (reason := _check(cmd, cwd, ctx, depth)) or depth:
         return reason
     if ctx.runs_pw and PW_ENV_RE.search(cmd):
