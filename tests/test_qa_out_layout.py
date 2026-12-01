@@ -234,10 +234,15 @@ class Layout(Base):
         scan = json.loads(self.qa("codemap-scan", str(FIX)))
         self.qa("plugin-log", "note", "--project", str(self.proj), "the report hides counts")
         self.qa("plugin-log", "export", "--project", str(self.proj))
+        # a call the guard checks in every session (no run is live here: an acli write would be no QA work)
         denied = subprocess.run(
             [sys.executable, str(ROOT / "hooks/pretooluse.py")],
             input=json.dumps(
-                {"tool_name": "Bash", "tool_input": {"command": "acli jira workitem create"}, "cwd": str(self.proj)}
+                {
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "playwright-cli -s=qa cookie-list"},
+                    "cwd": str(self.proj),
+                }
             ),
             capture_output=True,
             text=True,

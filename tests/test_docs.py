@@ -1003,6 +1003,20 @@ class Docs(unittest.TestCase):
         for name in re.findall(r"`<out>/(bugs|repro|evidence|\.data)/([^`]+)`", text("agents/qa-explorer.md")):
             self.assertIn(name[0], g.guard_paths.EXPLORER_FILES)
 
+    def test_the_guides_scope_names_every_agent_the_guard_checks(self):
+        """The guard decides QA work only: the guide's Scope paragraph names each subagent whose every call it checks,
+        and the hook the plugin runs is the one that asks in_scope first."""
+        scope = text("docs/GUIDE.md").split("**Scope:**")[1].split("\n")[0]
+        with tempfile.TemporaryDirectory() as d:
+            g, _ = load_guard(os.path.realpath(d))
+        for role in g.guard_paths.QA_ROLES:
+            self.assertIn(f"`{role}`", scope)
+        for word in ("`playwright-cli`", "`qa-mem`", "run marker", "`setup-permissions`"):
+            self.assertIn(word, scope)
+        hook = json.loads(text("hooks/hooks.json"))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertIn("hooks/pretooluse.py", hook)
+        self.assertIn("guard_paths.in_scope(data)", text("hooks/pretooluse.py"))
+
     def test_leftover_test_data_line_is_the_one_the_report_reads(self):
         explorer = text("agents/qa-explorer.md")
         self.assertIn("`Left in the app: ", explorer)

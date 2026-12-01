@@ -63,9 +63,12 @@ SECRET_HOME_PATHS = (
     ".ssh .aws .azure .config/gcloud .kube .docker .gnupg .password-store .config/gh .git-credentials "
     ".claude/.credentials.json .local/share/keyrings .mozilla .config/google-chrome .config/chromium"
 ).split()
-GUARDED_TOOL_RE = re.compile(r"(?<![.\w])playwright-cli|@playwright/cli|\bacli\b|(?<![\w.-])qa-mem(?![\w-])")
+_QA_TOOLS = r"(?<![.\w])playwright-cli|@playwright/cli|(?<![\w.-])qa-mem(?![\w-])"
+QA_TOOL_RE = re.compile(_QA_TOOLS)  # checked in every session: setup-permissions allows them globally (in_scope)
+GUARDED_TOOL_RE = re.compile(_QA_TOOLS + r"|\bacli\b")
 NOT_A_PATH_RE, GLOB_RE = re.compile(r"[\s()'\"`;|<>]"), re.compile(r"[*?\[]")  # code or text in an argument; a glob
 EXPLORERS = {"qa-explorer"}  # the agent that reads untrusted pages: R4 holds for it
+QA_ROLES = {"qa-explorer", "qa-mapper", "qa-reviewer"}  # the plugin's subagents: each of their calls is QA work
 EXPLORER_FILES = {
     "bugs": r"[^/]+",
     "repro": r"[^/]+",
@@ -516,3 +519,37 @@ def cwd_of(data):
         return clean(os.getcwd())
     except OSError:
         return "/"
+
+
+def in_scope(data):
+    """Whether a tool call is QA work, the only work the guard checks (docs/GUIDE.md, Safety: Scope): a call of a
+    qa-explorer, qa-mapper or qa-reviewer; any call while a run marker is live; a Bash call that names playwright-cli
+    or qa-mem (acli alone is not QA work: Jira writes are the user's outside it), the data or a profile folder, or a
+    folder above the data folder short of HOME (`rm -rf ~/.local`), as written or as bash reads it; a file tool whose
+    path is in or above one of those folders, or that names one. Any error here counts as QA work: the guard decides."""
+    try:
+        if agent_role(data) in QA_ROLES or read_marker(cwd_of(data))[0] is not None:
+            return True
+        tool, tin = data.get("tool_name"), {} if data.get("tool_input") is None else data["tool_input"]
+        if not isinstance(tin, dict):
+            return True  # malformed: the guard denies it
+        if tool == "Bash":
+            text, ups = clean(tin.get("command") or ""), [p for p in area_roots() if ancestor(p, DATA_DIR)]
+            return any(
+                QA_TOOL_RE.search(t) or mentions_data_dir(t) or mentions_profile(t) or any(mentions(t, p) for p in ups)
+                for t in dict.fromkeys((text, as_read(text)))
+            )
+        if tool in WRITE_TOOLS | {"Read", "Grep", "Glob", "LS"}:
+            roots, cwd = profiles() | {DATA_DIR}, cwd_of(data)
+            text = " ".join(clean(v) for v in tin.values() if isinstance(v, str))
+            return (
+                mentions_data_dir(text)
+                or mentions_profile(text)
+                or any(
+                    in_area(p) or any(ancestor(p, r) for r in roots)
+                    for p in (real(q or ".", cwd) for q in tool_paths(tin))
+                )
+            )
+        return False
+    except Exception:  # noqa: BLE001 - a scope check that fails must not let QA work through unchecked
+        return True

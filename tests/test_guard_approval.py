@@ -1649,7 +1649,8 @@ class R8ApproveAndLog(Case):
         env = {**os.environ, "PYTHONSAFEPATH": "1", "QA_SDET_CONFIG": str(CFG), "QA_SDET_DATA": str(D)}
         r = subprocess.run(
             [sys.executable, str(link_dir / "pretooluse.py")],
-            input=json.dumps({"tool_name": "Bash", "cwd": str(PROJ), "tool_input": {"command": ACLI_W}}),
+            # a call the guard checks in every session (acli is QA work only during a run: test_guard.QaScope)
+            input=json.dumps({"tool_name": "Bash", "cwd": str(PROJ), "tool_input": {"command": EVIL}}),
             capture_output=True,
             text=True,
             env=env,

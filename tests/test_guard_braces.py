@@ -4,11 +4,7 @@ asked when such a call names a guarded area (quotes and backslashes aside), when
 `~` or starts with its list, or when it runs in or above a guarded folder. An error in the Bash checks denies the call;
 the data folder's name is matched by prefix only where the text can really rewrite a path."""
 
-import contextlib
-import io
-import json
 import shutil
-import sys
 import time
 import unittest
 from unittest import mock
@@ -20,8 +16,8 @@ from guard_support import (
     RUN,
     Case,
     D,
+    call,
     decision,
-    g,
     gb,
     gp,
     home,
@@ -398,18 +394,15 @@ class BoundedWork(Case):
                 self.assertEqual(decision(cmd, **EXPLORER), "deny")
 
     def test_an_error_in_the_bash_checks_denies_the_call(self):
+        """During QA work (RUN has a live marker); outside it the hook never runs the checks (test_guard.QaScope)."""
+
         def run(data):
-            out = io.StringIO()
-            with (
-                mock.patch.object(gb, "check", side_effect=RuntimeError("x")),
-                mock.patch.object(sys, "stdin", io.StringIO(json.dumps(data))),
-                contextlib.redirect_stdout(out),
-            ):
-                g.main()
-            return json.loads(out.getvalue() or "{}").get("hookSpecificOutput", {}).get("permissionDecision")
+            with mock.patch.object(gb, "check", side_effect=RuntimeError("x")):
+                return call(data)
 
         for cmd in ("ls", "echo hi", "git status"):
-            self.assertEqual(run({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(PROJ)}), "deny")
+            self.assertEqual(run({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(RUN)}), "deny")
+            self.assertIsNone(run({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(PROJ)}))
 
 
 class HiddenCommands(Case):

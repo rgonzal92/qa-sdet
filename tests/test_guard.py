@@ -31,12 +31,14 @@ from guard_support import (
     D,
     Q,
     bash,
+    call,
     decision,
     g,
     gl,
     gp,
     home,
     hook,
+    marker,
     project,
     restore_env,
     tool,
@@ -88,18 +90,21 @@ class DevWork(Case):
 
 class Plumbing(Case):
     def test_pretooluse_gives_guard_output(self):
-        for d in [
-            {"tool_name": "Bash", "tool_input": {"command": ACLI_W}, "cwd": str(PROJ)},
-            {"tool_name": "Bash", "tool_input": {"command": "git status"}, "cwd": str(PROJ)},
+        for d in [  # QA work: RUN has a live run marker
+            {"tool_name": "Bash", "tool_input": {"command": ACLI_W}, "cwd": str(RUN)},
+            {"tool_name": "Bash", "tool_input": {"command": "git status"}, "cwd": str(RUN)},
             "not json",
         ]:
             want = hook(d, "guard.py")
             self.assertEqual(hook(d, "pretooluse.py"), want, d)
             self.assertEqual(hook(d, "pretooluse.py", PYTHONSAFEPATH="1"), want, d)
-        self.assertIn(
-            '"deny"',
-            hook({"tool_name": "Bash", "tool_input": {"command": ACLI_W}}, "pretooluse.py", PYTHONSAFEPATH="1"),
-        )
+        no_cwd = {"tool_name": "Bash", "tool_input": {"command": ACLI_W}}  # the marker found through the project
+        self.assertIn('"deny"', hook(no_cwd, "pretooluse.py", project=str(RUN), PYTHONSAFEPATH="1"))
+        # outside QA work (no marker, no QA tool or folder named) the hook decides nothing: test_guard.QaScope
+        outside = {"tool_name": "Bash", "tool_input": {"command": ACLI_W}, "cwd": str(PROJ)}
+        self.assertIn('"deny"', hook(outside, "guard.py"))
+        self.assertEqual(hook(outside, "pretooluse.py"), "")
+        self.assertEqual(hook(no_cwd, "pretooluse.py", PYTHONSAFEPATH="1"), "")
 
     def test_a_denial_never_waits_on_a_held_log_lock(self):  # found in an audit: the hook hung to its 10 s timeout
         import fcntl
@@ -108,7 +113,7 @@ class Plumbing(Case):
 
         proj = TMP / "lock-held"
         proj.mkdir(exist_ok=True)
-        home(proj).mkdir(parents=True, exist_ok=True)
+        marker(proj)  # QA work: outside it the hook decides nothing and logs nothing (QaScope)
         fd = os.open(home(proj), os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)  # another process holding it and asleep (`flock <home> sleep 600`)
@@ -146,9 +151,12 @@ class Plumbing(Case):
         self.assertTrue(run(bashd(f"cat {D}/x")))
         self.assertTrue(run(bashd("cat ~/.local/share/qa-sdet/profiles/main/x")))
         self.assertTrue(run(bashd(f"cat {CFG}", agent_type=EX)))
-        # any Bash call, guarded or not (was: passed through): found in review, a crash on a call that named nothing
-        # guarded ran it unchecked, and a word that names nothing can still be a guarded path to the shell
-        self.assertTrue(run(bashd("ls")))
+        # any Bash call of QA work, guarded or not (was: passed through): found in review, a crash on a call that named
+        # nothing guarded ran it unchecked, and a word that names nothing can still be a guarded path to the shell.
+        # Outside QA work the hook never runs the guard (QaScope), so its crash can't deny `ls` there
+        self.assertTrue(run({**bashd("ls"), "cwd": str(RUN)}))
+        with mock.patch.object(g, "verdict", side_effect=RuntimeError("x")):
+            self.assertIsNone(call(bashd("ls")))
         self.assertFalse(run({"tool_name": "Read", "tool_input": {"file_path": "/x"}, "cwd": str(PROJ)}))
         self.assertTrue(
             run({"tool_name": "Read", "tool_input": {"file_path": "/x"}, "cwd": str(PROJ), "agent_type": MAPPER})
@@ -210,6 +218,104 @@ class Plumbing(Case):
         self.assertLess((time.time() - t) / 50, 0.05)
 
 
+class QaScope(Case):
+    """The guard checks QA work only (docs/GUIDE.md, Safety: Scope): a qa-explorer, qa-mapper or qa-reviewer call, any
+    call while a run marker is live, a Bash call that names playwright-cli, qa-mem, the data or a profile folder (or a
+    folder above the data folder, short of HOME), a file tool on one. Every other call gets no decision at all, so a
+    rule (a brace list, acli, $'…') or a crash of the guard never touches it. playwright-cli and qa-mem stay checked
+    in every session: setup-permissions allows them in the global settings."""
+
+    OUTSIDE = [
+        "git diff {a,b}.txt",
+        "mv {old,new}.py",
+        "cp src/{a/x,b/y}.ts dist/",
+        "ls ~/{Downloads,Documents}",
+        "gh pr create --title 'fix acli' --body $'line1\\nline2'",
+        "bash scripts/run.sh # uses acli",
+        ACLI_W,
+        "acli jira workitem comment create --key X-1 --body hi",
+    ]
+    MCP_W = "mcp__atlassian__createJiraIssue"
+
+    def bash(self, cmd, cwd, **data):
+        return call({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(cwd), **data})
+
+    def test_a_call_outside_qa_work_gets_no_decision(self):
+        cwd = project()
+        for cmd in self.OUTSIDE:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.bash(cmd, cwd))
+        self.assertIsNone(call({"tool_name": self.MCP_W, "tool_input": {"summary": "x"}, "cwd": str(cwd)}))
+        self.assertIsNone(call({"tool_name": "Read", "tool_input": {"file_path": str(cwd / "x")}, "cwd": str(cwd)}))
+
+    def test_qa_tools_and_the_data_folder_stay_checked_in_every_session(self):
+        cwd = project()
+        for cmd, want in (
+            ("playwright-cli -s=qa cookie-list", "deny"),  # setup-permissions allows `playwright-cli -s=qa *`
+            ("playwright-cli -s=qa goto https://google.com", "deny"),
+            ("pla''ywright-cli -s=qa cookie-list", "deny"),  # named as bash reads it
+            ("qa-mem forget findings", "ask"),
+            ("qa-mem keys", "allow"),
+            (f"rm -rf {D}", "deny"),
+            ("rm -rf ~/.local/share/qa-sdet", "deny"),
+            ("rm -rf ~/.local/share", "deny"),  # a folder that holds the data folder
+            ("cat ~/.local/share/qa-sdet/profiles/main/Default/Cookies", "deny"),
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.bash(cmd, cwd), want)
+        self.assertEqual(call({"tool_name": "Read", "tool_input": {"file_path": str(CK)}, "cwd": str(cwd)}), "deny")
+        write = {"tool_name": "Write", "tool_input": {"file_path": str(D / "app.db"), "content": ""}, "cwd": str(cwd)}
+        self.assertEqual(call(write), "deny")
+        grep = {"tool_name": "Grep", "tool_input": {"pattern": "x", "path": str(HOME)}, "cwd": str(cwd)}
+        self.assertEqual(call({**grep, "tool_input": {**grep["tool_input"], "output_mode": "content"}}), "deny")
+
+    def test_jira_writes_are_denied_during_qa_work(self):
+        run = project(run_dir="x")
+        for data in (
+            {"tool_name": "Bash", "tool_input": {"command": ACLI_W}, "cwd": str(run)},  # a live marker
+            {"tool_name": self.MCP_W, "tool_input": {"summary": "x"}, "cwd": str(run)},
+            {"tool_name": "Bash", "tool_input": {"command": ACLI_W}, "cwd": str(project()), "agent_type": EX},
+            {"tool_name": self.MCP_W, "tool_input": {}, "cwd": str(project()), "agent_type": EX},
+            {"tool_name": self.MCP_W, "tool_input": {}, "cwd": str(project()), "agent_type": "qa-sdet:qa-reviewer"},
+        ):
+            with self.subTest(data=data):
+                self.assertEqual(call(data), "deny")
+        self.assertEqual(self.bash("acli jira workitem view X-1", run), "allow")
+
+    def test_a_crash_of_the_guard_denies_qa_work_only(self):
+        with mock.patch.object(g, "verdict", side_effect=RuntimeError("x")):
+            self.assertIsNone(self.bash("ls", project()))
+            self.assertEqual(self.bash("ls", project(run_dir="x")), "deny")
+            self.assertEqual(self.bash("playwright-cli -s=qa snapshot", project()), "deny")
+        with mock.patch.object(gp, "read_marker", side_effect=RuntimeError("x")):  # an error in the scope check
+            self.assertTrue(gp.in_scope({"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": str(PROJ)}))
+
+    def test_the_hook_loads_no_rule_for_a_call_outside_qa_work(self):
+        """pretooluse.py imports guard_paths only, and the rest of the guard (about 22 ms) only for QA work."""
+        probe = (
+            "import runpy, sys; runpy.run_path(sys.argv[1], run_name='__main__'); "
+            "print(sorted(m for m in sys.modules if m.startswith('guard')))"
+        )
+
+        def loaded(cmd, cwd):
+            data = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(cwd)})
+            r = subprocess.run(
+                [sys.executable, "-c", probe, str(ROOT / "hooks/pretooluse.py")],
+                input=data,
+                capture_output=True,
+                text=True,
+                env={**os.environ, "CLAUDE_PROJECT_DIR": ""},
+                check=True,
+            )
+            return r.stdout.splitlines()
+
+        cwd = project()
+        self.assertEqual(loaded("git diff {a,b}.txt", cwd), ["['guard_paths']"])
+        out = loaded(ACLI_W, project(run_dir="x"))
+        self.assertIn('"deny"', out[0])
+        self.assertIn("guard_bash", out[-1])
+
+
 class LibMirrorsGuard(Case):
     """The guard imports nothing from lib (it is the trust root and starts fast); lib's copy of its host rules, used by
     `session-check` and `doctor`, must decide exactly as it does, and lib's plugin-log writer (every other hook and
@@ -246,9 +352,9 @@ class LibMirrorsGuard(Case):
                 self.assertNotIn(cred, pl.scrub_text(text, 0))
         for prose in ("the basic search drops results", "Bearer of bad news on /closures"):  # user notes stay readable
             self.assertEqual(pl.scrub_text(prose, 0), prose)
-        for call in ("git checkout -b fix-login", "curl -b cookies.txt https://qa.example"):  # a branch, a cookie jar
-            self.assertEqual(gl.mask(call), call)
-            self.assertEqual(pl.scrub_text(call, 0), call)
+        for cmd in ("git checkout -b fix-login", "curl -b cookies.txt https://qa.example"):  # a branch, a cookie jar
+            self.assertEqual(gl.mask(cmd), cmd)
+            self.assertEqual(pl.scrub_text(cmd, 0), cmd)
 
     def test_the_guards_log_masks_the_token_shapes_the_lib_log_does(self):
         """A denial's call is logged by the guard, not lib: a token of a known shape in it (a GitHub token in a clone

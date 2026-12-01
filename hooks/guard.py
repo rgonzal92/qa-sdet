@@ -248,11 +248,13 @@ def decide(data):
     return evaluate(data)[0]
 
 
-def main():
-    try:
-        data = json.load(sys.stdin)
-    except (ValueError, RecursionError):
-        data = None
+def main(data=None):
+    """The hook's decision on one call: `data` as pretooluse.py parsed it (QA work only), else read from stdin."""
+    if data is None:
+        try:
+            data = json.load(sys.stdin)
+        except (ValueError, RecursionError):
+            data = None
     if not isinstance(data, dict):
         return 0
     blocker = ask = None

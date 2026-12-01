@@ -113,6 +113,16 @@ def decision(cmd, cwd=RUN, **data):
     return json.loads(out.getvalue() or "{}").get("hookSpecificOutput", {}).get("permissionDecision")
 
 
+def call(data):
+    """What the hook prints for one tool call, in-process as hooks/pretooluse.py runs it: 'allow', 'deny', 'ask' or
+    None. A call outside QA work (guard_paths.in_scope) never reaches the guard."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        if gp.in_scope(data):
+            g.main(data)
+    return json.loads(out.getvalue() or "{}").get("hookSpecificOutput", {}).get("permissionDecision")
+
+
 def marker(cwd, **m):
     """A live run marker for the project folder cwd, in its home (where ops.marker_start writes it)."""
     path = home(cwd) / ".active"
