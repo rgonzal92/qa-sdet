@@ -66,6 +66,18 @@ class Continuation(Rendering):
         self.assertEqual([x["route"] for x in nxt["leads"]], ["/zones/:id/history"])
         self.assertEqual(nxt["blast_radius_routes"], ["/zones/:id"])  # shares POST /api/zones with the bug's page
 
+    def test_explore_next_finds_a_run_by_its_folder_name_as_plan_find_does(self):
+        """`--run` takes a run folder's name: explore runs live in the project home's runs/, not under the cwd."""
+        plan = {"kind": "explore", "title": "/zones/new", "tickets": [], "cases": []}
+        home = core.project_home(self.proj, create=True) / "runs"
+        for name in ("2026-11-24-explore-old", "2026-11-25-explore-new"):
+            (home / name / ".data").mkdir(parents=True)
+            (home / name / ".data/plan.json").write_text(json.dumps(plan))
+        code, out, err = cli("explore-next", str(self.proj), "--run", "2026-11-24-explore-old")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["run"], str((home / "2026-11-24-explore-old").resolve()))
+        self.assertEqual(cli("explore-next", str(self.proj), "--run", "2026-11-23-missing")[0], 2)
+
     def test_stop_reason_is_checked_at_ingest_and_shown_in_the_exploration_notes(self):
         from qa_sdet import ingest
 

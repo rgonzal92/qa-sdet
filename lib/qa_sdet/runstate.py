@@ -216,15 +216,20 @@ def _run_state(run_dir):
     }
 
 
+def _named_run(proj, run_dir):
+    """`--run`: a path, or a run folder's name: qa-out's, else the project home's runs/ (resolved)."""
+    target = Path(run_dir)
+    if not target.is_absolute() and not target.exists():
+        mine = proj / "qa-out" / target
+        target = mine if mine.exists() else core.project_home(proj) / "runs" / target
+    return target.resolve()
+
+
 def plan_find(project, keys=None, run_dir=None):
     """Find the newest reusable plan and/or latest ticket run for `keys`, or inspect a specific `--run` folder."""
     proj = ops.project_dir(project)
     if run_dir is not None:
-        target = Path(run_dir)
-        if not target.is_absolute() and not target.exists():  # a folder's name: qa-out's, else the project home's
-            mine = proj / "qa-out" / target
-            target = mine if mine.exists() else core.project_home(proj) / "runs" / target
-        target = target.resolve()
+        target = _named_run(proj, run_dir)
         if not target.is_dir() or not core.is_run_dir(target):
             raise core.BadInput(f"plan-find: not a run folder (qa-out/<run>/ or <home>/runs/<run>/): {run_dir}")
         st = _run_state(target)
@@ -546,7 +551,7 @@ def explore_next(project, run_dir=None):
     `expand_reason`) says whether pages beyond the unfinished routes are worth running."""
     proj = ops.project_dir(project)
     if run_dir is not None:
-        folders = [Path(run_dir).resolve()]
+        folders = [_named_run(proj, run_dir)]
     else:  # the newest in the project's home; one an older version left in qa-out after that
         folders = [
             p
