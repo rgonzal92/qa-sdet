@@ -16,7 +16,7 @@ from unittest import mock
 
 from support import ROOT, Base, cli, load_hook
 
-from qa_sdet import core, crawl, doctor, session, signals
+from qa_sdet import core, crawl, doctor, probe, session, signals
 
 serve = load_hook("fixture_serve", ROOT / "tests/fixture/serve.py")
 # a system browser: Playwright's own builds live under the real HOME, which the sandbox replaces
@@ -606,12 +606,11 @@ class Fixtures(BrowserBase):
 
 
 class Probe(BrowserBase):
-    """The tips file's broken-output probe, run as written: in the page, and inside a frame with the `el => (…)` wrap."""
+    """The broken-output probe (`qa-mem probe broken`'s script), run in the page, and inside a frame with the
+    `el => (…)` wrap."""
 
     def probe(self, target=None):
-        tips = (ROOT / "references/playwright-cli-tips.md").read_text()
-        block = tips.split("## Look for broken output")[1].split("```")[1]
-        script = block.split('--raw eval "', 1)[1].rsplit('"', 1)[0]
+        script = f"({probe.BROKEN_JS}.join(' | ') || 'none')"  # the lib's script returns its hits as a list
         return self.js(f"el => ({script})" if target else script, target)
 
     def test_raw_machine_values_inside_a_frame_are_leads(self):

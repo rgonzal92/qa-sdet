@@ -29,7 +29,7 @@ playwright-cli -s=qa --raw eval "(async () => { const el = document.querySelecto
     out[v] = status() + (status() === before ? ' (unchanged: the earlier value\'s text, or none)' : ''); }
   return JSON.stringify(out); })()"
 ```
-**A page inside a frame** (an app shell): every eval in this file reads the top document (`qa-mem probe` reads each shown frame itself), so give it the frame's root as its target, the card's `FRAME:` prefix and `locator(':root')` (no `find` turn first; without a `FRAME:` line, the ref of an element inside the frame, `f1e…` from `find`), and wrap the script: `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. It then runs in the frame, where `document` is the frame's.
+**A page inside a frame** (an app shell): an eval here reads the top document (`qa-mem probe` reads each shown frame itself), so target the frame's root, the card's `FRAME:` prefix and `locator(':root')` (without a `FRAME:` line, an element's `f1e…` ref from `find`), and wrap the script: `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`; `document` is then the frame's.
 
 A value the browser blocks (`min`, `max`, `maxlength`, `required`) is reported as blocked, not as the previous value's result; one that never changes the status text shows as unchanged: repeat it with real `fill` / `click`. A field in no `<form>` (a dialog built without one) answers with `error`: use real `fill` and `click` for each value. Many apps add the toast's container only while a toast shows, so an empty text before the submit is normal.
 
@@ -51,60 +51,22 @@ playwright-cli -s=qa requests --filter '<path regexp>' > '<out>/evidence/BUG-<n>
 `<#>` is the call's number in `requests`. The file is scrubbed before the report links it and the filing command attaches it.
 
 ## Error bodies: disguised failures and leaks (step 9, or when a call looks wrong)
-The `requests` list shows only a status, so a 200 can hide a failure. Step 9's `qa-mem body-check '<out>' --slug <slug> --all` reads the bodies for you while the browser is open: every GraphQL and RPC call, every write, every failed call, at most 30 calls or 60 seconds each time you run it (`left` above 0: run it again), never a sign-in call. It saves the request log itself and adds to it (the browser lists only the last 200 requests from before a navigation; the log keeps the earlier ones), so it is one command at any time; the browser drops a call's answer when the page navigates, so run it right after a write, before the reload (an answer read too late is `no body left`: not judged, never clean). A GraphQL endpoint answers every operation at one method and path, so it names each call by its operation, `POST /graphql#SaveNote`: use that name in `notes`, a draft and `endpoint`. `qa-mem signals-triage` then names what is still unread (SUSPECT 200). One body by hand, never for login, session, token or profile calls:
+`requests` shows only a status, so a 200 can hide a failure. Step 9's `qa-mem body-check '<out>' --slug <slug> --all` reads the bodies while the browser is open: every GraphQL and RPC call, write and failed call, at most 30 calls or 60 s a run (`left` above 0: run it again), never a sign-in call; it saves the request log itself. A navigation drops the answers, so run it right after a write, before the reload (too late: `no body left`, never clean). A GraphQL call is named by its operation, `POST /graphql#SaveNote`: use that name in `notes`, a draft and `endpoint`. `qa-mem signals-triage` then names what is still unread (SUSPECT 200). One body by hand, never for login, session, token or profile calls:
 ```
 playwright-cli -s=qa response-body <#> | qa-mem body-check '<out>' --slug <slug> <#>
 ```
-It reads the body from stdin and prints what is wrong with it; the verdict, clean or not, goes into the run folder, so triage shows a bad body as a signal until a bug draft or `notes` names the call (`POST /graphql`). A clean answer clears the call.
-- **A 2xx that is a failure:** a JSON body with `error` or `errors` (GraphQL: `{"errors": [{"message": …}]}`), `success` or `ok` false, or `status` `error`; a GraphQL mutation's own failure, `{"data": {"saveNote": {"note": null, "errors": […]}}}` or a non-empty `userErrors`; or an HTML page (a login redirect, a proxy page) on an API call.
-- **A partial failure** (writes only): a batch answer with `failed: 1` or an item with `ok` false. Oracle: the page must name what failed, not show "Updated" for all of it; reload and check each row. Oracle: a call the page makes for its data or action either worked or did not; the page must not show "Saved" or "0 items" for it.
-- **A leak, in any status:** a stack trace (`Traceback`, `at … (/srv/app/zones.js:42:11)`, `NullPointerException`), a SQL error (`SQLSTATE`, `ORA-00942`, `syntax error at or near`), or a framework debug page (`Whitelabel Error Page`, Django `DEBUG = True`, `Server Error in '/' Application`). Never shown to a user: a bug (severity HIGH when it names internals such as tables or server paths).
-- **A 5xx on bad input:** a value the form or the server should refuse (past a limit, empty, the wrong type) must give a 4xx with a message. A 500 for it is a bug (boundary / invalid-format / empty-null), whatever the page shows.
-- A 4xx whose body says so (`{"error": "…"}`) is the right answer; only its leaks count.
+It prints what is wrong with the body and saves the verdict: triage shows a bad body until a draft or `notes` names the call; a clean one clears it.
+- **A 2xx that is a failure:** a JSON body with `error` or `errors`, `success` or `ok` false, or `status` `error`; a GraphQL mutation's own failure, `{"data": {"saveNote": {"note": null, "errors": […]}}}` or a non-empty `userErrors`; or an HTML page (a login redirect, a proxy page) on an API call.
+- **A partial failure** (writes only): a batch answer with `failed: 1` or an item with `ok` false. Oracle: the page names what failed (reload and check each row), never "Updated", "Saved" or "0 items" for a call that failed.
+- **A leak, in any status:** a stack trace (`Traceback`, `NullPointerException`), a SQL error (`SQLSTATE`, `ORA-00942`) or a framework debug page (`Whitelabel Error Page`, Django `DEBUG = True`): a bug (HIGH when it names tables or server paths).
+- **A 5xx on bad input:** a value the server should refuse (past a limit, empty, the wrong type) must get a 4xx with a message; a 500 is a bug (boundary / invalid-format / empty-null).
+- A 4xx that says so is the right answer; only its leaks count.
 
 ## Map the page's states and links (one call, read-only)
-`qa-mem probe map` runs the script below in the page and in each shown frame (frames of hosts outside `allowedHosts` left out); in explore mode page-start ran it and recorded what it found (`map`). Run it again when a state shows new content. It lists the page's same-host links and the triggers of in-page states (tabs, dialogs, menus, expanders), for the `states` and `transitions` you record. A shown, enabled button with no ARIA state is listed too (kind `button-by-word`; the buttons that share one test id are one state, with their count) when its text or test id holds an opener's word (create, add, new, edit, settings, views, filter, more) and no word of a button that acts at once (delete, remove, save, send, export, upload, download, import, sync, deploy, publish, share, apply, reset, clear, submit, activate): many apps open a dialog from a plain button. The name is a guess, so read what such a button did before you go on. Open the ones the card lists under UNVISITED STATES (explore mode); never follow a logout or delete link or open a delete, remove or sign-out state (the tool leaves them out). A link's query string is dropped: `/list?page=2` and `/list?sort=name` are the page `/list` (a query view that shows other content is an in-page state, not a page). A hash that is a route is kept (`/#/zones` and `/#/zones/12` are two pages); a plain anchor (`#top`) is the page itself.
-```
-playwright-cli -s=qa --raw eval "(() => { const out = {links: [], states: []}, seen = new Set();
-  for (const a of document.querySelectorAll('a[href]')) { try { const u = new URL(a.href, location.href), t = (a.textContent || a.getAttribute('aria-label') || '').trim(),
-      to = u.pathname + (u.hash.startsWith('#/') || u.hash.startsWith('#!/') ? u.hash.split('?')[0] : '');
-    if (u.host === location.host && !/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove/i.test(to + ' ' + t) && !seen.has(to)) { seen.add(to); out.links.push([to, t.slice(0, 40)]); } } catch (e) {} }
-  for (const el of document.querySelectorAll('[role=tab], [aria-haspopup], [aria-expanded], [role=menuitem], details > summary')) { const t = (el.textContent || el.getAttribute('aria-label') || '').trim();
-    if (!/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove/i.test(t + ' ' + (el.getAttribute('aria-label') || ''))) out.states.push([el.getAttribute('role') || el.tagName.toLowerCase(), t.slice(0, 40)]); }
-  const words = new Map();
-  for (const el of document.querySelectorAll('button:not([role]):not([aria-haspopup]):not([aria-expanded]), [role=button]:not([aria-haspopup]):not([aria-expanded])')) {
-    const t = (el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim(), id = el.getAttribute('data-testid') || '', name = (' ' + t + ' ' + id + ' ').replace(/[^a-zA-Z]+|(?<=[a-z])(?=[A-Z])/g, ' ');
-    if (!el.disabled && (el.checkVisibility ? el.checkVisibility() : el.getClientRects().length) && / (create|add|new|edit|settings?|views?|filters?|more) /i.test(name)
-      && !/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove|save|send|export|upload|download|import|sync|deploy|publish|share|apply|reset|clear|submit|activate/i.test(name)) { const k = id ? 'id ' + id : 'text ' + t, g = words.get(k) || {label: t || id, id, n: 0}; g.n++; words.set(k, g); } }
-  for (const g of words.values()) out.states.push(['button-by-word', (g.n > 1 && g.id ? g.id.slice(0, 33) + ' (x' + g.n + ')' : g.label).slice(0, 40)]);
-  return JSON.stringify({links: out.links.slice(0, 40), states: out.states.slice(0, 40)}); })()"
-```
+`qa-mem probe map` runs in the page and in each shown frame (frames of hosts outside `allowedHosts` left out); in explore mode page-start ran it and recorded what it found (`map`). Run it again when a state shows new content. It lists the page's same-host links and the triggers of in-page states (tabs, dialogs, menus, expanders), for the `states` and `transitions` you record. A shown, enabled button with no ARIA state is listed too (kind `button-by-word`; the buttons that share one test id are one state, with their count) when its text or test id holds an opener's word (create, add, new, edit, settings, views, filter, more) and no word of a button that acts at once (delete, remove, save, send, export, upload, download, import, sync, deploy, publish, share, apply, reset, clear, submit, activate): many apps open a dialog from a plain button. The name is a guess, so read what such a button did before you go on. Open the ones the card lists under UNVISITED STATES (explore mode); never follow a logout or delete link or open a delete, remove or sign-out state (the tool leaves them out). A link's query string is dropped: `/list?page=2` and `/list?sort=name` are the page `/list` (a query view that shows other content is an in-page state, not a page). A hash that is a route is kept (`/#/zones` and `/#/zones/12` are two pages); a plain anchor (`#top`) is the page itself.
 
 ## Look for broken output (one call, read-only)
-page-start ran it as the page opened (`broken`); after each submit or big state change run `qa-mem probe broken` (explore and ticket mode alike): it runs the script below in the page and in each shown frame (a frame's hits start `in frame <its prefix>`). It lists visible breakage the page doesn't report: `NaN`, `undefined`, `[object Object]` or `Invalid Date` in visible text (a fixed toast, modal or banner included: visibility comes from the element's box and style, not `offsetParent`, which is `null` for every `position: fixed` element), leaked template or i18n text (`{{code}}`, `${price}`, `{0}`, `errors.settings.save_failed`), a count that says `0 … shown` (check the request behind it), a value shown as the machine keeps it (a raw timestamp `2026-11-15T14:30:00Z`, an internal name `IN_PROGRESS`; the first two of each), a percentage over 100 (a part larger than its total: look for a filter or another page changing the total), broken images, a page wider than the window, a region still busy, controls with no accessible name, duplicate `id`s, and a visible button or field another element covers (a sticky bar or an overlay: `elementFromPoint` at its centre hits something else). Code blocks and text areas are skipped. Each hit is a lead, never a bug by itself: check it like any other result (oracle, 2/2 repro).
-```
-playwright-cli -s=qa --raw eval "(() => { const out = [], vis = el => { if (!el || !el.isConnected) return false; const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
-    return (r.width > 0 || r.height > 0) && cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0'; };
-  const bad = /\b(NaN|undefined|Invalid Date)\b|\[object Object\]/, tpl = /\{\{[^}]{1,60}\}\}|\x24\{[^}]{1,60}\}|\{\d\}/,
-    key = /\b(?:errors?|labels?|common|messages?|validation|buttons?|tooltips?|placeholders?)(?:\.[a-z][a-z0-9_-]*)+\b/, zero = /\b0 \w+ (?:shown|found|loaded)\b/i,
-    iso = /\b\d{4}-\d\d-\d\dT\d\d:\d\d/, name = /\b[A-Z]{2,}(?:_[A-Z]{2,})+\b/, pct = /(\d{3,})(?:[.,]\d+)?\s?%/, seen = {};
-  const raw = (kind, t) => { seen[kind] = (seen[kind] || 0) + 1; if (seen[kind] < 3) out.push(kind + ': ' + t.slice(0, 60)); };
-  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  for (let n; (n = w.nextNode());) { const t = n.textContent.trim(), p = n.parentElement; if (!t || !p || /^(SCRIPT|STYLE|TEXTAREA|PRE|CODE|NOSCRIPT)$/.test(p.tagName) || !vis(p)) continue;
-    if (bad.test(t)) out.push('text: ' + t.slice(0, 80)); if (tpl.test(t) || key.test(t)) out.push('leaked template or key: ' + t.slice(0, 80)); if (zero.test(t)) out.push('zero count (see the request behind it): ' + t.slice(0, 60));
-    if (iso.test(t)) raw('raw timestamp', t); if (name.test(t)) raw('internal name', t); const m = t.match(pct); if (m && +m[1] > 100) raw('over 100%', t); }
-  for (const i of document.images) if (i.complete && !i.naturalWidth && vis(i)) out.push('broken image: ' + (i.alt || i.src).slice(0, 80));
-  if (document.documentElement.scrollWidth > innerWidth + 2) out.push('wider than the window');
-  for (const b of document.querySelectorAll('[aria-busy=true]')) if (vis(b)) out.push('still busy: ' + (b.id || b.tagName));
-  const ids = {}; for (const e of document.querySelectorAll('[id]')) if (!e.closest('svg')) ids[e.id] = (ids[e.id] || 0) + 1;
-  for (const k in ids) if (ids[k] > 1) out.push('duplicate id: ' + k + ' x' + ids[k]);
-  for (const e of document.querySelectorAll('button, a[href], input:not([type=hidden]), select, textarea')) { if (!vis(e)) continue;
-    if (!(e.getAttribute('aria-label') || e.getAttribute('aria-labelledby') || e.textContent.trim() || (e.labels && e.labels.length) || e.title || e.placeholder || (/^(submit|button|reset)$/.test(e.type) && e.value))) out.push('no accessible name: ' + e.outerHTML.slice(0, 60));
-    const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
-    if (e.matches('button, [type=submit], input:not([type=hidden]), select, textarea') && x > 0 && y > 0 && x < innerWidth && y < innerHeight) { const t = document.elementFromPoint(x, y);
-      if (t && t !== e && !e.contains(t) && !t.contains(e) && !(t.closest('label') && t.closest('label').control === e)) out.push('covered: ' + (e.id || e.name || e.textContent.trim().slice(0, 30) || e.tagName) + ' by ' + (t.id || t.tagName)); } }
-  return out.slice(0, 20).join(' | ') || 'none'; })()"
-```
+page-start ran it as the page opened (`broken`); after each submit or big state change run `qa-mem probe broken` (explore and ticket mode alike): it runs in the page and in each shown frame (a frame's hits start `in frame <its prefix>`). It lists visible breakage the page doesn't report: `NaN`, `undefined`, `[object Object]` or `Invalid Date` in visible text (a fixed toast, modal or banner included: visibility comes from the element's box and style, not `offsetParent`, which is `null` for every `position: fixed` element), leaked template or i18n text (`{{code}}`, `${price}`, `{0}`, `errors.settings.save_failed`), a count that says `0 … shown` (check the request behind it), a value shown as the machine keeps it (a raw timestamp `2026-11-15T14:30:00Z`, an internal name `IN_PROGRESS`; the first two of each), a percentage over 100 (a part larger than its total: look for a filter or another page changing the total), broken images, a page wider than the window, a region still busy, controls with no accessible name, duplicate `id`s, and a visible button or field another element covers (a sticky bar or an overlay: `elementFromPoint` at its centre hits something else). Code blocks and text areas are skipped. Each hit is a lead, never a bug by itself: check it like any other result (oracle, 2/2 repro).
 
 ## Browser conditions: narrow window, dark mode, unsaved edits, uploads
 Every hit is a lead: give it an oracle and repro it twice.
@@ -115,17 +77,9 @@ qa-mem probe narrow
 ```
 A page wider than the window, or a button or field another element covers, at phone width is a QUESTION (does this app support a window that narrow?) unless an AC, the card or `RULES:` says it does: then it is a bug (`ui-state`).
 
-**Dark mode** (only when the brief's `FOCUS:` names dark mode, theme, colour scheme or contrast). `qa-mem probe dark` runs the script below in light, then dark, and clears the emulation (`ignores_dark_mode` true: the background is the same in both); by hand:
+**Dark mode** (only when the brief's `FOCUS:` names dark mode, theme, colour scheme or contrast). `qa-mem probe dark` reads the text it can barely read in light, then dark, and clears the emulation (`ignores_dark_mode` true: the background is the same in both):
 ```
-playwright-cli -s=qa --raw eval "(() => { const num = c => /^rgba?\(/.test(c) ? c.match(/[\d.]+/g).slice(0, 3).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }) : null,
-    lum = c => { const x = num(c); return x ? 0.2126 * x[0] + 0.7152 * x[1] + 0.0722 * x[2] : NaN; };
-  const bgOf = el => { for (; el; el = el.parentElement) { const c = getComputedStyle(el).backgroundColor, a = c.match(/[\d.]+/g); if (a && (a.length < 4 || +a[3] > 0.5)) return c; } return 'rgb(255, 255, 255)'; };
-  const out = [], w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  for (let n; (n = w.nextNode()) && out.length < 8;) { const p = n.parentElement, t = n.textContent.trim(); if (!t || !p || /^(SCRIPT|STYLE|NOSCRIPT)$/.test(p.tagName)) continue;
-    const r = p.getBoundingClientRect(), cs = getComputedStyle(p); if (!(r.width > 0 && r.height > 0) || cs.visibility === 'hidden' || cs.opacity === '0') continue;
-    const a = lum(cs.color) + 0.05, b = lum(bgOf(p)) + 0.05, ratio = Math.max(a, b) / Math.min(a, b); if (ratio < 1.5) out.push(t.slice(0, 30) + ' (' + ratio.toFixed(1) + ')'); }
-  return 'page background ' + bgOf(document.body) + ' | text you can barely read: ' + (out.join(', ') || 'none'); })()"
-playwright-cli -s=qa set-color-scheme dark; playwright-cli -s=qa --raw eval "<the same script>"; playwright-cli -s=qa clear-color-scheme
+qa-mem probe dark
 ```
 The page background is the same in both: the app ignores dark mode, which is not a bug (never ask for it). The background changed and text appears in the dark run that the light run didn't list (light text on a light panel, dark text on dark): a hybrid rendering bug (`ui-state`), with a screenshot in each scheme as evidence.
 
@@ -161,17 +115,17 @@ playwright-cli -s=qa click "<locator of the first part>"; playwright-cli -s=qa p
 Oracle: the field shows the time typed (`09:30`). A part that empties or resets while you type the next is a bug (`keyboard-a11y`), even when `fill` gives the right value.
 
 ## Settled, not just loaded
-A spinner or overlay going away means the request ended, not that the page finished drawing, and a count that streams in can change after you read it. Before judging a list against its count, read the value until two reads 300 ms apart agree:
+A spinner going away means the request ended, not that the page finished drawing; a streamed count can still change. Before judging a list against its count, read it until two reads 300 ms apart agree:
 ```
 playwright-cli -s=qa --raw eval "(async () => { const read = () => document.querySelector('<css of the count>').textContent.trim(); let a = read(); for (let i = 0; i < 10; i++) { await new Promise(r => setTimeout(r, 300)); const b = read(); if (b === a) return a; a = b; } return a + ' (still changing)'; })()"
 ```
-Compare values read at the same moment (the filter's own count and the list's total in one eval). A map is ready when its canvas is visible and the feature call has answered, not when its buttons show.
+Compare values read in one eval (the filter's count and the list's total). A map is ready when its canvas shows and its feature call has answered.
 
-A result that comes late (a toast, a row, a dialog): `click`, `fill`, `press` and `goto` return once the page has settled, so no `sleep` after them and no `find` in a loop. Wait for the thing itself, in the same Bash call as the action, at most 10 s:
+A result that comes late (a toast, a row, a dialog): wait for the thing itself in the action's Bash call, at most 10 s (no `sleep`, no `find` in a loop):
 ```
 playwright-cli -s=qa click "<locator>"; playwright-cli -s=qa --raw eval "(async () => { for (let i = 0; i < 100; i++) { const el = document.querySelector('<css of what appears>'); if (el && el.textContent.trim()) return el.textContent.trim(); await new Promise(r => setTimeout(r, 100)); } return 'timeout: not there after 10 s'; })()"
 ```
-It returns the text as soon as there is one. `timeout` is a result to judge by your oracle, not a reason to wait again. In a frame: the `el => (<the script>)` wrap, with the frame's ref.
+`timeout` is a result to judge, not a reason to wait again. In a frame: the `el => (<the script>)` wrap.
 
 ## A control that moved
 A toolbar control the card names that `find` doesn't show: before calling it missing, open the toolbar's overflow menu (`More`, `…`) and look there; toolbars move controls in and out with the window's width and with counts. Keep the card's locator (role and name); a snapshot ref is never saved. Dialogs stack: act in the top one by naming it, `getByRole('dialog', { name: 'Delete note' }).getByRole('button', { name: 'Delete' })` (a bare `Delete` matches every row's button too), and close them one at a time: Escape must close only the top layer and leave the form under it as it was. A menu or popover Escape leaves open: click its own trigger again, and if it stays, an element that does nothing (the page's heading); never a place on screen (`mousedown`).
@@ -232,19 +186,19 @@ The second line is the same read by hand (the tool reads the shown frames too).
 It must show the text as typed (`<b>b</b> & &amp; "q"`) and `injected` 0. A `<b>` element built from it (`injected` above 0, bold text) is unescaped output; `&amp;amp;` or `&lt;b&gt;` shown as text is double-encoding. Never a `<script>` tag or an event handler.
 
 ## Evidence image (bug or case)
-A bug: after `recording-stop` (its toolbar shows in screenshots). A case: before you cancel any dialog. One call, nothing else before it:
+A bug: after `recording-stop` (its toolbar shows in screenshots). A case: before you cancel a dialog. Its own call:
 ```
 qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label '<the label>'
 ```
-- It scrolls to the element, takes the viewport screenshot, draws a red box around the element and adds the whole label, wrapped, in a red strip above the screenshot (no length limit; nothing on the page is covered); it prints `{"path", "annotated", "method"}`. The element is the one that shows the problem (the wrong value, the error text, the bad row). Bug label: actual vs expected (`Saved at 131 km/h; max is 130`). Case label: `TC-<n> <STATUS>: <value you read>`.
-- `method` `highlight`: the browser drew the box itself (Pillow is missing, or a `--ref` gave no box), with a small tooltip under the element. Without Pillow there is no label: put the label text in the draft's Actual or the case's `actual`.
-- An element in a frame (the app shell loads pages in an iframe; a CSS selector can't reach inside): `find '<text on the element>'` shows its ref (`status [ref=f1e15]: Saved …`), then `qa-mem evidence '<png>' --ref f1e15 --label '<text>'`. It gets the same red box and label as a selector's element.
-- `no element matches`: fix the selector, or use `--ref`. `has no size` or `not on screen`: every match is hidden or empty, and nothing was saved: name the element that shows the problem (of several matches the first one shown is taken). Never `--hires` or `--full-page`.
+- It boxes the element in red on a viewport screenshot, with the whole label in a red strip above; it prints `{"path", "annotated", "method"}`. The element shows the problem (the wrong value, the error text, the bad row). Bug label: actual vs expected (`Saved at 131 km/h; max is 130`). Case label: `TC-<n> <STATUS>: <value you read>`.
+- `method` `highlight` (no Pillow, or a `--ref` with no box): no label, so put its text in the draft's Actual or the case's `actual`.
+- An element in a frame (no CSS selector reaches it): `find '<its text>'` shows its ref (`[ref=f1e15]`), then `qa-mem evidence '<png>' --ref f1e15 --label '<text>'`.
+- `no element matches`: fix the selector or use `--ref`. `has no size` or `not on screen`: every match is hidden or empty (nothing saved). Never `--hires` or `--full-page`.
 
-**When `qa-mem evidence` fails** (exit 1 on a browser command): take the image plain, `playwright-cli -s=qa screenshot --filename='<out>/evidence/<BUG-n or TC-n>.png'`, set `annotated: false` and name the element in the draft's Actual or the case's `actual`.
+**`qa-mem evidence` exits 1:** `playwright-cli -s=qa screenshot --filename='<out>/evidence/<BUG-n or TC-n>.png'`, `annotated: false`, and name the element in the Actual or `actual`.
 
-**A console error** (an uncaught `TypeError`, an `[ERROR]` line: a screenshot can't show it): after the screenshot, its console card:
+**A console error** (a screenshot can't show it): after the screenshot, its console card:
 ```
 qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'
 ```
-It draws the browser's console errors that hold that text, redacted: each once, with its source and count. It prints `{"path", "made"}`; `made` false (no Pillow): no image, say so on the draft's Console line. Exit 1: no such error, nothing saved.
+It draws the matching console errors, redacted, with source and count. `made` false (no Pillow): say so on the draft's Console line. Exit 1: no such error.

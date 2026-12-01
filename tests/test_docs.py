@@ -514,8 +514,10 @@ class Docs(unittest.TestCase):
 
     def test_the_broken_output_probe_sees_fixed_elements_and_the_explorer_runs_it(self):
         """D#3: the probe was never called, and `offsetParent` is null for every position: fixed toast and modal."""
+        from qa_sdet import probe as page_probe  # `qa-mem probe broken` runs it; the tips name the command
+
         tips = text("references/playwright-cli-tips.md")
-        probe = tips.split("## Look for broken output")[1].split("```")[1].strip()
+        probe = page_probe.BROKEN_JS
         self.assertNotIn("offsetParent", probe)
         for want in (
             "getBoundingClientRect",
@@ -527,27 +529,16 @@ class Docs(unittest.TestCase):
             "zero count",
         ):
             self.assertIn(want, probe)
-        self.assertEqual(
-            probe.count('"'), 2
-        )  # one double-quoted shell word: no inner `"`, backtick or `$` the shell would expand
-        self.assertNotIn("`", probe)
-        self.assertNotRegex(probe, r"\$[{(\w]")
+        self.assertNotIn("```", tips.split("## Look for broken output")[1].split("\n## ")[0])  # no script to paste
         step5 = text("agents/qa-explorer.md").split("5. **Cases, then the check loop.**")[1].split("\n6. ")[0]
         self.assertIn("Look for broken output", step5)
         self.assertIn("qa-mem probe broken", step5)  # the tool runs it, in the page and each shown frame
-        self.assertIn("qa-mem probe broken", tips.split("## Look for broken output")[1].split("```")[0])
-        with tempfile.TemporaryDirectory() as d:
-            g, env = load_guard(os.path.realpath(d))
-            with mock.patch.dict(os.environ, env):
-                os.environ.pop("CLAUDE_PROJECT_DIR", None)
-                self.assertIsNone(bash_denial(g, probe, os.path.realpath(d), explorer=True), probe[:80])
+        self.assertIn("qa-mem probe broken", tips.split("## Look for broken output")[1].split("\n## ")[0])
 
     def test_the_browser_condition_recipes_pass_the_guard_and_the_fixtures_are_the_ones_named(self):
         """Narrow window, dark mode, dirty-form dialog and uploads: every command the tips give is allowed to the explorer,
         and an upload from the plugin's references folder needs no guard change."""
         tips = text("references/playwright-cli-tips.md")
-        probe = tips.split("## Look for broken output")[1].split("```")[1].strip()
-        script = probe.split('--raw eval "', 1)[1].rsplit('"', 1)[0]
         section = tips.split("## Browser conditions")[1].split("\n## ")[0]
         fixtures = ROOT / "references/upload-fixtures"
         names = re.findall(r"upload '<refs>/upload-fixtures/([\w.-]+)'", section)
@@ -564,15 +555,12 @@ class Docs(unittest.TestCase):
                     cmds.append(line) if line.startswith(("playwright-cli", "qa-mem")) else cmds.__setitem__(
                         -1, cmds[-1] + "\n" + line
                     )
-            self.assertEqual(len(cmds), 6)  # qa-mem probe narrow, dark eval, dark chain, three uploads
+            self.assertEqual(len(cmds), 5)  # qa-mem probe narrow, qa-mem probe dark, three uploads
             with mock.patch.dict(os.environ, env):
                 os.environ.pop("CLAUDE_PROJECT_DIR", None)
                 for cmd in cmds:
-                    cmd = (
-                        cmd.replace("<the broken-output probe's script>", script)
-                        .replace("<the same script>", "1")
-                        .replace("<refs>", str(ROOT / "references"))
-                        .replace("<the width> <the height>", "1280 800")
+                    cmd = cmd.replace("<refs>", str(ROOT / "references")).replace(
+                        "<the width> <the height>", "1280 800"
                     )
                     self.assertIsNone(bash_denial(g, cmd, os.path.realpath(d), explorer=True), cmd[:120])
         self.assertIn("Never `dialog-accept`", section)
@@ -661,7 +649,7 @@ class Docs(unittest.TestCase):
                 cmds.append(line) if line.startswith(("playwright-cli", "qa-mem")) else cmds.__setitem__(
                     -1, cmds[-1] + "\n" + line
                 )
-        self.assertEqual(len(cmds), 12, cmds)
+        self.assertEqual(len(cmds), 11, cmds)
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
             proj = Path(os.path.realpath(d)) / "my project"
@@ -787,14 +775,13 @@ class Docs(unittest.TestCase):
         # found live: a create dialog built without a <form>, where `el.form.checkValidity()` threw and no value
         # got an answer
         self.assertLess(recipe.index("if (!el.form) return"), recipe.index("el.form.checkValidity()"))
-        harvester = tips.split("## Map the page's states and links")[1].split("```")[1]
+        from qa_sdet import crawl  # `qa-mem probe map` and `qa-mem discover` run this harvester: one copy
+
+        self.assertIn("qa-mem probe map", tips.split("## Map the page's states and links")[1].split("\n## ")[0])
+        harvester = said = crawl.HARVESTER_JS
         self.assertNotIn("u.search", harvester)  # one path is one page: ?page=2 and ?sort=x are not new pages
         self.assertIn("'button-by-word'", harvester)  # a plain button named like an opener: a state, a kind of its own
         self.assertRegex(harvester, r"delete\|remove\|save\|send\|export\|upload\|download\|import\|sync\|deploy")
-        from qa_sdet import crawl  # qa-mem discover runs this harvester: one copy for the explorer and the crawl
-
-        said = harvester.split('--raw eval "', 1)[1].rsplit('"', 1)[0]
-        self.assertEqual(" ".join(crawl.HARVESTER_JS.split()), " ".join(said.split()))
         self.assertIn("u.hash.startsWith('#/')", said)  # an app routed by the hash is many pages at one path
         states_loop = said.split("out.states.push")[0].rsplit("for (", 1)[1]
         self.assertIn(core.SKIP_LINK_RE.pattern, states_loop)  # a "Delete" menu item is no state to open
