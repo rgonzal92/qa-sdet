@@ -289,6 +289,8 @@ def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | N
         except ValueError:
             pass
         status = int(line.group(4)) if line.group(4).isdigit() else 0
+    if mutation is None:  # nobody read the request just now: an earlier `body-check --all` may have
+        mutation = {"mutation": True, "query": False}.get(_body_kinds(data, slug).get(index, ""))
     write = bool(mutation) if RPC_PATH.search(path) else line is not None and line.group(2) in probe.API_WRITES
     no_body = text is None or (not text.strip() and 200 <= status < 300 and status not in (204, 205))
     findings = None if no_body else [scrub.redact(f) for f in body_verdict(text, path, status, write)]

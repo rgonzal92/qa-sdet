@@ -585,6 +585,16 @@ class Signals(Rendering):
         self.assertIn("1 not read (Request #2 not found", out)
         self.assertEqual(signals.triage_signals(d, "form", RUN1)["suspect_200"], [("POST /graphql", "2")])
 
+    def test_a_mutation_body_read_by_hand_is_judged_as_the_mutation_body_check_all_saw(self):
+        """`body-check --all` read the request of a bulk mutation but not its answer (the browser was slow): the answer
+        read by hand later is a write's, whose `failed: 2` is a partial failure."""
+        d = self.triage_dir("1. [POST] http://localhost:8765/graphql => [200] OK\n")
+        sent = {"1": '{"query": "mutation BulkUpdate { bulkUpdate { updated failed } }"}'}
+        self.sweep(d, {}, sent)  # the request is read, its answer is not
+        code, out, _ = cli("body-check", str(d), "--slug", "form", "1", stdin='{"data": {"bulkUpdate": {"failed": 2}}}')
+        self.assertEqual(code, 0, out)
+        self.assertIn("partial failure", out)
+
     def test_a_graphql_call_keeps_its_name_and_kind_when_its_answer_cannot_be_read(self):
         """Found live: a create mutation sat in a run's log with no name. Its request had been read and its answer could
         not be, and what the request said was dropped with it."""
