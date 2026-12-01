@@ -207,6 +207,26 @@ class R4Explorer(Case):
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session may (a user's own check)
         self.assertIsNone(bash("playwright-cli -s=qa goto 'https://qa.traffic.example/map?layer=closures'", RUN, True))
 
+    def test_project_config_from_another_folder(self):
+        """Found in an audit: after a cd (or env -C) the guard protected only the cli.config.json of the folder the
+        command ran in, so the explorer could rewrite the project's, which the next qa-mem browser-open loads with the
+        signed-in profile."""
+        said = "cli.config.json picks"
+        for cmd in (
+            "cd qa-out/r && cp evidence/c.json ../../.playwright/cli.config.json",
+            f"cd qa-out/r && mv evidence/c.json {RUN}/.playwright/cli.config.json",
+            f"cd qa-out/r && cat evidence/c.json | tee {RUN}/.playwright/cli.config.json",
+            "env -C qa-out/r cp evidence/c.json ../../.playwright/cli.config.json",
+            f"cd /tmp && sed -i s/a/b/ {RUN}/.playwright/cli.config.json",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIn(said, bash(cmd, RUN, True) or "")
+                self.assertIsNone(bash(cmd, RUN))  # the main session's own config
+        with mock.patch.dict(os.environ, CLAUDE_PROJECT_DIR=str(PROJ)):  # the project, when the call starts elsewhere
+            cmd = f"cp {RUN}/qa-out/r/evidence/c.json {PROJ}/.playwright/cli.config.json"
+            self.assertIn(said, bash(cmd, RUN, True) or "")
+        self.assertIsNone(bash("cd qa-out/r && cp evidence/a.png evidence/b.png", RUN, True))
+
     def test_main_session_edits_config_fetches_and_runs_scripts(self):
         self.table(
             [

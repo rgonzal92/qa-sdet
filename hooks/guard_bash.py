@@ -31,6 +31,17 @@ NET_CLIS = set(
 PW_ENV_RE = re.compile(
     r"(PLAYWRIGHT_MCP_|PWTEST_)\w*=|\b(export|declare|typeset|readonly|local)\b[^;&|\n]*?\b(PLAYWRIGHT_MCP_|PWTEST_)"
 )
+PW_ENV_RE = re.compile(r"(?<![\w$])(?:PLAYWRIGHT_MCP_|PWTEST_)")  # any name of theirs, however it is set: NAME=,
+# NAME+=, env, export or declare, read or printf -v under `set -a`, ${NAME:=…} (found in an audit: all but `=` passed)
+_PW_ENV_UNSET_RE = re.compile(r"(?<!\S)(?:-u\s*|--unset[=\s]\s*)(?:PLAYWRIGHT_MCP_|PWTEST_)\w*(?![\w+:=])")
+
+
+def pw_env(cmd):
+    """Whether the call names a PLAYWRIGHT_MCP_* or PWTEST_* variable, read as the shell joins its words (quotes,
+    backslashes and backslash-newlines out: `env PLAYWRIGHT""_MCP_CONFIG=x`), other than one `env -u` unsets."""
+    return PW_ENV_RE.search(_PW_ENV_UNSET_RE.sub("", re.sub(r"\\\n|['\"\\]", "", cmd))) is not None
+
+
 MSG_OPT_RE = re.compile(r"(-m|--message|--body|--title)(=|$)")  # its value is text (a commit message), not a path
 POS_PARAM_RE = re.compile(r"^\$(\{?[@*]\}?|\{?[1-9]\}?)$")  # "$@", $1: a function passing its arguments through
 ONLY_VARS_RE = re.compile(r"(?:\s*(?:\$\{?\w+\}?|\x04))+\s*")  # wholly $VAR / $(...); one way to split spaces: linear
@@ -302,7 +313,7 @@ def check(cmd, cwd, ctx=None, depth=0, explorer=False):
             return ODD.format("a ${…} with a space, quote or operator in a call that names a guarded tool or path")
     if (reason := _check(cmd, cwd, ctx, depth)) or depth:
         return reason
-    if ctx.runs_pw and PW_ENV_RE.search(cmd):
+    if ctx.runs_pw and pw_env(cmd):
         return "PLAYWRIGHT_MCP_*/PWTEST_* variables change playwright-cli's browser or profile; use qa-mem browser-open without them"
     if ctx.braces and brace_named(ctx):  # the words the shell makes are not the ones checked: the user confirms them
         if ctx.explorer:
@@ -1018,7 +1029,7 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
         or (
             CONFIG_REASON
             if ctx.explorer
-            and any(guard_files.changes(name, rest, outs, local, f) for f in guard_files.config_files(local))
+            and any(guard_files.changes(name, rest, outs, local, f) for f in guard_files.config_files(local | {start}))
             else None
         )
         or (

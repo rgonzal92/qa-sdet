@@ -673,9 +673,12 @@ def changes_run_file(name, rest, outs, cwds, files):
 
 
 def config_files(cwds):
-    """R4: the qa-sdet config (allowedHosts) and the playwright-cli config files that would pick its browser."""
+    """R4: the qa-sdet config (allowedHosts) and the playwright-cli config files that would pick its browser: the one
+    in HOME, and the one of each folder given and of the project, where qa-mem browser-open starts it (found in an
+    audit: `cd qa-out/r && cp x ../../.playwright/cli.config.json` passed)."""
+    bases = {b for b in (*cwds, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
     return {os.path.realpath(guard_paths.CONFIG), guard_paths.real("~/.playwright/cli.config.json", "/")} | {
-        guard_paths.real(".playwright/cli.config.json", c) for c in cwds
+        guard_paths.real(".playwright/cli.config.json", c) for c in bases
     }
 
 

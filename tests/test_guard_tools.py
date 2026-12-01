@@ -307,6 +307,35 @@ class R2Hosts(Case):
         self.table(self.BARE_OPEN, False, agents=(False,))
         self.table(self.BARE_OPEN, True, agents=(True,))
 
+    def test_env_vars_in_any_spelling(self):
+        """Found in an audit: `NAME+=v`, a name the shell rejoins (`PLAYWRIGHT""_MCP_…`, `PLAYWRIGHT_MCP\\_…` for env,
+        export or declare) and a name set under `set -a` by read or printf -v passed the check of the raw text, so the
+        signed-in browser started with another config, CDP endpoint or init script."""
+        opened = f"playwright-cli -s=qa open --profile {MAIN} https://qa.traffic.example/"
+        for cmd in (
+            f"PLAYWRIGHT_MCP_CONFIG+=/tmp/c.json {opened}",
+            f"PLAYWRIGHT_MCP_INIT_SCRIPT+=qa-out/r/evidence/x.js {opened}",
+            f'env PLAYWRIGHT""_MCP_CONFIG=/tmp/c.json {opened}',
+            f"env PLAYWRIGHT\\_MCP_CONFIG=/tmp/c.json {opened}",
+            f"export PLAYWRIGHT''_MCP_CDP_ENDPOINT=http://localhost:9222; {opened}",
+            f"declare -x PLAYWRIGHT_MCP\\_CONFIG=/tmp/c.json; {opened}",
+            f"set -a; read PLAYWRIGHT_MCP_CONFIG <<< /tmp/c.json; {opened}",
+            f"set -a; printf -v PLAYWRIGHT_MCP_CONFIG %s /tmp/c.json; {opened}",
+            f"set -a; : ${{PLAYWRIGHT_MCP_CONFIG:=/tmp/c.json}}; {opened}",
+            f"export PLAYWRIGHT_MCP_\\\nCONFIG=/tmp/c.json; {opened}",
+            "PWTEST_DAEMON_SESSION_DIR+=/tmp/d playwright-cli -s=qa snapshot",
+        ):
+            for explorer in (False, True):
+                with self.subTest(cmd=cmd, explorer=explorer):
+                    self.assertIn("PLAYWRIGHT_MCP_", bash(cmd, RUN, explorer) or "")
+        for cmd in (  # unsetting one, or a name that only ends so, sets none
+            f"env -u PLAYWRIGHT_MCP_STORAGE_STATE -u PWTEST_X {opened}",
+            f"env --unset=PLAYWRIGHT_MCP_CONFIG {opened}",
+            f"MY_PWTEST_X=1 {opened}",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(bash(cmd, RUN))
+
     def test_config_decides_hosts(self):
         try:
             for bad in ({"allowedHosts": None}, {"allowedHosts": "qa.traffic.example"}):  # broken: no navigation at all
