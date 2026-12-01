@@ -172,6 +172,17 @@ def _font(ImageFont, size):
         return ImageFont.load_default()
 
 
+def _shown(font, text):
+    """text with each character the font has no glyph for (Pillow's bundled one has none for an accented letter, a
+    euro sign, a dash, CJK) written as its code, \\u00e9: a box tells the reader nothing, the code does."""
+    try:
+        blank = bytes(font.getmask("\U0010ffff"))  # what the font draws for a character it lacks
+        gone = {c for c in set(text) if not " " <= c <= "~" and bytes(font.getmask(c)) == blank}
+    except (OSError, ValueError, TypeError):  # a bitmap font (Pillow < 10.1) can't say: the text as it is
+        return text
+    return "".join((f"\\u{ord(c):04x}" if ord(c) < 0x10000 else f"\\U{ord(c):08x}") if c in gone else c for c in text)
+
+
 def _wrap(draw, text, font, width):
     """Lines of text no wider than width px (words kept whole unless one alone is too wide)."""
     lines, cur = [], ""
@@ -229,7 +240,7 @@ def _draw_label(ImageDraw, ImageFont, text, img, cv: Canvas):
     """The image with a red strip above it holding the whole label in white, wrapped to the image's width: the page and
     its boxes move down by the strip's height, nothing on them is covered."""
     font, pad = _font(ImageFont, round(18 * cv.scale)), max(4, round(4 * cv.scale))
-    lines = _wrap(cv.draw, text, font, max(1, cv.width - 2 * pad))
+    lines = _wrap(cv.draw, _shown(font, text), font, max(1, cv.width - 2 * pad))
     asc, desc = font.getmetrics() if hasattr(font, "getmetrics") else (11, 0)
     lh = asc + desc + max(1, round(2 * cv.scale))
     sh = lh * len(lines) + 2 * pad
@@ -353,7 +364,7 @@ def _draw_card(path, lines):
         font = fonts[kind]
         asc, desc = font.getmetrics() if hasattr(font, "getmetrics") else (11, 0)
         y += CARD_PAD // 2 if kind == "msg" else 0  # a gap above each message
-        for t in _wrap(measure, text, font, room):
+        for t in _wrap(measure, _shown(font, text), font, room):
             rows.append((kind, t, y))
             y += asc + desc + 4
         if kind == "head":

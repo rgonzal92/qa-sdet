@@ -121,6 +121,20 @@ class Annotate(Base):
         self.assertNotIn((200, 200, 200), strip)
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_a_character_the_bundled_font_cannot_draw_is_written_as_its_code_not_left_a_box(self):
+        # Pillow's bundled font has no glyph for an accented letter, a euro sign or a dash: each came out as a box
+        label = "Zone \u00fcberschneidet sich \u2013 Preis 5 \u20ac, \u00bfqu\u00e9?"
+        _, _, drawn = self.annotated(400, 300, [], label)
+        font = drawn[0][2]
+        box = bytes(font.getmask("\U0010ffff"))
+        text = " ".join(t for _, t, _ in drawn)
+        self.assertEqual([c for c in text if bytes(font.getmask(c)) == box], [])
+        self.assertIn("\\u00fcberschneidet", text)  # and the reader can still tell which character it was
+        self.assertIn("\\u20ac", text)
+        kept = " ".join(t for _, t, _ in self.annotated(400, 300, [], "130 km/h \u00b0 \u2019")[2])
+        self.assertEqual(kept, "130 km/h \u00b0 \u2019")  # a character the font does draw stays as it is
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_the_strip_grows_a_line_at_a_time(self):
         _, short, one = self.annotated(400, 300, [], "Saved at 131")
         _, tall, many = self.annotated(400, 300, [], LONG)

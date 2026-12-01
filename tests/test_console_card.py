@@ -229,6 +229,18 @@ class ConsoleCardCommand(Base):
         self.assertEqual("".join(msg_lines).replace(" ", ""), f"1x{words}{url}".replace(" ", ""))
 
     @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_a_character_the_bundled_font_cannot_draw_is_written_as_its_code_not_left_a_box(self):
+        # an app in German or Spanish logs "\u00fcberschneidet", "est\u00e1": the bundled font drew a box for each
+        code, _, texts = self.drawn(console="[ERROR] Zone \u00fcberschneidet sich: no est\u00e1 \u4fdd\u5b58 @ :1\n")
+        self.assertEqual(code, 0)
+        font = texts[1][1]
+        box = bytes(font.getmask("\U0010ffff"))
+        drawn = " ".join(t for t, _ in texts)
+        self.assertEqual([c for c in drawn if bytes(font.getmask(c)) == box], [])
+        self.assertIn("\\u00fcberschneidet", drawn)
+        self.assertIn("est\\u00e1", drawn)
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
     def test_match_and_a_missing_evidence_folder(self):  # the folder is made on the first image
         self.png.parent.rmdir()
         code, out, texts = self.drawn("--match", "Zone sync")
