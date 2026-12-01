@@ -630,6 +630,89 @@ class JiraBundles(Rendering):
         self.assertEqual(saved["BUG-3"], [{"key": "PROJ-77", "summary": "Name too long saved"}])
 
 
+class DupCheckAll(Rendering):
+    """`qa-mem dup-check <run> --all`: run-setup's duplicate check for every CONFIRMED draft in one call: the Known
+    bugs searches (read-only acli, at once), their hits saved, then one report."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(jiraProject="PROJ", jiraKeyPrefix="PROJ")
+        bug = lambda n, cls, title: {
+            "route": "/form",
+            "title": title,
+            "severity": "HIGH",
+            "classification": cls,
+            "draft_path": f"bugs/BUG-{n}.md",
+        }
+        bugs = [
+            bug(1, "CONFIRMED", "Speed accepts 131 on the zone form"),
+            bug(2, "SUSPECTED", "Maybe slow"),
+            bug(3, "CONFIRMED", "Zone name over 60 characters saved"),
+        ]
+        self.d = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", {**RUN1, "bugs": bugs})])
+        for b in bugs:
+            (self.d / b["draft_path"]).write_text(f"# {b['title']}\n\nbody\n")
+
+    def fake(self, calls, barrier=None):
+        from support import done
+
+        def run(argv, **kw):
+            calls.append(list(argv))
+            if barrier is not None:
+                barrier.wait()
+            if argv[1:4] != ["jira", "workitem", "search"]:
+                raise AssertionError(f"not a search: {argv}")
+            jql = argv[argv.index("--jql") + 1]
+            hit = "Speed over limit saved" if "speed" in jql.lower() else "Long names saved"
+            return done(
+                0,
+                out=json.dumps(
+                    [{"key": "PROJ-1", "fields": {"summary": "self"}}, {"key": "PROJ-70", "fields": {"summary": hit}}]
+                ),
+            )
+
+        return run
+
+    def test_every_confirmed_draft_is_searched_at_once_and_reported_once(self):
+        import subprocess
+        import threading
+
+        calls = []
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=self.fake(calls, threading.Barrier(2, timeout=10))),
+            mock.patch.object(report, "write_report", wraps=report.write_report) as written,
+        ):
+            code, out, err = cli("dup-check", str(self.d), "--all")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((len(calls), written.call_count), (2, 1))  # BUG-1 and BUG-3; the SUSPECTED one is no filing
+        jqls = sorted(c[c.index("--jql") + 1] for c in calls)
+        for jql in jqls:
+            self.assertTrue(
+                jql.startswith('project = PROJ AND type = Bug AND statusCategory != Done AND text ~ "'), jql
+            )
+            self.assertIn("AND key != PROJ-1", jql)
+            self.assertRegex(jql.split('text ~ "')[1].split('"')[0], r"^[A-Za-z0-9 ]+$")  # plain words
+        self.assertIn('text ~ "speed accepts zone"', jqls[0])
+        saved = json.loads((self.d / ".data/jira-dups.json").read_text())
+        self.assertEqual(saved["BUG-1"], [{"key": "PROJ-70", "summary": "Speed over limit saved"}])  # never itself
+        self.assertEqual(saved["BUG-3"], [{"key": "PROJ-70", "summary": "Long names saved"}])
+        self.assertNotIn("BUG-2", saved)
+        self.assertIn("BUG-1: 1 possible duplicate(s)", out)
+        self.assertIn("possible duplicate: PROJ-70 Speed over limit saved", out)
+        self.assertIn("PROJ-70", (self.d / "REPORT.md").read_text())
+
+    def test_without_acli_nothing_is_searched_and_it_says_so(self):
+        with mock.patch("shutil.which", return_value=None):
+            code, out, _ = cli("dup-check", str(self.d), "--all")
+        self.assertEqual((code, out.strip()), (0, "not checked against Jira: acli is not installed"))
+        self.assertFalse((self.d / ".data/jira-dups.json").exists())
+
+    def test_usage(self):
+        for args in (("--all", "BUG-1"), ("--all", "--nope"), ()):
+            self.assertEqual(cli("dup-check", str(self.d), *args)[0], 2, args)
+
+
 class FilingBundle(Rendering):
     """Persistent shell-safe filing commands & attachments folded inside REPORT.md."""
 

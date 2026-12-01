@@ -292,6 +292,8 @@ class Explorer(Case):
         self.assertEqual(ex("qa-mem teardown /p /p/qa-out/T-1 form"), "deny")
         self.assertEqual(run("qa-mem teardown /p /p/qa-out/T-1 form"), "allow")
         self.assertIn("teardown", g.COORDINATOR_CMDS & g.MARKER_WRITES)
+        self.assertIn("inbox-sync", g.MANUAL_WRITES)  # it runs bug-sync, the user's
+        self.assertIn("dup-check", g.COORDINATOR_CMDS)  # --all too
 
     def test_the_page_probes_are_the_explorers_and_approved_at_once(self):
         for cmd in ("qa-mem probe broken", "qa-mem probe narrow", "qa-mem probe rows '[role=row]'"):

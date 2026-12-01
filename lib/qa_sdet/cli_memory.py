@@ -359,6 +359,15 @@ def cmd_bug_sync(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     return 0
 
 
+def cmd_inbox_sync(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
+    if len(args) != 1:
+        return usage.error(cmd)
+    from . import inbox
+
+    print(inbox.inbox_sync(con, args[0]))
+    return 0
+
+
 def cmd_prep(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if len(args) < 2:
         return usage.error(cmd)
@@ -415,6 +424,7 @@ HANDLERS = {  # the commands that open the memory DB
     "remember": cmd_remember,
     "forget": cmd_forget,
     "code": cmd_code,
+    "inbox-sync": cmd_inbox_sync,
     "codemap-forget": cmd_codemap_forget,
     "codemap-scan": cmd_codemap_scan,
     "blindspots": cmd_blindspots,

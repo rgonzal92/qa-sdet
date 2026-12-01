@@ -161,7 +161,8 @@ def check_pw(call, args):
 
 # ---------- 4 qa-mem; 5 what the explorer runs ----------
 MANUAL_WRITES = set(
-    "bug-status bug-sync stale answer remember forget signal-ignore signal-unignore codemap-forget plugin-log".split()
+    "bug-status bug-sync inbox-sync stale answer remember forget signal-ignore signal-unignore codemap-forget "
+    "plugin-log".split()
 )
 MARKER_WRITES, CRAWLS = {"dispatch", "marker", "teardown"}, {"crawl", "discover"}
 COORDINATOR_CMDS = {

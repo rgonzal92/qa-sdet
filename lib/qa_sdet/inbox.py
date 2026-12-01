@@ -580,3 +580,172 @@ def prep(con, project, key_args):
             "bugs_fixed": memory.bugs(con, "FIXED"),
         }
     return scrub.redact_json(bundle)
+
+
+# ---------- Jira reads in one call: dup-check --all, inbox-sync (read-only acli: search only) ----------
+DEFAULT_INBOX_JQL = "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"
+DUP_TERMS = 3  # plain words of a draft's title in its Known bugs search (references/jira.md)
+
+
+def _jira_items(data):
+    """The work items of an acli search answer: a list, or one under issues / workItems / values."""
+    if isinstance(data, list):
+        return data
+    return next(
+        (
+            data[k]
+            for k in ("issues", "workItems", "values")
+            if isinstance(data, dict) and isinstance(data.get(k), list)
+        ),
+        [],
+    )
+
+
+def save_dups(run_dir, found):
+    """found {BUG-n: acli search answer} saved in <run>/.data/jira-dups.json as {BUG-n: [{key, summary}]} (at most 10,
+    summaries scrubbed, the plan's own tickets left out: a ticket of type Bug finds itself); returns what it saved."""
+    plan = results.load_json(Path(run_dir) / ".data" / "plan.json", [])
+    own = {t["key"].strip().upper() for t in results.plan_tickets(plan if isinstance(plan, dict) else {})}
+    f = Path(run_dir) / ".data" / "jira-dups.json"
+    try:
+        saved = json.loads(f.read_text(encoding="utf-8"))
+        saved = saved if isinstance(saved, dict) else {}
+    except (OSError, ValueError):
+        saved = {}
+    out = {}
+    for bid, data in found.items():
+        items = [
+            x
+            for x in _jira_items(data)
+            if isinstance(x, dict) and x.get("key") and str(x.get("key")).strip().upper() not in own
+        ]
+        out[bid] = saved[bid] = [
+            {
+                "key": str(x.get("key")),
+                "summary": scrub.redact(
+                    " ".join(str((fd if isinstance(fd := x.get("fields"), dict) else x).get("summary") or "").split())
+                )[:200],
+            }
+            for x in items[:10]
+        ]
+    core.write(f, json.dumps(saved, indent=1) + "\n")
+    return out
+
+
+def dup_terms(title):
+    """2-3 plain words of a draft's title for its Known bugs search: letters first, no stop words."""
+    from . import memory
+
+    words = [w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", str(title))]
+    return " ".join([w for w in words if w not in memory.STOP_WORDS][:DUP_TERMS])
+
+
+def dup_check_all(run_dir):
+    """`qa-mem dup-check <run> --all`: run-setup's duplicate check for each CONFIRMED draft of the run at once: its
+    Known bugs search (references/jira.md, read-only acli, all in parallel), the hits saved (save_dups), then one
+    report. The lines to print: each draft's count and possible duplicates."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from . import report
+
+    run = Path(run_dir).resolve()
+    acli = shutil.which("acli")
+    if not acli:
+        return "not checked against Jira: acli is not installed"
+    cfg, d = core.config(), results.load_run(run)
+    tickets = [t["key"].strip().upper() for t in results.plan_tickets(d["plan"])]
+    project = next((k.rsplit("-", 1)[0] for k in tickets), "") or str(cfg.get("jiraProject") or "")
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]*", project.upper()):
+        return "not checked against Jira: no project key (the plan's ticket, or jiraProject in the config)"
+    drafts = {}
+    for b in results.run_bugs(d["runs"]):
+        bid = str(b.get("id") or "")
+        draft = run / "bugs" / f"{bid}.md"
+        if (
+            results.first_word(b.get("classification")) == "confirmed"
+            and re.fullmatch(r"BUG-\d+", bid)
+            and draft.is_file()
+        ):
+            head = next((x for x in results.read_text(draft).splitlines() if x.startswith("# ")), b.get("title") or "")
+            if terms := dup_terms(head):
+                drafts[bid] = terms
+    if not drafts:
+        return "no CONFIRMED draft to check against Jira"
+    own = "".join(f" AND key != {k}" for k in tickets if re.fullmatch(r"[A-Z][A-Z0-9_]*-\d+", k))
+
+    def search(terms):
+        jql = f'project = {project.upper()} AND type = Bug AND statusCategory != Done AND text ~ "{terms}"{own}'
+        return _acli_json(acli, ["jira", "workitem", "search", "--jql", jql, "--limit", "10", "--json"], timeout=60)
+
+    with ThreadPoolExecutor(max_workers=min(6, len(drafts))) as pool:
+        answers = dict(zip(drafts, pool.map(search, drafts.values())))
+    failed = {bid: err for bid, (_, err) in answers.items() if err}
+    saved = save_dups(run, {bid: data for bid, (data, err) in answers.items() if not err})
+    report.write_report(run)
+    lines = []
+    for bid in drafts:
+        if bid in failed:
+            lines.append(f"{bid}: not checked against Jira ({failed[bid]})")
+            continue
+        lines.append(
+            f"{bid}: {len(saved[bid])} possible duplicate(s) saved; REPORT.md shows them above its filing command"
+        )
+        lines += [f"  possible duplicate: {x['key']} {x['summary']} (check it before filing)" for x in saved[bid]]
+    return "\n".join(lines)
+
+
+def inbox_sync(con, project):
+    """`qa-mem inbox-sync <project>`: qa-inbox in one call: the inbox search (`inboxJql`, else DEFAULT_INBOX_JQL)
+    into INBOX.md (inbox), and beside it the filed bugs' Jira states into memory (memory.bug_sync), with read-only
+    acli searches run at once. BadInput without acli, or when acli says it is signed out."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from . import memory
+
+    acli = shutil.which("acli")
+    if not acli:
+        raise core.BadInput("inbox-sync: qa-inbox needs acli (install it, then `acli jira auth login`)")
+    cfg = core.config()
+    jql = str(cfg.get("inboxJql") or "").strip() or DEFAULT_INBOX_JQL
+    sync_jql = memory.bug_sync_jql(con)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        listed = pool.submit(
+            _acli_json,
+            acli,
+            [
+                "jira",
+                "workitem",
+                "search",
+                "--jql",
+                jql,
+                "--fields",
+                "key,summary,status,priority",
+                "--limit",
+                "50",
+                "--json",
+            ],
+            60,
+        )
+        states = (
+            pool.submit(
+                _acli_json,
+                acli,
+                ["jira", "workitem", "search", "--jql", sync_jql, "--fields", "key,status", "--paginate", "--json"],
+                120,
+            )
+            if sync_jql
+            else None
+        )
+        data, err = listed.result()
+        synced = states.result() if states else None
+    if err:
+        hint = ": run `acli jira auth login`" if ACLI_AUTH_RE.search(err) else ""
+        raise core.BadInput(f"inbox-sync: the inbox search failed ({err}){hint}")
+    out = inbox(con, project, inbox_items(data), cfg.get("jiraKeyPrefix")).rstrip("\n")
+    if synced is None:
+        tail = "bug-sync: no FILED bugs with a Jira key to sync"
+    elif synced[1]:
+        tail = f"bug-sync: the Jira search failed ({synced[1]}); nothing changed"
+    else:
+        tail = "bug-sync: " + memory.bug_sync(con, synced[0])
+    return f"{out}\n\n{tail}\nqa-mem inbox: wrote {inbox_path(Path(project).resolve())}"

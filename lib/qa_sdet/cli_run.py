@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import core, scrub, usage
+from . import core, usage
 
 
 def cmd_keys(args: list[str]) -> int | None:
@@ -341,49 +341,21 @@ def cmd_trace(args: list[str]) -> int | None:
 
 
 def cmd_dup_check(args: list[str]) -> int | None:
+    from . import inbox
 
+    o = usage.opts(args, flags=("--all",))
+    if o.get("--all"):
+        if len(o["_"]) != 1 or not (Path(o["_"][0]) / ".data").is_dir():
+            raise core.BadInput(f"usage: qa-mem dup-check {usage.COMMANDS['dup-check']}")
+        print(inbox.dup_check_all(o["_"][0]))
+        return 0
     if len(args) != 2 or not (Path(args[0]) / ".data").is_dir() or not re.fullmatch(r"BUG-\d+", args[1]):
         raise core.BadInput("usage: <acli jira workitem search ... --json> | qa-mem dup-check <run dir> <BUG-n>")
     try:
         data = json.loads(sys.stdin.read() or "[]")
     except ValueError as e:
         raise core.BadInput(f"dup-check: stdin is not the acli search JSON ({e})") from e
-    items = (
-        data
-        if isinstance(data, list)
-        else next(
-            (
-                data[k]
-                for k in ("issues", "workItems", "values")
-                if isinstance(data, dict) and isinstance(data.get(k), list)
-            ),
-            [],
-        )
-    )
-    from . import results
-
-    plan = results.load_json(Path(args[0]) / ".data" / "plan.json", [])
-    # found live: a ticket of type Bug finds itself in its own duplicate search
-    own = {t["key"].strip().upper() for t in results.plan_tickets(plan if isinstance(plan, dict) else {})}
-    items = [x for x in items if isinstance(x, dict) and str(x.get("key") or "").strip().upper() not in own]
-    hits = [
-        {
-            "key": str(x.get("key")),
-            "summary": scrub.redact(
-                " ".join(str((f if isinstance(f := x.get("fields"), dict) else x).get("summary") or "").split())
-            )[:200],
-        }
-        for x in items[:10]
-        if isinstance(x, dict) and x.get("key")
-    ]
-    f = Path(args[0]) / ".data" / "jira-dups.json"
-    try:
-        saved = json.loads(f.read_text(encoding="utf-8"))
-        saved = saved if isinstance(saved, dict) else {}
-    except (OSError, ValueError):
-        saved = {}
-    saved[args[1]] = hits
-    core.write(f, json.dumps(saved, indent=1) + "\n")
+    hits = inbox.save_dups(args[0], {args[1]: data})[args[1]]
     print(f"{args[1]}: {len(hits)} possible duplicate(s) saved; REPORT.md shows them above its filing command")
     return 0
 

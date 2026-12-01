@@ -378,6 +378,81 @@ def acli(views, comments=None, calls=None, barrier=None):
     return run
 
 
+class InboxSync(Base):
+    """`qa-mem inbox-sync <project>`: qa-inbox's steps in one call: the inbox search, INBOX.md, and the filed bugs'
+    Jira states (bug-sync), with read-only acli."""
+
+    def fake(self, calls, filed_status="In Progress"):
+        from support import done
+
+        def run(argv, **kw):
+            calls.append(list(argv))
+            if argv[1:4] != ["jira", "workitem", "search"]:
+                raise AssertionError(f"not a search: {argv}")
+            jql = argv[argv.index("--jql") + 1]
+            if jql.startswith("key in ("):
+                return done(0, out=json.dumps([{"key": "PROJ-80", "fields": {"status": {"name": filed_status}}}]))
+            return done(0, out=json.dumps(Inbox.ACLI))
+
+        return run
+
+    def test_one_call_lists_the_inbox_and_syncs_the_filed_bugs(self):
+        import subprocess
+
+        from support import run
+
+        from qa_sdet import ingest
+
+        self.config(jiraKeyPrefix="PROJ", inboxJql='project = PROJ AND status = "Ready for QA"')
+        calls = []
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=self.fake(calls)),
+        ):
+            code, out, err = cli("inbox-sync", str(self.proj))
+        self.assertEqual(code, 0, err)
+        self.assertIn("| New | Key | Summary | Status | Priority | Updated |", out)
+        self.assertIn("no FILED bugs with a Jira key to sync", out)
+        self.assertEqual(calls[0][calls[0].index("--jql") + 1], 'project = PROJ AND status = "Ready for QA"')
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(inbox.inbox_path(self.proj.resolve()).is_file())
+        con = core.connect()
+        ingest.ingest(con, run(bugs=[{"route": "/form", "title": "t", "symptom": "s"}]))
+        con.close()
+        h = core.bug_hash("/form", "s")
+        self.assertEqual(cli("bug-status", h, "FILED", "PROJ-80")[0], 0)
+        calls.clear()
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=self.fake(calls)),
+        ):
+            code, out, err = cli("inbox-sync", str(self.proj))
+        self.assertEqual(code, 0, err)
+        sync = next(c for c in calls if c[c.index("--jql") + 1].startswith("key in ("))
+        self.assertIn("--paginate", sync)
+        self.assertIn("PROJ-80", sync[sync.index("--jql") + 1])
+        self.assertIn("bug-sync:", out)
+
+    def test_no_acli_or_a_signed_out_one_stops_with_what_to_do(self):
+        import subprocess
+
+        from support import done
+
+        self.config(jiraKeyPrefix="PROJ")
+        with mock.patch("shutil.which", return_value=None):
+            code, _, err = cli("inbox-sync", str(self.proj))
+        self.assertEqual(code, 2)
+        self.assertIn("acli", err)
+        out_ = done(1, err="Error: unauthorized: run acli jira auth login")
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", return_value=out_),
+        ):
+            code, _, err = cli("inbox-sync", str(self.proj))
+        self.assertEqual(code, 2)
+        self.assertIn("acli jira auth login", err)
+
+
 class Prep(Base):
     """`qa-mem prep`: single deterministic read-only ticket+plan+rules+memory context bundle."""
 
