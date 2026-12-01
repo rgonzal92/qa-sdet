@@ -1417,6 +1417,23 @@ class R8ApproveAndLog(Case):
             self.assertIsNone(decision(cmd), cmd)
         self.assertEqual(decision(ACLI_W), "deny")
 
+    def test_acli_web_in_a_short_option_cluster_is_not_approved(self):
+        # acli's flag parser reads `-wf summary` as `--web --fields summary` and `-w=true` as `--web`: the browser opens
+        for cmd in (
+            "acli jira workitem view PROJ-1 -wf summary",
+            "acli jira workitem view PROJ-1 -wfsummary",
+            "acli jira workitem view PROJ-1 -w=true",
+            "acli jira workitem search -wj 'project = P'",
+            "acli jira workitem search --jql 'project = P' -wl 5",
+        ):
+            self.assertIsNone(decision(cmd), cmd)
+        for cmd in (  # the forms the skills print stay approved
+            "acli jira workitem view PROJ-1 --fields 'summary,description' --json",
+            "acli jira workitem search --jql 'project = P' --fields 'key,status' --paginate --json | qa-mem bug-sync",
+            "acli jira workitem search -j 'project = P' -l 5",
+        ):
+            self.assertEqual(decision(cmd), "allow", cmd)
+
     def test_denials_are_logged_masked_and_capped(self):
         proj = project()
         cmd = "curl -H 'Authorization: Bearer abc.def' 'https://u:pw123@x.example/?token=s3cr3t' && acli jira workitem create"

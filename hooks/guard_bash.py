@@ -636,8 +636,9 @@ def _filter_ok(name, rest, cwd, bases, explorer=False):
 
 
 def _acli_approvable(rest):
-    """Strictly read-only acli calls that never mutate auth state or open a browser (`--web` / `-w`)."""
-    if any(a in ("-w", "--web") or a.startswith("--web=") for a in rest):
+    """Strictly read-only acli calls that never mutate auth state or open a browser (`--web` / `-w`, also in a cluster
+    of short options: acli reads `-wf summary` as `--web --fields summary`, `-w=true` as `--web`)."""
+    if any(a == "--web" or a.startswith("--web=") or re.match(r"-[^-=]*w", a) for a in rest):
         return False
     pos = list(takewhile(lambda a: not a.startswith("-"), rest))
     if not pos and rest and all(a in ("--version", "-v", "--help", "-h") for a in rest):
