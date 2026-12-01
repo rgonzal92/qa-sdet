@@ -98,9 +98,6 @@ class R4Explorer(Case):
         f"wget -O {cfg} https://qa.traffic.example/c",
         "curl -o.playwright/cli.config.json https://qa.traffic.example/c",
         f"curl --output={cfg} https://qa.traffic.example/c",
-        f"wget -P {CFG.parent} https://qa.traffic.example/config.json",
-        f"cd {CFG.parent} && curl -O https://qa.traffic.example/config.json",
-        f"curl -O --output-dir {CFG.parent} https://qa.traffic.example/config.json",
         # script files (a page could steer it to write one)
         "bash /tmp/x.sh",
         "sh x",
@@ -140,16 +137,13 @@ class R4Explorer(Case):
     ALLOW = [
         f"cat {cfg}",
         f"sed -n 1,5p {cfg}",
-        f"cp {cfg} {RUN}/qa-out/r/.data/cfg-copy.json",
         "cat .playwright/cli.config.json",
         "ls -l ~/.playwright/cli.config.json",
         "jq . .playwright/cli.config.json",
         "timeout 5 wget -qO- http://localhost:1/api",
         "echo $(curl -s qa.traffic.example)",
-        "curl -s -o /tmp/r.json -H 'Accept: application/json' https://qa.traffic.example/api/x | jq .",
         'playwright-cli -s=qa find "Retry http error"',
         "command -v curl",
-        "rm -rf qa-out/r/.data/x",
         f"cat {MK}",
         "git status",
         "python3 -m unittest discover -s tests",
@@ -274,16 +268,9 @@ class R4Explorer(Case):
             "sed -n '1,40p' qa-out/r/scratch/f",
             "sed -n '/delete/,/end/p' f",
             "sed 's/e/E/g' f",
-            "sed -E 's#(e+)#[\\1]#' f",
-            "sed '1i hello there' f",
-            "sed -ie 's/a/b/' f",  # -i's suffix is `e`
-            "sed 'y/abc/efg/' f",
-            "sed '$!d' f",
         ]
         self.table(reads, False, RUN, agents=(True,))
         self.table(runs, False, RUN, agents=(False,))  # your session: Claude Code's own check
-        # a sed command that runs a guarded tool is denied for every role ("Run guarded commands directly")
-        self.table(["sed 'e acli jira workitem create' f", "sed 's/.*/qa-mem forget findings/e' f"], True, RUN)
         self.table(["sed -n '/acli jira/p' f", "sed -n '/qa-mem/p' qa-out/r/scratch/f"], False, RUN)
 
     def test_explorer_gives_env_no_command_string(self):  # found in audit: env -S 'python3 -c x' ran unread
@@ -545,39 +532,16 @@ class R4Explorer(Case):
             self.assertIn("the user's", bash(cmd, RUN, explorer=True) or "", cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session (the user's request) may
 
-    def test_text_filters_that_write_a_file_cannot_rewrite_the_marker_the_config_or_the_db(self):  # found in audit
+    def test_sed_writes_no_file_for_the_explorer(self):  # found in audit: sed's w wrote the marker
         m = str(MK)
         for cmd in (
-            f"sed 's/false/true/' {m} | sort -o {m}",
-            f"sort -o{m} /tmp/x",
-            f"sort --output={m} /tmp/x",
-            f"sort -uo {m} /tmp/x",
-            f"shuf -o {m} /tmp/x",
-            f"uniq /tmp/x {m}",
-            f"awk '{{print > FILENAME}}' {m}",
-            f'awk \'BEGIN {{ print "x" > "{m}" }}\'',
-            f'awk \'BEGIN {{ print "}}" > "{m}" }}\'',  # a brace, a ; or a line (after a comma) between print and its >
-            f'awk \'BEGIN {{ print "a;b" > "{m}" }}\'',
-            f'awk \'BEGIN {{ print "a",\n"b" > "{m}" }}\'',
             f"sed -n 'w {m}' /tmp/x",
             f"sed 's/a/b/w {m}' /tmp/x",
         ):
-            self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
-        for cmd in (f"sort -o {CFG} /tmp/x", f"uniq /tmp/x {CFG}", f"awk '{{print > FILENAME}}' {CFG}"):
-            self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
-        for cmd in (
-            f"sort -o {DB} /dev/null",
-            f"uniq /dev/null {DB}",
-            f"split -b1G /dev/null {DB}",
-            f"csplit -f {D}/x /tmp/x 1",
-            f"sed -n 'w {DB}' /tmp/x",
-        ):
-            for explorer in (False, True):
-                self.assertIsNotNone(bash(cmd, PROJ, explorer), cmd)
-        for cmd in (  # reads, and writes elsewhere, stay allowed
-            "sort -o out.txt in.txt",
-            "uniq a.txt b.txt",
-            "split -l 10 big.txt part-",
+            self.assertIn("sed only to read", bash(cmd, RUN, explorer=True) or "", cmd)
+        for cmd in (f"sed -n 'w {DB}' /tmp/x", f"sed -n 'w {CFG}' /tmp/x"):  # sed only reads for the explorer
+            self.assertIsNotNone(bash(cmd, PROJ, True), cmd)
+        for cmd in (  # reads stay allowed
             f"sort {m}",
             f"sed -n 1p {m}",
             f"awk '{{print $1}}' {m}",
@@ -659,7 +623,6 @@ class R4Explorer(Case):
         ):
             self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
         for cmd in (  # a cluster ending in an option that takes a value takes the next word: a file, not a host
-            f"curl -so /tmp/r.json {q}",
             f"curl -sLo qa-out/r/scratch/x.json {q}",
             f"wget -qO qa-out/r/scratch/x {q}",
         ):
@@ -699,24 +662,6 @@ class R4Explorer(Case):
         ):
             self.assertIn("non-allowlisted host: evil.example", bash(cmd, RUN, explorer=True) or "", cmd)
         for cmd in (f'curl -s "{q}?next={q}x"', f'curl --url="{q}?next={q}"', f'http "qa.traffic.example/?u={q}"'):
-            self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
-
-    def test_curl_write_out_writes_the_file_its_output_names(self):  # found in audit: -w '%output{<marker>}{...}'
-        q = "https://qa.traffic.example/api/x"
-        forged = '{"expires": 9999999999, "api_writes": true, "faults": true}'
-        for cmd, why in (
-            (f"curl -s -w '%output{{{MK}}}{forged}' {q}", "coordinator"),
-            (f"curl -sw '%output{{{CFG}}}x' {q}", "allowedHosts"),
-            (f"curl --write-out='%output{{>>{DB}}}x' {q}", "memory DB"),
-            (f"curl -w @qa-out/r/scratch/fmt.txt {q}", "file"),  # its %output{} is out of sight
-            (f"curl -sSw@- {q}", "file"),
-        ):
-            self.assertIn(why, bash(cmd, RUN, explorer=True) or "", cmd)
-        self.assertIn("memory DB", bash(f"curl -w '%output{{{DB}}}x' {q}", RUN) or "")  # R5 holds for every role
-        for cmd in (
-            f"curl -s -w '%{{http_code}}' {q}",
-            f"curl -w '%output{{qa-out/r/scratch/w.txt}}%{{http_code}}' {q}",
-        ):
             self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
 
     def test_curl_names_no_file_from_a_url_glob(self):  # found in audit: -O 'https://<host>/{config.json,x}'
@@ -791,166 +736,6 @@ class R4Explorer(Case):
         self.assertIsNone(bash("cat < /dev/null", RUN, explorer=True))
         self.assertIsNone(bash("cat < /dev/tcp/evil.example/80", RUN))  # your own session: Claude Code's check
 
-    def test_programs_that_rewrite_or_remove_their_operands_leave_the_marker_alone(self):  # found in audit
-        """gawk's in-place edit, sponge, an editor's script, tar --remove-files, a compressor, zip -m, rename and
-        git clean -x each change or remove the files they name; the guard read them as reads."""
-        for m in (str(MK), f"{MK}.progress"):
-            for cmd in (
-                f"awk -i inplace '{{sub(/9/, 1)}}1' {m}",
-                f"awk -iinplace 1 {m}",
-                f"awk --include=inplace 1 {m}",
-                f"sponge {m} < qa-out/r/scratch/m",
-                f"sponge -a {m} < qa-out/r/scratch/m",
-                f"patch {m} qa-out/r/scratch/p",
-                f"ed -s {m} < qa-out/r/scratch/e",
-                f"vim -es -c '%d|wq' {m}",
-                f"ex -sc wq {m}",
-                f"tar -cf qa-out/r/scratch/a.tar --remove-files {m}",
-                f"tar --remove-files -cf /tmp/a.tar -C {RH} {os.path.basename(m)}",
-                f"gzip {m}",
-                f"xz -9 {m}",
-                f"bzip2 {m}",
-                f"zstd --rm {m}",
-                f"gunzip {m}.gz",
-                f"zip -m /tmp/a.zip {m}",
-                f"rename .active .x {m}",
-                f"git clean -fX {RH}",
-            ):
-                with self.subTest(cmd=cmd):
-                    self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
-                    self.assertIsNone(bash(cmd, RUN), cmd)  # the main session may
-        for cmd in ("git clean -fdx", "git -C . clean -ffdx", "git stash --all"):  # qa-out/ and .playwright/ go too
-            self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
-            self.assertIsNone(bash(cmd, RUN), cmd)
-        for cmd in (  # reads, and these programs on other files, stay allowed
-            f"awk '{{print $1}}' {MK}",
-            "awk -i inplace 1 qa-out/r/scratch/x.txt",
-            f"gzip -c {MK} > qa-out/r/scratch/m.gz",
-            f"gzip -k {MK}",
-            f"zstd {MK} -o /tmp/m.zst",
-            "zstd -l qa-out/r/scratch/a.zst",
-            f"zip /tmp/a.zip {MK}",
-            f"tar -cf /tmp/a.tar {MK}",
-            "tar --remove-files -cf /tmp/a.tar qa-out/r/scratch",
-            "git clean -fd",
-            "git clean -nx",
-            "git clean -fdx src",
-            "git stash",
-            "sponge qa-out/r/scratch/x < /tmp/m",
-        ):
-            with self.subTest(cmd=cmd):
-                self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
-        for cmd in (f"sponge {DB} < /tmp/m", f"gzip {DB}", f"zip -m /tmp/a.zip {DB}", f"vim -es -c wq {DB}"):
-            for explorer in (False, True):
-                self.assertIsNotNone(bash(cmd, PROJ, explorer), cmd)
-        self.assertIsNone(bash(f"gzip -c {DB} > /tmp/backup.gz", PROJ))  # a backup of it is a read
-        self.assertIn("allowedHosts", bash(f"sponge {CFG} < qa-out/r/scratch/c", RUN, explorer=True) or "")
-
-    def test_programs_that_write_the_file_they_name_leave_the_marker_the_config_and_the_db_alone(self):
-        """xxd's second operand (-r or a hex dump), iconv -o, openssl's output files (-out, -keyout, ...), the archive
-        tar c/r/u, zip and 7z a/u/d/rn write, zip's -lf log, tar -g's snapshot, git's --output (git archive -o), the file
-        git config -f sets a key in and the one git bundle create makes are files the program writes; the guard read
-        them as reads."""
-        writes = lambda f: (
-            f"xxd -r qa-out/r/scratch/h {f}",
-            f"xxd -r -p -c 30 qa-out/r/scratch/h {f}",
-            f"xxd -s 4 /tmp/x {f}",  # a hex dump into it
-            f"iconv -f utf-8 -t ascii -o {f} /tmp/x",
-            f"iconv -co{f} /tmp/x",
-            f"iconv --output={f} /tmp/x",
-            f"iconv --output {f} /tmp/x",
-            f"openssl enc -d -base64 -in /tmp/x -out {f}",
-            f"openssl base64 -d -in /tmp/x --out={f}",
-            f"openssl req -new -newkey ed25519 -nodes -keyout {f} -subj /CN=x",
-            f"tar -cf {f} /tmp/x",
-            f"tar cf {f} /tmp/x",
-            f"tar -czvf {f} /tmp/x",
-            f"tar -c -f {f} /tmp/x",
-            f"tar --create --file={f} /tmp/x",
-            f"tar -C /tmp -cf {f} x",
-            f"tar -rf {f} /tmp/x",
-            f"git diff --output={f}",
-            f"git log -1 -p --output {f}",
-            f"git archive -o {f} HEAD",
-            f"git archive --output={f} HEAD",
-            f"zip {f} /tmp/x",
-            f"zip -r9q -b /tmp {f} /tmp/d -x '*.o' '*.a'",
-            f"zip -tt 01012026 -d {f} x.txt",  # -tt takes a date; -d deletes an entry, and writes the archive
-            f"zip /tmp/a.zip x.txt --out {f}",
-            f"zip --output-file={f} /tmp/a.zip x.txt",
-            f"zip -lf {f} /tmp/a.zip /tmp/x",  # its log
-            f"7z a {f} /tmp/x",
-            f"7za -y u -tzip {f} /tmp/x",
-            f"7z d {f} x.txt",
-            f"git config -f {f} a.b c",
-            f"git config --file={f} --add a.b c",
-            f"git config -f{f} set a.b c",
-            f"git config --file {f} --type bool --unset a.b",
-            f"git bundle create {f} HEAD",
-            f"git bundle create -q --version 3 {f} --all",
-            f"tar -c -g {f} -f /tmp/a.tar /tmp/x",
-            f"tar --create --listed-incremental={f} -f /tmp/a.tar /tmp/x",
-            f"tar cgf {f} /tmp/a.tar /tmp/x",
-        )
-        for m in (str(MK), f"{MK}.progress"):
-            name = os.path.basename(m)
-            for cmd in (*writes(m), f"git -C {RH} diff --output={name}", f"git -C {RH} config -f {name} a.b c"):
-                with self.subTest(cmd=cmd):
-                    self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
-                    self.assertIsNone(bash(cmd, RUN), cmd)  # the main session may
-        for cmd in writes(CFG):
-            with self.subTest(cmd=cmd):
-                self.assertIn("allowedHosts", bash(cmd, RUN, explorer=True) or "", cmd)
-        for cmd in writes(DB):
-            for explorer in (False, True):
-                with self.subTest(cmd=cmd, explorer=explorer):  # tar and git walk it: the profile rule refused those
-                    self.assertIsNotNone(bash(cmd, PROJ, explorer), cmd)
-        for cmd in (  # reads, and writes elsewhere, stay allowed
-            f"xxd {MK}",
-            f"xxd -c 8 -s -4 {MK}",
-            f"xxd -r -p {MK}",
-            f"xxd {MK} qa-out/r/scratch/h",
-            f"iconv -f latin1 -t utf-8 {MK}",
-            f"iconv -o qa-out/r/scratch/m {MK}",
-            f"openssl dgst -sha256 {MK}",
-            f"openssl base64 -in {MK} -out qa-out/r/scratch/m.b64",
-            f"tar -tvf {MK}",
-            "tar xf qa-out/r/scratch/a.tar -C qa-out/r/scratch",
-            f"tar -cf qa-out/r/scratch/a.tar {MK}",
-            "git diff --output=qa-out/r/scratch/d.txt",
-            "git archive -o /tmp/a.tar HEAD",
-            "git log -1 --format=%H",
-            f"zip qa-out/r/scratch/a.zip {MK}",
-            f"zip -sf {MK}",  # lists it
-            f"zip {MK} x.txt --out qa-out/r/scratch/a.zip",
-            f"7z l {MK}",
-            f"7z t {MK}",
-            f"7z a qa-out/r/scratch/a.7z {MK}",
-            f"git config -f {MK} --get a.b",
-            f"git config -f {MK} -l",
-            f"git config --file {MK} --type bool a.b",  # a key alone: a get
-            f"git config -f {MK} get a.b",
-            "git config -f qa-out/r/scratch/c a.b c",
-            f"git bundle verify {MK}",
-            f"git bundle list-heads {MK}",
-            f"tar -x -g {MK} -f qa-out/r/scratch/a.tar -C qa-out/r/scratch",  # only tar c writes the snapshot
-            f"tar -cf qa-out/r/scratch/a.tar -g qa-out/r/scratch/snap {MK}",
-        ):
-            with self.subTest(cmd=cmd):
-                self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
-
-    def test_xargs_gives_a_file_changer_paths_the_guard_never_reads(self):  # found in audit: the marker forged
-        for cmd in (
-            f"echo {MK} | xargs -I{{}} cp qa-out/r/.data/run-x.json {{}}",
-            f"echo {MK} | xargs cp qa-out/r/.data/run-x.json",
-            f"ls {MK} | xargs rm",
-            f"printf '%s' .active | xargs -I{{}} mv /tmp/m {RH}/{{}}",
-        ):
-            self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
-            self.assertIsNone(bash(cmd, RUN), cmd)  # the main session's own cleanup
-        for cmd in ("ls qa-out/r | xargs grep -l x", "echo a | xargs echo", "ls qa-out | xargs -n1 wc -l"):
-            self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
-
     def test_a_shell_reading_text_runs_it_as_a_call_of_its_own(self):  # found in audit: the text was never read
         """`bash <<EOF`, `bash <<<` and `echo … | bash` run their text as commands. Only a call that named a guarded tool
         or the data folder was refused: the marker, another host and a script file (`cat x.sh | bash`) went through."""
@@ -971,18 +756,17 @@ class R4Explorer(Case):
         self.assertIsNone(bash(f"bash <<EOF\nrm -f {MK}\nEOF", RUN))  # the main session runs setup and teardown
 
     def test_a_folder_copied_over_the_marker_or_into_the_config_folder(self):  # found in audit: only its name was read
-        for cmd, why in (
-            (f"rsync -a qa-out/r/scratch/ {RH}/", "coordinator"),  # the scratch folder's .active lands in the home
-            (f"cp -r qa-out/r/scratch/. {RH}/", "coordinator"),
-            (f"cp -rT qa-out/r/scratch {RH}", "coordinator"),
-            ("cp -r qa-out/r/scratch .playwright", "allowedHosts"),  # no .playwright yet: the copy becomes it
-            ("mv qa-out/r/scratch .playwright", "allowedHosts"),
+        for cmd in (  # the scratch folder's files land in the home: not run files of the explorer's
+            f"rsync -a qa-out/r/scratch/ {RH}/",
+            f"cp -r qa-out/r/scratch/. {RH}/",
+            f"cp -rT qa-out/r/scratch {RH}",
         ):
-            self.assertIn(why, bash(cmd, RUN, explorer=True) or "", cmd)
-        for cmd in (  # a copy into another folder, or a folder's copy below qa-out
+            self.assertIsNotNone(bash(cmd, RUN, explorer=True), cmd)
+        for cmd in ("cp -r qa-out/r/scratch .playwright", "mv qa-out/r/scratch .playwright"):  # the copy becomes it
+            self.assertIn("allowedHosts", bash(cmd, RUN, explorer=True) or "", cmd)
+        for cmd in (  # a copy into another folder
             "cp -r qa-out/r/scratch qa-out/r/evidence",
             "rsync -a qa-out/r/scratch/ qa-out/r/evidence/",
-            "cp -r qa-out/r/scratch qa-out/",
         ):
             self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
         self.assertIsNone(bash(f"cp -r /tmp/x {D.parent}/", PROJ))  # a new folder beside the data folder
@@ -1046,7 +830,7 @@ class R4Explorer(Case):
             ):
                 self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
                 self.assertIsNone(bash(cmd, RUN), cmd)
-            for cmd in (f"cat {MK}*", f"ls -la {MK}*", "rm -rf qa-out/r/.data/x*"):
+            for cmd in (f"cat {MK}*", f"ls -la {MK}*"):
                 self.assertIsNone(bash(cmd, RUN, explorer=True), cmd)
         finally:
             MKP.unlink(missing_ok=True)
@@ -1062,7 +846,6 @@ class R4Explorer(Case):
             f"rm -f {MKR}.progress",
             f"truncate -s0 {MK}.progress",
             f"tee {MK}.progress < /tmp/m",
-            f"ln -sf /tmp/m {MK}.progress",
         ):
             self.assertIn("coordinator", bash(cmd, RUN, explorer=True) or "", cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session may
@@ -1149,121 +932,6 @@ class R4Explorer(Case):
             f"PLAYWRIGHT_MCP_CONFIG=/tmp/c.json qa-mem console-card {out}/evidence/BUG-1-console.png", RUN, True
         )
         self.assertIn("PLAYWRIGHT_MCP_", said or "")
-
-    def test_find_and_json_tool_write_the_file_they_are_given(self):
-        """Found in audit: `find -fprint FILE` (also -fprint0, -fprintf, -fls) and `python3 -m json.tool IN OUT` write a
-        file the command text names, and neither was read as a write: the run file (json.tool: a python call that
-        names the marker, the config or the DB is refused anyway) and, for find, the marker, the config and the memory
-        DB were open to them."""
-        from guard_support import marker
-
-        cwd = project()
-        out = cwd / "qa-out/r"
-        (out / ".data").mkdir(parents=True)
-        (out / "scratch").mkdir()
-        (out / ".data/run-form.json").write_text("{}")
-        marker(cwd, run_dir=str(out), slug="form")
-        for target, said in (
-            (f"{out}/.data/run-form.json", "qa-mem case, record and finish"),
-            (str(home(cwd) / ".active"), "run marker"),
-            (str(CFG), "config"),
-        ):
-            for cmd in (
-                f"find {out} -name x -fprint {target}",
-                f"find {out} -fprint0 {target}",
-                f"find {out} -fprintf {target} '%p'",
-                f"find {out} -fls {target}",
-                f"python3 -m json.tool {out}/scratch/x.json {target}",
-                f"python3 -m json.tool --indent 2 --sort-keys {out}/scratch/x.json {target}",
-                f"python3 -I -m json.tool {out}/scratch/x.json {target}",
-            ):
-                # a python call that names the marker or the config is refused for that already: any denial counts
-                said_here = said if "json.tool" not in cmd or "run-form" in target else ""
-                self.assertIn(said_here, bash(cmd, cwd, explorer=True) or "\0", cmd)
-        self.assertIn("memory DB", bash(f"find {cwd} -fprint {DB}", cwd) or "")  # the user's own session too
-        for cmd in (  # no file written, or one of its own
-            f"find {out} -name x -fprint {out}/scratch/found.txt",
-            f"python3 -m json.tool {out}/.data/run-form.json",
-            f"python3 -m json.tool {out}/.data/run-form.json {out}/scratch/pretty.json",
-            f"find {out} -name 'run-*.json' -print",
-        ):
-            self.assertIsNone(bash(cmd, cwd, explorer=True), cmd)
-
-    def test_python_zipfile_and_tarfile_write_what_they_unpack_and_pack(self):  # found in audit
-        """`python3 -m <module>` stays open to the explorer, and `-m zipfile -e` / `-m tarfile -e` unpack an archive into
-        the folder they are given, as `unzip -d` and `tar x -C` do: one the explorer packed in its scratch folder with a
-        `.active` in it rewrote the run marker (faults, API writes). `-c` writes the archive it names, as `tar c` does."""
-        from guard_support import marker
-
-        cwd = project()
-        out = cwd / "qa-out/r"
-        (out / ".data").mkdir(parents=True)
-        (out / "scratch").mkdir()
-        marker(cwd, run_dir=str(out), slug="form")
-        sc, hm = f"{out}/scratch", home(cwd)
-        for cmd, said in (
-            (f"python3 -m zipfile -e {sc}/a.zip {hm}", "run marker"),
-            (f"python3 -m zipfile --extract {sc}/a.zip {hm}/", "run marker"),
-            (f"python3 -I -m zipfile -e {sc}/a.zip {hm}", "run marker"),
-            (f"python3 -mzipfile -e {sc}/a.zip {hm}", "run marker"),
-            (f"python3 -m tarfile -e {sc}/a.tar {hm}", "run marker"),
-            (f"cd {hm} && python3 -m tarfile -e {sc}/a.tar", "run marker"),  # tarfile unpacks into . by default
-            (f"python3 -m zipfile -e {sc}/a.zip {out}/.data", "qa-mem case, record and finish"),
-            (f"python3 -m zipfile -e {sc}/a.zip {CFG.parent}", ""),  # a python call naming the config: refused anyway
-            (f"python3 -m zipfile -c {hm}/.active {sc}/x", "run marker"),
-            (f"python3 -m tarfile -c {out}/.data/run-form.json {sc}/x", "qa-mem case, record and finish"),
-        ):
-            self.assertIn(said, bash(cmd, cwd, explorer=True) or "\0", cmd)
-        for cmd in (  # its own folders, and reads
-            f"python3 -m zipfile -e {sc}/a.zip {sc}/a",
-            f"python3 -m tarfile -e {sc}/a.tar {sc}/t",
-            f"python3 -m zipfile -c {sc}/a.zip {out}/evidence",
-            f"python3 -m zipfile -l {sc}/a.zip",
-            f"python3 -m tarfile -l {sc}/a.tar",
-        ):
-            self.assertIsNone(bash(cmd, cwd, explorer=True), cmd)
-
-    def test_compressors_and_gpg_write_the_file_they_are_given(self):  # found in audit
-        """`zstd -d x.zst -o F`, `lz4 -d x.lz4 F`, `brotli -d x.br -o F` and `gpg -o F --dearmor x` write F, as `xxd -r x F`
-        does: with x packed in its scratch folder, the explorer rewrote the run marker (faults, API writes) or its run
-        file, and any session the memory DB."""
-        from guard_support import marker
-
-        cwd = project()
-        out = cwd / "qa-out/r"
-        (out / ".data").mkdir(parents=True)
-        (out / "scratch").mkdir()
-        marker(cwd, run_dir=str(out), slug="form")
-        sc = f"{out}/scratch"
-        forms = (
-            "zstd -d {sc}/m.zst -o {t}",
-            "zstd -df {sc}/m.zst -o{t}",
-            "unzstd -q {sc}/m.zst -o {t}",
-            "zstd -d {sc}/{n}.zst --output-dir-flat {d}",
-            "zstd -d --output-dir-mirror={d} {sc}/{n}.zst",
-            "lz4 -d {sc}/m.lz4 {t}",
-            "lz4 -df {sc}/m.lz4 {t}",
-            "brotli -d {sc}/m.br -o {t}",
-            "brotli -d {sc}/m.br --output={t}",
-            "gpg -o {t} --dearmor {sc}/m.asc",
-            "gpg --batch --output {t} -d {sc}/m.gpg",
-            "gpg --output={t} -d {sc}/m.gpg",
-        )
-        for t, said in ((home(cwd) / ".active", "run marker"), (out / ".data/run-form.json", "qa-mem case, record")):
-            for f in forms:
-                cmd = f.format(sc=sc, t=t, d=t.parent, n=t.name)
-                self.assertIn(said, bash(cmd, cwd, explorer=True) or "", cmd)
-        for f in forms:
-            cmd = f.format(sc="/tmp/x", t=DB, d=DB.parent, n=DB.name)
-            self.assertIn("memory DB", bash(cmd, cwd) or "", cmd)  # the user's own session too
-        for cmd in (  # files of its own, and stdout
-            f"zstd -d {sc}/m.zst -o {sc}/m",
-            f"zstd -dc {sc}/m.zst",
-            f"lz4 -d {sc}/m.lz4 {sc}/m",
-            f"brotli -d {sc}/m.br -o {sc}/m",
-            f"gpg -o {sc}/m --dearmor {sc}/m.asc",
-        ):
-            self.assertIsNone(bash(cmd, cwd, explorer=True), cmd)
 
     def test_the_run_file_is_the_tools_to_write(self):  # qa-mem case, record and finish write it
         """Found live: the hand-written run JSON was about half of an explorer's finish window. The tool writes it now,
@@ -1354,7 +1022,6 @@ class R4Explorer(Case):
                 f"touch {t}",
                 f"truncate -s 0 {t}",
                 f"install /dev/null {t}",
-                f"sed -n 'w {t}' /dev/null",
                 f"curl -o {t} http://localhost/x",
                 f"cd {out}/.data && tee {name} < /dev/null",
             ):
@@ -1538,7 +1205,6 @@ class R4Explorer(Case):
         ):
             self.assertIn("link", bash(cmd, RUN, True) or "", cmd)
         self.assertIsNone(bash("ln -s ~/.bashrc /tmp/b", RUN))  # the main session's own
-        self.assertIsNone(bash("ln -s /tmp/a /tmp/b", RUN, True))  # nowhere near a run folder
         self.assertIsNone(bash("cp -r qa-out/r/evidence qa-out/r/scratch/e", RUN, True))
 
     def test_a_relative_link_target_is_read_from_the_links_folder(self):  # found in audit
@@ -1557,20 +1223,6 @@ class R4Explorer(Case):
                 f"cd {ld} && ln -s {target} l",  # the home of the folder the call started in, after a cd
             ):
                 self.assertIn("link", bash(cmd, RUN, True) or "", cmd)
-        self.assertIsNone(bash(f"ln -s ../x {ld}/l", RUN, True))  # a relative target that stays nowhere guarded
-
-    def test_rsync_link_dest_makes_links_as_cp_al_does(self):  # found in audit
-        """`rsync -a --link-dest=<home> src/ qa-out/r/scratch/` hard-links each file of src that matches the home's
-        (a `cp -p` of the marker into src does) instead of copying it: scratch/.active is then the marker, and a write
-        to it in the same call rewrites the marker, as through a `cp -al` copy."""
-        sc = "qa-out/r/scratch"
-        for cmd in (
-            f"cp -p {MK} {sc}/src/.active && rsync -a --link-dest={RH} {sc}/src/ {sc}/ && echo x > {sc}/.active",
-            f"rsync -a --link-dest {RH} {sc}/src/ {sc}/",
-            f"rsync -a --link-dest={RH} /tmp/src/ /tmp/dst/",  # the target in the home
-        ):
-            self.assertIn("link", bash(cmd, RUN, True) or "", cmd)
-        self.assertIsNone(bash(f"rsync -a {sc}/src/ {sc}/dst/", RUN, True))  # a plain copy of its own
 
 
 class R7Mapper(Case):

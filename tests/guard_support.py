@@ -53,7 +53,7 @@ def restore_env():
 
 use_env()
 g = load_hook("guard_under_test", GUARD)
-gb, gf, gl, gp, gt = g.guard_bash, g.guard_files, g.guard_log, g.guard_paths, g.guard_bash.guard_tools  # its modules
+gb, gl, gp, gt = g.guard_bash, g.guard_log, g.guard_paths, g.guard_bash.guard_tools  # its modules
 restore_env()
 
 

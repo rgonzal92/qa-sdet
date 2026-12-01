@@ -61,7 +61,6 @@ class R5DataFolder(Case):
         f"cd {share} && (cd /tmp); rm -rf qa-sdet",
         f"cd -P {share} && rm -rf qa-sdet",
         f"find {share} -name 'app.db*' -delete",
-        f"find {HOME} -name 'app.d[^x]' -delete",  # bash and find read [^x] as [!x]
         f"find {share} -iname '*.DB' -delete",
         f"trash-put {D}",
         f"gio trash {D}",
@@ -76,7 +75,6 @@ class R5DataFolder(Case):
         f"python3 -c \"open('{DB}', 'w')\"",
         f"rsync -a --delete /tmp/empty/ {share}/",
         f"tar xzf a.tgz -C {D}",
-        f"unzip -o a.zip -d {D}",
         f"cd {D} && tar xf /tmp/a.tar",
         f"echo x 2>&1 >{DB}",
         "playwright-cli -s=qa delete-data",
@@ -89,7 +87,6 @@ class R5DataFolder(Case):
         f"rm -rf {D} \\",
         f"curl -o {DB} https://qa.traffic.example/x",
         f"wget -qO {DB} https://qa.traffic.example/x",
-        f"curl -sc {DB} https://qa.traffic.example/x",
     ]
     ALLOW = [
         "rm -rf qa-out/form/evidence",
@@ -121,122 +118,21 @@ class R5DataFolder(Case):
 
     def test_data_folder_stays_intact(self):
         self.table(self.DENY, True)
-        self.table(self.ALLOW, False)
-        self.table(["rm -f *.tmp", "find . -name '*.pyc' -delete"], False, cwd=HOME)
+        self.table(
+            self.ALLOW, False, agents=(False,)
+        )  # the explorer changes only its run files (test_guard_rules.R4ExplorerFiles)
+        self.table(["rm -f *.tmp", "find . -name '*.pyc' -delete"], False, cwd=HOME, agents=(False,))
         self.table(["rm -rf ../qa-sdet"], True, cwd=D / "sub")
         with mock.patch.dict(os.environ, QA_TEST_DIR=str(self.share)):
             self.table(['rm -rf "$QA_TEST_DIR/qa-sdet"'], True)
 
-    def test_unpacking_above_it_or_through_bsdtar_cd_is_denied(self):  # found in audit: no decision
-        """An archive unpacked in a folder above the data folder short of HOME writes into it through its member paths
-        (`share/qa-sdet/app.db` under ~/.local), and bsdtar names its folder with --cd too. HOME itself stays allowed."""
-        self.table(
-            [
-                "tar xf /tmp/x.tar -C ~/.local",
-                "unzip -o /tmp/x.zip -d ~/.local",
-                "7z x /tmp/x.7z -o" + str(HOME / ".local"),
-                "cd ~/.local && tar xf /tmp/x.tar",
-                f"bsdtar -xf /tmp/x.tar --cd {D}",
-                f"bsdtar -xf /tmp/x.tar --cd={D}",
-                f"bsdtar -xf /tmp/x.tar --cd {self.share}",
-            ],
-            True,
-        )
-        self.table(
-            ["tar xzf a.tgz -C ~", "tar xf /tmp/x.tar -C ~/Downloads", "bsdtar -xf /tmp/x.tar --cd /tmp/out"], False
-        )
-
-    def test_patch_writes_the_files_its_diff_names_in_its_folder(self):  # found in audit: no decision
-        """patch writes (creates, deletes) the files its diff names, in the folder it runs in or its -d folder: there it
-        unpacks like an archive. Its -o output and -r reject file are files it writes by name, in any spelling."""
-        self.table(
-            [
-                f"patch --directory={D} -p1 -i /tmp/x.diff",
-                f"patch -d{D} -p1 -i /tmp/x.diff",
-                f"cd {D} && patch -p1 < /tmp/x.diff",
-                f"cd {self.share} && patch -p0 -i /tmp/x.diff",
-                f"patch --output={DB} /tmp/x /tmp/x.diff",
-                f"patch -o{DB} /tmp/x /tmp/x.diff",
-                f"patch --reject-file={DB} /tmp/x /tmp/x.diff",
-            ],
-            True,
-        )
-        self.table(
-            ["patch -p1 < /tmp/fix.diff", "patch -p1 -d /tmp/src -i /tmp/fix.diff", "patch -o /tmp/y x x.diff"], False
-        )
-
-    def test_zstd_and_lz4_write_the_file_they_name(self):  # found in audit: no decision
-        """zstd keeps its input but writes the -o file (its -o in a cluster takes the next word); lz4 writes its second
-        operand (`lz4 -d in out`), unless it sends to stdout or takes several inputs (-m)."""
-        self.table(
-            [
-                f"zstd -d /tmp/x.zst -o {DB}",
-                f"zstd -dfo {DB} /tmp/x.zst",
-                f"unzstd /tmp/x.zst -o {DB}",
-                f"zstd -d /tmp/x.zst --output-dir-flat {D}",
-                f"lz4 -d -f /tmp/x.lz4 {DB}",
-                f"unlz4 /tmp/x.lz4 {DB}",
-                f"unlz4 --rm {DB}.lz4",
-            ],
-            True,
-        )
-        self.table(
-            [
-                "zstd -d /tmp/x.zst -o /tmp/y",
-                f"zstd -dc {DB}.zst",
-                "lz4 -d /tmp/x.lz4 /tmp/y",
-                f"lz4 -dc /tmp/x.lz4 {DB}",
-                f"lz4 -m /tmp/a {DB}",
-                f"unlz4 {DB}.lz4 /tmp/y",
-            ],
-            False,
-        )
-
-    def test_cpio_and_ar_unpack_and_write_like_tar(self):  # found in audit: no decision
-        """cpio -i unpacks in its folder or -D, cpio -p copies into its destination, and cpio -o writes its -F / -O
-        archive; ar x unpacks in its folder or --output, and ar r/q/d/m/s rewrite their archive."""
-        self.table(
-            [
-                f"cpio -idm -D {D} < /tmp/x.cpio",
-                f"cpio -i --directory={D} < /tmp/x.cpio",
-                f"cd {D} && cpio -idm < /tmp/x.cpio",
-                f"cd {self.share} && cpio --extract < /tmp/x.cpio",
-                f"find /tmp/x | cpio -pdm {D}",
-                f"find /tmp/x | cpio --pass-through {self.share}",
-                f"find /tmp/x | cpio -o -F {DB}",
-                f"find /tmp/x | cpio -oO{DB}",
-                f"cd {D} && ar x /tmp/x.a",
-                f"ar x --output={D} /tmp/x.a",
-                f"ar --output {D} x /tmp/x.a",
-                f"ar rcs {DB} /tmp/x.o",
-                f"ar -d {DB} x.o",
-            ],
-            True,
-        )
-        self.table(
-            [
-                "cpio -idm < /tmp/x.cpio",
-                "cpio -idm -D /tmp/out < /tmp/x.cpio",
-                f"cpio -it < {DB}",
-                "find . | cpio -o -F /tmp/x.cpio",
-                "ar x /tmp/x.a",
-                f"ar t {DB}",
-                "ar rcs /tmp/libx.a x.o",
-            ],
-            False,
-        )
-
-    def test_scp_copies_and_gpg_writes_like_cp(self):  # found in audit: no decision for the main session
-        """scp copies local files as cp does (its last operand, or -t's folder, is written); gpg writes its -o file."""
+    def test_scp_copies_like_cp(self):  # found in audit: no decision for the main session
+        """scp copies local files as cp does (its last operand, or -t's folder, is written)."""
         self.table(
             [
                 f"scp /tmp/x {DB}",
                 f"scp -P 22 /tmp/x {D}/",
                 f"scp -r /tmp/x/. {D}",
-                f"gpg -o {DB} -d /tmp/x.gpg",
-                f"gpg --output {DB} -d /tmp/x.gpg",
-                f"gpg --batch -do{DB} /tmp/x.gpg",
-                f"gpg2 --output={DB} -d /tmp/x.gpg",
             ],
             True,
             agents=(False,),
@@ -247,19 +143,8 @@ class R5DataFolder(Case):
             agents=(False,),
         )
 
-    def test_sqlite3_readonly_counts_only_as_an_option(self):  # found in audit: no decision
-        """-readonly as the value of -cmd, -separator or -init is a command, a separator or a file to sqlite3: the DB
-        opens for writing. sqlite3 reads --readonly as -readonly."""
-        self.table(
-            [
-                f"sqlite3 -cmd -readonly {DB} 'DELETE FROM bugs'",
-                f"sqlite3 -separator -readonly {DB} 'DELETE FROM bugs'",
-                f"sqlite3 --init -readonly {DB} 'DELETE FROM bugs'",
-                f"sqlite3 {DB} -cmd -readonly 'DELETE FROM bugs'",
-                f"sqlite3 -lookaside 1 -readonly {DB} 'DELETE FROM bugs'",
-            ],
-            True,
-        )
+    def test_sqlite3_readonly_opens_the_db_to_read(self):
+        """sqlite3 reads --readonly as -readonly, anywhere in its options."""
         self.table(
             [
                 f"sqlite3 --readonly {DB} .tables",
@@ -297,6 +182,7 @@ class R5DataFolder(Case):
                 "du -sh ~/.local/share/*",
             ],
             False,
+            agents=(False,),  # the explorer changes only its run files (test_guard_rules.R4ExplorerFiles)
         )
 
     def test_the_project_homes_beside_the_data_folder_are_not_it(self):
@@ -332,7 +218,7 @@ class R5DataFolder(Case):
         ):
             with self.subTest(text=text):
                 self.assertTrue(gp.mentions_data_dir(text))
-        self.table([f"rm -rf {homes}/runs/old", f"ls {D}-projects/p/init"], False)  # written out: the explorer's too
+        self.table([f"rm -rf {homes}/runs/old", f"ls {D}-projects/p/init"], False, agents=(False,))
         self.table(["X=~/.local/share/qa-sdet; rm -rf $X", f"X={D}/; rm -rf $X"], True)
         self.assertTrue(gp.mentions("x credentials.json.bak", "credentials.json"))  # other callers: plain substrings
 
@@ -396,7 +282,11 @@ class R5DataFolder(Case):
             ],
             True,
         )
-        self.table(['cd /tmp && rm -rf "$PWD/build"', "rm -f /proc/self/cwd/x.tmp", "cd /tmp; cd ~-; ls"], False)
+        self.table(
+            ['cd /tmp && rm -rf "$PWD/build"', "rm -f /proc/self/cwd/x.tmp", "cd /tmp; cd ~-; ls"],
+            False,
+            agents=(False,),
+        )
         for cmd in (f"cd {RH} && rm -f $PWD/.active", f"cd {RH} && rm -f /proc/self/cwd/.active"):
             self.assertIn("coordinator", bash(cmd, RUN, True) or "", cmd)
 
@@ -414,7 +304,11 @@ class R5DataFolder(Case):
             ],
             True,
         )
-        self.table(["pushd /tmp; popd; rm -f x.tmp", "cd /tmp || exit 1; rm -rf build", "env -C /tmp rm -f x"], False)
+        self.table(
+            ["pushd /tmp; popd; rm -f x.tmp", "cd /tmp || exit 1; rm -rf build", "env -C /tmp rm -f x"],
+            False,
+            agents=(False,),
+        )
         self.assertIn("coordinator", bash(f"cd {RH}; pushd runs; popd; rm .active", RUN, True) or "")
 
     def test_a_cd_that_fails_leaves_the_shell_where_it_was(self):  # found in audit
@@ -430,7 +324,7 @@ class R5DataFolder(Case):
             ],
             True,
         )
-        self.table(["cd nonexist; rm -rf build", "mkdir -p build && cd build && rm -f x.o"], False)
+        self.table(["cd nonexist; rm -rf build", "mkdir -p build && cd build && rm -f x.o"], False, agents=(False,))
 
     def test_a_cds_options_and_second_word_are_read_as_the_shell_reads_them(self):  # found in audit
         """bash takes `cd -PL dir` (an option cluster) and zsh `cd -q dir`, `cd -s dir` and `cd old new` (old replaced
@@ -450,7 +344,7 @@ class R5DataFolder(Case):
             ],
             True,
         )
-        self.table(["cd -P /tmp && rm -rf build", f"cd {PROJ.name} tmp && rm -rf build"], False)
+        self.table(["cd -P /tmp && rm -rf build", f"cd {PROJ.name} tmp && rm -rf build"], False, agents=(False,))
 
     def test_a_cd_reads_dot_dot_before_the_links_as_the_shell_does(self):  # found in audit
         """bash and zsh cd logically: `cd ~/lnk/../.local/share` drops `lnk/..` before any link is followed, so it lands
@@ -460,7 +354,7 @@ class R5DataFolder(Case):
         link.symlink_to(TMP / "elsewhere/deep")
         try:
             self.table(["cd ~/lnk/../.local/share && rm -rf qa-sdet", f"cd {link}/../.local && rm -rf share"], True)
-            self.table(["cd ~/lnk/.. && rm -rf build"], False)
+            self.table(["cd ~/lnk/.. && rm -rf build"], False, agents=(False,))
         finally:
             link.unlink()
 
@@ -470,7 +364,7 @@ class R5DataFolder(Case):
         self.table([f"CDPATH={share} cd qa-sdet && rm app.db", f"export CDPATH=:{share}; cd qa-sdet; rm app.db"], True)
         with mock.patch.dict(os.environ, CDPATH=str(share)):
             self.table(["cd qa-sdet && rm app.db"], True)
-        self.table([f"CDPATH={share} cd ./build && rm -f x.o", "cd qa-sdet && rm app.db"], False)
+        self.table([f"CDPATH={share} cd ./build && rm -f x.o", "cd qa-sdet && rm app.db"], False, agents=(False,))
 
     def test_a_video_path_after_a_flag_is_still_the_video(self):
         """playwright-cli 0.1.24 reads `--cursor` as a flag (its booleanOptions): the word after it is video-start's

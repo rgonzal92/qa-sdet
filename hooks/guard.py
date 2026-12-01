@@ -25,7 +25,6 @@ import sys
 from pathlib import Path
 
 import guard_bash
-import guard_files
 import guard_log
 import guard_paths
 
@@ -161,13 +160,13 @@ def check_files(tool, tin, cwd, explorer):
                 )
             )
         ):
-            return guard_files.PROFILE_REASON
+            return guard_paths.PROFILE_REASON
         if tool in guard_paths.WRITE_TOOLS and guard_paths.under(p, guard_paths.DATA_DIR):
             return "the qa-sdet memory DB directory is written only by qa-mem"
         if (
             tool in guard_paths.WRITE_TOOLS
             and explorer
-            and (p in guard_files.config_files({cwd}) or os.path.basename(p) == "cli.config.json")
+            and (p in guard_paths.config_files({cwd}) or os.path.basename(p) == "cli.config.json")
         ):
             return guard_bash.CONFIG_REASON
 

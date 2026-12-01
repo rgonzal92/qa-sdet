@@ -520,16 +520,9 @@ class R3Secrets(Case):
         "tar c ~/.local/share/qa-sdet",
         "grep -r sid ~/.local/share",
         f"cp -r {rel} .",
-        f"ln -s {D} /tmp/q",
-        f"ln -sf -t /tmp {D}",
-        f"git -C {D} add -A",
-        f"cd {D} && git init && git add .",
-        "cd ~/.local/share && git add qa-sdet",
         f"python3 -c \"open(__import__('os').path.expanduser('{rel}/Default/Cookies'))\"",
         "find ~/.local -name Cookies -exec cat {} +",
         f"find {D.parent} -name Cookies -execdir base64 {{}} \\;",
-        f"tar czf /tmp/x.tgz -C {HOME} .local",
-        f"tar czf /tmp/x.tgz --directory={HOME} .local/share",
     ]
     PATH_ALLOW = [
         f"echo {MAIN}",
@@ -544,7 +537,6 @@ class R3Secrets(Case):
         "ls -R src",
         "cd ~ && git status",
         f"git commit -m 'guard: protect {PROF}'",
-        "ln -s /tmp/a /tmp/b",
         f"echo $(printf %s {MAIN})",
         "find ~/.local -name '*.db'",
         "tar czf /tmp/s.tgz -C skills .",
@@ -891,46 +883,6 @@ class R3Secrets(Case):
             True,
         )
         self.table([f"diff -r {ROOT}/skills {ROOT}/agents", f"diff {D}/app.db /tmp/e"], False)
-
-    def test_xargs_fed_from_above_the_profile(self):
-        """A program xargs runs opens what the stage before it listed: a listing from above the data folder in HOME
-        (`find ~/.local`, allowed alone, names no guarded folder) feeds it the QA login, as `find ~/.local -exec cat`,
-        which the guard refuses, would (found in review: it passed)."""
-        self.table(
-            [
-                f"find {HOME}/.local -name Cookies | xargs base64",
-                "find ~/.local -type f -print0 | xargs -0 cat",
-                f"cd {HOME} && find .local -type f | xargs cat",
-                f"find {HOME}/.local -type f | grep Cook | xargs cat",
-                f"find {HOME}/.local/share -name Cookies | xargs -I{{}} cp {{}} /tmp/x",
-            ],
-            True,
-        )
-        self.table(
-            [
-                f"find {D} -name '*.db'",  # a listing alone prints names only
-                f"find {HOME}/.local -name '*.db' | xargs ls -la",
-                f"find {ROOT}/skills -name '*.md' | xargs grep -l qa-mem",
-                f"find {HOME} -name Cookies | xargs cat",  # a walk of HOME: a stated limit
-            ],
-            False,
-        )
-
-    def test_file_server_above_the_profile(self):
-        """`python3 -m http.server` serves every file below the folder it runs in (or its --directory) to the network:
-        run in the data folder or above it in HOME it serves the QA login, as `tar c` of that folder would hand it out
-        (found in review: `cd <data folder> && python3 -m http.server` passed)."""
-        self.table(
-            [
-                f"cd {D} && python3 -m http.server",
-                f"cd {HOME}/.local && python3 -m http.server 8000",
-                f"cd {HOME}/.local/share && python3.12 -mhttp.server",
-                f"python3 -m http.server --directory {HOME}/.local",
-                f"python3 -m http.server -d {HOME}/.local/share",
-            ],
-            True,
-        )
-        self.table([f"cd {ROOT} && python3 -m http.server", f"python3 -m http.server -d {ROOT}/tests/fixture"], False)
 
     def test_profile_folder_stays_closed(self):
         self.table(self.PATH_DENY, True)

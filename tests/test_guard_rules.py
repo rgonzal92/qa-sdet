@@ -442,7 +442,13 @@ class R4ExplorerFiles(Rules):
 
     def test_the_explorer_makes_no_link(self):
         self.expect(
-            [f"ln -s ~/.bashrc {self.run}/evidence/b.txt", f"ln -s x {self.mk}", f"ln {self.mk} {self.run}/scratch/m"],
+            [
+                f"ln -s ~/.bashrc {self.run}/evidence/b.txt",
+                f"ln -s x {self.mk}",
+                f"ln {self.mk} {self.run}/scratch/m",
+                f"cp -al {self.run}/evidence {self.run}/scratch/e",
+                f"rsync -a --link-dest={home(self.cwd)} /tmp/src/ {self.run}/scratch/",
+            ],
             "deny",
             explorer=True,
         )

@@ -492,6 +492,21 @@ def run_file(p, cwds):
     )
 
 
+PROFILE_REASON = (
+    "the qa-sdet browser profile folder holds the signed-in QA session (cookies); only qa-mem browser-open "
+    "(playwright-cli open --profile <main profile>) may use it"
+)
+
+
+def config_files(cwds):
+    """R4: the qa-sdet config (allowedHosts) and the playwright-cli config files that would pick its browser: the one
+    in HOME, and the one of each folder given and of the project, where qa-mem browser-open starts it."""
+    bases = {b for b in (*cwds, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
+    return {os.path.realpath(CONFIG), real("~/.playwright/cli.config.json", "/")} | {
+        real(".playwright/cli.config.json", c) for c in bases
+    }
+
+
 def run_files_reason(role="explorer"):
     return (
         f"the {role} writes only <run>/{{bugs,repro,evidence}}/<file> of its run folder and its .data/ run files (its "

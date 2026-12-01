@@ -9,7 +9,6 @@ import os
 import re
 from itertools import takewhile
 
-import guard_files
 import guard_paths
 import guard_shell
 import guard_tools
@@ -74,8 +73,8 @@ INLINE_REASON = (
     "reach another host); read files with Read or jq, and use qa-mem and playwright-cli for the rest"
 )
 SED_REASON = (
-    "the explorer runs no command through sed (its e command, the e flag of s///, a script file with -f): the shell "
-    "runs it, unread by the guard; use sed -n 'N,Mp' or one s/…/…/ to read"
+    "the explorer runs sed only to read: sed -n 'N,Mp', or one s/…/…/ without the e or w flag (its w and e commands, "
+    "a script file with -f, write or run what they say, unread by the guard)"
 )
 
 
@@ -114,76 +113,29 @@ def inline_code(name, rest, kind):
     return True
 
 
-def _sed_past(text, k, delim):
-    """Where a sed regex or replacement that starts at k ends: past its closing delimiter (a backslash escapes one)."""
-    while k < len(text) and text[k] != delim:
-        k += 2 if text[k] == "\\" else 1
-    return k + 1
+_SED_OPTS = re.compile(r"-[nErsuz]*i\S*|-[nErsuz]+|--in-place\S*|--quiet|--silent|--regexp-extended")
 
 
-def _sed_scripts(rest):
-    """A sed call's scripts (its -e values, else its first operand); None when it reads one from a file (-f)."""
+def sed_plain(rest):
+    """Whether a sed call is in a form the explorer runs: options from _SED_OPTS, and -e scripts or one script, each a
+    print (`1,40p`, `/x/,$p`) or one s/…/…/ without the e or w flag (_SED_PRINT, _SED_SUBST). Any other script (a w or e
+    command, y, d, a), or one from a file (-f), is refused: sed runs or writes what it says, unread by the guard."""
     scripts, operands, k = [], [], 0
     while k < len(rest):
-        a, nxt = rest[k], (rest[k + 1 : k + 2] or [""])[0]
-        if a == "--":
-            operands += rest[k + 1 :]
-            break
-        if a.startswith("--"):
-            opt, eq, val = a.partition("=")
-            if len(opt) > 3 and "--file".startswith(opt):  # GNU takes a long option's unique prefix (--fi, --expr)
-                return None
-            if len(opt) > 2 and "--expression".startswith(opt):
-                scripts.append(val if eq else nxt)
-                k += 0 if eq else 1
-        elif a.startswith("-") and len(a) > 1:
-            for j, c in enumerate(a[1:], 2):
-                if c == "f":
-                    return None
-                if c in "el":  # its value: the rest of the cluster, else the next word
-                    scripts += [a[j:] or nxt] if c == "e" else []
-                    k += 0 if a[j:] else 1
-                    break
-                if c == "i":  # the rest of the cluster is its suffix (`-ie`: the suffix e)
-                    break
+        a = rest[k]
+        if a in ("-e", "--expression") and k + 1 < len(rest):
+            scripts.append(rest[k + 1])
+            k += 1
+        elif a.startswith("--expression="):
+            scripts.append(a.split("=", 1)[1])
+        elif a.startswith("-") and a != "-":
+            if not _SED_OPTS.fullmatch(a):
+                return False
         else:
             operands.append(a)
         k += 1
-    return scripts or operands[:1]
-
-
-def sed_runs(rest):
-    """Whether sed runs a command: GNU sed's `e` command or the `e` flag of `s` in its script, or a script file (-f).
-    One pass over the script; a letter it can't place counts as a command, so an odd script errs toward `e`."""
-    scripts = _sed_scripts(rest)
-    if scripts is None:
-        return True
-    for text in map(guard_shell.unmark, scripts):
-        i = 0
-        while i < len(text):
-            c = text[i]
-            if c in "/\\":  # an address: /re/ or \%re%
-                d = "/" if c == "/" else text[i + 1 : i + 2]
-                i = _sed_past(text, i + (1 if c == "/" else 2), d)
-            elif c in "sy" and i + 1 < len(text):
-                d = text[i + 1]
-                i = _sed_past(text, _sed_past(text, i + 2, d), d)
-                flags = "".join(takewhile(str.isalnum, text[i:]))
-                if c == "s" and "e" in flags:
-                    return True
-                i += len(flags)
-            elif c in ":btT":  # a label: up to a `;`, a newline, a space or a `}`
-                i += 1
-                i += len("".join(takewhile(str.isspace, text[i:])))
-                i += len("".join(takewhile(lambda ch: ch not in "; \t\n}", text[i:])))
-            elif c in "aicrRwW#":  # text, a file name or a comment: to the end of the line
-                n = text.find("\n", i)
-                i = len(text) if n < 0 else n + 1
-            elif c == "e":
-                return True
-            else:
-                i += 1
-    return False
+    texts = [guard_shell.unmark(t) for t in scripts or operands[:1]]
+    return bool(texts) and all(_SED_PRINT.fullmatch(t) or _SED_SUBST.fullmatch(t) for t in texts)
 
 
 def command_string(cmd: Command):
@@ -215,7 +167,7 @@ def explorer_runs_code(cmd: Command, ctx):
         return "the explorer runs no script files (a page it read could have steered it to write one); run the commands directly"
     if ctx.explorer and inline_code(cmd.name, cmd.rest, kind):
         return INLINE_REASON
-    if ctx.explorer and cmd.name in ("sed", "gsed") and sed_runs(cmd.rest):
+    if ctx.explorer and cmd.name in ("sed", "gsed") and not sed_plain(cmd.rest):
         return SED_REASON
     if (
         ctx.explorer
@@ -272,12 +224,6 @@ def odd_form(cmd: Command, ctx):
     reason = explorer_runs_code(cmd, ctx)
     if reason is not None:
         return reason
-    if (
-        ctx.explorer
-        and "xargs" in wrappers
-        and name in guard_files.REMOVERS | guard_files.WRITERS | guard_files.INPLACE
-    ):
-        return ODD.format(f"{name} run by xargs (its paths come from stdin, so no rule reads them: the run marker)")
     pos = guard_tools.pw_args(rest)
     if name == "playwright-cli" and not guard_tools.pw_help(rest):  # also where the call reads as naming none
         if live_target(pos, ctx.live):  # (`play''wright-cli`): the target is what the Delete hold reads
@@ -317,7 +263,6 @@ def odd_form(cmd: Command, ctx):
         (name == "alias" and guard_paths.GUARDED_TOOL_RE.search(" ".join(rest)), "an alias for a guarded tool"),
         (name == "eval" and any(map(guard_shell.dynamic, rest)), "eval of $VAR or $(...)"),  # O3
         (command_string(cmd), "a command string given to env -S, npx -c or flock -c"),  # O4
-        (name in ("sed", "gsed") and sed_runs(rest), "a command run by sed (its e command or s///e flag, or -f)"),
         (
             name in guard_shell.SHELLS and kind in ("file", "stdin"),
             f"{name} running a script file, a pipe, a heredoc or stdin",
@@ -365,7 +310,7 @@ def odd_form(cmd: Command, ctx):
                     + cmd.ins
                     + (
                         []
-                        if name in guard_files.PRINTERS
+                        if name in PRINTERS
                         else [
                             a
                             for k, a in enumerate(rest)
@@ -402,7 +347,6 @@ class Ctx:
         self.braces = False  # a word may brace-expand: never approved; held when it names a guarded area
         self.piped: list[str] | None = None  # the words of the command whose output the segment being read takes in
         self.live: set[str] = set()  # the words an expansion changes, in each text of the call the shell runs (_check)
-        self.upstream: list[str] = []  # the words of every earlier stage of its pipeline (`find ~/.local | grep x |`)
 
     def block(self, what):
         """No approval for this call. `what` (a program, or a shape) is kept from the first time only: it is what
@@ -485,6 +429,159 @@ def braces(cmd, ctx):
     return BRACE_REASON if ctx.explorer else None
 
 
+# ---------- what a command changes: the profile (R3), the data folder (R5), the explorer's files (R4) ----------
+PRINTERS = set("echo printf test [ [[ true :".split())  # they name a path without opening it
+GREP_TOOLS = {"grep", "egrep", "fgrep", "rg", "ag"}  # their first operand is a pattern, not a path
+WALKERS = {"tar", "rsync", "rg", "ag", "tree", "7z"}  # they read every file below the folders they get
+RECURSIVE = {"cp": "rRa", "scp": "r", "ls": "R", "du": "a", "grep": "rR", "egrep": "rR", "fgrep": "rR", "zip": "r"}
+RECURSIVE |= {"diff": "r"}  # and their flag that walks
+FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir"}
+REMOVERS = {"rm", "rmdir", "unlink", "shred", "trash", "trash-put"}
+COPIERS = {"cp", "mv", "install", "rsync", "ln", "scp"}
+TOUCHERS = {"tee", "touch", "truncate"}  # they change each operand
+MODERS = {"chmod", "chown", "chgrp", "chattr", "setfacl"}  # each operand after the mode, owner or ACL
+STREAMS = {"/dev/null", "/dev/stdout", "/dev/stderr", "-", ""}  # no file
+MARKER_NAMES = {
+    ".active",
+    ".active.progress",
+    ".project",
+}  # the run marker, the hooks' count beside it, the home's project
+AWK_WRITES = re.compile(r"\bprintf?\b[^>]*>|\bsystem\s*\(|\|")  # print > file, a command run, a pipe
+LINK_REASON = (
+    "the explorer makes no link (ln, link, cp -s/-l, rsync --link-dest): a later write through it lands outside its "
+    "run files, and a hard link writes through to its file"
+)
+
+
+def walks(name, rest):
+    """Whether a command reads every file below the folders it gets: a walker, a RECURSIVE one with its flag (short, in
+    a cluster, or long: --recursive, cp's --archive, grep's --dereference-recursive and -d recurse, by any prefix), a find
+    that deletes or runs a command."""
+    flags, text = RECURSIVE.get(name, ""), " " + " ".join(rest)
+    longs = (
+        r"--rec|--arc"
+        if name == "cp"
+        else r"--rec|--deref| -d ?rec| --d[a-z]*[= ]rec"
+        if name in GREP_TOOLS
+        else "--rec"
+    )
+    return (
+        name in WALKERS
+        or (name == "find" and bool(FIND_ACTIONS & set(rest)))
+        or (
+            bool(flags)
+            and (re.search(rf" -[a-zA-Z]*[{flags}]", text) is not None or re.search(longs, text) is not None)
+        )
+    )
+
+
+def profile_rule(name, rest, outs, ins, cwds, skip=()):
+    """R3: no command runs in a profile folder or names a path in one (echo, printf and test only as text), and no folder
+    walk starts in or above the data or a profile folder short of HOME (`grep -r x ~/.local`). skip: the --profile
+    values check_pw allowed."""
+    if any(map(guard_paths.in_profile, cwds)):
+        return guard_paths.PROFILE_REASON
+    words = [] if name in PRINTERS else [a for a in rest if a not in skip and a.split("=", 1)[-1] not in skip]
+    if name in GREP_TOOLS and not any(re.match(r"-[a-zA-Z]*[ef]|--re|--file(?!s)", a) for a in words):
+        pattern = next((a for a in words if not a.startswith("-")), None)  # `grep -n "<profile path>" README.md`
+        if pattern is not None and not guard_paths.GLOB_RE.search(pattern):
+            words.remove(pattern)
+    glued = [a[2:] for a in words if re.match(r"-[a-zA-Z].", a)]  # a value glued to its option: -f/<path>
+    if any(map(guard_paths.in_profile, guard_paths.paths(words + glued + outs + ins, cwds))):
+        return guard_paths.PROFILE_REASON
+    srcs = [a for a in words if not a.startswith("-")]
+    srcs = (srcs[:-1] if name in COPIERS and not short_values(rest, "t", "--target-directory") else srcs) or ["."]
+    if walks(name, rest) and any(map(guard_paths.in_area, guard_paths.paths(srcs, cwds))):
+        return guard_paths.PROFILE_REASON
+    return None
+
+
+def short_values(rest, letter, *longs):
+    """The values of a short option (`-o f`, `-of`, `-so f`) and of its long forms, by any prefix of five letters or
+    more (`--output f`, `--out=f`)."""
+    out = []
+    for k, a in enumerate(rest):
+        name, eq, value = a.partition("=")
+        nxt = (rest[k + 1 : k + 2] or [""])[0]
+        m = None if a.startswith("--") else re.fullmatch(rf"-[a-zA-Z]*{letter}(.*)", a, re.S)
+        if m:
+            out.append(m.group(1) or nxt)
+        elif a.startswith("--") and len(name) > 4 and any(full.startswith(name) for full in longs):
+            out.append(value if eq else nxt)
+    return out
+
+
+def changed(name, rest, outs, cwds):
+    """(the words of the paths a command writes, of the ones it removes): its output redirections; the operands of rm
+    and its kin; the destination of a copy, move or link (in a folder: each source's name there) and a move's sources;
+    each operand of tee, touch, truncate and the mode changers; dd's of=; the files of sed -i and perl -i; where a find
+    that deletes or runs a command starts; sqlite3's DB unless -readonly; the file curl -o or wget -O writes."""
+    pos = [a for a in rest if not a.startswith("-")]
+    writes, removes = list(outs), []
+    if name in REMOVERS or (name == "gio" and pos[:1] in (["trash"], ["remove"])):
+        removes += pos
+    elif name == "find" and FIND_ACTIONS & set(rest):
+        removes += list(takewhile(lambda a: a[:1] not in "-(!", rest)) or ["."]
+    elif name in COPIERS:
+        tdir = short_values(rest, "t", "--target-directory")
+        dest, srcs = (tdir, pos) if tdir else (pos[-1:], pos[:-1])
+        into = [d for d in dest if any(os.path.isdir(guard_paths.real(d, c)) for c in cwds)]
+        writes += [d for d in dest if d not in into]
+        writes += [os.path.join(d, os.path.basename(s.rstrip("/"))) for d in into for s in srcs]
+        removes += srcs if name == "mv" else dest if name == "rsync" and any("--delete" in a for a in rest) else []
+    elif name in TOUCHERS | MODERS:
+        writes += pos[1:] if name in MODERS else pos
+    elif name == "dd":
+        writes += [a[3:] for a in rest if a.startswith("of=")]
+    elif name in ("sed", "gsed", "perl") and any(re.match(r"-[a-zA-Z]*i|--in-place", a) for a in rest):
+        files = pos_args(rest, {"-e", "-E", "--expression", "-f", "--file"})  # the script aside
+        scripted = name == "perl" or any(re.fullmatch(r"-[a-zA-Z]*[ef]|--expression|--file", a) for a in rest)
+        writes += files if scripted else files[1:]
+    elif name == "sqlite3" and not {"-readonly", "--readonly"} & set(takewhile(lambda a: a != "--", rest)):
+        writes += pos[:1]  # the DB, opened for writing
+    elif name == "curl":  # -o, in its --output-dir if given
+        outdir = (guard_shell.opt_values(rest, "--output-dir") or [""])[0]
+        writes += [os.path.join(outdir, f) for f in short_values(rest, "o", "--output")]
+    elif name == "wget":
+        writes += short_values(rest, "O", "--output-document")
+    return [w for w in writes if w not in STREAMS], [w for w in removes if w not in STREAMS]
+
+
+def data_rule(name, writes, removes, cwds):
+    """R5: nobody writes into the data folder (the memory DB), or removes it or a folder above it short of HOME."""
+    h, d = guard_paths.home() + os.sep, guard_paths.DATA_DIR
+    if any(guard_paths.under(p, d) for p in guard_paths.paths(writes, cwds)) or any(
+        guard_paths.under(p, d) or (p.startswith(h) and guard_paths.ancestor(p, d))
+        for p in guard_paths.paths(removes, cwds)
+    ):
+        return DB_REASON.format(name or "a redirection")
+    return None
+
+
+def explorer_files(name, rest, writes, removes, cwds, start):
+    """R4: the explorer makes no link, and changes only its run files (guard_paths.run_file): never the run marker, the
+    config, its run file, brief or plan, or a file outside its run folder (of a folder the command runs in, or of
+    `start`, where the call started). The reason names what it would change."""
+    if (
+        name in ("ln", "link")
+        or (name == "cp" and any(re.match(r"-[a-zA-Z]*[sl]", a) or a in ("--link", "--symbolic-link") for a in rest))
+        or (name == "rsync" and any(a.startswith("--link-dest") for a in rest))
+    ):
+        return LINK_REASON
+    bases = {*cwds, start}
+    bad = [p for p in guard_paths.paths(writes + removes, cwds) if not guard_paths.run_file(p, bases)]
+    marks = {os.path.join(guard_paths.home_of(b), n) for b in bases for n in MARKER_NAMES}
+    configs = guard_paths.config_files(bases)
+    near = lambda p, files: p in files or any(guard_paths.ancestor(p, f) for f in files)  # it, or a folder above it
+    if any(guard_paths.under(p, guard_paths.DATA_DIR) for p in bad):
+        return DB_REASON.format(name or "a redirection")
+    if any(near(p, marks) or os.path.basename(p) in MARKER_NAMES for p in bad):
+        return guard_tools.MARKER_REASON
+    if any(near(p, configs) or os.path.basename(p) == "cli.config.json" for p in bad):
+        return CONFIG_REASON
+    return guard_paths.run_files_reason() if bad else None
+
+
 def _check(cmd, cwd, ctx, depth, carried=(), dirs=None):
     """The check of one command text; `dirs`: the folders of the call it runs in (eval's text moves the call)."""
     if depth:
@@ -528,7 +625,6 @@ def _check(cmd, cwd, ctx, depth, carried=(), dirs=None):
             ctx.segments += 1
             piped = any("|" in t and t != "||" for t in (after, tok))  # a stage of a pipeline runs in a subshell
             ctx.piped = prev if after == "|" else None
-            ctx.upstream = ctx.upstream + prev if after == "|" else []
             if r := check_segment(seg, cwds, cwd, ctx, depth, (docs, after == "||", piped)):
                 return r
             seg, prev = [], seg
@@ -675,7 +771,7 @@ def _read_only(name, rest, cwd, bases):
     return (  # awk: `$1` and `$NF` are fields; any other `$` could be the shell's inside double quotes
         plain([text.replace("$", "")])
         and not re.search(r"\$(?!\d|NF\b)", text)
-        and not guard_files.AWK_WRITES.search(text)
+        and not AWK_WRITES.search(text)
         and not _AWK_READS.search(text)
     )
 
@@ -722,45 +818,70 @@ def _snapshots_glob(word, cwd):
     return snaps in _run_roots(cwd, set()) and all(os.path.realpath(f).startswith(snaps + os.sep) for f in found)
 
 
-def _grep_depth(rest):
-    """Whether a grep option is ugrep's walk depth: Claude Code's Bash runs ugrep as grep, which reads `-2` or `-n3`
-    as a walk 2 or 3 levels deep (GNU grep: lines of context), so a grep with no path walks the cwd. A digit in a
-    cluster of short options before one that takes a value (`-A2`, `-m1` keep their number)."""
-    for a in takewhile(lambda x: x != "--", rest):
-        if a.startswith("-") and not a.startswith("--"):
-            for c in a[1:]:
-                if c.isdigit():
-                    return True
-                if c in guard_files._GREP_SHORT_VAL:
+GREP_FLAGS, GREP_VALUED = set("EFGPivwxclLnohHsqabTZzU"), set("emABC")  # a grep's flags; options that take a value
+GREP_LONG = set(
+    "--extended-regexp --fixed-strings --basic-regexp --perl-regexp --ignore-case --no-ignore-case --word-regexp "
+    "--line-regexp --count --files-with-matches --files-without-match --only-matching --quiet --silent --no-messages "
+    "--invert-match --line-number --with-filename --no-filename --text --null --color --colour".split()
+)
+
+
+def grep_files(rest):
+    """The files a grep reads, its pattern aside, or None when an option may walk a folder or read a pattern file: one
+    outside GREP_FLAGS, GREP_VALUED and GREP_LONG (-r, -f, -d, and ugrep's -2: Claude Code's Bash runs ugrep as grep,
+    which reads a digit as a walk that deep)."""
+    files, pattern, k = [], False, 0
+    while k < len(rest):
+        a, k = rest[k], k + 1
+        if a == "--":
+            files += rest[k:]
+            break
+        if a == "-" or not a.startswith("-"):
+            files.append(a)
+        elif a.startswith("--"):
+            if a.split("=", 1)[0] not in GREP_LONG:
+                return None
+        else:
+            for j, c in enumerate(a[1:], 2):
+                if c in GREP_VALUED:  # its value: the rest of the word, else the next one
+                    pattern, k = pattern or c == "e", k + (j == len(a))
                     break
-    return False
+                if c not in GREP_FLAGS:
+                    return None
+    return files if pattern else files[1:]
+
+
+def pos_args(rest, valued):
+    """The operands of a command: its words but its options and the values of the `valued` ones."""
+    out, skip = [], False
+    for a in rest:
+        if skip:
+            skip = False
+        elif a.startswith("-") and a != "-":
+            skip = a in valued
+        else:
+            out.append(a)
+    return out
 
 
 def _filter_ok(name, rest, cwd, bases, explorer=False):
     """head/tail/grep auto-approve only as stdin filters, or reading files in a run folder or .playwright-cli/; for the
-    explorer, grep also over the snapshots' glob (_snapshots_glob), as a file it reads, with no pattern file or walk."""
-    roots, snaps = _run_roots(cwd, bases), []
-    if name == "grep" and explorer:
-        has_pat, pos, pat_files, rec, _ = guard_files.grep_parse(rest)
-        snaps = [
-            f
-            for f in (pos if has_pat else pos[1:])
-            if not (pat_files or rec) and rest.count(f) == 1 and _snapshots_glob(f, cwd)
-        ]
-    if _expands([a for a in rest if a not in snaps], cwd):
-        return False
+    explorer, grep also over the snapshots' glob (_snapshots_glob), as a file it reads."""
+    roots = _run_roots(cwd, bases)
     if name in ("head", "tail"):
         if any(
             a.startswith("--") and a.split("=", 1)[0] not in _HEAD_VAL_OPTS | _HEAD_SAFE_LONG
             for a in takewhile(lambda x: x != "--", rest)
         ):
             return False
-        files = guard_files.pos_args(rest, _HEAD_VAL_OPTS)
+        files = pos_args(rest, _HEAD_VAL_OPTS)
+    elif (found := grep_files(rest)) is None:
+        return False  # a walk: with no path the whole cwd, with one a link inside it leads out (`grep -R`)
     else:
-        has_pat, pos, pat_files, rec, unknown_long = guard_files.grep_parse(rest)
-        if unknown_long or rec or _grep_depth(rest):
-            return False  # a walk: with no path the whole cwd, with one a link inside it leads out (`grep -R`)
-        files = (pos if has_pat else pos[1:]) + pat_files
+        files = found
+    snaps = [f for f in files if name == "grep" and explorer and rest.count(f) == 1 and _snapshots_glob(f, cwd)]
+    if _expands([a for a in rest if a not in snaps], cwd):
+        return False
     return all(
         f in snaps
         or (
@@ -1111,7 +1232,6 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
     """Check one simple command. Mutates cwds on cd. docs_or: the heredoc bodies, whether it runs after `||`, whether it
     is a stage of a pipeline."""
     docs, after_or, piped = docs_or
-    upstream = ctx.upstream  # read first: a `bash -c` below reads its own pipelines
     words, outs, ins, here, ndocs = guard_shell.split_redirects(seg)
     redirects = list(outs)  # check_pw adds the files playwright-cli reads and writes to outs
     feeds = here + (list(docs) if ndocs else [])  # what it reads on stdin from here-strings and heredocs
@@ -1226,55 +1346,19 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
         ctx.hold(MEMORY_WORD)
     if not approvable(cmd, start, ctx.explorer):
         ctx.block(name if i == 0 and name else "a prefix or wrapper")
+    if r:
+        return r
+    writes, removes = changed(name, rest, redirects, local)
+    if name == "playwright-cli":
+        writes += pw_written(rest)
+    # R4 holds the explorer to the changers it names: a find that deletes and sqlite3 count for the data folder only
+    mine = ([w for w in redirects if w not in STREAMS], []) if name in ("find", "sqlite3") else (writes, removes)
     return (
-        r
-        or guard_files.check_profile(
+        profile_rule(
             name, rest, outs, ins, local, guard_tools.pw_profile_values(rest) if name == "playwright-cli" else ()
         )
-        or (  # `find ~/.local | xargs cat`: as `find ~/.local -exec cat`, its names come from the stage before it
-            guard_files.PROFILE_REASON
-            if guard_files.xargs_opens(name, wrappers)
-            and (ctx.area or any(map(guard_paths.in_area, guard_paths.paths(upstream, local))))
-            else None
-        )
-        or (
-            DB_REASON.format(name or "a redirection")
-            if guard_files.changes(name, rest, outs, local, guard_paths.DATA_DIR)
-            else None
-        )
-        or (
-            CONFIG_REASON
-            if ctx.explorer
-            and any(guard_files.changes(name, rest, outs, local, f) for f in guard_files.config_files(local | {start}))
-            else None
-        )
-        or (
-            guard_tools.MARKER_REASON
-            if ctx.explorer  # the marker as read_marker finds it: under the folder the call started in, too
-            and any(
-                guard_files.changes(name, rest, outs, local, f) or guard_files.changes_mode(name, rest, local, f)
-                for f in guard_files.marker_files(local | {start})
-            )
-            else None
-        )
-        or (
-            guard_paths.run_files_reason()
-            if ctx.explorer
-            and any(
-                not explorer_out_ok(o, local, start)
-                for o in redirects + (pw_written(rest) if name == "playwright-cli" else [])
-            )
-            else None
-        )
-        or (
-            guard_files.RUN_FILE_REASON
-            if ctx.explorer
-            and guard_files.changes_run_file(
-                name, rest, outs, local, guard_files.run_files(local | {start}, ctx.marker, words)
-            )
-            else None
-        )
-        or (explorer_link(cmd, start) if ctx.explorer else None)
+        or data_rule(name, writes, removes, local)
+        or (explorer_files(name, rest, mine[0], mine[1], local, start) if ctx.explorer else None)
     )
 
 
@@ -1300,63 +1384,9 @@ def shell_text(cmd: Command, ctx, cwd, depth, docs):
     return None
 
 
-LINK_REASON = (
-    "the explorer makes no link (ln, link, cp -s/-l, rsync --link-dest) in or above its qa-out folder or project home "
-    "or to the config: the guard reads "
-    "the call's later paths before the link exists, and a hard link writes through to its file"
-)
-
-
-def explorer_link(cmd: Command, start=None):
-    """R4/R6: a link whose name or target is in or above a qa-out folder or a project home (of a folder the call may
-    run in, or of the one it started in: `cd /x && ln -s <home> q`), or is a config file.
-    `ln -s ~/.bashrc evidence/b.txt; echo x >> evidence/b.txt` writes ~/.bashrc; `ln -s <home> q; rm q/.active`
-    removes the marker. `rsync --link-dest=<home>` hard-links what matches the home's files, as `cp -al` does."""
-    opts = list(takewhile(lambda a: a != "--", cmd.rest))
-    if not (
-        cmd.name in ("ln", "link")
-        or (cmd.name == "rsync" and any(guard_files._long_is(a.split("=", 1)[0], "--link-dest", 7) for a in opts))
-        or (
-            cmd.name == "cp"
-            and any(
-                re.match(r"-[a-zA-Z]*[sl]", a)
-                or any(guard_files._long_is(a.split("=", 1)[0], f, 4) for f in ("--symbolic-link", "--link"))
-                for a in opts
-            )
-        )
-    ):
-        return None
-    bases = (*cmd.cwds, start, os.environ.get("CLAUDE_PROJECT_DIR"))
-    roots = (
-        {guard_paths.real("qa-out", b) for b in bases if b}
-        | {guard_paths.home_of(b) for b in bases if b}
-        | guard_files.config_files(cmd.cwds)
-    )
-    words = [a for a in cmd.rest if not a.startswith("-")] + [
-        a.split("=", 1)[1] for a in cmd.rest if a.startswith("--") and "=" in a
-    ]
-    found = guard_paths.paths(words, cmd.cwds)
-    # a symbolic link's relative target is read from the link's folder, not the call's: `ln -s ../../<home>/.active
-    # /x/l`. Each word is read from every folder an operand names or is in (the link's name, or its -t folder)
-    link_dirs = {d for p in found for d in (p, os.path.dirname(p))}
-    found += guard_paths.paths([w for w in words if not os.path.isabs(guard_paths.expand(w))], link_dirs)
-    hit = any(guard_paths.under(p, r) or guard_paths.ancestor(p, r) for p in found for r in roots)
-    return LINK_REASON if hit else None
-
-
 def pw_written(rest):
     """The files a playwright-cli command writes (not the ones upload, drop or state-load read)."""
     args = guard_tools.pw_args(rest)
     return guard_shell.opt_values(rest, "--filename") + (
         args[1:] if (args or [""])[0] in ("video-start", "pdf") else []
-    )
-
-
-def explorer_out_ok(out, cwds, start=None):
-    """A redirection or playwright-cli file of the explorer: a /dev stream or one of its run files (in a run folder of
-    a folder it may run in, or of the one the call started in)."""
-    o = guard_shell.unmark(out)
-    homes = {*cwds, start} - {None}
-    return o in ("/dev/null", "/dev/stdout", "/dev/stderr") or (
-        "$" not in o and all(guard_paths.run_file(guard_paths.real(o, c), homes) for c in cwds)
     )

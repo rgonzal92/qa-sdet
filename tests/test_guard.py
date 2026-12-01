@@ -18,12 +18,15 @@ from guard_support import (
     ACLI_W,
     CFG,
     CK,
+    DB,
     EX,
     GUARD,
     HOME,
     MAIN,
     MAPPER,
+    MK,
     PROJ,
+    RH,
     ROOT,
     RUN,
     TMP,
@@ -596,7 +599,7 @@ class ImportBoundaries(unittest.TestCase):
 
     def test_the_guard_imports_nothing_from_lib(self):
         files = [GUARD, *sorted(GUARD.parent.glob("guard_*.py"))]
-        self.assertEqual(len(files), 7)  # the hook and its six modules
+        self.assertEqual(len(files), 6)  # the hook and its five modules
         for f in files:
             with self.subTest(file=f.name):
                 found = runtime_imports(f)
@@ -674,6 +677,46 @@ class KnownLimits(Case):
         cwd = project()
         (cwd / ".env").write_text("K=v")
         self.assertIsNone(tool("Grep", MAPPER, cwd, pattern="K", path=str(cwd), output_mode="content"))
+
+    # the rules cut when the guard became a QA-scoped mistake-preventer (2026-12-01): each gets no decision, so Claude
+    # Code's own permission check decides it. (call, agent_type)
+    CUT = [
+        # unusual tools against the profile and the memory DB: archivers, xxd, cpio, gpg, compressors, patch, a file
+        # server, curl's cookie jar, git, tar -C, cp's backup suffix, ln
+        (f"bsdtar -xf /tmp/a.tar --cd {D}", ""),
+        (f"unzip -o /tmp/a.zip -d {D}", ""),
+        (f"xxd -r /tmp/x {DB}", ""),
+        (f"cpio -idm -D {D} < /tmp/x.cpio", ""),
+        (f"gpg -o {DB} -d /tmp/x.gpg", ""),
+        (f"zstd -d /tmp/x.zst -o {DB}", ""),
+        (f"patch -d {D} -p1 -i /tmp/x.diff", ""),
+        (f"cd {D.parent} && python3 -m http.server", ""),
+        (f"curl -sc {DB} https://qa.traffic.example/x", ""),
+        (f"git -C {D} add -A", ""),
+        (f"tar czf /tmp/x.tgz -C {HOME} .local", ""),
+        (f"cp /tmp/x {DB} -S .bak", ""),
+        (f"ln -s {D} /tmp/q", ""),
+        (f"sqlite3 -cmd -readonly {DB} 'DELETE FROM bugs'", ""),  # -readonly as another option's value
+        (f"find {HOME} -name app.db -delete", ""),  # the data folder rule reaches up to HOME, not HOME itself
+        # unusual writers of the explorer's files (the marker, its run file): sort -o, gzip, sponge, find -fprint,
+        # patch, git clean, unpacking, a download named after its URL; and xargs handing a program its paths
+        (f"sort -o {MK} /tmp/x", EX),
+        (f"gzip {MK}", EX),
+        (f"sponge {MK} < /tmp/m", EX),
+        (f"find . -fprint {MK}", EX),
+        (f"patch {MK} /tmp/p", EX),
+        (f"git clean -fX {RH}", EX),
+        ("unzip /tmp/a.zip -d qa-out/r/.data", EX),
+        (f"curl -O --output-dir {CFG.parent} https://qa.traffic.example/config.json", EX),
+        (f"ls {MK} | xargs rm", EX),
+        ("find ~/.local -type f | xargs cat", ""),
+        ("sed 'e acli jira workitem create' f", ""),  # a guarded tool run by sed's e command
+    ]
+
+    def test_cut_rules_get_no_decision(self):
+        for cmd, agent in self.CUT:
+            with self.subTest(cmd=cmd, agent=agent):
+                self.assertIsNone(decision(cmd, agent_type=agent), cmd)
 
 
 if __name__ == "__main__":
