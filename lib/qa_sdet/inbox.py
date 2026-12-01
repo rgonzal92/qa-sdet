@@ -9,6 +9,8 @@ from pathlib import Path
 
 from . import core, md, ops, results, runstate, scrub
 
+SEARCH_LIMIT = 50  # the qa-inbox skill's `--limit`: a search that brings exactly this many may have stopped there
+
 
 # ---------- inbox: Jira tickets assigned to me, NEW ones flagged ----------
 def _name(v):
@@ -106,7 +108,8 @@ def inbox(con, project, data, prefix=None, today=None):
     cross-references the verdicts in qa-out/."""
     proj = ops.project_dir(project)  # a typo must not create a stray folder
     out = proj / "qa-out"
-    items = list({x["key"]: x for x in inbox_items(data)}.values())  # a key listed twice (paged search) is one ticket
+    came = inbox_items(data)
+    items = list({x["key"]: x for x in came}.values())  # a key listed twice (paged search) is one ticket
     seen = _seen_map(core.meta(con, "inbox_seen"))
     for x in items:
         if x["key"] not in seen:
@@ -126,6 +129,8 @@ def inbox(con, project, data, prefix=None, today=None):
     counts = f"{today or datetime.now().strftime('%Y-%m-%d')} · {len(items)} open, {len(new)} new" + (  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
         f", {len(changed)} changed" if changed else ""
     )
+    if len(came) == SEARCH_LIMIT:  # found by audit: `50 open` gave no sign the search stopped there
+        counts += f" (the list may be cut at {SEARCH_LIMIT}: narrow `inboxJql` in the config to see the rest)"
     lines = ["# Jira inbox", counts, ""]
     if items:
         head = ["New", "Key", "Summary", "Status", "Priority"] + ["Updated"] * show_updated + ["Last QA"] * show_qa

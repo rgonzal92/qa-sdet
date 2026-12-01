@@ -193,6 +193,22 @@ class Inbox(Base):
         self.assertIn("6000 open, 6000 new", cli("inbox", str(self.proj), stdin=big)[1])
         self.assertIn("6000 open, 0 new", cli("inbox", str(self.proj), stdin=big)[1])  # was 1000 new forever
 
+    def test_a_full_search_page_says_the_list_may_be_cut(self):
+        """Found by the documentation audit: the skill's search stops at SEARCH_LIMIT tickets, and `N open` gave no sign
+        the list was cut. Exactly that many in: the count line, and so INBOX.md, says so and how to see the rest."""
+        n = inbox.SEARCH_LIMIT
+        for count, cut in ((n, True), (n - 1, False), (n + 1, False)):  # more than the limit: a search that paged
+            with self.subTest(count=count):
+                code, out, _ = cli(
+                    "inbox", str(self.proj), stdin=json.dumps([{"key": f"ZZ-{i}"} for i in range(count)])
+                )
+                self.assertEqual(code, 0)
+                counts = out.splitlines()[1]
+                self.assertIn(f"{count} open", counts)
+                self.assertEqual(f"may be cut at {n}" in counts, cut, counts)
+                self.assertEqual("narrow `inboxJql`" in counts, cut, counts)
+                self.assertEqual(inbox.inbox_path(self.proj).read_text(), out)
+
     def test_failed_write_keeps_tickets_new(self):  # keys were remembered before INBOX.md was written
         real = core.write
         full = lambda p, t: (_ for _ in ()).throw(OSError("disk full")) if Path(p).name == "INBOX.md" else real(p, t)

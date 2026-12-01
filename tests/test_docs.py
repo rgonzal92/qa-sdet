@@ -264,6 +264,12 @@ class Docs(unittest.TestCase):
                         cmd,
                     )  # still approved without a prompt
 
+    def test_inbox_warns_at_the_skills_search_limit(self):  # `qa-mem inbox` says the list may be cut at that count
+        from qa_sdet import inbox
+
+        line = next(x for x in text("skills/qa-inbox/SKILL.md").splitlines() if "acli jira workitem search --jql" in x)
+        self.assertEqual(re.findall(r"--limit (\d+)", line), [str(inbox.SEARCH_LIMIT)], line)
+
     def test_explorer_finish_chain_is_approved_by_the_guard(self):
         """Step 9 is `qa-mem finish`, judged, then `qa-mem finish --close`: the tool saves the console and the request
         list (body-check's sweep, which keeps the calls the browser no longer lists) and closes the browser, so the
