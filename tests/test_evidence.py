@@ -382,6 +382,17 @@ class Evidence(Base):
         self.assertEqual((code, calls), (2, []))
         self.assertIn("--ref", err)
 
+    def test_a_browser_command_that_hangs_or_is_not_installed_is_exit_1_with_a_message_not_a_traceback(self):
+        """`evidence` says exit 1 when a browser command fails; crawl.pw (console-card, finish) already turns a timeout
+        and a missing playwright-cli into its failure, but `evidence` let both escape as a traceback."""
+        for exc in (subprocess.TimeoutExpired("playwright-cli", 60), FileNotFoundError("playwright-cli")):
+            for how in (("--selector", "#msg"), ("--ref", "e12")):
+                with self.subTest(exc=type(exc).__name__, how=how[0]):
+                    with mock.patch.object(subprocess, "run", side_effect=exc):
+                        code, out, err = cli("evidence", str(self.png), *how, "--label", "x")
+                    self.assertEqual((code, out), (1, ""))
+                    self.assertTrue(err.startswith("evidence: "), err)
+
     def test_selector_box_is_drawn_with_pillow(self):
         sel = 'a[title="it\'s"]'
         code, out, calls, ann, _ = self.run_evidence(

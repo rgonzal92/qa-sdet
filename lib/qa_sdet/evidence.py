@@ -76,9 +76,13 @@ def evidence(path, label, selector=None, ref=None):
         raise core.BadInput(f"evidence: --ref takes a snapshot ref such as e12 (from find or a snapshot), not {ref!r}")
     png = evidence_png(path, must_exist=False)
     env = session.pw_env()
-    pw = lambda *a: subprocess.run(
-        ["playwright-cli", "-s=qa", *a], env=env, capture_output=True, text=True, errors="replace", timeout=60
-    )
+
+    def pw(*a):
+        cmd = ["playwright-cli", "-s=qa", *a]
+        try:
+            return subprocess.run(cmd, env=env, capture_output=True, text=True, errors="replace", timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as e:  # not installed, or hung: a failed command like any other
+            return subprocess.CompletedProcess(cmd, 1, "", str(e))
 
     def fail(what, r=None):
         detail = core.short((r.stderr or r.stdout or "").strip(), 200) if r is not None else ""
