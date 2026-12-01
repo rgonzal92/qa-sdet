@@ -142,6 +142,24 @@ def sign_in_call(method, path):
     )
 
 
+def _record_id(seg):
+    """Whether a path segment is a record id: digits, a UUID, a long hex id, or 8+ letters and digits with a digit."""
+    return bool(core.ID_SEGMENT.fullmatch(seg) or re.fullmatch(r"(?=[a-z]*\d)[a-z0-9]{8,}", seg))
+
+
+def post_on_record(path):
+    """The segment of a POST path that names an existing record (`/zones/42`, `/zones/42/notes/7`) or an action on one
+    (`/zones/42/archive`), or None for a collection (`/zones`, `/projects/7/zones`, `/graphql`)."""
+    parts = [unquote(x).partition(";")[0].lower() for x in path.split("/") if x]
+    if parts:
+        parts[-1] = parts[-1].rsplit(".", 1)[0]  # an extension: /zones/42.json
+    *_, prev, last = ["", ""] + parts
+    # an id last is a record; after an id, only a plural (ends in s, not ss: zones, not process) is a collection
+    if _record_id(last) or (_record_id(prev) and not (last.endswith("s") and not last.endswith("ss"))):
+        return last
+    return None
+
+
 def _safe_headers(headers):
     return {
         k.lower(): scrub.redact(str(v))
@@ -320,7 +338,7 @@ def api_probe(method, url, body=None, content_type=None, headers=()):
     """One authenticated request from inside the signed-in `qa` browser (the session stays in the browser: no cookie or
     token is read or printed), sent by the page or by the shown frame the URL's host serves. Prints {status, ok, headers, body}: only contract headers, the body scrubbed and cut at
     API_BODY_CAP characters. GET/HEAD/OPTIONS always; POST/PUT/PATCH/DELETE only under a run marker with api_writes, on
-    qa-sdet- records: a POST body must hold one; for PUT/PATCH/DELETE a GET of the same URL must show one (and not be a
+    qa-sdet- records: a POST body must hold one and its URL name a collection, not a record; for PUT/PATCH/DELETE a GET of the same URL must show one (and not be a
     list). Exit 0 = the request ran (any HTTP status), 1 = browser trouble, 2 = refused."""
     method = str(method).upper()
     if method not in API_READS + API_WRITES:
@@ -350,6 +368,11 @@ def api_probe(method, url, body=None, content_type=None, headers=()):
         if method == "POST" and API_SCOPE not in (body or ""):
             raise core.BadInput(
                 f"api-probe: POST refused: the body must hold a {API_SCOPE}… value (only records this run creates)"
+            )
+        if method == "POST" and (seg := post_on_record(urlsplit(url).path)):
+            raise core.BadInput(
+                f"api-probe: POST refused: {urlsplit(url).path!r} names one record or an action on one ({seg}), "
+                "which may not be this run's; POST to a collection (/api/zones) to create a record"
             )
         if method != "POST":  # the record it names must be one of the run's, and one record, not a list
             before, problem = _probe_page(

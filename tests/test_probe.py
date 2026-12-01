@@ -241,6 +241,36 @@ class ApiProbe(Base):
         self.assertEqual(code, 0)  # a malformed body is a probe, not a refusal
         self.assertIn('"Content-Type": "text/plain"', mrun.call_args[0][0][4])
 
+    def test_a_post_names_a_collection_not_one_record_or_an_action_on_it(self):
+        """Found in audit: a qa-sdet- value in the body let `POST /api/zones/42/archive` act on a real record."""
+        self.marker(api_writes=True)
+        body = '{"note":"qa-sdet-x"}'
+        for path in (
+            "api/zones/42",
+            "api/zones/42/",  # a trailing slash
+            "api/zones/42?draft=1",  # the query is no segment
+            "api/zones/42.json",
+            "api/zones/42/archive",
+            "api/zones/42/Archive/",
+            "api/zones/42/process",  # ends in s, but no plural
+            "api/zones/3f2b8c1e-9d4a-4b7e-a1c2-5e6f7a8b9c0d",
+            "api/zones/3F2B8C1E-9D4A-4B7E-A1C2-5E6F7A8B9C0D/approve",
+            "api/zones/a1b2c3d4",  # an alphanumeric id with a digit
+            "api/zones/507f1f77bcf86cd799439011/clone",  # a 24-hex id
+            "api/zones/42/notes/7",
+        ):
+            code, _, err, mrun = self.probe("POST", f"https://qa.example.com/{path}", "--json", body)
+            self.assertEqual(code, 2, path)
+            self.assertIn("POST refused", err)
+            self.assertIn("one record", err)
+            mrun.assert_not_called()
+        for path in ("api/zones", "api/zones/", "api/projects/7/zones", "api/v2/zones", "graphql", "api/zones?x=42"):
+            code, _, _, mrun = self.probe(
+                "POST", f"https://qa.example.com/{path}", "--json", body, seq=[self.page(201)]
+            )
+            self.assertEqual(code, 0, path)
+            self.assertEqual(mrun.call_count, 1, path)
+
     def test_put_patch_delete_first_read_the_record_and_need_qa_sdet_in_it(self):
         self.marker(api_writes=True)
         url = self.URL + "/7"
