@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from pathlib import Path
@@ -223,59 +222,71 @@ def _bodies_file(data, slug):
     return v if isinstance(v, dict) else {}
 
 
-def _bodies(data, slug):
-    """{request number: [finding]} qa-mem body-check recorded in .data/bodies-<slug>.json ({} without one)."""
+def _bodies(raw):
+    """{request number: [finding]} qa-mem body-check recorded in .data/bodies-<slug>.json (_bodies_file)."""
     return {
         str(k): [scrub.redact(str(f)) for f in fs if isinstance(f, str)]
-        for k, fs in _bodies_file(data, slug).items()
+        for k, fs in raw.items()
         if isinstance(fs, list)
     }
 
 
-def _body_gone(data, slug):
+def _body_gone(raw):
     """The request numbers whose body the browser no longer held when body-check asked (the file's `gone`): not
     judged, and nothing more to read."""
-    v = _bodies_file(data, slug).get("gone")
+    v = raw.get("gone")
     return {str(x) for x in v} if isinstance(v, list) else set()
 
 
-def _body_ops(data, slug):
+def _body_ops(raw):
     """{request number: GraphQL operation name} of the calls `qa-mem body-check --all` checked (the file's `ops`)."""
-    v = _bodies_file(data, slug).get("ops")
+    v = raw.get("ops")
     return (
         {str(k): n for k, n in v.items() if isinstance(n, str) and GQL_NAME.fullmatch(n)} if isinstance(v, dict) else {}
     )
 
 
-def _body_kinds(data, slug):
+def _body_kinds(raw):
     """{request number: "mutation" | "query"} of the GraphQL calls whose request `qa-mem body-check --all` read (the
     file's `kinds`): the log shows neither a call's operation nor whether it writes."""
-    v = _bodies_file(data, slug).get("kinds")
+    v = raw.get("kinds")
     return {str(k): x for k, x in v.items() if x in ("mutation", "query")} if isinstance(v, dict) else {}
 
 
-def _request_line(data, slug, index):
-    """The REQUEST_LINE match of request `index` in .data/requests-<slug>.log, or None."""
-    return next(
-        (
-            m
-            for m in map(REQUEST_LINE.fullmatch, results.read_text(data / f"requests-{slug}.log").splitlines())
-            if m and m.group(1) == index
-        ),
-        None,
-    )
+def _log_lines(data, slug):
+    """{request number: its REQUEST_LINE match} of .data/requests-<slug>.log, the first line of each number."""
+    lines: dict[str, Any] = {}
+    for m in map(REQUEST_LINE.fullmatch, results.read_text(data / f"requests-{slug}.log").splitlines()):
+        if m:
+            lines.setdefault(m.group(1), m)
+    return lines
 
 
-def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | None = None):
+@core.record
+class Held:
+    """A page's request log and bodies file, each read once for a run of body checks (a sweep reads dozens)."""
+
+    data: Path  # the run's .data folder
+    slug: str  # the page's slug: requests-<slug>.log, bodies-<slug>.json
+    lines: dict  # {request number: its REQUEST_LINE match} (_log_lines)
+    raw: dict  # bodies-<slug>.json as read (_bodies_file), then as last written
+
+
+def held(data: Path, slug: str) -> Held:
+    return Held(data=data, slug=slug, lines=_log_lines(data, slug), raw=_bodies_file(data, slug))
+
+
+def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | None = None, files: Held | None = None):
     """Judge the body of request `index` (the number `requests` printed) and record the verdict, clean or not, in
     .data/bodies-<slug>.json for triage_signals. The method, path and status come from .data/requests-<slug>.log when it
     has the request. op, mutation: the GraphQL operation's name and whether it writes, when the caller read the request
     (every operation shares one method and path, so the name tells them apart; mutation None: nobody read it). An empty body of a 2xx that should
     have one is not judged: the browser drops a response's body when the page navigates, so empty says nothing. It is
-    recorded as gone, never as clean; so is a request the browser lists no more (text None). Returns (what it was,
-    findings), findings None when there was no body."""
-    data = Path(run_dir) / ".data"
-    line = _request_line(data, slug, index)
+    recorded as gone, never as clean; so is a request the browser lists no more (text None). files: the log and the
+    bodies file as a sweep holds them (None: read them now). Returns (what it was, findings), findings None when there
+    was no body."""
+    h = files or held(Path(run_dir) / ".data", slug)
+    line = h.lines.get(index)
     path, status = "", 200
     if line:
         try:
@@ -284,22 +295,23 @@ def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | N
             pass
         status = int(line.group(4)) if line.group(4).isdigit() else 0
     if mutation is None:  # nobody read the request just now: an earlier `body-check --all` may have
-        mutation = {"mutation": True, "query": False}.get(_body_kinds(data, slug).get(index, ""))
+        mutation = {"mutation": True, "query": False}.get(_body_kinds(h.raw).get(index, ""))
     write = bool(mutation) if RPC_PATH.search(path) else line is not None and line.group(2) in probe.API_WRITES
     no_body = text is None or (not text.strip() and 200 <= status < 300 and status not in (204, 205))
     findings = None if no_body else [scrub.redact(f) for f in body_verdict(text, path, status, write)]
-    names = _record(data, slug, index, op, mutation, findings, gone=findings is None)
+    names = _record(h, index, op, mutation, findings, gone=findings is None)
     shown = path + (f"#{names[index]}" if index in names else "")
     return (f"{line.group(2)} {shown} → {line.group(4)}" if line else ""), findings
 
 
-def _record(data, slug, index, op="", mutation: bool | None = None, findings=None, gone=False):
+def _record(h: Held, index, op="", mutation: bool | None = None, findings=None, gone=False):
     """Write to .data/bodies-<slug>.json what is known of request `index`: the findings of a body that was judged, or
     that its body was gone, and its GraphQL operation's name and kind when its request was read. Neither findings nor
     gone: the answer could not be read, and what the request said is kept (found live: a create mutation with no name
-    in its run's log). Returns {request number: operation name}."""
-    recorded: dict[str, Any] = _bodies(data, slug)
-    names, lost, kinds = _body_ops(data, slug), _body_gone(data, slug), _body_kinds(data, slug)
+    in its run's log). Saved through a fresh temp file (core.write: a fixed temp name was written through a link
+    planted under it); h.raw becomes what was saved. Returns {request number: operation name}."""
+    recorded: dict[str, Any] = _bodies(h.raw)
+    names, lost, kinds = _body_ops(h.raw), _body_gone(h.raw), _body_kinds(h.raw)
     if gone:
         lost.add(index)
     elif findings is not None:
@@ -314,9 +326,8 @@ def _record(data, slug, index, op="", mutation: bool | None = None, findings=Non
         recorded["kinds"] = kinds
     if lost:
         recorded["gone"] = sorted(lost, key=lambda x: (len(x), x))
-    tmp = data / f".bodies-{slug}.tmp"
-    tmp.write_text(json.dumps(recorded, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, data / f"bodies-{slug}.json")
+    core.write(h.data / f"bodies-{h.slug}.json", json.dumps(recorded, ensure_ascii=False))
+    h.raw = recorded
     return names
 
 
@@ -375,7 +386,7 @@ def credential_request(run_dir, slug, index):
     """Whether request `index` of .data/requests-<slug>.log is a credential call: a sign-in, token or profile path, or
     a GraphQL operation `body-check --all` recorded under such a name. A request the log lacks is none."""
     data = Path(run_dir) / ".data"
-    line = _request_line(data, slug, index)
+    line = _log_lines(data, slug).get(index)
     if line is None:
         return False
     try:
@@ -384,7 +395,7 @@ def credential_request(run_dir, slug, index):
         return False
     return (
         _credential_call(path)
-        or _credential_operation(_body_ops(data, slug).get(index, ""))
+        or _credential_operation(_body_ops(_bodies_file(data, slug)).get(index, ""))
         or _credential_operation(_url_operation(line.group(3))[0])
     )
 
@@ -424,7 +435,7 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
 
     log = Path(run_dir) / ".data" / f"requests-{slug}.log"
     ok, listed = crawl.pw(["requests", "--all"], SWEEP_CALL_SECONDS)
-    held = {str(i) for i in _numbered(listed)} if ok else None  # the requests the browser can still be asked about
+    asked = {str(i) for i in _numbered(listed)} if ok else None  # the requests the browser can still be asked about
     if ok:
         core.write(log, merged_requests(results.read_text(log), listed))
     elif not log.is_file():
@@ -432,6 +443,7 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
             f"body-check --all: the browser isn't open and there is no {log} ({core.short(' '.join(listed.split()), 120)})"
         )
     todo = triage_signals(run_dir, slug, {})["unchecked"]
+    h = held(log.parent, slug)  # read once: each body's verdict is saved through it
     checked, gone, unread, why, deadline = [], 0, 0, "", time.monotonic() + seconds
     reached = 0
     for index, _method, path in todo[:SWEEP_CALLS]:
@@ -439,14 +451,14 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
             break
         reached += 1
         op, mutation, body = "", None, "{}"  # (a sign-in or profile operation is settled as an empty answer, unread)
-        if held is not None and index not in held:  # the log's alone by now: no body is left to read
-            check_body(run_dir, slug, index, None)
+        if asked is not None and index not in asked:  # the log's alone by now: no body is left to read
+            check_body(run_dir, slug, index, None, files=h)
             gone += 1
             continue
         if RPC_PATH.search(path):
             ok, sent = crawl.pw(["--raw", "request-body", index], SWEEP_CALL_SECONDS)
             op, mutation = _gql_operation(sent) if ok else ("", None)
-            line = _request_line(Path(run_dir) / ".data", slug, index)
+            line = h.lines.get(index)
             said, kind = _url_operation(line.group(3)) if line and not op else ("", None)  # a GET: the URL says it
             op, mutation = op or said, kind if mutation is None else mutation
         if not _credential_operation(op):
@@ -454,11 +466,11 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
             if not ok:  # the browser dropped the request, or it is closed: the call stays a suspect
                 unread, why = unread + 1, why or core.short(" ".join(body.split()), 120)
                 if op or mutation is not None:  # what its request said is known all the same
-                    _record(Path(run_dir) / ".data", slug, index, op, mutation)
+                    _record(h, index, op, mutation)
                 continue
             # a binary body was saved to a file: nothing to read in it, and not a body that is gone
             body = body if _saved_body(body) == body else "{}"
-        what, findings = check_body(run_dir, slug, index, body[:200_000], op, mutation)
+        what, findings = check_body(run_dir, slug, index, body[:200_000], op, mutation, h)
         if findings is None:
             gone += 1
         else:
@@ -567,9 +579,10 @@ def triage_signals(run_dir, slug, run, hosts=None):
     browser is open. hosts: allowedHosts (None: the config's; empty: every host is the app's)."""
     data, found, calls, third = Path(run_dir) / ".data", {}, {}, 0
     hosts = core.allowed_hosts(core.config()) if hosts is None else hosts
-    checked, seen_2xx, checked_shapes = _bodies(data, slug), [], set()
-    names, gone, unchecked = _body_ops(data, slug), _body_gone(data, slug), []
-    kinds, writes, unread_rpc, telemetry = _body_kinds(data, slug), {}, 0, {}
+    raw = _bodies_file(data, slug)
+    checked, seen_2xx, checked_shapes = _bodies(raw), [], set()
+    names, gone, unchecked = _body_ops(raw), _body_gone(raw), []
+    kinds, writes, unread_rpc, telemetry = _body_kinds(raw), {}, 0, {}
     changing: dict[str, int] = {}
     probes, probe_failed = _probes(data, slug)
     for line in scrub.redact(results.read_text(data / f"requests-{slug}.log")).splitlines():

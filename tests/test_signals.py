@@ -643,6 +643,35 @@ class Signals(Rendering):
         self.assertIn("5 left", out)
         self.assertEqual(signals.triage_signals(d, "form", RUN1)["suspect_200"], [("POST /graphql", "31")])
 
+    def test_a_sweep_reads_its_files_once_however_many_bodies_it_reads(self):
+        """Each body read the request log and the bodies file again (up to five times); run-cases sweeps before every
+        navigation, so they are read once a sweep."""
+        reads = {}
+        for n in (1, 4):
+            log = "".join(f"{i}. [POST] http://localhost:8765/graphql => [200] OK\n" for i in range(1, n + 1))
+            d = self.triage_dir(log)
+            bodies = mock.patch.object(signals, "_bodies_file", wraps=signals._bodies_file)
+            logs = mock.patch.object(signals.results, "read_text", wraps=signals.results.read_text)
+            with bodies as b, logs as r:
+                code, out, calls = self.sweep(d, {str(i): '{"data": {}}' for i in range(1, n + 1)}, log=log)
+            self.assertEqual(code, 0, out)
+            reads[n] = (b.call_count, r.call_count, sum(c.startswith("response-body") for c in calls))
+        self.assertGreater(reads[4][2], reads[1][2])  # more bodies read ...
+        self.assertEqual(reads[1][:2], reads[4][:2], reads)  # ... from files read as often
+
+    def test_the_bodies_file_is_saved_through_a_fresh_temp_file(self):
+        """A fixed `.bodies-<slug>.tmp` was written through: a link planted under that name sent the verdicts to the
+        file it points at, and the bodies file became that link."""
+        d = self.triage_dir(self.GQL_LOG)
+        outside = d.parent / "outside.txt"
+        outside.write_text("mine")
+        (d / ".data/.bodies-form.tmp").symlink_to(outside)
+        code, out = cli("body-check", str(d), "--slug", "form", "1", stdin='{"data": {"notes": []}}')[:2]
+        self.assertEqual(code, 0, out)
+        self.assertEqual(outside.read_text(), "mine")
+        self.assertFalse((d / ".data/bodies-form.json").is_symlink())
+        self.assertIn('"1": []', (d / ".data/bodies-form.json").read_text())
+
     def test_a_sweep_with_its_own_time_cap_names_the_calls_it_did_not_reach(self):
         """run-cases sweeps before each navigation with a shorter cap: what it left is named, since the navigation
         drops those answers."""
@@ -732,8 +761,8 @@ class Signals(Rendering):
             "4. [POST] http://localhost:8765/graphql => [200] OK\n"
             "5. [POST] http://localhost:8765/graphql => [200] OK\n"
         )
-        signals._record(d / ".data", "form", "4", "GetCurrentUser", False)
-        signals._record(d / ".data", "form", "5", "SaveNote", True)
+        signals._record(signals.held(d / ".data", "form"), "4", "GetCurrentUser", False)
+        signals._record(signals.held(d / ".data", "form"), "5", "SaveNote", True)
         got = {i: signals.credential_request(d, "form", i) for i in "123456"}
         self.assertEqual(got, {"1": True, "2": True, "3": False, "4": True, "5": False, "6": False})
 
