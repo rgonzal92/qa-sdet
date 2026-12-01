@@ -685,6 +685,14 @@ def held_word(rest, cwd):
     return RISKY_WORD if risky_click(rest, cwd) else None
 
 
+def held_in(rest, cwds, start, ctx):
+    """held_word over the folders playwright-cli may have saved its snapshots in: where the call runs, where it started
+    and the run folder (an earlier call that ran `cd <run> && playwright-cli …` saved them there)."""
+    run_dir = (ctx.marker or {}).get("run_dir")
+    folders = {*cwds, start, *([run_dir] if isinstance(run_dir, str) and run_dir else [])}
+    return next(filter(None, (held_word(rest, c) for c in sorted(folders))), None)
+
+
 def run_case_steps(q, ctx, cwds, start):
     """qa-mem run-cases runs a step script from Python, out of the guard's sight: each step is checked here as the
     playwright-cli call it becomes (check_pw: allowedHosts, the denied verbs, the eval rules, its files), and a step a
@@ -707,7 +715,7 @@ def run_case_steps(q, ctx, cwds, start):
             why = why or guard_tools.check_pw(rest, ctx, cwds, files)
             if why or files:
                 return f"qa-mem run-cases {cid} step {k}: {why or 'a step writes no file'}"
-            if held := next(filter(None, (held_word(rest, c) for c in sorted(cwds | {start}))), None):
+            if held := held_in(rest, cwds, start, ctx):
                 ctx.hold(held)
     return None
 
@@ -902,9 +910,7 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
     )
     if not r and q is not None and q[:1] == ["run-cases"]:
         r = run_case_steps(q, ctx, local, start)
-    if name == "playwright-cli" and (
-        held := next(filter(None, (held_word(rest, c) for c in sorted(local | {start}))), None)
-    ):  # after a cd into the run folder, playwright-cli saves its snapshots there
+    if name == "playwright-cli" and (held := held_in(rest, local, start, ctx)):
         ctx.hold(held)
         if held == RISKY_WORD and ctx.explorer and (ctx.marker or {}).get("mode") == "locators":
             r = r or LOCATORS_CLICK

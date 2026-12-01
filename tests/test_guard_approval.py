@@ -175,6 +175,26 @@ class R8ApproveAndLog(Case):
         finally:
             shutil.rmtree(snaps)
 
+    def test_a_delete_click_is_held_when_the_snapshot_was_saved_in_the_run_folder_by_an_earlier_cd(self):
+        """Found in an audit: playwright-cli saves its snapshots under the folder it is called from. After an approved
+        `cd <run> && playwright-cli …` they are in <run>/.playwright-cli/, and a later call from the project looked
+        for the ref's name only there and in the project's: a click on the Delete control was approved."""
+        ex = {"agent_type": EX}
+        proj = project()
+        run = proj / "qa-out/r"
+        (run / ".playwright-cli").mkdir(parents=True)
+        marker(proj, run_dir=str(run), slug="x")
+        try:
+            click = "playwright-cli -s=qa click e14"
+            self.assertEqual(decision(click, proj, **ex), "allow")  # no snapshot holds e14: approved as any other
+            (run / ".playwright-cli/page-2026-11-30T10-00-00-000Z.yml").write_text('- button "Delete" [ref=e14]\n')
+            for cmd in (click, f"cd {run} && {click}", f"cd {proj} && {click}"):
+                self.assertEqual(decision(cmd, proj, **ex), "ask", cmd)
+            self.assertEqual(decision("playwright-cli -s=qa click e15", proj, **ex), "allow")  # another ref
+        finally:
+            shutil.rmtree(proj)
+            shutil.rmtree(home(proj), ignore_errors=True)
+
     def test_a_press_of_the_mouse_button_asks_the_user(self):
         """Found live: an explorer clicked by screen coordinates (`mousemove`, `mousedown`, `mouseup`). The guard can't
         name what is under the pointer, so the Delete or Remove rule never saw that click. Moving the pointer, letting
