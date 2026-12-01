@@ -344,6 +344,11 @@ class Anonymizer:
         out = _PAGE_TITLE_RE.sub(r"\1 <redacted>", _MARKUP_TEXT_RE.sub(r"\1<redacted>", self.text(s)))
         return _QUOTED_RE.sub("'<redacted>'", out)
 
+    def agent(self, who):
+        """An agent type: the plugin's (`qa-explorer`) and `main` as they are, the user's own agent's as an alias."""
+        who = str(who)
+        return who if who in ("main", "?") or who.startswith("qa-") else self._word(who)
+
     def route(self, r):
         if not r:
             return ""
@@ -542,7 +547,9 @@ def _friction_sections(by_type, anon):
     if by_type["denial"]:
         ranked, samples = _group_counts(
             by_type["denial"],
-            lambda e: f"[{e.get('layer', 'guard')}/{e.get('agent', 'main')}] {anon.reason(e.get('reason', ''))}",
+            lambda e: (
+                f"[{e.get('layer', 'guard')}/{anon.agent(e.get('agent', 'main'))}] {anon.reason(e.get('reason', ''))}"
+            ),
             lambda e: anon.command(e.get("call", "")),
         )
         sec = [f"### Guard & Auto-Mode Denials ({len(by_type['denial'])})"]
@@ -554,7 +561,7 @@ def _friction_sections(by_type, anon):
         ranked, samples = _group_counts(
             by_type["stop_bounce"],
             lambda e: (
-                f"[{e.get('agent', '?')}] {e.get('kind', 'bounce')}: {anon.text('; '.join(e.get('items') or []))}"
+                f"[{anon.agent(e.get('agent', '?'))}] {e.get('kind', 'bounce')}: {anon.text('; '.join(e.get('items') or []))}"
             ),
             lambda e: anon.name(e.get("run", "")),
         )
@@ -580,7 +587,8 @@ def _friction_sections(by_type, anon):
         ranked, samples = _group_counts(
             by_type["nudge"],
             lambda e: (
-                f"[{e.get('agent', '?')}] `{e.get('kind', '?')}`" + (f" ({e['trigger']})" if e.get("trigger") else "")
+                f"[{anon.agent(e.get('agent', '?'))}] `{e.get('kind', '?')}`"
+                + (f" ({e['trigger']})" if e.get("trigger") else "")
             ),
             lambda e: _nudge_detail(e, anon),
         )
@@ -592,7 +600,7 @@ def _friction_sections(by_type, anon):
     if by_type["tool_fail"]:
         ranked, samples = _group_counts(
             by_type["tool_fail"],
-            lambda e: f"[{e.get('agent', 'main')}] `{anon.command(e.get('cmd', ''))}`",
+            lambda e: f"[{anon.agent(e.get('agent', 'main'))}] `{anon.command(e.get('cmd', ''))}`",
             lambda e: anon.excerpt(e.get("error", "")),
         )
         sec = [f"### Failed Tool Calls ({len(by_type['tool_fail'])})"]

@@ -560,6 +560,20 @@ class PluginLogAnonymizerAndExport(Base):
         ):
             self.assertIn(keep, md)
 
+    def test_the_name_of_an_agent_of_the_users_own_is_aliased_the_plugins_stay(self):
+        """denied.py and the hooks log the agent type of any agent in a project that uses qa-sdet: a name the user gave
+        their own agent (`acmefin-payroll-reviewer`) is theirs, not the plugin's."""
+        pl = self._mod()
+        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        for who in ("qa-explorer", "qa-mapper", "main", "acmefin-payroll-reviewer"):
+            pl.append_event(home, "denial", {"layer": "claude-code", "agent": who, "reason": "r", "call": "ls"})
+            pl.append_event(home, "tool_fail", {"agent": who, "cmd": "ls", "error": "e"})
+            pl.append_event(home, "nudge", {"agent": who, "kind": "spin", "detail": "d"})
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertNotIn("acmefin", md)
+        for kept in ("[claude-code/qa-explorer]", "[claude-code/main]", "[qa-mapper] `spin`", "[main] `ls`"):
+            self.assertIn(kept, md)
+
     def test_a_file_extension_named_alone_stays(self):
         """Found in an audit: the mask of a class selector named alone (`.depot-row`) also took a note's file type, so
         `the .json and .md files` read `the .w1 and .w2 files`."""
