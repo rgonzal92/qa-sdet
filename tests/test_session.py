@@ -606,7 +606,7 @@ class PageStart(Base):
             state = {"host": "qa.example.com", "hasPassword": False, "status": 200, "builds": [{"text": "1.43.0"}]}
             code, out, _ = self.start([done(0, out="opened"), done(0, out=json.dumps(state))], url=url)
             self.assertEqual((code, out["build"]), (0, "1.43.0"))
-            if mode == "locators":  # its file is locators-check's: it takes the build page-start printed
+            if mode == "locators":  # an older version's locators brief: no run file of an explorer's to record in
                 self.assertNotIn("recorded", out)
                 self.assertFalse((d / ".data/run-form.json").exists())
                 continue
@@ -789,29 +789,6 @@ class PageStart(Base):
                 self.assertEqual((code, out["block_scope"]), (1, "session"))
                 self.assertNotIn("recorded", out)
                 self.assertFalse(rf.exists())
-
-    def test_a_locators_run_blocker_is_recorded_as_locators_check_would(self):
-        """Found in review: locators.md step 1 had the explorer quote page-start's reason into `locators-check
-        --blocked '<reason>'`, which a reason with a quote in it (`can't start`) breaks. page-start closes that run file
-        itself, as `locators-check --blocked` does (mode map, BLOCKED, the reason as summary)."""
-        from qa_sdet import ops
-
-        self.config(**self.CFG)
-        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
-        url = "https://qa.example.com/app/form"
-        d = self.rundir("2026-11-30-map")
-        (d / ".data/brief-form.md").write_text(
-            f"# Explorer brief\nroute: /form\ntarget: {url}\nslug: form\nrun_id: map-form-1\nmode: locators\n"
-        )
-        ops.marker_start(self.proj, run_dir=d, slug="form")
-        cant = [done(1, err="Error: chrome can't start: executable doesn't exist at /opt/x")]
-        code, out, _ = self.start(list(cant), url=url)
-        self.assertEqual((code, out["block_scope"], out["recorded"]), (1, "browser", "run-form.json"), out)
-        run = json.loads((d / ".data/run-form.json").read_text())
-        self.assertEqual(
-            (run["run_id"], run["mode"], run["status"], run["block_scope"], run["stop_reason"], run["summary"]),
-            ("map-form-1", "map", "BLOCKED", "browser", "blocked", out["reason"]),
-        )
 
     def test_browser_trouble_is_a_browser_blocker_and_bad_hosts_are_refused(self):
         self.config(**self.CFG)

@@ -218,7 +218,7 @@ def marker_start(
 ) -> Marker:
     """<home>/.active (the project's home) for the guard, written atomically. run_dir and slug (from dispatch) name the explorer's run for the
     hooks. faults and api_writes are the run's opt-in flags (route / network-state-set; POST, PUT, PATCH, DELETE through
-    api-probe). mode is the run's ("locators": the guard refuses its explorer a click on Delete or Remove). A run has no limit: it goes until the agent reaches its verdict."""
+    api-probe). mode is the run's ("ticket" or "explore": the hooks read it). A run has no limit: it goes until the agent reaches its verdict."""
     t = time.time() if t is None else t
     root = core.project_home(project_dir(project), create=True)
     data: Marker = {"expires": int(t + MARKER_HOURS * 3600), "faults": bool(faults), "api_writes": bool(api_writes)}
@@ -364,7 +364,7 @@ class Order:
     """What `qa-mem dispatch` asks of one explorer beyond its route: the command's options. dispatch() says what each
     one does."""
 
-    mode: str | None = None  # "ticket", "explore" or "locators"; left out: the plan's kind decides
+    mode: str | None = None  # "ticket" or "explore"; left out: the plan's kind decides
     focus: str | None = None  # the charter
     faults: bool = False  # the run marker lets the explorer inject faults
     known_bugs: str = ""  # Jira bugs it names and never lists as its own
@@ -385,7 +385,7 @@ class Job:
     plan: JsonObj  # the run folder's plan.json
     run: Path  # the run folder
     order: Order  # what the command asked for
-    mode: str  # "ticket", "explore" or "locators": the order's, else what the plan's kind says
+    mode: str  # "ticket" or "explore": the order's, else what the plan's kind says
     page: str  # the page the explorer tests: the route, or the detail page it leads to
     target: str  # the route's URL
     slug: str  # names the brief and the run file
@@ -437,7 +437,7 @@ def _full_lines(v: object) -> list[str]:
 
 def brief_may_change(brief: str) -> list[str] | None:
     """What a brief told its explorer it may change: the approved lines, [] for `MAY CHANGE: nothing`, and None for a
-    brief with no such block (one written before the rule, a locators run): it promised nothing, so nothing a run did
+    brief with no such block (one written before the rule, or for an older version's locators run): it promised nothing, so nothing a run did
     under it is held against it. The first block is dispatch's own: the card and the rules come after it."""
     m = re.search(r"^MAY CHANGE(: nothing\b| \()[^\n]*\n((?:- [^\n]*(?:\n|$))*)", brief, re.M)
     if not m:
@@ -506,8 +506,7 @@ def _brief_head(job: Job):
                 + ", then ".join(core.short(_flat(h["trigger"]), 60) or "a link" for h in chain)
             )
     out += ["", "## Config (read only)"] + [f"{k}: {_flat(job.cfg.get(k))}" for k in BRIEF_CONFIG if job.cfg.get(k)]
-    if job.mode != "locators":  # that run opens and closes states and sends no write (references/locators.md)
-        out += _may_change(job.plan)
+    out += _may_change(job.plan)
     if job.mode == "ticket":
         out += _test_data(job)
     if job.order.focus:
@@ -519,42 +518,10 @@ def _brief_head(job: Job):
     return out
 
 
-def _brief_locators(job: Job):
-    """A locators run's work list, in place of a card: the page's code-map locators no run confirmed on this build, by
-    the source file each comes from (a file is a dialog, a tab, a panel: where to look), and the states memory knows
-    the page has. Names only: `qa-mem locators-check` holds the locators and checks them, so no model retypes one."""
-    from . import cards, crawl
-
-    locs, specs, _, left, _ = crawl.to_confirm(job.con, job.page)
-    by_file: dict[str, list[str]] = {}
-    for i in left:
-        if specs[i]:
-            by_file.setdefault(re.sub(r":\d+$", "", _flat(locs[i][2]) or "?"), []).append(_flat(locs[i][0]))
-    n = sum(len(v) for v in by_file.values())
-    rest = f"; {len(left) - n} more the tool can't check" if len(left) > n else ""
-    states = [
-        _flat(x["state_key"]) + (f" ({core.short(_flat(x['trigger']), 60)})" if x["trigger"] else "")
-        for x in job.con.execute(
-            "SELECT state_key, trigger FROM page_states WHERE page=? ORDER BY ts DESC LIMIT 15", (job.page,)
-        )
-        if not core.SKIP_LINK_RE.search(f"{x['state_key']} {x['trigger'] or ''}")
-    ]
-    # the frame the page's openers sit in: a bare locator clicked in a framed page matched nothing (found live)
-    return (
-        ["", f"## Locators to confirm: {n} (of {len(locs)} mapped, {len(locs) - len(left)} confirmed{rest})"]
-        + [f"- {file}: {'; '.join(names)}" for file, names in sorted(by_file.items())]
-        + cards.frame_line(job.con, job.page)
-        + (["", "STATES memory knows on this page (each may hold some): " + "; ".join(states)] if states else [])
-    )
-
-
 def _brief_card(job: Job):
-    """The page card (a ticket run's without its open-ended lists), and what a resumed run keeps. A locators run has
-    its work list instead (_brief_locators)."""
+    """The page card (a ticket run's without its open-ended lists), and what a resumed run keeps."""
     from . import cards
 
-    if job.mode == "locators":
-        return _brief_locators(job)
     out = []
     keys = t if isinstance(t := job.plan.get("tickets"), list) else []
     focus = job.order.focus
@@ -651,8 +618,8 @@ def _brief_cases(job: Job):
 def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order | None = None) -> dict[str, object]:
     """One explorer's setup: starts the run marker, picks the route's slug, writes <run>/.data/brief-<slug>.md (target,
     run_id, flags, config, card, the cases it gives and their tickets' AC and test data, the project's qa-rules.md, the
-    charter, known Jira bugs; scrubbed) and returns {slug, target, brief, mode, case_count (given), held}. Mode `locators`: the brief
-    has the page's unconfirmed code-map locators in place of a card and no case, under the slug `<route>-locators`. Which cases: case_ids exactly,
+    charter, known Jira bugs; scrubbed) and returns {slug, target, brief, mode, case_count (given), held}. Which
+    cases: case_ids exactly,
     all_cases every one; else, on a re-run, those the route's run file doesn't show as PASS, FAIL or QUESTION, or all
     when that file can't be read, ended BLOCKED (its PASS is not trusted) or is from an earlier build than the folder's
     newest run (a new build's re-run stopped before this page). An earlier run file is saved with the ids
@@ -685,8 +652,6 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         )
     keys = {core.route_key(page), core.route_key(asked)}
     cases = [c for c in _dicts(plan, "cases") if core.route_key(c.get("route")) in keys]
-    if mode == "locators":  # no case to run, and a run file of its own: the tool writes it, never a test's
-        cases, tag = [], f"{tag}-locators".lstrip("-")
     slug = _brief_slug(data, page, tag)
     earlier, ran, done = _earlier_run(data, slug, run)
     given, held = _given_cases(order.case_ids, order.all_cases, earlier, run, cases, done)
@@ -713,9 +678,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     out += _brief_cases(job)
     for sub in EXPLORER_SUBDIRS:  # what the explorer writes into; the teardown drops the ones it left empty
         (run / sub).mkdir(exist_ok=True)
-    if (
-        earlier and mode != "locators"
-    ):  # outside run-*.json, which the loaders glob; the guard keeps the explorer from writing it
+    if earlier:  # outside run-*.json, which the loaders glob; the guard keeps the explorer from writing it
         prior = {"given": [_flat(c.get("id")) for c in given], "ran": ran, "run": earlier}
         if not results.earlier_attempt(data, slug):  # what the brief its run file was written under approved: asked
             prior["may_change"] = brief_may_change(_read_text(brief))  # anew at every run, carry_prior keeps it

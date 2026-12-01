@@ -65,7 +65,7 @@ def _frame_line(con, route, own=()):
     return [f"FRAME: no locator of this page names a frame yet; {loads} in one: try `{frame}` {tip}"]
 
 
-# a run that tested its page: a crawl or locators run (mode map) only looked at it, and is no visit
+# a run that tested its page: a crawl (mode map, as an older version's locators run) only looked at it, and is no visit
 TESTED = "lower(coalesce(mode, '')) != 'map'"
 # one of these added to a fact reverses or narrows it ("t": can't, isn't, as core.norm splits them)
 NOT_A_RESTATEMENT = frozenset("not no never only without except unless non t".split())
@@ -302,21 +302,6 @@ def _card_screen(con, r, b, shown, ids):
             for f in facts
         ]
     )
-
-
-def frame_line(con, route):
-    """The card's FRAME line for a page outside its card (a locators brief): the frames its fresh locators name,
-    its module page's or shell route's included, newest first."""
-    group = sorted(codemap.page_group(con, route))
-    own = [
-        x["locator"]
-        for x in con.execute(
-            f"SELECT locator FROM locators WHERE page IN ({','.join('?' * len(group))}) AND stale=0 "
-            "AND instr(locator, ?) ORDER BY last_verified DESC",
-            (*group, core.FRAME_MARK),
-        )
-    ]
-    return _frame_line(con, route, list(dict.fromkeys(map(_frame, own))))
 
 
 def confirmed_locators(con, route, deployed=None):
@@ -653,8 +638,8 @@ ADVERSARIAL = {
 
 
 def _visited(con, pg):
-    """When the page was last visited: last_verified, else (build never read) its last test run's time (a crawl or
-    locators run, mode map, is no visit)."""
+    """When the page was last visited: last_verified, else (build never read) its last test run's time (a crawl, or an
+    older version's locators run: mode map, is no visit)."""
     if pg["last_verified"]:
         return pg["last_verified"]
     times = [

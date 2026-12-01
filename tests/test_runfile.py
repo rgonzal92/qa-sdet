@@ -186,7 +186,7 @@ class Case(RunFileBase):
 
     def test_an_earlier_attempts_file_is_started_over(self):
         """A route dispatched again keeps its earlier run file (dispatch saved a copy for carry_prior): the first case
-        of this attempt starts a file of its own, as locators-check does."""
+        of this attempt starts a file of its own."""
         self.f.write_text(json.dumps({"run_id": "ticket-form-1", "mode": "ticket", "status": "COMPLETED",
                                       "cases": [{"id": "TC-9", "status": "PASS", "actual": "x"}]}))  # fmt: skip
         self.qa("case", "TC-1", "PASS", "--note", "Saved")
@@ -222,14 +222,16 @@ class Case(RunFileBase):
         self.qa("case", "TC-2", "PASS", "--note", "Error shown")
         self.assertEqual(self.doc()["status"], "INCOMPLETE")  # finish closes it again
 
-    def test_no_brief_or_a_locators_brief_writes_nothing(self):
+    def test_no_brief_or_an_older_versions_locators_brief_writes_nothing(self):
         code, out = self.qa("case", "TC-1", "PASS", "--note", "x", slug="other")
         self.assertEqual(code, 2)
         self.assertIn("brief-other.md", out)
         brief(self.d, slug="zones-locators", route="/zones", mode="locators")
         code, out = self.qa("case", "TC-1", "PASS", "--note", "x", slug="zones-locators")
         self.assertEqual(code, 2)
-        self.assertIn("locators-check", out)
+        self.assertIn("the locators mode was removed", out)  # an older version's brief: the way on, no traceback
+        self.assertIn("qa-mem locators", out)
+        self.assertIn("--mode explore", out)
         self.assertFalse((self.d / ".data/run-zones-locators.json").exists())
 
     def test_cases_recorded_at_once_are_all_kept(self):  # calls sent together run in parallel

@@ -180,7 +180,7 @@ class Dispatch(Base):
         target: one turn does all three. The stop hook still finds the brief by its `brief=` line."""
         from qa_sdet import cli as cli_mod
 
-        for mode in ("ticket", "explore", "locators"):
+        for mode in ("ticket", "explore"):
             code, out, _ = self.dispatch("/list?a=1", "--mode", mode)
             self.assertEqual(
                 out["prompt"].split("\n"),
@@ -191,12 +191,14 @@ class Dispatch(Base):
                     f"target={out['target']}",
                 ],
             )
-        said = {"type": "user", "message": {"role": "user", "content": out["prompt"]}}
+        code, out, err = self.dispatch("/list?a=1", "--mode", "locators")  # a mode an older version had
+        self.assertEqual((code, out), (2, None), err)
+        said = {"type": "user", "message": {"role": "user", "content": self.dispatch("/list?a=1")[1]["prompt"]}}
         t = self.t / "transcript.jsonl"
         t.write_text(json.dumps(said) + "\n")
         marker = {"run_dir": str(self.run_dir), "slug": "other"}
         own = cli_mod._own_run(marker, {"agent_transcript_path": str(t)})
-        self.assertEqual((own["run_dir"], own["slug"]), (str(self.run_dir), out["slug"]))
+        self.assertEqual((own["run_dir"], own["slug"]), (str(self.run_dir), "list"))
 
     def test_an_explore_run_in_the_home_gets_the_projects_rules_and_its_marker(self):
         """An explore run sits in the project's home, which names the project only by its hash: the brief still holds
@@ -274,12 +276,11 @@ class Dispatch(Base):
         self.assertLess(said.index("MAY CHANGE"), said.index("RULES:"))
         plan.write_text(json.dumps({**data, "may_change": "create zones named qa-sdet-…"}))  # one line, not a list
         self.assertIn(approved + "- create zones named qa-sdet-…\n", brief())
-        self.assertNotIn("MAY CHANGE", brief("--mode", "locators"))  # that run sends no write: locators.md
 
     def test_a_ticket_brief_carries_the_test_data_of_its_cases_tickets(self):
         """Found live: the plan named the records a ticket's cases use, the brief didn't pass them on, and an explorer
         opened another record of the shared QA data. A ticket brief carries the test data of the tickets whose cases it
-        gives (scrubbed, capped); an explore or locators brief has none, nor has a brief whose plan names none."""
+        gives (scrubbed, capped); an explore brief has none, nor has a brief whose plan names none."""
         from qa_sdet import ops
 
         plan = self.run_dir / ".data/plan.json"
@@ -303,8 +304,7 @@ class Dispatch(Base):
         self.assertLess(one.index("TEST DATA"), one.index("RULES:"))
         self.assertIn(head + "- PROJ-2: site North; record qa-sdet-incident-3\n", brief("/list?a=2"))
         self.assertEqual(ops.brief_may_change(one), [])  # the block after MAY CHANGE is none of its lines
-        for mode in ("explore", "locators"):
-            self.assertNotIn("TEST DATA", brief("/list?a=1", "--mode", mode), mode)
+        self.assertNotIn("TEST DATA", brief("/list?a=1", "--mode", "explore"))
         tickets[0]["plan"]["test_data"] = "x" * 9000
         plan.write_text(json.dumps({**data, "tickets": tickets}))
         block = brief("/list?a=1").split("TEST DATA")[1].split("\n\n")[0]

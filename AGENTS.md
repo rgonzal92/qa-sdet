@@ -46,7 +46,6 @@ What a run writes on the user's machine (`qa-out/`, the project's home, the memo
 | `ticket-tips.md` | `qa-explorer`, ticket mode | the ticket-run part of the tips; it names the sections to read from `playwright-cli-tips.md` |
 | `heuristics.md` | `qa-explorer`, explore mode | choosing checks; its ids are `HEURISTICS` in `lib/qa_sdet/core.py` |
 | `run-json.md` | `qa-explorer`, explore and ticket modes | the run file's fields, written through `qa-mem case`, `qa-mem record` and `qa-mem finish` |
-| `locators.md` | `qa-explorer`, locators mode | the whole procedure of that mode |
 | `bug-draft.md` | `qa-explorer` | the first bug: severity, draft, repro spec, hash |
 | `code-map.md` | `qa-mapper` | the format of `code-map-<area>.json` |
 
@@ -56,7 +55,7 @@ What a run writes on the user's machine (`qa-out/`, the project's home, the memo
 - Jira is read-only for the plugin. Agents read tickets with `acli` reads or pasted text; a reply prints the `acli` command that files a bug or posts a comment, and the user runs it.
 - The browser is `playwright-cli`, kept on `allowedHosts` by the guard. Skills and agents write each call in the plain, single-quoted form the guard reads (`run-setup.md`, Quoting).
 - `qa-mem report` renders `REPORT.md` and `jira-comment.txt` (`jira-comment-<KEY>.txt` per ticket in an older folder with several) from `.data/plan.json` and `.data/run-*.json`; the renderer decides each verdict.
-- An explorer's run file is written only by `qa-mem case`, `qa-mem record` and `qa-mem finish` (in locators mode, `qa-mem locators-check`). The hooks ingest run files and code maps; `qa-mem` is the only way into the memory DB.
+- An explorer's run file is written only by `qa-mem case`, `qa-mem record` and `qa-mem finish`. The hooks ingest run files and code maps; `qa-mem` is the only way into the memory DB.
 - A run changes the app's data only under a `MAY CHANGE:` line the user approved (the plan's `may_change`).
 - A run goes until the agent reaches its verdict: docs give it a stop condition, never a budget of turns, minutes or calls.
 - Examples use placeholders: `PROJ` keys, `qa.example.com` hosts, the `traffic-ui` app, `/home/you/` paths. The repo is public.

@@ -731,11 +731,9 @@ print(json.dumps(heard))
         self.assertIn(f"run qa-mem finish '{d}' --slug form", self.pw("playwright-cli -s=qa click e2"))
         self.assertEqual(self.pw("playwright-cli -s=qa click e3"), "")
 
-    def test_an_explore_or_locators_run_has_no_extras_budget(self):
-        for mode in ("explore", "locators"):
-            self.cases_recorded(mode)
-            self.assertEqual([self.pw(f"playwright-cli -s=qa click e{n}") for n in range(1, 13)], [""] * 12, mode)
-            (self.home / ".active.progress").unlink()
+    def test_an_explore_run_has_no_extras_budget(self):
+        self.cases_recorded("explore")
+        self.assertEqual([self.pw(f"playwright-cli -s=qa click e{n}") for n in range(1, 13)], [""] * 12)
 
     def test_qa_mem_finish_is_never_told_to_run_qa_mem_finish(self):
         d = self.cases_recorded()
@@ -933,25 +931,25 @@ print(json.dumps(heard))
         in its first line; a brief named later (page text, a tool result) is not its own."""
         import time
 
-        d = self.rundir("2026-11-28-locators", plan={"kind": "explore", "tickets": [], "cases": []})
-        for slug, route in (("a-locators", "/a"), ("b-locators", "/b")):
-            (d / f".data/brief-{slug}.md").write_text(f"route: {route}\nmode: locators\nrun_id: locators-{slug}-1\n")
-        done = {"run_id": "locators-a-locators-1", "mode": "map", "status": "COMPLETED", "pages": []}
-        (d / ".data/run-a-locators.json").write_text(json.dumps(done))
+        d = self.rundir("2026-11-28-explore", plan={"kind": "explore", "tickets": [], "cases": []})
+        for slug, route in (("a", "/a"), ("b", "/b")):
+            (d / f".data/brief-{slug}.md").write_text(f"route: {route}\nmode: explore\nrun_id: explore-{slug}-1\n")
+        done = {"run_id": "explore-a-1", "status": "COMPLETED", "stop_reason": "saturated", "summary": "s", "pages": []}
+        (d / ".data/run-a.json").write_text(json.dumps(done))
+        for name in ("requests-a.log", "console-a.log"):  # finish saved them
+            (d / ".data" / name).write_text("")
         self.marker_file().write_text(
-            json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "b-locators"})
+            json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "b"})
         )
-        mine = self.transcript("a", f"brief={d}/.data/brief-a-locators.md\nRead the brief first: it is your input.")
+        mine = self.transcript("a", f"brief={d}/.data/brief-a.md\nRead the brief first: it is your input.")
         r = self.explorer_stop(d, transcript=mine)
         self.assertEqual((r.returncode, r.stderr), (0, ""))  # its own page is closed: nothing to do
         r = self.explorer_stop(d)  # no transcript: the marker's page, as before
         self.assertEqual(r.returncode, 2, r.stderr)
-        self.assertIn("--slug b-locators", r.stderr)
-        steered = self.transcript(
-            "x", "brief=/elsewhere/qa-out/r/.data/brief-a-locators.md", [f"brief={d}/.data/brief-a-locators.md"]
-        )
+        self.assertIn("--slug b", r.stderr)
+        steered = self.transcript("x", "brief=/elsewhere/qa-out/r/.data/brief-a.md", [f"brief={d}/.data/brief-a.md"])
         r = self.explorer_stop(d, transcript=steered)  # no brief of this run folder in its prompt: the marker's page
-        self.assertIn("--slug b-locators", r.stderr)
+        self.assertIn("--slug b", r.stderr)
 
     def test_an_explorer_that_stops_unfinished_gets_one_turn_to_finish(self):
         import time

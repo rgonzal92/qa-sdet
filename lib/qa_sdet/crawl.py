@@ -12,7 +12,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import cards, codemap, core, ops, probe, session
+from . import cards, codemap, core, probe, session
 
 GOTO_SECONDS, EVAL_SECONDS = 60, 30
 MAX_FRAMES = 5  # shown iframes checked per route, by index
@@ -598,13 +598,12 @@ def crawl(con, run, routes=()):
     return _summary(rec, n, skipped=len(skipped))
 
 
-# ---------- locators mode: qa-mem locators, qa-mem locators-check ----------
-MISSING_SHOWN = 30  # names a check prints of the locators still missing
+# ---------- qa-mem locators: the page's code-map locators, confirmed or not ----------
 
 
 def to_confirm(con, route, deployed=None):
-    """What a locators run works on: page_locators(route), then the indices no run has confirmed on the build deployed
-    now (`deployed`, when the run read it), and that build."""
+    """page_locators(route), then the indices no run has confirmed on the build deployed now (`deployed`, when known),
+    and that build."""
     locs, specs, framed = page_locators(con, route)
     have, build = cards.confirmed_locators(con, route, deployed)
     return locs, specs, framed, [i for i, loc in enumerate(locs) if core.bare_locator(loc[1]) not in have], build
@@ -633,21 +632,6 @@ def locators(con, q):
             f"- {locs[i][0]} = {locs[i][1]}  ({locs[i][2]}{'' if specs[i] else by_hand})" for i in left
         ]
     return "\n".join(out + ([f"CONFIRMED ({len(done)}): " + "; ".join(done)] if done else []))
-
-
-def _writes_said(run, slug):
-    """What the run sent that changes data, for its run file's notes, and its WRITES SENT lines printed: from the
-    request log `qa-mem body-check --all` saved (found live: explorers quoted those lines from memory, and nothing in
-    the run folder could check them)."""
-    from . import signals
-
-    if not (run / ".data" / f"requests-{slug}.log").is_file():
-        return "Writes sent: not known (no request log: run body-check --all before --done)"
-    t = signals.triage_signals(run, slug, {})
-    print("\n".join(signals.writes_lines(t, run, slug)))
-    return f"Writes sent: {signals.counted(t['writes']) or 'none'}" + (
-        f"; telemetry: {signals.counted(t['telemetry'])}" if t["telemetry"] else ""
-    )
 
 
 def _locator_totals(con):
@@ -686,120 +670,3 @@ def _locator_totals(con):
         + [text for _, text in sorted(lines, key=lambda x: (-x[0], x[1]))]
         + [f"VERIFIED IN MEMORY: {n} locator{'' if n == 1 else 's'} on {pg} page{'' if pg == 1 else 's'}"]
     )
-
-
-def _brief_of(data, slug):
-    """(route, target, run id) of a locators run's brief; BadInput for no brief, or one of another mode: that run's
-    file is its explorer's to write."""
-    brief = data / f"brief-{slug}.md"
-    if not brief.is_file():
-        raise core.BadInput(f"locators-check: no {brief} (`qa-mem dispatch --mode locators` writes it)")
-    field = ops.brief_fields(data.parent, slug)
-    if field.get("mode") != "locators" or not field.get("route") or not field.get("run_id"):
-        raise core.BadInput(f"locators-check: {brief} is not the brief of a locators run (mode: locators)")
-    return field["route"], field.get("target", ""), field["run_id"]
-
-
-def _map_file(run, slug):
-    """(route, config, run file path, its document) of a locators run: the file as it is, or a new one for the brief's
-    run_id (an earlier dispatch's file: memory has what it found)."""
-    route, target, rid = _brief_of(run / ".data", slug)
-    cfg, _ = session.qa_config("locators-check")
-    f = run / ".data" / f"run-{slug}.json"
-    try:
-        doc = json.loads(f.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        doc = None
-    if not isinstance(doc, dict) or doc.get("run_id") != rid:
-        doc = ops.run_skeleton({"target": target, "run_id": rid}, cfg, "map")
-    return route, cfg, f, doc
-
-
-def close_blocked(run, slug, reason, scope):
-    """Close a locators run's file as BLOCKED (scope, the reason as summary), without a look: `locators-check
-    --blocked`, and page-start when it is blocked (no model retypes the reason)."""
-    _, _, f, doc = _map_file(Path(run), slug)
-    doc.update(status="BLOCKED", block_scope=scope, stop_reason="blocked", summary=core.cap(reason))
-    core.write(f, json.dumps(doc, indent=1) + "\n")
-
-
-def confirm(con, run, slug, build=None, done=None, blocked=None):
-    """`qa-mem locators-check <run> --slug <slug> [--build B] [--done '<what stayed closed>' | --blocked '<reason>'
-    --scope S]`: a locators run's one tool. It looks, in the page the `qa` browser shows now (its top document and the
-    iframes it shows), for every code-map locator of the brief's page that nobody confirmed yet, and adds what it
-    finds to <run>/.data/run-<slug>.json, which it alone writes (mode `map`: finding a locator is no test of the page).
-    The explorer only brings them on screen; no model retypes a locator. Prints the counts and the names still
-    missing. `--done` closes the file (COMPLETED) with the explorer's line on what stayed closed, `--blocked` (the
-    reason and block_scope page-start printed) without a look. Exit 1: no answer from the browser, or a sign-in page."""
-    run = _run_dir(run, "locators-check")
-    if blocked is not None:
-        close_blocked(run, slug, *blocked)
-        print(f"locators-check: closed as BLOCKED ({blocked[1]})")
-        return 0
-    route, cfg, f, doc = _map_file(run, slug)
-    if build and str(build).strip():
-        doc["build"] = core.cap(build)
-    save = lambda **fields: core.write(f, json.dumps({**doc, **fields}, indent=1) + "\n")
-    saved = [x for pg in core.dicts(doc, "pages") for x in core.dicts(pg, "locators")]
-    have = {core.bare_locator(str(x.get("locator") or "")) for x in saved}
-    # the build the run read: what memory confirmed on another one is looked for again (found by audit: a run on a new
-    # build checked nothing and said every locator was confirmed)
-    locs, specs, framed, left, _ = to_confirm(con, route, doc.get("build"))
-    todo = [i for i in left if specs[i] and core.bare_locator(locs[i][1]) not in have]
-    # what memory has by its frame's place only is looked for too, to save it by the frame's id (found live: 189
-    # such rows, never saved again because a run skips what memory has)
-    known = cards.confirmed_locators(con, route, doc.get("build"))[0]
-    again = [
-        i
-        for i, loc in enumerate(locs)
-        if specs[i]
-        and core.by_place(known.get(core.bare_locator(loc[1]), ""))
-        and core.bare_locator(loc[1]) not in have
-    ]
-    found, new, by_id = set(), [], set()
-    if todo or again:
-        top, err = _check(todo + again, specs)
-        if top is None:
-            print(
-                f"locators-check: no answer from the browser ({core.short(' '.join(err.split()), 160)})",
-                file=sys.stderr,
-            )
-            return 1
-        if not session.page_signed_in(cfg, top[2])[0]:
-            why = "session expired, run /qa-sdet:qa-login"
-            save(status="BLOCKED", block_scope="session", stop_reason="blocked", summary=why)
-            print(f"locators-check: BLOCKED: {why}")
-            return 1
-        found, _, where, several = _in_frames(
-            todo + again, specs, top, framed, lambda text: print(f"locators-check: {text}", file=sys.stderr)
-        )
-        by_id = {i for i in again if i in found and i in where and not core.by_place(where[i])}
-        new = _saved(locs, specs, (found - set(again)) | by_id, where, several)
-    doc["pages"] = [{"route": route, "locators": saved + new}]
-    # one set of totals with `qa-mem locators`: every mapped locator, confirmed in memory or by this run (found live:
-    # 63 of 109 here, 68 of 137 there, for one page)
-    have |= {core.bare_locator(str(x["locator"])) for x in new}
-    rest = [i for i in left if core.bare_locator(locs[i][1]) not in have]
-    missing = [str(locs[i][0]) for i in rest if specs[i]]
-    by_hand = len(rest) - len(missing)
-    hand = f"{by_hand} the tool can't check" if by_hand else ""
-    said = f"{len(locs) - len(rest)} of {len(locs)}"
-    if done is None:
-        save()
-    else:
-        told = "; ".join(
-            [f"{said} mapped locators confirmed"]
-            + (["not found in the states opened: " + "; ".join(missing)] if missing else [])
-            + ([hand] if hand else [])
-        )
-        closed = f"{told}. Stayed closed: {' '.join(str(done).split()) or 'nothing'}. {_writes_said(run, slug)}"
-        save(status="COMPLETED", summary=core.short(told, core.MAX_TEXT), notes=core.short(closed, NOTES_CAP))
-    print(
-        f"locators-check: {len(new) - len(by_id)} new, {said} confirmed; {len(missing)} left to find"
-        + (f", {hand}" if hand else "")
-        + (f"; {len(by_id)} saved again by {'its' if len(by_id) == 1 else 'their'} frame's id" if by_id else "")
-    )
-    if missing:
-        more = f" (+{len(missing) - MISSING_SHOWN} more)" if len(missing) > MISSING_SHOWN else ""
-        print("MISSING: " + "; ".join(core.short(x, 40) for x in missing[:MISSING_SHOWN]) + more)
-    return 0

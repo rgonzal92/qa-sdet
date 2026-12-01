@@ -363,36 +363,6 @@ class Crawl(BrowserBase):
         self.open("/console/signs")
         self.assertEqual(self.js(where, sign), "/modules/signs.html")
 
-    def test_a_locators_run_adds_what_an_opened_dialog_shows_and_saves_nothing(self):
-        """Locators mode on a real page: the first look finds what the page shows, the dialog the explorer opens shows
-        more, the tool's run file holds both, and the request log shows that nothing was written."""
-        self.codemap(
-            ("/notes.html", "route", "Shift notes", ""),
-            ("/notes.html", "locator", "Add note", "getByRole('button', { name: 'Add note' })"),
-            ("/notes.html", "locator", "Note dialog: Save", "getByRole('button', { name: 'Save' })"),
-            ("/notes.html", "locator", "Note dialog: Priority", "getByRole('combobox', { name: 'Priority' })"),
-        )
-        (self.run_dir / ".data/plan.json").write_text(json.dumps({"kind": "explore", "tickets": [], "cases": []}))
-        code, out, err = cli("dispatch", str(self.run_dir), "--route", "/notes.html", "--mode", "locators")
-        self.assertEqual(code, 0, err)
-        slug = json.loads(out)["slug"]
-        check = lambda *more: cli("locators-check", str(self.run_dir), "--slug", slug, *more)
-        self.open("/notes.html")
-        code, out, err = check("--build", "1.0.0")
-        self.assertEqual(code, 0, err)
-        self.assertIn("1 new, 1 of 3 confirmed; 2 left to find\nMISSING: Note dialog: Priority; Note dialog: Save", out)
-        self.pw("click", "getByRole('button', { name: 'Add note' })")
-        self.assertIn("2 new, 3 of 3 confirmed; 0 left to find", check()[1])
-        self.pw("click", "getByRole('button', { name: 'Cancel' })")
-        self.assertEqual(cli("body-check", str(self.run_dir), "--slug", slug, "--all")[0], 0)  # the finish step's order
-        code, out, err = check("--done", "nothing")
-        self.assertEqual(code, 0, err)
-        self.assertIn("WRITES SENT: none", out)
-        run = json.loads((self.run_dir / f".data/run-{slug}.json").read_text())
-        self.assertEqual((run["mode"], run["status"], run["build"]), ("map", "COMPLETED", "1.0.0"))
-        self.assertEqual(len(run["pages"][0]["locators"]), 3)
-        self.assertTrue(run["notes"].endswith("Writes sent: none"), run["notes"])
-
     def test_a_frame_of_another_origin_is_saved_by_its_id_and_acts_as_written(self):
         """Found live: an app shell loads its modules from another origin, so from inside the frame `frameElement` is
         null and the name empty, and the crawl saved every framed locator by the frame's place. The id is read on the

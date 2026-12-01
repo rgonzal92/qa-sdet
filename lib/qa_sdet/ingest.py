@@ -156,8 +156,8 @@ def _newest(col):
 
 def _store_page(con, pg, explored, stamp: Stamp, tested=True):
     """One page of a run: the page row, its facts, locators, states and coverage. A run older than what memory holds
-    (ingested late) adds what is new and never rolls the page back. A run that tested nothing (`tested` False: a crawl
-    or locators run, mode map) takes the page's build but is no visit: last_verified, what CHANGED SINCE LAST VISIT
+    (ingested late) adds what is new and never rolls the page back. A run that tested nothing (`tested` False: a crawl,
+    or an older version's locators run: mode map) takes the page's build but is no visit: last_verified, what CHANGED SINCE LAST VISIT
     and gaps' 'source changed' count from, stays the last test run's."""
     route = pg["route"]
     old = con.execute("SELECT build, last_verified FROM pages WHERE route=?", (route,)).fetchone()

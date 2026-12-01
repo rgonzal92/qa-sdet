@@ -584,7 +584,7 @@ def page_start(url):
     live = _live_brief(url)
     mode = live[2].get("mode") if live else None
     mapped: dict = {}
-    if started["status"] == "ok" and mode != "locators":  # a locators run tests nothing: no lead to find
+    if started["status"] == "ok":
         mapped = _start_probes(cfg, hosts, started, live if mode == "explore" else None)
     if live and (f := _record_start(live, started, mapped)):
         started["recorded"] = f
@@ -601,7 +601,7 @@ def _live_brief(url):
         return None
     _, run, slug = found
     fields = ops.brief_fields(run, slug)
-    if fields.get("target") != url or fields.get("mode") not in ("explore", "ticket", "locators"):
+    if fields.get("target") != url or fields.get("mode") not in ("explore", "ticket"):
         return None
     return run, slug, fields
 
@@ -632,16 +632,13 @@ def _start_probes(cfg, hosts, started, explore):
 def _record_start(live, started, mapped):
     """What page-start found, recorded in the run file of the page the live run marker names (live: _live_brief): a
     blocker (status BLOCKED, block_scope, the reason as summary: its explorer only closes the run, `qa-mem finish
-    --close`; a locators run's file is closed as `locators-check --blocked` does), or the build of a page that opened
-    (the explorer's step 3 was a turn to copy it; a locators run gives it to `locators-check`) with the states and links
+    --close`), or the build of a page that opened (the explorer's step 3 was a turn to copy it) with the states and links
     an explore run's page-start mapped (one the run file has already keeps its own entry). Found in review: the reason
     pasted into a quoted JSON fragment or argument (`can't start`) broke the shell. The run file's name, or "" (none)."""
     from . import runfile  # it sits below this module
 
     run, slug, fields = live
     if started["status"] != "blocked":
-        if fields.get("mode") == "locators":
-            return ""
         fragment = {"build": started.get("build") or core.UNKNOWN}
         try:
             have = json.loads((Path(run) / ".data" / f"run-{slug}.json").read_text(encoding="utf-8"))
@@ -661,11 +658,6 @@ def _record_start(live, started, mapped):
             known = {norm(x.get(field)) for x in page.get(key) or [] if isinstance(x, dict)}
             if new := [x for x in mapped.get(key) or [] if norm(x[field]) not in known]:
                 fragment[key] = new
-    elif fields.get("mode") == "locators":  # its file is locators-check's: closed the same way
-        from . import crawl
-
-        crawl.close_blocked(run, slug, started["reason"], started["block_scope"])
-        return f"run-{slug}.json"
     else:
         fragment = {"status": "BLOCKED", "block_scope": started["block_scope"], "summary": started["reason"]}
     try:

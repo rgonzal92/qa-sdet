@@ -795,7 +795,7 @@ def run_changes(run_dir, name, run, hosts=None, triaged=None):
     no approval, "earlier": what an earlier attempt whose change the file keeps was approved, when not the same,
     "unapproved": it was allowed nothing and says or shows a change}. A change an earlier attempt made is judged by
     what that attempt was approved (`change_approvals`, results.carry_prior): `may_change` is asked anew at every run.
-    None for a run whose brief has no MAY CHANGE block (one from before the rule, a locators run): it was promised
+    None for a run whose brief has no MAY CHANGE block (one from before the rule, or an older version's locators run): it was promised
     nothing, and nothing is held against it. The request log is the explorer's own file, and a form posted as a page
     load is not in it: what it shows is no proof that nothing else was changed."""
     slug = name[len("run-") : -len(".json")]

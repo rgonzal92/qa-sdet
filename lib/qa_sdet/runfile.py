@@ -2,7 +2,7 @@
 tool writes and the explorer never does (the guard denies it that Write). `case` records one given case's result as it
 ends, `record` merges a JSON fragment of what else the run found, `finish` saves the browser's signals, triages them
 once, prints only what needs judgement, and closes the run and the browser. The first call starts the file from the
-brief, INCOMPLETE, as `locators-check` does (found live: a hand-written run file was half an explorer's finish window).
+brief, INCOMPLETE (found live: a hand-written run file was half an explorer's finish window).
 Each call reads and writes the file under a lock of its slug: calls sent together run in parallel."""
 
 from __future__ import annotations
@@ -91,7 +91,8 @@ def _run_dir(run: str | Path, what: str) -> Path:
 
 
 def _brief(run: Path, slug: str, what: str) -> dict[str, str]:
-    """The brief's head fields; BadInput without a brief, or for a locators run (its file is locators-check's)."""
+    """The brief's head fields; BadInput without a brief, or for one of another mode (an older version's locators
+    run)."""
     if not re.fullmatch(r"[\w.-]+", slug):
         raise core.BadInput(f"{what}: --slug is the brief's `slug:` line")
     fields = ops.brief_fields(run, slug)
@@ -100,7 +101,11 @@ def _brief(run: Path, slug: str, what: str) -> dict[str, str]:
             f"{what}: no brief with a run_id at {run / '.data' / f'brief-{slug}.md'} (dispatch writes it)"
         )
     if fields.get("mode") not in ("explore", "ticket"):
-        raise core.BadInput(f"{what}: a {fields.get('mode') or '?'} run's file is written by `qa-mem locators-check`")
+        raise core.BadInput(
+            f"{what}: the brief is of a {fields.get('mode') or '?'} run, a mode qa-sdet no longer has (the locators mode "
+            "was removed): `qa-mem locators` lists the page's locators; dispatch the page again with --mode explore to "
+            "test it"
+        )
     return fields
 
 

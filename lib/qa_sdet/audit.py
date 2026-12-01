@@ -182,23 +182,6 @@ def audit_bugs(run_dir, loaded=None, triaged=None):
     return out
 
 
-def _verify_locators(run_dir, slug, rf):
-    """What a locators run left undone: `qa-mem locators-check` writes its run file, so a file that is missing or still
-    INCOMPLETE is closed with that tool, never by hand."""
-    tool = f"qa-mem locators-check '{run_dir}' --slug {slug}"
-    run = results.load_json(rf, []) if not results.earlier_attempt(rf.parent, slug) else []  # dispatched again
-    if not isinstance(run, dict) or not run:
-        return [
-            f"this run has no run file yet: `{tool} --done '<what stayed closed>'` writes it (a page that never "
-            f"opened: `{tool} --blocked '<reason>' --scope page|session|browser`); don't write it yourself"
-        ]
-    if results.first_word(run.get("status")) == "incomplete":
-        return [
-            f"close the run: `{tool} --done '<what stayed closed and why, or: nothing>'` (references/locators.md, step 4)"
-        ]
-    return []
-
-
 def _unlisted_changes(run_dir, slug, run):
     """What a stopping explorer owes when its saved request log shows calls that can change data (one its notes name
     read-only is none: signals.run_changes) and its `changes` names none of its own: found live, a record an explorer
@@ -238,8 +221,6 @@ def verify_run(run_dir, slug, since=0, closing=False):
     run_dir, data = Path(run_dir), Path(run_dir) / ".data"
     rf = data / f"run-{slug}.json"
     mode = ops.brief_fields(run_dir, slug).get("mode")  # the head only: page text below it names no mode
-    if mode == "locators":
-        return _verify_locators(run_dir, slug, rf)
     tools = (  # the explorer never writes the run file itself (the guard denies it): these commands do
         f"record each case with `qa-mem case '{run_dir}' --slug {slug} <TC-id> <STATUS> --note '<line>'` and the rest "
         f"with `qa-mem record '{run_dir}' --slug {slug} '<json>'`, then close with `qa-mem finish '{run_dir}' --slug "

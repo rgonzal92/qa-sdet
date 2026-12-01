@@ -93,9 +93,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "api-probe": "<GET|HEAD|OPTIONS|POST|PUT|PATCH|DELETE> <url> [--json '<body>'] [--content-type <type>] [--header 'Name: value' ...]",
     "probe": "broken|map|narrow|dark | probe canary <typed text> | probe rows <css of a row>",
     "locators": "[route|page name]",
-    "locators-check": "<run dir> --slug <slug> [--build <build>] [--done '<what stayed closed>' | "
-    "--blocked '<reason>' --scope page|session|browser]",
-    "dispatch": "<run dir> --route <route> [--mode ticket|explore|locators] [--focus <charter>] "
+    "dispatch": "<run dir> --route <route> [--mode ticket|explore] [--focus <charter>] "
     "[--faults] [--api-writes] [--known-bugs <text>] [--open-record [--target-route <detail route>]] "
     "[--cases TC-2,TC-5 | --all]",
     "evidence": "<png> (--selector <css> | --ref <ref>) --label <text>",

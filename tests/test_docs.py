@@ -364,73 +364,6 @@ class Docs(unittest.TestCase):
                 )
             self.assertEqual(said, (None, True), cmd)
 
-    def test_the_locators_procedure_runs_as_written_and_the_explorer_is_pointed_at_it(self):
-        """Locators mode has a file of its own: the explorer reads it by mode, and every call it prints is one the
-        guard approves at once for an explorer, with nothing in it that tests or saves."""
-        doc, explorer = text("references/locators.md"), text("agents/qa-explorer.md")
-        self.assertIn("- `locators`: `<refs>/locators.md` and nothing else.", explorer)
-        self.assertIn("mode (`explore`, `ticket` or `locators`)", explorer)
-        calls = re.findall(r"`(qa-mem [^`\s]+ [^`\n]+)`", doc)  # a command with its arguments, not the tool's name
-        calls += [x.strip() for x in re.findall(r"```\n(.+?)\n\s*```", doc, re.S)]
-        self.assertEqual(len(calls), 5, calls)
-        finish = next(c for c in calls if c.endswith("playwright-cli -s=qa close"))
-        # body-check saves the request log that --done reads for the writes it keeps in the run file
-        self.assertLess(finish.index("qa-mem body-check"), finish.index("--done"))
-        for word in (" fill ", " type ", "dialog-accept", "api-probe", "requests --all >"):
-            self.assertNotIn(word, doc)
-        self.assertNotIn("Edit,", doc.split("**Close it unsaved")[0])  # an explorer opened another user's record
-        self.assertIn('click "<locator>"; sleep 1; qa-mem locators-check', doc)  # a dialog needs a moment to draw
-        for said in (
-            "aria-hidden",  # gaps the last live run found: a drawer roles can't see, an inline edit, a detail page
-            "inline",
-            "detail page",
-            "FRAME:",
-            "popover",
-            "not on the page",
-            "TELEMETRY",
-            "left to find",
-            "backdrop",
-            "select",
-            "find` ref",
-        ):
-            self.assertIn(said, doc)
-        fill = {
-            "<target>": "https://qa.example.com/zones",
-            "<slug>": "zones-locators",
-            "<locator>": "getByRole('tab', { name: 'History' })",
-            "<its block_scope>": "page",
-            "'<its reason>'": "'the target answered HTTP 404'",
-            "'<the build page-start printed>'": "'1.43.0'",
-            "'<what stayed closed and why, in one line; or: nothing>'": "'nothing'",
-        }
-        with tempfile.TemporaryDirectory() as d:
-            g, env = load_guard(os.path.realpath(d))
-            proj = Path(os.path.realpath(d)) / "my project"
-            (proj / "qa-out/run/.data").mkdir(parents=True)
-            with mock.patch.dict(os.environ, env):  # dispatch's marker: the run folder and slug of this explorer
-                os.environ.pop("CLAUDE_PROJECT_DIR", None)
-                marker_file(g, proj).write_text(
-                    json.dumps(
-                        {"expires": time.time() + 3600, "run_dir": f"{proj}/qa-out/run", "slug": "zones-locators"}
-                    )
-                )
-            for call in calls:
-                cmd = call.replace("<out>", f"{proj}/qa-out/run")
-                for mark, value in fill.items():
-                    cmd = cmd.replace(mark, value)
-                self.assertNotIn("<", cmd.replace("--all >", ""), cmd)  # every placeholder is filled
-                with mock.patch.dict(os.environ, env):
-                    os.environ.pop("CLAUDE_PROJECT_DIR", None)
-                    said = g.evaluate(
-                        {
-                            "tool_name": "Bash",
-                            "tool_input": {"command": cmd},
-                            "cwd": str(proj),
-                            "agent_type": "qa-sdet:qa-explorer",
-                        }
-                    )
-                self.assertEqual(said, (None, True), cmd)
-
     def test_the_bug_console_image_and_network_file_are_listed_where_the_explorer_writes_and_in_the_output_tree(self):
         # report_blocks reads evidence/BUG-<n>-console.png and -network.txt; the docs named neither
         files = text("agents/qa-explorer.md").split("## Files you write")[1].split("\n\n")[0]
@@ -504,7 +437,7 @@ class Docs(unittest.TestCase):
             "agents/qa-explorer.md",
             *(
                 f"references/{n}.md"
-                for n in ("playwright-cli-tips", "ticket-tips", "heuristics", "bug-draft", "locators", "run-json")
+                for n in ("playwright-cli-tips", "ticket-tips", "heuristics", "bug-draft", "run-json")
             ),
         ]
         for name in files:
@@ -869,7 +802,7 @@ class Docs(unittest.TestCase):
                 for role, mode in (
                     (None, None),
                     ("qa-sdet:qa-explorer", "ticket"),
-                    ("qa-sdet:qa-explorer", "locators"),
+                    ("qa-sdet:qa-explorer", "explore"),
                 ):
                     marker_file(g, proj).write_text(json.dumps({"expires": time.time() + 3600, "mode": mode}))
                     for cmd in cmds:
@@ -1314,11 +1247,7 @@ class Docs(unittest.TestCase):
         )
         self.assertEqual(audit.spec_issues(body.replace("<qaBaseUrl>", "https://qa.example")), [])
 
-    def test_a_locators_run_asks_for_low_effort_and_the_others_keep_the_agents_own(self):
-        """A locators explorer only opens and closes states (the tool confirms the locators): on the fixture it got the
-        same 11 of 15 at low effort as at high, for 22% less. Explore and ticket runs keep the frontmatter's effort."""
-        delegate = text("references/run-setup.md").split("## Delegate\n", 1)[1].split("\n## ", 1)[0]
-        self.assertIn('a `locators` run passes `effort: "low"` on that Agent call', delegate)
+    def test_the_explorer_runs_on_haiku_at_its_own_effort(self):
         meta = dict(re.findall(r"^([\w-]+): (.*)$", text("agents/qa-explorer.md").split("---\n")[1], re.M))
         self.assertEqual((meta["model"], meta["effort"]), ("haiku", "high"))
 

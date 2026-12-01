@@ -304,6 +304,27 @@ class Crawl(Base):
         self.assertEqual(saved["/alarms Ack"], "getByTestId('ack')")  # the last route's too, with no hook fired
         self.assertEqual(saved["/zones Name"], f"{FRAME_0}getByRole('textbox', {{ name: 'Name' }})")
 
+    def test_two_locators_with_one_label_are_both_kept_in_memory(self):
+        """A label is what an element is ("Save button"): two dialogs' Save buttons share one. Memory keeps a page's
+        locators by name, so the run file names each apart, and both stay confirmed."""
+        con = core.connect()
+        with con:
+            con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                ("/zones", "locator", "Save", "getByTestId('filter-save')", "src/zones/Filters.tsx:4", "/repo",
+                 "frontend", "t", "src/zones/Filters.tsx"),
+            )  # fmt: skip
+        con.close()
+        self.pages[f"{BASE}/zones"] = page(found=["getByTestId('save')", "getByTestId('filter-save')"])
+        code, _, run, _, err = self.crawl("/zones")
+        self.assertEqual(code, 0, err)
+        names = [x["name"] for p in run["pages"] for x in p["locators"] if x["name"].startswith("Save")]
+        self.assertEqual(len(set(names)), 2, names)
+        con = core.connect()
+        saved = dict(con.execute("SELECT name, locator FROM locators WHERE page='/zones' AND name LIKE 'Save%'"))
+        con.close()
+        self.assertEqual(sorted(saved.values()), ["getByTestId('filter-save')", "getByTestId('save')"])
+
     def test_sign_in_and_sign_out_routes_are_never_opened(self):  # found in audit: /logout ends the session
         con = core.connect()
         with con:
