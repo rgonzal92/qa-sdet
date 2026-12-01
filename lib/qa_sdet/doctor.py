@@ -301,6 +301,39 @@ def _check_pillow_and_profile(line):
         line(False, f"old cookie file {old_state} (nothing uses it any more)", f"delete {old_state} yourself")
 
 
+PLUGIN_CODE = (Path(__file__).resolve().parent, Path(__file__).resolve().parents[2] / "hooks")
+
+
+def _check_bytecode(line, folders=PLUGIN_CODE):
+    """Python can cache the plugin's compiled modules: the hooks and qa-mem import them so every tool call reuses the
+    cached bytecode; without it each call compiles them again (about 100 ms). PYTHONPYCACHEPREFIX caches elsewhere."""
+    if sys.pycache_prefix:
+        line(True, f"bytecode cached under {sys.pycache_prefix}")
+        return
+    if sys.dont_write_bytecode:
+        line(
+            False,
+            "bytecode cache off (PYTHONDONTWRITEBYTECODE or python3 -B): every hook and qa-mem call compiles the "
+            "plugin again (about 100 ms each)",
+            "unset PYTHONDONTWRITEBYTECODE where Claude Code starts",
+        )
+        return
+    cant = []
+    for folder in folders:
+        cache = Path(folder) / "__pycache__"
+        where = cache if cache.is_dir() else Path(folder)
+        if not os.access(where, os.W_OK | os.X_OK):
+            cant.append(cache)
+    line(
+        not cant,
+        "bytecode cache writable"
+        if not cant
+        else f"Python can't write {', '.join(map(str, cant))}: every hook and qa-mem call compiles the plugin again "
+        "(about 100 ms each)",
+        "chmod u+w " + " ".join(str(c if c.is_dir() else c.parent) for c in cant),
+    )
+
+
 def _check_memory_db(line, cfg):
     """The memory DB opens; the build is being read; the source folders exist; the code map's size."""
     con = core.connect()
@@ -375,6 +408,7 @@ def doctor():
         _check_config_optional(line, cfg)
     _check_rules(line)
     _check_pillow_and_profile(line)
+    _check_bytecode(line)
     try:
         _check_memory_db(line, cfg)
     except core.BadInput as e:  # a DB from before 0.4

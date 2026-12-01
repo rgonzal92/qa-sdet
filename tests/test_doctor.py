@@ -281,6 +281,43 @@ class Doctor(Base):
                 self.assertFalse(session.signed_in_stamp().exists())
 
     @unittest.skipIf(os.geteuid() == 0, "root ignores permissions")
+    def test_bytecode_python_cannot_cache_gets_a_fix_line(self):
+        """The hooks and qa-mem import their modules so Python reuses cached bytecode; without it every tool call
+        compiles them again (about 100 ms). Doctor names a plugin folder whose __pycache__ Python can't write, and
+        PYTHONDONTWRITEBYTECODE."""
+        import sys
+
+        lib, hooks = Path(self.tmp.name) / "lib", Path(self.tmp.name) / "hooks"
+        lib.mkdir()
+        (hooks / "__pycache__").mkdir(parents=True)
+
+        def lines(**flags):
+            out = io.StringIO()
+            with mock.patch.multiple(sys, **flags), contextlib.redirect_stdout(out):
+                problems = []
+                doctor._check_bytecode(lambda ok, what, fix="": problems.append((ok, what, fix)), (lib, hooks))
+            return problems
+
+        flags = {"dont_write_bytecode": False, "pycache_prefix": None}
+        self.assertEqual([ok for ok, *_ in lines(**flags)], [True])  # one line for both folders
+        os.chmod(hooks / "__pycache__", 0o500)
+        os.chmod(lib, 0o500)  # no __pycache__ yet, and none can be made
+        try:
+            (ok, what, fix), *more = lines(**flags)
+        finally:
+            os.chmod(hooks / "__pycache__", 0o700)
+            os.chmod(lib, 0o700)
+        self.assertEqual((ok, more), (False, []))
+        self.assertIn(f"{lib / '__pycache__'}", what)
+        self.assertIn(f"{hooks / '__pycache__'}", what)
+        self.assertIn("chmod u+w", fix)
+        (ok, what, fix), *more = lines(**{**flags, "dont_write_bytecode": True})
+        self.assertEqual((ok, more), (False, []))
+        self.assertIn("PYTHONDONTWRITEBYTECODE", what + fix)
+        self.assertEqual([ok for ok, *_ in lines(**{**flags, "pycache_prefix": self.tmp.name})], [True])
+        self.assertIn("bytecode", self.doctor_out())  # doctor runs the check on the plugin's own folders
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores permissions")
     def test_unreadable_folders_never_crash_and_cookie_file_is_never_read(self):
         self.config(app="x")
         core.CONFIG.with_name("qa-state.json").write_text("SECRET-COOKIE")
