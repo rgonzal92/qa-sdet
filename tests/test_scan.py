@@ -307,7 +307,56 @@ class ClassifySpeed(unittest.TestCase):
         )
 
 
+class SuffixFirst(unittest.TestCase):
+    """A file the classifier would reject for its name alone is never read (a repo with megabytes of images and data)."""
+
+    TEXTS = (
+        "",
+        '{"openapi": "3.0.0", "paths": {}}',
+        '{"nav": [{"key": "z", "module": {"id": "z", "url": "/z"}}]}',
+        "import { test } from '@playwright/test'; await page.getByRole('row').click();",
+        "export default function A() { return <input data-testid='x'/> }",
+        "app.get('/api/zones', (req, res) => res.json([]))",
+        "<template><form><input/></form></template>",
+    )
+    NAMES = (
+        "src/logo.png", "src/data.csv", "README.md", "src/a.txt", "Dockerfile", "src/a.css", "src/a.scss",
+        "src/a.lock", "bundle.min.js", "src/a.js.map", "src/types.d.ts", "package-lock.json", ".env", "secrets.json",
+        "src/A.jsx", "src/a.TS", "public/config.json", "api/openapi.yaml", "views/a.blade.php", "views/a.cshtml",
+        "app/a.py", "src/App.vue", "src/a.html",
+    )  # fmt: skip
+
+    def test_a_name_rejected_before_reading_is_rejected_whatever_it_holds(self):
+        for rel in self.NAMES:
+            if not scan_mod._may_be_source(rel):
+                for text in self.TEXTS:
+                    self.assertIsNone(scan_mod.classify_source(rel, text, "e2e"), (rel, text))
+        for rel in ("src/logo.png", "src/data.csv", "README.md", "bundle.min.js", ".env", "src/types.d.ts"):
+            self.assertFalse(scan_mod._may_be_source(rel), rel)
+        for rel in ("src/A.jsx", "src/a.TS", "public/config.json", "api/openapi.yaml", "views/a.blade.php"):
+            self.assertTrue(scan_mod._may_be_source(rel), rel)
+
+
 class Scan(CodeMapCase):
+    def test_assets_are_never_opened(self):
+        repo = git_repo(
+            self.dir / "ui",
+            {"src/A.jsx": "export const A = () => <input data-testid='x'/>;\n", "src/logo.svgz": "x" * 1000},
+        )
+        (repo / "data.csv").write_text("a,b\n" * 100)
+        opened = []
+        real_open = open
+
+        def spy(path, *a, **k):
+            opened.append(os.path.basename(str(path)))
+            return real_open(path, *a, **k)
+
+        with mock.patch("builtins.open", spy):
+            s = self.scan(repo)
+        self.assertEqual(s["areas"]["frontend"]["files"], 1)
+        self.assertIn("A.jsx", opened)
+        self.assertFalse({"logo.svgz", "data.csv"} & set(opened), opened)
+
     def test_root_and_home_are_refused_not_walked(self):
         with mock.patch.dict(os.environ, HOME=str(self.dir)):  # a real folder, whatever HOME the run has
             out = self.scan("/", "~")

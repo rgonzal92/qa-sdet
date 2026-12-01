@@ -60,6 +60,7 @@ TEMPLATE_SUFFIXES = {
 }  # server-rendered UI (.blade.php: name)
 BACKEND_SUFFIXES = {".py", ".java", ".kt", ".cs", ".go", ".rb", ".php"}
 SPEC_SUFFIXES = {".yaml", ".yml", ".json"}
+SOURCE_SUFFIXES = FRONTEND_SUFFIXES | TEMPLATE_SUFFIXES | BACKEND_SUFFIXES | SPEC_SUFFIXES  # (.blade.php is .php)
 # Never read: secret stores and keys (source files are judged on content; literal secrets are scrubbed at ingest).
 SECRET_FILE_RE = re.compile(
     r"(?i)^\.env|\.(pem|key|p12|pfx|jks|keystore|crt|cer|kdbx)$|^secrets?\.(json|ya?ml|env|"
@@ -393,6 +394,15 @@ def _pkg(rel):
     return "/".join(parts[:2] if parts and parts[0] in PKG_CONTAINERS else parts[:1])
 
 
+def _may_be_source(rel):
+    """Whether classify_source could take a file with this path, whatever it holds: checked before a file is read (a
+    repo's images and data files are never opened)."""
+    name = rel.rsplit("/", 1)[-1]
+    if SECRET_FILE_RE.search(name) or GENERATED_FILE_RE.search(name):
+        return False
+    return os.path.splitext(name)[1].lower() in SOURCE_SUFFIXES
+
+
 def classify_source(rel, text, folder=""):
     """The code-map area a source file feeds, or None. folder = the scanned folder's own name (a folder given as
     `e2e/` still counts as tests). Tests are page objects and specs with locators; backend needs a server-side
@@ -483,6 +493,8 @@ def _scan_repo(raw, summary, repos):
     head = head if core.COMMIT_RE.fullmatch(head) else ""
     scanned = {}  # rel -> [area, bytes, text]
     for rel in _rel_files(repo):
+        if not _may_be_source(rel):
+            continue  # images, data, docs: rejected by name, so never read
         full_path = os.path.join(repo, rel)
         try:
             if (
