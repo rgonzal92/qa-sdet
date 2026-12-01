@@ -292,6 +292,14 @@ class Runs(RunCasesBase):
         self.assertIn(["press", "Tab"], page.calls)  # the next case runs
         self.assertTrue((self.d / "evidence/TC-1.png").is_file())  # the screen as it stopped
 
+    def test_the_label_of_a_stopped_case_names_its_step_whole_even_with_a_colon_in_it(self):
+        locator = "getByLabel('Time: ')"
+        script = {"TC-1": [["fill", locator, "x"]]}
+        with mock.patch("qa_sdet.evidence.annotate", return_value=True) as drawn:
+            code, out, _ = self.run_cases(script, Page(self.clock, missing={locator}))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(drawn.call_args.args[2], f"TC-1: stopped, step 1 fill {locator} x")
+
     def test_a_text_check_whose_element_never_comes_is_a_failed_step(self):
         page = Page(self.clock, missing={"getByRole('status')"})
         script = {"TC-1": [{"check": "getByRole('status')", "read": "text", "timeout": 1}, ["press", "Enter"]]}

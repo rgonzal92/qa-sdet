@@ -279,15 +279,18 @@ def run_case(cr: CaseRun) -> list[str] | None:
     if not ok and "is not open" in said:
         return None
     lines, failed, loc, label = [f"{cr.case_id}:"], "" if ok else f"start: goto failed: {_error(said)}", "", cr.case_id
+    where = (
+        "start"  # what stopped the case, as its image's label names it: the step, whole (its locator may hold a colon)
+    )
     for k, step in enumerate(cr.steps if ok else [], 1):
         if time.monotonic() >= cr.deadline:
-            failed = f"step {k}: not started: time cap ({BUDGET} s a call)"
+            failed, where = f"step {k}: not started: time cap ({BUDGET} s a call)", f"step {k}"
             break
         if isinstance(step, dict):
             value, err = check(step, cr.deadline)
             said = f"step {k} check {step['read']} {core.short(step['check'], 100)}"
             if value is None:
-                failed = f"{said}: {err}"
+                failed, where = f"{said}: {err}", said
                 break
             want = step.get("expect")
             lines.append(
@@ -298,13 +301,14 @@ def run_case(cr: CaseRun) -> list[str] | None:
             continue
         ok, said = crawl.pw(step, _left(cr.deadline))
         if not ok:
-            failed = f"step {k} {core.short(' '.join(step), 100)}: {_error(said)}"
+            where = f"step {k} {core.short(' '.join(step), 100)}"
+            failed = f"{where}: {_error(said)}"
             break
         if step[0] == "find":
             lines.append(f"  step {k} find: {next((x for x in said.splitlines() if x and x[0] != '#'), '')[:200]}")
     if failed:
         lines += [f"  FAILED {failed}", f"  snapshot: {_snapshot(cr.run, cr.case_id)}"]
-        label = f"{cr.case_id}: stopped, {failed.split(':')[0]}"
+        label = f"{cr.case_id}: stopped, {where}"
     ok, said = crawl.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS)
     lines.append(f"  end: {session.unwrap_raw(said) if ok else '?'}")
     lines.append(f"  image: {_image(cr.run, cr.case_id, '' if failed else loc, label)}")
