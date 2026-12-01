@@ -226,6 +226,20 @@ class OddForms(Case):
         # qa-sdet` run from ~/.local/share, and reading a 100 KB call ran past the hook's time)
         self.table(['echo "$(a "$(b "$(c "$(d "$(e)")")")")"', "echo '" + "a" * 100_001 + "'"], True, ROOT)
 
+    def test_a_single_quoted_positional_parameter_is_text(self):  # found in review: `fill e5 '$5'` was denied
+        """In '…' a `$5` is the text $5 (a price typed in a field), not the shell's fifth argument: only a `$1`-`$9`,
+        `$@` or `$*` the shell really expands is O2."""
+        self.table(["playwright-cli -s=qa fill e5 '$5'", "playwright-cli -s=qa type e5 '$1'"], False, RUN)
+        self.table(
+            [
+                "playwright-cli -s=qa fill e5 $5",
+                'playwright-cli -s=qa fill e5 "$5"',
+                'playwright-cli -s=qa fill e5 "$@"',
+            ],
+            True,
+            RUN,
+        )
+
     def test_an_expansion_before_the_playwright_cli_verb_is_denied(self):  # was a Known guard limit; found in audit
         """The shell rebuilds a word before the verb: `--session$x qa cookie-list` runs `--session qa cookie-list` (x
         empty), the guard read the verb `qa` and approved a cookie read. A value moves it too: `-s "$S" qa cookie-list`

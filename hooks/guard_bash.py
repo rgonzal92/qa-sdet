@@ -299,7 +299,7 @@ def odd_form(cmd: Command, ctx):
             and not guard_tools.pw_help(rest)
             and (
                 any(map(guard_shell.computed_word, guard_tools.pw_lead(rest)))  # the verb, a word before it
-                or any(map(POS_PARAM_RE.match, rest))  # O2
+                or any(POS_PARAM_RE.match(a) and a in ctx.live for a in rest)  # O2; '$5' is text (live_target)
                 or (pos[:1] == ["eval"] and any(ONLY_VARS_RE.fullmatch(a) for a in pos[1:]))
             ),
             'a playwright-cli verb, an option before it, eval text or arguments from $VAR, $(...) or "$@"',
