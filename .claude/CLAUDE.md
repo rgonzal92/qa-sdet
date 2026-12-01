@@ -24,7 +24,7 @@ Memory DB
 - `codemap`: the stored code map, `code`, `codemap-forget`
 - `scan`: the source classifier, `codemap-scan`
 - `cards`: `card`, and the page-knowledge helpers the other readers share
-- `memory`: `search`, `bugs`, `patterns`, `impact`, `bug-match`, `bug-status`, `bug-sync`, `stale`, questions, facts, the signal baseline
+- `memory`: `search`, `bugs`, `patterns`, `bug-match`, `bug-status`, `bug-sync`, `stale`, questions, facts, the signal baseline
 - `gaps`: `gaps`, `blindspots`, `hotspots`, `history`
 - `ingest`: `ingest`, `ingest-pending`, `init-status`, `check_run`
 

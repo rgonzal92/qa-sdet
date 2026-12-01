@@ -1,5 +1,5 @@
-"""The cross-app graph: shell menu bindings, resource roots and shared components, built from the code map's rows and
-the stored transitions; and what cards, gaps, `prep` and `qa-mem impact` show from it. Hints, never oracles."""
+"""The cross-app links the code map gives: shell menu bindings and the entry chain of detail routes, built from the code
+map's rows and the stored transitions; and what cards and gaps show from them. Hints, never oracles."""
 
 import json
 import unittest
@@ -99,7 +99,6 @@ class ShellModules(GraphCase):
         self.assertIn("getByLabel('Date from')", card)
         self.assertIn("speed: min 0, max 130", card)
         self.assertIn("UNTESTED TARGETS", card)
-        self.assertIn("CLIENT/SERVER RULES DIFFER", card)
         self.assertNotIn("MODULE:", cards.card(self.con, "/m/daily"))
 
     def test_a_bug_on_an_endpoint_the_module_calls_shows_on_the_shell_card(self):
@@ -158,278 +157,44 @@ class ShellModules(GraphCase):
         self.assertEqual([x["route"] for x in ctx["candidate_routes"]], ["/z-exports", "/reports/daily"])
 
 
-class Resources(GraphCase):
-    """Pages that write and read one resource (`api/zones` and `api/zones/:id` share a root) are linked."""
-
-    def setUp(self):
-        super().setUp()
-        self.calls("/zones/new", "POST /api/zones")
-        self.calls("/zones", "GET /api/zones")
-        self.calls("/zones/:id", "GET /api/zones/:id", "PUT /api/zones/:id")
-        self.calls("/map", "GET /api/zones")
-        self.calls("/closures", "GET /api/closures")
-
-    @staticmethod
-    def routes(items):
-        return [x["route"] for x in items]
-
-    def test_the_root_of_an_endpoint_is_its_path_before_the_first_id(self):
-        root = codemap.resource_root
-        self.assertEqual(root("api/zones/:id/history"), "api/zones")
-        self.assertEqual(root("api/v1/zones/:id"), "api/v1/zones")
-        self.assertEqual(root("zones"), "zones")
-        self.assertEqual(root("api/admin/zones"), "api/admin/zones")  # another resource than api/zones
-        for none in (
-            "",
-            "api",
-            ":id/x",
-            "api/graphql",
-            "api/v1/me",
-            "api/config/theme",
-        ):  # no root, or a utility endpoint
-            self.assertEqual(root(none), "", none)
-
-    def test_a_writer_sees_the_readers_of_its_resource_and_the_other_writers(self):
-        n = codemap.resource_neighbors(self.con, "/zones/new")
-        self.assertEqual(self.routes(n["siblings"]), ["/zones/:id"])
-        self.assertEqual(
-            self.routes(n["consumers"]), ["/map", "/zones"]
-        )  # a page listed once: as a sibling if it writes
-        self.assertEqual(n["producers"], [])
-        self.assertEqual(n["consumers"][0]["why"], "GET api/zones")
-        self.assertEqual(n["siblings"][0]["why"], "PUT api/zones/:id")
-
-    def test_a_reader_sees_the_pages_that_write_what_it_shows(self):
-        n = codemap.resource_neighbors(self.con, "/zones")
-        self.assertEqual(self.routes(n["producers"]), ["/zones/:id", "/zones/new"])
-        self.assertEqual((n["consumers"], n["siblings"]), ([], []))
-        self.assertEqual(
-            codemap.resource_neighbors(self.con, "/closures"), {"producers": [], "consumers": [], "siblings": []}
-        )
-
-    def test_a_base_prefix_or_a_method_less_call_still_links(self):
-        self.calls("/zones/old", "fetch(`${BASE}/zones`)")
-        self.assertIn("/zones/old", self.routes(codemap.resource_neighbors(self.con, "/zones/new")["consumers"]))
-
-    def test_utility_endpoints_and_widely_called_resources_link_nothing(self):
-        for i in range(13):
-            self.calls(f"/p{i}", "POST /api/audit", "GET /api/me")
-        self.assertEqual(
-            codemap.resource_neighbors(self.con, "/p0"), {"producers": [], "consumers": [], "siblings": []}
-        )
-
-    def test_a_module_page_shows_as_its_shell_route(self):
-        self.mount("/reports/zones", "/m/zones")
-        self.calls("/m/zones", "GET /api/zones")
-        n = codemap.resource_neighbors(self.con, "/zones/new")
-        self.assertIn("/reports/zones", self.routes(n["consumers"]))
-        self.assertNotIn("/m/zones", self.routes(n["consumers"]))
-        self.assertEqual(codemap.resource_neighbors(self.con, "/reports/zones")["producers"][0]["route"], "/zones/:id")
-
-    def test_an_endpoint_alone_gives_the_same_links(self):
-        n = codemap.resource_links(self.con, {("PUT", "api/zones/:id")})
-        self.assertEqual(self.routes(n["siblings"]), ["/zones/:id", "/zones/new"])
-        self.assertEqual(self.routes(n["consumers"]), ["/map", "/zones"])
-
-
-class Components(GraphCase):
-    """Pages whose rows come from one component file are neighbours: a bug in the component shows on each."""
-
-    def setUp(self):
-        super().setUp()
-        for page in ("/incidents", "/schedules"):
-            self.row(page, "locator", "Date range", "getByLabel('Range')", "src/components/DateRangePicker.tsx")
-        self.row("/incidents", "rule", "from", "required", "src/components/DateRangePicker.tsx")
-        self.row("/incidents", "locator", "Title", "getByLabel('Title')", "src/Incidents.tsx")
-
-    def test_pages_sharing_a_component_file_are_neighbours(self):
-        n = codemap.component_neighbors(self.con, "/schedules")
-        self.assertEqual(n, [{"route": "/incidents", "why": "src/components/DateRangePicker.tsx"}])
-        self.assertEqual(codemap.component_neighbors(self.con, "/incidents")[0]["route"], "/schedules")
-
-    def test_a_layout_on_many_pages_links_nothing(self):
-        for i in range(16):
-            self.row(f"/p{i}", "locator", "Menu", "getByRole('navigation')", "src/AppLayout.tsx")
-        self.assertEqual(codemap.component_neighbors(self.con, "/p0"), [])
-
-    def test_endpoints_tests_and_the_backend_do_not_count(self):
-        self.row("/a", "api", "x", "GET /api/x", "src/api/client.js")
-        self.row("/b", "api", "x", "GET /api/y", "src/api/client.js")
-        self.row("/a", "locator", "x", "y", "e2e/page.ts", area="tests")
-        self.row("/b", "locator", "x", "y", "e2e/page.ts", area="tests")
-        self.assertEqual(codemap.component_neighbors(self.con, "/a"), [])
-
-    def test_a_module_and_its_shell_route_are_one_page(self):
-        self.mount("/traffic/incidents", "/m/incidents")
-        self.row("/m/incidents", "locator", "Range", "x", "src/components/DateRangePicker.tsx")
-        n = codemap.component_neighbors(self.con, "/traffic/incidents")
-        self.assertEqual([x["route"] for x in n], ["/incidents", "/schedules"])
-        self.assertIn("/traffic/incidents", [x["route"] for x in codemap.component_neighbors(self.con, "/schedules")])
-
-
-class CrossPageRules(GraphCase):
-    """Pages that write one resource may state its field's rules differently: a hint, never an oracle."""
-
-    def setUp(self):
-        super().setUp()
-        self.calls("/zones/new", "POST /api/zones")
-        self.calls("/zones/:id", "PUT /api/zones/:id")
-        self.calls("/zones", "GET /api/zones")
-        self.row("/zones/new", "rule", "Speed limit", "min 0, max 130", "src/New.jsx")
-        self.row("/zones/:id", "rule", "speedLimit", "min 0, max 150", "src/Edit.jsx")
-        self.row("/zones", "rule", "speed limit", "max 999", "src/List.jsx")  # a reader: not compared
-
-    def test_the_same_field_with_another_limit_on_the_edit_page_is_a_hint(self):
-        hints = cards.cross_page_rules_differ(self.con, "/zones/new")
-        self.assertEqual(hints, ["Speed limit: here max 130 vs /zones/:id max 150"])
-        self.assertEqual(
-            cards.cross_page_rules_differ(self.con, "/zones/:id"), ["speedLimit: here max 150 vs /zones/new max 130"]
-        )
-
-    def test_a_flag_one_page_lacks_is_named(self):
-        self.row("/zones/new", "rule", "name", "required, max 40", "src/New.jsx")
-        self.row("/zones/:id", "rule", "Name", "max 40", "src/Edit.jsx")
-        self.assertIn("name: here only: required", cards.cross_page_rules_differ(self.con, "/zones/new"))
-
-    def test_agreeing_rules_fields_on_one_page_only_and_other_resources_say_nothing(self):
-        self.row("/zones/new", "rule", "color", "required", "src/New.jsx")  # no counterpart on the edit page
-        self.row("/zones/:id", "rule", "Speed limit", "min 0, max 130", "src/Edit.jsx")  # the same rule, a second label
-        self.assertEqual(
-            cards.cross_page_rules_differ(self.con, "/zones/new"), ["Speed limit: here max 130 vs /zones/:id max 150"]
-        )
-        self.calls("/closures/new", "POST /api/closures")
-        self.row("/closures/new", "rule", "speed limit", "max 5", "src/Closure.jsx")
-        self.assertEqual(len(cards.cross_page_rules_differ(self.con, "/zones/new")), 1)
-        self.assertEqual(cards.cross_page_rules_differ(self.con, "/closures/new"), [])
-
-    def test_each_pages_rules_are_read_once(self):
-        """The sibling's rules were read again for each rule of this page (measured: a card 136 ms, 11 ms once)."""
-        for n in range(5):
-            self.row("/zones/new", "rule", f"field {n}", "max 1", "src/New.jsx")
-        from unittest import mock
-
-        with mock.patch.object(codemap, "codemap_rows", wraps=codemap.codemap_rows) as rows:
-            self.assertEqual(len(cards.cross_page_rules_differ(self.con, "/zones/new")), 1)
-        self.assertEqual([c.args[1] for c in rows.call_args_list], ["/zones/new", "/zones/:id"])
-
-    def test_the_backend_rules_are_not_compared_here(self):
-        self.row("*", "rule", "POST /api/zones speed", "max 1", "routes/zones.js", area="backend")
-        self.assertEqual(len(cards.cross_page_rules_differ(self.con, "/zones/new")), 1)
-
-    def test_the_card_names_them_as_a_hint(self):
-        card = cards.card(self.con, "/zones/new")
-        line = next(x for x in card.splitlines() if x.startswith("CROSS-PAGE RULES DIFFER"))
-        self.assertIn("not an oracle", line)
-        self.assertIn("max 130 vs /zones/:id max 150", line)
-        self.assertNotIn("CROSS-PAGE", cards.card(self.con, "/zones"))
-
-    def test_the_card_shows_three_hints_at_most(self):
-        for i in range(5):
-            self.row("/zones/new", "rule", f"field{i}", "max 1", "src/New.jsx")
-            self.row("/zones/:id", "rule", f"field{i}", "max 2", "src/Edit.jsx")
-        line = next(x for x in cards.card(self.con, "/zones/new").splitlines() if x.startswith("CROSS-PAGE"))
-        self.assertEqual(line.count(" vs /zones/:id"), 3)
-
-
-class Related(GraphCase):
-    """Cards, `prep` and `qa-mem impact` name the pages a change here may reach."""
+class NoGraph(GraphCase):
+    """The static graph is gone (2026-12-01): no rule-diff or related-page hints, no `qa-mem impact`, and a bug crosses
+    to another page only through an endpoint both call, never through a component file they share."""
 
     def setUp(self):
         super().setUp()
         self.calls("/zones/new", "POST /api/areas")
-        self.calls("/zones", "GET /api/areas")
         self.calls("/zones/:id", "GET /api/areas/:id", "PUT /api/areas/:id")
-        self.calls("/map", "GET /api/areas")
-        for page in ("/incidents", "/schedules", "/zones"):
+        self.row("/zones/new", "rule", "speed", "max 130")
+        self.row("/zones/:id", "rule", "speed", "max 150")
+        self.row("*", "api", "POST /api/areas", "create area", "api/areas.js", area="backend")
+        self.row("*", "rule", "POST /api/areas speed", "max 150", "api/areas.js", area="backend")
+        for page in ("/incidents", "/schedules"):
             self.row(page, "locator", "Date range", "getByLabel('Range')", "src/components/DateRangePicker.tsx")
 
-    def line(self, route):
-        return next((x for x in cards.card(self.con, route).splitlines() if x.startswith("RELATED PAGES")), "")
+    def test_a_card_has_no_rule_diff_or_related_pages_lines(self):
+        for route in ("/zones/new", "/zones/:id", "/schedules"):
+            card = cards.card(self.con, route)
+            for gone in ("CLIENT/SERVER", "CROSS-PAGE", "RELATED PAGES", "qa-mem impact"):
+                self.assertNotIn(gone, card, route)
+        self.assertIn("[server] POST /api/areas speed", cards.card(self.con, "/zones/new"))  # still a target
 
-    def test_the_card_lists_the_related_pages_with_why(self):
-        line = self.line("/zones/new")
-        for want in (
-            "/zones/:id (also writes PUT api/areas/:id)",
-            "/map (reads GET api/areas)",
-            "/zones (reads GET api/areas)",
-        ):
-            self.assertIn(want, line)
-        self.assertIn("a change here may show there", line)
-        self.assertEqual(
-            self.line("/schedules"),
-            "RELATED PAGES (a change here may show there; from the code map): "
-            "/incidents (shares src/components/DateRangePicker.tsx); /zones (shares "
-            "src/components/DateRangePicker.tsx)",
-        )
-        self.assertEqual(self.line("/closures"), "")
-
-    def test_the_card_caps_the_list_at_four(self):
-        for i in range(6):
-            self.calls(f"/more{i}", "GET /api/areas")
-        line = self.line("/zones/new")
-        self.assertEqual(line.count(" (reads "), 3)  # the sibling writer first, then three readers
-        self.assertIn("; +5 more (qa-mem impact '/zones/new')", line)
-        self.assertIn("qa-mem impact '/zones/new'", line)
-
-    def test_an_open_bug_on_a_page_sharing_a_component_shows_on_the_card_and_in_bug_match(self):
+    def test_a_bug_on_a_page_sharing_only_a_component_file_stays_there(self):
         h = self.bug("/incidents", "range picker drops the end date")
-        card = cards.card(self.con, "/schedules")
-        self.assertIn("BUGS ON PAGES SHARING AN ENDPOINT OR COMPONENT", card)
-        self.assertIn(h, card.split("BUGS ON PAGES SHARING", 1)[1])
-        self.assertIn(h, memory.bug_match(self.con, "/schedules", "the range picker drops the end date"))
+        self.assertNotIn("BUGS ON PAGES SHARING", cards.card(self.con, "/schedules"))
+        self.assertNotIn(h, memory.bug_match(self.con, "/schedules", "the range picker drops the end date"))
 
-    def test_a_layout_shared_by_many_pages_carries_no_bug_across(self):
-        for i in range(20):
-            self.row(f"/p{i}", "locator", "Menu", "getByRole('navigation')", "src/AppLayout.tsx")
-        self.bug("/p0", "menu overlaps the title")
-        self.assertNotIn("BUGS ON PAGES SHARING", cards.card(self.con, "/p1"))
+    def test_a_bug_without_an_endpoint_on_a_page_sharing_a_call_still_matches(self):
+        self.calls("/zones", "POST /api/areas")
+        h = self.bug("/zones/new", "area name is cut")
+        self.assertIn(h, cards.card(self.con, "/zones").partition("BUGS ON PAGES SHARING AN ENDPOINT")[2])
+        self.assertIn(h, memory.bug_match(self.con, "/zones", "the area name is cut"))
 
-    def test_prep_context_names_the_impacted_routes(self):
-        ctx = memory.ticket_context(self.con, "Speed limit can be a decimal on /zones/new")
-        self.assertEqual([x["route"] for x in ctx["candidate_routes"]][:1], ["/zones/new"])
-        impacted = {x["route"]: x["why"] for x in ctx["impacted_routes"]}
-        self.assertEqual(set(impacted), {"/zones", "/zones/:id", "/map"})
-        self.assertEqual(impacted["/zones"], "reads GET api/areas (via /zones/new)")
-        self.assertNotIn("/zones/new", impacted)
-
-    def test_impacted_routes_are_capped_at_six(self):
-        for i in range(7):
-            self.calls(f"/more{i}", "GET /api/areas")
+    def test_prep_context_has_no_impacted_routes_and_impact_is_no_command(self):
         ctx = memory.ticket_context(self.con, "Speed limit on /zones/new")
-        self.assertEqual(len(ctx["impacted_routes"]), 6)
-        self.assertEqual(memory.ticket_context(self.con, "nothing known")["impacted_routes"], [])
-
-    def test_impact_of_a_route_json_and_text(self):
-        code, out, _ = cli("impact", "/zones/new", "--json")
-        data = json.loads(out)
-        self.assertEqual(code, 0)
-        self.assertEqual(data["route"], "/zones/new")
-        self.assertEqual([x["route"] for x in data["resource_siblings"]], ["/zones/:id"])
-        self.assertEqual([x["route"] for x in data["resource_consumers"]], ["/map", "/zones"])
-        self.assertEqual(data["shared_components"], [])
-        code, out, _ = cli("impact", "/schedules")
-        self.assertIn("SHARED COMPONENTS", out)
-        self.assertIn("/incidents (src/components/DateRangePicker.tsx)", out)
-
-    def test_impact_of_an_endpoint_lists_its_callers_and_the_resource_around_it(self):
-        code, out, _ = cli("impact", "PUT", "/api/areas/42", "--json")
-        data = json.loads(out)
-        self.assertEqual(data["endpoint"], "PUT api/areas/:id")
-        self.assertEqual(data["callers"], ["/zones/:id"])
-        self.assertEqual([x["route"] for x in data["resource_siblings"]], ["/zones/new"])
-        self.assertEqual([x["route"] for x in data["resource_consumers"]], ["/map", "/zones"])
-
-    def test_impact_names_a_page_it_does_not_know_and_wants_a_target(self):
-        self.assertIn("no page matches", cli("impact", "/nowhere")[1])
-        self.assertEqual(cli("impact")[0], 2)
-        self.assertEqual(cli("impact", "/zones", "--bogus")[0], 2)
-
-    def test_impact_of_a_module_page_is_its_shell_routes(self):
-        self.mount("/reports/zones", "/m/zones")
-        self.calls("/m/zones", "PUT /api/areas/:id")
-        out = json.loads(cli("impact", "/reports/zones", "--json")[1])
-        self.assertEqual(out["module"], "m1 at /m/zones")
-        self.assertIn("/zones/new", [x["route"] for x in out["resource_siblings"]])
+        self.assertEqual([x["route"] for x in ctx["candidate_routes"]][:1], ["/zones/new"])
+        self.assertNotIn("impacted_routes", ctx)
+        self.assertEqual(cli("impact", "/zones/new")[0], 2)
 
 
 class EntryChain(GraphCase):

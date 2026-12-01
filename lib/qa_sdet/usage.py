@@ -64,7 +64,6 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "history": "[route] [--builds N] [--json]",
     "hotspots": "[--top N] [--json]",
     "bug-match": "<route> <symptom> [--endpoint '<METHOD /path>']",
-    "impact": "<route|page name|METHOD /path> [--json]",
     "questions": "[open|resolved|all]",
     "answer": "<question id> <answer>",
     "remember": "<route|*> <rule|flow|api|validation|note> <text> [--build-scoped] [--source <src>]",

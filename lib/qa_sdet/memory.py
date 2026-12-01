@@ -1,4 +1,4 @@
-"""Readers and the user's writes over the memory DB: `search`, `bugs`, `patterns`, `impact`, `bug-match`, a ticket's
+"""Readers and the user's writes over the memory DB: `search`, `bugs`, `patterns`, `bug-match`, a ticket's
 context, questions, facts, the signal baseline, `bug-status` and `bug-sync`."""
 
 from __future__ import annotations
@@ -130,11 +130,10 @@ fixed issue ticket story bug bugs test tests when after before while""".split()
 
 
 def ticket_context(con, text, n=8):
-    """What memory knows that a ticket's text points at: {terms, candidate_routes: [{route, name, why}], impacted_routes
-    (the pages the top candidates reach, at most 6), relevant_facts (each with its day and build, a page's newest
-    first, `*` = from an older build), relevant_bugs (status kept)}. Routes the text names
-    count most, then routes whose facts, bugs or code-map rows match its words (stemmed); capped, so a plan starts from
-    a short list instead of every route and bug."""
+    """What memory knows that a ticket's text points at: {terms, candidate_routes: [{route, name, why}], relevant_facts
+    (each with its day and build, a page's newest first, `*` = from an older build), relevant_bugs (status kept)}.
+    Routes the text names count most, then routes whose facts, bugs or code-map rows match its words (stemmed); capped,
+    so a plan starts from a short list instead of every route and bug."""
     words = [w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", str(text))]
     counts = {}
     for w in words:
@@ -175,11 +174,6 @@ def ticket_context(con, text, n=8):
     for page, its_words in held.items():
         add(page, len(its_words), "code map")
     ranked = sorted(score, key=lambda r: (-score[r], r))[:n]
-    impacted = {}  # what the top candidates reach: sibling writers, readers, shared components (one hop)
-    for r in ranked[:3]:
-        for p, reason in cards.related_pages(con, r):
-            if p not in ranked and p in names:
-                impacted.setdefault(p, f"{reason} (via {r})")
     if terms and ranked:  # on the routes the ticket points at, one of its words is enough
         one = cards.fts_query([[w] for w in terms], [])
         top = ranked[:3]
@@ -207,7 +201,6 @@ def ticket_context(con, text, n=8):
             for x in decisions
         ],
         "candidate_routes": [{"route": r, "name": names[r], "why": ", ".join(why[r])} for r in ranked],
-        "impacted_routes": [{"route": p, "name": names[p], "why": reason} for p, reason in list(impacted.items())[:6]],
         "relevant_facts": [
             f"{x['page']} [{x['kind']}] {x['text']}"
             + (" *" if x["stale"] else "")
@@ -216,66 +209,6 @@ def ticket_context(con, text, n=8):
         ],
         "relevant_bugs": [cards.bug_line(x, True) for x in bug_rows[:15]],
     }
-
-
-IMPACT_TITLES = (
-    ("resource_siblings", "SIBLING WRITERS (write the same resource: compare their rules)"),
-    ("resource_consumers", "CONSUMERS (read what this writes: check they show it right)"),
-    ("resource_producers", "PRODUCERS (write what this reads: their bugs show here)"),
-    ("shared_components", "SHARED COMPONENTS (one file renders them: a bug there shows on each)"),
-)
-
-
-def impact(con, target, as_json=False):
-    """The pages a change reaches, from the code map: for a route or page name, the module it mounts, the pages
-    writing the same resource, reading what it writes, writing what it reads and sharing a component file, and the
-    rules of a field that differ between sibling writers; for `METHOD /path`, the pages calling it and the same around
-    its resource. Hints from source, never proof."""
-    target = " ".join(str(target).split())
-    if re.match(rf"(?i)({codemap.HTTP_METHODS})\s", target):
-        ref = codemap.api_ref(target)
-        if not ref[1]:
-            raise core.BadInput(f"impact: no path in {target!r}: use METHOD /path (POST /api/zones)")
-        calling = codemap.callers(con, ref)
-        links = codemap.resource_links(con, {ref}, calling)
-        data = {
-            "endpoint": f"{ref[0]} {ref[1]}".strip(),
-            "callers": codemap.shown(con, calling),
-            "resource_siblings": links["siblings"],
-            "resource_consumers": links["consumers"],
-            "resource_producers": links["producers"],
-        }
-        head = f"IMPACT of {data['endpoint']} (callers: {', '.join(data['callers']) or 'no page'}; hints from the code map, not proof):"
-    else:
-        pg = codemap.find_page(con, target)
-        if not pg:
-            return f"no page matches '{target}': qa-mem code lists the mapped pages (or give METHOD /path)"
-        route = pg["route"]
-        links, bound = codemap.resource_neighbors(con, route), codemap.module_bindings(con).get(route)
-        data = {
-            "route": route,
-            "module": f"{bound[0] or '?'} at {bound[1]}" if bound else None,
-            "resource_siblings": links["siblings"],
-            "resource_consumers": links["consumers"],
-            "resource_producers": links["producers"],
-            "shared_components": codemap.component_neighbors(con, route),
-            "cross_page_rules": cards.cross_page_rules_differ(con, route),
-        }
-        head = f"IMPACT of {route} (hints from the code map, not proof):"
-    if as_json:
-        return json.dumps(data, indent=1)
-    out = [head] + ([f"MODULE: {data['module']}"] if data.get("module") else [])
-    for key, title in IMPACT_TITLES:
-        if data.get(key):
-            out.append(f"{title}: " + "; ".join(f"{x['route']} ({x['why']})" for x in data[key]))
-    if data.get("cross_page_rules"):
-        out.append(
-            "CROSS-PAGE RULES DIFFER (a hint to verify on both pages, not an oracle): "
-            + "; ".join(data["cross_page_rules"])
-        )
-    return (
-        "\n".join(out) if len(out) > 1 else head + " no related pages (the code map has none for it: /qa-sdet:qa-init)"
-    )
 
 
 def _stems(text):
@@ -310,7 +243,7 @@ def bug_matches(con, route, symptom, endpoint=None):
     page, words = core.norm_route(route), _stems(symptom)
     thrown = bool(THROWN_RE.search(str(symptom)))
     ep = codemap.api_ref(endpoint) if endpoint else ("", "")
-    near = {page} | set(cards.near_pages(con, page))
+    near = {page} | set(codemap.sharing_pages(con, page))
     sighted = {h for (h,) in con.execute("SELECT hash FROM sightings WHERE page=?", (page,))}
     scored = []
     for x in con.execute(f"SELECT {cards.BUG_COLS},endpoint FROM bugs"):

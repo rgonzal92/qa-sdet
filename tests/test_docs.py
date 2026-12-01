@@ -1000,13 +1000,11 @@ class Docs(unittest.TestCase):
         self.assertNotIn("<its reason>", step1)
         self.assertIn("qa-mem finish '<out>' --slug <slug> --close", step1)
 
-    def test_the_graph_surfaces_are_documented(self):
-        for doc in ("docs/GUIDE.md", "skills/qa-memory/SKILL.md"):
-            self.assertIn("impact <route|", text(doc))
-        self.assertIn("impact", usage.COMMANDS)
-        for doc in ("skills/qa-plan/SKILL.md", "skills/qa-ticket/SKILL.md"):
-            self.assertIn("impacted_routes", text(doc))
-        self.assertIn("impacted_routes", text("lib/qa_sdet/memory.py"))  # the key prep's context carries
+    def test_the_graph_surfaces_are_gone(self):  # removed 2026-12-01: no doc sends an agent to them
+        self.assertNotIn("impact", usage.COMMANDS)
+        for doc in ALL:
+            for gone in ("qa-mem impact", "impact <route|", "impacted_routes", "RELATED PAGES", "CROSS-PAGE RULES"):
+                self.assertNotIn(gone, doc.read_text(), f"{doc.name}: {gone}")
 
     def test_target_route_reaches_the_cli_the_skill_and_the_setup(self):
         for doc in ("docs/GUIDE.md", "skills/qa-explore/SKILL.md", "references/run-setup.md"):

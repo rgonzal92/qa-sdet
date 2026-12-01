@@ -457,39 +457,14 @@ def _card_code(con, pg, since, shown, focus_words, full_rules=False, skip=None):
     return out
 
 
-def _card_hints(con, r):
-    """Rules that differ between client and server or across pages, and RELATED PAGES."""
-    out = []
-    differ = _client_server_differ(con, r)
-    if differ:
-        out.append(
-            "CLIENT/SERVER RULES DIFFER (a hint to verify through the page, not an oracle): " + "; ".join(differ[:4])
-        )
-    cross = cross_page_rules_differ(con, r)
-    if cross:
-        out.append(
-            "CROSS-PAGE RULES DIFFER (a page writing the same resource states them otherwise: a hint to verify on both "
-            "pages, not an oracle): " + "; ".join(cross[:3])
-        )
-    related = related_pages(con, r)
-    if related:
-        out.append(
-            "RELATED PAGES (a change here may show there; from the code map): "
-            + "; ".join(f"{p} ({core.short(why, 70)})" for p, why in related[:4])
-            + (f"; +{len(related) - 4} more (qa-mem impact '{r}')" if len(related) > 4 else "")
-        )
-    return out
-
-
 def _card_bugs(con, r, b):
-    """The page's bugs, bugs on pages sharing an endpoint or component, and recurring signals."""
+    """The page's bugs, bugs on pages sharing an endpoint, and recurring signals."""
     out = []
     out.append(bug_lines(con, r, b))
     shared = _shared_bugs(con, r)
     if shared:
         out += [
-            "BUGS ON PAGES SHARING AN ENDPOINT OR COMPONENT (re-check here; seen here = put its hash in run.json, no new "
-            "draft):"
+            "BUGS ON PAGES SHARING AN ENDPOINT (re-check here; seen here = put its hash in run.json, no new draft):"
         ] + [bug_line(x, True, 60) + (f" | endpoint {x['endpoint']}" if x["endpoint"] else "") for x in shared]
     noisy = con.execute(
         "SELECT sig_key, seen_runs, first_build FROM signals WHERE page=? AND status='ACTIVE' AND "
@@ -611,7 +586,6 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=Non
     out += _frame_line(con, r, own)
     out += _card_screen(con, r, b, shown, ids)
     out += _card_code(con, pg, since, shown, focus_words, full_rules, skip)
-    out += _card_hints(con, r)
     out += _card_bugs(con, r, b)
     out += _card_unvisited(con, r, b, code_only)
     out += _card_routes(con, r)
@@ -662,11 +636,6 @@ def _changed_here(con, route, pg):
     return files, labels
 
 
-def _field_words(label):
-    """A rule label's words, camelCase split ('POST /api/zones speedLimit' -> post api zones speed limit)."""
-    return set(core.norm(re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", re.sub(r"\s\(\d+\)$", "", label))).split())
-
-
 def unexercised_apis(con, route, build, bound=None):
     """['METHOD /path'] the page's code maps (a frontend `api` row, its module and shell routes included, a tab's
     screen's) that no run observed on `build` (writes first). Empty for a page with no observed call on this build at
@@ -706,145 +675,6 @@ def due_states(con, route, build):
         )
         and not core.SKIP_LINK_RE.search(f"{x['state_key']} {x['trigger'] or ''}")
     ]
-
-
-_NUM = r"(-?\d+(?:\.\d+)?)"
-_FLAGS = {
-    "required": r"\b(required|mandatory|not\s?blank|not\s?empty|non-?empty)\b",
-    "integer": r"\b(integer|int|whole number)\b",
-    "trim": r"\btrim",
-    "pattern": r"\b(pattern|regex|regexp|email|uuid|url)\b",
-}
-
-
-def _rule_traits(value):
-    """What a rule value says, for comparing a client and a server rule: bounds {min, max} (also minLength / maxLength and
-    `0-130`), flags (required, integer, trim, pattern), the options of a `one of: a, b` list, and its other numbers."""
-    v = re.sub(r"\s*\([^()]*\)\s*$", "", str(value or "").lower())  # a trailing note: (Joi), (react-hook-form register)
-    bounds = {}
-    for k in ("min", "max"):
-        m = re.search(rf"\b{k}(?:imum)?(?:\s?length)?\b\s*[:=]?\s*{_NUM}", v)
-        if m:
-            bounds[k] = float(m.group(1))
-    span = re.search(rf"(?<![\w.-]){_NUM}\s*(?:-|–|to)\s*{_NUM}(?![\w.-])", v)
-    if not bounds and span:
-        bounds = {"min": float(span.group(1)), "max": float(span.group(2))}
-    enum = re.search(r"\b(?:one of|oneof|enum|valid|allowed)\b\W*(.+)", v)
-    options = (
-        list(dict.fromkeys(x.strip(" '\"`[]()") for x in re.split(r"[,|/]", enum.group(1)) if x.strip(" '\"`[]()")))
-        if enum
-        else []
-    )
-    return {
-        "bounds": bounds,
-        "nums": set(re.findall(r"(?<![\w.])-?\d+(?:\.\d+)?", v)),
-        "text": v.strip(),
-        "enum": options,
-        "flags": {k for k, rx in _FLAGS.items() if re.search(rx, v)},
-    }
-
-
-def _only(mine, other):
-    """What this rule states that the other lacks: flags, a bound the other has no word for, `one of` options. A server
-    `min 1` beside a client `required` (or the reverse) and a lone `min 0` say the same as nothing."""
-    out = sorted(mine["flags"] - other["flags"])
-    for k, n in mine["bounds"].items():
-        if k in other["bounds"] or (k == "min" and (n == 0 or (n == 1 and "required" in other["flags"]))):
-            continue
-        out.append(f"{k} {int(n) if n == int(n) else n}")
-    return out + (["one of " + ", ".join(mine["enum"])] if mine["enum"] and not other["enum"] else [])
-
-
-def _rule_pair_hint(c, x, who=("client", "server")):
-    """The ways two rules of one field disagree (`who` names the sides), as text parts (none: they agree)."""
-    a, b = _rule_traits(c["value"]), _rule_traits(x["value"])
-    both = [k for k in ("min", "max") if k in a["bounds"] and k in b["bounds"] and a["bounds"][k] != b["bounds"][k]]
-    n = lambda t, k: f"{k} {int(t['bounds'][k]) if t['bounds'][k] == int(t['bounds'][k]) else t['bounds'][k]}"
-    parts = []
-    if both:
-        parts.append(
-            f"{who[0]} " + ", ".join(n(a, k) for k in both) + f" vs {who[1]} " + ", ".join(n(b, k) for k in both)
-        )
-    elif (
-        not a["bounds"] and not b["bounds"] and a["nums"] and b["nums"] and a["nums"] != b["nums"]
-    ):  # numbers, no min/max word
-        parts.append(f"{who[0]} {core.short(a['text'], 40)} vs {who[1]} {core.short(b['text'], 40)}")
-    if a["enum"] and b["enum"] and set(a["enum"]) != set(b["enum"]):
-        parts.append(f"options {who[0]} {', '.join(a['enum'])} vs {who[1]} {', '.join(b['enum'])}")
-    parts += [
-        f"{side} only: {', '.join(items)}" for side, items in ((who[0], _only(a, b)), (who[1], _only(b, a))) if items
-    ]
-    return parts
-
-
-def _client_server_differ(con, route):
-    """Hints where a page rule and a linked server rule on the same field name (camelCase or not) don't agree, one per
-    pair: a limit with other numbers (negative ones too), different `one of` options, a trait or bound one side lacks
-    (required, integer, trim, a pattern). Then a page rule no server rule matches (only when the backend maps the page's
-    write endpoint) and a server rule the page has no rule for (only when the page states rules). Hints, not oracles."""
-    rows = codemap.codemap_rows(con, route)
-    client = [x for x in rows if x["kind"] == "rule" and x["page"] != "*"]
-    server = [x for x in rows if x["kind"] == "rule" and x["page"] == "*"]
-    writes = [
-        x["label"]
-        for x in rows
-        if x["kind"] == "api" and x["page"] == "*" and re.match(r"(?i)(post|put|patch)\b", x["label"])
-    ]
-    matches = lambda c, x: bool(_field_words(c["label"])) and _field_words(c["label"]) <= _field_words(x["label"])
-    out = []
-    for c in client:
-        hits = [x for x in server if matches(c, x)]
-        for x in hits:
-            if parts := _rule_pair_hint(c, x):
-                out.append(f"{c['label']}: " + "; ".join(parts) + (f" [{x['label']}]" if len(hits) > 1 else ""))
-    out.sort(key=lambda t: "vs server" not in t)  # a limit that differs first, then what one side lacks
-    if writes:  # the backend maps the endpoint this page writes to: a page rule it has no rule for
-        out += [
-            f"{c['label']}: client only ({core.short(_rule_traits(c['value'])['text'], 40)}), no server rule on {writes[0]}"
-            for c in client
-            if not any(matches(c, x) for x in server)
-        ]
-    if client:  # the page states rules: a server rule it has none for
-        out += [
-            f"{x['label']}: server only ({core.short(_rule_traits(x['value'])['text'], 40)}), the page has no rule for it"
-            for x in server
-            if not any(matches(c, x) for c in client)
-        ]
-    return list(dict.fromkeys(out))
-
-
-def cross_page_rules_differ(con, route):
-    """Hints where a page rule and the rule of the same field (same words, camelCase or not) on a sibling page that
-    writes the same resource (create and edit) don't agree: another limit or `one of` options, a trait or bound only
-    one page states. Only the pages' own rules, not the backend's. Hints to verify on both pages, not oracles."""
-    own = lambda r: [x for x in codemap.codemap_rows(con, r) if x["kind"] == "rule" and x["page"] != "*"]
-    mine = own(route)
-    out = []
-    for sib in codemap.resource_neighbors(con, route)["siblings"][:5] if mine else []:
-        theirs = own(sib["route"])  # once a sibling, not once a rule of this page
-        for c in mine:
-            words = _field_words(c["label"])
-            for x in theirs if words else []:
-                if words == _field_words(x["label"]) and (parts := _rule_pair_hint(c, x, ("here", sib["route"]))):
-                    out.append(f"{c['label']}: " + "; ".join(parts))
-    out.sort(key=lambda t: " vs " not in t)  # a limit that differs first, then what one page lacks
-    return list(dict.fromkeys(out))
-
-
-ROLE_TEXT = {"siblings": "also writes", "consumers": "reads", "producers": "writes"}
-
-
-def related_pages(con, route):
-    """[(route, why)] for the pages a change on `route` may reach, the nearest first: the pages writing the same
-    resource, the pages reading what it writes, the pages writing what it reads, the pages sharing a component file."""
-    links = codemap.resource_neighbors(con, route)
-    found = {}
-    for kind in ("siblings", "consumers", "producers"):
-        for x in links[kind]:
-            found.setdefault(x["route"], f"{ROLE_TEXT[kind]} {x['why']}")
-    for x in codemap.component_neighbors(con, route):
-        found.setdefault(x["route"], f"shares {x['why']}")
-    return list(found.items())
 
 
 # coverage that counts on a build (params: build, a week ago): runs that couldn't read the build count for a week
@@ -894,16 +724,9 @@ def settled(con, route):
     return out
 
 
-def near_pages(con, route):
-    """The pages a bug without an endpoint may also show on: those sharing a call, and those sharing a component file."""
-    return sorted(
-        set(codemap.sharing_pages(con, route)) | {x["route"] for x in codemap.component_neighbors(con, route)}
-    )
-
-
 def _shared_bugs(con, route, limit=3):
     """Bugs on other pages that this page may show too: bugs recorded with an endpoint this page calls (any number of
-    callers: only bugs of that endpoint match), and for bugs without one the pages sharing a call or a component file."""
+    callers: only bugs of that endpoint match), and for bugs without one the pages sharing a call (sharing_pages)."""
     mine = codemap.group_calls(con, codemap.code_group(con, route)) if route != "*" else set()
     found = {}
     cols = f"{BUG_COLS},endpoint,last_seen"
@@ -914,7 +737,7 @@ def _shared_bugs(con, route, limit=3):
         ):
             if any(codemap.same_call(endpoint_ref(x["endpoint"]), c) for c in mine):
                 found[x["hash"]] = x
-    sharing = near_pages(con, route)
+    sharing = codemap.sharing_pages(con, route)
     if sharing:
         for x in con.execute(
             f"SELECT {cols} FROM bugs WHERE endpoint IS NULL AND status IN (?,?,?,'FIXED') AND page IN "

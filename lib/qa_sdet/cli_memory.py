@@ -34,14 +34,6 @@ def cmd_bug_match(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     return 0
 
 
-def cmd_impact(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--json",))
-    if not o["_"]:
-        return usage.error(cmd)
-    print(memory.impact(con, " ".join(o["_"]), o.get("--json", False)))
-    return 0
-
-
 def cmd_history(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.opts(args, flags=("--json",), valued=("--builds",))
     if len(o["_"]) > 1:
@@ -396,7 +388,6 @@ def cmd_stale(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 HANDLERS = {  # the commands that open the memory DB
     "card": cmd_card,
     "bug-match": cmd_bug_match,
-    "impact": cmd_impact,
     "history": cmd_history,
     "hotspots": cmd_hotspots,
     "signals": cmd_signals,
