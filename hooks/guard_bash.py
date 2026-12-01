@@ -797,7 +797,10 @@ def into_run(rest, new, cwds, ctx, after_or):
     may reach (CDPATH's too, links and `..` resolved) is there and exists, so the cd can't fail and leave the rest
     where the call started. Never after `||`, never a word the shell rewrites ($VAR, a glob)."""
     run_dir = (ctx.marker or {}).get("run_dir")
-    words = [a for a in rest if a not in ("-L", "-P", "-e", "-@", "--")]
+    k = 0  # only the options both bash and zsh take, and only before the folder: after it `-P` or `--` is a second
+    while k < len(rest) and rest[k] in ("-L", "-P"):  # operand, the cd fails ("too many arguments"), and what follows
+        k += 1  # `;` runs where the call started
+    words = rest[k + 1 if rest[k : k + 1] == ["--"] else k :]
     return (
         isinstance(run_dir, str)
         and bool(run_dir)

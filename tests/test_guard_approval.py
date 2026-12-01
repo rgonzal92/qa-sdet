@@ -651,6 +651,32 @@ class R8ApproveAndLog(Case):
             self.assertEqual(decision("playwright-cli -s=qa fill e3 $'O\\'Brien'", **who), "deny", who)  # as on 0.9.0
             self.assertEqual(decision("playwright-cli -s=qa fill e3 'O Brien$'", **who), "allow", who)  # quoted $
 
+    def test_an_explorer_cd_the_shell_would_refuse_is_never_approved(self):
+        """Found in an audit: `cd <run> -P` and `cd <run> --` fail in bash and zsh (too many arguments), `cd -@` in bash,
+        `cd -e` in zsh; after `;` the rest runs where the call started. The guard dropped those words from the cd's
+        operands and read what follows from the run folder."""
+        ex = {"agent_type": EX}
+        proj = project()
+        run = proj / "qa-out/r"
+        (run / "evidence").mkdir(parents=True)
+        marker(proj, run_dir=str(run), slug="x")
+        up = os.path.relpath(HOME, proj)  # from the project to the user's home: ../home
+        try:
+            for cmd in (f"cd {run}; ls", f"cd -P {run}; cat {up}/x.txt", f"cd -L -- {run}; cat {up}/x.txt"):
+                self.assertEqual(decision(cmd, proj, **ex), "allow", cmd)  # the controls: a cd that works
+            for cmd in (
+                f"cd {run} -P; cat {up}/.ssh/id_rsa",
+                f"cd {run} --; cat {up}/.ssh/id_rsa",
+                f"cd {run} -L; cat {up}/.ssh/id_rsa",
+                f"cd -e {run}; cat {up}/.ssh/id_rsa",
+                f"cd -@ {run}; cat {up}/.ssh/id_rsa",
+                f"cd -P {run} -P; ls ..",
+            ):
+                self.assertNotEqual(decision(cmd, proj, **ex), "allow", cmd)
+        finally:
+            shutil.rmtree(proj)
+            shutil.rmtree(home(proj), ignore_errors=True)
+
     def test_a_parameter_expansion_hides_no_command(self):
         """Inside `${...}` bash reads no comment and keeps its own quotes: in `${x:- #}` the `#` is text, and in
         `"${x#'"'}"` the single quotes hold the double one. Read as a comment, or as quotes that end elsewhere, what
