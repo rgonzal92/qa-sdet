@@ -128,9 +128,7 @@ PROFILE_SEGMENTS = {
 
 def _credential_call(path):
     """Whether a path is a login, session, token or user-profile call, whose body carries credentials."""
-    return bool(probe.auth_segment(path)) or any(
-        re.sub(r"[-_]", "", x.lower()) in PROFILE_SEGMENTS for x in path.split("/")
-    )
+    return bool(probe.auth_segment(path)) or not PROFILE_SEGMENTS.isdisjoint(probe.segments(path))
 
 
 def _err_text(e):

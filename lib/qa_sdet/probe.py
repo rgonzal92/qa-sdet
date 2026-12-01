@@ -69,13 +69,19 @@ def _api_writes_on():
     return False
 
 
-def auth_segment(url):
-    """The login/session/token word a path segment of the URL is, or None (`/api/Sign-In.json` -> signin)."""
+def segments(path):
+    """The segments of a URL path as the credential rules read them: lower case, `%`-escapes and a `;jsessionid=1`
+    parameter dropped, the last one without its extension, `-` and `_` ignored (`/api/Sign-In.json` -> api, signin)."""
     # `;jsessionid=1` is a parameter of its segment, not part of its name
-    parts = [unquote(x).partition(";")[0].lower() for x in urlsplit(url).path.split("/") if x]
+    parts = [unquote(x).partition(";")[0].lower() for x in path.split("/") if x]
     if parts:
         parts[-1] = parts[-1].rsplit(".", 1)[0]  # an extension
-    return next((w for w in (re.sub(r"[-_]", "", x) for x in parts) if w in API_AUTH_SEGMENTS), None)
+    return [re.sub(r"[-_]", "", x) for x in parts]
+
+
+def auth_segment(url):
+    """The login/session/token word a path segment of the URL is, or None (`/api/Sign-In.json` -> signin)."""
+    return next((w for w in segments(urlsplit(url).path) if w in API_AUTH_SEGMENTS), None)
 
 
 def _safe_headers(headers):

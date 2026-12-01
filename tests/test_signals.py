@@ -225,6 +225,18 @@ class Signals(Rendering):
         self.assertEqual(keys("POST /graphql#SaveNote: known"), ["POST /graphql → FAILED net::ERR_CONNECTION_RESET"])
         self.assertEqual(keys("POST /graphql fails when offline"), [])
 
+    def test_a_profile_path_is_read_as_a_login_path_is(self):
+        """`/api/Sign-In.json` is a login path whatever its case, extension, `;` parameter or %-escape; so is a profile
+        path: the same fixtures name `/api/incidents.json`."""
+        for path in ("/api/me", "/api/me.json", "/api/Profile.JSON", "/api/user-info.json", "/api/%6De", "/api/me;v=1"):
+            self.assertTrue(signals._credential_call(path), path)
+        for path in ("/api/meta.json", "/api/members.json", "/api/profiles", "/api/incidents.json"):
+            self.assertFalse(signals._credential_call(path), path)
+        d = self.triage_dir("1. [GET] http://localhost:8765/api/me.json => [200] OK\n")
+        self.assertTrue(signals.credential_request(d, "form", "1"))
+        d = self.triage_dir("1. [GET] http://localhost:8765/api/profile.json => [500] Server Error\n")
+        self.assertEqual(signals.triage_signals(d, "form", RUN1)["unchecked"], [])  # no sweep reads its body
+
     def test_a_request_the_page_cancelled_is_no_severe_signal(self):
         """net::ERR_ABORTED is the browser dropping a request on navigation or an AbortController: listed, not severe."""
         sev = signals.signal_severity
