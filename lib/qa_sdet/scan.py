@@ -45,6 +45,9 @@ SCAN_SKIP_DIRS = {
     ".idea",
     ".vscode",
 }
+# folders named like a page of the app (/vendor, /build, /coverage) are routes inside these, not build output
+ROUTE_NAMED_DIRS = {"dist", "build", "out", "target", "bin", "obj", "vendor", "coverage"}
+ROUTE_ROOT_DIRS = {"app", "pages", "routes", "views", "screens"}  # where file-system routing starts (PAGE_DIR_RE)
 FRONTEND_SUFFIXES = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte", ".html"}
 TEMPLATE_SUFFIXES = {
     ".cshtml",
@@ -191,6 +194,19 @@ PKG_CONTAINERS = {"packages", "apps", "services", "libs", "modules", "projects"}
 SCAN_MAX_BYTES = 400_000  # bigger files are generated or data, not hand-written source
 
 
+def _skipped(rel, is_dir=False):
+    """Whether a path (relative, '/'-separated) lies in a folder the scan skips (SCAN_SKIP_DIRS). Not a source file of a
+    page folder under a routing folder: `app/vendor/page.tsx` is the /vendor page, not vendor code."""
+    parts = rel.split("/") if is_dir else rel.split("/")[:-1]
+    page_code = is_dir or os.path.splitext(rel)[1] in FRONTEND_SUFFIXES
+    routed = False
+    for part in parts:
+        if part in SCAN_SKIP_DIRS and not (routed and page_code and part in ROUTE_NAMED_DIRS):
+            return True
+        routed = routed or part in ROUTE_ROOT_DIRS
+    return False
+
+
 def _rel_files(root):
     """Relative paths of regular files under root. In a git repo: tracked and untracked-but-not-ignored files, the
     same set incremental scans see (so ignored generated code is never mapped); otherwise a walk of the tree."""
@@ -202,17 +218,18 @@ def _rel_files(root):
                 continue  # a name the DB can't hold: skipped (including submodules under such a dir)
             if os.path.isdir(os.path.join(root, rel)) and not os.path.islink(os.path.join(root, rel)):
                 # (an empty, uninitialised submodule lists nothing of its own: git answers for the parent there)
-                if not any(part in SCAN_SKIP_DIRS for part in rel.split("/")) and os.path.exists(
-                    os.path.join(root, rel, ".git")
-                ):
+                if not _skipped(rel, True) and os.path.exists(os.path.join(root, rel, ".git")):
                     yield from (
                         f"{rel}/{sub}" for sub in _rel_files(os.path.join(root, rel))
                     )  # a submodule: its own files
-            elif not any(part in SCAN_SKIP_DIRS for part in rel.split("/")[:-1]):
+            elif not _skipped(rel):
                 yield rel
         return
     for dirpath, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in SCAN_SKIP_DIRS and not d.startswith(".")]
+        routed = bool(ROUTE_ROOT_DIRS & set(os.path.relpath(dirpath, root).split(os.sep)))  # files are judged below
+        dirs[:] = [
+            d for d in dirs if (d not in SCAN_SKIP_DIRS or (routed and d in ROUTE_NAMED_DIRS)) and not d.startswith(".")
+        ]
         for d in [d for d in dirs if os.path.exists(os.path.join(dirpath, d, ".git"))]:
             dirs.remove(d)  # a repo inside a plain folder: its files as git lists them (its ignores hold)
             sub = os.path.join(dirpath, d)
@@ -221,7 +238,7 @@ def _rel_files(root):
                 yield from (f"{prefix}/{rel}" for rel in _rel_files(sub))
         for name in files:
             rel = os.path.relpath(os.path.join(dirpath, name), root).replace(os.sep, "/")
-            if rel.isprintable() and rel.encode("utf-8", "ignore").decode() == rel:
+            if rel.isprintable() and rel.encode("utf-8", "ignore").decode() == rel and not _skipped(rel):
                 yield rel
 
 
