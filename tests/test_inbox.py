@@ -355,6 +355,29 @@ class Inbox(Base):
             self.assertEqual((row.split(" | ")[1], row.split(" | ")[5]), ("⛔ BLOCKED", "PROJ-1"), row)
 
 
+def acli(views, comments=None, calls=None, barrier=None):
+    """A fake read-only acli for prep, as subprocess.run's side_effect: `workitem view <KEY>` answers from views[KEY] (a
+    list is answered in order: a retry), `comment list --key <KEY>` from comments[KEY] (default: none). prep sends a
+    ticket's calls in parallel, so the answer goes by the call, never by its place; it never asks `auth status`."""
+    from support import done
+
+    views = {k: list(v) if isinstance(v, list) else [v] for k, v in views.items()}
+
+    def run(argv, **kw):
+        if calls is not None:
+            calls.append(list(argv))
+        if barrier is not None:
+            barrier.wait()
+        if argv[1:4] == ["jira", "workitem", "view"]:
+            left = views.get(argv[4]) or [done(1, err=f"{argv[4]} not found")]
+            return left.pop(0) if len(left) > 1 else left[0]
+        if argv[1:5] == ["jira", "workitem", "comment", "list"]:
+            return (comments or {}).get(argv[argv.index("--key") + 1], done(0, out="[]"))
+        raise AssertionError(f"prep sent an acli call it should not: {argv}")
+
+    return run
+
+
 class Prep(Base):
     """`qa-mem prep`: single deterministic read-only ticket+plan+rules+memory context bundle."""
 
@@ -396,19 +419,19 @@ class Prep(Base):
                 ]
             }
         )
-        seq = [done(0), done(0, out=view_json), done(0, out=comm_json)]
+        calls = []
+        fake = acli({"PROJ-1": done(0, out=view_json)}, {"PROJ-1": done(0, out=comm_json)}, calls)
         with (
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", side_effect=seq) as mrun,
+            mock.patch.object(subprocess, "run", side_effect=fake),
         ):
             code, out, err = cli("prep", str(self.proj), "1")
         self.assertEqual((code, err), (0, ""))
         data = json.loads(out)
         self.assertEqual(data["keys"], ["PROJ-1"])
         self.assertTrue(data["acli"])
-        self.assertIn(
-            "customfield_10042", mrun.call_args_list[1][0][0][mrun.call_args_list[1][0][0].index("--fields") + 1]
-        )
+        view_call = next(c for c in calls if "view" in c)
+        self.assertIn("customfield_10042", view_call[view_call.index("--fields") + 1])
         self.assertEqual(data["tickets"][0]["fields"]["customfield_10042"], "Max 130")
         self.assertEqual(data["tickets"][0]["comments"][0]["body"], "See token [REDACTED-JWT]")
         self.assertNotIn("eyJhbGci", out)
@@ -428,10 +451,10 @@ class Prep(Base):
         rules = "r" * ops.RULES_CAP
         (self.proj / "qa-rules.md").write_text("\n\n\n" + rules + "\n")
         view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Speed"}})
-        seq = [done(0), done(0, out=view), done(0, out=json.dumps({"comments": []}))]
+        fake = acli({"PROJ-1": done(0, out=view)}, {"PROJ-1": done(0, out=json.dumps({"comments": []}))})
         with (
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", side_effect=seq),
+            mock.patch.object(subprocess, "run", side_effect=fake),
         ):
             code, out, err = cli("prep", str(self.proj), "1")
         self.assertEqual((code, err), (0, ""))
@@ -467,7 +490,7 @@ class Prep(Base):
         view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Speed", "issuelinks": links}})
         with (
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=view), done(0, out="[]")]),
+            mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-1": done(0, out=view)})),
         ):
             code, out, err = cli("prep", str(self.proj), "1")
         self.assertEqual((code, err), (0, ""))
@@ -493,20 +516,21 @@ class Prep(Base):
         data = json.loads(out)
         self.assertEqual((data["keys"], data["acli"], data["tickets"]), (["PROJ-12"], False, []))
         # Retry without custom field when acli rejects it
-        seq = [
-            done(0),
+        calls = []
+        retry = [
             done(1, err="unknown field customfield_99999"),
             done(0, out=json.dumps({"key": "PROJ-12", "fields": {"summary": "Ok"}})),
-            done(0, out="[]"),
         ]
         with (
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", side_effect=seq) as mrun,
+            mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-12": retry}, calls=calls)),
         ):
             code, out, err = cli("prep", str(self.proj), "12")
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(json.loads(out)["tickets"][0]["fields"]["summary"], "Ok")
-        self.assertNotIn("customfield_99999", " ".join(mrun.call_args_list[2][0][0]))
+        views = [c for c in calls if "view" in c]
+        self.assertIn("customfield_99999", " ".join(views[0]))
+        self.assertNotIn("customfield_99999", " ".join(views[1]))
 
     def test_prep_flattens_adf_description_and_ac_field(self):
         """Jira Cloud returns description and custom fields as ADF trees: prep gives them as text, words not glued."""
@@ -562,7 +586,7 @@ class Prep(Base):
         )
         with (
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=view), done(0, out="[]")]),
+            mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-1": done(0, out=view)})),
         ):
             code, out, err = cli("prep", str(self.proj), "1")
         self.assertEqual((code, err), (0, ""))
@@ -603,7 +627,7 @@ class Prep(Base):
         )
         with (
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=view), done(0, out="[]")]),
+            mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-1": done(0, out=view)})),
         ):
             code, out, err = cli("prep", str(self.proj), "1")
         self.assertEqual((code, err), (0, ""))
@@ -654,7 +678,7 @@ class Prep(Base):
         )
         with (
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=view), done(0, out="[]")]),
+            mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-1": done(0, out=view)})),
         ):
             code, out, err = cli("prep", str(self.proj), "1")
         self.assertEqual((code, err), (0, ""))
@@ -663,7 +687,112 @@ class Prep(Base):
         self.assertTrue(any("Corridor dates" in x for x in ctx["relevant_facts"]))
         self.assertTrue(any("OPEN" in x and "Date filter drops" in x for x in ctx["relevant_bugs"]))
         self.assertFalse(any("Speed accepts 131" in x for x in ctx["relevant_bugs"]))
-        self.assertIn("bugs_open", json.loads(out))  # the full lists stay for callers that read them
+        self.assertIn("bugs_open", json.loads(out))  # the full lists stay while the tickets have no run yet
+
+    def test_prep_reads_every_ticket_at_once_and_asks_no_auth_status(self):
+        """Found by the perf plan: prep asked `acli jira auth status`, then each ticket's view and comments one after
+        another. The four calls of two tickets are in flight together (the fake lets none through until all four
+        are), and none asks for the sign-in state."""
+        import subprocess
+        import threading
+
+        from support import done
+
+        self.config(jiraKeyPrefix="PROJ")
+        views = {k: done(0, out=json.dumps({"key": k, "fields": {"summary": k}})) for k in ("PROJ-1", "PROJ-2")}
+        calls = []
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(
+                subprocess, "run", side_effect=acli(views, calls=calls, barrier=threading.Barrier(4, timeout=10))
+            ),
+        ):
+            code, out, err = cli("prep", str(self.proj), "1", "2")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual([t["fields"]["summary"] for t in json.loads(out)["tickets"]], ["PROJ-1", "PROJ-2"])
+        self.assertEqual(len(calls), 4)
+
+    def test_a_signed_out_acli_is_said_from_its_first_failed_call(self):
+        import subprocess
+
+        from support import done
+
+        self.config(jiraKeyPrefix="PROJ")
+        signed_out = done(1, err="Error: you are not logged in; run acli jira auth login")
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-1": signed_out}, {"PROJ-1": signed_out})),
+        ):
+            code, out, err = cli("prep", str(self.proj), "1")
+        data = json.loads(out)
+        self.assertEqual((code, data["acli"], data["tickets"]), (0, False, []))
+        self.assertIn("not logged in", data["acli_error"])
+        missing = done(1, err="Error: issue PROJ-1 does not exist")  # a ticket's own error stays on the ticket
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-1": missing})),
+        ):
+            data = json.loads(cli("prep", str(self.proj), "1")[1])
+        self.assertEqual((data["acli"], "acli_error" in data), (True, False))
+        self.assertIn("does not exist", data["tickets"][0]["error"])
+
+    def test_prep_gives_the_plans_skeleton_the_missing_config_and_the_top_routes_rules(self):
+        """What the main session wrote and looked up by hand after prep: the plan's created time and each ticket's
+        source_snapshot, the config keys a run needs and lacks, and the rules and endpoints of the routes the tickets
+        point at (no `qa-mem code` turn per route)."""
+        import subprocess
+
+        from support import done, run
+
+        from qa_sdet import core, ingest
+
+        self.config(jiraKeyPrefix="PROJ", qaBaseUrl="https://qa.example", browser="chrome")
+        con = core.connect()
+        ingest.ingest(con, {**run(), "target": "/zones", "pages": [{"route": "/zones", "name": "Zones"}]})
+        with con:
+            for kind, label, value in (
+                ("rule", "end date", "after start"),
+                ("api", "GET api/zones", "list"),
+                ("locator", "Save", "#s"),
+            ):
+                con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    ("/zones", kind, label, value, "src/Z.jsx:1", "/repo", "frontend", core.now(), "src/Z.jsx"),
+                )
+        con.close()
+        view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Zones end date", "description": "On /zones"}})
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-1": done(0, out=view)})),
+        ):
+            data = json.loads(cli("prep", str(self.proj), "1")[1])
+        skel = data["plan_skeleton"]
+        self.assertRegex(skel["created"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(skel["env"], {"url": "https://qa.example", "browser": "chrome"})
+        self.assertEqual(skel["tickets"][0]["key"], "PROJ-1")
+        self.assertEqual(skel["tickets"][0]["source_snapshot"], data["tickets"][0]["source_snapshot"])
+        for key in ("allowedHosts", "ssoHost", "jiraProject", "buildSource"):
+            self.assertIn(key, data["config_missing"])
+        self.assertNotIn("qaBaseUrl", data["config_missing"])
+        code = data["context"]["code"]["/zones"]
+        self.assertEqual(sorted(code), ["[api] GET api/zones: list", "[rule] end date: after start"])  # no locator
+
+    def test_a_ticket_tested_before_with_no_drift_gets_no_global_route_and_bug_lists(self):
+        import subprocess
+
+        from support import PLAN1, RUN1, done
+
+        self.config(jiraKeyPrefix="PROJ")
+        self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
+        view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Speed limit form"}})
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-1": done(0, out=view)})),
+        ):
+            data = json.loads(cli("prep", str(self.proj), "1")[1])
+        self.assertTrue(data["plan_state"]["latest_run"]["has_runs"])
+        for gone in ("routes", "bugs_open", "bugs_fixed"):
+            self.assertNotIn(gone, data)
 
     def test_prep_fingerprints_tickets_and_a_changed_ticket_is_fully_retested(self):
         """Its requirements changed in Jira since the run: its earlier passes were checked against the old ones."""
@@ -701,7 +830,7 @@ class Prep(Base):
             mock.patch.object(
                 subprocess,
                 "run",
-                side_effect=[done(0), done(0, out=view), done(0, out="[]"), done(0, out=view2), done(0, out="[]")],
+                side_effect=acli({"PROJ-1": done(0, out=view), "PROJ-2": done(0, out=view2)}),
             ),
         ):
             code, out, err = cli("prep", str(self.proj), "1", "2")
@@ -745,7 +874,7 @@ class Prep(Base):
             view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Speed", "description": description}})
             with (
                 mock.patch("shutil.which", return_value="/usr/bin/acli"),
-                mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=view), done(0, out="[]")]),
+                mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-1": done(0, out=view)})),
             ):
                 return json.loads(cli("prep", str(self.proj), "1")[1])
 
@@ -821,7 +950,7 @@ class Prep(Base):
         view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Speed limit form", "description": "Max is now 120"}})
         with (
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=view), done(0, out="[]")]),
+            mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-1": done(0, out=view)})),
         ):
             code, out, err = cli("prep", str(self.proj), "1")
         self.assertEqual((code, err), (0, ""))
@@ -848,7 +977,7 @@ class Prep(Base):
         view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Speed limit form", "description": "Max is now 120"}})
         with (
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=view), done(0, out="[]")]),
+            mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-1": done(0, out=view)})),
         ):
             code, out, err = cli("prep", str(self.proj), "1")
         self.assertEqual((code, err), (0, ""))

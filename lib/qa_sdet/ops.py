@@ -577,12 +577,10 @@ def _brief_cases(job: Job):
             if answered:
                 out += ["", "## Answered plan questions (DECISIONS: oracles; an approval permits nothing now)"]
                 out += answered
-    if job.order.known_bugs:
-        out += [
-            "",
-            "## Known Jira bugs (no hash: name the key, never list them in bugs)",
-            str(job.order.known_bugs).strip()[:4000],
-        ]
+    # the Known bugs search, given here or stored once in plan.json for every dispatch of the run
+    known = job.order.known_bugs or (kb if isinstance(kb := job.plan.get("known_bugs"), str) else "")
+    if known.strip():
+        out += ["", "## Known Jira bugs (no hash: name the key, never list them in bugs)", known.strip()[:4000]]
     return out
 
 

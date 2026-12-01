@@ -131,6 +131,18 @@ class Dispatch(Base):
         self.assertIn("Save 130", ticket["focus"])  # TC-1's title
         self.assertEqual(explore["focus"], "rounding")
 
+    def test_the_plans_known_bugs_reach_every_brief_without_the_flag(self):
+        """The Known bugs search runs once per ticket and is stored as the plan's `known_bugs`: each dispatch reads it,
+        so the coordinator never repeats the text in each call; --known-bugs still wins."""
+        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
+        (self.run_dir / ".data/plan.json").write_text(json.dumps({**plan, "known_bugs": "PROJ-77 Sort breaks on ties"}))
+        brief = Path(self.dispatch("/list?a=1")[1]["brief"]).read_text()
+        self.assertIn("## Known Jira bugs", brief)
+        self.assertIn("PROJ-77 Sort breaks on ties", brief)
+        brief = Path(self.dispatch("/list?a=1", "--known-bugs", "PROJ-88 Other")[1]["brief"]).read_text()
+        self.assertIn("PROJ-88 Other", brief)
+        self.assertNotIn("PROJ-77", brief)
+
     def test_brief_holds_this_routes_cases_its_tickets_acs_rules_and_card(self):
         code, out, _ = self.dispatch("/list?a=1", "--known-bugs", "PROJ-77 Sort breaks on ties")
         self.assertEqual(code, 0)

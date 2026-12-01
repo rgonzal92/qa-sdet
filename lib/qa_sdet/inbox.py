@@ -414,9 +414,100 @@ def trace(project, keys=None, fix_version=None):
     )
 
 
+# an acli error that says it is not signed in, not that the ticket is wrong
+ACLI_AUTH_RE = re.compile(r"not (logged|signed) in|log ?in|sign ?in|auth|unauthori[sz]ed|\b401\b|credential", re.I)
+# what a ticket run needs from the config (references/run-setup.md, Config)
+RUN_CONFIG = ("app", "qaBaseUrl", "allowedHosts", "ssoHost", "jiraProject", "jiraKeyPrefix", "mapRoute", "buildSource")
+BROWSERS = ("chrome", "msedge", "firefox", "webkit")
+CODE_ROUTES, CODE_ROWS = 3, 40  # prep's code-map rules and endpoints: of the top candidate routes, each at most
+
+
+def _ticket_calls(acli, key, ac_field):
+    """(view result, view error, ac field used, comments, comments error) of one ticket: its view (without the AC field
+    when acli refuses it) beside its comment list."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    base_fields = "summary,description,labels,components,issuelinks,fixVersions"
+    fields = f"{base_fields},{ac_field}" if ac_field else base_fields
+
+    def view():
+        data, err = _acli_json(acli, ["jira", "workitem", "view", key, "--fields", fields, "--json"])
+        if err and ac_field and not ACLI_AUTH_RE.search(err):
+            data, err = _acli_json(acli, ["jira", "workitem", "view", key, "--fields", base_fields, "--json"])
+            return data, err, False
+        return data, err, bool(ac_field)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        v = pool.submit(view)
+        c = pool.submit(_acli_json, acli, ["jira", "workitem", "comment", "list", "--key", key, "--json"])
+        return (*v.result(), *c.result())
+
+
+def _jira_tickets(acli, keys, ac_field):
+    """(tickets, the sign-in problem or ""): every ticket's view and comments read at once (no `auth status` call
+    before them: a signed-out acli is said by its first failed call)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(8, len(keys)) or 1) as pool:
+        answers = list(pool.map(lambda k: _ticket_calls(acli, k, ac_field), keys))
+    signed_out = next((e for a in answers for e in (a[1], a[4]) if e and ACLI_AUTH_RE.search(e)), "")
+    if signed_out:
+        return [], signed_out
+    tickets = []
+    for key, (data, err, used_ac, comm_raw, comm_err) in zip(keys, answers):
+        item = {
+            "key": key,
+            "fields": data.get("fields", data) if isinstance(data, dict) else data,
+            "comments": _trim_comments(comm_raw) if comm_raw is not None else [],
+        }
+        if isinstance(item["fields"], dict):  # Jira Cloud gives rich text as ADF trees: text is what a plan needs
+            for f in ("description", ac_field):
+                if f and isinstance(item["fields"].get(f), dict) and item["fields"][f].get("type") == "doc":
+                    item["fields"][f] = _adf_text(item["fields"][f])
+            if "issuelinks" in item["fields"]:
+                item["fields"]["issuelinks"] = _trim_links(item["fields"]["issuelinks"])
+        if ac_field and not used_ac and not err:
+            item["ac_field_skipped"] = ac_field
+        if isinstance(item["fields"], dict) and not err:  # what the plan was made against: drift shows on --retest
+            item["source_snapshot"] = {
+                "fields_sha1": _ticket_fingerprint(item["fields"], ac_field),
+                "captured_at": core.now(),
+            }
+        if err:
+            item["error"] = err
+        if comm_err:
+            item["comments_error"] = comm_err
+        tickets.append(item)
+    return tickets, ""
+
+
+def _config_missing(cfg):
+    """The config keys a ticket run needs and lacks (run-setup's Config asks for them once), `browser` when it is
+    none of the four."""
+    missing = [k for k in RUN_CONFIG if not cfg.get(k)]
+    return missing + ([] if cfg.get("browser") in BROWSERS else ["browser"])
+
+
+def _route_code(con, routes):
+    """{route: ["[rule|api] label: value", …]}: the code map's rules and endpoints of the routes a ticket points at,
+    so a plan cites them without a `qa-mem code` call per route."""
+    from . import codemap
+
+    out = {}
+    for r in routes[:CODE_ROUTES]:
+        rows = [x for x in codemap.codemap_rows(con, r) if x["kind"] in ("rule", "api")]
+        if rows:
+            out[r] = [
+                f"[{x['kind']}] {core.short(x['label'], 60)}: {core.short(x['value'], 100)}" for x in rows[:CODE_ROWS]
+            ]
+    return out
+
+
 def prep(con, project, key_args):
-    """Bundle keys, Jira ticket + comments (via read-only acli if signed in), reusable plan/run state, qa-rules.md,
-    and memory routes/bugs in one scrubbed JSON dict."""
+    """Bundle keys, Jira ticket + comments (via read-only acli, every call at once), reusable plan/run state,
+    qa-rules.md, the plan's skeleton, the config keys missing, and memory's context (with the rules and endpoints of
+    the top candidate routes) in one scrubbed JSON dict; memory's global route and bug lists only while the tickets
+    have no run, or their Jira text changed since it."""
     from . import codemap, memory
 
     proj = ops.project_dir(project)
@@ -425,46 +516,8 @@ def prep(con, project, key_args):
     ac_field = str(cfg.get("jiraAcField") or "").strip()
     ac_field = ac_field if re.fullmatch(r"customfield_\d+", ac_field) else ""
     acli = shutil.which("acli")
-    acli_ok = False
-    if acli:
-        try:
-            acli_ok = subprocess.run([acli, "jira", "auth", "status"], capture_output=True, timeout=20).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            acli_ok = False
-    tickets = []
-    if acli_ok:
-        base_fields = "summary,description,labels,components,issuelinks,fixVersions"
-        fields = f"{base_fields},{ac_field}" if ac_field else base_fields
-        for key in keys:
-            data, err = _acli_json(acli, ["jira", "workitem", "view", key, "--fields", fields, "--json"])
-            used_ac = bool(ac_field)
-            if err and ac_field:
-                data, err = _acli_json(acli, ["jira", "workitem", "view", key, "--fields", base_fields, "--json"])
-                used_ac = False
-            comm_raw, comm_err = _acli_json(acli, ["jira", "workitem", "comment", "list", "--key", key, "--json"])
-            item = {
-                "key": key,
-                "fields": data.get("fields", data) if isinstance(data, dict) else data,
-                "comments": _trim_comments(comm_raw) if comm_raw is not None else [],
-            }
-            if isinstance(item["fields"], dict):  # Jira Cloud gives rich text as ADF trees: text is what a plan needs
-                for f in ("description", ac_field):
-                    if f and isinstance(item["fields"].get(f), dict) and item["fields"][f].get("type") == "doc":
-                        item["fields"][f] = _adf_text(item["fields"][f])
-                if "issuelinks" in item["fields"]:
-                    item["fields"]["issuelinks"] = _trim_links(item["fields"]["issuelinks"])
-            if ac_field and not used_ac and not err:
-                item["ac_field_skipped"] = ac_field
-            if isinstance(item["fields"], dict) and not err:  # what the plan was made against: drift shows on --retest
-                item["source_snapshot"] = {
-                    "fields_sha1": _ticket_fingerprint(item["fields"], ac_field),
-                    "captured_at": core.now(),
-                }
-            if err:
-                item["error"] = err
-            if comm_err:
-                item["comments_error"] = comm_err
-            tickets.append(item)
+    tickets, signed_out = _jira_tickets(acli, keys, ac_field) if acli else ([], "")
+    acli_ok = bool(acli) and not signed_out
     rules_path = proj / "qa-rules.md"
     rules = ""
     if rules_path.is_file() and not rules_path.is_symlink():
@@ -483,11 +536,14 @@ def prep(con, project, key_args):
             for k in ("components", "labels")
             for x in (tfields[k] if isinstance(tfields.get(k), list) else [])
         ]
-    open_bugs = [memory.bugs(con, st) for st in core.VISIBLE]
-    open_bugs = [b for b in open_bugs if not b.startswith("no ")]
+    state = _with_drift(runstate.plan_find(proj, keys=keys), tickets, ac_field)
+    context = memory.ticket_context(con, "\n".join(said)) if said else {}
+    if context:
+        context["code"] = _route_code(con, [x["route"] for x in context.get("candidate_routes") or []])
     bundle = {
         "keys": keys,
         "acli": acli_ok,
+        **({"acli_error": signed_out} if signed_out else {}),
         "config": {
             k: cfg.get(k)
             for k in (
@@ -502,12 +558,25 @@ def prep(con, project, key_args):
             )
             if cfg.get(k) is not None
         },
+        "config_missing": _config_missing(cfg),
         "tickets": tickets,
-        "plan_state": _with_drift(runstate.plan_find(proj, keys=keys), tickets, ac_field),
+        "plan_state": state,
+        "plan_skeleton": {  # plan.json's head for a new plan (references/planning.md): no `date -u` turn
+            "kind": "ticket",
+            "created": core.now(),
+            "env": {"url": cfg.get("qaBaseUrl"), "browser": cfg.get("browser")},
+            "tickets": [
+                {"key": t["key"], "source_snapshot": t["source_snapshot"]} for t in tickets if t.get("source_snapshot")
+            ],
+        },
         "rules": rules,
-        "routes": codemap.code(con),
-        "bugs_open": "\n".join(open_bugs) or "no OPEN bugs",
-        "bugs_fixed": memory.bugs(con, "FIXED"),
-        "context": memory.ticket_context(con, "\n".join(said)) if said else {},
+        "context": context,
     }
+    if not ((state.get("latest_run") or {}).get("has_runs") and not state.get("drift")):  # tested, unchanged: the
+        open_bugs = [b for b in (memory.bugs(con, st) for st in core.VISIBLE) if not b.startswith("no ")]
+        bundle |= {  # plan stands, and the context names its pages and bugs
+            "routes": codemap.code(con),
+            "bugs_open": "\n".join(open_bugs) or "no OPEN bugs",
+            "bugs_fixed": memory.bugs(con, "FIXED"),
+        }
     return scrub.redact_json(bundle)
