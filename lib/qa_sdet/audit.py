@@ -26,7 +26,7 @@ SPEC_CHECKS = [
 ]
 DRAFT_SECTIONS = ("## Steps", "## Expected", "## Actual", "## Evidence")
 # what `qa-mem finish` records on its own (runfile): the target of its coverage, the end of its not_tested lines
-FINISH_TARGET, FINISH_NOTE = "every step (qa-mem finish)", "(recorded by qa-mem finish)"
+FINISH_TARGET = "every step (qa-mem finish)"
 
 
 def spec_issues(text):
@@ -295,7 +295,7 @@ def verify_run(run_dir, slug, since=0, closing=False):
             for pg in results.entries(run, "pages")
             for c in results.entries(pg, "coverage")
         )
-        and not [text for _, text in results.not_tested(run) if not text.endswith(FINISH_NOTE)]
+        and not results.not_tested(run)
     ):
         todo.append(
             f"your card listed {', '.join(open_items)}, but `coverage` and `not_tested` are both empty: check them, or add a "

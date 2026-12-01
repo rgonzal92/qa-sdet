@@ -277,11 +277,11 @@ class Dispatch(Base):
         self.assertNotIn("MAY CHANGE", brief("--mode", "locators"))  # that run sends no write: locators.md
 
     def test_duplicate_is_not_applicable_when_nothing_may_change(self):
-        """A duplicate save is a change: with `MAY CHANGE: nothing` the card leaves it out of UNTRIED and says finish
-        records it; with an approved change it stays a heuristic to try."""
+        """A duplicate save is a change: with `MAY CHANGE: nothing` the card leaves it out of UNTRIED and says there
+        is nothing to record; with an approved change it stays a heuristic to try."""
         plan = self.run_dir / ".data/plan.json"
         data = json.loads(plan.read_text())
-        na = "NOT APPLICABLE (the tool records it at finish): duplicate"
+        na = "NOT APPLICABLE (skip it; nothing to record): duplicate"
         untried = lambda text: re.search(r"(?:UNTRIED|Untried heuristics): ([^\n]*)", text).group(1).split(", ")
         for mode in ("ticket", "explore"):
             text = Path(self.dispatch("/list?a=1", "--mode", mode)[1]["brief"]).read_text()

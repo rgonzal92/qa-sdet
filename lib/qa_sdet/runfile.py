@@ -423,23 +423,6 @@ def _signal_coverage(t: JsonObj) -> list[JsonObj]:
     ]
 
 
-def _not_applicable(run: Path, slug: str, doc: JsonObj) -> list[JsonObj]:
-    """The not_tested line for `duplicate` when the brief let nothing change (its card said NOT APPLICABLE: a duplicate
-    save is a change) and the explorer recorded neither a duplicate check nor a line of its own about one. Written at
-    the close, never at the start: the stop check sends a run back that has no check of its own (audit.FINISH_NOTE)."""
-    if ops.brief_may_change(results.read_text(run / ".data" / f"brief-{slug}.md")) != []:
-        return []  # changes approved (duplicate is the explorer's to try), or a brief that promised nothing
-    pages = results.entries(doc, "pages")
-    if any(
-        core.heuristic_id(c.get("heuristic")) == "duplicate" for pg in pages for c in results.entries(pg, "coverage")
-    ):
-        return []
-    if any(re.match(r"duplicate\b", text, re.I) for _, text in results.not_tested(doc)):
-        return []
-    why = "duplicate: saving a record twice is a change, and MAY CHANGE approves none"
-    return [{"category": "needs_setup", "text": f"{why} {audit.FINISH_NOTE}"}]
-
-
 def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
     """`qa-mem finish <run> --slug S [--close]`: save the browser's signals (_save_signals), merge the earlier attempt's
     results back as the stop hook does (results.carry_prior), then print what needs judgement: the app signals no bug
@@ -473,8 +456,6 @@ def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
         doc = load_or_start(run, slug, fields)
         if fields.get("mode") == "explore" and not blocked:
             doc = merged(doc, {"coverage": _signal_coverage(t)}, fields.get("route") or "/")
-        if not blocked and (na := _not_applicable(run, slug, doc)):
-            doc = merged(doc, {"not_tested": na}, fields.get("route") or "/")
         if not blocked:
             doc["status"] = "INCOMPLETE" if left else "COMPLETED"
         _save(run, slug, doc)

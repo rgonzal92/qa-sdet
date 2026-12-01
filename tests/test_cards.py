@@ -692,9 +692,7 @@ class Yield(MemBase):
         for route in ("/form", "/never-seen"):  # a card, and a first visit's
             c = cards.card(self.con, route, skip=skip)
             self.assertNotIn("duplicate", re.search(r"(?:UNTRIED|Untried heuristics): ([^\n]*)", c).group(1), route)
-            self.assertIn(
-                "\nNOT APPLICABLE (the tool records it at finish): duplicate (nothing may change)\n", c + "\n"
-            )
+            self.assertIn("\nNOT APPLICABLE (skip it; nothing to record): duplicate (nothing may change)\n", c + "\n")
             self.assertNotIn("TRY FIRST", c)  # its only ranked heuristic is out
         ingest.ingest(self.con, run(coverage=[{"target": "x", "heuristic": "duplicate", "result": "pass"}]))
         self.assertNotIn("NOT APPLICABLE", cards.card(self.con, "/form", skip=skip))  # tried already: nothing to say

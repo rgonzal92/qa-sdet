@@ -523,13 +523,15 @@ class Finish(RunFileBase):
         "text": "duplicate: saving a record twice is a change, and MAY CHANGE approves none (recorded by qa-mem finish)",
     }
 
-    def test_finish_records_duplicate_as_not_applicable_when_nothing_may_change(self):
+    def test_finish_records_no_duplicate_line_when_nothing_may_change(self):
+        """The card says duplicate doesn't apply; a line in not_tested would be one more blind spot on every such page
+        (decided 2026-12-01: the card skip alone)."""
         for mode in ("ticket", "explore"):
             brief(self.d, mode=mode, rid=f"{mode}-form-1", extra=self.NOTHING)
             self.ready()
             code, out = self.qa("finish", browser=Browser())
             self.assertEqual(self.doc()["status"], "COMPLETED", out)
-            self.assertIn(self.DUPLICATE, self.doc()["not_tested"], mode)
+            self.assertFalse([x for x in self.doc().get("not_tested") or [] if "duplicate" in str(x)], mode)
             self.assertEqual(audit.verify_run(self.d, "form"), [])
 
     def test_no_duplicate_line_when_a_change_is_approved_or_duplicate_was_tried(self):
@@ -543,9 +545,9 @@ class Finish(RunFileBase):
         self.assertEqual(self.doc()["status"], "COMPLETED")
         self.assertNotIn(self.DUPLICATE, self.doc().get("not_tested") or [])
 
-    def test_the_duplicate_line_never_satisfies_the_empty_run_check(self):
+    def test_what_finish_records_itself_never_satisfies_the_empty_run_check(self):
         """An explore run with nothing in coverage or not_tested is sent back, however often it closes: what finish
-        records itself (the duplicate line, the console-errors and network-failures coverage) is not the explorer's.
+        records itself (the console-errors and network-failures coverage) is not the explorer's.
         Found here: a second `finish --close` counted the first one's console-errors coverage and closed the run."""
         unvisited = "UNVISITED STATES (on this page, not opened on build 1): tab: Layers"
         brief(self.d, mode="explore", rid="explore-form-1", extra=self.NOTHING + unvisited)
@@ -554,11 +556,11 @@ class Finish(RunFileBase):
             code, out = self.qa("finish", "--close", browser=Browser())
             self.assertEqual(self.doc()["status"], "INCOMPLETE", out)
             self.assertIn("UNVISITED STATES", out)
-            self.assertEqual(self.doc()["not_tested"], [self.DUPLICATE])  # the tool's line, written at the close
+            self.assertFalse(self.doc().get("not_tested"))
         self.qa("record", json.dumps({"not_tested": [{"category": "time", "text": "tab: Layers: out of time"}]}))
         self.qa("finish", browser=Browser())
         self.assertEqual(self.doc()["status"], "COMPLETED")
-        self.assertIn(self.DUPLICATE, self.doc()["not_tested"])
+        self.assertNotIn(self.DUPLICATE, self.doc()["not_tested"])
 
     def test_missing_stop_reason_and_summary_need_judgement(self):
         for n, said in ((1, "Saved"), (2, "Error shown")):

@@ -403,10 +403,10 @@ def try_first(untried, ranked):
 
 
 def not_applicable(skip):
-    """'NOT APPLICABLE (the tool records it at finish): duplicate (why)' for the heuristics a brief rules out, or ''."""
+    """'NOT APPLICABLE (skip it; nothing to record): duplicate (why)' for the heuristics a brief rules out, or ''."""
     if not skip:
         return ""
-    return "NOT APPLICABLE (the tool records it at finish): " + "; ".join(f"{h} ({why})" for h, why in skip.items())
+    return "NOT APPLICABLE (skip it; nothing to record): " + "; ".join(f"{h} ({why})" for h, why in skip.items())
 
 
 def _current_build(con, pg):
