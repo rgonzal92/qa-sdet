@@ -49,7 +49,7 @@ _SECRET_HINT = "it prints session secrets; use requests / response-body, or one 
 PW_DENY = {
     "attach": "attach connects to an unverified browser",
     "run-code": "run-code runs Node with the page object and can reach the host; use eval (page sandbox)",
-    "delete-data": "it deletes the browser profile and with it the QA sign-in; to sign out for good see README Privacy",
+    "delete-data": "it deletes the browser profile and with it the QA sign-in; to sign out for good see the user guide's Privacy section (docs/GUIDE.md)",
     "tracing-start": "a trace records every request with its headers and cookies into a file; use requests / response-body",
     "state-save": "it writes the session's cookies to a file; the login lives in the main profile (qa-mem browser-open)",
     "install": "it writes a workspace config that picks the browser (.playwright/cli.config.json) or skills into .claude; "

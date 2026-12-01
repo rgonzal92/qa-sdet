@@ -20,8 +20,9 @@ from qa_sdet import core, doctor, report, results, runstate, usage
 AGENTS = sorted(ROOT.glob("agents/*.md"))
 SKILLS = sorted(ROOT.glob("skills/*/SKILL.md"))
 DOCS = SKILLS + AGENTS + sorted(ROOT.glob("references/*.md"))
-ALL = DOCS + [ROOT / "README.md", ROOT / "docs/GUIDE.md"]
+ALL = DOCS + [ROOT / "README.md", ROOT / "docs/GUIDE.md", ROOT / "AGENTS.md"]
 text = lambda rel: (ROOT / rel).read_text()
+README_LINES = 60  # one screen: install, the main commands, where output goes; the rest is in docs/GUIDE.md
 # every playwright-cli verb the docs may name (`playwright-cli --help`, 0.1.24, plus the hidden config-print)
 PW_VERBS = set(
     """attach check clear-color-scheme clear-contrast clear-forced-colors clear-media clear-reduced-motion click close
@@ -70,17 +71,18 @@ class Docs(unittest.TestCase):
             body = f.read_text()
             for rel in re.findall(r"\$\{CLAUDE_SKILL_DIR\}/\.\./\.\./([\w./-]+)", body):
                 self.assertTrue((ROOT / rel).exists(), f"{f.name}: {rel}")
-            for name in re.findall(
-                r"`[^`\s]*?([\w-]+\.md)`", body
+            for span, name in re.findall(
+                r"`([^`\s]*?([\w-]+\.md))`", body
             ):  # run outputs and the user's qa-rules.md are not plugin files
                 if name not in ("REPORT.md", "INBOX.md", "qa-rules.md", "plugin-digest-YYYY-MM-DD.md"):
                     self.assertTrue(
-                        any((ROOT / d / name).exists() for d in ("references", "agents", ".", ".claude")),
-                        f"{f.name}: {name}",
+                        any((ROOT / d / name).exists() for d in ("references", "agents", ".", ".claude"))
+                        or any(ROOT.glob(re.sub(r"<[^<>]+>", "*", span))),  # a repo path: `skills/*/SKILL.md`
+                        f"{f.name}: {span}",
                     )
             for link in re.findall(r"\]\(([^)#<>\s]+)\)", body):
                 self.assertTrue(link.startswith("http") or (f.parent / link).exists(), f"{f.name}: {link}")
-        self.assertIn("## Reading REPORT.md", text("README.md"))
+        self.assertIn("## Reading REPORT.md", text("docs/GUIDE.md"))  # moved from README: README is one screen
         self.assertIn("## Config", text("references/run-setup.md"))
 
     def test_every_script_hooks_json_runs_exists_and_compiles(self):
@@ -131,8 +133,8 @@ class Docs(unittest.TestCase):
         for printed in ('"browser profile in use:', "can't start\"", '"browser tool failed'):
             self.assertIn(printed, session_src)
 
-    def test_readme_verdicts_and_permission_rules_match_code(self):
-        readme = text("README.md")
+    def test_guide_verdicts_and_permission_rules_match_code(self):  # the README's sections, moved to the guide
+        readme = text("docs/GUIDE.md")
         for icon in results.VERDICT_ICON.values():
             self.assertIn(icon, readme)
         rules = readme.split("## Reading REPORT.md", 1)[1].split("**Verdict per ticket**", 1)[1].split("\n\n", 1)[0]
@@ -735,7 +737,12 @@ class Docs(unittest.TestCase):
     def test_api_writes_flag_reaches_the_marker_the_brief_and_every_doc(self):
         self.assertIn("--api-writes", usage.COMMANDS["dispatch"])
         self.assertIn("--api-writes", usage.COMMANDS["marker"])
-        for rel in ("skills/qa-explore/SKILL.md", "skills/qa-ticket/SKILL.md", "references/run-setup.md", "README.md"):
+        for rel in (
+            "skills/qa-explore/SKILL.md",
+            "skills/qa-ticket/SKILL.md",
+            "references/run-setup.md",
+            "docs/GUIDE.md",
+        ):
             self.assertIn("--api-writes", text(rel), rel)
         for rel in ("skills/qa-explore/SKILL.md", "skills/qa-ticket/SKILL.md"):
             self.assertIn("--api-writes", text(rel).split("---\n")[1], rel)  # the argument-hint
@@ -921,7 +928,7 @@ class Docs(unittest.TestCase):
     def test_the_documents_state_the_caps_and_the_forget_forms_of_the_code(self):
         self.assertIn(
             f"freshest {core.MAX_FACTS} facts, {core.MAX_LOCATORS} locators, {core.MAX_COVERAGE} coverage rows",
-            text("README.md"),
+            text("docs/GUIDE.md"),  # its Memory DB section, moved from README
         )
         hint = text("skills/qa-memory/SKILL.md").split("---\n")[1]
         for form in re.findall(r"forget \w+", "forget " + usage.COMMANDS["forget"]):
@@ -962,7 +969,7 @@ class Docs(unittest.TestCase):
         self.assertIn('"leads"', text("references/run-json.md"))
 
     def test_the_graph_surfaces_are_documented(self):
-        for doc in ("README.md", "skills/qa-memory/SKILL.md"):
+        for doc in ("docs/GUIDE.md", "skills/qa-memory/SKILL.md"):
             self.assertIn("impact <route|", text(doc))
         self.assertIn("impact", usage.COMMANDS)
         for doc in ("skills/qa-plan/SKILL.md", "skills/qa-ticket/SKILL.md"):
@@ -971,7 +978,7 @@ class Docs(unittest.TestCase):
 
     def test_hypothesis_and_target_route_reach_the_cli_the_skill_the_setup_and_the_explorer(self):
         for flag in ("--hypothesis", "--target-route"):
-            for doc in ("README.md", "skills/qa-explore/SKILL.md", "references/run-setup.md"):
+            for doc in ("docs/GUIDE.md", "skills/qa-explore/SKILL.md", "references/run-setup.md"):
                 self.assertIn(flag, text(doc), f"{doc}: {flag}")
             self.assertIn(flag, usage.COMMANDS["dispatch"])
         skill = text("skills/qa-explore/SKILL.md")
@@ -990,12 +997,47 @@ class Docs(unittest.TestCase):
             self.assertIn(f"/qa-sdet:{skill.parent.name}", guide, skill.parent.name)
         self.assertIn("(docs/GUIDE.md)", text("README.md"))
 
+    def test_the_readme_is_one_screen_that_links_the_guide_and_agents_md(self):
+        readme = text("README.md")
+        self.assertLessEqual(len(readme.splitlines()), README_LINES)
+        for link in ("(docs/GUIDE.md)", "(AGENTS.md)"):
+            self.assertIn(link, readme)
+
+    def test_agents_md_names_only_paths_and_commands_that_exist(self):
+        """AGENTS.md is an agent's map of the repo: a path or `qa-mem` command it names that isn't there sends it astray."""
+        doc = text("AGENTS.md")
+        spans = re.findall(r"`([^`\n]+)`", doc)
+        tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        tops = {line.split("/", 1)[0] for line in tracked.splitlines()}
+        paths = [s for s in spans if s.split("/", 1)[0] in tops and " " not in s]
+        self.assertGreater(len(paths), 20, paths)
+        for path in paths:
+            self.assertTrue(any(ROOT.glob(re.sub(r"<[^<>]+>", "*", path).rstrip("/"))), path)
+        commands = [c for s in spans for c in re.findall(r"\bqa-mem ([a-z][\w-]*)", s)]
+        self.assertGreater(len(commands), 5, commands)
+        for name in commands:
+            self.assertIn(name, usage.COMMANDS, name)
+
+    def test_agents_md_maps_every_folder_skill_agent_and_reference(self):
+        doc = text("AGENTS.md")
+        spans = set(re.findall(r"`([^`\n]+)`", doc))
+        tracked = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        folders = {line.split("/", 1)[0] for line in tracked.splitlines() if "/" in line}
+        for folder in sorted(folders):
+            self.assertIn(f"{folder}/", spans, folder)
+        for skill in SKILLS:
+            self.assertIn(f"/qa-sdet:{skill.parent.name}", doc, skill.parent.name)
+        for agent in AGENTS:
+            self.assertIn(f"`{agent.stem}`", doc, agent.stem)
+        for ref in sorted(ROOT.glob("references/*.md")):
+            self.assertIn(f"`{ref.name}`", doc, ref.name)
+
     def test_no_doc_or_agent_offers_a_run_limit(self):  # every run goes until the agent reaches its verdict
         gone = re.compile(
             r"--budget|--minutes|--max-turns|--total-budget|--total-minutes|--more-budget|qa-mem spend"
             r"|turn_limit|budget_limit|time_limit|maxTurns"
         )
-        for doc in [ROOT / "README.md", *DOCS]:
+        for doc in [ROOT / "README.md", ROOT / "docs/GUIDE.md", ROOT / "AGENTS.md", *DOCS]:
             self.assertIsNone(gone.search(doc.read_text()), doc.name)
         for name in ("marker", "dispatch"):
             self.assertIsNone(gone.search(usage.COMMANDS[name]), name)
@@ -1012,11 +1054,11 @@ class Docs(unittest.TestCase):
         skill = text("skills/qa-explore/SKILL.md")
         for word in ("expand_recommended", "stop_reason"):
             self.assertIn(word, skill)
-        self.assertIn("expand_recommended", text("README.md"))
+        self.assertIn("expand_recommended", text("docs/GUIDE.md"))
         self.assertIn('"expand_recommended"', text("lib/qa_sdet/runstate.py"))
 
     def test_observed_endpoints_are_documented_where_gaps_and_the_card_are(self):
-        self.assertIn("unexercised_apis", text("README.md"))
+        self.assertIn("unexercised_apis", text("docs/GUIDE.md"))
         self.assertIn("unexercised_apis", text("skills/qa-memory/SKILL.md"))
         self.assertIn("UNEXERCISED ENDPOINTS", text("agents/qa-explorer.md"))
         self.assertIn("UNEXERCISED ENDPOINTS", text("lib/qa_sdet/cards.py"))  # the card line the explorer prompt names
@@ -1099,7 +1141,7 @@ class Docs(unittest.TestCase):
         step9 = re.search(r"^9\. \*\*Finish.*", explorer, re.M).group(0)
         self.assertIn("`changes`", step9)
         self.assertIn("Changes made in the app", text("lib/qa_sdet/report_blocks.py"))
-        self.assertIn("Changes made in the app", text("README.md"))
+        self.assertIn("Changes made in the app", text("docs/GUIDE.md"))
 
     def test_a_write_call_that_only_read_is_named_in_the_form_the_tool_reads(self):
         """A search sent as POST changed nothing: the explorer says so in `notes` on a `Read-only:` line, the one form
@@ -1124,7 +1166,7 @@ class Docs(unittest.TestCase):
 
     def test_blindspots_is_a_command_and_documented(self):
         self.assertIn("blindspots", usage.COMMANDS)
-        for doc in ("README.md", "skills/qa-memory/SKILL.md"):
+        for doc in ("docs/GUIDE.md", "skills/qa-memory/SKILL.md"):
             self.assertIn("blindspots", text(doc), doc)
         for section in (
             "UNVISITED STATES",
@@ -1132,7 +1174,7 @@ class Docs(unittest.TestCase):
             "UNTESTED TARGETS",
         ):  # what the stop check reads in the brief
             self.assertIn(section, text("lib/qa_sdet/audit.py"))
-            self.assertIn(section, text("README.md") + text("lib/qa_sdet/cards.py"))
+            self.assertIn(section, text("docs/GUIDE.md") + text("lib/qa_sdet/cards.py"))
 
     def test_the_spec_template_passes_the_checker(self):  # the contract and qa-mem audit-bugs must not disagree
         from qa_sdet import audit
@@ -1164,10 +1206,10 @@ class Docs(unittest.TestCase):
     def test_plugin_log_and_feedback_skill_match_code(self):
         self.assertIn("plugin-log", usage.COMMANDS)
         self.assertTrue((ROOT / "skills/qa-feedback/SKILL.md").is_file())
-        for rel in ("README.md", "skills/qa-setup/SKILL.md", "hooks/guard_log.py", "hooks/denied.py"):
+        for rel in ("README.md", "docs/GUIDE.md", "skills/qa-setup/SKILL.md", "hooks/guard_log.py", "hooks/denied.py"):
             self.assertNotIn("guard-denials.log", text(rel), rel)
             self.assertIn("plugin-log.jsonl", text(rel), rel)
-        self.assertIn("pluginLog", text("README.md"))
+        self.assertIn("pluginLog", text("docs/GUIDE.md"))
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
             self.assertIn("plugin-log", g.guard_bash.guard_tools.MANUAL_WRITES)

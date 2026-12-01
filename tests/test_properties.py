@@ -153,7 +153,7 @@ else:
     STATUSES = st.lists(st.sampled_from(core.CASE_STATUSES), min_size=1, max_size=8)
 
     class VerdictRules(unittest.TestCase):
-        """README "Reading REPORT.md", verdict per ticket, first match wins."""
+        """docs/GUIDE.md "Reading REPORT.md", verdict per ticket, first match wins."""
 
         @given(STATUSES, st.integers(1, 4))
         def test_the_first_matching_rule_decides(self, statuses, n_acs):

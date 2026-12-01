@@ -299,8 +299,8 @@ class R8ApproveAndLog(Case):
         self.assertIsNone(decision("git status"))  # not ours: Claude Code decides
 
     def test_an_upload_of_the_plugins_own_fixtures_is_approved(self):
-        """README Safety 3 and the tips file's Uploads give the explorer the three files in references/upload-fixtures/:
-        reading one writes nothing, so it is approved as any playwright-cli call (README Safety 8)."""
+        """The guide's Safety 3 and the tips file's Uploads give the explorer the three files in references/upload-fixtures/:
+        reading one writes nothing, so it is approved as any playwright-cli call (the guide's Safety 8)."""
         fixtures = ROOT / "references/upload-fixtures"
         other = TMP / "photo.png"
         other.write_bytes(b"x")

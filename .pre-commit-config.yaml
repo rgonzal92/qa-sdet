@@ -32,4 +32,4 @@ repos:
         entry: python3 -m unittest discover -s tests -p test_docs.py
         language: system
         pass_filenames: false
-        files: ^(skills|agents|references|hooks|lib|bin)/|^README\.md$|^\.claude-plugin/
+        files: ^(skills|agents|references|hooks|lib|bin)/|^(README|AGENTS)\.md$|^docs/GUIDE\.md$|^\.claude-plugin/

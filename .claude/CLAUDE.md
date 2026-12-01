@@ -1,6 +1,6 @@
 # qa-sdet development
 
-- Before you commit: `make check` (lint, typecheck, test, test-runtime, validate, security); `make format` fixes layout. Every target: README "Development".
+- Before you commit: `make check` (lint, typecheck, test, test-runtime, validate, security); `make format` fixes layout. Every target: `docs/GUIDE.md` "Development".
 - Before a push to main: `make bump`, without asking. It prints the level (major, minor or patch) and why, or `no bump`; say that line in the report. Then `git push --follow-tags`.
 - The plugin runs on the user's system `python3` (3.9+) with the standard library only. Code in `lib/`, `hooks/` and `bin/` never imports a dev dependency and never relies on `.venv`; `make test-runtime` checks it on 3.9.
 - `hooks/guard.py` and its `guard_*.py` modules are the trust root and import nothing from `lib/` (`make architecture`). Rules lib keeps a copy of (host checks, plugin-log masks) are pinned to the guard's by `LibMirrorsGuard` in `tests/test_guard.py`.

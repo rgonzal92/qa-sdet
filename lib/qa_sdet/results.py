@@ -525,7 +525,7 @@ def drift_of(ticket: str | JsonObj, jira: bool = False) -> str:
 def verdict(
     ticket: str | JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing | None = None
 ) -> tuple[Verdict, str]:
-    """(verdict, reason) for one ticket: FAIL, BLOCKED, PASS WITH NOTES or PASS (rules: README, "Reading REPORT.md");
+    """(verdict, reason) for one ticket: FAIL, BLOCKED, PASS WITH NOTES or PASS (rules: docs/GUIDE.md, "Reading REPORT.md");
     NOT STARTED while no test run has reported yet. An open [BLOCKING] question is the ticket's when it is tagged with
     it or with no plan ticket."""
     testing = testing or Testing()
@@ -887,7 +887,7 @@ def merge_questions(items):
 
 def question_of(q, key, keys):
     """Whether a plan question is ticket `key`'s: its `ticket` names it, or names none of the plan's tickets (`keys`:
-    untagged, or a key outside the plan). The verdict and the Jira comment read it alike (README, PASS WITH NOTES)."""
+    untagged, or a key outside the plan). The verdict and the Jira comment read it alike (docs/GUIDE.md, PASS WITH NOTES)."""
     owner = str(q.get("ticket") or "").strip().upper()
     return owner == str(key).strip().upper() or owner not in {str(k).strip().upper() for k in keys}
 

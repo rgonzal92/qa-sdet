@@ -449,7 +449,7 @@ class ImportBoundaries(unittest.TestCase):
 
 
 class KnownLimits(Case):
-    """Given up on purpose (README Safety, known limits): pinned so a change here is a decision, not an accident."""
+    """Given up on purpose (docs/GUIDE.md, Safety: Known guard limits): pinned so a change here is a decision, not an accident."""
 
     def test_known_limits(self):
         self.table(

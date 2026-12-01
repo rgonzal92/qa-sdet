@@ -339,7 +339,7 @@ class IngestPending(MemBase):
         self.assertEqual(len(ingest.PARKED), 1)
 
     def test_a_run_waits_while_the_config_is_unreadable_instead_of_landing_in_the_default_db(self):
-        """The memory is <app>.db (README, Memory). A config broken for a moment (a typo while it is edited) made the
+        """The memory is <app>.db (docs/GUIDE.md, Memory DB). A config broken for a moment (a typo while it is edited) made the
         Stop hook store the run in default.db and stamp it ingested: once the config was fixed, the app's DB never got
         it. The run waits instead, and the next stop after the fix stores it in the app's DB."""
         del os.environ["QA_MEM_DB"]  # the DB the config's app names, as on a user's machine

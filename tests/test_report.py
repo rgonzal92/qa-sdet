@@ -79,7 +79,7 @@ class Report(Base):
 
     def test_a_known_bug_resighted_as_run_json_says_counts_like_a_new_one(self):
         """run-json.md: a re-sighting carries the hash and severity its card line shows, classification CONFIRMED. Rated
-        HIGH, it fails the ticket (README FAIL rule), as a new HIGH bug would."""
+        HIGH, it fails the ticket (docs/GUIDE.md FAIL rule), as a new HIGH bug would."""
         self.rundir(
             name="2026-11-22-PROJ-0",
             runs=[
@@ -806,7 +806,7 @@ class Layout(Rendering):
             "call that can change data (Changes made in the app, above)\n",
             sec,
         )
-        # found by audit: a GraphQL call nobody read is counted (README) also when it is the only call that can
+        # found by audit: a GraphQL call nobody read is counted (docs/GUIDE.md) also when it is the only call that can
         r = self.changed(self.NOTHING, "1. [POST] https://qa.example/graphql => [200] OK\n")
         self.assertIn(
             "**Changes made in the app** on /form: none listed. Calls that can change data, as the saved request log "

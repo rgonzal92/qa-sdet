@@ -51,7 +51,7 @@ PROJECTS = os.path.realpath(
     _PROJECTS_ENV if os.path.isabs(_PROJECTS_ENV) else os.path.expanduser("~/.local/share/qa-sdet-projects")
 )
 PLUGIN_QA_MEM = os.path.realpath(Path(__file__).resolve().parent.parent / "bin" / "qa-mem")
-# the explorer's upload checks (README Safety 3): reading one of these writes nothing, so it blocks no approval
+# the explorer's upload checks (docs/GUIDE.md Safety 3): reading one of these writes nothing, so it blocks no approval
 UPLOAD_FIXTURES = os.path.realpath(Path(__file__).resolve().parent.parent / "references" / "upload-fixtures")
 SECRET_FILE_RE = re.compile(
     r"(?i)^\.env|\.(pem|key|p12|pfx|jks|keystore|crt|cer|kdbx)$|^secrets?\.(json|ya?ml|env|"

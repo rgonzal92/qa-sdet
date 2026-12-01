@@ -267,7 +267,7 @@ class JiraDraft(Rendering):
         self.assertIn("Fixed: Speed no longer accepts 131.\n", draft)
 
     def test_the_comment_lists_every_blocking_question_its_verdict_counts(self):
-        """README, PASS WITH NOTES: an open [BLOCKING] question is the ticket's when its `ticket` names it or names no
+        """docs/GUIDE.md, PASS WITH NOTES: an open [BLOCKING] question is the ticket's when its `ticket` names it or names no
         plan ticket. The comment lists the same ones its verdict counts."""
         q = {"text": "Q1 [BLOCKING] Is 0 a valid speed?", "ticket": "PROJ-9"}  # a key outside the plan
         d, r = self.render_run([("form", RUN1)], plan={**PLAN1, "questions": [q]})

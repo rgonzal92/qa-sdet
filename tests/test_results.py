@@ -1047,7 +1047,7 @@ class ReSightedDraft(Rendering):
 
     def test_a_known_bug_two_pages_re_sight_is_listed_once(self):
         """Two explorers re-sight one known bug by its hash (KNOWN BUG on one card, BUGS ON PAGES SHARING AN ENDPOINT
-        on the other), with no draft: one bug, as one drafted here is (README: Bugs, each bug once)."""
+        on the other), with no draft: one bug, as one drafted here is (docs/GUIDE.md, Reading REPORT.md: Bugs, each bug once)."""
         h = "61e2ff0fb387"
         seen = lambda route, **kw: {"route": route, "title": "Speed accepts 131", "hash": h, "severity": "HIGH", **kw}
         plan = {**PLAN1, "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}

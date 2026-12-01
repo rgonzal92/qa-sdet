@@ -1,4 +1,4 @@
-# Developer commands (README "Development"). Python tools run from the repo-local .venv (uv); nothing is installed
+# Developer commands (docs/GUIDE.md "Development"). Python tools run from the repo-local .venv (uv); nothing is installed
 # globally. CI runs these same targets. The plugin itself never uses any of this: it runs on the system python3.
 .NOTPARALLEL:  # one target at a time, readable output (a shell alias may add -j)
 .DEFAULT_GOAL := check
