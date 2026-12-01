@@ -54,7 +54,9 @@ _TECH_PREFIXES = {
     "MFA",
     "URL",
 }
-_URL_RE = re.compile(r"(https?://)([^/\s'\"`)\]>]+)(/[^\s'\"`)\]>]*)?", re.I)
+# the credential of a URL is masked before this runs (`[REDACTED]@`, the guard's `[masked]@`): it stays in the host part,
+# which _replace_url cuts at its last `@`
+_URL_RE = re.compile(r"(https?://)((?:\[[A-Za-z-]+\]@)?[^/\s'\"`)\]>]+)(/[^\s'\"`)\]>]*)?", re.I)
 _JIRA_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,14})-(\d+)\b")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _HOME_RE = re.compile(r"/(?:home|Users)/[^/\s'\"`)\]>]+")

@@ -326,6 +326,23 @@ class PluginLogAnonymizerAndExport(Base):
         ):
             self.assertIn(keep, cmd, f"missing {keep!r} in cmd: {cmd}")
 
+    def test_a_url_with_a_credential_in_it_still_loses_its_host(self):
+        """The credential is masked first (`https://[REDACTED]@host/`, or the guard's `[masked]`): the URL that is left
+        has its host aliased as any other, not kept because an `@` stands before it."""
+        guard_mask = "curl https://[masked]@db.acmefin.net/payroll"  # hooks/guard_log.mask of a call with user:pass@
+        anon = digest.Anonymizer(self.proj, core.config())
+        for text in (
+            "curl https://admin:hunter22@db.acmefin.net/payroll",
+            "net::ERR_NAME_NOT_RESOLVED at https://admin:hunter22@db.acmefin.com/",
+            guard_mask,
+        ):
+            for fn in (anon.text, anon.command, anon.excerpt):
+                out = fn(text)
+                self.assertNotIn("acmefin", out, f"{fn.__name__}: {out}")
+                self.assertNotIn("hunter22", out)
+        fresh = digest.Anonymizer(self.proj, core.config())
+        self.assertEqual(fresh.text("curl https://admin:hunter22@db.acmefin.net/x"), "curl https://<host-1>/w1")
+
     def test_the_projects_home_shows_as_its_alias_never_by_its_folder_name(self):
         """The home's folder is named after the project (<basename>-<hash8>): a digest shows <qa-home> and the plugin's
         own names below it, and another project's home by an alias."""
