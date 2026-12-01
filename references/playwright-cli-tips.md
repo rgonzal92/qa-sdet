@@ -4,7 +4,7 @@ Every command starts `playwright-cli -s=qa <cmd>` (the allow rules match that sh
 
 | Need | Use | Avoid |
 |---|---|---|
-| Is X on the page? | `find 'Save'`, `find --regex '/error|invalid/i'` | a full `snapshot` |
+| Is X on the page? | `find 'Save' --max-results=5`, `find --regex '/error|invalid/i' --max-results=5` | a full `snapshot` |
 | Act | a card locator directly: `click "getByRole('button', { name: 'Save' })"` | a snapshot just for a ref |
 | Structure, refs | `snapshot --depth=4`, then `snapshot <ref>`; a locator to keep: `generate-locator <ref>` | whole-page snapshots every step |
 | Silent failure | `console error`, `requests`, then `response-body <n>` / `request-body <n>` | `request <n>`, `response-headers <n>` (denied: cookies); `--clear` (it also empties the `--all` list your step 9 saves) |
@@ -29,18 +29,16 @@ playwright-cli -s=qa --raw eval "(async () => { const el = document.querySelecto
     out[v] = status() + (status() === before ? ' (unchanged: the earlier value\'s text, or none)' : ''); }
   return JSON.stringify(out); })()"
 ```
-**A page inside a frame** (an app shell): every eval in this file reads the top document, so give it the ref of an element inside the frame (`f1e…`, from `find`; the `iframe` element's own ref is the shell's) as its target and wrap the script: `--raw eval "el => (<the script>)" <ref>`. It then runs in the frame, where `document` is the frame's.
+**A page inside a frame** (an app shell): every eval in this file reads the top document, so give it the frame's root as its target, the card's `FRAME:` prefix and `locator(':root')` (no `find` turn first; without a `FRAME:` line, the ref of an element inside the frame, `f1e…` from `find`), and wrap the script: `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. It then runs in the frame, where `document` is the frame's.
 
 A value the browser blocks (`min`, `max`, `maxlength`, `required`) is reported as blocked, not as the previous value's result; one that never changes the status text shows as unchanged: repeat it with real `fill` / `click`. A field in no `<form>` (a dialog built without one) answers with `error`: use real `fill` and `click` for each value. Many apps add the toast's container only while a toast shows, so an empty text before the submit is normal.
 
 ## Bug video (the clean-state repro)
 ```
-playwright-cli -s=qa recording-start && playwright-cli -s=qa video-start '<out>/evidence/BUG-<n>.webm'
-playwright-cli -s=qa video-show-actions --highlight-style 'outline: 3px solid red' --position top-right
-playwright-cli -s=qa reload
+playwright-cli -s=qa recording-start && playwright-cli -s=qa video-start '<out>/evidence/BUG-<n>.webm' --fps 10 && playwright-cli -s=qa video-show-actions --duration 200 --highlight-style 'outline: 3px solid red' --position top-right && playwright-cli -s=qa reload
 playwright-cli -s=qa video-hide-actions; playwright-cli -s=qa video-stop && playwright-cli -s=qa recording-stop
 ```
-- `video-show-actions` names each action in the video and boxes its element, so the developer sees what was clicked and typed; if it fails (an older playwright-cli), go on without it.
+- One call starts the recording, the video at 10 frames a second and the action labels (200 ms each), and reloads. `video-show-actions` names each action in the video and boxes its element, so the developer sees what was clicked and typed; if it fails (an older playwright-cli), run the call again without it.
 - Between `reload` (or a `goto` to the start page) and `video-stop`: the repro steps with real `fill` / `click`. n = the number this bug will get (the highest in `<out>/bugs/` + 1).
 - The bug didn't show again (SUSPECTED): keep the video and say in the draft that it shows the attempt that didn't hit.
 - No `--cursor` option: `--cursor none` fails on 0.1.24 (`too many arguments`; `--no-cursor` fails too), so the pointer animation stays and slows each action by about 800 ms: keep the repro to a few steps. No videos for cases.
@@ -201,8 +199,8 @@ playwright-cli -s=qa --raw eval "(() => { const f = document.querySelector('form
   el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true}));
   f.requestSubmit();
   return 'sent ' + el.name + '=' + v; })()"
-playwright-cli -s=qa requests --filter '/api/'
-playwright-cli -s=qa response-body <#>
+playwright-cli -s=qa requests --filter '/api/' | tail -40
+playwright-cli -s=qa response-body <#> | head -c 4000
 ```
 - The value the UI refuses must be refused by the server too: a 4xx with an error and no record. A 2xx, a saved record (reload and read it), or a 500 is a bug (boundary / invalid-format / empty-null). Say in the draft that the page's check was bypassed, with the request body and status (`BUG-<n>-network.txt`).
 - If the page puts the attribute back on re-render, this one call is still enough: it sets and submits in the same call. A form with no `<form>` element (a button that calls the API): relax the inputs, then `click` the real button.

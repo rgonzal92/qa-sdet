@@ -411,6 +411,18 @@ def _writes(run: Path, slug: str, doc: JsonObj, t: JsonObj) -> list[str]:
     return signals.writes_lines(t, run, slug) if audit._unlisted_changes(run, slug, doc) else []
 
 
+def _signal_coverage(t: JsonObj) -> list[JsonObj]:
+    """The console-errors and network-failures heuristics of an explore run, covered by finish's own triage of every
+    console error and request the browser kept (found by the perf review: an explorer read `console error` and
+    `requests` after each step for them): fail while a signal of that kind is still unexplained."""
+    console = any(key.startswith("console: ") for key, _, _ in t["app"])
+    calls = any(not key.startswith("console: ") for key, _, _ in t["app"])
+    return [
+        {"target": "every step (qa-mem finish)", "heuristic": h, "result": "fail" if failed else "pass"}
+        for h, failed in (("console-errors", console), ("network-failures", calls))
+    ]
+
+
 def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
     """`qa-mem finish <run> --slug S [--close]`: save the browser's signals (_save_signals), merge the earlier attempt's
     results back as the stop hook does (results.carry_prior), then print what needs judgement: the app signals no bug
@@ -442,6 +454,8 @@ def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
         return 0
     with _locked(run, slug):
         doc = load_or_start(run, slug, fields)
+        if fields.get("mode") == "explore" and not blocked:
+            doc = merged(doc, {"coverage": _signal_coverage(t)}, fields.get("route") or "/")
         if not blocked:
             doc["status"] = "INCOMPLETE" if left else "COMPLETED"
         _save(run, slug, doc)

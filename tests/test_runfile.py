@@ -493,6 +493,29 @@ class Finish(RunFileBase):
         self.assertNotIn("WRITES SENT", out)
         self.assertEqual(self.doc()["status"], "COMPLETED", out)
 
+    def test_an_explore_run_is_covered_for_console_errors_and_failed_calls_by_finish(self):
+        """Found by the perf review: an explorer read `console error` and `requests` after each step to cover those
+        heuristics, though finish saves and triages both once. finish records the two in `coverage`: a fail while a
+        signal of its kind is still unexplained. A ticket run tries no heuristics: none."""
+        cover = lambda: {
+            c["heuristic"]: c["result"]
+            for pg in self.doc().get("pages") or []
+            for c in pg.get("coverage") or []
+            if c.get("target") == "every step (qa-mem finish)"
+        }
+        self.ready()
+        self.qa("finish", browser=Browser(console=""))
+        self.assertEqual(cover(), {})  # ticket mode
+        brief(self.d, mode="explore", rid="explore-form-1")
+        self.ready()
+        self.qa("finish", "--close", browser=Browser(requests=self.FAILED, console=""))
+        self.assertEqual(cover(), {"console-errors": "pass", "network-failures": "fail"})
+        self.qa("record", json.dumps({"notes": "GET /api/zones → 500: the QA env lacks zones"}))
+        self.qa("finish", browser=Browser(requests=self.FAILED, console=""))
+        self.assertEqual(
+            (self.doc()["status"], cover()), ("COMPLETED", {"console-errors": "pass", "network-failures": "pass"})
+        )
+
     def test_missing_stop_reason_and_summary_need_judgement(self):
         for n, said in ((1, "Saved"), (2, "Error shown")):
             self.qa("case", f"TC-{n}", "PASS", "--note", said)

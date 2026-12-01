@@ -749,6 +749,29 @@ def run_of(home):
     return (m, rdir, str(m["slug"])) if core.is_run_dir(rdir) and core.home_of(rdir) == Path(home) else None
 
 
+def live_run():
+    """(marker, run folder, slug) of the explorer run a live marker names: the one in the home of the working folder's
+    project, else of CLAUDE_PROJECT_DIR's (the first marker found decides); None without one, or when it expired."""
+    for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
+        found = run_of(core.home_of(base))
+        if not found:
+            continue
+        try:
+            live = float(found[0].get("expires") or 0) > time.time()
+        except (TypeError, ValueError):
+            live = False
+        return found if live else None
+    return None
+
+
+def next_bug(run_dir):
+    """BUG-<n> of the next draft in run_dir: the highest number in its bugs/ + 1 (explorers run one at a time)."""
+    numbers = [
+        int(m.group(1)) for p in (Path(run_dir) / "bugs").glob("BUG-*.md") if (m := re.fullmatch(r"BUG-(\d+)", p.stem))
+    ]
+    return f"BUG-{max(numbers, default=0) + 1}"
+
+
 def _trace_lines(root, expires):
     """[(raw line, record)] of this marker in <home>/.active.progress: the hooks' lines, read through no link or FIFO."""
     out = []

@@ -685,6 +685,37 @@ class BugMatch(MemBase):
         self.assertEqual(code, 0)
         self.assertIn(h, cli_out)
 
+    def test_it_names_a_new_bugs_hash_and_its_draft_number(self):
+        """Found by the perf review: the explorer filmed a bug before bug-match told it the bug was known, then ran
+        `qa-mem hash` and listed bugs/ for its number. bug-match runs first and says both: the hash of this route and
+        symptom, and in a live run the next free BUG-<n> of its folder."""
+        from qa_sdet import ops
+
+        h = core.bug_hash("/zones/new", "speed 131 saved")
+        self.assertIn(
+            f"NEW BUG (no match above is the same): hash {h}\n",
+            memory.bug_match(self.con, "/zones/new", "speed 131 saved") + "\n",
+        )
+        known = self.bug("/zones/new", "Speed 131 saved", "speed 131 saved without error")
+        d = self.rundir("2026-11-30-explore")
+        for n in (1, 3):
+            (d / f"bugs/BUG-{n}.md").write_text("draft")
+        (d / "bugs/BUG-x.md").write_text("not a number")
+        ops.marker_start(self.proj, run_dir=d, slug="form")
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        code, out, _ = qa_mem("bug-match", "/zones/new", "speed 131 is saved")
+        self.assertEqual(code, 0)
+        self.assertIn(known, out)  # the duplicate first: no draft, no video
+        self.assertTrue(
+            out.rstrip().endswith(
+                f"NEW BUG (no match above is the same): hash {core.bug_hash('/zones/new', 'speed 131 is saved')}; "
+                f"its draft is BUG-4 ({d.resolve()}/bugs/BUG-4.md)"
+            ),
+            out,
+        )
+        ops.marker_start(self.proj, t=0, run_dir=d, slug="form")  # expired: no run to number in
+        self.assertNotIn("BUG-4", qa_mem("bug-match", "/zones/new", "speed 131 is saved")[1])
+
     def test_fixed_and_invalid_matches_say_what_to_do(self):
         fixed = self.bug("/zones/new", "Speed 131 saved", "speed 131 saved", "FIXED")
         invalid = self.bug("/zones/new", "Speed label typo", "speed field label typo", "INVALID")

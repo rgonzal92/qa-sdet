@@ -332,12 +332,22 @@ def bug_matches(con, route, symptom, endpoint=None):
     return scored
 
 
-def bug_match(con, route, symptom, endpoint=None, limit=3):
+def bug_match(con, route, symptom, endpoint=None, limit=3, run_dir=None):
     """Likely duplicates of a bug about to be drafted (bug_matches, any status, so a NOT A BUG and a fixed one are named
-    too). Candidates for the explorer to judge, never merged by themselves."""
+    too). Candidates for the explorer to judge, never merged by themselves. The last line is the new bug's hash and, with
+    run_dir (the live run's folder), the BUG-<n> its draft gets: the explorer asks before it films a bug, and needs
+    nothing more to draft one (found by the perf review: a video, a `qa-mem hash` and a list of bugs/ each)."""
+    from . import ops  # it sits below this module
+
     scored = bug_matches(con, route, symptom, endpoint)
+    new = f"NEW BUG (no match above is the same): hash {core.bug_hash(route, symptom)}"
+    if run_dir:
+        n = ops.next_bug(run_dir)
+        new += f"; its draft is {n} ({os.path.join(run_dir, 'bugs', n)}.md)"
     if not scored:
-        return "no likely duplicate on this page, the pages sharing its calls, or that endpoint: draft it as new"
+        return (
+            "no likely duplicate on this page, the pages sharing its calls, or that endpoint: draft it as new\n" + new
+        )
     return "\n".join(
         ["LIKELY DUPLICATES (judge each; the same bug = report a sighting with its hash, no new draft):"]
         + [
@@ -349,6 +359,7 @@ def bug_match(con, route, symptom, endpoint=None, limit=3):
             + f": {MATCH_ADVICE.get(x['status'], 'known: report a sighting with its hash')}"
             for _, x in scored[:limit]
         ]
+        + [new]
     )
 
 

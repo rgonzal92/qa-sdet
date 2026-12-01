@@ -15,7 +15,7 @@ playwright-cli -s=qa click "<locator>"; playwright-cli -s=qa --raw eval "<the wa
 `find 'Save'` or `find --regex '/error|invalid/i'` says whether it is on the page and prints each match with its ref (`f1e…` in a frame). A ref is good for the call right after the one that printed it: every action and snapshot numbers the elements again, so `find` it again. One value: `--raw eval "document.querySelector('#x').textContent"`. Structure only: `snapshot --depth=4`, piped into `grep`.
 
 ## A page inside a frame
-**A page inside a frame** (an app shell): every eval in this file reads the top document, so give it the ref of an element inside the frame (`f1e…`, from `find`; the `iframe` element's own ref is the shell's) as its target and wrap the script: `--raw eval "el => (<the script>)" <ref>`. It then runs in the frame, where `document` is the frame's.
+**A page inside a frame** (an app shell): every eval in this file reads the top document, so give it the frame's root as its target, the card's `FRAME:` prefix and `locator(':root')` (no `find` turn first; without a `FRAME:` line, the ref of an element inside the frame, `f1e…` from `find`), and wrap the script: `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. It then runs in the frame, where `document` is the frame's.
 A card locator that starts with its frame (`locator('…').contentFrame().…`) works as written; with no `FRAME:` line on the card, or when it does not match, act by the `find` ref.
 
 ## Settled, not just loaded
@@ -70,13 +70,13 @@ qa-mem run-cases '<out>' --slug <slug> --steps '{"TC-<n>": [["click", "getByRole
 - A failed step: `grep` `<out>/scratch/TC-<n>-fail.yml`, fix that case and run it alone.
 
 ## Case, record, finish
-The run file is the tool's: record into it as you go, one call each, run at once.
+The run file is the tool's: record as you go, each call run at once; `run-cases`' cases in one call joined by `;`.
 ```
 qa-mem case '<out>' --slug <slug> TC-<n> PASS --note '<what you saw>' --evidence '<out>/evidence/TC-<n>.png'
 qa-mem case '<out>' --slug <slug> TC-<n> FAIL --note '<what you saw>' --bug BUG-<n> --evidence '<out>/evidence/TC-<n>.png'
 qa-mem record '<out>' --slug <slug> '{"bugs": [{"hash": "<its hash>", "route": "<route>", "title": "<its card title>", "severity": "<its card severity>", "classification": "CONFIRMED"}]}'
-qa-mem finish '<out>' --slug <slug>
-qa-mem finish '<out>' --slug <slug> --close
+qa-mem record '<out>' --slug <slug> '<fragment>' && qa-mem finish '<out>' --slug <slug>
+qa-mem record '<out>' --slug <slug> '<fragment>' && qa-mem finish '<out>' --slug <slug> --close
 ```
 - BLOCKED or QUESTION: `--note` says which step stopped the case and why.
 - A KNOWN BUG seen again is the `record` line above with its hash, and nothing more: no video, draft or image. A case that fails on it names the hash in `--bug`.
@@ -84,7 +84,7 @@ qa-mem finish '<out>' --slug <slug> --close
 - After the given cases: about 10 calls or 2 minutes of extras, then `qa-mem finish` (step 9). It prints only what needs your judgement: judge it, record it, then `--close`.
 
 ## In playwright-cli-tips.md, when you need it
-Never Read the whole file: Grep `<refs>/playwright-cli-tips.md` for the section's `## ` line with line numbers, then Read it with that offset and a limit of 45.
+Never Read the whole file: Grep `<refs>/playwright-cli-tips.md` for `^## ` with line numbers, then Read a section from its line (offset) up to the next `## ` line (limit).
 - "Bug video": the clean-state repro of a new bug (never for a known one).
 - "Network evidence": a new bug in an API call.
 - "Look for broken output": the probe after the page loads and after each submit.

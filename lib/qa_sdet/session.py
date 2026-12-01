@@ -13,7 +13,6 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import time
 from datetime import datetime
 from urllib.parse import urlsplit
 
@@ -533,17 +532,11 @@ def _record_start(url, started):
     file's name, or "" (no such run)."""
     from . import ops, runfile  # they sit below this module
 
-    for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
-        found = ops.run_of(core.home_of(base))
-        if not found:
-            continue
-        m, run, slug = found
+    found = ops.live_run()
+    if found:
+        _, run, slug = found
         fields = ops.brief_fields(run, slug)
-        try:
-            live = float(m.get("expires") or 0) > time.time()
-        except (TypeError, ValueError):
-            live = False
-        if not live or fields.get("target") != url or fields.get("mode") not in ("explore", "ticket", "locators"):
+        if fields.get("target") != url or fields.get("mode") not in ("explore", "ticket", "locators"):
             return ""
         if started["status"] != "blocked":
             if fields.get("mode") == "locators":

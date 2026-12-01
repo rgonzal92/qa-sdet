@@ -683,6 +683,7 @@ class Docs(unittest.TestCase):
                 "<route>": "/form",
                 "<its card title>": "Count is off",
                 "<its card severity>": "HIGH",
+                "<fragment>": '{"summary": "2 cases pass"}',
             }
             for cmd in cmds:
                 for mark, value in fill.items():

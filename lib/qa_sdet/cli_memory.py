@@ -27,7 +27,10 @@ def cmd_bug_match(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.opts(args, valued=("--endpoint",))
     if len(o["_"]) < 2:
         return usage.error(cmd)
-    print(memory.bug_match(con, o["_"][0], " ".join(o["_"][1:]), o.get("--endpoint")))
+    from . import ops
+
+    live = ops.live_run()  # the explorer's run: its next draft's number
+    print(memory.bug_match(con, o["_"][0], " ".join(o["_"][1:]), o.get("--endpoint"), run_dir=live and live[1]))
     return 0
 
 

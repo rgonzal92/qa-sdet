@@ -2,6 +2,7 @@
 show, because it never runs the page's JavaScript. Opt-in (`make test-browser`): it needs playwright-cli and a system
 Chrome or Edge, and it must not run beside a real QA run (a machine has one `qa` browser session)."""
 
+import glob
 import importlib.util
 import json
 import os
@@ -21,6 +22,8 @@ serve = load_hook("fixture_serve", ROOT / "tests/fixture/serve.py")
 # a system browser: Playwright's own builds live under the real HOME, which the sandbox replaces
 BROWSER = next((b for b, (ok, _) in doctor.installed_browsers(("chrome", "msedge")).items() if ok), None)
 FRAME = crawl.FRAME
+# Playwright's own downloads (ffmpeg, which a video needs) live under the real HOME: read before the sandbox replaces it
+PW_CACHE = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or os.path.expanduser("~/.cache/ms-playwright")
 
 
 @unittest.skipUnless(
@@ -129,6 +132,13 @@ class PlaywrightCli(BrowserBase):
         )  # the iframe itself is the shell's element
         self.assertTrue(frame, saved.read_text()[:1500])
         self.assertEqual(self.js("el => document.title", frame.group(1)), "Console")
+
+    def test_an_eval_reaches_a_frame_by_its_card_prefix_without_a_find(self):  # the tips file's frame recipe
+        """The card's FRAME prefix with `locator(':root')` is a target in the frame: no `find` turn for a ref first."""
+        self.open("/console/preferences")
+        target = "locator('#prefs').contentFrame().locator(':root')"
+        self.assertEqual(self.js("el => document.title + ' ' + location.pathname", target),
+                         "Preferences /modules/preferences.html")  # fmt: skip
 
     def test_a_hash_route_is_a_navigation(self):
         self.open("/spa.html#/list")
@@ -725,22 +735,34 @@ class Evidence(BrowserBase):
 class Recipes(BrowserBase):
     """The tips file's recipes, run word for word on the fixture pages they are for."""
 
-    def recipe(self, title, n=0, **fill):
-        """The output of the last command of the n-th recipe under `## <title>`, its placeholders filled in."""
+    def recipe(self, title, index=0, **fill):
+        """The output of the last command of the index-th recipe under `## <title>`, its placeholders filled in; its
+        commands joined by `;` or `&&` each run (a failed one fails the test)."""
         section = (ROOT / "references/playwright-cli-tips.md").read_text().split(f"## {title}")[1].split("\n## ")[0]
-        cmd = [x for block in section.split("```")[1::2] for x in block.strip().splitlines()][n]
+        cmd = [x for block in section.split("```")[1::2] for x in block.strip().splitlines()][index]
         for mark, value in fill.items():
             cmd = cmd.replace(f"<{mark}>", value)
-        words, out = shlex.shlex(cmd, posix=True, punctuation_chars=";"), ""
+        words, out = shlex.shlex(cmd, posix=True, punctuation_chars=";&"), ""
         words.whitespace_split = True
         argv = []
         for w in [*words, ";"]:
-            if w != ";":
+            if w not in (";", "&&"):
                 argv.append(w)
                 continue
             self.assertEqual(argv[:2], ["playwright-cli", "-s=qa"], cmd)
             out, argv = self.pw(*argv[2:]), []
         return out
+
+    @unittest.skipUnless(glob.glob(os.path.join(PW_CACHE, "ffmpeg-*")), "a video needs Playwright's ffmpeg")
+    def test_the_bug_video_recipe_films_in_one_call(self):
+        """Its first call starts the recording, the video at 10 frames a second and 200 ms action labels, and reloads:
+        every option exists in this playwright-cli; the last call stops both and prints the recorded code."""
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = PW_CACHE  # read only: its ffmpeg (the sandbox restores the env)
+        self.open("/form.html")
+        self.recipe("Bug video", 0, out=str(self.run_dir), n="1")
+        self.pw("fill", "getByLabel('Speed limit (km/h)')", "131")
+        self.assertIn("Recorded actions", self.recipe("Bug video", 1))
+        self.assertGreater((self.run_dir / "evidence/BUG-1.webm").stat().st_size, 0)
 
     def test_typing_key_by_key_shows_what_fill_hides(self):
         self.open("/timefield.html")
