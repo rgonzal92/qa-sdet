@@ -953,6 +953,19 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertEqual((home / pl.LOG_NAME).read_text(), before)
         self.assertTrue((home / pl.CURSOR_NAME).exists())
 
+    def test_since_takes_a_timestamp_without_seconds_as_that_minute_exactly(self):
+        """`--since 2026-11-25T10:00Z` is 10:00:00: a stored `2026-11-25T10:00:30Z` is after it (the Z of the bare form
+        sorted above the `:` of the seconds, so the whole minute was left out)."""
+        pl = self._mod()
+        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        for ts, text in (("09:59:59", "before"), ("10:00:00", "on the minute"), ("10:00:30", "inside it")):
+            pl.append_event(home, "user_note", {"kind": "bug", "text": text}, ts=f"2026-11-25T{ts}Z")
+        for since in ("2026-11-25T10:00Z", "2026-11-25T10:00", "2026-11-25T10:00:00Z"):
+            md = digest.export_digest(self.proj, since=since, preview=True)["markdown"]
+            self.assertIn("on the minute", md, since)
+            self.assertIn("inside it", md, since)
+            self.assertNotIn("before", md.split("## User Notes")[1], since)
+
     def test_the_digest_lists_every_group_with_up_to_three_full_samples(self):
         pl = self._mod()
         home = core.project_home(self.proj, create=True)  # the plugin log's folder

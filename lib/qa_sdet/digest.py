@@ -467,7 +467,8 @@ def _parse_since(val):
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         return s + "T00:00:00Z"
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?Z?", s):
-        return s if s.endswith("Z") else s + ("Z" if s.count(":") == 2 else ":00Z")
+        s = s.removesuffix("Z")
+        return s + ("Z" if s.count(":") == 2 else ":00Z")  # stored times are YYYY-MM-DDTHH:MM:SSZ: compared as text
     raise core.BadInput(
         f"plugin-log export: invalid --since {val!r} (use YYYY-MM-DD, ISO timestamp, or 7d / 24h / 30m)"
     )
