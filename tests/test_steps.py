@@ -3,6 +3,7 @@ steps, polls each check, saves a snapshot where a step failed and takes each cas
 playwright-cli stands in for the browser and a fake clock for the time."""
 
 import json
+import re
 import shutil
 import subprocess
 import unittest
@@ -18,7 +19,6 @@ from qa_sdet import core, crawl, signals, steps
 NOTHING = "MAY CHANGE: nothing (the user approved no change to the app's data)\n"
 MAY = "MAY CHANGE (the user approved exactly these):\n- create a note named qa-sdet-1\n"
 FRAMED = "locator('#prefs').contentFrame().getByLabel('Time zone')"
-ROOT = "locator('#prefs').contentFrame().locator(':root')"
 
 
 class Clock:
@@ -37,11 +37,12 @@ class Clock:
 
 class Page:
     """playwright-cli as crawl.pw runs it for run-cases. texts: {locator: values read in turn, the last one stays};
-    counts: {eval target: elements counted}; missing: locators that match nothing."""
+    counts: {the counted locator's first argument (a role, a test id, a CSS selector): elements counted, or an error
+    text Playwright throws}; missing: locators that match nothing. `counted`: each count's (frames, locator) data."""
 
     def __init__(self, clock, texts=None, counts=None, missing=(), box="10,10,40,20,200,120", is_open=True, cost=0.5):
         self.clock, self.texts, self.counts, self.missing = clock, texts or {}, counts or {}, set(missing)
-        self.box, self.open, self.cost, self.url, self.calls = box, is_open, cost, "", []
+        self.box, self.open, self.cost, self.url, self.calls, self.counted = box, is_open, cost, "", [], []
 
     def __call__(self, args, timeout):
         self.calls.append(list(args))
@@ -58,16 +59,18 @@ class Page:
             with open(png, "wb") as f:
                 f.write(white_png(200, 120))
             return True, ""
+        if args[:2] == ["--raw", "run-code"]:  # the count: its locators arrive as one JSON literal, never as code
+            frames, spec = json.loads(re.search(r"const \[frames, spec\] = (\[.*\]);\n", args[2]).group(1))
+            self.counted.append((frames, spec))
+            n = self.counts[spec[2] if spec[0] == "attr" else spec[1]]
+            answer = {"n": n} if isinstance(n, int) else {"invalid": n}
+            return True, json.dumps(json.dumps(answer)) + "\n"
         if args[:2] == ["--raw", "eval"]:
             js, target = args[2], (args[3] if len(args) > 3 else None)
             if js == "location.href":
                 return True, json.dumps(self.url) + "\n"
             if target in self.missing:
                 return False, f'### Error\n"{target}" does not match any elements.'
-            if "const spec" in js:
-                n = self.counts[target]
-                answer = {"found": [0] if n else [], "invalid": [], "many": [0] if n > 1 else [], "counts": [n]}
-                return True, json.dumps(json.dumps(answer)) + "\n"
             if "getBoundingClientRect" in js:
                 answer = json.dumps({"box": self.box, "href": self.url})
                 return (True, json.dumps(answer) + "\n") if self.box else (False, "### Error\nno box")
@@ -271,17 +274,42 @@ class Runs(RunCasesBase):
         self.assertEqual(page_read("text", "Saved", 3000, gone), ("Saving", ""))
         self.assertEqual(page_read("value", "", 3000, "{isConnected: true, tagName: 'INPUT', value: ''}"), ("", ""))
 
-    def test_a_count_is_read_once_a_call(self):
-        """The crawl's count waits up to ~4 s in the page for a locator to appear; a count check polls itself."""
-        page = Page(self.clock, counts={":root": 0})
+    def test_a_count_is_playwrights_own_locator_read_once_a_call(self):
+        """The count runs Playwright's locator (getByRole(...).count()) in one fixed run-code script: the locator
+        arrives parsed, as JSON data, and the check polls the count itself (changed 2026-12-01: a DOM emulation of the
+        locator, which waited up to ~4 s in the page)."""
+        page = Page(self.clock, counts={"link": 0})
         code, out, page = self.run_cases(
-            {"TC-1": [{"check": "getByRole('link')", "read": "count", "timeout": 1}]}, page
+            {
+                "TC-1": [
+                    {
+                        "check": "getByRole('link', { name: 'Zones\\' \"x\"' })",
+                        "read": "count",
+                        "expect": "2",
+                        "timeout": 1,
+                    }
+                ]
+            },
+            page,
         )
         self.assertEqual(code, 0, out)
-        counted = [c for c in page.calls if c[:2] == ["--raw", "eval"] and "const spec" in c[2]]
-        self.assertTrue(counted)
-        self.assertTrue(all("setTimeout(ok, 300)" not in c[2] for c in counted))
-        self.assertIn("setTimeout(ok, 300)", crawl.check_js([["css", "a"]], frame=True))  # the crawl's stays
+        runs = [c for c in page.calls if c[:2] == ["--raw", "run-code"]]
+        self.assertGreater(len(runs), 1)  # polled: 0 is not the 2 expected yet, read again
+        self.assertTrue(all(c[2] == runs[0][2] for c in runs))
+        self.assertIn(".count()", runs[0][2])
+        self.assertNotIn("setTimeout", runs[0][2])
+        self.assertNotIn("getByRole('link'", runs[0][2])  # the locator's text never enters the script
+        self.assertEqual(page.counted[0], ([], ["role", "link", 'Zones\' "x"', False]))
+        self.assertFalse(
+            [c for c in page.calls if c[:2] == ["--raw", "eval"] and "const spec" in c[2]]
+        )  # no DOM emulation
+
+    def test_a_locator_playwright_cannot_read_is_said_once(self):
+        page = Page(self.clock, counts={"a[": "Unexpected token"})
+        code, out, page = self.run_cases({"TC-1": [{"check": "locator('a[')", "read": "count", "timeout": 2}]}, page)
+        self.assertEqual(code, 0, out)
+        self.assertIn("can't read this locator", out)
+        self.assertEqual(len(page.counted), 1)  # no wait mends it
 
     def trace(self, *records, slug="form"):
         """The explorer's call trace (hooks/posttooluse.py writes it after each Bash call), oldest first."""
@@ -367,14 +395,18 @@ class Runs(RunCasesBase):
         self.assertNotIn("NO MATCH", out)
 
     def test_count_reads_inside_the_frame_the_locator_names(self):
-        page = Page(self.clock, counts={ROOT: 2, ":root": 5})
+        page = Page(self.clock, counts={"option": 2, "link": 5})
         script = {"TC-1": [{"check": "locator('#prefs').contentFrame().getByRole('option')", "read": "count", "expect": "2"},
-                           {"check": "getByRole('link')", "read": "count"}]}  # fmt: skip
+                           {"check": "locator('iframe:visible').nth(1).contentFrame().getByRole('link')", "read": "count"}]}  # fmt: skip
         code, out, page = self.run_cases(script, page)
         self.assertEqual(code, 0, out)
-        counted = [c for c in page.calls if c[:2] == ["--raw", "eval"] and "const spec" in c[2]]
-        self.assertEqual([c[3] for c in counted], [ROOT, ":root"])
-        self.assertIn('[["role", "option", null, false]]', counted[0][2])  # the locator after its frame
+        self.assertEqual(
+            page.counted,
+            [
+                ([[["css", "#prefs"], None]], ["role", "option", None, False]),  # the frame, then the locator in it
+                ([[["css", "iframe:visible"], 1]], ["role", "link", None, False]),
+            ],
+        )
         self.assertIn("'2'", out)
         self.assertIn("'5'", out)
 

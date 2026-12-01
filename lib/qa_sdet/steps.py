@@ -78,6 +78,23 @@ BOX_JS = (
     f"el => {{ {evidence.SCROLL}; const r = el.getBoundingClientRect(); "
     f"return JSON.stringify({{box: {evidence.BOX}, href: location.href}}); }}"
 )
+# A count check: Playwright's own locator, counted (`count()` waits for nothing; the check polls). The locator arrives
+# parsed (count_target), as one JSON literal: [frames, spec], each frame [spec of the iframe, nth or null] in order.
+# Its text never enters the script.
+COUNT_JS = (
+    "async page => {{ const [frames, spec] = {data};\n"
+    "const by = (r, s) => s[0] === 'testid' ? r.getByTestId(s[1]) "
+    ": s[0] === 'testidre' ? r.getByTestId(new RegExp(s[1], s[2].replace(/[gy]/g, ''))) "
+    ": s[0] === 'role' ? r.getByRole(s[1], s[2] === null ? {{}} : {{name: s[2], exact: s[3]}}) "
+    ": s[0] === 'label' ? r.getByLabel(s[1], {{exact: s[2]}}) : s[0] === 'text' ? r.getByText(s[1], {{exact: s[2]}}) "
+    ": s[0] === 'attr' ? (s[1] === 'title' ? r.getByTitle(s[2], {{exact: s[3]}}) "
+    ": s[1] === 'placeholder' ? r.getByPlaceholder(s[2], {{exact: s[3]}}) : r.getByAltText(s[2], {{exact: s[3]}})) "
+    ": r.locator(s[1]);\n"
+    "try {{ let root = page; for (const [f, n] of frames) {{ const l = by(root, f); "
+    "root = (n === null ? l : l.nth(n)).contentFrame(); }} return JSON.stringify({{n: await by(root, spec).count()}}); }} "
+    "catch (e) {{ return JSON.stringify({{invalid: String(e && e.message || e).slice(0, 200)}}); }} }}"
+)
+NTH_RE = re.compile(r"(.*)\.nth\((\d{1,3})\)", re.S)
 # the iframe's content box in the page that holds it: a box read inside the frame is in the frame's own coordinates
 FRAME_BOX_JS = (
     "el => { const r = el.getBoundingClientRect(); return JSON.stringify({box: [r.x + el.clientLeft, "
@@ -99,12 +116,22 @@ class CaseRun:
 
 
 # ---------- the script ----------
-def count_target(loc: str) -> tuple[list | None, str]:
-    """(the crawl's DOM-check spec of a locator, the element its count runs on: the root of the frame it names, or the
-    page's). None for a form the check can't count (a chain, a filter, a ref)."""
-    prefix, mark, tail = loc.rpartition(core.FRAME_MARK)
-    spec = None if REF_RE.fullmatch(loc.strip()) else crawl.parse_locator(tail if mark else loc)
-    return spec, (f"{prefix}{mark}locator(':root')" if mark else ":root")
+def count_target(loc: str) -> list | None:
+    """[frames, spec] of a count check's locator (COUNT_JS's data): each frame it names, in order, as [spec of the
+    iframe, nth or None], then the spec of the locator in the last one (parse_locator). None for a form a count can't
+    read (a chain, a filter, a ref, a frame named another way)."""
+    if REF_RE.fullmatch(loc.strip()):
+        return None
+    *parts, tail = loc.split(core.FRAME_MARK)
+    frames = []
+    for part in parts:
+        m = NTH_RE.fullmatch(part.strip())
+        spec = crawl.parse_locator(m.group(1) if m else part)
+        if spec is None:
+            return None
+        frames.append([spec, int(m.group(2)) if m else None])
+    spec = crawl.parse_locator(tail)
+    return [frames, spec] if spec else None
 
 
 def _unsendable(word: str) -> bool:
@@ -149,7 +176,7 @@ def _check_step(step: dict, where: str) -> None:
         raise core.BadInput(f'{where}: a count check expects a number, "3"')
     if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 0 < wait <= MAX_WAIT:
         raise core.BadInput(f"{where}: `timeout` is a number of seconds, at most {MAX_WAIT}")
-    if read == "count" and count_target(loc)[0] is None:
+    if read == "count" and count_target(loc) is None:
         raise core.BadInput(
             f"{where}: a count reads one locator as the card writes it (getByRole, getByTestId, getByText, getByLabel, "
             "CSS), with its frame in front if any; not a chain, a filter or a ref"
@@ -224,14 +251,14 @@ def _read(loc: str, read: str, want: str | None, end: float) -> tuple[str | None
     """(the value read, "") or (None, why not). A count is read once (check polls it); any other read waits in the
     page until `end` for the expected value."""
     if read == "count":
-        spec, root = count_target(loc)
-        ok, said = crawl.pw(["--raw", "eval", crawl.check_js([spec], frame=True, poll=False), root], _left(end))
+        code = COUNT_JS.format(data=json.dumps(count_target(loc)))
+        ok, said = crawl.pw(["--raw", "run-code", code], _left(end))
         r = crawl._parsed(said) if ok else None
         if r is None:
             return None, _error(said)
         if r.get("invalid"):
-            return None, "the page can't read this locator (a CSS or pattern error)"
-        n = (r.get("counts") or [0])[0]
+            return None, f"the page can't read this locator ({core.short(str(r['invalid']), 120)})"
+        n = r.get("n")
         return str(n if isinstance(n, int) else 0), ""
     wait = max(0.0, end - time.monotonic())
     ok, said = crawl.pw(["--raw", "eval", read_js(read, want, round(wait * 1000)), loc], _left(end) + CLOSE_SECONDS)
