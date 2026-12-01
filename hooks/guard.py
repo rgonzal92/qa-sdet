@@ -439,6 +439,10 @@ FILTER_BAD = {  # a form that writes, runs or reads beyond its operands, matched
     "awk": r"(^| )-[^F]|system|getline|ENVIRON|close|[>|@]",
     "sed": r"(^| )(-[a-zA-Z]*[ifes]|--)|^(?!-n( -[Er])* (\d+|\$|/[^/]*/)(,(\d+|\$|/[^/]*/))?p( |$))",  # sed -n 'N,Mp' [file]
 }
+# each word of the explorer's `date` (it reads the clock to type a date): never -s/--set, -f/--file, -d or a redirect
+EXPLORER_DATE = re.compile(
+    r"-u|--utc|-R|-I(date|hours|minutes|seconds|ns)?|--iso-8601(=(date|hours|minutes|seconds|ns))?|\+.*"
+)
 
 
 def approvable(call, seg):
@@ -454,6 +458,9 @@ def approvable(call, seg):
         return acli_action(seg.plain)[0] not in ACLI_WRITE and not {"--web", "login"} & set(seg.plain)
     if seg.name == "sleep":
         return len(words) == 1 and bool(re.fullmatch(r"\d+(\.\d+)?", words[0])) and float(words[0]) <= 30
+    if seg.name == "date" and call.explorer:
+        plain = not seg.outs and not any(c in w for w in words for c in GLOBS.values())
+        return plain and all(EXPLORER_DATE.fullmatch(w) for w in seg.plain)
     if seg.name not in FILTERS or re.search(FILTER_BAD.get(seg.name, "(?!)"), " ".join(seg.plain)):
         return False
     files = [] if seg.name in TEXT_ONLY else seg.plain

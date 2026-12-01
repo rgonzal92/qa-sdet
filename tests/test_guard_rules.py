@@ -483,6 +483,29 @@ class Approval(Case):
             ex,
         )
 
+    def test_a_plain_date_is_the_explorers_at_once(self):
+        """An explorer that types a date into a form reads today's date first: the explorer's plain forms of `date` are
+        approved at once; setting the clock, reading a file of dates or writing one is not (the main session unchanged)."""
+        plain = [
+            "date",
+            "date +%s",
+            "date -u +%Y-%m-%dT%H:%M:%SZ",
+            "date '+%m/%d/%Y %H:%M'",  # a format with a space: one word
+            "date -I",
+            "date -Iseconds",
+            "date --iso-8601",
+            "date --iso-8601=minutes",
+            "date -R",
+            "date -u -Iseconds",
+            "playwright-cli -s=qa snapshot && date -Iseconds",
+        ]
+        self.each("allow", plain, ex)
+        never = ["date -s 2020-01-01", "date --set=2020-01-01", "date -f days.txt", "date --file=days.txt"]
+        never += [f"date > '{OUT}/scratch/now.txt'", "date -Iseconds >> /tmp/now", "date -d tomorrow", "date -Ix"]
+        self.each(None, never, ex)
+        self.each("allow", ["date", "date +%s", "date -u +%H%M"])  # the main session, as before
+        self.each(None, ["date -Iseconds", "date -R", "date '+%m/%d/%Y %H:%M'"])
+
     def test_the_main_session(self):
         self.each(
             "allow", ["qa-mem keys && playwright-cli -s=qa snapshot", "acli jira workitem view X-1 | qa-mem bug-sync"]
