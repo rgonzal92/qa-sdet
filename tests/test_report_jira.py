@@ -691,7 +691,10 @@ class FilingBundle(Rendering):
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
         one, two = r.split("\n## Bugs\n")[1].split("### BUG-2 ")
-        self.assertIn("- File it: run the block below.\n\n```sh\nacli jira workitem create --project PROJ ", one)
+        self.assertIn(
+            "- File it: run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines.\n\n```sh\nacli jira workitem create --project PROJ ",
+            one,
+        )
         self.assertNotIn("acli", two)  # SUSPECTED: confirm it first
         self.assertIn("Check the bug: [BUG-2](bugs/BUG-2.md) Flaky toast (LOW, SUSPECTED)", r)
         h = core.bug_hash("/form", "131 saved")

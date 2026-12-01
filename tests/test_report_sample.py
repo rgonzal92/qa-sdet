@@ -85,7 +85,7 @@ acli jira workitem comment create --key PROJ-1 --body-file {run}/jira-comment.tx
 
 - Page /form · found by TC-2 (AC-2)
 - [draft](bugs/BUG-1.md) · [image](evidence/BUG-1.png) · [repro](repro/BUG-1.spec.ts) · repro ✓
-- File it: run the block below.
+- File it: run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines.
 
 ```sh
 acli jira workitem create --project PROJ --type Bug --summary 'Speed accepts 131' --description-file {run}/bugs/BUG-1.md
@@ -175,7 +175,7 @@ acli jira workitem comment create --key PROJ-2 --body-file {run}/jira-comment.tx
 
 - Page /list
 - [draft](bugs/BUG-2.md) · ⚠ no repro spec repro/BUG-2.spec.ts (+7: qa-mem audit-bugs {run})
-- File it: run the block below.
+- File it: run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines.
 
 ```sh
 acli jira workitem create --project PROJ --type Bug --summary 'Header misaligned' --description-file {run}/bugs/BUG-2.md

@@ -389,7 +389,8 @@ class AuditBugs(Rendering):
         self.assertEqual(todo(d), f"1. Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): {want}")
         r = report.render_report(d)
         self.assertIn(
-            f"- Check it first ({want}), then file it: run the block below.\n\n```sh\nacli ", r
+            f"- Check it first ({want}), then file it: run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines.\n\n```sh\nacli ",
+            r,
         )  # under its reason
         self.assertNotIn("File the bug", r)
         run = json.loads((d / ".data/run-form.json").read_text())

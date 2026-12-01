@@ -419,8 +419,9 @@ def _filing(b, owners, run_abs, cfg, states, doubt):
         ticket = next((o.upper() for o in owners if ops.KEY_RE.fullmatch(o.upper())), None)
         link_type = str(cfg.get("jiraBugLinkType") or "").strip()
         say = (
-            f"Check it first ({md.one_line(doubt)}), then file it" if doubt else "File it"
-        ) + ": run the block below."
+            (f"Check it first ({md.one_line(doubt)}), then file it" if doubt else "File it")
+            + ": run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines."
+        )
         cmds = [
             f"acli jira workitem create --project {shlex.quote(proj)} --type Bug "
             f"--summary {shlex.quote(draft_title(draft, b.get('title') or bid))} --description-file {shlex.quote(str(draft))}"
