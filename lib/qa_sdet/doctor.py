@@ -93,6 +93,7 @@ def _check_browser_tool(line, cfg):
         "reinstall: npm i -g @playwright/cli" if on_path else "npm i -g @playwright/cli",
     )
     if pw:  # runs open the browser the user chose (config `browser`); C1 asks for it from what's installed
+        print(f"info playwright-cli client: {session.pw_client_way()}")
         if chosen is None:
             line(
                 False,

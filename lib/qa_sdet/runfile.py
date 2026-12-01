@@ -366,7 +366,7 @@ def _close_browser() -> str:
     if "timed out" not in why:
         return "no browser open"
     try:
-        subprocess.run(["playwright-cli", "kill-all"], env=session.pw_env(), capture_output=True, timeout=CLOSE_SECONDS)
+        session.pw_run(["kill-all"], session.pw_env(), CLOSE_SECONDS)
     except (OSError, subprocess.TimeoutExpired):
         return "browser close hung; kill-all failed too"
     return "browser close hung: killed"

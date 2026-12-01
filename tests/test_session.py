@@ -20,6 +20,83 @@ def raw(value):
     return done(0, out=json.dumps(json.dumps(value)) + "\n")
 
 
+class DirectClient(Base):
+    """playwright-cli's own entry loads ~7 MB of bundles before it runs the client (~200 ms a call); the client started
+    with node directly runs the same command in ~35 ms. A missing client or one that fails to start falls back."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop(session.CLIENT_ENV, None)  # the sandbox switches it off for the other tests
+        session._client_found.clear()
+        self.addCleanup(session._client_found.clear)
+        bin_dir, pkg = self.t / "bin", self.t / "lib/node_modules/@playwright/cli"
+        self.client = pkg / "node_modules/playwright-core/lib/tools/cli-client/cli.js"
+        self.client.parent.mkdir(parents=True)
+        self.client.write_text("// the client")
+        (pkg / "playwright-cli.js").write_text("#!/usr/bin/env node\n")
+        bin_dir.mkdir()
+        (bin_dir / "playwright-cli").symlink_to(pkg / "playwright-cli.js")
+        self.node = bin_dir / "node"
+        self.node.write_text("#!/bin/sh\n")
+        for f in (self.node, pkg / "playwright-cli.js"):
+            f.chmod(0o755)
+        os.environ["PATH"] = str(bin_dir)
+
+    def test_the_client_is_started_with_node_when_it_is_there(self):
+        self.assertEqual(
+            session.pw_argv(["-s=qa", "snapshot"]), [str(self.node), str(self.client), "-s=qa", "snapshot"]
+        )
+        with mock.patch.object(subprocess, "run", return_value=done(0, out="### Page")) as run:
+            from qa_sdet import crawl
+
+            self.assertEqual(crawl.pw(["snapshot"], 5), (True, "### Page"))
+        self.assertEqual(run.call_args.args[0][:3], [str(self.node), str(self.client), "-s=qa"])
+
+    def test_playwright_cli_itself_when_the_client_is_missing_or_switched_off(self):
+        os.environ[session.CLIENT_ENV] = "0"
+        self.assertEqual(session.pw_argv(["-s=qa", "snapshot"]), ["playwright-cli", "-s=qa", "snapshot"])
+        del os.environ[session.CLIENT_ENV]
+        self.client.unlink()
+        self.assertEqual(session.pw_argv(["-s=qa", "snapshot"]), ["playwright-cli", "-s=qa", "snapshot"])
+
+    def test_a_client_that_fails_to_start_falls_back_for_the_rest_of_the_call(self):
+        broken = done(
+            1,
+            err=f"node:internal/modules/cjs/loader:1228\nError: Cannot find module '../../bootstrap'\nRequire stack:\n- {self.client}",
+        )
+        with mock.patch.object(subprocess, "run", side_effect=[broken, done(0, out="### Page")]) as run:
+            r = session.pw_run(["-s=qa", "snapshot"], {}, 5)
+        self.assertEqual((r.returncode, r.stdout), (0, "### Page"))
+        self.assertEqual([c.args[0][0] for c in run.call_args_list], [str(self.node), "playwright-cli"])
+        self.assertEqual(session.pw_argv(["-s=qa", "snapshot"])[0], "playwright-cli")  # remembered
+        session._client_found.clear()
+        with mock.patch.object(subprocess, "run", side_effect=[OSError("no node"), done(0)]) as run:
+            session.pw_run(["-s=qa", "snapshot"], {}, 5)
+        self.assertEqual([c.args[0][0] for c in run.call_args_list], [str(self.node), "playwright-cli"])
+
+    def test_a_command_that_fails_is_not_run_again(self):
+        closed = done(1, err="The browser 'qa' is not open, please run open first")
+        with mock.patch.object(subprocess, "run", return_value=closed) as run:
+            r = session.pw_run(["-s=qa", "click", "e1"], {}, 5)
+        self.assertEqual((r.returncode, run.call_count), (1, 1))
+
+    def test_doctor_says_which_way_it_runs(self):
+        import contextlib
+        import io
+
+        from qa_sdet import doctor
+
+        for switch, said in (("1", f"started directly ({self.client})"), ("0", "through playwright-cli")):
+            os.environ[session.CLIENT_ENV] = switch
+            out = io.StringIO()
+            with (
+                mock.patch.object(subprocess, "run", return_value=done(0, out="0.1.24")),
+                contextlib.redirect_stdout(out),
+            ):
+                doctor.doctor()
+            self.assertIn(f"info playwright-cli client: {said}", out.getvalue())
+
+
 class BrowserOpen(Base):
     """`qa-mem browser-open`: playwright-cli on the qa-sdet profile."""
 

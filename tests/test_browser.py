@@ -55,6 +55,7 @@ class BrowserBase(Base):
             buildSource={"type": "selector", "value": "#build"},
         )
         self.run_dir = self.rundir("2026-11-25-browser")
+        del os.environ[session.CLIENT_ENV]  # the real thing: playwright-cli's client started directly, as a run does
         self.cwd = os.getcwd()
         os.chdir(self.proj)  # playwright-cli writes .playwright-cli/ into the folder it runs in
 
@@ -85,6 +86,23 @@ class PlaywrightCli(BrowserBase):
     def test_page_start_reads_the_build_in_the_sandboxed_profile(self):
         self.assertEqual(self.open("/index.html")["build"], "1.0.0")
         self.assertIn(str(self.t), self.pw("list"))  # the profile is the sandbox's, never the real one
+
+    def test_commands_start_the_client_directly_and_answer_as_playwright_cli_does(self):
+        self.assertTrue(session.pw_client_way().startswith("started directly"), session.pw_client_way())
+        self.open("/form.html")
+        direct = session.pw_run(["-s=qa", "--raw", "eval", "document.title"], session.pw_env(), 30)
+        wrapped = subprocess.run(
+            ["playwright-cli", "-s=qa", "--raw", "eval", "document.title"],
+            env=session.pw_env(),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual((direct.returncode, direct.stdout), (wrapped.returncode, wrapped.stdout))
+        gone = ["-s=qa-none", "snapshot"]
+        direct = session.pw_run(gone, session.pw_env(), 30)
+        wrapped = subprocess.run(["playwright-cli", *gone], env=session.pw_env(), capture_output=True, text=True)
+        self.assertEqual((direct.returncode, direct.stderr), (wrapped.returncode, wrapped.stderr))
 
     def test_a_shell_version_and_a_module_version_make_one_build(self):
         sources = [{"type": "selector", "value": "#build"}, {"type": "url", "value": "/modules/version.txt"}]

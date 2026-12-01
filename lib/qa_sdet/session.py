@@ -39,8 +39,68 @@ def ensure_profile_dir():
     return p
 
 
+# ---------- the playwright-cli client ----------
+# playwright-cli's entry loads ~7 MB of bundles (and on `open` an update check) before it runs its client: ~200 ms a
+# call. The client started with node directly is the same code, with the same output and exit codes: ~35 ms.
+CLIENT_ENV = "QA_SDET_PW_CLIENT"  # "0": start playwright-cli itself (the tests' sandbox; a client that misbehaves)
+CLIENT = ("playwright-core", "lib", "tools", "cli-client", "cli.js")
+# what Node prints when the client can't load (a module moved in an update, a syntax this Node can't read)
+STARTUP_FAILED = re.compile(r"Cannot find module|ERR_MODULE_NOT_FOUND|ERR_REQUIRE_ESM|internal/modules/")
+_client_found: dict[str, list[str] | None] = {}  # {"argv": [node, client] or None}: looked up once a process
+
+
+def _client():
+    """[node, the client script] playwright-cli's entry would run, or None: switched off, no node, an entry that is not
+    the @playwright/cli package's, or no client where Node's require from it looks (its own node_modules, then the
+    folder the package sits in)."""
+    if os.environ.get(CLIENT_ENV) == "0":
+        return None
+    if "argv" not in _client_found:
+        import shutil  # (tempfile, which core imports, has loaded it)
+
+        entry, node, found = shutil.which("playwright-cli"), shutil.which("node"), None
+        real = Path(os.path.realpath(entry)) if entry else None
+        if real and node and real.name == "playwright-cli.js":
+            for base in (real.parent / "node_modules", real.parent.parent.parent):
+                if base.joinpath(*CLIENT).is_file():
+                    found = [node, str(base.joinpath(*CLIENT))]
+                    break
+        _client_found["argv"] = found
+    return _client_found["argv"]
+
+
+def pw_argv(args):
+    """The command line of one playwright-cli command: its client through node when there is one, else playwright-cli."""
+    return [*(_client() or ["playwright-cli"]), *args]
+
+
+def pw_run(args, env, timeout=None):
+    """One playwright-cli command (pw_argv), as subprocess.run gives it with its output as text. A client that fails to
+    start runs it again through playwright-cli, as every later call of this process does. OSError and TimeoutExpired
+    from playwright-cli itself reach the caller."""
+    argv = pw_argv(args)
+    run = lambda cmd: subprocess.run(cmd, env=env, capture_output=True, text=True, errors="replace", timeout=timeout)
+    if argv[0] == "playwright-cli":
+        return run(argv)
+    try:
+        r = run(argv)
+    except OSError:
+        r = None
+    if r is None or (r.returncode and not (r.stdout or "").strip() and STARTUP_FAILED.search(r.stderr or "")):
+        _client_found["argv"] = None
+        return run(["playwright-cli", *args])
+    return r
+
+
+def pw_client_way():
+    """How playwright-cli commands start here, for doctor."""
+    c = _client()
+    return f"started directly ({c[1]})" if c else "through playwright-cli"
+
+
 def browser_cmd(session, headed, url, browser, profile):
-    cmd = ["playwright-cli", f"-s={session}", "open", f"--browser={browser}", "--profile", str(profile)]
+    """The arguments of the `open` of a session on the profile (pw_run adds the program)."""
+    cmd = [f"-s={session}", "open", f"--browser={browser}", "--profile", str(profile)]
     return cmd + (["--headed"] if headed else []) + ([url] if url else [])
 
 
@@ -107,7 +167,7 @@ def _session_open(name):
 
 def _close(session, env):
     try:
-        subprocess.run(["playwright-cli", f"-s={session}", "close"], env=env, capture_output=True, timeout=60)
+        pw_run([f"-s={session}", "close"], env, 60)
     except (OSError, subprocess.TimeoutExpired):
         pass  # the open reports a missing playwright-cli or a profile still in use
 
@@ -157,13 +217,7 @@ def browser_open(args, settle=None):
         try:  # captured (the daemon gets its own stdio, so this returns) to translate the profile-in-use error
             # not a vulnerability (S6350): an argument list (no shell) from the user's own config, which agents can't
             # write
-            r = subprocess.run(  # NOSONAR
-                browser_cmd(session, headed, url, browser, profile),
-                env=env,
-                capture_output=True,
-                text=True,
-                errors="replace",
-            )
+            r = pw_run(browser_cmd(session, headed, url, browser, profile), env)  # NOSONAR
         except OSError as e:
             print(f"browser tool failed: can't run playwright-cli ({e}); npm i -g @playwright/cli", file=sys.stderr)
             return 2
@@ -279,14 +333,7 @@ def _sign_in_state(cfg, hosts, env, js=None):
     alone."""
     js = js or f"JSON.stringify({PAGE_STATE_JS})"
     try:
-        r = subprocess.run(
-            ["playwright-cli", "-s=qa", "--raw", "eval", js],
-            env=env,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=30,
-        )
+        r = pw_run(["-s=qa", "--raw", "eval", js], env, 30)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, f"browser tool failed: session-check eval failed ({e})", 0, "", {}
     if r.returncode != 0:
@@ -409,14 +456,7 @@ def _read_build(cfg, hosts, env):
     reads: list[tuple[str | None, str | None]] = []
     for _, bjs in pairs:
         try:
-            br = subprocess.run(
-                ["playwright-cli", "-s=qa", "--raw", "eval", bjs],
-                env=env,
-                capture_output=True,
-                text=True,
-                errors="replace",
-                timeout=20,
-            )
+            br = pw_run(["-s=qa", "--raw", "eval", bjs], env, 20)
         except (OSError, subprocess.TimeoutExpired) as e:
             reads.append((None, str(e)))
             break

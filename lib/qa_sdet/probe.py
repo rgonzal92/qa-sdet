@@ -206,14 +206,7 @@ def _eval(js, target=None):
     'api-probe: …' problem)."""
     hint = "is the browser open? (qa-mem browser-open or page-start)"
     try:
-        r = subprocess.run(
-            ["playwright-cli", "-s=qa", "--raw", "eval", js] + ([target] if target else []),
-            env=session.pw_env(),
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=30,
-        )
+        r = session.pw_run(["-s=qa", "--raw", "eval", js] + ([target] if target else []), session.pw_env(), 30)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, f"api-probe: browser tool failed ({e}); {hint}"
     if r.returncode != 0:

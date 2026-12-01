@@ -208,14 +208,7 @@ FRAME_HARVEST_JS = f"el => JSON.stringify({{...JSON.parse({HARVESTER_JS}), host:
 def pw(args, timeout):
     """(ok, output) of one `playwright-cli -s=qa` command: its stdout, or the error text."""
     try:
-        r = subprocess.run(
-            ["playwright-cli", "-s=qa", *args],
-            env=session.pw_env(),
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=timeout,
-        )
+        r = session.pw_run(["-s=qa", *args], session.pw_env(), timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, str(e)
     if r.returncode or (r.stdout or "").lstrip().startswith("### Error"):

@@ -78,11 +78,10 @@ def evidence(path, label, selector=None, ref=None):
     env = session.pw_env()
 
     def pw(*a):
-        cmd = ["playwright-cli", "-s=qa", *a]
         try:
-            return subprocess.run(cmd, env=env, capture_output=True, text=True, errors="replace", timeout=60)
+            return session.pw_run(["-s=qa", *a], env, 60)
         except (OSError, subprocess.TimeoutExpired) as e:  # not installed, or hung: a failed command like any other
-            return subprocess.CompletedProcess(cmd, 1, "", str(e))
+            return subprocess.CompletedProcess(["playwright-cli", "-s=qa", *a], 1, "", str(e))
 
     def fail(what, r=None):
         detail = core.short((r.stderr or r.stdout or "").strip(), 200) if r is not None else ""
