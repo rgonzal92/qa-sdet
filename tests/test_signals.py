@@ -244,6 +244,23 @@ class Signals(Rendering):
         self.assertEqual(t["writes"], [("PUT /api/users/me", 1), ("PATCH /api/me/preferences", 1)])
         self.assertEqual(t["unchecked"], [])  # their bodies stay unread
 
+    def test_a_batched_graphql_call_with_a_profile_operation_is_never_read(self):
+        """Apollo's BatchHttpLink sends one request for the operations of one tick and gets one answer: when one of them
+        is `CurrentUser`, the answer carries the user's profile whatever the first operation is called."""
+        batch = [
+            {"operationName": "GetZones", "query": "query GetZones { zones { id } }"},
+            {"operationName": "CurrentUser", "query": "query CurrentUser { me { id } }"},
+        ]
+        self.assertEqual(signals._gql_operation(json.dumps(batch)), ("CurrentUser", False))
+        self.assertEqual(signals._gql_operation(json.dumps(batch[:1])), ("GetZones", False))
+        d = self.triage_dir("1. [POST] http://localhost:8765/graphql => [200] OK\n")
+        code, out, calls = self.sweep(
+            d, {"1": '[{"data": {"zones": []}}, {"data": {"me": {"id": 1}}}]'}, {"1": json.dumps(batch)}
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c for c in calls if c.startswith("response-body")], [])
+        self.assertTrue(signals.credential_request(d, "form", "1"))
+
     def test_a_persisted_graphql_query_is_named_by_its_operation(self):
         """Apollo's persisted queries send `operationName` and a hash, no `query`: the call keeps its operation's name
         (a note on one operation explains no other; a sign-in operation is settled unread), and its kind stays unknown."""

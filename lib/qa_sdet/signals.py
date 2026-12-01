@@ -333,21 +333,24 @@ def _gql_operation(text):
         sent = json.loads(text)
     except (ValueError, RecursionError):
         return "", None
-    name, mutation = "", None
-    for o in (sent if isinstance(sent, list) else [sent])[:10]:  # a batch: named after its first operation
+    names, mutation = [], None
+    for o in (sent if isinstance(sent, list) else [sent])[
+        :10
+    ]:  # a batch: named after its first operation (a credential one first)
         if not isinstance(o, dict):
             continue
         said = o["operationName"] if isinstance(o.get("operationName"), str) else ""
         if not isinstance(o.get("query"), str):  # a persisted query: its name and a hash, so its kind is unknown
-            name = name or (said if GQL_NAME.fullmatch(said) else "")
+            names += [said] if GQL_NAME.fullmatch(said) else []
             continue
         query = o["query"]
         m = re.search(rf"\b(query|mutation|subscription)\s+{re.escape(said)}\b", query) if said else None
         m = m or re.match(r"\s*(query|mutation|subscription)\b\s*(\w*)", query)
         said = said or (m.group(2) if m and m.lastindex == 2 else "")
-        name = name or (said if GQL_NAME.fullmatch(said) else "")
+        names += [said] if GQL_NAME.fullmatch(said) else []
         mutation = bool(mutation) or bool(m and m.group(1) == "mutation")
-    return name, mutation
+    # the batch's one answer holds every operation's: a sign-in or profile operation anywhere in it names the call
+    return next((n for n in names if _credential_operation(n)), names[0] if names else ""), mutation
 
 
 def _op_words(name):
