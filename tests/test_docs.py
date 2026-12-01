@@ -415,6 +415,18 @@ class Docs(unittest.TestCase):
                     )
                 self.assertEqual(said, (None, True), cmd)
 
+    def test_the_bug_console_image_and_network_file_are_listed_where_the_explorer_writes_and_in_the_output_tree(self):
+        # report_blocks reads evidence/BUG-<n>-console.png and -network.txt; the docs named neither
+        files = text("agents/qa-explorer.md").split("## Files you write")[1].split("\n\n")[0]
+        tree = (
+            text("docs/GUIDE.md").split("evidence/BUG-1.webm")[0][-400:]
+            + text("docs/GUIDE.md").split("evidence/BUG-1.webm")[1][:600]
+        )
+        for name in ("BUG-<n>-console.png", "BUG-<n>-network.txt"):
+            self.assertIn(f"`<out>/evidence/{name}`", files)
+        for name in ("BUG-1-console.png", "BUG-1-network.txt"):
+            self.assertIn(f"evidence/{name}", tree)
+
     def test_the_explorer_is_told_which_calls_run_at_once_and_the_guard_agrees(self):
         """One word the guard doesn't approve sends a whole call to Claude Code's slow permission check: the explorer's
         Bash paragraph names the words that run at once, and a chain of them is approved for it."""

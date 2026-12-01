@@ -679,6 +679,8 @@ qa-out/                           in the project: tickets and plans only
     bugs/BUG-1.md                 Jira-ready bug drafts (the run reply prints the acli command to file each)
     evidence/BUG-1.png            bug screenshots, problem boxed in red (labelled when Pillow is installed)
     evidence/BUG-1.webm           video of the bug's clean-state repro
+    evidence/BUG-1-console.png    the bug's console errors drawn as an image (qa-mem console-card; needs Pillow)
+    evidence/BUG-1-network.txt    the request and response bodies of the bug's API call (redacted)
     evidence/TC-1.png             one screenshot per checked case
     jira-comment.txt              the Jira comment for any verdict: REPORT.md prints the command to post it
     repro/BUG-1.spec.ts           Playwright spec that fails while the bug exists
