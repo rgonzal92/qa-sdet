@@ -1,22 +1,18 @@
 #!/usr/bin/env python3
-"""PreToolUse guard for qa-sdet (runs on every tool; most pass straight through). It stops mistakes; it isn't a sandbox.
-Every agent, unless noted: R1 Jira stays read-only (acli reads, never from inline code; Jira MCP reads). R2 The browser
-goes only to config allowedHosts (goto/open/tab-new, qa-mem browser-open, URLs in eval); no other browser, config file, install or
-PLAYWRIGHT_MCP_*/PWTEST_* variable; --profile only on `open`, only the main profile. R3 Session secrets stay out:
-cookie/storage/header reads, traces, state-save, run-code, the browser profile folder, uploads of secret files or globs.
-R4 The qa-explorer uses only its tools (no MCP), writes only its run files, leaves the qa-sdet config and
-.playwright/cli.config.json alone, fetches only from allowedHosts and
-runs no script file, inline code or package (a page it read could have steered it to write or name one). R5 Nobody changes the qa-sdet data folder
-(memory DB); sqlite3 on it only -readonly. R6 The run marker (<home>/.active): faults need `faults: true`, API writes
-`api_writes: true`; the explorer neither writes nor removes it. R7 The qa-mapper reads source
-(no secrets) and writes only its code map. R8 A Bash
-call fully checked in one parse is approved, and so is a checked Write of the explorer in its marker's run_dir or of
-the mapper's code map (write_approved); every denial is logged. It doesn't emulate the shell: a call that names a
-guarded tool or path and hides something in an odd form ($VAR program or verb, eval of a variable, a script fed to a
-shell, inline code, xargs, a command string handed to another program, a computed path) is denied: run it directly.
+"""PreToolUse guard for qa-sdet: a mistake-preventer for QA work (guard_paths.in_scope), not a sandbox. R1 Jira stays
+read-only (acli reads, Jira MCP reads). R2 The browser goes only to config allowedHosts and the QA browser (no other
+browser, config, install or PLAYWRIGHT_MCP_*/PWTEST_* variable; --profile only on `open`, only the main profile). R3
+Session secrets stay out: cookie/storage/header reads, traces, state-save, run-code, the profile folder, uploads of
+secret files. R4 The qa-explorer uses only its tools, changes only its run files, runs only allowed hosts' fetches and
+no script, inline code, package or other agent. R5 Nobody changes the qa-sdet data folder (sqlite3 on it only
+-readonly). R6 Faults need the marker's `faults: true`; page JS sends no write. R7 The qa-mapper reads source (no
+secrets) and writes only its code map. R8 A plain call fully checked is approved, as is a checked Write of the explorer
+in its run folder or of the mapper's code map; a Delete or Remove press, a mouse button press, a brace list near a
+guarded area and a qa-mem removal ask the user; every denial is logged. A form the guard doesn't read is never
+approved: Claude Code's own permission check decides it.
 
-The rules live in the guard_*.py modules beside this file, each importing only the ones before it: paths, shell,
-tools, files, bash, log. This file holds the rules of the file and MCP tools, the verdict and the hook's entry."""
+The rules live in the guard_*.py modules beside this file, each importing only the ones before it: paths, log,
+browser, bash. This file holds the rules of the file and MCP tools, the verdict and the hook's entry."""
 
 import json
 import os
@@ -135,8 +131,8 @@ def check_reviewer(tool, tin, cwd):
         return "the qa-reviewer reads only run files (<project>/qa-out/, <home>/runs/) and the plugin's references"
 
 
-def check_files(tool, tin, cwd, explorer):
-    """R3, R4, R5 for the file tools: the profile stays closed, the data folder unwritten, the config the explorer's.
+def check_files(tool, tin, cwd):
+    """R3, R5 for the file tools: the profile stays closed, the data folder unwritten.
     A Glob pattern is read as each name its {a,b} lists stand for (the tool expands them)."""
     names = braces(str(tin.get("pattern") or "")) if tool == "Glob" else []
     if names is None:
@@ -163,12 +159,6 @@ def check_files(tool, tin, cwd, explorer):
             return guard_paths.PROFILE_REASON
         if tool in guard_paths.WRITE_TOOLS and guard_paths.under(p, guard_paths.DATA_DIR):
             return "the qa-sdet memory DB directory is written only by qa-mem"
-        if (
-            tool in guard_paths.WRITE_TOOLS
-            and explorer
-            and (p in guard_paths.config_files({cwd}) or os.path.basename(p) == "cli.config.json")
-        ):
-            return guard_bash.CONFIG_REASON
 
 
 def evaluate(data):
@@ -201,7 +191,7 @@ def verdict(data):
         r = guard_bash.check(ctx.raw, cwd, ctx)
         return r, not r and ctx.approve and ctx.segments > 0, ctx.blocker, ctx.ask
     if tool in guard_paths.WRITE_TOOLS | {"Read", "Grep", "Glob", "LS"}:
-        r = check_files(tool, tin, cwd, role in guard_paths.EXPLORERS)
+        r = check_files(tool, tin, cwd)
         return r, not r and tool == "Write" and write_approved(tin, cwd, role), None, None
     return check_jira_mcp(tool), False, None, None
 

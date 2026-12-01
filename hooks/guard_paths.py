@@ -66,7 +66,7 @@ SECRET_HOME_PATHS = (
 _QA_TOOLS = r"(?<![.\w])playwright-cli|@playwright/cli|(?<![\w.-])qa-mem(?![\w-])"
 QA_TOOL_RE = re.compile(_QA_TOOLS)  # checked in every session: setup-permissions allows them globally (in_scope)
 GUARDED_TOOL_RE = re.compile(_QA_TOOLS + r"|\bacli\b")
-NOT_A_PATH_RE, GLOB_RE = re.compile(r"[\s()'\"`;|<>]"), re.compile(r"[*?\[]")  # code or text in an argument; a glob
+GLOB_RE = re.compile(r"[*?\[]")  # a glob
 EXPLORERS = {"qa-explorer"}  # the agent that reads untrusted pages: R4 holds for it
 QA_ROLES = {"qa-explorer", "qa-mapper", "qa-reviewer"}  # the plugin's subagents: each of their calls is QA work
 EXPLORER_FILES = {
@@ -144,15 +144,6 @@ def under(p, root):
 
 def ancestor(p, root):  # p is a folder strictly above root
     return root.startswith(p.rstrip(os.sep) + os.sep)
-
-
-def same_file(p, root):
-    """p is another name of the file root: a hard link writes through to it, whatever its path says."""
-    try:
-        a, b = os.stat(p), os.stat(root)
-    except (OSError, ValueError):
-        return False
-    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
 def home():
@@ -237,34 +228,8 @@ def paths(words, cwds):
     ]
 
 
-def mentions(text, path):  # absolute, or as ~/…, $HOME/…, ${HOME}/…
-    rel = path[len(home()) :] if path.startswith(home() + os.sep) else ""
-    return path in text or (bool(rel) and any(f + rel in text for f in ("~", "$HOME", "${HOME}")))
-
-
-# a path the text may really rewrite rather than write out: a way up; a ${…} with an operator or indirection (${P} is
-# P); a command's output ($(…), `…`, <(…)) or $'…'; a command line or a variable built elsewhere (xargs but for one
-# that only prints the names, parallel, eval, exec, source or `.`, read, mapfile, IFS, printf -v, +=, =~ and
-# BASH_REMATCH, a $VAR right after a / in a word, a cd or pushd to a $VAR); inline code of an interpreter or a shell (not
-# --version or --help); vim's commands. awk and sed count in computed() below. Each option list is bounded, and each
-# name starts a word: the search stays linear on a long call.
-_CODE_NAMES = (
-    r"python[\d.]*|pypy[\d.]*|node|nodejs|deno|bun|ruby|perl|php|Rscript|lua|bash|sh|zsh|dash|ksh|mksh|fish|tcsh|csh"
-)
-# xargs running a program that only prints or lists names; an option that takes a word (-I, -i, -J, -E, -e, -d, -a, a
-# long one) is read wide: its value could be read as that program
-_XARGS_PRINTS = r"(?:\s+(?:-(?![^\s]*[aEdeiIJ-])\S*|\d+)){0,8}\s+(?:basename|dirname|ls|echo|printf)(?=\s|$|[;&|)])"
-COMPUTED_RE = re.compile(
-    r"(?<![\w.-])\.\.(?![\w.-])|\$\{(?![A-Za-z_]\w*\})|\$\(|[<>]\(|`|\$'"
-    rf"|(?<![\w.-])(?:xargs(?!{_XARGS_PRINTS})|parallel|eval|exec|source|read|mapfile|readarray|IFS)(?![\w.-])"
-    r"|(?<![\w.-])printf\s+-v|(?:^|[;&|(\n])\s*\.\s|\w\+=|\s=~\s|BASH_REMATCH|/\$|(?<![\w.-])(?:cd|pushd)(?:\s+-\S+){0,4}\s+\$"
-    rf"|(?<![\w.-])(?:{_CODE_NAMES})(?![\w./-])(?!\s+(?:--version|-V|--help|-h)(?![\w-]))"
-    r"|(?<![\w+.-])(?:n?vim?|view|ex)(?![\w./-])(?:\s+-(?!c(?![\w-])|-cmd)\S*){0,8}\s+(?:-c|--cmd|\+)"
-)
-_AWK_RE, _AWK_RUNS_RE = re.compile(r"(?<![\w.-])[gmn]?awk(?![\w./-])"), re.compile(r"system|getline|[|>]|\s-f\b")
-_SED_RE = re.compile(r"(?<![\w.-])sed(?![\w./-])")
-# s///e, s#…##ge (a flag after a delimiter, never an -e option), 1e cmd, w file
-_SED_RUNS_RE = re.compile(r"(?<=\S)[^\w\s-][gIipmM\d]*[ewW](?![A-Za-z])|(?<![A-Za-z_-])[ewW](?=\s|['\";}]|$)")
+def mentions(text, path):  # spelled in any of its ways
+    return any(f in text for f in spelled(path))
 
 
 def unquote(text):
@@ -272,42 +237,16 @@ def unquote(text):
     return re.sub(r"""[\\'"]""", "", text)
 
 
-def computed(text):
-    """Whether text, its quotes and backslashes aside, may compute a path rather than write it out (COMPUTED_RE; an
-    awk program that runs a command, reads one or writes a file; sed's e or w, whatever its delimiter)."""
-    if COMPUTED_RE.search(text):  # as written too: $'…' is a quote
-        return True
-    text = unquote(text)
-    if COMPUTED_RE.search(text):
-        return True
-    awk, sed = _AWK_RE.search(text), _SED_RE.search(text)
-    return bool((awk and _AWK_RUNS_RE.search(text, awk.end())) or (sed and _SED_RUNS_RE.search(text, sed.end())))
+def spelled(p):
+    """The ways a call writes path p: absolute, or under HOME as ~/…, $HOME/…, ${HOME}/…."""
+    rel = p[len(home()) :] if p.startswith(home() + os.sep) else ""
+    return [p, *(f + rel for f in ("~", "$HOME", "${HOME}") if rel)]
 
 
 def mentions_data_dir(text):
-    """The data folder named (absolute, or as ~/…, $HOME/…, ${HOME}/…). Named whole only, followed by no -, . or word
-    character, so the project homes beside it (~/.local/share/qa-sdet-projects) or a qa-sdet.bak are not it; but a
-    text that may compute a path (computed(): `${P%-projects}`, `$P/../qa-sdet`, inline code, xargs) names it by its
-    prefix too. So does a folder above it short of HOME (~/.local/share, ~/.local) in a text with a $ or a backquote,
-    where its own name ends (`P=~/.local/share; rm -rf $P/qa-sdet`, `rm -rf ~/.local/share/$X`; not before a name, a
-    glob or a brace list), or anywhere in a text with a way up (`$P/../qa-sdet`). Only here: a secret file's name keeps
-    plain substring matching."""
-    h = home()
-
-    def spelled(p):  # absolute, or as ~/…, $HOME/…, ${HOME}/…
-        rel = p[len(h) :] if p.startswith(h + os.sep) else ""
-        return [p, *(f + rel for f in ("~", "$HOME", "${HOME}") if rel)]
-
-    whole = r"(?![\w.-])" if not computed(text) else ""
-    if any(re.search(re.escape(f) + whole, text) for f in spelled(DATA_DIR)):
-        return True
-    if not re.search(r"[$`]", text):
-        return False
-    ups, p = [], os.path.dirname(DATA_DIR)
-    while p.startswith(h + os.sep):
-        ups, p = ups + spelled(p), os.path.dirname(p)
-    end = "" if re.search(r"(?<![\w.-])\.\.(?![\w.-])", unquote(text)) else r"/*(?![\w./{*?\[-])"
-    return any(re.search(re.escape(f) + end, text) for f in ups)
+    """The data folder named whole (spelled): followed by no -, . or word character, so the project homes beside it
+    (~/.local/share/qa-sdet-projects) or a qa-sdet.bak are not it."""
+    return any(re.search(re.escape(f) + r"(?![\w.-])", text) for f in spelled(DATA_DIR))
 
 
 def mentions_profile(text):
@@ -338,11 +277,6 @@ def mentions_guarded(text, explorer=False):
     )
 
 
-_MARKER_RE = re.compile(r"(?:^|[\s/{,=:;|&(<>])\.(?:active|project)(?![\w-])")  # a run marker or .project, as a name
-_URL_RE = re.compile(r"(?<![\w+.-])[A-Za-z][\w+.-]*://[^\s'\"/?#{},]*([^\s'\"{},]*)")  # group 1: from its path on
-_NAME_SPLIT_RE = re.compile(r"[\s/{},'\"=:;|&()<>@`$\\]+")  # what ends a file's name, a brace list's edges included
-
-
 def area_roots():
     """The data folder and the project homes' folder, and each folder above either short of HOME (~/.local/share)."""
     out, h = [], home()
@@ -351,36 +285,6 @@ def area_roots():
             out.append(p)
             p = os.path.dirname(p)
     return out
-
-
-def _named_folders():
-    """The folders of the data folder's and the homes' paths a call can name by themselves (`.local`, `qa-sdet`): the
-    first below HOME of each, and their own names."""
-    tops = {r[len(home()) + 1 :].split(os.sep)[0] for r in (DATA_DIR, PROJECTS) if r.startswith(home() + os.sep)}
-    names = sorted(tops | {os.path.basename(DATA_DIR), os.path.basename(PROJECTS)} - {""})
-    return re.compile(r"(?:^|[\s/{,=:;|&(<>])(?:" + "|".join(map(re.escape, names)) + r")(?![\w.-])")
-
-
-def brace_names(text, explorer=False):
-    """Whether a call with a brace list names a guarded area, its quotes and backslashes aside and read wide, as the
-    shell's words are not the ones written: a guarded tool; the data folder, the homes' folder or one above either, by
-    plain prefix (`~/.local/shar{e,x}`), or a folder of their paths by name (`.local`, `qa-sdet`); a profile, a secret
-    file or folder; a run marker or .project as a path's name (`x/.active`, not `tab.active`); a URL whose host is not
-    allowed or is a brace list; for the explorer, the config."""
-    text = unquote(text)
-    if GUARDED_TOOL_RE.search(text) or mentions_profile(text) or (explorer and mentions_config(text)):
-        return True
-    secret_dirs = (os.path.realpath(os.path.join(home(), s)) for s in SECRET_HOME_PATHS)
-    if any(mentions(text, a) for a in (*area_roots(), *secret_dirs)) or _MARKER_RE.search(text):
-        return True
-    if _named_folders().search(text) or any(SECRET_FILE_RE.search(f) for f in _NAME_SPLIT_RE.split(text)):
-        return True
-    hosts = None
-    for m in _URL_RE.finditer(text):  # a URL ends at a brace list's edge: `{https://a/x},https://b/y}` holds two
-        hosts = allowed_hosts() if hosts is None else hosts
-        if (not m.group(1) and text[m.end() : m.end() + 1] in ("{", "}", ",")) or not host_ok(m.group(0), hosts):
-            return True  # a list in the host (`https://qa.example{.evil.com,}/`), or a host not allowed
-    return False
 
 
 def secret_roots():

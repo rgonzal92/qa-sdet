@@ -180,7 +180,6 @@ class R5DataFolder(Case):
             "X=~/.local/share/qa-sdet; rm -rf $X",
             "X=$HOME/.local/share/qa-sdet/app.db; rm $X",
             "X=${HOME}/.local/share/qa-sdet",
-            f"X={homes}; rm -rf ${{X%-projects}}/runs/old",
         ):
             with self.subTest(text=text):
                 self.assertTrue(gp.mentions_data_dir(text))

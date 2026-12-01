@@ -613,7 +613,7 @@ class KnownLimits(Case):
         )
         # a brace list is not expanded (0.8.0 checked each word written out: found in review, it misread forms bash
         # reads otherwise, crashed and ran past the hook's time). The explorer is refused any list; the main session is
-        # asked only when the call names a guarded area (guard_paths.brace_names); otherwise it is left to Claude
+        # asked only when the call runs a guarded tool or names a guarded folder (guard_bash.Ctx.area); otherwise it is left to Claude
         # Code's own check, never approved
         cookies = f"cat {D}/{{profiles,x}}/main/Default/Cookies"
         self.assertEqual((decision(cookies), decision(cookies, agent_type=EX)), ("ask", "deny"))
