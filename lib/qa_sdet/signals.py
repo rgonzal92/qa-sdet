@@ -765,7 +765,7 @@ def _read_only(call, read_only):
     return not call.endswith(PROBE_WRITE) and not RPC_PATH.search(path) and (method, path.lower()) in read_only
 
 
-def run_changes(run_dir, name, run, hosts=None):
+def run_changes(run_dir, name, run, hosts=None, triaged=None):
     """What the run of run file `name` changed in the app, for the report, the audit and the stop check: {"allowed": the
     MAY CHANGE lines its brief gave ([]: nothing), "said": its own `changes`, "calls": [(call, count)] that can have
     changed data as its saved request log shows (triage_signals' `changing`, less the calls its notes name read-only:
@@ -780,7 +780,8 @@ def run_changes(run_dir, name, run, hosts=None):
     allowed = ops.brief_may_change(results.read_text(Path(run_dir) / ".data" / f"brief-{slug}.md"))
     if allowed is None:
         return None
-    t, read_only = triage_signals(run_dir, slug, run, hosts), read_only_calls(run.get("notes"))
+    t = triaged if triaged is not None else triage_signals(run_dir, slug, run, hosts)  # the report's, once a run
+    read_only = read_only_calls(run.get("notes"))
     calls = [(call, n) for call, n in t["changing"] if not _read_only(call, read_only)]
     lines = run["changes"] if isinstance(run.get("changes"), list) else []
     made = run["change_approvals"] if isinstance(run.get("change_approvals"), dict) else {}
@@ -818,12 +819,13 @@ def drop_ignored(t, run, baseline=None):
     return {**t, "app": [x for x in t["app"] if not _ignored(x[0], page, baseline)]}
 
 
-def run_signals(run_dir, name, run, hosts=None, baseline=None):
-    """([(signal, count)], third-party count) of run file `name` (triage_signals). With the memory's baseline: a signal
-    the user ignored is left out, one first seen in this run is marked [NEW], one seen before says in how many runs."""
+def run_signals(run_dir, name, run, hosts=None, baseline=None, triaged=None):
+    """([(signal, count)], third-party count) of run file `name` (triage_signals, or `triaged`, its result the report
+    computed once). With the memory's baseline: a signal the user ignored is left out, one first seen in this run is
+    marked [NEW], one seen before says in how many runs."""
     from . import memory
 
-    t = triage_signals(run_dir, name[len("run-") : -len(".json")], run, hosts)
+    t = triaged if triaged is not None else triage_signals(run_dir, name[len("run-") : -len(".json")], run, hosts)
     page = _page_of(run)
     out = []
     for key, n, _ in t["app"]:

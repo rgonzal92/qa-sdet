@@ -427,9 +427,10 @@ def _history_blocks(rep: Report):
     return blocks
 
 
-def _folder(run_dir, cfg, keys, cases, bugs, d):
+def _folder(run_dir, cfg, keys, cases, bugs, d, triaged):
     """The folder as the report's blocks read it: its plan, cases and bugs, and beside the run files each bug's state in
-    memory, the saved Jira duplicate hits, the audit of its draft and spec, and the reviewer's word."""
+    memory, the saved Jira duplicate hits, the audit of its draft and spec (from the report's own load and triage), and
+    the reviewer's word."""
     dups = results.load_json(run_dir / ".data" / "jira-dups.json", [])
     return report_blocks.Folder(
         run_dir=run_dir,
@@ -441,19 +442,22 @@ def _folder(run_dir, cfg, keys, cases, bugs, d):
         cfg=cfg,
         states=_db_bug_states() if bugs or keys else {},
         dups=dups if isinstance(dups, dict) else {},
-        audit=audit.audit_bugs(run_dir) if bugs else {},
+        audit=audit.audit_bugs(run_dir, d, triaged) if bugs else {},
         reviews=_reviews(run_dir, d["warnings"]) if bugs else {},
     )
 
 
-def render_report_parts(run_dir: str | Path, cfg: JsonObj | None = None) -> tuple[str, dict[str, str]]:
+def render_report_parts(
+    run_dir: str | Path, cfg: JsonObj | None = None, loaded: dict[str, Any] | None = None
+) -> tuple[str, dict[str, str]]:
     """(REPORT.md text, {Jira comment file name: text}). One renderer for every kind: a ticket's report (status, what
     to do, results by AC, bugs, not tested, signals, exploration notes, history), an exploration's (the same without
     ACs), a plan's (questions, then cases by AC) and an older folder's several tickets one after another. Each ticket
-    with a verdict gets one plain-text Jira comment: jira-comment.txt, or jira-comment-<KEY>.txt beside other tickets."""
+    with a verdict gets one plain-text Jira comment: jira-comment.txt, or jira-comment-<KEY>.txt beside other tickets.
+    `loaded`: results.load_run's result, when the caller read the folder already (write_report: one read a report)."""
     run_dir = Path(run_dir)
     run_abs = run_dir.resolve()
-    d = results.load_run(run_dir)
+    d = results.load_run(run_dir) if loaded is None else loaded
     plan, runs = d["plan"], d["runs"]
     kind = str(plan.get("kind") or (runs[0][1].get("mode") if runs else "") or "explore")
     tickets = results.plan_tickets(plan)
@@ -471,9 +475,12 @@ def render_report_parts(run_dir: str | Path, cfg: JsonObj | None = None) -> tupl
     cases = [c for c in cases if not c.get("prior")]  # from here on in prior_all, as a plan's prior_passed
     prior_all = [{**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True} for c in prior_all]
     hosts, baseline = core.allowed_hosts(cfg), signals.signal_baseline()
-    triaged = [(r.get("target") or name, signals.run_signals(run_dir, name, r, hosts, baseline)) for name, r in runs]
-    changed = [(r.get("target") or name, signals.run_changes(run_dir, name, r, hosts)) for name, r in runs]
-    folder = _folder(run_dir, cfg, keys, cases, bugs, d)
+    tri = {name: signals.triage_signals(run_dir, name[len("run-") : -len(".json")], r, hosts) for name, r in runs}
+    triaged = [
+        (r.get("target") or name, signals.run_signals(run_dir, name, r, hosts, baseline, tri[name])) for name, r in runs
+    ]
+    changed = [(r.get("target") or name, signals.run_changes(run_dir, name, r, hosts, tri[name])) for name, r in runs]
+    folder = _folder(run_dir, cfg, keys, cases, bugs, d, tri)
     single, multi = len(tickets) == 1, len(tickets) > 1
     drafts: dict[str, str] = {}
     info: dict[str, report_blocks.TicketResult] = {}
@@ -547,12 +554,13 @@ def render_report(run_dir: str | Path) -> str:
     return render_report_parts(run_dir)[0]
 
 
-def run_summary(run_dir: str | Path) -> tuple[str, str, str, int, str]:
+def run_summary(run_dir: str | Path, loaded: dict[str, Any] | None = None) -> tuple[str, str, str, int, str]:
     """(date, kind, verdict text, bug count, label) for the qa-out/README.md index: the label is `KEY — summary` for a
-    one-ticket plan (a ticket's folder), else the folder's name."""
+    one-ticket plan (a ticket's folder), else the folder's name. `loaded`: results.load_run's read of it, when the
+    caller has one."""
     from .inbox import unread_plan_key  # below report in the module map: imported where used
 
-    d = results.load_run(run_dir)
+    d = results.load_run(run_dir) if loaded is None else loaded
     plan, runs = d["plan"], d["runs"]
     kind = str(plan.get("kind") or (runs[0][1].get("mode") if runs else "") or "explore")
     cases, bugs = results.merged_cases(plan, runs), results.run_bugs(runs)
@@ -571,9 +579,10 @@ def run_summary(run_dir: str | Path) -> tuple[str, str, str, int, str]:
     return _run_date(run_dir, plan), kind, verdicts, len(bugs), label
 
 
-def render_index(qa_out):
+def render_index(qa_out, loaded=None):
     """qa-out/README.md: every ticket's and plan's folder with a REPORT.md or a plan, newest first (an explore folder an
-    older version left in qa-out is not listed; a folder that can't be read is, as unreadable)."""
+    older version left in qa-out is not listed; a folder that can't be read is, as unreadable). `loaded`: {folder:
+    results.load_run's read of it} the caller has already (write_report's own folder)."""
     qa_out = Path(qa_out)
     runs = [
         p
@@ -587,7 +596,7 @@ def render_index(qa_out):
     for p in runs:
         n: int | str  # the bug count, or "?" for a folder that can't be read
         try:
-            date, kind, verdicts, n, label = run_summary(p)
+            date, kind, verdicts, n, label = run_summary(p, (loaded or {}).get(p.resolve()))
             ts = when(p)
         except Exception as e:  # one odd folder must not break the index  # noqa: BLE001 - the error is shown, not swallowed
             m = re.match(r"\d{4}-\d{2}-\d{2}", p.name)
@@ -627,13 +636,13 @@ def _scrub_run(run_dir):
                     pass  # a file it can't read or parse stays as it is; the hook's pass will try again
 
 
-def _write_history(run_dir):
-    """.data/history.jsonl of a ticket run: one line per ticket verdict, date (of the newest run file) and build. A
-    report is rendered several times per run (each page's stop, the skill): a line for the same date, build and ticket
-    replaces that ticket's last line, another date or build adds one. Best effort: never fails the report."""
+def _write_history(run_dir, d):
+    """.data/history.jsonl of a ticket run (d: results.load_run's read of it): one line per ticket verdict, date (of the
+    newest run file) and build. A report is rendered several times per run (each page's stop, the skill): a line for
+    the same date, build and ticket replaces that ticket's last line, another date or build adds one. Best effort:
+    never fails the report."""
     f = run_dir / ".data" / "history.jsonl"
     try:
-        d = results.load_run(run_dir)
         plan, runs = d["plan"], d["runs"]
         if (
             str(plan.get("kind") or "") != "ticket"
@@ -676,7 +685,10 @@ def _write_history(run_dir):
         pass
 
 
-def write_report(run_dir: str | Path) -> Path:
+def write_report(run_dir: str | Path, index: bool = True) -> Path:
+    """<run>/REPORT.md and its Jira comments, the run's history line and, for a folder in qa-out with `index`, the
+    qa-out/README.md index. The folder is read once (results.load_run) and each run file's signals triaged once, for
+    the history, the render and the audit alike."""
     run_dir = Path(run_dir).resolve()
     if not run_dir.is_dir() or not core.is_run_dir(run_dir):
         raise core.BadInput(f"report: not a run folder (qa-out/<run>/ or <home>/runs/<run>/): {run_dir}")
@@ -697,9 +709,14 @@ def write_report(run_dir: str | Path) -> Path:
     fd = os.open(run_dir.parent, os.O_RDONLY)  # the runs' folder itself (qa-out, <home>/runs): no lock file left
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        _write_history(run_dir)
         try:
-            text, drafts = render_report_parts(run_dir)
+            loaded = results.load_run(run_dir)
+        except Exception:  # noqa: BLE001 - the render below names it in the report itself
+            loaded = None
+        if loaded is not None:
+            _write_history(run_dir, loaded)
+        try:
+            text, drafts = render_report_parts(run_dir, loaded=loaded)
         except Exception as e:  # never fail: say what went wrong in the report itself  # noqa: BLE001 - the error is shown, not swallowed
             text, drafts = (
                 (
@@ -717,8 +734,8 @@ def write_report(run_dir: str | Path) -> Path:
         for old in [*run_dir.glob("jira-comment*.md"), *run_dir.glob("jira-comment*.txt")]:
             if old.name not in drafts and (old.is_symlink() or old.is_file()):
                 old.unlink(missing_ok=True)
-        if run_dir.parent.name == "qa-out":  # the index of tickets and plans; a run in the home has none
-            core.write(run_dir.parent / "README.md", render_index(run_dir.parent))
+        if index and run_dir.parent.name == "qa-out":  # the index of tickets and plans; a run in the home has none
+            core.write(run_dir.parent / "README.md", render_index(run_dir.parent, {run_dir: loaded}))
     finally:
         os.close(fd)
     return run_dir / "REPORT.md"

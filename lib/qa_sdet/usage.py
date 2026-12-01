@@ -101,6 +101,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "[--hypothesis '<why this page>'] [--cases TC-2,TC-5 | --all]",
     "evidence": "<png> (--selector <css> | --ref <ref>) --label <text>",
     "prune": "<project> [<run dir>]",
+    "teardown": "<project> <run dir> <slug> [--no-index]",
     "annotate": "<png> [--box x,y,w,h ...] --label <text>",
     "console-card": "<png> [--match <text>]",
     "report": "<run dir>",

@@ -41,7 +41,7 @@ With `--review`: do steps 1 and 2 for every ticket, then stop: reply with the ca
 
 ## 3. Test
 First run-setup's **What the run may change** for this ticket's `<run>`: it writes the plan's `may_change`, at every run that dispatches (a `--review`: on `go`). Then for each route step 2 named (a new plan: every route with a case), one at a time, as run-setup says: `qa-mem dispatch '<run>' --route '<route>' --known-bugs '<the Known bugs search's keys and summaries>'` plus the row's flag (run-setup's Setup; it puts the route's cases, the ticket's AC and the known bugs in the brief, cases first), delegate with its brief, teardown.
-After each route's teardown, `qa-mem next-action '<run>' <slug>` says what comes next (run-setup's After each explorer): `continue` (a page-local blocker stays that route's BLOCKED; the other routes go on), `recover_sso` (sign in again, once per invocation, then that route again) or `abort` (skip the remaining routes and tickets, their cases stay NOT_RUN; keep its reason; the user continues later with the same command).
+Each route's teardown (`qa-mem teardown '${CLAUDE_PROJECT_DIR}' '<run>' '<slug>'`) ends with `next-action:`, which says what comes next (run-setup's After each explorer): `continue` (a page-local blocker stays that route's BLOCKED; the other routes go on), `recover_sso` (sign in again, once per invocation, then that route again) or `abort` (skip the remaining routes and tickets, their cases stay NOT_RUN; keep its reason; the user continues later with the same command).
 
 With `--verify`: after a ticket's last teardown, run-setup's Second opinion (a `qa-sdet:qa-reviewer` read-only check of the serious drafts; its reply saved as `<run>/.data/review.json`).
 

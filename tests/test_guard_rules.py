@@ -288,6 +288,11 @@ class Explorer(Case):
         self.assertEqual(run("qa-mem report x"), "allow")  # the coordinator's own
         self.assertEqual(ex(f"qa-mem case '{OUT}' --slug form TC-1 PASS"), "allow")
 
+    def test_teardown_is_the_coordinators(self):
+        self.assertEqual(ex("qa-mem teardown /p /p/qa-out/T-1 form"), "deny")
+        self.assertEqual(run("qa-mem teardown /p /p/qa-out/T-1 form"), "allow")
+        self.assertIn("teardown", g.COORDINATOR_CMDS & g.MARKER_WRITES)
+
     def test_the_page_probes_are_the_explorers_and_approved_at_once(self):
         for cmd in ("qa-mem probe broken", "qa-mem probe narrow", "qa-mem probe rows '[role=row]'"):
             self.assertEqual(ex(cmd), "allow", cmd)

@@ -163,8 +163,17 @@ def check_pw(call, args):
 MANUAL_WRITES = set(
     "bug-status bug-sync stale answer remember forget signal-ignore signal-unignore codemap-forget plugin-log".split()
 )
-MARKER_WRITES, CRAWLS = {"dispatch", "marker"}, {"crawl", "discover"}
-COORDINATOR_CMDS = {"report", "ingest", "ingest-pending", "prune", "codemap-scan", "dup-check", "next-action"}
+MARKER_WRITES, CRAWLS = {"dispatch", "marker", "teardown"}, {"crawl", "discover"}
+COORDINATOR_CMDS = {
+    "report",
+    "ingest",
+    "ingest-pending",
+    "prune",
+    "codemap-scan",
+    "dup-check",
+    "next-action",
+    "teardown",
+}
 SHELLS, INTERP_RE = {"bash", "sh", "zsh", "dash", "ksh", "fish"}, re.compile(r"python[\d.]*|node|nodejs|perl|ruby")
 AGENT_RE = re.compile(r"claude(-code)?|codex|gemini(-cli)?|aider(-chat)?")
 NET_TOOLS = set("nc ncat netcat socat telnet ssh scp sftp ftp aria2c".split())

@@ -34,15 +34,15 @@ One explorer at a time (they share the `qa` browser session). No summary back: t
 
 ## Teardown: one Bash call after each explorer, errors too
 ```
-qa-mem marker stop '<project>'; qa-mem report '<run>'; qa-mem prune '<project>' '<run>'
+qa-mem teardown '<project>' '<run>' '<slug>'
 ```
-No browser close: the explorer's `qa-mem finish --close` closed it, and one an explorer left open (it ended without finish) is stopped by the next `page-start`, `crawl` or `session-check`. `report` renders `<run>/REPORT.md` (keep it as written) and, for a ticket's or a plan's folder, `<project>/qa-out/README.md`; `prune` drops this run's page snapshots, map screenshots, `scratch/` and `.playwright-cli/` folders (and `qa-out/.playwright-cli/`), its `bugs/`, `evidence/` and `repro/` when empty, and snapshots older than 7 days.
+`<slug>` is dispatch's. An explorer that ended without `qa-mem finish` (its run file missing or `INCOMPLETE`) gets its browser's requests and console errors saved and its browser closed (its run file stays as it is); an explorer's own `finish --close` closed it already. Then it stops the run marker, renders `<run>/REPORT.md` (keep it as written) and, for a ticket's or a plan's folder, `<project>/qa-out/README.md` (`--no-index` leaves that index alone: give it when another teardown of this run follows, never on the last), and drops this run's page snapshots, map screenshots, `scratch/` and `.playwright-cli/` folders (and `qa-out/.playwright-cli/`), its `bugs/`, `evidence/` and `repro/` when empty, and snapshots older than 7 days. It prints REPORT.md's head (the status lines, the changes made in the app and What to do: read that, not REPORT.md), the report's path, and a last line `next-action: {...}` (After each explorer). A crawl or discover (no explorer): `qa-mem marker stop '<project>'; qa-mem report '<run>'; qa-mem prune '<project>' '<run>'`.
 
 ## Second opinion (`--verify`, after the last teardown)
 Run `qa-mem audit-bugs '<run>'`. When the run has a CONFIRMED CRITICAL or HIGH draft, a SUSPECTED one, or audit-bugs lists a problem: delegate to the Agent tool, subagent type `qa-sdet:qa-reviewer` (or `qa-reviewer`), with, as literal text: `refs=<plugin>/references`, the `<run>/.data/plan.json` path, the audit-bugs output, and those bugs, each with its `<run>/bugs/BUG-<n>.md` and `<run>/repro/BUG-<n>.spec.ts` path. Write its JSON reply as is to `<run>/.data/review.json`, then `qa-mem report '<run>'` again: REPORT.md shows `reviewed ✓` or `⚠ check before filing: …` in each bug's entry under Bugs, and What to do says `Check before filing` for a draft the reviewer or the audit doubts. The review never changes a verdict; nothing to review: skip it and say so.
 
 ## After each explorer (multi-page runs)
-`qa-mem next-action '<run>' <slug>` prints `{"action", "block_scope", "reason"}`:
+Teardown's last line, `next-action: {"action", "block_scope", "reason"}` (`qa-mem next-action '<run>' <slug>` prints the same):
 - `continue`: go on with the next route (a page blocker, a 403 or a 500 on that page, stays that route's BLOCKED).
 - `recover_sso`: the sign-in expired mid-run. Recover inline as in Pre-flight session check (headed `qa-login`, the user's `done`, `session-check --record`), then dispatch that same route again. Once per run: a second `recover_sso` is an `abort`.
 - `abort`: stop the remaining routes and relay the reason (the browser can't start or is in use, the explorer ended without a run file, or 2 pages in a row were blocked: the QA app may be down).

@@ -143,6 +143,16 @@ def cmd_prune(args: list[str]) -> int | None:
     return 0
 
 
+def cmd_teardown(args: list[str]) -> int | None:
+    from . import ops
+
+    o = usage.opts(args, flags=("--no-index",))
+    if len(o["_"]) != 3:
+        raise core.BadInput(f"usage: qa-mem teardown {usage.COMMANDS['teardown']}")
+    project, run, slug = o["_"]
+    return ops.teardown(project, run, slug, index=not o.get("--no-index"))
+
+
 def cmd_annotate(args: list[str]) -> int | None:
     from . import evidence
 
@@ -482,6 +492,7 @@ HANDLERS = {  # the commands that need no memory DB
     "probe": cmd_probe,
     "evidence": cmd_evidence,
     "prune": cmd_prune,
+    "teardown": cmd_teardown,
     "annotate": cmd_annotate,
     "console-card": cmd_console_card,
     "report": cmd_report,

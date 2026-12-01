@@ -102,7 +102,7 @@ def oracle_issues(text, plan):
 DOUBTS = ("draft oracle", "draft case", "found on a page whose run")
 
 
-def _unapproved_pages(run_dir, runs):
+def _unapproved_pages(run_dir, runs, triaged=None):
     """{page: problem} of the runs that were approved to change nothing in the app and changed something, or sent calls
     that can (signals.run_changes). Found live: a HIGH bug seen only on a record its explorer had created without
     approval was offered for filing."""
@@ -110,7 +110,7 @@ def _unapproved_pages(run_dir, runs):
 
     out = {}
     for name, r in runs:
-        c = signals.run_changes(run_dir, name, r)
+        c = signals.run_changes(run_dir, name, r, triaged=(triaged or {}).get(name))
         if c and c["unapproved"]:
             page = core.norm_route(r.get("target")) if str(r.get("target") or "").startswith(("/", "http", "#")) else ""
             out[page] = "found on a page whose run " + (
@@ -138,13 +138,14 @@ def undrafted(b):
     )
 
 
-def audit_bugs(run_dir):
+def audit_bugs(run_dir, loaded=None, triaged=None):
     """{BUG-n: [(critical, problem)]} for the run's CONFIRMED and SUSPECTED bugs: draft and repro spec present and per
     references/bug-draft.md, the draft's hash the one memory stores, an evidence image, and a run that changed nothing
-    it was not approved to. Bugs with no problem are left out."""
+    it was not approved to. Bugs with no problem are left out. `loaded` (results.load_run) and `triaged` ({run file:
+    signals.triage_signals}): what the report read already."""
     run_dir = Path(run_dir)
-    out, loaded = {}, results.load_run(run_dir)
-    unapproved = _unapproved_pages(run_dir, loaded["runs"])
+    out, loaded = {}, results.load_run(run_dir) if loaded is None else loaded
+    unapproved = _unapproved_pages(run_dir, loaded["runs"], triaged)
     for b in results.run_bugs(loaded["runs"]):
         bid = b.get("id")
         if undrafted(b):

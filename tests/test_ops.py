@@ -209,6 +209,77 @@ class RunDir(Base):
         self.assertIn("--keys given twice", err)
 
 
+class Teardown(Base):
+    """`qa-mem teardown <project> <run> <slug> [--no-index]`: the coordinator's one call after each explorer (marker
+    stop, the report in one pass, prune, next-action), printing what it needs to read instead of REPORT.md."""
+
+    def setUp(self):
+        super().setUp()
+        from support import PLAN1, RUN1
+
+        self.config(app="x", qaBaseUrl="https://qa.example", allowedHosts=["qa.example"])
+        self.run = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", {**RUN1, "run_id": "ticket-form-1"})])
+        (self.run / "scratch").mkdir()
+        (self.run / "scratch" / "x.txt").write_text("x")
+        (self.run / ".data/brief-form.md").write_text(
+            "# Explorer brief\nroute: /form\ntarget: https://qa.example/form\nslug: form\nmode: ticket\n\n"
+            "MAY CHANGE: nothing (the user approved no change)\n"
+        )
+        ops.marker_start(self.proj, run_dir=self.run, slug="form")
+
+    def teardown(self, *extra, status="COMPLETED"):
+        from qa_sdet import runfile
+
+        f = self.run / ".data/run-form.json"
+        f.write_text(json.dumps({**json.loads(f.read_text()), "status": status}))
+        with (
+            mock.patch.object(runfile, "_save_signals", return_value=[]) as saved,
+            mock.patch.object(runfile, "_close_browser", return_value="browser closed") as closed,
+        ):
+            code, out, err = cli("teardown", str(self.proj), str(self.run), "form", *extra)
+        return code, out, err, saved.call_count + closed.call_count
+
+    def test_one_call_stops_the_marker_reports_prunes_and_says_what_next(self):
+        code, out, err, closing = self.teardown()
+        self.assertEqual(code, 0, err)
+        self.assertFalse((self.home / ".active").exists())
+        self.assertTrue((self.run / "REPORT.md").is_file())
+        self.assertTrue((self.proj / "qa-out/README.md").is_file())
+        self.assertFalse((self.run / "scratch").exists())  # pruned
+        report = (self.run / "REPORT.md").read_text()
+        self.assertIn(report.splitlines()[2], out)  # the status line
+        self.assertIn("## What to do", out)
+        self.assertNotIn("## Results", out)  # the digest, not the whole report
+        self.assertIn(f"REPORT: {self.run / 'REPORT.md'}", out)
+        nxt = json.loads(out.strip().splitlines()[-1].removeprefix("next-action: "))
+        self.assertEqual(nxt["action"], "continue")
+        self.assertEqual(closing, 0)  # the explorer finished: nothing to close
+
+    def test_no_index_leaves_the_qa_out_index_alone(self):
+        self.assertEqual(self.teardown("--no-index")[0], 0)
+        self.assertTrue((self.run / "REPORT.md").is_file())
+        self.assertFalse((self.proj / "qa-out/README.md").exists())
+
+    def test_an_explorer_that_ended_without_finish_gets_its_signals_saved_and_its_browser_closed(self):
+        code, _, err, closing = self.teardown(status="INCOMPLETE")
+        self.assertEqual((code, closing), (0, 2), err)
+        self.assertEqual(json.loads((self.run / ".data/run-form.json").read_text())["status"], "INCOMPLETE")
+
+    def test_the_report_reads_the_run_once(self):
+        from qa_sdet import report, results, signals
+
+        with (
+            mock.patch.object(results, "load_run", wraps=results.load_run) as loads,
+            mock.patch.object(signals, "triage_signals", wraps=signals.triage_signals) as triage,
+        ):
+            report.write_report(self.run)
+        self.assertEqual((loads.call_count, triage.call_count), (1, 1))  # one run file
+
+    def test_usage(self):
+        for args in ((), (str(self.proj),), (str(self.proj), str(self.run)), (str(self.proj), str(self.t), "form")):
+            self.assertEqual(cli("teardown", *args)[0], 2, args)
+
+
 class Marker(Base):
     """`qa-mem marker`: the run marker the guard reads."""
 
