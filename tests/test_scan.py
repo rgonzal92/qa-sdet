@@ -683,6 +683,9 @@ class Scan(CodeMapCase):
             stamp = datetime.strptime(scan["scan_id"].removeprefix(f"{area}-") + "+0000", "%Y%m%d-%H%M%S%z")
             self.assertLess(abs(stamp - datetime.now(timezone.utc)).total_seconds(), 120)
             self.assertFalse([r for r in scan["repos"] if "sizes" in r])
+            self.assertFalse(
+                [r for r in scan["repos"] if "hashes" in r]
+            )  # the tool's, not the mapper's: kept in the DB
             tokens = s["areas"][area]["tokens"]
             self.assertIsInstance(tokens, int)
             self.assertEqual(tokens, sum(r["bytes"] for r in scan["repos"]) // 4, area)
@@ -1158,6 +1161,42 @@ class Remap(CodeMapCase):
                 parts = [p for c in chunks for p in c if p["path"] == e["path"]]
                 self.assertEqual(parts[0]["deleted"], e["deleted"])
                 self.assertFalse([d for p in parts[1:] for d in p["deleted"]])
+
+    def test_file_hashes_reach_ingest_without_the_mappers_scan_file(self):
+        import hashlib
+
+        repo = git_repo(self.dir / "ui", {f"src/C{i}.jsx": f"<b data-testid='c{i}'/>" for i in range(4)})
+        sha = {
+            f"src/C{i}.jsx": hashlib.sha1(f"<b data-testid='c{i}'/>".encode(), usedforsecurity=False).hexdigest()
+            for i in range(4)
+        }
+        row = lambda f: [{"page": "/c", "kind": "locator", "label": f, "value": "#" + f, "file": f + ":1"}]
+        s = scan_mod.codemap_scan(self.con, [str(repo)], self.out, False, "s1", chunk_files=2, chunk_tokens=10**9)
+        mappers = self.map_chunks(s, row)
+        for m in mappers:
+            self.assertNotIn("hashes", Path(m["scan_file"]).read_text())
+        self.ingest_all()
+        self.assertEqual(codemap.file_hashes(self.con, "frontend", str(repo.resolve())), sha)
+        # a map written again after it landed (a mapper's late fix) keeps the hashes its first landing stored
+        m = mappers[0]
+        Path(m["out"]).write_text(Path(m["out"]).read_text().replace('"rows"', '"note": 1, "rows"'))
+        self.ingest_all()
+        self.assertEqual(codemap.file_hashes(self.con, "frontend", str(repo.resolve())), sha)
+        self.assertEqual(self.scan(repo, stamp="s2")["areas"]["frontend"]["files"], 0)
+
+    def test_a_waiting_list_from_an_older_plugin_still_lands(self):  # a list of files, no hashes: listed again later
+        repo = git_repo(self.dir / "ui", {"src/A.jsx": "<b data-testid='a'/>", "src/B.jsx": "<b data-testid='b'/>"})
+        self.scan(repo)
+        key = str(repo.resolve())
+        core.set_meta(self.con, f"codemap_waiting:frontend:{key}", json.dumps(["src/A.jsx", "src/B.jsx"]))
+        self.con.commit()
+        self.write_map(
+            "frontend", [{"page": "/a", "kind": "locator", "label": "A", "value": "#a", "file": "src/A.jsx:1"}]
+        )
+        self.ingest_all()
+        self.assertEqual(codemap.code(self.con, "/a").count("#a"), 1)
+        self.assertIsNone(core.meta(self.con, f"codemap_waiting:frontend:{key}"))
+        self.assertEqual(self.scan(repo, stamp="s2")["areas"]["frontend"]["files"], 2)  # unknown hashes: read again
 
     def test_route_moving_between_chunks_keeps_component_rows(self):
         files = {f"src/C{i}.jsx": f"<b data-testid='c{i}'/>" for i in range(2)}

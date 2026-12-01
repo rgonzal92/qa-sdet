@@ -637,20 +637,20 @@ def _area_entries(con, repos, full, routes_moved, summary):
                     # renamed away, deleted, reverted out, or no longer this area's: their rows must go
                     "deleted": sorted(rel for rel in had if rel not in keep),
                 }
-            entry["hashes"] = {rel: mine[rel][1] for rel in entry["files"]}
+            entry["hashes"] = {rel: mine[rel][1] for rel in entry["files"]}  # to the waiting list, not the scan file
             entry["sizes"] = {rel: mine[rel][0] for rel in entry["files"]}
             entry["bytes"] = sum(entry["sizes"].values())
             if entry["files"]:  # listed, not yet mapped: no stored hash, so a map that never lands lists them again
                 with con:
                     codemap.set_file_hashes(con, a, repo, {k: v for k, v in stored.items() if k not in entry["files"]})
-                    codemap.set_waiting(con, a, repo, entry["files"])
+                    codemap.set_waiting(con, a, repo, entry["hashes"])
             else:  # nothing for a mapper: settle it now so cards don't say "behind" forever
                 with con:
                     if entry["full"]:
                         con.execute("DELETE FROM codemap WHERE repo=? AND area=?", (repo, a))
                     for rel in entry["deleted"]:
                         con.execute("DELETE FROM codemap WHERE repo=? AND area=? AND src=?", (repo, a, rel))
-                    codemap.set_waiting(con, a, repo, ())
+                    codemap.set_waiting(con, a, repo, {})
                     if head:
                         core.set_meta(con, f"codemap_commit:{a}:{repo}", head)
                     codemap.set_file_hashes(
@@ -675,7 +675,7 @@ def _write_scans(areas, chunk_files, chunk_tokens, stamp, out_dir, summary):
             data = {
                 "scan_id": f"{a}{suffix}-{stamp}",
                 "area": a,
-                "repos": [{k: v for k, v in r.items() if k != "sizes"} for r in chunk],
+                "repos": [{k: v for k, v in r.items() if k not in ("sizes", "hashes")} for r in chunk],
             }
             scan_file = out_dir / f"scan-{a}{suffix}.json"
             files = sum(len(r["files"]) for r in chunk)
@@ -761,7 +761,6 @@ def _chunk(entries, chunk_files, chunk_tokens):
                 "commit": e["commit"],
                 "full": False,
                 "files": [],
-                "hashes": {},
                 "deleted": e["deleted"] if first else [],
                 "bytes": 0,
             }
@@ -787,7 +786,6 @@ def _chunk(entries, chunk_files, chunk_tokens):
             part = part_for(e, first)
             first = False
             part["files"].append(rel)
-            part["hashes"][rel] = e["hashes"].get(rel, "")
             part["bytes"] += size
             n_files += 1
             n_bytes += size

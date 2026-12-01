@@ -38,17 +38,22 @@ def set_file_hashes(con, area, repo, hashes):
 
 
 def _waiting(con, area, repo):
-    """[file] a scan listed for one area of one repo whose map has not landed yet."""
+    """{file: sha1 of its content when listed} a scan listed for one area of one repo whose map has not landed yet. The
+    hashes live here, not in the mapper's scan file (most of its bytes, and the mapper never reads them). An older
+    plugin's list of files: each hash '' (unknown)."""
     try:
-        w = json.loads(core.meta(con, f"codemap_waiting:{area}:{repo}") or "[]")
-        return [str(x) for x in w] if isinstance(w, list) else []
+        w = json.loads(core.meta(con, f"codemap_waiting:{area}:{repo}") or "{}")
     except ValueError:
-        return []
+        return {}
+    if isinstance(w, list):
+        return {str(x): "" for x in w}
+    return {str(k): str(v) for k, v in w.items()} if isinstance(w, dict) else {}
 
 
 def set_waiting(con, area, repo, files):
+    """files: {file: sha1 when listed}."""
     if files:
-        core.set_meta(con, f"codemap_waiting:{area}:{repo}", json.dumps(sorted(files)))
+        core.set_meta(con, f"codemap_waiting:{area}:{repo}", json.dumps(dict(sorted(files.items()))))
     else:
         con.execute("DELETE FROM meta WHERE key=?", (f"codemap_waiting:{area}:{repo}",))
 
@@ -267,12 +272,15 @@ def apply_codemap(con, cm, scan, ts=None):
                 )
         for path, r in repos.items():
             files, gone = set(r.get("files") or []), set(r.get("deleted") or [])
-            hashes = {} if r.get("full") else {k: v for k, v in file_hashes(con, area, path).items() if k not in gone}
+            stored, listed = file_hashes(con, area, path), _waiting(con, area, path)
+            hashes = {} if r.get("full") else {k: v for k, v in stored.items() if k not in gone}
+            # the hash a file had when the scan listed it (a map built in memory brings its own); a map written again
+            # after it landed keeps the one it stored then; none known: '' (the next scan lists the file again)
             given = g if isinstance(g := r.get("hashes"), dict) else {}
-            hashes.update({rel: str(given.get(rel) or "") for rel in files})
+            hashes.update({rel: str(given.get(rel) or listed.get(rel) or stored.get(rel) or "") for rel in files})
             set_file_hashes(con, area, path, hashes)
             # a chunked area is at the scan's commit once every chunk landed, not when the first one does
-            waiting = set(_waiting(con, area, path)) - files
+            waiting = {rel: h for rel, h in listed.items() if rel not in files}
             set_waiting(con, area, path, waiting)
             if core.COMMIT_RE.fullmatch(str(r.get("commit") or "")) and not waiting:
                 core.set_meta(con, f"codemap_commit:{area}:{path}", r["commit"])
