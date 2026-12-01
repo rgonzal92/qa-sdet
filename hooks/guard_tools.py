@@ -304,8 +304,9 @@ STEPS_REASON = (
     "value as the JSON escape \\u0024)"
 )
 CRAWLS = {"crawl", "discover"}  # whole browser passes run from Python, out of the guard's sight
-# the coordinator's run commands: they write REPORT.md, memory, a run folder's files or the project's init/ folder
-COORDINATOR_CMDS = {"report", "ingest", "ingest-pending", "prune", "codemap-scan"}
+# the coordinator's run commands: they write REPORT.md, memory, a run folder's files or the project's init/ folder;
+# dup-check (the Jira hits REPORT.md shows) and next-action (whether the batch goes on) are its steps between pages
+COORDINATOR_CMDS = {"report", "ingest", "ingest-pending", "prune", "codemap-scan", "dup-check", "next-action"}
 UPLOAD_REASON = (
     "an upload of a secret (key, .env, credentials, qa-sdet data or config) or a glob; upload a test file, by name"
 )

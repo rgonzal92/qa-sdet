@@ -421,6 +421,18 @@ class R4Explorer(Case):
             self.assertIn("coordinator's", bash(cmd, RUN, True) or "", cmd)
             self.assertIsNone(bash(cmd, RUN), cmd)  # the main session runs them
 
+    def test_explorers_cannot_run_the_coordinators_between_page_commands(self):
+        """dup-check saves the Jira hits REPORT.md prints above a draft's filing command (.data/jira-dups.json) and
+        next-action decides whether the batch goes on after an explorer (.data/next-action.json): run-setup.md's steps
+        for the coordinator. A steered explorer could plant or hide a duplicate, or stop the batch; neither is its call."""
+        for cmd in (
+            f"qa-mem dup-check '{RUN}/qa-out/r' BUG-1 < /dev/null",
+            f"echo '[]' | qa-mem dup-check '{RUN}/qa-out/r' BUG-1",
+            f"qa-mem next-action '{RUN}/qa-out/r' form",
+        ):
+            self.assertIn("coordinator's", bash(cmd, RUN, True) or "", cmd)
+            self.assertIsNone(bash(cmd, RUN), cmd)  # the main session runs them
+
     def test_the_explorer_starts_no_other_agent_session(self):
         """A page could steer the explorer into a child agent session (claude, codex, gemini, aider) that has none of
         its limits: no guard role, no run marker, its own tools. Refused by name, by path and through wrappers; the
