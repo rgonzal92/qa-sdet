@@ -409,6 +409,28 @@ class Doctor(Base):
         finally:
             os.chdir(cwd)
 
+    def test_pillow_fix_names_the_package_manager_on_path(self):
+        """Found in the docs audit: an OS-managed python3 always got `apt-get`, also on Arch and Fedora."""
+        stdlib = self.t / "stdlib"
+        stdlib.mkdir()
+
+        def fix(manager):
+            which = lambda name, *a, **k: f"/usr/bin/{name}" if name == manager else None
+            paths = {"stdlib": str(stdlib)}
+            with (
+                mock.patch.object(doctor.sysconfig, "get_paths", return_value=paths),
+                mock.patch("shutil.which", which),
+            ):
+                return doctor.pillow_fix()
+
+        self.assertIn("-m pip install --user pillow", fix("apt-get"))  # not OS-managed: pip works
+        (stdlib / "EXTERNALLY-MANAGED").write_text("")
+        managed = " (this python3 is OS-managed, so pip refuses)"
+        self.assertEqual(fix("apt-get"), "sudo apt-get install python3-pil" + managed)
+        self.assertEqual(fix("pacman"), "sudo pacman -S python-pillow" + managed)
+        self.assertEqual(fix("dnf"), "sudo dnf install python3-pillow" + managed)
+        self.assertEqual(fix(None), "install Pillow with your system's package manager" + managed)
+
 
 class Browsers(Base):
     """Which browsers are installed, and the chosen one."""

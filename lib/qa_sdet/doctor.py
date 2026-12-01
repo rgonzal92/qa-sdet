@@ -58,11 +58,23 @@ def installed_browsers(names=core.BROWSERS):
     return out
 
 
+PILLOW_PACKAGES = (  # the OS package of Pillow, by the package manager on PATH
+    ("apt-get", "sudo apt-get install python3-pil"),
+    ("pacman", "sudo pacman -S python-pillow"),
+    ("dnf", "sudo dnf install python3-pillow"),
+)
+
+
 def pillow_fix():
-    """The install command that works here: pip refuses an OS-managed python3 (PEP 668, Ubuntu), so name the apt package."""
+    """The install command that works here: pip refuses an OS-managed python3 (PEP 668), so name the OS package of the
+    package manager found on PATH."""
     if not os.path.exists(os.path.join(sysconfig.get_paths()["stdlib"], "EXTERNALLY-MANAGED")):
         return f"{sys.executable} -m pip install --user pillow"
-    return "sudo apt-get install python3-pil (this python3 is OS-managed, so pip refuses)"
+    how = next(
+        (cmd for tool, cmd in PILLOW_PACKAGES if shutil.which(tool)),
+        "install Pillow with your system's package manager",
+    )
+    return how + " (this python3 is OS-managed, so pip refuses)"
 
 
 def _check_browser_tool(line, cfg):
