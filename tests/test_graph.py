@@ -302,6 +302,16 @@ class CrossPageRules(GraphCase):
         self.assertEqual(len(cards.cross_page_rules_differ(self.con, "/zones/new")), 1)
         self.assertEqual(cards.cross_page_rules_differ(self.con, "/closures/new"), [])
 
+    def test_each_pages_rules_are_read_once(self):
+        """The sibling's rules were read again for each rule of this page (measured: a card 136 ms, 11 ms once)."""
+        for n in range(5):
+            self.row("/zones/new", "rule", f"field {n}", "max 1", "src/New.jsx")
+        from unittest import mock
+
+        with mock.patch.object(codemap, "codemap_rows", wraps=codemap.codemap_rows) as rows:
+            self.assertEqual(len(cards.cross_page_rules_differ(self.con, "/zones/new")), 1)
+        self.assertEqual([c.args[1] for c in rows.call_args_list], ["/zones/new", "/zones/:id"])
+
     def test_the_backend_rules_are_not_compared_here(self):
         self.row("*", "rule", "POST /api/zones speed", "max 1", "routes/zones.js", area="backend")
         self.assertEqual(len(cards.cross_page_rules_differ(self.con, "/zones/new")), 1)
@@ -495,6 +505,26 @@ class EntryChain(GraphCase):
         self.row("/a/:id/x", "rule", "from", "required", "src/X.jsx")
         data = json.loads(gaps.gaps(self.con, as_json=True))
         self.assertIn("/a/:id/x", data["needs_id"])
+
+
+class Lookups(MemBase):
+    """The reads every card and gaps call repeats (measured on a 120-page DB: gaps 641 → 164 ms)."""
+
+    def test_an_endpoint_is_parsed_once_whatever_the_value_holds(self):
+        codemap._api_ref.cache_clear()
+        for _ in range(3):
+            self.assertEqual(codemap.api_ref("POST /api/zones/{id:int}"), ("POST", "api/zones/:id"))
+        self.assertEqual(codemap._api_ref.cache_info().misses, 1)
+        self.assertEqual(codemap.api_ref(["GET /api/x"]), codemap.api_ref("['GET /api/x']"))  # a JSON value: its text
+        self.assertEqual(codemap.api_ref(None), ("", ""))
+
+    def test_sightings_by_hash_and_transitions_into_a_route_use_an_index(self):
+        for sql in (
+            "SELECT page FROM sightings WHERE hash = ?",
+            "SELECT from_route FROM transitions WHERE to_route = ?",
+        ):
+            plan = " ".join(str(r[-1]) for r in self.con.execute(f"EXPLAIN QUERY PLAN {sql}", ("x",)))
+            self.assertIn("USING INDEX", plan.replace("USING COVERING INDEX", "USING INDEX"), sql)
 
 
 if __name__ == "__main__":

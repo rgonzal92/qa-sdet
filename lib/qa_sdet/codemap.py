@@ -1,5 +1,6 @@
 """The stored code map: apply, card block, `code`, forget."""
 
+import functools
 import json
 import os
 import re
@@ -314,8 +315,13 @@ FETCH_CALL_RE = re.compile(r"\bfetch\(\s*(['\"`])[^'\"`]*\1\s*(,\s*\{(?:[^{}]|\{
 def api_ref(text):
     """(METHOD or '', 'api/zones/:id') from 'POST /api/zones/{id:int}', "fetch(`${BASE}/zones/${encodeURIComponent(id)}`)",
     "'/api/zones/' + id", 'https://h/api/x', "api.get('zones')": the lowercase shape a frontend call and a backend route
-    share. ('', '') when there is no path. The method is '' (any) when the text doesn't show it."""
-    t = str(text or "").strip()[:500]
+    share. ('', '') when there is no path. The method is '' (any) when the text doesn't show it. Any value is read as
+    its text (a code-map value may be JSON); each text is parsed once a process (_api_ref)."""
+    return _api_ref(str(text or "").strip()[:500])
+
+
+@functools.lru_cache(maxsize=4096)  # a card or gaps call asks about the same endpoints again and again
+def _api_ref(t):
     m = re.match(rf"({HTTP_METHODS})\s", t, re.I) or re.search(rf"\.({HTTP_METHODS})\s*(?:<[^()]*?>)?\s*\(", t, re.I)
     m = m or re.search(rf"\bmethod\s*:\s*['\"`]({HTTP_METHODS})['\"`]", t, re.I)  # fetch(u, {method: 'PUT'})
     method = m.group(1).upper() if m else ""  # a leading verb or a client call, never a word inside the path

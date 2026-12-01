@@ -748,9 +748,10 @@ def cross_page_rules_differ(con, route):
     mine = own(route)
     out = []
     for sib in codemap.resource_neighbors(con, route)["siblings"][:5] if mine else []:
+        theirs = own(sib["route"])  # once a sibling, not once a rule of this page
         for c in mine:
             words = _field_words(c["label"])
-            for x in own(sib["route"]) if words else []:
+            for x in theirs if words else []:
                 if words == _field_words(x["label"]) and (parts := _rule_pair_hint(c, x, ("here", sib["route"]))):
                     out.append(f"{c['label']}: " + "; ".join(parts))
     out.sort(key=lambda t: " vs " not in t)  # a limit that differs first, then what one page lacks

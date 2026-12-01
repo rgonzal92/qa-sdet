@@ -120,6 +120,7 @@ CREATE TRIGGER IF NOT EXISTS bugs_au AFTER UPDATE ON bugs BEGIN
   INSERT INTO bugs_fts(rowid, title, symptom, page, jira_key, status)
   VALUES (new.rowid, new.title, new.symptom, new.page, new.jira_key, new.status); END;
 CREATE TABLE IF NOT EXISTS sightings(run_id TEXT, src TEXT, hash TEXT, page TEXT, build TEXT, PRIMARY KEY(run_id, src, hash));
+CREATE INDEX IF NOT EXISTS sightings_hash ON sightings(hash);
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, mode TEXT, target TEXT, build TEXT, status TEXT,
   summary TEXT, ts TEXT, cases_pass INTEGER DEFAULT 0, cases_fail INTEGER DEFAULT 0, cases_blocked INTEGER DEFAULT 0,
   bugs_found INTEGER DEFAULT 0);
@@ -128,6 +129,7 @@ CREATE TABLE IF NOT EXISTS page_states(page TEXT NOT NULL, state_key TEXT NOT NU
   status TEXT, build TEXT, ts TEXT, PRIMARY KEY(page, state_key));
 CREATE TABLE IF NOT EXISTS transitions(from_route TEXT NOT NULL, to_route TEXT NOT NULL, trigger TEXT NOT NULL DEFAULT '',
   sample_path TEXT, kind TEXT, build TEXT, ts TEXT, PRIMARY KEY(from_route, to_route, trigger));
+CREATE INDEX IF NOT EXISTS transitions_to ON transitions(to_route);
 CREATE TABLE IF NOT EXISTS signals(id INTEGER PRIMARY KEY, page TEXT NOT NULL, kind TEXT NOT NULL, sig_key TEXT NOT NULL,
   sample TEXT, status TEXT NOT NULL DEFAULT 'ACTIVE', first_build TEXT, last_build TEXT, first_seen TEXT, last_seen TEXT,
   seen_runs INTEGER DEFAULT 1, first_run TEXT, last_run TEXT, UNIQUE(page, kind, sig_key));
