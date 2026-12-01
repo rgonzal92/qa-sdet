@@ -139,6 +139,19 @@ class Bugs(MemBase):
         )
         self.assertEqual(row(), ("MEDIUM", "CONFIRMED", "POST api/save", 3))
 
+    def test_a_late_run_keeps_the_newer_runs_pattern_heuristic_ticket_and_draft(self):
+        """The tags a sighting gives its bug follow its severity: a late run (an older file) fills a gap, never replaces
+        what the newer run named (RECURRING APP PATTERNS and `qa-mem bugs` read them)."""
+        bug = lambda **kw: {"route": "/form", "title": "t", "symptom": "s", **kw}
+        row = lambda: tuple(self.con.execute("SELECT pattern, heuristic, ticket, draft_path FROM bugs").fetchone())
+        new = bug(pattern="double-submit", heuristic="boundary", ticket="PROJ-2", draft_path="/new/BUG-1.md")
+        ingest.ingest(self.con, run(bugs=[new]), ts="2026-02-01T00:00:00Z")
+        old = bug(pattern="timezone-offset", heuristic="empty-null", ticket="PROJ-1", draft_path="/old/BUG-7.md")
+        ingest.ingest(self.con, run(bugs=[old]), ts="2026-01-01T00:00:00Z")  # an older file, ingested late
+        self.assertEqual(row(), ("double-submit", "boundary", "PROJ-2", "/new/BUG-1.md"))
+        ingest.ingest(self.con, run(bugs=[bug(pattern="n-plus-one")]), ts="2026-03-01T00:00:00Z")
+        self.assertEqual(row(), ("n-plus-one", "boundary", "PROJ-2", "/new/BUG-1.md"))
+
     def test_a_sighting_older_than_the_last_one_predates_the_fix(self):
         # a sighting older than the last one (ingested late) predates the fix
         bug = {"route": "/form", "title": "t", "symptom": "s"}

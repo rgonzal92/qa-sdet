@@ -365,8 +365,7 @@ def _store_bugs(con, bug_list, stamp: Stamp):
             "last_build=CASE WHEN excluded.last_build IS NOT NULL AND excluded.last_seen >= coalesce(last_seen, '') "
             "THEN excluded.last_build ELSE last_build END, "
             f"regressed_count=coalesce(regressed_count, 0) + CASE WHEN {REGRESSES} THEN 1 ELSE 0 END, "
-            f"heuristic=coalesce(excluded.heuristic, heuristic), {_newest('endpoint')}, "
-            "pattern=coalesce(excluded.pattern, pattern), ticket=coalesce(excluded.ticket, ticket), "
+            f"{_newest('heuristic')}, {_newest('endpoint')}, {_newest('pattern')}, {_newest('ticket')}, "
             "seen_count=seen_count + ?, "
             f"status=CASE WHEN {REGRESSES} THEN 'REGRESSED' ELSE status END, "
             f"regressed_by=CASE WHEN {REGRESSES} THEN excluded.last_run ELSE regressed_by END, "
@@ -374,7 +373,7 @@ def _store_bugs(con, bug_list, stamp: Stamp):
             "last_seen=max(coalesce(last_seen, ''), excluded.last_seen), "
             "first_seen=min(coalesce(first_seen, excluded.first_seen), excluded.first_seen), "
             f"{_newest('severity')}, {_newest('classification')}, "
-            "draft_path=coalesce(excluded.draft_path, draft_path), "
+            f"{_newest('draft_path')}, "
             "symptom=coalesce(symptom, excluded.symptom)",
             (
                 h,
