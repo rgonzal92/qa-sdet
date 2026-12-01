@@ -174,9 +174,11 @@ MARKER_REASON = (
     "finish with what you have (qa-mem finish)"
 )
 MARKER_WRITES = {"dispatch", "marker"}  # qa-mem commands that (re)write or remove the run marker
-# qa-mem commands that write the explorer's run file (lib runfile) or its run folder from a step script (lib steps)
-RUN_FILE_CMDS = {"case", "record", "finish", "run-cases"}
-RUN_FILE_VALUED = {"--slug", "--note", "--evidence", "--bug", "--steps"}  # their options that take a value (cli_run)
+# qa-mem commands that write the explorer's run file (lib runfile, lib crawl's locators-check) or its run folder from a
+# step script (lib steps)
+RUN_FILE_CMDS = {"case", "record", "finish", "run-cases", "locators-check"}
+# their options that take a value (cli_run, cli_memory)
+RUN_FILE_VALUED = {"--slug", "--note", "--evidence", "--bug", "--steps", "--build", "--done", "--blocked", "--scope"}
 # what a `qa-mem run-cases` step may run (lib steps keeps the same sets: tests/test_guard.py pins them): acts and reads,
 # never a file, a script, a dialog accepted or a press of the mouse button wherever the pointer is
 STEP_VERBS = {
@@ -569,7 +571,7 @@ def check_run_file_cmd(args, ctx, cwds):
         and all(guard_paths.real(pos[0], c) == os.path.realpath(run_dir) for c in cwds)
     )
     if same:
-        if args[0] in ("finish", "run-cases"):  # they run playwright-cli
+        if args[0] in ("finish", "run-cases", "locators-check"):  # they run playwright-cli
             ctx.runs_pw = True
         return None
     if slugs != [slug]:  # an explorer of another page, resumed after this one was dispatched: never steered into it

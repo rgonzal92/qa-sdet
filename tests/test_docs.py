@@ -391,6 +391,13 @@ class Docs(unittest.TestCase):
             g, env = load_guard(os.path.realpath(d))
             proj = Path(os.path.realpath(d)) / "my project"
             (proj / "qa-out/run/.data").mkdir(parents=True)
+            with mock.patch.dict(os.environ, env):  # dispatch's marker: the run folder and slug of this explorer
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+                marker_file(g, proj).write_text(
+                    json.dumps(
+                        {"expires": time.time() + 3600, "run_dir": f"{proj}/qa-out/run", "slug": "zones-locators"}
+                    )
+                )
             for call in calls:
                 cmd = call.replace("<out>", f"{proj}/qa-out/run")
                 for mark, value in fill.items():

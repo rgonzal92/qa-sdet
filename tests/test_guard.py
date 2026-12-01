@@ -271,10 +271,10 @@ class LibMirrorsGuard(Case):
         doesn't know takes a value would make that value look like the run folder."""
         import re
 
-        from qa_sdet import cli_run, usage
+        from qa_sdet import cli_memory, cli_run, usage
 
         gt = g.guard_bash.guard_tools
-        self.assertLessEqual(gt.RUN_FILE_CMDS, set(cli_run.HANDLERS))
+        self.assertLessEqual(gt.RUN_FILE_CMDS, set(cli_run.HANDLERS) | set(cli_memory.HANDLERS))
         takes = lambda c: set(re.findall(r"(--[a-z][a-z-]*[a-z])\s+[^|\[\]]", usage.COMMANDS[c]))
         self.assertEqual(set().union(*map(takes, gt.RUN_FILE_CMDS)), gt.RUN_FILE_VALUED)
 

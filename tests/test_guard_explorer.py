@@ -829,6 +829,31 @@ class R4Explorer(Case):
         marker(cwd)  # a marker without a run: no run file to write
         self.assertIsNotNone(bash(f"qa-mem finish '{out}' --slug form", cwd, explorer=True))
 
+    def test_locators_check_writes_only_the_markers_run_and_slug(self):
+        """Found in audit: qa-mem locators-check writes run-<slug>.json (--blocked closes it, --done completes it) for
+        any run folder and slug it is given, and the guard approved it for any: a locators explorer could close another
+        page's file BLOCKED. It is held to its own run folder and slug, as case, record and finish are."""
+        from guard_support import decision, marker
+
+        cwd = project()
+        out = cwd / "qa-out/r"
+        (out / ".data").mkdir(parents=True)
+        marker(cwd, run_dir=str(out), slug="form", mode="locators")
+        for cmd in (
+            f"qa-mem locators-check '{out}' --slug form",
+            f"qa-mem locators-check '{out}' --slug form --build 1.2 --done 'Stayed closed: --slug zones'",
+            f"qa-mem locators-check '{out}' --slug=form --blocked 'no data' --scope page",
+        ):
+            self.assertEqual(decision(cmd, cwd, agent_type=EX), "allow", cmd)
+        for cmd in (
+            f"qa-mem locators-check '{out}' --slug zones --blocked 'x' --scope page",  # another page of this run
+            f"qa-mem locators-check '{cwd}/qa-out/other' --slug form --blocked 'x' --scope page",  # another run
+            f"qa-mem locators-check '{out}' --slug form --slug zones --done x",
+            f"qa-mem locators-check '{out}' --done 'x --slug form'",  # an option's value is no slug
+        ):
+            self.assertIn("run file only", bash(cmd, cwd, explorer=True) or "", cmd)
+            self.assertIsNone(bash(cmd, cwd), cmd)  # the main session may (the user's own commands)
+
     def test_explorer_has_only_its_tools(self):  # it inherited every MCP server of the session (GitHub, Slack, ...)
         for name in (
             "mcp__github__create_issue",
