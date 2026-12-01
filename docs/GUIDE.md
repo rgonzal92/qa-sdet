@@ -590,7 +590,7 @@ qa-sdet has a guard that checks every command before it runs. It will **not**:
 - **Read your cookies or login.** Your sign-in stays inside qa-sdet's own browser profile, and commands that name it are denied (a command that walks your whole home folder, such as `grep -r x ~`, is not blocked).
 - **Delete its memory.** The memory database is protected; when Claude runs one of the big forgets, you are asked first (typed in your own terminal, they run at once).
 - **Click Delete or Remove without asking you**, when the click names the control: by a locator or saved snapshot ref that says Delete or Remove, or an `eval` that clicks or submits and names delete or remove. An icon-only or non-English button, `press Enter`, or `check` on such a control is not caught.
-- **Change data through the API** from the browser: an `eval` that sends a write is always denied, and `qa-mem api-probe` sends one only when you pass `--api-writes`. Even then `qa-mem api-probe` (not the guard) allows only its own `qa-sdet-` records: a POST must hold a `qa-sdet-` value and may not target a record id or an action on one, and a PUT, PATCH or DELETE must target a single `qa-sdet-` record. A `curl` write to an allowed host is not blocked by this; it carries no QA sign-in.
+- **Change data through the API** from the browser: an `eval` that calls `fetch` with a written-out POST, PUT, PATCH or DELETE, or uses `XMLHttpRequest` or `sendBeacon`, is denied (a method built at run time is not seen), and `qa-mem api-probe` sends one only when you pass `--api-writes`. Even then `qa-mem api-probe` (not the guard) allows only its own `qa-sdet-` records: a POST must hold a `qa-sdet-` value and may not target a record id or an action on one, and a PUT, PATCH or DELETE must target a single `qa-sdet-` record. A `curl` write to an allowed host is not blocked by this; it carries no QA sign-in.
 
 It also changes nothing in your app's data unless you approved that change for the run: it asks you before it starts (the plan's `may_change`), and a test that needs a record you did not approve is reported as blocked, never set up on its own. This one is a rule the tester follows, not a guard check.
 
@@ -621,7 +621,7 @@ The full detail behind sections 1 to 10: every flag, file, rule and limit.
 ## Install (per machine)
 
 **Needs:** Linux, Claude Code, Python 3.9+ as `python3` (hooks run it) with sqlite3's FTS5 (distro Pythons have it; the memory DB's search uses it), and `playwright-cli` (`npm i -g @playwright/cli`).
-**Optional:** `acli` signed in (`acli jira auth login`) for Jira reads, `git` for repo-aware code scans and `.git/info/exclude`, and Pillow for a text label in a strip above evidence screenshots, beside the red box drawn on the page (without it, and inside iframes, `playwright-cli highlight` draws the box with no label; `qa-mem doctor` and `/qa-sdet:qa-setup` print an install command for the package manager they find: `sudo apt-get install python3-pil`, `sudo pacman -S python-pillow` or `sudo dnf install python3-pillow`, else `pip install --user pillow`).
+**Optional:** `acli` signed in (`acli jira auth login`) for Jira reads, `git` for repo-aware code scans and `.git/info/exclude`, and Pillow for a text label in a strip above evidence screenshots, beside the red box drawn on the page (without it, and inside iframes, `playwright-cli highlight` draws the box with no label; `qa-mem doctor` and `/qa-sdet:qa-setup` print an install command: `pip install --user pillow`, or, when the system Python is OS-managed (pip refuses it), the package of the package manager they find: `sudo apt-get install python3-pil`, `sudo pacman -S python-pillow` or `sudo dnf install python3-pillow`).
 
 From GitHub (nothing to clone):
 ```sh
@@ -892,6 +892,6 @@ The config needs `app`, `"qaBaseUrl": "http://localhost:8765"`, `"allowedHosts":
 ## Known limits
 
 - One QA run at a time per machine: runs share the `qa` browser session, the `main` profile, and per-project run marker (`<home>/.active`).
-- Linux-only browser and Pillow hints (`qa-mem doctor` checks Linux Chrome/Edge paths, and its Pillow command names apt-get, pacman or dnf when it finds one, else `pip install --user`).
+- Linux-only browser and Pillow hints (`qa-mem doctor` checks Linux Chrome/Edge paths, and for an OS-managed Python its Pillow command names apt-get, pacman or dnf, and with none of them only says to use your system's package manager).
 - The guard checks command text, not intent (see Safety); JS that constructs URLs or storage names dynamically (`'https:/' + '/evil.example'`, `window['local' + 'Storage']`) passes.
 - Jira writes stay manual: run replies print the `acli` create command for each confirmed bug draft; attach images, videos and repro specs yourself.
