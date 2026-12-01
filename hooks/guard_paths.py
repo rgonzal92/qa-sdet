@@ -78,6 +78,9 @@ EXPLORER_FILES = {
     ".data": r"(requests|console)-[^/]+\.log|map-\d+\.png",
 }
 WRITE_TOOLS, PATH_KEYS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}, ("file_path", "notebook_path", "path")
+# the words of a held press, as the guard's request line in the call trace has them: posttooluse names each to the explorer
+RISKY_WORD = "Delete or Remove click"  # a click, drag or pressing eval on a control named Delete or Remove
+POINTER_WORD = "mouse button press"  # a `mousedown`: it clicks whatever is under the pointer
 
 
 # ---------- hosts and paths ----------

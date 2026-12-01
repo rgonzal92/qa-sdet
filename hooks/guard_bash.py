@@ -802,8 +802,8 @@ _REF_SPELLED_RE = re.compile(
 )
 # a ref method or engine: each needs its ref read (_REF_SPELLED_RE), or the call is held (not `#aria-reference`)
 _REF_METHOD_RE = re.compile(r"(?<![\w$])get_?by_?ref\s*\(|(?<![\w-])aria-ref\s*=", re.I)
-RISKY_WORD = "Delete or Remove click"  # Ctx.block's word for it: PostToolUse tells the explorer, the trace counts it
-POINTER_WORD = "mouse button press"  # likewise, for a click on whatever is under the pointer
+RISKY_WORD = guard_paths.RISKY_WORD  # Ctx.block's word for it: PostToolUse tells the explorer, the trace counts it
+POINTER_WORD = guard_paths.POINTER_WORD  # likewise, for a click on whatever is under the pointer
 MEMORY_WORD = "qa-mem removal or setup"  # likewise, for guard_tools.qamem_asks
 HELD = {  # why the user is asked (Ctx.hold)
     BRACE_WORD: "a {a,b} brace list makes other words than the ones the guard checked, in a call that names a guarded "

@@ -283,7 +283,7 @@ def main(data=None):
         )
     if reason:
         guard_log.log_denial(data, reason)
-    guard_log.trace_request(data, reason, approve, blocker)
+    guard_log.trace_request(data, reason, approve, ask or blocker)  # a held call's word: posttooluse names it
     return 0
 
 

@@ -226,13 +226,17 @@ class Hooks(Base):
         return marker
 
     def pw(self, cmd="playwright-cli -s=qa snapshot", agent="qa-sdet:qa-explorer", failed=False, tool="Bash"):
-        data = {
-            "tool_name": tool,
-            "agent_type": agent,
-            "cwd": str(self.proj),
-            "tool_input": {"command": cmd},
-            "hook_event_name": "PostToolUseFailure" if failed else "PostToolUse",
-        }
+        """One call as Claude Code runs it: the guard first (its request line in the trace), then PostToolUse."""
+        data = {"tool_name": tool, "agent_type": agent, "cwd": str(self.proj), "tool_input": {"command": cmd}}
+        subprocess.run(
+            [sys.executable, str(ROOT / "hooks/pretooluse.py")],
+            input=json.dumps(data),
+            capture_output=True,
+            text=True,
+            cwd=self.proj,
+            check=True,
+        )
+        data["hook_event_name"] = "PostToolUseFailure" if failed else "PostToolUse"
         return self.post(data | ({"error": "Exit code 1"} if failed else {}))
 
     def test_an_explorer_hears_no_wind_down_however_long_it_runs(self):
@@ -566,7 +570,9 @@ class Hooks(Base):
         self.assertNotIn("Approved at once:", note)
 
     def progress(self):
-        return [json.loads(x) for x in (self.home / ".active.progress").read_text().splitlines()]
+        """The result lines of the trace (the guard's request lines, t q, aside)."""
+        lines = [json.loads(x) for x in (self.home / ".active.progress").read_text().splitlines()]
+        return [r for r in lines if r.get("t") != "q"]
 
     def test_each_result_line_names_the_verbs_its_call_ran(self):
         """Found live: a chain's line named its first browser verb only and a qa-mem call none, so a run's `find`,

@@ -343,21 +343,20 @@ def replay(recs):
     return spin, fails, given
 
 
-def slow_word(data):
+def slow_word(data, recs, rec):
     """What kept the guard from approving this Bash call, so that Claude Code's own permission check ran (a program
-    such as `jq`, or a shape such as a loop): None for an approved or a denied call."""
-    import guard_bash
-    import guard_log
-    import guard_paths
-
-    tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    such as `jq`, a shape such as a loop, or the held kind of a call the user was asked about), as the guard's request
+    line for it says (guard_log.trace_request: `w` of a line with d c). The line is this call's (`rec`, its result
+    line) by tool_use_id, else by the command's key, the newest first (the pairing ops._trace_totals uses). None for an
+    approved or a denied call, and when the guard wrote no line for it."""
     if data.get("tool_name") != "Bash":
         return None
-    cmd, cwd = guard_paths.clean(tin.get("command") or ""), guard_paths.cwd_of(data)
-    ctx = guard_bash.Ctx(cwd, True, cmd)
-    if guard_bash.check(cmd, cwd, ctx) or (ctx.approve and ctx.segments) or not ctx.blocker:
-        return None
-    return guard_log.blocker_word(ctx.blocker)
+    asked = [r for r in reversed(recs) if r.get("t") == "q"]
+    tid, key = rec.get("id"), rec.get("k")
+    line = next((r for r in asked if tid and r.get("id") == tid), None) or next(
+        (r for r in asked if key and r.get("k") == key), None
+    )
+    return str(line["w"]) if line and line.get("d") == "c" and line.get("w") else None
 
 
 def cases_done(data, m, recs=()):
@@ -439,7 +438,6 @@ def run_feedback(data, who):
     """Count this call in the run's progress file, then: the same failing call repeated, or a spin; a word that sent it
     to the slow check; a ticket run's extras budget spent."""
     sys.path.insert(0, HERE)
-    import guard_bash
     import guard_paths
 
     path, m = guard_paths.read_marker(guard_paths.cwd_of(data))
@@ -499,11 +497,11 @@ def run_feedback(data, who):
                 "slug": m.get("slug"),
             },
         )
-    word = slow_word(data)
+    word = slow_word(data, recs, rec)
     if word and f"slow:{word}" not in given:
         held = {
-            guard_bash.RISKY_WORD: "a click on a control named Delete or Remove",
-            guard_bash.POINTER_WORD: "a press of the mouse button (`mousedown`: it clicks whatever is under the "
+            guard_paths.RISKY_WORD: "a click on a control named Delete or Remove",
+            guard_paths.POINTER_WORD: "a press of the mouse button (`mousedown`: it clicks whatever is under the "
             "pointer; click an element by its locator or ref)",
         }
         notes.append(
