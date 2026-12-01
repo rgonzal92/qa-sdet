@@ -34,8 +34,8 @@ Browser
 - `evidence`: `evidence`, `annotate`
 
 Run folder
-- `ops`: `keys`, `rundir`, `marker`, `dispatch`, `prune`, the call trace
-- `probe`: `api-probe`
+- `ops`: `keys`, `rundir`, `marker`, `dispatch`, `teardown`, `prune`, the call trace
+- `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows)
 - `crawl`: `crawl`, `discover`, `locators`, `locators-check`
 - `results`: plan and run files merged into cases, bugs, questions and the verdict
 - `audit`: `audit-bugs`, the explorer's stop check
@@ -46,7 +46,7 @@ Run folder
 - `report_jira`: the Jira comment
 - `report`: `report` (REPORT.md assembled section by section, the run index)
 - `runstate`: `plan-find`, `next-action`, `explore-next`
-- `inbox`: `inbox`, `prep`, `trace`
+- `inbox`: `inbox`, `inbox-sync`, `prep`, `dup-check --all`, `trace`
 
 Entry points
 - `usage`: the command table (`COMMANDS`), option parsing, usage errors
