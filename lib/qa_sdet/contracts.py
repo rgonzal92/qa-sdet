@@ -25,6 +25,7 @@ class Case(TypedDict, total=False):  # a run file's case result
     annotated: bool
     build: str  # build and ran: written by results.carry_prior on a result kept from an earlier run, never the agent
     ran: str
+    prior: bool  # also written by carry_prior: a PASS kept while the new run skipped it, both builds unknown
 
 
 class Question(TypedDict, total=False):

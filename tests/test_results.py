@@ -819,6 +819,33 @@ class CarryPrior(Rendering):
             run = self.merged(self.earlier(["TC-1"], cases=earlier), build=build, cases=again)
             self.assertEqual(read(run), [("TC-1", "PASS", "1.42"), ("TC-2", "PASS", "1.40"), ("TC-3", "PASS", "1.42")])
 
+    def test_a_pass_not_re_run_on_an_unknown_build_is_kept_as_prior(self):
+        """The earlier build and the new one are both unknown: nothing orders them, so a PASS the new run skipped (a
+        given case NOT_RUN, or a case it BLOCKED) stays, marked prior: the ticket reads PASS WITH NOTES (not re-run
+        here), not a plain PASS. A given case that ran again, and equal known builds, are as before."""
+        passed = [{"id": f"TC-{n}", "status": "PASS", "actual": "Ok"} for n in (1, 2, 3)]
+        ids = lambda run: [(c["id"], c["status"], c.get("prior")) for c in run["cases"]]
+        skip = {"notes": "time"}
+        skips = {
+            "a given case NOT_RUN": ([{"id": "TC-1", "status": "NOT_RUN", **skip}, *passed[1:]], "TC-1"),
+            "a case BLOCKED": ([passed[0], {"id": "TC-2", "status": "BLOCKED", **skip}, passed[2]], "TC-2"),
+        }
+        for what, (new, skipped) in skips.items():
+            f = self.earlier(["TC-1"], build="unknown", cases=passed)
+            run = self.merged(f, build="unknown", cases=new)
+            want = [(c["id"], "PASS", True if c["id"] == skipped else None) for c in passed]
+            self.assertEqual(ids(run), want, what)
+            self.assertEqual(self.merged(f), run)  # idempotent
+            top = report.render_report(f.parent.parent).split("\n")
+            self.assertIn("PASS WITH NOTES", top[2], what)  # not a plain PASS
+            self.assertIn(f"{skipped} passed on build unknown and was not re-run here", "\n".join(top), what)
+        f = self.earlier(["TC-1"], build="unknown", cases=passed)  # given and run again: its new result, not prior
+        run = self.merged(f, build="unknown", cases=[{"id": "TC-1", "status": "PASS", "actual": "Again"}])
+        self.assertEqual(ids(run), [("TC-1", "PASS", None), ("TC-2", "PASS", None), ("TC-3", "PASS", None)])
+        f = self.earlier(["TC-1"], build="1.42", cases=passed)  # equal known builds: as before
+        run = self.merged(f, build="1.42", cases=[{"id": "TC-1", "status": "NOT_RUN", **skip}])
+        self.assertEqual(ids(run), [("TC-1", "PASS", None), ("TC-2", "PASS", None), ("TC-3", "PASS", None)])
+
     def test_a_failure_the_explorer_reports_on_a_case_held_back_is_no_pass(self):  # found in audit: a false PASS
         """A --retest of TC-1 holds TC-2 back; the explorer reports TC-2 failed (on a known Jira bug, so no `bugs` entry
         is left to fail the ticket): the earlier PASS must not stand for it. An earlier FAIL it copied stays as it was."""

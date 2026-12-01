@@ -558,6 +558,7 @@ class Facts(MemBase):
             {"run_id": "x", "bugs": [{"route": "http://[x", "title": "bad"}]},
             {"run_id": "x", "bugs": [{"route": "/a", "title": "   "}]},
             {"run_id": "x", "cases": [{"id": "TC-1", "status": "PASS", "annotated": "false"}]},
+            {"run_id": "x", "cases": [{"id": "TC-1", "status": "PASS", "prior": "true"}]},
         ):
             with self.assertRaises(ValueError, msg=str(bad)):
                 ingest.ingest(self.con, bad)

@@ -260,7 +260,7 @@ def merged_cases(
         if (
             tk in keys
             and merged["status"] == "PASS"
-            and (ran_on != core.norm_build(run_build.get(cid)) or older_build(ran_on, now))
+            and (res.get("prior") is True or ran_on != core.norm_build(run_build.get(cid)) or older_build(ran_on, now))
         ):
             merged.update(build=ran_on, prior=True)
         elif isinstance(res.get("build"), str) and ran_on != core.norm_build(run_build.get(cid)):
@@ -728,11 +728,20 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
             # an earlier PASS from another build gives way to this one's BLOCKED, or to a given case's NOT_RUN (one held
             # back is not re-run here); an unknown build can't be ordered
             built = lambda c: core.norm_build(c["build"] if isinstance(c.get("build"), str) else old.get("build"))
-            outran = lambda cid: (
-                core.case_status(news[cid].get("status")) in (("BLOCKED", "NOT_RUN") if cid in given else ("BLOCKED",))
+            skipped = lambda cid: (
+                cid in news
+                and core.case_status(news[cid].get("status"))
+                in (("BLOCKED", "NOT_RUN") if cid in given else ("BLOCKED",))
                 and core.case_status(olds[cid].get("status")) == "PASS"
+            )
+            outran = lambda cid: (
+                skipped(cid)
                 and core.UNKNOWN not in (built(olds[cid]), core.norm_build(new.get("build")))
                 and built(olds[cid]) != core.norm_build(new.get("build"))
+            )
+            # both builds unknown: nothing says the case ran again, so its PASS stays, marked as not re-run here
+            unordered = lambda cid: (
+                skipped(cid) and built(olds[cid]) == core.norm_build(new.get("build")) == core.UNKNOWN
             )
             # a PASS of an attempt that ended BLOCKED is not trusted (dispatch gave its cases again): given again and
             # not run, the case has what the new file says of it, or no result
@@ -754,7 +763,7 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
             cases = [
                 news[cid]
                 if cid in news and (ran_again(cid) or cid in redo or outran(cid) or failed(cid))
-                else {**stamp, **c}
+                else {**stamp, **c, **({"prior": True} if unordered(cid) else {})}
                 for cid, c in olds.items()
                 if cid in news or cid not in redo
             ]

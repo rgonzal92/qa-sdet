@@ -736,8 +736,9 @@ def check_report_fields(run):
         for f in ("build", "ran"):  # on a result results.carry_prior kept: its own text, compared with the run's build
             if c.get(f) is not None and not isinstance(c[f], str):
                 raise ValueError(f"'cases.{f}' must be a string")
-        if c.get("annotated") is not None and not isinstance(c["annotated"], bool):
-            raise ValueError("'cases.annotated' must be true or false")
+        for f in ("annotated", "prior"):
+            if c.get(f) is not None and not isinstance(c[f], bool):
+                raise ValueError(f"'cases.{f}' must be true or false")
         if not core.case_status(c.get("status")):
             raise ValueError(f"case {c['id']}: 'status' must be one of {', '.join(core.CASE_STATUSES)}")
     items = run.get("questions")
