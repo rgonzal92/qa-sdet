@@ -1,6 +1,7 @@
 """The `qa` browser session: `browser-open`, `session-check`, `page-start`, the sign-in state and the build read."""
 
 import contextlib
+import glob
 import hashlib
 import io
 import json
@@ -83,7 +84,35 @@ def _drop_sign_in_captures(cfg):
     return n
 
 
-def browser_open(args):
+def _session_open(name):
+    """Whether playwright-cli holds session `name` open (in any project folder): its socket exists while it is open, and
+    `close` removes it. playwright-cli puts them in $XDG_RUNTIME_DIR/playwright/cli, else <tmp>/pw-<user hash>/cli;
+    where it can't be told (Windows), it is open."""
+    if os.name == "nt":
+        return True
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or ""
+    if os.path.isabs(runtime):
+        base = os.path.join(runtime, "playwright")
+    else:
+        import tempfile  # TMPDIR, else /tmp: Node's os.tmpdir()
+
+        user = os.environ.get("USERNAME") or os.environ.get("USER") or "default"
+        base = os.path.join(
+            tempfile.gettempdir(), "pw-" + hashlib.sha1(user.encode(), usedforsecurity=False).hexdigest()[:8]
+        )
+    return bool(glob.glob(os.path.join(glob.escape(base), "cli", "?" * 16 + f"-{name}.sock")))
+
+
+def _close(session, env):
+    try:
+        subprocess.run(["playwright-cli", f"-s={session}", "close"], env=env, capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        pass  # the open reports a missing playwright-cli or a profile still in use
+
+
+def browser_open(args, settle=None):
+    """`qa-mem browser-open`; `settle` (ms) is how long each action of the session waits for what it set off
+    (pw_env)."""
     session, headed, url = "qa", False, None
     it = iter(args)
     for a in it:
@@ -110,30 +139,36 @@ def browser_open(args):
             f"browser-open: config browser must be one of {', '.join(core.BROWSERS)} (got {browser!r}): "
             f"{where} (`qa-mem browsers` lists what's installed)"
         )
-    # every PLAYWRIGHT_MCP_* var (storage state, isolated, browser, user data dir…) would override the profile or break the launch
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("PLAYWRIGHT_MCP_", "PWTEST_"))}
+    env = pw_env(settle)
     profile = ensure_profile_dir()
     if (
         session == "qa-login"
     ):  # a new sign-in starts: until it is verified (session-check --record), doctor says to sign in
         signed_in_stamp().unlink(missing_ok=True)
+    # both sessions use profiles/main, which opens in one browser only: the other one stops first. A sign-in always
+    # stops a run's browser; a run stops qa-login only when it is open, or when the open finds the profile in use
     other = "qa-login" if session == "qa" else "qa"
-    try:  # both sessions use profiles/main, which opens in one browser only: stop the other one (no-op if it's closed)
-        subprocess.run(["playwright-cli", f"-s={other}", "close"], env=env, capture_output=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        pass  # the open below reports a missing playwright-cli or a profile still in use
-    try:  # captured (the daemon gets its own stdio, so this returns) to translate the profile-in-use error
-        # not a vulnerability (S6350): an argument list (no shell) from the user's own config, which agents can't write
-        r = subprocess.run(  # NOSONAR
-            browser_cmd(session, headed, url, browser, profile),
-            env=env,
-            capture_output=True,
-            text=True,
-            errors="replace",
-        )
-    except OSError as e:
-        print(f"browser tool failed: can't run playwright-cli ({e}); npm i -g @playwright/cli", file=sys.stderr)
-        return 2
+    closed = other == "qa" or _session_open(other)
+    if closed:
+        _close(other, env)
+    for _ in range(2):
+        try:  # captured (the daemon gets its own stdio, so this returns) to translate the profile-in-use error
+            # not a vulnerability (S6350): an argument list (no shell) from the user's own config, which agents can't
+            # write
+            r = subprocess.run(  # NOSONAR
+                browser_cmd(session, headed, url, browser, profile),
+                env=env,
+                capture_output=True,
+                text=True,
+                errors="replace",
+            )
+        except OSError as e:
+            print(f"browser tool failed: can't run playwright-cli ({e}); npm i -g @playwright/cli", file=sys.stderr)
+            return 2
+        if closed or "browser is already in use" not in f"{r.stderr}\n{r.stdout}".lower():
+            break
+        _close(other, env)  # its socket wasn't where it was looked for
+        closed = True
     code_ = r.returncode if r.returncode >= 0 else 128 - r.returncode  # killed by signal N: exit 128+N like a shell
     hosts = core.allowed_hosts(cfg)
     sso = core.as_text(cfg.get("ssoHost"))
@@ -188,16 +223,32 @@ def unwrap_raw(text):
         return t
 
 
-def pw_env():
-    """The environment playwright-cli runs with: no PLAYWRIGHT_MCP_* / PWTEST_* (they would override the profile)."""
-    return {k: v for k, v in os.environ.items() if not k.startswith(("PLAYWRIGHT_MCP_", "PWTEST_"))}
+# playwright-cli settings every session qa-sdet opens gets: the session's daemon reads them when it opens, so they hold
+# for every later call on it, the explorer's own too (checked in a real browser, playwright-cli 0.1.24)
+PW_TUNING = {
+    "PLAYWRIGHT_MCP_WEBMCP": "false",  # no scan of each frame for tools the page registers, after every action
+    "PLAYWRIGHT_MCP_CONSOLE_LEVEL": "error",  # its console log file keeps errors only (`console` reads the browser's)
+    "PLAYWRIGHT_MCP_CODEGEN": "none",  # no "### Ran Playwright code" in each action's output (recording-stop keeps it)
+    "NO_UPDATE_NOTIFIER": "1",  # an `open` never waits on `npm view` (once a day, up to 1.5 s)
+}
+
+
+def pw_env(settle=None):
+    """The environment playwright-cli runs with: no PLAYWRIGHT_MCP_* / PWTEST_* of the user's (storage state, isolated,
+    browser, user data dir… would override the profile or break the launch), PW_TUNING, and Node's compile cache (each
+    playwright-cli call starts Node; a call of the explorer's own, which this env doesn't reach, compiles as before).
+    `settle` (ms): how long each action waits for what it set off, read when the session opens. None keeps
+    playwright-cli's 500, which the explorer's session needs (at 200 a click on a filter that waits 300 ms read the old
+    list); 0 for a session nobody clicks in (session-check, the crawl)."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PLAYWRIGHT_MCP_", "PWTEST_"))}
+    env.update(PW_TUNING, NODE_COMPILE_CACHE=str(core.DATA_DIR / "node-cache"))
+    if settle is not None:
+        env["PLAYWRIGHT_MCP_TIMEOUT_SETTLE"] = str(settle)
+    return env
 
 
 def close_qa(env):
-    try:
-        subprocess.run(["playwright-cli", "-s=qa", "close"], env=env, capture_output=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+    _close("qa", env)
 
 
 PAGE_STATE_JS = (
@@ -377,7 +428,7 @@ def session_check(record=False, read_build=False):
             f"session-check: qaBaseUrl {base_url!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})"
         )
     with contextlib.redirect_stdout(io.StringIO()):
-        rc = browser_open([base_url])
+        rc = browser_open([base_url], settle=0)
     if rc:
         return 2
     env = pw_env()
@@ -448,13 +499,13 @@ def _record_block(url, started):
     return ""
 
 
-def start_at(cfg, hosts, url):
+def start_at(cfg, hosts, url, settle=None):
     """page-start's result for an allowed url: {status: ok, build, url} or {status: blocked, block_scope, reason}, plus
-    the browser it opens (a run file records it)."""
+    the browser it opens (a run file records it). `settle`: as pw_env's (0 for the crawl, which clicks nothing)."""
     out = lambda d: d | {"browser": cfg.get("browser")}
     err = io.StringIO()
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-        rc = browser_open([url])
+        rc = browser_open([url], settle=settle)
     if rc:
         first = next((x.strip() for x in err.getvalue().splitlines() if x.strip()), f"browser-open exited {rc}")
         return out({"status": "blocked", "block_scope": "browser", "reason": core.short(first, 300)})

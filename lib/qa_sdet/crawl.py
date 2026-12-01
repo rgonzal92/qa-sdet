@@ -279,7 +279,7 @@ def _session(run, slug, url, cfg, hosts, walk, page_blocks):
     rec, opened = _Run(run, slug, url, cfg), False
     status, fields = "INCOMPLETE", {}
     try:
-        started = session.start_at(cfg, hosts, url)
+        started = session.start_at(cfg, hosts, url, settle=0)  # goto and evals that poll: no clicks
         opened = started["status"] == "ok" or started["block_scope"] == "page"
         rec.doc["build"] = started.get("build") or core.UNKNOWN
         if started["status"] != "ok" and (started["block_scope"] != "page" or page_blocks):

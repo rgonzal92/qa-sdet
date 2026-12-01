@@ -262,7 +262,7 @@ class Doctor(Base):
                 allowedHosts=["qa.example.com"],
                 ssoHost="login.example.com",
             )  # qa-login verifies the sign-in and records it in one call
-            seq = [done(0), done(0), done(0, out='{"host":"qa.example.com","hasPassword":false}'), done(0)]
+            seq = [done(0), done(0, out='{"host":"qa.example.com","hasPassword":false}'), done(0)]
             with mock.patch.object(subprocess, "run", side_effect=seq):
                 self.assertEqual(cli("session-check", "--record")[0], 0)
             out = io.StringIO()

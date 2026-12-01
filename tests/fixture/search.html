@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Device search</title></head>
+<body><h1>Device search</h1>
+<label>Search devices <input type="search" id="q"></label>
+<label><input type="checkbox" id="cams"> Cameras only</label>
+<p id="count" role="status">Loading</p>
+<ul id="list"></ul>
+<footer>Build <span id="build">1.0.0</span></footer>
+<script>
+// as a real search panel: the list is fetched 300 ms after the last key or filter click, not on every one
+const q = document.getElementById('q'), cams = document.getElementById('cams');
+const show = async () => {
+  const all = await (await fetch('api/devices.json?q=' + encodeURIComponent(q.value))).json();
+  const hits = all.filter(d => d.toLowerCase().includes(q.value.toLowerCase()) && (!cams.checked || d.startsWith('Camera')));
+  document.getElementById('list').innerHTML = hits.map(d => '<li>' + d + '</li>').join('');
+  document.getElementById('count').textContent = hits.length + ' devices';
+};
+let timer;
+const later = () => { clearTimeout(timer); timer = setTimeout(show, 300); };
+q.addEventListener('input', later);
+cams.addEventListener('change', later);
+show();
+</script></body></html>

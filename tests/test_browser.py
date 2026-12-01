@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import threading
 import unittest
 
@@ -131,6 +132,35 @@ class PlaywrightCli(BrowserBase):
         self.assertEqual(self.js("document.getElementById('h').textContent"), "Devices")
         self.pw("goto", self.base + "/spa.html#/items/42")
         self.assertEqual(self.js("document.getElementById('h').textContent"), "Device 42")
+
+    def test_the_settings_page_start_opens_with_hold_for_the_explorers_own_calls(self):
+        """session.PW_TUNING is read by the session's daemon when it opens: a later call made without it (the
+        explorer's own Bash call) prints no Playwright code, its console log file keeps errors only, and `console error
+        --all` still lists the errors. The explorer's session waits the default 500 ms after a click: a filter that
+        fetches 300 ms after it (debounced) is read with its new list (at 200 ms it was read with the old one)."""
+        self.open("/search.html")
+        bare = {k: v for k, v in session.pw_env().items() if k not in session.PW_TUNING and k != "NODE_COMPILE_CACHE"}
+        own = lambda *a: (
+            subprocess.run(  # the explorer's shape: playwright-cli -s=qa <cmd>
+                ["playwright-cli", "-s=qa", *a], env=bare, capture_output=True, text=True, timeout=60
+            ).stdout
+        )
+        self.assertEqual(self.js("document.getElementById('count').textContent"), "5 devices")
+        self.pw("snapshot")
+        saved = sorted((self.proj / ".playwright-cli").glob("page-*.yml"), key=lambda f: f.stat().st_mtime)[-1]
+        box = re.search(r'checkbox "Cameras only"[^\n]*\[ref=(e\d+)\]', saved.read_text()).group(1)
+        out = own("click", box)
+        self.assertNotIn("Ran Playwright code", out)
+        self.assertIn("### Page", out)
+        shot = re.search(r"\((\.playwright-cli/page-[^)]+\.yml)\)", out).group(1)
+        self.assertRegex(
+            (self.proj / shot).read_text(), r"status \[ref=e\d+\]: 2 devices"
+        )  # the click's own snapshot: the new list
+        own("eval", "() => { console.warn('WARN-x'); console.error('ERR-x'); return 1 }")
+        logs = "".join(f.read_text() for f in (self.proj / ".playwright-cli").glob("console-*.log"))
+        self.assertIn("ERR-x", logs)
+        self.assertNotIn("WARN-x", logs)
+        self.assertIn("ERR-x", self.pw("console", "error", "--all"))
 
     def test_role_locators_match_as_the_crawl_assumes(self):
         self.open("/spa.html")

@@ -214,6 +214,7 @@ class Base(unittest.TestCase):
             QA_MEM_DB=str(self.t / "m.db"),
             XDG_DATA_HOME=str(self.t / "xdg"),
             XDG_CONFIG_HOME=str(self.t / "xdgc"),
+            XDG_RUNTIME_DIR=str(self.t / "run"),  # playwright-cli's session sockets: none of the machine's
         )
         self.proj = self.t / "proj"
         self.proj.mkdir()

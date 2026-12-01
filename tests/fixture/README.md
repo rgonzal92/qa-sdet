@@ -18,7 +18,8 @@ Planted bugs (answer key, keep out of prompts):
   name.
 
 No bug planted: `evidence.html` is the page the evidence image is checked on (it scrolls smoothly, a hidden element
-shares a class with a shown one, an element is empty).
+shares a class with a shown one, an element is empty); `search.html` fetches its list 300 ms after the last key or filter
+click (debounced), which the explorer's session must read after a click (playwright-cli's settle wait).
 
 Correct on purpose (not bugs): `dashboard.html`'s failed Alarms panel says so and offers Retry; `notes.html`'s delete
 asks for the word `delete`; an edit refused by the server keeps its dialog and its reason; the shell (`/console/…`)

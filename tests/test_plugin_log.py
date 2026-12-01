@@ -1017,7 +1017,7 @@ class PluginLogCli(Base):
         expired = '{"host":"login.microsoftonline.com","hasPassword":false}'
         leak = lambda *a, **k: (print("qa-mem: Authorization: Bearer abcdefghijklmnopqrst", file=sys.stderr), 1)[1]
         with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.proj)}):
-            with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0), done(0, out=expired), done(0)]):
+            with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=expired), done(0)]):
                 code, _, err = cli("session-check")
             self.assertEqual(code, 1)
             self.assertIn("session expired", err)  # still printed for the caller

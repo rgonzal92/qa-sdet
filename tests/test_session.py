@@ -51,17 +51,92 @@ class BrowserOpen(Base):
         self.assertEqual(
             run.call_args[0][0], ["playwright-cli", "-s=qa", "open", "--browser=msedge", "--profile", str(profile)]
         )
-        self.assertEqual(run.call_args_list[0][0][0], ["playwright-cli", "-s=qa-login", "close"])
+        self.assertEqual(run.call_count, 1)  # qa-login isn't open: nothing to close (the test after next)
+
+    TUNED = {
+        "PLAYWRIGHT_MCP_WEBMCP": "false",
+        "PLAYWRIGHT_MCP_CONSOLE_LEVEL": "error",
+        "PLAYWRIGHT_MCP_CODEGEN": "none",
+        "NO_UPDATE_NOTIFIER": "1",
+    }
+
+    @staticmethod
+    def socket(name):  # a session playwright-cli holds open: its socket, where it puts them
+        d = Path(os.environ["XDG_RUNTIME_DIR"]) / "playwright" / "cli"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"0123456789abcdef-{name}.sock").touch()
+
+    def test_every_session_opens_tuned_and_the_explorers_waits_the_default_settle(self):
+        """Found by the perf review: every action printed its Playwright code, scanned each frame for tools the page
+        registers and logged every console message to disk, and an open could wait on `npm view`. The session's daemon
+        reads these when it opens (the explorer's own calls get them too); Node caches its compiled code. The explorer's
+        session keeps playwright-cli's 500 ms settle: at 200 ms a click on a filter that waits 300 ms (debounced) read
+        the old list (tests/fixture/search.html); a session nobody clicks in waits none."""
+        self.config(browser="chrome")
+        want = {**self.TUNED, "NODE_COMPILE_CACHE": str(core.DATA_DIR / "node-cache")}
+        with (
+            mock.patch.object(subprocess, "run", return_value=done(0)) as run,
+            mock.patch.dict(os.environ, PLAYWRIGHT_MCP_TIMEOUT_SETTLE="9", PLAYWRIGHT_MCP_CODEGEN="python"),
+        ):
+            self.assertEqual(cli_mod.main(["browser-open"]), 0)
+            env = run.call_args[1]["env"]
+            self.assertEqual({k: env.get(k) for k in want}, want)
+            self.assertNotIn("PLAYWRIGHT_MCP_TIMEOUT_SETTLE", env)  # inherited: gone; the default holds
+            self.assertEqual({k: session.pw_env().get(k) for k in want}, want)
+            self.assertNotIn("PLAYWRIGHT_MCP_TIMEOUT_SETTLE", session.pw_env())
+            self.assertEqual(session.pw_env(settle=0)["PLAYWRIGHT_MCP_TIMEOUT_SETTLE"], "0")
+            self.config(**SESSION_CFG)
+            run.reset_mock()
+            run.return_value = done(0, out='{"host":"qa.example.com","hasPassword":false}')
+            cli("session-check")  # opens, checks and closes: nothing to wait for
+            opened = next(c for c in run.call_args_list if c[0][0][2] == "open")
+            self.assertEqual(opened[1]["env"]["PLAYWRIGHT_MCP_TIMEOUT_SETTLE"], "0")
+            run.reset_mock()
+            cli("page-start", "https://qa.example.com/app/form")  # the explorer's session
+            opened = next(c for c in run.call_args_list if c[0][0][2] == "open")
+            self.assertNotIn("PLAYWRIGHT_MCP_TIMEOUT_SETTLE", opened[1]["env"])
+            run.reset_mock()
+            cfg, hosts = session.qa_config("test")
+            session.start_at(cfg, hosts, "https://qa.example.com/app/form", settle=0)  # the crawl's
+            opened = next(c for c in run.call_args_list if c[0][0][2] == "open")
+            self.assertEqual(opened[1]["env"]["PLAYWRIGHT_MCP_TIMEOUT_SETTLE"], "0")
+
+    def test_the_qa_login_session_is_closed_only_when_it_is_open(self):
+        """Found by the perf review: every open of the `qa` session ran `playwright-cli -s=qa-login close` (a Node
+        start) though qa-login is almost never open. It runs when its socket exists, or when the profile is in use."""
+        self.config(browser="chrome")
+        opens = lambda run: [c[0][0][1:3] for c in run.call_args_list]
+        with mock.patch.object(subprocess, "run", return_value=done(0)) as run:
+            self.assertEqual(cli("browser-open")[0], 0)
+        self.assertEqual(opens(run), [["-s=qa", "open"]])
+        self.socket("qa-login")
+        with mock.patch.object(subprocess, "run", return_value=done(0)) as run:
+            self.assertEqual(cli("browser-open")[0], 0)
+        self.assertEqual(opens(run), [["-s=qa-login", "close"], ["-s=qa", "open"]])
+        for f in (Path(os.environ["XDG_RUNTIME_DIR"]) / "playwright" / "cli").iterdir():
+            f.unlink()
+        in_use = done(1, err="Error: Browser is already in use for /x/profiles/main, use --isolated")
+        with mock.patch.object(subprocess, "run", side_effect=[in_use, done(0), done(0, out="opened")]) as run:
+            self.assertEqual(cli("browser-open")[:2], (0, "opened"))  # no socket seen: closed on the retry
+        self.assertEqual(opens(run), [["-s=qa", "open"], ["-s=qa-login", "close"], ["-s=qa", "open"]])
+        with mock.patch.object(subprocess, "run", side_effect=[in_use, done(0), in_use]) as run:
+            code, _, err = cli("browser-open")
+        self.assertEqual(code, 1)
+        self.assertTrue(err.startswith("browser profile in use"), err)  # one retry, then the reason
+        with mock.patch.object(subprocess, "run", return_value=done(0)) as run:
+            cli("browser-open", "--session", "qa-login", "--headed")
+        self.assertEqual(opens(run), [["-s=qa", "close"], ["-s=qa-login", "open"]])  # a sign-in closes a run's browser
 
     def test_profile_in_use_says_close_the_other_browser(self):  # playwright-cli's hint was --isolated (no login)
         self.config(browser="chrome")
         msg = "Error: Browser is already in use for /x/profiles/main, use --isolated to run multiple instances"
-        with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=msg)]):
-            code, out, err = cli("browser-open", "https://qa.example/")
+        with mock.patch.object(subprocess, "run", side_effect=[done(0, out=msg), done(0), done(0, out=msg)]):
+            code, out, err = cli("browser-open", "https://qa.example/")  # in use after qa-login's close too
         self.assertEqual(code, 1)  # an error even if playwright-cli exited 0
         self.assertTrue(err.startswith("browser profile in use: another qa-sdet browser holds the main profile"), err)
         self.assertIn("Close the other qa-sdet browser", err)
         self.assertIn(msg, out)  # the original output is still shown
+        self.socket("qa-login")
         with mock.patch.object(subprocess, "run", side_effect=[OSError("gone"), done(0, out="opened")]):
             self.assertEqual(cli("browser-open")[:2], (0, "opened"))  # a failing close never blocks the open
 
@@ -84,17 +159,17 @@ class BrowserOpen(Base):
             ("", "Error: daemon is not responding\n", 1, "browser tool failed: Error: daemon is not responding"),
             ("", "", 7, "browser tool failed: playwright-cli exited 7"),
         ):
-            with mock.patch.object(subprocess, "run", side_effect=[done(0), done(code, out=out, err=err)]):
+            with mock.patch.object(subprocess, "run", side_effect=[done(code, out=out, err=err)]):
                 got, _, e = cli("browser-open", "https://qa.example/")
             self.assertEqual(got, code)
             self.assertTrue(e.startswith(first), (e, first))
             self.assertTrue(e.splitlines()[0].startswith(first), e)  # the first line, not just somewhere
             self.assertIn(err.strip(), e)  # playwright-cli's own text follows the category line
-        with mock.patch.object(subprocess, "run", side_effect=[done(0), OSError("gone")]):
+        with mock.patch.object(subprocess, "run", side_effect=[OSError("gone")]):
             code, _, e = cli("browser-open")
         self.assertEqual(code, 2)
         self.assertTrue(e.startswith("browser tool failed: can't run playwright-cli (gone)"), e)
-        with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out="opened", err="warning: x\n")]):
+        with mock.patch.object(subprocess, "run", side_effect=[done(0, out="opened", err="warning: x\n")]):
             self.assertEqual(cli("browser-open"), (0, "opened", "warning: x\n"))  # success: no category line
 
     def test_refusals(self):
@@ -133,7 +208,6 @@ class SessionCheck(Base):
         self.config(**self.CFG)
         # browser_open (close qa-login, open qa) -> eval host/form -> eval build -> close qa
         seq = [
-            done(0),
             done(0, out="opened"),
             done(0, out='{"host":"qa.example.com","hasPassword":false}\n'),
             done(0, out="1.43.0\n"),
@@ -155,7 +229,7 @@ class SessionCheck(Base):
             '{"host":"qa.example.com","hasPassword":true}',
         ):
             session.signed_in_stamp().unlink(missing_ok=True)
-            seq = [done(0), done(0), done(0, out=payload), done(0)]
+            seq = [done(0), done(0, out=payload), done(0)]
             with mock.patch.object(subprocess, "run", side_effect=seq) as mrun:
                 code, out, err = cli("session-check", "--record")
             self.assertEqual(code, 1, payload)
@@ -172,7 +246,7 @@ class SessionCheck(Base):
             '{"host":"qa.example.com.evil.example","hasPassword":false,"status":200}',
         ):
             session.signed_in_stamp().unlink(missing_ok=True)
-            seq = [done(0), done(0), done(0, out=payload), done(0)]
+            seq = [done(0), done(0, out=payload), done(0)]
             with mock.patch.object(subprocess, "run", side_effect=seq) as mrun:
                 code, out, err = cli("session-check", "--record")
             self.assertEqual(code, 1, payload)
@@ -190,7 +264,7 @@ class SessionCheck(Base):
             ("login.example.com:", "login.example.com"),
         ):
             self.config(**{**self.CFG, "ssoHost": sso})
-            seq = [done(0), done(0), done(0, out=json.dumps({"host": host, "hasPassword": False})), done(0)]
+            seq = [done(0), done(0, out=json.dumps({"host": host, "hasPassword": False})), done(0)]
             with mock.patch.object(subprocess, "run", side_effect=seq):
                 code, _, err = cli("session-check")
             self.assertEqual((code, "session expired" in err), (1, True), sso)
@@ -198,7 +272,7 @@ class SessionCheck(Base):
         self.config(
             **{**self.CFG, "ssoHost": "login.example.com:8443", "allowedHosts": ["qa.example.com", "login.example.com"]}
         )
-        seq = [done(0), done(0), done(0, out='{"host":"login.example.com:9443","hasPassword":false}'), done(0)]
+        seq = [done(0), done(0, out='{"host":"login.example.com:9443","hasPassword":false}'), done(0)]
         with mock.patch.object(subprocess, "run", side_effect=seq):
             self.assertEqual(cli("session-check")[0], 0)
 
@@ -206,7 +280,6 @@ class SessionCheck(Base):
         """qa-ticket picks `--all` for a known build not run before: `build=None` was such a build."""
         self.config(**self.CFG)
         seq = [
-            done(0),
             done(0),
             done(0, out='{"host":"qa.example.com","hasPassword":false}'),
             done(1, err="boom"),
@@ -226,13 +299,13 @@ class SessionCheck(Base):
 
         self.config(**self.CFG)
         in_use = "Error: Browser is already in use for /x/profiles/main"
-        with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=in_use)]):
+        with mock.patch.object(subprocess, "run", side_effect=[done(0, out=in_use), done(0), done(0, out=in_use)]):
             code, _, err = cli("session-check")
         self.assertEqual(code, 2)
         self.assertIn("browser profile in use", err)
 
         # Eval failure still closes the browser and returns 2
-        with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0), done(1, err="boom"), done(0)]) as mrun:
+        with mock.patch.object(subprocess, "run", side_effect=[done(0), done(1, err="boom"), done(0)]) as mrun:
             code, _, err = cli("session-check")
         self.assertEqual(code, 2)
         self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
@@ -252,7 +325,6 @@ class PageStart(Base):
         self.config(**self.CFG)
         code, out, mrun = self.start(
             [
-                done(0),
                 done(0, out="opened"),
                 done(0, out='{"host":"qa.example.com","hasPassword":false}'),
                 done(0, out="1.43.0\n"),
@@ -267,7 +339,7 @@ class PageStart(Base):
     def test_without_build_source_the_build_from_qa_mem_stale_is_used(self):  # no browser-readable build
         cfg = {k: v for k, v in self.CFG.items() if k != "buildSource"}
         self.config(**cfg)
-        signed_in = [done(0), done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
+        signed_in = [done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
         db = Path(os.environ["QA_MEM_DB"])
         code, out, _ = self.start(list(signed_in))
         self.assertEqual((code, out["build"]), (0, "unknown"))
@@ -283,7 +355,7 @@ class PageStart(Base):
     def test_a_configured_build_source_is_not_masked_by_the_stored_build(self):  # a broken buildSource stays visible
         self.config(**self.CFG)
         self.assertEqual(cli("stale", "2.14.0")[0], 0)
-        signed_in = [done(0), done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
+        signed_in = [done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
         code, out, _ = self.start([*signed_in, done(0, out="1.43.0\n")])
         self.assertEqual((code, out["build"]), (0, "1.43.0"))
         code, out, _ = self.start([*signed_in, done(1, err="boom")])
@@ -293,7 +365,7 @@ class PageStart(Base):
         """An unknown type, a url off allowedHosts or an empty value read the build `qa-mem stale` stored long ago:
         every later deploy looked like that build."""
         self.assertEqual(cli("stale", "2.14.0")[0], 0)
-        signed_in = [done(0), done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
+        signed_in = [done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
         for bs in (
             {"type": "meta", "value": "version"},
             {"type": "url", "value": "https://api.other.example/version"},
@@ -314,7 +386,7 @@ class PageStart(Base):
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
         log = self.home / "plugin-log.jsonl"
         notices = lambda: [r for r in map(json.loads, log.read_text().splitlines()) if r["type"] == "notice"]
-        signed_in = [done(0), done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
+        signed_in = [done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
         self.start([*signed_in, done(0, out="1.43.0\n")])
         self.assertFalse(log.exists())  # read: nothing to say
         err = "Error: no element at https://qa.example.com/x?token=s3cr3tvalue " + "x" * 300 + "\n    at stack line"
@@ -339,7 +411,7 @@ class PageStart(Base):
             {"type": "url", "value": "/modules/schedules/version.txt"},
         ]
         self.config(**{**self.CFG, "buildSource": sources})
-        signed_in = [done(0), done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
+        signed_in = [done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
         code, out, mrun = self.start([*signed_in, done(0, out="1.43.0\n"), done(0, out="mod-1.0\n")])
         self.assertEqual((code, out["build"]), (0, "1.43.0+mod-1.0"))
         evals = [c[0][0][-1] for c in mrun.call_args_list if "eval" in c[0][0]][1:]  # after the sign-in check
@@ -359,7 +431,7 @@ class PageStart(Base):
     def test_sign_in_page_is_a_session_blocker_and_closes(self):
         self.config(**self.CFG)
         code, out, mrun = self.start(
-            [done(0), done(0), done(0, out='{"host":"login.microsoftonline.com","hasPassword":false}'), done(0)]
+            [done(0), done(0, out='{"host":"login.microsoftonline.com","hasPassword":false}'), done(0)]
         )
         self.assertEqual((code, out["status"], out["block_scope"], out["browser"]), (1, "blocked", "session", "chrome"))
         self.assertIn("/qa-sdet:qa-login", out["reason"])
@@ -370,7 +442,7 @@ class PageStart(Base):
         the explorer would test (and click in) a page that is not the app. A host on allowedHosts, or under one, is fine."""
         self.config(**self.CFG)
         code, out, mrun = self.start(
-            [done(0), done(0), done(0, out='{"host":"idp.corp.example","hasPassword":false,"status":200}'), done(0)]
+            [done(0), done(0, out='{"host":"idp.corp.example","hasPassword":false,"status":200}'), done(0)]
         )
         self.assertEqual((code, out["status"], out["block_scope"]), (1, "blocked", "session"), out)
         self.assertIn("idp.corp.example", out["reason"])
@@ -379,7 +451,6 @@ class PageStart(Base):
         for host in ("qa.example.com", "QA.example.com:443", "api.qa.example.com"):
             code, out, _ = self.start(
                 [
-                    done(0),
                     done(0),
                     done(0, out=json.dumps({"host": host, "hasPassword": False, "status": 200})),
                     done(0, out="1.43.0\n"),
@@ -390,7 +461,7 @@ class PageStart(Base):
     def test_an_error_status_is_a_page_blocker_that_leaves_the_browser_open(self):  # the explorer's step 9 closes it
         self.config(**self.CFG)
         code, out, mrun = self.start(
-            [done(0), done(0), done(0, out='{"host":"qa.example.com","hasPassword":false,"status":404}')]
+            [done(0), done(0, out='{"host":"qa.example.com","hasPassword":false,"status":404}')]
         )
         self.assertEqual(
             (code, out),
@@ -407,7 +478,6 @@ class PageStart(Base):
         self.assertNotIn(["playwright-cli", "-s=qa", "close"], [c[0][0] for c in mrun.call_args_list])
         code, out, _ = self.start(
             [
-                done(0),
                 done(0),
                 done(0, out='{"host":"qa.example.com","hasPassword":false,"status":0}'),
                 done(0, out="1.43.0\n"),
@@ -430,7 +500,7 @@ class PageStart(Base):
             f"# Explorer brief\nroute: /form\ntarget: {target}\nslug: {slug}\nrun_id: ticket-{slug}-1\nmode: {mode}\n"
         )
         rf = d / ".data/run-form.json"
-        cant = [done(0), done(1, err="Error: chrome can't start: executable doesn't exist at /opt/x")]
+        cant = [done(1, err="Error: chrome can't start: executable doesn't exist at /opt/x")]
         brief("form", url)
         ops.marker_start(self.proj, run_dir=d, slug="form")
         code, out, _ = self.start(list(cant), url=url)
@@ -442,7 +512,7 @@ class PageStart(Base):
             ("ticket-form-1", "BLOCKED", "browser", out["reason"]),
         )
         rf.unlink()
-        login = [done(0), done(0), done(0, out='{"host":"login.microsoftonline.com","hasPassword":false}'), done(0)]
+        login = [done(0), done(0, out='{"host":"login.microsoftonline.com","hasPassword":false}'), done(0)]
         for why, setup in (
             ("another page's target", lambda: brief("form", "https://qa.example.com/app/list")),
             ("an expired marker", lambda: ops.marker_start(self.proj, t=0, run_dir=d, slug="form")),
@@ -471,7 +541,7 @@ class PageStart(Base):
             f"# Explorer brief\nroute: /form\ntarget: {url}\nslug: form\nrun_id: map-form-1\nmode: locators\n"
         )
         ops.marker_start(self.proj, run_dir=d, slug="form")
-        cant = [done(0), done(1, err="Error: chrome can't start: executable doesn't exist at /opt/x")]
+        cant = [done(1, err="Error: chrome can't start: executable doesn't exist at /opt/x")]
         code, out, _ = self.start(list(cant), url=url)
         self.assertEqual((code, out["block_scope"], out["recorded"]), (1, "browser", "run-form.json"), out)
         run = json.loads((d / ".data/run-form.json").read_text())
@@ -482,7 +552,8 @@ class PageStart(Base):
 
     def test_browser_trouble_is_a_browser_blocker_and_bad_hosts_are_refused(self):
         self.config(**self.CFG)
-        code, out, _ = self.start([done(0), done(0, out="Error: Browser is already in use for /x/profiles/main")])
+        in_use = done(0, out="Error: Browser is already in use for /x/profiles/main")
+        code, out, _ = self.start([in_use, done(0), in_use])
         self.assertEqual((code, out["block_scope"]), (1, "browser"))
         self.assertTrue(out["reason"].startswith("browser profile in use"), out)
         code, out, mrun = self.start([], url="https://evil.example.com/")
