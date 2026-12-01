@@ -719,5 +719,15 @@ class NextAction(Rendering):
         ingest.check_run({"run_id": "r", "status": "BLOCKED", "block_scope": "session"})
 
 
+class ExploreTitle(Rendering):
+    """The pages an explore plan asks for are the routes of its title, up to the charter qa-explore appends."""
+
+    def test_a_charter_naming_a_route_asks_for_no_page(self):
+        plan = {"kind": "explore", "title": "/a, focus: the grid, /export button, #1 worry", "tickets": [], "cases": []}
+        self.rundir("2026-11-25-explore", plan=plan, runs=[("a", {"target": "/a", "status": "COMPLETED"})])
+        out = runstate.explore_next(self.proj)
+        self.assertEqual((out["incomplete_routes"], out["frontier"]), ([], []))
+
+
 if __name__ == "__main__":
     unittest.main()

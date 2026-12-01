@@ -557,7 +557,8 @@ def explore_next(project, run_dir=None):
     title = str((d["plan"] or {}).get("title") or "")
     # spelled as dispatch keys them (path and query: /list?a=1 and /list?a=2 are two briefs and run files)
     spell = lambda x: (lambda k: k[0] + (f"?{k[1]}" if k[0] and k[1] else ""))(core.route_key(x))
-    asked = [x for x in title.split(", ") if x.strip().startswith(("/", "http", "#"))]
+    # qa-explore appends ", focus: <charter>" to the routes: a charter's own ", /export" asks for no page
+    asked = [x for x in title.split(", focus: ")[0].split(", ") if x.strip().startswith(("/", "http", "#"))]
     planned = [spell(x) for x in asked]
     done = {}
     for name, r in d["runs"]:
