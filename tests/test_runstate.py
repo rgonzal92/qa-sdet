@@ -399,6 +399,19 @@ class TicketFolder(Rendering):
         self.assertEqual([c["id"] for c in lr["retest_cases"]], ["TC-2"])
         self.assertNotIn("subset_of", lr)
 
+    def test_another_tickets_folder_is_never_this_tickets_latest_run(self):
+        """Found by the perf review: the scan's loop variable shadowed the ticket's own state, so a ticket with no runs
+        anywhere came back with whichever folder was scanned last, and the inbox checked requirement drift against an
+        unrelated ticket's plan."""
+        other = {**PLAN1, "tickets": [{**PLAN1["tickets"][0], "key": "PROJ-9"}]}
+        self.age(self.rundir("PROJ-9", plan=other, runs=[("form", self.ran(("TC-1", "PASS")))]))
+        found = runstate.plan_find(self.proj, keys=["PROJ-3"])  # no folder of its own, none tested it
+        self.assertEqual((found["reusable_plan"], found["latest_run"]), (None, None))
+        self.rundir("PROJ-3", plan={**PLAN1, "tickets": [{**PLAN1["tickets"][0], "key": "PROJ-3"}]})
+        found = runstate.plan_find(self.proj, keys=["PROJ-3"])  # its own folder scanned first, PROJ-9 last
+        self.assertEqual(found["latest_run"]["name"], "PROJ-3")  # its own folder, not the last one scanned
+        self.assertEqual(found["reusable_plan"]["name"], "PROJ-3")
+
     def test_a_module_page_left_on_an_earlier_build_is_still_to_finish(self):
         """A case on a module page (the route qa-mem search names) runs at the shell route dispatch opens it at, which
         its run file names. Found by audit: a new build's re-run that stopped before that page left it out of

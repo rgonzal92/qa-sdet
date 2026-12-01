@@ -257,19 +257,19 @@ def plan_find(project, keys=None, run_dir=None):
     dirs = plan_folders(qa_out)
     reusable, latest = (st if st and reusable_kind(st) else None), None
     for p in dirs:
-        st = _run_state(p)
-        if not st:
+        other = _run_state(p)
+        if not other:
             continue
-        have = {k.strip().upper() for k in st["tickets"]}
-        if reusable is None and have == want and reusable_kind(st):
-            reusable = st
+        have = {k.strip().upper() for k in other["tickets"]}
+        if reusable is None and have == want and reusable_kind(other):
+            reusable = other
         # the newest run that tested them, alone or with other tickets (PROJ-101 of PROJ-100+101: its slice, TC ids
         # kept): an older run of the ticket alone must not hide what a newer multi-ticket run found
-        if latest is None and st["kind"] == "ticket" and st["has_runs"] and want <= have:
-            latest = st if have == want else _slice(st, want)
+        if latest is None and other["kind"] == "ticket" and other["has_runs"] and want <= have:
+            latest = other if have == want else _slice(other, want)
         if reusable and latest:
             break
-    return {"reusable_plan": reusable, "latest_run": latest or st}
+    return {"reusable_plan": reusable, "latest_run": latest or st}  # st: the ticket's own folder, if it has one
 
 
 def block_scope(run):
