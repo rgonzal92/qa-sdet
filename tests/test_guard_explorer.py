@@ -792,6 +792,47 @@ class R4Explorer(Case):
         ):
             self.assertIn("qa-mem case, record and finish", bash(cmd, cwd, explorer=True) or "", cmd)
 
+    def test_no_command_of_the_explorers_makes_a_run_file_brief_or_plan_either(self):
+        """Found in audit: the denial read the files that exist, so a run file or brief of a page not run yet (the
+        dispatch of the next page wrote them over it, but a run file of a page that never ran was ingested as its
+        results), and a plan.json (the dispatch reads its `may_change` as what the user approved) were open to cp,
+        mv, tee, dd, touch, truncate, install, sed's w and curl -o."""
+        from guard_support import marker
+
+        cwd = project()
+        out = cwd / "qa-out/r"
+        (out / ".data").mkdir(parents=True)
+        (out / "scratch").mkdir()
+        for f in ("run-form.json", "brief-form.md", "plan.json"):
+            (out / ".data" / f).write_text("{}")
+        marker(cwd, run_dir=str(out), slug="form")
+        for name in ("run-zones.json", "brief-zones.md", "plan.json"):  # of a page not run yet; the plan
+            t = f"{out}/.data/{name}"
+            for cmd in (
+                f"cp /tmp/x {t}",
+                f"cp {out}/scratch/{name} {out}/.data/",
+                f"cp -t {out}/.data {out}/scratch/{name}",
+                f"mv {out}/scratch/x {t}",
+                f"echo '{{}}' | tee {t}",
+                f"echo '{{}}' | dd of={t}",
+                f"touch {t}",
+                f"truncate -s 0 {t}",
+                f"install /dev/null {t}",
+                f"sed -n 'w {t}' /dev/null",
+                f"curl -o {t} http://localhost/x",
+                f"cd {out}/.data && tee {name} < /dev/null",
+            ):
+                self.assertIn("qa-mem case, record and finish", bash(cmd, cwd, explorer=True) or "", cmd)
+                self.assertIsNone(bash(cmd, cwd), cmd)  # the main session: the user's own commands
+        for cmd in (  # reads, copies out of it and files of its own
+            f"cp {out}/.data/plan.json {out}/scratch/p.json",
+            f"cp /tmp/x {out}/scratch/run-zones.json",
+            f"echo '{{}}' | tee {out}/scratch/brief-zones.md",
+            f"touch {out}/scratch/plan.json",
+            f"cat {out}/.data/plan.json",
+        ):
+            self.assertIsNone(bash(cmd, cwd, explorer=True), cmd)
+
     def test_case_record_and_finish_write_only_the_markers_run_and_slug(self):
         from guard_support import decision, marker
 

@@ -619,35 +619,44 @@ def marker_files(cwds):
 
 
 RUN_FILE_REASON = (
-    "the explorer's run file .data/run-<slug>.json is written by qa-mem case, record and finish, and its brief "
-    ".data/brief-<slug>.md by dispatch: no command of the explorer's writes, moves, removes or touches either"
+    "the explorer's run file .data/run-<slug>.json is written by qa-mem case, record and finish, its brief "
+    ".data/brief-<slug>.md by dispatch and the run's .data/plan.json by the plan: no command of the explorer's writes, "
+    "moves, removes or touches any of them"
 )
 TOUCH_VALUED = {"-r", "-d", "-t", "--reference", "--date"}
+RUN_FILE_NAMES = {"run-*.json", "brief-*.md", "plan.json"}
+RUN_FILE_NAME_RE = re.compile(r"run-[^/\s'\"=;|&<>]+\.json|brief-[^/\s'\"=;|&<>]+\.md|plan\.json")
 
 
-def run_files(cwds, marker):
-    """R4: the run files and briefs of the runs in qa-out and <home>/runs (of a folder the call may run in or the
-    project, or the one a folder is in), <run>/.data/run-*.json and brief-*.md, and the marker's own two before they
-    exist. Found in review: a touched brief makes the run file look like an earlier attempt's, and the next
-    `qa-mem case` restarts it."""
+def run_files(cwds, marker, words=()):
+    """R4: the run files, briefs and plans of the runs in qa-out and <home>/runs (of a folder the call may run in or the
+    project, or the one a folder is in), <run>/.data/run-*.json, brief-*.md and plan.json, and the marker's own two
+    before they exist; also each such name the command's words give, in every one of those .data folders: a run file
+    or brief of a page not run yet, a plan.json, are made by `cp x <run>/.data/` as well. Found in review: a touched
+    brief makes the run file look like an earlier attempt's, and the next `qa-mem case` restarts it."""
     homes = {b for b in (*cwds, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
     roots = guard_paths.run_roots(homes) | {
         os.sep.join(parts[: parts.index("qa-out") + 1])
         for b in homes
         if "qa-out" in (parts := os.path.realpath(b).split(os.sep))
     }
+    # not a vulnerability (S2083): the guard lists the files it protects
+    datas = {
+        os.path.realpath(d) for r in roots for d in glob.glob(os.path.join(glob.escape(r), "*", ".data"))
+    }  # NOSONAR
     found = {
         os.path.realpath(f)
-        for r in roots
-        for pat in ("run-*.json", "brief-*.md")
-        # not a vulnerability (S2083): the guard lists the files it protects
-        for f in glob.glob(os.path.join(glob.escape(r), "*", ".data", pat))  # NOSONAR
+        for d in datas
+        for pat in RUN_FILE_NAMES
+        for f in glob.glob(os.path.join(glob.escape(d), pat))  # NOSONAR
     }
     m = marker or {}
     if m.get("run_dir") and m.get("slug"):
         data = os.path.join(str(m["run_dir"]), ".data")
+        datas.add(os.path.realpath(data))
         found |= {guard_paths.real(f"{k}-{m['slug']}{x}", data) for k, x in (("run", ".json"), ("brief", ".md"))}
-    return found
+    named = {n for w in words for n in RUN_FILE_NAME_RE.findall(w)}
+    return found | {os.path.join(d, n) for d in datas for n in named}
 
 
 def changes_run_file(name, rest, outs, cwds, files):

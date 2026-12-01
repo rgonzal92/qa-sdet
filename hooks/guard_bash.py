@@ -931,7 +931,7 @@ def check_segment(seg, cwds, start, ctx, depth, docs_or):
             guard_files.RUN_FILE_REASON
             if ctx.explorer
             and guard_files.changes_run_file(
-                name, rest, outs, local, guard_files.run_files(local | {start}, ctx.marker)
+                name, rest, outs, local, guard_files.run_files(local | {start}, ctx.marker, words)
             )
             else None
         )
