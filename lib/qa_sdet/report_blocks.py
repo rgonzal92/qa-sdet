@@ -362,6 +362,12 @@ def severity(b):
     return " ".join(str(b.get("severity") or "").split()).upper() or "unrated"
 
 
+def rating(b):
+    """A bug's severity, then its classification when it is not CONFIRMED: `HIGH`, `HIGH, SUSPECTED`."""
+    cls = results.first_word(b.get("classification"))
+    return severity(b) + ("" if cls in ("confirmed", "") else f", {' '.join(str(b['classification']).split()).upper()}")
+
+
 def filing_doubt(b, folder: Folder):
     """Why a bug's draft is checked before it is filed: the audit doubts what it rests on (its oracle, a change its run
     was not approved to make: audit.DOUBTS), or the reviewer said needs_check; '' otherwise. Found live: such a draft
@@ -376,8 +382,7 @@ def bug_todo(b, run_dir, states, doubt=""):
     """The What to do line of one bug: comment on the Jira key memory links it to, file a CONFIRMED draft (doubt: check
     it first, and why), or check it; "" for a draft filed from this sighting (filed_here)."""
     cls = results.first_word(b.get("classification"))
-    sev = severity(b) + ("" if cls in ("confirmed", "") else f", {' '.join(str(b['classification']).split()).upper()}")
-    what = f"{bug_name(b, run_dir)} ({md.one_line(sev)})"
+    what = f"{bug_name(b, run_dir)} ({md.one_line(rating(b))})"
     status, known = jira_of(b, states)
     if known and filed_here(b, states):
         return ""

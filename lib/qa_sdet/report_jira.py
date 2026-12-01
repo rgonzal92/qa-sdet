@@ -117,7 +117,7 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
         # a bug with no draft here goes by its hash in REPORT.md and in what a case says: the line says which it is
         ref = "" if known or b.get("id") or not b.get("hash") else f"{report_blocks.bug_label(b)}, "
         found.append(
-            f"Bug: {flat(b.get('title')) or 'untitled'} ({report_blocks.severity(b)}), {ref}{known or 'not filed yet'}"
+            f"Bug: {flat(b.get('title')) or 'untitled'} ({report_blocks.rating(b)}), {ref}{known or 'not filed yet'}"
         )
     named = {k for c in i.mine for k in ops.KEY_RE.findall(str(c.get("bug") or "").upper())}
     found += [

@@ -349,6 +349,13 @@ class JiraDraft(Rendering):
         self.assertNotIn("no ticket's verdict counts it", r)
         self.assertIn("\n\nBug: Header misaligned (HIGH), not filed yet\n", (d / "jira-comment.txt").read_text())
 
+    def test_a_bug_not_confirmed_names_its_classification_in_the_comment(self):  # as REPORT.md's What to do does
+        bug = {"route": "/form", "title": "Odd thing", "severity": "HIGH", "classification": "suspected"}
+        run = {**RUN1, "cases": [{"id": "TC-1", "status": "PASS"}], "bugs": [bug]}
+        d, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
+        txt = (d / "jira-comment.txt").read_text()
+        self.assertIn("\nBug: Odd thing (HIGH, SUSPECTED), not filed yet\n", txt)
+
     def test_a_kept_pass_is_not_said_to_be_un_run_on_its_build(self):  # "passed on 1.42, not re-run on 1.42"
         plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
         run_form = {**RUN1, "build": "1.42", "cases": [{"id": "TC-1", "status": "PASS", "actual": "Saved"}]}
