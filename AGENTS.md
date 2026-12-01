@@ -11,7 +11,7 @@ qa-sdet is a Claude Code plugin. Its skills plan tests from Jira tickets and run
 | `references/` | procedures and formats that skills and agents read when a step needs them (table below); `references/upload-fixtures/` holds the three files the explorer uploads |
 | `lib/` | `lib/qa_sdet/`, the code behind `qa-mem`; `lib/qa_sdet/usage.py` holds the command table, `COMMANDS` |
 | `bin/` | `bin/qa-mem`, the CLI entry; on the Bash `PATH` while the plugin is enabled |
-| `hooks/` | `hooks/hooks.json` and the hooks it runs: the `PreToolUse` guard (`hooks/guard.py` and its `guard_*.py` modules, the trust root), `hooks/posttooluse.py`, `hooks/denied.py`, `hooks/when-qa.sh` |
+| `hooks/` | `hooks/hooks.json` and the hooks it runs: the `PreToolUse` guard (`hooks/pretooluse.py`, the script `hooks.json` runs, entering `hooks/guard.py` and its `guard_*.py` modules, the trust root), `hooks/posttooluse.py`, `hooks/denied.py`, `hooks/when-qa.sh` |
 | `tests/` | the unittest suite; `tests/test_docs.py` checks the docs against the code; `tests/fixture/` is a small app with planted bugs, `tests/fixture-src/` its source for `qa-init` |
 | `tools/` | `tools/bump_version.py`, run by `make bump` |
 | `docs/` | `docs/GUIDE.md`, the user guide with its Technical reference |
@@ -55,7 +55,7 @@ What a run writes on the user's machine (`qa-out/`, the project's home, the memo
 - Docs are contracts. `tests/test_docs.py` checks that every `qa-mem` command, flag, `playwright-cli` verb, file and step number a skill, agent or reference names exists, and pins listed values to the code. Change a command, flag, status or rule together with every doc that names it, then run `make validate`.
 - Jira is read-only for the plugin. Agents read tickets with `acli` reads or pasted text; a reply prints the `acli` command that files a bug or posts a comment, and the user runs it.
 - The browser is `playwright-cli`, kept on `allowedHosts` by the guard. Skills and agents write each call in the plain, single-quoted form the guard reads (`run-setup.md`, Quoting).
-- `qa-mem report` renders `REPORT.md` and `jira-comment.txt` from `.data/plan.json` and `.data/run-*.json`; the renderer decides each verdict.
+- `qa-mem report` renders `REPORT.md` and `jira-comment.txt` (`jira-comment-<KEY>.txt` per ticket in an older folder with several) from `.data/plan.json` and `.data/run-*.json`; the renderer decides each verdict.
 - An explorer's run file is written only by `qa-mem case`, `qa-mem record` and `qa-mem finish` (in locators mode, `qa-mem locators-check`). The hooks ingest run files and code maps; `qa-mem` is the only way into the memory DB.
 - A run changes the app's data only under a `MAY CHANGE:` line the user approved (the plan's `may_change`).
 - A run goes until the agent reaches its verdict: docs give it a stop condition, never a budget of turns, minutes or calls.

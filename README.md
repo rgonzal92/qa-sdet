@@ -6,7 +6,7 @@ New here? Read the [user guide](docs/GUIDE.md): what qa-sdet does, how to use it
 
 ## Install
 
-**Needs:** Linux, Claude Code, Python 3.9+ as `python3`, and `playwright-cli` (`npm i -g @playwright/cli`). **Optional:** `acli` signed in for Jira reads, `git`, and Pillow for labelled screenshots.
+**Needs:** Linux, Claude Code, Python 3.9+ as `python3` with sqlite3's FTS5 (distro Pythons have it), and `playwright-cli` (`npm i -g @playwright/cli`). **Optional:** `acli` signed in for Jira reads (step 3 below needs it; without it you paste the ticket text), `git`, and Pillow for labelled screenshots.
 
 ```sh
 claude plugin marketplace add rgonzal92/qa-sdet
@@ -19,7 +19,7 @@ To update, run `claude plugin marketplace update qa-sdet && claude plugin update
 
 1. `/qa-sdet:qa-setup` — checks tools, offers the Pillow install, sets your Jira ticket prefix (e.g. `PROJ`), and adds auto-mode allow rules.
 2. `/qa-sdet:qa-login` — sign in to the QA app once (SSO + MFA in a browser window).
-3. `/qa-sdet:qa-inbox` — lists your open Jira tickets, marking NEW ones since last check.
+3. `/qa-sdet:qa-inbox` — lists your open Jira tickets, marking NEW ones since last check. It needs `acli`; without it, skip to step 4 and paste the ticket text when asked.
 4. `/qa-sdet:qa-ticket 1234 1250` — plans, generates cases, runs them, and writes `REPORT.md`.
 
 ## Commands
@@ -49,7 +49,7 @@ qa-out/                        in your project: tickets and plans only
 
 ## Safety
 
-qa-sdet reads Jira and never writes to it: it prints the `acli` command for you to run. A guard hook checks every command: it keeps the browser on `allowedHosts`, keeps your sign-in and the memory DB out of reach, and asks before a Delete or Remove click. A run changes nothing in the app's data unless you approved that change for the run (the plan's `may_change`). Screenshots and videos can't be scrubbed: look at them before attaching to Jira. Full rules: the guide's "Safety" and "Privacy".
+qa-sdet reads Jira and never writes to it: it prints the `acli` command for you to run. A guard hook checks every command: it keeps the browser on `allowedHosts`, denies commands that name your sign-in or the memory DB (a command that walks your whole home folder, such as `grep -r x ~`, is not blocked), and asks before a click on a control named Delete or Remove (not an icon-only or non-English button, nor `press Enter`). Separately, the tester is told to change nothing in the app's data unless you approved that change for the run (the plan's `may_change`): that is an instruction, not a guard check, so `REPORT.md` lists what each run changed. Screenshots and videos can't be scrubbed: look at them before attaching to Jira. Full rules: the guide's "Safety" and "Privacy".
 
 ## Development
 

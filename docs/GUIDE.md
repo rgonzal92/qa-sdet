@@ -37,8 +37,8 @@ It **never** writes to Jira for you. It prints the exact command to file a bug o
 
 ## 3. Get started (about 10 minutes)
 
-**You need:** Linux, Claude Code, Python 3.9+, and `playwright-cli` (`npm i -g @playwright/cli`).
-**Nice to have:** `acli` (for reading Jira), `git`, and Pillow (adds text labels to bug screenshots).
+**You need:** Linux, Claude Code, Python 3.9+ with sqlite3's FTS5 (distro Pythons have it), and `playwright-cli` (`npm i -g @playwright/cli`).
+**Nice to have:** `acli` (for reading Jira; step 3 below needs it, and without it you paste the ticket text), `git`, and Pillow (adds text labels to bug screenshots).
 
 **Install:**
 ```sh
@@ -50,7 +50,7 @@ claude plugin install qa-sdet@qa-sdet
 
 1. `/qa-sdet:qa-setup` — checks your tools and sets your Jira prefix (for example `PROJ`).
 2. `/qa-sdet:qa-login` — a browser opens; sign in to your QA app (SSO + MFA), then type `done`.
-3. `/qa-sdet:qa-inbox` — shows your open Jira tickets.
+3. `/qa-sdet:qa-inbox` — shows your open Jira tickets. It needs `acli`; without it, skip to step 4 and paste the ticket text when asked.
 4. `/qa-sdet:qa-ticket 1234` — tests ticket `PROJ-1234` and writes the report.
 
 Open `qa-out/PROJ-1234/REPORT.md`. That's your result.
@@ -275,7 +275,7 @@ A run keeps only the folders it wrote into: no `bugs/` means no bugs were found.
 
 **How to run it:**
 - In Claude Code, type `! qa-mem <command>` (or use `/qa-sdet:qa-memory <command>`).
-- Outside Claude Code: `python3 <plugin folder>/bin/qa-mem <command>`.
+- Outside Claude Code: `python3 <plugin folder>/bin/qa-mem <command>`. The plugin folder is the `installPath` in `~/.claude/plugins/installed_plugins.json` (for a local clone, the clone itself).
 - `qa-mem` with no arguments lists every command. `qa-mem <command> --help` shows one.
 
 The words in `<angle brackets>` are what you fill in. `[square brackets]` are optional. A *route* is a page path like `/settings`. A *run dir* is a folder like `qa-out/PROJ-1234`.
@@ -601,9 +601,9 @@ Full detail: the Safety and Privacy sections of the [Technical reference](#techn
 | Problem | Fix |
 |---|---|
 | Auto mode keeps blocking qa-sdet | Run `/qa-sdet:qa-setup`, or type `! qa-mem setup-permissions --apply`, then restart Claude Code |
-| A run says you're signed out | Run `/qa-sdet:qa-login` again, then rerun with `--resume` |
-| "browser profile in use" | Close the other qa-sdet browser window, or run `playwright-cli close-all`, then retry |
-| `qa-mem: command not found` | Use `python3 <plugin folder>/bin/qa-mem` instead |
+| A run says you're signed out | Run `/qa-sdet:qa-login` again, then continue: `/qa-sdet:qa-ticket <key> --resume` for a ticket, `/qa-sdet:qa-explore --continue` for an exploration |
+| "browser profile in use" | Close the other qa-sdet browser window, or run `playwright-cli close-all` in the project folder whose run holds the browser, then retry |
+| `qa-mem: command not found` | Use `python3 <plugin folder>/bin/qa-mem` instead. The plugin folder is the `installPath` in `~/.claude/plugins/installed_plugins.json` (a marketplace install lives under `~/.claude/plugins/cache/`, for example `~/.claude/plugins/cache/qa-sdet/qa-sdet/<version>`); for a local clone, the clone's own folder |
 | Something else is broken | Run `qa-mem doctor` and follow each `FIX` line |
 
 Still stuck? Log it: `/qa-sdet:qa-feedback note --kind bug "<what happened>"`, and check `/qa-sdet:qa-feedback show --type denial` for blocked commands.
@@ -616,8 +616,8 @@ The full detail behind sections 1 to 10: every flag, file, rule and limit.
 
 ## Install (per machine)
 
-**Needs:** Linux, Claude Code, Python 3.9+ as `python3` (hooks run it), and `playwright-cli` (`npm i -g @playwright/cli`).
-**Optional:** `acli` signed in (`acli jira auth login`) for Jira reads, `git` for repo-aware code scans and `.git/info/exclude`, and Pillow for a text label in a strip above evidence screenshots, beside the red box drawn on the page (without it, and inside iframes, `playwright-cli highlight` draws the box with no label; `qa-mem doctor` and `/qa-sdet:qa-setup` print the install command that works on your system: `pip install --user`, or `apt-get` where system Python blocks `pip`).
+**Needs:** Linux, Claude Code, Python 3.9+ as `python3` (hooks run it) with sqlite3's FTS5 (distro Pythons have it; the memory DB's search uses it), and `playwright-cli` (`npm i -g @playwright/cli`).
+**Optional:** `acli` signed in (`acli jira auth login`) for Jira reads, `git` for repo-aware code scans and `.git/info/exclude`, and Pillow for a text label in a strip above evidence screenshots, beside the red box drawn on the page (without it, and inside iframes, `playwright-cli highlight` draws the box with no label; `qa-mem doctor` and `/qa-sdet:qa-setup` print an install command for the package manager they find: `sudo apt-get install python3-pil`, `sudo pacman -S python-pillow` or `sudo dnf install python3-pillow`, else `pip install --user pillow`).
 
 From GitHub (nothing to clone):
 ```sh
@@ -657,7 +657,7 @@ Then restart Claude Code.
 | `/qa-sdet:qa-feedback [note \| export \| report \| show \| clear]` | Logs a plugin bug, nuisance, or idea to the project's plugin log (`plugin-log.jsonl` in its home), views recent plugin events, or exports a work-safe anonymized Markdown digest to share for self-improvement (`report`: export, then drop the reported events from the log) |
 
 - **Tickets:** bare numbers use `jiraKeyPrefix` (`1234` → `PROJ-1234`); full keys (`OPS-7`) work too; pass several separated by spaces or commas. Plain requests ("write test cases for 1234", "explore the closures page") also trigger the matching skill.
-- **`qa-mem` CLI:** skills call `qa-mem` bare because the plugin's `bin/` directory is on the Bash `PATH` while enabled. Outside Claude Code (or if `qa-mem` is not on `PATH`), run `python3 <plugin folder>/bin/qa-mem`.
+- **`qa-mem` CLI:** skills call `qa-mem` bare because the plugin's `bin/` directory is on the Bash `PATH` while enabled. Outside Claude Code (or if `qa-mem` is not on `PATH`), run `python3 <plugin folder>/bin/qa-mem`: the plugin folder is the `installPath` in `~/.claude/plugins/installed_plugins.json` (a marketplace install sits under `~/.claude/plugins/cache/`; the exact layout below it is Claude Code's), or a local clone's own folder.
 - **No run limits:** every run goes until the agent reaches its verdict; nothing caps browser commands, minutes or turns.
 
 ### What `qa-ticket` does
@@ -857,7 +857,7 @@ make check          # the routine gate: lint, typecheck, test, test-runtime, val
 | `make test-runtime` | the same suite on Python 3.9 with the standard library only: the runtime contract |
 | `make test-browser` | `qa-mem` against the fixture app in a real browser (needs playwright-cli and Chrome or Edge; not part of `make check` or CI; never beside a QA run) |
 | `make coverage` | line and branch coverage, hook and `bin/qa-mem` subprocesses included; writes `coverage.xml` |
-| `make security` | `gitleaks` over the full history and the working tree (`.gitleaks.toml` lists the reviewed exceptions), `pip-audit` of the dev dependencies |
+| `make security` | `gitleaks` over the full history and the working tree (`.gitleaks.toml` lists the reviewed exceptions), `pip-audit` of every dependency group in `uv.lock` |
 | `make validate` | `claude plugin validate` (manifests, skills, agents, hooks) and `tests/test_docs.py` (docs and code agree) |
 | `make architecture` | import boundaries (the guard and its `guard_*.py` modules import nothing from `lib/`) and lib's copy of the guard's host rules |
 | `make bump` | before a push: picks the bump from the Conventional Commits since the last `v*` tag (breaking → major, minor while 0.x; `feat` → minor; else patch), only when `lib/`, `hooks/`, `bin/`, `skills/`, `agents/`, `references/` or `.claude-plugin/` changed; updates `plugin.json`, `pyproject.toml` and `uv.lock`, commits `chore(release): X.Y.Z` and tags `vX.Y.Z`. Push with `git push --follow-tags` |
@@ -871,9 +871,10 @@ Without `make` or uv, the suite still runs as before: `python3 -m unittest disco
 
 The fixture app with planted bugs, for a live run:
 ```sh
-python3 tests/fixture/serve.py 8765 &   # needs a config with "qaBaseUrl": "http://localhost:8765" and "localhost" in allowedHosts
-claude --plugin-dir . -p "/qa-sdet:qa-explore http://localhost:8765/form.html"
+python3 tests/fixture/serve.py 8765 &
+QA_SDET_CONFIG=/home/you/qa-sdet-fixture.json claude --plugin-dir . -p "/qa-sdet:qa-explore http://localhost:8765/form.html"
 ```
+The config needs `app`, `"qaBaseUrl": "http://localhost:8765"`, `"allowedHosts": ["localhost"]`, `ssoHost` and `browser` (`browser-open` refuses to start without it). `QA_SDET_CONFIG` points qa-sdet at that separate file, so your real config stays as it is.
 
 **CI** (`.github/workflows/`): `ci.yml` runs the same targets on every push to `main` and every pull request: lint and types, tests with coverage (3.14), the 3.9 runtime contract, plugin validation, and secrets plus dependency audit. `codeql.yml` runs CodeQL on the Python code and the workflows (push, pull request, weekly); keep the repository's CodeQL *default setup* off. Dependabot (`.github/dependabot.yml`) proposes weekly updates for `uv.lock` and the action pins; the pre-commit revs (`uv run pre-commit autoupdate`) and the gitleaks and actionlint pins in the `Makefile` are updated by hand.
 
@@ -884,6 +885,6 @@ claude --plugin-dir . -p "/qa-sdet:qa-explore http://localhost:8765/form.html"
 ## Known limits
 
 - One QA run at a time per machine: runs share the `qa` browser session, the `main` profile, and per-project run marker (`<home>/.active`).
-- Linux-only browser and Pillow hints (`qa-mem doctor` checks Linux Chrome/Edge paths and suggests `apt-get` on PEP 668 systems).
+- Linux-only browser and Pillow hints (`qa-mem doctor` checks Linux Chrome/Edge paths, and its Pillow command names apt-get, pacman or dnf when it finds one, else `pip install --user`).
 - The guard checks command text, not intent (see Safety); JS that constructs URLs or storage names dynamically (`'https:/' + '/evil.example'`, `window['local' + 'Storage']`) passes.
 - Jira writes stay manual: run replies print the `acli` create command for each confirmed bug draft; attach images, videos and repro specs yourself.
