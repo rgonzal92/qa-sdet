@@ -1,65 +1,72 @@
 """The guard's records: masked denials and errors in the plugin log, and an explorer's request line in the call
 trace."""
 
-import fcntl
 import functools
 import hashlib
 import json
 import os
 import re
 import stat
-import tempfile
 import time
 from pathlib import Path
 
 import guard_paths
 
-_MASKS = [
-    (re.compile(r"(?i)(authorization\s*[:=]\s*)(\S+\s+)?[^\s'\"]+"), r"\1[masked]"),
-    (re.compile(r"(?i)\b((?:set-)?cookie|x-api-key|x-auth-token)(\s*:\s*)[^'\"\n]+"), r"\1\2[masked]"),  # header values
-    (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]+"), r"\1 [masked]"),
-    # anywhere in a name (JIRA_API_TOKEN=, accessToken:), also as a JSON key ("password": "…", escaped in a dumped string)
-    (
-        re.compile(
-            r"(?i)(token|password|passwd|pwd|secret|(?:api|secret|access|private)[_-]?key)"
-            r"(\\?['\"]?\s*[=:]\s*\\?['\"]?)[^\s'\"&\\]+"
+
+@functools.cache
+def _masks():
+    """The secret shapes mask() hides, compiled on first use: an approved call writes no log and never needs them."""
+    return [
+        (re.compile(r"(?i)(authorization\s*[:=]\s*)(\S+\s+)?[^\s'\"]+"), r"\1[masked]"),
+        (
+            re.compile(r"(?i)\b((?:set-)?cookie|x-api-key|x-auth-token)(\s*:\s*)[^'\"\n]+"),
+            r"\1\2[masked]",
+        ),  # header values
+        (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]+"), r"\1 [masked]"),
+        # anywhere in a name (JIRA_API_TOKEN=, accessToken:), also as a JSON key ("password": "…", escaped in a dumped string)
+        (
+            re.compile(
+                r"(?i)(token|password|passwd|pwd|secret|(?:api|secret|access|private)[_-]?key)"
+                r"(\\?['\"]?\s*[=:]\s*\\?['\"]?)[^\s'\"&\\]+"
+            ),
+            r"\1\2[masked]",
         ),
-        r"\1\2[masked]",
-    ),
-    (re.compile(r"(\s(?:-b|--cookie)(?:\s+|=)?['\"]?)[^\s'\"=;]+=[^\s'\"]+"), r"\1[masked]"),  # curl -b 'sid=…'
-    (
-        re.compile(r"(?i)(\s--?[\w-]*(?:token|password|passwd|secret|api[_-]?key)\s+['\"]?)[^\s'\"]+"),
-        r"\1[masked]",
-    ),  # --password x
-    (re.compile(r"(\s(?:-u|--user)\s*['\"]?[^\s:'\"]+:)[^\s'\"]+"), r"\1[masked]"),  # curl -u user:password
-    (re.compile(r"://[^\s/?#:@'\"]+:[^\s/?#@'\"]+@"), "://[masked]@"),
-    # a token by its own shape, anywhere (a clone URL, a header of any name): lib/qa_sdet/scrub.py LITERAL_REDACTIONS
-    (
-        re.compile(
-            r"\b(?:eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*|AKIA[0-9A-Z]{16}\b|gh[pousr]_[A-Za-z0-9]{30,}\b|github_pat_\w{30,}"
-            r"|xox[abprs]-[A-Za-z0-9-]{10,}|ATATT[\w=-]{20,}|glpat-[\w-]{20,}|sk-(?=[A-Za-z_-]*\d)[\w-]{20,})"
+        (re.compile(r"(\s(?:-b|--cookie)(?:\s+|=)?['\"]?)[^\s'\"=;]+=[^\s'\"]+"), r"\1[masked]"),  # curl -b 'sid=…'
+        (
+            re.compile(r"(?i)(\s--?[\w-]*(?:token|password|passwd|secret|api[_-]?key)\s+['\"]?)[^\s'\"]+"),
+            r"\1[masked]",
+        ),  # --password x
+        (re.compile(r"(\s(?:-u|--user)\s*['\"]?[^\s:'\"]+:)[^\s'\"]+"), r"\1[masked]"),  # curl -u user:password
+        (re.compile(r"://[^\s/?#:@'\"]+:[^\s/?#@'\"]+@"), "://[masked]@"),
+        # a token by its own shape, anywhere (a clone URL, a header of any name): lib/qa_sdet/scrub.py LITERAL_REDACTIONS
+        (
+            re.compile(
+                r"\b(?:eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*|AKIA[0-9A-Z]{16}\b|gh[pousr]_[A-Za-z0-9]{30,}\b|github_pat_\w{30,}"
+                r"|xox[abprs]-[A-Za-z0-9-]{10,}|ATATT[\w=-]{20,}|glpat-[\w-]{20,}|sk-(?=[A-Za-z_-]*\d)[\w-]{20,})"
+            ),
+            "[masked]",
         ),
-        "[masked]",
-    ),
-    # the rest of LITERAL_REDACTIONS: a private key, and a secret URL parameter (a presigned link's X-Amz-Signature)
-    (
-        re.compile(
-            r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,20000}?-----END [A-Z ]*PRIVATE KEY-----|"
-            r"(?:\s*[A-Za-z0-9+/=]{16,})*)"
+        # the rest of LITERAL_REDACTIONS: a private key, and a secret URL parameter (a presigned link's X-Amz-Signature)
+        (
+            re.compile(
+                r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:(?:(?!-----BEGIN )[\s\S]){0,20000}?-----END [A-Z ]*PRIVATE KEY-----|"
+                r"(?:\s*[A-Za-z0-9+/=]{16,})*)"
+            ),
+            "[masked]",
         ),
-        "[masked]",
-    ),
-    (
-        re.compile(
-            r"(?i)([?&](?:[A-Za-z0-9_-]{0,40}?(?:password|passwd|pwd|secret|token|api[ _-]?key|private[ _-]?key|"
-            r"secret[ _-]?key|access[ _-]?key|account[ _-]?key|subscription[ _-]?key|session[ _-]?id|"
-            r"password[ _-]?(?:confirm(?:ation)?|repeat))|sig|signature|x-amz-signature|x-amz-credential|"
-            r"x-amz-security-token|x-goog-signature|x-goog-credential)=|\b(?:access_token|id_token|api_key|apikey)=)"
-            r"(?!\[masked|<|\$\{|\{|:\w)[^&\s\"'`#]+"
+        (
+            re.compile(
+                r"(?i)([?&](?:[A-Za-z0-9_-]{0,40}?(?:password|passwd|pwd|secret|token|api[ _-]?key|private[ _-]?key|"
+                r"secret[ _-]?key|access[ _-]?key|account[ _-]?key|subscription[ _-]?key|session[ _-]?id|"
+                r"password[ _-]?(?:confirm(?:ation)?|repeat))|sig|signature|x-amz-signature|x-amz-credential|"
+                r"x-amz-security-token|x-goog-signature|x-goog-credential)=|\b(?:access_token|id_token|api_key|apikey)=)"
+                r"(?!\[masked|<|\$\{|\{|:\w)[^&\s\"'`#]+"
+            ),
+            r"\1[masked]",
         ),
-        r"\1[masked]",
-    ),
-]
+    ]
+
+
 DENIAL_LOG_LINES = 2000
 PLUGIN_LOG_NAME = "plugin-log.jsonl"
 # lib's plugin_log writes the same log by the same caps (tests/test_guard.py LibMirrorsGuard pins the two)
@@ -71,7 +78,7 @@ MAX_PINNED_NOTES = 200  # the newest user notes a trim keeps however many automa
 
 
 def mask(text):
-    for rx, rep in _MASKS:
+    for rx, rep in _masks():
         text = rx.sub(rep, text)
     return text
 
@@ -119,7 +126,7 @@ def _clean_fields(obj):
 def run_fields(data):
     """{run, slug, run_id} of the live run marker, as far as it names them; {} without one. Best effort."""
     try:
-        _, m = guard_paths.read_marker(guard_paths.cwd_of(data))
+        _, m = guard_paths.marker_of(data)
         if not m or not m.get("run_dir"):
             return {}
         return {"run": os.path.basename(str(m["run_dir"])), **{k: str(m[k]) for k in ("slug", "run_id") if m.get(k)}}
@@ -158,6 +165,8 @@ LOCK_WAIT = 1.0  # seconds: a holder that sleeps (`flock qa-out sleep 600`, a st
 def lock_for(fd, wait=LOCK_WAIT):
     """Whether the exclusive flock on `fd` was taken within `wait` seconds. Without it the line is still appended (an
     O_APPEND write of one line) and only the trim, which rewrites the log, is skipped."""
+    import fcntl  # here: only a log write takes the lock (an approved call writes none)
+
     end = time.monotonic() + wait
     while True:
         try:
@@ -190,6 +199,8 @@ def _append_line(folder, line, trim=True):
         if size > MAX_BYTES or raw.count(b"\n") > TRIM_HIGH:  # below both: nothing decoded or rewritten
             # "\n" alone ends an event: splitlines() also cuts at U+2028, U+2029 and U+0085, which JSON keeps raw
             lines = [x + "\n" for x in raw.decode("utf-8", "replace").split("\n") if x]
+            import tempfile  # here: ~4 ms to load, and only a trim needs it
+
             tfd, tmp = tempfile.mkstemp(dir=folder, prefix=".plugin-log.", suffix=".tmp")
             try:
                 with os.fdopen(tfd, "w", encoding="utf-8", errors="replace") as tf:
@@ -278,7 +289,7 @@ def call_key(cmd):
     return hashlib.sha1(" ".join(str(cmd).split()).encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:12]
 
 
-CONFIRM_SECONDS = 30  # how long after its qa-sdet- record's Delete press a confirm press is that delete's
+CONFIRM_SECONDS = 60  # how long after its qa-sdet- record's Delete press a confirm press is that delete's
 TRACE_TAIL = 64 << 10  # bytes of the call trace own_delete_before reads: its latest records
 
 
@@ -324,7 +335,7 @@ def trace_request(data, reason, approve, blocker, mark=None):
             or guard_paths.agent_role(data) not in guard_paths.EXPLORERS
         ):
             return
-        path, m = guard_paths.read_marker(guard_paths.cwd_of(data))
+        path, m = guard_paths.marker_of(data)
         if not path:
             return
         tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}

@@ -114,8 +114,17 @@ SECRET_JS = re.compile(
 WRITE_JS = re.compile(r"\bXMLHttpRequest\b|\bsendBeacon\b")
 METHOD_JS = re.compile(r"(?i)\bmethod[^\w=!]*[:=](?!=)\s*['\"`]\s*(post|put|patch|delete)\b")  # not a comparison
 URL_JS = re.compile(r"(?i)https?://[^\s'\"`)]+")
-SCHEMELESS_JS = re.compile(r"(?i)[\"'`(=,]\s*//([a-z0-9][a-z0-9.-]*)(:\d+)?")  # '//host' (not XPath //td)
+# '//host' in a string, a call or after = (src=//host), on its own line: not XPath //td, nor a comment after code
+SCHEMELESS_JS = re.compile(r"(?i)[\"'`(=][ \t]*//([a-z0-9][a-z0-9.-]*)(:\d+)?")
 RISKY_RE, PRESSES = re.compile(r"(?i)delete|remove"), {"click", "dblclick", "drag"}
+# the control a locator presses is its last part (not the dialog or list it sits in), and its name is its last string
+LEAF_RE = re.compile(r"\.contentFrame\(\)\.|>>|\.(?=(?:getBy\w+|locator|filter|first|last|nth)\()")
+QUOTED_RE = re.compile(r"""'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)\"""")
+DELETES_RE = re.compile(r"(?i)\b(delete|remove)\b")  # the verb itself: `Deleted items` names no action
+SAFE_PRESS_RE = re.compile(r"(?i)\s*(cancel|close|no|stay|keep|back|dismiss|undo|restore)\b")
+READ_ROLES = {"tab", "heading", "link", "checkbox", "switch", "combobox", "option", "menuitemcheckbox"}
+# typed into a delete's confirmation dialog: the word it asks for, the record's name, or into the dialog's own field
+CONFIRM_TEXT_RE = re.compile(r"(?i)\s*(delete|remove|confirm|yes)\s*")
 # what may come between a qa-sdet- record's Delete press and its confirm: reads of the page, no action on it
 PW_READS = set("snapshot screenshot find console requests network request-body response-body tab-list".split())
 
@@ -127,6 +136,30 @@ def pw_words(args):
         pos += [] if skip or a.startswith("-") else [a]
         skip = not skip and a in PW_VALUE_OPTS
     return (pos or [""])[0], pos[1:]
+
+
+def risky_press(words):
+    """Whether a press's target names a control that deletes or removes: its last part says Delete or Remove, and is
+    not a Cancel, Close, Keep, Undo, Restore… (with no Delete or Remove in its name), nor a tab, filter or link of
+    deleted or removed items. `Delete (cannot undo)` and a Delete button in any dialog still are."""
+    leaf = LEAF_RE.split(words)[-1]
+    if not RISKY_RE.search(leaf):
+        return False
+    said = [a or b for a, b in QUOTED_RE.findall(leaf)]
+    label = said[-1] if said else leaf
+    role = said[0] if said and leaf.lstrip(" .").startswith("getByRole") else ""
+    if DELETES_RE.search(label) or label == leaf:
+        return True
+    return not (SAFE_PRESS_RE.match(label) or (role in READ_ROLES and re.search(r"(?i)deleted|removed", label)))
+
+
+def confirm_typing(verb, rest):
+    """A fill or type that answers a delete's confirmation: the word it asks for, the record's qa-sdet- name, or any
+    text in a field of a dialog or named for the confirmation."""
+    if verb not in ("fill", "type") or not rest:
+        return False
+    text, target = rest[-1], rest[0] if verb == "fill" and len(rest) > 1 else ""
+    return bool(CONFIRM_TEXT_RE.fullmatch(text) or "qa-sdet-" in text or re.search(r"(?i)confirm|dialog", target))
 
 
 def check_eval(js, hosts):
@@ -144,8 +177,10 @@ def check_eval(js, hosts):
 
 def check_pw(call, args):
     """Rule 2 for one playwright-cli call; a press on Delete or Remove is held (call.hold)."""
-    (verb, rest), hosts = pw_words(args), gp.allowed_hosts()
-    if verb not in PW_READS | PRESSES:  # an action between a Delete press and its confirm (eval included)
+    (verb, rest), hosts = pw_words(args), call.hosts()
+    if confirm_typing(verb, rest) and call.explorer and (call.own or (call.own is None and call.after_own_delete())):
+        call.own = True  # the confirmation typed between a qa-sdet- record's Delete press and its confirm
+    elif verb not in PW_READS | PRESSES:  # an action between a Delete press and its confirm (eval included)
         call.own = False
     if opt := next((a.split("=", 1)[0] for a in args if a.split("=", 1)[0] in PW_SOURCES), None):
         return f"playwright-cli {opt} picks another browser or config; open it with qa-mem browser-open"
@@ -159,7 +194,7 @@ def check_pw(call, args):
         return f"playwright-cli {verb} is fault injection; rerun the skill with --faults to allow it"
     if verb == "eval":
         return check_eval(" ".join(rest), hosts)
-    if verb in PRESSES and RISKY_RE.search(" ".join(rest)):
+    if verb in PRESSES and risky_press(" ".join(rest)):
         own, confirm = "qa-sdet-" in " ".join(rest), call.explorer and call.after_own_delete()
         if not (own or confirm):
             call.hold(gp.RISKY_WORD)
@@ -214,8 +249,8 @@ def step_scripts(args):
 def risky_steps(text, pair=False):
     """A step script with a press on a control named Delete or Remove (not a qa-sdet- record), read as run-cases reads
     it (JSON): every step list at any depth. With `pair` (the explorer's), a press that follows a qa-sdet- record's
-    Delete or Remove press in the same list, with only checks and finds between, is its confirm. Text that is no JSON
-    is held when it says Delete or Remove at all."""
+    Delete or Remove press in the same list, with only checks, finds and its typed confirmation between, is its
+    confirm. Text that is no JSON is held when it says Delete or Remove at all."""
     try:
         script = json.loads(text)
     except (ValueError, RecursionError):
@@ -229,11 +264,12 @@ def risky_steps(text, pair=False):
         for step in items:
             press = isinstance(step, list) and bool(step) and isinstance(step[0], str) and step[0] in PRESSES
             words = " ".join(w for w in step[1:] if isinstance(w, str)) if press else ""
-            if press and RISKY_RE.search(words):
+            plain = isinstance(step, list) and bool(step) and all(isinstance(w, str) for w in step)
+            if press and risky_press(words):
                 if "qa-sdet-" not in words and not (pair and own):
                     return True
                 own = "qa-sdet-" in words and isinstance(x, list)
-            elif not (isinstance(step, dict) or (isinstance(step, list) and step[:1] == ["find"])):
+            elif not (isinstance(step, dict) or (plain and (step[0] == "find" or confirm_typing(step[0], step[1:])))):
                 own = False
     return False
 
@@ -451,26 +487,50 @@ PATTERN_FIRST = set("grep egrep fgrep sed jq awk".split())  # the first operand 
 FILTER_BAD = {  # a form that writes, runs or reads beyond its operands, matched on the words joined by spaces
     "true": r".",
     ":": r".",
-    "jq": r"(^| )(-[a-zA-Z]*[fL]|--from-file|--rawfile|--slurpfile)|\$ENV|\benv\b|\bimport\b|\binclude\b",
-    "date": r"(^| )(?!(-u|--utc|\+\S*)( |$))\S",
+    # jq's env, import and include builtins (`.env` is a key)
+    "jq": r"(^| )(-[a-zA-Z]*[fL]|--from-file|--rawfile|--slurpfile)|\$ENV|(?<![.\w$])(env|import|include)\b",
     "sort": r"(^| )(-[a-zA-Z]*o|--output|--compress)",
     "uniq": r"(^| )[^-\s]",  # uniq IN OUT writes OUT: stdin only
     "wc": r"--files0",
-    "awk": r"(^| )-[^F]|system|getline|ENVIRON|close|[>|@]",
+    "awk": r"(^| )-(?![Fv]( |$))|system|getline|ENVIRON|close|[>|@]",  # -F and -v (a variable) only
     "sed": r"(^| )(-[a-zA-Z]*[ifes]|--)|^(?!-n( -[Er])* (\d+|\$|/[^/]*/)(,(\d+|\$|/[^/]*/))?p( |$))",  # sed -n 'N,Mp' [file]
 }
-# each word of the explorer's `date` (it reads the clock to type a date): never -s/--set, -f/--file, -d or a redirect
-EXPLORER_DATE = re.compile(
+# each word of a `date` (the explorer reads the clock to type a date): never -s/--set, -f/--file, -d or a redirect
+DATE_WORD = re.compile(
     r"-u|--utc|-R|-I(date|hours|minutes|seconds|ns)?|--iso-8601(=(date|hours|minutes|seconds|ns))?|\+.*"
 )
 
 
+def readable(call, p):
+    """p is in the project, a run or the references, and no secret: a filter may read it."""
+    roots = {*call.roots, call.run, call.project, REFERENCES} - {None}
+    return any(gp.under(p, r) for r in roots) and not is_secret(p, call.secrets(config=False))
+
+
+def scratch_rm(call, seg):
+    """The explorer's rm (or rm -f) of throwaway files in its own run's scratch/: each operand inside it, as written
+    and as its real path (never through a link out of it), never scratch/ itself, no glob."""
+    scratch = os.path.join(call.run, "scratch") if call.run and call.explorer else None
+    files = [w for w in seg.plain if w != "-f"]
+    lexical = lambda w: os.path.normpath(os.path.join(call.cwd, os.path.expanduser(w)))
+    inside = lambda p: scratch is not None and p.startswith(scratch + os.sep)
+    return bool(scratch and files) and all(
+        not w.startswith("-")
+        and not any(c in w for c in GLOBS.values())
+        and inside(lexical(w))
+        and inside(call.real(w))
+        for w in files
+    )
+
+
 def approvable(call, seg):
-    """Rule 7 for one command: its program first, no word the shell fills in, no input redirection, its outputs in a
-    run folder; and a checked playwright-cli call, qa-mem, a read of acli, sleep up to 30, a read-only filter of files
-    in the project or a run (never a secret), or a cd into one."""
+    """Rule 7 for one command: its program first, no word the shell fills in, no input but from a file a filter may
+    read, its outputs in a run folder; and a checked playwright-cli call, qa-mem, a read of acli, sleep up to 30, a
+    plain date, a read-only filter of files in the project or a run (never a secret), a cd into one, or the
+    explorer's rm of a throwaway file in its scratch/."""
     words, outs = seg.words[1:], [call.real(o) for o in seg.outs if o not in STREAMS]
-    if seg.i != 0 or seg.ins or DOLLAR in "".join(seg.words) or not all(map(call.in_run, outs)):
+    ins_ok = all(readable(call, call.real(i)) for i in seg.ins)
+    if seg.i != 0 or not ins_ok or DOLLAR in "".join(seg.words) or not all(map(call.in_run, outs)):
         return False
     if seg.name in ("playwright-cli", "qa-mem"):
         return not any(c in w for w in words for c in GLOBS.values())
@@ -478,20 +538,22 @@ def approvable(call, seg):
         return acli_action(seg.plain)[0] not in ACLI_WRITE and not {"--web", "login"} & set(seg.plain)
     if seg.name == "sleep":
         return len(words) == 1 and bool(re.fullmatch(r"\d+(\.\d+)?", words[0])) and float(words[0]) <= 30
-    if seg.name == "date" and call.explorer:
+    if seg.name == "date":
         plain = not seg.outs and not any(c in w for w in words for c in GLOBS.values())
-        return plain and all(EXPLORER_DATE.fullmatch(w) for w in seg.plain)
+        return plain and all(DATE_WORD.fullmatch(w) for w in seg.plain)
+    if seg.name == "rm":
+        return scratch_rm(call, seg)
     if seg.name not in FILTERS or re.search(FILTER_BAD.get(seg.name, "(?!)"), " ".join(seg.plain)):
         return False
     files = [] if seg.name in TEXT_ONLY else seg.plain
     if seg.name in PATTERN_FIRST and "-e" not in files:  # the pattern, script or filter is no file
         files = [a for a in files if a is not next((a for a in files if not a.startswith("-")), None)]
     paths = [call.real(w.split("=", 1)[-1]) for w in files if "/" in w or w[:1] in "~." or seg.name == "cd"]
-    roots, secrets = {*call.roots, call.run, call.project, REFERENCES} - {None}, secret_roots(config=False)
+    roots, secrets = {*call.roots, call.run, call.project, REFERENCES} - {None}, call.secrets(config=False)
     return (
         all(map(glob_ok, words))
         and all(any(gp.under(p, r) for r in roots) for p in paths)
-        and not any(is_secret(call.real(w), secrets) for w in seg.plain if len(w) < 256)
+        and not any(is_secret(call.real(w), secrets) for w in files if len(w) < 256)  # a pattern is no file
     )
 
 
@@ -508,7 +570,7 @@ class Call:
 
     def __init__(self, data):
         self.cwd, self.role = gp.cwd_of(data), gp.agent_role(data)
-        self.marker_path, marker = gp.read_marker(self.cwd)
+        self.marker_path, marker = gp.marker_of(data)
         self.explorer, self.marker = self.role in gp.EXPLORERS, marker or {}
         # the last action so far in this call pressed a qa-sdet- record's Delete or Remove (None: no action yet), and
         # what the call trace records of it (guard_log.trace_request)
@@ -518,6 +580,16 @@ class Call:
         self.project = project if project not in ("/", gp.home()) else None  # the files a filter may read
         self.roots = gp.run_roots({self.cwd, os.environ.get("CLAUDE_PROJECT_DIR")})
         self.approve, self.blocker, self.ask = True, None, None
+        self._read: dict = {}  # allowedHosts and the secret folders, read once a call (every segment asks)
+
+    def hosts(self):
+        return self._read.setdefault("hosts", gp.allowed_hosts())
+
+    def secrets(self, config=True):
+        key = f"secrets {config}"
+        if key not in self._read:
+            self._read[key] = secret_roots(config)
+        return self._read[key]
 
     def real(self, p):
         return gp.real(p, self.cwd) if len(p) < 4096 else ""
@@ -622,22 +694,27 @@ def check_files(call, tool, tin):
         init = {os.path.join(gp.qa_out_of(b), "init") for b in (call.cwd, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
         if write and not all(os.path.dirname(p) in init and CODE_MAP_RE.fullmatch(os.path.basename(p)) for p in paths):
             return "the qa-mapper writes only qa-out/init/code-map-<area>[-<n>].json, the `out` its prompt names", False
-        above = tool == "Grep" and any(gp.ancestor(p, r) for p in paths for r in secret_roots())
-        if not write and (above or any(map(is_secret, paths))):
+        roots = call.secrets()
+        above = tool == "Grep" and any(gp.ancestor(p, r) for p in paths for r in roots)
+        if not write and (above or any(is_secret(p, roots) for p in paths)):
             return (
                 "the qa-mapper reads source only; secrets (.env, keys, credentials, qa-sdet data, config) stay closed",
                 False,
             )
+        if not write:  # its project's source and its code maps: read at once
+            return None, all(any(gp.under(p, r) for r in {call.project, *init} - {None}) for p in paths)
         return None, tool in ("Write", "Edit") and not any(map(linked, paths))  # Edit: fixing a rejected map
     if call.explorer and write:
         if not all(run_file(call, p) for p in paths):
             return RUN_FILES, False
-        return None, tool == "Write" and call.run is not None
+        return None, tool in ("Write", "Edit") and call.run is not None  # run_file pinned each to the marker's run
     if call.explorer:  # its reads: no secret (Pi runs a read at once, with no permission prompt of its own)
-        roots = secret_roots(config=False)
+        roots = call.secrets(config=False)
         above = tool in ("Grep", "Glob", "LS") and any(gp.ancestor(p, r) for p in paths for r in roots)
         if above or any(is_secret(p, roots) for p in paths):
             return "the explorer reads no secret (.env, keys, credentials, qa-sdet data)", False
+        mine = {call.run, call.project, REFERENCES} - {None}  # its run, its project and the plugin's references
+        return None, all(any(gp.under(p, r) for r in mine) for p in paths)
     return None, False
 
 

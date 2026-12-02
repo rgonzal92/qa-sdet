@@ -151,6 +151,18 @@ def read_marker(cwd):
     return None, None
 
 
+_MARKER: list = []  # [the hook input, its marker_of]: the call being decided, its run marker read once
+
+
+def marker_of(data):
+    """read_marker for this tool call's folder, read once a call: the scope check, the rules and the call trace all
+    ask (a hook runs once a call; the tests decide many in one process, so only the last call's is kept)."""
+    if not _MARKER or _MARKER[0] is not data:
+        found = read_marker(cwd_of(data))
+        _MARKER[:] = [data, found]
+    return _MARKER[1]
+
+
 # ---------- the hook's input ----------
 def clean(v):
     """A string from the input without NULs and lone surrogates: no path holds them, and os.path raises on them."""
@@ -185,7 +197,7 @@ def in_scope(data):
     the data folder short of HOME (`rm -rf ~/.local`); a file tool on or above one of those folders, or that names one.
     Any error here counts as QA work: the guard decides."""
     try:
-        if agent_role(data) in QA_ROLES or read_marker(cwd_of(data))[0] is not None:
+        if agent_role(data) in QA_ROLES or marker_of(data)[0] is not None:
             return True
         tool, tin = data.get("tool_name"), {} if data.get("tool_input") is None else data["tool_input"]
         if not isinstance(tin, dict):

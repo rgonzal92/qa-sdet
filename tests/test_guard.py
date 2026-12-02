@@ -248,6 +248,30 @@ class QaScope(unittest.TestCase):
         self.assertIn('"deny"', out[0])
         self.assertEqual(out[-1], "['guard', 'guard_log', 'guard_paths']")
 
+    def test_an_approved_call_reads_the_marker_once_and_loads_no_log_writer(self):
+        """The hook runs before every tool call: an approved explorer call read the run marker three times, and
+        loaded tempfile and the log's masks, which only a denial or an error writes with."""
+        probe = (
+            "import runpy, sys; sys.path.insert(0, sys.argv[2]); import guard_paths as gp; reads = []; "
+            "real = gp.read_marker; gp.read_marker = lambda cwd: reads.append(cwd) or real(cwd); "
+            "runpy.run_path(sys.argv[1], run_name='__main__'); import guard_log; "
+            "print(len(reads), 'tempfile' in sys.modules, guard_log._masks.cache_info().currsize)"
+        )
+        cwd = project(run_dir=str(RUN), slug="form")
+        data = {"tool_name": "Bash", "tool_input": {"command": "playwright-cli -s=qa snapshot"}, "cwd": str(cwd)}
+        r = subprocess.run(
+            [sys.executable, "-c", probe, str(ROOT / "hooks/pretooluse.py"), str(ROOT / "hooks")],
+            input=json.dumps({**data, "agent_type": EX}),
+            capture_output=True,
+            text=True,
+            env={**os.environ, "CLAUDE_PROJECT_DIR": ""},
+            check=True,
+        )
+        decision, counts = r.stdout.splitlines()
+        self.assertIn('"allow"', decision)
+        self.assertEqual(counts, "1 False 0")
+        self.assertEqual(g.guard_log.mask("Authorization: Bearer abc"), "Authorization: [masked]")
+
 
 class LibMirrorsGuard(unittest.TestCase):
     """The guard imports nothing from lib (it is the trust root and starts fast); lib's copy of its host rules, used by

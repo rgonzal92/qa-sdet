@@ -173,6 +173,24 @@ class Browser(Case):
         )
 
 
+class EvalComments(Case):
+    def test_a_js_comment_is_no_url_but_a_schemeless_url_in_a_string_is(self):
+        self.each(
+            "allow",
+            [
+                "playwright-cli -s=qa --raw eval 'const x = 1,\n//el.value read below\nx'",
+                "playwright-cli -s=qa --raw eval '(a.b) //see docs.example.com\n'",
+                "playwright-cli -s=qa --raw eval 'x = 2 // note.txt'",
+            ],
+            ex,
+        )
+        for js in ('fetch("//evil.example/x")', "fetch(`//evil.example/x`)", 'new Image().src = "//evil.example/p"'):
+            self.assertEqual(ex(f"playwright-cli -s=qa --raw eval '{js}'"), "deny", js)
+        self.assertEqual(ex("playwright-cli -s=qa --raw eval \"fetch('//evil.example/x')\""), "deny")
+        img = "document.body.insertAdjacentHTML('beforeend', '<img src=//evil.example/p>')"  # the = form stays
+        self.assertEqual(ex(f'playwright-cli -s=qa --raw eval "{img}"'), "deny")
+
+
 class DeleteHold(Case):
     """A press on a control whose target text says Delete or Remove asks the user, unless it names a qa-sdet- record."""
 
@@ -202,6 +220,30 @@ class DeleteHold(Case):
         typed = """'{"TC-1": [["fill", "getByLabel(\\"Note\\")", "remove me"], ["click", "#save"]]}'"""
         for steps in (own, typed):
             self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps={steps}"), "allow")
+
+    def test_only_the_pressed_control_is_read_not_the_dialog_or_list_around_it(self):
+        """The control pressed is the locator's last part: Cancel in a Delete dialog, a tab or filter of deleted items,
+        a Restore button change nothing. A control that deletes still asks, whatever it sits in."""
+        safe = [
+            "getByRole('dialog', { name: 'Delete note' }).getByRole('button', { name: 'Cancel' })",
+            "getByRole('dialog', { name: 'Delete note' }).getByRole('button', { name: 'Close' })",
+            "getByRole('tab', { name: 'Deleted items' })",
+            "getByRole('button', { name: 'Restore deleted' })",
+            "getByRole('checkbox', { name: 'Show removed' })",
+        ]
+        self.each("allow", [f'playwright-cli -s=qa click "{x}"' for x in safe], ex)
+        cancel = json.dumps({"TC-1": [["click", safe[0].replace("'", '"')]]})
+        self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps '{cancel}'"), "allow")
+        risky = [
+            "getByRole('dialog', { name: 'Delete note' }).getByRole('button', { name: 'Delete' })",
+            "getByRole('button', { name: 'Delete (cannot undo)' })",
+            "getByRole('tab', { name: 'Delete deleted items' })",
+            "getByRole('dialog', { name: 'Cancel' }).getByRole('button', { name: 'Remove' })",
+            "getByRole('button', { name: 'Undo' }).locator('#delete')",
+        ]
+        self.each("ask", [f'playwright-cli -s=qa click "{x}"' for x in risky], ex)
+        delete = json.dumps({"TC-1": [["click", risky[0].replace("'", '"')]]})
+        self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps '{delete}'"), "ask")
 
     def test_other_presses_are_not_held(self):
         self.each(
@@ -250,13 +292,39 @@ class DeleteConfirm(Case):
         self.assertEqual(self.mine(f"{self.OWN} && playwright-cli -s=qa snapshot && {self.CONFIRM}"), "allow")
         self.assertEqual(self.mine(f"{self.OWN} && {self.CONFIRM} && {self.CONFIRM}"), "ask")
 
-    def test_after_30_seconds_it_asks(self):
+    def test_after_60_seconds_it_asks(self):  # a model's turn can take half a minute
         self.mine(self.OWN)
-        self.age_last_request(29)
+        self.age_last_request(59)
         self.assertEqual(self.mine(self.CONFIRM), "allow")
         self.mine(self.OWN)
-        self.age_last_request(31)
+        self.age_last_request(61)
         self.assertEqual(self.mine(self.CONFIRM), "ask")
+
+    def test_a_typed_confirmation_keeps_its_confirm(self):
+        """A dialog that asks to type `delete` (or the record's name) before its Delete button (the fixture's notes):
+        the typing comes between the press and its confirm. Typing anything else still keeps the hold."""
+        typed = [
+            "playwright-cli -s=qa fill \"getByLabel('Confirmation')\" delete",
+            "playwright-cli -s=qa fill e7 qa-sdet-n1",
+            "playwright-cli -s=qa type DELETE",
+            "playwright-cli -s=qa fill \"getByRole('dialog').getByRole('textbox')\" yes",
+        ]
+        for cmd in typed:
+            with self.subTest(cmd=cmd):
+                self.setUp()
+                self.assertEqual(self.mine(self.OWN), "allow")
+                self.assertEqual(self.mine(cmd), "allow")
+                self.assertEqual(self.mine(self.CONFIRM), "allow")
+        self.setUp()
+        self.assertEqual(self.mine(f"{self.OWN} && {typed[0]} && {self.CONFIRM}"), "allow")
+        self.assertEqual(self.mine(typed[0]), "allow")
+        self.assertEqual(self.mine(self.CONFIRM), "ask")  # typing after no delete of its own is no confirmation
+        own = ["click", 'getByRole("row", {name: "qa-sdet-n1"}).getByText("Delete")']
+        confirm = ["click", 'getByRole("dialog").getByRole("button", {name: "Delete"})']
+        script = {"TC-1": [own, ["fill", "getByLabel('Confirmation')", "delete"], confirm]}
+        self.assertEqual(self.mine(f"qa-mem run-cases '{OUT}' --slug form --steps '{json.dumps(script)}'"), "allow")
+        script = {"TC-1": [own, ["fill", "getByLabel('Note')", "x"], confirm]}
+        self.assertEqual(self.mine(f"qa-mem run-cases '{OUT}' --slug form --steps '{json.dumps(script)}'"), "ask")
 
     def test_another_action_between_keeps_the_hold(self):
         between = [
@@ -465,7 +533,8 @@ class Explorer(Case):
             ],
             ex,
         )
-        self.each(None, ["echo x > /tmp/y", f"rm '{OUT}/scratch/p.yml'", "cat x > /tmp/y"], ex)
+        self.each(None, ["echo x > /tmp/y", "cat x > /tmp/y"], ex)
+        self.assertEqual(ex(f"rm '{OUT}/scratch/p.yml'"), "allow")  # a throwaway file of its own
         self.assertEqual(ex(f"playwright-cli -s=qa snapshot > '{OUT}/scratch/p.yml'"), "allow")
 
     def test_write_tool_only_to_its_run_files(self):
@@ -483,7 +552,9 @@ class Explorer(Case):
             ERUN / "qa-out/other/bugs/x.md",  # another run's folder
         ):
             self.assertEqual(file_tool("Write", path, EX, content="x"), "deny", path)
-        self.assertIsNone(file_tool("Edit", OUT / "bugs/BUG-1.md", EX))  # allowed, not at once
+        self.assertEqual(file_tool("Edit", OUT / "bugs/BUG-1.md", EX), "allow")  # its own run file, at once
+        for path in (OUT / ".data/run-form.json", OUT / ".data/plan.json", CFG, ERUN / "src.ts"):
+            self.assertEqual(file_tool("Edit", path, EX), "deny", path)
         (OUT / "bugs/linked.md").write_text("x")
         os.link(OUT / "bugs/linked.md", OUT / "scratch/other.md")
         self.assertEqual(file_tool("Write", OUT / "bugs/linked.md", EX, content="x"), "deny")  # it writes through
@@ -497,9 +568,12 @@ class Explorer(Case):
         self.assertEqual(call({**grep, "agent_type": EX}), "deny")  # a search above ~/.ssh reads it
         self.assertEqual(call({**grep, "tool_name": "LS", "agent_type": EX}), "deny")
         (ERUN / ".playwright-cli").mkdir(exist_ok=True)
-        for path in (OUT / "bugs/BUG-1.md", g.REFERENCES + "/bug-draft.md", ERUN / ".playwright-cli/page-1.yml", CFG):
-            self.assertIsNone(file_tool("Read", path, EX), path)
-        self.assertIsNone(file_tool("Grep", ERUN, EX, pattern="Save"))
+        for path in (OUT / "bugs/BUG-1.md", g.REFERENCES + "/bug-draft.md", ERUN / ".playwright-cli/page-1.yml"):
+            self.assertEqual(file_tool("Read", path, EX), "allow", path)  # its run, project and references: at once
+        self.assertEqual(file_tool("Grep", ERUN, EX, pattern="Save"), "allow")
+        self.assertEqual(file_tool("Glob", OUT, EX, pattern="*.md"), "allow")
+        for path in (CFG, TMP / "elsewhere.txt"):
+            self.assertIsNone(file_tool("Read", path, EX), path)  # outside them: Claude Code's own check
         self.assertIsNone(file_tool("Read", ERUN / ".env"))  # the main session's: Claude Code asks
 
 
@@ -517,8 +591,10 @@ class Mapper(Case):
             "agent_type": MAPPER,
         }
         self.assertEqual(call(grep), "deny")  # a search above ~/.ssh reads it
-        self.assertIsNone(file_tool("Read", src / "app.ts", MAPPER, src))
-        self.assertIsNone(file_tool("Read", src / "README.md", MAPPER, src))
+        self.assertEqual(file_tool("Read", src / "app.ts", MAPPER, src), "allow")  # its project's source, at once
+        self.assertEqual(file_tool("Read", src / "README.md", MAPPER, src), "allow")
+        self.assertEqual(file_tool("Grep", src, MAPPER, src, pattern="route"), "allow")
+        self.assertIsNone(file_tool("Read", TMP / "elsewhere.txt", MAPPER, src))
 
     def test_writes_only_its_code_map(self):
         src = project()
@@ -612,8 +688,46 @@ class Approval(Case):
         never = ["date -s 2020-01-01", "date --set=2020-01-01", "date -f days.txt", "date --file=days.txt"]
         never += [f"date > '{OUT}/scratch/now.txt'", "date -Iseconds >> /tmp/now", "date -d tomorrow", "date -Ix"]
         self.each(None, never, ex)
-        self.each("allow", ["date", "date +%s", "date -u +%H%M"])  # the main session, as before
-        self.each(None, ["date -Iseconds", "date -R", "date '+%m/%d/%Y %H:%M'"])
+        self.each("allow", ["date", "date +%s", "date -u +%H%M", "date -Iseconds", "date -R", "date '+%m/%d/%Y %H:%M'"])
+        self.each(None, ["date -s 2020-01-01", "date -f days.txt", "date -d tomorrow"])  # the main session's too
+
+    def test_read_only_filters_that_read_like_writes(self):
+        """jq's `.env` is a key, not jq's env builtin; awk -v sets a variable; a `< file` in the run reads it; the
+        explorer's rm of a throwaway file in its own scratch folder removes nothing else."""
+        page = f"'{OUT}/scratch/page.yml'"
+        self.each(
+            "allow",
+            [
+                f"jq -r '.env.url' '{OUT}/.data/plan.json'",
+                "playwright-cli -s=qa snapshot | jq '.env'",
+                "playwright-cli -s=qa snapshot | jq '.import, .include'",
+                "playwright-cli -s=qa snapshot | awk -v k=1 '{print k}'",
+                f"grep Save < {page}",
+                f"rm {page}",
+                f"rm -f {page} '{OUT}/scratch/b.png'",
+            ],
+            ex,
+        )
+        self.each(
+            None,
+            [
+                "playwright-cli -s=qa snapshot | jq env",
+                "playwright-cli -s=qa snapshot | jq '$ENV'",
+                "playwright-cli -s=qa snapshot | jq 'import \"x\" as x; .'",
+                "playwright-cli -s=qa snapshot | awk -f prog.awk",
+                "playwright-cli -s=qa snapshot | awk '{system(\"id\")}'",
+                "grep x < ~/.ssh/config",
+                f"rm -r '{OUT}/scratch'",
+                f"rm '{OUT}/scratch'",
+                f"rm {page} /tmp/x",
+            ],
+            ex,
+        )
+        self.assertEqual(ex(f"rm '{OUT}/bugs/BUG-1.md'"), None)  # its own, but no throwaway: Claude Code asks
+        self.assertEqual(ex(f"rm {ERUN}/src.ts"), "deny")
+        (OUT / "scratch/out").symlink_to(ERUN)
+        self.assertEqual(ex(f"rm '{OUT}/scratch/out/src.ts'"), "deny")  # through a link out of scratch
+        self.assertIsNone(run(f"rm {page}"))  # the main session's: Claude Code asks
 
     def test_the_main_session(self):
         self.each(
