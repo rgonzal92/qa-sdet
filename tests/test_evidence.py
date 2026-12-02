@@ -380,18 +380,22 @@ class Evidence(Base):
         self.png = self.proj / "qa-out/r/evidence/TC-1.png"
         self.png.parent.mkdir(parents=True)
 
-    def run_evidence(self, *args, outputs=(), annotate=True):
+    def run_evidence(self, *args, outputs=(), annotate=True, writes=True, unreadable=False):
+        """unreadable: annotate refuses the image (core.BadInput), as for an empty or cut-short file."""
         calls, outs = [], list(outputs)
 
         def fake(cmd, **kw):
             calls.append(cmd)
-            if "screenshot" in cmd:
+            if "screenshot" in cmd and writes:
                 self.png.write_bytes(b"png")
             return outs.pop(0) if outs else done(0)
 
+        refused = core.BadInput(f"evidence: can't read {self.png}")
         with (
             mock.patch.object(subprocess, "run", side_effect=fake),
-            mock.patch.object(evidence, "annotate", return_value=annotate) as ann,
+            mock.patch.object(
+                evidence, "annotate", return_value=annotate, side_effect=refused if unreadable else None
+            ) as ann,
             mock.patch.object(evidence, "has_pillow", return_value=annotate),  # annotate draws only with Pillow
         ):
             code, out, err = cli("evidence", str(self.png), *args)
@@ -505,6 +509,8 @@ class Evidence(Base):
 
             def fake(cmd, outs=outs, calls=calls, **kw):
                 calls.append(cmd)
+                if "screenshot" in cmd:
+                    self.png.write_bytes(b"png")
                 return outs.pop(0) if outs else done(0)
 
             with (
@@ -515,6 +521,50 @@ class Evidence(Base):
             self.assertEqual((code, json.loads(out)["method"]), (0, "highlight"), how)
             self.assertEqual(sum("screenshot" in c for c in calls), 1, calls)
             self.assertEqual(calls[-1], ["playwright-cli", "-s=qa", "highlight", "--hide"])
+
+    def test_a_browser_error_on_stdout_with_exit_0_is_a_failure(self):  # session.pw reads it so; evidence did not
+        err_out = done(0, out="### Error\nTarget page, context or browser has been closed")
+        on_screen = box("1,2,3,4,1280,720")
+        for name, how, outputs in (
+            ("highlight", ("--selector", "#msg"), [on_screen, err_out]),
+            ("screenshot", ("--selector", "#msg"), [on_screen, done(0), err_out]),
+            ("the ref's scroll", ("--ref", "e5"), [done(0), err_out]),
+        ):
+            with self.subTest(name):
+                self.png.unlink(missing_ok=True)
+                code, out, _, _, err = self.run_evidence(*how, "--label", "x", outputs=outputs, annotate=False)
+                self.assertEqual((code, out), (1, None), err)
+                self.assertTrue(err.startswith("evidence: "), err)
+
+    def test_a_screenshot_that_wrote_no_image_is_a_failure(self):
+        code, out, _, _, err = self.run_evidence(
+            "--selector", "#msg", "--label", "x", outputs=[box("1,2,3,4,1280,720")], annotate=False, writes=False
+        )
+        self.assertEqual((code, out), (1, None))
+        self.assertIn("no image was written", err)
+
+    def test_the_browser_screenshot_makes_a_missing_evidence_folder(self):
+        self.png.parent.rmdir()
+        code, out, _, _, err = self.run_evidence(
+            "--selector", "#msg", "--label", "x", outputs=[box("1,2,3,4,1280,720")], annotate=False
+        )
+        self.assertEqual((code, out["method"]), (0, "highlight"), err)
+        self.assertTrue(self.png.is_file())
+
+    def test_the_screenshot_is_taken_in_css_pixels_as_the_box_is_read(self):  # a HiDPI screen: device pixels, box off
+        self.assertIn("page.screenshot({path: D.png, type: 'png', scale: 'css'})", evidence.EVIDENCE_RC)
+
+    def test_an_image_annotate_cannot_read_is_removed_and_is_exit_1(self):
+        for name, how, outputs in (
+            ("pillow", ("--selector", "#msg"), [shot("10,20,30,40,1280,720")]),
+            ("highlight", ("--ref", "e5"), [done(0)]),  # no box: the browser's highlight, then the label's strip
+        ):
+            with self.subTest(name):
+                self.png.write_bytes(b"")  # what the screenshot left
+                code, out, _, _, err = self.run_evidence(*how, "--label", "x", outputs=outputs, unreadable=True)
+                self.assertEqual((code, out), (1, None), err)
+                self.assertTrue(err.startswith("evidence: can't read"), err)
+                self.assertFalse(self.png.exists())
 
     def test_a_ref_gets_the_same_box_and_label_as_a_selector(self):
         """Found in an audit: for a ref, so for every element inside a frame, the browser's own highlight marked the

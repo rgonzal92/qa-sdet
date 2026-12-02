@@ -56,7 +56,7 @@ EVIDENCE_RC = """async page => { const D = __DATA__; let got;
     const [innerWidth, innerHeight] = await page.evaluate(() => [innerWidth, innerHeight]); got = __BOX__; }
   const [x, y, w, h, vw, vh] = String(got || '').split(',').map(Number);
   if (!D.png || !(x < vw && y < vh && x + w > 0 && y + h > 0)) return {got};
-  try { await page.screenshot({path: D.png, type: 'png'}); } catch (e) { return {got, error: String((e && e.message) || e).slice(0, 300)}; }
+  try { await page.screenshot({path: D.png, type: 'png', scale: 'css'}); } catch (e) { return {got, error: String((e && e.message) || e).slice(0, 300)}; }
   return {got, shot: true}; }""".replace("__SCROLL__", SCROLL).replace("__BOX__", BOX)
 
 
@@ -103,9 +103,12 @@ def evidence(path, label, selector=None, ref=None):
 
     def pw(*a):
         try:
-            return session.pw_run(["-s=qa", *a], env, 60)
+            r = session.pw_run(["-s=qa", *a], env, 60)
         except (OSError, subprocess.TimeoutExpired) as e:  # not installed, or hung: a failed command like any other
             return subprocess.CompletedProcess(["playwright-cli", "-s=qa", *a], 1, "", str(e))
+        if r.returncode == 0 and (r.stdout or "").lstrip().startswith("### Error"):  # as session.pw reads it
+            return subprocess.CompletedProcess(r.args, 1, r.stdout, r.stderr or r.stdout)
+        return r
 
     def fail(what, r=None):
         detail = core.short((r.stderr or r.stdout or "").strip(), 200) if r is not None else ""
@@ -129,6 +132,11 @@ def evidence(path, label, selector=None, ref=None):
     res = session.raw_json(r.stdout) if r.returncode == 0 else None
     got = res.get("got") if res else None
     shot = lambda box: res is not None and res.get("shot") is True and annotate(png, [box], label)
+
+    def unreadable(e):  # the screenshot left an image annotate can't read: no image rather than a wrong one
+        png.unlink(missing_ok=True)
+        return fail(str(e).removeprefix("evidence: "))
+
     if res is not None and res.get("error"):
         return fail(f"screenshot failed: {core.short(str(res['error']), 200)}")
     if selector is not None:
@@ -141,7 +149,11 @@ def evidence(path, label, selector=None, ref=None):
         box = _on_screen(got)
         if box is None:
             return fail(f"the element {selector!r} is not on screen after scrolling to it: nothing saved")
-        if shot(box):
+        try:
+            drawn = shot(box)
+        except core.BadInput as e:
+            return unreadable(e)
+        if drawn:
             print(json.dumps({"path": str(png), "annotated": True, "method": "pillow"}))
             return 0
         target = selector  # no Pillow: the screenshot with the browser's own box
@@ -151,7 +163,11 @@ def evidence(path, label, selector=None, ref=None):
         box = _on_screen(got) if isinstance(got, str) else None
         if box is None and _numbers(got) is not None:  # a box, but off screen: as for a selector, nothing saved
             return fail(f"the element {ref!r} is not on screen after scrolling to it: nothing saved")
-        if box is not None and shot(box):
+        try:
+            drawn = box is not None and shot(box)
+        except core.BadInput as e:
+            return unreadable(e)
+        if drawn:
             print(json.dumps({"path": str(png), "annotated": True, "method": "pillow"}))
             return 0
         if (
@@ -161,6 +177,7 @@ def evidence(path, label, selector=None, ref=None):
             if r.returncode:
                 return fail(f"no element {ref!r} (take a fresh `find`)", r)
         target = ref  # no Pillow, or no box: the browser's own box
+    png.parent.mkdir(parents=True, exist_ok=True)
     try:
         r = pw("highlight", target, "--style", HIGHLIGHT_STYLE)
         if r.returncode:
@@ -170,7 +187,12 @@ def evidence(path, label, selector=None, ref=None):
             return fail("screenshot failed", r)
     finally:
         pw("highlight", "--hide")
-    annotate(png, [], label)  # Pillow there: the label's strip above the browser's box
+    if not (png.is_file() and png.stat().st_size > 0):
+        return fail("screenshot failed: no image was written")
+    try:
+        annotate(png, [], label)  # Pillow there: the label's strip above the browser's box
+    except core.BadInput as e:
+        return unreadable(e)
     print(json.dumps({"path": str(png), "annotated": True, "method": "highlight"}))
     return 0
 
