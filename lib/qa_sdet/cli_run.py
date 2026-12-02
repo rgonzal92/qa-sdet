@@ -271,12 +271,19 @@ def cmd_body_check(args: list[str]) -> int | None:
 
 
 def cmd_case(args: list[str]) -> int | None:
-    o = usage.opts(args, valued=("--slug", "--note", "--evidence", "--bug"))
+    o = usage.opts(args, valued=("--slug", "--note", "--evidence", "--bug"), flags=("--unannotated",))
     if len(o["_"]) != 3 or not o.get("--slug") or "--note" not in o:
         raise core.BadInput(f"usage: qa-mem case {usage.COMMANDS['case']}")
     from . import runfile
 
-    said = runfile.CaseResult(o["_"][1], o["_"][2], o["--note"], o.get("--evidence") or "", o.get("--bug") or "")
+    said = runfile.CaseResult(
+        o["_"][1],
+        o["_"][2],
+        o["--note"],
+        o.get("--evidence") or "",
+        o.get("--bug") or "",
+        o.get("--unannotated", False),
+    )
     print(runfile.set_case(o["_"][0], o["--slug"], said))
     return 0
 

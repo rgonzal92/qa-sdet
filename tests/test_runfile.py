@@ -190,6 +190,20 @@ class Case(RunFileBase):
         (ev / "TC-1.png").write_bytes(b"png")
         self.assertEqual(self.qa("case", *failed, str(ev / "TC-1.png"))[0], 0)
 
+    def test_a_plain_screenshot_is_said_unannotated(self):
+        """references/*-tips.md "Evidence image": when qa-mem evidence exits 1 the explorer takes a plain screenshot and
+        says so; REPORT.md then marks the image "(not highlighted)". Only with the image it is about."""
+        png = self.d / "evidence/TC-1.png"
+        png.write_bytes(b"png")
+        failed = ("case", "TC-1", "FAIL", "--note", "131 saved", "--bug", "BUG-1")
+        code, out = self.qa(*failed, "--unannotated")
+        self.assertEqual(code, 2, out)
+        self.assertIn("--evidence", out)
+        self.assertEqual(self.qa(*failed, "--evidence", str(png), "--unannotated")[0], 0)
+        self.assertIs(self.doc()["cases"][0]["annotated"], False)
+        self.assertEqual(self.qa(*failed, "--evidence", str(png))[0], 0)  # boxed after all: the flag goes
+        self.assertNotIn("annotated", self.doc()["cases"][0])
+
     def test_only_a_failed_case_takes_an_image(self):
         """A passing case needs no screenshot (changed 2026-12-02): --evidence on any other status is refused, so an
         explorer still taking one hears so at once."""

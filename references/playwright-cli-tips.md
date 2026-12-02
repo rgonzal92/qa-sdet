@@ -191,7 +191,7 @@ qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label 
 - In a frame: `find '<its text>'` shows its ref (`[ref=f1e15]`), then `qa-mem evidence '<png>' --ref f1e15 --label '<text>'`.
 - `no element matches`: fix the selector or use `--ref`. Never `--hires` or `--full-page`.
 
-**It exits 1:** `playwright-cli -s=qa screenshot --filename='<out>/evidence/<BUG-n or TC-n>.png'`, `annotated: false`, and name the element in the Actual or `actual`.
+**It exits 1:** `playwright-cli -s=qa screenshot --filename='<out>/evidence/<BUG-n or TC-n>.png'`, say it is not highlighted (a bug: `"annotated": false` in its `qa-mem record` entry; a case: `qa-mem case ... --evidence '<png>' --unannotated`), and name the element in the Actual or `actual`.
 
 **A console error** (a screenshot can't show it): its console card, after the screenshot:
 ```

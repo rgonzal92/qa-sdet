@@ -80,6 +80,7 @@ class CaseResult:
     note: str  # PASS and FAIL: what was seen (`actual`); the others: which step and why (`notes`)
     evidence: str = ""  # a FAIL's case image, <run>/evidence/<id>.png; "" for none (a passing case takes none)
     bug: str = ""  # BUG-n of a draft, a known bug's hash or a Jira key; a FAIL needs one
+    unannotated: bool = False  # the image is a plain screenshot (qa-mem evidence failed): REPORT.md says so
 
 
 # ---------- the file ----------
@@ -155,7 +156,7 @@ def _case_image(run: Path, cid: str, path: str) -> None:
 
 
 def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
-    """`qa-mem case <run> --slug S <id> <STATUS> --note '<line>' [--evidence <png>] [--bug <id>]`: the case's entry in
+    """`qa-mem case <run> --slug S <id> <STATUS> --note '<line>' [--evidence <png> [--unannotated]] [--bug <id>]`: the case's entry in
     run-<slug>.json, put in place of any earlier one; the file starts from the brief when this attempt has none."""
     run = _run_dir(run_dir, "case")
     cid, status, note, bug = (
@@ -172,6 +173,8 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
         raise core.BadInput("case: --note says what you saw (PASS, FAIL) or which step stopped it and why")
     if status == "FAIL" and not results.names_bug(bug):
         raise core.BadInput("case: a FAIL names its bug: --bug BUG-<n>, a known bug's hash or a Jira key")
+    if result.unannotated and not result.evidence:
+        raise core.BadInput("case: --unannotated says the --evidence image is a plain screenshot; give its --evidence")
     if result.evidence:
         if status != "FAIL":
             raise core.BadInput("case: --evidence is a FAIL's image only; a passing case needs no screenshot")
@@ -188,6 +191,7 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
         "status": status,
         ("actual" if status in SEEN else "notes"): note,
         **({"bug": bug} if bug else {}),
+        **({"annotated": False} if result.unannotated else {}),
     }
     with _locked(run, slug):
         doc = load_or_start(run, slug, fields)
