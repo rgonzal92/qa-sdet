@@ -12,10 +12,12 @@ a control named Delete or Remove."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
 from pathlib import Path
+from time import time as _wall_clock  # a marker's expiry; `time` is the call's own clock (its tests replace it)
 
 from . import core, evidence, ops, results, runfile, session, signals
 
@@ -182,6 +184,190 @@ def parse_locator(text):
     if not t or "getBy" in t or "`" in t or re.match(r"[\w$.]+\s*\(", t):  # another method, a chain, a template
         return None
     return ["css", t]
+
+
+def _chain_parts(text: str) -> list[str] | None:
+    """text cut at each `.name(` outside quotes, regex literals and brackets (`a.b('x').c()` -> a, b('x'), c()), or None
+    when a quote or bracket is left open."""
+    parts, start, depth, quote, regex, i = [], 0, 0, "", False, 0
+    while i < len(text):
+        c = text[i]
+        if quote or regex:
+            if c == "\\":
+                i += 1
+            elif (quote and c == quote) or (regex and c == "/"):
+                quote, regex = "", False
+        elif c in "'\"`":
+            quote = c
+        elif c == "/" and depth and text[:i].rstrip()[-1:] in ("(", ","):
+            regex = True
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "." and not depth and re.match(r"[A-Za-z_$][\w$]*\(", text[i + 1 :]):
+            parts.append(text[start:i])
+            start = i + 1
+        i += 1
+    return None if quote or regex or depth else [*parts, text[start:]]
+
+
+_LINK_RE = re.compile(
+    rf"(contentFrame|first|last)\(\)|nth\((\d{{1,3}})\)|filter\(\{{\s*hasText\s*:\s*({_STR})\s*,?\s*\}}\)", re.S
+)
+
+
+def parse_locator_chain(text: str) -> list | None:
+    """A step's or a check's locator as the JSON data BATCH_JS builds it again from with Playwright's own calls: a list
+    of links, each a parse_locator spec, ["frame"] (.contentFrame()), ["nth", n], ["first"], ["last"] or ["filter", text]
+    (.filter({ hasText: '…' })). A bare CSS selector only leads (alone, or before its frame). None for anything else:
+    a ref (only a snapshot names it), another method or option, a value that is no plain string (the step runs on its
+    own then, as playwright-cli reads it)."""
+    t = re.sub(r"^(?:this\.)?page\.", "", str(text or "").strip())
+    parts = _chain_parts(t) if t and not REF_RE.fullmatch(t) else None
+    if not parts:
+        return None
+    out: list = []
+    for i, part in enumerate(parts):
+        m = _LINK_RE.fullmatch(part) if i else None
+        if m:
+            name, n, has = m.groups()
+            out.append(
+                [name.replace("contentFrame", "frame")] if name else ["nth", int(n)] if n else ["filter", _js_str(has)]
+            )
+            continue
+        call = re.fullmatch(rf"(?:{_BY})\(.*", part, re.S)
+        spec = parse_locator(part) if call or (i == 0 and (len(parts) == 1 or parts[1] == "contentFrame()")) else None
+        if spec is None:
+            return None
+        out.append(spec)
+    return out or None
+
+
+# The steps a batch carries and the checks between them, in one fixed run-code (Node, with Playwright's page). Each
+# locator is built again from its parsed form (parse_locator_chain) with Playwright's own calls, which wait for the
+# element to be there and ready (at most 5 s, playwright-cli's own action timeout); after a click, a submit or an Enter
+# it waits as playwright-cli does (its settle, the requests the action started, the settle again if there were any), so
+# a list a filter refetches is read after it came. A check polls every 100 ms until its value matches or its time is
+# up. No step command: no page snapshot is written, and no settle is waited after a check. The case's last batch reads
+# the end URL and the first mismatched element's box (scrolled into view) in the same call. Every step, locator and value
+# is JSON data (__DATA__), never code; the batch stops at the first step that fails. Its answer: {out: [{k} | {k, v} |
+# {k, error, kind: missing|strict|invalid|other}], href, box?, stopped? (the step the time cap kept from starting)}. A
+# read that found the element but could not finish (it left the page mid-read) keeps the value read before it.
+BATCH_JS = r"""async page => { const D = __DATA__;
+  const END = Date.now() + D.budget, sleep = ms => new Promise(r => setTimeout(r, ms));
+  const said = e => String((e && e.message) || e).split('\n').map(x => x.trim()).filter(Boolean).slice(0, 3).join(' ').slice(0, 400);
+  const strict = e => /strict mode violation/.test(String(e)), missing = t => '"' + t + '" does not match any elements.';
+  const by = (r, s) => s[0] === 'testid' ? r.getByTestId(s[1])
+    : s[0] === 'testidre' ? r.getByTestId(new RegExp(s[1], s[2].replace(/[gy]/g, '')))
+    : s[0] === 'role' ? r.getByRole(s[1], s[2] === null ? {} : {name: s[2], exact: s[3]})
+    : s[0] === 'label' ? r.getByLabel(s[1], {exact: s[2]}) : s[0] === 'text' ? r.getByText(s[1], {exact: s[2]})
+    : s[0] === 'attr' ? (s[1] === 'title' ? r.getByTitle(s[2], {exact: s[3]})
+      : s[1] === 'placeholder' ? r.getByPlaceholder(s[2], {exact: s[3]}) : r.getByAltText(s[2], {exact: s[3]}))
+    : s[0] === 'css' ? r.locator(s[1]) : s[0] === 'frame' ? r.contentFrame() : s[0] === 'nth' ? r.nth(s[1])
+    : s[0] === 'first' ? r.first() : s[0] === 'last' ? r.last() : s[0] === 'filter' ? r.filter({hasText: s[1]})
+    : (() => { throw new Error('no such locator link'); })();
+  const build = chain => chain.reduce(by, page);
+  const built = (s, run) => { let L = null;
+    try { L = s.loc ? build(s.loc) : null; } catch (e) { return {k: s.k, error: said(e), kind: 'invalid'}; }
+    return run(L); };
+  const norm = v => String(v).split(/\s+/).filter(Boolean).join(' ');
+  const matches = (read, v, want) => { const g = norm(v), w = norm(want); return read === 'text' && w ? g.includes(w) : g === w; };
+  const READ = {text: el => (__TEXT__), value: el => (__VALUE__), visible: el => (__VISIBLE__)};
+  const value = async (L, read, ms) => { let n;
+    try { n = await L.count(); } catch (e) { throw Object.assign(new Error(said(e)), {kind: 'invalid'}); }
+    if (read === 'count') return String(n);
+    if (n === 0) return read === 'visible' ? 'false' : null;
+    try { return String(await L.evaluate(READ[read], undefined, {timeout: Math.max(250, ms)})); }
+    catch (e) { if (strict(e)) throw e; return undefined; } };
+  const check = async (s, L) => { const end = Math.min(END, Date.now() + s.ms); let v = null;
+    for (;;) {
+      try { const got = await value(L, s.read, end - Date.now()); if (got !== undefined) v = got; }
+      catch (e) { return {k: s.k, error: said(e), kind: e.kind || (strict(e) ? 'strict' : 'other')}; }
+      if (v !== null && (s.want === null || matches(s.read, v, s.want))) return {k: s.k, v};
+      if (Date.now() + 100 >= end) return v !== null ? {k: s.k, v} : {k: s.k, error: missing(s.target), kind: 'missing'};
+      await sleep(100); } };
+  const settled = async fn => { const reqs = [], on = r => reqs.push(r); page.on('request', on);
+    try { await fn(); await sleep(D.settle); } finally { page.off('request', on); }
+    if (reqs.some(r => r.isNavigationRequest())) return page.mainFrame().waitForLoadState('load', {timeout: 10000}).catch(() => {});
+    const done = reqs.map(r => ['document', 'stylesheet', 'script', 'xhr', 'fetch'].includes(r.resourceType())
+      ? r.response().then(x => x && x.finished()).catch(() => {}) : r.response().catch(() => {}));
+    await Promise.race([Promise.all(done), sleep(5000)]);
+    if (reqs.length) await sleep(D.settle); };
+  const act = async (s, L) => { const o = {timeout: Math.max(1, Math.min(5000, END - Date.now()))};
+    const enter = () => settled(() => (L ? L.press('Enter', o) : page.keyboard.press('Enter')));
+    try {
+      if (s.act === 'click') await settled(() => L.click(o));
+      else if (s.act === 'dblclick') await settled(() => L.dblclick(o));
+      else if (s.act === 'fill') { await L.fill(s.text, o); if (s.submit) await enter(); }
+      else if (s.act === 'type') { await page.keyboard.type(s.text); if (s.submit) await enter(); }
+      else if (s.act === 'press') await (s.text === 'Enter' ? enter() : page.keyboard.press(s.text));
+      else if (s.act === 'select') await L.selectOption([s.text], o);
+      else if (s.act === 'check') await L.check(o);
+      else if (s.act === 'uncheck') await L.uncheck(o);
+      else if (s.act === 'hover') await L.hover(o);
+      else throw new Error('no such step');
+      return {k: s.k};
+    } catch (e) {
+      if (L && !strict(e)) { try { if (await L.count() === 0) return {k: s.k, error: missing(s.target), kind: 'missing'}; } catch (x) {} }
+      return {k: s.k, error: said(e), kind: strict(e) ? 'strict' : 'other'}; } };
+  const boxOf = async L => { try { await L.evaluate(el => __SCROLL__, undefined, {timeout: 2000});
+      const r = await L.boundingBox({timeout: 2000}); if (!r) return null;
+      const [w, h] = await page.evaluate(() => [innerWidth, innerHeight]);
+      return [r.x, r.y, Math.max(1, r.width), Math.max(1, r.height), w, h].map(Math.round).join(','); } catch (e) { return null; } };
+  const out = [];
+  for (const s of D.steps) {
+    if (Date.now() >= END) return {out, stopped: s.k, href: page.url()};
+    const r = await built(s, L => (s.read ? check(s, L) : act(s, L)));
+    out.push(r);
+    if (r.error) return {out, href: page.url()};
+  }
+  const res = {out, href: page.url()}, first = D.steps.find((s, i) => s.read && s.want !== null && !matches(s.read, out[i].v, s.want));
+  const boxed = D.box === false ? null : D.box || (first && first.loc);
+  if (boxed) res.box = await boxOf(build(boxed));
+  return res; }"""
+BATCH_JS = (
+    BATCH_JS.replace("__TEXT__", READ_JS["text"])
+    .replace("__VALUE__", READ_JS["value"])
+    .replace("__VISIBLE__", READ_JS["visible"])
+    .replace("__SCROLL__", evidence.SCROLL)
+)
+BATCH = True  # False: every step its own playwright-cli command (the path of a step a batch can't carry; its tests)
+SETTLE_MS = (
+    500  # playwright-cli's settle in the explorer's session (session.pw_env: None keeps 500), as the batch waits it
+)
+_ACTS = {"click": 1, "dblclick": 1, "fill": 2, "type": 1, "press": 1, "select": 2, "check": 1, "uncheck": 1, "hover": 1}
+_TARGETED = {"click", "dblclick", "fill", "select", "check", "uncheck", "hover"}  # their first word is the locator
+HINTS = {
+    "missing": "nothing on the page matches it: find the control's name in the snapshot below (in a frame, its locator "
+    "starts with the frame's)",
+    "strict": "it matches several elements: narrow it (.first(), .nth(n), or the row or dialog it sits in)",
+}
+
+
+def batch_item(k: int, step: list | dict) -> dict | None:
+    """Step k as a batch carries it (BATCH_JS's data), or None: a navigation, find, tab-select, dialog-dismiss, an option
+    but --submit, a ref or a locator parse_locator_chain doesn't read runs on its own."""
+    if isinstance(step, dict):
+        loc = parse_locator_chain(step["check"])
+        ms = round(float(step.get("timeout", WAIT)) * 1000)
+        want = step.get("expect")
+        return (
+            {"k": k, "read": step["read"], "loc": loc, "want": want, "ms": ms, "target": step["check"]} if loc else None
+        )
+    verb, words = step[0], [w for w in step[1:] if w != "--submit"]
+    submit = len(words) < len(step) - 1
+    if (
+        _ACTS.get(verb) != len(words)
+        or any(OPTION_RE.match(w) for w in words)
+        or (submit and verb not in ("fill", "type"))
+    ):
+        return None
+    loc = parse_locator_chain(words[0]) if verb in _TARGETED else None
+    if verb in _TARGETED and loc is None:
+        return None
+    text = words[-1] if verb in ("fill", "select", "type", "press") else None
+    return {"k": k, "act": verb, "loc": loc, "text": text, "submit": submit, "target": words[0] if loc else ""}
 
 
 # ---------- the script ----------
@@ -454,73 +640,185 @@ def _read_bodies(cr: CaseRun, before: str) -> list[str]:
     )
 
 
+@core.record
+class CaseState:
+    """What one case of run_case has come to so far."""
+
+    lines: list  # what it prints
+    label: str  # its image's label: the case, then what stopped it or the mismatched value
+    failed: str = ""  # what stopped it, as its FAILED line says ("": nothing)
+    where: str = "start"  # the step that stopped it, whole, as the label names it (its locator may hold a colon)
+    hint: str = ""  # what to try, when the batch said why its step failed
+    loc: str = ""  # the first mismatched check's locator: the image boxes it
+    href: str | None = None  # the page's URL as the last batch left it (None: a command of its own ran after it)
+    boxed: bool = False  # the last batch read the mismatched element's box (box), the case's end
+    box: str | None = None  # that box, "x,y,w,h,viewport width,viewport height", or None (none on the page)
+
+
 def run_case(cr: CaseRun) -> list[str] | None:
-    """One case: the target, its steps until one fails, then its end URL, and its image when a step failed or a check
-    got NO MATCH (a passing case takes none). The lines to print; None when there is no browser."""
+    """One case: the target, its steps until one fails (the ones a batch carries in one call, _run_batch; any other on
+    its own, _run_step), then its end URL, and its image when a step failed or a check got NO MATCH (a passing case
+    takes none). The lines to print; None when there is no browser."""
     bodies = _read_bodies(cr, "the case's start") if cr.goto else []
     ok, said = session.pw(["goto", cr.target], _left(cr.deadline)) if cr.goto else (True, "")
     if not ok and "is not open" in said:
         return None
-    lines, failed, loc, label = (
-        [f"{cr.case_id}:", *bodies],
-        "" if ok else f"start: goto failed: {_error(said)}",
-        "",  # the first mismatched check's locator: the image boxes it
-        cr.case_id,
-    )
-    where = (
-        "start"  # what stopped the case, as its image's label names it: the step, whole (its locator may hold a colon)
-    )
-    for k, step in enumerate(cr.steps if ok else [], 1):
-        if time.monotonic() >= cr.deadline:
-            failed, where = f"step {k}: not started: time cap ({BUDGET} s a call)", f"step {k}"
-            break
-        if isinstance(step, dict):
-            value, err = check(step, cr.deadline)
-            said = f"step {k} check {step['read']} {core.short(step['check'], 100)}"
-            if value is None:
-                failed, where = f"{said}: {err}", said
+    st = CaseState(lines=[f"{cr.case_id}:", *bodies], label=cr.case_id)
+    st.failed = "" if ok else f"start: goto failed: {_error(said)}"
+    todo = list(enumerate(cr.steps, 1)) if ok else []
+    while todo and not st.failed:
+        seg = []
+        for k, step in todo if BATCH else ():
+            item = batch_item(k, step)
+            if item is None:
                 break
-            want = step.get("expect")
-            matched = want is None or _matches(step["read"], value, want)
-            lines.append(
-                f"  {said}: {core.short(value, 200)!r}"
-                + ("" if want is None else " match" if matched else f" NO MATCH ({want!r})")
+            seg.append((k, step, item))
+        if seg:
+            _run_batch(cr, st, seg, last=len(seg) == len(todo))
+            todo = todo[len(seg) :]
+        else:
+            _run_step(cr, st, *todo.pop(0))
+    return _case_end(cr, st)
+
+
+def _checked(cr: CaseRun, st: CaseState, k: int, step: dict, value: str) -> None:
+    """A check's value, read: its line, and the first mismatch's locator and label for the image."""
+    want = step.get("expect")
+    matched = want is None or _matches(step["read"], value, want)
+    st.lines.append(
+        f"  step {k} check {step['read']} {core.short(step['check'], 100)}: {core.short(value, 200)!r}"
+        + ("" if want is None else " match" if matched else f" NO MATCH ({want!r})")
+    )
+    if not matched and not st.loc:
+        st.loc, st.label = step["check"], f"{cr.case_id}: {core.short(' '.join(value.split()), 60)}"
+
+
+def _stop(st: CaseState, k: int, step: list | dict, error: str) -> None:
+    """Step k stopped the case: its FAILED line names the step whole (a check by what it reads) and why."""
+    name = f"check {step['read']} {core.short(step['check'], 100)}" if isinstance(step, dict) else " ".join(step)
+    st.where = f"step {k} {name if isinstance(step, dict) else core.short(name, 100)}"
+    st.failed = f"{st.where}: {error}"
+
+
+def _run_step(cr: CaseRun, st: CaseState, k: int, step: list | dict) -> None:
+    """Step k as its own playwright-cli command (a check: polled, check)."""
+    st.href, st.boxed = None, False
+    if time.monotonic() >= cr.deadline:
+        st.failed, st.where = f"step {k}: not started: time cap ({BUDGET} s a call)", f"step {k}"
+        return
+    if isinstance(step, dict):
+        value, err = check(step, cr.deadline)
+        if value is None:
+            _stop(st, k, step, err)
+        else:
+            _checked(cr, st, k, step, value)
+        return
+    if step[0] in NAVIGATIONS:
+        st.lines += _read_bodies(cr, f"step {k} {step[0]}")
+    ok, said = session.pw(step, _left(cr.deadline))
+    if not ok:
+        _stop(st, k, step, _error(said))
+    elif step[0] == "find":
+        st.lines.append(f"  step {k} find: {next((x for x in said.splitlines() if x and x[0] != '#'), '')[:200]}")
+
+
+def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
+    """The steps of seg ((k, step, batch_item)) in one run-code (BATCH_JS), read back as _run_step reads its own. The
+    case's last batch boxes the first mismatched element: one found before it (when the batch can build its locator),
+    else its own first."""
+    before = (parse_locator_chain(st.loc) or False) if st.loc else None
+    budget = max(0, round((cr.deadline - time.monotonic()) * 1000))
+    data = {"steps": [item for _, _, item in seg], "budget": budget, "box": before if last else False}
+    data["settle"] = SETTLE_MS
+    ok, said = session.pw(
+        ["--raw", "run-code", BATCH_JS.replace("__DATA__", json.dumps(data))], budget / 1000 + CLOSE_SECONDS
+    )
+    res = session.raw_json(said) if ok else None
+    if res is None:  # the browser tool failed, or gave no answer: the batch's first step is where it stopped
+        _stop(st, seg[0][0], seg[0][1], _error(said) if not ok else f"no answer from the page: {_error(said)}")
+        return
+    st.href = res["href"] if isinstance(res.get("href"), str) else None
+    st.boxed, st.box = "box" in res, res.get("box") if isinstance(res.get("box"), str) else None
+    got = {r.get("k"): r for r in res.get("out") or [] if isinstance(r, dict)}
+    for k, step, _ in seg:
+        r = got.get(k)
+        if r is None:
+            if res.get("stopped") == k:
+                st.failed, st.where = f"step {k}: not started: time cap ({BUDGET} s a call)", f"step {k}"
+            else:
+                _stop(st, k, step, "no answer from the page")
+            return
+        if r.get("error"):
+            err = _error(str(r["error"]))
+            _stop(
+                st,
+                k,
+                step,
+                f"the page can't read this locator ({core.short(err, 120)})" if r.get("kind") == "invalid" else err,
             )
-            if not matched and not loc:
-                loc, label = step["check"], f"{cr.case_id}: {core.short(' '.join(value.split()), 60)}"
-            continue
-        if step[0] in NAVIGATIONS:
-            lines += _read_bodies(cr, f"step {k} {step[0]}")
-        ok, said = session.pw(step, _left(cr.deadline))
-        if not ok:
-            where = f"step {k} {core.short(' '.join(step), 100)}"
-            failed = f"{where}: {_error(said)}"
-            break
-        if step[0] == "find":
-            lines.append(f"  step {k} find: {next((x for x in said.splitlines() if x and x[0] != '#'), '')[:200]}")
-    if failed:
-        lines += [f"  FAILED {failed}", f"  snapshot: {_snapshot(cr.run, cr.case_id)}"]
-        label = f"{cr.case_id}: stopped, {where}"
-    elif not loc:  # it passed: its end URL alone, no image
-        return [*lines, f"  end: {_href() or '?'}"]
-    found, href = box(loc) if not failed else (None, None)
+            st.hint = HINTS.get(str(r.get("kind")), "")
+            return
+        if isinstance(step, dict):
+            _checked(cr, st, k, step, str(r.get("v")))
+
+
+def _case_end(cr: CaseRun, st: CaseState) -> list[str]:
+    """The case's last lines: a failed step with the snapshot saved there, its end URL (read with the last batch when
+    one came last), and the image of a case with a failed step or a NO MATCH (a passing case takes none)."""
+    lines = st.lines
+    if st.failed:
+        hint = [f"  hint: {st.hint}"] if st.hint else []
+        lines += [f"  FAILED {st.failed}", *hint, f"  snapshot: {_snapshot(cr.run, cr.case_id)}"]
+        st.label = f"{cr.case_id}: stopped, {st.where}"
+    elif not st.loc:  # it passed: its end URL alone, no image
+        return [*lines, f"  end: {st.href or _href() or '?'}"]
+    found, href = (None, st.href) if st.failed else (_on_screen(st.box), st.href) if st.boxed else box(st.loc)
     lines.append(f"  end: {href or _href() or '?'}")
-    lines.append(f"  image: {_image(cr.run, cr.case_id, found, label)}")
+    lines.append(f"  image: {_image(cr.run, cr.case_id, found, st.label)}")
     return lines
 
 
-def _fresh_from_page_start(run: Path, slug: str) -> bool:
-    """Whether the explorer's call trace (<run>/.data/trace-<slug>.jsonl, written after each Bash call) shows page-start
-    as the last call that drove the browser: no playwright-cli call and no run-cases after it. The URL alone can't say
-    so (a dialog left open, a typed filter). No trace, or one that can't be read: False, and the case loads its page."""
+def _on_screen(text: str | None) -> tuple[int, int, int, int] | None:
+    """(x, y, w, h) of a box 'x,y,w,h,viewport width,viewport height' when it lies on the screen, else None."""
+    try:
+        x, y, w, h, vw, vh = (round(float(v)) for v in str(text).split(","))
+    except (ValueError, OverflowError):
+        return None
+    return (x, y, w, h) if x < vw and y < vh and x + w > 0 and y + h > 0 else None
+
+
+def _trace_records(run: Path, slug: str) -> list:
+    """The explorer's call trace of this page, oldest first (None for a line that can't be read): the live one
+    (qa-out/.active.progress, written around each Bash call) while a marker that has not expired names this run and
+    page, else the one the marker's stop kept (<run>/.data/trace-<slug>.jsonl)."""
+    qa_out = core.qa_out_of(run)
+    live = ops.run_of(qa_out)
+    try:
+        alive = live is not None and float(live[0].get("expires") or 0) > _wall_clock()
+    except (TypeError, ValueError):
+        alive = False
+    if live and alive and live[2] == slug and os.path.realpath(live[1]) == os.path.realpath(run):
+        return [r for _, r in ops._trace_lines(qa_out, live[0].get("expires"))]
     try:
         lines = (run / ".data" / f"trace-{slug}.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:
-        return False
-    for line in reversed(lines):
-        try:
-            r = json.loads(line)
-        except ValueError:
+        return []
+    return [_json_line(x) for x in lines]
+
+
+def _json_line(line: str) -> object:
+    try:
+        return json.loads(line)
+    except ValueError:
+        return None
+
+
+def _fresh_from_page_start(run: Path, slug: str) -> bool:
+    """Whether the explorer's call trace (_trace_records) shows page-start as the last call that drove the browser: no
+    playwright-cli call and no run-cases after it. The URL alone can't say so (a dialog left open, a typed filter). No
+    trace, or a line that can't be read: False, and the case loads its page."""
+    for r in reversed(_trace_records(run, slug)):
+        if r is None:
             return False
         if not isinstance(r, dict) or r.get("t") == "q":  # the guard's request line: no call of its own
             continue
@@ -560,12 +858,14 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
         _may_change_rules(script)
     start = time.monotonic()
     deadline, left = start + BUDGET, []
-    ok, said = session.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS)
+    # page-start left the page at the target and nothing drove the browser since: no second load then. Only then is
+    # the page's URL read first (an eval waits the settle); else the first case's load finds a closed browser
+    fresh = _fresh_from_page_start(run, slug)
+    ok, said = session.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS) if fresh else (True, "")
     if not ok and "is not open" in said:
         print(f"run-cases: no browser open: run `qa-mem page-start '{target}'` first", file=sys.stderr)
         return 1
-    # page-start left the page at the target and nothing drove the browser since: no second load then
-    here = session.unwrap_raw(said) if ok and _fresh_from_page_start(run, slug) else None
+    here = session.unwrap_raw(said) if ok and fresh else None
     for k, (cid, case) in enumerate(script.items()):
         if time.monotonic() >= deadline:
             left.append(cid)

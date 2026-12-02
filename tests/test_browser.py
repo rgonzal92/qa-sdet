@@ -409,6 +409,39 @@ class RunCases(BrowserBase):
         self.assertEqual(len(re.findall(r"^  step \d check count .* match$", out, re.M)), 5, out)
         self.assertIn("can't read this locator", out)
 
+    def test_steps_and_checks_are_one_browser_call_that_writes_no_page_snapshot(self):
+        """playwright-cli writes the page's snapshot to .playwright-cli/ after each action and waits its settle after
+        each check's eval: a batch does neither (the case's load still does)."""
+        slug = self.dispatch("/console/preferences")
+        self.open("/console/preferences")
+        frame = 'locator("#prefs").contentFrame().'
+        script = {
+            "TC-1": [
+                ["select", frame + 'getByLabel("Time zone")', "Europe/Madrid"],
+                {"check": frame + 'getByLabel("Time zone")', "read": "value", "expect": "Europe/Madrid"},
+                ["press", "Tab"],
+                {"check": frame + 'getByRole("option")', "read": "count", "expect": "2"},
+            ]
+        }
+        snapshots = lambda: len(list((self.proj / ".playwright-cli").glob("page-*.yml")))
+        before = snapshots()
+        with mock.patch.object(session, "pw_run", wraps=session.pw_run) as run:
+            out = self.run_script(slug, script)
+        self.assertEqual(len(re.findall(r"^  step \d check .* match$", out, re.M)), 2, out)
+        verbs = [c.args[0][2] if c.args[0][1] == "--raw" else c.args[0][1] for c in run.call_args_list]
+        self.assertEqual(verbs[-2:], ["goto", "run-code"], verbs)  # the case's load, then every step at once
+        self.assertNotIn("select", verbs)
+        self.assertEqual(snapshots() - before, 1, verbs)  # the load's own
+
+    def test_a_check_out_of_time_still_reports_what_it_read(self):
+        """Found by this class: a batched check's last read had no time left, timed out, and an element on the page
+        was reported as matching nothing (one save-then-reload run in seven). A read always gets its time."""
+        slug = self.dispatch("/notes.html")
+        self.open("/notes.html")
+        check = {"check": 'locator("h1")', "read": "text", "expect": "nothing like it", "timeout": 0.001}
+        out = self.run_script(slug, {"TC-1": [check, check]})
+        self.assertEqual(out.count("'Shift notes' NO MATCH ('nothing like it')"), 2, out)
+
     def test_a_reload_step_keeps_the_graphql_error_bodies(self):
         """gql.html: the page load's four GraphQL calls answer 200, three with an error in the body. A reload drops
         those answers: the script reads them first."""

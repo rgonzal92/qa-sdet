@@ -86,12 +86,20 @@ class Page:
 
 
 class RunCasesBase(Base):
+    """The step-at-a-time path: every step its own playwright-cli command, as a step the batch can't carry runs (a ref,
+    find, a locator form it doesn't read). The Batched class runs the batch."""
+
+    BATCH = False
+
     def setUp(self):
         super().setUp()
         self.config(**CFG)
         self.d = self.rundir("2026-11-30-PROJ-1", plan=PLAN)
         brief(self.d, extra=NOTHING)
         self.clock = Clock()
+        patch = mock.patch.object(steps, "BATCH", self.BATCH)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def run_cases(self, script, page=None, slug="form"):
         """(exit code, stdout + stderr, the fake page) of one run-cases call."""
@@ -370,8 +378,7 @@ class Runs(RunCasesBase):
         self.assertIn("NO MATCH", out)
         self.assertIn(f"end: {BASE}/form", out)
         hrefs = [k for k, c in enumerate(page.calls) if c[:3] == ["--raw", "eval", "location.href"]]
-        self.assertEqual(len(hrefs), 1, page.calls)  # the start's alone: the end's came with the box
-        self.assertLess(hrefs[0], page.calls.index(["goto", f"{BASE}/form"]), page.calls)
+        self.assertEqual(hrefs, [], page.calls)  # the end's came with the box; no start read: nothing said it was fresh
 
     def test_a_check_that_never_matches_stops_at_its_timeout_and_the_case_goes_on(self):
         page = Page(self.clock, texts={"getByRole('status')": ["Saving"]})
@@ -519,7 +526,7 @@ class Runs(RunCasesBase):
         code, out, page = self.run_cases({"TC-1": [["reload"]]}, Page(self.clock, is_open=False))
         self.assertEqual(code, 1, out)
         self.assertIn("page-start", out)
-        self.assertEqual(len(page.calls), 1)
+        self.assertEqual(page.verbs(), ["requests", "goto"])  # no URL read first: the first case's load finds it shut
 
     def test_the_lib_copy_of_the_step_rules(self):
         self.assertEqual(
@@ -584,6 +591,255 @@ class BodiesBeforeANavigation(RunCasesBase):
         self.assertIn("body-check before step 1 reload: 2 bodies read, 1 with a finding, 1 with no body left", out)
         self.assertIn("#3 POST /graphql#Zones → 200: error body: errors: Not allowed", out)
         self.assertIn("not reached (time cap): #7 POST /api/notes, #8 POST /graphql", out)
+
+
+class BatchPage(Page):
+    """playwright-cli as session.pw runs it, with each batch of steps (one run-code of steps.BATCH_JS) answered from
+    `answers` in turn: {"out": [{k} | {k, v} | {k, error, kind}], "href", "box"?, "stopped"?}. `batches`: the data of
+    each batch, as the script carried it."""
+
+    def __init__(self, clock, answers=(), **kw):
+        super().__init__(clock, **kw)
+        self.answers, self.batches = list(answers), []
+
+    def __call__(self, args, timeout):
+        if args[:2] == ["--raw", "run-code"] and "const D = " in args[2]:
+            self.calls.append(["--raw", "run-code", "<batch>"])
+            self.clock.t += self.cost
+            data = json.loads(args[2].split("const D = ", 1)[1].split(";\n", 1)[0])
+            self.batches.append(data)
+            self.code, answer = args[2], self.answers.pop(0)
+            return (False, answer) if isinstance(answer, str) else (True, json.dumps(answer) + "\n")
+        return super().__call__(args, timeout)
+
+
+class Batched(RunCasesBase):
+    """The steps a batch can carry, and the checks between them, run in one fixed run-code (BATCH_JS): no process, no
+    page snapshot written and no settle wait of a check's own a step; each check polls every 100 ms in the page's
+    process; the case's end URL (and the mismatched element's box) come with the last batch. The steps and every value
+    enter as JSON data only."""
+
+    BATCH = True
+    URL = f"{BASE}/form"
+
+    def test_contiguous_steps_and_checks_are_one_call_with_their_values_as_data(self):
+        evil = "'); process.exit(1); //${x}` "
+        answer = {"out": [{"k": 1}, {"k": 2}, {"k": 3, "v": "Saved 130"}, {"k": 4, "v": "3"}], "href": self.URL}
+        page = BatchPage(self.clock, [answer])
+        script = {
+            "TC-1": [["fill", "getByLabel('Speed')", evil, "--submit"], ["press", "Tab"],
+                     {"check": "getByRole('status')", "read": "text", "expect": "Saved", "timeout": 2},
+                     {"check": "locator('#prefs').contentFrame().getByRole('row')", "read": "count", "expect": "3"}],
+        }  # fmt: skip
+        code, out, page = self.run_cases(script, page)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(page.verbs(), ["requests", "goto", "run-code"])  # no step command, end-URL eval or count call
+        (data,) = page.batches
+        self.assertEqual(
+            data["steps"],
+            [
+                {"k": 1, "act": "fill", "loc": [["label", "Speed", False]], "text": evil, "submit": True,
+                 "target": "getByLabel('Speed')"},
+                {"k": 2, "act": "press", "loc": None, "text": "Tab", "submit": False, "target": ""},
+                {"k": 3, "read": "text", "loc": [["role", "status", None, False]], "want": "Saved", "ms": 2000,
+                 "target": "getByRole('status')"},
+                {"k": 4, "read": "count", "loc": [["css", "#prefs"], ["frame"], ["role", "row", None, False]],
+                 "want": "3", "ms": 5000, "target": "locator('#prefs').contentFrame().getByRole('row')"},
+            ],
+        )  # fmt: skip
+        self.assertEqual((data["box"], data["settle"]), (None, 500))  # the case's last batch boxes a mismatch itself
+        self.assertEqual(page.code.replace(json.dumps(data), "__DATA__"), steps.BATCH_JS)  # the code itself is fixed
+        self.assertNotIn(evil, page.code)
+        self.assertIn("step 3 check text getByRole('status'): 'Saved 130' match", out)
+        self.assertIn("step 4 check count locator('#prefs').contentFrame().getByRole('row'): '3' match", out)
+        self.assertIn(f"end: {self.URL}", out)
+        self.assertNotIn("image:", out)
+
+    def test_a_mismatch_gets_its_box_and_the_end_url_from_the_same_call(self):
+        answer = {"out": [{"k": 1, "v": "Saving"}, {"k": 2, "v": "x"}], "href": self.URL, "box": "10,10,40,20,200,120"}
+        page = BatchPage(self.clock, [answer])
+        script = {
+            "TC-1": [{"check": "getByRole('status')", "read": "text", "expect": "Saved"},
+                     {"check": "getByText('Total')", "read": "text"}],
+        }  # fmt: skip
+        with mock.patch("qa_sdet.evidence.annotate", return_value=True) as drawn:
+            code, out, page = self.run_cases(script, page)
+        self.assertEqual(code, 0, out)
+        self.assertIn("'Saving' NO MATCH ('Saved')", out)
+        self.assertEqual(page.verbs(), ["requests", "goto", "run-code", "screenshot"])
+        self.assertEqual(drawn.call_args[0][1:], ([(10, 10, 40, 20)], "TC-1: Saving"))
+        self.assertIn(f"end: {self.URL}", out)
+
+    def test_a_navigation_or_a_step_the_batch_cant_carry_splits_it(self):
+        """A reload, go-back or goto reads the answers the browser holds first (body-check --all) and runs on its own;
+        so do find, tab-select, dialog-dismiss, a ref, a click with options and a locator form the batch doesn't
+        read. Only the case's last batch reads a box."""
+        swept = []
+
+        def sweep(run, slug, seconds):
+            swept.append(len(page.calls))
+
+        answers = [{"out": [{"k": 1}, {"k": 2, "v": "Saved"}], "href": self.URL}, {"out": [{"k": 9}], "href": self.URL}]
+        page = BatchPage(self.clock, answers)
+        script = {
+            "TC-1": [["click", "getByRole('button', { name: 'Save' })"], {"check": "#toast", "read": "text"},
+                     ["reload"], ["find", "Save"], ["click", "e12"], ["click", "#x", "--modifiers=Shift"],
+                     ["click", "frameLocator('#f').getByRole('button')"], ["dialog-dismiss"],
+                     {"check": "getByRole('heading')", "read": "visible"}],
+        }  # fmt: skip
+        with mock.patch.object(signals, "sweep_bodies", side_effect=sweep):
+            code, out, page = self.run_cases(script, page)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(
+            page.verbs(),
+            ["goto", "run-code", "reload", "find", "click", "click", "click", "dialog-dismiss", "run-code"],
+        )
+        self.assertEqual(swept, [0, 2])  # before the case's start, and before the reload
+        self.assertEqual([[s["k"] for s in b["steps"]] for b in page.batches], [[1, 2], [9]])
+        self.assertEqual([b["box"] for b in page.batches], [False, None])
+
+    def test_a_failed_step_stops_its_case_says_why_and_the_next_case_runs(self):
+        ghost = "getByRole('button', { name: 'Ghost' })"
+        answers = [
+            {"out": [{"k": 1}, {"k": 2, "error": f'"{ghost}" does not match any elements.', "kind": "missing"}],
+             "href": self.URL},
+            {"out": [{"k": 1, "error": "Error: strict mode violation: getByRole('row') resolved to 3 elements",
+                      "kind": "strict"}], "href": self.URL},
+        ]  # fmt: skip
+        page = BatchPage(self.clock, answers)
+        script = {
+            "TC-1": [["press", "Tab"], ["click", ghost], ["press", "Tab"]],
+            "TC-2": [["click", "getByRole('row')"]],
+        }
+        code, out, page = self.run_cases(script, page)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'FAILED step 2 click {ghost}: "{ghost}" does not match any elements.', out)
+        self.assertIn("hint: nothing on the page matches it", out)
+        self.assertIn("FAILED step 1 click getByRole('row'): Error: strict mode violation", out)
+        self.assertIn("hint: it matches several elements", out)
+        self.assertTrue((self.d / "scratch/TC-1-fail.yml").is_file())
+        self.assertEqual(page.verbs().count("snapshot"), 2)
+        self.assertEqual(out.count(f"end: {self.URL}"), 2)
+        self.assertEqual(len(page.batches[0]["steps"]), 3)  # the batch stops at the failure itself
+
+    def test_a_batch_cut_by_the_time_cap_names_the_step_not_started(self):
+        page = BatchPage(self.clock, [{"out": [{"k": 1}], "stopped": 2, "href": self.URL}])
+        code, out, page = self.run_cases({"TC-1": [["press", "Tab"], ["press", "Tab"]]}, page)
+        self.assertIn("FAILED step 2: not started: time cap", out)
+        self.assertLess(page.batches[0]["budget"], steps.BUDGET * 1000 + 1)
+
+    def test_a_batch_the_browser_tool_could_not_run_fails_at_its_first_step(self):
+        page = BatchPage(self.clock, ["### Error\nboom"])
+        code, out, page = self.run_cases({"TC-1": [["press", "Tab"], ["press", "Escape"]]}, page)
+        self.assertEqual(code, 0, out)
+        self.assertIn("FAILED step 1 press Tab: boom", out)
+        self.assertTrue((self.d / "scratch/TC-1-fail.yml").is_file())
+
+
+class LiveTrace(RunCasesBase):
+    """Found by the perf review: the TC-1 skip of a load right after page-start read the trace the marker's stop keeps,
+    which a live run doesn't have yet. It reads the live trace (qa-out/.active.progress) of the marker that names this
+    run and page; and a call that can't skip the load doesn't read the page's URL first (an eval and its settle)."""
+
+    def marker(self, slug="form", expired=False):
+        """The live run marker of this run's page `slug` (dispatch starts it); its `expires`, which its lines carry."""
+        from qa_sdet import ops
+
+        ops.marker_start(self.proj, run_dir=self.d, slug=slug)
+        f = self.home / ".active"
+        m = json.loads(f.read_text())
+        if expired:
+            m["expires"] = 1000.0
+            f.write_text(json.dumps(m))
+        return m["expires"]
+
+    def progress(self, expires, *records):
+        (self.home / ".active.progress").write_text("".join(json.dumps({"e": expires, **r}) + "\n" for r in records))
+
+    def run_from(self, url):
+        page = Page(self.clock, texts={"getByRole('status')": ["Saved"]})
+        page.url = url
+        code, out, page = self.run_cases({"TC-1": [{"check": "getByRole('status')", "read": "text"}]}, page)
+        self.assertEqual(code, 0, out)
+        return page
+
+    def test_the_live_trace_of_this_page_lets_the_first_case_skip_its_load(self):
+        e = self.marker()
+        self.progress(e, {"t": "q", "k": "a"}, {"t": "o", "v": "qa-mem:page-start"}, {"t": "q", "k": "b"})
+        page = self.run_from(f"{BASE}/form")
+        self.assertNotIn("goto", page.verbs())
+        self.assertIn(["--raw", "eval", "location.href"], page.calls)  # where page-start left it, read once
+        self.progress(e, {"t": "o", "v": "qa-mem:page-start"}, {"t": "pw", "v": "click"})
+        self.assertIn("goto", self.run_from(f"{BASE}/form").verbs())
+        self.progress("other", {"t": "o", "v": "qa-mem:page-start"})  # another marker's lines
+        self.assertIn("goto", self.run_from(f"{BASE}/form").verbs())
+
+    def test_a_marker_of_another_page_or_an_expired_one_reads_the_kept_trace(self):
+        (self.d / ".data" / "trace-form.jsonl").write_text(json.dumps({"t": "o", "v": "qa-mem:page-start"}) + "\n")
+        for e in (self.marker(slug="list"), self.marker(expired=True)):
+            self.progress(e, {"t": "pw", "v": "click"})  # not this page's live trace
+            self.assertNotIn("goto", self.run_from(f"{BASE}/form").verbs())
+
+    def test_no_fresh_start_reads_no_url_first(self):
+        page = self.run_from(f"{BASE}/form")
+        self.assertEqual(page.verbs()[:2], ["requests", "goto"])  # its body-check, then the load: no URL read first
+        page = Page(self.clock, is_open=False)
+        code, out, _ = self.run_cases({"TC-1": [["press", "Tab"]]}, page)
+        self.assertEqual(code, 1)
+        self.assertIn("no browser open", out)
+
+
+class ParseLocatorChain(unittest.TestCase):
+    """parse_locator_chain: a card's locator, chained, as the JSON data BATCH_JS builds it again from with Playwright's
+    own calls; None for anything else (the step runs on its own then)."""
+
+    def test_chains_translate(self):
+        p = steps.parse_locator_chain
+        self.assertEqual(p("getByRole('button', { name: 'Save' })"), [["role", "button", "Save", False]])
+        self.assertEqual(p("page.getByTestId('save')"), [["testid", "save"]])
+        self.assertEqual(p("#msg"), [["css", "#msg"]])
+        self.assertEqual(p("div.card > a.link"), [["css", "div.card > a.link"]])
+        self.assertEqual(
+            p("locator('#prefs').contentFrame().getByLabel(\"Time zone\")"),
+            [["css", "#prefs"], ["frame"], ["label", "Time zone", False]],
+        )
+        self.assertEqual(
+            p("locator('iframe:visible').nth(0).contentFrame().getByRole('combobox')"),
+            [["css", "iframe:visible"], ["nth", 0], ["frame"], ["role", "combobox", None, False]],
+        )
+        self.assertEqual(
+            p("this.page.getByRole('row', { name: 'qa-sdet-1' }).locator('td').nth(1)"),
+            [["role", "row", "qa-sdet-1", False], ["css", "td"], ["nth", 1]],
+        )
+        self.assertEqual(
+            p("getByRole('listitem').filter({ hasText: 'Lane 2. closed' }).first()"),
+            [["role", "listitem", None, False], ["filter", "Lane 2. closed"], ["first"]],
+        )
+        self.assertEqual(p("getByTestId(/^row-(\\d+)$/i).last()"), [["testidre", "^row-(\\d+)$", "i"], ["last"]])
+        self.assertEqual(p("#frame.contentFrame().locator('a.b')"), [["css", "#frame"], ["frame"], ["css", "a.b"]])
+
+    def test_anything_else_is_none(self):
+        for loc in (
+            "e12",
+            "f1e5",
+            "frameLocator('#f').getByRole('button')",
+            "getByRole('button', { name: /save/i })",
+            "getByRole('row').filter({ has: page.getByText('x') })",
+            "getByRole('row').nth(i)",
+            "getByText(`x${y}`)",
+            "someVar.getByRole('button')",
+            "getByRole('a').evaluate(() => 1)",
+            "getByRole('a').click()",
+            "getByRole('a'); process.exit(1)",
+            "",
+        ):
+            self.assertIsNone(steps.parse_locator_chain(loc), loc)
+
+    def test_every_count_locator_is_a_chain(self):
+        """A count check is refused unless count_target reads it; the batch reads each one it does."""
+        for loc in ("getByRole('row')", FRAMED, "locator('iframe:visible').nth(2).contentFrame().getByText('x')"):
+            self.assertIsNotNone(steps.count_target(loc), loc)
+            self.assertIsNotNone(steps.parse_locator_chain(loc), loc)
 
 
 class ParseLocator(unittest.TestCase):
