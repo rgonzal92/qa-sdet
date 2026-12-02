@@ -167,20 +167,15 @@ def ticket_context(con, text, n=8):
     # found live: a page whose code map repeats one common word of the ticket in many rows outranked the page the
     # ticket was about: a word counts once for a page, however many of its rows hold it (a shell route's and its
     # module page's rows are one page's)
-    held: dict[str, set[str]] = {}
-    for row in con.execute("SELECT page, label, coalesce(value, '') AS value FROM codemap WHERE page != '*'"):
-        if hit := {w.rstrip("s") for w in core.norm(row["label"] + " " + row["value"]).split()} & stems:
-            held.setdefault(shell_of.get(row["page"], row["page"]), set()).update(hit)
-    for page, its_words in held.items():
+    for page, its_words in _code_words(con, stems, shell_of).items():
         add(page, len(its_words), "code map")
     ranked = sorted(score, key=lambda r: (-score[r], r))[:n]
     if terms and ranked:  # on the routes the ticket points at, one of its words is enough
         one = cards.fts_query([[w] for w in terms], [])
         top = ranked[:3]
-        facts += [x for x in _search(con, one) if x["page"] in top and x["id"] not in {f["id"] for f in facts}]
-        bug_rows += [
-            x for x in _search_bugs(con, one) if x["page"] in top and x["hash"] not in {b["hash"] for b in bug_rows}
-        ]
+        seen_f, seen_b = {f["id"] for f in facts}, {b["hash"] for b in bug_rows}
+        facts += [x for x in _search(con, one, pages=top) if x["id"] not in seen_f]
+        bug_rows += [x for x in _search_bugs(con, one, pages=top) if x["hash"] not in seen_b]
     # found live: two facts that said the opposite reached a planner with nothing to tell the newer one, and the plan
     # trusted the wrong one: a page's facts together, the newest first, each with its day and build
     shown = sorted(sorted(facts[:15], key=lambda x: x["ts"] or "", reverse=True), key=lambda x: x["page"])
@@ -209,6 +204,20 @@ def ticket_context(con, text, n=8):
         ],
         "relevant_bugs": [cards.bug_line(x, True) for x in bug_rows[:15]],
     }
+
+
+def _code_words(con, stems, shell_of):
+    """{page: the stems its code-map rows hold}: a row's label and value split as core.norm splits them, each word
+    without its trailing s (a module page's rows count for its shell route: shell_of)."""
+    if not stems:
+        return {}
+    words = "|".join(re.escape(s) for s in sorted(stems, key=len, reverse=True))
+    pat = re.compile(rf"(?<![^\W_])({words})s*(?![^\W_])")  # on lowered text: core.norm's words, as they are split
+    held: dict[str, set[str]] = {}
+    for page, label, value in con.execute("SELECT page, label, coalesce(value, '') FROM codemap WHERE page != '*'"):
+        if hit := set(pat.findall(f"{label} {value}".lower())):
+            held.setdefault(shell_of.get(page, page), set()).update(hit)
+    return held
 
 
 def _stems(text):
@@ -246,7 +255,14 @@ def bug_matches(con, route, symptom, endpoint=None):
     near = {page} | set(codemap.sharing_pages(con, page))
     sighted = {h for (h,) in con.execute("SELECT hash FROM sightings WHERE page=?", (page,))}
     scored = []
-    for x in con.execute(f"SELECT {cards.BUG_COLS},endpoint FROM bugs"):
+    # only the bugs the test below can keep: a thrown error is matched on any page
+    where, args = "", []
+    if not thrown:
+        where = f" WHERE page IN ({','.join('?' * len(near))}) OR hash IN (SELECT hash FROM sightings WHERE page=?)" + (
+            " OR endpoint IS NOT NULL" if ep[1] else ""
+        )
+        args = [*sorted(near), page]
+    for x in con.execute(f"SELECT {cards.BUG_COLS},endpoint FROM bugs{where} ORDER BY rowid", args):
         theirs = _stems(f"{x['title']} {x['symptom'] or ''}")
         shared = len(words & theirs)
         same_ep = bool(ep[1] and x["endpoint"] and codemap.same_call(cards.endpoint_ref(x["endpoint"]), ep))
@@ -409,6 +425,7 @@ def forget_findings(con):
             n = con.execute(f"DELETE FROM {table}{keep}").rowcount
             if said:
                 removed[said] = n
+    core.reclaim_space(con)
     return backup, removed
 
 
@@ -437,25 +454,32 @@ def forget_page(con, route, force=False):
     return True, f"forgot {page} (its bugs are kept)"
 
 
-def _search(con, q, page=None):
-    """Facts matching the FTS query `q`; `stale` as the card marks it: a fact not pinned, on a page last verified on
-    another build than the one deployed now (not `unknown`, not known from code only), is stale too."""
+def _search(con, q, page=None, pages=None):
+    """Facts matching the FTS query `q` (on `page`, or on one of `pages`); `stale` as the card marks it: a fact not
+    pinned, on a page last verified on another build than the one deployed now (not `unknown`, not known from code
+    only), is stale too."""
     deployed = core.meta(con, "build")
+    on = [page] if page else list(pages or ())
     return con.execute(
         "SELECT f.id,f.page,f.kind,f.text,f.ts,f.build,f.stale OR (f.pinned=0 AND "
         "coalesce((SELECT build FROM pages WHERE route=f.page), ?) NOT IN (?, ?)) AS stale "
         "FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
-        "WHERE facts_fts MATCH ?" + (" AND f.page=?" if page else "") + " ORDER BY rank LIMIT 20",
-        (deployed, deployed, core.UNKNOWN, q, page) if page else (deployed, deployed, core.UNKNOWN, q),
+        "WHERE facts_fts MATCH ?"
+        + (f" AND f.page IN ({','.join('?' * len(on))})" if on else "")
+        + " ORDER BY rank LIMIT 20",
+        (deployed, deployed, core.UNKNOWN, q, *on),
     ).fetchall()
 
 
-def _search_bugs(con, q):
+def _search_bugs(con, q, pages=None):
+    """Bugs matching the FTS query `q` (on one of `pages`)."""
     cols = ",".join(f"b.{c}" for c in cards.BUG_COLS.split(","))  # bugs_fts has columns of the same names
+    on = list(pages or ())
     return con.execute(
-        f"SELECT {cols} FROM bugs_fts JOIN bugs b ON b.rowid=bugs_fts.rowid "
-        "WHERE bugs_fts MATCH ? ORDER BY rank LIMIT 15",
-        (q,),
+        f"SELECT {cols} FROM bugs_fts JOIN bugs b ON b.rowid=bugs_fts.rowid WHERE bugs_fts MATCH ?"
+        + (f" AND b.page IN ({','.join('?' * len(on))})" if on else "")
+        + " ORDER BY rank LIMIT 15",
+        (q, *on),
     ).fetchall()
 
 
@@ -565,7 +589,7 @@ def _view_resolution(key):
 def set_bug_status(con: sqlite3.Connection, prefix: str, status: str, jira_key: str | None = None) -> tuple[bool, str]:
     """(done, message): the one bug whose hash starts with `prefix` gets `status` (and `jira_key`). FIXED stamps the fix
     time and build, so a run that finished before it, ingested later, is no regression (bug_sync stamps the same)."""
-    hits = [r[0] for r in con.execute("SELECT hash FROM bugs WHERE substr(hash, 1, ?)=?", (len(prefix), prefix))]
+    hits = [r[0] for r in con.execute("SELECT hash FROM bugs WHERE hash >= ? AND hash < ?", core.prefix_bounds(prefix))]
     if len(hits) != 1:  # an ambiguous prefix must not change several bugs at once
         return False, f"{len(hits)} bugs match '{prefix}'" + (
             ": " + ", ".join(hits[:10]) if hits else ""

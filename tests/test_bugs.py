@@ -648,6 +648,30 @@ class BugSync(MemBase):
 class BugMatch(MemBase):
     """`qa-mem bug-match <route> <symptom> [--endpoint]`: a likely duplicate before a new draft is written."""
 
+    def test_only_the_bugs_that_could_match_are_read(self):
+        with self.con:
+            for h, page, ep in (
+                ("a1", "/here", None), ("a2", "/far", None), ("a3", "/far", "GET api/zones"), ("a4", "/seen", None),
+                ("a5", "/far", "TypeError"),
+            ):  # fmt: skip
+                title = "TypeError: save fails on zones list" if h == "a5" else "save fails on zones list"
+                self.con.execute(
+                    "INSERT INTO bugs(hash, page, title, symptom, status, endpoint) VALUES(?, ?, ?, ?, 'OPEN', ?)",
+                    (h, page, title, title, ep if ep != "TypeError" else None),
+                )
+            self.con.execute("INSERT INTO sightings VALUES('r', 's', 'a4', '/here', '1')")
+        seen = []
+        self.con.set_trace_callback(seen.append)
+        got = [
+            x["hash"] for _, x in memory.bug_matches(self.con, "/here", "save fails on zones list", "GET /api/zones")
+        ]
+        self.con.set_trace_callback(None)
+        self.assertEqual(sorted(got), ["a1", "a3", "a4"])  # a2: same words, nothing shared
+        read = [q for q in seen if "FROM bugs" in q and "endpoint" in q.split("FROM")[0]]
+        self.assertTrue(read and all(" WHERE " in q for q in read), read)
+        thrown = [x["hash"] for _, x in memory.bug_matches(self.con, "/here", "TypeError: save fails on zones list")]
+        self.assertIn("a5", thrown)  # a thrown error matches on any page: every bug is read
+
     def setUp(self):
         super().setUp()
         with self.con:

@@ -519,8 +519,9 @@ def set_meta(con: sqlite3.Connection, key: str, value: object) -> None:
 
 
 def prefix_bounds(prefix: str) -> tuple[str, str]:
-    """(lo, hi): `key >= lo AND key < hi` is `substr(key, 1, len(prefix)) = prefix` as a seek on key's index."""
-    return prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)
+    """(lo, hi): `key >= lo AND key < hi` is `substr(key, 1, len(prefix)) = prefix` as a seek on key's index, for any
+    key without the last code point (U+10FFFF) right after the prefix, as every hash is. An empty prefix: every key."""
+    return prefix, prefix + "\U0010ffff"
 
 
 def reclaim_space(con: sqlite3.Connection) -> bool:

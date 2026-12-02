@@ -15,7 +15,7 @@ from unittest import mock
 from support import DEFAULT_UNTRIED, MemBase, core, run, runfile
 from support import cli as qa_mem
 
-from qa_sdet import cards, cli, gaps, ingest, memory
+from qa_sdet import cards, cli, codemap, gaps, ingest, memory
 
 
 class Search(MemBase):
@@ -553,6 +553,49 @@ class SignalBaseline(MemBase):
         self.assertIn("POST /api/zones/7", report.render_report(second))
 
 
+class TicketContextReads(MemBase):
+    """ticket_context's reads: one word of the ticket finds a fact on a top route however many other facts hold it,
+    and its code-map words are matched as core.norm splits them."""
+
+    def test_a_fact_on_a_top_route_is_found_past_many_on_other_pages(self):
+        with self.con:
+            self.con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES"
+                "('/target','rule','Zone limit','max 5','src/T.jsx:1','/r','frontend','t','src/T.jsx')"
+            )
+            self.con.execute("INSERT INTO pages(route) VALUES('/target')")
+        ingest.ingest(self.con, run(route="/other", facts=[{"kind": "rule", "text": f"zone {i}"} for i in range(25)]))
+        ingest.ingest(
+            self.con,
+            run(
+                route="/target",
+                facts=[{"kind": "rule", "text": "the zone colour shows in the legend panel at the top"}],
+            ),
+        )
+        ctx = memory.ticket_context(self.con, "Zone limit")
+        self.assertEqual(ctx["candidate_routes"][0]["route"], "/target")
+        self.assertTrue(any(x.startswith("/target ") for x in ctx["relevant_facts"]), ctx["relevant_facts"])
+
+    def test_code_map_words_are_the_ones_core_norm_splits(self):
+        values = [
+            "Zones_limit", "ZONESS", "zone-ish", "zoned", "speed_zones", "Zönes zone", "e2e zones9", "bosss", "x_zone_",
+            "Limits", "LIMIT", "limitation", "Ünlimit", "",
+        ]  # fmt: skip
+        with self.con:
+            for i, v in enumerate(values):
+                self.con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (f"/p{i}", "rule", f"label {v}", v, "f:1", "/r", "frontend", "t", "f"),
+                )
+        stems = {"zone", "limit", "bo", "e2e"}
+        want = {}
+        for page, label, value in self.con.execute("SELECT page, label, coalesce(value, '') FROM codemap"):
+            if hit := {w.rstrip("s") for w in core.norm(f"{label} {value}").split()} & stems:
+                want.setdefault(page, set()).update(hit)
+        self.assertEqual(memory._code_words(self.con, stems, {}), want)
+        self.assertEqual(memory._code_words(self.con, set(), {}), {})
+
+
 class Database(MemBase):
     """core.connect."""
 
@@ -578,6 +621,32 @@ class Database(MemBase):
             with contextlib.redirect_stderr(err):
                 self.assertEqual(cli.main(["card", "/x"]), 2)
             self.assertIn("from before qa-sdet 0.4", err.getvalue())
+
+    def test_forgetting_findings_gives_the_space_back(self):
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO coverage VALUES(?, ?, 'boundary', 'pass', '1', 'r', '2026-01-01T00:00:00Z')",
+                [(f"/p{i % 40}", f"target {i} " + "x" * 200) for i in range(4000)],
+            )
+        before = self.con.execute("PRAGMA page_count").fetchone()[0]
+        backup, removed = memory.forget_findings(self.con)
+        self.assertEqual(removed["coverage rows"], 4000)
+        self.assertTrue(Path(backup).is_file())
+        self.assertLess(self.con.execute("PRAGMA page_count").fetchone()[0], before / 2)
+        self.assertLess(self.con.execute("PRAGMA freelist_count").fetchone()[0], 64)
+
+    def test_forgetting_a_source_folder_gives_the_space_back(self):
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [
+                    (f"/p{i % 40}", "rule", f"l{i}", "v" * 200, "f:1", "/gone", "frontend", "t", "f")
+                    for i in range(4000)
+                ],
+            )
+        before = self.con.execute("PRAGMA page_count").fetchone()[0]
+        self.assertEqual(codemap.codemap_forget(self.con, "/gone"), 4000)
+        self.assertLess(self.con.execute("PRAGMA page_count").fetchone()[0], before / 2)
 
     def test_a_current_database_opens_with_a_few_reads_and_no_write(self):
         self.con.close()
