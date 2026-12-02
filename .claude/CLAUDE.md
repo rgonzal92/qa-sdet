@@ -36,7 +36,7 @@ Browser
 
 Run folder
 - `ops`: `rundir` (a ticket's `<KEY>-<slug>` folder), `migrate-folders`, `marker`, `dispatch`, `teardown`, `prune`, the call trace
-- `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows)
+- `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows, keyboard)
 - `results`: plan and run files merged into cases, bugs, questions and the verdict
 - `audit`: `audit-bugs`, the explorer's stop check
 - `signals`: `signals-triage`, `body-check`
