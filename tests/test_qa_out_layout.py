@@ -228,6 +228,44 @@ class Layout(Base):
         self.assertTrue((found / "bugs/BUG-1.md").is_file())
         self.assertEqual(self.empty_dirs(self.proj / "qa-out"), [])
 
+    def test_a_ticket_folder_named_by_its_title_through_its_runs_and_a_legacy_one_migrated(self):
+        """rundir --title, a run (dispatch, report, prune), plan-find, the inbox and rundir again: one folder, never
+        renamed by a later title; a legacy <KEY> folder is renamed by migrate-folders --apply once, then left alone."""
+        from support import PLAN1
+
+        self.config(
+            app="x", browser="chrome", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"],
+            jiraKeyPrefix="PROJ",
+        )  # fmt: skip
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        run = Path(self.qa("rundir", str(self.proj), "--keys", "1", "--title", "Speed limit form").strip())
+        self.assertEqual(run, self.home / "PROJ-1-speed-limit-form")
+        self.run_page(run, PLAN1)
+        self.assertEqual(
+            json.loads(self.qa("plan-find", str(self.proj), "--keys", "1"))["latest_run"]["run_dir"], str(run)
+        )
+        inbox = self.qa("inbox", str(self.proj), stdin=json.dumps([{"key": "PROJ-1", "fields": {"summary": "s"}}]))
+        self.assertIn("PROJ-1", inbox)
+        self.assertIn("(PROJ-1-speed-limit-form/REPORT.md)", (self.home / "README.md").read_text())
+        for again in (["--title", "Speed limit form"], ["--title", "Speed limit form, reworded"], []):
+            self.assertEqual(Path(self.qa("rundir", str(self.proj), "--keys", "PROJ-1", *again).strip()), run, again)
+        legacy = Path(self.qa("rundir", str(self.proj), "--keys", "PROJ-2").strip())  # no title: the bare key
+        self.assertEqual(legacy.name, "PROJ-2")
+        two = {**PLAN1, "tickets": [{**PLAN1["tickets"][0], "key": "PROJ-2", "summary": "Incident list"}]}
+        self.run_page(legacy, {**two, "cases": [{**c, "ticket": "PROJ-2"} for c in PLAN1["cases"]]})
+        self.assertIn("PLAN PROJ-2 -> PROJ-2-incident-list", self.qa("migrate-folders", str(self.proj)))
+        self.assertTrue(legacy.is_dir())  # a dry run
+        self.assertIn("RENAMED PROJ-2 -> PROJ-2-incident-list", self.qa("migrate-folders", str(self.proj), "--apply"))
+        moved = self.home / "PROJ-2-incident-list"
+        self.assertNotIn(f"{legacy}/", (moved / "REPORT.md").read_text())
+        self.assertIn("(PROJ-2-incident-list/REPORT.md)", (self.home / "README.md").read_text())
+        self.assertNotIn("RENAMED", self.qa("migrate-folders", str(self.proj), "--apply"))
+        self.assertEqual(
+            json.loads(self.qa("plan-find", str(self.proj), "--keys", "2"))["latest_run"]["name"], moved.name
+        )
+        tickets = sorted(p.name for p in self.home.iterdir() if p.is_dir() and p.name.startswith("PROJ-"))
+        self.assertEqual(tickets, ["PROJ-1-speed-limit-form", "PROJ-2-incident-list"])
+
     def test_a_scan_with_nothing_to_map_makes_no_init_folder(self):
         """init/ holds the scan files a mapper reads and the maps it writes: a scan with nothing for a mapper (no
         folder it could scan, or a repo with no source) leaves no init/ behind."""
