@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { handleRpcUiRequest, patchSkillRead, stopBounce, type UiContext } from "../../pi/bridge.ts";
+import { handleRpcUiRequest, patchSkillRead, stopBounce, subagentFailureNotice, type UiContext } from "../../pi/bridge.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -101,5 +101,22 @@ describe("the stop check's bounce", () => {
     assert.equal(stopBounce({ code: 2, stderr: "again" }, true, entries), undefined);
     assert.equal(stopBounce({ code: 0, stderr: "" }, false, entries), undefined);
     assert.equal(stopBounce({ code: 2, stderr: "   " }, false, entries), undefined);
+  });
+});
+
+describe("a subagent that did not complete", () => {
+  it("is a pi_subagent_failed notice with its status, model, turns and why; a completed one is none", () => {
+    const base = { role: "qa-explorer" as const, model: "github-copilot/claude-haiku-4.5", turns: 7, stderr: "" };
+    assert.deepEqual(subagentFailureNotice({ ...base, status: "failed", errorMessage: "qa-explorer exited with code 1" }), {
+      kind: "pi_subagent_failed",
+      agent: "qa-explorer",
+      status: "failed",
+      model: "github-copilot/claude-haiku-4.5",
+      turns: 7,
+      detail: "qa-explorer exited with code 1",
+    });
+    const quiet = subagentFailureNotice({ ...base, status: "aborted", stderr: `${"x".repeat(300)}` });
+    assert.equal(quiet?.detail, "x".repeat(200)); // no message of its own: the start of what it printed
+    assert.equal(subagentFailureNotice({ ...base, status: "completed", errorMessage: "" }), null);
   });
 });

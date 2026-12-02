@@ -11,7 +11,7 @@ qa-sdet is a Claude Code plugin and Pi package. Its skills plan tests from Jira 
 | `references/` | procedures and formats that skills and agents read when a step needs them (table below); `references/upload-fixtures/` holds the three files the explorer uploads |
 | `lib/` | `lib/qa_sdet/`, the code behind `qa-mem`; `lib/qa_sdet/usage.py` holds the command table, `COMMANDS` |
 | `bin/` | `bin/qa-mem`, the CLI entry; on the Bash `PATH` while the plugin is enabled |
-| `hooks/` | `hooks/hooks.json` and the hooks it runs: the `PreToolUse` guard (`hooks/pretooluse.py`, the script `hooks.json` runs, entering `hooks/guard.py`, which holds every rule, and its two `guard_*.py` modules, `guard_paths` and `guard_log`: the trust root, a QA-scoped mistake-preventer), `hooks/posttooluse.py`, `hooks/denied.py`, `hooks/when-qa.sh` |
+| `hooks/` | `hooks/hooks.json` and the hooks it runs: the `PreToolUse` guard (`hooks/pretooluse.py`, the script `hooks.json` runs, entering `hooks/guard.py`, which holds every rule, and its two `guard_*.py` modules, `guard_paths` and `guard_log`: the trust root, a QA-scoped mistake-preventer), `hooks/posttooluse.py`, `hooks/denied.py`, `hooks/log_event.py` (Pi's own failures), `hooks/when-qa.sh` |
 | `pi/` | the Pi agent extension (`pi/index.ts`, `pi/bridge.ts`, `pi/subagent.ts`, `pi/ask.ts`), loaded from `package.json`: bridges Pi tools/events to `hooks/` and `bin/qa-mem`, runs isolated `qa-explorer`/`qa-mapper` subagents on any Pi or GitHub Copilot model, and registers `/qa-*` commands |
 | `tests/` | the unittest suite; `tests/test_docs.py` checks the docs against the code; `tests/fixture/` is a small app with planted bugs, `tests/fixture-src/` its source for `qa-init` |
 | `tools/` | `tools/bump_version.py`, run by `make bump` |

@@ -13,6 +13,7 @@ import {
   normalizeToolCall,
   parseSlashAlias,
   patchSkillRead,
+  postToolHookInput,
   prependBinToPath,
   readPiConfig,
   runDenied,
@@ -147,15 +148,14 @@ export default function qaSdetExtension(pi: ExtensionAPI): void {
     if (!POST_HOOK_TOOLS.has(event.toolName)) return undefined;
     if (!isSubagent && !findQaOut(ctx.cwd)) return undefined;
 
-    const failedBash = event.toolName === "bash" && event.isError;
-    const normalized = normalizeToolCall({
-      hookEventName: failedBash ? "PostToolUseFailure" : "PostToolUse",
+    const normalized = postToolHookInput({
       toolName: event.toolName,
       input,
       toolCallId: event.toolCallId,
       cwd: ctx.cwd,
       agentType,
-      error: failedBash ? extractResultText(event.content as Array<{ type: string; text?: string }>) : undefined,
+      isError: Boolean(event.isError), // a failed bash, write or edit: posttooluse.py logs a QA agent's as tool_fail
+      errorText: event.isError ? extractResultText(event.content as Array<{ type: string; text?: string }>) : "",
     });
     const note = await runPostToolUse(PLUGIN_ROOT, normalized);
     if (!note) return undefined;

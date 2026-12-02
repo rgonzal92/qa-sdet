@@ -13,12 +13,15 @@ import {
   expandSkill,
   findQaOut,
   guardAction,
+  logPluginEvent,
   normalizeToolCall,
   parsePromptField,
   parseSlashAlias,
   prependBinToPath,
+  postToolHookInput,
   readPiConfig,
   resolveSubagentModel,
+  runDenied,
   runPostToolUse,
   runPreToolUse,
   runPython,
@@ -235,6 +238,97 @@ describe("live Python hook integration", () => {
         env,
       );
       assert.ok(note && note.includes("BUG-1.md"), `expected lint note, got: ${note}`);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+function pluginLog(proj: string): Record<string, unknown>[] {
+  const log = path.join(proj, "qa-out", "plugin-log.jsonl");
+  if (!fs.existsSync(log)) return [];
+  return fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+}
+
+/** A plugin root whose hooks are the given scripts, the real ones (linked) for the rest: a hook that crashes. */
+function fakePluginRoot(dir: string, scripts: Record<string, string>): string {
+  const root = path.join(dir, "plugin");
+  fs.mkdirSync(path.join(root, "hooks"), { recursive: true });
+  for (const name of ["log_event.py", "denied.py", "guard_log.py", "guard_paths.py"]) {
+    fs.symlinkSync(path.join(ROOT, "hooks", name), path.join(root, "hooks", name));
+  }
+  fs.symlinkSync(path.join(ROOT, "bin"), path.join(root, "bin"));
+  for (const [name, body] of Object.entries(scripts)) fs.writeFileSync(path.join(root, "hooks", name), body);
+  return root;
+}
+
+describe("Pi's own failures in the plugin log", () => {
+  it("logs a hook that crashed or printed no JSON as hook_error, and a Pi denial as layer pi", async () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      fs.mkdirSync(path.join(proj, "qa-out"), { recursive: true });
+      const root = fakePluginRoot(dir, {
+        "pretooluse.py": "import sys\nprint('Traceback: ValueError: boom', file=sys.stderr)\nsys.exit(3)\n",
+        "posttooluse.py": "print('not json')\n",
+      });
+      const call = (tool: string, input: Record<string, unknown>) =>
+        normalizeToolCall({ toolName: tool, input, cwd: proj, agentType: "qa-sdet:qa-explorer" });
+      const decision = await runPreToolUse(root, call("bash", { command: "playwright-cli -s=qa snapshot" }), env);
+      assert.equal(decision.decision, "deny");
+      assert.equal(await runPostToolUse(root, call("bash", { command: "ls" }), env), null);
+      await runDenied(root, { ...call("bash", { command: "ls" }), reason: "declined by user in Pi" }, env);
+      const got = pluginLog(proj).map((r) => [r.type, r.hook ?? r.layer, r.agent, r.error_type, r.host]);
+      assert.deepEqual(got, [
+        ["hook_error", "pi-pretooluse", "qa-explorer", "exit 3", "pi"],
+        ["hook_error", "pi-posttooluse", "qa-explorer", "InvalidJSON", "pi"],
+        ["denial", "pi", "qa-explorer", undefined, "pi"],
+      ]);
+      assert.match(String(pluginLog(proj)[0].detail), /ValueError: boom/);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("starts no Python at all without a qa-out", async () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      fs.mkdirSync(proj);
+      const ran = path.join(dir, "ran");
+      const root = fakePluginRoot(dir, {});
+      fs.rmSync(path.join(root, "hooks", "log_event.py"));
+      fs.writeFileSync(path.join(root, "hooks", "log_event.py"), `open(${JSON.stringify(ran)}, "w").close()\n`);
+      await logPluginEvent(root, proj, "notice", { kind: "pi_model_fallback" }, env);
+      assert.equal(fs.existsSync(ran), false);
+      fs.mkdirSync(path.join(proj, "qa-out"));
+      await logPluginEvent(root, proj, "notice", { kind: "pi_model_fallback" }, env);
+      assert.equal(fs.existsSync(ran), true); // the control: with a qa-out it runs
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("sends a failed write or edit to posttooluse.py as PostToolUseFailure: an explorer's is logged", async () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      fs.mkdirSync(path.join(proj, "qa-out"), { recursive: true });
+      const failed = postToolHookInput({
+        toolName: "write",
+        input: { path: "qa-out/r/bugs/BUG-1.md", content: "x" },
+        cwd: proj,
+        agentType: "qa-explorer",
+        isError: true,
+        errorText: "EACCES: permission denied",
+      });
+      assert.equal(failed.hook_event_name, "PostToolUseFailure");
+      assert.equal(failed.error, "EACCES: permission denied");
+      const ok = postToolHookInput({ toolName: "edit", input: {}, cwd: proj, agentType: "", isError: false, errorText: "" });
+      assert.deepEqual([ok.hook_event_name, ok.error], ["PostToolUse", undefined]);
+      assert.equal(await runPostToolUse(ROOT, failed, env), null);
+      const got = pluginLog(proj).map((r) => [r.type, r.tool, r.file, r.error, r.host]);
+      assert.deepEqual(got, [["tool_fail", "Write", "qa-out/r/bugs/BUG-1.md", "EACCES: permission denied", "pi"]]);
     } finally {
       cleanup();
     }

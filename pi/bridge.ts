@@ -285,6 +285,41 @@ function buildHookEnv(pluginRoot: string, cwd: string, baseEnv: NodeJS.ProcessEn
   };
 }
 
+/** One event in the project's plugin log through hooks/log_event.py: lib's writer scrubs it, honors `"pluginLog":
+ * false` and never makes qa-out. Only on the rare paths that failed; without a qa-out no Python starts at all. */
+export async function logPluginEvent(
+  pluginRoot: string,
+  cwd: string,
+  eventType: "hook_error" | "notice",
+  fields: Record<string, unknown>,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  if (!findQaOut(cwd)) return;
+  const script = path.join(pluginRoot, "hooks", "log_event.py");
+  await runPython([script], JSON.stringify({ cwd, type: eventType, fields }), cwd, buildHookEnv(pluginRoot, cwd, env), 5_000);
+}
+
+type PythonResult = { code: number | null; stdout: string; stderr: string; error?: Error };
+
+/** A `hook_error` for a Python hook that crashed, timed out or printed no JSON (`invalid`: what it printed instead). */
+async function logHookError(
+  pluginRoot: string,
+  hook: string,
+  payload: NormalizedHookInput,
+  res: PythonResult,
+  env: NodeJS.ProcessEnv,
+  invalid?: string,
+): Promise<void> {
+  const why =
+    invalid !== undefined
+      ? { error_type: "InvalidJSON", detail: invalid.slice(0, 200) }
+      : res.error
+        ? { error_type: /timed out/.test(res.error.message) ? "Timeout" : "SpawnError", detail: res.error.message }
+        : { error_type: `exit ${res.code}`, detail: res.stderr.trim().slice(-300) };
+  const agent = payload.agent_type.trim().toLowerCase().split(":").pop()?.trim() || "main";
+  await logPluginEvent(pluginRoot, payload.cwd, "hook_error", { hook, agent, ...why }, env);
+}
+
 export async function runPreToolUse(
   pluginRoot: string,
   payload: NormalizedHookInput,
@@ -300,6 +335,7 @@ export async function runPreToolUse(
   );
   if (res.error || res.code !== 0) {
     if (isQaWorkLikely(payload, env)) {
+      await logHookError(pluginRoot, "pi-pretooluse", payload, res, env);
       const detail = res.error?.message || res.stderr.trim() || `exit ${res.code}`;
       return { decision: "deny", reason: `qa-sdet guard failed (${detail}); blocked for safety` };
     }
@@ -319,6 +355,7 @@ export async function runPreToolUse(
     return { decision: "undecided" };
   } catch {
     if (isQaWorkLikely(payload, env)) {
+      await logHookError(pluginRoot, "pi-pretooluse", payload, res, env, text);
       return { decision: "deny", reason: "qa-sdet guard returned invalid JSON; blocked for safety" };
     }
     return { decision: "undecided" };
@@ -349,7 +386,10 @@ export async function runPostToolUse(
     buildHookEnv(pluginRoot, payload.cwd, env),
     30_000,
   );
-  if (res.error || res.code !== 0) return null;
+  if (res.error || res.code !== 0) {
+    await logHookError(pluginRoot, "pi-posttooluse", payload, res, env);
+    return null;
+  }
   const text = res.stdout.trim();
   if (!text) return null;
   try {
@@ -357,8 +397,28 @@ export async function runPostToolUse(
     const ctx = parsed.hookSpecificOutput?.additionalContext;
     return typeof ctx === "string" && ctx.trim() ? ctx : null;
   } catch {
+    await logHookError(pluginRoot, "pi-posttooluse", payload, res, env, text);
     return null;
   }
+}
+
+/** The PostToolUse hook's input for a Pi tool result: a failed one is PostToolUseFailure with what it printed as its
+ * error (posttooluse.py logs a QA agent's failed bash, write or edit as tool_fail). */
+export function postToolHookInput(params: {
+  toolName: string;
+  input: Record<string, unknown>;
+  toolCallId?: string;
+  cwd: string;
+  agentType: string;
+  isError: boolean;
+  errorText: string;
+}): NormalizedHookInput {
+  const { isError, errorText, ...call } = params;
+  return normalizeToolCall({
+    ...call,
+    hookEventName: isError ? "PostToolUseFailure" : "PostToolUse",
+    error: isError ? errorText : undefined,
+  });
 }
 
 export async function runDenied(
@@ -367,7 +427,8 @@ export async function runDenied(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   const script = path.join(pluginRoot, "hooks", "denied.py");
-  await runPython([script], JSON.stringify(payload), payload.cwd, buildHookEnv(pluginRoot, payload.cwd, env), 10_000);
+  const denial = { ...payload, layer: "pi" }; // Pi's own confirmation refused it, not Claude Code's check
+  await runPython([script], JSON.stringify(denial), payload.cwd, buildHookEnv(pluginRoot, payload.cwd, env), 10_000);
 }
 
 export async function runIngestPending(
@@ -404,7 +465,32 @@ export async function runIngestPending(
     buildHookEnv(pluginRoot, params.cwd, env),
     30_000,
   );
+  if (res.error) {
+    const who = normalizeToolCall({ toolName: "", input: {}, cwd: params.cwd, agentType: params.agentType });
+    await logHookError(pluginRoot, "pi-ingest-pending", who, res, env);
+  }
   return { code: res.code ?? 1, stdout: res.stdout, stderr: res.stderr };
+}
+
+/** The `pi_subagent_failed` notice of a subagent that did not complete (failed, or aborted), else null: its status,
+ * model, turns, and why (its own message, else the start of what it printed). */
+export function subagentFailureNotice(params: {
+  role: SubagentRole;
+  status: string;
+  model?: string;
+  turns: number;
+  errorMessage?: string;
+  stderr: string;
+}): Record<string, unknown> | null {
+  if (params.status === "completed") return null;
+  return {
+    kind: "pi_subagent_failed",
+    agent: params.role,
+    status: params.status,
+    model: params.model || "",
+    turns: params.turns,
+    detail: params.errorMessage || params.stderr.slice(0, 200),
+  };
 }
 
 export function readPiConfig(env: NodeJS.ProcessEnv = process.env): PiConfig {

@@ -12,10 +12,12 @@ import {
   buildSubagentArgs,
   createLfLineSplitter,
   handleRpcUiRequest,
+  logPluginEvent,
   parsePromptField,
   prependBinToPath,
   readPiConfig,
   resolveSubagentModel,
+  subagentFailureNotice,
   usageTokens,
   type PiModelRef,
   type RpcUiRequest,
@@ -206,6 +208,9 @@ async function runSingleSubagent(params: {
   if (resolved.warning && ctx.hasUI) {
     ctx.ui.notify(resolved.warning, "warning");
   }
+  if (resolved.warning) {
+    void logPluginEvent(pluginRoot, ctx.cwd, "notice", { kind: "pi_model_fallback", agent: role, detail: resolved.warning });
+  }
 
   let tmpDir: string | null = null;
   try {
@@ -381,6 +386,8 @@ async function runSingleSubagent(params: {
     } else if (stopReason === "error") {
       status = "failed";
     }
+    const failure = subagentFailureNotice({ role, status, model: actualModel, turns: usage.turns, errorMessage, stderr });
+    if (failure) await logPluginEvent(pluginRoot, ctx.cwd, "notice", failure);
 
     return snapshot(status);
   } finally {

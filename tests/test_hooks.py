@@ -1234,6 +1234,53 @@ print(json.dumps(heard))
         got = [(r["layer"], r.get("host")) for r in self._read_plugin_log()]
         self.assertEqual(got, [("claude-code", None), ("pi", "pi"), ("pi", "pi"), ("claude-code", None)])
 
+    def log_event(self, payload, **env):
+        """hooks/log_event.py as Pi's bridge runs it (QA_SDET_HOST=pi): its exit code."""
+        stdin = payload if isinstance(payload, str) else json.dumps(payload)
+        return subprocess.run(
+            [sys.executable, str(ROOT / "hooks/log_event.py")],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            env={**os.environ, "QA_SDET_HOST": "pi", **env},
+        ).returncode
+
+    def test_pi_logs_its_own_hook_and_subagent_failures_through_log_event(self):
+        """Pi's bridge has no Python of its own: a crashed or timed-out hook, a failed subagent or a model fallback
+        reaches the plugin log through hooks/log_event.py, scrubbed, with the live run's context; only those two event
+        types, never a qa-out it makes, and never a failed exit."""
+        from qa_sdet import ops
+
+        call = lambda t, **f: {"cwd": str(self.proj), "type": t, "fields": f}
+        self.assertEqual(self.log_event(call("hook_error", hook="pi-pretooluse", detail="x")), 0)
+        self.assertFalse(self.home.exists())  # no qa-out: nothing, and none made
+        d = self.rundir("2026-11-25-PROJ-1")
+        ops.marker_start(self.proj, run_dir=d, slug="form", run_id="ticket-form-1")
+        for payload in (
+            call(
+                "hook_error",
+                hook="pi-pretooluse",
+                error_type="Error",
+                detail="Authorization: Bearer abcdefghijklmnopqrst",
+            ),
+            call("notice", kind="pi_model_fallback", agent="qa-explorer", detail="model x not found", type="user_note"),
+            call("denial", reason="made up"),
+            call("user_note", text="not Pi's to write"),
+            {"cwd": str(self.proj), "type": "notice", "fields": ["x"]},
+            "not json",
+            "[]",
+        ):
+            self.assertEqual(self.log_event(payload), 0, payload)
+        got = self._read_plugin_log()
+        self.assertEqual([(r["type"], r.get("hook") or r.get("kind"), r["host"]) for r in got],
+                         [("hook_error", "pi-pretooluse", "pi"), ("notice", "pi_model_fallback", "pi")])  # fmt: skip
+        self.assertNotIn("abcdefghijklmnopqrst", json.dumps(got))
+        for r in got:
+            self.assertEqual((r["run"], r["slug"], r["run_id"]), (d.name, "form", "ticket-form-1"))
+        self.config(pluginLog=False)
+        self.log_event(call("hook_error", hook="pi-posttooluse"), QA_SDET_CONFIG=str(core.CONFIG))
+        self.assertEqual(len(self._read_plugin_log()), 2)
+
     def test_plugin_log_off_switch_silences_hooks(self):
         from qa_sdet import ops
 
