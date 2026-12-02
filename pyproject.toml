@@ -2,7 +2,7 @@
 # nothing here is installed for users, and hooks, skills and bin/qa-mem never use .venv.
 [project]
 name = "qa-sdet"
-version = "0.27.0"
+version = "0.28.0"
 description = "Claude Code plugin for SDET work (this file configures its developer tools)"
 requires-python = ">=3.9"
 dependencies = []
