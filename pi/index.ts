@@ -12,16 +12,16 @@ import {
   guardAction,
   normalizeToolCall,
   parseSlashAlias,
+  patchSkillRead,
   prependBinToPath,
   readPiConfig,
-  rewriteSkillText,
   runDenied,
   runIngestPending,
   runPostToolUse,
   runPreToolUse,
   shouldSetCopilotAgentInitiator,
+  stopBounce,
   stripFrontmatterText,
-  type SkillName,
 } from "./bridge.ts";
 import { registerQaAgentTool } from "./subagent.ts";
 
@@ -43,20 +43,6 @@ function extractResultText(content: Array<{ type: string; text?: string }>): str
     .filter((c) => c.type === "text" && typeof c.text === "string")
     .map((c) => c.text)
     .join("\n");
-}
-
-function matchSkillReadPath(filePath: string, cwd: string): SkillName | null {
-  try {
-    const resolved = path.resolve(cwd, filePath);
-    const rel = path.relative(SKILLS_ROOT, resolved);
-    const parts = rel.split(path.sep);
-    if (parts.length === 2 && parts[1] === "SKILL.md" && (SKILL_NAMES as readonly string[]).includes(parts[0])) {
-      return parts[0] as SkillName;
-    }
-  } catch {
-    /* ignore */
-  }
-  return null;
 }
 
 export default function qaSdetExtension(pi: ExtensionAPI): void {
@@ -154,25 +140,8 @@ export default function qaSdetExtension(pi: ExtensionAPI): void {
     // Natural-language skill invocation fallback: resolve Claude placeholders when Pi reads SKILL.md directly.
     if (!isSubagent && event.toolName === "read" && !event.isError) {
       const rawPath = typeof input.path === "string" ? input.path : "";
-      const skillName = rawPath ? matchSkillReadPath(rawPath, ctx.cwd) : null;
-      if (skillName) {
-        const skillDir = path.join(SKILLS_ROOT, skillName);
-        const patched = event.content.map((block) =>
-          block.type === "text" && typeof block.text === "string"
-            ? {
-                ...block,
-                text: rewriteSkillText({
-                  skillName,
-                  skillDir,
-                  cwd: ctx.cwd,
-                  body: block.text,
-                  includeHostHeader: true,
-                }),
-              }
-            : block,
-        );
-        return { content: patched };
-      }
+      const patched = rawPath ? patchSkillRead(PLUGIN_ROOT, rawPath, ctx.cwd, event.content) : null;
+      if (patched) return { content: patched };
     }
 
     if (!POST_HOOK_TOOLS.has(event.toolName)) return undefined;
@@ -210,22 +179,9 @@ export default function qaSdetExtension(pi: ExtensionAPI): void {
       usage: isSubagent ? usageAcc.summary() : undefined,
     });
 
-    if (res.code === 2 && !bouncedThisRun && res.stderr.trim()) {
-      bouncedThisRun = true;
-      return {
-        entries: [
-          ...event.entries,
-          {
-            type: "custom_message",
-            customType: "qa-sdet-stop-bounce",
-            content: res.stderr.trim(),
-            display: false,
-          },
-        ],
-        continue: true,
-      };
-    }
-    return undefined;
+    const bounce = stopBounce(res, bouncedThisRun, event.entries);
+    if (bounce) bouncedThisRun = true;
+    return bounce as typeof bounce & { entries: typeof event.entries };
   });
 
   if (isSubagent) return;

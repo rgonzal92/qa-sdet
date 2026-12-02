@@ -395,7 +395,7 @@ export async function runIngestPending(
   if (params.usage) hookPayload.usage = params.usage;
 
   const res = await runPython(
-    [qaMem, "ingest-pending", "qa-out", qaOut],
+    [qaMem, "ingest-pending", qaOut],
     JSON.stringify(hookPayload),
     params.cwd,
     buildHookEnv(pluginRoot, params.cwd, env),
@@ -599,6 +599,98 @@ export function rewriteSkillText(params: {
   return out;
 }
 
+/** A `read` of skills/qa-<name>/SKILL.md in Pi (a skill asked for in plain words): its text blocks with Claude's
+ * placeholders filled and the Pi host note in front; null for any other file. */
+export function patchSkillRead<T extends { type: string; text?: string }>(
+  pluginRoot: string,
+  filePath: string,
+  cwd: string,
+  content: T[],
+): T[] | null {
+  const parts = path.relative(path.join(pluginRoot, "skills"), path.resolve(cwd, filePath)).split(path.sep);
+  if (parts.length !== 2 || parts[1] !== "SKILL.md" || !SKILL_SET.has(parts[0])) return null;
+  const skillDir = path.join(pluginRoot, "skills", parts[0]);
+  return content.map((block) =>
+    block.type === "text" && typeof block.text === "string"
+      ? { ...block, text: rewriteSkillText({ skillName: parts[0], skillDir, cwd, body: block.text }) }
+      : block,
+  );
+}
+
+/** What agent_before_settle returns after ingest-pending: the stop check's message (exit 2) sends the agent back for
+ * one more turn, once per run; otherwise nothing. */
+export function stopBounce<E>(
+  res: { code: number; stderr: string },
+  bouncedThisRun: boolean,
+  entries: E[],
+): { entries: (E | Record<string, unknown>)[]; continue: true } | undefined {
+  const msg = res.stderr.trim();
+  if (res.code !== 2 || bouncedThisRun || !msg) return undefined;
+  const bounce = { type: "custom_message", customType: "qa-sdet-stop-bounce", content: msg, display: false };
+  return { entries: [...entries, bounce], continue: true };
+}
+
+export interface RpcUiRequest {
+  type: "extension_ui_request";
+  id: string;
+  method: string;
+  title?: string;
+  message?: string;
+  options?: string[];
+  placeholder?: string;
+  notifyType?: "info" | "warning" | "error";
+}
+
+/** The part of Pi's ExtensionContext the RPC UI forwarding uses. */
+export interface UiContext {
+  hasUI: boolean;
+  ui: {
+    notify(message: string, type?: "info" | "warning" | "error"): void;
+    confirm(title: string, message: string): Promise<boolean>;
+    select(title: string, options: string[]): Promise<string | undefined>;
+    input(title: string, placeholder?: string): Promise<string | undefined>;
+  };
+}
+
+/** A qa-explorer child's UI request (a guard confirmation, a choice), answered in the parent's UI; cancelled when
+ * there is none or it fails. One-way requests (notify, status) get no answer. */
+export async function handleRpcUiRequest(
+  req: RpcUiRequest,
+  ctx: UiContext,
+  writeResponse: (payload: Record<string, unknown>) => void,
+): Promise<void> {
+  if (req.method === "notify") {
+    if (ctx.hasUI && req.message) ctx.ui.notify(req.message, req.notifyType ?? "info");
+    return;
+  }
+  if (req.method === "setStatus" || req.method === "setWidget" || req.method === "setTitle" || req.method === "set_editor_text") {
+    return;
+  }
+  const cancelled = { type: "extension_ui_response", id: req.id, cancelled: true };
+  if (!ctx.hasUI) {
+    writeResponse(cancelled);
+    return;
+  }
+  try {
+    if (req.method === "confirm") {
+      const confirmed = await ctx.ui.confirm(req.title ?? "qa-explorer confirmation", req.message ?? "");
+      writeResponse({ type: "extension_ui_response", id: req.id, confirmed });
+      return;
+    }
+    if (req.method === "select" || req.method === "input") {
+      const value =
+        req.method === "select"
+          ? await ctx.ui.select(req.title ?? "qa-explorer choice", req.options ?? [])
+          : await ctx.ui.input(req.title ?? "qa-explorer input", req.placeholder);
+      writeResponse(value === undefined ? cancelled : { type: "extension_ui_response", id: req.id, value });
+      return;
+    }
+  } catch {
+    /* fall through to cancelled */
+  }
+  writeResponse(cancelled);
+}
+
 export function expandSkill(pluginRoot: string, skillName: SkillName, args: string, cwd: string): string {
   const skillDir = path.join(pluginRoot, "skills", skillName);
   const filePath = path.join(skillDir, "SKILL.md");
@@ -682,6 +774,17 @@ export function createLfLineSplitter(onLine: (line: string) => void): {
   };
 }
 
+/** A message's token counts, each a whole number of at least 0 (a provider may leave one out or send junk). */
+export function usageTokens(usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }): {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+} {
+  const n = (v?: number) => (Number.isFinite(v) ? Math.max(0, Math.trunc(v ?? 0)) : 0);
+  return { input: n(usage?.input), output: n(usage?.output), cacheRead: n(usage?.cacheRead), cacheWrite: n(usage?.cacheWrite) };
+}
+
 export function createUsageAccumulator(): {
   record: (msg: {
     provider?: string;
@@ -703,10 +806,7 @@ export function createUsageAccumulator(): {
   return {
     record(msg) {
       if (!msg.usage) return;
-      const inp = Number.isFinite(msg.usage.input) ? Math.max(0, Math.trunc(msg.usage.input ?? 0)) : 0;
-      const out = Number.isFinite(msg.usage.output) ? Math.max(0, Math.trunc(msg.usage.output ?? 0)) : 0;
-      const cr = Number.isFinite(msg.usage.cacheRead) ? Math.max(0, Math.trunc(msg.usage.cacheRead ?? 0)) : 0;
-      const cw = Number.isFinite(msg.usage.cacheWrite) ? Math.max(0, Math.trunc(msg.usage.cacheWrite ?? 0)) : 0;
+      const { input: inp, output: out, cacheRead: cr, cacheWrite: cw } = usageTokens(msg.usage);
       const prompt = inp + cr + cw;
       requests += 1;
       input += inp;

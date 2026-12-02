@@ -11,11 +11,14 @@ import { Type } from "typebox";
 import {
   buildSubagentArgs,
   createLfLineSplitter,
+  handleRpcUiRequest,
   parsePromptField,
   prependBinToPath,
   readPiConfig,
   resolveSubagentModel,
+  usageTokens,
   type PiModelRef,
+  type RpcUiRequest,
   type SubagentRole,
 } from "./bridge.ts";
 
@@ -44,17 +47,6 @@ interface SubagentOutcome {
 interface SubagentToolDetails {
   results: SubagentOutcome[];
   isError: boolean;
-}
-
-interface RpcUiRequest {
-  type: "extension_ui_request";
-  id: string;
-  method: string;
-  title?: string;
-  message?: string;
-  options?: string[];
-  placeholder?: string;
-  notifyType?: "info" | "warning" | "error";
 }
 
 function getPiInvocation(args: string[]): { command: string; args: string[] } {
@@ -170,63 +162,18 @@ function toModelRefs(ctx: ExtensionContext): { active?: PiModelRef; available: P
 
 function recordAssistantMessage(msg: Message, usage: SubagentUsage): { model?: string; stopReason?: string; errorMessage?: string } {
   if (msg.role !== "assistant") return {};
+  const tokens = usageTokens(msg.usage);
   usage.turns += 1;
-  usage.input += msg.usage?.input ?? 0;
-  usage.output += msg.usage?.output ?? 0;
-  usage.cacheRead += msg.usage?.cacheRead ?? 0;
-  usage.cacheWrite += msg.usage?.cacheWrite ?? 0;
+  usage.input += tokens.input;
+  usage.output += tokens.output;
+  usage.cacheRead += tokens.cacheRead;
+  usage.cacheWrite += tokens.cacheWrite;
   usage.cost += msg.usage?.cost?.total ?? 0;
   return {
     model: msg.model ? (msg.provider ? `${msg.provider}/${msg.model}` : msg.model) : undefined,
     stopReason: msg.stopReason,
     errorMessage: msg.errorMessage,
   };
-}
-
-async function handleRpcUiRequest(
-  req: RpcUiRequest,
-  ctx: ExtensionContext,
-  writeResponse: (payload: Record<string, unknown>) => void,
-): Promise<void> {
-  if (req.method === "notify") {
-    if (ctx.hasUI && req.message) ctx.ui.notify(req.message, req.notifyType ?? "info");
-    return;
-  }
-  if (req.method === "setStatus" || req.method === "setWidget" || req.method === "setTitle" || req.method === "set_editor_text") {
-    return;
-  }
-  if (!ctx.hasUI) {
-    writeResponse({ type: "extension_ui_response", id: req.id, cancelled: true });
-    return;
-  }
-  try {
-    if (req.method === "confirm") {
-      const confirmed = await ctx.ui.confirm(req.title ?? "qa-explorer confirmation", req.message ?? "");
-      writeResponse({ type: "extension_ui_response", id: req.id, confirmed });
-      return;
-    }
-    if (req.method === "select") {
-      const value = await ctx.ui.select(req.title ?? "qa-explorer choice", req.options ?? []);
-      writeResponse(
-        value === undefined
-          ? { type: "extension_ui_response", id: req.id, cancelled: true }
-          : { type: "extension_ui_response", id: req.id, value },
-      );
-      return;
-    }
-    if (req.method === "input") {
-      const value = await ctx.ui.input(req.title ?? "qa-explorer input", req.placeholder);
-      writeResponse(
-        value === undefined
-          ? { type: "extension_ui_response", id: req.id, cancelled: true }
-          : { type: "extension_ui_response", id: req.id, value },
-      );
-      return;
-    }
-  } catch {
-    /* fall through to cancelled */
-  }
-  writeResponse({ type: "extension_ui_response", id: req.id, cancelled: true });
 }
 
 async function runSingleSubagent(params: {
