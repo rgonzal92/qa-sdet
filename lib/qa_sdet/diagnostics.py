@@ -343,14 +343,14 @@ RULE_INFO = {  # code: (tier, category, title, what to do); a rule's text holds 
         "reliability",
         "One page keeps failing",
         "Run that page alone (`/qa-sdet:qa-explore`) and read its card (`qa-mem card`): its sign-in, its "
-        "load, or a locator memory keeps for it may be what fails.",
+        "load, or a locator kept in memory for it may be what fails.",
     ),
     "recurring_tool_failures": (
         "suspected",
         "reliability",
         "The same call keeps failing",
         "In one run: the agent retried instead of changing approach (the stuck nudge should have said so). "
-        "In several: the tips or a locator memory keeps steer it there; check the call against "
+        "In several: the tips or a locator kept in memory steer it there; check the call against "
         "`references/playwright-cli-tips.md`.",
     ),
     "recurring_denials": (
