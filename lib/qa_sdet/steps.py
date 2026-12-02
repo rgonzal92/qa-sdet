@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from time import time as _wall_clock  # a marker's expiry; `time` is the call's own clock (its tests replace it)
 
-from . import core, evidence, ops, results, runfile, session, signals
+from . import core, evidence, ops, results, runfile, scrub, session, signals
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -793,6 +793,11 @@ def run_case(cr: CaseRun) -> list[str] | None:
     return _case_end(cr, st)
 
 
+def _clean(text: str) -> str:
+    """Text for an image label, secrets redacted (the PNG is never scrubbed afterwards)."""
+    return scrub.redact_json_text(scrub.redact(text))
+
+
 def _checked(cr: CaseRun, st: CaseState, k: int, step: dict, value: str) -> None:
     """A check's value, read: its line, and the first mismatch's locator and label for the image."""
     want = step.get("expect")
@@ -802,13 +807,17 @@ def _checked(cr: CaseRun, st: CaseState, k: int, step: dict, value: str) -> None
         + ("" if want is None else " match" if matched else f" NO MATCH ({want!r})")
     )
     if not matched and not st.loc:
-        st.loc, st.label = step["check"], f"{cr.case_id}: {core.short(' '.join(value.split()), 60)}"
+        shown = " ".join(_clean(value).split())  # redacted before the cut: a cut token no longer matches a pattern
+        st.loc, st.label = step["check"], f"{cr.case_id}: {core.short(shown, 60)}"
 
 
 def _stop(st: CaseState, k: int, step: list | dict, error: str) -> None:
     """Step k stopped the case: its FAILED line names the step whole (a check by what it reads) and why."""
-    name = f"check {step['read']} {core.short(step['check'], 100)}" if isinstance(step, dict) else " ".join(step)
-    st.where = f"step {k} {name if isinstance(step, dict) else core.short(name, 100)}"
+    if isinstance(step, dict):
+        name = f"check {step['read']} {core.short(_clean(step['check']), 100)}"
+    else:
+        name = core.short(_clean(" ".join(step)), 100)
+    st.where = f"step {k} {name}"
     st.failed = f"{st.where}: {error}"
 
 

@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from test_evidence import white_png
@@ -1263,3 +1264,30 @@ class ParseLocator(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImageLabels(unittest.TestCase):
+    """A label is burned into a PNG no scrub reaches: it is redacted before it is cut, so a cut token can't escape."""
+
+    def case_state(self):
+        return steps.CaseState(lines=[], label="TC-1: start")
+
+    def test_a_mismatched_value_is_redacted_before_its_cut(self):
+        jwt = "eyJ" + "a" * 20 + "." + "b" * 30 + "." + "c" * 40  # built here: no secret literal in the file
+        ghp = "ghp_" + "A1b2" * 10
+        for value in ("x" * 30 + " " + jwt, "y" * 40 + " " + ghp):
+            with self.subTest(value=value[:5]):
+                st = self.case_state()
+                cr = steps.CaseRun(Path("/r"), "form", "TC-1", "https://qa.example.com", [], 0.0, True)
+                steps._checked(cr, st, 1, {"check": "getByRole('status')", "read": "text", "expect": "Saved"}, value)
+                self.assertIn("[REDACTED", st.label)
+                self.assertNotIn("eyJ", st.label)
+                self.assertNotIn("ghp_", st.label)
+
+    def test_a_stopped_steps_url_is_redacted_before_its_cut(self):
+        url = "https://qa.example.com/" + "p" * 50 + "?token=" + "Z9" * 30
+        st = self.case_state()
+        steps._stop(st, 2, ["goto", url], "timed out")
+        self.assertIn("[REDACTED", st.where)
+        self.assertNotIn("Z9Z9", st.where)
+        self.assertNotIn("Z9Z9", st.failed)
