@@ -134,7 +134,7 @@ class Refusals(RunCasesBase):
 
     def test_a_brief_that_may_change_runs_one_case_a_call_and_clicks_by_name(self):
         """A script may save what the MAY CHANGE lines approve (changed 2026-12-01: it was refused whole). One case a
-        call, so each change is judged before the next; a click names its control, so the guard can hold a Delete."""
+        call, so each change is judged before the next; a click names its control by locator, not by snapshot ref."""
         brief(self.d, extra=MAY)
         self.refused({"TC-1": [["click", "e1"]]}, "ref")
         self.refused({"TC-1": [["type", "e3", "x"], ["dblclick", "f1e4"]]}, "ref")

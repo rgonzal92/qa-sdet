@@ -537,15 +537,11 @@ def run_feedback(data, who):
                 "slug": m.get("slug"),
             },
         )
-    word = slow_word(data, recs, rec)
-    held = {guard_paths.RISKY_WORD: "a click on a control named Delete or Remove"}
-    if word not in held and os.environ.get("QA_SDET_HOST") == "pi":
-        word = None  # Pi has no permission check of its own to wait for
+    # Pi has no permission check of its own to wait for
+    word = None if os.environ.get("QA_SDET_HOST") == "pi" else slow_word(data, recs, rec)
     if word and f"slow:{word}" not in given:
         notes.append(
-            f"qa-sdet: {held[word]} is never approved at once: the user is asked to confirm it."
-            if word in held
-            else f"qa-sdet: `{word}` sent that call to Claude Code's own permission check (about 5 s, against under 1 "
+            f"qa-sdet: `{word}` sent that call to Claude Code's own permission check (about 5 s, against under 1 "
             "for an approved call). Approved at once: `playwright-cli`, `qa-mem` and `sleep` up to 30, joined by `;` or "
             "`&&` and piped into `grep`, `head`, `tail`, `sed -n 'N,Mp'`, `cut`, `sort`, `uniq`, `wc`, `tr`, `awk` or `jq` "
             "(printing options only), with `|| true` and no variable, loop, `$(…)`, `{a,b}` list or `cd` to another folder."

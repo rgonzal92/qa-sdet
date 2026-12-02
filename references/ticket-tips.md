@@ -62,7 +62,7 @@ qa-mem run-cases '<out>' --slug <slug> --steps '{"TC-<n>": [["click", "getByRole
 - A field: `["type", "<locator>", "<text>"]` clicks it, clears what it holds and types each key (`--append` keeps the text, `--submit` presses Enter); `fill` is refused. Also `drag` (two locators), `mousewheel` (after a `hover`), `keydown`, `keyup`, `go-forward`.
 - Quoting: a locator's `'` is `\"`, page text's `'` is `'\''`, a `$` stays.
 - Judge each case from its printed values; record all in one call joined by `;`. A failed step saves `<out>/scratch/TC-<n>-fail.yml`: fix and rerun that case, or do it by hand. A failed step or NO MATCH saves `TC-<n>.png`.
-- MAY CHANGE lines: their change only, one case a call, clicks by locator, never by ref; a Delete or Remove click waits for the user unless it names a `qa-sdet-` record or confirms one.
+- MAY CHANGE lines: their change only, one case a call, clicks by locator, never by ref.
 
 ## Case, record, finish
 ```

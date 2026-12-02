@@ -867,7 +867,6 @@ class Docs(unittest.TestCase):
         self.assertIn("force: true", explorer)  # never past the checks a person's click meets
         self.assertIn("pressSequentially", text("references/bug-draft.md"))  # a repro types as the run did
         self.assertIn("qa-mem probe keyboard", text("references/heuristics.md"))
-        self.assertIn("Delete or Remove", explorer)  # the hold it waits on
         plan = json.loads(re.search(r"```json\n(.*?)```", text("references/planning.md"), re.S).group(1))
         self.assertEqual(ops.may_change(plan), (plan["may_change"], False))  # the example is lines the tool takes
         for skill in ("qa-verify", "qa-run", "qa-explore"):  # they ask the user at every run, or take the flag

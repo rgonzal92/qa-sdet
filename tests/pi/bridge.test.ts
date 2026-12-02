@@ -162,8 +162,8 @@ describe("live Python hook integration", () => {
       assert.equal(profileRead.decision, "deny");
       assert.match(profileRead.reason ?? "", /profile/i);
 
-      // Ask: Delete click on non-qa-sdet record
-      const delAsk = await runPreToolUse(
+      // Allow: a Delete click is approved at once (the run's MAY CHANGE lines govern data changes)
+      const delAllow = await runPreToolUse(
         ROOT,
         normalizeToolCall({
           toolName: "bash",
@@ -173,8 +173,7 @@ describe("live Python hook integration", () => {
         }),
         env,
       );
-      assert.equal(delAsk.decision, "ask");
-      assert.match(delAsk.reason ?? "", /Delete or Remove/i);
+      assert.equal(delAllow.decision, "allow");
 
       // Ask: qa-mem forget findings
       const forgetAsk = await runPreToolUse(
@@ -187,6 +186,7 @@ describe("live Python hook integration", () => {
         env,
       );
       assert.equal(forgetAsk.decision, "ask");
+      assert.match(forgetAsk.reason ?? "", /memory|settings/i);
 
       // Blocked: qa-explorer writing outside run folder
       const badWrite = await runPreToolUse(

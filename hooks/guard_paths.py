@@ -18,7 +18,6 @@ EXPLORERS = {"qa-explorer"}  # the agent that reads untrusted pages
 QA_ROLES = {"qa-explorer", "qa-mapper"}  # the plugin's subagents: each of their calls is QA work
 WRITE_TOOLS, PATH_KEYS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}, ("file_path", "notebook_path", "path")
 FILE_TOOLS = WRITE_TOOLS | {"Read", "Grep", "Glob", "LS"}
-RISKY_WORD = "Delete or Remove click"  # the guard's word for a held press in the call trace: posttooluse names it
 
 
 # ---------- hosts ----------

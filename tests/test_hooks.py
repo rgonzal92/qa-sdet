@@ -596,20 +596,21 @@ class Hooks(Base):
         self.assertEqual(self.pw("git status | jq .", agent=""), "")  # the main session isn't the explorer
 
     def test_pi_hears_no_claude_code_permission_check_note(self):
-        """Pi has no permission check of its own to wait for: the note would only cost tokens. Its Delete note stays."""
+        """Pi has no permission check of its own to wait for: the note would only cost tokens."""
         self.default_run()
         with mock.patch.dict(os.environ, {"QA_SDET_HOST": "pi"}):
             self.assertEqual(self.pw("playwright-cli -s=qa snapshot | jq -f x"), "")
-            note = self.pw("playwright-cli -s=qa click \"getByRole('button', { name: 'Delete' })\"")
-        self.assertIn("never approved at once", note)
+            self.assertEqual(self.pw("playwright-cli -s=qa click \"getByRole('button', { name: 'Delete' })\""), "")
         self.assertIn("Claude Code's own permission check", self.pw("playwright-cli -s=qa requests | jq -f y"))
 
-    def test_a_click_on_delete_or_remove_says_why_it_waited(self):
+    def test_a_click_on_delete_or_remove_runs_at_once_with_no_note(self):
+        """No press is held for its control's name, so there is no wait to explain, and no hook error either."""
         self.default_run()
-        note = self.pw("playwright-cli -s=qa click \"getByRole('button', { name: 'Delete' })\"")
-        self.assertIn("a click on a control named Delete or Remove is never approved at once", note)
-        self.assertNotIn("Approved at once:", note)  # nothing to rewrite: the call's form was fine
-        self.assertEqual(self.pw("playwright-cli -s=qa click \"getByTestId('row-remove')\""), "")  # said once
+        self.assertEqual(self.pw("playwright-cli -s=qa click \"getByRole('button', { name: 'Delete' })\""), "")
+        self.assertEqual(self.pw("playwright-cli -s=qa click \"getByTestId('row-remove')\""), "")
+        kinds = [(r.get("type"), r.get("kind")) for r in self._read_plugin_log()]
+        self.assertNotIn(("nudge", "slow_call"), kinds)
+        self.assertNotIn("hook_error", [t for t, _ in kinds])
 
     def progress(self):
         """The result lines of the trace (the guard's request lines, t q, aside)."""

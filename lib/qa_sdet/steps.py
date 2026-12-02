@@ -6,8 +6,7 @@ NO MATCH (a passing case takes none), and prints what it read. It judges nothing
 any image) and records each case with `qa-mem case`. Only for a ticket run whose brief has a MAY CHANGE block; with
 approved lines in it, one case a call and no click by ref. Before each navigation it reads the answers the browser holds
 (body-check --all): the page leaving drops them. This module checks each step itself: which verbs and options a step
-may use (STEP_VERBS, STEP_OPTS) and where a goto goes (allowedHosts); the guard only asks the user about a click step on
-a control named Delete or Remove."""
+may use (STEP_VERBS, STEP_OPTS) and where a goto goes (allowedHosts)."""
 
 from __future__ import annotations
 
@@ -582,8 +581,9 @@ def parse(text: str, given: list[str], hosts: Collection[str]) -> dict[str, list
 
 def _may_change_rules(script: dict[str, list]) -> None:
     """A brief with MAY CHANGE lines: its script may save what they approve, one case a call (each change is judged
-    before the next starts), and each click or drag names its controls (a ref says nothing the guard's Delete or Remove
-    check can read; a targeted type may use one: it types only into an editable field). BadInput otherwise."""
+    before the next starts), and each click or drag names its controls (a ref names no control and goes
+    stale as the page updates; a targeted type may use one: it types only into an editable field).
+    BadInput otherwise."""
     if len(script) > 1:
         raise core.BadInput(
             "run-cases: a brief with MAY CHANGE lines runs one case a call (judge and record each change before the "

@@ -172,6 +172,26 @@ class Browser(Case):
             ],
         )
 
+    def test_delete_and_remove_presses_are_allowed(self):
+        """No press is held for its control's name: the run's MAY CHANGE lines say what it may change (docs/GUIDE.md,
+        Safety). A call that also holds a rule 4 command still asks."""
+        cmds = [
+            self.PW + 'click \'getByRole("button", {name: "Delete"})\'',
+            self.PW + 'click \'getByRole("row", {name: "QA-123"}).getByRole("button", {name: "Delete"})\'',
+            self.PW + 'click \'getByRole("dialog").getByRole("button", {name: "Delete"})\'',
+            self.PW + "dblclick '#remove-row'",
+            self.PW + "drag e5 'text=Remove'",
+            self.PW + "click \"getByTestId('deleteButton')\" && " + self.PW + "snapshot",
+        ]
+        steps = json.dumps({"TC-1": [["click", 'getByRole("button", {name: "Delete"})'], ["dblclick", "text=Remove"]]})
+        cmds += [
+            f"qa-mem run-cases '{OUT}' --slug form --steps '{steps}'",
+            f"qa-mem run-cases '{OUT}' --steps='{steps}'",
+        ]
+        self.each("allow", cmds)
+        self.each("allow", cmds, ex)
+        self.assertEqual(run("qa-mem forget findings && " + cmds[0]), "ask")
+
 
 class EvalComments(Case):
     def test_a_js_comment_is_no_url_but_a_schemeless_url_in_a_string_is(self):
@@ -189,259 +209,6 @@ class EvalComments(Case):
         self.assertEqual(ex("playwright-cli -s=qa --raw eval \"fetch('//evil.example/x')\""), "deny")
         img = "document.body.insertAdjacentHTML('beforeend', '<img src=//evil.example/p>')"  # the = form stays
         self.assertEqual(ex(f'playwright-cli -s=qa --raw eval "{img}"'), "deny")
-
-
-class DeleteHold(Case):
-    """A press on a control whose target text says Delete or Remove asks the user, unless it names a qa-sdet- record."""
-
-    def test_a_press_on_delete_or_remove_asks(self):
-        cmds = [
-            'playwright-cli -s=qa click \'getByRole("button", {name: "Delete"})\'',
-            "playwright-cli -s=qa dblclick '#remove-row'",
-            "playwright-cli -s=qa click \"getByTestId('deleteButton')\" && playwright-cli -s=qa snapshot",
-            "playwright-cli -s=qa drag e5 'text=Remove'",
-        ]
-        self.each("ask", cmds)
-        self.each("ask", cmds, ex)
-        steps = """'{"TC-1": [["click", "getByRole(\\"button\\", {name: \\"Delete\\"})"]]}'"""
-        self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps {steps}"), "ask")
-
-    def test_a_run_cases_press_on_delete_asks_in_every_spelling(self):
-        """--steps=… is the same option to qa-mem; a locator holding `[x]` before the name still names it."""
-        press = """'{"TC-1": [["click", "getByRole(\\"button\\", {name: \\"Delete\\"})"]]}'"""
-        self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps={press}"), "ask")
-        bracket = """'{"TC-1": [["click", "#rows [data-x] >> getByText(\\"Remove\\")"]]}'"""
-        self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps {bracket}"), "ask")
-        later = """'{"TC-1": [["type", "e3", "a"], {"check": "e4", "read": "text"}, ["dblclick", "text=Delete"]]}'"""
-        self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps {later}"), "ask")
-
-    def test_a_run_cases_script_without_a_risky_press_is_not_held(self):
-        own = """'{"TC-1": [["click", "getByRole(\\"row\\", {name: \\"qa-sdet-n1\\"}).getByText(\\"Delete\\")"]]}'"""
-        typed = """'{"TC-1": [["type", "getByLabel(\\"Note\\")", "remove me"], ["click", "#save"]]}'"""
-        for steps in (own, typed):
-            self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps={steps}"), "allow")
-
-    def test_only_the_pressed_control_is_read_not_the_dialog_or_list_around_it(self):
-        """The control pressed is the locator's last part: Cancel in a Delete dialog, a tab or filter of deleted items,
-        a Restore button change nothing. A control that deletes still asks, whatever it sits in."""
-        safe = [
-            "getByRole('dialog', { name: 'Delete note' }).getByRole('button', { name: 'Cancel' })",
-            "getByRole('dialog', { name: 'Delete note' }).getByRole('button', { name: 'Close' })",
-            "getByRole('tab', { name: 'Deleted items' })",
-            "getByRole('button', { name: 'Restore deleted' })",
-            "getByRole('checkbox', { name: 'Show removed' })",
-        ]
-        self.each("allow", [f'playwright-cli -s=qa click "{x}"' for x in safe], ex)
-        cancel = json.dumps({"TC-1": [["click", safe[0].replace("'", '"')]]})
-        self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps '{cancel}'"), "allow")
-        risky = [
-            "getByRole('dialog', { name: 'Delete note' }).getByRole('button', { name: 'Delete' })",
-            "getByRole('button', { name: 'Delete (cannot undo)' })",
-            "getByRole('tab', { name: 'Delete deleted items' })",
-            "getByRole('dialog', { name: 'Cancel' }).getByRole('button', { name: 'Remove' })",
-            "getByRole('button', { name: 'Undo' }).locator('#delete')",
-        ]
-        self.each("ask", [f'playwright-cli -s=qa click "{x}"' for x in risky], ex)
-        delete = json.dumps({"TC-1": [["click", risky[0].replace("'", '"')]]})
-        self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps '{delete}'"), "ask")
-
-    def test_other_presses_are_not_held(self):
-        self.each(
-            "allow",
-            [
-                'playwright-cli -s=qa click \'getByRole("row", {name: "qa-sdet-n1"}).getByRole("button", {name: "Delete"})\'',
-                "playwright-cli -s=qa click e15",
-                'playwright-cli -s=qa click \'getByRole("button", {name: "Save"})\'',
-                "playwright-cli -s=qa fill e3 'remove me'",
-                "playwright-cli -s=qa eval \"document.querySelectorAll('.delete').length\"",
-            ],
-            ex,
-        )
-
-
-class DeleteConfirm(Case):
-    """A Delete or Remove press by the explorer directly after its press on a qa-sdet- record's Delete or Remove, at most
-    30 s later, is that delete's confirm dialog: not held. Only read-only browser calls (and read-only filters) may come
-    between; anything else, a later press, the main session and a lone confirm still ask."""
-
-    OWN = 'playwright-cli -s=qa click \'getByRole("row", {name: "qa-sdet-n1"}).getByRole("button", {name: "Delete"})\''
-    CONFIRM = 'playwright-cli -s=qa click \'getByRole("dialog").getByRole("button", {name: "Delete"})\''
-
-    def setUp(self):
-        self.cwd = project(run_dir=str(OUT), slug="form", mode="ticket")  # a call trace of its own
-
-    def mine(self, cmd):
-        return run(cmd, EX, self.cwd)
-
-    def age_last_request(self, seconds):
-        trace = home(self.cwd) / ".active.progress"
-        recs = [json.loads(x) for x in trace.read_text().splitlines()]
-        last = max(i for i, r in enumerate(recs) if r.get("t") == "q")
-        recs[last]["ts"] -= seconds
-        trace.write_text("".join(json.dumps(r) + "\n" for r in recs))
-
-    def test_the_confirm_of_its_own_records_delete_passes(self):
-        self.assertEqual(self.mine(self.CONFIRM), "ask")  # alone
-        self.assertEqual(self.mine(self.OWN), "allow")
-        self.assertEqual(self.mine(self.CONFIRM), "allow")  # its confirm
-        self.assertEqual(self.mine(self.CONFIRM), "ask")  # a second press is no confirm
-        self.assertEqual(self.mine(self.OWN), "allow")
-        self.assertEqual(self.mine("playwright-cli -s=qa snapshot | grep -n Delete"), "allow")  # reads between
-        self.assertEqual(self.mine("playwright-cli -s=qa find 'Delete'"), "allow")
-        self.assertEqual(self.mine(self.CONFIRM), "allow")
-        self.assertEqual(self.mine(f"{self.OWN} && playwright-cli -s=qa snapshot && {self.CONFIRM}"), "allow")
-        self.assertEqual(self.mine(f"{self.OWN} && {self.CONFIRM} && {self.CONFIRM}"), "ask")
-
-    def test_after_60_seconds_it_asks(self):  # a model's turn can take half a minute
-        self.mine(self.OWN)
-        self.age_last_request(59)
-        self.assertEqual(self.mine(self.CONFIRM), "allow")
-        self.mine(self.OWN)
-        self.age_last_request(61)
-        self.assertEqual(self.mine(self.CONFIRM), "ask")
-
-    def test_a_typed_confirmation_keeps_its_confirm(self):
-        """A dialog that asks to type `delete` (or the record's name) before its Delete button (the fixture's notes):
-        the typing comes between the press and its confirm. Typing anything else still keeps the hold."""
-        typed = [
-            "playwright-cli -s=qa fill \"getByLabel('Confirmation')\" delete",
-            "playwright-cli -s=qa fill e7 qa-sdet-n1",
-            "playwright-cli -s=qa type DELETE",
-            "playwright-cli -s=qa fill \"getByRole('dialog').getByRole('textbox')\" yes",
-        ]
-        for cmd in typed:
-            with self.subTest(cmd=cmd):
-                self.setUp()
-                self.assertEqual(self.mine(self.OWN), "allow")
-                self.assertEqual(self.mine(cmd), "allow")
-                self.assertEqual(self.mine(self.CONFIRM), "allow")
-        self.setUp()
-        self.assertEqual(self.mine(f"{self.OWN} && {typed[0]} && {self.CONFIRM}"), "allow")
-        self.assertEqual(self.mine(typed[0]), "allow")
-        self.assertEqual(self.mine(self.CONFIRM), "ask")  # typing after no delete of its own is no confirmation
-        own = ["click", 'getByRole("row", {name: "qa-sdet-n1"}).getByText("Delete")']
-        confirm = ["click", 'getByRole("dialog").getByRole("button", {name: "Delete"})']
-        script = {"TC-1": [own, ["type", 'getByLabel("Confirmation")', "delete"], confirm]}
-        self.assertEqual(self.mine(f"qa-mem run-cases '{OUT}' --slug form --steps '{json.dumps(script)}'"), "allow")
-        script = {"TC-1": [own, ["type", 'getByLabel("Note")', "x"], confirm]}
-        self.assertEqual(self.mine(f"qa-mem run-cases '{OUT}' --slug form --steps '{json.dumps(script)}'"), "ask")
-
-    FIELD = "playwright-cli -s=qa click \"getByLabel('Confirmation')\""
-    CLEAR = "playwright-cli -s=qa press Control+a && playwright-cli -s=qa press Backspace"
-
-    def test_a_confirmation_typed_key_by_key_keeps_its_confirm(self):
-        """The explorer types a dialog's confirmation as a person does (2026-12-02: a fill was the only form that kept
-        the confirm): a click on the confirmation field, Control+a and Backspace (or Delete) to clear it, then the
-        word or the record's name. In one call or several, and as a run-cases script."""
-        dialog_box = "playwright-cli -s=qa click \"getByRole('dialog').getByRole('textbox')\""
-        for chain in (
-            [self.FIELD, self.CLEAR, "playwright-cli -s=qa type delete"],
-            [f"{self.FIELD} && {self.CLEAR} && playwright-cli -s=qa type delete"],
-            [dialog_box, "playwright-cli -s=qa type qa-sdet-n1"],
-            [self.FIELD, "playwright-cli -s=qa press ControlOrMeta+a", "playwright-cli -s=qa press Delete",
-             "playwright-cli -s=qa type DELETE"],
-        ):  # fmt: skip
-            with self.subTest(chain=chain):
-                self.setUp()
-                self.assertEqual(self.mine(self.OWN), "allow")
-                for cmd in chain:
-                    self.assertEqual(self.mine(cmd), "allow", cmd)
-                self.assertEqual(self.mine(self.CONFIRM), "allow")
-        own = ["click", 'getByRole("row", {name: "qa-sdet-n1"}).getByText("Delete")']
-        confirm = ["click", 'getByRole("dialog").getByRole("button", {name: "Delete"})']
-        field = ["click", 'getByLabel("Confirmation")']
-        rc = lambda script: f"qa-mem run-cases '{OUT}' --slug form --steps '{json.dumps(script)}'"
-        for between in (
-            [field, ["type", "delete"]],
-            [field, ["press", "Control+a"], ["press", "Backspace"], ["type", "delete"]],
-            [["click", 'getByRole("dialog").getByPlaceholder("The word")'], ["type", "delete"]],
-        ):
-            with self.subTest(between=between):
-                self.assertEqual(self.mine(rc({"TC-1": [own, *between, confirm]})), "allow")
-        # the guard reads names only: a field whose name says Delete reads as a Delete control, so its confirm asks
-        field = ["click", 'getByRole("dialog").getByPlaceholder("Type delete to confirm")']
-        self.assertEqual(self.mine(rc({"TC-1": [own, field, ["type", "delete"], confirm]})), "ask")
-
-    def test_a_key_or_click_that_is_no_confirmation_keeps_the_hold(self):
-        """Only the confirmation field's click and the keys that clear it keep the confirm: a ref (it names nothing the
-        guard can read), Enter, Space or Tab (they press or leave), a button even in the dialog, still ask."""
-        between = [
-            "playwright-cli -s=qa click e5",
-            "playwright-cli -s=qa press Enter",
-            "playwright-cli -s=qa press Space",
-            "playwright-cli -s=qa press Tab",
-            "playwright-cli -s=qa click \"getByRole('button', { name: 'Save' })\"",
-            "playwright-cli -s=qa click \"getByRole('dialog').getByRole('button', { name: 'Confirm' })\"",
-            "playwright-cli -s=qa click \"getByLabel('Note')\"",
-            f"{self.FIELD} && playwright-cli -s=qa press Enter",
-        ]
-        for cmd in between:
-            with self.subTest(cmd=cmd):
-                self.setUp()
-                self.mine(self.OWN)
-                self.mine(cmd)
-                self.assertEqual(self.mine(self.CONFIRM), "ask")
-        self.setUp()
-        self.assertEqual(self.mine(self.FIELD), "allow")
-        self.assertEqual(self.mine(self.CLEAR), "allow")
-        self.assertEqual(self.mine(self.CONFIRM), "ask")  # no delete of its own before them
-        own = ["click", 'getByRole("row", {name: "qa-sdet-n1"}).getByText("Delete")']
-        confirm = ["click", 'getByRole("dialog").getByRole("button", {name: "Delete"})']
-        rc = lambda script: f"qa-mem run-cases '{OUT}' --slug form --steps '{json.dumps(script)}'"
-        for step in (["click", "e5"], ["press", "Enter"], ["press", "Space"], ["click", 'getByLabel("Note")']):
-            with self.subTest(step=step):
-                self.assertEqual(self.mine(rc({"TC-1": [own, step, confirm]})), "ask")
-        self.assertEqual(self.mine(rc({"TC-1": [["click", 'getByLabel("Confirmation")'], confirm]})), "ask")
-
-    def test_another_action_between_keeps_the_hold(self):
-        between = [
-            "playwright-cli -s=qa click e5",
-            "playwright-cli -s=qa fill e3 x",
-            "playwright-cli -s=qa press Enter",
-            "playwright-cli -s=qa --raw eval 'document.title'",
-            "playwright-cli -s=qa goto https://qa.traffic.example/form",
-            "qa-mem probe broken",
-            f"{self.OWN} && playwright-cli -s=qa click e5",  # its own call ends with another action
-            f"cd /tmp && {self.OWN}",  # not approved at once: no confirm follows it
-        ]
-        for cmd in between:
-            with self.subTest(cmd=cmd):
-                self.setUp()
-                self.mine(self.OWN)
-                self.mine(cmd)
-                self.assertEqual(self.mine(self.CONFIRM), "ask")
-        self.setUp()
-        self.mine(self.OWN)
-        trace = home(self.cwd) / ".active.progress"
-        expires = json.loads((home(self.cwd) / ".active").read_text())["expires"]
-        with trace.open("a") as f:  # a Write between (posttooluse's line for it)
-            f.write(json.dumps({"e": expires, "t": "w", "p": 1}) + "\n")
-        self.assertEqual(self.mine(self.CONFIRM), "ask")
-
-    def test_the_main_session_still_asks(self):
-        self.assertEqual(run(self.OWN, cwd=self.cwd), "allow")
-        self.assertEqual(run(self.CONFIRM, cwd=self.cwd), "ask")
-        self.assertEqual(run(f"{self.OWN} && {self.CONFIRM}", cwd=self.cwd), "ask")
-
-    def test_a_run_cases_confirm_directly_after_its_qa_sdet_delete(self):
-        own = ["click", 'getByRole("row", {name: "qa-sdet-n1"}).getByText("Delete")']
-        confirm = ["click", 'getByRole("dialog").getByRole("button", {name: "Delete"})']
-        check = {"check": 'getByRole("dialog")', "read": "visible"}
-        rc = lambda script: f"qa-mem run-cases '{OUT}' --slug form --steps '{json.dumps(script)}'"
-        self.assertEqual(self.mine(rc({"TC-1": [own, confirm]})), "allow")
-        self.assertEqual(self.mine(rc({"TC-1": [own, check, ["find", "Delete"], confirm]})), "allow")
-        for script in (
-            {"TC-1": [confirm]},
-            {"TC-1": [own, confirm, confirm]},
-            {"TC-1": [own, ["click", "e5"], confirm]},
-            {"TC-1": [confirm, own]},
-            {"TC-1": [own], "TC-2": [confirm]},
-        ):
-            with self.subTest(script=script):
-                self.assertEqual(self.mine(rc(script)), "ask")
-        self.assertEqual(run(rc({"TC-1": [own, confirm]})), "ask")  # the main session's
-        self.mine(rc({"TC-1": [own]}))
-        self.assertEqual(self.mine(self.CONFIRM), "ask")  # a script's delete: no browser call's confirm
 
 
 class Expansions(Case):

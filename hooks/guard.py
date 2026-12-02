@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """PreToolUse guard for qa-sdet: a mistake-preventer for QA work (guard_paths.in_scope), not a sandbox. Its rules, as
 docs/GUIDE.md "Safety" lists them: 1 Jira stays read-only. 2 The browser goes only to allowedHosts, keeps its session
-secrets, injects faults only with --faults, and a press on Delete or Remove asks the user (not a qa-sdet- record's, nor
-the explorer's confirm right after one: the call trace keeps that press). 3 Nobody reads the browser
-profile or writes the data folder. 4 qa-mem removals and settings changes ask. 5 The qa-explorer writes only its run,
-reads no secret, runs no inline code, no other agent, no coordinator command, and fetches only from allowedHosts. 6 The
-qa-mapper reads no secret and writes only its code map. 7 A plain call made of checked QA tools and read-only filters is
-approved at once. 8 A guard error on QA work denies it.
+secrets, and injects faults only with --faults. 3 Nobody reads the browser profile or writes the data folder. 4 qa-mem
+removals and settings changes ask. 5 The qa-explorer writes only its run, reads no secret, runs no inline code, no other
+agent, no coordinator command, and fetches only from allowedHosts. 6 The qa-mapper reads no secret and writes only its
+code map. 7 A plain call made of checked QA tools and read-only filters is approved at once. 8 A guard error on QA work
+denies it.
 
 A command it can't read simply ($(…), a backquote, a heredoc, a subshell, &) gets no decision: Claude Code's own
 permission check decides it. Obfuscation is out of scope."""
@@ -27,7 +26,6 @@ REFERENCES = os.path.realpath(Path(__file__).resolve().parent.parent / "referenc
 MAX_TEXT, TOO_LONG = 100_000, "the command is too long to check; split it"
 MEMORY_WORD = "qa-mem removal or setup"
 HELD = {
-    gp.RISKY_WORD: "a click or drag on a control named Delete or Remove: confirm that it is yours to press",
     MEMORY_WORD: "this qa-mem command removes what memory holds or changes Claude Code's settings",
 }
 EXPANDS = "a playwright-cli, acli or qa-mem call with a word the shell fills in ($VAR, $(…), a backquote) can't be "
@@ -116,23 +114,6 @@ METHOD_JS = re.compile(r"(?i)\bmethod[^\w=!]*[:=](?!=)\s*['\"`]\s*(post|put|patc
 URL_JS = re.compile(r"(?i)https?://[^\s'\"`)]+")
 # '//host' in a string, a call or after = (src=//host), on its own line: not XPath //td, nor a comment after code
 SCHEMELESS_JS = re.compile(r"(?i)[\"'`(=][ \t]*//([a-z0-9][a-z0-9.-]*)(:\d+)?")
-RISKY_RE, PRESSES = re.compile(r"(?i)delete|remove"), {"click", "dblclick", "drag"}
-# the control a locator presses is its last part (not the dialog or list it sits in), and its name is its last string
-LEAF_RE = re.compile(r"\.contentFrame\(\)\.|>>|\.(?=(?:getBy\w+|locator|filter|first|last|nth)\()")
-QUOTED_RE = re.compile(r"""'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)\"""")
-DELETES_RE = re.compile(r"(?i)\b(delete|remove)\b")  # the verb itself: `Deleted items` names no action
-SAFE_PRESS_RE = re.compile(r"(?i)\s*(cancel|close|no|stay|keep|back|dismiss|undo|restore)\b")
-READ_ROLES = {"tab", "heading", "link", "checkbox", "switch", "combobox", "option", "menuitemcheckbox"}
-# typed into a delete's confirmation dialog: the word it asks for, the record's name, or into the dialog's own field
-CONFIRM_TEXT_RE = re.compile(r"(?i)\s*(delete|remove|confirm|yes)\s*")
-# the keys that clear that field before the word is typed (never one that presses, submits or leaves: Enter, Space, Tab)
-CONFIRM_KEYS = {"control+a", "controlormeta+a", "meta+a", "backspace", "delete"}
-# the field a click focuses to type it: a text field by its label, placeholder or role (the locator's last part)
-CONFIRM_FIELD_RE = re.compile(
-    r"""\s*\.?\s*(?:getBy(?:Label|Placeholder)\(|getByRole\(\s*['"](?:textbox|searchbox)['"])"""
-)
-# what may come between a qa-sdet- record's Delete press and its confirm: reads of the page, no action on it
-PW_READS = set("snapshot screenshot find console requests network request-body response-body tab-list".split())
 
 
 def pw_words(args):
@@ -142,49 +123,6 @@ def pw_words(args):
         pos += [] if skip or a.startswith("-") else [a]
         skip = not skip and a in PW_VALUE_OPTS
     return (pos or [""])[0], pos[1:]
-
-
-def risky_press(words):
-    """Whether a press's target names a control that deletes or removes: its last part says Delete or Remove, and is
-    not a Cancel, Close, Keep, Undo, Restore… (with no Delete or Remove in its name), nor a tab, filter or link of
-    deleted or removed items. `Delete (cannot undo)` and a Delete button in any dialog still are."""
-    leaf = LEAF_RE.split(words)[-1]
-    if not RISKY_RE.search(leaf):
-        return False
-    said = [a or b for a, b in QUOTED_RE.findall(leaf)]
-    label = said[-1] if said else leaf
-    role = said[0] if said and leaf.lstrip(" .").startswith("getByRole") else ""
-    if DELETES_RE.search(label) or label == leaf:
-        return True
-    return not (SAFE_PRESS_RE.match(label) or (role in READ_ROLES and re.search(r"(?i)deleted|removed", label)))
-
-
-def confirm_typing(verb, rest):
-    """A fill or type that answers a delete's confirmation: the word it asks for, the record's qa-sdet- name, or any
-    text in a field of a dialog or named for the confirmation (a fill's or a run-cases type's first word)."""
-    if verb not in ("fill", "type") or not rest:
-        return False
-    text, target = rest[-1], rest[0] if len(rest) > 1 else ""
-    return bool(CONFIRM_TEXT_RE.fullmatch(text) or "qa-sdet-" in text or re.search(r"(?i)confirm|dialog", target))
-
-
-def confirm_step(verb, rest):
-    """A step of typing a delete's confirmation as a person does: the typing (confirm_typing), a key that clears the
-    field (CONFIRM_KEYS), or a click on the field itself: a text field by locator (never a ref, a button or a control
-    named like an action, `Confirm`), in a dialog or named for the confirmation."""
-    if confirm_typing(verb, rest):
-        return True
-    if verb == "press":
-        return len(rest) == 1 and rest[0].lower() in CONFIRM_KEYS
-    if verb != "click" or len(rest) != 1 or risky_press(rest[0]):
-        return False
-    leaf = LEAF_RE.split(rest[0])[-1]
-    said = [a or b for a, b in QUOTED_RE.findall(leaf)]
-    return bool(
-        CONFIRM_FIELD_RE.match(leaf)
-        and not (said and CONFIRM_TEXT_RE.fullmatch(said[-1]))
-        and re.search(r"(?i)confirm|dialog", rest[0])
-    )
 
 
 def check_eval(js, hosts):
@@ -201,13 +139,8 @@ def check_eval(js, hosts):
 
 
 def check_pw(call, args):
-    """Rule 2 for one playwright-cli call; a press on Delete or Remove is held (call.hold)."""
+    """Rule 2 for one playwright-cli call."""
     (verb, rest), hosts = pw_words(args), call.hosts()
-    kept = confirm_step(verb, rest) and call.explorer and (call.own or (call.own is None and call.after_own_delete()))
-    if kept:
-        call.own = True  # the confirmation typed between a qa-sdet- record's Delete press and its confirm
-    elif verb not in PW_READS | PRESSES:  # an action between a Delete press and its confirm (eval included)
-        call.own = False
     if opt := next((a.split("=", 1)[0] for a in args if a.split("=", 1)[0] in PW_SOURCES), None):
         return f"playwright-cli {opt} picks another browser or config; open it with qa-mem browser-open"
     if verb in PW_DENY:
@@ -220,13 +153,6 @@ def check_pw(call, args):
         return f"playwright-cli {verb} is fault injection; rerun the skill with --faults to allow it"
     if verb == "eval":
         return check_eval(" ".join(rest), hosts)
-    if verb in PRESSES and risky_press(" ".join(rest)):
-        own, confirm = "qa-sdet-" in " ".join(rest), call.explorer and call.after_own_delete()
-        if not (own or confirm):
-            call.hold(gp.RISKY_WORD)
-        call.own = own  # a confirm is no record's delete: the next press asks
-    elif verb in PRESSES and not kept:
-        call.own = False
     return None
 
 
@@ -261,43 +187,7 @@ def check_qamem(call, args):
     asks = {"forget": words[:1] == ["findings"], "codemap-forget": True, "setup-permissions": "--apply" in args}
     if asks.get(cmd):
         call.hold(MEMORY_WORD)
-    if cmd == "run-cases" and any(risky_steps(s, call.explorer) for s in step_scripts(args)):
-        call.hold(gp.RISKY_WORD)
     return None
-
-
-def step_scripts(args):
-    """Each --steps value of a run-cases call, in either spelling qa-mem reads (--steps X, --steps=X)."""
-    pairs = zip(args, [*args[1:], ""])
-    return [v if a == "--steps" else a[len("--steps=") :] for a, v in pairs if a.split("=", 1)[0] == "--steps"]
-
-
-def risky_steps(text, pair=False):
-    """A step script with a press on a control named Delete or Remove (not a qa-sdet- record), read as run-cases reads
-    it (JSON): every step list at any depth. With `pair` (the explorer's), a press that follows a qa-sdet- record's
-    Delete or Remove press in the same list, with only checks, finds and its typed confirmation between, is its
-    confirm. Text that is no JSON is held when it says Delete or Remove at all."""
-    try:
-        script = json.loads(text)
-    except (ValueError, RecursionError):
-        return bool(RISKY_RE.search(text))
-    todo = [[script]]
-    while todo:
-        x = todo.pop()
-        items = list(x.values()) if isinstance(x, dict) else x if isinstance(x, list) else []
-        todo += items
-        own = False  # the step before (checks and finds aside) pressed a qa-sdet- record's Delete or Remove
-        for step in items:
-            press = isinstance(step, list) and bool(step) and isinstance(step[0], str) and step[0] in PRESSES
-            words = " ".join(w for w in step[1:] if isinstance(w, str)) if press else ""
-            plain = isinstance(step, list) and bool(step) and all(isinstance(w, str) for w in step)
-            if press and risky_press(words):
-                if "qa-sdet-" not in words and not (pair and own):
-                    return True
-                own = "qa-sdet-" in words and isinstance(x, list)
-            elif not (isinstance(step, dict) or (plain and (step[0] == "find" or confirm_step(step[0], step[1:])))):
-                own = False
-    return False
 
 
 def check_explorer(seg):
@@ -596,11 +486,8 @@ class Call:
 
     def __init__(self, data):
         self.cwd, self.role = gp.cwd_of(data), gp.agent_role(data)
-        self.marker_path, marker = gp.marker_of(data)
+        _, marker = gp.marker_of(data)
         self.explorer, self.marker = self.role in gp.EXPLORERS, marker or {}
-        # the last action so far in this call pressed a qa-sdet- record's Delete or Remove (None: no action yet), and
-        # what the call trace records of it (guard_log.trace_request)
-        self.own, self.mark = None, None
         run, project = self.marker.get("run_dir"), os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or self.cwd)
         self.run = os.path.realpath(run) if isinstance(run, str) and run else None
         self.project = project if project not in ("/", gp.home()) else None  # the files a filter may read
@@ -638,13 +525,6 @@ class Call:
         self.block(word)
         self.ask = self.ask or word
 
-    def after_own_delete(self):
-        """The action before this one pressed a qa-sdet- record's Delete or Remove: earlier in this call, or with none
-        yet, in the explorer's request before this call (guard_log.own_delete_before)."""
-        if self.own is None:
-            return bool(self.marker_path) and guard_log.own_delete_before(self.marker_path, self.marker.get("expires"))
-        return self.own
-
 
 def check_bash(call, cmd):
     segs, subst = read_bash(cmd)
@@ -667,13 +547,9 @@ def check_bash(call, cmd):
         )
         if r:
             return r
-        ok = approvable(call, seg)
-        if not ok:
+        if not approvable(call, seg):
             call.block(name or (seg.words[0] if seg.words else "a redirection"))
-        if name != "playwright-cli" and not (ok and (name in FILTERS or name == "sleep")):
-            call.own = False  # something else than a read between a Delete press and its confirm
         call.cwd = call.real(seg.plain[0]) if name == "cd" and seg.plain else call.cwd
-    call.mark = "own" if call.own else "ro" if call.own is None else None
     return None
 
 
@@ -745,28 +621,23 @@ def check_files(call, tool, tin):
 
 
 # ---------- the verdict, the hook ----------
-def judge(data):
-    """(deny reason or None, approve, blocker, ask, mark): the blocker is what kept a Bash call from being approved; ask
-    is the held kind the user is asked about, when nothing denies the call; mark what the call trace records of it."""
+def verdict(data):
+    """(deny reason or None, approve, blocker, ask): the blocker is what kept a Bash call from being approved; ask is
+    the held kind the user is asked about, when nothing denies the call."""
     tool, tin = gp.clean(data.get("tool_name") or ""), data.get("tool_input")
     tin = {} if tin is None else tin
     if not isinstance(tin, dict):
-        return "malformed tool input (not an object)", False, None, None, None
+        return "malformed tool input (not an object)", False, None, None
     call = Call(data)
     if tool == "Bash":
         cmd = gp.clean(tin.get("command") or "")
         if len(cmd) > MAX_TEXT:
-            return TOO_LONG, False, "its length", None, None
+            return TOO_LONG, False, "its length", None
         r = check_bash(call, cmd)
-        return r, not r and call.approve, call.blocker, None if r else call.ask, None if r else call.mark
+        return r, not r and call.approve, call.blocker, None if r else call.ask
     if tool in gp.FILE_TOOLS:
-        return (*check_files(call, tool, tin), None, None, None)
-    return check_jira_mcp(tool), False, None, None, None
-
-
-def verdict(data):
-    """(deny reason or None, approve, blocker, ask): judge without the trace's mark."""
-    return judge(data)[:4]
+        return (*check_files(call, tool, tin), None, None)
+    return check_jira_mcp(tool), False, None, None
 
 
 def evaluate(data):
@@ -787,9 +658,9 @@ def main(data=None):
             data = None
     if not isinstance(data, dict):
         return 0
-    blocker = ask = mark = None
+    blocker = ask = None
     try:
-        reason, approve, blocker, ask, mark = judge(data)
+        reason, approve, blocker, ask = verdict(data)
     except Exception as e:  # noqa: BLE001 - a crashing guard must not mean "allowed" for QA work
         error = {"hook": "pretooluse", "agent": gp.agent_role(data) or "main", "error_type": type(e).__name__}
         error |= guard_log.run_fields(data)
@@ -802,7 +673,7 @@ def main(data=None):
         print(json.dumps({"hookSpecificOutput": out}), flush=True)  # out before the log: a slow log never costs a deny
     if reason:
         guard_log.log_denial(data, reason)
-    guard_log.trace_request(data, reason, approve, ask or blocker, mark)  # a held call's word: posttooluse names it
+    guard_log.trace_request(data, reason, approve, ask or blocker)  # a held call's word: posttooluse names it
     return 0
 
 
