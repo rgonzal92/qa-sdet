@@ -2052,6 +2052,21 @@ class FindingsSection(Rendering):
         self.assertIn("- **Recommendation:** Reproduce it from a clean state", second)
         self.assertNotIn("acli", f)
 
+    def test_a_drafts_ids_are_the_ones_the_report_shows(self):
+        """A draft's Oracle line names AC-2 and its steps TC-2 (references/bug-draft.md): Findings shows them as AC-002
+        and TC-002, as every other section does (found by the plan audit, 2026-12-02)."""
+        d = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", RUN_FORM)])
+        (d / "bugs/BUG-1.md").write_text(
+            NOTES_DRAFT.replace("1. Open", "1. As in TC-2, open").replace(
+                "## Expected\nAn error", '## Expected\nAn error — **Oracle:** AC-2: "Rejects 131"'
+            )
+        )
+        report.write_report(d)
+        f = section((d / "REPORT.md").read_text(), "Findings")
+        self.assertIn('- **Expected Behavior:** An error — **Oracle:** AC-002: "Rejects 131"\n', f)
+        self.assertIn("  1. As in TC-002, open https://qa.example/form\n", f)
+        self.assertNotIn("AC-2", f)
+
     def test_a_clean_run_has_no_findings(self):
         _, r = self.render_run([("form", RUN1)], plan=PLAN1_ANSWERED)
         self.assertIsNone(section(r, "Findings"))

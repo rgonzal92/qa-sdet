@@ -1008,11 +1008,12 @@ def _finding_items(rep: Report, b, owners):
 
 def finding_blocks(rep: Report, n, b, owners):
     items, draft, found = _finding_items(rep, b, owners)
-    lines = [f"- **{k}:** {md.cell(v)}" for k, v in items]
+    lines = [f"- **{k}:** {md.cell(display_text(rep, v))}" for k, v in items]
     steps = draft.steps or (found[0].get("steps") if found and isinstance(found[0].get("steps"), list) else [])
     if steps:
         lines.append(
-            "- **Reproduction Steps:**\n" + "\n".join(f"  {i}. {md.paragraph(x)}" for i, x in enumerate(steps, 1))
+            "- **Reproduction Steps:**\n"
+            + "\n".join(f"  {i}. {md.paragraph(display_text(rep, x))}" for i, x in enumerate(steps, 1))
         )
     else:
         lines.append("- **Reproduction Steps:** Not recorded")
