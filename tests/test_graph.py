@@ -272,6 +272,88 @@ class EntryChain(GraphCase):
         self.assertIn("/a/:id/x", data["needs_id"])
 
 
+PATHS = [
+    "zones", "api/zones", "v1/zones", "v2/zones", "api/v1/zones", "api/v2/zones", "v1/api/zones", ":id", "api/:id",
+    "v1/:id", "api/:id/status", "zones/:id", "api/zones/:id", "api", "v1", "api/v1", "admin/zones", "api/admin/zones",
+    "x-api/zones", "api-x/zones/:id", "rest/zones", "rest/v1.2/zones/:id",
+]  # fmt: skip
+
+
+class EndpointIndex(GraphCase):
+    """codemap_rows and sharing_pages find an endpoint's other spellings through a bucket of the path's tail."""
+
+    def test_every_pair_of_one_endpoint_shares_its_tail(self):
+        pairs = [(a, b) for a in PATHS for b in PATHS if codemap._same_endpoint(a, b)]
+        self.assertIn(("v1/zones", "zones"), pairs)
+        self.assertNotIn(("v1/zones", "v2/zones"), pairs)  # not transitive: a bucket is only a shortlist
+        self.assertNotIn(("api/:id", ":id"), pairs)
+        for a, b in pairs:
+            self.assertEqual(codemap._endpoint_tail(a), codemap._endpoint_tail(b), (a, b))
+
+    def test_the_backend_rows_are_those_of_a_scan_in_their_order(self):
+        for i, path in enumerate(PATHS):
+            method = ("GET", "POST", "")[i % 3]
+            self.row("*", "api", f"{method} /{path}".strip(), "handler", f"routes/{i}.js", area="backend")
+            self.row("*", "rule", f"POST /{path} name", "required", f"routes/{i}.js", area="backend")
+        self.calls("/page", "GET /api/v1/zones", "POST /v2/zones", "/api/:id", "DELETE /rest/zones")
+        called = codemap._called(self.con.execute("SELECT kind, label, value FROM codemap WHERE page='/page'"))
+        want = []
+        for x in self.con.execute(
+            "SELECT page,kind,label,value,file,repo,area,src FROM codemap WHERE page='*' ORDER BY kind, label"
+        ):
+            ref = codemap.api_ref(x["label"])
+            if any(codemap.same_call(ref, c) for c in called):
+                want.append(tuple(x))
+        self.assertGreater(len(want), 4)
+        got = [tuple(x) for x in codemap.codemap_rows(self.con, "/page") if x["page"] == "*"]
+        self.assertEqual(got, want)
+        self.assertEqual(
+            [tuple(x) for x in codemap.codemap_rows(self.con, "/page", include_backend=False)],
+            [tuple(x) for x in codemap.codemap_rows(self.con, "/page") if x["page"] != "*"],
+        )
+
+    def test_a_page_without_its_backend_never_reads_the_backend(self):
+        self.calls("/page", "GET /api/zones")
+        self.row("*", "api", "GET /api/zones", "handler", "routes/z.js", area="backend")
+        seen = []
+        self.con.set_trace_callback(seen.append)
+        rows = codemap.codemap_rows(self.con, "/page", include_backend=False)
+        self.con.set_trace_callback(None)
+        self.assertEqual([x["page"] for x in rows], ["/page"])
+        self.assertFalse([q for q in seen if "page='*'" in q.replace(" ", "")], seen)
+
+    def test_repeated_lookups_read_the_db_once_until_it_changes(self):
+        self.mount("/reports/daily", "/m/daily")
+        self.calls("/m/daily", "POST /api/zones")
+        self.calls("/zones/new", "POST /api/zones")
+        self.row("*", "api", "POST /api/zones", "handler", "routes/z.js", area="backend")
+        first = (
+            codemap.module_bindings(self.con),
+            codemap.codemap_rows(self.con, "/reports/daily"),
+            codemap.sharing_pages(self.con, "/reports/daily"),
+        )
+        seen = []
+        self.con.set_trace_callback(seen.append)
+        again = (
+            codemap.module_bindings(self.con),
+            codemap.codemap_rows(self.con, "/reports/daily"),
+            codemap.sharing_pages(self.con, "/reports/daily"),
+        )
+        self.con.set_trace_callback(None)
+        self.assertEqual([tuple(x) for x in again[1]], [tuple(x) for x in first[1]])
+        self.assertEqual((again[0], again[2]), (first[0], first[2]))
+        self.assertEqual([q for q in seen if "codemap" in q], [])
+        codemap.module_bindings(self.con)["/x"] = ("", "/y")  # a caller's copy
+        self.assertNotIn("/x", codemap.module_bindings(self.con))
+        self.calls("/zones/edit", "POST /api/zones")  # a write on this connection
+        self.assertIn("/zones/edit", codemap.sharing_pages(self.con, "/reports/daily"))
+        other = core.connect()
+        with other:
+            other.execute("DELETE FROM codemap WHERE page='/zones/edit'")
+        other.close()
+        self.assertNotIn("/zones/edit", codemap.sharing_pages(self.con, "/reports/daily"))
+
+
 class Lookups(MemBase):
     """The reads every card and gaps call repeats (measured on a 120-page DB: gaps 641 → 164 ms)."""
 

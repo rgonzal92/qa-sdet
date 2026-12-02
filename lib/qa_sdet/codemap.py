@@ -305,7 +305,8 @@ def apply_codemap(con, cm, scan, ts=None):
     kept, dropped = _placeable_rows(rows, with_files, repos, read, area, core.config())
     path_drops = dropped.get("unknown repo", 0) + dropped.get("file not in the scan", 0)
     if path_drops:  # rows that can't be placed would be lost for good (their files count as read): have them fixed
-        bad = sorted({str(x.get("file")) for x in rows if not any(x is k[0] for k in kept)})[:5]
+        kept_ids = {id(k[0]) for k in kept}
+        bad = sorted({str(x.get("file")) for x in rows if id(x) not in kept_ids})[:5]
         raise ValueError(
             f"{path_drops} of {len(rows)} rows have a repo or file that isn't in the scan file "
             f"(e.g. {bad}); every row's repo and file must be one listed there, relative to repos[].path. "
@@ -358,6 +359,11 @@ def apply_codemap(con, cm, scan, ts=None):
             # Per source folder: a second checkout's rows (a worktree at the deployed tag) pushed out the first one's
             # older rows when both counted as one (found live: 638 rows gone after the worktree was forgotten)
             for path in repos:
+                if not con.execute(
+                    "SELECT 1 FROM codemap WHERE page=? AND repo=? AND kind!='route' LIMIT 1 OFFSET ?",
+                    (page, path, CODEMAP_PAGE_CAP),
+                ).fetchone():
+                    continue  # under the cap: no sort
                 con.execute(
                     "DELETE FROM codemap WHERE page=? AND repo=? AND kind!='route' AND rowid NOT IN (SELECT rowid FROM "
                     "codemap WHERE page=? AND repo=? AND kind!='route' ORDER BY ts DESC, kind='api' DESC, rowid LIMIT ?)",
@@ -380,6 +386,8 @@ def apply_codemap(con, cm, scan, ts=None):
             if area == "frontend" and not waiting:  # the whole map landed: did its routes move?
                 check_routes(con, path)
         drop_code_only_pages(con)
+    if not con.in_transaction:  # a bulk write: fresh planner statistics for the code-map indexes
+        con.execute("PRAGMA optimize")
     return dropped
 
 
@@ -461,6 +469,26 @@ def _api_ref(t):
 API_BASE_SEG_RE = re.compile(r"api|rest|v\d+(\.\d+)?|[\w-]+-api|api-[\w-]+")
 
 
+def _endpoint_tail(path):
+    """The path without the base segments in front (api/v1/zones -> zones; never before :id): _same_endpoint(a, b)
+    implies equal tails, so the endpoints sharing a tail are the only candidates (not all of them match)."""
+    segs = path.split("/")
+    i = 0
+    while i < len(segs) - 1 and segs[i + 1] != ":id" and API_BASE_SEG_RE.fullmatch(segs[i]):
+        i += 1
+    return "/".join(segs[i:])
+
+
+def _cached(con, key, compute):
+    """compute(), kept on the connection until the DB changes (core.db_cache); the value is shared: never change it."""
+    cache = core.db_cache(con)
+    if cache is None:
+        return compute()
+    if key not in cache:
+        cache[key] = compute()
+    return cache[key]
+
+
 def _same_endpoint(a, b):
     """Two call shapes name one endpoint: equal, or the longer only adds base segments in front (api/zones = zones,
     api/v1/zones = v1/zones); never a router-relative tail (:id/status) or another resource (api/admin/zones)."""
@@ -514,6 +542,15 @@ def _area_swaps(bound):
 
 
 def module_bindings(con):
+    """A copy of _module_bindings: the caller may change it."""
+    return dict(_module_bindings(con))
+
+
+def _module_bindings(con):
+    return _cached(con, "module_bindings", lambda: _read_bindings(con))
+
+
+def _read_bindings(con):
     """{shell route: (module id, module page)} from the app shell menu's route rows (`module m1 at /m/daily`): the shell
     path users open and the page its module is mounted at. A module route no menu item names is bound at its area's
     shell path, as the menu's items swap it (_area_swaps; found live: /admin/x-admin/... answers 404, the shell serves
@@ -555,14 +592,16 @@ def shell_home(con, route):
     return row["repo"], folder
 
 
-def module_target(con, route):
+def module_target(con, route, bindings=None):
     """The module page mounted at this shell route, or None."""
-    return (module_bindings(con).get(route) or (None, None))[1]
+    bound = _module_bindings(con) if bindings is None else bindings
+    return (bound.get(route) or (None, None))[1]
 
 
-def shell_alias(con, module_route):
+def shell_alias(con, module_route, bindings=None):
     """The shell routes that mount this module page (users open these, never the module path)."""
-    return sorted(s for s, (_, m) in module_bindings(con).items() if m == module_route)
+    bound = _module_bindings(con) if bindings is None else bindings
+    return sorted(s for s, (_, m) in bound.items() if m == module_route)
 
 
 def pattern_page(con, route):
@@ -572,7 +611,9 @@ def pattern_page(con, route):
     /x/y/:id/history that found none."""
     parts = route.strip("/").split("/")
     best = None
-    for (page,) in con.execute("SELECT DISTINCT page FROM codemap WHERE instr(page, ':') AND page != ?", (route,)):
+    for page in _cached(con, "pattern_pages", lambda: _pattern_pages(con)):
+        if page == route:
+            continue
         pat = page.strip("/").split("/")
         if len(pat) == len(parts) + 1 and pat[-1].startswith(":"):
             pat_, extra = pat[:-1], 1
@@ -586,39 +627,66 @@ def pattern_page(con, route):
     return best[1] if best else None
 
 
-def screen_of(con, route):
+def _pattern_pages(con):
+    return [r[0] for r in con.execute("SELECT DISTINCT page FROM codemap WHERE instr(page, ':')")]
+
+
+def _pages_with_rows(con):
+    return _cached(con, "pages_with_rows", lambda: {r[0] for r in con.execute("SELECT DISTINCT page FROM codemap")})
+
+
+def screen_of(con, route, bindings=None):
     """The route pattern whose code-map rows `route` takes (codemap_rows), or None: the screen a tab route is a tab of.
     Runs save what they learn under the route they opened, so the pattern's own page may hold more of that screen."""
     if route == "*":
         return None
-    module = module_target(con, route)
-    if con.execute("SELECT 1 FROM codemap WHERE page IN (?,?) LIMIT 1", (route, module or route)).fetchone():
+    module = module_target(con, route, bindings)
+    have = _pages_with_rows(con)
+    if route in have or (module or route) in have:
         return None
     return pattern_page(con, route)
 
 
-def codemap_rows(con, route):
-    """This page's rows (a shell route's include its module page's) plus the backend rows ('*') for the endpoints its
-    frontend calls (same path; same method when both sides name one). A route with no rows of its own takes those of
-    the route pattern it is an instance of (pattern_page)."""
+def codemap_rows(con, route, include_backend=True):
+    """This page's rows (a shell route's include its module page's) plus, with `include_backend`, the backend rows
+    ('*') for the endpoints its frontend calls (same path; same method when both sides name one). A route with no rows
+    of its own takes those of the route pattern it is an instance of (pattern_page)."""
+    return list(_cached(con, ("codemap_rows", route, include_backend), lambda: _rows(con, route, include_backend)))
+
+
+def _rows(con, route, include_backend):
     module = module_target(con, route) if route != "*" else None
     rows = con.execute(
         "SELECT page,kind,label,value,file,repo,area,src FROM codemap WHERE page IN (?,?) ORDER BY kind, label",
         (route, module or route),
     ).fetchall()
     if not rows and route != "*" and (pattern := pattern_page(con, route)):
-        return codemap_rows(con, pattern)
-    called = _called(rows)
-    if called and route != "*":
-        for x in con.execute(
+        return codemap_rows(con, pattern, include_backend)
+    called = _called(rows) if include_backend and route != "*" else set()
+    if called:
+        by_tail, matched = _cached(con, "backend_by_tail", lambda: _backend_by_tail(con)), {}
+        for c in called:
+            for i, ref, x in by_tail.get(_endpoint_tail(c[1]), ()):
+                if i not in matched and same_call(ref, c):
+                    matched[i] = x
+        rows += [matched[i] for i in sorted(matched)]  # in the backend's (kind, label) order
+    return rows
+
+
+def _backend_by_tail(con):
+    """{endpoint tail: [(place in (kind, label) order, (METHOD or '', path), row)]} of the backend's api and rule rows."""
+    out = {}
+    for i, x in enumerate(
+        con.execute(
             "SELECT page,kind,label,value,file,repo,area,src FROM codemap WHERE page='*' AND kind IN ('api','rule') "
             "ORDER BY kind, label"
-        ):
-            ref = api_ref(x["label"])
-            ref = ref if ref[1] else api_ref(x["value"])
-            if ref[1] and any(same_call(ref, c) for c in called):
-                rows.append(x)
-    return rows
+        )
+    ):
+        ref = api_ref(x["label"])
+        ref = ref if ref[1] else api_ref(x["value"])
+        if ref[1]:
+            out.setdefault(_endpoint_tail(ref[1]), []).append((i, ref, x))
+    return out
 
 
 APP_WIDE_CALLERS = 5
@@ -626,7 +694,7 @@ APP_WIDE_CALLERS = 5
 
 def page_group(con, route, bindings=None):
     """The routes that are one page: a shell route with its module page, a module page with its shell routes."""
-    bound = module_bindings(con) if bindings is None else bindings
+    bound = _module_bindings(con) if bindings is None else bindings
     group = {route} | {s for s, (_, m) in bound.items() if m == route}
     return group | ({bound[route][1]} if route in bound else set())
 
@@ -635,7 +703,7 @@ def code_group(con, route, bindings=None):
     """page_group, and for a route with no code-map rows of its own (a tab: screen_of) its screen's too: the routes
     whose rows are this page's code (codemap_rows), for what the card derives from its calls and component files."""
     group = page_group(con, route, bindings)
-    screen = screen_of(con, route) if route != "*" else None
+    screen = screen_of(con, route, bindings) if route != "*" else None
     return group | page_group(con, screen, bindings) if screen else group
 
 
@@ -645,7 +713,24 @@ def _with_aliases(pages, bound):
 
 
 def _calls_by_page(con):
-    """{page: {(METHOD or '', path)}} for every frontend page's `api` rows."""
+    """{page: {(METHOD or '', path)}} for every frontend page's `api` rows (shared: never change it)."""
+    return _cached(con, "calls_by_page", lambda: _read_calls(con))
+
+
+def _calls_by_tail(con):
+    """{endpoint tail: [(page, (METHOD or '', path))]} of every frontend page's calls."""
+
+    def index():
+        out = {}
+        for page, refs in _calls_by_page(con).items():
+            for ref in refs:
+                out.setdefault(_endpoint_tail(ref[1]), []).append((page, ref))
+        return out
+
+    return _cached(con, "calls_by_tail", index)
+
+
+def _read_calls(con):
     rows = {}
     for x in con.execute("SELECT page,kind,label,value FROM codemap WHERE kind='api' AND page!='*'"):
         rows.setdefault(x["page"], []).append(x)
@@ -663,15 +748,15 @@ def group_calls(con, group):
 
 def sharing_pages(con, route):
     """Other pages whose frontend calls an endpoint this page calls: a bug in that endpoint may show on both."""
-    bound = module_bindings(con)
+    bound = _module_bindings(con)
     group = code_group(con, route, bound)
-    mine = group_calls(con, group) if route != "*" else set()
+    calls = _calls_by_page(con)
+    mine = set().union(*(calls.get(p, ()) for p in group)) if route != "*" else set()
     if not mine:
         return []
-    theirs = {page: refs for page, refs in _calls_by_page(con).items() if page not in group}
-    out = set()
+    by_tail, out = _calls_by_tail(con), set()
     for ref in mine:
-        pages = {page for page, refs in theirs.items() if any(same_call(ref, c) for c in refs)}
+        pages = {p for p, c in by_tail.get(_endpoint_tail(ref[1]), ()) if p not in group and same_call(ref, c)}
         # shortcut: an endpoint more than APP_WIDE_CALLERS other pages call (session, config) links nothing, or every
         # card would list every bug; upgrade to per-endpoint bug links if real shared bugs get missed
         if len(pages) <= APP_WIDE_CALLERS:
@@ -748,6 +833,7 @@ def codemap_forget(con, repo):
                 )
             con.execute("DELETE FROM meta WHERE key IN (?,?)", (f"codemap_routes:{key}", f"codemap_remap:{key}"))
         drop_code_only_pages(con)
+    core.reclaim_space(con)
     return n
 
 
