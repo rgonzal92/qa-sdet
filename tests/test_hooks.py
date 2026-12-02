@@ -533,6 +533,54 @@ class Hooks(Base):
         self.assertIn("8 browser calls", seen[9])
         self.assertEqual(seen[10:], ["", ""])  # once
 
+    def test_a_shortcut_past_a_persons_action_is_named_once_a_kind(self):
+        """A fill sets a value with no key, a mousedown presses wherever the pointer is, an eval that clicks, submits or
+        sends events skips what a person's action meets: the explorer hears the person's way once a kind (each can be a
+        justified exception: a color or date input, setup, a server-boundary probe, so it is never refused)."""
+        self.default_run()
+        note = self.pw("playwright-cli -s=qa fill \"getByLabel('Name')\" qa-sdet-1")
+        for word in ("`fill`", "Control+a", "Backspace", '["type", "<locator>", "<text>"]', "color"):
+            self.assertIn(word, note)
+        self.assertEqual(self.pw("playwright-cli -s=qa fill e5 x"), "")  # once
+        self.assertIn("`mousedown`", self.pw("playwright-cli -s=qa mousemove 10 10 && playwright-cli -s=qa mousedown"))
+        self.assertEqual(self.pw("playwright-cli -s=qa mousedown"), "")
+        evals = [
+            "playwright-cli -s=qa --raw eval \"document.querySelector('form').requestSubmit()\"",
+            "playwright-cli -s=qa eval \"el => el.dispatchEvent(new Event('input', {bubbles: true}))\" e5",
+            "playwright-cli -s=qa eval \"document.querySelector('#save').click()\"",
+            'playwright-cli -s=qa eval "document.forms[0].submit ()"',
+            "playwright-cli -s=qa eval \"Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')\"",
+        ]
+        for i, cmd in enumerate(evals):
+            with self.subTest(cmd=cmd):
+                if i:
+                    self.assertEqual(self.pw(cmd), "")
+                else:
+                    self.assertIn("Server-boundary probes", self.pw(cmd))
+        logged = [e for e in self._read_plugin_log() if e.get("kind") == "interaction_shortcut"]
+        self.assertEqual([(e["type"], e["shortcut"], e["agent"]) for e in logged],
+                         [("nudge", s, "qa-explorer") for s in ("fill", "mousedown", "eval_dom")])  # fmt: skip
+        for cmd in evals[1:]:  # each eval form is one, heard again once the run's trace forgot the first
+            with self.subTest(cmd=cmd):
+                (self.home / ".active.progress").unlink(missing_ok=True)
+                self.assertIn("Server-boundary probes", self.pw(cmd))
+
+    def test_a_persons_actions_and_reads_hear_no_shortcut_note(self):
+        self.default_run()
+        for cmd in (
+            "playwright-cli -s=qa click \"getByLabel('Name')\" && playwright-cli -s=qa press Control+a && "
+            "playwright-cli -s=qa press Backspace && playwright-cli -s=qa type 'qa-sdet-1'",
+            "playwright-cli -s=qa drag e3 e7 && playwright-cli -s=qa hover e2 && playwright-cli -s=qa mousewheel 0 300",
+            "playwright-cli -s=qa --raw eval \"document.querySelector('#count').textContent\"",
+            "playwright-cli -s=qa --raw eval \"[...document.querySelectorAll('[onclick]')].length\"",
+            'qa-mem run-cases \'/p\' --slug form --steps \'{"TC-1": [["type", "#a", "x"]]}\'',
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.pw(cmd), "")
+        self.assertEqual(self.pw("playwright-cli -s=qa fill e5 x", failed=True), "")  # a fill that failed set nothing
+        self.assertEqual(self.pw("playwright-cli -s=qa fill e5 x", agent=""), "")  # the user's own session
+        self.assertEqual([e for e in self._read_plugin_log() if e.get("kind") == "interaction_shortcut"], [])
+
     def test_a_word_that_sends_a_call_to_the_slow_check_is_named_once(self):
         """One word the guard doesn't approve (jq reading a file of filters, a loop) makes the whole call wait for Claude
         Code's own permission check, some 5 s against under 1: the explorer hears which word, once per word."""

@@ -8,7 +8,9 @@ A failed Bash call fires only PostToolUseFailure.
 - An explorer's Bash and Write calls are counted in qa-out/.active.progress: one whose same playwright-cli command failed
   3 times since its last real progress hears to change approach, and 8 browser calls in a row without progress (a spin)
   get one nudge. Each line has the time the call ended: with the guard's request line it is the run's trace. In ticket
-  mode, 10 calls or 2 minutes after every given case has a status get one nudge to run `qa-mem finish`.
+  mode, 10 calls or 2 minutes after every given case has a status get one nudge to run `qa-mem finish`. A browser call
+  that skipped a person's action (a fill, a mousedown, an eval that clicks, submits or sends events) gets one nudge a
+  kind naming the person's way.
 Feedback is best effort: any problem here means no feedback, never a failed tool call."""
 
 import contextlib
@@ -38,6 +40,21 @@ VERBS = re.compile(
     r"playwright-cli\s+(?:-s=\S+\s+)?(?:--raw\s+)?([a-z][a-z-]*)|(?<![\w.-])qa-mem[\"']?\s+([a-z][a-z-]*)"
 )
 RESULT_CALL = re.compile(r"(?<![\w.-])qa-mem[\"']?\s+(case|record)\b")  # a call that records a result in the run file
+# an eval that acts for the user: a script's click, submit or event, or a value set past the field's own setter
+DOM_ACT = re.compile(r"\.(?:dispatchEvent|requestSubmit|submit|click)\s*\(|getOwnPropertyDescriptor")
+# a browser call that skipped a person's action, and the person's way (each a nudge once a run: it can be a justified
+# exception, references/playwright-cli-tips.md "Human-like interaction and exceptions", so it is never refused)
+SHORTCUTS = {
+    "fill": "qa-sdet: `fill` sets a whole value without a key, so a field that reacts to keys (a mask, a time of parts, "
+    "an autocomplete) hides its bug. Type as a person: `click` the field, `press Control+a` and `press Backspace` when "
+    'it holds text, then `type \'<text>\'` (run-cases: `["type", "<locator>", "<text>"]`). Keep `fill` for a color, '
+    "date or range input no key can set, or setup that is not under test.",
+    "mousedown": "qa-sdet: `mousedown` presses wherever the pointer is, past the checks a click makes (shown, enabled, "
+    "not covered). Act on the element: `click`, `dblclick`, `drag`, `hover`, and `mousewheel` to scroll.",
+    "eval_dom": "qa-sdet: that eval clicked, submitted or sent events by script, which skips what a person meets (a "
+    "covered or disabled control, the keys and pointer events). Act with `click`, `type`, `press`, `select`; a script "
+    'submit only for a server-boundary probe whose keys the page blocks (tips file, "Server-boundary probes").',
+}
 QA_TOOL_RE = re.compile(r"(?<![.\w])playwright-cli|\bacli\b|(?<![\w.-])qa-mem(?![\w-])")
 
 
@@ -434,6 +451,29 @@ def extras_note(path, m, recs, who, given):
     return f"qa-sdet: extras budget spent: run qa-mem finish '{out}' --slug {m['slug']}"
 
 
+def shortcut_notes(data, path, m, who, given):
+    """The nudge for each kind of shortcut (SHORTCUTS) this successful call took that the run has not heard yet; each
+    one is marked in the progress file and logged."""
+    tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    cmd = str(tin.get("command") or "")
+    if data.get("hook_event_name") == "PostToolUseFailure" or "playwright-cli" not in cmd:
+        return []
+    verbs = {pw for pw, _ in VERBS.findall(cmd) if pw}
+    took = {
+        "fill": "fill" in verbs,
+        "mousedown": "mousedown" in verbs,
+        "eval_dom": "eval" in verbs and DOM_ACT.search(cmd),
+    }
+    notes = []
+    for kind in (k for k in SHORTCUTS if took[k] and f"shortcut:{k}" not in given):
+        notes.append(SHORTCUTS[kind])
+        append_progress(path.with_name(".active.progress"), m.get("expires"), {"t": "n", "n": f"shortcut:{kind}"})
+        run = os.path.basename(m["run_dir"]) if m.get("run_dir") else None
+        fields = {"agent": who, "kind": "interaction_shortcut", "shortcut": kind, "detail": kind, "run": run}
+        _log_event(path.parent, "nudge", {**fields, "slug": m.get("slug")})
+    return notes
+
+
 def run_feedback(data, who):
     """Count this call in the run's progress file, then: the same failing call repeated, or a spin; a word that sent it
     to the slow check; a ticket run's extras budget spent."""
@@ -516,6 +556,7 @@ def run_feedback(data, who):
             "nudge",
             {"agent": who, "kind": "slow_call", "detail": word, "run": run_name, "slug": m.get("slug")},
         )
+    notes += shortcut_notes(data, path, m, who, given)
     notes.append(extras_note(path, m, recs + [rec], who, given))
     return " ".join(x for x in notes if x) or None
 
