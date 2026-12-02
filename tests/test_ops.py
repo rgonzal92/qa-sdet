@@ -765,6 +765,49 @@ class Marker(Base):
         self.assertEqual(s["blockers"], {"jq": 2, "a loop": 1})
         self.assertEqual(s["after_cases_s"], 6.0)
 
+    def test_the_run_summary_times_each_verb_and_names_the_run_id(self):
+        """Per-verb time and failures from the paired request and result lines (a chain's time split between its
+        verbs, its failure its last verb's), the trace's span and failed calls; never a call's arguments."""
+        d = self.proj / "qa-out/2026-11-25-PROJ-1"
+        (d / ".data").mkdir(parents=True, exist_ok=True)
+        e = ops.marker_start(self.proj, run_dir=d, slug="form", run_id="ticket-form-20261125-1000")["expires"]
+        self.lines(
+            e,
+            {"t": "q", "ts": 100.0, "d": "a", "k": "k1", "id": "i1"},
+            {"t": "pw", "ts": 102.0, "k": "k1", "id": "i1", "ok": 1, "s": "click e5", "v": "click"},
+            {"t": "q", "ts": 103.0, "d": "a", "k": "k2", "id": "i2"},
+            {"t": "pw", "ts": 104.0, "k": "k2", "id": "i2", "ok": 0, "s": "click e9", "v": "click"},
+            {"t": "q", "ts": 105.0, "d": "a", "k": "k3", "id": "i3"},
+            {"t": "o", "ts": 105.5, "k": "k3", "id": "i3", "ok": 1, "v": "qa-mem:case"},
+            {"t": "q", "ts": 106.0, "d": "c", "w": "a loop", "k": "k4", "id": "i4"},
+            {
+                "t": "pw",
+                "ts": 110.0,
+                "k": "k4",
+                "id": "i4",
+                "ok": 0,
+                "s": "fill e1 'Depot North'",
+                "v": "fill snapshot",
+            },
+            {"t": "pw", "ts": 110.5, "k": "k9", "ok": 1, "s": "goto x", "v": "goto"},  # no request line: no time
+            {"t": "w", "ts": 111.0, "p": 1},  # a Write: no verb
+        )
+        ops.marker_stop(self.proj)
+        (s,) = self.summaries()
+        self.assertEqual((s["run_id"], s["trace_s"], s["fail_calls"]), ("ticket-form-20261125-1000", 11.0, 2))
+        self.assertEqual(
+            s["verbs"],
+            {
+                "click": {"n": 2, "s": 3.0, "fail": 1},
+                "fill": {"n": 1, "s": 2.0, "fail": 0},
+                "snapshot": {"n": 1, "s": 2.0, "fail": 1},
+                "qa-mem:case": {"n": 1, "s": 0.5, "fail": 0},
+                "goto": {"n": 1, "s": 0, "fail": 0},
+            },
+        )
+        self.assertEqual(list(s["verbs"]), ["click", "fill", "snapshot", "qa-mem:case", "goto"])  # most time first
+        self.assertNotIn("Depot", json.dumps(s))
+
     def test_model_time_counts_each_wait_for_the_model_once(self):
         """Calls sent together after one result, or the call after a denied one, add the model's time once."""
         _, e = self.start_run()
@@ -791,7 +834,8 @@ class Marker(Base):
             {k: s[k] for k in ("calls", "approved_s", "unapproved_s", "model_s", "after_cases_s")},
             {"calls": 0, "approved_s": 0, "unapproved_s": 0, "model_s": 0, "after_cases_s": 0},
         )
-        self.assertEqual((s["denials"], s["blockers"]), ({}, {}))
+        self.assertEqual((s["denials"], s["blockers"], s["verbs"], s["trace_s"], s["fail_calls"]), ({}, {}, {}, 0, 0))
+        self.assertNotIn("run_id", s)  # a marker from before run_id
 
     def test_bad_input(self):
         for argv in (

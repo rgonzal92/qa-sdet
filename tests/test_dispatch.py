@@ -587,6 +587,14 @@ class Dispatch(Base):
         self.assertRegex(ids[0], r"^ticket-form-\d{8}-\d{4}")
         self.assertEqual(len(set(ids)), 3, ids)
 
+    def test_the_brief_the_marker_and_the_held_notice_name_one_run_id(self):  # the plugin log joins a run by it
+        self.form_run("INCOMPLETE", TC_1="PASS")
+        code, out, _ = self.dispatch("/form")
+        rid = re.search(r"^run_id: (\S+)$", Path(out["brief"]).read_text(), re.M).group(1)
+        self.assertEqual(json.loads((self.home / ".active").read_text())["run_id"], rid)
+        notes = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()]
+        self.assertEqual([n.get("run_id") for n in notes if n.get("kind") == "cases_held"], [rid])
+
     def seed_list_and_detail(self):
         from qa_sdet import ingest
 

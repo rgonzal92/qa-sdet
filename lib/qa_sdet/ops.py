@@ -474,9 +474,10 @@ def marker_start(
     run_dir: str | Path | None = None,
     slug: str | None = None,
     mode: str | None = None,
+    run_id: str | None = None,
 ) -> Marker:
     """qa-out/.active for the guard, written atomically. run_dir and slug (from dispatch) name the explorer's run for the
-    hooks. faults is the run's opt-in flag (route / network-state-set). mode is the run's ("ticket" or "explore": the hooks read it). A run has no limit: it goes until the agent reaches its verdict."""
+    hooks. faults is the run's opt-in flag (route / network-state-set). mode is the run's ("ticket" or "explore": the hooks read it). run_id is its brief's: the plugin log's events of the run name it. A run has no limit: it goes until the agent reaches its verdict."""
     t = time.time() if t is None else t
     root = core.ensure_qa_out(project_dir(project))
     data: Marker = {"expires": int(t + MARKER_HOURS * 3600), "faults": bool(faults)}
@@ -484,6 +485,8 @@ def marker_start(
         data |= {"run_dir": str(run_dir), "slug": str(slug)}
     if mode:
         data["mode"] = mode
+    if run_id:
+        data["run_id"] = str(run_id)
     core.write(root / ".active", json.dumps(data) + "\n")
     return data
 
@@ -647,6 +650,7 @@ class Job:
     target: str  # the route's URL
     slug: str  # names the brief and the run file
     used: list[str]  # the run ids this slug's brief and earlier run file already hold
+    run_id: str  # this dispatch's, new (_run_id): the brief, the run marker and the plugin log name it
     earlier: JsonObj | None  # the route's earlier run file; None: there is none, or it can't be read
     done: dict[str, str | None]  # {case id: its status} in that file
     given: list[JsonObj]  # the cases it runs
@@ -745,7 +749,7 @@ def _brief_head(job: Job):
         f"target: {job.target}",
         f"out: {job.run}",
         f"slug: {job.slug}",
-        f"run_id: {_run_id(job.mode, job.slug, job.used)}",
+        f"run_id: {job.run_id}",
         f"refs: {REFS}",
         f"mode: {job.mode}",
         f"faults: {'yes' if job.order.faults else 'no'}",
@@ -921,6 +925,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         target=target,
         slug=slug,
         used=used,
+        run_id=_run_id(mode, slug, used),
         earlier=earlier,
         done=done,
         given=given,
@@ -940,8 +945,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         (data / name.format(slug)).unlink(missing_ok=True)
     core.write(brief, scrub.redact("\n".join(out)) + "\n")
     if held:
-        _held_notice(run, slug, len(given), len(held))
-    marker_start(run.parent.parent, order.faults, run_dir=run, slug=slug, mode=mode)
+        _held_notice(run, slug, len(given), len(held), job.run_id)
+    marker_start(run.parent.parent, order.faults, run_dir=run, slug=slug, mode=mode, run_id=job.run_id)
     return {
         "slug": slug,
         "target": target,
@@ -1010,14 +1015,13 @@ def _run_id(mode, slug, used):
     return f"{rid}-{n + 1}" if n else rid
 
 
-def _held_notice(run, slug, given, held):
+def _held_notice(run, slug, given, held, run_id):
     """A `cases_held` notice: a re-run that kept earlier results and gave fewer cases shows in the plugin log."""
     try:
         from . import plugin_log
 
-        plugin_log.append_event(
-            run.parent, "notice", {"kind": "cases_held", "run": run.name, "slug": slug, "given": given, "held": held}
-        )
+        fields = {"kind": "cases_held", "run": run.name, "slug": slug, "run_id": run_id, "given": given, "held": held}
+        plugin_log.append_event(run.parent, "notice", fields)
     except Exception:  # noqa: BLE001, S110 - a notice must never break the dispatch
         pass
 
@@ -1088,12 +1092,13 @@ def _trace_totals(recs):
     num = lambda r: r.get("ts") if isinstance(r.get("ts"), (int, float)) and not isinstance(r.get("ts"), bool) else None
     counts = {"a": 0, "c": 0, "d": 0}
     secs = {"a": 0.0, "c": 0.0}
-    model, last_result, cases_at, last_ts = 0.0, None, None, None
-    denials, blockers, pending = Counter(), Counter(), []
+    model, last_result, cases_at, first_ts, last_ts = 0.0, None, None, None, None
+    denials, blockers, pending, results = Counter(), Counter(), [], []
     for r in recs:
         ts = num(r)
         if ts is None:
             continue
+        first_ts = ts if first_ts is None else min(first_ts, ts)
         last_ts = ts if last_ts is None else max(last_ts, ts)
         if r.get("t") == "q" and r.get("d") in counts:
             counts[r["d"]] += 1
@@ -1114,9 +1119,11 @@ def _trace_totals(recs):
             q = next((x for x in pending if r.get("id") and x.get("id") == r["id"]), None) or next(
                 (x for x in pending if r.get("k") and x.get("k") == r["k"]), None
             )
+            took = max(0.0, ts - q["ts"]) if q is not None else 0.0
             if q is not None:
                 pending.remove(q)
-                secs[q["d"]] += max(0.0, ts - q["ts"])
+                secs[q["d"]] += took
+            results.append((r, took))
     return {
         "calls": sum(counts.values()),
         "approved": counts["a"],
@@ -1128,7 +1135,26 @@ def _trace_totals(recs):
         "denials": dict(denials.most_common(10)),
         "blockers": dict(blockers.most_common(10)),
         "after_cases_s": round(last_ts - cases_at, 2) if cases_at is not None else 0,
+        "trace_s": round(last_ts - first_ts, 2) if last_ts is not None else 0,
+        "fail_calls": sum(1 for r, _ in results if r.get("ok") == 0),
+        "verbs": _verb_totals(results),
     }
+
+
+VERB = re.compile(r"[a-z][a-z:-]*")  # posttooluse.VERBS' words: a verb, never an argument
+
+
+def _verb_totals(results):
+    """{verb: {n, s, fail}} of the 8 verbs the run spent most time in: a result's verbs (`v`, else its call's first
+    word), its time split evenly between them, its failure its last one's (a chain's exit is its last command's)."""
+    stats: dict[str, list[float]] = {}
+    for r, took in results:
+        verbs = [v for v in str(r.get("v") or str(r.get("s") or "").split(" ", 1)[0]).split() if VERB.fullmatch(v)]
+        for i, v in enumerate(verbs):
+            n, s, fail = stats.setdefault(v, [0, 0.0, 0])
+            stats[v] = [n + 1, s + took / len(verbs), fail + int(r.get("ok") == 0 and i == len(verbs) - 1)]
+    top = sorted(stats.items(), key=lambda kv: (-kv[1][1], kv[0]))[:8]
+    return {v: {"n": int(n), "s": round(s, 2), "fail": int(fail)} for v, (n, s, fail) in top}
 
 
 def _keep_trace(rdir, slug, lines):
@@ -1174,6 +1200,8 @@ def _log_run_summary(root, run, lines):
                     doc = parsed
         except (OSError, ValueError):
             pass
+        if run_id := str(m.get("run_id") or (doc or {}).get("run_id") or ""):
+            fields["run_id"] = run_id
         if doc is None:
             fields |= {
                 "status": "MISSING",
