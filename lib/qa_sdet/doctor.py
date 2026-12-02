@@ -402,13 +402,27 @@ def _check_bytecode(line, folders=PLUGIN_CODE):
     )
 
 
+def _size(n):
+    return f"{n} B" if n < 1024 else f"{n // 1024} KB" if n < 1 << 20 else f"{n / (1 << 20):.1f} MB"
+
+
+def _db_size(db):
+    """The DB file's size, and its -wal file's while another session keeps one: shown only, never a FIX (space comes
+    back on its own: core.reclaim_space after a bulk forget, journal_size_limit for the -wal)."""
+    try:
+        wal_n = Path(f"{db}-wal").stat().st_size
+    except OSError:  # none, or the last other session closed it just now
+        wal_n = 0
+    return _size(db.stat().st_size) + (f", -wal {_size(wal_n)}" if wal_n else "")
+
+
 def _check_memory_db(line, cfg):
-    """The memory DB opens; the build is being read; the source folders exist; the code map's size."""
+    """The memory DB opens and its size; the build is being read; the source folders exist; the code map's size."""
     con = core.connect()
     n_pages, n_rows = con.execute("SELECT count(DISTINCT page), count(*) FROM codemap").fetchone()
     recent = [r[0] for r in con.execute("SELECT build FROM runs ORDER BY ts DESC LIMIT 3")]
     con.close()
-    line(True, f"memory DB {core.db_path()}")
+    line(True, f"memory DB {core.db_path()} ({_db_size(core.db_path())})")
     if cfg.get("buildSource") and len(recent) == 3 and all(b == core.UNKNOWN for b in recent):
         # the states, coverage and locators each run confirms are then stored on `unknown`: they count a week only
         line(

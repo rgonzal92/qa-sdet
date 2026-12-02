@@ -26,6 +26,28 @@ class Doctor(Base):
             doctor.doctor()
         return out.getvalue()
 
+    def test_the_memory_db_line_shows_its_size_and_never_asks_a_fix_for_it(self):
+        """GATE-1, closed by the user: the size is passive, on the `ok   memory DB` line; space comes back on its own
+        (core.reclaim_space, journal_size_limit), so no vacuum or db-stats command and no FIX line."""
+        for n, said in ((0, "0 B"), (512, "512 B"), (2048, "2 KB"), (1536 * 1024, "1.5 MB"), (5 << 30, "5120.0 MB")):
+            self.assertEqual(doctor._size(n), said)
+        db_line = lambda out: next(x for x in out.splitlines() if " memory DB " in x)
+        out = self.doctor_out()
+        settled = core.db_path().stat().st_size
+        self.assertEqual(db_line(out), f"ok   memory DB {core.db_path()} ({doctor._size(settled)})")
+        self.assertFalse(Path(f"{core.db_path()}-wal").exists())  # doctor's own connection was the last
+        con = core.connect()  # another session writing: its -wal stays while it is open
+        try:
+            with con:
+                con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('doctor-test', 'x')")
+            wal = Path(f"{core.db_path()}-wal").stat().st_size
+            self.assertGreater(wal, 0)
+            line = db_line(self.doctor_out())
+            self.assertTrue(line.startswith("ok   memory DB "), line)
+            self.assertTrue(line.endswith(f", -wal {doctor._size(wal)})"), line)
+        finally:
+            con.close()
+
     def test_doctor_reports_config_problems(self):
         import contextlib
         import io
