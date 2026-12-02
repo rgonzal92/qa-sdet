@@ -785,6 +785,53 @@ class PageProbe(BrowserBase):
         self.js("document.body.insertAdjacentHTML('beforeend', '<p>qa-sdet-canary <b>b</b></p>')")
         self.assertEqual(self.probe("canary", "qa-sdet-canary")["found"][0]["injected"], 1)
 
+    def test_keyboard_finds_the_missing_focus_ring_and_the_control_tab_never_reaches(self):
+        """interact.html: Archive lane hides its focus ring (outline: none); Refresh is a clickable span Tab skips. The
+        walk wraps, Shift+Tab retraces it, and the page is left as it was (no value typed, nothing pressed)."""
+        self.open("/interact.html")
+        res = self.probe("keyboard")
+        self.assertTrue(res["wrapped"], res)
+        self.assertEqual((res["in_modal"], res["traps"], res["escaped_modal"]), (False, [], []), res)
+        for stop in ('input "Device name"', 'button "Lane help"', 'button "Archive lane"', 'button "Open filters"'):
+            self.assertIn(stop, res["stops"])
+        self.assertLess(res["stops"].index('input "Device name"'), res["stops"].index('button "Open filters"'))
+        self.assertEqual(res["no_focus_ring"], ['button "Archive lane"'], res)
+        self.assertEqual(res["unreachable"], ['span "Refresh"'], res)
+        self.assertEqual(res["reverse_mismatch"], [], res)
+        state = (
+            "(el => JSON.stringify([el('name').value, / input/.test(el('name-log').textContent), el('refreshed')"
+            ".textContent, el('exported').textContent]))(id => document.getElementById(id))"
+        )
+        self.assertEqual(json.loads(self.js(state)), ["", False, "", ""])  # Tab only moved the focus
+
+    def test_keyboard_follows_the_focus_into_the_shown_frame(self):
+        self.open("/console/preferences")
+        res = self.probe("keyboard")
+        framed = [s for s in res["stops"] if s.startswith("in frame locator('#prefs').contentFrame().: ")]
+        self.assertIn("in frame locator('#prefs').contentFrame().: select \"Time zone\"", framed, res)
+        self.assertTrue(any(not s.startswith("in frame") for s in res["stops"]), res)  # the shell's own links
+        self.assertEqual((res["traps"], res["reverse_mismatch"]), ([], []), res)
+
+    def test_keyboard_finds_a_field_that_keeps_the_focus(self):
+        self.open("/interact.html?trap")
+        res = self.probe("keyboard")
+        self.assertEqual(res["traps"], ['input "Code": Tab keeps the focus here, Shift+Tab too'], res)
+        self.assertFalse(res["wrapped"])
+
+    def test_keyboard_holds_a_modal_to_its_dialog(self):
+        """A native modal dialog keeps the focus; a dialog that only says aria-modal lets it out to the page."""
+        self.open("/interact.html")
+        self.pw("click", "getByRole('button', { name: 'Open settings' })")
+        res = self.probe("keyboard")
+        self.assertEqual((res["in_modal"], res["dialog"], res["escaped_modal"]), (True, 'dialog "Settings"', []), res)
+        self.assertEqual(set(res["stops"]), {'input "Refresh every"', 'button "Close"'}, res)
+        self.pw("press", "Escape")
+        self.pw("click", "getByRole('button', { name: 'Open filters' })")
+        res = self.probe("keyboard")
+        self.assertEqual(res["dialog"], 'div[role=dialog] "Filters"', res)
+        self.assertIn('input "Device name"', res["escaped_modal"])
+        self.assertNotIn('button "Close filters"', res["escaped_modal"])
+
 
 class ApiProbe(BrowserBase):
     """`qa-mem api-probe` against the fixture's API on another origin (localhost, not 127.0.0.1)."""

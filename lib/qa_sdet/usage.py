@@ -90,7 +90,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "session-check": "[--record] [--build] [--keep-open]",
     "page-start": "<url>",
     "api-probe": "<GET|HEAD|OPTIONS> <url> [--header 'Name: value' ...]",
-    "probe": "broken|map|narrow|dark | probe canary <typed text> | probe rows <css of a row>",
+    "probe": "broken|map|narrow|dark|keyboard | probe canary <typed text> | probe rows <css of a row>",
     "locators": "[route|page name]",
     "dispatch": "<run dir> --route <route> [--mode ticket|explore] [--focus <charter>] "
     "[--faults] [--known-bugs <text>] [--open-record [--target-route <detail route>]] "

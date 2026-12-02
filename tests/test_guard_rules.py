@@ -482,7 +482,12 @@ class Explorer(Case):
         self.assertLessEqual({"rundir", "migrate-folders"}, g.COORDINATOR_CMDS)
 
     def test_the_page_probes_are_the_explorers_and_approved_at_once(self):
-        for cmd in ("qa-mem probe broken", "qa-mem probe narrow", "qa-mem probe rows '[role=row]'"):
+        for cmd in (
+            "qa-mem probe broken",
+            "qa-mem probe narrow",
+            "qa-mem probe keyboard",
+            "qa-mem probe rows '[role=row]'",
+        ):
             self.assertEqual(ex(cmd), "allow", cmd)
         self.assertNotIn("probe", g.COORDINATOR_CMDS | g.MANUAL_WRITES | g.MARKER_WRITES)
 

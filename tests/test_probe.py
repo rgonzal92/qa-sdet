@@ -388,9 +388,77 @@ class PageProbe(Base):
         self.assertEqual((len(calls), rc_data(calls[0][-1])["looks"]), (1, [probe.MAP_LOOK]))
 
     def test_usage_errors(self):
-        for args in ((), ("nope",), ("canary",), ("rows",), ("broken", "x"), ("canary", " ")):
+        for args in ((), ("nope",), ("canary",), ("rows",), ("broken", "x"), ("canary", " "), ("keyboard", "x")):
             code, out, err, calls = self.probe(*args)
             self.assertEqual((code, out, calls), (2, None, []), args)
+
+    def keyboard(self, answer):
+        code, out, err, calls = self.probe("keyboard", seq=[rc(answer)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(calls), 1)
+        return out, calls[0]
+
+    def test_keyboard_walks_the_page_with_real_tab_presses_in_one_call(self):
+        """Tab and Shift+Tab as a person presses them, never Enter, Space or a click; each control's look before and
+        with the focus, noted without an attribute set; a frame's controls named with the prefix a locator takes."""
+        module = [0, "module", ""]
+        answer = {
+            "in_modal": False, "dialog": None, "wrapped": True,
+            "stops": [['button "Save"', None], ['input "Name"', module], ['button "Archive"', None]],
+            "traps": [], "escaped_modal": [], "no_focus_ring": [['button "Archive"', None]],
+            "unreachable": [['span "Refresh"', None], ['div "Reload"', [1, "", ""]]], "reverse_mismatch": [],
+        }  # fmt: skip
+        out, call = self.keyboard(answer)
+        framed = "in frame locator('#module').contentFrame().: "
+        self.assertEqual(
+            out,
+            {
+                "probe": "keyboard", "in_modal": False, "wrapped": True,
+                "stops": ['button "Save"', framed + 'input "Name"', 'button "Archive"'],
+                "traps": [], "escaped_modal": [], "no_focus_ring": ['button "Archive"'],
+                "unreachable": ['span "Refresh"', "in frame locator('iframe:visible').nth(1).contentFrame().: div \"Reload\""],
+                "reverse_mismatch": [],
+            },
+        )  # fmt: skip
+        self.assertEqual(call[:4], ["playwright-cli", "-s=qa", "--raw", "run-code"])
+        data = rc_data(call[-1])
+        self.assertEqual((data["kind"], data["max"]), ("keyboard", max_frames()))
+        self.assertEqual(
+            data["kb"], {"stops": probe.MAX_TAB_STOPS, "cand": probe.CANDIDATES_CSS, "dlg": probe.MODAL_CSS}
+        )
+        self.assertEqual(call[-1].replace(json.dumps(data), "__DATA__"), probe.PAGE_RC)  # the code itself is fixed
+        walk = probe.KEYBOARD_RC
+        for key in ("page.keyboard.press('Tab')", "page.keyboard.press('Shift+Tab')", "getAnimations"):
+            self.assertIn(key, walk)
+        for act in ("Enter", "Space", "press(' ')", ".click(", "setAttribute", "dispatchEvent", ".focus(", ".blur("):
+            self.assertNotIn(act, walk)  # a walk presses nothing and changes no attribute or focus by script
+        self.assertIn(walk, probe.PAGE_RC)
+
+    def test_keyboard_names_traps_escapes_and_reverse_mismatches(self):
+        answer = {
+            "in_modal": True, "dialog": 'div[role=dialog] "Filters"', "wrapped": False,
+            "stops": [['input "Lane"', None], ['button "Close filters"', None], ['button "Archive lane"', None]],
+            "traps": [['input "Code": Tab keeps the focus here, Shift+Tab too', None]],
+            "escaped_modal": [['button "Archive lane"', None]], "no_focus_ring": [], "unreachable": [],
+            "reverse_mismatch": [['Shift+Tab from a "x" went to a "z", not a "y"', [0, "", "pane"]]],
+            "error": "Target closed",
+        }  # fmt: skip
+        out, _ = self.keyboard(answer)
+        self.assertEqual((out["in_modal"], out["dialog"], out["wrapped"]), (True, 'div[role=dialog] "Filters"', False))
+        self.assertEqual(out["traps"], ['input "Code": Tab keeps the focus here, Shift+Tab too'])
+        self.assertEqual(out["escaped_modal"], ['button "Archive lane"'])
+        self.assertEqual(
+            out["reverse_mismatch"],
+            ['in frame locator(\'iframe[name=pane]\').contentFrame().: Shift+Tab from a "x" went to a "z", not a "y"'],
+        )
+        self.assertEqual(out["notes"], ["the walk stopped: Target closed"])
+
+    def test_keyboard_with_no_page_to_read_is_exit_1(self):
+        for seq in ([done(1, err="Error: the browser 'qa' is not open")], [rc({"stops": "x"})], [rc([1])]):
+            code, out, err, _ = self.probe("keyboard", seq=seq)
+            self.assertEqual((code, out), (1, None), seq)
+            self.assertIn("probe keyboard", err)
+            self.assertNotIn("Traceback", err)
 
 
 def max_frames():

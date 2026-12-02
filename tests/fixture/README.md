@@ -16,11 +16,18 @@ Planted bugs (answer key, keep out of prompts):
   "Something went wrong" and drops the text; a name longer than 60 characters answers 502 but the note is stored.
 - `leaks-frame.html` (inside `leaks.html`): a raw ISO timestamp, an internal state name, 800% and an icon button with no
   name.
+- `interact.html`: the Zone suggestions are drawn on keydown from the text before the key, so they lag one key behind
+  (typing `Ce` lists Canal; `fill` fires no key and shows none); Export lanes sits under a transparent layer, so a real
+  click never reaches it (a script's `el.click()` does); Archive lane shows no focus ring; Refresh is a clickable span Tab
+  never reaches; with `?trap` the Code field keeps the focus on Tab and Shift+Tab; the Filters dialog says
+  `aria-modal` but lets the focus out to the page, and its Escape leaves the focus nowhere.
 
 No bug planted: `evidence.html` is the page the evidence image is checked on (it scrolls smoothly, a hidden element
 shares a class with a shown one, an element is empty); `search.html` fetches its list 300 ms after the last key or filter
 click (debounced), which the explorer's session must read after a click (playwright-cli's settle wait).
 
-Correct on purpose (not bugs): `dashboard.html`'s failed Alarms panel says so and offers Retry; `notes.html`'s delete
-asks for the word `delete`; an edit refused by the server keeps its dialog and its reason; the shell (`/console/…`)
+Correct on purpose (not bugs): `interact.html`'s Device name and Location log each event a key fires; its hover tip,
+double-click rename, drag to Done and scrolling feed answer a real pointer; its Settings dialog is a native modal that
+keeps the focus and gives it back to Open settings on Escape; `dashboard.html`'s failed Alarms panel says so and offers
+Retry; `notes.html`'s delete asks for the word `delete`; an edit refused by the server keeps its dialog and its reason; the shell (`/console/…`)
 keeps every module's frame mounted and shows one; a module opened outside the shell refuses to load.

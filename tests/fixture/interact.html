@@ -1,0 +1,81 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Lane console</title>
+<style>
+body{font:14px sans-serif;margin:12px}
+section{border:1px solid #bbb;margin:6px 0;padding:6px}
+#tip{position:absolute;background:#ffd;border:1px solid #996;padding:2px 6px}
+#zone-list li{list-style:none}
+.col{display:inline-block;width:140px;min-height:40px;border:1px dashed #666;padding:4px;vertical-align:top}
+#card{background:#def;padding:4px;cursor:grab}
+#feed{height:60px;overflow:auto;border:1px solid #999}
+#feed p{margin:0;height:20px}
+.wrap{position:relative;display:inline-block}
+#veil{position:absolute;inset:0;background:transparent}
+#archive{outline:none}
+#archive:focus{outline:none}
+#refresh{display:inline-block;padding:2px 6px;border:1px solid #888;cursor:pointer}
+#filters{position:fixed;top:20px;left:220px;background:#fff;border:2px solid #333;padding:10px}
+</style></head>
+<body><h1>Lane console</h1>
+<section aria-label="Typing">
+ <label>Device name <input id="name"></label> <output id="name-log"></output><br>
+ <label>Location <input id="place" value="Depot 7"></label> <output id="place-log"></output><br>
+ <label>Zone <input id="zone" autocomplete="off"></label> <span id="zone-count" role="status"></span>
+ <ul id="zone-list"></ul>
+</section>
+<section aria-label="Pointer">
+ <button id="help">Lane help</button> <span id="tip" role="tooltip" hidden>Lanes close at 22:00</span><br>
+ <span id="lane" title="Double-click to rename">Lane 1</span><br>
+ <div class="col" id="todo" aria-label="To do"><div id="card" draggable="true">Card 1</div></div>
+ <div class="col" id="done" aria-label="Done"></div> <span id="moved" role="status"></span>
+ <div id="feed" aria-label="Feed"></div> <span id="feed-status" role="status"></span><br>
+ <span class="wrap"><button id="export">Export lanes</button><span id="veil"></span></span>
+ <span id="exported" role="status"></span>
+</section>
+<section aria-label="Keyboard">
+ <button id="archive">Archive lane</button>
+ <span id="refresh" onclick="document.getElementById('refreshed').textContent='Refreshed'">Refresh</span>
+ <span id="refreshed" role="status"></span>
+ <label>Code <input id="code"></label>
+ <button id="settings">Open settings</button> <button id="open-filters">Open filters</button>
+ <dialog id="settings-dialog" aria-label="Settings"><label>Refresh every <input id="every" value="5"></label>
+  <button id="settings-close">Close</button></dialog>
+ <div id="filters" role="dialog" aria-modal="true" aria-label="Filters" hidden>
+  <label>Lane <input id="lane-filter"></label> <button id="filters-close">Close filters</button></div>
+</section>
+<footer>Build <span id="build">1.0.0</span></footer>
+<script>
+const $ = id => document.getElementById(id);
+// what each key did to the field, in order: the events a person's typing fires (fill fires input and change only)
+for (const id of ['name', 'place']) {
+  const log = $(id + '-log'), add = w => { log.textContent = (log.textContent + ' ' + w).trim(); };
+  for (const t of ['focus', 'blur', 'beforeinput', 'input', 'change']) $(id).addEventListener(t, () => add(t));
+  for (const t of ['keydown', 'keyup']) $(id).addEventListener(t, e => add(t + ':' + e.key));
+}
+// suggestions drawn on keydown, from the text before the key lands: they lag one key behind (fill fires no key: none)
+const ZONES = ['Canal', 'Cedar', 'Central', 'Dock'];
+$('zone').addEventListener('keydown', e => {
+  const q = $('zone').value.toLowerCase(), hits = q ? ZONES.filter(z => z.toLowerCase().startsWith(q)) : [];
+  $('zone-list').innerHTML = hits.map(z => '<li>' + z + '</li>').join('');
+  $('zone-count').textContent = hits.length + ' suggestions';
+});
+$('help').addEventListener('mouseenter', () => { $('tip').hidden = false; });
+$('help').addEventListener('mouseleave', () => { $('tip').hidden = true; });
+$('lane').addEventListener('dblclick', () => {
+  const box = document.createElement('input'); box.id = 'lane-edit'; box.setAttribute('aria-label', 'Lane name');
+  box.value = $('lane').textContent; $('lane').replaceWith(box); box.focus(); box.select();
+});
+$('card').addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', 'card'));
+$('done').addEventListener('dragover', e => e.preventDefault());
+$('done').addEventListener('drop', e => { e.preventDefault(); $('done').append($('card')); $('moved').textContent = 'Card 1 is in Done'; });
+$('feed').innerHTML = Array.from({length: 20}, (_, i) => '<p>Event ' + (i + 1) + '</p>').join('');
+$('feed').addEventListener('scroll', () => { $('feed-status').textContent = 'Scrolled to ' + Math.round($('feed').scrollTop); });
+$('export').addEventListener('click', () => { $('exported').textContent = 'Exported'; });
+// a field that keeps the keyboard: Tab never leaves it (?trap)
+if (new URLSearchParams(location.search).has('trap')) $('code').addEventListener('keydown', e => { if (e.key === 'Tab') e.preventDefault(); });
+$('settings').addEventListener('click', () => $('settings-dialog').showModal());
+$('settings-close').addEventListener('click', () => $('settings-dialog').close());
+// a dialog said modal that lets focus out to the page behind it and leaves focus nowhere when Escape closes it
+$('open-filters').addEventListener('click', () => { $('filters').hidden = false; $('lane-filter').focus(); });
+$('filters-close').addEventListener('click', () => { $('filters').hidden = true; });
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('filters').hidden) { $('filters').hidden = true; document.activeElement.blur(); } });
+</script></body></html>

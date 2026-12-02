@@ -284,7 +284,7 @@ def api_probe(method, url, headers=()):
 
 
 # ---------- qa-mem probe: the read-only checks of the page the explorer has open ----------
-PAGE_PROBES = ("broken", "map", "narrow", "dark", "canary", "rows")
+PAGE_PROBES = ("broken", "map", "narrow", "dark", "keyboard", "canary", "rows")
 NARROW = ("390", "844")  # a phone's window
 # the iframes session.FRAME can enter (`iframe:visible`: a box, and not hidden): an app shell keeps hidden modules mounted
 VISIBLE_FRAMES_JS = (
@@ -337,6 +337,112 @@ ROWS_JS = (
 )
 
 
+# probe keyboard: the controls a person reaches with Tab (CANDIDATES_CSS: what a click could use, as the DOM says), and
+# the dialogs that should hold the focus while open (MODAL_CSS)
+CANDIDATES_CSS = (
+    "a[href], area[href], button, input:not([type=hidden]), select, textarea, summary, [tabindex], "
+    "[contenteditable]:not([contenteditable=false]), [onclick], [role=button], [role=link], [role=tab], "
+    "[role=checkbox], [role=switch], [role=menuitem], [role=combobox], [role=radio], [role=slider], [role=textbox]"
+)
+MODAL_CSS = "dialog:modal, [aria-modal=true], [role=dialog]:not(dialog), [role=alertdialog]:not(dialog)"
+MAX_TAB_STOPS = 40  # Tab presses a walk makes at most
+# The keyboard walk (PAGE_RC kind keyboard): real Tab presses (page.keyboard, as a person's keys), never Enter, Space or a
+# click, so nothing is pressed or sent. Each document first notes every control's look before it has the focus, kept
+# under a symbol on its window (no attribute is set); then each Tab reads what has the focus (inside the frame that
+# holds it): its label, whether its look changed (a focus ring, a shadow, a colour; a transition is waited out), whether
+# it left the open dialog. Focus that stays put, or comes back to a stop but the first, is a trap (Shift+Tab says
+# whether it lets go); back at the first stop, the walk wrapped: the controls never reached are listed, and Shift+Tab
+# must retrace up to 5 stops.
+KEYBOARD_RC = r"""
+  const keyboard = async () => { const kb = D.kb, top = page.mainFrame(), K = 'qa-sdet-keyboard';
+    const base = ([K, cand, dlg]) => {
+      const look = el => { const c = getComputedStyle(el);
+        return [c.outlineStyle === 'none' ? '' : c.outlineStyle + ' ' + c.outlineWidth + ' ' + c.outlineColor, c.boxShadow,
+          c.borderColor, c.backgroundColor, c.color, c.textDecorationLine].join('|'); };
+      const vis = el => { const r = el.getBoundingClientRect(), c = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && c.visibility !== 'hidden' && c.display !== 'none'; };
+      const label = el => { const by = id => (document.getElementById(id) || {}).textContent || '';
+        const role = el.getAttribute('role'), field = /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+        const own = l => [...l.childNodes].filter(n => !(n.nodeType === 1 && n.matches('input, select, textarea, output, button')))
+          .map(n => n.textContent).join(' ');  // a label's words, not those of the control inside it
+        const name = (el.getAttribute('aria-label') || (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(by).join(' ')
+          || (el.labels && el.labels.length ? own(el.labels[0]) : '') || el.getAttribute('placeholder')
+          || (field ? '' : el.textContent) || el.getAttribute('title') || el.getAttribute('name') || (el.id ? '#' + el.id : ''))
+          .replace(/\s+/g, ' ').trim().slice(0, 40);
+        return el.tagName.toLowerCase() + (role ? '[role=' + role + ']' : '') + (name ? ' "' + name + '"' : ''); };
+      const M = window[Symbol.for(K)] = {map: new WeakMap(), els: [], seen: new Set(), look, vis, label};
+      const note = el => { const now = el === document.activeElement;
+        M.map.set(el, {i: M.els.push(el) - 1, look: now ? null : look(el), up: now || !el.parentElement ? null : look(el.parentElement)}); };
+      for (const el of document.querySelectorAll(cand)) note(el);
+      M.note = note;
+      const ds = dlg ? [...document.querySelectorAll(dlg)].filter(vis) : [];
+      M.modal = ds[ds.length - 1] || null;
+      return M.modal ? label(M.modal) : null; };
+    const active = async K => { const M = window[Symbol.for(K)], el = document.activeElement;
+      if (!M) return {gone: true};
+      if (!el || el === document.body || el === document.documentElement) return {body: true};
+      const outside = Boolean(M.modal && !M.modal.contains(el));
+      if (/^I?FRAME$/.test(el.tagName)) { M.seen.add(el);
+        return {frame: [...document.querySelectorAll('iframe')].indexOf(el), outside, label: M.label(el),
+          ident: [[...document.querySelectorAll('iframe')].filter(M.vis).indexOf(el), el.id, el.getAttribute('name') || '']}; }
+      if (!M.map.has(el)) M.note(el);
+      const e = M.map.get(el); M.seen.add(el);
+      await Promise.race([Promise.all(el.getAnimations().map(a => a.finished.catch(() => {}))), new Promise(r => setTimeout(r, 300))]);
+      const c = getComputedStyle(el), up = el.parentElement;
+      const ring = e.look === null ? (c.outlineStyle !== 'none' && parseFloat(c.outlineWidth) > 0) || c.boxShadow !== 'none'
+        : M.look(el) !== e.look || (e.up !== null && Boolean(up) && M.look(up) !== e.up);
+      return {i: e.i, label: M.label(el), ring, outside}; };
+    const unreached = K => { const M = window[Symbol.for(K)]; if (!M) return [];
+      const seen = [...M.seen], group = '[role=menu], [role=menubar], [role=listbox], [role=tablist], [role=grid], [role=tree], [role=treegrid], [role=radiogroup], [role=toolbar]';
+      return M.els.filter(el => el.isConnected && !M.seen.has(el) && M.vis(el) && (!M.modal || M.modal.contains(el))
+        && !el.matches(':disabled, [aria-disabled=true], iframe, [tabindex^="-"]') && !el.closest('[inert], [aria-hidden=true]')
+        && !seen.some(s => s.contains(el) || el.contains(s))
+        && !(el.closest(group) && seen.some(s => el.closest(group).contains(s)))
+        && !(el.type === 'radio' && seen.some(s => s.type === 'radio' && s.name === el.name && s.form === el.form)))
+        .map(M.label).slice(0, 20); };
+    const dialog = await top.evaluate(base, [K, kb.cand, kb.dlg]);
+    const iframes = await page.$$('iframe'), docs = new Map(), idents = new Map();
+    const frameOf = async i => { if (!docs.has(i)) { let f = null;
+        try { f = await iframes[i].contentFrame(); if (f) await f.evaluate(base, [K, kb.cand, '']); } catch (e) { f = null; }
+        docs.set(i, f); }
+      return docs.get(i); };
+    const read = async () => { let r; try { r = await top.evaluate(active, K); } catch (e) { return {error: said(e)}; }
+      if (r.frame === undefined || r.frame < 0) return r.i === undefined ? r : {...r, key: 't' + r.i, frame: null};
+      const f = await frameOf(r.frame), at = {frame: r.ident, outside: r.outside}; idents.set(r.frame, r.ident);
+      let x = {body: true}; try { x = f ? await f.evaluate(active, K) : x; } catch (e) {}
+      if (x.i === undefined) return {...at, key: 'f' + r.frame, label: r.label, ring: true};  // the frame's own document
+      return {...x, ...at, key: r.frame + ':' + x.i}; };
+    const out = {in_modal: Boolean(dialog), dialog, wrapped: false, stops: [], traps: [], escaped_modal: [], no_focus_ring: [],
+      unreachable: [], reverse_mismatch: []};
+    const keys = [], entry = r => [r.label, r.frame];
+    let bodies = 0, last = null, trapped = false;
+    for (let n = 0; n < kb.stops; n++) {
+      await page.keyboard.press('Tab');
+      const r = await read();
+      if (r.error) { out.error = r.error; break; }
+      if (r.body || r.gone) { if (++bodies > 2) break; last = null; continue; }
+      bodies = 0;
+      const j = keys.indexOf(r.key);
+      if (r.key === last) { await page.keyboard.press('Shift+Tab'); const b = await read(); trapped = true;
+        out.traps.push([r.label + ': Tab keeps the focus here' + (b.key === r.key ? ', Shift+Tab too' : ' (Shift+Tab lets go)'), r.frame]); break; }
+      if (j === 0) { out.wrapped = true; break; }
+      if (j > 0) { trapped = true;
+        out.traps.push(['Tab cycles through ' + out.stops.slice(j).map(s => s[0]).join(' > ') + ' and never reaches the rest', r.frame]); break; }
+      keys.push(r.key); last = r.key; out.stops.push(entry(r));
+      if (!r.ring) out.no_focus_ring.push(entry(r));
+      if (r.outside) out.escaped_modal.push(entry(r)); }
+    if (!trapped && keys.length > 1) { let at = out.wrapped ? 0 : keys.length - 1;
+      for (let n = 0; n < Math.min(5, keys.length - 1); n++) { const want = (at - 1 + keys.length) % keys.length;
+        await page.keyboard.press('Shift+Tab'); let r = await read();
+        for (let b = 0; b < 2 && (r.body || r.gone); b++) { await page.keyboard.press('Shift+Tab'); r = await read(); }
+        if (r.key !== keys[want]) { out.reverse_mismatch.push(['Shift+Tab from ' + out.stops[at][0] + ' went to '
+          + (r.label || 'the page') + ', not ' + out.stops[want][0], out.stops[at][1]]); break; }
+        at = want; } }
+    if (out.wrapped && !trapped) { out.unreachable = (await top.evaluate(unreached, K)).map(l => [l, null]);
+      for (const [i, f] of docs) if (f && !dialog) {
+        try { out.unreachable.push(...(await f.evaluate(unreached, K)).map(l => [l, idents.get(i)])); } catch (e) {} } }
+    return out; };"""
+
 # One run-code call (Node, with Playwright's page) reads a page script in the top document and in each shown iframe at
 # once, with each iframe's [id, name] and host in the same pass: playwright-cli waits its settle (500 ms) after every
 # call, so an eval per frame waited it again for each frame. A look is {top, expr}: the expression the top document
@@ -361,6 +467,7 @@ PAGE_RC = """async page => { const D = __DATA__;
       if (r && r.ok()) return b.type === 'url' ? r.text()
         : r.headersArray().filter(h => h.name.toLowerCase() === b.value.toLowerCase()).map(h => h.value).join(', ');
       return page.evaluate(([u, url, h]) => fetch(u).then(r => url ? r.text() : (r.headers.get(h) || '')), [u, b.type === 'url', b.value]); };
+__KEYBOARD__
   const build = async b => { try { const t = b.type === 'selector' ? await page.evaluate(async sel => {
         for (let i = 0; i < 20; i++) { const t = ((document.querySelector(sel) || {}).textContent || '').trim(); if (t) return t;
           await new Promise(r => setTimeout(r, 100)); } return ''; }, b.value) : await fetched(b);
@@ -375,7 +482,8 @@ PAGE_RC = """async page => { const D = __DATA__;
   if (D.kind === 'dark') { const light = await everywhere(D.looks[0]);
     try { await page.emulateMedia({colorScheme: 'dark'}); return {light, dark: await everywhere(D.looks[0])}; }
     finally { await page.emulateMedia({colorScheme: null}); } }
-  return everywhere(D.looks[0]); }"""
+  if (D.kind === 'keyboard') return keyboard();
+  return everywhere(D.looks[0]); }""".replace("__KEYBOARD__", KEYBOARD_RC)
 
 
 def look(expr):
@@ -496,6 +604,36 @@ def _dark():
     return res, None
 
 
+KEYBOARD_LISTS = ("stops", "traps", "escaped_modal", "no_focus_ring", "unreachable", "reverse_mismatch")
+
+
+def keyboard_result(got):
+    """probe keyboard's result from the walk's answer (KEYBOARD_RC): each list's entries as text, one in a frame led by
+    the prefix a locator takes in it; the reason a walk stopped early in notes."""
+    if not isinstance(got, dict) or not all(isinstance(got.get(k), list) for k in KEYBOARD_LISTS):
+        return None, _unread(got)
+
+    def said(entry):
+        if not isinstance(entry, list) or len(entry) != 2:
+            return str(entry)
+        text, frame = entry
+        ident = frame if isinstance(frame, list) and len(frame) == 3 and isinstance(frame[0], int) else None
+        return (f"in frame {core.frame_prefix(*ident)}: " if ident else "") + str(text)
+
+    res = {"probe": "keyboard", "in_modal": bool(got.get("in_modal")), "wrapped": bool(got.get("wrapped"))}
+    if got.get("dialog"):
+        res["dialog"] = str(got["dialog"])
+    res |= {k: [said(e) for e in got[k]] for k in KEYBOARD_LISTS}
+    return res | ({"notes": [f"the walk stopped: {got['error']}"]} if got.get("error") else {}), None
+
+
+def _keyboard():
+    """The keyboard walk, in one call: Tab and Shift+Tab only."""
+    kb = {"stops": MAX_TAB_STOPS, "cand": CANDIDATES_CSS, "dlg": MODAL_CSS}
+    got, err = _page_run("keyboard", [], kb=kb)
+    return keyboard_result(got) if got is not None else (None, err)
+
+
 def _found_in(expr, key, kind):
     """canary and rows: what the top document holds, and what each shown frame holds."""
     got, err = _everywhere(expr)
@@ -563,10 +701,13 @@ def map_transitions(links, base_url, hosts, here=""):
 
 def page_probe(kind, arg=None):
     """(the result of `qa-mem probe <kind>` as a dict, None) or (None, why it couldn't run). Read-only: nothing is
-    clicked or typed; narrow and dark put the window size and the color scheme back."""
+    clicked or typed (keyboard presses Tab and Shift+Tab, which only move the focus); narrow and dark put the window
+    size and the color scheme back."""
     _, hosts = session.qa_config("probe")
     if kind == "broken":
         res, err = _broken()
+    elif kind == "keyboard":
+        res, err = _keyboard()
     elif kind == "narrow":
         res, err = _narrow()
     elif kind == "dark":
