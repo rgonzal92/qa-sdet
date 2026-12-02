@@ -11,6 +11,10 @@ from pathlib import Path
 # the rest load in the commands that use them (start-up time)
 from . import core, usage
 
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:  # NOSONAR
+    from typing import Any
+
 
 def cmd_rundir(args: list[str]) -> int | None:
     from . import ops
@@ -374,58 +378,81 @@ def cmd_setup_permissions(args: list[str]) -> int | None:
     return 0
 
 
-def cmd_plugin_log(args: list[str]) -> int | None:
+def _log_opts(sub: str, rest: list[str], flags: tuple[str, ...], valued: tuple[str, ...]) -> dict[str, Any]:
+    """A plugin-log subcommand's options (`--project` among them); it takes no positional argument."""
+    o = usage.opts(rest, flags=flags, valued=(*valued, "--project"))
+    if o["_"]:
+        raise core.BadOption(f"plugin-log {sub} takes no positional arguments")
+    if o.get("--all") and "--since" in o:
+        raise core.BadOption("give either --all or --since, not both")
+    return o
 
+
+def _log_note(rest: list[str]) -> None:
+    from . import plugin_log
+
+    o = usage.opts(rest, valued=("--kind", "--severity", "--project"))
+    proj = plugin_log.resolve_project(o.get("--project"))
+    rec = plugin_log.add_note(proj, " ".join(o["_"]), kind=o.get("--kind") or "nuisance", severity=o.get("--severity"))
+    tag = rec["kind"] + (f"/{rec['severity']}" if rec.get("severity") else "")
+    ctx = f" ({rec['run']})" if rec.get("run") else ""
+    print(f"logged [{tag}]{ctx} to {core.qa_out_of(proj) / plugin_log.LOG_NAME}")
+
+
+def _log_analyze(rest: list[str]) -> None:
+    """The whole log by default: triage right after an export still sees it; --all says the same."""
+    from . import diagnostics, plugin_log
+
+    o = _log_opts("analyze", rest, ("--all", "--json"), ("--since",))
+    proj = plugin_log.resolve_project(o.get("--project"))
+    print(diagnostics.analyze_project(proj, since=o.get("--since"), as_json=o.get("--json", False)), end="")
+
+
+def _log_export(rest: list[str]) -> None:
     from . import digest, plugin_log
 
-    if not args or args[0] not in ("note", "export", "show", "clear"):
+    o = _log_opts("export", rest, ("--all", "--preview", "--stdout", "--clear"), ("--since",))
+    if o.get("--clear") and o.get("--preview"):
+        raise core.BadOption("--clear drops what an export reported, and --preview reports nothing")
+    res = digest.export_digest(
+        plugin_log.resolve_project(o.get("--project")),
+        all_events=o.get("--all", False),
+        since=o.get("--since"),
+        preview=o.get("--preview", False),
+        stdout=o.get("--stdout", False),
+        clear=o.get("--clear", False),
+    )
+    if (o.get("--preview") or o.get("--stdout")) and res["markdown"]:
+        print(res["markdown"], end="")
+    else:
+        print(res["summary"])
+
+
+def _log_show(rest: list[str]) -> None:
+    from . import plugin_log
+
+    o = _log_opts("show", rest, (), ("--limit", "--type", "--run"))
+    limit = usage.count(o, "--limit", 2000) if "--limit" in o else 30
+    if "--limit" in o and limit < 1:
+        raise core.BadInput("--limit must be a whole number >= 1")
+    proj = plugin_log.resolve_project(o.get("--project"))
+    print(plugin_log.show_log(proj, limit=limit, event_type=o.get("--type"), run=o.get("--run")))
+
+
+def _log_clear(rest: list[str]) -> None:
+    from . import plugin_log
+
+    o = _log_opts("clear", rest, (), ())
+    print(plugin_log.clear_log(plugin_log.resolve_project(o.get("--project"))))
+
+
+PLUGIN_LOG = {"note": _log_note, "analyze": _log_analyze, "export": _log_export, "show": _log_show, "clear": _log_clear}
+
+
+def cmd_plugin_log(args: list[str]) -> int | None:
+    if not args or args[0] not in PLUGIN_LOG:
         raise core.BadInput(f"usage: qa-mem plugin-log {usage.COMMANDS['plugin-log']}")
-    sub, rest = args[0], args[1:]
-    if sub == "note":
-        o = usage.opts(rest, valued=("--kind", "--severity", "--project"))
-        proj = plugin_log.resolve_project(o.get("--project"))
-        rec = plugin_log.add_note(
-            proj, " ".join(o["_"]), kind=o.get("--kind") or "nuisance", severity=o.get("--severity")
-        )
-        tag = rec["kind"] + (f"/{rec['severity']}" if rec.get("severity") else "")
-        ctx = f" ({rec['run']})" if rec.get("run") else ""
-        print(f"logged [{tag}]{ctx} to {core.qa_out_of(proj) / plugin_log.LOG_NAME}")
-    elif sub == "export":
-        o = usage.opts(rest, flags=("--all", "--preview", "--stdout", "--clear"), valued=("--since", "--project"))
-        if o["_"]:
-            raise core.BadOption("plugin-log export takes no positional arguments")
-        if o.get("--all") and "--since" in o:
-            raise core.BadOption("give either --all or --since, not both")
-        if o.get("--clear") and o.get("--preview"):
-            raise core.BadOption("--clear drops what an export reported, and --preview reports nothing")
-        proj = plugin_log.resolve_project(o.get("--project"))
-        res = digest.export_digest(
-            proj,
-            all_events=o.get("--all", False),
-            since=o.get("--since"),
-            preview=o.get("--preview", False),
-            stdout=o.get("--stdout", False),
-            clear=o.get("--clear", False),
-        )
-        if (o.get("--preview") or o.get("--stdout")) and res["markdown"]:
-            print(res["markdown"], end="")
-        else:
-            print(res["summary"])
-    elif sub == "show":
-        o = usage.opts(rest, valued=("--limit", "--type", "--project"))
-        if o["_"]:
-            raise core.BadOption("plugin-log show takes no positional arguments")
-        limit = usage.count(o, "--limit", 2000) if "--limit" in o else 30
-        if "--limit" in o and limit < 1:
-            raise core.BadInput("--limit must be a whole number >= 1")
-        proj = plugin_log.resolve_project(o.get("--project"))
-        print(plugin_log.show_log(proj, limit=limit, event_type=o.get("--type")))
-    else:  # clear
-        o = usage.opts(rest, valued=("--project",))
-        if o["_"]:
-            raise core.BadOption("plugin-log clear takes no positional arguments")
-        proj = plugin_log.resolve_project(o.get("--project"))
-        print(plugin_log.clear_log(proj))
+    PLUGIN_LOG[args[0]](args[1:])
     return 0
 
 

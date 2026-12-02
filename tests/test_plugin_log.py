@@ -680,6 +680,9 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertNotIn("depot", out.lower(), out)
         for keep in ("2026-11-30-w", "#w", ".w"):
             self.assertIn(keep, out, out)
+        under = anon.text("a bounce under qa-out/2026-11-30-depot-zones")  # one slash: a path text() leaves whole
+        self.assertNotIn("depot", under, under)
+        self.assertRegex(under, r"qa-out/2026-11-30-w\d+$")
         for same in ("see #12 and C# in plan.json, run.json, ### Error, 2026-11-30, a .5s wait", "hooks/guard.py"):
             self.assertEqual(anon.text(same), same)
 
@@ -1127,6 +1130,134 @@ class PluginLogAnonymizerAndExport(Base):
             self.assertIn("inside it", md, since)
             self.assertNotIn("before", md.split("## User Notes")[1], since)
 
+    def seed_work_log(self):
+        """A window of every kind of trouble, its fields full of the app's own words: hosts, routes, run folders, slugs,
+        locators, typed values, record names, a Jira key."""
+        pl = self._mod()
+        self.config(app="Acmefleet", qaBaseUrl="https://qa.acmefleet.example", allowedHosts=["qa.acmefleet.example"])
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
+        run, rid = "2026-12-01-FLEET-42-depot-zones", "ticket-depot-zones-20261201-1000"
+        at = {"run": run, "slug": "depot-zones", "run_id": rid}
+        failed = {**at, "status": "INCOMPLETE", "route": "/depot/zones", "stop_reason": "blocked", "mode": "ticket"}
+        for i in range(3):
+            pl.append_event(home, "run_summary", {**failed, "build_known": False, "missing_run_file": i == 0})
+        cmd = "playwright-cli -s=qa fill e{} 'North Depot Weekend'"
+        for i in (5, 12, 19):
+            pl.append_event(
+                home, "tool_fail", {"agent": "qa-explorer", "cmd": cmd.format(i), "error": "Ref not found", **at}
+            )
+        pl.append_event(
+            home,
+            "hook_error",
+            {
+                "hook": "posttooluse",
+                "error_type": "KeyError",
+                "detail": "KeyError at https://qa.acmefleet.example/depot/zones",
+                **at,
+            },
+        )
+        pl.append_event(
+            home,
+            "notice",
+            {
+                "kind": "bounce_unresolved",
+                "agent": "qa-explorer",
+                "items": [f"TC-4 has no status in run-depot-zones.json under qa-out/{run}"],
+                **at,
+            },
+        )
+        pl.append_event(
+            home,
+            "notice",
+            {"kind": "report_error", "error_type": "TypeError", "detail": "'North Depot' is not a list", **at},
+        )
+        pl.append_event(home, "notice", {"kind": "warm_start_fallback", "step": "tab-new", **at})
+        pl.append_event(home, "notice", {"kind": "cases_held", "given": 2, "held": 3, **at})
+        pl.append_event(
+            home,
+            "denial",
+            {"layer": "claude-code", "agent": "main", "reason": "denied", "call": "qa-mem card /depot/zones"},
+        )
+        pl.append_event(home, "user_note", {"agent": "user", "kind": "bug", "text": "the FLEET-42 report lost a case"})
+        for item in ("TC-4 has no status in run-depot-zones.json", "BUG-2 is not in bugs"):
+            pl.append_event(
+                home,
+                "stop_bounce",
+                {"agent": "qa-explorer", "kind": "verify_run", "items": [item, "record stop_reason"], **at},
+            )
+        for kind in ("draft", "draft", "spec"):
+            pl.append_event(
+                home, "nudge", {"agent": "qa-explorer", "kind": "file_lint", "file_kind": kind, "detail": "x", **at}
+            )
+        return home
+
+    def test_the_digest_shows_the_diagnostic_findings_with_no_word_of_the_app(self):
+        self.seed_work_log()
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        found = md.split("## Diagnostic Findings", 1)[1].split("\n## Recurring Friction", 1)[0]
+        for tier in ("### Confirmed Problems", "### Suspected Issues", "### Improvement Opportunities"):
+            self.assertIn(tier, found)
+        for code in ("missing_run_files", "hook_errors", "bounce_unresolved", "ingest_or_report_failures",
+                     "recurring_tool_failures", "recurring_denials", "build_detection_broken"):  # fmt: skip
+            self.assertIn(f"`{code}`", found)
+        self.assertIn("**What to do:**", found)
+        self.assertIn("<ref>", found)  # the three refs: one failed call
+        for word in ("acmefleet", "Acmefleet", "depot", "Depot", "zones", "FLEET-42", "North", "Weekend"):
+            self.assertNotIn(word, md, word)
+        self.assertLess(md.index("## Diagnostic Findings"), md.index("## Recurring Friction"))
+        self.assertNotIn(  # a window with nothing to fix: no such section
+            "## Diagnostic Findings",
+            digest.render_digest([{"type": "nudge", "kind": "spin", "ts": "t"}], digest.Anonymizer(self.proj, {})),
+        )
+
+    def test_the_digest_groups_one_failure_once_and_by_what_recurs(self):
+        """Refs of one failed call are one group; a failed qa-mem call logged as both tool_fail and cli_error counts
+        once; each stop-check item counts on its own; a lint nudge names its file's kind; a held-cases notice says
+        how many."""
+        self.seed_work_log()
+        pl = self._mod()
+        pl.append_event(
+            self.home,
+            "tool_fail",
+            {"agent": "qa-explorer", "cmd": "qa-mem case /r --slug a TC-1 PASS", "error": "exit 2"},
+            ts="2026-12-01T11:00:00Z",
+        )
+        pl.append_event(
+            self.home, "cli_error", {"cmd": "case", "exit_code": 2, "reason": "bad status"}, ts="2026-12-01T11:00:01Z"
+        )
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertIn("### Failed Tool Calls (3; 1 that mirrored a CLI error left out)", md)
+        self.assertRegex(md, r"- \[qa-explorer\] `playwright-cli -s=qa fill <ref> '<redacted>'` \(×3\)")
+        self.assertIn(": record stop_reason (×2)", md)
+        self.assertRegex(md, r"\[qa-explorer\] verify_run: TC-<n> has no status in run-<slug>\.json \(×1\)")
+        self.assertIn("[qa-explorer] `file_lint/draft` (×2)", md)
+        self.assertIn("[qa-explorer] `file_lint/spec` (×1)", md)
+        self.assertRegex(md, r"`cases_held` \(×1\) — given=2 held=3 \(w\d+\)")
+        self.assertIn("`warm_start_fallback` (×1) — step=tab-new", md)
+
+    def test_the_digest_says_when_its_cursor_was_trimmed_away(self):
+        pl = self._mod()
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
+        pl.append_event(home, "nudge", {"agent": "qa-explorer", "kind": "spin"}, ts="2026-12-01T10:00:00Z")
+        pl.write_cursor(home, "0123456789ab", "2026-11-30T00:00:00Z")  # a line the trim took
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertIn("- **Log trimmed before export:**", md)
+        self.assertIn("`log_integrity`", md)
+        pl.write_cursor(home, pl.read_events(home)[0][0][0], "2026-12-01T10:00:00Z")  # the cursor's line stands
+        pl.append_event(home, "nudge", {"agent": "qa-explorer", "kind": "spin"}, ts="2026-12-01T10:01:00Z")
+        self.assertNotIn("trimmed", digest.export_digest(self.proj, preview=True)["markdown"])
+
+    def test_the_run_health_names_pi_runs_and_the_slowest_verbs(self):
+        pl = self._mod()
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
+        verbs = {"click": {"n": 12, "s": 8.4, "fail": 2}, "qa-mem:case": {"n": 4, "s": 1.0, "fail": 0}}
+        trace = {"calls": 16, "approved": 16, "unapproved": 0, "denied": 0, "verbs": verbs}
+        pl.append_event(home, "run_summary", {"run": "r", "slug": "a", "status": "COMPLETED", **trace})
+        pl.append_event(home, "run_summary", {"run": "r", "slug": "b", "status": "COMPLETED", "host": "pi", **trace})
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertIn("- **Hosts:** claude-code 1, pi 1", md)
+        self.assertIn("- **Slowest verbs:** `click` 24 calls 17s (4 failed), `qa-mem:case` 8 calls 2s", md)
+
     def test_the_digest_lists_every_group_with_up_to_three_full_samples(self):
         pl = self._mod()
         home = core.ensure_qa_out(self.proj)  # the plugin log's folder
@@ -1245,6 +1376,39 @@ class PluginLogCli(Base):
             self.assertIn("cleared 1 reported event(s) from the log", out)
             self.assertEqual((self.home / "plugin-log.jsonl").read_text(), "")
             self.assertEqual(cli("plugin-log", "show", "--limit", "0", "--project", str(self.proj))[0], 2)
+
+    def test_cli_analyze_and_show_by_run(self):
+        """`analyze` reads the whole log by default (right after an export too), keeps the app's routes and run names
+        (it never leaves the machine), and gives JSON with --json; `show --run` shows one run's events."""
+        from qa_sdet import plugin_log as pl
+
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
+        bad = {"run": "2026-12-01-PROJ-7-zones", "slug": "zones", "route": "/zones", "mode": "ticket"}
+        pl.append_event(home, "nudge", {"agent": "qa-explorer", "kind": "spin"}, ts="2026-11-01T00:00:00Z")
+        for i in range(2):
+            pl.append_event(
+                home, "run_summary", {**bad, "status": "BLOCKED", "block_scope": "session", "slug": f"z{i}"}
+            )
+        pl.append_event(
+            home, "hook_error", {"hook": "posttooluse", "error_type": "KeyError", "detail": "x", "run": bad["run"]}
+        )
+        proj = ("--project", str(self.proj))
+        code, out, _ = cli("plugin-log", "export", *proj)  # the cursor moves past everything
+        code, out, _ = cli("plugin-log", "analyze", *proj)
+        self.assertEqual(code, 0)
+        for want in ("# qa-sdet plugin log analysis", "## Confirmed Problems", "`hook_errors`", "## Notable Runs",
+                     "/zones", "2026-12-01-PROJ-7-zones", "4 events"):  # fmt: skip
+            self.assertIn(want, out)
+        code, out, _ = cli("plugin-log", "analyze", "--json", "--since", "2026-11-15", *proj)
+        doc = json.loads(out)
+        self.assertEqual((code, doc["summary"]["total_events"]), (0, 3))  # the November nudge is out of the window
+        self.assertIn("hook_errors", {f["code"] for f in doc["findings"]})
+        self.assertEqual(cli("plugin-log", "analyze", "--all", *proj)[0], 0)
+        for bad_args in (("--all", "--since", "7d"), ("extra",), ("--since", "soon"), ("--limit", "3")):
+            self.assertEqual(cli("plugin-log", "analyze", *bad_args, *proj)[0], 2, bad_args)
+        code, out, _ = cli("plugin-log", "show", "--run", bad["run"], *proj)
+        self.assertEqual((code, len(out.splitlines())), (0, 3))
+        self.assertNotIn("spin", out)
 
 
 if __name__ == "__main__":

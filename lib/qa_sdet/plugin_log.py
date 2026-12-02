@@ -499,6 +499,40 @@ def _show_detail(e):
     return said or e.get("cmd") or e.get("call") or (_notice_detail(e) if et == "notice" else "")
 
 
+def parse_since(val: object) -> str:
+    """An ISO date or time, or a duration back from now (7d, 24h, 30m), as the UTC timestamp events are compared to."""
+    s = str(val or "").strip()
+    m = re.fullmatch(r"(\d+)\s*([dhm])", s, re.I)
+    if m:
+        secs = int(m.group(1)) * {"d": 86400, "h": 3600, "m": 60}[m.group(2).lower()]
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - secs))
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return s + "T00:00:00Z"
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?Z?", s):
+        s = s.removesuffix("Z")
+        return s + ("Z" if s.count(":") == 2 else ":00Z")  # stored times are YYYY-MM-DDTHH:MM:SSZ: compared as text
+    raise core.BadInput(f"plugin-log: invalid --since {val!r} (use YYYY-MM-DD, ISO timestamp, or 7d / 24h / 30m)")
+
+
+def filter_window(items, home, *, all_events=False, since=None):
+    """(the (line hash, event) items of the window, whether the export cursor's line was trimmed away): every one, the
+    ones since `since`, or the ones after the cursor (the last line an export reported). A cursor whose line is gone
+    from the log: the events after its time, and True (events nobody exported may have been trimmed)."""
+    if all_events:
+        return items, False
+    if since:
+        cutoff = parse_since(since)
+        return [(h, d) for h, d in items if str(d.get("ts") or "") >= cutoff], False
+    cur = read_cursor(home)
+    ch, cts = cur.get("line_hash"), str(cur.get("ts") or "")
+    if not cur:
+        return items, False
+    for i in range(len(items) - 1, -1, -1):
+        if ch and items[i][0] == ch:
+            return items[i + 1 :], False
+    return [(h, d) for h, d in items if str(d.get("ts") or "") > cts], bool(ch)
+
+
 def show_log(project: Path, *, limit: int = 30, event_type: str | None = None, run: str | None = None) -> str:
     """Compact local terminal view of recent events (raw local, secrets already scrubbed on write); `run`: one run's."""
     items, _ = read_events(core.qa_out_of(project))

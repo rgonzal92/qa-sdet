@@ -10,11 +10,12 @@ import re
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
-from . import core
+from . import core, plugin_log
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Callable, Iterable
+    from pathlib import Path
     from typing import Any
 
     from .contracts import JsonObj
@@ -260,7 +261,8 @@ def correlate_runs(events: list[JsonObj]) -> list[RunProfile]:
     return runs
 
 
-def _verb_totals(summaries: list[JsonObj]) -> dict[str, dict[str, Any]]:
+def verb_totals(summaries: list[JsonObj]) -> dict[str, dict[str, Any]]:
+    """{verb: {n, s, fail}} over the run summaries' `verbs` (ops._trace_totals), the most time first."""
     total: dict[str, list[float]] = {}
     for s in summaries:
         for verb, st in (s.get("verbs") or {}).items() if isinstance(s.get("verbs"), dict) else ():
@@ -278,7 +280,7 @@ RULE_INFO = {  # code: (tier, category, title, what to do); a rule's text holds 
         "reliability",
         "A qa-sdet hook crashed",
         "The call went on without the hook's check or feedback (the guard denies QA work it could not "
-        "check). Send the digest with `/qa-sdet:qa-feedback`: the error type and its first words name the cause.",
+        "check). Send the digest with `/qa-sdet:qa-feedback`: the error type and the start of its message name the cause.",
     ),
     "missing_run_files": (
         "confirmed",
@@ -386,7 +388,7 @@ RULE_INFO = {  # code: (tier, category, title, what to do); a rule's text holds 
         "The browser tooling falls back to slower paths",
         "A client fallback costs every browser call ~200 ms: `qa-mem doctor` shows how playwright-cli "
         "starts. A warm start that fails opens the browser cold (seconds a page); a run-cases call that hit its "
-        "time cap needs a second call.",
+        "time cap needs another call.",
     ),
     "audit_quality_gaps": (
         "suspected",
@@ -903,7 +905,7 @@ def analyze(events: list[JsonObj], *, bad_lines: int = 0, cursor_evicted: bool =
     for e in kept:
         by_type[str(e.get("type"))].append(e)
     summaries = by_type["run_summary"]
-    w = Window(by_type, summaries, correlate_runs(kept), _verb_totals(summaries), bad_lines, cursor_evicted)
+    w = Window(by_type, summaries, correlate_runs(kept), verb_totals(summaries), bad_lines, cursor_evicted)
     found = [f for f in (rule(w) for rule in RULES) if f is not None]
     found.sort(key=lambda f: (TIERS.index(f.tier), -f.count, f.code))
     tss = sorted(str(e["ts"]) for e in events if e.get("ts"))
@@ -1012,3 +1014,16 @@ def _runs_table(runs: list[RunProfile]) -> list[str]:
             f"| {r.turns} | {r.duration_s}s | {friction} | {', '.join(dict.fromkeys(r.anomalies)) or '-'} |"
         )
     return out
+
+
+def analyze_project(project: Path, *, since: str | None = None, as_json: bool = False) -> str:
+    """`qa-mem plugin-log analyze`: the project's whole log (or the events since `since`: plugin_log.parse_since)
+    analyzed, as Markdown or JSON. It also says when the export cursor's line was trimmed away."""
+    import json
+
+    home = core.qa_out_of(project)
+    items, bad = plugin_log.read_events(home)
+    selected, _ = plugin_log.filter_window(items, home, all_events=not since, since=since)
+    evicted = plugin_log.filter_window(items, home)[1]
+    analysis = analyze([d for _, d in selected], bad_lines=bad, cursor_evicted=evicted)
+    return json.dumps(to_dict(analysis), indent=2, ensure_ascii=False) + "\n" if as_json else render_local(analysis)

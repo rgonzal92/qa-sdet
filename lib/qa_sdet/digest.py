@@ -5,11 +5,11 @@ from __future__ import annotations
 import os
 import re
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import core, plugin_log, scrub
+from . import core, diagnostics, plugin_log, scrub
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -107,7 +107,7 @@ _QUOTED_RE = re.compile(r"'[^'\n]{1,200}'|\"[^\"\n]{1,200}\"")
 _MARKUP_TEXT_RE = re.compile(r"(<[A-Za-z][^<>]*>)[^<>]+(?=</)")
 _PAGE_TITLE_RE = re.compile(r"(Page Title:)[^\n]*?(?=\s+(?:- |### )|$)")
 # a run folder or a CSS selector by id or class named alone (found in an audit): its words are a route's or the app's
-_DATED_BARE_RE = re.compile(r"(?<![A-Za-z0-9_./<-])(\d{4}-\d{2}-\d{2})-([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)")
+_DATED_BARE_RE = re.compile(r"(?<![A-Za-z0-9_.<-])(\d{4}-\d{2}-\d{2})-([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)")
 # a ticket's folder named alone, or in a path text() leaves whole (`qa-out/<KEY>-<slug>`: one slash, no extension)
 _TICKET_DIR_BARE_RE = re.compile(r"(?<![A-Za-z0-9_.-])(TICKET-\d+)-([a-z0-9][a-z0-9-]*)")
 _CSS_RE = re.compile(r"(?<![\w&#./<)\]-])([#.])([A-Za-z][\w-]*)(?![\w(-])")  # never a call: .nth(1)
@@ -460,41 +460,6 @@ class Anonymizer:
         return self.text("".join(parts))
 
 
-def _parse_since(val):
-    """Parse ISO date/timestamp or relative duration (7d, 24h, 30m) into UTC ISO string."""
-    s = str(val or "").strip()
-    m = re.fullmatch(r"(\d+)\s*([dhm])", s, re.I)
-    if m:
-        n, unit = int(m.group(1)), m.group(2).lower()
-        delta = timedelta(days=n) if unit == "d" else timedelta(hours=n) if unit == "h" else timedelta(minutes=n)
-        return (datetime.now(timezone.utc) - delta).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
-        return s + "T00:00:00Z"
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?Z?", s):
-        s = s.removesuffix("Z")
-        return s + ("Z" if s.count(":") == 2 else ":00Z")  # stored times are YYYY-MM-DDTHH:MM:SSZ: compared as text
-    raise core.BadInput(
-        f"plugin-log export: invalid --since {val!r} (use YYYY-MM-DD, ISO timestamp, or 7d / 24h / 30m)"
-    )
-
-
-def _filter_window(items, home, all_events=False, since=None):
-    if all_events:
-        return items
-    if since:
-        cutoff = _parse_since(since)
-        return [(h, d) for h, d in items if str(d.get("ts") or "") >= cutoff]
-    cur = plugin_log.read_cursor(home)
-    if not cur:
-        return items
-    ch, cts = cur.get("line_hash"), str(cur.get("ts") or "")
-    if ch:
-        for i in range(len(items) - 1, -1, -1):
-            if items[i][0] == ch:
-                return items[i + 1 :]
-    return [(h, d) for h, d in items if str(d.get("ts") or "") > cts]
-
-
 def _next_digest_path(home, day):
     for n in range(1, 1000):
         p = Path(home) / (f"plugin-digest-{day}.md" if n == 1 else f"plugin-digest-{day}-{n}.md")
@@ -508,6 +473,8 @@ def _next_digest_path(home, day):
 
 
 SAMPLES = 3  # distinct examples a group shows
+NOTICE_FIELDS = ("step", "part", "file", "source", "error_type", "status", "killed", "reached", "left")
+VERB_RE = re.compile(r"[a-z][a-z:-]*")  # a verb of the call trace (ops._verb_totals): never an argument
 
 
 def _group_counts(rows, key_fn, sample_fn):
@@ -522,6 +489,15 @@ def _group_counts(rows, key_fn, sample_fn):
     return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])), samples
 
 
+def _section(title, rows, key_fn, sample_fn, tail=" — {}", sep="; "):
+    """`### title` and a line per group of rows, most frequent first, its samples joined into `tail`."""
+    ranked, samples = _group_counts(rows, key_fn, sample_fn)
+    lines = [f"### {title}"]
+    for k, cnt in ranked:
+        lines.append(f"- {k} (×{cnt})" + (tail.format(sep.join(samples[k])) if samples[k] else ""))
+    return "\n".join(lines)
+
+
 def _nudge_detail(e, anon):
     """A nudge's detail; a stuck call's is its verb and first argument (posttooluse.classify): a command's words."""
     if e.get("kind") == "slow_call":  # posttooluse.slow_word: a program, or a shape of the guard's
@@ -531,176 +507,154 @@ def _nudge_detail(e, anon):
     return anon.text(e.get("detail", ""))
 
 
-def _friction_sections(by_type, anon):
-    """Recurring Friction & Failures: one section per kind of automatic event that has entries."""
-    lines = []
-    # 2. Recurring Friction & Failures
-    lines += ["", "## Recurring Friction & Failures"]
-    sections = []
+def _nudge_key(e, anon):
+    """[agent] `kind`, a lint nudge with its file's kind (`file_lint/draft`): one group per kind of file."""
+    kind = str(e.get("kind", "?")) + (f"/{anon.text(str(e['file_kind']))}" if e.get("file_kind") else "")
+    return f"[{anon.agent(e.get('agent', '?'))}] `{kind}`" + (f" ({e['trigger']})" if e.get("trigger") else "")
 
-    if by_type["hook_error"]:
-        ranked, samples = _group_counts(
-            by_type["hook_error"],
-            lambda e: f"{e.get('hook', '?')}: {e.get('error_type', '?')}",
-            lambda e: anon.text(e.get("detail", "")),
+
+def _tool_key(e, anon):
+    """[agent] and the failed call's shape (diagnostics.norm_tool_cmd: its refs as <ref>), or a Write or Edit's file."""
+    who = f"[{anon.agent(e.get('agent', 'main'))}]"
+    if e.get("cmd") or not e.get("tool"):
+        return f"{who} `{anon.command(diagnostics.norm_tool_cmd(e.get('cmd', '')))}`"
+    return f"{who} {anon.text(str(e['tool']))} `{anon.text(str(e.get('file') or ''))}`"
+
+
+def _notice_sample(e, anon):
+    """What a notice says, anonymized: its counts, its fields (NOTICE_FIELDS), its detail or items."""
+    if e.get("kind") == "cases_held":
+        return f"given={e.get('given', 0)} held={e.get('held', 0)} ({anon.name(str(e.get('slug') or '-'))})"
+    said = [f"{k}={anon.text(str(e[k]))}" for k in NOTICE_FIELDS if e.get(k) not in (None, "")]
+    items = [diagnostics.norm_bounce_item(x) for x in (e.get("items") or [])[:2]]
+    what = e.get("detail") or "; ".join(items) or " ".join(str(e[k]) for k in ("hash", "route") if e.get(k))
+    return " ".join([*said, anon.excerpt(what)] if what else said)[:160]
+
+
+def _bounce_rows(rows):
+    """A row per item of each stop_bounce (normalized: diagnostics.norm_bounce_item), so each cause counts on its own."""
+    return [
+        {"agent": e.get("agent", "?"), "kind": e.get("kind", "bounce"), "item": diagnostics.norm_bounce_item(x),
+         "run": e.get("run", "")}
+        for e in rows
+        for x in (e.get("items") or [""])
+    ]  # fmt: skip
+
+
+def _friction_sections(by_type, anon, shadowed=0):
+    """Recurring Friction & Failures: one section per kind of automatic event that has entries. `shadowed`: the
+    tool_fail events left out of by_type for mirroring a cli_error (diagnostics.dedup_tool_fails)."""
+    hooks, denials, bounces = by_type["hook_error"], by_type["denial"], by_type["stop_bounce"]
+    cli, nudges, fails, notices = by_type["cli_error"], by_type["nudge"], by_type["tool_fail"], by_type["notice"]
+    mirrored = f"; {shadowed} that mirrored a CLI error left out" if shadowed else ""
+    sections = [
+        hooks and _section(f"Hook & Ingest Errors ({len(hooks)})", hooks,
+                           lambda e: f"`{e.get('hook', '?')}: {e.get('error_type', '?')}`",
+                           lambda e: anon.text(e.get("detail", ""))),
+        denials and _section(f"Guard & Auto-Mode Denials ({len(denials)})", denials,
+                             lambda e: f"[{e.get('layer', 'guard')}/{anon.agent(e.get('agent', 'main'))}] {anon.reason(e.get('reason', ''))}",
+                             lambda e: f"`{anon.command(e.get('call', ''))}`" if e.get("call") else "", " — e.g. {}"),
+        bounces and _section(f"Stop-Hook Bounces & Parked Files ({len(bounces)})", _bounce_rows(bounces),
+                             lambda e: f"[{anon.agent(e['agent'])}] {e['kind']}: {anon.text(e['item'])}",
+                             lambda e: f"`{anon.name(e['run'])}`" if e["run"] else "", " (run {})", ", "),
+        cli and _section(f"CLI Errors (`qa-mem`) ({len(cli)})", cli,
+                         lambda e: f"`qa-mem {e.get('cmd', '?')}` exit {e.get('exit_code', '?')}",
+                         lambda e: anon.excerpt(e.get("reason", ""))),  # what it printed: a selector, a typed value
+        nudges and _section(f"Agent Nudges ({len(nudges)})", nudges, lambda e: _nudge_key(e, anon),
+                            lambda e: _nudge_detail(e, anon)),
+        (fails or shadowed) and _section(f"Failed Tool Calls ({len(fails)}{mirrored})", fails,
+                                         lambda e: _tool_key(e, anon), lambda e: anon.excerpt(e.get("error", ""))),
+        notices and _section(f"Notices ({len(notices)})", notices, lambda e: f"`{e.get('kind', '?')}`",
+                             lambda e: _notice_sample(e, anon)),
+    ]  # fmt: skip
+    sections = [s for s in sections if s]
+    return ["", "## Recurring Friction & Failures", "\n\n".join(sections) or "- No friction or failure events in this window."]  # fmt: skip
+
+
+def _run_stats(runs):
+    """The Run Health Summary's lines on outcomes, stop reasons, builds, averages and hosts."""
+    statuses = Counter(str(r.get("status") or "UNKNOWN") for r in runs)
+    stops = Counter(str(r.get("stop_reason") or "none") for r in runs)
+    bscopes = Counter(str(r.get("block_scope")) for r in runs if r.get("block_scope"))
+    build_runs = [r for r in runs if isinstance(r.get("build_known"), bool)]  # code maps read no build
+    known = sum(1 for r in build_runs if r["build_known"])
+    turns = [int(r["turns"]) for r in runs if isinstance(r.get("turns"), int)]
+    durs = [int(r["duration_s"]) for r in runs if isinstance(r.get("duration_s"), int)]
+    hosts = Counter(str(r.get("host") or "claude-code") for r in runs)
+    scope = f" (`block_scope`: {', '.join(f'{k}={v}' for k, v in bscopes.most_common())})" if bscopes else ""
+    return [
+        "- **Outcomes:** " + ", ".join(f"{k}: {v}" for k, v in statuses.most_common()) + scope,
+        "- **Stop reasons:** " + ", ".join(f"`{k}`: {v}" for k, v in stops.most_common()),
+        f"- **Build detection:** {known}/{len(build_runs)} known ({len(build_runs) - known} `unknown`)"
+        if build_runs
+        else "- **Build detection:** n/a (code-map runs only)",
+        f"- **Stats:** avg turns {f'{sum(turns) / len(turns):.1f}' if turns else 'n/a'}, avg duration "
+        f"{f'{sum(durs) / len(durs):.0f}s' if durs else 'n/a'}, bugs found {sum(int(r.get('bugs_found') or 0) for r in runs)}, "
+        f"runs with `audit-bugs` issues {sum(1 for r in runs if int(r.get('audit_issues') or 0) > 0)}, "
+        f"missing run files {sum(1 for r in runs if r.get('missing_run_file'))}",
+        *(["- **Hosts:** " + ", ".join(f"{h} {n}" for h, n in sorted(hosts.items()))] if "pi" in hosts else []),
+    ]
+
+
+def _trace_summary(traced, anon):
+    """Where the traced runs' time went (ops._trace_totals): calls, waits, denials, the slowest verbs."""
+    tot = lambda k: sum(r.get(k) or 0 for r in traced if isinstance(r.get(k), (int, float)))
+    by = lambda k: sum((Counter(r[k]) for r in traced if isinstance(r.get(k), dict)), Counter())
+    words = lambda c: ", ".join(f"`{anon.blocker(w)[:40]}` {n}" for w, n in c.most_common(10))
+    lines = [
+        f"- **Calls:** {tot('calls')} in {len(traced)} runs: {tot('approved')} approved "
+        f"({tot('approved_s'):.0f}s), {tot('unapproved')} unapproved ({tot('unapproved_s'):.0f}s), "
+        f"{tot('denied')} denied; model {tot('model_s'):.0f}s; after the cases {tot('after_cases_s'):.0f}s"
+    ]
+    if blockers := by("blockers"):
+        lines.append(f"- **Unapproved by:** {words(blockers)}")
+    if denials := by("denials"):
+        lines.append(f"- **Denied by:** {words(denials)}")
+    verbs = [(v, s) for v, s in diagnostics.verb_totals(traced).items() if VERB_RE.fullmatch(v)][:5]
+    if verbs:
+        lines.append(
+            "- **Slowest verbs:** "
+            + ", ".join(f"`{v}` {s['n']} calls {s['s']:.0f}s" + (f" ({s['fail']} failed)" if s["fail"] else "") for v, s in verbs)
+        )  # fmt: skip
+    return lines
+
+
+def _notable_runs(runs, anon):
+    notable = [
+        r
+        for r in runs
+        if r.get("status") != "COMPLETED"
+        or r.get("missing_run_file")
+        or int(r.get("turns") or 0) >= 35
+        or int(r.get("audit_issues") or 0) > 0
+    ]
+    if not notable:
+        return []
+    lines = [
+        "",
+        "| Run | Route | Status | Stop | Turns | Dur | Bugs | Audit |",
+        "|---|---|---|---|---:|---:|---:|---:|",
+    ]
+    for r in notable[:15]:
+        lines.append(
+            f"| `{anon.name(r.get('run') or '?')}` | `{anon.route(r.get('route') or '') or '?'}` "
+            f"| {r.get('status', '?')} | `{r.get('stop_reason') or '-'}` "
+            f"| {r.get('turns', '-')} | {r.get('duration_s', '-')}s "
+            f"| {r.get('bugs_found', 0)} | {r.get('audit_issues', 0)} |"
         )
-        sec = [f"### Hook & Ingest Errors ({len(by_type['hook_error'])})"]
-        for k, cnt in ranked:
-            sec.append(f"- `{k}` (×{cnt})" + (f" — {'; '.join(samples[k])}" if samples[k] else ""))
-        sections.append("\n".join(sec))
-
-    if by_type["denial"]:
-        ranked, samples = _group_counts(
-            by_type["denial"],
-            lambda e: (
-                f"[{e.get('layer', 'guard')}/{anon.agent(e.get('agent', 'main'))}] {anon.reason(e.get('reason', ''))}"
-            ),
-            lambda e: anon.command(e.get("call", "")),
-        )
-        sec = [f"### Guard & Auto-Mode Denials ({len(by_type['denial'])})"]
-        for k, cnt in ranked:
-            sec.append(f"- {k} (×{cnt})" + (" — e.g. " + "; ".join(f"`{x}`" for x in samples[k]) if samples[k] else ""))
-        sections.append("\n".join(sec))
-
-    if by_type["stop_bounce"]:
-        ranked, samples = _group_counts(
-            by_type["stop_bounce"],
-            lambda e: (
-                f"[{anon.agent(e.get('agent', '?'))}] {e.get('kind', 'bounce')}: {anon.text('; '.join(e.get('items') or []))}"
-            ),
-            lambda e: anon.name(e.get("run", "")),
-        )
-        sec = [f"### Stop-Hook Bounces & Parked Files ({len(by_type['stop_bounce'])})"]
-        for k, cnt in ranked:
-            sec.append(
-                f"- {k} (×{cnt})" + (" (run " + ", ".join(f"`{x}`" for x in samples[k]) + ")" if samples[k] else "")
-            )
-        sections.append("\n".join(sec))
-
-    if by_type["cli_error"]:
-        ranked, samples = _group_counts(
-            by_type["cli_error"],
-            lambda e: f"`qa-mem {e.get('cmd', '?')}` exit {e.get('exit_code', '?')}",
-            lambda e: anon.excerpt(e.get("reason", "")),  # what the command printed: a selector, a typed value
-        )
-        sec = [f"### CLI Errors (`qa-mem`) ({len(by_type['cli_error'])})"]
-        for k, cnt in ranked:
-            sec.append(f"- {k} (×{cnt})" + (f" — {'; '.join(samples[k])}" if samples[k] else ""))
-        sections.append("\n".join(sec))
-
-    if by_type["nudge"]:
-        ranked, samples = _group_counts(
-            by_type["nudge"],
-            lambda e: (
-                f"[{anon.agent(e.get('agent', '?'))}] `{e.get('kind', '?')}`"
-                + (f" ({e['trigger']})" if e.get("trigger") else "")
-            ),
-            lambda e: _nudge_detail(e, anon),
-        )
-        sec = [f"### Agent Nudges ({len(by_type['nudge'])})"]
-        for k, cnt in ranked:
-            sec.append(f"- {k} (×{cnt})" + (f" — {'; '.join(samples[k])}" if samples[k] else ""))
-        sections.append("\n".join(sec))
-
-    if by_type["tool_fail"]:
-        ranked, samples = _group_counts(
-            by_type["tool_fail"],
-            lambda e: f"[{anon.agent(e.get('agent', 'main'))}] `{anon.command(e.get('cmd', ''))}`",
-            lambda e: anon.excerpt(e.get("error", "")),
-        )
-        sec = [f"### Failed Tool Calls ({len(by_type['tool_fail'])})"]
-        for k, cnt in ranked:
-            sec.append(f"- {k} (×{cnt})" + (f" — {'; '.join(samples[k])}" if samples[k] else ""))
-        sections.append("\n".join(sec))
-
-    if by_type["notice"]:
-        ranked, samples = _group_counts(
-            by_type["notice"],
-            lambda e: f"`{e.get('kind', '?')}`",
-            lambda e: anon.text(e.get("detail") or " ".join(str(e[k]) for k in ("hash", "route") if e.get(k)) or "")[
-                :160
-            ],
-        )
-        sec = [f"### Notices ({len(by_type['notice'])})"]
-        for k, cnt in ranked:
-            sec.append(f"- {k} (×{cnt})" + (f" — {'; '.join(samples[k])}" if samples[k] else ""))
-        sections.append("\n".join(sec))
-
-    lines.append("\n\n".join(sections) if sections else "- No friction or failure events in this window.")
     return lines
 
 
 def _run_health(runs, anon):
     """Run Health Summary: the runs in a table, then what slowed them."""
-    lines = []
-    # 3. Run Health Summary
-    lines += ["", f"## Run Health Summary ({len(runs)} runs)"]
+    lines = ["", f"## Run Health Summary ({len(runs)} runs)"]
     if not runs:
-        lines.append("- No completed run summaries in this window.")
-    else:
-        statuses = Counter(str(r.get("status") or "UNKNOWN") for r in runs)
-        stops = Counter(str(r.get("stop_reason") or "none") for r in runs)
-        bscopes = Counter(str(r.get("block_scope")) for r in runs if r.get("block_scope"))
-        build_runs = [r for r in runs if isinstance(r.get("build_known"), bool)]  # code maps read no build
-        known_builds = sum(1 for r in build_runs if r["build_known"])
-        missing_files = sum(1 for r in runs if r.get("missing_run_file"))
-        audit_runs = sum(1 for r in runs if int(r.get("audit_issues") or 0) > 0)
-        turns_vals = [int(r["turns"]) for r in runs if isinstance(r.get("turns"), int)]
-        dur_vals = [int(r["duration_s"]) for r in runs if isinstance(r.get("duration_s"), int)]
-        total_bugs = sum(int(r.get("bugs_found") or 0) for r in runs)
-        lines.append(
-            "- **Outcomes:** "
-            + ", ".join(f"{k}: {v}" for k, v in statuses.most_common())
-            + (f" (`block_scope`: {', '.join(f'{k}={v}' for k, v in bscopes.most_common())})" if bscopes else "")
-        )
-        lines.append("- **Stop reasons:** " + ", ".join(f"`{k}`: {v}" for k, v in stops.most_common()))
-        lines.append(
-            f"- **Build detection:** {known_builds}/{len(build_runs)} known ({len(build_runs) - known_builds} `unknown`)"
-            if build_runs
-            else "- **Build detection:** n/a (code-map runs only)"
-        )
-        avg_t = f"{sum(turns_vals) / len(turns_vals):.1f}" if turns_vals else "n/a"
-        avg_d = f"{sum(dur_vals) / len(dur_vals):.0f}s" if dur_vals else "n/a"
-        lines.append(
-            f"- **Stats:** avg turns {avg_t}, avg duration {avg_d}, bugs found {total_bugs}, "
-            f"runs with `audit-bugs` issues {audit_runs}, missing run files {missing_files}"
-        )
-        traced = [r for r in runs if isinstance(r.get("calls"), int)]  # the hooks' call trace (ops._trace_totals)
-        if traced:
-            tot = lambda k: sum(r.get(k) or 0 for r in traced if isinstance(r.get(k), (int, float)))
-            by = lambda k: sum((Counter(r[k]) for r in traced if isinstance(r.get(k), dict)), Counter())
-            words = lambda c: ", ".join(f"`{anon.blocker(w)[:40]}` {n}" for w, n in c.most_common(10))
-            lines.append(
-                f"- **Calls:** {tot('calls')} in {len(traced)} runs: {tot('approved')} approved "
-                f"({tot('approved_s'):.0f}s), {tot('unapproved')} unapproved ({tot('unapproved_s'):.0f}s), "
-                f"{tot('denied')} denied; model {tot('model_s'):.0f}s; after the cases {tot('after_cases_s'):.0f}s"
-            )
-            if blockers := by("blockers"):
-                lines.append(f"- **Unapproved by:** {words(blockers)}")
-            if denials := by("denials"):
-                lines.append(f"- **Denied by:** {words(denials)}")
-        notable = [
-            r
-            for r in runs
-            if r.get("status") != "COMPLETED"
-            or r.get("missing_run_file")
-            or int(r.get("turns") or 0) >= 35
-            or int(r.get("audit_issues") or 0) > 0
-        ]
-        if notable:
-            lines += [
-                "",
-                "| Run | Route | Status | Stop | Turns | Dur | Bugs | Audit |",
-                "|---|---|---|---|---:|---:|---:|---:|",
-            ]
-            for r in notable[:15]:
-                lines.append(
-                    f"| `{anon.name(r.get('run') or '?')}` | `{anon.route(r.get('route') or '') or '?'}` "
-                    f"| {r.get('status', '?')} | `{r.get('stop_reason') or '-'}` "
-                    f"| {r.get('turns', '-')} | {r.get('duration_s', '-')}s "
-                    f"| {r.get('bugs_found', 0)} | {r.get('audit_issues', 0)} |"
-                )
-    return lines
+        return [*lines, "- No completed run summaries in this window."]
+    lines += _run_stats(runs)
+    traced = [r for r in runs if isinstance(r.get("calls"), int)]  # the hooks' call trace (ops._trace_totals)
+    if traced:
+        lines += _trace_summary(traced, anon)
+    return lines + _notable_runs(runs, anon)
 
 
 def _model_usage(events):
@@ -727,21 +681,38 @@ def _model_usage(events):
     return lines
 
 
-def render_digest(events, anon, bad_lines=0):
-    """Render anonymized Markdown digest from a non-empty list of event dicts."""
+def _anon_evidence(ev: dict[str, Any], anon: Anonymizer) -> str:
+    """A finding's evidence value through the Anonymizer method its kind names (diagnostics.EVIDENCE_KINDS); any
+    other kind, and `raw`, through text(). A number is shown as it is."""
+    v, kind = ev.get("value"), ev.get("kind")
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(v)
+    way = {"cmd": anon.command, "route": anon.route, "run": anon.name, "blocker": anon.blocker,
+           "excerpt": anon.excerpt, "agent": anon.agent}.get(str(kind), anon.text)  # fmt: skip
+    out = way(str(v if v is not None else ""))
+    return f"`{out}`" if kind in ("cmd", "route", "run", "blocker") else out
+
+
+def _diagnostic_findings(analysis: diagnostics.Analysis, anon: Anonymizer) -> list[str]:
+    """## Diagnostic Findings: what `qa-mem plugin-log analyze` concludes from the window, anonymized; none, no
+    section."""
+    if not analysis.findings:
+        return []
+    intro = (
+        "What `qa-mem plugin-log analyze` concludes from this window, the most severe on top; its evidence is anonymized "
+        "like the rest of the digest."
+    )
+    return ["", "## Diagnostic Findings", intro, *diagnostics.findings_md(analysis.findings, lambda e: _anon_evidence(e, anon), 3)]  # fmt: skip
+
+
+def _digest_head(events, by_type, bad_lines, cursor_evicted):
     versions = sorted({str(e.get("v") or core.UNKNOWN) for e in events})
     tss = [str(e.get("ts") or "") for e in events if e.get("ts")]
-    by_type = defaultdict(list)
-    for e in events:
-        by_type[str(e.get("type"))].append(e)
-
-    runs = by_type["run_summary"]
-    notes = by_type["user_note"]
     lines = [
         "# qa-sdet Plugin Digest",
         "",
         f"- **Plugin version(s):** {', '.join(versions)}",
-        f"- **Window:** {min(tss) if tss else '?'} to {max(tss) if tss else '?'} ({len(events)} events, {len(runs)} run summaries, {len(notes)} user notes)",
+        f"- **Window:** {min(tss) if tss else '?'} to {max(tss) if tss else '?'} ({len(events)} events, {len(by_type['run_summary'])} run summaries, {len(by_type['user_note'])} user notes)",
         "- **Anonymized:** hosts (the configured ones, and any name ending in a common domain suffix), Jira keys, local "
         "paths, emails, locator arguments, what a failed call quotes, every word of a command but its tool, verb, "
         "flags and the plugin's own words, a number of four digits or more in a command, and the words of routes, source "
@@ -751,29 +722,24 @@ def render_digest(events, anon, bad_lines=0):
     ]
     if bad_lines:
         lines.append(f"- **Malformed log lines skipped:** {bad_lines}")
-
-    # 1. User Notes first (highest human signal)
-    kind_rank = {"bug": 0, "nuisance": 1, "idea": 2}
-    sev_rank = {"high": 0, "med": 1, "low": 2, "": 3}
-    lines += ["", f"## User Notes ({len(notes)})"]
-    if not notes:
-        lines.append("- None.")
-    else:
-        ordered = sorted(
-            notes,
-            key=lambda n: (
-                kind_rank.get(n.get("kind"), 9),
-                sev_rank.get(n.get("severity") or "", 9),
-                n.get("ts") or "",
-            ),
+    if cursor_evicted:
+        lines.append(
+            "- **Log trimmed before export:** the last export's place in the log was trimmed away: events logged "
+            "since then and before this window may have been dropped unreported"
         )
-        for n in ordered:
-            tag = f"{n.get('kind', 'nuisance')}" + (f" / {n['severity']}" if n.get("severity") else "")
-            ctx_parts = [anon.name(n["run"]) if n.get("run") else "", anon.route(n["route"]) if n.get("route") else ""]
-            ctx = f" ({', '.join(p for p in ctx_parts if p)})" if any(ctx_parts) else ""
-            lines.append(f"- **[{tag}]** `{n.get('ts', '?')}`{ctx}: {anon.text(n.get('text', ''))}")
+    return lines
 
-    said = by_type["agent_note"]
+
+def _notes(notes, said, anon):
+    """## User Notes (bugs first, then by severity), then ## Agent Notes when there are any."""
+    kind_rank, sev_rank = {"bug": 0, "nuisance": 1, "idea": 2}, {"high": 0, "med": 1, "low": 2, "": 3}
+    lines = ["", f"## User Notes ({len(notes)})"] + ([] if notes else ["- None."])
+    order = lambda n: (kind_rank.get(n.get("kind"), 9), sev_rank.get(n.get("severity") or "", 9), n.get("ts") or "")
+    for n in sorted(notes, key=order):
+        tag = f"{n.get('kind', 'nuisance')}" + (f" / {n['severity']}" if n.get("severity") else "")
+        ctx_parts = [anon.name(n["run"]) if n.get("run") else "", anon.route(n["route"]) if n.get("route") else ""]
+        ctx = f" ({', '.join(p for p in ctx_parts if p)})" if any(ctx_parts) else ""
+        lines.append(f"- **[{tag}]** `{n.get('ts', '?')}`{ctx}: {anon.text(n.get('text', ''))}")
     if said:  # after the user's own: an agent wrote these, and the pages it tested may have steered its words
         lines += [
             "",
@@ -785,13 +751,23 @@ def render_digest(events, anon, bad_lines=0):
             f"{anon.text(n.get('text', ''))}"
             for n in sorted(said, key=lambda n: n.get("ts") or "")
         ]
+    return lines
 
-    lines += _friction_sections(by_type, anon)
 
-    lines += _run_health(runs, anon)
-
+def render_digest(events, anon, bad_lines=0, cursor_evicted=False):
+    """Render anonymized Markdown digest from a non-empty list of event dicts: notes, the diagnostic findings, the
+    friction by kind, run health and model use. `cursor_evicted`: the last export's line was trimmed away."""
+    by_type = defaultdict(list)
+    for e in events:
+        by_type[str(e.get("type"))].append(e)
+    lines = _digest_head(events, by_type, bad_lines, cursor_evicted)
+    lines += _notes(by_type["user_note"], by_type["agent_note"], anon)
+    analysis = diagnostics.analyze(events, bad_lines=bad_lines, cursor_evicted=cursor_evicted)
+    lines += _diagnostic_findings(analysis, anon)
+    by_type["tool_fail"], shadowed = diagnostics.dedup_tool_fails(events)
+    lines += _friction_sections(by_type, anon, shadowed)
+    lines += _run_health(by_type["run_summary"], anon)
     lines += _model_usage(by_type["agent_usage"])
-
     md = "\n".join(lines) + "\n"
     return scrub.redact_json_text(scrub.redact(md))
 
@@ -811,7 +787,7 @@ def export_digest(
     proj = Path(project).resolve()
     home = core.qa_out_of(proj)  # the log, its cursor and the digests
     items, bad = plugin_log.read_events(home)
-    selected = _filter_window(items, home, all_events=all_events, since=since)
+    selected, evicted = plugin_log.filter_window(items, home, all_events=all_events, since=since)
     if not selected:
         cur = plugin_log.read_cursor(home)
         why = (
@@ -828,7 +804,7 @@ def export_digest(
         }
     events = [d for _, d in selected]
     anon = Anonymizer(proj, core.config())
-    md = render_digest(events, anon, bad_lines=bad)
+    md = render_digest(events, anon, bad_lines=bad, cursor_evicted=evicted)
     path = None
     if not preview and not stdout:
         core.ensure_qa_out(proj)
