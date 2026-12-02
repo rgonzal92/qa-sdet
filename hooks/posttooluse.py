@@ -304,7 +304,7 @@ def classify(data, recs):
             "t": "o",
             "k": key,
             "ok": int(ok),
-            "p": int(ok and bool(re.search(r"\bqa-mem\s+(evidence|annotate|case|record|run-cases)\b", cmd))),
+            "p": int(ok and bool(re.search(r"\bqa-mem\s+(evidence|case|record|run-cases)\b", cmd))),
             **verbs,
         }
     seen = {r.get("k") for r in [r for r in recs if r.get("t") == "pw"][-NOVELTY_WINDOW:]}
@@ -498,8 +498,10 @@ def run_feedback(data, who):
             },
         )
     word = slow_word(data, recs, rec)
+    held = {guard_paths.RISKY_WORD: "a click on a control named Delete or Remove"}
+    if word not in held and os.environ.get("QA_SDET_HOST") == "pi":
+        word = None  # Pi has no permission check of its own to wait for
     if word and f"slow:{word}" not in given:
-        held = {guard_paths.RISKY_WORD: "a click on a control named Delete or Remove"}
         notes.append(
             f"qa-sdet: {held[word]} is never approved at once: the user is asked to confirm it."
             if word in held

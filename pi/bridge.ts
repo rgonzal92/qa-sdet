@@ -195,15 +195,17 @@ export function isQaWorkLikely(payload: NormalizedHookInput, env: NodeJS.Process
   return serialized.includes(dataDir) || serialized.includes(".local/share/qa-sdet");
 }
 
-function runPython(
+export function runPython(
   args: string[],
   stdinText: string,
   cwd: string,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  killGraceMs = 2000,
 ): Promise<{ code: number | null; stdout: string; stderr: string; error?: Error }> {
   return new Promise((resolve) => {
     let settled = false;
+    let exited = false;
     let stdout = "";
     let stderr = "";
     let killTimer: ReturnType<typeof setTimeout> | undefined;
@@ -213,8 +215,12 @@ function runPython(
       if (settled) return;
       settled = true;
       if (killTimer) clearTimeout(killTimer);
-      if (forceKillTimer) clearTimeout(forceKillTimer);
       resolve(result);
+    };
+    // The SIGKILL fallback outlives finish(): only the child's own end cancels it.
+    const ended = () => {
+      exited = true;
+      if (forceKillTimer) clearTimeout(forceKillTimer);
     };
 
     let proc;
@@ -232,7 +238,10 @@ function runPython(
 
     killTimer = setTimeout(() => {
       proc.kill("SIGTERM");
-      forceKillTimer = setTimeout(() => proc.kill("SIGKILL"), 2000);
+      forceKillTimer = setTimeout(() => {
+        if (!exited) proc.kill("SIGKILL");
+      }, killGraceMs);
+      forceKillTimer.unref?.();
       finish({ code: null, stdout, stderr, error: new Error(`python3 timed out after ${timeoutMs}ms`) });
     }, timeoutMs);
 
@@ -242,8 +251,15 @@ function runPython(
     proc.stderr?.on("data", (chunk) => {
       stderr += chunk.toString("utf8");
     });
-    proc.on("error", (error) => finish({ code: null, stdout, stderr, error }));
-    proc.on("close", (code) => finish({ code, stdout, stderr }));
+    proc.on("exit", ended);
+    proc.on("error", (error) => {
+      ended();
+      finish({ code: null, stdout, stderr, error });
+    });
+    proc.on("close", (code) => {
+      ended();
+      finish({ code, stdout, stderr });
+    });
 
     proc.stdin?.on("error", () => {
       /* python may exit before draining stdin */

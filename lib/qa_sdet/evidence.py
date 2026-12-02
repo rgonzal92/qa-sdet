@@ -1,4 +1,4 @@
-"""Bug evidence images: `evidence` (a screenshot with the element boxed and labelled) and `annotate`."""
+"""Bug evidence images: `evidence` (a screenshot with the element boxed and labelled) and `console-card`."""
 
 from __future__ import annotations
 
@@ -31,9 +31,9 @@ def evidence_png(path, must_exist=True):
     p = Path(os.path.realpath(given))
     project = Path(os.path.realpath(given.parents[3])) if len(given.parents) > 3 else None
     if not (shape(given) and shape(p) and project and p.is_relative_to(project)):
-        raise core.BadInput(f"annotate: only .png files inside <run>/evidence/ of this project ({path})")
+        raise core.BadInput(f"evidence: only .png files inside <run>/evidence/ of this project ({path})")
     if must_exist and not p.is_file():
-        raise core.BadInput(f"annotate: no such image {path}")
+        raise core.BadInput(f"evidence: no such image {path}")
     return p
 
 
@@ -273,12 +273,12 @@ def annotate(path, boxes, label):
         ValueError,
         Image.DecompressionBombError,
     ) as e:  # not a PNG, truncated, huge text chunk, or bomb: left as is
-        raise core.BadInput(f"annotate: can't read {path.name} as an image ({e}); image left as is") from e
+        raise core.BadInput(f"evidence: can't read {path.name} as an image ({e}); image left as is") from e
     W, H = img.size
     for x, y, w, h in boxes:
         if x >= W or y >= H or x + w <= 0 or y + h <= 0:
             raise core.BadInput(
-                f"annotate: --box {x},{y},{w},{h} is outside the {W}x{H} image; boxes are in the "
+                f"evidence: the box {x},{y},{w},{h} is outside the {W}x{H} image; boxes are in the "
                 "screenshot's pixels (the box eval's numbers as is); image left as is"
             )
     if img.mode.startswith("I"):  # 16/32-bit grey: convert("RGB") clips every value > 255 to white

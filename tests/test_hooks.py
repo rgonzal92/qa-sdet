@@ -7,6 +7,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import ROOT, Base, core, run, runfile
 
@@ -561,6 +562,15 @@ class Hooks(Base):
         self.assertIn("`for`", self.pw("for i in 1 2; do playwright-cli -s=qa find x; done"))
         self.assertEqual(self.pw("playwright-cli -s=qa goto https://evil.example"), "")  # a denial has its own message
         self.assertEqual(self.pw("git status | jq .", agent=""), "")  # the main session isn't the explorer
+
+    def test_pi_hears_no_claude_code_permission_check_note(self):
+        """Pi has no permission check of its own to wait for: the note would only cost tokens. Its Delete note stays."""
+        self.default_run()
+        with mock.patch.dict(os.environ, {"QA_SDET_HOST": "pi"}):
+            self.assertEqual(self.pw("playwright-cli -s=qa snapshot | jq -f x"), "")
+            note = self.pw("playwright-cli -s=qa click \"getByRole('button', { name: 'Delete' })\"")
+        self.assertIn("never approved at once", note)
+        self.assertIn("Claude Code's own permission check", self.pw("playwright-cli -s=qa requests | jq -f y"))
 
     def test_a_click_on_delete_or_remove_says_why_it_waited(self):
         self.default_run()

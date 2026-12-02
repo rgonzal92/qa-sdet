@@ -9,7 +9,7 @@ are `bug-status` and `stale`.
 Run folders (qa-out/<KEY>/ per ticket, reused by its re-runs, and qa-out/<date>-plan-<label>/ per text plan; every
 other run in the project's home, <home>/runs/<date>-<label>/, core.project_home): `rundir` makes one, `case`, `record` and `finish` write an explorer's .data/run-<slug>.json (ingested like run.json), and `report` renders REPORT.md
 (and qa-out/README.md for a ticket or a plan) from .data/plan.json and those files.
-Wrappers (`marker`, `browser-open`, `prune`, `annotate`, `setup-permissions`) keep skill commands to one shape.
+Wrappers (`marker`, `browser-open`, `prune`, `setup-permissions`) keep skill commands to one shape.
 """
 
 from __future__ import annotations

@@ -20,6 +20,7 @@ import {
   resolveSubagentModel,
   runPostToolUse,
   runPreToolUse,
+  runPython,
   shouldSetCopilotAgentInitiator,
   type PiModelRef,
 } from "../../pi/bridge.ts";
@@ -280,6 +281,28 @@ describe("subagent guard policy (Pi has no permission check of its own)", () => 
     } finally {
       cleanup();
     }
+  });
+});
+
+describe("runPython timeout", () => {
+  it("kills a child that ignores SIGTERM once the grace period ends", async () => {
+    const script = "import os, signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nprint(os.getpid(), flush=True)\ntime.sleep(30)\n";
+    const res = await runPython(["-c", script], "", os.tmpdir(), process.env, 300, 200);
+    assert.match(res.error?.message ?? "", /timed out/);
+    const pid = Number(res.stdout.trim());
+    assert.ok(pid > 0, `no pid in ${JSON.stringify(res.stdout)}`);
+    const alive = () => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    assert.ok(alive(), "SIGTERM alone should not stop it");
+    const deadline = Date.now() + 3000;
+    while (alive() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(!alive(), "the child outlived the SIGKILL grace period");
   });
 });
 
