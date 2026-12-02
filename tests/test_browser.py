@@ -17,6 +17,7 @@ from unittest import mock
 from support import ROOT, Base, cli, load_hook
 
 from qa_sdet import core, doctor, probe, session, signals
+from qa_sdet import steps as run_steps
 
 serve = load_hook("fixture_serve", ROOT / "tests/fixture/serve.py")
 # a system browser: Playwright's own builds live under the real HOME, which the sandbox replaces
@@ -83,6 +84,12 @@ class BrowserBase(Base):
 
     def js(self, script, target=None):
         return session.unwrap_raw(self.pw("--raw", "eval", script, *([target] if target else [])))
+
+    def type_in(self, locator, text):
+        """Text typed into an empty field as a person types it (the tips file's "Type key by key"): a click on it,
+        then each key."""
+        self.pw("click", locator)
+        self.pw("type", text)
 
 
 class PlaywrightCli(BrowserBase):
@@ -333,9 +340,8 @@ class Harvester(BrowserBase):
         )
 
 
-class RunCases(BrowserBase):
-    """`qa-mem run-cases` on the fixture's shell, where the module sits in an iframe: steps and checks reach into the
-    frame their locator names, a count runs in that frame's document, and a failed step leaves a snapshot."""
+class ScriptBase(BrowserBase):
+    """A ticket run's page dispatched, and its step script run (`qa-mem run-cases`)."""
 
     def dispatch(self, route, may_change=None):
         case = {"ticket": "P-1", "ac": "AC-1", "route": route, "steps": ["Open"], "expected": "Shown"}
@@ -349,6 +355,16 @@ class RunCases(BrowserBase):
         code, out, err = cli("dispatch", str(self.run_dir), "--route", route, "--mode", "ticket")
         self.assertEqual(code, 0, err)
         return json.loads(out)["slug"]
+
+    def run_script(self, slug, script):
+        code, out, err = cli("run-cases", str(self.run_dir), "--slug", slug, "--steps", json.dumps(script))
+        self.assertEqual(code, 0, err)
+        return out
+
+
+class RunCases(ScriptBase):
+    """`qa-mem run-cases` on the fixture's shell, where the module sits in an iframe: steps and checks reach into the
+    frame their locator names, a count runs in that frame's document, and a failed step leaves a snapshot."""
 
     def test_checks_read_and_count_inside_a_frame(self):
         slug = self.dispatch("/console/preferences")
@@ -382,11 +398,6 @@ class RunCases(BrowserBase):
         self.assertEqual(out.count("/console/preferences\n"), 2, out)  # each case's end URL
         self.assertFalse((self.run_dir / "evidence/TC-1.png").exists())  # every check matched: no image
         self.assertTrue((self.run_dir / "evidence/TC-2.png").stat().st_size)  # the screen as step 5 failed
-
-    def run_script(self, slug, script):
-        code, out, err = cli("run-cases", str(self.run_dir), "--slug", slug, "--steps", json.dumps(script))
-        self.assertEqual(code, 0, err)
-        return out
 
     def test_a_count_reads_texts_titles_placeholders_and_test_id_patterns(self):
         """A count builds the locator again with Playwright's own calls (moved from the crawl's DOM check, 2026-12-01):
@@ -547,6 +558,102 @@ class RunCases(BrowserBase):
         self.assertIn("check text locator(\"#err\"): 'Enter a time as HH:MM' match", out)
 
 
+class HumanInteraction(ScriptBase):
+    """A run acts on interact.html and timefield.html as a person does, through run-cases and plain playwright-cli: each
+    key fires its events, a field is cleared with the keyboard only when it holds text, the pointer and the keys reach
+    the real controls, and a control a person can't use stays unusable. What fill or a script hides shows."""
+
+    NAME, PLACE, ZONE = 'getByLabel("Device name")', 'getByLabel("Location")', 'getByLabel("Zone")'
+
+    def log(self, field):
+        return {"check": f'locator("#{field}-log")', "read": "text"}
+
+    def script_out(self, *steps, batch=True):
+        slug = self.dispatch("/interact.html")
+        self.open("/interact.html")
+        with mock.patch.object(run_steps, "BATCH", batch):
+            return self.run_script(slug, {"TC-1": list(steps)})
+
+    def test_a_typed_field_gets_every_key_event_and_only_a_filled_one_is_cleared(self):
+        """In a batch and step by step (a field named by ref or an unread locator runs that way): the same keys."""
+        for batch in (True, False):
+            with self.subTest(batch=batch):
+                out = self.script_out(["type", self.NAME, "ab"], ["press", "Tab"], self.log("name"),
+                                      ["type", self.PLACE, "Lane 3"], {"check": self.PLACE, "read": "value"},
+                                      self.log("place"), batch=batch)  # fmt: skip
+                name_log = re.search(r'check text locator\("#name-log"\): \'([^\']*)\'', out).group(1)
+                self.assertEqual(
+                    name_log,
+                    "focus keydown:a beforeinput input keyup:a keydown:b beforeinput input keyup:b keydown:Tab change "
+                    "blur",
+                )  # no stray Backspace on an empty field, no delay option: each key as a person presses it
+                self.assertIn("check value getByLabel(\"Location\"): 'Lane 3'\n", out)  # Depot 7 cleared first
+                place_log = re.search(r'check text locator\("#place-log"\): \'([^\']*)\'', out).group(1)
+                self.assertIn("keydown:Backspace", place_log)
+                self.assertIn("keydown:L beforeinput input keyup:L", place_log)
+
+    def test_typing_shows_the_suggestions_a_key_behind_and_fill_hides_them(self):
+        """Planted: the Zone suggestions are drawn from the text before each key, so `Ce` lists Canal too. A fill fires
+        no key: no suggestions at all, nothing wrong to see."""
+        count = {"check": 'locator("#zone-count")', "read": "text"}
+        out = self.script_out(["type", self.ZONE, "Ce"], count)
+        self.assertIn("check text locator(\"#zone-count\"): '3 suggestions'", out)  # planted: Cedar and Central only
+        self.pw("fill", "getByLabel('Zone')", "Ce")
+        self.assertEqual(self.js("document.getElementById('zone-count').textContent"), "3 suggestions")  # unchanged
+        self.pw("reload")
+        self.pw("fill", "getByLabel('Zone')", "Ce")
+        self.assertEqual(self.js("document.getElementById('zone-count').textContent"), "")  # fill hides it
+        self.pw("click", "getByLabel('Zone')")
+        self.pw("press", "ControlOrMeta+a")
+        self.pw("press", "Backspace")
+        self.pw("type", "Ce")  # the tips file's way, by hand: the same bug
+        self.assertEqual(self.js("document.getElementById('zone-count').textContent"), "3 suggestions")
+
+    def test_the_pointer_and_held_keys_reach_the_real_controls(self):
+        feed = 'getByLabel("Feed")'
+        out = self.script_out(
+            ["hover", 'getByRole("button", { name: "Lane help" })'],
+            {"check": 'getByRole("tooltip")', "read": "visible", "expect": "true"},
+            ["dblclick", 'getByText("Lane 1")'],
+            {"check": 'getByLabel("Lane name")', "read": "value", "expect": "Lane 1"},
+            ["drag", 'getByText("Card 1")', 'getByLabel("Done")'],
+            {"check": 'locator("#moved")', "read": "text", "expect": "Card 1 is in Done"},
+            ["hover", feed], ["mousewheel", "0", "200"],
+            {"check": 'locator("#feed-status")', "read": "text", "expect": "Scrolled to"},
+            ["click", self.NAME], ["keydown", "Shift"], ["keyup", "Shift"], self.log("name"),
+        )  # fmt: skip
+        self.assertEqual(out.count(" match\n"), 4, out)
+        self.assertNotIn("NO MATCH", out)
+        self.assertIn("keydown:Shift keyup:Shift", out)
+
+    def test_go_forward_returns_to_the_page_left(self):
+        out = self.script_out(["goto", self.base + "/search.html"], ["go-back"], ["go-forward"],
+                              {"check": 'locator("h1")', "read": "text", "expect": "Device search"})  # fmt: skip
+        self.assertIn("'Device search' match", out)
+
+    def test_a_covered_button_stays_unclickable_where_a_script_click_goes_round_it(self):
+        """Planted: a transparent layer covers Export lanes. A person's click (Playwright's checks) can't reach it, so
+        the step fails and the bug shows; a script's el.click() reaches it and hides the bug."""
+        out = self.script_out(["click", 'getByRole("button", { name: "Export lanes" })'],
+                              {"check": 'locator("#exported")', "read": "text", "expect": ""})  # fmt: skip
+        self.assertRegex(
+            out, r"FAILED step 1 click getByRole\(\"button\", \{ name: \"Export lanes\" \}\): locator\.click: Timeout"
+        )
+        self.assertEqual(self.js("document.getElementById('exported').textContent"), "")
+        self.js("document.getElementById('export').click()")
+        self.assertEqual(self.js("document.getElementById('exported').textContent"), "Exported")
+
+    def test_a_typed_time_loses_the_hour_in_a_targeted_type(self):
+        slug = self.dispatch("/timefield.html")
+        self.open("/timefield.html")
+        hours = 'getByLabel("Hours")'
+        script = {"TC-1": [["click", 'getByRole("button", { name: "Edit schedule" })'], ["type", hours, "09"],
+                           ["type", 'getByLabel("Minutes")', "30"],
+                           {"check": hours, "read": "value", "expect": "09", "timeout": 1}]}  # fmt: skip
+        out = self.run_script(slug, script)
+        self.assertIn("check value getByLabel(\"Hours\"): '' NO MATCH ('09')", out)  # planted, as the keys show it
+
+
 class Signals(BrowserBase):
     """`qa-mem body-check --all` on the fixture's GraphQL page: four calls to one endpoint, all answered 200."""
 
@@ -595,12 +702,12 @@ class Fixtures(BrowserBase):
             self.click("Next")
         self.assertEqual(self.text("#range"), "Showing 61-65 of 65")
         self.assertEqual(self.js("document.getElementById('next').disabled"), "true")
-        self.pw("fill", "getByRole('searchbox', { name: 'Find a detector' })", "Detector 0")
+        self.type_in("getByRole('searchbox', { name: 'Find a detector' })", "Detector 0")
         self.assertEqual(self.text("#range"), "No detectors")  # planted: 9 match, the page index stayed at 4
 
     def test_dashboard_filter_leaks_into_the_summary_and_a_failed_panel_says_so(self):
         self.open("/dashboard.html#/signals")
-        self.pw("fill", "getByRole('searchbox', { name: 'Filter signals' })", "Signal 10")
+        self.type_in("getByRole('searchbox', { name: 'Filter signals' })", "Signal 10")
         self.click("Summary", role="link")
         self.assertIn("Active: 8 (800%)", self.text("[aria-label=Signals]"))  # planted: the total is the filtered list
         self.assertIn("Alarms unavailable: The alarm service answered 404", self.text("#alarms [role=alert]"))
@@ -660,7 +767,7 @@ class Fixtures(BrowserBase):
 
         def add(text, priority="normal"):
             self.click("Add note")
-            self.pw("fill", name, text)
+            self.type_in(name, text)
             self.pw("select", "getByLabel('Priority')", priority)
             self.click(save)
 
@@ -684,7 +791,7 @@ class Fixtures(BrowserBase):
         self.assertIn(long, self.text("#rows"))  # planted: stored behind the error
         self.pw("click", f"getByRole('row', {{ name: '{long}' }}).getByRole('button', {{ name: 'Delete' }})")
         self.assertEqual(self.js("document.getElementById('del').disabled"), "true")  # correct: a typed confirmation
-        self.pw("fill", "getByLabel('Confirmation')", "delete")
+        self.type_in("getByLabel('Confirmation')", "delete")
         self.pw("click", "getByRole('dialog', { name: 'Delete note' }).getByRole('button', { name: 'Delete' })")
         self.assertNotIn(long, self.text("#rows"))
 
@@ -711,7 +818,7 @@ class Probe(BrowserBase):
 
     def test_a_percentage_over_100_is_a_lead(self):
         self.open("/dashboard.html#/signals")
-        self.pw("fill", "getByRole('searchbox', { name: 'Filter signals' })", "Signal 10")
+        self.type_in("getByRole('searchbox', { name: 'Filter signals' })", "Signal 10")
         self.pw("click", "getByRole('link', { name: 'Summary' })")
         self.assertIn("over 100%: Active: 8 (800%)", self.probe())
 
@@ -752,7 +859,7 @@ class PageProbe(BrowserBase):
 
     def test_broken_catches_a_percentage_over_100(self):
         self.open("/dashboard.html#/signals")
-        self.pw("fill", "getByRole('searchbox', { name: 'Filter signals' })", "Signal 10")
+        self.type_in("getByRole('searchbox', { name: 'Filter signals' })", "Signal 10")
         self.pw("click", "getByRole('link', { name: 'Summary' })")
         self.assertIn("over 100%: Active: 8 (800%)", self.probe("broken")["hits"])
 
@@ -960,7 +1067,7 @@ class Recipes(BrowserBase):
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = PW_CACHE  # read only: its ffmpeg (the sandbox restores the env)
         self.open("/form.html")
         self.recipe("Bug video", 0, out=str(self.run_dir), n="1")
-        self.pw("fill", "getByLabel('Speed limit (km/h)')", "131")
+        self.type_in("getByLabel('Speed limit (km/h)')", "131")
         self.assertIn("Recorded actions", self.recipe("Bug video", 1))
         self.assertGreater((self.run_dir / "evidence/BUG-1.webm").stat().st_size, 0)
 
@@ -995,7 +1102,7 @@ class Recipes(BrowserBase):
 
     def test_the_wait_recipe_returns_what_appeared(self):
         self.open("/form.html")
-        self.pw("fill", "getByLabel('Zone name')", "qa-sdet-zone")
+        self.type_in("getByLabel('Zone name')", "qa-sdet-zone")
         fill = {"locator": "getByRole('button', { name: 'Save' })", "css of what appears": "#msg"}
         shown = session.unwrap_raw(self.recipe("Settled, not just loaded", 1, **fill))
         self.assertEqual(shown, 'Saved zone "qa-sdet-zone" at 0 km/h')
