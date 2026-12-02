@@ -99,7 +99,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "prune": "<project> [<run dir>]",
     "teardown": "<project> <run dir> <slug> [--no-index]",
     "console-card": "<png> [--match <text>]",
-    "report": "<run dir>",
+    "report": "<run dir> [--handoff]",
     "audit-bugs": "<run dir>",
     "dup-check": "<run dir> <BUG-n>   (acli search JSON on stdin) | dup-check <run dir> --all",
     "inbox-sync": "<project>",

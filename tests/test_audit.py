@@ -215,19 +215,23 @@ class AuditBugs(Rendering):
         d = self.folder(good_draft(self.H), GOOD_SPEC)
         self.assertEqual(audit.audit_bugs(d), {})
         report.write_report(d)
-        self.assertIn("repro ✓", (d / "REPORT.md").read_text())
+        self.assertIn("repro ✓", report.render_handoff(d))
+        r = (d / "REPORT.md").read_text()
+        self.assertIn("- **Confidence:** High\n", r)
+        self.assertNotIn("repro ✓", r)  # the audit's badge is the handoff's
 
     def test_an_empty_bug_image_is_no_image(self):
-        """An interrupted `qa-mem evidence` leaves an empty BUG-n.png, as it does a case's (report_blocks._has_image):
+        """An interrupted `qa-mem evidence` leaves an empty BUG-n.png, as it does a case's (report_blocks.has_image):
         the draft has no image, so no link, no attachment and no repro ✓."""
         d = self.folder(good_draft(self.H), GOOD_SPEC, png=False)
         (d / "evidence/BUG-1.png").write_bytes(b"")
         self.assertEqual(self.issues(d), [(False, "no evidence image evidence/BUG-1.png")])
         report.write_report(d)
-        r = (d / "REPORT.md").read_text()
+        r = report.render_handoff(d)
         self.assertIn("· ⚠ no evidence image evidence/BUG-1.png\n", r)
         self.assertNotIn("evidence/BUG-1.png)", r)  # no [image](…) link
         self.assertNotIn(str((d / "evidence/BUG-1.png").resolve()), r)  # nothing to attach
+        self.assertNotIn("evidence/BUG-1.png", (d / "REPORT.md").read_text())  # no evidence of the registry
 
     def test_an_oracle_must_quote_its_acs_own_text_and_a_case_on_an_open_question_is_no_bug(self):
         """Found live: a CONFIRMED draft cited "AC-1 and AC-3 typed-hour rule" (no AC states one; open Q1 asks about it)
@@ -306,7 +310,7 @@ class AuditBugs(Rendering):
             crit = [t for c, t in self.issues(d) if c]
             self.assertTrue(any(want in t for t in crit), (want, self.issues(d)))
             report.write_report(d)
-            self.assertIn("· ⚠ ", (d / "REPORT.md").read_text().split("## Bugs")[1].split("\n## ")[0])
+            self.assertIn("· ⚠ ", report.render_handoff(d).split("## Bugs")[1].split("\n## ")[0])
         code, out, _ = cli("audit-bugs", str(d))
         self.assertEqual(code, 0)
         self.assertIn("BUG-1", out)
@@ -343,7 +347,7 @@ class AuditBugs(Rendering):
     def test_a_bug_found_where_the_run_changed_data_unapproved_is_checked_before_it_is_filed(self):
         """Found live: a HIGH bug was seen only on a record the explorer had created without approval, and the report
         said to file it. Its page's run was approved to change nothing and changed something: the bug may rest on it."""
-        todo = lambda d: next(x for x in report.render_report(d).splitlines() if "BUG-1" in x and x[:2] == "1.")
+        todo = lambda d: next(x for x in report.render_handoff(d).splitlines() if "BUG-1" in x and x[:2] == "1.")
         d = self.folder(good_draft(self.H), GOOD_SPEC)
         self.assertEqual(todo(d), "1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)")  # control
         (d / ".data/brief-form.md").write_text(self.NOTHING)
@@ -351,7 +355,9 @@ class AuditBugs(Rendering):
         want = "found on a page whose run sent calls that can change data though it was approved to change nothing"
         self.assertEqual(self.issues(d), [(False, want)])  # no reason to send the explorer back: not critical
         self.assertEqual(todo(d), f"1. Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): {want}")
-        r = report.render_report(d)
+        self.assertIn("- **Confidence:** Medium\n", report.render_report(d))  # the doubt lowers it, never a command
+        self.assertNotIn("acli", report.render_report(d))
+        r = report.render_handoff(d)
         self.assertIn(
             f"- Check it first ({want}), then file it: run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines.\n\n```sh\nacli ",
             r,
@@ -378,15 +384,19 @@ class AuditBugs(Rendering):
         run = json.loads((d / ".data/run-form.json").read_text())
         (d / ".data/run-form.json").write_text(json.dumps({**run, "notes": "Explored.\nRead-only: POST /api/search"}))
         self.assertEqual(self.issues(d), [])
-        self.assertIn("\n1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)\n", report.render_report(d))
+        self.assertIn("\n1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)\n", report.render_handoff(d))
 
     def test_a_draft_the_audit_doubts_is_checked_before_it_is_filed(self):
         """A CONFIRMED draft whose oracle no AC holds had its warning under Bugs, and What to do said to file it."""
         d = self.folder(good_draft(self.H, oracle=' — **Oracle:** AC-1: "the typed-hour rule"'), GOOD_SPEC)
         doubt = "draft oracle quote is not the text of AC-1"
         self.assertEqual(self.issues(d), [(False, doubt)])
-        r = report.render_report(d)
+        r = report.render_handoff(d)
         self.assertIn(f"1. Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): {doubt}\n", r)
+        findings = report.render_report(d)
+        self.assertIn("- **Confidence:** Medium\n", findings)
+        self.assertIn(f"- **Recommendation:** Check before filing: {doubt}. Fix it", findings)
+        self.assertIn(f"F-001 Speed accepts 131 (HIGH): {doubt}.", findings)  # a potential concern, not confirmed
         for text in ("draft oracle x", "draft case TC-1 rests on open Q1", "found on a page whose run x"):
             self.assertTrue(text.startswith(audit.DOUBTS), text)  # what the report takes for a doubt
         self.assertFalse("draft names no **Oracle:**".startswith(audit.DOUBTS))  # the draft's form, not its truth
@@ -399,7 +409,7 @@ class AuditBugs(Rendering):
             "{oops",
         ):
             (d / ".data/review.json").write_text(review if isinstance(review, str) else json.dumps(review))
-            r = report.render_report(d)
+            r = report.render_handoff(d)
             self.assertIn("1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)\n", r)
             for gone in ("the oracle cites the code", "reviewed ✓", "review.json"):
                 self.assertNotIn(gone, r)
@@ -408,12 +418,15 @@ class AuditBugs(Rendering):
         d = self.folder(good_draft(self.H) + "Authorization: Bearer abcdefghijklmnopqrst\n", GOOD_SPEC)
         (d / "evidence/BUG-1-network.txt").write_text('POST /api/zones => 500\n{"code": "ZONE_OVERLAP"}\n')
         report.write_report(d)
-        r = (d / "REPORT.md").read_text()
+        r = report.render_handoff(d)
         row = next(x for x in r.splitlines() if x.startswith("- [draft](bugs/BUG-1.md)"))
         self.assertIn("[repro](repro/BUG-1.spec.ts)", row)
         self.assertIn("[network](evidence/BUG-1-network.txt)", row)
         self.assertIn("evidence/BUG-1-network.txt", r.split("- File it:")[1])  # attached to the Jira bug too
         self.assertNotIn("abcdefghijklmnopqrst", (d / "bugs/BUG-1.md").read_text())  # scrubbed before it was linked
+        supporting = (d / "REPORT.md").read_text().split("Supporting Evidence")[-1]
+        for rel in ("bugs/BUG-1.md", "evidence/BUG-1-network.txt", "repro/BUG-1.spec.ts"):
+            self.assertIn(f"]({rel}) |", supporting)  # each in the evidence registry
 
     def test_a_failed_case_without_its_image_is_an_evidence_gap(self):
         """Only a FAIL needs its image (changed 2026-12-02: a PASS did too)."""
@@ -427,8 +440,9 @@ class AuditBugs(Rendering):
         (d / "evidence/TC-2.png").write_bytes(b"")  # 0 bytes: no image
         (d / "evidence/TC-3.png").write_bytes(b"png")
         report.write_report(d)
-        r = (d / "REPORT.md").read_text()
+        r = report.render_handoff(d)
         self.assertIn(" after these checks:\n   - TC-2 has no evidence image: take it or say why.\n", r)
+        self.assertIn("- TC-002 failed without an evidence image.\n", (d / "REPORT.md").read_text())
         self.assertNotIn("TC-1 has no evidence image", r)
         self.assertNotIn("TC-3 has no evidence image", r)
 

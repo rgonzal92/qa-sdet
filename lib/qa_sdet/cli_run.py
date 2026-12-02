@@ -184,11 +184,16 @@ def cmd_console_card(args: list[str]) -> int | None:
 
 def cmd_report(args: list[str]) -> int | None:
 
-    if len(args) != 1:
-        raise core.BadInput("usage: qa-mem report <run dir>")
+    o = usage.opts(args, flags=("--handoff",))
+    if len(o["_"]) != 1:
+        raise core.BadInput(f"usage: qa-mem report {usage.COMMANDS['report']}")
     from . import report
 
-    print(report.write_report(args[0]))
+    if not o.get("--handoff"):
+        print(report.write_report(o["_"][0]))
+        return 0
+    path, handoff = report.write_report_with_handoff(o["_"][0])
+    print(handoff + f"\nREPORT: {path}")
     return 0
 
 
@@ -330,7 +335,9 @@ def cmd_dup_check(args: list[str]) -> int | None:
     except ValueError as e:
         raise core.BadInput(f"dup-check: stdin is not the acli search JSON ({e})") from e
     hits = inbox.save_dups(args[0], {args[1]: data})[args[1]]
-    print(f"{args[1]}: {len(hits)} possible duplicate(s) saved; REPORT.md shows them above its filing command")
+    print(
+        f"{args[1]}: {len(hits)} possible duplicate(s) saved; qa-mem report --handoff shows them above its filing command"
+    )
     return 0
 
 

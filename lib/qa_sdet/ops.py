@@ -1350,19 +1350,32 @@ def prune(project, days=7, t=None, run=None):
     return n
 
 
-DIGEST_CHARS = 3000  # teardown's digest of REPORT.md: its head, the changes made and What to do
+DIGEST_CHARS = 3000  # teardown's digest of REPORT.md (its Overview and Executive Summary) and of the handoff
 
 
-def report_digest(text: str) -> str:
-    """REPORT.md's head as the coordinator reads it after an explorer: the title and status lines, the changes made in
-    the app and What to do, up to the section after What to do (the results, bugs and notes stay in the file)."""
+def _head_through(text: str, last: str) -> str:
+    """`text` from its start through the `## ` section whose heading starts with `last` (all of it when none does)."""
     parts = re.split(r"(?m)^(?=## )", text)
     head = [parts[0]]
     for part in parts[1:]:
         head.append(part)
-        if part.startswith("## What to do"):
+        if part.startswith(last):
             break
-    return core.short("".join(head).strip(), DIGEST_CHARS)
+    return "".join(head).strip()
+
+
+def report_digest(text: str) -> str:
+    """REPORT.md's head as the coordinator reads it after an explorer: the title, the Overview and the Executive
+    Summary (sections 1 and 2, which every report has); the rest stays in the file."""
+    return core.short(_head_through(text, "## 2. Executive Summary"), DIGEST_CHARS)
+
+
+def handoff_digest(text: str) -> str:
+    """The handoff's head as teardown prints it: the status lines, the changes made in the app and What to do with its
+    Jira commands (the filing blocks wait for qa-mem report --handoff), then any report validation warnings."""
+    head = core.short(_head_through(text, "## What to do"), DIGEST_CHARS)
+    warned = text.split("\n## Report validation warnings\n", 1)
+    return head + (f"\n\n## Report validation warnings\n{warned[1].rstrip()}" if len(warned) > 1 else "")
 
 
 def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = True) -> int:
@@ -1372,7 +1385,8 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     pass, the run's snapshots and temp files are pruned, and next-action says what comes next. A finished explorer's
     browser stays open for the next page's page-start only when another page of this run follows (`--no-index`, index
     False) and next-action says `continue`: else it is closed here. Prints REPORT.md's digest (report_digest), the
-    path, the prune count and a last line `next-action: <json>`."""
+    handoff's (handoff_digest: the changes made in the app, What to do, validation warnings), the path, the prune count
+    and a last line `next-action: <json>`."""
     from . import report, runfile, runstate  # they sit below this module
 
     run = Path(run_dir).resolve()
@@ -1390,12 +1404,13 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
         runfile._save_signals(run, slug)
         closed = runfile._close_browser()
     marker_stop(project)
-    path = report.write_report(run, index=index)
+    path, handoff = report.write_report_with_handoff(run, index=index)
     pruned = prune(project, run=run)
     nxt = runstate.next_action(run, slug)
     if not closed and (index or nxt.get("action") != "continue"):  # no page of this run follows: nothing to keep it for
         closed = runfile._close_browser()
     print(report_digest(path.read_text(encoding="utf-8")))
+    print("\n" + handoff_digest(handoff))
     print(f"\nREPORT: {path}")
     print(f"pruned {pruned} snapshot and temp files" + (f"; the explorer's browser: {closed}" if closed else ""))
     print("next-action: " + json.dumps(nxt))

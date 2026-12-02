@@ -767,13 +767,14 @@ def writes_lines(t, run_dir, slug):
     return lines
 
 
-def signal_baseline():
-    """{(page, kind, key): (status, runs seen, first run)} from the memory DB, opened read-only; {} without one (the
-    report renders without a DB too)."""
+def signal_baseline(con=None):
+    """{(page, kind, key): (status, runs seen, first run)} from the memory DB: `con` when the caller has it open, else
+    opened read-only here; {} without one (the report renders without a DB too)."""
     import sqlite3
 
     try:
-        con = core.connect_ro()
+        own = con is None
+        con = core.connect_ro() if own else con
         if con is None:
             return {}
         try:
@@ -782,7 +783,8 @@ def signal_baseline():
                 for r in con.execute("SELECT page, kind, sig_key, status, seen_runs, first_run FROM signals")
             }
         finally:
-            con.close()
+            if own:
+                con.close()
     except sqlite3.Error:
         return {}
 

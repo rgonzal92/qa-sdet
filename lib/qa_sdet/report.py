@@ -1,5 +1,7 @@
-"""REPORT.md (one human report per run folder) and the run index: `render_report_parts` assembles the report from
-`report_blocks`, section by section, with what `results` reads in the folder's `.data/plan.json` and run files."""
+"""REPORT.md (one stakeholder report per run folder), its operator handoff and the run index. `render_report_bundle`
+reads the folder once and gives REPORT.md (the sections `report_sections` builds, the applicable ones numbered in their
+canonical order), the Jira comments and the handoff (`qa-mem report --handoff`, teardown: the filing commands and what
+to do), after `validate_report_artifacts` has checked REPORT.md against the comments and the folder."""
 
 from __future__ import annotations
 
@@ -11,13 +13,22 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from . import audit, core, md, report_blocks, report_jira, results, scrub, signals
+from . import audit, codemap, core, md, report_blocks, report_jira, report_sections, results, scrub, signals
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
+    from collections.abc import Mapping, Sequence
     from typing import Any
 
-    from .contracts import JsonObj
+    from .contracts import JsonObj, Verdict
+
+Report = report_sections.Report  # the record the sections and the handoff read: it lives with the sections
+# the notes an explorer writes on test data still in the app (run-setup.md, step 9), and the handoff's line for each
+LEFTOVER_NOTES = (
+    ("Left in the app:", "Delete the test data left in the app on {}"),  # step 9 couldn't delete them
+    # found live: records of runs a week old were still in the shared QA app, and nothing listed them
+    ("Old test data in the app:", "Delete the old test data still in the app, seen on {} (an earlier run's)"),
+)
 
 
 def _newest_run_file(run_dir):
@@ -47,28 +58,53 @@ def _history_stamp(run_dir, runs):
     return date, ", ".join(_run_builds(runs)) or core.UNKNOWN
 
 
-def _db_bug_states():
-    """{hash: (status, jira_key, the run ids that sighted it, the ones that had when its Jira key was stored or None)}
-    from the memory DB, opened read-only; {} without one (the report renders without it)."""
+def _bug_states(con):
+    """{hash: (status, jira_key, the run ids that sighted it, the ones that had when its Jira key was stored or None)}."""
+    seen: dict[str, set[str]] = {}
+    for h, rid in con.execute("SELECT hash, run_id FROM sightings"):
+        seen.setdefault(h, set()).add(rid)
+    # a DB no qa-mem of this version has opened lacks the column: no filing is known
+    q = "SELECT hash, status, jira_key, filed_runs FROM bugs"
+    if "filed_runs" not in {r[1] for r in con.execute("PRAGMA table_info(bugs)")}:
+        q = "SELECT hash, status, jira_key, NULL FROM bugs"
+    return {r[0]: (r[1], r[2], frozenset(seen.get(r[0], ())), _filed_runs(r[3])) for r in con.execute(q)}
+
+
+def _shared_pages(con, routes):
+    """{tested page: the other pages the code map says call one of its endpoints}, for the pages that have some."""
+    import sqlite3
+
+    out = {}
+    for route in routes:
+        try:
+            pages = sorted(codemap.sharing_pages(con, route))
+        except sqlite3.Error:  # a DB from before the code map: nothing is known
+            continue
+        if pages:
+            out[route] = pages
+    return out
+
+
+def _db_report_context(routes):
+    """(bug states, shared pages, signal baseline) from the memory DB, opened read-only once: each bug's state
+    (_bug_states), for each tested page the pages that share an endpoint with it (_shared_pages), and the signals seen
+    before (signals.signal_baseline); ({}, {}, {}) without a DB (the report renders without it)."""
     import sqlite3
 
     try:
         con = core.connect_ro()
         if con is None:
-            return {}
+            return {}, {}, {}
         try:
-            seen: dict[str, set[str]] = {}
-            for h, rid in con.execute("SELECT hash, run_id FROM sightings"):
-                seen.setdefault(h, set()).add(rid)
-            # a DB no qa-mem of this version has opened lacks the column: no filing is known
-            q = "SELECT hash, status, jira_key, filed_runs FROM bugs"
-            if "filed_runs" not in {r[1] for r in con.execute("PRAGMA table_info(bugs)")}:
-                q = "SELECT hash, status, jira_key, NULL FROM bugs"
-            return {r[0]: (r[1], r[2], frozenset(seen.get(r[0], ())), _filed_runs(r[3])) for r in con.execute(q)}
+            try:
+                states = _bug_states(con)
+            except sqlite3.Error:  # each read stands alone: an odd bugs table still leaves the baseline
+                states = {}
+            return states, _shared_pages(con, routes), signals.signal_baseline(con)
         finally:
             con.close()
     except sqlite3.Error:
-        return {}
+        return {}, {}, {}
 
 
 def _filed_runs(text):
@@ -96,40 +132,36 @@ def _warn_unknown_acs(tickets, cases, d):
 
 
 def _questions(plan, runs):
-    """(open questions, the fold of the resolved ones) from the plan and the runs."""
+    """Every question of the plan and the runs, merged: the open ones by priority, then the resolved ones."""
     q_items = results.question_items(plan, "test plan") + [
         q for name, r in runs for q in results.question_items(r, str(r.get("target") or name))
     ]
     merged = results.merge_questions(q_items)
-    open_qs = sorted([q for q in merged if not q["resolved"]], key=results.question_rank)
-    answered = [q for q in merged if q["resolved"]]
-    answers = "\n".join(
-        f"- {md.paragraph(q['text'])}" + (f" — answer: {md.cell(q['answer'])}" if q["answer"] else "") for q in answered
-    )
-    resolved_fold = [report_blocks.fold(f"Resolved questions ({len(answered)})", [answers])] if answered else []
-    return open_qs, resolved_fold
+    return sorted([q for q in merged if not q["resolved"]], key=results.question_rank) + [
+        q for q in merged if q["resolved"]
+    ]
 
 
-@core.record
-class Report:
-    """The report being rendered: the folder, each ticket's results, and what its sections branch on."""
-
-    folder: report_blocks.Folder  # its plan, cases and bugs, and what is known about the bugs
-    runs: list[tuple[str, JsonObj]]  # [(file name, run)] of its run files
-    kind: str  # the plan's kind ("analysis", "plan", "ticket", "explore"), else the first run's mode
-    with_status: bool  # False for an analysis or a plan: nothing ran, so its cases have no result to show
-    tickets: list[JsonObj]  # the plan's tickets that can get a verdict
-    single: bool  # one ticket: the report is that ticket's
-    multi: bool  # several tickets: a section each
-    info: dict[str, report_blocks.TicketResult]  # by ticket key
-    drafts: dict[str, str]  # {Jira comment file name: text}
-    owners: list[list[str]]  # per bug of the folder, in order: the tickets it counts for
-    triaged: list[tuple[Any, Any]]  # per run file: (its target, what signals.run_signals found)
-    changed: list[tuple[Any, Any]]  # per run file: (its target, what signals.run_changes says it changed in the app)
-    retest_of: str  # what the plan says it retests; "" when it retests nothing
-    run_abs: Path  # the folder's absolute path, for the commands the report prints
+def _leftovers(runs):
+    """[(note label, page, what)] of each `Left in the app:` and `Old test data in the app:` line in the runs' notes
+    that names something (`none`, `nothing`, `n/a` and `-` name nothing)."""
+    return [
+        (label, str(r.get("target") or name), m.group(1).strip())
+        for label, _ in LEFTOVER_NOTES
+        for name, r in runs
+        for m in re.finditer(rf"{label}[ \t]*([^\n]+)", core.as_text(r.get("notes")))
+        if not re.fullmatch(r"(none|nothing|n/a)\s*([.;,(].*)?|-", m.group(1).strip().lower())
+    ]
 
 
+def _releases(cfg, tickets):
+    """The release names of a one-ticket folder's fix version, as its Jira comment's Build line gives them."""
+    fix = tickets[0].get("fix_version") if len(tickets) == 1 else None
+    fix = " ".join(str(fix).split()) if isinstance(fix, (str, int, float)) and not isinstance(fix, bool) else ""
+    return report_jira._release_names(cfg.get("releaseTemplates"), fix)[0] if fix else []
+
+
+# ---------- the handoff: what the operator does next, printed by `qa-mem report --handoff` and teardown
 def _todo(rep: Report, open_qs):
     """What to do, in order: a change a run made unapproved, each bug, each open question, calls that can have made such
     a change, setup a run lacked, test data left in the app, severe signals, then the Jira comments to post."""
@@ -157,29 +189,20 @@ def _todo(rep: Report, open_qs):
             todo.append(
                 f"Approve or set up what the run on {md.one_line(r.get('target') or name)} lacked, then run it again "
                 f"(`--may-change '<what>'`): {md.one_line('; '.join(lacked[:5]))}"
-                + (f"; +{len(lacked) - 5} more under Not tested" if len(lacked) > 5 else "")
+                + (f"; +{len(lacked) - 5} more under Coverage and Limitations" if len(lacked) > 5 else "")
             )
     todo += [
         f"Answer the question {md.one_line(c['id'])} raised: see Results."
         for c in rep.folder.cases
         if c["status"] == "QUESTION" and not results.asked(c, open_qs)
     ]
-    todo += [
-        f"{say.format(md.one_line(r.get('target') or name))}: {md.cell(m.group(1).strip())}"
-        for label, say in (
-            ("Left in the app:", "Delete the test data left in the app on {}"),  # step 9 couldn't delete them
-            # found live: records of runs a week old were still in the shared QA app, and nothing listed them
-            ("Old test data in the app:", "Delete the old test data still in the app, seen on {} (an earlier run's)"),
-        )
-        for name, r in rep.runs
-        for m in re.finditer(rf"{label}[ \t]*([^\n]+)", core.as_text(r.get("notes")))
-        if not re.fullmatch(r"(none|nothing|n/a)\s*([.;,(].*)?|-", m.group(1).strip().lower())
-    ]
+    say = dict(LEFTOVER_NOTES)
+    todo += [f"{say[label].format(md.one_line(page))}: {md.cell(what)}" for label, page, what in rep.leftovers]
     severe = [k for _, (sig, _) in rep.triaged for k, _ in sig if signals.signal_severity(k) == "severe"]
     if severe:
         todo.append(
             f"Look into the {report_blocks.plural(len(severe), 'severe browser signal')} no bug explains (a 5xx, a failed "
-            "request, an error body or a leak): see Signals no bug explains."
+            "request, an error body or a leak): see Risks and Outstanding Concerns in REPORT.md."
         )
     todo += [
         report_blocks.post_item(
@@ -224,100 +247,77 @@ def _status_line(rep: Report, t, whole):
     )
 
 
-def _head_blocks(rep: Report, open_qs, resolved_fold):
-    """The status line(s) under the title, then a plan's questions or a run's What to do."""
-    blocks = []
-    if rep.kind in ("analysis", "plan"):
-        n_ac = sum(len(results.entries(t, "acs")) for t in rep.tickets)
+def _plan_head(rep: Report, open_qs):
+    """An analysis's or a plan's head: what it holds, each ticket's ACs and cases, and its open questions."""
+    n_ac = sum(len(results.entries(t, "acs")) for t in rep.tickets)
+    blocks = [
+        report_blocks.dot_line(
+            ["analysis", rep.folder.date, "not planned yet", report_blocks.plural(n_ac, "AC")]
+            if rep.kind == "analysis"
+            else ["plan", rep.folder.date, "not run yet", report_blocks.plural(len(rep.folder.cases), "case")]
+        )
+    ]
+    if rep.multi:
+        cases = lambda t: (
+            "" if rep.kind == "analysis" else f", {report_blocks.plural(len(rep.info[t['key']].mine), 'case')}"
+        )
         blocks.append(
-            report_blocks.dot_line(
-                ["analysis", rep.folder.date, "not planned yet", report_blocks.plural(n_ac, "AC")]
-                if rep.kind == "analysis"
-                else ["plan", rep.folder.date, "not run yet", report_blocks.plural(len(rep.folder.cases), "case")]
+            report_blocks.bullets(
+                [f"- {_heading(t)} — {len(results.entries(t, 'acs'))} AC{cases(t)}" for t in rep.tickets]
             )
         )
-        if rep.multi:
-            cases = lambda t: (
-                "" if rep.kind == "analysis" else f", {report_blocks.plural(len(rep.info[t['key']].mine), 'case')}"
-            )
-            blocks.append(
-                report_blocks.bullets(
-                    [f"- {_heading(t)} — {len(results.entries(t, 'acs'))} AC{cases(t)}" for t in rep.tickets]
-                )
-            )
-        if open_qs:
-            blocks += [
-                "## Questions",
-                report_blocks.bullets([f"- {report_blocks.question_text(q, bare=True)}" for q in open_qs]),
-            ]
-        blocks += resolved_fold
-    else:
-        if rep.single:
-            blocks = [
-                _status_line(rep, rep.tickets[0], True),
-                report_blocks.dot_line([rep.info[rep.folder.keys[0]].why]),
-            ]
-        elif rep.multi:
-            blocks.append(
-                report_blocks.dot_line(
-                    [
-                        rep.kind,
-                        rep.folder.date,
-                        "build " + (", ".join(_run_builds(rep.runs)) or "not run yet"),
-                        f"retest of {rep.retest_of}" if rep.retest_of else "",
-                        report_blocks.ran_as(rep.runs),
-                    ]
-                )
-            )
-            blocks.append(
-                report_blocks.bullets(
-                    [
-                        f"- {md.one_line(k)}: {results.VERDICT_ICON[rep.info[k].v]} — {md.one_line(rep.info[k].why)}"
-                        for k in rep.folder.keys
-                    ]
-                )
-            )
-        elif rep.folder.plan or rep.runs:
-            n = len(rep.folder.bugs)
-            blocks.append(
-                report_blocks.dot_line(
-                    [
-                        rep.kind,
-                        rep.folder.date,
-                        "build " + (", ".join(_run_builds(rep.runs)) or "not run yet"),
-                        "; ".join(f"{r.get('target') or name} {r.get('status') or '?'}" for name, r in rep.runs),
-                        report_blocks.plural(n, "bug") if n else "no bugs",
-                        report_blocks.ran_as(rep.runs),
-                    ]
-                )
-            )
-        blocks += report_blocks.changes_lines(rep.changed)
-        if rep.folder.plan or rep.runs:
-            todo = _todo(rep, open_qs)
-            posts = [(t["key"], rep.run_abs / rep.info[t["key"]].name) for t in _to_post(rep)]
-            blocks += [
-                "## What to do",
-                report_blocks.numbered(todo) if todo else "Nothing needs your action.",
-                *([report_blocks.post_block(posts)] if posts else []),  # in an item, a block makes the list loose
-                *resolved_fold,
-            ]
+    if open_qs:
+        blocks += [
+            "## Questions",
+            report_blocks.bullets([f"- {report_blocks.question_text(q, bare=True)}" for q in open_qs]),
+        ]
     return blocks
 
 
-def _ticket_blocks(rep: Report):
-    """Each ticket's results and bugs, then the cases and bugs no ticket owns."""
+def _run_head(rep: Report):
+    """A run's status line(s): the one ticket's with its reason, each ticket's verdict, or an exploration's runs."""
+    if rep.single:
+        return [_status_line(rep, rep.tickets[0], True), report_blocks.dot_line([rep.info[rep.folder.keys[0]].why])]
+    build = "build " + (", ".join(_run_builds(rep.runs)) or "not run yet")
+    if rep.multi:
+        verdicts = [
+            f"- {md.one_line(k)}: {results.VERDICT_ICON[rep.info[k].v]} — {md.one_line(rep.info[k].why)}"
+            for k in rep.folder.keys
+        ]
+        head = [rep.kind, rep.folder.date, build, f"retest of {rep.retest_of}" if rep.retest_of else ""]
+        return [report_blocks.dot_line([*head, report_blocks.ran_as(rep.runs)]), report_blocks.bullets(verdicts)]
+    if not (rep.folder.plan or rep.runs):
+        return []
+    n = len(rep.folder.bugs)
+    pages = "; ".join(f"{r.get('target') or name} {r.get('status') or '?'}" for name, r in rep.runs)
+    bugs = report_blocks.plural(n, "bug") if n else "no bugs"
+    return [report_blocks.dot_line([rep.kind, rep.folder.date, build, pages, bugs, report_blocks.ran_as(rep.runs)])]
+
+
+def _head_blocks(rep: Report, open_qs):
+    """The status line(s) under the handoff's title, then a plan's questions or a run's What to do."""
+    if rep.kind in ("analysis", "plan"):
+        return _plan_head(rep, open_qs)
+    blocks = _run_head(rep) + report_blocks.changes_lines(rep.changed)
+    if rep.folder.plan or rep.runs:
+        todo = _todo(rep, open_qs)
+        posts = [(t["key"], rep.run_abs / rep.info[t["key"]].name) for t in _to_post(rep)]
+        blocks += [
+            "## What to do",
+            report_blocks.numbered(todo) if todo else "Nothing needs your action.",
+            *([report_blocks.post_block(posts)] if posts else []),  # in an item, a block makes the list loose
+        ]
+    return blocks
+
+
+def _bug_blocks(rep: Report):
+    """Each ticket's status line and bugs with their filing commands, then the bugs no ticket owns."""
     blocks = []
     level = 3 if rep.multi else 2
     for t in rep.tickets:
-        i = rep.info[t["key"]]
         if rep.multi:
             blocks.append(f"## {_heading(t)}")
             blocks += [_status_line(rep, t, False)] if rep.with_status else []
-        analysis = rep.kind == "analysis"
-        res = report_blocks.ac_results(t, i.mine + i.prior, rep.folder.run_dir, rep.with_status, level + 1, analysis)
-        if res:
-            title = "Results" if rep.with_status else "Acceptance criteria" if analysis else "Cases"
-            blocks += [f"{'#' * level} {title}", *res]
         mine_bugs = [(b, o) for b, o in zip(rep.folder.bugs, rep.owners) if rep.single or (o and o[0] == t["key"])]
         elsewhere = [  # a bug of several tickets is listed once, under the first
             f"- {report_blocks.bug_name(b, rep.folder.run_dir)}: listed under {md.one_line(o[0])}."
@@ -331,56 +331,12 @@ def _ticket_blocks(rep: Report):
             blocks += [report_blocks.bullets(elsewhere)] if elsewhere else []
         if rep.multi and (table := _history(rep, t["key"])):
             blocks += ["### History", table]
-    other = [c for c in rep.folder.cases if c.get("ticket") not in rep.folder.keys]
-    if other:
-        blocks += [
-            "## Other test cases" if rep.tickets else "## Cases",
-            *report_blocks.case_list(
-                [(c, report_blocks.case_item(c, rep.folder.run_dir, rep.with_status)) for c in other], rep.with_status
-            ),
-        ]
     if not rep.single:
         rest = [(b, o) for b, o in zip(rep.folder.bugs, rep.owners) if not (o and o[0] in rep.folder.keys)]
         if rest:
             blocks.append("## Other bugs" if rep.tickets else "## Bugs")
             for b, o in rest:
                 blocks += report_blocks.bug_entry(b, o, rep.folder.keys, 3, rep.folder)
-    return blocks
-
-
-def _untested_and_signals(runs, triaged):
-    """Not tested, by category, and the browser signals no bug explains."""
-    blocks = []
-    not_tested = [item for _, r in runs for item in results.not_tested(r)]
-    if not_tested:
-        blocks.append("## Not tested")
-        for key, label in results.NOT_TESTED_CATEGORIES:
-            group = [x for k, x in not_tested if k == key]
-            if group:
-                blocks.append(
-                    report_blocks.fold(f"{label} ({len(group)})", ["\n".join(f"- {md.paragraph(x)}" for x in group)])
-                )
-    unexplained = [(route, key, n) for route, (sig, _) in triaged for key, n in sig]
-    third = sum(n for _, (_, n) in triaged)
-    if unexplained or third:
-        blocks.append("## Signals no bug explains" + (f" ({len(unexplained)})" if unexplained else ""))
-        cut = signals.SIGNALS_SHOWN  # a severe one past the cut is listed too: What to do sends the reader here for it
-        shown = unexplained[:cut] + [x for x in unexplained[cut:] if signals.signal_severity(x[1]) == "severe"]
-        lines = [
-            f"- {md.one_line(route)}: {md.one_line(key)}" + (f" (×{n})" if n > 1 else "") for route, key, n in shown
-        ]
-        if len(unexplained) > len(shown):
-            lines.append(
-                f"- +{len(unexplained) - len(shown)} more: see `requests-*.log` and `console-*.log` in `.data/`"
-            )
-        blocks += ["\n".join(lines)] if lines else []
-        if third:  # a CDN or map-tile failure can still break the page: counted, folded, never mixed with the app's
-            blocks.append(
-                report_blocks.fold(
-                    f"{third} third-party signal(s) (hosts outside allowedHosts)",
-                    ["Failed requests to hosts outside `allowedHosts`: see `requests-*.log` in `.data/`."],
-                )
-            )
     return blocks
 
 
@@ -423,7 +379,25 @@ def _history_blocks(rep: Report):
     return blocks
 
 
-def _folder(run_dir, cfg, keys, cases, bugs, d, triaged):
+def _handoff(rep: Report, issues):
+    """The operator handoff (stdout only, never a file): the verdicts, the changes made in the app, What to do with the
+    Jira commands, each bug's filing block, the history, what could not be read and the report's validation issues."""
+    plan = rep.folder.plan
+    title = _heading(rep.tickets[0]) if rep.single else md.heading(plan.get("title") or rep.folder.run_dir.name)
+    blocks = [f"# QA handoff — {title}"]
+    if not plan and not rep.runs:
+        blocks.append("_Nothing recorded yet: no plan and no test run in this folder._")
+    blocks += _head_blocks(rep, [q for q in rep.questions if not q["resolved"]])
+    blocks += _bug_blocks(rep) + _history_blocks(rep)
+    if rep.warnings:
+        blocks += ["## Problems reading this folder", "\n".join(f"- {md.one_line(w)}" for w in rep.warnings)]
+    if issues:
+        blocks += ["## Report validation warnings", "\n".join(f"- {md.one_line(x)}" for x in issues)]
+    return "\n\n".join(blocks) + "\n"
+
+
+# ---------- gathering the folder once
+def _folder(run_dir, cfg, cases, bugs, d, triaged, states):
     """The folder as the report's blocks read it: its plan, cases and bugs, and beside the run files each bug's state in
     memory, the saved Jira duplicate hits, and the audit of its draft and spec (from the report's own load and
     triage)."""
@@ -432,58 +406,23 @@ def _folder(run_dir, cfg, keys, cases, bugs, d, triaged):
         run_dir=run_dir,
         date=_run_date(run_dir, d["plan"]),
         plan=d["plan"],
-        keys=keys,
+        keys=[t["key"] for t in results.plan_tickets(d["plan"])],
         cases=cases,
         bugs=bugs,
         cfg=cfg,
-        states=_db_bug_states() if bugs or keys else {},
+        states=states,
         dups=dups if isinstance(dups, dict) else {},
         audit=audit.audit_bugs(run_dir, d, triaged) if bugs else {},
     )
 
 
-def render_report_parts(
-    run_dir: str | Path, cfg: JsonObj | None = None, loaded: dict[str, Any] | None = None
-) -> tuple[str, dict[str, str]]:
-    """(REPORT.md text, {Jira comment file name: text}). One renderer for every kind: a ticket's report (status, what
-    to do, results by AC, bugs, not tested, signals, exploration notes, history), an exploration's (the same without
-    ACs), a plan's (questions, then cases by AC) and an older folder's several tickets one after another. Each ticket
-    with a verdict gets one Jira comment, Markdown for Jira Cloud's paste: jira-comment.txt, or jira-comment-<KEY>.txt
-    beside other tickets.
-    `loaded`: results.load_run's result, when the caller read the folder already (write_report: one read a report)."""
-    run_dir = Path(run_dir)
-    run_abs = run_dir.resolve()
-    d = results.load_run(run_dir) if loaded is None else loaded
-    plan, runs = d["plan"], d["runs"]
-    kind = str(plan.get("kind") or (runs[0][1].get("mode") if runs else "") or "explore")
-    tickets = results.plan_tickets(plan)
-    keys = [t["key"] for t in tickets]
-    cases, bugs = results.merged_cases(plan, runs, d["warnings"]), results.run_bugs(runs, d["warnings"])
-    prior_all = results.prior_passed(plan, keys, cases)
-    _warn_unknown_acs(tickets, cases, d)
-    retest_of = " ".join(plan["retest_of"].split()) if isinstance(plan.get("retest_of"), str) else ""
-    with_status = kind not in ("analysis", "plan")
-    cfg = core.config() if cfg is None else cfg
-    vmap = results.verdicts(plan, runs, cases, bugs, d["unread"]) if tickets and with_status else {}
-    testing = results.testing_of(plan, runs, cases, d["unread"])  # as verdicts() reads them
-    blocked = {k: results.blocked_reasons(k, cases, testing, jira=True) for k, (v, _) in vmap.items() if v == "BLOCKED"}
-    owners = results.bug_owners(bugs, cases, keys)  # as the verdicts count them: a kept pass keeps its page's bugs
-    cases = [c for c in cases if not c.get("prior")]  # from here on in prior_all, as a plan's prior_passed
-    prior_all = [{**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True} for c in prior_all]
-    hosts, baseline = core.allowed_hosts(cfg), signals.signal_baseline()
-    tri = {name: signals.triage_signals(run_dir, name[len("run-") : -len(".json")], r, hosts) for name, r in runs}
-    triaged = [
-        (r.get("target") or name, signals.run_signals(run_dir, name, r, hosts, baseline, tri[name])) for name, r in runs
-    ]
-    changed = [(r.get("target") or name, signals.run_changes(run_dir, name, r, hosts, tri[name])) for name, r in runs]
-    folder = _folder(run_dir, cfg, keys, cases, bugs, d, tri)
-    single, multi = len(tickets) == 1, len(tickets) > 1
-    drafts: dict[str, str] = {}
-    info: dict[str, report_blocks.TicketResult] = {}
-    for t in tickets:
+def _fill_tickets(rep: Report, vmap, blocked):
+    """Each ticket's results (rep.info) and, for one with a verdict, its Jira comment (rep.drafts)."""
+    cases, runs, triaged = rep.folder.cases, rep.runs, rep.triaged
+    for t in rep.tickets:
         key = t["key"]
         mine = [c for c in cases if c.get("ticket") == key]
-        prior = [c for c in prior_all if c.get("ticket") == key]
+        prior = [c for c in rep.prior_all if c.get("ticket") == key]
         ids = {c["id"] for c in mine}  # the builds of the runs that tested this ticket, not the whole folder's
         tested = [
             k for k, (_, r) in enumerate(runs) if any(str(x.get("id")) in ids for x in results.entries(r, "cases"))
@@ -493,61 +432,308 @@ def render_report_parts(
             or sorted({core.norm_build(r.get("build")) for _, r in runs})
             or sorted({core.norm_build(c.get("build")) for c in prior})
         )
-        v, why = vmap.get(key) or ("NOT STARTED", "testing hasn't started yet")
-        seen = [(triaged[k][0], s) for k in tested for s, _ in triaged[k][1][0]]  # its pages' unexplained signals
-        name = "jira-comment.txt" if single else f"jira-comment-{key}.txt"
-        its_bugs = [b for b, o in zip(bugs, owners) if key in o]
-        info[key] = i = report_blocks.TicketResult(
+        got: tuple[Verdict, str] = vmap.get(key) or ("NOT STARTED", "testing hasn't started yet")
+        v, why = got
+        rep.info[key] = i = report_blocks.TicketResult(
             mine=mine,
             prior=prior,
             builds=builds,
-            bugs=its_bugs,
+            bugs=[b for b, o in zip(rep.folder.bugs, rep.owners) if key in o],
             v=v,
             why=why,
             blocked=blocked.get(key, []),
-            signals=seen,
-            name=name,
+            signals=[(triaged[k][0], s) for k in tested for s, _ in triaged[k][1][0]],  # its pages' unexplained signals
+            name="jira-comment.txt" if rep.single else f"jira-comment-{key}.txt",
         )
         if v != "NOT STARTED" and _safe_key(key):
-            drafts[name] = report_jira.comment(t, i, folder)
+            rep.drafts[i.name] = report_jira.comment(t, i, rep.folder)
 
+
+def _triage(run_dir, runs, cfg, baseline):
+    """(each run file's triage, [(target, unexplained signals)], [(target, changes made in the app)]): each run file's
+    signals triaged once, for the report, the audit and the handoff alike; `baseline`: signals.signal_baseline's."""
+    hosts = core.allowed_hosts(cfg)
+    tri = {name: signals.triage_signals(run_dir, name[len("run-") : -len(".json")], r, hosts) for name, r in runs}
+    triaged = [
+        (r.get("target") or name, signals.run_signals(run_dir, name, r, hosts, baseline, tri[name])) for name, r in runs
+    ]
+    changed = [(r.get("target") or name, signals.run_changes(run_dir, name, r, hosts, tri[name])) for name, r in runs]
+    return tri, triaged, changed
+
+
+def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any]) -> Report:
+    """The Report record of a folder `d` (results.load_run's read of it): its cases, bugs and verdicts merged once, each
+    run file's signals triaged once and the memory DB opened read-only once."""
+    plan, runs = d["plan"], d["runs"]
+    kind = str(plan.get("kind") or (runs[0][1].get("mode") if runs else "") or "explore")
+    tickets = results.plan_tickets(plan)
+    keys = [t["key"] for t in tickets]
+    cases, bugs = results.merged_cases(plan, runs, d["warnings"]), results.run_bugs(runs, d["warnings"])
+    prior_all = results.prior_passed(plan, keys, cases)
+    _warn_unknown_acs(tickets, cases, d)
+    with_status = kind not in ("analysis", "plan")
+    vmap = results.verdicts(plan, runs, cases, bugs, d["unread"]) if tickets and with_status else {}
+    testing = results.testing_of(plan, runs, cases, d["unread"])  # as verdicts() reads them
+    blocked = {k: results.blocked_reasons(k, cases, testing, jira=True) for k, (v, _) in vmap.items() if v == "BLOCKED"}
+    owners = results.bug_owners(bugs, cases, keys)  # as the verdicts count them: a kept pass keeps its page's bugs
+    cases = [c for c in cases if not c.get("prior")]  # from here on in prior_all, as a plan's prior_passed
+    prior_all = [{**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True} for c in prior_all]
+    routes = sorted({core.norm_route(r.get("target")) for _, r in runs if str(r.get("target") or "").startswith("/")})
+    states, shared, baseline = _db_report_context(routes)
+    tri, triaged, changed = _triage(run_dir, runs, cfg, baseline)
     rep = Report(
-        folder=folder,
+        folder=_folder(run_dir, cfg, cases, bugs, d, tri, states),
         runs=runs,
         kind=kind,
         with_status=with_status,
         tickets=tickets,
-        single=single,
-        multi=multi,
-        info=info,
-        drafts=drafts,
+        single=len(tickets) == 1,
+        multi=len(tickets) > 1,
+        info={},  # filled below: _fill_tickets
+        drafts={},
         owners=owners,
         triaged=triaged,
         changed=changed,
-        retest_of=retest_of,
-        run_abs=run_abs,
+        retest_of=" ".join(plan["retest_of"].split()) if isinstance(plan.get("retest_of"), str) else "",
+        run_abs=run_dir.resolve(),
+        warnings=d["warnings"],
+        unread=list(d["unread"]),
+        prior_all=prior_all,
+        questions=_questions(plan, runs),
+        leftovers=_leftovers(runs),
+        shared=shared,
+        releases=_releases(cfg, tickets),
+        evidence=report_sections.build_evidence(run_dir, cases, bugs),
     )
-    blocks = [
-        f"# {_heading(tickets[0])}" if single else f"# QA report: {md.heading(plan.get('title') or run_dir.name)}"
+    _fill_tickets(rep, vmap, blocked)
+    return rep
+
+
+def _title(rep: Report):
+    plan, keys = rep.folder.plan, ", ".join(t["key"] for t in rep.tickets)
+    if rep.single:
+        return f"# QA Report — {_heading(rep.tickets[0])}"
+    return f"# QA Report — {md.heading(plan.get('title') or keys or rep.folder.run_dir.name)}"
+
+
+def render_markdown(rep: Report) -> str:
+    """REPORT.md: the title, then every section that applies (report_sections.SECTIONS) in its canonical order, numbered
+    1.. without a gap."""
+    blocks = [_title(rep)]
+    shown = [(title, body) for title, build in report_sections.SECTIONS if (body := build(rep))]
+    for n, (title, body) in enumerate(shown, 1):
+        blocks += [f"## {n}. {title}", *body]
+    return "\n\n".join(blocks) + "\n"
+
+
+# ---------- report validation: what can be checked by a program before REPORT.md and the comments are handed over
+SECTION_RE = re.compile(r"(?m)^## (\d+)\. (.+)$")
+# the template's own placeholders, left unfilled (a ticket's [BLOCKING] tag and the like are text, not these)
+PLACEHOLDER_RE = re.compile(
+    r"\[(?:Ticket ID|Ticket Title|Scenario|Count|Expected Result|Actual Result|Placeholder|TBD|TODO)[^\]\n]*\]"
+    r"|(?:<|&lt;)(?:JIRA-KEY|PROJ|TICKET-ID|KEY)>"
+)
+COMMAND_RE = re.compile(r"(?:^|[\s`(])(acli\s+jira\b|qa-mem\s+[a-z][\w-]+)", re.M)
+CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
+
+
+def _sections(text):
+    """{title: body} of REPORT.md's numbered sections, and the problems with their numbering and order."""
+    heads = list(SECTION_RE.finditer(text))
+    body = {
+        m.group(2): text[m.end() : heads[k + 1].start() if k + 1 < len(heads) else len(text)]
+        for k, m in enumerate(heads)
+    }
+    issues = [
+        f"section {m.group(1)} ({m.group(2)}) is numbered out of sequence"
+        for k, m in enumerate(heads, 1)
+        if m.group(1) != str(k)
     ]
-    if not plan and not runs:
-        blocks.append("_Nothing recorded yet: no plan and no test run in this folder._")
-    open_qs, resolved_fold = _questions(plan, runs)
-    blocks += _head_blocks(rep, open_qs, resolved_fold)
+    order = [t for t, _ in report_sections.SECTIONS]
+    titles = [m.group(2) for m in heads]
+    if [t for t in order if t in titles] != titles:
+        issues.append("REPORT.md's sections are not in the canonical order")
+    issues += [f"the mandatory section {t} is missing" for t in report_sections.MANDATORY if t not in body]
+    return body, issues
 
-    blocks += _ticket_blocks(rep)
 
-    blocks += _untested_and_signals(runs, triaged)
-    if runs:
-        blocks += report_blocks.notes_blocks(plan, runs)
-    blocks += _history_blocks(rep)
-    if d["warnings"]:
-        blocks += ["## Problems reading this folder", "\n".join(f"- {md.one_line(w)}" for w in d["warnings"])]
-    return "\n\n".join(blocks) + "\n", drafts
+def _rows(body, head):
+    """The cells of each row of the table in `body` whose header row starts with `head`."""
+    lines, out, on = body.splitlines(), [], False
+    for ln in lines:
+        if ln.startswith(f"| {head} |"):
+            on = True
+        elif on and ln.startswith("|---"):
+            continue
+        elif on and ln.startswith("| "):
+            out.append([c.strip() for c in CELL_SPLIT_RE.split(ln)[1:-1]])
+        elif on:
+            break
+    return out
+
+
+def _check_results(body):
+    rows = _rows(body, "ID")
+    ids = [r[0] for r in rows]
+    issues = [f"case {x} is listed twice in Results" for x in sorted({x for x in ids if ids.count(x) > 1})]
+    said = {r[0]: r[1] for r in _rows(body, "Status")}
+    shown = [r[5] for r in rows if len(r) == len(report_sections.RESULTS_HEAD)]
+    if len(shown) != len(rows):
+        issues.append("a Results row does not have its 7 columns")
+    want = {k: str(v) for k, v in report_sections.summary_rows(shown)}
+    if said != want:
+        issues.append(f"Results Summary ({said}) does not match the Results table ({want})")
+    return issues
+
+
+def _check_evidence(rep: Report, text, body, items):
+    issues, by_ref = [], {x.ref: x for x in items}
+    for ref in sorted(set(re.findall(r"\[(E-\d{3})\]\(", text))):
+        x = by_ref.get(ref)
+        if x is None:
+            issues.append(f"{ref} is cited but is no evidence file of this folder")
+        elif f"| {ref} |" not in body:
+            issues.append(f"{ref} is cited but missing from Supporting Evidence")
+        elif not report_blocks.has_image(Path(rep.folder.run_dir) / x.rel):
+            issues.append(f"{ref} ({x.rel}) is missing or empty")
+    return issues
+
+
+def _check_acs(rep: Report, body):
+    issues = []
+    for t in rep.tickets:
+        for ac in results.entries(t, "acs"):
+            if aid := results.ac_id(ac):
+                label = report_sections.fmt_ac_id(aid, t["key"] if rep.multi else "")
+                if f"| {label} |" not in body:
+                    issues.append(f"{t['key']} {aid} is missing from Acceptance Criteria Traceability")
+    return issues
+
+
+def _check_text(text, drafts):
+    """Each file's unfilled placeholders and, in REPORT.md, commands (each named once), and any secret-shaped value."""
+    found = lambda pattern, body, g=0: list(dict.fromkeys(m.group(g) for m in pattern.finditer(body)))
+    issues = [f"REPORT.md holds a command ({x} …): commands belong in the handoff" for x in found(COMMAND_RE, text, 1)]
+    for name, body in [("REPORT.md", text), *drafts.items()]:
+        issues += [f"{name} holds an unfilled placeholder: {x}" for x in found(PLACEHOLDER_RE, body)]
+        if scrub.redact(body) != body:
+            issues.append(f"{name} holds a secret-shaped value the scrubber would redact")
+    return issues
+
+
+def _check_parity(rep: Report, text, drafts):
+    """Each Jira comment's QA Status and passed/total are REPORT.md's for its ticket."""
+    issues = []
+    for t in rep.tickets:
+        name = rep.info[t["key"]].name
+        m = re.match(r"\*\*QA Status:\*\* (.+?) \((\d+)/(\d+)\)", drafts.get(name, ""))
+        if name not in drafts:
+            continue
+        outcome = report_sections.ticket_outcome(rep, t)[0]
+        passed, total = report_sections._counts(rep, t["key"])
+        if m is None or (m.group(1), int(m.group(2)), int(m.group(3))) != (outcome, passed, total):
+            issues.append(
+                f"{name} says {m.group(0) if m else 'no QA Status'}; REPORT.md says {outcome} ({passed}/{total})"
+            )
+        elif f"**{outcome}** ({passed}/{total} test cases passed)" not in text:
+            issues.append(f"REPORT.md does not state {t['key']}'s outcome {outcome} ({passed}/{total})")
+        elif rep.single and f"| Outcome | {outcome} |" not in text:
+            issues.append(f"REPORT.md's Overview Outcome is not {outcome}, as {name} says")
+    return issues
+
+
+def _check_outcome(rep: Report, text, statuses):
+    """An open blocking question or an inconclusive, blocked or unexecuted case never yields Passed or Close; the
+    Overview and the Conclusion agree."""
+    over = re.search(r"(?m)^\| Outcome \| (.+?) \|$", text)
+    concl = re.search(r"(?m)^- \*\*Overall Outcome:\*\* (.+)$", text)
+    disp = re.search(r"(?m)^- \*\*Recommended Disposition:\*\* (.+)$", text)
+    outcome, disposition = (over.group(1) if over else ""), (disp.group(1) if disp else "")
+    issues = (
+        []
+        if over and concl and concl.group(1) == outcome
+        else ["the Overview and the Conclusion give different outcomes"]
+    )
+    blocking = any(report_sections.blocking_questions(t, rep.folder) for t in rep.tickets)
+    unsure = {"INCONCLUSIVE", "BLOCKED", "NOT EXECUTED"} & set(statuses)
+    if (blocking or unsure) and (outcome == "Passed" or disposition == "Close"):
+        why = "an open blocking question" if blocking else f"a case {sorted(unsure)[0]}"
+        issues.append(f"the outcome is {outcome} ({disposition}) despite {why}")
+    return issues
+
+
+def _check_findings(body):
+    issues = []
+    for block in re.split(r"(?m)^### ", body)[1:]:
+        fid = block.split(" ", 1)[0]
+        cls = re.search(r"\*\*Classification:\*\* (\w+)", block)
+        conf = re.search(r"\*\*Confidence:\*\* (\w+)", block)
+        root = re.search(r"\*\*Root Cause:\*\* (.+)", block)
+        if cls and conf and cls.group(1) == "Suspected" and conf.group(1) == "High":
+            issues.append(f"{fid} is suspected but rated High confidence")
+        if not root or not re.match(
+            r"(Undetermined|Suspected|Confirmed|" + "|".join(report_sections.ROOT_CAUSE_WORDS) + ")",
+            root.group(1),
+            re.I,
+        ):
+            issues.append(f"{fid}'s root cause is stated as fact without source evidence")
+    return issues
+
+
+def validate_report_artifacts(
+    rep: Report, report_md: str, drafts: Mapping[str, str], evidence_items: Sequence[report_sections.EvidenceItem]
+) -> list[str]:
+    """The report validation rules a program can check, before REPORT.md and the Jira comments are handed over; [] when
+    all hold: section numbering and order, unique case ids, Results Summary against the Results table, every cited
+    E-nnn in Supporting Evidence and on disk (non-empty), every AC traced, no unfilled placeholder, no command and no
+    secret, each comment's QA Status and passed/total equal to REPORT.md's, no Passed or Close over an open blocking
+    question or an unsure case, suspected findings never High confidence nor a root cause stated as fact, and the
+    changes made in the app documented. references/ticket-stages.md lists the checks a reader makes on top."""
+    body, issues = _sections(report_md)
+    statuses = [r[5] for r in _rows(body.get("Results", ""), "ID") if len(r) > 5]
+    issues += _check_results(body.get("Results", ""))
+    issues += _check_evidence(rep, report_md, body.get("Supporting Evidence", ""), evidence_items)
+    issues += _check_acs(rep, body.get("Acceptance Criteria Traceability", ""))
+    issues += _check_text(report_md, dict(drafts))
+    issues += _check_parity(rep, report_md, drafts)
+    issues += _check_outcome(rep, report_md, statuses)
+    issues += _check_findings(body.get("Findings", ""))
+    changed = any(c and (c["said"] or c["calls"] or c["unread"] or c["unapproved"]) for _, c in rep.changed)
+    if (changed or rep.leftovers) and "Test Data and Environment Changes" not in body:
+        issues.append("the runs changed app data or left test data, but Test Data and Environment Changes is missing")
+    return issues
+
+
+def render_report_bundle(
+    run_dir: str | Path, cfg: JsonObj | None = None, loaded: dict[str, Any] | None = None
+) -> tuple[str, dict[str, str], str]:
+    """(REPORT.md text, {Jira comment file name: text}, the handoff text) from one read of the folder: one
+    results.load_run (none when the caller passes `loaded`), one triage of each run file's signals and at most one
+    read-only open of the memory DB. Each ticket with a verdict gets one Jira comment, Markdown for Jira Cloud's paste:
+    jira-comment.txt, or jira-comment-<KEY>.txt beside other tickets."""
+    run_dir = Path(run_dir)
+    d = results.load_run(run_dir) if loaded is None else loaded
+    rep = _gather(run_dir, core.config() if cfg is None else cfg, d)
+    text = render_markdown(rep)
+    issues = validate_report_artifacts(rep, text, rep.drafts, rep.evidence)
+    return text, rep.drafts, _handoff(rep, issues)
+
+
+def render_report_parts(
+    run_dir: str | Path, cfg: JsonObj | None = None, loaded: dict[str, Any] | None = None
+) -> tuple[str, dict[str, str]]:
+    """(REPORT.md text, {Jira comment file name: text}): render_report_bundle without the handoff."""
+    text, drafts, _ = render_report_bundle(run_dir, cfg, loaded)
+    return text, drafts
 
 
 def render_report(run_dir: str | Path) -> str:
-    return render_report_parts(run_dir)[0]
+    return render_report_bundle(run_dir)[0]
+
+
+def render_handoff(run_dir: str | Path, cfg: JsonObj | None = None, loaded: dict[str, Any] | None = None) -> str:
+    """The operator handoff of a folder (what `qa-mem report --handoff` prints), rendered without writing anything."""
+    return render_report_bundle(run_dir, cfg, loaded)[2]
 
 
 def run_summary(run_dir: str | Path, loaded: dict[str, Any] | None = None) -> tuple[str, str, str, int, str]:
@@ -693,10 +879,27 @@ def _error_notice(run_dir, kind, e):
     plugin_log.notice(run_dir, kind, {"run": run_dir.name, "error_type": type(e).__name__, "detail": str(e)})
 
 
-def write_report(run_dir: str | Path, index: bool = True) -> Path:
-    """<run>/REPORT.md and its Jira comments, the run's history line and, for a folder in qa-out with `index`, the
-    qa-out/README.md index. The folder is read once (results.load_run) and each run file's signals triaged once, for
-    the history, the render and the audit alike."""
+def _render_or_notice(run_dir, loaded):
+    """render_report_bundle's three texts; on a crash, a REPORT.md and a handoff that say what went wrong, and no Jira
+    comment (no verdict stands behind one)."""
+    try:
+        return render_report_bundle(run_dir, loaded=loaded)
+    except Exception as e:  # never fail: say what went wrong in the report itself  # noqa: BLE001 - the error is shown, not swallowed
+        _error_notice(run_dir, "report_error", e)
+        said = (
+            f"_Could not render this report: {type(e).__name__}: {md.one_line(core.short(e, 200))}. Check the files in "
+            ".data/. Jira comment drafts from an earlier render were removed: no verdict stands behind them._\n"
+        )
+        return (
+            f"# QA report: {md.one_line(run_dir.name)}\n\n{said}",
+            {},
+            f"# QA handoff — {md.one_line(run_dir.name)}\n\n{said}",
+        )
+
+
+def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[Path, str]:
+    """(<run>/REPORT.md, the handoff text): write_report, and the handoff it rendered in the same pass (never written to
+    a file). Validation issues go in the handoff and in the plugin log (`report_validation`)."""
     run_dir = Path(run_dir).resolve()
     if not run_dir.is_dir() or not core.is_run_dir(run_dir):
         raise core.BadInput(f"report: not a run folder (qa-out/<run>/ or qa-out/runs/<run>/): {run_dir}")
@@ -713,7 +916,7 @@ def write_report(run_dir: str | Path, index: bool = True) -> Path:
     _scrub_run(run_dir)
     # Two reports at once (two sessions, or report + hook): without the lock the later index write could be one
     # rendered before the other run's REPORT.md existed, and that run would vanish from the index; and two renders
-    # must not both read the old history file. The history line goes first: REPORT.md's History shows this run too.
+    # must not both read the old history file. The history line goes first: the handoff's History shows this run too.
     fd = os.open(run_dir.parent, os.O_RDONLY)  # the runs' folder itself (qa-out, qa-out/runs): no lock file left
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -723,17 +926,13 @@ def write_report(run_dir: str | Path, index: bool = True) -> Path:
             loaded = None
         if loaded is not None:
             _write_history(run_dir, loaded)
-        try:
-            text, drafts = render_report_parts(run_dir, loaded=loaded)
-        except Exception as e:  # never fail: say what went wrong in the report itself  # noqa: BLE001 - the error is shown, not swallowed
-            _error_notice(run_dir, "report_error", e)
-            text, drafts = (
-                (
-                    f"# QA report: {md.one_line(run_dir.name)}\n\n_Could not render this report: {type(e).__name__}: "
-                    f"{md.one_line(core.short(e, 200))}. Check the files in .data/. Jira comment drafts from an earlier "
-                    "render were removed: no verdict stands behind them._\n"
-                ),
-                {},
+        text, drafts, handoff = _render_or_notice(run_dir, loaded)
+        if "\n## Report validation warnings\n" in handoff:
+            issues = handoff.split("\n## Report validation warnings\n", 1)[1].strip().splitlines()
+            from . import plugin_log
+
+            plugin_log.notice(
+                run_dir, "report_validation", {"run": run_dir.name, "issues": len(issues), "detail": "; ".join(issues)}
             )
         core.write(run_dir / "REPORT.md", text)
         # Jira comments: written with the report; one no longer due is removed. A failed render removes them all: an
@@ -747,4 +946,11 @@ def write_report(run_dir: str | Path, index: bool = True) -> Path:
             core.write(run_dir.parent / "README.md", render_index(run_dir.parent, {run_dir: loaded}))
     finally:
         os.close(fd)
-    return run_dir / "REPORT.md"
+    return run_dir / "REPORT.md", handoff
+
+
+def write_report(run_dir: str | Path, index: bool = True) -> Path:
+    """<run>/REPORT.md and its Jira comments, the run's history line and, for a folder in qa-out with `index`, the
+    qa-out/README.md index. The folder is read once (results.load_run) and each run file's signals triaged once, for
+    the history, the render and the audit alike."""
+    return write_report_with_handoff(run_dir, index)[0]

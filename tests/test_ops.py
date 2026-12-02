@@ -452,7 +452,8 @@ class TicketFolderRename(Base):
         )
         con.execute("INSERT INTO bugs(hash, draft_path) VALUES('ten', ?)", (str(self.out / "PROJ-10/bugs/BUG-1.md"),))
         con.commit()
-        self.assertIn(str(old / "bugs/BUG-1.md"), (old / "REPORT.md").read_text())  # the acli path, as filed
+        self.assertIn(str(old / "bugs/BUG-1.md"), report.render_handoff(old))  # the handoff's acli path, as filed
+        self.assertNotIn(str(old), (old / "REPORT.md").read_text())  # REPORT.md names no absolute path
         kept = {f: f.stat().st_mtime_ns for f in (old / ".data/brief-form.md", old / ".data/run-form.json")}
         sib_plan = sib / ".data/plan.json"
         sib_mtime = sib_plan.stat().st_mtime_ns
@@ -463,15 +464,16 @@ class TicketFolderRename(Base):
         self.assertFalse(old.exists())
         for f, ns in kept.items():
             self.assertEqual((new / f.relative_to(old)).stat().st_mtime_ns, ns, f.name)
-        text = (new / "REPORT.md").read_text()
+        text = report.render_handoff(new)
         self.assertIn(str(new / "bugs/BUG-1.md"), text)
-        self.assertNotIn(f"{old}/", text)
+        self.assertNotIn(f"{old}/", text + (new / "REPORT.md").read_text())
         index = (self.out / "README.md").read_text()
         self.assertIn("(PROJ-1-speed-limit-form/REPORT.md)", index)
         self.assertNotIn("(PROJ-1/REPORT.md)", index)
         self.assertEqual(json.loads(sib_plan.read_text())["retest_of"], "PROJ-1-speed-limit-form")
         self.assertEqual(sib_plan.stat().st_mtime_ns, sib_mtime)  # it must not become the newest folder
-        self.assertIn("retest of PROJ-1-speed-limit-form", (sib / "REPORT.md").read_text())
+        self.assertIn("retest of PROJ-1-speed-limit-form", report.render_handoff(sib))
+        self.assertIn("| Activity | Ticket Retest (of PROJ-1-speed-limit-form) |", (sib / "REPORT.md").read_text())
         self.assertEqual((new / ".data/history.jsonl").read_text(), history)  # the same run: no second line
         rows = dict(con.execute("SELECT hash, draft_path FROM bugs").fetchall())
         self.assertEqual(rows.pop("decoy"), f"{self.t}/qa_projZZZx/qa-out/PROJ-1/b.md")
@@ -606,10 +608,15 @@ class Teardown(Base):
         self.assertTrue((self.run / "REPORT.md").is_file())
         self.assertTrue((self.proj / "qa-out/README.md").is_file())
         self.assertFalse((self.run / "scratch").exists())  # pruned
-        report = (self.run / "REPORT.md").read_text()
-        self.assertIn(report.splitlines()[2], out)  # the status line
+        from qa_sdet import report
+
+        text = (self.run / "REPORT.md").read_text()
+        self.assertIn(ops.report_digest(text), out)  # REPORT.md's Overview and Executive Summary
+        self.assertIn("## 2. Executive Summary", out)
+        self.assertNotIn("## 3. Objective and Scope", out)  # the digest, not the whole report
+        handoff = report.render_handoff(self.run)
+        self.assertIn(handoff.split("\n\n")[1], out)  # the handoff's status line
         self.assertIn("## What to do", out)
-        self.assertNotIn("## Results", out)  # the digest, not the whole report
         self.assertIn(f"REPORT: {self.run / 'REPORT.md'}", out)
         nxt = json.loads(out.strip().splitlines()[-1].removeprefix("next-action: "))
         self.assertEqual(nxt["action"], "continue")
@@ -641,12 +648,26 @@ class Teardown(Base):
     def test_the_report_reads_the_run_once(self):
         from qa_sdet import report, results, signals
 
-        with (
-            mock.patch.object(results, "load_run", wraps=results.load_run) as loads,
-            mock.patch.object(signals, "triage_signals", wraps=signals.triage_signals) as triage,
-        ):
-            report.write_report(self.run)
-        self.assertEqual((loads.call_count, triage.call_count), (1, 1))  # one run file
+        for call in (report.write_report, report.write_report_with_handoff, lambda run: self.teardown()):
+            with (
+                mock.patch.object(results, "load_run", wraps=results.load_run) as loads,
+                mock.patch.object(signals, "triage_signals", wraps=signals.triage_signals) as triage,
+                mock.patch.object(core, "connect_ro", wraps=core.connect_ro) as opened,
+            ):
+                call(self.run)
+            self.assertEqual((loads.call_count, triage.call_count), (1, 1), call)  # one run file
+            self.assertLessEqual(opened.call_count, 1, call)  # the memory DB, read-only, at most once
+
+    def test_the_digest_is_the_reports_overview_and_executive_summary(self):
+        text = (
+            "# QA Report — X\n\n## 1. Overview\n\nA\n\n## 2. Executive Summary\n\nB\n\n## 3. Objective and Scope\n\nC\n"
+        )
+        self.assertEqual(
+            ops.report_digest(text), "# QA Report — X\n\n## 1. Overview\n\nA\n\n## 2. Executive Summary\n\nB"
+        )
+        self.assertEqual(
+            ops.report_digest("# QA report: x\n\n_Could not render_\n"), "# QA report: x\n\n_Could not render_"
+        )
 
     def test_usage(self):
         for args in ((), (str(self.proj),), (str(self.proj), str(self.run)), (str(self.proj), str(self.t), "form")):

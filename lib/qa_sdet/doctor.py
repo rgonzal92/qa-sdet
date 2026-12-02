@@ -526,6 +526,13 @@ def _check_config_optional(out, ctx):
             "jiraBugLinkType names a Jira link type",
             'e.g. "jiraBugLinkType": "Blocks" (acli jira workitem link type)',
         )
+    base = cfg.get("jiraBaseUrl")
+    if base not in (None, ""):  # optional: REPORT.md links each ticket key to <jiraBaseUrl>/browse/<KEY>
+        out.line(
+            bool(core.jira_base_url(base)),
+            "jiraBaseUrl is the Jira site's http(s) address",
+            'e.g. "jiraBaseUrl": "https://your-org.atlassian.net" (no user, password or spaces)',
+        )
     _check_config_pi(out, cfg)
     _check_config_more(out, cfg)
     _note_unknown(out, cfg, KNOWN_CONFIG_KEYS, "config")
@@ -533,7 +540,7 @@ def _check_config_optional(out, ctx):
 
 KNOWN_CONFIG_KEYS = tuple(  # every key qa-sdet reads (lib, hooks, pi): docs/GUIDE.md, Config
     "app qaBaseUrl allowedHosts ssoHost browser buildSource sourcePaths jiraProject jiraKeyPrefix jiraAcField inboxJql "
-    "jiraBugLinkType releaseTemplates mapRoute devRoutes pluginLog pi".split()
+    "jiraBaseUrl jiraBugLinkType releaseTemplates mapRoute devRoutes pluginLog pi".split()
 )
 _PI_KEYS = ("models", "thinking", "copilotAgentInitiator")
 _DEV_KEYS = ("segments", "keep")  # codemap.dev_route

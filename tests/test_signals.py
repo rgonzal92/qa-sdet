@@ -7,7 +7,7 @@ from unittest import mock
 
 from support import PLAN1, RUN1, TEMPLATES, Rendering, cli, done
 
-from qa_sdet import memory, report, signals
+from qa_sdet import core, memory, report, signals
 
 # verbatim playwright-cli 0.1.24 output of `requests --all` and `console error --all` (fixture map.html, then form.html)
 REQUESTS_LOG = """### Result
@@ -50,12 +50,13 @@ class Signals(Rendering):
         for c in run.get("cases") or []:  # every checked case has its image: only signals are under test
             (d / f"evidence/{c['id']}.png").write_bytes(b"png")
         report.write_report(d)
+        self.h = report.render_handoff(d)  # its handoff: What to do, the checks before posting
         return (d / "REPORT.md").read_text()
 
     def test_unexplained_signals_are_listed_once_with_counts(self):
         r = self.signals_run()
         self.assertIn(
-            "## Signals no bug explains (4)\n\n"
+            "#### Browser Signals No Bug Explains (4)\n\n"
             "- /form: GET /api/closures.json → 404 (×2)\n"
             "- /form: GET /api/x → FAILED net::ERR_UNSAFE_PORT\n"
             "- /form: console: Zone save failed: 500\n"
@@ -64,11 +65,17 @@ class Signals(Rendering):
         )
         for gone in ("incidents.json", "Failed to load resource", "favicon", "at eval", "abc123secret"):
             self.assertNotIn(gone, r)  # 2xx, network lines the requests log carries, stack lines, a token
-        self.assertIn("\n\n✅ PASS · ", r)  # signals never change a verdict
-        self.assertIn("1. Look into the 1 severe browser signal no bug explains", r)  # the failed request
+        self.assertIn("\n\n✅ PASS · ", self.h)  # signals never change a verdict
+        self.assertIn("| Outcome | Passed |", r)
+        self.assertIn("- **Confidence:** Low\n", r)  # a pass over a severe signal
+        self.assertIn("1. Look into the 1 severe browser signal no bug explains", self.h)  # the failed request
         self.assertIn(
-            "1 severe browser signal no bug explains (a 5xx, a failed request, an error body or a leak): see Signals no "
-            "bug explains.\n",
+            "1 severe browser signal no bug explains (a 5xx, a failed request, an error body or a leak): see Risks and "
+            "Outstanding Concerns in REPORT.md.\n",
+            self.h,
+        )
+        self.assertIn(
+            "### Potential Concerns\n\nNone beyond the browser signals below.\n\n#### Browser Signals No Bug Explains (4)",
             r,
         )
 
@@ -81,8 +88,8 @@ class Signals(Rendering):
         probe = {"method": "GET", "url": url, "status": "FAILED"}
         log = lambda *lines: "".join(f"{i}. {x}\n" for i, x in enumerate(lines, 1))
         r = self.signals_run(requests=log(ok, failed, ok), console=console, probes=[probe])
-        self.assertNotIn("Signals no bug explains", r)
-        self.assertNotIn("severe browser signal", r)
+        self.assertNotIn("#### Browser Signals No Bug Explains", r)
+        self.assertNotIn("severe browser signal", r + self.h)
         r = self.signals_run(requests=log(ok, failed, ok), console=console, probes=[])  # the page's own failure
         self.assertIn("- /form: GET /lock/status → FAILED net::ERR_FAILED\n", r)
         self.assertIn("- /form: console: Access to fetch at", r)
@@ -96,9 +103,9 @@ class Signals(Rendering):
             run={**RUN1, "notes": "The toast says zone save failed: 500, as the ticket expects."},
             drafts=["## Evidence\n- Network: `GET /api/closures.json` → 404"],
         )
-        sec = r[r.index("## Signals no bug explains") : r.index("## Exploration notes")]
+        sec = r[r.index("#### Browser Signals No Bug Explains") :].split("\n## ")[0]
         self.assertIn(
-            "## Signals no bug explains (2)\n\n"
+            "#### Browser Signals No Bug Explains (2)\n\n"
             "- /form: GET /api/x → FAILED net::ERR_UNSAFE_PORT\n"
             "- /form: console: TypeError: rows is undefined\n",
             sec,
@@ -1005,8 +1012,8 @@ class Signals(Rendering):
         for c in run.get("cases") or []:
             (d / f"evidence/{c['id']}.png").write_bytes(b"png")
         report.write_report(d)
-        r = (d / "REPORT.md").read_text()
-        return d, r.split("## What to do")[1].split("\n## ")[0], (d / "jira-comment.txt").read_text()
+        h = report.render_handoff(d)
+        return d, h.split("## What to do")[1].split("\n## ")[0], (d / "jira-comment.txt").read_text()
 
     def test_a_pass_draft_warns_about_unexplained_severe_signals_and_the_verdict_stays(self):
         d, check, txt = self.pass_draft(
@@ -1016,17 +1023,21 @@ class Signals(Rendering):
         )
         self.assertIn(
             "   - 1 severe browser signal on its pages no bug explains (a 5xx, a failed request, an error body or a "
-            "leak): a pass over them may hide a bug. Read Signals no bug explains first.\n",
+            "leak): a pass over them may hide a bug. Read Risks and Outstanding Concerns in REPORT.md first.\n",
             check,
         )
         self.assertIn(
-            "   - 2 other unexplained browser signals (4xx, console errors, request loops): see Signals no bug explains.\n",
+            "   - 2 other unexplained browser signals (4xx, console errors, request loops): see Risks and Outstanding "
+            "Concerns in REPORT.md.\n",
             check,
         )
         r = (d / "REPORT.md").read_text()
-        self.assertIn("- /form: POST /form → 500\n", r.split("## Signals no bug explains (3)")[1])  # named there, once
+        self.assertIn(
+            "- /form: POST /form → 500\n", r.split("#### Browser Signals No Bug Explains (3)")[1]
+        )  # named there, once
         self.assertNotIn("signal", txt)  # the comment stays clean
-        self.assertIn("\n\n✅ PASS · ", r)  # signals never change a verdict
+        self.assertIn("| Outcome | Passed |", r)  # signals never change a verdict
+        self.assertIn("\n\n✅ PASS · ", report.render_handoff(d))
 
     def test_a_severe_signal_past_the_shown_ones_is_still_listed(self):  # the warning sends the reader there
         log = "".join(
@@ -1036,7 +1047,7 @@ class Signals(Rendering):
             log + "21. [POST] http://localhost:8765/api/zones => [500] Internal Server Error\n"
         )
         self.assertIn("1 severe browser signal on its pages no bug explains", check)
-        sec = (d / "REPORT.md").read_text().split("## Signals no bug explains (21)")[1].split("\n## ")[0]
+        sec = (d / "REPORT.md").read_text().split("#### Browser Signals No Bug Explains (21)")[1].split("\n## ")[0]
         self.assertIn("- /form: POST /api/zones → 500\n", sec)
         self.assertIn("- /form: GET /api/avatars/15.png → 404\n", sec)
         self.assertNotIn("avatars/16.png", sec)
@@ -1048,6 +1059,7 @@ class Signals(Rendering):
             run={**RUN1, "notes": "POST /form 500 is the known fixture error, bug BUG-9."},
         )
         self.assertNotIn("signal", check)
+        core.connect().close()  # the user ignored it with qa-mem signal-ignore: a memory DB holds it
         ignored = {("/form", "request", "POST /form 500"): ("IGNORED", 2, "r0")}
         with mock.patch.object(signals, "signal_baseline", return_value=ignored):
             _, check, _ = self.pass_draft("1. [POST] http://localhost:8765/form => [500] Error\n")
@@ -1061,7 +1073,8 @@ class Signals(Rendering):
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
         self.assertIn("- /form: POST /graphql → 200 [error body: errors: Forbidden]\n", r)
-        self.assertIn("   - 1 severe browser signal on its pages no bug explains", r)  # under Post the Jira comment
+        h = report.render_handoff(d)
+        self.assertIn("   - 1 severe browser signal on its pages no bug explains", h)  # under Post the Jira comment
 
     def test_third_party_failures_fold_into_one_line_and_request_loops_show(self):
         self.config(releaseTemplates=TEMPLATES, allowedHosts=["localhost"])
@@ -1073,7 +1086,7 @@ class Signals(Rendering):
             "3. [GET] https://tiles.example.org/1/2/3.png => [FAILED] net::ERR\n" + loop
         )
         report.write_report(d)
-        sec = (d / "REPORT.md").read_text().split("## Signals no bug explains")[1].split("\n## ")[0]
+        sec = (d / "REPORT.md").read_text().split("#### Browser Signals No Bug Explains")[1].split("\n## ")[0]
         self.assertIn("- /form: POST /form → 500", sec)
         self.assertIn("- /form: GET /api/zones/:id ×6 (the same call 6 times: a request loop?)", sec)
         self.assertNotIn("cdn.example.com", sec.split("<details>")[0])
@@ -1089,11 +1102,12 @@ class Signals(Rendering):
             ("3. [GET] http://h/api/closures.json => [404] Not found\n", None, ["GET /api/closures.json → 404"]),
         ):
             r = self.signals_run(requests=requests, console=console, drafts=drafts)
-            self.assertNotIn("Signals no bug explains", r)
-            self.assertNotIn("signal", r.split("## What to do")[1].split("\n## ")[0])
+            self.assertNotIn("#### Browser Signals No Bug Explains", r)
+            self.assertNotIn("signal", self.h.split("## What to do")[1].split("\n## ")[0])
             # a draft no run file lists is still shown (the signal it explains is not)
-            self.assertEqual("Earlier bugs this run did not see" in r, bool(drafts))
-            self.assertNotIn("Problems reading this folder", r)
+            self.assertEqual("Earlier bugs this run did not see" in self.h, bool(drafts))
+            self.assertNotIn("Problems reading this folder", self.h)
+            self.assertNotIn("Problems Reading This Folder", r)
 
     def test_page_text_in_a_message_stays_text(self):
         r = self.signals_run(
@@ -1103,9 +1117,10 @@ class Signals(Rendering):
 
     def test_a_long_list_is_cut_and_says_where_the_rest_is(self):
         r = self.signals_run(requests=None, console="".join(f"[ERROR] row {i} failed @ :1\n" for i in range(30)))
-        self.assertIn("## Signals no bug explains (30)\n\n", r)
+        self.assertIn("#### Browser Signals No Bug Explains (30)\n\n", r)
         self.assertIn(
-            "- /form: console: row 14 failed\n- +15 more: see `requests-*.log` and `console-*.log` in `.data/`\n", r
+            "- /form: console: row 14 failed\n- +15 more: see the request and console logs in the folder's `.data/`\n",
+            r,
         )
         self.assertNotIn("row 15 failed", r)
 

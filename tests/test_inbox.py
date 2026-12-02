@@ -1085,20 +1085,25 @@ class Traceability(Rendering):
             ],
         }
         d, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
-        self.assertIn("### AC-2 Rejects 131: FAIL\n\n**FAIL**\n\n- **TC-2 Reject 131: FAIL (BUG-1).**", r)  # no link
-        self.assertIn("### BUG-1 Speed accepts 131 (HIGH, CONFIRMED)\n\n- Page /form · found by TC-2 (AC-2)\n", r)
+        self.assertIn("| AC-002 | Rejects 131 | TC-002 | Not Met | TC-002 failed; 1 serious confirmed defect(s) |", r)
+        self.assertIn("| TC-002 | [AC-002] Reject 131 | AC-002 | Error shown | — | FAIL | F-001 |", r)  # its finding
+        self.assertIn("- **Description:** Speed accepts 131 (on /form; found by TC-002 (AC-002)).\n", r)  # its case
+        h = self.handoff(d)
+        self.assertIn("### BUG-1 Speed accepts 131 (HIGH, CONFIRMED)\n\n- Page /form · found by TC-2 (AC-2)\n", h)
 
     def test_a_ticket_whose_requirements_changed_says_so(self):
         plan = {
             **PLAN1_ANSWERED,
             "tickets": [{**PLAN1["tickets"][0], "drift": "description changed in Jira since 2026-11-20"}],
         }
-        _, r = self.render_run([("form", RUN1)], plan=plan)
+        d, r = self.render_run([("form", RUN1)], plan=plan)
         self.assertIn(
             "\n\n⚠️ PASS WITH NOTES · build 1.42 · 2026-11-23 · 2 of 2 cases passed · no bugs\n\n"
             "requirements changed: description changed in Jira since 2026-11-20\n\n",
-            r,
+            self.handoff(d),
         )
+        self.assertIn("**Partially Passed** (2/2 test cases passed) — requirements changed: description changed", r)
+        self.assertIn("| AC-001 | Saves 0-130 | TC-001 | Partially Met | requirements changed |", r)
 
     def test_one_ticket_is_found_inside_a_multi_ticket_run(self):
         from support import PLAN

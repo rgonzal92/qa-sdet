@@ -42,9 +42,10 @@ Run folder
 - `signals`: `signals-triage`, `body-check`
 - `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)
 - `steps`: `run-cases` (a ticket run's given cases from one step script; it checks each step's verb, host and options itself; a count check runs Playwright's own locator through `run-code`)
-- `report_blocks`: the pieces of REPORT.md (a case, an AC's results, a bug's entry, the checks before posting, notes, history)
+- `report_blocks`: the pieces REPORT.md and its handoff share (the `Folder` and `TicketResult` records, bug labels, Jira state) and the handoff's own: its bug entry with its filing commands, the checks before posting, history
+- `report_sections`: REPORT.md, the stakeholder report: the `Report` record, display ids (`TC-001`, `F-001`), the evidence registry, the bug-draft reader, outcome, confidence and disposition, one builder per section of the 17 (`SECTIONS`)
 - `report_jira`: the Jira comment
-- `report`: `report` (REPORT.md assembled section by section, the run index)
+- `report`: `report` and `report --handoff` (the folder read once, REPORT.md's applicable sections numbered, `validate_report_artifacts`, the handoff, the run index)
 - `runstate`: `plan-find`, `next-action`
 - `inbox`: `inbox`, `inbox-sync`, `prep`, `dup-check --all`
 - `trace`: `trace-context` (the read-only bundle of `/qa-sdet:qa-trace`: source folders and their git state, Jira, memory, the code map), `trace-out` (a saved trace's path in `qa-out/traces/`)

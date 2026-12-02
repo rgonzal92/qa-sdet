@@ -635,7 +635,8 @@ def dup_check_all(run_dir):
             lines.append(f"{bid}: not checked against Jira ({failed[bid]})")
             continue
         lines.append(
-            f"{bid}: {len(saved[bid])} possible duplicate(s) saved; REPORT.md shows them above its filing command"
+            f"{bid}: {len(saved[bid])} possible duplicate(s) saved; qa-mem report --handoff shows them above its filing "
+            "command"
         )
         lines += [f"  possible duplicate: {x['key']} {x['summary']} (check it before filing)" for x in saved[bid]]
     return "\n".join(lines)

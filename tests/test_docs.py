@@ -168,9 +168,30 @@ class Docs(unittest.TestCase):
             (run / ".data").mkdir(parents=True)
             (run / ".data/plan.json").write_text(json.dumps(plan))
             out = report.render_report(run)
-        self.assertIn(plan["cases"][0]["id"], out)
-        self.assertIn(plan["tickets"][0]["acs"][0]["id"], out)
+        self.assertEqual((plan["cases"][0]["id"], plan["tickets"][0]["acs"][0]["id"]), ("TC-1", "AC-1"))
+        self.assertIn("| TC-001 |", out)  # REPORT.md shows its ids zero-padded; plan.json keeps TC-1
+        self.assertIn("| AC-001 |", out)
         self.assertEqual({c["priority"] for c in plan["cases"]} - {"P1", "P2", "P3"}, set())
+        for field in ("expected_source", "assumption", "resolution_impact", "objective", "source_analysis"):
+            self.assertIn(f"`{field}`", text("references/planning.md"), field)  # the optional report fields
+
+    def test_the_handoff_runs_at_once_for_the_main_session_only(self):
+        """Stage 4 relays `qa-mem report '<run>' --handoff`: the guard approves it for the main session at once, and
+        refuses it to the explorer (a coordinator command); the docs that hand off name it so."""
+        with tempfile.TemporaryDirectory() as d:
+            g, env = load_guard(os.path.realpath(d))
+            run = Path(os.path.realpath(d)) / "proj/qa-out/PROJ-1"
+            (run / ".data").mkdir(parents=True)
+            cmd = f"qa-mem report '{run}' --handoff"
+            ev = lambda role: g.evaluate(
+                {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(run.parent.parent), "agent_type": role}
+            )
+            with mock.patch.dict(os.environ, env):
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+                self.assertEqual(ev(""), (None, True))
+                self.assertIn("coordinator", ev("qa-sdet:qa-explorer")[0] or "")
+        for rel in ("references/ticket-stages.md", "skills/qa-report/SKILL.md", "references/run-setup.md"):
+            self.assertIn("qa-mem report '<run>' --handoff", text(rel), rel)
 
     def test_code_map_examples_ingest_whole(self):
         """Each example in code-map.md is one mapper's file: the hook ingests it with no row rejected or dropped."""

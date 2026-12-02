@@ -479,6 +479,26 @@ def url_allowed(url: object, hosts: Iterable[str]) -> bool:
     )
 
 
+_JIRA_BASE_BAD_RE = re.compile(r"[\s\\\"'<>()\[\]`]")
+
+
+def jira_base_url(v: object) -> str:
+    """The config's `jiraBaseUrl` as REPORT.md links a ticket under it: an http(s) URL with a host, no credentials,
+    whitespace, backslash, quote, bracket or parenthesis, its trailing `/` and `/browse` dropped; '' when it is not one
+    (doctor names it)."""
+    if not isinstance(v, str) or not v or _JIRA_BASE_BAD_RE.search(v):
+        return ""
+    try:
+        u = urlsplit(v)
+        host = u.hostname or ""
+    except ValueError:
+        return ""
+    if u.scheme not in ("http", "https") or not host or "@" in u.netloc or "%" in host or u.query or u.fragment:
+        return ""
+    base = v.rstrip("/")
+    return base[: -len("/browse")] if base.endswith("/browse") else base
+
+
 def norm_build(v: object) -> str:
     """Same build text however the page laid it out; empty, N/A, undefined or unknown* -> UNKNOWN."""
     build = cap(v)
@@ -590,12 +610,16 @@ def coverage_result(r: object) -> str:
 
 
 CASE_STATUSES = ("PASS", "FAIL", "BLOCKED", "NOT_RUN", "QUESTION")
+# the words REPORT.md and the Jira comment show a status by, as an agent may write them back
+_CASE_ALIASES = {"INCONCLUSIVE": "QUESTION", "NOT_EXECUTED": "NOT_RUN"}
 _CASE_SEP_RE = re.compile(r"[\s-]+")
 
 
 def case_status(v: object) -> str | None:
-    """'pass', 'Not run', 'not-run' -> PASS / NOT_RUN; None when it isn't one of CASE_STATUSES."""
+    """'pass', 'Not run', 'not-run' -> PASS / NOT_RUN; 'INCONCLUSIVE', 'Not executed' -> QUESTION / NOT_RUN (the words
+    the reports show); None when it isn't one of CASE_STATUSES."""
     s = _CASE_SEP_RE.sub("_", str(v or "").strip().upper())
+    s = _CASE_ALIASES.get(s, s)
     return s if s in CASE_STATUSES else None
 
 

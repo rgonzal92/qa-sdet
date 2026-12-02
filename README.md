@@ -43,7 +43,7 @@ Bare ticket numbers use your prefix (`1234` → `PROJ-1234`). Plain requests ("e
 ```
 qa-out/                        in your project, kept out of git: everything a run writes
   README.md                    index of every ticket and plan, newest first
-  PROJ-1234-speed-limit-form/REPORT.md   open this: verdict, what to do, results, bugs
+  PROJ-1234-speed-limit-form/REPORT.md   open this: outcome, results, findings, risks, questions
   PROJ-1234-speed-limit-form/bugs/ evidence/ repro/   bug drafts, screenshots and videos, Playwright repro specs
   runs/ init/ traces/ INBOX.md plugin-log.jsonl   explorations, the code map, saved traces, your inbox, the plugin's log
 ~/.local/share/qa-sdet/<app>.db                     the app's memory
@@ -52,7 +52,7 @@ qa-out/                        in your project, kept out of git: everything a ru
 
 ## Safety
 
-qa-sdet reads Jira and never writes to it: it prints the `acli` command for you to run. A guard hook checks QA work (its testers' calls, any call during a run, and commands that use `playwright-cli`, `qa-mem` or its data folder): it keeps the browser on `allowedHosts`, denies commands that name your sign-in or the memory DB (a command that walks your whole home folder, such as `grep -r x ~`, is not blocked), and asks before memory resets or settings changes. Separately, the tester is told to change nothing in the app's data unless you approved that change for the run (the plan's `may_change`): that is an instruction, not a guard check, so `REPORT.md` lists what each run changed. Screenshots and videos can't be scrubbed: look at them before attaching to Jira. Full rules: the guide's "Safety" and "Privacy".
+qa-sdet reads Jira and never writes to it: it prints the `acli` command for you to run. A guard hook checks QA work (its testers' calls, any call during a run, and commands that use `playwright-cli`, `qa-mem` or its data folder): it keeps the browser on `allowedHosts`, denies commands that name your sign-in or the memory DB (a command that walks your whole home folder, such as `grep -r x ~`, is not blocked), and asks before memory resets or settings changes. Separately, the tester is told to change nothing in the app's data unless you approved that change for the run (the plan's `may_change`): that is an instruction, not a guard check, so `REPORT.md` (Test Data and Environment Changes) lists what each run changed. Screenshots and videos can't be scrubbed: look at them before attaching to Jira. Full rules: the guide's "Safety" and "Privacy".
 
 ## Development
 

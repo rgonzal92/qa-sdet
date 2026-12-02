@@ -845,7 +845,15 @@ def read_text(path):
 
 
 # ---------- questions: plan, runs and QUESTION cases, merged; a string is open, {"text","status","answer"} as written ----
+def _said(x, key):
+    """A question's optional text field on one line ('' when missing or not text)."""
+    v = x.get(key)
+    return " ".join(v.split()) if isinstance(v, str) else ""
+
+
 def question_items(obj, label):
+    """The questions of a plan or run file: text, resolved, answer, where it was asked, its ticket, and what the team
+    works on meanwhile (`assumption`) and what the answer changed (`resolution_impact`), both optional."""
     out = []
     raw = obj.get("questions") if isinstance(obj, dict) else None
     raw = [raw] if isinstance(raw, str) and raw.strip() else raw  # one question written as text, not as a list
@@ -857,8 +865,10 @@ def question_items(obj, label):
                 str(x.get("answer") or ""),
                 x.get("ticket"),
             )
+            more = {"assumption": _said(x, "assumption"), "resolution_impact": _said(x, "resolution_impact")}
         elif isinstance(x, (str, int, float)) and not isinstance(x, bool):
             text, status, ans, tk = str(x), None, "", None
+            more = {"assumption": "", "resolution_impact": ""}
         else:
             continue
         text = " ".join(text.split())
@@ -870,6 +880,7 @@ def question_items(obj, label):
                     "answer": " ".join(ans.split()),
                     "where": label,
                     "ticket": tk,
+                    **more,
                 }
             )
     return out
@@ -900,6 +911,7 @@ def merge_questions(items):
             m = next((by_id[i, state] for i in named if (i, state) in by_id), None)
         if m is None:
             m = {"text": q["text"], "resolved": state, "answer": q["answer"], "where": []}
+            m.update(assumption=q.get("assumption", ""), resolution_impact=q.get("resolution_impact", ""))
             merged.append(m)
             index[k, state] = m
             if qid:
@@ -907,6 +919,8 @@ def merge_questions(items):
         by_text.setdefault(q["text"].lower(), m)
         m["resolved"] = m["resolved"] and q["resolved"]
         m["answer"] = m["answer"] or q["answer"]
+        m["assumption"] = m["assumption"] or q.get("assumption", "")
+        m["resolution_impact"] = m["resolution_impact"] or q.get("resolution_impact", "")
         if q["where"] and q["where"] not in m["where"]:
             m["where"].append(q["where"])
     return merged

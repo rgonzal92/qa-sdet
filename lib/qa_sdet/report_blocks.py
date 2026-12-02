@@ -1,6 +1,7 @@
-"""The pieces of REPORT.md, each a string the report joins with a blank line: status lines, lists and folds, a case,
-an AC's results, a bug's entry with its filing commands, the checks before a Jira comment is posted, exploration
-notes and the history table."""
+"""The pieces REPORT.md and the operator handoff share, and the handoff's own, each a string the report joins with a
+blank line: the Folder and TicketResult records, the bug labels and Jira state, and for the handoff (`qa-mem report
+--handoff`, teardown) its status lines, a bug's entry with its filing commands, the checks before a Jira comment is
+posted and the history table. REPORT.md's own sections are report_sections'."""
 
 from __future__ import annotations
 
@@ -18,7 +19,6 @@ if TYPE_CHECKING:  # NOSONAR
 
     from .contracts import JsonObj, Verdict
 
-STATUS_RANK = ("FAIL", "BLOCKED", "QUESTION", "NOT_RUN", "PASS")  # worst first
 COVERAGE_ICON = {"pass": "✅", "fail": "❌", "blocked": "⛔"}
 
 
@@ -62,39 +62,9 @@ def bug_link(bid, run_dir):
     return md.one_line(bid)
 
 
-def _plan_lines(t):
-    plan, out = t.get("plan") if isinstance(t.get("plan"), dict) else {}, []
-    for key, label in (
-        ("scope", "Scope"),
-        ("approach", "Approach"),
-        ("risks", "Risks"),
-        ("out_of_scope", "Out of scope"),
-        ("test_data", "Test data"),
-    ):
-        v = plan.get(key)
-        if isinstance(v, list) and v:
-            out.append(f"- **{label}:**")
-            out += [f"  - {md.paragraph(x)}" for x in v]
-        elif v and not isinstance(v, (list, dict)):
-            out.append(f"- **{label}:** {md.cell(v)}")
-    return out
-
-
-CASE_RESULT_WORD = {"PASS": "PASS", "FAIL": "FAIL", "BLOCKED": "BLOCKED", "NOT_RUN": "NOT RUN", "QUESTION": "QUESTION"}
-
-
-def _has_image(p):
+def has_image(p):
     """A non-empty file: an interrupted screenshot leaves an empty one, which is no image."""
     return p.is_file() and p.stat().st_size > 0
-
-
-def _evidence_file(run_dir, cid):
-    """evidence/TC-<n>.png (relative, URL-quoted) when the case image exists, else ''. Only TC-style ids."""
-    cid = str(cid or "")
-    if not re.fullmatch(r"[A-Za-z]+-\d+", cid):
-        return ""
-    name = f"{cid}.png"
-    return f"evidence/{quote(name)}" if _has_image(Path(run_dir) / "evidence" / name) else ""
 
 
 def draft_title(draft_path, fallback):
@@ -160,115 +130,6 @@ def fold(summary, blocks, opened=False):
 
 def _sh(lines):
     return "```sh\n" + "\n".join(lines) + "\n```"
-
-
-def worst_status(cases):
-    return next(s for s in STATUS_RANK if any(c["status"] == s for c in cases))
-
-
-def case_item(c, run_dir, with_status):
-    """A case as a list item: id, title and result in bold, then what it saw and, for a FAIL, its image (with a result:
-    each on its own line); its page, steps and expected result folded (open when it did not pass)."""
-    esc = lambda v: md.one_line(v).replace("*", "\\*")
-    head = " ".join(x for x in (esc(c["id"]), esc(c.get("title"))) if x)
-    if with_status:
-        word = CASE_RESULT_WORD[c["status"]]
-        if c.get("prior") or c.get("kept"):
-            word += f" on build {esc(c.get('build') or core.UNKNOWN)}, not re-run here"
-        head += f": {word}" + (f" ({bug_link(c['bug'], run_dir)})" if c.get("bug") else "")
-    actual, notes = md.cell(c.get("actual")), md.cell(c.get("notes"))
-    img = _evidence_file(run_dir, c["id"]) if with_status and c["status"] == "FAIL" else ""  # a pass needs none
-    said = [
-        x
-        for x in (
-            f"{actual}{'' if actual[-1] in '.!?:…' else '.'} Notes: {notes}" if actual and notes else actual or notes,
-            f"[image]({img})" + (" (not highlighted)" if c.get("annotated") is False else "") if img else "",
-        )
-        if x
-    ]
-    inner = [
-        " · ".join(
-            x
-            for x in (
-                f"Page: {md.one_line(c['route'])}" if c.get("route") else "",
-                f"priority {md.one_line(c['priority'])}" if c.get("priority") else "",
-            )
-            if x
-        )
-    ]
-    steps = c.get("steps")
-    if isinstance(steps, list):
-        inner.append("\n".join(f"{i}. {md.paragraph(x)}" for i, x in enumerate(steps, 1)))
-    elif steps:
-        inner.append(md.paragraph(steps))
-    inner += [f"Expected: {md.cell(c['expected'])}"] if c.get("expected") else []
-    inner = [b for b in inner if b]
-    folded = [fold("Steps", inner, with_status and c["status"] != "PASS")] if inner else []
-    if with_status:  # one block: what it saw and its image each on a line of their own
-        return f"- **{head}.**" + "".join("\n\n" + _indent(b, 2) for b in [*said, *folded])
-    line = f"- **{head}.**" + (f" {' · '.join(said)}" if said else "")
-    return line + "".join("\n\n" + _indent(b, 2) for b in folded)
-
-
-def case_list(items, with_status):
-    """Blocks for a list of (case, its item): with results, by outcome, worst first (a bold label for each outcome
-    present), one block per case with a blank line between; without, one list."""
-    if not with_status:
-        return [bullets([text for _, text in items])] if items else []
-    out = []
-    for status in STATUS_RANK:
-        group = [text for c, text in items if c["status"] == status]
-        out += [f"**{CASE_RESULT_WORD[status]}**", "\n\n".join(group)] if group else []
-    return out
-
-
-def ac_results(t, cases, run_dir, with_status, level, analysis=False):
-    """Blocks for a ticket's cases: its test plan folded, a heading per AC with the cases that cover it (a case under the
-    first AC it names, the others pointing there), then the ticket's cases that name none of its ACs; with results,
-    each group's cases by outcome (case_list). An `analysis` (qa-analyze: no cases yet) shows its notes open and each
-    AC's page instead."""
-    notes = ["\n".join(_plan_lines(t))] if _plan_lines(t) else []
-    blocks = [fold("Analysis" if analysis else "Test plan", notes, opened=analysis)] if notes else []
-    placed, acs = {}, results.entries(t, "acs")
-    for ac in acs:
-        aid = results.ac_id(ac)
-        covering = [c for c in cases if aid and results.ac_key(aid) in results.case_acs(c)]
-        now = [c for c in covering if not c.get("prior")]
-        state = (
-            ("" if analysis else "not covered by a case")
-            if not covering
-            else ""
-            if not with_status
-            else CASE_RESULT_WORD[worst_status(now)]
-            if now
-            else "PASS on build " + ", ".join(sorted({str(c.get("build") or core.UNKNOWN) for c in covering}))
-        )
-        title = " ".join(x for x in (md.one_line(aid), md.heading(ac.get("text"))) if x) or "untitled"
-        blocks.append(f"{'#' * level} {title}" + (f": {md.one_line(state)}" if state else ""))
-        if analysis and isinstance(ac.get("route"), str) and ac["route"].strip():
-            blocks.append(f"Page: {md.one_line(ac['route'])}")
-        items = []
-        for c in covering:
-            if c["id"] in placed:
-                items.append((c, f"- See {md.one_line(c['id'])} under {placed[c['id']]}."))
-            else:
-                placed[c["id"]] = md.one_line(aid)
-                items.append((c, case_item(c, run_dir, with_status)))
-        blocks += case_list(items, with_status)
-    rest = [c for c in cases if c["id"] not in placed]
-    if rest:
-        blocks += [f"{'#' * level} Other cases"] if acs else []
-        blocks += case_list([(c, case_item(c, run_dir, with_status)) for c in rest], with_status)
-    return blocks
-
-
-def _env_line(plan, runs):
-    """The app's URL and the browser the runs used (plan.json is written before any browser opens: the runs win)."""
-    env = plan.get("env") if isinstance(plan.get("env"), dict) else {}
-    renvs = [r["env"] for _, r in runs if isinstance(r.get("env"), dict)]
-    used = ", ".join(sorted({str(e["browser"]) for e in renvs if e.get("browser")})) or str(env.get("browser") or "")
-    url = str(env.get("url") or (renvs[0].get("url") if renvs else "") or "")
-    return dot_line([url, f"browser {used}" if used else ""])
 
 
 def ran_as(runs):
@@ -350,7 +211,7 @@ def bug_label(b):
     return b.get("id") or (f"known bug {str(b.get('hash'))[:12]}" if b.get("hash") else "")
 
 
-def _bug_title(b, run_dir):
+def bug_title(b, run_dir):
     bid = b.get("id") or ""
     return b.get("title") or (draft_title(Path(run_dir) / "bugs" / f"{bid}.md", "") if bid else "")
 
@@ -359,7 +220,7 @@ def bug_name(b, run_dir, plain=False):
     """'[BUG-n](bugs/BUG-n.md) title' (its id linked when the draft exists; not when plain), 'known bug <hash> title' or
     the title."""
     ref = bug_link(b["id"], run_dir) if b.get("id") and not plain else md.one_line(bug_label(b))
-    return " ".join(x for x in (ref, md.one_line(_bug_title(b, run_dir))) if x) or "untitled bug"
+    return " ".join(x for x in (ref, md.one_line(bug_title(b, run_dir))) if x) or "untitled bug"
 
 
 def severity(b):
@@ -443,7 +304,7 @@ def _filing(b, owners, run_abs, cfg, states, doubt):
             run_abs / "evidence" / f"{bid}-network.txt",
             run_abs / "repro" / f"{bid}.spec.ts",
         )
-        if _has_image(p)  # an empty file (an interrupted video, log or spec) is nothing to attach
+        if has_image(p)  # an empty file (an interrupted video, log or spec) is nothing to attach
     ]
     if attach:
         cmds.append("# attach (look at images and videos first): " + " ".join(shlex.quote(str(p)) for p in attach))
@@ -474,16 +335,16 @@ def bug_entry(b, owners, here, level, folder: Folder):
     # (is_file: evidence '.', '..' or '/' names a folder, and a link to it is broken)
     img = (
         f"evidence/{quote(png.name)}"
-        if bid and _has_image(png)
+        if bid and has_image(png)
         else f"evidence/{quote(ev.name)}"
-        if b.get("evidence") and _has_image(run_dir / "evidence" / ev.name)
+        if b.get("evidence") and has_image(run_dir / "evidence" / ev.name)
         else ""
     )
     files = [
         f"[draft](bugs/{bid}.md)" if bid and (run_dir / "bugs" / f"{bid}.md").is_file() else "",
         f"[image]({img})" + (" (not highlighted)" if b.get("annotated") is False else "") if img else "",
         f"[console](evidence/{bid}-console.png)"
-        if bid and _has_image(run_dir / "evidence" / f"{bid}-console.png")
+        if bid and has_image(run_dir / "evidence" / f"{bid}-console.png")
         else "",
         f"[video](evidence/{bid}.webm)" if bid and (run_dir / "evidence" / f"{bid}.webm").is_file() else "",
         f"[repro](repro/{bid}.spec.ts)" if bid and (run_dir / "repro" / f"{bid}.spec.ts").is_file() else "",
@@ -504,12 +365,12 @@ def bug_entry(b, owners, here, level, folder: Folder):
     return [head, *([bullets(lines)] if lines else []), *([_sh(cmds)] if cmds else [])]
 
 
-def _evidence_gaps(cases, run_dir):
+def evidence_gaps(cases, run_dir):
     """Ids of the FAIL cases without a non-empty evidence/<id>.png (a passing case needs no image)."""
     out = []
     for c in cases:
         p = Path(run_dir) / "evidence" / f"{c['id']}.png"
-        if c["status"] == "FAIL" and re.fullmatch(r"[A-Za-z]+-\d+", str(c["id"])) and not _has_image(p):
+        if c["status"] == "FAIL" and re.fullmatch(r"[A-Za-z]+-\d+", str(c["id"])) and not has_image(p):
             out.append(c["id"])
     return out
 
@@ -538,19 +399,19 @@ def post_checks(t, i: TicketResult, run_dir, retest_of):
             + (f" (retest of {md.one_line(retest_of)})" if retest_of else "")
             + ": the comment says so."
         )
-    out += [f"{md.one_line(cid)} has no evidence image: take it or say why." for cid in _evidence_gaps(mine, run_dir)]
+    out += [f"{md.one_line(cid)} has no evidence image: take it or say why." for cid in evidence_gaps(mine, run_dir)]
     if v not in ("PASS", "PASS WITH NOTES"):
         return out
     severe = [k for _, k in unexplained if signals.signal_severity(k) == "severe"]
     if severe:
         out.append(
             f"{plural(len(severe), 'severe browser signal')} on its pages no bug explains (a 5xx, a failed request, an "
-            "error body or a leak): a pass over them may hide a bug. Read Signals no bug explains first."
+            "error body or a leak): a pass over them may hide a bug. Read Risks and Outstanding Concerns in REPORT.md first."
         )
     if len(unexplained) > len(severe):
         out.append(
             f"{plural(len(unexplained) - len(severe), 'other unexplained browser signal')} (4xx, console errors, request "
-            "loops): see Signals no bug explains."
+            "loops): see Risks and Outstanding Concerns in REPORT.md."
         )
     return out
 
@@ -567,44 +428,6 @@ def post_item(key, name, checks, multi):
 def post_block(posts):
     """The block after What to do: the command to post each Jira comment, in the list's order. posts: [(key, file)]."""
     return _sh([f"acli jira workitem comment create --key {key} --body-file {shlex.quote(str(f))}" for key, f in posts])
-
-
-def notes_blocks(plan, runs):
-    blocks = ["## Exploration notes"]
-    if env := _env_line(plan, runs):
-        blocks.append(f"App: {env}")
-    blocks.append("Heuristics: ✅ checked, no problem · ❌ problem found · ⛔ could not be checked")
-    for name, r in runs:
-        route = r.get("target") or next((p.get("route") for p in results.entries(r, "pages")), "") or name
-        cov = {}
-        for p in results.entries(r, "pages"):
-            for c in results.entries(p, "coverage"):
-                if core.norm(c.get("heuristic")):
-                    h, res = core.heuristic_id(c["heuristic"]), core.coverage_result(c.get("result"))
-                    order = ("fail", "blocked", "pass")
-                    if h not in cov or (
-                        res in order and (cov[h] not in order or order.index(res) < order.index(cov[h]))
-                    ):
-                        cov[h] = res
-        icons = ", ".join(f"{h} {COVERAGE_ICON.get(v, v)}" for h, v in cov.items())
-        title = f"{route} ({name}: {r.get('status') or '?'}, build {r.get('build') or '?'})" + (
-            f" — {icons}" if icons else ""
-        )
-        inner = [f"Stopped: {md.cell(r['stop_reason'])}"] if r.get("stop_reason") else []
-        if r.get("notes") or r.get("summary"):
-            inner.append(md.paragraph(core.short(r.get("notes") or r.get("summary"), 1500)))
-        blocks.append(fold(title, inner))
-    leads = results.leads(runs)
-    if leads:
-        lines = [
-            f"- {md.cell(x['priority'])} {md.cell(x['route'])}"
-            + (f" ({md.cell(x['kind'])})" if x.get("kind") else "")
-            + ": "
-            + md.cell(": ".join(str(x[f]) for f in ("target", "reason") if x.get(f)))
-            for x in leads[:10]
-        ]
-        blocks.append(fold(f"Suggested follow-up leads ({len(leads)})", ["\n".join(lines)]))
-    return blocks
 
 
 def history_table(run_dir, key, now):

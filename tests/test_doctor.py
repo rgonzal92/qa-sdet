@@ -478,6 +478,36 @@ class Doctor(Base):
             self.config(**{**good, **bad})
             self.assertIn(want, self.doctor_out(), bad)
 
+    def test_doctor_validates_the_optional_jira_base_url(self):
+        """REPORT.md links a ticket key to `<jiraBaseUrl>/browse/<KEY>`: only an http(s) URL with a host, no
+        credentials and no whitespace or backslash is one."""
+        good = dict(
+            app="x",
+            qaBaseUrl="https://qa.example.com",
+            allowedHosts=["qa.example.com"],
+            ssoHost="login.x.com",
+            buildSource={"type": "selector", "value": "footer"},
+        )
+        self.config(**good)
+        out = self.doctor_out()
+        self.assertNotIn("jiraBaseUrl", out)  # optional: unset says nothing
+        for ok in ("https://your-org.atlassian.net", "http://jira.example.com/browse/"):
+            self.config(**good, jiraBaseUrl=ok)
+            out = self.doctor_out()
+            self.assertIn("ok   jiraBaseUrl is the Jira site's http(s) address", out, ok)
+            self.assertNotIn("not a key qa-sdet reads", out)
+        for bad in (
+            "ftp://your-org.atlassian.net",
+            "https://user:pw@your-org.atlassian.net",
+            "https://your-org.atlassian.net/a b",
+            "https://your-org.atlassian.net\\x",
+            "javascript:alert(1)",
+            "https://",
+            42,
+        ):
+            self.config(**good, jiraBaseUrl=bad)
+            self.assertIn("FIX  jiraBaseUrl", self.doctor_out(), bad)
+
     def test_qa_rules_over_the_brief_limit_or_a_symlink_get_a_fix_line(self):
         """Found in the docs audit: the brief takes the project's qa-rules.md cut at ops.RULES_CAP characters and skips
         a symlinked one, both silently, so a rule past the cut or in a linked file never reached the explorer."""

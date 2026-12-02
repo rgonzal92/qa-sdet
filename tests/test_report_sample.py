@@ -1,8 +1,9 @@
-"""Two sample reports and their Jira comments (qa_sdet.report): what each must say, not their exact text (a wording
-or spacing change is free; the checks below pin what a reader relies on)."""
+"""Two sample reports, their handoffs and their Jira comments (qa_sdet.report): what each must say, not their exact text
+(a wording or spacing change is free; the checks below pin what a reader relies on)."""
 
 import json
 import os
+import re
 import time
 import unittest
 
@@ -17,14 +18,15 @@ from support import (
     fenced_list_items,
     good_draft,
     loose_lists,
+    section,
     spacing_problems,
 )
 
-from qa_sdet import core, report
+from qa_sdet import core, report, results
 
 
 class Sample(Rendering):
-    """The two-ticket fixture as two ticket folders: REPORT.md and jira-comment.txt; each fact once."""
+    """The two-ticket fixture as two ticket folders: REPORT.md, the handoff and jira-comment.txt; each fact once."""
 
     PLANS = {
         "PROJ-1": {**PLAN, "title": "PROJ-1", "tickets": PLAN["tickets"][:1], "cases": PLAN["cases"][:2]},
@@ -58,21 +60,40 @@ class Sample(Rendering):
 
     def test_the_fixture_renders_what_a_reader_relies_on(self):
         (d1, r1), (d2, r2) = self.sample()
-        # the verdict line first: icon, verdict, build, day, cases passed, bugs
-        self.assertEqual(r1.splitlines()[2], "❌ FAIL · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug")
-        self.assertEqual(
-            r2.splitlines()[2], "⚠️ PASS WITH NOTES · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug"
+        # the outcome first, as the Jira comment's QA Status says it, with what was tested
+        self.assertIn("| Outcome | Failed |", r1)
+        self.assertIn("| Outcome | Inconclusive |", r2)
+        self.assertIn("Outcome: **Failed** (1/2 test cases passed) — TC-002 failed (AC-002); F-001 HIGH.", r1)
+        # cross-references: the Results row names the AC, its finding and its image; the finding its evidence
+        self.assertIn(
+            "| TC-002 | [AC-002] Reject 131 | AC-002 | Error shown | 131 saved | FAIL | [E-001](evidence/TC-2.png), F-001 |",
+            r1,
         )
-        # What to do: file the bug before posting the comment, and the post is one command on the run's own file
-        todo = r1.split("## What to do")[1].split("## Results")[0]
+        self.assertIn(
+            "- **Evidence:** [E-002](bugs/BUG-1.md), [E-003](evidence/BUG-1.png), [E-004](repro/BUG-1.spec.ts)\n", r1
+        )
+        self.assertEqual(
+            re.findall(r"(?m)^\| (E-\d{3}) \|", section(r1, "Supporting Evidence")),
+            ["E-001", "E-002", "E-003", "E-004"],
+        )
+        self.assertIn("| TC-004 | [AC-001] Ties | AC-001 | Stable | Order of ties unspecified | INCONCLUSIVE | — |", r2)
+        self.assertIn("### Q-001\n\n- **Question:** Is 0 a valid speed? (raised in /form)", r1)
+        self.assertIn("- **Question:** TC-004 Ties is inconclusive: Order of ties unspecified", r2)
+        # the handoff: file the bug before posting the comment, and the post is one command on the run's own file
+        h1 = self.handoff(d1)
+        self.assertEqual(h1.split("\n\n")[1], "❌ FAIL · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug")
+        todo = h1.split("## What to do")[1].split("## Bugs")[0]
         self.assertLess(todo.index("File the bug: [BUG-1](bugs/BUG-1.md)"), todo.index("Post the Jira comment"))
         self.assertIn(f"--key PROJ-1 --body-file {d1.resolve()}/jira-comment.txt", todo)
-        # an AC's cases grouped by outcome, the worse first (v0.17.0): the question before the pass
-        ac = r2.split("### AC-1 Sorted by date: QUESTION")[1].split("\n## ")[0]
-        self.assertLess(ac.index("**QUESTION**"), ac.index("**PASS**"))
-        self.assertLess(ac.index("TC-4 Ties: QUESTION"), ac.index("TC-3 Sort: PASS"))
         # the filing block names the bug's hash for bug-status
-        self.assertIn(f"qa-mem bug-status {core.bug_hash('/form', 'Speed accepts 131')} FILED <JIRA-KEY>", r1)
+        self.assertIn(f"qa-mem bug-status {core.bug_hash('/form', 'Speed accepts 131')} FILED <JIRA-KEY>", h1)
+        self.assertEqual(
+            self.handoff(d2).split("\n\n")[1],
+            "⚠️ PASS WITH NOTES · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug",
+        )
+        for r in (r1, r2):
+            for absent in ("acli", "qa-mem", "## What to do", "possible duplicate", "## History"):
+                self.assertNotIn(absent, r)
         c1, c2 = ((d / "jira-comment.txt").read_text() for d in (d1, d2))
         self.assertTrue(c1.startswith("**QA Status:** Failed (1/2)\n\n**Build/Version:** 1.42\n\n"), c1)
         self.assertIn("- **TC-02** `[FAIL]` — Reject 131. **Actual:** 131 saved. **Expected:** Error shown.\n", c1)
@@ -83,37 +104,48 @@ class Sample(Rendering):
         idx = (self.proj / "qa-out/README.md").read_text()
         self.assertIn("| [PROJ-1 — Speed limit form](PROJ-1/REPORT.md) | ticket | PROJ-1 ❌ FAIL | 1 |", idx)
 
+    def test_every_sample_validates(self):
+        for d, _ in self.sample():
+            rep = report._gather(d, core.config(), results.load_run(d))
+            text = (d / "REPORT.md").read_text()
+            self.assertEqual(report.validate_report_artifacts(rep, text, rep.drafts, rep.evidence), [], d.name)
+
     def every_kind(self):
-        """The sample's two ticket reports, then a two-ticket folder (two comments to post, two bugs to file), an
-        exploration's and a plan's."""
-        (_, r1), (_, r2) = self.sample()
+        """The sample's two ticket folders, then a two-ticket folder (two comments to post, two bugs to file), an
+        exploration's and a plan's: [(REPORT.md, the handoff)]."""
+        (d1, r1), (d2, r2) = self.sample()
         both = self.rundir(plan=PLAN, runs=[("form", RUN_FORM), ("list", RUN_LIST)])
         (both / "bugs/BUG-1.md").write_text(good_draft(core.bug_hash("/form", "Speed accepts 131")))
         (both / "bugs/BUG-2.md").write_text("# Header misaligned\n")
         report.write_report(both)
         explore = self.rundir("2026-11-24-form", runs=[("form", {**RUN_FORM, "mode": "explore", "cases": []})])
         plan_only = self.rundir("2026-11-24-plan", plan={**PLAN, "kind": "plan", "questions": ["Units?"]})
-        return [r1, r2, report.render_report(both), report.render_report(explore), report.render_report(plan_only)]
+        return [(r1, self.handoff(d1)), (r2, self.handoff(d2))] + [
+            (report.render_report(d), self.handoff(d)) for d in (both, explore, plan_only)
+        ]
 
     def test_every_heading_table_fence_and_fold_has_blank_lines_around_it(self):
-        for text in self.every_kind():
+        for text in (t for pair in self.every_kind() for t in pair):
             self.assertEqual(spacing_problems(text), [], text)
             self.assertNotIn("\n\n\n", text)
 
     def test_a_command_block_follows_its_list_and_the_list_renders_tight(self):
         """A fenced block inside one item (Post the Jira comment, File it) needs blank lines around it, and a renderer
-        showed the whole list loose. Only a list of cases, whose Steps fold, still is."""
-        texts = self.every_kind()
+        showed the whole list loose. REPORT.md holds no command block at all."""
+        kinds = self.every_kind()
+        handoffs = [h for _, h in kinds]
         said = [
             (
                 t.count(" — run the block below"),
                 t.count(" — run its line in the block below"),
                 t.count("File it: run the"),
             )
-            for t in texts
+            for t in handoffs
         ]  # (comments to post, ones beside another ticket's, bugs to file)
         self.assertEqual(said, [(1, 0, 1), (1, 0, 1), (0, 2, 2), (0, 0, 0), (0, 0, 0)])
-        self.assertEqual([t.count("```sh\n") for t in texts], [2, 2, 3, 0, 0])  # one per list, none empty
+        self.assertEqual([t.count("```sh\n") for t in handoffs], [2, 2, 3, 0, 0])  # one per list, none empty
+        self.assertEqual([r.count("```") for r, _ in kinds], [0] * 5)
+        texts = [t for pair in kinds for t in pair]
         for text in texts:
             self.assertEqual(fenced_list_items(text), [], text)
         loose = [loose_lists(text) for text in texts]
@@ -127,7 +159,7 @@ class Sample(Rendering):
         run = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "actual": long}]}
         d, r = self.folder("PROJ-1", [("form", run)])
         comment = (d / "jira-comment.txt").read_text()
-        self.assertEqual((r.count(long), comment.count(long)), (1, 1))
+        self.assertEqual((section(r, "Results").count(long), comment.count(long)), (1, 1))
         self.assertIn(f"- **TC-02** `[FAIL]` — Reject 131. **Actual:** {long} **Expected:** ", comment)  # never cut
         self.assertNotIn("…", r + comment)
 
@@ -136,14 +168,17 @@ class Sample(Rendering):
         for d in (d1, d2):
             comment = (d / "jira-comment.txt").read_text()
             self.assertEqual(comment.count("- **Bug:** "), 1, comment)  # a case's BUG-1 is no Jira key
-            self.assertIn("\n- **TC-0", comment)  # a case goes by the id REPORT.md and the plan give it, two digits
+            self.assertIn("\n- **TC-0", comment)  # a case goes by the id the plan gives it, two digits
             self.assertNotRegex(comment, r"BUG-|/qa-out/|&lt;|<[A-Za-z]")
         jira = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "bug": "BUG-1, PROJ-55"}]}
-        d, _ = self.folder("PROJ-1", [("form", jira)])
+        d, r = self.folder("PROJ-1", [("form", jira)])
         self.assertIn(
             "- **Bug:** Speed accepts 131 (HIGH), not filed yet\n- **Bug:** PROJ-55\n",
             (d / "jira-comment.txt").read_text(),
         )
+        self.assertIn(
+            "| FAIL | [E-001](evidence/TC-2.png), F-001, PROJ-55 |", r
+        )  # its finding and the Jira key it names
 
     def test_the_comment_names_a_known_bug_by_its_hash(self):
         """Found live: a case said "Known bug 61e2ff0fb387" and the Bug line gave a title only: nothing tied the two,
@@ -164,7 +199,7 @@ class Sample(Rendering):
     def test_a_question_case_whose_question_is_listed_is_one_thing_to_do(self):
         """Found live: an explorer marked a case QUESTION and wrote its question in `questions`: What to do said twice
         to answer it, once by its text and once by its case."""
-        todo = lambda r: r.split("## What to do")[1].split("\n## ")[0]
+        todo = lambda h: h.split("## What to do")[1].split("\n## ")[0]
         for asked in ("TC-4: do ties keep the order they were added in?", "Order of ties unspecified: which is first?"):
             with self.subTest(asked=asked):
                 self.n = getattr(self, "n", 0) + 1
@@ -172,11 +207,14 @@ class Sample(Rendering):
                     f"PROJ-2-{self.n}", plan=self.PLANS["PROJ-2"], runs=[("list", {**RUN_LIST, "questions": [asked]})]
                 )
                 report.write_report(d)
-                steps = todo((d / "REPORT.md").read_text())
+                steps = todo(self.handoff(d))
                 self.assertIn(f"Answer: {asked}", steps)
                 self.assertNotIn("Answer the question TC-4 raised", steps)
+                qs = section((d / "REPORT.md").read_text(), "Questions for the Team")
+                self.assertEqual(qs.count("### Q-"), 1)  # one question, not the case again
         d, r = self.folder("PROJ-2", [("list", {**RUN_LIST, "questions": ["Is the header fixed?"]})])
-        self.assertIn("Answer the question TC-4 raised: see Results.", todo(r))  # another question: both stand
+        self.assertIn("Answer the question TC-4 raised: see Results.", todo(self.handoff(d)))  # another: both stand
+        self.assertEqual(section(r, "Questions for the Team").count("### Q-"), 2)
 
     def test_no_comment_holds_a_placeholder(self):
         """Release names and the Fixed note only when known; an unknown build said in words; never `<…>` to fill in."""
@@ -199,32 +237,37 @@ class Sample(Rendering):
                     if build != "1.42":
                         self.assertTrue(comment.startswith("**QA Status:** "), comment)
                         self.assertEqual(comment.splitlines()[2].split(" (")[0], "**Build/Version:** Unknown", comment)
-                        self.assertIn("The build is unknown in this run: confirm", r)
+                        self.assertIn("The build is unknown in this run: confirm", self.handoff(d))
+                        self.assertIn("| Build / Version | Unknown", r)
+                        self.assertIn("The build under test is unknown", r)
 
     def test_a_history_of_this_run_alone_is_left_to_the_status_line(self):
-        """Its one row said again what the status line says: the table shows once an earlier run is in it."""
+        """Its one row said again what the status line says: the table shows once an earlier run is in it. The history
+        is the handoff's: REPORT.md is this run's."""
         d, r = self.folder("PROJ-1", [("form", RUN_FORM)])
         self.assertEqual(len((d / ".data/history.jsonl").read_text().splitlines()), 1)
-        self.assertNotIn("## History", r)
-        self.assertIn("❌ FAIL · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug\n", r)  # what its row said
+        h = self.handoff(d)
+        self.assertNotIn("## History", h + r)
+        self.assertIn("❌ FAIL · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug\n", h)  # what its row said
         row = lambda date, build: json.dumps(
             {"date": date, "build": build, "ticket": "PROJ-1", "verdict": "FAIL", "cases": {}, "bugs": 1}
         )
         for date, build in (("2026-11-23", "1.41"), ("2026-11-22", "1.42")):  # another build, or another day
             with self.subTest(date=date, build=build):
                 (d / ".data/history.jsonl").write_text(row(date, build) + "\n")
-                r = report.render_report(d)  # its one row is no line of this run: shown
+                h = self.handoff(d)  # its one row is no line of this run: shown
                 self.assertIn(
                     f"## History\n\n| Date | Build | Verdict | Cases | Bugs |\n|---|---|---|---|---|\n| {date} | {build} |",
-                    r,
+                    h,
                 )
                 report.write_report(d)  # this run's line added below the earlier one: both shown
-                rows = [x for x in (d / "REPORT.md").read_text().splitlines() if x.startswith("| 2026")]
+                rows = [x for x in self.handoff(d).splitlines() if x.startswith("| 2026")]
                 self.assertEqual([x.split(" | ")[:2] for x in rows], [["| 2026-11-23", "1.42"], [f"| {date}", build]])
+                self.assertNotIn("## History", (d / "REPORT.md").read_text())
         (d / ".data/history.jsonl").unlink()
         d, r = self.folder("PROJ-1", [("form", RUN_FORM), ("again", {**RUN_FORM, "build": "1.43"})])
         self.assertEqual(json.loads((d / ".data/history.jsonl").read_text())["build"], "1.42, 1.43")  # every build
-        self.assertNotIn("## History", r)  # still this run's line alone
+        self.assertNotIn("## History", self.handoff(d))  # still this run's line alone
 
     def test_history_rows_newest_first_and_earlier_bugs_this_run_did_not_see(self):
         d = self.rundir("PROJ-1", plan=self.PLANS["PROJ-1"])
@@ -256,7 +299,8 @@ class Sample(Rendering):
             "cases": [{**RUN_FORM["cases"][0]}, {"id": "TC-2", "status": "PASS"}],
         }
         d, r = self.folder("PROJ-1", [("form", run)])
-        history = r.split("## History\n\n", 1)[1]
+        h = self.handoff(d)
+        history = h.split("## History\n\n", 1)[1]
         rows = [x for x in history.splitlines() if x.startswith("| 2026")]
         self.assertEqual(
             rows,
@@ -271,10 +315,11 @@ class Sample(Rendering):
             "- [BUG-3](bugs/BUG-3.md) Old title\n",
             history,
         )
-        self.assertNotIn("BUG-3", r.split("## History")[0])  # no verdict counts it: not something to file now
+        self.assertNotIn("BUG-3", h.split("## History")[0])  # no verdict counts it: not something to file now
+        self.assertNotIn("Old title", r)  # nor a finding of this run
         (d / ".data/history.jsonl").unlink()
         (d / "bugs/BUG-3.md").unlink()
-        self.assertNotIn("## History", report.render_report(d))  # no file and no earlier draft: no section
+        self.assertNotIn("## History", self.handoff(d))  # no file and no earlier draft: no section
 
 
 if __name__ == "__main__":

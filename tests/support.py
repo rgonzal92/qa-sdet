@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -400,6 +401,25 @@ class Rendering(Base):
         d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=runs)
         report.write_report(d)
         return d, (d / "REPORT.md").read_text()
+
+    def handoff(self, d):
+        """The operator handoff of a rendered folder: what `qa-mem report --handoff` prints before its last line."""
+        return report.render_handoff(d)
+
+
+def section(text, title):
+    """The body of REPORT.md's numbered section `title` (`## <n>. <title>`), up to the next one; None without it."""
+    m = re.search(rf"(?m)^## \d+\. {re.escape(title)}\n", text)
+    if m is None:
+        return None
+    rest = text[m.end() :]
+    after = re.search(r"(?m)^## \d+\. ", rest)
+    return rest[: after.start()] if after else rest
+
+
+def sections(text):
+    """REPORT.md's numbered section titles, in order, with their numbers: [(1, 'Overview'), ...]."""
+    return [(int(n), t) for n, t in re.findall(r"(?m)^## (\d+)\. (.+)$", text)]
 
 
 GOOD_SPEC = """import { test, expect } from '@playwright/test';

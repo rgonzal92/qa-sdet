@@ -103,7 +103,8 @@ class PlanFindAndRetest(Rendering):
             ],
         )
         report.write_report(prior)
-        self.assertIn("\n- PROJ-1: ❌ FAIL — ", (prior / "REPORT.md").read_text())
+        self.assertIn("\n- PROJ-1: ❌ FAIL — ", report.render_handoff(prior))
+        self.assertIn("\n- PROJ-1: **Failed** (", (prior / "REPORT.md").read_text())
         lr = json.loads(cli("plan-find", str(self.proj), "--run", str(prior))[1])["latest_run"]
         self.assertEqual([c["id"] for c in lr["retest_cases"]], ["TC-1", "TC-2", "TC-5"])
         self.assertEqual([c["id"] for c in lr["passed_cases"]], ["TC-3", "TC-4", "TC-6"])
@@ -118,7 +119,8 @@ class PlanFindAndRetest(Rendering):
             "2026-11-21-PROJ-1+PROJ-2", plan=retest, runs=[("fail", ran("/fail", "COMPLETED", ("TC-5", "PASS")))]
         )
         report.write_report(d)
-        self.assertIn("\n- PROJ-1: ⛔ BLOCKED — ", (d / "REPORT.md").read_text())
+        self.assertIn("\n- PROJ-1: ⛔ BLOCKED — ", report.render_handoff(d))
+        self.assertIn("\n- PROJ-1: **Blocked** (", (d / "REPORT.md").read_text())
         self.assertIn("**QA Status:** Blocked", (d / "jira-comment-PROJ-1.txt").read_text())
 
     def test_retest_trusts_a_pass_exactly_when_the_verdict_does(self):  # one rule for "a run that ended BLOCKED"
@@ -167,8 +169,13 @@ class PlanFindAndRetest(Rendering):
         )
         report.write_report(d)
         want = {"QA-1": "⚠️ PASS WITH NOTES", "QA-2": "⛔ BLOCKED", "QA-3": "⚠️ PASS WITH NOTES", "QA-4": "✅ PASS"}
-        r = (d / "REPORT.md").read_text()
+        r = report.render_handoff(d)
         self.assertEqual({k: re.search(rf"^- {k}: (.+?) — ", r, re.M).group(1) for k in want}, want)
+        said = (d / "REPORT.md").read_text()  # each outcome as its Jira comment's QA Status says it
+        self.assertEqual(
+            {k: re.search(rf"^- {k}: \*\*(.+?)\*\*", said, re.M).group(1) for k in want},
+            {"QA-1": "Inconclusive", "QA-2": "Blocked", "QA-3": "Partially Passed", "QA-4": "Passed"},
+        )  # QA-1: its open blocking question; QA-3: a pass from an earlier build only
         self.assertIn(", ".join(f"{k} {v}" for k, v in want.items()), (d.parent / "README.md").read_text())
         con = core.connect()
         try:
@@ -207,7 +214,8 @@ class PlanFindAndRetest(Rendering):
         pid = plan["prior_passed"][0]["id"]
         (prior / f"evidence/{pid}.png").write_bytes(b"png")
         run = {**RUN1, "build": "1.43", "cases": [{"id": c["id"], "status": "PASS"} for c in plan["cases"]]}
-        d, r = self.render_run([("form", run)], plan=plan)
+        d, _ = self.render_run([("form", run)], plan=plan)
+        r = report.render_handoff(d)
         self.assertIn("\n\nticket · 2026-11-23 · build 1.43 · retest of 2026-11-23-PROJ-1+PROJ-2\n\n", r)
         self.assertIn(
             "## PROJ-2: Incident list\n\n⚠️ PASS WITH NOTES · build 1.43 · 2 of 2 cases passed (2 on an earlier build) · "
@@ -232,17 +240,18 @@ class PlanFindAndRetest(Rendering):
             "prior_passed": [{**PLAN1["cases"][0], "build": "1.42"}],
         }
         run_pass = {**RUN1, "build": "1.43", "cases": [{"id": "TC-2", "status": "PASS", "actual": "Error shown"}]}
-        d, r = self.render_run([("form", run_pass)], plan=plan)
+        d, report_md = self.render_run([("form", run_pass)], plan=plan)
+        r = report.render_handoff(d)
         self.assertIn(
             "\n\n⚠️ PASS WITH NOTES · build 1.43 · 2026-11-23 · 2 of 2 cases passed (1 on an earlier build) · no bugs · "
             "retest of 2026-11-23-PROJ-1\n\n",
             r,
         )
+        self.assertIn("| Activity | Ticket Retest (of 2026-11-23-PROJ-1) |", report_md)
         self.assertIn("1 case verified on prior build 1.42; not re-run here", r)
         self.assertIn(
-            "### AC-1 Saves 0-130: PASS on build 1.42\n\n**PASS**\n\n"
-            "- **TC-1 Save 130: PASS on build 1.42, not re-run here.**",
-            r,
+            "| TC-001 | [AC-001] Save 130 | AC-001 | Saved | (verified on build 1.42, not re-run here) | PASS | — |",
+            report_md,
         )
         self.assertIn(
             "   - TC-1 passed on build 1.42 and was not re-run here (retest of 2026-11-23-PROJ-1): the comment says so.\n",
@@ -257,7 +266,8 @@ class PlanFindAndRetest(Rendering):
         # If the retested case fails, the verdict is FAIL and so is the comment
         run_fail = {**RUN1, "build": "1.43", "cases": [{"id": "TC-2", "status": "FAIL", "actual": "Still saves 131"}]}
         d2, r2 = self.render_run([("form", run_fail)], plan=plan)
-        self.assertIn("\n\n❌ FAIL · ", r2)
+        self.assertIn("\n\n❌ FAIL · ", report.render_handoff(d2))
+        self.assertIn("| Outcome | Failed |", r2)
         self.assertTrue(
             (d2 / "jira-comment.txt").read_text().startswith("**QA Status:** Failed (1/2)\n\n**Build/Version:** 1.43")
         )
@@ -513,7 +523,7 @@ class TicketFolder(Rendering):
         e = self.rundir("2026-11-22-plan-form", plan={"kind": "plan", "title": "/form", "tickets": [], "cases": []})
         report.write_report(e)
         report.write_report(d)
-        self.assertIn(" · 2026-11-20 · ", (d / "REPORT.md").read_text())  # not plan.created (2026-11-23)
+        self.assertIn("| Date | 2026-11-20 |", (d / "REPORT.md").read_text())  # not plan.created (2026-11-23)
         rows = [x for x in (self.proj / "qa-out/README.md").read_text().splitlines() if x.startswith("| 2026")]
         self.assertEqual(
             rows[0].split(" | ")[:2], ["| 2026-11-22", "[2026-11-22-plan-form](2026-11-22-plan-form/REPORT.md)"]
@@ -533,8 +543,9 @@ class TicketFolder(Rendering):
         report.write_report(d)
         self.assertIn("PROJ-1 ❌ FAIL", report.run_summary(d)[2])
         self.assertTrue((d / "jira-comment.txt").is_file())
-        self.assertIn("❌ FAIL", (d / "REPORT.md").read_text().splitlines()[2])
-        self.assertIn("kind `plan`", (d / "REPORT.md").read_text())  # said, not hidden
+        self.assertIn("| Outcome | Failed |", (d / "REPORT.md").read_text())
+        self.assertIn("❌ FAIL", report.render_handoff(d).splitlines()[2])
+        self.assertIn("kind `plan`", (d / "REPORT.md").read_text())  # said, not hidden: in Coverage and Limitations
         self.assertEqual(len(self.history(d)), 1)
         self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "❌ FAIL"})
         self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1"])["reusable_plan"], None)
@@ -600,7 +611,7 @@ class TicketFolder(Rendering):
         report.write_report(d)
         self.assertEqual(outside.read_text(), "mine\n")
         self.assertTrue((d / ".data/history.jsonl").is_symlink())
-        self.assertTrue((d / "REPORT.md").read_text().startswith("# PROJ-1: "))  # the report itself is written
+        self.assertTrue((d / "REPORT.md").read_text().startswith("# QA Report — PROJ-1: "))  # the report is written
         (d / ".data/history.jsonl").unlink()
         (d / ".data/history.jsonl").mkdir()  # can't be read or replaced
         (d / "REPORT.md").unlink()

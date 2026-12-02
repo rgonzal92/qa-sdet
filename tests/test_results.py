@@ -3,10 +3,11 @@
 import json
 import time
 import unittest
+from unittest import mock
 
 from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, core
 
-from qa_sdet import report, report_blocks, results, runstate
+from qa_sdet import report, report_sections, results, runstate
 
 
 class Verdict(unittest.TestCase):
@@ -152,14 +153,7 @@ class Verdict(unittest.TestCase):
         # a case covering two AC covers both; an AC without a case is a note, not a PASS
         t = {"key": "T-1", "acs": [{"id": "AC-1"}, {"id": "AC-2"}, {"id": "AC-3", "text": "x"}]}
         two = [self.case("TC-1", "PASS", ac="AC-1, AC-2")]
-        self.assertEqual(v(t, two, []), ("PASS WITH NOTES", "AC-3 has no test case"))
-        blocks = report_blocks.ac_results(t, two, "/x", True, 3)
-        self.assertEqual(
-            [b for b in blocks if b.startswith("#")],
-            ["### AC-1: PASS", "### AC-2: PASS", "### AC-3 x: not covered by a case"],
-        )
-        at = blocks.index("### AC-2: PASS")
-        self.assertEqual(blocks[at + 1 : at + 3], ["**PASS**", "- See TC-1 under AC-1."])  # once, under its first AC
+        self.assertEqual(v(t, two, []), ("PASS WITH NOTES", "AC-3 has no test case"))  # REPORT.md: test_report
         # a route skipped after another explorer was BLOCKED: say which route has no result
         self.assertEqual(
             v("T-1", [self.case("TC-1", "NOT_RUN", route="/list")], []),
@@ -206,10 +200,8 @@ class Verdict(unittest.TestCase):
             "TC-12", "NOT_RUN", actual="Not testable: faults are off", notes="The 0 seen comes from the 404"
         )
         self.assertEqual(results.verdict("T-1", [stuck], [])[1], "TC-12 not run")
-        item = report_blocks.case_item({**stuck, "title": "t"}, "/x", True)
-        self.assertTrue(
-            item.startswith("- **TC-12 t: NOT RUN.**\n\n  Not testable: faults are off. Notes: The 0 seen"), item
-        )
+        said = report_sections._actual(mock.Mock(with_status=True), {**stuck, "title": "t"})  # its Results row
+        self.assertEqual(said, "Not testable: faults are off. Notes: The 0 seen comes from the 404")
         nine = [self.case(f"TC-{i}", "FAIL") for i in range(1, 10)]
         self.assertEqual(
             results.verdict("T-1", nine, [])[1], "9 cases failed (TC-1, TC-2, TC-3, TC-4, TC-5, TC-6, +3) on AC-1"
@@ -580,7 +572,8 @@ class MergedCases(Base):
         d = self.rundir(plan=plan)
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
-        self.assertIn("## Problems reading this folder", r)
+        self.assertIn("### Problems Reading This Folder", r)
+        self.assertIn("## Problems reading this folder", report.render_handoff(d))
         self.assertIn(
             "- plan.json: case 'Reject 131' repeats id TC-1; it is left out of this report: give it an id "
             "of its own (e.g. TC-99)",
@@ -623,7 +616,7 @@ class MergedCases(Base):
             ],
         )
         report.write_report(d)
-        r = (d / "REPORT.md").read_text()
+        r = report.render_handoff(d)
         why = "TC-1 repeats an id in plan.json: its result can't be told apart"
         self.assertIn(f"- A-1: ⛔ BLOCKED — {why}\n", r)
         self.assertIn(f"- B-1: ⛔ BLOCKED — {why}\n", r)
@@ -640,7 +633,8 @@ class MergedCases(Base):
             runs=[("b", ran("/b", ("TC-1", "PASS"), ("TC-2", "PASS"), ("TC-4", "FAIL")))],
         )
         report.write_report(d2)
-        self.assertIn("- B-1: ❌ FAIL — TC-4 failed (AC-1)\n", (d2 / "REPORT.md").read_text())
+        self.assertIn("- B-1: ❌ FAIL — TC-4 failed (AC-1)\n", report.render_handoff(d2))
+        self.assertIn("- B-1: **Failed** (", (d2 / "REPORT.md").read_text())
 
     def test_numeric_id_zero_is_an_id(self):
         warnings = []
@@ -837,7 +831,7 @@ class CarryPrior(Rendering):
             want = [(c["id"], "PASS", True if c["id"] == skipped else None) for c in passed]
             self.assertEqual(ids(run), want, what)
             self.assertEqual(self.merged(f), run)  # idempotent
-            top = report.render_report(f.parent.parent).split("\n")
+            top = report.render_handoff(f.parent.parent).split("\n")
             self.assertIn("PASS WITH NOTES", top[2], what)  # not a plain PASS
             self.assertIn(f"{skipped} passed on build unknown and was not re-run here", "\n".join(top), what)
         f = self.earlier(["TC-1"], build="unknown", cases=passed)  # given and run again: its new result, not prior
@@ -857,7 +851,7 @@ class CarryPrior(Rendering):
         run = self.merged(f, cases=[retested, {"id": "TC-2", "actual": "No error for 131", **jira}])
         read = lambda run: [(c["id"], c["status"], c.get("build")) for c in run["cases"]]
         self.assertEqual(read(run), [("TC-1", "PASS", None), ("TC-2", "FAIL", None), ("TC-3", "PASS", "1.42")])
-        self.assertEqual(report.render_report(f.parent.parent).split("\n\n")[2], "TC-2 failed (AC-2)")
+        self.assertEqual(report.render_handoff(f.parent.parent).split("\n\n")[2], "TC-2 failed (AC-2)")
         failed = {"id": "TC-3", "status": "FAIL", "actual": "Saved -1", "bug": "BUG-1"}
         f = self.earlier(["TC-1"], cases=[{"id": "TC-1", **jira}, passed[0], failed], bugs=[self.BUG(1)])
         run = self.merged(f, cases=[retested, failed])  # the explorer copied the earlier FAIL: it keeps its build
@@ -902,21 +896,21 @@ class CarryPrior(Rendering):
         self.assertEqual([(c["id"], c["build"]) for c in st["passed_cases"]], [("TC-1", "1.42"), ("TC-2", "1.43")])
         plan = {**PLAN1_ANSWERED, "cases": PLAN1["cases"][1:], "prior_passed": [{**PLAN1["cases"][0], "build": "1.42"}]}
         d2, r2 = self.render_run([("form", {**run, "cases": RUN1["cases"][1:]})], plan=plan)
-        verdict = lambda text: text.split("\n\n")[1:3]  # the status line and why
-        self.assertEqual(verdict(r), verdict(r2))
+        verdict = lambda d: report.render_handoff(d).split("\n\n")[1:3]  # the status line and why
+        self.assertEqual(verdict(d), verdict(d2))
         self.assertEqual(
-            verdict(r),
+            verdict(d),
             [
                 "⚠️ PASS WITH NOTES · build 1.43 · 2026-11-23 · 2 of 2 cases passed (1 on an earlier build) · no bugs",
                 "1 case verified on prior build 1.42; not re-run here",
             ],
         )
         self.assertIn(
-            "### AC-1 Saves 0-130: PASS on build 1.42\n\n**PASS**\n\n"
-            "- **TC-1 Save 130: PASS on build 1.42, not re-run here.**\n\n  Saved",
+            "| TC-001 | [AC-001] Save 130 | AC-001 | Saved | Saved (verified on build 1.42, not re-run here) | PASS |",
             r,
         )
-        self.assertEqual(r.count("**TC-1 "), 1)  # not also a current pass
+        self.assertEqual(sum(ln.startswith("| TC-001 |") for ln in r.splitlines()), 1)  # not also a current pass
+        self.assertIn("| AC-001 | Saves 0-130 | TC-001 | Partially Met | TC-001 verified on an earlier build |", r)
         prior_entry = (
             r"\n- \*\*TC-01\*\* `\[PASS\]` — Save 130\.( Saved\.)? \(verified on build 1\.42, not re-run on 1\.43\)\n"
         )
@@ -927,7 +921,8 @@ class CarryPrior(Rendering):
         """A ticket's folder keeps every re-run's files: the 1.43 re-run stopped after /form, /list last ran on `build`."""
         plan = {**PLAN1_ANSWERED, "cases": [PLAN1["cases"][0], {**PLAN1["cases"][1], "route": "/list"}]}
         older = {**RUN1, "target": "/list", "build": build, "cases": RUN1["cases"][1:], **list_run}
-        return self.render_run([("list", older), ("form", {**RUN1, "build": "1.43", "cases": RUN1["cases"][:1]})], plan)
+        d, _ = self.render_run([("list", older), ("form", {**RUN1, "build": "1.43", "cases": RUN1["cases"][:1]})], plan)
+        return d, report.render_handoff(d)  # the status line and its reason: the handoff's
 
     def test_a_run_that_ended_blocked_on_an_earlier_build_still_blocks_its_ticket(self):  # a false PASS WITH NOTES
         d, r = self.stopped_before_list(status="BLOCKED", summary="session expired")
@@ -977,7 +972,7 @@ class CarryPrior(Rendering):
     def test_a_ticket_stays_blocked_until_the_passes_of_its_blocked_run_ran_again(self):  # it read: all 3 cases passed
         seen = [{"id": f"TC-{n}", "status": "PASS", "actual": "ok"} for n in (1, 2, 3)]
         again = [{"id": "TC-1", "status": "NOT_RUN", "notes": "time"}, *seen[1:]]
-        why = lambda f: report.render_report(f.parent.parent).split("\n\n")[2]
+        why = lambda f: report.render_handoff(f.parent.parent).split("\n\n")[2]
         f = self.earlier(["TC-1", "TC-2", "TC-3"], status="BLOCKED", cases=seen)
         self.merged(f, cases=again)
         self.assertEqual(why(f), "TC-1 not run")
@@ -1023,13 +1018,14 @@ class CarryPrior(Rendering):
             if kept:
                 listed["cases"] = [{**RUN1["cases"][1], "build": "1.42", "ran": "2026-11-20"}]
             form = {**RUN1, "build": "1.43", "cases": [RUN1["cases"][0], blocked]}
-            d, r = self.render_run([("list", listed), ("form", form)], plan=plan)
+            d, report_md = self.render_run([("list", listed), ("form", form)], plan=plan)
             draft = (d / "jira-comment.txt").read_text()
+            r = report.render_handoff(d)
             self.assertEqual(r.split("\n\n")[2], "TC-2 blocked", kept)
             self.assertIn(
-                "### AC-2 Rejects 131: BLOCKED\n\n**BLOCKED**\n\n- **TC-2 Reject 131: BLOCKED.**\n\n  no zone to edit",
-                r,
+                "| TC-002 | [AC-002] Reject 131 | AC-002 | Error shown | no zone to edit | BLOCKED | — |", report_md
             )
+            self.assertNotRegex(report_md, "not re-run|prior build|earlier build|(verified|passed) on build 1.42")
             for text in (r, draft):  # no pass from 1.42 stands for this run
                 self.assertNotRegex(text, "not re-run|prior build|(PASS|passed) on build 1.42")
             self.assertTrue(draft.startswith("**QA Status:** Blocked (1/2)\n\n**Build/Version:** "), draft)
@@ -1110,9 +1106,11 @@ class ReSightedDraft(Rendering):
         form = {**RUN1, "cases": [{"id": "TC-1", "status": "FAIL", "actual": "131 saved", "bug": h}]}
         lst = {**RUN1, "target": "/list", "cases": [{"id": "TC-2", "status": "FAIL", "actual": "131 saved", "bug": h}]}
         other = seen("/list", title="Older crash", hash="abc123def456")  # control: another known bug stays
-        d, r = self.render_run(
+        d, report_md = self.render_run(
             [("form", {**form, "bugs": [seen("/form")]}), ("list", {**lst, "bugs": [seen("/list"), other]})], plan=plan
         )
+        r = report.render_handoff(d)
+        self.assertEqual(report_md.count("### F-"), 2, report_md)  # the re-sighted bug once, and the other
         self.assertEqual(r.count(f"### known bug {h} Speed accepts 131"), 1, r)
         self.assertEqual(r.count(f"Check the bug: known bug {h}"), 1, r)
         self.assertIn("### known bug abc123def456 Older crash", r)
@@ -1123,6 +1121,54 @@ class ReSightedDraft(Rendering):
             [("form", {**form, "bugs": [seen("/form")]}), ("list", {**lst, "bugs": [seen("/list")]})]
         )
         self.assertEqual([(b["route"], b.get("seen_on")) for b in bugs], [("/form", ["/list", "/list"])])
+
+
+class QuestionsAndStatuses(unittest.TestCase):
+    """A question's recorded assumption and resolution impact, and the status words REPORT.md and the Jira comment
+    show (INCONCLUSIVE, NOT EXECUTED) read back as the statuses the code keeps."""
+
+    def test_the_shown_status_words_are_read_as_the_kept_ones(self):
+        for said, kept in (
+            ("INCONCLUSIVE", "QUESTION"),
+            ("inconclusive", "QUESTION"),
+            ("NOT_EXECUTED", "NOT_RUN"),
+            ("Not executed", "NOT_RUN"),
+            ("not-executed", "NOT_RUN"),
+            ("NOT RUN", "NOT_RUN"),
+            ("pass", "PASS"),
+        ):
+            self.assertEqual(core.case_status(said), kept, said)
+        self.assertIsNone(core.case_status("EXECUTED"))
+        self.assertEqual(core.CASE_STATUSES, ("PASS", "FAIL", "BLOCKED", "NOT_RUN", "QUESTION"))  # unchanged
+        plan = {**PLAN1, "cases": PLAN1["cases"][:1]}
+        merged = results.merged_cases(plan, [("run-form.json", {"cases": [{"id": "TC-1", "status": "INCONCLUSIVE"}]})])
+        self.assertEqual(merged[0]["status"], "QUESTION")
+
+    def test_a_questions_assumption_and_resolution_impact_are_kept_through_the_merge(self):
+        plan = {
+            "questions": [
+                {"text": "Q1 [BLOCKING] Is 0 valid?", "assumption": "  0 is   valid "},
+                {"text": "Units?", "status": "resolved", "answer": "km/h", "resolution_impact": "TC-2 stands"},
+                "Plain?",
+            ]
+        }
+        items = results.question_items(plan, "test plan")
+        self.assertEqual(
+            [(q["assumption"], q["resolution_impact"]) for q in items],
+            [("0 is valid", ""), ("", "TC-2 stands"), ("", "")],
+        )
+        run = {"questions": [{"text": "Q1 [BLOCKING] Is 0 valid?", "assumption": "later words"}, "units?"]}
+        merged = results.merge_questions(items + results.question_items(run, "/form"))
+        by_text = {q["text"]: q for q in merged}
+        self.assertEqual(by_text["Q1 [BLOCKING] Is 0 valid?"]["assumption"], "0 is valid")  # the first one kept
+        self.assertEqual(by_text["Units?"]["resolution_impact"], "TC-2 stands")
+        later = results.merge_questions(
+            results.question_items({"questions": ["Q2 Why?"]}, "a")
+            + results.question_items(
+                {"questions": [{"text": "q2 why?", "assumption": "x", "resolution_impact": 3}]}, "b"
+            )
+        )
+        self.assertEqual((later[0]["assumption"], later[0]["resolution_impact"]), ("x", ""))  # filled in; 3 no text
 
 
 if __name__ == "__main__":
