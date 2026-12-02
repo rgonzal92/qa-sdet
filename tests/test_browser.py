@@ -55,7 +55,12 @@ class BrowserBase(Base):
             buildSource={"type": "selector", "value": "#build"},
         )
         self.run_dir = self.rundir("2026-11-25-browser")
-        del os.environ[session.CLIENT_ENV]  # the real thing: playwright-cli's client started directly, as a run does
+        # the real thing: playwright-cli's client started directly, an open browser's commands over its socket, as a
+        # run does; `QA_SDET_PW_CLIENT=0 make test-browser` (or =node) runs the suite the other way
+        self.forced = self.saved[2].get(session.CLIENT_ENV)
+        os.environ.pop(session.CLIENT_ENV)
+        if self.forced:
+            os.environ[session.CLIENT_ENV] = self.forced
         self.cwd = os.getcwd()
         os.chdir(self.proj)  # playwright-cli writes .playwright-cli/ into the folder it runs in
 
@@ -88,6 +93,8 @@ class PlaywrightCli(BrowserBase):
         self.assertIn(str(self.t), self.pw("list"))  # the profile is the sandbox's, never the real one
 
     def test_commands_start_the_client_directly_and_answer_as_playwright_cli_does(self):
+        if self.forced:
+            self.skipTest(f"{session.CLIENT_ENV}={self.forced}")
         self.assertTrue(session.pw_client_way().startswith("started directly"), session.pw_client_way())
         self.open("/form.html")
         direct = session.pw_run(["-s=qa", "--raw", "eval", "document.title"], session.pw_env(), 30)
@@ -103,6 +110,35 @@ class PlaywrightCli(BrowserBase):
         direct = session.pw_run(gone, session.pw_env(), 30)
         wrapped = subprocess.run(["playwright-cli", *gone], env=session.pw_env(), capture_output=True, text=True)
         self.assertEqual((direct.returncode, direct.stderr), (wrapped.returncode, wrapped.stderr))
+
+    def test_an_open_browsers_commands_go_over_its_socket_and_answer_as_playwright_cli_does(self):
+        """No Node is started for them, and each prints what playwright-cli itself prints, errors and exit codes too."""
+        if self.forced:
+            self.skipTest(f"{session.CLIENT_ENV}={self.forced}")
+        self.assertTrue(session.pw_client_way().endswith("over its socket"), session.pw_client_way())
+        self.open("/gql.html")
+        n = next(x for x in self.pw("requests", "--all").splitlines() if "/graphql" in x).split(".")[0].strip()
+        lines = [
+            ["--raw", "eval", "document.title"],
+            ["requests", "--all"],
+            ["--raw", "response-body", n],
+            ["response-body", n],
+            ["--raw", "response-body", "9999"],  # not found
+            ["--raw", "eval", "el => el.id", "#no-such-element"],  # an error the daemon reports
+            ["find", "Notes"],
+            ["requests", "--bogus"],  # the client's own error: through the client
+        ]
+        real_run = subprocess.run
+        for line in lines:
+            with mock.patch.object(subprocess, "run", side_effect=real_run) as spawned:
+                direct = session.pw_run(["-s=qa", *line], session.pw_env(), 30)
+            wrapped = real_run(["playwright-cli", "-s=qa", *line], env=session.pw_env(), capture_output=True, text=True)
+            self.assertEqual(
+                (direct.returncode, direct.stdout, direct.stderr),
+                (wrapped.returncode, wrapped.stdout, wrapped.stderr),
+                line,
+            )
+            self.assertEqual(spawned.call_count, line[-1] == "--bogus", line)
 
     def test_a_shell_version_and_a_module_version_make_one_build(self):
         sources = [{"type": "selector", "value": "#build"}, {"type": "url", "value": "/modules/version.txt"}]

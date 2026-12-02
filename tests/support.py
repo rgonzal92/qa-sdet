@@ -214,6 +214,7 @@ class Base(unittest.TestCase):
             XDG_DATA_HOME=str(self.t / "xdg"),
             XDG_CONFIG_HOME=str(self.t / "xdgc"),
             XDG_RUNTIME_DIR=str(self.t / "run"),  # playwright-cli's session sockets: none of the machine's
+            XDG_CACHE_HOME=str(self.t / "cache"),  # and the session files that name them
             QA_SDET_PW_CLIENT="0",  # the fakes stand in for `playwright-cli …` (test_browser runs the client itself)
         )
         self.proj = self.t / "proj"

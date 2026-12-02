@@ -1,9 +1,12 @@
 """The `qa` browser session (qa_sdet.session): `browser-open`, `session-check` and `page-start`."""
 
+import hashlib
 import json
 import os
+import socket
 import stat
 import subprocess
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -110,6 +113,262 @@ class DirectClient(Base):
             ):
                 doctor.doctor()
             self.assertIn(f"info playwright-cli client: {said}", out.getvalue())
+
+
+class FakeDaemon:
+    """A session's daemon as playwright-cli 0.1.24 runs it: a Unix socket that answers each JSON line with one.
+    answer(message) gives the reply's fields ({"result": …} or {"error": …}), None to hang up, or "hold" to keep
+    silent. `got` holds each message with the number of the connection it came on."""
+
+    def __init__(self, path, answer):
+        self.answer, self.got, self.conns = answer, [], 0
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(str(path))
+        self.srv.listen()
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.srv.accept()
+            except OSError:
+                return
+            self.conns += 1
+            threading.Thread(target=self.talk, args=(conn, self.conns), daemon=True).start()
+
+    def talk(self, conn, n):
+        buf = b""
+        with conn:
+            while chunk := conn.recv(65536):
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    msg = json.loads(line)
+                    self.got.append((n, msg))
+                    reply = self.answer(msg)
+                    if reply is None:
+                        return
+                    if reply != "hold":
+                        conn.sendall(json.dumps({"id": msg["id"], **reply}).encode() + b"\n")
+
+    def close(self):
+        self.srv.close()
+
+
+HELP = {
+    "booleanOptions": ["all", "submit", "hide", "headed"],
+    "commands": {
+        **{c: {"flags": {}, "args": []} for c in ("open", "close", "list", "kill-all", "install-browser")},
+        "eval": {"flags": {"filename": "string"}, "args": ["func", "target"]},
+        "requests": {"flags": {"all": "boolean", "filter": "string"}, "args": []},
+        "response-body": {"flags": {"filename": "string"}, "args": ["index"], "raw": True},
+        "screenshot": {"flags": {"filename": "string"}, "args": ["target"]},
+        "highlight": {"flags": {"hide": "boolean", "style": "string"}, "args": ["target"]},
+        "snapshot": {"flags": {"filename": "string"}, "args": ["target"]},
+        "click": {"flags": {"modifiers": "string"}, "args": ["target", "button"]},
+    },
+}
+VERSION = "1.66.0-alpha-1794252756000"
+
+
+class DaemonSocket(Base):
+    """A command for a browser that is open goes to its daemon's socket, as playwright-cli's client sends it: one
+    connection a process, ~1 ms a command instead of a ~35 ms Node start. Whatever the socket can't carry exactly as
+    the client would goes through the client, and a command that reached the daemon is never sent again."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ.pop(session.CLIENT_ENV, None)
+        os.environ["XDG_CACHE_HOME"] = str(self.t / "cache")
+        session._client_found.clear()
+        self.addCleanup(session._client_found.clear)
+        self.addCleanup(session._close_sockets)
+        bin_dir, pkg = self.t / "bin", self.t / "lib/node_modules/@playwright/cli"
+        self.core = pkg / "node_modules/playwright-core"
+        client = self.core / "lib/tools/cli-client/cli.js"
+        client.parent.mkdir(parents=True)
+        client.write_text("// the client")
+        (client.parent / "help.json").write_text(json.dumps(HELP))
+        (self.core / "package.json").write_text(json.dumps({"version": VERSION}))
+        (pkg / "playwright-cli.js").write_text("#!/usr/bin/env node\n")
+        bin_dir.mkdir()
+        (bin_dir / "playwright-cli").symlink_to(pkg / "playwright-cli.js")
+        (bin_dir / "node").write_text("#!/bin/sh\n")
+        for f in (bin_dir / "node", pkg / "playwright-cli.js"):
+            f.chmod(0o755)
+        os.environ["PATH"] = str(bin_dir)
+        self.cwd = os.getcwd()
+        os.chdir(self.proj)
+        self.addCleanup(os.chdir, self.cwd)
+        self.sock = self.t / "qa.sock"
+        self.answers = []  # the daemon's next replies, in order; when none is left: a page, "### Page"
+        self.daemon = FakeDaemon(self.sock, lambda msg: self.answers.pop(0) if self.answers else self.page)
+        self.addCleanup(self.daemon.close)
+        self.page = {"result": {"text": "### Page"}}
+        self.session_file()
+        self.no_client = mock.patch.object(subprocess, "run", side_effect=AssertionError("the client was started"))
+
+    def session_file(self, workspace=None, version=VERSION, name="qa", base=None):
+        """The .session file the daemon of `name` writes where the client looks for it."""
+        key = hashlib.sha1(str(workspace or self.core).encode(), usedforsecurity=False).hexdigest()[:16]
+        folder = (base or self.t / "cache") / "ms-playwright" / "daemon" / key
+        folder.mkdir(parents=True, exist_ok=True)
+        cfg = {"name": name, "version": version, "socketPath": str(self.sock), "cli": {"persistent": True}}
+        (folder / f"{name}.session").write_text(
+            json.dumps(cfg | ({"workspaceDir": str(workspace)} if workspace else {}))
+        )
+        return folder / f"{name}.session"
+
+    def sent(self):
+        """The `params` of each command the daemon got."""
+        return [m["params"] for _, m in self.daemon.got]
+
+    def test_commands_of_an_open_browser_go_over_one_connection(self):
+        with self.no_client:
+            for _ in range(3):
+                self.assertEqual(session.pw(["snapshot"], 5), (True, "### Page\n"))
+        self.assertEqual(self.daemon.conns, 1)
+        self.assertEqual(
+            [(n, m["id"], m["method"]) for n, m in self.daemon.got], [(1, 1, "run"), (1, 2, "run"), (1, 3, "run")]
+        )
+        self.assertEqual(
+            self.sent()[0], {"args": {"_": ["snapshot"]}, "cwd": str(self.proj), "raw": False, "json": False}
+        )
+
+    def test_the_answer_reads_as_the_clients_output(self):
+        """The client prints the text with console.log (a newline after it), exits 1 on isError, and prints an error
+        the daemon threw on stderr."""
+        self.answers = [
+            {"result": {"isError": True, "text": "### Error\nError: locator.click: Timeout"}},
+            {"error": "Command is required"},
+            {"result": {"text": '"done"'}},
+        ]
+        with self.no_client:
+            failed = session.pw_run(["-s=qa", "click", "e9"], session.pw_env(), 5)
+            threw = session.pw_run(["-s=qa", "click", "e9"], session.pw_env(), 5)
+            ok = session.pw_run(["-s=qa", "--raw", "eval", "1"], session.pw_env(), 5)
+        self.assertEqual(
+            (failed.returncode, failed.stdout, failed.stderr), (1, "### Error\nError: locator.click: Timeout\n", "")
+        )
+        self.assertEqual((threw.returncode, threw.stdout, threw.stderr), (1, "", "Command is required\n"))
+        self.assertEqual((ok.returncode, ok.stdout, ok.stderr), (0, '"done"\n', ""))
+        self.assertTrue(session.pw(["click", "e9"], 5)[1].startswith("### Page"))  # pw's own reading unchanged
+
+    def test_options_are_read_as_the_client_reads_them(self):
+        lines = [
+            ["-s=qa", "--raw", "eval", "() => 1", "e3"],
+            ["-s=qa", "response-body", "7"],  # help.json marks it raw
+            ["-s=qa", "screenshot", "--filename=/tmp/x.png"],
+            ["-s=qa", "requests", "--all"],
+            ["-s=qa", "highlight", "e2", "--style", "outline: 3px solid red"],
+            ["-s=qa", "highlight", "--hide"],
+            ["-s=qa", "click", "getByRole('button', { name: '-x' })", "--modifiers=Shift"],
+        ]
+        with self.no_client:
+            for line in lines:
+                self.assertEqual(session.pw_run(line, session.pw_env(), 5).returncode, 0, line)
+        self.assertEqual(
+            [(p["args"], p["raw"]) for p in self.sent()],
+            [
+                ({"_": ["eval", "() => 1", "e3"]}, True),
+                ({"_": ["response-body", "7"]}, True),
+                ({"_": ["screenshot"], "filename": "/tmp/x.png"}, False),
+                ({"_": ["requests"], "all": True}, False),
+                ({"_": ["highlight", "e2"], "style": "outline: 3px solid red"}, False),
+                ({"_": ["highlight"], "hide": True}, False),
+                ({"_": ["click", "getByRole('button', { name: '-x' })"], "modifiers": "Shift"}, False),
+            ],
+        )
+
+    def test_the_session_file_is_found_where_the_client_looks(self):
+        """Under XDG_CACHE_HOME, else ~/.cache; in the folder of the hash of the workspace (the nearest folder with a
+        .playwright, up to 10 up), else of the client's own package."""
+        self.session_file().unlink()
+        ws = self.proj / "app"
+        (ws / ".playwright").mkdir(parents=True)
+        (ws / "src").mkdir()
+        os.chdir(ws / "src")
+        self.session_file(workspace=ws)
+        with self.no_client:
+            self.assertEqual(session.pw(["snapshot"], 5), (True, "### Page\n"))
+        os.chdir(self.proj)
+        del os.environ["XDG_CACHE_HOME"]
+        session._close_sockets()
+        self.session_file(base=Path(os.environ["HOME"]) / ".cache")
+        with self.no_client:
+            self.assertEqual(session.pw(["snapshot"], 5), (True, "### Page\n"))
+        self.assertEqual(self.daemon.conns, 2)
+
+    def test_what_the_socket_cant_carry_goes_through_the_client(self):
+        lines = [
+            ["-s=qa", "open", "--browser=chrome"],
+            ["-s=qa", "close"],
+            ["list"],
+            ["kill-all"],
+            ["install-browser"],
+            ["-s=qa", "snapshot", "--bogus"],  # the client says which option is unknown
+            ["-s=qa", "no-such-verb"],
+            ["-s=qa", "snapshot", "e1", "e2"],  # one argument too many
+            ["-s=qa", "--json", "snapshot"],
+            ["-s=qa", "-h"],
+            ["-s=qa", "snapshot", "--", "--x"],
+            ["-s=qa", "requests", "--all=true"],  # minimist throws on a boolean with =
+            ["-s=qa", "requests", "--filter"],  # a string option with no value
+            ["-s=qa", "screenshot", "--filename=a", "--filename=b"],
+            ["-s=qa-login", "snapshot"],  # no daemon of that session
+        ]
+        for line in lines:
+            with mock.patch.object(subprocess, "run", return_value=done(0, out="via client")) as run:
+                self.assertEqual(session.pw_run(line, session.pw_env(), 5).stdout, "via client", line)
+            self.assertEqual(run.call_count, 1, line)
+        self.assertEqual(self.daemon.got, [])
+        for switch in ("0", "node"):
+            os.environ[session.CLIENT_ENV] = switch
+            with mock.patch.object(subprocess, "run", return_value=done(0, out="via client")):
+                self.assertEqual(session.pw(["snapshot"], 5), (True, "via client"))
+        self.assertEqual(self.daemon.got, [])
+
+    def test_a_daemon_of_another_version_or_none_at_all_goes_through_the_client(self):
+        for setup in (
+            lambda: self.session_file(version="1.67.0"),
+            lambda: self.session_file(version="1.65.0"),
+            lambda: self.session_file().unlink(),
+            lambda: (self.session_file(), self.daemon.close(), self.sock.unlink()),  # the browser was closed
+        ):
+            setup()
+            with mock.patch.object(subprocess, "run", return_value=done(0, out="via client")) as run:
+                self.assertEqual(session.pw(["snapshot"], 5), (True, "via client"))
+            self.assertEqual(run.call_count, 1)
+        self.assertEqual(self.daemon.got, [])
+
+    def test_a_connection_the_daemon_dropped_is_opened_again(self):
+        self.answers = [self.page, None]  # the second command: the daemon hangs up (it went away mid-command)
+        with self.no_client:
+            self.assertEqual(session.pw(["snapshot"], 5), (True, "### Page\n"))
+            r = session.pw_run(["-s=qa", "click", "e1"], session.pw_env(), 5)
+            self.assertEqual(session.pw(["snapshot"], 5), (True, "### Page\n"))
+        self.assertEqual((r.returncode, r.stderr), (1, "Session closed\n"))  # as the client says it; never resent
+        self.assertEqual([m["params"]["args"]["_"][0] for _, m in self.daemon.got], ["snapshot", "click", "snapshot"])
+        self.assertEqual(self.daemon.conns, 2)
+
+    def test_a_command_that_outlasts_its_timeout_is_a_timeout(self):
+        self.answers = ["hold"]
+        with self.no_client:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                session.pw_run(["-s=qa", "eval", "1"], session.pw_env(), 0.3)
+            self.assertEqual(session.pw(["snapshot"], 5), (True, "### Page\n"))  # a new connection, not its answer
+        self.assertEqual(self.daemon.conns, 2)
+
+    def test_doctor_says_the_socket_is_used(self):
+        client = self.core / "lib/tools/cli-client/cli.js"
+        for switch, said in (
+            ("1", f"started directly ({client}); an open browser's commands over its socket"),
+            ("node", f"started directly ({client})"),
+            ("0", "through playwright-cli"),
+        ):
+            os.environ[session.CLIENT_ENV] = switch
+            session._client_found.clear()
+            self.assertEqual(session.pw_client_way(), said)
 
 
 class BrowserOpen(Base):
