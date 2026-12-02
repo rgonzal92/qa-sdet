@@ -235,6 +235,20 @@ class Case(RunFileBase):
             self.doc()["cases"], [{"id": "TC-2", "status": "NOT_RUN", "notes": "the session expired before it"}]
         )
 
+    def test_the_words_the_reports_show_are_taken_as_the_status(self):
+        """REPORT.md shows QUESTION as INCONCLUSIVE and NOT_RUN as NOT EXECUTED, and references/run-json.md says either
+        word is read back: `qa-mem case` takes them too (found by the plan audit, 2026-12-02)."""
+        self.given("TC-1", "TC-2", "TC-3")
+        for cid, said in (("TC-1", "INCONCLUSIVE"), ("TC-2", "NOT_EXECUTED"), ("TC-3", "not executed")):
+            with self.subTest(said=said):
+                code, out = self.qa("case", cid, said, "--note", "see Q1")
+                self.assertEqual(code, 0, out)
+        statuses = {c["id"]: c["status"] for c in self.doc()["cases"]}
+        self.assertEqual(statuses, {"TC-1": "QUESTION", "TC-2": "NOT_RUN", "TC-3": "NOT_RUN"})
+        code, out = self.qa("case", "TC-1", "MAYBE", "--note", "x")
+        self.assertNotEqual(code, 0)
+        self.assertIn("the status is one of", out)
+
     def test_a_case_after_finish_opens_the_run_again(self):
         self.qa("case", "TC-1", "PASS", "--note", "Saved")
         self.f.write_text(json.dumps({**self.doc(), "status": "COMPLETED"}))

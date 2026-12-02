@@ -160,13 +160,13 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
     run = _run_dir(run_dir, "case")
     cid, status, note, bug = (
         result.case_id.strip(),
-        result.status.strip().upper(),
+        core.case_status(result.status),  # INCONCLUSIVE / NOT EXECUTED too: the words the reports show
         " ".join(result.note.split()),
         result.bug.strip(),
     )
     if not re.fullmatch(r"[\w.-]{1,40}", cid):
         raise core.BadInput("case: give the case's id as the brief does (TC-1)")
-    if status not in CASE_SAID:
+    if status is None:
         raise core.BadInput(f"case: the status is one of {', '.join(CASE_SAID)}")
     if not note:
         raise core.BadInput("case: --note says what you saw (PASS, FAIL) or which step stopped it and why")
