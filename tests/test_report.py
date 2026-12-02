@@ -492,11 +492,13 @@ class Layout(Rendering):
         self.assertLess(r.index("## What to do"), r.index("## Results"))  # actions come before the detail
         self.assertEqual(
             (d / "jira-comment.txt").read_text(),
-            "QA result: PASSED on build 1.42 (2026-11-23)\n"
-            "Release: Release-A-3.5.0, Release-B-3.5.0\n"
-            "Fixed: Speed no longer accepts 131.\n\n"
-            "AC-1 Saves 0-130\n- TC-1 Save 130\n\n"
-            "AC-2 Rejects 131\n- TC-2 Reject 131\n",
+            "**QA Status:** Passed (2/2)\n\n"
+            "**Build/Version:** 1.42 (Release-A-3.5.0, Release-B-3.5.0)\n\n"
+            "### Test Results\n\n"
+            "- **TC-01** `[PASS]` — Save 130. Saved.\n"
+            "- **TC-02** `[PASS]` — Reject 131. Error shown.\n\n"
+            "### Additional Notes\n\n"
+            "- **Fixed:** Speed no longer accepts 131.\n",
         )
 
     def test_lists_are_tight_with_a_blank_line_only_below_a_fence_or_a_fold(self):

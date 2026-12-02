@@ -448,7 +448,8 @@ def render_report_parts(
     """(REPORT.md text, {Jira comment file name: text}). One renderer for every kind: a ticket's report (status, what
     to do, results by AC, bugs, not tested, signals, exploration notes, history), an exploration's (the same without
     ACs), a plan's (questions, then cases by AC) and an older folder's several tickets one after another. Each ticket
-    with a verdict gets one plain-text Jira comment: jira-comment.txt, or jira-comment-<KEY>.txt beside other tickets.
+    with a verdict gets one Jira comment, Markdown for Jira Cloud's paste: jira-comment.txt, or jira-comment-<KEY>.txt
+    beside other tickets.
     `loaded`: results.load_run's result, when the caller read the folder already (write_report: one read a report)."""
     run_dir = Path(run_dir)
     run_abs = run_dir.resolve()

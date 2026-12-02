@@ -119,7 +119,7 @@ class PlanFindAndRetest(Rendering):
         )
         report.write_report(d)
         self.assertIn("\n- PROJ-1: ⛔ BLOCKED — ", (d / "REPORT.md").read_text())
-        self.assertIn("QA result: BLOCKED", (d / "jira-comment-PROJ-1.txt").read_text())
+        self.assertIn("**QA Status:** Blocked", (d / "jira-comment-PROJ-1.txt").read_text())
 
     def test_retest_trusts_a_pass_exactly_when_the_verdict_does(self):  # one rule for "a run that ended BLOCKED"
         blocked = lambda **kw: {"status": "BLOCKED", "summary": "session expired", "cases": [], **kw}
@@ -223,7 +223,8 @@ class PlanFindAndRetest(Rendering):
             checks,
         )
         self.assertIn(
-            "AC-1 (passed on build 1.42, not re-run on 1.43) Sorted by date\n- TC-3 Sort\n- TC-4 Ties\n",
+            "\n- **TC-03** `[PASS]` — Sort. (verified on build 1.42, not re-run on 1.43)\n"
+            "- **TC-04** `[PASS]` — Ties. (verified on build 1.42, not re-run on 1.43)\n",
             (d / "jira-comment-PROJ-2.txt").read_text(),
         )
 
@@ -252,13 +253,18 @@ class PlanFindAndRetest(Rendering):
             r,
         )
         draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("\nAC-1 (passed on build 1.42, not re-run on 1.43) Saves 0-130\n- TC-1 Save 130\n", draft)
-        self.assertIn("\nAC-2 Rejects 131\n- TC-2 Reject 131\n", draft)
+        self.assertIn(
+            "\n- **TC-01** `[PASS]` — Save 130. (verified on build 1.42, not re-run on 1.43)\n"
+            "- **TC-02** `[PASS]` — Reject 131. Error shown.\n",
+            draft,
+        )
         # If the retested case fails, the verdict is FAIL and so is the comment
         run_fail = {**RUN1, "build": "1.43", "cases": [{"id": "TC-2", "status": "FAIL", "actual": "Still saves 131"}]}
         d2, r2 = self.render_run([("form", run_fail)], plan=plan)
         self.assertIn("\n\n❌ FAIL · ", r2)
-        self.assertTrue((d2 / "jira-comment.txt").read_text().startswith("QA result: FAILED on build 1.43"))
+        self.assertTrue(
+            (d2 / "jira-comment.txt").read_text().startswith("**QA Status:** Failed (1/2)\n\n**Build/Version:** 1.43")
+        )
 
 
 class NewestRun(Rendering):

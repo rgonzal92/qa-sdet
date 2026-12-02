@@ -628,7 +628,7 @@ class MergedCases(Base):
         self.assertIn(f"- A-1: ⛔ BLOCKED — {why}\n", r)
         self.assertIn(f"- B-1: ⛔ BLOCKED — {why}\n", r)
         self.assertIn("- C-1: ✅ PASS — ", r)  # a ticket with ids of its own is untouched
-        passes = sorted(p.name for p in d.glob("jira-comment-*.txt") if "QA result: PASSED" in p.read_text())
+        passes = sorted(p.name for p in d.glob("jira-comment-*.txt") if "**QA Status:** Passed " in p.read_text())
         self.assertEqual(passes, ["jira-comment-C-1.txt"])  # the others get a BLOCKED comment, never a pass
         self.assertIn(
             "A-1 ⛔ BLOCKED, B-1 ⛔ BLOCKED, C-1 ✅ PASS", (d.parent / "README.md").read_text()
@@ -917,9 +917,11 @@ class CarryPrior(Rendering):
             r,
         )
         self.assertEqual(r.count("**TC-1 "), 1)  # not also a current pass
-        prior_entry = "\nAC-1 (passed on build 1.42, not re-run on 1.43) Saves 0-130\n- TC-1 Save 130\n"
-        self.assertIn(prior_entry, draft)  # the AC says the build once; the case is its id and title
-        self.assertIn(prior_entry, (d2 / "jira-comment.txt").read_text())  # a plan's prior pass: the same
+        prior_entry = (
+            r"\n- \*\*TC-01\*\* `\[PASS\]` — Save 130\.( Saved\.)? \(verified on build 1\.42, not re-run on 1\.43\)\n"
+        )
+        self.assertRegex(draft, prior_entry)  # the case says the build it passed on
+        self.assertRegex((d2 / "jira-comment.txt").read_text(), prior_entry)  # a plan's prior pass: the same
 
     def stopped_before_list(self, build="1.42", **list_run):
         """A ticket's folder keeps every re-run's files: the 1.43 re-run stopped after /form, /list last ran on `build`."""
@@ -937,10 +939,10 @@ class CarryPrior(Rendering):
             ],
         )
         draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("QA result: BLOCKED on build 1.43 (", draft)
-        self.assertIn(
-            "\nAC-2 (passed on build 1.42, not re-run on 1.43) Rejects 131\n", draft
-        )  # which build it is from
+        self.assertTrue(draft.startswith("**QA Status:** Blocked (2/2)\n\n**Build/Version:** 1.43 ("), draft)
+        self.assertIn(  # which build it is from
+            "\n- **TC-02** `[PASS]` — Reject 131. Error shown. (verified on build 1.42, not re-run on 1.43)\n", draft
+        )
 
     def test_a_pass_of_an_attempt_that_ended_blocked_does_not_stand_for_a_case_not_run_again(self):  # a false PASS
         # after a BLOCKED run dispatch gives every case again: its passes aren't trusted
@@ -996,8 +998,10 @@ class CarryPrior(Rendering):
             ],
         )
         draft = (d / "jira-comment.txt").read_text()
-        self.assertIn("QA result: PASSED WITH NOTES on build 1.43 (", draft)
-        self.assertIn("\nAC-2 (passed on build 1.42, not re-run on 1.43) Rejects 131\n- TC-2 Reject 131\n", draft)
+        self.assertTrue(draft.startswith("**QA Status:** Partially Passed (2/2)\n\n**Build/Version:** 1.43 ("), draft)
+        self.assertIn(
+            "\n- **TC-02** `[PASS]` — Reject 131. Error shown. (verified on build 1.42, not re-run on 1.43)\n", draft
+        )
         _, r = self.stopped_before_list("unknown")
         self.assertIn("\n\nall 2 cases passed\n\n", r)  # an unknown build can't be compared: What to do names it
 
@@ -1028,8 +1032,8 @@ class CarryPrior(Rendering):
             )
             for text in (r, draft):  # no pass from 1.42 stands for this run
                 self.assertNotRegex(text, "not re-run|prior build|(PASS|passed) on build 1.42")
-            self.assertIn("QA result: BLOCKED on build ", draft)
-            self.assertIn("\nAC-2 (blocked) Rejects 131\n- TC-2 Reject 131: blocked. no zone to edit\n", draft)
+            self.assertTrue(draft.startswith("**QA Status:** Blocked (1/2)\n\n**Build/Version:** "), draft)
+            self.assertIn("\n- **TC-02** `[BLOCKED]` — Reject 131. no zone to edit.\n", draft)
             self.assertEqual(report.run_summary(d)[2], "PROJ-1 ⛔ BLOCKED")
             self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "⛔ BLOCKED"})
 
@@ -1114,7 +1118,7 @@ class ReSightedDraft(Rendering):
         self.assertIn("### known bug abc123def456 Older crash", r)
         self.assertIn(" · 2 bugs", r)
         comment = (d / "jira-comment.txt").read_text()
-        self.assertEqual(comment.count("Bug: Speed accepts 131 (HIGH)"), 1, comment)
+        self.assertEqual(comment.count("- **Bug:** Speed accepts 131 (HIGH)"), 1, comment)
         bugs = results.run_bugs(
             [("form", {**form, "bugs": [seen("/form")]}), ("list", {**lst, "bugs": [seen("/list")]})]
         )
