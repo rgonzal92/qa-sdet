@@ -148,6 +148,61 @@ class ShellModules(GraphCase):
         self.assertIn("/reports/daily", [x["route"] for x in ctx["candidate_routes"]])
         self.assertNotIn("/m/daily", [x["route"] for x in ctx["candidate_routes"]])
 
+    def state(self, page, key, status="unvisited"):
+        with self.con:
+            self.con.execute(
+                "INSERT INTO page_states(page, state_key, status, ts) VALUES(?,?,?,?)", (page, key, status, core.now())
+            )
+
+    def deferral(self, page, text, runs):
+        with self.con:
+            self.con.execute(
+                "INSERT INTO blind_spots(page, category, text, seen_runs) VALUES(?, 'data', ?, ?)", (page, text, runs)
+            )
+
+    def test_gaps_counts_the_module_pages_bugs_and_states_on_the_shell_route(self):
+        """Found by audit: gaps hid the module page and let the shell route stand for both, but left the module page's
+        bugs, regressions, fixed bugs to re-check and states behind."""
+        back = self.bug("/m/daily", "total shows a wrong sum", status="REGRESSED")
+        self.bug("/m/daily", "export file is empty", status="FIXED")
+        with self.con:
+            self.con.execute("UPDATE bugs SET regressed_count=1 WHERE hash=?", (back,))
+        self.state("/m/daily", "tab:archive")
+        self.state("/reports/daily", "tab:archive")  # the same state on both routes: one
+        (pg,) = json.loads(gaps.gaps(self.con, as_json=True))["pages"]
+        self.assertEqual(pg["route"], "/reports/daily")
+        self.assertEqual(pg["tier"], "changed or regressed")
+        self.assertEqual(
+            (pg["open_bugs"], pg["hotspot"], pg["unrechecked_fixed"], pg["unvisited_states"]), (1, 3 + 4 + 3, 1, 1)
+        )
+        self.assertIn("a bug regressed", gaps.gaps(self.con))
+
+    def test_blindspots_of_the_shell_route_hold_its_module_pages(self):
+        self.state("/m/daily", "tab:archive")
+        self.deferral("/m/daily", "no archived reports", 3)
+        self.deferral("/reports/daily", "No archived reports", 2)  # one deferral on the page: the most runs kept
+        for route in (None, "/reports/daily", "/m/daily"):
+            (pg,) = json.loads(gaps.blindspots(self.con, route, as_json=True))["pages"]
+            self.assertEqual(pg["route"], "/reports/daily", route)
+            self.assertEqual(pg["unvisited_states"], ["tab:archive"], route)
+            self.assertEqual(pg["not_tested"], [{"category": "data", "text": "no archived reports", "runs": 3}], route)
+
+    def test_the_shell_card_and_bug_match_hold_the_module_pages_bugs(self):
+        plain = self.bug("/m/daily", "total shows a wrong sum")
+        on_call = self.bug("/m/daily", "speed 131 saved", endpoint="POST /api/zones")
+        fixed = self.bug("/m/daily", "export file is empty", status="FIXED")
+        invalid = self.bug("/m/daily", "date is in US format", status="INVALID")
+        card = cards.card(self.con, "/reports/daily")
+        known, _, rest = card.partition("KNOWN BUGS")[2].partition("PREVIOUSLY FIXED")
+        self.assertIn(plain, known)
+        self.assertIn(on_call, known)
+        self.assertIn(fixed, rest.partition("NOT BUGS")[0])
+        self.assertIn(invalid, rest.partition("NOT BUGS")[2])
+        self.assertNotIn("BUGS ON PAGES SHARING AN ENDPOINT", card)  # the module's bug is this page's, listed once
+        self.assertEqual(card.count(on_call), 1)
+        matched = [x["hash"] for _, x in memory.bug_matches(self.con, "/reports/daily", "the total shows a wrong sum")]
+        self.assertEqual(matched, [plain])
+
     def test_a_word_on_the_shell_route_and_its_module_page_counts_once_for_the_page(self):
         """A shell route and its module page are one page: a word of the ticket both their rows hold counts once, as
         a word many rows of one page hold (found by audit: it counted for each of the two)."""

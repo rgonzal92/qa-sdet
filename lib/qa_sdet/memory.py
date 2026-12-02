@@ -163,7 +163,7 @@ def ticket_context(con, text, n=8):
         add(f["page"], 2, "facts")
     for b in bug_rows:
         add(b["page"], 2, "bugs")
-    stems = {t.rstrip("s") for t in terms}
+    stems = {stem for t in terms if (stem := t.rstrip("s"))}  # 'SSS' leaves no stem (found by audit)
     # found live: a page whose code map repeats one common word of the ticket in many rows outranked the page the
     # ticket was about: a word counts once for a page, however many of its rows hold it (a shell route's and its
     # module page's rows are one page's)
@@ -172,10 +172,14 @@ def ticket_context(con, text, n=8):
     ranked = sorted(score, key=lambda r: (-score[r], r))[:n]
     if terms and ranked:  # on the routes the ticket points at, one of its words is enough
         one = cards.fts_query([[w] for w in terms], [])
-        top = ranked[:3]
+        top = sorted({p for r in ranked[:3] for p in codemap.page_group(con, r)})  # a shell route's module page too
         seen_f, seen_b = {f["id"] for f in facts}, {b["hash"] for b in bug_rows}
         facts += [x for x in _search(con, one, pages=top) if x["id"] not in seen_f]
         bug_rows += [x for x in _search_bugs(con, one, pages=top) if x["hash"] not in seen_b]
+        # found by audit: the top routes' rows come before the cap, other pages' pair matches fill what is left
+        mine = lambda x: x["page"] in top
+        facts = [x for x in facts if mine(x)] + [x for x in facts if not mine(x)]
+        bug_rows = [x for x in bug_rows if mine(x)] + [x for x in bug_rows if not mine(x)]
     # found live: two facts that said the opposite reached a planner with nothing to tell the newer one, and the plan
     # trusted the wrong one: a page's facts together, the newest first, each with its day and build
     shown = sorted(sorted(facts[:15], key=lambda x: x["ts"] or "", reverse=True), key=lambda x: x["page"])
@@ -208,7 +212,8 @@ def ticket_context(con, text, n=8):
 
 def _code_words(con, stems, shell_of):
     """{page: the stems its code-map rows hold}: a row's label and value split as core.norm splits them, each word
-    without its trailing s (a module page's rows count for its shell route: shell_of)."""
+    without its trailing s (a module page's rows count for its shell route: shell_of). An empty stem matches nothing."""
+    stems = {s for s in stems if s}
     if not stems:
         return {}
     words = "|".join(re.escape(s) for s in sorted(stems, key=len, reverse=True))
@@ -252,16 +257,18 @@ def bug_matches(con, route, symptom, endpoint=None):
     page, words = core.norm_route(route), _stems(symptom)
     thrown = bool(THROWN_RE.search(str(symptom)))
     ep = codemap.api_ref(endpoint) if endpoint else ("", "")
-    near = {page} | set(codemap.sharing_pages(con, page))
-    sighted = {h for (h,) in con.execute("SELECT hash FROM sightings WHERE page=?", (page,))}
+    group = sorted(codemap.page_group(con, page))  # a shell route and its module page are one page
+    near, on_page = set(group) | set(codemap.sharing_pages(con, page)), f"page IN ({','.join('?' * len(group))})"
+    sighted = {h for (h,) in con.execute(f"SELECT hash FROM sightings WHERE {on_page}", group)}
     scored = []
     # only the bugs the test below can keep: a thrown error is matched on any page
     where, args = "", []
     if not thrown:
-        where = f" WHERE page IN ({','.join('?' * len(near))}) OR hash IN (SELECT hash FROM sightings WHERE page=?)" + (
-            " OR endpoint IS NOT NULL" if ep[1] else ""
+        where = (
+            f" WHERE page IN ({','.join('?' * len(near))}) OR hash IN (SELECT hash FROM sightings WHERE {on_page})"
+            + (" OR endpoint IS NOT NULL" if ep[1] else "")
         )
-        args = [*sorted(near), page]
+        args = [*sorted(near), *group]
     for x in con.execute(f"SELECT {cards.BUG_COLS},endpoint FROM bugs{where} ORDER BY rowid", args):
         theirs = _stems(f"{x['title']} {x['symptom'] or ''}")
         shared = len(words & theirs)
@@ -274,7 +281,7 @@ def bug_matches(con, route, symptom, endpoint=None):
         )
         if not shared or not (same_ep or x["page"] in near or x["hash"] in sighted or anywhere):
             continue  # same words on a page that shares nothing with this one: another bug
-        score = shared / len(words | theirs) + 0.5 * same_ep + 0.1 * (x["page"] == page)
+        score = shared / len(words | theirs) + 0.5 * same_ep + 0.1 * (x["page"] in group)
         if score >= 0.5 or shared >= 2:
             scored.append((score, x))
     scored.sort(key=lambda t: -t[0])

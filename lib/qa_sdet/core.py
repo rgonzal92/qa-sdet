@@ -529,16 +529,37 @@ def reclaim_space(con: sqlite3.Connection) -> bool:
     more is free pages. False when nothing was shrunk; a busy DB just keeps its size until the next forget."""
     if con.in_transaction:
         return False
+    shrunk, before = False, _schema_sig(con)
     try:
         con.execute("PRAGMA optimize")
         free = con.execute("PRAGMA freelist_count").fetchone()[0]
-        if free <= 64 or free * 5 < con.execute("PRAGMA page_count").fetchone()[0]:
-            return False
-        con.execute("VACUUM")
-        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        if free > 64 and free * 5 >= con.execute("PRAGMA page_count").fetchone()[0]:
+            con.execute("VACUUM")
+            con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            shrunk = True
+        refresh_schema_sig(con, before)
     except sqlite3.OperationalError:
-        return False
-    return True
+        pass
+    return shrunk
+
+
+def optimize(con: sqlite3.Connection) -> None:
+    """PRAGMA optimize after a bulk write (outside a transaction), the schema signature kept current."""
+    before = _schema_sig(con)
+    con.execute("PRAGMA optimize")
+    refresh_schema_sig(con, before)
+
+
+def refresh_schema_sig(con: sqlite3.Connection, before: str) -> None:
+    """After a PRAGMA optimize or VACUUM (outside a transaction) that moved the schema version (creating sqlite_stat1,
+    a VACUUM): the signature connect() checks follows it, so the next open stays on its fast path (found by audit).
+    `before`: _schema_sig before it; a DB that wasn't signed as current then (another change) is left to connect()."""
+    if con.in_transaction:
+        return
+    sig = _schema_sig(con)
+    if sig != before and meta(con, "schema_sig") == before:
+        with con:
+            set_meta(con, "schema_sig", sig)
 
 
 def dicts(obj: Mapping[str, object], key: str) -> list[JsonObj]:

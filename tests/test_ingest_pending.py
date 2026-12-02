@@ -201,6 +201,48 @@ class IngestPending(MemBase):
         self.assertIsNone(ingest._pending(out.parent)[0][4])  # just written: no stat to keep yet
         self.assertEqual(ingest.ingest_pending(out.parent), 1)
 
+    def test_logs_written_after_the_run_file_was_ingested_are_ingested_once(self):
+        """Found by audit: teardown (or a run that never called finish) writes the requests and console logs after the
+        run file was ingested; the file itself is unchanged, so its calls and signals never reached memory."""
+        self.config(allowedHosts=["qa.example.com"])
+        out = Path(self.tmp.name) / "qa-out" / "a"
+        f = runfile(out)
+        f.write_text(json.dumps({**run(), "target": "/form", "status": "INCOMPLETE"}))
+        self.assertEqual(ingest.ingest_pending(out.parent), 1)
+        self.assertEqual(ingest.ingest_pending(out.parent), 0)
+        (f.parent / "requests-x.log").write_text("1. [POST] https://qa.example.com/api/zones => [500] Server Error\n")
+        (f.parent / "console-x.log").write_text("[ERROR] Zone 12 failed to load\n")
+        self.assertEqual(ingest.ingest_pending(out.parent), 1)
+        count = lambda table: self.con.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+        self.assertEqual((count("observed_endpoints"), count("signals"), count("runs")), (1, 2, 1))
+        self.assertEqual(self.con.execute("SELECT max(seen_runs) FROM signals").fetchone()[0], 1)
+        self.assertEqual(ingest.ingest_pending(out.parent), 0)
+
+    def test_a_settled_run_file_with_unchanged_logs_is_not_read_again(self):
+        out = Path(self.tmp.name) / "qa-out" / "a"
+        f = runfile(out)
+        f.write_text(json.dumps(run(facts=[{"kind": "note", "text": "one"}])))
+        log = f.parent / "console-x.log"
+        log.write_text("[ERROR] Zone 12 failed to load\n")
+        old = time.time() - 10
+        for p in (f, log):
+            os.utime(p, (old, old))
+        self.assertEqual(ingest.ingest_pending(out.parent), 1)
+        read, real = [], Path.read_bytes
+
+        def spy(path):
+            read.append(path.name)
+            return real(path)
+
+        with mock.patch.object(Path, "read_bytes", spy), mock.patch.object(ingest, "SETTLE_NS", 0):  # 2 s later
+            self.assertEqual(ingest._pending(out.parent), [])  # settled now: read once more, its stat kept
+            self.assertEqual(read, [f.name])
+            read.clear()
+            self.assertEqual(ingest._pending(out.parent), [])
+            self.assertEqual(read, [])  # it and its log unchanged since: no read, no hash
+        log.write_text("[ERROR] Zone 12 failed to load\n[ERROR] Zone 13 failed to load\n")
+        self.assertEqual([x[0] for x in ingest._pending(out.parent)], [f])
+
     def test_draft_paths_stored_absolute(self):
         proj = Path(self.tmp.name) / "proj"
         out = proj / "qa-out" / "form"

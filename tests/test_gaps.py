@@ -214,6 +214,35 @@ class Gaps(MemBase):
         ingest.ingest(self.con, {**crawled, "pages": [{"route": "/new"}]}, "2026-01-07T00:00:00Z")
         self.assertIn("verified=never", cards.card(self.con, "/new"))  # crawled, never tested
 
+    def test_a_state_visited_on_an_unread_build_is_due_again_after_a_week(self):
+        """Found by audit: due_states took 'unknown' == 'unknown' as the same build, so a state a run that couldn't read
+        the build visited stayed visited for good, while locators and coverage expire after a week (on_build)."""
+        self.visit("/p", "unknown", core.now())
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO page_states(page, state_key, status, build, ts) VALUES('/p', ?, 'visited', 'unknown', ?)",
+                [("tab: Old", "2025-01-01T00:00:00Z"), ("tab: New", core.now())],
+            )
+        for states in (None, cards.states_by_page(self.con)):
+            due = cards.due_states(self.con, "/p", core.UNKNOWN, states)
+            self.assertEqual([x["state_key"] for x in due], ["tab: Old"])
+        self.assertIn("UNVISITED STATES", cards.card(self.con, "/p"))
+        self.assertIn("tab: Old", cards.card(self.con, "/p"))
+        (pg,) = json.loads(gaps.gaps(self.con, as_json=True))["pages"]
+        self.assertEqual(pg["unvisited_states"], 1)
+
+    def test_gaps_and_the_card_agree_on_the_last_visit_after_a_crawl_then_an_unread_build(self):
+        """Found by audit: a crawl gave the page a build, then a test run that couldn't read it left last_verified
+        empty; the card took that run as the visit, gaps took none (it wanted the page's build unread too)."""
+        crawl = {"run_id": "map-p", "mode": "map", "target": "http://qa/p", "build": "1.0", "pages": [{"route": "/p"}]}
+        ingest.ingest(self.con, crawl, "2026-01-05T00:00:00Z")
+        tested = {"run_id": "r-p", "target": "http://qa/p", "build": "unknown", "pages": [{"route": "/p"}]}
+        ingest.ingest(self.con, tested, "2026-01-06T00:00:00Z")
+        pg = self.con.execute("SELECT * FROM pages WHERE route='/p'").fetchone()
+        self.assertIsNone(pg["last_verified"])
+        self.assertEqual(cards._visited(self.con, pg), "2026-01-06T00:00:00Z")
+        self.assertEqual(gaps._last_visits(self.con, [pg]), {"/p": cards._visited(self.con, pg)})
+
     def test_tiers_changed_new_with_forms_old_build_current_and_history_breaks_ties(self):
         self.row("/static", "locator", "Help", "getByText('Help')", "src/Help.jsx")  # never explored, nothing to submit
         self.row("/new-form", "rule", "speed", "max 130", "src/New.jsx")  # never explored, a validated form
@@ -468,6 +497,26 @@ class CarryOver(MemBase):
         self.assertNotIn("boundary", card.split("UNTRIED: ")[1].splitlines()[0])
         self.assertIn("sequence-repeat", card.split("UNTRIED: ")[1].splitlines()[0])
         self.assertEqual(len([q for q in seen if "SELECT heuristic, target, result" in q]), 1)
+
+    def test_a_blocked_check_keeps_the_carried_pass_and_an_unread_builds_pass_is_not_carried_too(self):
+        """Found by audit: a check blocked on this build hid the carried pass of the same target from COVERED EARLIER,
+        and a pass on an unread build this week was listed both as COVERED and as COVERED EARLIER."""
+        self.tested()
+        self.new_build()
+        check = lambda result: [{"target": "speed", "heuristic": "boundary", "result": result}]
+        ingest.ingest(
+            self.con, {"run_id": "r3", "build": "2.0", "pages": [{"route": "/form", "coverage": check("blocked")}]}
+        )
+        since = cards.carry_since(self.con, "/form", "2.0")
+        _, tried, _, earlier, _ = cards._card_coverage(self.con, "/form", "2.0", since)
+        self.assertIn("speed:pass", earlier.get("boundary", []))
+        self.assertIn("boundary", tried)
+        ingest.ingest(
+            self.con, {"run_id": "r4", "build": "unknown", "pages": [{"route": "/form", "coverage": check("pass")}]}
+        )
+        cov, _, _, earlier, _ = cards._card_coverage(self.con, "/form", "2.0", since)
+        self.assertIn("speed:pass", cov["boundary"])
+        self.assertNotIn("boundary", earlier)
 
     def test_states_are_not_carried(self):
         self.tested(states=[{"key": "tab: Layers", "status": "visited"}])

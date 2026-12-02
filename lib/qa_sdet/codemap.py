@@ -387,7 +387,7 @@ def apply_codemap(con, cm, scan, ts=None):
                 check_routes(con, path)
         drop_code_only_pages(con)
     if not con.in_transaction:  # a bulk write: fresh planner statistics for the code-map indexes
-        con.execute("PRAGMA optimize")
+        core.optimize(con)
     return dropped
 
 

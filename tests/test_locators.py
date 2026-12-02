@@ -218,5 +218,32 @@ class Totals(MemBase):
         self.assertTrue(any("saved by its frame's place" in x for x in lines), out)
 
 
+class TotalsOfSharedModules(MemBase):
+    def test_every_shell_route_of_a_module_is_listed_and_the_header_names_no_one_pages_build(self):
+        """Found by audit: a module two shell routes mount was listed under one of them, and with no deployed build
+        the header named whichever page's build the loop read last."""
+        rows = [
+            ("/s1", "route", "One", "module m1 at /mod"),
+            ("/s2", "route", "Two", "module m2 at /mod"),
+            ("/mod", "locator", "Save", "getByTestId('save')"),
+            ("/z", "locator", "Add", "getByTestId('add')"),
+        ]
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,'f:1','/repo','frontend','t','f')",
+                rows,
+            )
+            self.con.executemany(
+                "INSERT INTO pages(route, build) VALUES(?, ?)", [("/s1", "1.0"), ("/s2", "1.0"), ("/z", "2.0")]
+            )
+        self.assertIsNone(core.meta(self.con, "build"))
+        lines = cards.locators(self.con, "").splitlines()
+        self.assertEqual(lines[0], "LOCATORS on this build: 0 of 3 mapped locators confirmed on 3 pages")
+        self.assertEqual(lines[1:4], ["/s1: 0 of 1 confirmed", "/s2: 0 of 1 confirmed", "/z: 0 of 1 confirmed"])
+        with self.con:
+            self.con.execute("UPDATE pages SET build='1.0' WHERE route='/z'")
+        self.assertTrue(cards.locators(self.con, "").startswith("LOCATORS on build 1.0:"))  # every page's build
+
+
 if __name__ == "__main__":
     unittest.main()

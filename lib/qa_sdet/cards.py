@@ -743,12 +743,9 @@ def due_states(con, route, build, states=None):
     return [
         x
         for x in rows
-        # a run that couldn't read the build confirmed it for a week, as with locators: else, with a recorded build,
-        # every visited state is due again on every run
-        if not (
-            x["status"] == "visited"
-            and (x["build"] == build or (x["build"] == core.UNKNOWN and (x["ts"] or "") >= week))
-        )
+        # a run that couldn't read the build confirmed it for a week, as with locators (on an unread build too): else,
+        # with a recorded build, every visited state is due again on every run
+        if not (x["status"] == "visited" and on_build(x["build"], x["ts"], build, week))
         and not core.SKIP_LINK_RE.search(f"{x['state_key']} {x['trigger'] or ''}")
     ]
 
@@ -837,9 +834,11 @@ def _shared_bugs(con, route, limit=3):
         by_tail = {}
         for c in mine:
             by_tail.setdefault(codemap._endpoint_tail(c[1]), []).append(c)
+        group = sorted(codemap.page_group(con, route))  # a module page's bugs are its shell route's own (bug_lines)
         for x in con.execute(
-            f"SELECT {cols} FROM bugs WHERE endpoint IS NOT NULL AND page!=? AND status IN (?,?,?,'FIXED')",
-            (route, *core.VISIBLE),
+            f"SELECT {cols} FROM bugs WHERE endpoint IS NOT NULL AND page NOT IN ({','.join('?' * len(group))}) "
+            "AND status IN (?,?,?,'FIXED')",
+            (*group, *core.VISIBLE),
         ):
             ref = endpoint_ref(x["endpoint"])
             if any(codemap.same_call(ref, c) for c in by_tail.get(codemap._endpoint_tail(ref[1]), ())):
@@ -1012,7 +1011,8 @@ def _card_coverage(con, route, build, since):
         _add(every, c)
         if c["now"]:
             _add(cov, c)
-            here |= {(c["heuristic"], c["target"])} if c["build"] == build else set()
+            if c["result"] != "blocked":  # a blocked check repeats nothing; one on an unread build this week does
+                here.add((c["heuristic"], c["target"]))
         if c["result"] != "blocked" and c["heuristic"] in ADVERSARIAL:
             targets.add(core.norm(c["target"]))
     for c in rows:  # carried over, and not checked again on this build
@@ -1084,23 +1084,26 @@ def bug_line(x, with_page, n=100):
 def bug_lines(con, route, build=None, src: Sources | None = None):
     """The bug blocks of a card (route) or of a first visit (route None). A FIXED bug some run re-checked on `build`
     (coverage `regression` with its hash as the target) says so: the explorer re-checks the others."""
+    # a shell route's bugs are its module page's too (one page); none for a first visit, which lists the app's
+    group = sorted(codemap.page_group(con, route)) if route is not None else []
+    on_page = f"page IN ({','.join('?' * len(group))})"
     q = f"SELECT {BUG_COLS} FROM bugs WHERE status IN (?,?,?)"
     args = list(core.VISIBLE)
     if route is not None:  # also a bug from another page that a run saw here (a shared endpoint)
-        q += " AND (page=? OR hash IN (SELECT hash FROM sightings WHERE page=?))"
-        args += [route, route]
+        q += f" AND ({on_page} OR hash IN (SELECT hash FROM sightings WHERE {on_page}))"
+        args += [*group, *group]
     rows = con.execute(q + " ORDER BY last_seen DESC LIMIT 10", args).fetchall()
     fixed = con.execute(
         f"SELECT {BUG_COLS} FROM bugs WHERE status='FIXED'"
-        + (" AND page=? ORDER BY last_seen DESC" if route is not None else " ORDER BY last_seen DESC LIMIT 5"),
-        [route] if route is not None else [],
+        + (f" AND {on_page} ORDER BY last_seen DESC" if route is not None else " ORDER BY last_seen DESC LIMIT 5"),
+        group,
     ).fetchall()
     line = lambda x: bug_line(x, route is None)  # app-wide list: say which page
     out = []
     if rows:
         out += ["KNOWN BUGS (don't re-draft; to report a sighting put its hash in run.json):"] + [line(x) for x in rows]
-    done = rechecked(con, route, build) if route is not None else set()
-    settle = settled(con, route, src) if route is not None and fixed else {}
+    done = set().union(*(rechecked(con, p, build) for p in group))
+    settle = {h: b for p in group for h, b in settled(con, p, src).items()} if fixed else {}
     # the ones still to re-check first: a bug fixed today keeps its old last_seen, and gaps counts it
     fixed = sorted(fixed, key=lambda x: x["hash"] in done or x["hash"] in settle)
     more, fixed = len(fixed) - 5, fixed[:5]
@@ -1116,9 +1119,9 @@ def bug_lines(con, route, build=None, src: Sources | None = None):
             out.append(f"(+{more} more FIXED: qa-mem bugs FIXED)")
     invalid = con.execute(
         f"SELECT {BUG_COLS} FROM bugs WHERE status='INVALID'"
-        + (" AND page=?" if route is not None else "")
+        + (f" AND {on_page}" if route is not None else "")
         + " ORDER BY last_seen DESC LIMIT 5",
-        [route] if route is not None else [],
+        group,
     ).fetchall()
     if invalid:
         out += ["NOT BUGS (the user marked these INVALID: don't report them):"] + [line(x) for x in invalid]
@@ -1247,7 +1250,9 @@ def _locator_totals(con):
     """Every page with code-map locators as one line of counts, a module page under the shell route that shows it,
     and what memory holds as verified."""
     bound = codemap.module_bindings(con)
-    shell = {m: s for s, (_, m) in sorted(bound.items(), reverse=True)}
+    shells: dict[str, list[str]] = {}  # {module page: every shell route that mounts it}
+    for s, (_, m) in sorted(bound.items()):
+        shells.setdefault(m, []).append(s)
     mapped = {}  # what page_locators reads, for every page at once
     for x in con.execute(
         "SELECT page, label, value, file FROM codemap WHERE kind='locator' AND page!='*' AND value!=''"
@@ -1263,13 +1268,14 @@ def _locator_totals(con):
         )
     ):
         fresh.setdefault(x["page"], []).append((i, x["locator"]))
-    lines, total, done, build = [], 0, 0, None
-    for route in sorted({shell.get(p, p) for p in mapped}):
+    lines, total, done, page_builds = [], 0, 0, set()
+    for route in sorted({r for p in mapped for r in shells.get(p) or [p]}):
         module = codemap.module_target(con, route, bound)
         locs = list(
             dict.fromkeys((x["label"], x["value"]) for p in {route, module or route} for x in mapped.get(p, ()))
         )
         build = deployed or builds.get(route)
+        page_builds |= {build} - {None, core.UNKNOWN}
         group = codemap.page_group(con, route, bound)
         current = [p for p in group if builds.get(p) in (build, core.UNKNOWN, None)]
         have = _have(loc for _, loc in sorted(x for p in current for x in fresh.get(p, ())))
@@ -1288,6 +1294,8 @@ def _locator_totals(con):
     if not lines:
         return "no code-map locators yet: /qa-sdet:qa-init maps them from the source"
     n, pg = con.execute("SELECT count(*), count(DISTINCT page) FROM locators WHERE stale=0").fetchone()
+    # the deployed build, else the one build every listed page was last on (found by audit: the last page's leaked)
+    build = deployed or (next(iter(page_builds)) if len(page_builds) == 1 else None)
     on = f"build {build}" if build and build != core.UNKNOWN else "this build"
     return "\n".join(
         [

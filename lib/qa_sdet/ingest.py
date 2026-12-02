@@ -252,6 +252,7 @@ def _store_way_in(con, pages, target, stamp: Stamp):
     with 48 verified locators stayed under needs_id)."""
     if not target or "/:id" in target:
         return
+    added = 0
     for pg in pages:
         to = pg["route"]
         if (
@@ -259,10 +260,12 @@ def _store_way_in(con, pages, target, stamp: Stamp):
             and any(pg.get(k) for k in ("locators", "facts", "coverage", "states"))
             and not con.execute("SELECT 1 FROM transitions WHERE to_route=? LIMIT 1", (to,)).fetchone()
         ):
-            con.execute(
+            added += con.execute(
                 "INSERT OR IGNORE INTO transitions VALUES(?,?,?,?,?,?,?)",
                 (target, to, "", None, "detail-row", stamp.build, stamp.ts),
-            )
+            ).rowcount
+    if added:  # found by audit: these went past the cap _store_states keeps
+        _cap_transitions(con, target)
 
 
 def _drop_placed_twins(con, route):
@@ -633,6 +636,11 @@ def _store_states(con, route, pg, stamp: Stamp):
                 stamp.ts,
             ),
         )
+    _cap_transitions(con, route)
+
+
+def _cap_transitions(con, route):
+    """The newest TRANSITIONS_PER_PAGE transitions out of `route` stay."""
     if _over(con, "SELECT 1 FROM transitions WHERE from_route=? LIMIT 1 OFFSET ?", (route, TRANSITIONS_PER_PAGE)):
         con.execute(
             "DELETE FROM transitions WHERE from_route=? AND rowid NOT IN (SELECT rowid FROM transitions WHERE "
@@ -686,12 +694,15 @@ def _store_signals(con, run, f, ts):
                     "last_build=excluded.last_build, last_seen=max(last_seen, excluded.last_seen), sample=excluded.sample",
                     (page, ks[0], ks[1], core.cap(key)[:300], build, build, ts, ts, rid, rid),
                 )
-        if _over(con, "SELECT 1 FROM signals WHERE page=? LIMIT 1 OFFSET ?", (page, SIGNALS_PER_PAGE)):
+        # the cap is on ACTIVE ones: IGNORED ones stay, and never push one out (found by audit)
+        if _over(
+            con, "SELECT 1 FROM signals WHERE page=? AND status='ACTIVE' LIMIT 1 OFFSET ?", (page, SIGNALS_PER_PAGE)
+        ):
             con.execute(
                 "DELETE FROM signals WHERE page=? AND status='ACTIVE' AND id NOT IN (SELECT id FROM signals WHERE "
-                "page=? ORDER BY last_seen DESC LIMIT ?)",
+                "page=? AND status='ACTIVE' ORDER BY last_seen DESC LIMIT ?)",
                 (page, page, SIGNALS_PER_PAGE),
-            )  # IGNORED ones stay
+            )
 
 
 OBSERVED_PER_PAGE = 100  # freshest shapes kept per page
@@ -849,9 +860,10 @@ def _first_line(p):
 
 
 def _pending(root):
-    """[(file, bytes, mtime, sha1, its stat line or None)] for .data/run-*.json and code-map-*.json whose content
-    changed since its last ingest, oldest first. Sentinels hold the sha1 of the file they cover, so clock skew or copied
-    mtimes can't cause loops; and the file's stat once it had settled, so an unchanged file is not read again."""
+    """[(file, bytes, mtime, sha1, its stat line or None, its logs line)] for .data/run-*.json and code-map-*.json
+    whose content changed since its last ingest, or a run file whose logs did (_logs_stamp), oldest first. Sentinels
+    hold the sha1 of the file they cover, so clock skew or copied mtimes can't cause loops; the file's stat once it had
+    settled, so an unchanged file is not read again; and its logs' stats."""
     out, settled_by = [], time.time_ns() - SETTLE_NS
     for f in [
         *(f for runs in (root, root / "runs") for g in ("run-*.json", "plan.json") for f in runs.glob(f"*/.data/{g}")),
@@ -862,7 +874,9 @@ def _pending(root):
             st = f.stat()  # before the read: a write after it changes the stat the next pass sees
             stamp = f"stat: {st.st_mtime_ns} {st.st_ctime_ns} {st.st_size}"
             lines = _lines(done)
-            if stamp in lines[1:]:
+            logs = _logs_stamp(f)
+            same_logs = next((x for x in lines[1:] if x.startswith("logs: ")), "") == logs
+            if stamp in lines[1:] and same_logs:
                 continue
             data = f.read_bytes()
         except OSError:
@@ -870,7 +884,7 @@ def _pending(root):
         digest = hashlib.sha1(data, usedforsecurity=False).hexdigest()
         # racy-git: a write within SETTLE_NS of the last one may leave the same stat behind (a coarse clock)
         settled = max(st.st_mtime_ns, st.st_ctime_ns) <= settled_by
-        if lines[:1] == [digest]:
+        if lines[:1] == [digest] and same_logs:
             if settled:  # ingested before it settled (or by an older qa-mem): its stat is safe to keep now
                 try:
                     core.write(done, "".join(f"{x}\n" for x in lines if not x.startswith("stat: ")) + stamp + "\n")
@@ -878,8 +892,24 @@ def _pending(root):
                     pass  # a read-only folder: it is read and hashed each time, as before
             continue
         if _first_line(f.with_name(f.name + ".error")) != digest:
-            out.append((f, data, st.st_mtime, digest, stamp if settled else None))
+            out.append((f, data, st.st_mtime, digest, stamp if settled else None, logs))
     return sorted(out, key=lambda x: x[2])
+
+
+def _logs_stamp(f):
+    """'logs: <stat of requests-<slug>.log> <stat of console-<slug>.log>' ('-' for one that is missing) of run file f,
+    '' for another file or a run with neither: teardown, or a run that never called finish, writes them after the run
+    file was ingested (found by audit), and its signals and calls are read from them."""
+    if not f.name.startswith("run-"):
+        return ""
+    slug, parts = f.name[len("run-") : -len(".json")], []
+    for kind in ("requests", "console"):
+        try:
+            st = (f.parent / f"{kind}-{slug}.log").stat()
+            parts.append(f"{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_size}")
+        except OSError:
+            parts.append("-")
+    return "" if parts == ["-", "-"] else f"logs: {' '.join(parts)}"
 
 
 SETTLE_NS = 2_000_000_000  # a file this long untouched keeps a stat no later write can repeat
@@ -1024,7 +1054,7 @@ def finished(mtime):
 
 def _ingest_files(con, pending):
     n = 0
-    for f, data, mtime, digest, stamp in pending:
+    for f, data, mtime, digest, stamp, logs in pending:
         done, err = f.with_name(f.name + ".ingested"), f.with_name(f.name + ".error")
         ts = finished(mtime)
         try:
@@ -1069,7 +1099,10 @@ def _ingest_files(con, pending):
                     raise
                 except (OSError, ValueError, sqlite3.DatabaseError) as e:
                     print(f"qa-mem: requests of {f.name} not kept: {e}", file=sys.stderr)
-            core.write(done, f"{digest}\n{core.now()}\n{note}" + (f"{stamp}\n" if stamp else ""))
+            core.write(
+                done,
+                f"{digest}\n{core.now()}\n{note}" + (f"{logs}\n" if logs else "") + (f"{stamp}\n" if stamp else ""),
+            )
             err.unlink(missing_ok=True)
             n += 1
         except sqlite3.OperationalError as e:  # transient (e.g. DB locked): retry on the next hook run

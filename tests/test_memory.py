@@ -576,6 +576,54 @@ class TicketContextReads(MemBase):
         self.assertEqual(ctx["candidate_routes"][0]["route"], "/target")
         self.assertTrue(any(x.startswith("/target ") for x in ctx["relevant_facts"]), ctx["relevant_facts"])
 
+    def explore(self, route, facts=(), bugs=()):
+        ingest.ingest(
+            self.con,
+            {
+                "run_id": f"r-{route}-{time.time_ns()}",
+                "mode": "explore",
+                "target": route,
+                "build": "1.0",
+                "status": "COMPLETED",
+                "pages": [{"route": route, "facts": [{"kind": "rule", "text": t} for t in facts]}],
+                "bugs": [
+                    {"route": route, "title": t, "symptom": t, "severity": "LOW", "classification": "CONFIRMED"}
+                    for t in bugs
+                ],
+            },
+        )
+
+    def test_a_shell_routes_module_page_facts_and_bugs_are_the_routes(self):
+        """Found by audit: one word of the ticket was searched on the top routes only, not on a shell route's module
+        page, which holds what runs and maps recorded there."""
+        with self.con:
+            self.con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES"
+                "('/app/billing','route','Billing','module m1 at /mod/invoice','c.json:1','/r','frontend','t','c.json')"
+            )
+        self.explore("/app/billing")
+        self.explore("/mod/invoice", ["discount totals round down"], ["discount badge overlaps the price"])
+        ctx = memory.ticket_context(self.con, "On /app/billing check discount export")
+        self.assertEqual(ctx["candidate_routes"][0]["route"], "/app/billing")
+        self.assertTrue(any("discount totals" in x for x in ctx["relevant_facts"]), ctx["relevant_facts"])
+        self.assertTrue(any("discount badge" in x for x in ctx["relevant_bugs"]), ctx["relevant_bugs"])
+
+    def test_a_top_routes_one_word_facts_and_bugs_come_before_other_pages_pair_matches(self):
+        """Found by audit: one-word hits on the top routes were appended after up to 20 pair hits from other pages and
+        cut by the cap of 15."""
+        for i in range(8):
+            self.explore(
+                f"/other{i}",
+                [f"alpha beta rule {i}a", f"alpha beta rule {i}b"],
+                [f"alpha beta crash {i}a", f"alpha beta crash {i}b"],
+            )
+        self.explore("/x", ["the update button is disabled"], ["update spinner never stops"])
+        ctx = memory.ticket_context(self.con, "On /x update alpha and beta handling")
+        self.assertEqual(ctx["candidate_routes"][0]["route"], "/x")
+        self.assertTrue(any(x.startswith("/x ") for x in ctx["relevant_facts"]), ctx["relevant_facts"])
+        self.assertTrue(any("update spinner" in x for x in ctx["relevant_bugs"]), ctx["relevant_bugs"])
+        self.assertEqual((len(ctx["relevant_facts"]), len(ctx["relevant_bugs"])), (15, 15))  # the others fill the cap
+
     def test_code_map_words_are_the_ones_core_norm_splits(self):
         values = [
             "Zones_limit", "ZONESS", "zone-ish", "zoned", "speed_zones", "Zönes zone", "e2e zones9", "bosss", "x_zone_",
@@ -594,6 +642,18 @@ class TicketContextReads(MemBase):
                 want.setdefault(page, set()).update(hit)
         self.assertEqual(memory._code_words(self.con, stems, {}), want)
         self.assertEqual(memory._code_words(self.con, set(), {}), {})
+
+    def test_a_word_of_only_s_matches_no_code_map_row(self):
+        """Found by audit: 'SSS' lost every s to the stem, and the empty stem matched any gap between two words."""
+        with self.con:
+            for page, value in (("/a", "foo, bar"), ("/b", "foo  bar")):
+                self.con.execute("INSERT INTO pages(route) VALUES(?)", (page,))
+                self.con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (page, "rule", "x", value, "f:1", "/r", "frontend", "t", "f"),
+                )
+        self.assertEqual(memory._code_words(self.con, {""}, {}), {})
+        self.assertEqual(memory.ticket_context(self.con, "SSS integration ticket")["candidate_routes"], [])
 
 
 class Database(MemBase):
@@ -647,6 +707,61 @@ class Database(MemBase):
         before = self.con.execute("PRAGMA page_count").fetchone()[0]
         self.assertEqual(codemap.codemap_forget(self.con, "/gone"), 4000)
         self.assertLess(self.con.execute("PRAGMA page_count").fetchone()[0], before / 2)
+
+    def test_the_database_is_current_after_a_forget_or_a_code_map_shrinks_or_optimizes_it(self):
+        """Found by audit: PRAGMA optimize and VACUUM after a forget or a code map move the schema version, and the
+        next open went through the whole upgrade path again."""
+        rows = [(f"/p{i % 40}", "rule", f"l{i}", "v" * 200, "f:1", "/gone", "frontend", "t", "f") for i in range(4000)]
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)", rows
+            )
+        codemap.codemap_forget(self.con, "/gone")
+        self.assertTrue(core._current(self.con))
+        self.assertEqual(self.opened_writes(), [])
+        self.con.execute("DROP TABLE sqlite_stat1")  # no planner statistics: a code map's optimize creates their table
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)", rows
+            )
+            core.set_meta(self.con, "schema_sig", core._schema_sig(self.con))  # as connect() signs it
+        codemap.apply_codemap(self.con, {"area": "frontend", "rows": []}, {"repos": []})
+        self.assertEqual(
+            self.con.execute("SELECT count(*) FROM sqlite_master WHERE name='sqlite_stat1'").fetchone()[0], 1
+        )
+        self.assertTrue(core._current(self.con))
+        self.findings()
+        self.assertEqual(memory.forget_findings(self.con)[1]["coverage rows"], 4000)
+        self.assertTrue(core._current(self.con))
+
+    def test_a_schema_change_made_by_another_hand_is_not_signed_as_current(self):
+        self.con.execute("CREATE INDEX facts_page ON facts(page, kind)")  # as an older version would
+        self.assertFalse(core._current(self.con))
+        self.findings()
+        memory.forget_findings(self.con)  # its VACUUM signs only what it changed itself
+        self.assertFalse(core._current(self.con))
+
+    def findings(self):
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO coverage VALUES(?, ?, 'boundary', 'pass', '1', 'r', '2026-01-01T00:00:00Z')",
+                [(f"/p{i % 40}", f"target {i} " + "x" * 200) for i in range(4000)],
+            )
+
+    def opened_writes(self):
+        """The statements a fresh core.connect() writes with (it reopens self.con)."""
+        self.con.close()
+        seen = []
+
+        class Traced(core.Connection):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.set_trace_callback(seen.append)
+
+        with mock.patch.object(core, "Connection", Traced):
+            self.con = core.connect()
+        self.con.set_trace_callback(None)
+        return [s for s in seen if re.match(r"\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|BEGIN)", s, re.I)]
 
     def test_a_current_database_opens_with_a_few_reads_and_no_write(self):
         self.con.close()

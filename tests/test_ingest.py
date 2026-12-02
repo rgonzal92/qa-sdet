@@ -33,6 +33,31 @@ class Caps(MemBase):
         self.assertEqual(len(kept), ingest.TRANSITIONS_PER_PAGE)
         self.assertLessEqual({f"/t{i}" for i in range(60, 120)}, kept)
 
+    def test_a_detail_pages_way_in_stays_inside_the_transitions_cap(self):  # found by audit: it went past it
+        moves = [{"to": f"/t{i}", "trigger": "link"} for i in range(ingest.TRANSITIONS_PER_PAGE)]
+        doc = run(transitions=moves)
+        doc["pages"] += [
+            {"route": r, "facts": [{"kind": "note", "text": "a row"}]} for r in ("/items/:id", "/orders/:id")
+        ]
+        ingest.ingest(self.con, doc)
+        n = self.con.execute("SELECT count(*) FROM transitions WHERE from_route='/form'").fetchone()[0]
+        self.assertEqual(n, ingest.TRANSITIONS_PER_PAGE)
+
+    def test_ignored_signals_never_push_out_an_active_one(self):  # found by audit: the cap counted IGNORED ones
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO signals(page, kind, sig_key, status, last_seen) VALUES('/form', 'console', ?, 'IGNORED', ?)",
+                [(f"console: noise {i}", "2026-06-01T00:00:00Z") for i in range(3)],
+            )
+        f = Path(self.tmp.name) / "qa-out/a/.data/run-x.json"
+        f.parent.mkdir(parents=True)
+        (f.parent / "console-x.log").write_text("[ERROR] Zone 12 failed to load\n")
+        with mock.patch.object(ingest, "SIGNALS_PER_PAGE", 3):
+            ingest._store_signals(self.con, {**run(), "target": "/form"}, f, "2026-01-01T00:00:00Z")
+        rows = sorted(tuple(x) for x in self.con.execute("SELECT status, sig_key FROM signals"))
+        self.assertEqual(rows[0], ("ACTIVE", "console: Zone N failed to load"))
+        self.assertEqual([x[0] for x in rows[1:]], ["IGNORED"] * 3)
+
 
 class Builds(MemBase):
     """A new build marks old knowledge stale; a plan or an unreadable build never does."""

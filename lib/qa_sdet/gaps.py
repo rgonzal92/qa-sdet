@@ -73,16 +73,15 @@ def entry_chain(con, route, max_depth=ENTRY_DEPTH, incoming=None):
 
 
 def _last_visits(con, pages):
-    """{route: when it was last visited}: its last verification, or its last run when no run could read the build."""
+    """{route: when it was last visited}: its last verification, else its last test run (cards._visited, for every
+    page at once)."""
     verified = {pg["route"]: pg["last_verified"] for pg in pages if pg["last_verified"]}
-    visits = {}  # a page whose build was never read has no last_verified: its last test run is the visit
+    visits = {}  # a page no run verified (its build never read, or a crawl's): its last test run is the visit
     for target, ts in con.execute(f"SELECT target, ts FROM runs WHERE ts IS NOT NULL AND {cards.TESTED}"):
         r = core.norm_route(target)
         visits[r] = max(visits.get(r, ""), ts)
     verified |= {
-        pg["route"]: visits[pg["route"]]
-        for pg in pages
-        if not pg["last_verified"] and pg["build"] == core.UNKNOWN and visits.get(pg["route"])
+        pg["route"]: visits[pg["route"]] for pg in pages if not pg["last_verified"] and visits.get(pg["route"])
     }
     return verified
 
@@ -126,6 +125,19 @@ class Survey:
     coverage: dict  # {build: cards.coverage_pages}, filled as builds come up
 
 
+def _group_bugs(ctx: Survey, group, build):
+    """(open bugs, hotspot score, whether one regressed, FIXED bugs not re-checked on `build`) of one page's routes."""
+    fixed = [h for p in group for h in ctx.fixed.get(p, [])]
+    rechecks = [x for p in group for x in ctx.rechecks.get(p, ())]
+    settled = {h: b for p in group for h, b in ctx.settled.get(p, {}).items()}
+    return (
+        sum(ctx.open_bugs.get(p, 0) for p in group),
+        sum(ctx.hot.get(p, 0) for p in group),
+        any(p in ctx.regressed for p in group),
+        _unrechecked(fixed, rechecks, settled, build) if fixed else 0,
+    )
+
+
 def _ranked_page(ctx: Survey, pg):
     """[(sort key, text line, JSON entry)] for one page; [] when only changed pages are wanted and its source did not change."""
     ranked = []
@@ -134,12 +146,13 @@ def _ranked_page(ctx: Survey, pg):
     old = not never and not unread and pg["build"] != b
     if b not in ctx.coverage:  # carried checks count only on the current build (carried_since)
         ctx.coverage[b] = cards.coverage_pages(ctx.con, b, ctx.carried if b == ctx.current else {})
-    _, tried, targets = ctx.coverage[b].get(r, ({}, set(), set()))
+    # a shell route stands for its module page too (gaps hides that one): what either holds is this page's
+    group = sorted(codemap.page_group(ctx.con, r, ctx.bound))
+    cov = [ctx.coverage[b].get(p, ({}, set(), set())) for p in group]
+    tried, targets = set().union(*(c[1] for c in cov)), set().union(*(c[2] for c in cov))
     untried, untested = sum(h not in tried for h in core.HEURISTICS), len(cards.untested_rules(ctx.con, r, targets))
-    open_bugs = ctx.open_bugs.get(r, 0)
-    fixed = ctx.fixed.get(r, [])
-    fixed_recheck = _unrechecked(fixed, ctx.rechecks.get(r, ()), ctx.settled.get(r, {}), b) if fixed else 0
-    states = len(cards.due_states(ctx.con, r, b, ctx.states))
+    open_bugs, hot, regressed, fixed_recheck = _group_bugs(ctx, group, b)
+    states = len({x["state_key"] for p in group for x in cards.due_states(ctx.con, p, b, ctx.states)})
     apis = cards.unexercised_apis(ctx.con, r, b, ctx.bound, ctx.observed)
     src = ctx.changed.get(r, [])
     if ctx.changed_only and not src:
@@ -167,10 +180,10 @@ def _ranked_page(ctx: Survey, pg):
         parts.append(f"{len(apis)} unexercised endpoint{'s' * (len(apis) != 1)}")
     if open_bugs:
         parts.append(f"{open_bugs} open bug{'s' * (open_bugs != 1)}")
-    if r in ctx.regressed:
+    if regressed:
         parts.append("a bug regressed")
-    if ctx.hot.get(r, 0) >= 3:
-        parts.append(f"hotspot {ctx.hot[r]} (bug history)")
+    if hot >= 3:
+        parts.append(f"hotspot {hot} (bug history)")
     chain = entry_chain(ctx.con, r, incoming=ctx.incoming)
     if (
         "/:id" in r
@@ -182,12 +195,12 @@ def _ranked_page(ctx: Survey, pg):
         )
     # tiers: what changed or broke again first, then unexplored pages with something to submit, then pages on an
     # older build, then the rest; bug history (hotspot) and untried checks order each tier
-    tier = 0 if src or r in ctx.regressed or fixed_recheck else 1 if never and r in ctx.forms else 2 if old else 3
+    tier = 0 if src or regressed or fixed_recheck else 1 if never and r in ctx.forms else 2 if old else 3
     info = {
         "route": r,
         "name": pg["name"] or "",
         "tier": TIERS[tier],
-        "hotspot": ctx.hot.get(r, 0),
+        "hotspot": hot,
         "never_explored": never,
         "old_build": old,
         "changed": bool(src),
@@ -204,7 +217,7 @@ def _ranked_page(ctx: Survey, pg):
         info |= {"entry_route": chain[0]["from"], "entry_trigger": chain[0]["trigger"], "entry_chain": chain}
     ranked.append(
         (
-            (tier, -ctx.hot.get(r, 0), -(untried + untested + states + len(apis)), -open_bugs, r),
+            (tier, -hot, -(untried + untested + states + len(apis)), -open_bugs, r),
             f'- {r} "{core.short(pg["name"] or "", 60)}": ' + "; ".join(parts),
             info,
         )
@@ -327,6 +340,18 @@ def _write_errors_untried(con, route, build, bound=None, observed=None):
     )
 
 
+def _group_deferrals(deferred, group):
+    """The `not_tested` deferrals of one page's routes (a shell route's and its module page's), one per category and
+    text (case aside) with its most runs, the most first."""
+    out: dict[tuple[str, str], dict] = {}
+    for p in group:
+        for x in deferred.get(p, ()):
+            key = (x["category"], x["text"].lower())
+            if key not in out or x["runs"] > out[key]["runs"]:
+                out[key] = x
+    return sorted(out.values(), key=lambda x: -x["runs"])
+
+
 def blindspots(con, route=None, as_json=False):
     """What the runs left unchecked, per page (the most first) or for one route: mapped endpoints no run observed on the
     current build, writes that only ever got a 2xx, unvisited in-page states, and `not_tested` lines 2+ runs repeated;
@@ -336,10 +361,11 @@ def blindspots(con, route=None, as_json=False):
     only = core.norm_route(route) if route else None
     rows = con.execute("SELECT route, build FROM pages WHERE route != '*'").fetchall()
     mounted = {m for s, (_, m) in bound.items() if s in {pg["route"] for pg in rows}}
-    pages = [
+    pages = [  # a shell route stands for its module page: either one names the page
         pg
         for pg in rows
-        if (pg["route"] not in mounted or pg["route"] in bound) and (only is None or pg["route"] == only)
+        if (pg["route"] not in mounted or pg["route"] in bound)
+        and (only is None or only in codemap.page_group(con, pg["route"], bound))
     ]
     out, observed, states, deferred = [], cards.observed_by_route(con), cards.states_by_page(con), {}
     for x in con.execute(
@@ -351,13 +377,16 @@ def blindspots(con, route=None, as_json=False):
         )
     for pg in pages:
         r, b = pg["route"], current or pg["build"]
+        group = sorted(codemap.page_group(con, r, bound))
         item = {
             "route": r,
             "build": b,
             "unexercised_apis": cards.unexercised_apis(con, r, b, bound, observed),
             "untested_write_errors": _write_errors_untried(con, r, b, bound, observed),
-            "unvisited_states": [x["state_key"] for x in cards.due_states(con, r, b, states)],
-            "not_tested": deferred.get(r, []),
+            "unvisited_states": list(
+                dict.fromkeys(x["state_key"] for p in group for x in cards.due_states(con, p, b, states))
+            ),
+            "not_tested": _group_deferrals(deferred, group),
         }
         if any(item[k] for k in ("unexercised_apis", "untested_write_errors", "unvisited_states", "not_tested")):
             out.append(item)
