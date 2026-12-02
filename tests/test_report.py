@@ -1440,6 +1440,48 @@ class Details(Rendering):
                 self.assertIn(f"\n# attach (look at images and videos first): {d / 'evidence/BUG-1.png'}\n", h)
                 self.assertIn("no ticket's verdict counts it", (d / "REPORT.md").read_text())
 
+    def test_the_handoff_attaches_the_image_the_bug_names_and_links_no_empty_file(self):
+        bug = {"route": "/form", "severity": "LOW", "classification": "CONFIRMED", "draft_path": "bugs/BUG-1.md"}
+        files = {"bugs/BUG-1.md": "# Saves twice\n", "evidence/console-panel.png": b"png"}
+        files.update(dict.fromkeys(("evidence/BUG-1.webm", "evidence/BUG-1-network.txt", "repro/BUG-1.spec.ts"), b""))
+        for n, named in enumerate(("evidence/console-panel.png", "evidence/BUG-1.png", "evidence/BUG-1-console.png")):
+            with self.subTest(named=named):
+                extra = {"evidence/BUG-1.png": b"png", "evidence/BUG-1-console.png": b"png"} if n else {}
+                d, h = self.folder(
+                    f"2026-11-1{n}-PROJ-1",
+                    PLAN1_ANSWERED,
+                    [("form", {**RUN1, "bugs": [{**bug, "evidence": named}]})],
+                    {**files, **extra},
+                )
+                attach = next(x for x in h.splitlines() if x.startswith("# attach"))
+                want = (
+                    [d / "evidence/console-panel.png"]
+                    if not n
+                    else [d / "evidence/BUG-1.png", d / "evidence/BUG-1-console.png"]
+                )
+                self.assertEqual(attach, "# attach (look at images and videos first): " + " ".join(map(str, want)))
+                for word in ("[video]", "[repro]", "[network]"):  # empty: an interrupted capture, as REPORT.md says
+                    self.assertNotIn(word, h)
+
+    def test_an_unhighlighted_image_is_said_so_whatever_its_name(self):
+        bug = {"route": "/form", "severity": "LOW", "classification": "CONFIRMED", "draft_path": "bugs/BUG-1.md"}
+        for n, name in enumerate(("console-panel.png", "SHOT.PNG")):
+            with self.subTest(name=name):
+                d, _ = self.folder(
+                    f"2026-11-1{n}-PROJ-1",
+                    PLAN1_ANSWERED,
+                    [("form", {**RUN1, "bugs": [{**bug, "annotated": False, "evidence": f"evidence/{name}"}]})],
+                    {
+                        "bugs/BUG-1.md": "# Saves twice\n",
+                        f"evidence/{name}": b"png",
+                        "evidence/BUG-1-console.png": b"p",
+                    },
+                )
+                evidence_line = next(x for x in section((d / "REPORT.md").read_text(), "Findings").splitlines()
+                                     if x.startswith("- **Evidence:**"))  # fmt: skip
+                self.assertIn(f"(evidence/{name}) (not highlighted)", evidence_line)
+                self.assertNotIn("BUG-1-console.png) (not highlighted)", evidence_line)  # a console card is no shot
+
     def test_a_bug_of_two_tickets_names_both_under_the_first(self):
         form = {**RUN_FORM, "bugs": [{k: v for k, v in RUN_FORM["bugs"][0].items() if k != "ticket"}]}
         cases = [RUN_LIST["cases"][0], {**RUN_LIST["cases"][1], "bug": "BUG-1"}]

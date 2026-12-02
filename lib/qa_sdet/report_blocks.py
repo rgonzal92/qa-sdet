@@ -295,14 +295,18 @@ def _filing(b, owners, run_abs, cfg, states, doubt):
                 f"acli jira workitem link create --out <JIRA-KEY> --in {ticket} --type {shlex.quote(link_type)} --yes"
             )  # NOSONAR
         cmds.append(f"qa-mem bug-status {results.stored_hash(b)} FILED <JIRA-KEY>")
+    named = Path(core.as_text(b.get("evidence"))).name  # the image the bug names (a dark-mode shot...): its name only
     attach = [
         p
-        for p in (
-            run_abs / "evidence" / f"{bid}.png",
-            run_abs / "evidence" / f"{bid}-console.png",  # qa-mem console-card: its console errors
-            run_abs / "evidence" / f"{bid}.webm",
-            run_abs / "evidence" / f"{bid}-network.txt",
-            run_abs / "repro" / f"{bid}.spec.ts",
+        for p in dict.fromkeys(
+            (
+                run_abs / "evidence" / f"{bid}.png",
+                *([run_abs / "evidence" / named] if named not in ("", ".", "..") else []),
+                run_abs / "evidence" / f"{bid}-console.png",  # qa-mem console-card: its console errors
+                run_abs / "evidence" / f"{bid}.webm",
+                run_abs / "evidence" / f"{bid}-network.txt",
+                run_abs / "repro" / f"{bid}.spec.ts",
+            )
         )
         if has_image(p)  # an empty file (an interrupted video, log or spec) is nothing to attach
     ]
@@ -346,10 +350,10 @@ def bug_entry(b, owners, here, level, folder: Folder):
         f"[console](evidence/{bid}-console.png)"
         if bid and has_image(run_dir / "evidence" / f"{bid}-console.png")
         else "",
-        f"[video](evidence/{bid}.webm)" if bid and (run_dir / "evidence" / f"{bid}.webm").is_file() else "",
-        f"[repro](repro/{bid}.spec.ts)" if bid and (run_dir / "repro" / f"{bid}.spec.ts").is_file() else "",
+        f"[video](evidence/{bid}.webm)" if bid and has_image(run_dir / "evidence" / f"{bid}.webm") else "",
+        f"[repro](repro/{bid}.spec.ts)" if bid and has_image(run_dir / "repro" / f"{bid}.spec.ts") else "",
         f"[network](evidence/{bid}-network.txt)"
-        if bid and (run_dir / "evidence" / f"{bid}-network.txt").is_file()
+        if bid and has_image(run_dir / "evidence" / f"{bid}-network.txt")
         else "",
         md.cell(_repro_badge(bid, b, folder.audit, run_dir)),
     ]

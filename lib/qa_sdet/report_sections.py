@@ -1018,11 +1018,10 @@ def finding_blocks(rep: Report, n, b, owners):
     else:
         lines.append("- **Reproduction Steps:** Not recorded")
     rels = {rel for rel, _ in _bug_files(b)}
-    shown = ev_refs(rep, rels)
-    shown = [
-        x + (" (not highlighted)" if b.get("annotated") is False and "png" in x and "console" not in x else "")
-        for x in shown
-    ]
+    plain = lambda rel: (
+        b.get("annotated") is False and rel.lower().endswith(".png") and not rel.lower().endswith("-console.png")
+    )  # a screenshot taken without its box; a console card is no screenshot
+    shown = [ev_link(x) + (" (not highlighted)" if plain(x.rel) else "") for x in rep.evidence if x.rel in rels]
     lines.append(f"- **Evidence:** {', '.join(shown) or 'None attached'}")
     lines.append(f"- **Recommendation:** {md.cell(_bug_advice(rep, b, found))}")
     title = draft.title or core.as_text(b.get("title")) or bug_label(b) or "untitled finding"
