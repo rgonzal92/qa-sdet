@@ -7,8 +7,11 @@ export const SKILL_NAMES = [
   "qa-setup",
   "qa-login",
   "qa-inbox",
+  "qa-analyze",
   "qa-plan",
-  "qa-ticket",
+  "qa-run",
+  "qa-report",
+  "qa-verify",
   "qa-explore",
   "qa-init",
   "qa-memory",
@@ -564,12 +567,12 @@ export function piHostNoteForSkill(skillName: string): string {
     "[qa-sdet Pi host note]",
     "- `qa-mem` is on PATH. Use Pi's built-in tools (`bash`, `read`, `write`, `edit`, `grep`, `find`).",
   ];
-  if (skillName === "qa-ticket" || skillName === "qa-explore" || skillName === "qa-init") {
+  if (skillName === "qa-verify" || skillName === "qa-run" || skillName === "qa-explore" || skillName === "qa-init") {
     lines.push(
       "- Delegate `qa-explorer` / `qa-mapper` using the `qa_agent` tool (not `Agent`). Run `qa-explorer` sequentially (`{ agent: \"qa-explorer\", task }`); run `qa-mapper` in parallel via `{ tasks: [...] }` (up to 10).",
     );
   }
-  if (skillName === "qa-ticket" || skillName === "qa-explore") {
+  if (skillName === "qa-verify" || skillName === "qa-run" || skillName === "qa-explore") {
     lines.push("- Use `qa_ask` (with `multiSelect: true`) in place of `AskUserQuestion` for `may_change` approvals.");
   }
   if (skillName === "qa-setup") {

@@ -16,18 +16,18 @@ describe("a SKILL.md read in Pi", () => {
   ];
 
   it("gets Claude's placeholders filled and the Pi host note in front", () => {
-    const out = patchSkillRead(ROOT, path.join(ROOT, "skills/qa-ticket/SKILL.md"), "/tmp/my proj", content);
+    const out = patchSkillRead(ROOT, path.join(ROOT, "skills/qa-verify/SKILL.md"), "/tmp/my proj", content);
     assert.ok(out, "a qa skill's SKILL.md is patched");
     const text = (out[0] as { text: string }).text;
     assert.ok(text.startsWith("[qa-sdet Pi host note]"), text);
-    assert.ok(text.includes(`${path.join(ROOT, "skills", "qa-ticket")}/x.md in /tmp/my proj`), text);
+    assert.ok(text.includes(`${path.join(ROOT, "skills", "qa-verify")}/x.md in /tmp/my proj`), text);
     assert.ok(text.includes("run /qa-plan") && !text.includes("/qa-sdet:qa-"), text);
     assert.equal(out[1], content[1]); // not text: left as it is
     assert.ok(patchSkillRead(ROOT, "skills/qa-init/SKILL.md", ROOT, content), "a path relative to the cwd");
   });
 
   it("leaves every other file alone", () => {
-    for (const other of ["references/run-setup.md", "skills/qa-ticket/other.md", "skills/not-a-skill/SKILL.md", "SKILL.md"]) {
+    for (const other of ["references/run-setup.md", "skills/qa-verify/other.md", "skills/not-a-skill/SKILL.md", "SKILL.md"]) {
       assert.equal(patchSkillRead(ROOT, path.join(ROOT, other), ROOT, content), null, other);
     }
   });

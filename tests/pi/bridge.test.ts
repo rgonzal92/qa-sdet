@@ -434,22 +434,33 @@ describe("GitHub Copilot & Pi model resolution", () => {
 });
 
 describe("skill expansion and slash aliases", () => {
-  it("parses /skill:qa-* and /qa-sdet:qa-* aliases for all 9 skills", () => {
+  const delegates = ["qa-verify", "qa-run", "qa-explore", "qa-init"]; // they start subagents
+  const asks = ["qa-verify", "qa-run", "qa-explore"]; // they ask the may_change question
+
+  it("lists every skill folder on disk, and only those", () => {
+    const onDisk = fs.readdirSync(path.join(ROOT, "skills")).filter((d) => fs.existsSync(path.join(ROOT, "skills", d, "SKILL.md")));
+    assert.deepEqual([...SKILL_NAMES].sort(), onDisk.sort());
+    assert.equal(SKILL_NAMES.length, 12);
+  });
+
+  it("parses /skill:qa-* and /qa-sdet:qa-* aliases for all 12 skills", () => {
     for (const skill of SKILL_NAMES) {
       assert.deepEqual(parseSlashAlias(`/skill:${skill} 123 --retest`), { skill, args: "123 --retest" });
       assert.deepEqual(parseSlashAlias(`/qa-sdet:${skill}`), { skill, args: "" });
     }
+    assert.equal(parseSlashAlias("/qa-sdet:qa-" + "ticket 123"), null); // renamed qa-verify
     assert.equal(parseSlashAlias("/skill:other-skill foo"), null);
     assert.equal(parseSlashAlias("plain text"), null);
   });
 
-  it("expands all 9 SKILL.md files with zero leftover Claude placeholders", () => {
+  it("expands all 12 SKILL.md files with zero leftover Claude placeholders", () => {
     for (const skill of SKILL_NAMES) {
       const expanded = expandSkill(ROOT, skill, "1234", "/tmp/my proj");
       assert.ok(!expanded.includes("${CLAUDE_SKILL_DIR}"), `${skill} still contains CLAUDE_SKILL_DIR`);
       assert.ok(!expanded.includes("${CLAUDE_PROJECT_DIR}"), `${skill} still contains CLAUDE_PROJECT_DIR`);
       assert.ok(!expanded.includes("$ARGUMENTS"), `${skill} still contains $ARGUMENTS`);
-      assert.ok(expanded.includes("qa_agent") || skill === "qa-login" || skill === "qa-inbox" || skill === "qa-memory" || skill === "qa-feedback" || skill === "qa-plan" || skill === "qa-setup");
+      assert.equal(expanded.includes("qa_agent"), delegates.includes(skill), `${skill}: qa_agent`);
+      assert.equal(expanded.includes("qa_ask"), asks.includes(skill), `${skill}: qa_ask`);
     }
   });
 });

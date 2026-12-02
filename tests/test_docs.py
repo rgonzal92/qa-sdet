@@ -20,6 +20,7 @@ from qa_sdet import core, doctor, report, results, runstate, usage
 
 AGENTS = sorted(ROOT.glob("agents/*.md"))
 SKILLS = sorted(ROOT.glob("skills/*/SKILL.md"))
+TICKET_SKILLS = ("qa-analyze", "qa-plan", "qa-run", "qa-report", "qa-verify")  # references/ticket-stages.md
 DOCS = SKILLS + AGENTS + sorted(ROOT.glob("references/*.md"))
 ALL = DOCS + [ROOT / "README.md", ROOT / "docs/GUIDE.md", ROOT / "AGENTS.md"]
 text = lambda rel: (ROOT / rel).read_text()
@@ -563,16 +564,41 @@ class Docs(unittest.TestCase):
         self.assertFalse({"steps", "expected"} & set(entry))
         self.assertIn("`retest_cases`", text("references/planning.md").split("## Retest from an older folder")[1])
 
-    def test_the_ticket_skill_reads_only_what_the_cli_gives(self):
-        """The rundir and dispatch flags the qa-ticket skill uses, and the plan_state fields it reads, exist."""
-        skill = text("skills/qa-ticket/SKILL.md")
+    def test_the_ticket_stages_read_only_what_the_cli_gives(self):
+        """The rundir and dispatch flags the ticket stages and skills use, and the plan_state fields they read, exist."""
+        stages = text("references/ticket-stages.md")
         self.assertIn("--keys KEY", usage.COMMANDS["rundir"])
-        for flag in re.findall(r"\| `(--[a-z-]+)", skill.split("## 2. Plan and cases")[1].split("## 3. Test")[0]):
+        rows = re.findall(r"\| `(--[a-z-]+)", stages.split("## Stage 3: Execute")[1].split("## Stage 4")[0])
+        self.assertLessEqual({"--cases", "--retest", "--all"}, set(rows))
+        for flag in rows:
             if flag not in ("--retest", "--resume"):  # the skill's own arguments
                 self.assertIn(flag, usage.COMMANDS["dispatch"], flag)
         state = text("lib/qa_sdet/runstate.py")
-        for field in re.findall(r"`latest_run\.(\w+)`", skill):
-            self.assertIn(f'"{field}"', state, field)
+        for f in ["references/ticket-stages.md"] + [f"skills/{s}/SKILL.md" for s in TICKET_SKILLS]:
+            for field in re.findall(r"`(?:latest_run|reusable_plan)\.(\w+)`", text(f)):
+                self.assertIn(f'"{field}"', state, f"{f}: {field}")
+
+    def test_the_ticket_stages_are_five_skills_and_the_old_one_is_gone(self):
+        """The one ticket skill was split into qa-analyze, qa-plan, qa-run and qa-report, and renamed qa-verify (0.22)."""
+        old = "-".join(("qa", "ticket"))  # built: this file must not name it either
+        for skill in TICKET_SKILLS:
+            self.assertTrue((ROOT / "skills" / skill / "SKILL.md").is_file(), skill)
+        self.assertFalse((ROOT / "skills" / old).exists())
+        for skill in ("qa-analyze", "qa-plan", "qa-report"):
+            self.assertRegex(text(f"skills/{skill}/SKILL.md").split("---\n", 2)[2], r"[Nn]ever opens? a browser", skill)
+        for skill in ("qa-run", "qa-verify"):
+            body = text(f"skills/{skill}/SKILL.md")
+            self.assertIn("references/run-setup.md", body, skill)
+            self.assertIn("references/ticket-stages.md", body, skill)
+        for skill in ("qa-analyze", "qa-plan", "qa-report"):
+            self.assertIn("references/ticket-stages.md", text(f"skills/{skill}/SKILL.md"), skill)
+        try:
+            r = subprocess.run(["git", "-C", str(ROOT), "grep", "-l", old], capture_output=True, text=True, timeout=30)
+        except OSError:
+            self.skipTest("no git")
+        if r.returncode not in (0, 1):
+            self.skipTest("not a git checkout")
+        self.assertEqual(r.stdout, "", "files still naming the renamed skill")
 
     def test_the_card_labels_the_explorer_and_the_stop_check_read_are_printed(self):
         from qa_sdet import audit  # noqa: F401 - the stop check reads these labels in the brief
@@ -800,7 +826,7 @@ class Docs(unittest.TestCase):
         self.assertIn("Delete or Remove", explorer)  # the hold it waits on
         plan = json.loads(re.search(r"```json\n(.*?)```", text("references/planning.md"), re.S).group(1))
         self.assertEqual(ops.may_change(plan), (plan["may_change"], False))  # the example is lines the tool takes
-        for skill in ("qa-ticket", "qa-explore"):  # they ask the user at every run, or take the flag
+        for skill in ("qa-verify", "qa-run", "qa-explore"):  # they ask the user at every run, or take the flag
             self.assertIn("--may-change", text(f"skills/{skill}/SKILL.md").split("---\n")[1], skill)
 
     def test_every_qa_mem_command_the_docs_name_exists(self):

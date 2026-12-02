@@ -29,8 +29,11 @@ What a run writes on the user's machine (`qa-out/`, the memory DB, the config): 
 | `/qa-sdet:qa-setup` | one-time machine setup: tools, config, allow rules | |
 | `/qa-sdet:qa-login` | the user signs in once in qa-sdet's own browser profile | |
 | `/qa-sdet:qa-inbox` | the user's open Jira tickets into `INBOX.md` | |
-| `/qa-sdet:qa-plan` | `plan.json` and the report, no browser | |
-| `/qa-sdet:qa-ticket` | plan, cases, one explorer per page, `REPORT.md` with a verdict per ticket | `qa-explorer` |
+| `/qa-sdet:qa-verify` | a ticket's four stages end to end: analysis, plan and cases, one explorer per page, `REPORT.md` with a verdict per ticket | `qa-explorer` |
+| `/qa-sdet:qa-analyze` | Stage 1: ACs with their pages, risks, questions; `plan.json` of kind `analysis`, no cases, no browser | |
+| `/qa-sdet:qa-plan` | Stage 2: `plan.json` with the cases and the report, no browser | |
+| `/qa-sdet:qa-run` | Stage 3: runs a plan's cases (`--resume`, `--retest`, `--all`, `--cases`) | `qa-explorer` |
+| `/qa-sdet:qa-report` | Stage 4: duplicate check, bug audit, `REPORT.md` again, the Jira commands; no browser | |
 | `/qa-sdet:qa-explore` | bug hunt on one or more pages | `qa-explorer` |
 | `/qa-sdet:qa-init` | the code map from source | `qa-mapper` |
 | `/qa-sdet:qa-memory` | one `qa-mem` memory command | |

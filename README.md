@@ -22,14 +22,14 @@ To update: `claude plugin marketplace update qa-sdet && claude plugin update qa-
 1. `/qa-sdet:qa-setup` — checks tools, offers the Pillow install, sets your Jira ticket prefix (e.g. `PROJ`), and adds auto-mode allow rules.
 2. `/qa-sdet:qa-login` — sign in to the QA app once (SSO + MFA in a browser window).
 3. `/qa-sdet:qa-inbox` — lists your open Jira tickets, marking NEW ones since last check. It needs `acli`; without it, skip to step 4 and paste the ticket text when asked.
-4. `/qa-sdet:qa-ticket 1234 1250` — plans, generates cases, runs them, and writes `REPORT.md`.
+4. `/qa-sdet:qa-verify 1234 1250` — analyzes, plans, generates cases, runs them, and writes `REPORT.md`.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `/qa-sdet:qa-ticket 1234 [--review] [--resume] [--retest] [--all]` | Tests tickets end to end, each in its own folder `qa-out/<KEY>/`, reused by every re-run |
-| `/qa-sdet:qa-plan 1234` or `"text"` | Test plan and test cases only, no browser |
+| `/qa-sdet:qa-verify 1234 [--review] [--resume] [--retest] [--all]` | Tests tickets end to end, each in its own folder `qa-out/<KEY>/`, reused by every re-run |
+| `qa-analyze`, `qa-plan`, `qa-run`, `qa-report` `1234` | One stage at a time on that folder: analysis, cases (no browser), the run (`--cases TC-1,TC-2`), the Jira handoff |
 | `/qa-sdet:qa-explore <page>... \| --changed \| --top N` | Exploratory bug hunt on one or more pages; with no page, offers the top 5 |
 | `/qa-sdet:qa-init [folders] [--full]` | Maps routes, locators, rules and endpoints from source into memory |
 | `/qa-sdet:qa-memory <subcommand>` | Queries or updates memory (`card`, `gaps`, `bugs`, `bug-status`, `stale`, …) |
