@@ -682,8 +682,15 @@ def _write_history(run_dir, d):
             else:
                 lines.append(json.dumps(entry, ensure_ascii=False))
         core.write(f, "".join(x + "\n" for x in lines))
-    except Exception:  # noqa: BLE001, S110 - the history is a side record: REPORT.md and the index must still be written
-        pass
+    except Exception as e:  # noqa: BLE001 - the history is a side record: REPORT.md and the index must still be written
+        _error_notice(run_dir, "history_error", e)
+
+
+def _error_notice(run_dir, kind, e):
+    """A notice in the plugin log: what of the report failed (its run, the error), which the reader may never see."""
+    from . import plugin_log
+
+    plugin_log.notice(run_dir, kind, {"run": run_dir.name, "error_type": type(e).__name__, "detail": str(e)})
 
 
 def write_report(run_dir: str | Path, index: bool = True) -> Path:
@@ -719,6 +726,7 @@ def write_report(run_dir: str | Path, index: bool = True) -> Path:
         try:
             text, drafts = render_report_parts(run_dir, loaded=loaded)
         except Exception as e:  # never fail: say what went wrong in the report itself  # noqa: BLE001 - the error is shown, not swallowed
+            _error_notice(run_dir, "report_error", e)
             text, drafts = (
                 (
                     f"# QA report: {md.one_line(run_dir.name)}\n\n_Could not render this report: {type(e).__name__}: "

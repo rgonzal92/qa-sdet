@@ -249,6 +249,17 @@ def append_event(
         return False
 
 
+def notice(where: str | Path | None, kind: str, fields: Mapping[str, object] | None = None) -> bool:
+    """A `notice` of `kind` in the plugin log of the project `where` belongs to (None: the one qa-mem runs for,
+    resolve_project): something the plugin did on its own or fell back from that nobody would see otherwise; during a
+    live run, with its run, slug and run id (fields win). Never raises: a notice must never break what it reports on."""
+    try:
+        where = resolve_project() if where is None else where
+        return append_event(where, "notice", {"kind": kind, **active_run_context(where), **(fields or {})})
+    except Exception:  # noqa: BLE001 - logging must never break the caller
+        return False
+
+
 class _locked:
     """An exclusive flock on the project's qa-out itself, which every writer of the log takes (hooks/guard_log.py too): a
     trim reads the log and replaces it, so an event another hook appends in between would be lost."""

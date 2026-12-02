@@ -88,6 +88,7 @@ def pw_run(args, env, timeout=None):
         r = None
     if r is None or (r.returncode and not (r.stdout or "").strip() and STARTUP_FAILED.search(r.stderr or "")):
         _client_found["argv"] = None
+        _notice("pw_client_fallback", {"detail": r.stderr if r is not None else "the client did not start"})
         return run(["playwright-cli", *args])
     return r
 
@@ -413,17 +414,15 @@ def build_js(bs, hosts):
 def _build_notice(bs, error):
     """A `build_unreadable` notice in the project's plugin log: the run goes on with build `unknown`, which hides
     nothing on the page but makes every page look stale; the eval's first line says why. Best effort."""
-    try:
-        from . import plugin_log
+    first = next((x.strip() for x in str(error).splitlines() if x.strip()), "")
+    _notice("build_unreadable", {"source": str(bs.get("type")), "detail": first[:200]})
 
-        first = next((x.strip() for x in str(error).splitlines() if x.strip()), "")
-        plugin_log.append_event(
-            plugin_log.resolve_project(),  # its home's log
-            "notice",
-            {"kind": "build_unreadable", "source": str(bs.get("type")), "detail": plugin_log.scrub_text(first, 200)},
-        )
-    except Exception:  # noqa: BLE001, S110 - a notice must never break the page start
-        pass
+
+def _notice(kind, fields):
+    """A notice in the plugin log of the project qa-mem runs for (plugin_log.notice: the live run's, never raises)."""
+    from . import plugin_log
+
+    plugin_log.notice(None, kind, fields)
 
 
 def _build_sources(cfg, hosts):
@@ -585,6 +584,8 @@ def page_start(url):
     mapped: dict = {}
     if started["status"] == "ok":
         mapped = _start_probes(cfg, hosts, started, live if mode == "explore" else None)
+        if started.get("probe_failed"):
+            _notice("probe_failed", {"detail": started["probe_failed"]})
     if live and (f := _record_start(live, started, mapped)):
         started["recorded"] = f
     print(json.dumps(started))
@@ -661,7 +662,8 @@ def _record_start(live, started, mapped):
         fragment = {"status": "BLOCKED", "block_scope": started["block_scope"], "summary": started["reason"]}
     try:
         runfile.merge(run, slug, json.dumps(fragment))
-    except core.BadInput:
+    except core.BadInput as e:
+        _notice("start_record_failed", {"detail": str(e)})
         return ""
     return f"run-{slug}.json"
 
@@ -693,23 +695,30 @@ def warm_start(cfg, url, env):
     try:
         r = pw_run(["-s=qa", "video-stop"], env, WARM_SECONDS)
         if not ok(r) or "No videos were recorded" not in r.stdout:
-            return False
+            return _cold("video-stop")
         r = pw_run(["-s=qa", "recording-stop"], env, WARM_SECONDS)
         if "No recording in progress" not in f"{r.stdout}{r.stderr}":
-            return False
+            return _cold("recording-stop")
         if not all(
             ok(pw_run(["-s=qa", *c], env, WARM_SECONDS)) for c in (["unroute"], ["network-state-set", "online"])
         ):
-            return False
-        r = pw_run(["-s=qa", "tab-new", url], env, 60)
+            return _cold("unroute")
+        step, r = "tab-new", pw_run(["-s=qa", "tab-new", url], env, 60)
         for _ in range(20):  # the explorer's popups too
             others = [i for i, current in _tabs(r.stdout) if not current] if ok(r) else []
             if not others:
                 break
-            r = pw_run(["-s=qa", "tab-close", str(max(others))], env, WARM_SECONDS)
-        return ok(r) and [current for _, current in _tabs(r.stdout)] == [True]
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+            step, r = "tab-close", pw_run(["-s=qa", "tab-close", str(max(others))], env, WARM_SECONDS)
+        return (ok(r) and [current for _, current in _tabs(r.stdout)] == [True]) or _cold(step)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return _cold(type(e).__name__)
+
+
+def _cold(step):
+    """False, with a `warm_start_fallback` notice: the browser an earlier page-start left open could not be reused at
+    `step` (a warm start's command, or the error that ended it), so it starts cold."""
+    _notice("warm_start_fallback", {"step": step})
+    return False
 
 
 def start_at(cfg, hosts, url, settle=None):

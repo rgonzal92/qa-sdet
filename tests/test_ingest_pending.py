@@ -16,6 +16,13 @@ from support import cli as qa_mem
 from qa_sdet import cli, ingest, memory
 
 
+def notices(qa_out):
+    """(kind, its fields but the envelope) of each notice in a qa-out's plugin log."""
+    log = Path(qa_out) / "plugin-log.jsonl"
+    rows = [json.loads(x) for x in log.read_text().splitlines()] if log.is_file() else []
+    return [(r["kind"], {k: v for k, v in r.items() if k not in ("ts", "v", "type", "kind")}) for r in rows]
+
+
 class IngestPending(MemBase):
     """`qa-mem ingest-pending`: the run files under qa-out/<run>/.data."""
 
@@ -127,6 +134,11 @@ class IngestPending(MemBase):
         finally:
             ingest.ingest = real
         self.assertEqual(len(calls), 1)
+        (retry,) = notices(Path(self.tmp.name) / "qa-out")  # what waits for the next hook, once a hook run
+        self.assertEqual(
+            (retry[0], retry[1]["file"], retry[1]["error_type"], retry[1]["detail"]),
+            ("ingest_retry", "run-x.json", "OperationalError", "database is locked"),
+        )
         self.assertEqual(ingest.ingest_pending(Path(self.tmp.name) / "qa-out"), 3)  # nothing was parked or lost
 
     def test_a_damaged_memory_db_parks_no_run_file(self):  # found in audit: the run was never ingested once restored
@@ -141,8 +153,29 @@ class IngestPending(MemBase):
             ingest.ingest = real
         self.assertFalse((out / ".data/run-x.json.error").exists())
         self.assertEqual(ingest.PARKED, [])  # the explorer is not told to fix a file that is fine
+        self.assertEqual([(k, f["error_type"]) for k, f in notices(out.parent)], [("ingest_retry", "DatabaseError")])
         self.assertEqual(ingest.ingest_pending(out.parent), 1)  # the DB moved aside or restored: the run goes in
         self.assertIn("kept after the repair", memory.search(self.con, "repair"))
+
+    def test_signals_or_requests_a_run_could_not_keep_are_logged(self):
+        """Its page and bugs are saved; the signals baseline or the endpoints seen miss this run: the log says which."""
+        out = Path(self.tmp.name) / "qa-out" / "a"
+        out.mkdir(parents=True)
+        runfile(out).write_text(json.dumps(run()))
+        for kind in ("requests", "console"):
+            (out / f".data/{kind}-x.log").write_text("")
+        with (
+            mock.patch.object(ingest, "_store_signals", side_effect=ValueError("bad signal line")),
+            mock.patch.object(ingest, "_store_observed", side_effect=sqlite3.DatabaseError("no such table")),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(ingest.ingest_pending(out.parent), 1)
+        self.assertIn("signals of run-x.json not kept: bad signal line", err.getvalue())
+        self.assertEqual(
+            [(k, f["part"], f["file"], f["error_type"]) for k, f in notices(out.parent)],
+            [("ingest_partial", "signals", "run-x.json", "ValueError"),
+             ("ingest_partial", "requests", "run-x.json", "DatabaseError")],
+        )  # fmt: skip
 
     def test_wrongly_typed_fields_are_parked_not_retried(self):
         out = Path(self.tmp.name) / "qa-out"
@@ -416,6 +449,7 @@ class IngestPending(MemBase):
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(ingest.ingest_pending(out), 0)
         self.assertIn(str(core.CONFIG), err.getvalue())
+        self.assertEqual([k for k, _ in notices(out)], ["config_unreadable"])
         self.assertFalse((core.DATA_DIR / "default.db").exists())
         self.assertFalse((out / "a/.data/run-x.json.ingested").exists())
         self.config(app="demo")

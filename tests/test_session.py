@@ -15,6 +15,13 @@ from qa_sdet import session
 NO_HITS = done(0, out=json.dumps(json.dumps({"v": [], "frames": 0})) + "\n")  # the broken-output probe: nothing
 
 
+def notices(home):
+    """The notices in a project's plugin log."""
+    log = home / "plugin-log.jsonl"
+    rows = [json.loads(x) for x in log.read_text().splitlines()] if log.is_file() else []
+    return [r for r in rows if r["type"] == "notice"]
+
+
 def raw(value):
     """What `playwright-cli --raw eval` prints for a script that returns JSON.stringify(value)."""
     return done(0, out=json.dumps(json.dumps(value)) + "\n")
@@ -71,6 +78,16 @@ class DirectClient(Base):
         with mock.patch.object(subprocess, "run", side_effect=[OSError("no node"), done(0)]) as run:
             session.pw_run(["-s=qa", "snapshot"], {}, 5)
         self.assertEqual([c.args[0][0] for c in run.call_args_list], [str(self.node), "playwright-cli"])
+
+    def test_a_client_that_fails_to_start_is_logged_once(self):  # every call after it pays playwright-cli's start
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        broken = done(1, err="Error: Cannot find module '../../bootstrap'")
+        with mock.patch.object(subprocess, "run", side_effect=[broken, done(0), done(0)]):
+            session.pw_run(["-s=qa", "snapshot"], {}, 5)
+            session.pw_run(["-s=qa", "snapshot"], {}, 5)
+        self.assertEqual([n["kind"] for n in notices(self.home)], ["pw_client_fallback"])
+        self.assertIn("Cannot find module", notices(self.home)[0]["detail"])
 
     def test_a_command_that_fails_is_not_run_again(self):
         closed = done(1, err="The browser 'qa' is not open, please run open first")
@@ -690,6 +707,32 @@ class PageStart(Base):
         self.assertEqual((code, out["status"], out["broken"]), (0, "ok", []))  # a lead finder: the start stands
         self.assertIn("Target crashed", out["probe_failed"])
 
+    def test_a_probe_or_a_record_that_failed_is_logged(self):
+        """page-start goes on without them (a lead finder; a run file the explorer still writes): the log says so."""
+        from qa_sdet import ops, runfile
+
+        self.config(**self.CFG)
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        url = "https://qa.example.com/app/form"
+        d = self.rundir("2026-11-30-PROJ-1")
+        (d / ".data/brief-form.md").write_text(
+            f"# Explorer brief\nroute: /form\ntarget: {url}\nslug: form\nrun_id: ticket-form-1\nmode: ticket\n"
+        )
+        ops.marker_start(self.proj, run_dir=d, slug="form", run_id="ticket-form-1")
+        state = {"host": "qa.example.com", "hasPassword": False, "status": 200, "builds": [{"text": "1.43.0"}]}
+        seq = [done(0, out="opened"), done(0, out=json.dumps(state)), done(1, err="Error: Target crashed")]
+        with (
+            mock.patch.object(subprocess, "run", side_effect=seq),
+            mock.patch.object(runfile, "merge", side_effect=core.BadInput("run-form.json is not JSON")),
+        ):
+            code, out, _ = cli("page-start", url)
+        self.assertEqual((code, "recorded" in json.loads(out)), (0, False))
+        got = {n["kind"]: n for n in notices(self.home)}
+        self.assertIn("Target crashed", got["probe_failed"]["detail"])
+        self.assertIn("not JSON", got["start_record_failed"]["detail"])
+        for n in got.values():
+            self.assertEqual((n["run"], n["slug"], n["run_id"]), (d.name, "form", "ticket-form-1"))
+
     def test_an_explore_page_start_maps_the_page_into_its_run_file(self):
         """Explore mode: page-start also maps the page's in-page states and same-host links, as unvisited states and
         transitions in the run file (one the explorer already recorded keeps its status); a ticket run gets none."""
@@ -880,6 +923,40 @@ class WarmStart(Base):
                         ],
                     ],
                 )
+
+    def test_a_browser_that_could_not_be_reused_is_logged_with_the_step_and_a_cold_open_is_not(self):
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        opened = done(0, out="### Browser `qa` opened with pid 7.")
+        self.start([opened, *self.SIGNED_IN], is_open=False)  # the first page: nothing to reuse
+        self.start([done(0), opened, *self.SIGNED_IN], {**self.explorers(), "headed": True})  # the user's window
+        self.assertEqual(notices(self.home), [])
+        filming = done(0, out="### Result\n- [Video](.playwright-cli/video-1.webm)\n")
+        recording = done(0, out="### Result\nRecording stopped. No actions were recorded.\n")
+        for warm in (
+            [filming],
+            [self.IDLE[0], recording],
+            [*self.IDLE[:2], done(1, out="### Error\nboom")],
+            [*self.IDLE[:4], done(1, out="### Error\nnet::ERR_FAILED")],
+            [*self.IDLE[:5], done(1, err="boom")],
+        ):
+            self.start([*warm, done(0), opened, *self.SIGNED_IN], self.explorers())
+        with (
+            mock.patch.object(session, "pw_run", side_effect=subprocess.TimeoutExpired("x", 15)),
+            mock.patch.object(session, "_session_open", return_value=True),
+        ):
+            self.assertFalse(session.warm_start({"browser": "chrome"}, self.URL, {}))
+        self.assertEqual(
+            [(n["kind"], n["step"]) for n in notices(self.home)],
+            [
+                ("warm_start_fallback", "video-stop"),
+                ("warm_start_fallback", "recording-stop"),
+                ("warm_start_fallback", "unroute"),
+                ("warm_start_fallback", "tab-new"),
+                ("warm_start_fallback", "tab-close"),
+                ("warm_start_fallback", "TimeoutExpired"),
+            ],
+        )
 
     def test_a_browser_opened_another_way_or_gone_is_not_reused(self):
         opened = done(0, out="### Browser `qa` opened with pid 7.")

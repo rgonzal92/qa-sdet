@@ -837,6 +837,7 @@ def ingest_pending(root):
             pass
         except (OSError, ValueError) as e:
             print(f"qa-mem: run files not saved to memory until {core.CONFIG} is readable: {e}", file=sys.stderr)
+            _notice(root, "config_unreadable", {"detail": str(e)})
             return 0
     db = core.db_path()
     db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1052,6 +1053,41 @@ def finished(mtime):
     return datetime.fromtimestamp(min(mtime, time.time()), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _notice(where, kind, fields):
+    from . import plugin_log  # the hook's path: imported only when there is something to say
+
+    plugin_log.notice(where, kind, fields)
+
+
+def _log_codemap(f, cm, dropped):
+    """A code map's 1-line run_summary in the plugin log (one in qa-out/init): its rows and the rows dropped."""
+    from . import plugin_log
+
+    rows_n = len(cm.get("rows")) if isinstance(cm.get("rows"), list) else 0
+    lost = sum(n for n in dropped.values() if isinstance(n, int))
+    fields = {"run": "init", "slug": f.stem, "mode": "map", "status": "COMPLETED", "bugs_found": 0, "rows": rows_n}
+    plugin_log.append_event(
+        f.parent.parent,
+        "run_summary",
+        {**fields, "dropped_rows": lost, "audit_issues": lost, "missing_run_file": False},
+    )
+
+
+def _store_extras(con, doc, f, ts):
+    """What else a run file gives memory, each part best effort (it never parks the run; what it loses is logged):
+    the browser signals no bug explains (a baseline across runs), the calls its browser made as shapes (what the card's
+    UNEXERCISED ENDPOINTS reads). A locked DB is raised: the whole file is retried on the next hook run."""
+    for part, store in (("signals", _store_signals), ("requests", _store_observed)):
+        try:
+            store(con, doc, f, ts)
+        except sqlite3.OperationalError:
+            raise
+        except (OSError, ValueError, sqlite3.DatabaseError) as e:
+            print(f"qa-mem: {part} of {f.name} not kept: {e}", file=sys.stderr)
+            what = {"part": part, "file": f.name, "error_type": type(e).__name__, "detail": str(e)}
+            _notice(f, "ingest_partial", what)
+
+
 def _ingest_files(con, pending):
     n = 0
     for f, data, mtime, digest, stamp, logs in pending:
@@ -1066,39 +1102,12 @@ def _ingest_files(con, pending):
                 dropped = codemap.apply_codemap(con, cm, codemap.load_scan(cm, f), ts)
                 note = f"dropped rows: {dropped}\n" if dropped else ""
                 if f.parent.name == "init":
-                    from . import plugin_log
-
-                    rows_n = len(cm.get("rows")) if isinstance(cm.get("rows"), list) else 0
-                    plugin_log.append_event(
-                        f.parent.parent,
-                        "run_summary",
-                        {
-                            "run": "init",
-                            "slug": f.stem,
-                            "mode": "map",
-                            "status": "COMPLETED",
-                            "bugs_found": 0,
-                            "rows": rows_n,
-                            "audit_issues": 1 if dropped else 0,
-                            "missing_run_file": False,
-                        },
-                    )
+                    _log_codemap(f, cm, dropped)
             else:
                 doc = scrub.redact_json(json.loads(data))
                 ingest(con, doc, ts, f.parent, f.resolve())  # also files the mtime-based scrub skipped
                 _log_feedback(doc, f)
-                try:  # the run's browser signals no bug explains: a baseline across runs (never parks the run)
-                    _store_signals(con, doc, f, ts)
-                except sqlite3.OperationalError:
-                    raise  # locked: the whole file is retried on the next hook run (ingest is idempotent)
-                except (OSError, ValueError, sqlite3.DatabaseError) as e:
-                    print(f"qa-mem: signals of {f.name} not kept: {e}", file=sys.stderr)
-                try:  # the calls its browser made, as shapes: what the card's UNEXERCISED ENDPOINTS reads
-                    _store_observed(con, doc, f, ts)
-                except sqlite3.OperationalError:
-                    raise
-                except (OSError, ValueError, sqlite3.DatabaseError) as e:
-                    print(f"qa-mem: requests of {f.name} not kept: {e}", file=sys.stderr)
+                _store_extras(con, doc, f, ts)
             core.write(
                 done,
                 f"{digest}\n{core.now()}\n{note}" + (f"{logs}\n" if logs else "") + (f"{stamp}\n" if stamp else ""),
@@ -1107,10 +1116,12 @@ def _ingest_files(con, pending):
             n += 1
         except sqlite3.OperationalError as e:  # transient (e.g. DB locked): retry on the next hook run
             print(f"qa-mem: will retry {f}: {e}", file=sys.stderr)
+            _notice(f, "ingest_retry", {"file": f.name, "error_type": type(e).__name__, "detail": str(e)})
             break  # the others would each wait out the same lock, past the hook's time: the next hook takes them
         except Exception as e:  # noqa: BLE001 - bad file: park it until it is rewritten
             if type(e) is sqlite3.DatabaseError:  # the DB itself (malformed, not a database), not the file: retry
                 print(f"qa-mem: will retry {f}: the memory DB failed: {e}", file=sys.stderr)
+                _notice(f, "ingest_retry", {"file": f.name, "error_type": type(e).__name__, "detail": str(e)})
                 continue
             core.write(err, f"{digest}\n{core.now()} {type(e).__name__}: {e}\n")
             print(f"qa-mem: skipped {f}: {e}", file=sys.stderr)

@@ -508,6 +508,12 @@ class Runs(RunCasesBase):
         self.assertIn("time cap", out)
         self.assertIn("not reached: TC-2", out)
         self.assertEqual([c for c in page.calls if c[0] == "goto"], [["goto", f"{BASE}/form"]])  # TC-1's alone
+        (notice,) = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()]
+        self.assertEqual(
+            {k: notice.get(k) for k in ("type", "kind", "run", "slug", "reached", "left")},
+            {"type": "notice", "kind": "run_cases_budget", "run": self.d.name, "slug": "form", "reached": 1, "left": 1},
+        )
+        self.assertTrue(notice["run_id"])  # the brief's
 
     def test_no_browser_is_exit_1(self):
         code, out, page = self.run_cases({"TC-1": [["reload"]]}, Page(self.clock, is_open=False))

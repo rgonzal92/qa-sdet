@@ -113,6 +113,9 @@ class Apply(CodeMapCase):
         note = (self.out / "code-map-frontend.json.ingested").read_text()
         self.assertIn("'unknown kind': 1", note)
         self.assertIn("'page * locator or route (no card shows it)': 1", note)
+        log = [json.loads(x) for x in (self.out.parent / "plugin-log.jsonl").read_text().splitlines()]
+        front = next(r for r in log if r["type"] == "run_summary" and r["slug"] == "code-map-frontend")
+        self.assertEqual((front["rows"], front["dropped_rows"], front["audit_issues"]), (7, 2, 2))
         self.assertEqual(
             self.con.execute("SELECT area FROM codemap WHERE page='*' AND label='POST /api/zones'").fetchall()[0][0],
             "frontend",

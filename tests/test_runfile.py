@@ -677,6 +677,25 @@ class Finish(RunFileBase):
             self.assertEqual(runfile._close_browser(), "browser close hung: killed")
         self.assertEqual(run.call_args[0][0], ["playwright-cli", "kill-all"])
 
+    def test_a_close_that_hung_is_logged_with_whether_it_was_killed(self):
+        import subprocess
+
+        from qa_sdet import runfile, session
+
+        self.home.mkdir(exist_ok=True)
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        with mock.patch.object(session, "pw", side_effect=Browser(hangs=True)), mock.patch("subprocess.run"):
+            runfile._close_browser()
+        kill_hangs = mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("kill-all", 60))
+        with mock.patch.object(session, "pw", side_effect=Browser(hangs=True)), kill_hangs:
+            self.assertEqual(runfile._close_browser(), "browser close hung; kill-all failed too")
+        with mock.patch.object(session, "pw", side_effect=Browser()):
+            runfile._close_browser()  # a close that went through: nothing to say
+        log = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()]
+        self.assertEqual(
+            [(r["kind"], r["killed"]) for r in log], [("browser_close_hung", True), ("browser_close_hung", False)]
+        )
+
     def test_the_readers_take_a_file_the_tool_wrote(self):
         self.ready(bugs=[{"route": "/form", "title": "t", "draft_path": "bugs/BUG-1.md"}])
         self.qa("finish", browser=Browser())

@@ -579,6 +579,10 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
         print("\n".join(lines), flush=True)  # a case at a time: a call cut short keeps what it printed
     if left:
         print(f"not reached: {', '.join(left)} (time cap, {BUDGET} s a call): run them in another call")
+        from . import plugin_log
+
+        cut = {"run": run.name, "slug": slug, "run_id": fields["run_id"], "reached": len(script) - len(left)}
+        plugin_log.notice(run, "run_cases_budget", {**cut, "left": len(left)})
     print(
         f"run-cases: {len(script) - len(left)} case(s) in {round(time.monotonic() - start)} s. Judge each from its "
         "checks (and the image a failed or mismatched case saved), then record it with `qa-mem case`"

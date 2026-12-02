@@ -316,11 +316,25 @@ class Report(Base):
         ):
             self.assertEqual(cli("report", str(good))[0], 0)
         self.assertIn("Could not render this report: TypeError: boom", (good / "REPORT.md").read_text())
+        log = [json.loads(x) for x in (self.proj / "qa-out/plugin-log.jsonl").read_text().splitlines()]
+        self.assertEqual(
+            [(r["kind"], r["run"], r["error_type"], r["detail"]) for r in log],
+            [("report_error", good.name, "TypeError", "boom")],
+        )
         idx = (self.proj / "qa-out/README.md").read_text()
         self.assertIn(
             "| 2026-11-22 | [2026-11-22-bad](2026-11-22-bad/REPORT.md) | ? | unreadable (TypeError) | ? |", idx
         )
         self.assertIn("2026-11-23-good", idx)
+
+    def test_a_history_line_that_could_not_be_written_is_logged(self):
+        d = self.rundir("2026-11-23-good", plan=PLAN, runs=[("form", RUN_FORM)])
+        (d / ".data/history.jsonl").mkdir()  # a folder where the history file goes
+        self.assertEqual(cli("report", str(d))[0], 0)
+        log = [json.loads(x) for x in (self.proj / "qa-out/plugin-log.jsonl").read_text().splitlines()]
+        self.assertEqual(
+            [(r["kind"], r["run"], r["error_type"]) for r in log], [("history_error", d.name, "IsADirectoryError")]
+        )
 
     def test_a_ticket_folder_whose_plan_cant_be_read_is_blocked_in_the_index_as_in_the_inbox(self):
         """The inbox and trace read it as BLOCKED (no verdict can be made); the index said the run's own status."""

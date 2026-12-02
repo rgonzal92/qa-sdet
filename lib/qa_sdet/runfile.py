@@ -372,10 +372,14 @@ def _close_browser() -> str:
         return "browser closed"
     if "timed out" not in why:
         return "no browser open"
+    from . import plugin_log
+
     try:
         session.pw_run(["kill-all"], session.pw_env(), CLOSE_SECONDS)
     except (OSError, subprocess.TimeoutExpired):
+        plugin_log.notice(None, "browser_close_hung", {"killed": False})
         return "browser close hung; kill-all failed too"
+    plugin_log.notice(None, "browser_close_hung", {"killed": True})
     return "browser close hung: killed"
 
 
