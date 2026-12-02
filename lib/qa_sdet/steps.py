@@ -1,12 +1,13 @@
 """`qa-mem run-cases`: a ticket run's given cases from one step script, in one Bash call (found live: about 55 model
 turns of 6.5 s a page, most of them one browser command each). The explorer writes the script with the card's locators;
 the tool starts each case at the brief's target, runs its steps through playwright-cli, polls each check until its value
-comes (no fixed sleep), saves a snapshot where a step failed and takes the case's image, and prints what it read. It
-judges nothing: the explorer reads the checks and the image and records each case with `qa-mem case`. Only for a ticket
-run whose brief has a MAY CHANGE block; with approved lines in it, one case a call and no click by ref. Before each
-navigation it reads the answers the browser holds (body-check --all): the page leaving drops them. This module checks
-each step itself: which verbs and options a step may use (STEP_VERBS, STEP_OPTS) and where a goto goes (allowedHosts);
-the guard only asks the user about a click step on a control named Delete or Remove."""
+comes (no fixed sleep), saves a snapshot where a step failed, takes the case's image when a step failed or a check got
+NO MATCH (a passing case takes none), and prints what it read. It judges nothing: the explorer reads the checks (and
+any image) and records each case with `qa-mem case`. Only for a ticket run whose brief has a MAY CHANGE block; with
+approved lines in it, one case a call and no click by ref. Before each navigation it reads the answers the browser holds
+(body-check --all): the page leaving drops them. This module checks each step itself: which verbs and options a step
+may use (STEP_VERBS, STEP_OPTS) and where a goto goes (allowedHosts); the guard only asks the user about a click step on
+a control named Delete or Remove."""
 
 from __future__ import annotations
 
@@ -73,7 +74,7 @@ READ_POLL_JS = (
     "let v = read(); while (!hit(v) && el.isConnected && Date.now() < end) {{ "
     "await new Promise(ok => setTimeout(ok, 100)); v = read(); }} return JSON.stringify({{v}}); }}"
 )
-# the element's box and the page's URL in one read (the case's end: its image and where it ended)
+# the element's box and the page's URL in one read (a mismatched case's end: its image and where it ended)
 BOX_JS = (
     f"el => {{ {evidence.SCROLL}; const r = el.getBoundingClientRect(); "
     f"return JSON.stringify({{box: {evidence.BOX}, href: location.href}}); }}"
@@ -412,8 +413,9 @@ def _href() -> str | None:
 
 
 def _image(run: Path, cid: str, found: tuple[int, int, int, int] | None, label: str) -> str:
-    """The case's image, evidence/<id>.png: the screen with the last checked element's box (found) drawn and the label
-    in a strip above it, or the label's strip alone when there is no box. Its path, or why there is none."""
+    """A failed or mismatched case's image, evidence/<id>.png: the screen with the mismatched element's box (found)
+    drawn and the label in a strip above it, or the label's strip alone when there is no box. Its path, or why there is
+    none."""
     (run / "evidence").mkdir(exist_ok=True)
     try:
         png = evidence.evidence_png(run / "evidence" / f"{cid}.png", must_exist=False)
@@ -453,8 +455,8 @@ def _read_bodies(cr: CaseRun, before: str) -> list[str]:
 
 
 def run_case(cr: CaseRun) -> list[str] | None:
-    """One case: the target, its steps until one fails, then its end URL and image. The lines to print; None when there
-    is no browser."""
+    """One case: the target, its steps until one fails, then its end URL, and its image when a step failed or a check
+    got NO MATCH (a passing case takes none). The lines to print; None when there is no browser."""
     bodies = _read_bodies(cr, "the case's start") if cr.goto else []
     ok, said = session.pw(["goto", cr.target], _left(cr.deadline)) if cr.goto else (True, "")
     if not ok and "is not open" in said:
@@ -462,7 +464,7 @@ def run_case(cr: CaseRun) -> list[str] | None:
     lines, failed, loc, label = (
         [f"{cr.case_id}:", *bodies],
         "" if ok else f"start: goto failed: {_error(said)}",
-        "",
+        "",  # the first mismatched check's locator: the image boxes it
         cr.case_id,
     )
     where = (
@@ -479,11 +481,13 @@ def run_case(cr: CaseRun) -> list[str] | None:
                 failed, where = f"{said}: {err}", said
                 break
             want = step.get("expect")
+            matched = want is None or _matches(step["read"], value, want)
             lines.append(
                 f"  {said}: {core.short(value, 200)!r}"
-                + ("" if want is None else " match" if _matches(step["read"], value, want) else f" NO MATCH ({want!r})")
+                + ("" if want is None else " match" if matched else f" NO MATCH ({want!r})")
             )
-            loc, label = step["check"], f"{cr.case_id}: {core.short(' '.join(value.split()), 60)}"
+            if not matched and not loc:
+                loc, label = step["check"], f"{cr.case_id}: {core.short(' '.join(value.split()), 60)}"
             continue
         if step[0] in NAVIGATIONS:
             lines += _read_bodies(cr, f"step {k} {step[0]}")
@@ -497,7 +501,9 @@ def run_case(cr: CaseRun) -> list[str] | None:
     if failed:
         lines += [f"  FAILED {failed}", f"  snapshot: {_snapshot(cr.run, cr.case_id)}"]
         label = f"{cr.case_id}: stopped, {where}"
-    found, href = box(loc) if loc and not failed else (None, None)
+    elif not loc:  # it passed: its end URL alone, no image
+        return [*lines, f"  end: {_href() or '?'}"]
+    found, href = box(loc) if not failed else (None, None)
     lines.append(f"  end: {href or _href() or '?'}")
     lines.append(f"  image: {_image(cr.run, cr.case_id, found, label)}")
     return lines
@@ -529,7 +535,8 @@ def _fresh_from_page_start(run: Path, slug: str) -> bool:
 def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
     """`qa-mem run-cases <run> --slug S --steps '<json>'`: each case of the script (parse) from the brief's target, in
     order, while the call's BUDGET lasts; prints each check's value (and whether it matches `expect`), a failed step
-    with the snapshot saved there, the end URL and the image. Exit 1: no browser open (page-start opens it)."""
+    with the snapshot saved there, the end URL, and the image of a case with a failed step or a NO MATCH. Exit 1: no
+    browser open (page-start opens it)."""
     run = runfile._run_dir(run_dir, "run-cases")
     if not re.fullmatch(r"[\w.-]+", slug):
         raise core.BadInput("run-cases: --slug is the brief's `slug:` line")
@@ -574,6 +581,6 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
         print(f"not reached: {', '.join(left)} (time cap, {BUDGET} s a call): run them in another call")
     print(
         f"run-cases: {len(script) - len(left)} case(s) in {round(time.monotonic() - start)} s. Judge each from its "
-        "checks and image, then record it with `qa-mem case`"
+        "checks (and the image a failed or mismatched case saved), then record it with `qa-mem case`"
     )
     return 0

@@ -338,8 +338,8 @@ class RunCases(BrowserBase):
         self.assertIn("does not match any elements", out)
         self.assertIn("Preferences", (self.run_dir / "scratch/TC-2-fail.yml").read_text())
         self.assertEqual(out.count("/console/preferences\n"), 2, out)  # each case's end URL
-        for cid in ("TC-1", "TC-2"):
-            self.assertTrue((self.run_dir / f"evidence/{cid}.png").stat().st_size, cid)
+        self.assertFalse((self.run_dir / "evidence/TC-1.png").exists())  # every check matched: no image
+        self.assertTrue((self.run_dir / "evidence/TC-2.png").stat().st_size)  # the screen as step 5 failed
 
     def run_script(self, slug, script):
         code, out, err = cli("run-cases", str(self.run_dir), "--slug", slug, "--steps", json.dumps(script))

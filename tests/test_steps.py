@@ -1,6 +1,6 @@
 """`qa-mem run-cases` (qa_sdet.steps): a ticket run's given cases from one step script, in one call. The tool runs the
-steps, polls each check, saves a snapshot where a step failed and takes each case's image; the explorer judges. A fake
-playwright-cli stands in for the browser and a fake clock for the time."""
+steps, polls each check, saves a snapshot where a step failed and takes the image of a case with a failed step or a
+NO MATCH; the explorer judges. A fake playwright-cli stands in for the browser and a fake clock for the time."""
 
 import json
 import re
@@ -210,7 +210,7 @@ class Refusals(RunCasesBase):
 
 
 class Runs(RunCasesBase):
-    def test_each_case_starts_at_the_target_and_ends_with_its_url_and_image(self):
+    def test_each_case_starts_at_the_target_and_ends_with_its_url(self):
         page = Page(self.clock, texts={"getByRole('status')": ["Saved 130"]})
         script = {
             "TC-1": [["fill", "getByLabel('Speed')", "130"], ["press", "Enter"],
@@ -225,11 +225,28 @@ class Runs(RunCasesBase):
         self.assertIn("TC-1", out)
         self.assertIn("'Saved 130'", out)
         self.assertIn("match", out)
-        self.assertIn(f"end: {BASE}/form", out)
-        for cid in ("TC-1", "TC-2"):
-            self.assertTrue((self.d / f"evidence/{cid}.png").is_file(), cid)
-            self.assertIn(str(self.d / f"evidence/{cid}.png"), out)
+        self.assertEqual(out.count(f"end: {BASE}/form"), 2, out)
         self.assertNotIn("run-form.json", [f.name for f in (self.d / ".data").iterdir()])  # the explorer records
+
+    def test_a_passing_case_takes_no_image(self):
+        """Only a failed step or a NO MATCH saves the case's image (changed 2026-12-02: every case took one): a case
+        whose checks match, have no `expect`, or that only acts, takes no screenshot and draws no box."""
+        page = Page(self.clock, texts={"getByRole('status')": ["Saved 130"]})
+        script = {
+            "TC-1": [{"check": "getByRole('status')", "read": "text", "expect": "Saved"},
+                     {"check": "getByRole('status')", "read": "text"}],
+            "TC-2": [["fill", "getByLabel('Speed')", "131"]],
+        }  # fmt: skip
+        with mock.patch("qa_sdet.evidence.annotate", return_value=True) as drawn:
+            code, out, page = self.run_cases(script, page)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("screenshot", page.verbs())
+        self.assertFalse([c for c in page.calls if c[:2] == ["--raw", "eval"] and "getBoundingClientRect" in c[2]])
+        drawn.assert_not_called()
+        self.assertEqual(list((self.d / "evidence").iterdir()), [])  # dispatch's folder: teardown drops it empty
+        self.assertNotIn("image:", out)
+        self.assertEqual(out.count(f"end: {BASE}/form"), 2, out)
+        self.assertIn("Judge each from its checks", out)
 
     def test_a_check_polls_until_its_value_comes(self):
         page = Page(self.clock, texts={"getByRole('status')": ["Saving", "Saving", "Saved 130"]})
@@ -345,10 +362,12 @@ class Runs(RunCasesBase):
         (self.d / ".data" / "trace-form.jsonl").write_text("{not json\n")
         self.assertEqual(self.gotos(script)[0], [["goto", f"{BASE}/form"]])
 
-    def test_the_end_url_comes_with_the_box_of_the_last_checked_element(self):
-        page = Page(self.clock, texts={"getByRole('status')": ["Saved"]})
-        code, out, page = self.run_cases({"TC-1": [{"check": "getByRole('status')", "read": "text"}]}, page)
+    def test_the_end_url_comes_with_the_box_of_the_mismatched_element(self):
+        page = Page(self.clock, texts={"getByRole('status')": ["Saving"]})
+        check = {"check": "getByRole('status')", "read": "text", "expect": "Saved", "timeout": 1}
+        code, out, page = self.run_cases({"TC-1": [check]}, page)
         self.assertEqual(code, 0, out)
+        self.assertIn("NO MATCH", out)
         self.assertIn(f"end: {BASE}/form", out)
         hrefs = [k for k, c in enumerate(page.calls) if c[:3] == ["--raw", "eval", "location.href"]]
         self.assertEqual(len(hrefs), 1, page.calls)  # the start's alone: the end's came with the box
@@ -426,6 +445,9 @@ class Runs(RunCasesBase):
         self.assertNotIn(["press", "Enter"], page.calls)  # the rest of that case
         self.assertIn(["press", "Tab"], page.calls)  # the next case runs
         self.assertTrue((self.d / "evidence/TC-1.png").is_file())  # the screen as it stopped
+        self.assertIn(f"image: {self.d / 'evidence/TC-1.png'}", out)
+        self.assertFalse((self.d / "evidence/TC-2.png").exists())  # it passed: no image
+        self.assertEqual(page.verbs().count("screenshot"), 1, page.calls)
 
     def test_the_label_of_a_stopped_case_names_its_step_whole_even_with_a_colon_in_it(self):
         locator = "getByLabel('Time: ')"
@@ -443,10 +465,10 @@ class Runs(RunCasesBase):
         self.assertNotIn(["press", "Enter"], page.calls)
         self.assertTrue((self.d / "scratch/TC-1-fail.yml").is_file())
 
-    def test_the_image_boxes_the_last_checked_element_or_is_taken_plain(self):
-        texts = {"getByRole('status')": ["Saved"], FRAMED: ["UTC"]}
-        script = {"TC-1": [{"check": "getByRole('status')", "read": "text"}],
-                  "TC-2": [{"check": FRAMED, "read": "value"}]}  # fmt: skip
+    def test_the_image_boxes_the_mismatched_element_or_is_taken_plain(self):
+        texts = {"getByRole('status')": ["Saving"], FRAMED: ["UTC"]}
+        script = {"TC-1": [{"check": "getByRole('status')", "read": "text", "expect": "Saved", "timeout": 1}],
+                  "TC-2": [{"check": FRAMED, "read": "value", "expect": "CET", "timeout": 1}]}  # fmt: skip
         with mock.patch("qa_sdet.evidence.annotate", return_value=True) as drawn:
             code, out, page = self.run_cases(script, Page(self.clock, texts=texts, box="10,10,40,20,200,120"))
         self.assertEqual(code, 0, out)
@@ -461,6 +483,23 @@ class Runs(RunCasesBase):
         self.assertEqual(code, 0, out)
         self.assertEqual([c.args[1] for c in drawn.call_args_list], [[], []])
         self.assertTrue((self.d / "evidence/TC-2.png").is_file())
+
+    def test_a_later_matching_check_leaves_the_image_on_the_mismatched_one(self):
+        texts = {FRAMED: ["UTC"], "getByRole('status')": ["Saved"]}
+        script = {"TC-1": [{"check": FRAMED, "read": "value", "expect": "CET", "timeout": 1},
+                           {"check": "getByRole('status')", "read": "text", "expect": "Saved"}]}  # fmt: skip
+        with mock.patch("qa_sdet.evidence.annotate", return_value=True) as drawn:
+            code, out, _ = self.run_cases(script, Page(self.clock, texts=texts))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(drawn.call_count, 1)
+        self.assertEqual(drawn.call_args.args[1:], ([(20, 20, 40, 20)], "TC-1: UTC"))  # the frame's element, its value
+        self.assertIn(f"image: {self.d / 'evidence/TC-1.png'}", out)
+        script["TC-1"].append(["click", "getByRole('button', { name: 'Go' })"])  # then a step fails: it names that
+        with mock.patch("qa_sdet.evidence.annotate", return_value=True) as drawn:
+            code, out, _ = self.run_cases(script, Page(self.clock, texts=texts, missing={script["TC-1"][2][1]}))
+        self.assertEqual(code, 0, out)
+        stopped = "TC-1: stopped, step 3 click getByRole('button', { name: 'Go' })"
+        self.assertEqual(drawn.call_args.args[1:], ([], stopped))
 
     def test_the_call_keeps_under_its_time_cap_and_names_the_cases_not_reached(self):
         page = Page(self.clock, cost=steps.BUDGET / 3)
