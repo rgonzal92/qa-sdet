@@ -725,7 +725,11 @@ def _image(run: Path, cid: str, found: tuple[int, int, int, int] | None, label: 
     try:
         drawn = evidence.annotate(png, [found] if found else [], label)
     except core.BadInput:  # the box lies outside the image: the label alone
-        drawn = evidence.annotate(png, [], label)
+        try:
+            drawn = evidence.annotate(png, [], label)
+        except core.BadInput as e:  # the image itself is unreadable (empty, cut short): no image, the next case runs
+            png.unlink(missing_ok=True)
+            return f"none (unreadable screenshot: {_error(str(e))})"
     return str(png) + ("" if drawn else " (no label: Pillow is missing)")
 
 

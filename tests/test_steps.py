@@ -537,6 +537,19 @@ class Runs(RunCasesBase):
         self.assertEqual([c.args[1] for c in drawn.call_args_list], [[], []])
         self.assertTrue((self.d / "evidence/TC-2.png").is_file())
 
+    def test_an_unreadable_screenshot_is_removed_and_the_next_case_still_runs(self):
+        texts = {"getByRole('status')": ["Saving"]}
+        check = {"check": "getByRole('status')", "read": "text", "expect": "Saved", "timeout": 1}
+        script = {"TC-1": [check], "TC-2": [check]}
+        unreadable = core.BadInput("evidence: can't read the image")
+        with mock.patch("qa_sdet.evidence.annotate", side_effect=unreadable) as drawn:
+            code, out, _ = self.run_cases(script, Page(self.clock, texts=texts, box=""))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(drawn.call_count, 4)  # each case: the box try, then the label alone
+        self.assertEqual(out.count("image: none (unreadable screenshot: "), 2, out)
+        self.assertFalse((self.d / "evidence/TC-1.png").exists())
+        self.assertFalse((self.d / "evidence/TC-2.png").exists())
+
     def test_a_later_matching_check_leaves_the_image_on_the_mismatched_one(self):
         texts = {FRAMED: ["UTC"], "getByRole('status')": ["Saved"]}
         script = {"TC-1": [{"check": FRAMED, "read": "value", "expect": "CET", "timeout": 1},
