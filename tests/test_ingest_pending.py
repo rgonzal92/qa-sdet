@@ -172,6 +172,35 @@ class IngestPending(MemBase):
         self.assertEqual(ingest.ingest_pending(out.parent), 0)
         self.assertLessEqual(self.con.execute("SELECT max(ts) FROM runs").fetchone()[0], core.now())
 
+    def test_an_unchanged_settled_file_is_not_read_again(self):
+        out = Path(self.tmp.name) / "qa-out" / "a"
+        out.mkdir(parents=True)
+        f = runfile(out)
+        f.write_text(json.dumps(run(facts=[{"kind": "note", "text": "one"}])))
+        self.assertEqual(ingest.ingest_pending(out.parent), 1)  # just written: its stat could still repeat
+        self.assertFalse(
+            any(x.startswith("stat: ") for x in f.with_name(f.name + ".ingested").read_text().splitlines())
+        )
+        old = time.time() - 10
+        os.utime(f, (old, old))
+        read, real = [], Path.read_bytes
+
+        def spy(path):
+            read.append(path.name)
+            return real(path)
+
+        with mock.patch.object(Path, "read_bytes", spy), mock.patch.object(ingest, "SETTLE_NS", 0):  # 2 s later
+            self.assertEqual(ingest._pending(out.parent), [])  # settled now: read once more, its stat kept
+            self.assertEqual(read, [f.name])
+            read.clear()
+            self.assertEqual(ingest._pending(out.parent), [])
+            self.assertEqual(read, [])  # unchanged since: no read, no hash
+        f.write_text(json.dumps(run(facts=[{"kind": "note", "text": "two"}])))  # the same length, at once
+        os.utime(f, (old, old))  # even with the same mtime: its ctime moved
+        self.assertEqual([x[0] for x in ingest._pending(out.parent)], [f])
+        self.assertIsNone(ingest._pending(out.parent)[0][4])  # just written: no stat to keep yet
+        self.assertEqual(ingest.ingest_pending(out.parent), 1)
+
     def test_draft_paths_stored_absolute(self):
         proj = Path(self.tmp.name) / "proj"
         out = proj / "qa-out" / "form"

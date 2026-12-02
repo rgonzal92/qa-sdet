@@ -13,6 +13,27 @@ from support import cli as qa_mem
 from qa_sdet import cards, cli, ingest, memory
 
 
+class Caps(MemBase):
+    """What ingest keeps per page: pinned facts always, the newest transitions out of a page."""
+
+    def test_pinned_facts_outlive_the_facts_cap(self):
+        ingest.ingest(self.con, run(facts=[{"kind": "rule", "text": f"pinned {i}"} for i in range(4)]))
+        with self.con:
+            self.con.execute("UPDATE facts SET pinned=1")
+        with mock.patch.object(core, "MAX_FACTS", 3):
+            ingest.ingest(self.con, run(facts=[{"kind": "note", "text": f"new {i}"} for i in range(4)]))
+        texts = sorted(r[0] for r in self.con.execute("SELECT text FROM facts"))
+        self.assertEqual(texts, [f"pinned {i}" for i in range(4)])
+
+    def test_a_page_keeps_its_newest_transitions(self):
+        for n, ts in ((0, "2026-01-01T00:00:00Z"), (60, "2026-01-02T00:00:00Z")):
+            moves = [{"to": f"/t{i}", "trigger": "link"} for i in range(n, n + 60)]
+            ingest.ingest(self.con, run(transitions=moves), ts)
+        kept = {r[0] for r in self.con.execute("SELECT to_route FROM transitions WHERE from_route='/form'")}
+        self.assertEqual(len(kept), ingest.TRANSITIONS_PER_PAGE)
+        self.assertLessEqual({f"/t{i}" for i in range(60, 120)}, kept)
+
+
 class Builds(MemBase):
     """A new build marks old knowledge stale; a plan or an unreadable build never does."""
 

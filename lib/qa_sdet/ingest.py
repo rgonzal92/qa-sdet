@@ -304,24 +304,34 @@ def _store_coverage(con, route, pg, stamp: Stamp):
             )
 
 
+def _over(con, sql, args):
+    """Whether a cap has rows to drop: `sql` ends in LIMIT 1 OFFSET ? (the cap). A cap's delete sorts every row of the
+    page; this reads cap + 1 of them."""
+    return con.execute(sql, args).fetchone() is not None
+
+
 def _cap_pages(con, pages):
-    """Size caps: each page keeps its freshest facts, coverage and locators."""
+    """Size caps: each page keeps its freshest facts (a pinned one always: memory.remember), coverage and locators."""
     for pg in pages:  # size caps: keep the freshest knowledge per page
-        con.execute(
-            "DELETE FROM facts WHERE page=? AND id NOT IN (SELECT id FROM facts WHERE page=? "
-            "ORDER BY pinned DESC, stale, ts DESC LIMIT ?)",
-            (pg["route"], pg["route"], core.MAX_FACTS),
-        )
-        con.execute(
-            "DELETE FROM coverage WHERE page=? AND rowid NOT IN (SELECT rowid FROM coverage WHERE page=? "
-            "ORDER BY ts DESC LIMIT ?)",
-            (pg["route"], pg["route"], core.MAX_COVERAGE),
-        )
-        con.execute(
-            "DELETE FROM locators WHERE page=? AND name NOT IN (SELECT name FROM locators WHERE page=? "
-            "ORDER BY stale, last_verified DESC LIMIT ?)",
-            (pg["route"], pg["route"], core.MAX_LOCATORS),
-        )
+        r = pg["route"]
+        if _over(con, "SELECT 1 FROM facts WHERE page=? LIMIT 1 OFFSET ?", (r, core.MAX_FACTS)):
+            con.execute(
+                "DELETE FROM facts WHERE page=? AND pinned=0 AND id NOT IN (SELECT id FROM facts WHERE page=? "
+                "ORDER BY pinned DESC, stale, ts DESC LIMIT ?)",
+                (r, r, core.MAX_FACTS),
+            )
+        if _over(con, "SELECT 1 FROM coverage WHERE page=? LIMIT 1 OFFSET ?", (r, core.MAX_COVERAGE)):
+            con.execute(
+                "DELETE FROM coverage WHERE page=? AND rowid NOT IN (SELECT rowid FROM coverage WHERE page=? "
+                "ORDER BY ts DESC LIMIT ?)",
+                (r, r, core.MAX_COVERAGE),
+            )
+        if _over(con, "SELECT 1 FROM locators WHERE page=? LIMIT 1 OFFSET ?", (r, core.MAX_LOCATORS)):
+            con.execute(
+                "DELETE FROM locators WHERE page=? AND name NOT IN (SELECT name FROM locators WHERE page=? "
+                "ORDER BY stale, last_verified DESC LIMIT ?)",
+                (r, r, core.MAX_LOCATORS),
+            )
 
 
 def _store_bugs(con, bug_list, stamp: Stamp):
@@ -343,7 +353,9 @@ def _store_bugs(con, bug_list, stamp: Stamp):
         given = core.given_hash(raw)  # 'n/a', 'TBD', 'new': no hash, so the bug is created
         h = None
         if given:  # re-sighting of a known bug (prefix ok if unique)
-            hits = con.execute("SELECT hash FROM bugs WHERE substr(hash,1,?)=?", (len(given), given)).fetchall()
+            hits = con.execute(
+                "SELECT hash FROM bugs WHERE hash >= ? AND hash < ?", core.prefix_bounds(given)
+            ).fetchall()
             h = hits[0][0] if len(hits) == 1 else None
         h = h or core.bug_hash(b["route"], symptom)
         own = str(b.get("run_id") or "").strip()  # results.carry_prior put back a bug an earlier attempt saw
@@ -486,8 +498,13 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
         _store_way_in(con, pages, target, stamp)
         if explored and target:
             _store_blind_spots(con, run, target, stamp)
-        con.execute("DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY ts DESC LIMIT ?)", (core.MAX_RUNS,))
-        con.execute("DELETE FROM sightings WHERE run_id NOT IN (SELECT id FROM runs)")
+        if (
+            _over(con, "SELECT 1 FROM runs LIMIT 1 OFFSET ?", (core.MAX_RUNS,))
+            and con.execute(
+                "DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY ts DESC LIMIT ?)", (core.MAX_RUNS,)
+            ).rowcount
+        ):
+            con.execute("DELETE FROM sightings WHERE run_id NOT IN (SELECT id FROM runs)")
 
 
 def _bug_dropped(src, h, page, rid):
@@ -525,14 +542,16 @@ def _store_blind_spots(con, run, page, stamp: Stamp):
             "UPDATE blind_spots SET resolved=1 WHERE page=? AND last_run IS NOT ? AND last_seen <= ?",
             (page, stamp.rid, stamp.ts),
         )
-    con.execute(
-        "DELETE FROM blind_spots WHERE page=? AND rowid NOT IN (SELECT rowid FROM blind_spots WHERE page=? "
-        "ORDER BY last_seen DESC, rowid DESC LIMIT ?)",
-        (page, page, BLIND_SPOTS_PER_PAGE),
-    )
+    if _over(con, "SELECT 1 FROM blind_spots WHERE page=? LIMIT 1 OFFSET ?", (page, BLIND_SPOTS_PER_PAGE)):
+        con.execute(
+            "DELETE FROM blind_spots WHERE page=? AND rowid NOT IN (SELECT rowid FROM blind_spots WHERE page=? "
+            "ORDER BY last_seen DESC, rowid DESC LIMIT ?)",
+            (page, page, BLIND_SPOTS_PER_PAGE),
+        )
 
 
 STATES_PER_PAGE = 60
+TRANSITIONS_PER_PAGE = 100  # the newest ways out of a page
 
 
 _NEWER = "excluded.ts >= coalesce(ts, '')"  # in an upsert's SET: the run is not older than the stored row
@@ -574,11 +593,12 @@ def _store_states(con, route, pg, stamp: Stamp):
                 stamp.ts,
             ),
         )
-    con.execute(
-        "DELETE FROM page_states WHERE page=? AND state_key NOT IN (SELECT state_key FROM page_states WHERE page=? "
-        "ORDER BY ts DESC LIMIT ?)",
-        (route, route, STATES_PER_PAGE),
-    )
+    if _over(con, "SELECT 1 FROM page_states WHERE page=? LIMIT 1 OFFSET ?", (route, STATES_PER_PAGE)):
+        con.execute(
+            "DELETE FROM page_states WHERE page=? AND state_key NOT IN (SELECT state_key FROM page_states WHERE "
+            "page=? ORDER BY ts DESC LIMIT ?)",
+            (route, route, STATES_PER_PAGE),
+        )
     for t in core.dicts(pg, "transitions"):
         to = core.norm_route(core.cap(t.get("to")))
         if not to or to == route:
@@ -612,6 +632,12 @@ def _store_states(con, route, pg, stamp: Stamp):
                 stamp.build,
                 stamp.ts,
             ),
+        )
+    if _over(con, "SELECT 1 FROM transitions WHERE from_route=? LIMIT 1 OFFSET ?", (route, TRANSITIONS_PER_PAGE)):
+        con.execute(
+            "DELETE FROM transitions WHERE from_route=? AND rowid NOT IN (SELECT rowid FROM transitions WHERE "
+            "from_route=? ORDER BY ts DESC, rowid DESC LIMIT ?)",
+            (route, route, TRANSITIONS_PER_PAGE),
         )
 
 
@@ -660,11 +686,12 @@ def _store_signals(con, run, f, ts):
                     "last_build=excluded.last_build, last_seen=max(last_seen, excluded.last_seen), sample=excluded.sample",
                     (page, ks[0], ks[1], core.cap(key)[:300], build, build, ts, ts, rid, rid),
                 )
-        con.execute(
-            "DELETE FROM signals WHERE page=? AND status='ACTIVE' AND id NOT IN (SELECT id FROM signals WHERE "
-            "page=? ORDER BY last_seen DESC LIMIT ?)",
-            (page, page, SIGNALS_PER_PAGE),
-        )  # IGNORED ones stay
+        if _over(con, "SELECT 1 FROM signals WHERE page=? LIMIT 1 OFFSET ?", (page, SIGNALS_PER_PAGE)):
+            con.execute(
+                "DELETE FROM signals WHERE page=? AND status='ACTIVE' AND id NOT IN (SELECT id FROM signals WHERE "
+                "page=? ORDER BY last_seen DESC LIMIT ?)",
+                (page, page, SIGNALS_PER_PAGE),
+            )  # IGNORED ones stay
 
 
 OBSERVED_PER_PAGE = 100  # freshest shapes kept per page
@@ -711,11 +738,12 @@ def _store_observed(con, run, f, ts):
                 "ON CONFLICT(route,method,path,status_class,build) DO UPDATE SET ts=max(ts, excluded.ts)",
                 (method, shape, klass, page, build, ts),
             )
-        con.execute(
-            "DELETE FROM observed_endpoints WHERE route=? AND rowid NOT IN (SELECT rowid FROM observed_endpoints "
-            "WHERE route=? ORDER BY ts DESC, rowid DESC LIMIT ?)",
-            (page, page, OBSERVED_PER_PAGE),
-        )
+        if _over(con, "SELECT 1 FROM observed_endpoints WHERE route=? LIMIT 1 OFFSET ?", (page, OBSERVED_PER_PAGE)):
+            con.execute(
+                "DELETE FROM observed_endpoints WHERE route=? AND rowid NOT IN (SELECT rowid FROM observed_endpoints "
+                "WHERE route=? ORDER BY ts DESC, rowid DESC LIMIT ?)",
+                (page, page, OBSERVED_PER_PAGE),
+            )
 
 
 def ingest_plan(con, plan, ts):
@@ -821,26 +849,48 @@ def _first_line(p):
 
 
 def _pending(root):
-    """[(file, bytes, mtime, sha1)] for .data/run-*.json and code-map-*.json whose content changed since its last
-    ingest, oldest first. Sentinels hold the sha1 of the file they cover, so clock skew or copied mtimes can't
-    cause loops."""
-    out = []
+    """[(file, bytes, mtime, sha1, its stat line or None)] for .data/run-*.json and code-map-*.json whose content
+    changed since its last ingest, oldest first. Sentinels hold the sha1 of the file they cover, so clock skew or copied
+    mtimes can't cause loops; and the file's stat once it had settled, so an unchanged file is not read again."""
+    out, settled_by = [], time.time_ns() - SETTLE_NS
     for f in [
         *(f for runs in (root, root / "runs") for g in ("run-*.json", "plan.json") for f in runs.glob(f"*/.data/{g}")),
         *(root / "init").glob("code-map-*.json"),
     ]:  # run folders: tickets and plans in qa-out, every other run in qa-out/runs; code maps in qa-out/init
+        done = f.with_name(f.name + ".ingested")
         try:
-            data, mtime = f.read_bytes(), f.stat().st_mtime
+            st = f.stat()  # before the read: a write after it changes the stat the next pass sees
+            stamp = f"stat: {st.st_mtime_ns} {st.st_ctime_ns} {st.st_size}"
+            lines = _lines(done)
+            if stamp in lines[1:]:
+                continue
+            data = f.read_bytes()
         except OSError:
             continue
         digest = hashlib.sha1(data, usedforsecurity=False).hexdigest()
-        if (
-            _first_line(f.with_name(f.name + ".ingested"))
-            != digest  # (.error is read only when this one doesn't match)
-            and _first_line(f.with_name(f.name + ".error")) != digest
-        ):
-            out.append((f, data, mtime, digest))
+        # racy-git: a write within SETTLE_NS of the last one may leave the same stat behind (a coarse clock)
+        settled = max(st.st_mtime_ns, st.st_ctime_ns) <= settled_by
+        if lines[:1] == [digest]:
+            if settled:  # ingested before it settled (or by an older qa-mem): its stat is safe to keep now
+                try:
+                    core.write(done, "".join(f"{x}\n" for x in lines if not x.startswith("stat: ")) + stamp + "\n")
+                except OSError:
+                    pass  # a read-only folder: it is read and hashed each time, as before
+            continue
+        if _first_line(f.with_name(f.name + ".error")) != digest:
+            out.append((f, data, st.st_mtime, digest, stamp if settled else None))
     return sorted(out, key=lambda x: x[2])
+
+
+SETTLE_NS = 2_000_000_000  # a file this long untouched keeps a stat no later write can repeat
+
+
+def _lines(p):
+    """The lines of a sentinel, [] when there is none."""
+    try:
+        return p.read_text().rstrip("\n").split("\n")
+    except OSError:
+        return []
 
 
 PARKED = []  # run.json / code-map files this process could not ingest (shown to the agent by the hook)
@@ -974,7 +1024,7 @@ def finished(mtime):
 
 def _ingest_files(con, pending):
     n = 0
-    for f, data, mtime, digest in pending:
+    for f, data, mtime, digest, stamp in pending:
         done, err = f.with_name(f.name + ".ingested"), f.with_name(f.name + ".error")
         ts = finished(mtime)
         try:
@@ -1019,7 +1069,7 @@ def _ingest_files(con, pending):
                     raise
                 except (OSError, ValueError, sqlite3.DatabaseError) as e:
                     print(f"qa-mem: requests of {f.name} not kept: {e}", file=sys.stderr)
-            core.write(done, f"{digest}\n{core.now()}\n{note}")
+            core.write(done, f"{digest}\n{core.now()}\n{note}" + (f"{stamp}\n" if stamp else ""))
             err.unlink(missing_ok=True)
             n += 1
         except sqlite3.OperationalError as e:  # transient (e.g. DB locked): retry on the next hook run
