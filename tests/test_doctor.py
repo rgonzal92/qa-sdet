@@ -5,9 +5,12 @@ import contextlib
 import io
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -32,6 +35,7 @@ class Doctor(Base):
         for n, said in ((0, "0 B"), (512, "512 B"), (2048, "2 KB"), (1536 * 1024, "1.5 MB"), (5 << 30, "5120.0 MB")):
             self.assertEqual(doctor._size(n), said)
         db_line = lambda out: next(x for x in out.splitlines() if " memory DB " in x)
+        core.connect().close()  # doctor never makes the DB: qa-mem's first use does
         out = self.doctor_out()
         settled = core.db_path().stat().st_size
         self.assertEqual(db_line(out), f"ok   memory DB {core.db_path()} ({doctor._size(settled)})")
@@ -45,6 +49,7 @@ class Doctor(Base):
             line = db_line(self.doctor_out())
             self.assertTrue(line.startswith("ok   memory DB "), line)
             self.assertTrue(line.endswith(f", -wal {doctor._size(wal)})"), line)
+            self.assertEqual(Path(f"{core.db_path()}-wal").stat().st_size, wal)  # read only: no checkpoint
         finally:
             con.close()
 
@@ -284,10 +289,11 @@ class Doctor(Base):
             self.assertIn("FIX  pi", self.doctor_out(), bad_pi)
 
         self.config(**good)
+        pi_says = lambda cmd, *a, **k: done(0, out="1.7.0\n") if "--version" in cmd else done(1, out="not_ready\n")
         with (
             mock.patch.dict(os.environ, {"QA_SDET_HOST": "pi"}),
             mock.patch("shutil.which", side_effect=lambda cmd: "/usr/bin/pi" if cmd == "pi" else None),
-            mock.patch("subprocess.run", side_effect=[done(0, out="1.7.0\n"), done(1, out="not_ready\n")]),
+            mock.patch("subprocess.run", side_effect=pi_says),  # the two run at once: answered by command
         ):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
@@ -529,6 +535,347 @@ class Doctor(Base):
         self.assertEqual(fix("pacman"), "sudo pacman -S python-pillow" + managed)
         self.assertEqual(fix("dnf"), "sudo dnf install python3-pillow" + managed)
         self.assertEqual(fix(None), "install Pillow with your system's package manager" + managed)
+
+
+GOOD = dict(
+    app="x",
+    qaBaseUrl="https://qa.example.com",
+    allowedHosts=["qa.example.com"],
+    ssoHost="login.example.com",
+    buildSource={"type": "selector", "value": "footer"},
+)
+
+
+class DoctorRun(Base):
+    """How doctor runs: its slow probes at once, each check on its own, the config read once, nothing written."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)  # never the folder the tests run from
+
+    def run_doctor(self, which=lambda *a, **k: None, run=None, **kw):
+        out = io.StringIO()
+        with (
+            mock.patch("shutil.which", which),
+            mock.patch("subprocess.run", run or (lambda *a, **k: done(0))),
+            contextlib.redirect_stdout(out),
+        ):
+            problems = doctor.doctor(**kw)
+        return problems, out.getvalue()
+
+    def test_installed_browsers_looks_up_playwright_builds_at_once_in_the_playwright_env(self):
+        """Both dry-runs start Node (~200 ms each): run together they cost one. They get pw_env (no update check)."""
+        meet, seen = threading.Barrier(2, timeout=2), []
+
+        def dry_run(cmd, *a, **k):
+            seen.append((cmd[-1], k.get("env") or {}, k.get("errors")))
+            meet.wait()  # serial calls never meet: BrokenBarrierError
+            return done(0, out="nothing useful\n")
+
+        with mock.patch("shutil.which", return_value="/x/playwright-cli"), mock.patch("subprocess.run", dry_run):
+            got = doctor.installed_browsers(("webkit", "chrome", "firefox"))
+        self.assertEqual(list(got), ["webkit", "chrome", "firefox"])  # the order asked
+        self.assertEqual(sorted(name for name, *_ in seen), ["firefox", "webkit"])
+        for _, env, errors in seen:
+            self.assertEqual((env.get("NO_UPDATE_NOTIFIER"), errors), ("1", "replace"))
+            self.assertNotIn("NODE_COMPILE_CACHE", env)  # no node-cache folder yet: Node would make the data folder
+
+    def test_the_probes_run_at_once_and_print_in_a_fixed_order(self):
+        build = self.t / "firefox-9"
+        build.mkdir()
+        (build / "INSTALLATION_COMPLETE").write_text("")
+        self.config(**GOOD, browser="firefox")
+        meet = threading.Barrier(5, timeout=2)  # playwright-cli twice, acli, pi twice
+
+        def probe(cmd, *a, **k):
+            meet.wait()
+            if "install-browser" in cmd:
+                return done(0, out=f"Install location: {build}\n")
+            return done(0, out="1.7.0\n" if cmd[0].endswith("/pi") and "--version" in cmd else "")
+
+        tools = ("playwright-cli", "acli", "pi")
+        os.environ["QA_SDET_HOST"] = "pi"
+        problems, out = self.run_doctor(lambda n, *a, **k: f"/x/{n}" if n in tools else None, probe)
+        want = [
+            "ok   python ",
+            "ok   playwright-cli runs (--version)",
+            "info playwright-cli client: ",
+            f"ok   browser firefox installed (Playwright build {build.name})",
+            "ok   acli signed in to Jira",
+            "info pi 1.7.0 (github-copilot ready)",
+            f"ok   config {core.CONFIG}",
+        ]
+        at = [next((i for i, x in enumerate(out.splitlines()) if x.startswith(w)), -1) for w in want]
+        self.assertEqual(at, sorted(at), out)
+        self.assertNotIn(-1, at, out)
+
+    def test_a_check_that_crashes_is_a_fix_line_and_the_rest_still_run(self):
+        self.config(**GOOD)
+        with mock.patch.object(doctor, "_check_rules", side_effect=RuntimeError("boom")):
+            problems, out = self.run_doctor()
+        self.assertGreaterEqual(problems, 1)
+        self.assertIn("FIX  qa_rules check failed (RuntimeError: boom)  -> re-run qa-mem doctor;", out)
+        after = out.split("qa_rules check failed")[1]
+        self.assertIn("ok   bytecode", after)  # the checks after it ran
+        self.assertIn(" memory DB ", after)
+        with (
+            mock.patch.object(doctor, "_check_rules", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.run_doctor()  # Ctrl-C still stops it
+
+    def test_the_config_is_read_once_and_the_db_opened_once_read_only(self):
+        self.config(app="x", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"], ssoHost="sso.x.com")
+        core.connect().close()
+        with (
+            mock.patch.object(core, "config", wraps=core.config) as config,
+            mock.patch.object(core, "db_path", wraps=core.db_path) as db_path,
+            mock.patch.object(core, "connect", wraps=core.connect) as connect,
+            mock.patch.object(session, "stored_build", wraps=session.stored_build) as stored,
+            mock.patch("sqlite3.connect", wraps=sqlite3.connect) as opened,
+        ):
+            self.run_doctor()
+        self.assertEqual((config.call_count, db_path.call_count, connect.call_count), (1, 0, 0))
+        self.assertEqual((stored.call_count, opened.call_count), (0, 1))
+
+    def tree(self):
+        return {str(p.relative_to(self.t)): p.stat().st_mtime_ns for p in self.t.rglob("*")}
+
+    def test_a_fresh_machine_or_a_broken_config_gets_nothing_made(self):
+        """doctor reads only: no data folder, no DB (nor a stray default.db), no qa-out, no plugin log, no stderr."""
+        del os.environ["QA_MEM_DB"]
+        self.config(**{**GOOD, "app": "Traffic UI/2"})
+        db, before, err = core.db_path(), self.tree(), io.StringIO()
+        with contextlib.redirect_stderr(err):
+            _, out = self.run_doctor()
+            self.assertEqual(self.tree(), before)
+            self.assertFalse(core.DATA_DIR.exists())
+            self.assertIn(f"ok   memory DB {db} (not created yet)\n", out)
+            self.assertIn("info no code map yet", out)
+            for broken in ("{bad", "[1]"):
+                core.CONFIG.write_text(broken)
+                before = self.tree()
+                _, out = self.run_doctor()
+                self.assertEqual(self.tree(), before)
+                self.assertIn("info memory DB not checked: the config naming it can't be read\n", out)
+                self.assertNotIn("default.db", out)
+        self.assertEqual(err.getvalue(), "")  # was: qa-mem: ignoring unreadable …
+
+    def test_a_db_doctor_cannot_use_is_named_and_left_as_it_was(self):
+        self.config(**GOOD)
+        db = core.db_path()
+        old = sqlite3.connect(db)
+        old.execute("CREATE TABLE bugs(hash TEXT)")  # from before 0.4
+        old.commit()
+        old.close()
+        for want in (
+            f"FIX  memory DB {db}  -> {db} is from before qa-sdet 0.4 (bugs lacks last_run, symptom): move it away",
+            f"FIX  memory DB {db} (file is not a database)  -> move {db} away: qa-mem starts a new one",
+        ):
+            before = db.read_bytes()
+            _, out = self.run_doctor()
+            self.assertIn(want, out)
+            self.assertEqual(db.read_bytes(), before)  # never upgraded or rewritten
+            self.assertEqual(sorted(p.name for p in self.t.glob("m.db*")), ["m.db"])
+            db.write_bytes(b"not a database, " * 100)
+        db.unlink()
+        db.mkdir()
+        self.assertIn(f"FIX  memory DB {db} is not a file  -> move {db} away", self.run_doctor()[1])
+        db.rmdir()
+        with mock.patch("sqlite3.connect", side_effect=sqlite3.OperationalError("no such module: fts5")):
+            _, out = self.run_doctor()
+        self.assertIn(f"FIX  memory DB {db} (no such module: fts5)  -> use a python3 whose sqlite3 has FTS5", out)
+        self.assertFalse(db.exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores permissions")
+    def test_a_db_folder_others_can_read_is_a_fix(self):
+        self.config(**GOOD)
+        core.connect().close()
+        os.chmod(self.t, 0o755)
+        try:
+            out = self.run_doctor()[1]
+        finally:
+            os.chmod(self.t, 0o700)
+        self.assertIn(f"FIX  memory DB folder readable only by you  -> chmod 700 {self.t}", out)
+
+    def test_the_other_config_keys_get_checked(self):
+        """pluginLog "false" (a string) left the log on; a qaBaseUrl with user:pass@ got "add the host to allowedHosts"."""
+        for bad, want in [
+            (
+                dict(pluginLog="false"),
+                'FIX  pluginLog is true or false  -> use true or false, not a string like "false"',
+            ),
+            (dict(mapRoute="map"), 'FIX  mapRoute is a route path  -> e.g. "mapRoute": "/map"'),
+            (dict(mapRoute=["/map"]), "FIX  mapRoute is a route path"),
+            (dict(jiraProject="my proj"), 'FIX  jiraProject is a Jira project key  -> e.g. "jiraProject": "PROJ"'),
+            (dict(jiraProject=7), "FIX  jiraProject is a Jira project key"),
+            (dict(devRoutes=["internal"]), "FIX  devRoutes is an object of segments and keep lists  -> e.g. "),
+            (dict(devRoutes={"segments": "internal"}), "FIX  devRoutes is an object"),
+            (dict(devRoutes={"keep": ["/demo", ""]}), "FIX  devRoutes is an object"),
+            (
+                dict(qaBaseUrl="https://user:pw@qa.example.com"),
+                "FIX  qaBaseUrl has no user name, password or backslash",
+            ),
+            (dict(qaBaseUrl="https://alice@qa.example.com/app"), "FIX  qaBaseUrl has no user name"),
+            (dict(qaBaseUrl="https://qa.example.com\\@qa.example.com"), "FIX  qaBaseUrl has no user name"),
+        ]:
+            self.config(**{**GOOD, **bad})
+            out = self.run_doctor()[1]
+            self.assertIn(want, out, bad)
+            self.assertNotIn("add the qaBaseUrl host to allowedHosts", out, bad)
+        dev = {"segments": ["internal"], "keep": ["/demo", "#/mock/ok"]}
+        self.config(**GOOD, pluginLog=False, mapRoute="/#/map", jiraProject="PROJ", devRoutes=dev)
+        out = self.run_doctor()[1]
+        for key in ("pluginLog", "mapRoute", "jiraProject", "devRoutes"):
+            self.assertIn(f"ok   {key} is ", out)
+            self.assertNotIn(f"FIX  {key}", out)
+
+    def test_an_unknown_config_key_is_a_note_naming_the_close_one(self):
+        self.config(**GOOD)
+        clean = self.run_doctor()[0]
+        self.config(**GOOD, allowedHost=["qa.example.com"], colour="blue", pi={"model": {"explorer": "inherit"}})
+        problems, out = self.run_doctor()
+        self.assertIn("note unknown config key 'allowedHost' (did you mean 'allowedHosts'?)\n", out)
+        self.assertIn("note unknown config key 'colour'\n", out)
+        self.assertIn("note unknown pi config key 'model' (did you mean 'models'?)\n", out)
+        self.assertEqual(problems, clean)  # a note is never a problem: a newer key must not fail an older doctor
+        self.config(**GOOD, devRoutes={"segment": ["internal"]})
+        self.assertIn("note unknown devRoutes key 'segment' (did you mean 'segments'?)\n", self.run_doctor()[1])
+
+    def test_claude_code_allow_rules_are_checked_but_never_required(self):
+        """Auto mode needs PERMISSION_RULES in ~/.claude/settings.json; other modes don't: a note, read only."""
+        self.config(**GOOD)
+        settings, n = self.t / "home/.claude/settings.json", len(doctor.PERMISSION_RULES)
+        clean, out = self.run_doctor()
+        self.assertIn(
+            f"note Claude Code auto mode: no qa-sdet allow rules ({settings} missing)  -> qa-mem setup-permissions "
+            "--apply (only auto mode needs them)\n",
+            out,
+        )
+        settings.parent.mkdir(parents=True)
+        for allow, want, more in (
+            (doctor.PERMISSION_RULES[:3], f"note Claude Code auto mode: {n - 3} of {n} qa-sdet allow rules missing", 0),
+            (doctor.PERMISSION_RULES, f"ok   Claude Code auto mode: the qa-sdet allow rules are in {settings}\n", 0),
+            ("Bash(ls)", f"FIX  {settings} is valid JSON with a permissions.allow list  -> fix {settings}", 1),
+        ):
+            settings.write_text(json.dumps({"permissions": {"allow": allow}}))
+            problems, out = self.run_doctor()
+            self.assertIn(want, out)
+            self.assertEqual(problems, clean + more, want)
+        settings.write_text('{"permissions": ')
+        self.assertIn(f"FIX  {settings} is valid JSON", self.run_doctor()[1])
+        self.assertEqual(settings.read_text(), '{"permissions": ')
+        self.assertEqual([p.name for p in settings.parent.iterdir()], ["settings.json"])  # no backup: nothing written
+        os.environ["QA_SDET_HOST"] = "pi"
+        self.assertNotIn("settings.json", self.run_doctor()[1])  # Pi has its own permissions
+
+    def test_missing_git_or_node_is_a_note(self):
+        self.config(**GOOD)
+        problems, out = self.run_doctor()
+        self.assertIn("note git not on PATH  -> install git: code-map scans and .git/info/exclude use it\n", out)
+        self.assertIn("note node not on PATH  -> install Node.js: playwright-cli runs on it\n", out)
+        both, out = self.run_doctor(lambda n, *a, **k: f"/x/{n}" if n in ("git", "node") else None)
+        self.assertNotIn(" not on PATH  -> install", out)
+        self.assertEqual(both, problems)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores permissions")
+    def test_the_profile_and_the_run_folder_are_looked_at_never_changed(self):
+        self.config(**GOOD)
+        profile = session.ensure_profile_dir()
+        session.signed_in_stamp().write_text("2026-12-01 09:30\n")
+        signed = "ok   signed-in profile present, from /qa-sdet:qa-login (expires with the app's session)"
+        clean, out = self.run_doctor()
+        self.assertIn(f"{signed}: signed in 2026-12-01 09:30\n", out)
+        os.chmod(profile, 0o755)
+        try:
+            out = self.run_doctor()[1]
+        finally:
+            os.chmod(profile, 0o700)
+        self.assertIn(
+            f"FIX  browser profile folders readable only by you  -> chmod 700 {profile.parent} {profile}", out
+        )
+        sock = self.t / "run/playwright/cli" / ("0123456789abcdef-qa.sock")  # playwright-cli's: the session is open
+        sock.parent.mkdir(parents=True)
+        sock.write_text("")
+        problems, out = self.run_doctor()
+        self.assertIn("note browser session open (qa): a run or /qa-sdet:qa-login is using the signed-in profile", out)
+        self.assertEqual(problems, clean)
+        sock.unlink()
+        self.assertFalse(self.home.exists())  # doctor never makes qa-out
+        (self.t / "elsewhere").mkdir()
+        self.home.symlink_to(self.t / "elsewhere")
+        self.assertIn(
+            f"FIX  qa-out is a real folder ({self.home} is a link or a file)  -> move {self.home} away",
+            self.run_doctor()[1],
+        )
+        self.home.unlink()
+        self.home.mkdir()
+        stop = f"qa-mem marker stop {self.proj.resolve()}"
+        for body, want in (
+            ("{bad", f"note run marker qa-out/.active can't be read  -> {stop}\n"),
+            (json.dumps({"expires": int(time.time()) - 60}), f"note run marker qa-out/.active expired  -> {stop}\n"),
+            (
+                json.dumps({"expires": int(time.time()) + 3600, "run_dir": str(self.home / "PROJ-1"), "slug": "s"}),
+                "info QA run in progress (PROJ-1)\n",
+            ),
+        ):
+            (self.home / ".active").write_text(body)
+            problems, out = self.run_doctor()
+            self.assertIn(want, out)
+            self.assertEqual((problems, (self.home / ".active").read_text()), (clean, body))
+        (self.home / ".active").unlink()
+        (self.home / ".active").symlink_to(self.t / "elsewhere")  # the guard never follows it
+        self.assertIn(f"FIX  run marker qa-out/.active is a file, not a link  -> {stop}\n", self.run_doctor()[1])
+
+    def test_recent_trouble_in_the_plugin_log_is_a_note(self):
+        self.config(**GOOD)
+        self.home.mkdir()
+        log = self.home / "plugin-log.jsonl"
+        clean, out = self.run_doctor()
+        self.assertNotIn("plugin log", out)
+        self.assertFalse(log.exists())  # never made
+        now = core.now()
+        events = [
+            {"ts": now, "type": "nudge"},
+            {"ts": "2020-01-01T00:00:00Z", "type": "hook_error"},  # older than a week: past
+            {"ts": now, "type": "hook_error", "hook": "posttooluse"},
+            {"ts": now, "type": "notice", "kind": "build_unreadable", "detail": "first"},
+            {"ts": now, "type": "notice", "kind": "build_unreadable", "detail": "no element matches footer .version"},
+            *({"ts": now, "type": "denial", "layer": "claude-code"} for _ in range(3)),
+            {"ts": now, "type": "denial", "layer": "guard"},  # the guard's own: by design
+        ]
+        log.write_text(json.dumps(events[0]) + "\n")
+        self.assertNotIn("plugin log", self.run_doctor()[1])  # nothing to say
+        log.write_text("".join(json.dumps(e) + "\n" for e in events) + "not json\n")
+        before = log.read_bytes()
+        problems, out = self.run_doctor()
+        for want in (
+            f"note plugin log has 1 unreadable line(s) ({log})  -> qa-mem plugin-log show",
+            "note plugin log: 1 hook error(s) in the last 7 days  -> qa-mem plugin-log show --type hook_error",
+            "note plugin log: the build read failed 2 time(s) in the last 7 days (latest: no element matches footer "
+            ".version)  -> check buildSource in the config",
+            "note plugin log: Claude Code denied 3 qa-sdet call(s) in the last 7 days  -> qa-mem setup-permissions",
+        ):
+            self.assertIn(want, out)
+        self.assertEqual((problems, log.read_bytes()), (clean, before))
+
+    def test_the_report_as_json_and_the_summary_line(self):
+        self.config(**GOOD)
+        problems, out = self.run_doctor(as_json=True)
+        doc = json.loads(out)
+        self.assertEqual(set(doc), {"ok", "problems", "warnings", "duration_ms", "checks"})
+        self.assertEqual((doc["problems"], doc["ok"]), (problems, problems == 0))
+        keys = {"id", "category", "status", "severity", "what", "fix", "ms"}
+        self.assertTrue(all(set(c) == keys for c in doc["checks"]), doc["checks"])
+        self.assertEqual(sum(c["status"] == "fix" for c in doc["checks"]), problems)
+        self.assertEqual(sum(c["status"] == "warn" for c in doc["checks"]), doc["warnings"])
+        sev = {"ok": "ok", "fix": "critical", "warn": "warning", "info": "info"}
+        self.assertTrue(all(sev[c["status"]] == c["severity"] for c in doc["checks"]))
+        self.assertEqual(doc["checks"][0]["id"], "python")
+        text = self.run_doctor()[1].splitlines()
+        self.assertEqual(len(text), len(doc["checks"]) + 1)
+        n_ok = sum(c["status"] == "ok" for c in doc["checks"])
+        self.assertRegex(text[-1], rf"^summary: {n_ok} ok, {problems} to fix, {doc['warnings']} notes? \(\d+ ms\)$")
 
 
 class Browsers(Base):

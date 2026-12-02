@@ -1,5 +1,8 @@
 """Browser checks, `doctor` and the `setup-permissions` rules."""
 
+from __future__ import annotations
+
+import difflib
 import json
 import os
 import re
@@ -9,53 +12,99 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
-from datetime import datetime
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import core, plugin_log, session
 
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from typing import Any
 
-def installed_browsers(names=core.BROWSERS):
-    """{name: (installed, where or how to install)}. chrome and msedge are the system browsers (Playwright's
-    channel paths); firefox and webkit are Playwright's own builds: a system Firefox can't be driven."""
-    system = {
-        "chrome": ("Google Chrome", "/opt/google/chrome/chrome"),
-        "msedge": ("Microsoft Edge", "/opt/microsoft/msedge/msedge"),
-    }
-    pw, out = shutil.which("playwright-cli"), {}
-    for name in names:
-        if name in system:
-            label, path = system[name]
-            ok = os.path.isfile(path)
-            out[name] = (ok, path if ok else f"install {label} the usual way for this system")
-            continue
-        loc, why = (
-            "",
+    from .contracts import JsonObj
+
+
+def _ms(since):
+    return round((time.monotonic() - since) * 1000, 1)
+
+
+def _at_once(jobs):
+    """Each job's result, in the order given. Each job waits on a program of its own (playwright-cli starts Node, about
+    200 ms), so they run in threads, all at once; a single job runs here."""
+    if len(jobs) < 2:
+        return [job() for job in jobs]
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        return [f.result() for f in [pool.submit(job) for job in jobs]]
+
+
+def _probe_env():
+    """session.pw_env for doctor's and `browsers`' playwright-cli calls (no update check), with Node's compile cache only
+    once its folder exists: Node makes a missing one, and every folder above it, readable by all (0755), and these two
+    commands create nothing (the data folder must stay owner-only)."""
+    env = session.pw_env()
+    if not os.path.isdir(env.get("NODE_COMPILE_CACHE", "")):
+        env.pop("NODE_COMPILE_CACHE", None)
+    return env
+
+
+def _cmd(cmd, timeout, env=None):
+    """(exit code, stdout) of one probe of a tool found on PATH; (None, "") when it timed out or could not start."""
+    try:
+        # not a vulnerability (S6350): an argument list (no shell) from the user's own config, which agents can't write
+        r = subprocess.run(  # NOSONAR
+            cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, env=env
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None, ""
+    return r.returncode, r.stdout or ""
+
+
+SYSTEM_BROWSERS = {  # Playwright's channel paths of the system browsers
+    "chrome": ("Google Chrome", "/opt/google/chrome/chrome"),
+    "msedge": ("Microsoft Edge", "/opt/microsoft/msedge/msedge"),
+}
+
+
+def _system_browser(name):
+    label, path = SYSTEM_BROWSERS[name]
+    ok = os.path.isfile(path)
+    return ok, path if ok else f"install {label} the usual way for this system"
+
+
+def _pw_build(pw, name, env):
+    """(installed, where or how to install) for Playwright's own build of `name`, as its install-browser dry run says."""
+    if not pw:
+        return (
+            False,
             "can't check: playwright-cli isn't working (npm i -g @playwright/cli), then install-browser " + name,
         )
-        if pw:
-            why = f"can't check: `playwright-cli install-browser --dry-run {name}` gave no install location"
-            try:
-                # not a vulnerability (S6350): an argument list (no shell) from the user's own config, which agents can't write
-                dry = subprocess.run(  # NOSONAR
-                    [pw, "install-browser", "--dry-run", name],
-                    capture_output=True,
-                    text=True,
-                    errors="replace",
-                    timeout=30,
-                ).stdout
-                m = re.search(r"Install location:\s*(.+)", dry)
-                loc = m.group(1).strip() if m else ""
-            except (subprocess.TimeoutExpired, OSError):
-                pass
-        # Playwright writes INSTALLATION_COMPLETE last: a folder without it is an interrupted download
-        ok = bool(loc) and (Path(loc) / "INSTALLATION_COMPLETE").is_file()
-        out[name] = (
-            ok,
-            f"Playwright build {Path(loc).name}" if ok else f"playwright-cli install-browser {name}" if loc else why,
-        )
-    return out
+    _, dry = _cmd([pw, "install-browser", "--dry-run", name], 30, env)
+    m = re.search(r"Install location:\s*(.+)", dry)
+    loc = m.group(1).strip() if m else ""
+    # Playwright writes INSTALLATION_COMPLETE last: a folder without it is an interrupted download
+    ok = bool(loc) and (Path(loc) / "INSTALLATION_COMPLETE").is_file()
+    if ok:
+        return True, f"Playwright build {Path(loc).name}"
+    return False, (
+        f"playwright-cli install-browser {name}"
+        if loc
+        else f"can't check: `playwright-cli install-browser --dry-run {name}` gave no install location"
+    )
+
+
+def installed_browsers(names=core.BROWSERS):
+    """{name: (installed, where or how to install)}, in the order of `names`. chrome and msedge are the system browsers
+    (Playwright's channel paths); firefox and webkit are Playwright's own builds, looked up at once: a system Firefox
+    can't be driven."""
+    pw, env = shutil.which("playwright-cli"), _probe_env()
+    builds = [n for n in names if n not in SYSTEM_BROWSERS]
+    found = dict(zip(builds, _at_once([lambda n=n: _pw_build(pw, n, env) for n in builds])))
+    return {n: _system_browser(n) if n in SYSTEM_BROWSERS else found[n] for n in names}
 
 
 PILLOW_PACKAGES = (  # the OS package of Pillow, by the package manager on PATH
@@ -77,74 +126,282 @@ def pillow_fix():
     return how + " (this python3 is OS-managed, so pip refuses)"
 
 
-def _check_browser_tool(line, cfg):
-    """playwright-cli runs, and the browser the config names is installed."""
-    chosen = cfg.get("browser")
-    pw = shutil.which("playwright-cli")
-    on_path = bool(pw)
-    if pw:  # on PATH isn't enough: a broken install must be fixed too
-        try:
-            pw = pw if subprocess.run([pw, "--version"], capture_output=True, timeout=15).returncode == 0 else None
-        except (subprocess.TimeoutExpired, OSError):
-            pw = None
-    line(
-        bool(pw),
-        "playwright-cli runs (--version)" if on_path else "playwright-cli on PATH",
-        "reinstall: npm i -g @playwright/cli" if on_path else "npm i -g @playwright/cli",
+# ---------- doctor: what it found, and how it runs ----------
+SEVERITY = {"ok": "ok", "fix": "critical", "warn": "warning", "info": "info"}
+PREFIX = {"ok": "ok  ", "fix": "FIX ", "warn": "note", "info": "info"}  # text mode: skills read these
+RERUN = "re-run qa-mem doctor; if it says the same, report it with /qa-sdet:qa-feedback"
+
+
+@core.record
+class Check:
+    """One line of doctor's report."""
+
+    id: str  # the check that wrote it (snake_case, stable: python, config, memory_db, ...)
+    category: str  # runtime, tools, config, project, profile, memory or telemetry
+    status: str  # ok; fix: a problem (counted, exit 1); warn: a note, never counted; info
+    what: str  # what was checked, or what was found
+    fix: str = ""  # what to do, for a fix or a warn
+    ms: float = 0.0  # how long it took: a probe's own time, else the time since the check's line before
+
+    @property
+    def severity(self) -> str:
+        return SEVERITY[self.status]
+
+    def text(self) -> str:
+        return f"{PREFIX[self.status]} {self.what}" + (f"  -> {self.fix}" if self.fix else "")
+
+
+@core.record
+class DoctorReport:
+    """Every check doctor ran, in the order it prints them."""
+
+    checks: list[Check]
+    duration_ms: float  # the whole run, probes included
+
+    @property
+    def problems(self) -> int:
+        return sum(c.status == "fix" for c in self.checks)
+
+    @property
+    def warnings(self) -> int:
+        return sum(c.status == "warn" for c in self.checks)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.problems == 0,
+            "problems": self.problems,
+            "warnings": self.warnings,
+            "duration_ms": round(self.duration_ms, 1),
+            "checks": [
+                {
+                    "id": c.id,
+                    "category": c.category,
+                    "status": c.status,
+                    "severity": c.severity,
+                    "what": c.what,
+                    "fix": c.fix,
+                    "ms": c.ms,
+                }
+                for c in self.checks
+            ],
+        }
+
+    def format_text(self) -> str:
+        passed, notes = sum(c.status == "ok" for c in self.checks), self.warnings
+        summary = (
+            f"summary: {passed} ok, {self.problems} to fix, {notes} note{'' if notes == 1 else 's'} "
+            f"({round(self.duration_ms)} ms)"
+        )
+        return "\n".join([*(c.text() for c in self.checks), summary])
+
+
+@core.record
+class Section:
+    """Where one check writes its lines: `line` (ok or FIX), `note`, `info`."""
+
+    id: str  # the check's id and category, given to each of its lines
+    category: str
+    checks: list[Check]  # its lines so far
+    mark: float  # time.monotonic() when it started or wrote its last line
+
+    def add(self, status: str, what: str, fix: str = "", ms: float | None = None) -> None:
+        self.checks.append(Check(self.id, self.category, status, what, fix, _ms(self.mark) if ms is None else ms))
+        self.mark = time.monotonic()
+
+    def line(self, ok: object, what: str, fix: str = "", ms: float | None = None) -> None:
+        self.add("ok" if ok else "fix", what, "" if ok else fix, ms)
+
+    def note(self, what: str, fix: str = "") -> None:
+        self.add("warn", what, fix)
+
+    def info(self, what: str) -> None:
+        self.add("info", what)
+
+
+def _section(check_id: str, category: str, fn: Callable[..., None], *args: Any) -> list[Check]:
+    """The lines of one check. One that crashes adds a FIX line saying so, and every other check still runs: a doctor
+    stopped by a traceback hides what the rest would say. Ctrl-C (KeyboardInterrupt) still stops it."""
+    out = Section(check_id, category, [], time.monotonic())
+    try:
+        fn(out, *args)
+    except Exception as e:  # noqa: BLE001 - any error of one check, so the others still run
+        out.line(False, f"{check_id} check failed ({type(e).__name__}: {core.short(str(e), 120)})", RERUN)
+    return out.checks
+
+
+@core.record
+class DoctorContext:
+    """What the checks read, worked out once a run: the config read once, the paths, and the tools on PATH."""
+
+    cfg: JsonObj  # the config; {} when it can't be read
+    cfg_err: Exception | None  # why it can't: OSError (missing, unreadable) or ValueError (not one JSON object)
+    hosts: set[str]  # core.allowed_hosts(cfg)
+    db: Path | None  # the memory DB (core.db_path); None: the config naming it can't be read
+    project: Path  # the project folder (plugin_log.resolve_project) and its qa-out, which may not exist
+    qa_out: Path
+    pi_host: bool  # running inside Pi (QA_SDET_HOST=pi)
+    which: dict[str, str | None]  # {tool: its path on PATH, or None}
+
+
+def _db_of(cfg, cfg_err):
+    """core.db_path() from the config already read (no second read, no stderr line); None when the config can't be read
+    and QA_MEM_DB is unset: core would fall back to default.db, which no run with a config uses."""
+    if os.environ.get("QA_MEM_DB"):
+        return Path(os.environ["QA_MEM_DB"]).expanduser()
+    if cfg_err is not None:
+        return None
+    return core.DATA_DIR / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', str(cfg.get('app') or 'default'))}.db"
+
+
+def _context():
+    cfg, cfg_err = {}, None
+    try:
+        cfg = core.config(strict=True)
+    except (OSError, ValueError) as e:
+        cfg_err = e
+    project = plugin_log.resolve_project()
+    pi_host = os.environ.get("QA_SDET_HOST") == "pi"
+    tools = ("playwright-cli", "acli", "git", "node", *(("pi",) if pi_host else ()))
+    return DoctorContext(
+        cfg=cfg,
+        cfg_err=cfg_err,
+        hosts=core.allowed_hosts(cfg),
+        db=_db_of(cfg, cfg_err),
+        project=project,
+        qa_out=core.qa_out_of(project),
+        pi_host=pi_host,
+        which={t: shutil.which(t) for t in tools},
     )
-    if pw:  # runs open the browser the user chose (config `browser`); C1 asks for it from what's installed
-        print(f"info playwright-cli client: {session.pw_client_way()}")
-        if chosen is None:
-            line(
-                False,
-                "config has browser (chrome, msedge, firefox or webkit)",
-                "qa-explore / qa-verify / qa-run / qa-login ask you which installed browser to use (`qa-mem browsers` lists them)",
-            )
-        elif chosen not in core.BROWSERS:
-            line(
-                False,
-                f"config browser {chosen!r} is one of {', '.join(core.BROWSERS)}",
-                "`qa-mem browsers` lists what's installed",
-            )
-        else:
-            ok_b, how = installed_browsers((chosen,))[chosen]
-            if how.startswith("can't check"):  # the CLI works; only the lookup failed
-                print(f"info browser {chosen}: {how}")
-            else:
-                line(ok_b, f"browser {chosen} installed" + (f" ({how})" if ok_b else ""), how)
 
 
-def _check_acli(line):
-    """acli is signed in to Jira (optional: without it tickets are pasted)."""
-    acli = shutil.which("acli")
-    if acli:
-        try:
-            ok = (
-                subprocess.run(
-                    [acli, "jira", "auth", "status"],
-                    capture_output=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=30,
-                ).returncode
-                == 0
-            )
-        except (subprocess.TimeoutExpired, OSError):
-            ok = False
-        line(ok, "acli signed in to Jira", "acli jira auth login")
+PW_BUILDS = ("firefox", "webkit")  # browsers playwright-cli installs itself
+
+
+def _probe_jobs(ctx):
+    """{name: job} for each external probe doctor needs: each starts a program (0.2 s for playwright-cli, more for acli
+    and pi), so they run at once. The chosen Playwright build is looked up beside --version, and used if that works."""
+    env, w, chosen = _probe_env(), ctx.which, ctx.cfg.get("browser")
+    jobs: dict[str, Callable[[], Any]] = {}
+    if pw := w.get("playwright-cli"):
+        jobs["pw_version"] = lambda: _cmd([pw, "--version"], 15, env)
+        if chosen in PW_BUILDS:
+            jobs["pw_build"] = lambda: _pw_build(pw, chosen, env)
+    if acli := w.get("acli"):
+        jobs["acli"] = lambda: _cmd([acli, "jira", "auth", "status"], 30)
+    if ctx.pi_host and (pi := w.get("pi")):
+        jobs["pi_version"] = lambda: _cmd([pi, "--version"], 5)
+        jobs["pi_auth"] = lambda: _cmd([pi, "auth", "check", "--provider", "github-copilot"], 5)
+    return jobs
+
+
+def _timed(job):
+    t = time.monotonic()
+    return job(), _ms(t)
+
+
+def _check_python(out):
+    out.line(
+        sys.version_info >= (3, 9), f"python {sys.version.split()[0]}", "install Python 3.9+ as python3 (hooks need it)"
+    )
+
+
+def _check_runtime_tools(out, ctx):
+    """git and node, which parts of qa-sdet need: a note each when missing (playwright-cli's own line says if it runs)."""
+    if not ctx.which.get("git"):
+        out.note("git not on PATH", "install git: code-map scans and .git/info/exclude use it")
+    if not ctx.which.get("node"):
+        out.note("node not on PATH", "install Node.js: playwright-cli runs on it")
+
+
+def _check_browser_tool(out, ctx, probes):
+    """playwright-cli runs, and the browser the config names is installed."""
+    pw = ctx.which.get("playwright-cli")
+    (code, _), ms = probes["pw_version"].result() if pw else ((None, ""), None)
+    runs = code == 0  # on PATH isn't enough: a broken install must be fixed too
+    out.line(
+        runs,
+        "playwright-cli runs (--version)" if pw else "playwright-cli on PATH",
+        "reinstall: npm i -g @playwright/cli" if pw else "npm i -g @playwright/cli",
+        ms,
+    )
+    if not runs:
+        return
+    # runs open the browser the user chose (config `browser`); C1 asks for it from what's installed
+    out.info(f"playwright-cli client: {session.pw_client_way()}")
+    chosen = ctx.cfg.get("browser")
+    if chosen is None:
+        out.line(
+            False,
+            "config has browser (chrome, msedge, firefox or webkit)",
+            "qa-explore / qa-verify / qa-run / qa-login ask you which installed browser to use (`qa-mem browsers` lists them)",
+        )
+    elif chosen not in core.BROWSERS:
+        out.line(
+            False,
+            f"config browser {chosen!r} is one of {', '.join(core.BROWSERS)}",
+            "`qa-mem browsers` lists what's installed",
+        )
     else:
-        print("info no acli: tickets are pasted (optional: install acli)")
+        (ok_b, how), ms = probes["pw_build"].result() if chosen in PW_BUILDS else (_system_browser(chosen), None)
+        if how.startswith("can't check"):  # the CLI works; only the lookup failed
+            out.info(f"browser {chosen}: {how}")
+        else:
+            out.line(ok_b, f"browser {chosen} installed" + (f" ({how})" if ok_b else ""), how, ms)
 
 
-def _check_config_required(line, cfg):
+def _check_acli(out, ctx, probes):
+    """acli is signed in to Jira (optional: without it tickets are pasted)."""
+    if not ctx.which.get("acli"):
+        out.info("no acli: tickets are pasted (optional: install acli)")
+        return
+    (code, _), ms = probes["acli"].result()
+    out.line(code == 0, "acli signed in to Jira", "acli jira auth login", ms)
+
+
+def _check_pi_host(out, ctx, probes):
+    """Info-only Pi host readiness when running inside Pi (never fails a Claude-only setup)."""
+    if not ctx.pi_host:
+        return
+    if not ctx.which.get("pi"):
+        out.info("pi CLI not on PATH")
+        return
+    (code, ver), _ = probes["pi_version"].result()
+    (auth, _), _ = probes["pi_auth"].result()
+    if code is None or auth is None:
+        out.info("pi host detected (version/auth check skipped)")
+        return
+    v = ver.strip().splitlines()[0] if code == 0 and ver.strip() else "?"
+    out.info(
+        f"pi {v} ({'github-copilot ready' if auth == 0 else 'github-copilot not signed in (/login github-copilot)'})"
+    )
+
+
+def _check_config(out, ctx, stored):
+    """The config file reads, and the keys every run needs (`stored`: the build `qa-mem stale` recorded)."""
+    err = ctx.cfg_err
+    if err is None:
+        _check_config_required(out, ctx, stored)
+        return
+    out.line(
+        False,
+        f"config {core.CONFIG} ({err.__class__.__name__})",
+        f"fix the JSON ({err})"
+        if isinstance(err, ValueError)
+        else f"make it readable: chmod u+rwx {core.CONFIG.parent}; chmod u+rw {core.CONFIG}"
+        if isinstance(err, PermissionError)
+        else "run any qa-sdet skill once; it asks for the values",
+    )
+
+
+def _check_config_required(out, ctx, stored):
     """The config keys every run needs: the app, its URL and hosts, the sign-in host and where the build is read."""
-    line(True, f"config {core.CONFIG}")
+    cfg = ctx.cfg
+    out.line(True, f"config {core.CONFIG}")
     missing = [k for k in ("app", "qaBaseUrl", "allowedHosts", "ssoHost") if not cfg.get(k)]
-    line(not missing, "config has app, qaBaseUrl, allowedHosts, ssoHost", f"add {missing}")
+    out.line(not missing, "config has app, qaBaseUrl, allowedHosts, ssoHost", f"add {missing}")
     bs = cfg.get("buildSource")
     if bs is None or bs == "":  # no build the browser can read: session._read_build takes the stored one
-        stored = session.stored_build()
-        line(
+        out.line(
             bool(stored),
             f"buildSource unset: using the stored build {stored} (qa-mem stale)"
             if stored
@@ -152,69 +409,83 @@ def _check_config_required(line, cfg):
             "add buildSource, or record the build: qa-mem stale <build>",
         )
     else:
-        line(
+        out.line(
             bool(bs)
             and all(
                 isinstance(x, dict)
                 and x.get("type") in ("selector", "url", "header")
                 and isinstance(x.get("value"), str)
                 and bool(x["value"].strip())
-                and bool(session.build_js(x, core.allowed_hosts(cfg)))  # a url the build read refuses reads `unknown`
+                and bool(session.build_js(x, ctx.hosts))  # a url the build read refuses reads `unknown`
                 for x in (bs if isinstance(bs, list) else [bs])
             ),
             "buildSource is {type: selector|url|header, value}, or a list of them (a url on this app's path or allowedHosts)",
             'e.g. {"type": "selector", "value": "footer .version"}',
         )
     hosts = cfg.get("allowedHosts")
-    line(
+    out.line(
         isinstance(hosts, list) and all(isinstance(h, str) for h in hosts),
         "allowedHosts is a list of hosts",
         'e.g. "allowedHosts": ["qa.example.com"]',
     )
     odd = sorted(
-        h
-        for h in core.allowed_hosts(cfg)
-        if not re.fullmatch(r"[a-z0-9._-]+|::1", h) or h.startswith((".", "-")) or ".." in h
+        h for h in ctx.hosts if not re.fullmatch(r"[a-z0-9._-]+|::1", h) or h.startswith((".", "-")) or ".." in h
     )  # the guard matches host names only: a leading dot (no_proxy's form) or an empty label matches none
     if odd:
-        line(
+        out.line(
             False,
             f"allowedHosts entries are host names ({', '.join(core.short(h, 40) for h in odd[:3])} can never match)",
             'just the host, no https://, port or path: "https://qa.example.com:8443/app" -> "qa.example.com"',
         )
+    _check_urls(out, ctx)
+
+
+def _check_urls(out, ctx):
+    """qaBaseUrl opens under the guard's rules, and ssoHost is another host."""
+    cfg = ctx.cfg
     try:
         base_url = urlsplit(str(cfg.get("qaBaseUrl") or ""))
         base, base_host = (base_url.hostname or "").rstrip("."), base_url.netloc.rpartition("@")[2].lower()
     except ValueError:
         base = base_host = ""
-    if cfg.get("qaBaseUrl") and not (base and str(cfg["qaBaseUrl"]).lower().startswith(("http://", "https://"))):
-        line(False, "qaBaseUrl is a full URL", 'e.g. "qaBaseUrl": "https://qa.example.com"')
+    raw = str(cfg.get("qaBaseUrl") or "")
+    if cfg.get("qaBaseUrl") and not (base and raw.lower().startswith(("http://", "https://"))):
+        out.line(False, "qaBaseUrl is a full URL", 'e.g. "qaBaseUrl": "https://qa.example.com"')
+    elif base and ("\\" in raw or "@" in re.split(r"[/?#]", raw.split("://", 1)[-1])[0]):  # as core.url_allowed
+        out.line(
+            False,
+            "qaBaseUrl has no user name, password or backslash",
+            "remove user:pass@ and backslashes from qaBaseUrl (the guard refuses such URLs; qa-login signs in)",
+        )
     elif base:
-        line(
-            core.url_allowed(cfg["qaBaseUrl"], core.allowed_hosts(cfg)),  # the guard's rules: what it will let open
+        out.line(
+            core.url_allowed(cfg["qaBaseUrl"], ctx.hosts),  # the guard's rules: what it will let open
             "qaBaseUrl host is in allowedHosts",
             "add the qaBaseUrl host to allowedHosts",
         )
     sso = cfg.get("ssoHost")
     if sso and not (isinstance(sso, str) and re.fullmatch(r"[A-Za-z0-9.-]+(:\d+)?\.?", sso.strip())):
-        line(
+        out.line(
             False,
             "ssoHost is a host name",
             'just the host, no https:// or path: e.g. "ssoHost": "login.microsoftonline.com"',
         )
     elif sso:  # runs compare it with location.host
-        line(
+        out.line(
             sso.lower().strip().rstrip(".") not in (base.lower(), base_host),
             "ssoHost differs from the qaBaseUrl host",
             "ssoHost is the login provider's host (e.g. login.microsoftonline.com); every run would end BLOCKED",
         )
 
 
-def _check_config_optional(line, cfg):
+def _check_config_optional(out, ctx):
     """The optional Jira keys: wrong shapes are named, missing ones are fine."""
+    cfg = ctx.cfg
+    if ctx.cfg_err is not None:
+        return
     prefix = cfg.get("jiraKeyPrefix")
     if prefix not in (None, ""):  # optional: lets the user type ticket numbers without the project key
-        line(
+        out.line(
             isinstance(prefix, str)
             and prefix.isascii()
             and bool(re.fullmatch(r"[A-Z][A-Z0-9]+", prefix.strip().upper().rstrip("-"), re.ASCII)),
@@ -224,58 +495,113 @@ def _check_config_optional(line, cfg):
     temps = cfg.get("releaseTemplates")
     if temps not in (None, []):  # optional: the Jira comment's Release line fills {version} into these
         ok_t = isinstance(temps, list) and all(isinstance(t, str) and "{version}" in t for t in temps)
-        line(
+        out.line(
             ok_t,
             "releaseTemplates lists release names with {version}",
             'a list such as ["Release-A-{version}"]: the Release line of the Jira comment fills in the fix version',
         )
     ac_field = cfg.get("jiraAcField")
     if ac_field not in (None, ""):
-        line(
+        out.line(
             isinstance(ac_field, str) and bool(re.fullmatch(r"customfield_\d+", ac_field.strip())),
             "jiraAcField is a Jira custom field id",
             'e.g. "jiraAcField": "customfield_10042"',
         )
     jql = cfg.get("inboxJql")
     if jql not in (None, ""):
-        line(
+        out.line(
             isinstance(jql, str) and bool(jql.strip()) and "\n" not in jql and "\r" not in jql,
             "inboxJql is a single-line JQL query",
             'e.g. "inboxJql": "status = \\"Ready for QA\\" ORDER BY updated DESC"',
         )
     link = cfg.get("jiraBugLinkType")
     if link in (None, ""):  # optional, and team-specific: never guessed
-        print(
-            "note jiraBugLinkType not set: filing commands print no command linking a new bug to its story "
+        out.note(
+            "jiraBugLinkType not set: filing commands print no command linking a new bug to its story "
             '(set your Jira\'s link type, e.g. "jiraBugLinkType": "Blocks"; `acli jira workitem link type` lists them)'
         )
     else:
-        line(
+        out.line(
             isinstance(link, str) and bool(link.strip()) and "\n" not in link and "'" not in link,
             "jiraBugLinkType names a Jira link type",
             'e.g. "jiraBugLinkType": "Blocks" (acli jira workitem link type)',
         )
-    _check_config_pi(line, cfg)
+    _check_config_pi(out, cfg)
+    _check_config_more(out, cfg)
+    _note_unknown(out, cfg, KNOWN_CONFIG_KEYS, "config")
+
+
+KNOWN_CONFIG_KEYS = tuple(  # every key qa-sdet reads (lib, hooks, pi): docs/GUIDE.md, Config
+    "app qaBaseUrl allowedHosts ssoHost browser buildSource sourcePaths jiraProject jiraKeyPrefix jiraAcField inboxJql "
+    "jiraBugLinkType releaseTemplates mapRoute devRoutes pluginLog pi".split()
+)
+_PI_KEYS = ("models", "thinking", "copilotAgentInitiator")
+_DEV_KEYS = ("segments", "keep")  # codemap.dev_route
+
+
+def _note_unknown(out, obj, known, what):
+    """A note for each key qa-sdet never reads (a typo leaves its setting off), naming the closest known key; never a
+    FIX, so a config written for a newer qa-sdet still passes."""
+    for k in sorted(set(obj) - set(known), key=str)[:5]:
+        close = difflib.get_close_matches(str(k), known, n=1, cutoff=0.6)
+        out.note(f"unknown {what} key {k!r}" + (f" (did you mean {close[0]!r}?)" if close else ""))
+
+
+def _check_config_more(out, cfg):
+    """The other optional keys: the plugin log switch, the map page, the Jira project and the mock or dev routes."""
+    log = cfg.get("pluginLog")
+    if log is not None:  # plugin_log.enabled reads `is not False`: the string "false" leaves the log on
+        out.line(isinstance(log, bool), "pluginLog is true or false", 'use true or false, not a string like "false"')
+    route = cfg.get("mapRoute")
+    if route not in (None, ""):
+        out.line(
+            isinstance(route, str) and route.strip().startswith(("/", "#")),
+            "mapRoute is a route path",
+            'e.g. "mapRoute": "/map"',
+        )
+    project = cfg.get("jiraProject")
+    if project not in (None, ""):  # the Known bugs search's `project = <jiraProject>`
+        out.line(
+            isinstance(project, str)
+            and project.isascii()
+            and bool(re.fullmatch(r"[A-Z][A-Z0-9_]+", project.strip().upper())),
+            "jiraProject is a Jira project key",
+            'e.g. "jiraProject": "PROJ"',
+        )
+    dev = cfg.get("devRoutes")
+    if dev is not None:  # codemap.dev_route skips anything else without a word
+        lists = isinstance(dev, dict) and all(
+            isinstance(dev.get(k, []), list) and all(isinstance(x, str) and x.strip() for x in dev.get(k, []))
+            for k in _DEV_KEYS
+        )
+        out.line(
+            lists,
+            "devRoutes is an object of segments and keep lists",
+            'e.g. "devRoutes": {"segments": ["internal"], "keep": ["/demo"]}',
+        )
+        if isinstance(dev, dict):
+            _note_unknown(out, dev, _DEV_KEYS, "devRoutes")
 
 
 _PI_ROLES = ("explorer", "mapper")
 _PI_THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 
-def _check_config_pi(line, cfg):
+def _check_config_pi(out, cfg):
     """Optional `pi` config block: subagent model/thinking overrides and Copilot initiator header toggle."""
     pi_cfg = cfg.get("pi")
     if pi_cfg is None:
         return
     if not isinstance(pi_cfg, dict):
-        line(False, "pi config is an object", 'e.g. "pi": {"models": {"explorer": "inherit"}}')
+        out.line(False, "pi config is an object", 'e.g. "pi": {"models": {"explorer": "inherit"}}')
         return
+    _note_unknown(out, pi_cfg, _PI_KEYS, "pi config")
     models = pi_cfg.get("models")
     if models is not None:
         ok_m = isinstance(models, dict) and all(
             k in _PI_ROLES and isinstance(v, str) and bool(v.strip()) for k, v in models.items()
         )
-        line(
+        out.line(
             ok_m,
             "pi.models maps explorer/mapper to model strings",
             'e.g. "pi": {"models": {"explorer": "github-copilot/claude-haiku-4.5"}}',
@@ -285,52 +611,27 @@ def _check_config_pi(line, cfg):
         ok_t = isinstance(thinking, dict) and all(
             k in _PI_ROLES and isinstance(v, str) and v.strip().lower() in _PI_THINKING for k, v in thinking.items()
         )
-        line(
+        out.line(
             ok_t,
             "pi.thinking maps explorer/mapper to valid thinking levels",
             "valid levels: off, minimal, low, medium, high, xhigh, max",
         )
     init = pi_cfg.get("copilotAgentInitiator")
     if init is not None:
-        line(
+        out.line(
             isinstance(init, bool),
             "pi.copilotAgentInitiator is a boolean",
             'set true or false in "pi": {"copilotAgentInitiator": true}',
         )
 
 
-def _check_pi_host():
-    """Info-only Pi host readiness when running inside Pi (never fails a Claude-only setup)."""
-    if os.environ.get("QA_SDET_HOST") != "pi":
-        return
-    if not shutil.which("pi"):
-        print("info pi CLI not on PATH")
-        return
-    try:
-        ver = subprocess.run(["pi", "--version"], capture_output=True, text=True, errors="replace", timeout=5)
-        v = (ver.stdout or "").strip().splitlines()[0] if ver.returncode == 0 and (ver.stdout or "").strip() else "?"
-        auth = subprocess.run(
-            ["pi", "auth", "check", "--provider", "github-copilot"],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=5,
-        )
-        copilot = (
-            "github-copilot ready" if auth.returncode == 0 else "github-copilot not signed in (/login github-copilot)"
-        )
-        print(f"info pi {v} ({copilot})")
-    except (OSError, subprocess.TimeoutExpired):
-        print("info pi host detected (version/auth check skipped)")
-
-
-def _check_rules(line):
+def _check_rules(out, ctx):
     """The project's qa-rules.md as the brief takes it (ops): a symlink is skipped, a long one cut at RULES_CAP."""
     from . import ops
 
-    rules = plugin_log.resolve_project() / "qa-rules.md"
+    rules = ctx.project / "qa-rules.md"
     if os.path.islink(rules):
-        line(
+        out.line(
             False,
             "qa-rules.md is a symlink: runs ignore it",
             f"replace the link {rules} with a real file holding its rules",
@@ -341,9 +642,9 @@ def _check_rules(line):
     try:
         size = len(rules.read_text(encoding="utf-8", errors="replace").strip())
     except OSError as e:
-        line(False, f"qa-rules.md readable ({e.strerror})", f"chmod u+r {rules}")
+        out.line(False, f"qa-rules.md readable ({e.strerror})", f"chmod u+r {rules}")
         return
-    line(
+    out.line(
         size <= ops.RULES_CAP,
         f"qa-rules.md ({size} of {ops.RULES_CAP} characters)"
         if size <= ops.RULES_CAP
@@ -352,21 +653,135 @@ def _check_rules(line):
     )
 
 
-def _check_pillow_and_profile(line):
-    """Pillow, the signed-in browser profile, and the cookie file of older versions."""
+def _check_pillow(out):
     try:
         import PIL
 
-        line(True, f"Pillow {PIL.__version__}")
+        out.line(True, f"Pillow {PIL.__version__}")
     except ImportError:
-        line(False, "Pillow (annotated bug images need it)", pillow_fix())
-    if os.path.isfile(session.signed_in_stamp()) and os.path.isdir(session.profile_dir()):
-        line(True, "signed-in profile present, from /qa-sdet:qa-login (expires with the app's session)")
+        out.line(False, "Pillow (annotated bug images need it)", pillow_fix())
+
+
+def _check_profile(out):
+    """The signed-in browser profile, owner-only and not held by a browser open now; the cookie file of older
+    versions."""
+    profile, stamp = session.profile_dir(), session.signed_in_stamp()
+    if os.path.isfile(stamp) and os.path.isdir(profile):
+        out.line(
+            True,
+            "signed-in profile present, from /qa-sdet:qa-login (expires with the app's session)" + _signed_in_at(stamp),
+        )
     else:
-        line(False, "signed-in browser profile", "run /qa-sdet:qa-login")
+        out.line(False, "signed-in browser profile", "run /qa-sdet:qa-login")
+    if any(d.is_dir() and d.stat().st_mode & 0o077 for d in (profile.parent, profile)):  # the sign-in's cookies
+        out.line(False, "browser profile folders readable only by you", f"chmod 700 {profile.parent} {profile}")
+    held = [s for s in ("qa", "qa-login") if os.name != "nt" and session._session_open(s)]  # Windows can't tell
+    if held:  # a profile opens in one browser only
+        out.note(
+            f"browser session open ({', '.join(held)}): a run or /qa-sdet:qa-login is using the signed-in profile",
+            "if neither is going on: playwright-cli close-all in the folder that opened it",
+        )
     old_state = core.CONFIG.with_name("qa-state.json")  # never opened: it holds cookies
     if os.path.lexists(old_state):
-        line(False, f"old cookie file {old_state} (nothing uses it any more)", f"delete {old_state} yourself")
+        out.line(False, f"old cookie file {old_state} (nothing uses it any more)", f"delete {old_state} yourself")
+
+
+def _signed_in_at(stamp):
+    """': signed in <when>' from the stamp `session-check --record` writes (the user's local date and time), or ''."""
+    try:
+        when = stamp.read_text(encoding="utf-8", errors="replace").strip()[:40]
+    except OSError:
+        return ""
+    return f": signed in {when}" if re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", when) else ""
+
+
+def _check_claude_permissions(out, ctx):
+    """Claude Code's auto mode runs qa-sdet's commands only with PERMISSION_RULES allowed (setup-permissions writes them);
+    other modes ask instead, so missing rules are a note. Read only. Pi has permissions of its own: skipped."""
+    if ctx.pi_host:
+        return
+    path, setup = Path(os.path.expanduser("~/.claude/settings.json")), "qa-mem setup-permissions --apply"
+    if not os.path.lexists(path):
+        out.note(
+            f"Claude Code auto mode: no qa-sdet allow rules ({path} missing)", f"{setup} (only auto mode needs them)"
+        )
+        return
+    try:
+        allow = json.loads(path.read_text(encoding="utf-8")).get("permissions", {}).get("allow", [])
+        if not isinstance(allow, list):
+            raise ValueError("permissions.allow is not a list")
+    except (OSError, ValueError, AttributeError, RecursionError):  # as merge_permissions refuses it
+        out.line(False, f"{path} is valid JSON with a permissions.allow list", f"fix {path}: Claude Code reads it too")
+        return
+    missing = [r for r in PERMISSION_RULES if r not in allow]
+    if missing:
+        out.note(
+            f"Claude Code auto mode: {len(missing)} of {len(PERMISSION_RULES)} qa-sdet allow rules missing from {path}",
+            f"{setup} (only auto mode needs them)",
+        )
+    else:
+        out.line(True, f"Claude Code auto mode: the qa-sdet allow rules are in {path}")
+
+
+def _check_project_state(out, ctx):
+    """The project's qa-out is a real folder, and its run marker (qa-out/.active, which the guard reads) can be read.
+    Never made or changed here."""
+    qa_out = ctx.qa_out
+    if os.path.islink(qa_out) or (os.path.lexists(qa_out) and not qa_out.is_dir()):  # core.ensure_qa_out refuses it
+        out.line(
+            False, f"qa-out is a real folder ({qa_out} is a link or a file)", f"move {qa_out} away: runs make it again"
+        )
+        return
+    marker, stop = qa_out / ".active", f"qa-mem marker stop {ctx.project}"
+    if os.path.islink(marker):
+        out.line(False, "run marker qa-out/.active is a file, not a link", stop)
+        return
+    if not marker.is_file():
+        return
+    try:
+        m = json.loads(marker.read_text(encoding="utf-8"))
+        expires = float(m.get("expires") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        out.note("run marker qa-out/.active can't be read", stop)
+        return
+    if expires <= time.time():
+        out.note("run marker qa-out/.active expired", stop)
+    else:
+        run = Path(str(m.get("run_dir") or "")).name
+        out.info("QA run in progress" + (f" ({run})" if run else ""))
+
+
+def _check_plugin_log(out, ctx):
+    """Trouble the project's plugin log recorded in the last 7 days; nothing when it has none, or no log (read only)."""
+    log = ctx.qa_out / plugin_log.LOG_NAME
+    if os.path.islink(ctx.qa_out) or not log.is_file():
+        return
+    events, bad = plugin_log.read_events(ctx.project)
+    since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")  # core.now()'s form
+    recent = [e for _, e in events if str(e.get("ts") or "") >= since]
+
+    def of(event_type, **fields):
+        return [e for e in recent if e.get("type") == event_type and all(e.get(k) == v for k, v in fields.items())]
+
+    hooks, builds = of("hook_error"), of("notice", kind="build_unreadable")
+    denied = of("denial", layer="claude-code")  # Claude Code's own (hooks/denied.py); the guard's are by design
+    if bad:
+        out.note(f"plugin log has {bad} unreadable line(s) ({log})", "qa-mem plugin-log show")
+    if hooks:
+        out.note(
+            f"plugin log: {len(hooks)} hook error(s) in the last 7 days", "qa-mem plugin-log show --type hook_error"
+        )
+    if builds:
+        latest = core.short(builds[-1].get("detail") or "?", 80)
+        out.note(
+            f"plugin log: the build read failed {len(builds)} time(s) in the last 7 days (latest: {latest})",
+            "check buildSource in the config (qa-mem plugin-log show --type notice)",
+        )
+    if len(denied) >= 3:  # one or two: the user said no
+        out.note(
+            f"plugin log: Claude Code denied {len(denied)} qa-sdet call(s) in the last 7 days",
+            "qa-mem setup-permissions --apply (auto mode)",
+        )
 
 
 PLUGIN_CODE = (Path(__file__).resolve().parent, Path(__file__).resolve().parents[2] / "hooks")
@@ -416,95 +831,193 @@ def _db_size(db):
     return _size(db.stat().st_size) + (f", -wal {_size(wal_n)}" if wal_n else "")
 
 
-def _check_memory_db(line, cfg):
+FTS5_FIX = "use a python3 whose sqlite3 has FTS5 (the distro's python3 normally does)"
+
+
+@core.record
+class DbLook:
+    """One look at the memory DB, taken before the checks that need it (the config's stored build, the DB's own)."""
+
+    state: str  # skipped (the config naming it can't be read), absent (not made yet), present, or broken
+    problem: str = ""  # broken: the FIX line, and its fix
+    fix: str = ""
+    stored_build: str | None = None  # the build `qa-mem stale` recorded, as session.stored_build reads it
+    pages: int = 0  # the code map's pages and rows
+    rows: int = 0
+    recent: tuple[str, ...] = ()  # the builds of the newest 3 runs
+
+
+def _fts5_missing():
+    """Why this python3's sqlite3 can't make the search index (FTS5), or "": tried in memory, nothing on disk."""
+    try:
+        mem = sqlite3.connect(":memory:")
+        try:
+            mem.execute("CREATE VIRTUAL TABLE probe USING fts5(x)")
+        finally:
+            mem.close()
+    except sqlite3.Error as e:
+        return str(e)
+    return ""
+
+
+def _db_fix(db, e):
+    said = str(e).lower()
+    if "fts5" in said:
+        return FTS5_FIX
+    if "not a database" in said:
+        return f"move {db} away: qa-mem starts a new one, and /qa-sdet:qa-init maps the code again"
+    return f"check you can write to {db.parent}"
+
+
+def _look_at_db(db):
+    """The memory DB read without changing it: never created (core.connect makes it on first use), never upgraded. It
+    is opened read-write with query_only on, not mode=ro: a read-only connection to a WAL database leaves an empty -wal
+    and -shm behind, and this one, the last to close, removes them as every qa-mem call does."""
+    if db is None:
+        return DbLook("skipped")
+    try:
+        if not db.is_file():
+            if os.path.lexists(db):
+                return DbLook("broken", f"memory DB {db} is not a file", f"move {db} away: qa-mem starts a new one")
+            missing = _fts5_missing()
+            return DbLook("broken", f"memory DB {db} ({missing})", FTS5_FIX) if missing else DbLook("absent")
+        con = sqlite3.connect(db.resolve().as_uri() + "?mode=rw", uri=True, timeout=5)
+        try:
+            con.execute("PRAGMA query_only=1")
+            return _read_db(con, db)
+        finally:
+            con.close()
+    except (OSError, sqlite3.Error) as e:
+        return DbLook("broken", f"memory DB {db} ({e})", _db_fix(db, e))
+
+
+def _read_db(con, db):
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table, cols in (("bugs", {"last_run", "symptom"}), ("codemap", {"src"})):  # core.connect refuses these
+        have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        if have and not cols <= have:
+            return DbLook(
+                "broken",
+                f"memory DB {db}",
+                f"{db} is from before qa-sdet 0.4 ({table} lacks {', '.join(sorted(cols - have))}): move it "
+                "away; qa-mem starts a new one and /qa-sdet:qa-init maps the code again",
+            )
+    if "facts_fts" in tables:
+        con.execute("SELECT 1 FROM facts_fts LIMIT 0").fetchall()  # sqlite3 without FTS5: no such module
+    elif missing := _fts5_missing():
+        return DbLook("broken", f"memory DB {db} ({missing})", FTS5_FIX)
+    pages, rows = (
+        con.execute("SELECT count(DISTINCT page), count(*) FROM codemap").fetchone() if "codemap" in tables else (0, 0)
+    )
+    recent = (
+        tuple(r[0] for r in con.execute("SELECT build FROM runs ORDER BY ts DESC LIMIT 3")) if "runs" in tables else ()
+    )
+    row = con.execute("SELECT value FROM meta WHERE key='build'").fetchone() if "meta" in tables else None
+    build = core.norm_build(row[0]) if row else core.UNKNOWN
+    return DbLook(
+        "present", stored_build=None if build == core.UNKNOWN else build, pages=pages, rows=rows, recent=recent
+    )
+
+
+def _check_memory_db(out, ctx, look):
     """The memory DB opens and its size; the build is being read; the source folders exist; the code map's size."""
-    con = core.connect()
-    n_pages, n_rows = con.execute("SELECT count(DISTINCT page), count(*) FROM codemap").fetchone()
-    recent = [r[0] for r in con.execute("SELECT build FROM runs ORDER BY ts DESC LIMIT 3")]
-    con.close()
-    line(True, f"memory DB {core.db_path()} ({_db_size(core.db_path())})")
-    if cfg.get("buildSource") and len(recent) == 3 and all(b == core.UNKNOWN for b in recent):
+    db, cfg = ctx.db, ctx.cfg
+    if look.state == "skipped":
+        out.info("memory DB not checked: the config naming it can't be read")
+        return
+    if look.state == "broken":
+        out.line(False, look.problem, look.fix)
+    else:
+        out.line(True, f"memory DB {db} ({_db_size(db) if look.state == 'present' else 'not created yet'})")
+    if cfg.get("buildSource") and len(look.recent) == 3 and all(b == core.UNKNOWN for b in look.recent):
         # the states, coverage and locators each run confirms are then stored on `unknown`: they count a week only
-        line(
+        out.line(
             False,
             f"buildSource reads the build (the newest 3 runs all recorded {core.UNKNOWN})",
             "correct buildSource or remove it (without it, record the build by hand: qa-mem stale <build>)",
         )
-    paths = cfg.get("sourcePaths") if isinstance(cfg, dict) else None
+    paths = _check_source_paths(out, cfg)
+    if look.state != "broken":
+        if look.rows:
+            out.line(True, f"code map: {look.rows} rows on {look.pages} pages")
+        else:
+            out.info(
+                "no code map yet: /qa-sdet:qa-init maps routes, locators, rules and endpoints from your source"
+                + (f" ({len(paths)} source folders configured)" if paths else "")
+            )
+    _check_db_folder(out, db)
+
+
+def _check_source_paths(out, cfg):
+    """sourcePaths lists folders that exist; returns the usable entries."""
+    paths = cfg.get("sourcePaths")
     if paths is not None and not (isinstance(paths, list) and all(isinstance(x, str) and x for x in paths)):
-        line(False, "sourcePaths is a list of folders", 'e.g. "sourcePaths": ["/home/me/work/app-ui"]')
+        out.line(False, "sourcePaths is a list of folders", 'e.g. "sourcePaths": ["/home/me/work/app-ui"]')
     paths = [x for x in paths if isinstance(x, str) and x] if isinstance(paths, list) else []
     # not a vulnerability (S6549): a local path the user's own project or config names, not agent data
     gone = [x for x in paths if not os.path.isdir(os.path.expanduser(x))]  # NOSONAR
     if gone:
-        line(
+        out.line(
             False,
             f"sourcePaths folders exist ({', '.join(core.short(x, 60) for x in gone)} not found)",
             "fix the path in the config, or run /qa-sdet:qa-init with the right folders",
         )
-    print(
-        f"ok   code map: {n_rows} rows on {n_pages} pages"
-        if n_rows
-        else "info no code map yet: /qa-sdet:qa-init maps routes, locators, rules and endpoints from your source"
-        + (f" ({len(paths)} source folders configured)" if paths else "")
-    )
-    line(
-        core.db_path().parent.stat().st_mode & 0o077 == 0,
-        "memory DB folder readable only by you",
-        f"chmod 700 {core.db_path().parent}",
-    )
+    return paths
 
 
-def doctor():
-    """Setup check for a new machine. Prints one line per item; returns the number of problems.
-    Subprocess timeouts sum to under 2 minutes (15 + 30 + 30 s) so a skill's Bash call never cuts it off."""
-    problems = 0
+def _check_db_folder(out, db):
+    """The DB's folder is the user's alone. Not made yet: core.connect makes it owner-only, in a folder it can write."""
+    folder = db.parent
+    if not folder.is_dir():
+        above = next((p for p in folder.parents if p.is_dir()), None)
+        if above is not None and not os.access(above, os.W_OK | os.X_OK):
+            out.line(False, f"memory DB folder {folder} can be made", f"check you can write to {above}")
+        return
+    out.line(folder.stat().st_mode & 0o077 == 0, "memory DB folder readable only by you", f"chmod 700 {folder}")
 
-    def line(ok, what, fix=""):
-        nonlocal problems
-        problems += not ok
-        print(f"{'ok  ' if ok else 'FIX '} {what}" + (f"  -> {fix}" if fix and not ok else ""))
 
-    line(
-        sys.version_info >= (3, 9), f"python {sys.version.split()[0]}", "install Python 3.9+ as python3 (hooks need it)"
-    )
-    cfg, cfg_err = {}, None
-    try:
-        cfg = core.config(strict=True)
-    except (OSError, ValueError) as e:
-        cfg_err = e
-    _check_browser_tool(line, cfg)
-    _check_acli(line)
-    _check_pi_host()
-    if cfg_err:
-        line(
-            False,
-            f"config {core.CONFIG} ({cfg_err.__class__.__name__})",
-            f"fix the JSON ({cfg_err})"
-            if isinstance(cfg_err, ValueError)
-            else f"make it readable: chmod u+rwx {core.CONFIG.parent}; chmod u+rw {core.CONFIG}"
-            if isinstance(cfg_err, PermissionError)
-            else "run any qa-sdet skill once; it asks for the values",
-        )
-    else:
-        _check_config_required(line, cfg)
-        _check_config_optional(line, cfg)
-    _check_rules(line)
-    _check_pillow_and_profile(line)
-    _check_bytecode(line)
-    try:
-        _check_memory_db(line, cfg)
-    except core.BadInput as e:  # a DB from before 0.4
-        line(False, f"memory DB {core.db_path()}", str(e))
-    except (OSError, sqlite3.Error) as e:
-        line(
-            False,
-            f"memory DB {core.db_path()} ({e})",
-            "use a python3 whose sqlite3 has FTS5 (the distro's python3 normally does)"
-            if "fts5" in str(e).lower()
-            else f"check you can write to {core.db_path().parent}",
-        )
-    return problems
+def run_checks():
+    """Every check, in the order doctor prints them, as a report; nothing printed, nothing written. The external probes
+    (playwright-cli, acli, pi) run at once while the local checks run here."""
+    started = time.monotonic()
+    ctx = _context()
+    from concurrent.futures import ThreadPoolExecutor
+
+    jobs = _probe_jobs(ctx)
+    with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as pool:
+        probes = {name: pool.submit(_timed, job) for name, job in jobs.items()}
+        try:
+            look = _look_at_db(ctx.db)
+        except Exception as e:  # noqa: BLE001 - reported on the memory DB line; the other checks still run
+            look = DbLook("broken", f"memory_db check failed ({type(e).__name__}: {core.short(str(e), 120)})", RERUN)
+        local = [
+            _section("config", "config", _check_config, ctx, look.stored_build),
+            _section("config_optional", "config", _check_config_optional, ctx),
+            _section("qa_rules", "project", _check_rules, ctx),
+            _section("project_state", "project", _check_project_state, ctx),
+            _section("claude_permissions", "tools", _check_claude_permissions, ctx),
+            _section("pillow", "runtime", _check_pillow),
+            _section("profile", "profile", _check_profile),
+            _section("bytecode", "runtime", lambda out: _check_bytecode(out.line)),
+            _section("memory_db", "memory", _check_memory_db, ctx, look),
+            _section("plugin_log", "telemetry", _check_plugin_log, ctx),
+        ]
+    head = [
+        _section("python", "runtime", _check_python),
+        _section("runtime_tools", "runtime", _check_runtime_tools, ctx),
+        _section("playwright_cli", "tools", _check_browser_tool, ctx, probes),
+        _section("acli", "tools", _check_acli, ctx, probes),
+        _section("pi_host", "tools", _check_pi_host, ctx, probes),
+    ]
+    return DoctorReport([c for group in (*head, *local) for c in group], (time.monotonic() - started) * 1000)
+
+
+def doctor(as_json=False):
+    """Setup check for a new machine. Prints one line per item (or, as_json, the report as JSON); returns the number of
+    problems. The probes run at once, so the slowest timeout bounds it (30 s), well within a skill's Bash call."""
+    report = run_checks()
+    print(json.dumps(report.to_dict(), indent=2) if as_json else report.format_text())
+    return report.problems
 
 
 # ---------- setup-permissions: allow rules so auto mode doesn't block the plugin's own commands ----------
