@@ -473,6 +473,65 @@ class RunCases(BrowserBase):
         self.assertRegex(out, r"body-check before step 10 reload: \d+ bodies read", out)
         self.assertRegex(out, r"step 11 check text .*: 'high' NO MATCH \('normal'\)\n", out)  # planted
 
+    def test_a_click_waits_out_a_debounced_filter_before_a_shown_row_or_a_check_with_no_expect(self):
+        """search.html refetches its list 300 ms after the filter's click. A check with no expect reads the new list,
+        not the old one; a click on a row shown before the filter (Sensor A1, the third) finds it gone, and never
+        clicks the stale row."""
+        slug = self.dispatch("/search.html")
+        self.open("/search.html")
+        cams, items = ["click", 'getByLabel("Cameras only")'], 'getByRole("listitem")'
+        script = {
+            "TC-1": [cams, {"check": items, "read": "count"}],
+            "TC-2": [{"check": f"{items}.nth(2)", "read": "text", "expect": "Sensor A1"}, cams,
+                     ["click", f"{items}.nth(2)"]],
+        }  # fmt: skip
+        out = self.run_script(slug, script)
+        self.assertIn("step 2 check count getByRole(\"listitem\"): '2'\n", out)
+        self.assertIn("'Sensor A1' match", out)
+        self.assertRegex(out, r'FAILED step 3 click getByRole\("listitem"\)\.nth\(2\): .*does not match any elements')
+
+    def test_a_click_before_a_check_with_its_expect_leaves_the_wait_to_the_check(self):
+        """No settle to wait: the check polls until the debounced list came."""
+        slug = self.dispatch("/search.html")
+        self.open("/search.html")
+        script = {"TC-1": [["click", 'getByLabel("Cameras only")'],
+                           {"check": 'locator("#count")', "read": "text", "expect": "2 devices"}]}  # fmt: skip
+        out = self.run_script(slug, script)
+        self.assertIn("'2 devices' match", out)
+
+    def test_a_negative_check_right_after_a_failed_save_is_no_false_pass(self):
+        """notes.html, under an approved MAY CHANGE line: a name over 60 characters is stored and answered 502, and the
+        dialog says so. A check that no error shows already matches before the click: it reads after it, and fails."""
+        name = "qa-sdet-" + "w" * 60
+        slug = self.dispatch("/notes.html", may_change=[f"create a note named {name}"])
+        self.open("/notes.html")
+        script = {
+            "TC-1": [["click", 'getByRole("button", { name: "Add note" })'], ["fill", 'getByLabel("Name")', name],
+                     ["click", 'getByRole("button", { name: "Save" })'],
+                     {"check": 'locator("#err")', "read": "text", "expect": "", "timeout": 1}],
+        }  # fmt: skip
+        out = self.run_script(slug, script)
+        self.assertIn("check text locator(\"#err\"): 'Not saved: Bad gateway' NO MATCH ('')", out)
+
+    def test_a_delete_waits_for_the_list_its_answer_fetches_again(self):
+        """notes.html, under an approved MAY CHANGE line: the dialog's Delete answers, then the list is fetched again
+        (DELETE, then GET). The check right after it reads the new list."""
+        slug = self.dispatch("/notes.html", may_change=["create and delete a note named qa-sdet-del1"])
+        self.open("/notes.html")
+        row = 'getByRole("row", { name: "qa-sdet-del1" })'
+        script = {
+            "TC-1": [["click", 'getByRole("button", { name: "Add note" })'],
+                     ["fill", 'getByLabel("Name")', "qa-sdet-del1"], ["click", 'getByRole("button", { name: "Save" })'],
+                     {"check": row, "read": "count", "expect": "1"},
+                     ["click", f'{row}.getByRole("button", {{ name: "Delete" }})'],
+                     ["fill", 'getByLabel("Confirmation")', "delete"],
+                     ["click", 'getByRole("dialog", { name: "Delete note" }).getByRole("button", { name: "Delete" })'],
+                     {"check": row, "read": "count"}],
+        }  # fmt: skip
+        out = self.run_script(slug, script)
+        self.assertIn(f"step 4 check count {row}: '1' match", out)
+        self.assertIn(f"step 8 check count {row}: '0'\n", out)
+
     def test_typing_key_by_key_loses_the_hour(self):
         """timefield.html: `type` and `press` stay step verbs (never a fill), so the planted bug shows."""
         slug = self.dispatch("/timefield.html")
