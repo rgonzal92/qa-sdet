@@ -197,7 +197,7 @@ def _log_usage(roots: list[str], marker: JsonObj | None, hin: JsonObj, role: str
         agent = str(hin.get("agent_id") or (Path(str(path)).stem if path else role))
         where: JsonObj = {}
         if role == "qa-explorer" and marker:
-            where = {"slug": marker.get("slug")}
+            where = _run_ctx(marker)
         elif role == "qa-mapper":
             direct_out = hin.get("out") if isinstance(hin.get("out"), str) and hin.get("out") else ""
             if direct_out:
@@ -227,7 +227,36 @@ def _own_run(marker: JsonObj, hin: JsonObj) -> JsonObj:
         return marker
     brief = Path(m.group(1))
     same = brief.parent.parent.parent.resolve() == Path(str(marker["run_dir"])).resolve().parent
-    return {**marker, "run_dir": str(brief.parent.parent), "slug": m.group(2)} if same and brief.is_file() else marker
+    if not (same and brief.is_file()):
+        return marker
+    own = {k: v for k, v in marker.items() if k != "run_id"}  # the newest dispatch's: _run_ctx reads its brief's
+    return {**own, "run_dir": str(brief.parent.parent), "slug": m.group(2)}
+
+
+def _run_ctx(marker: JsonObj | None) -> JsonObj:
+    """{run, slug, run_id} of the explorer run `marker` names (_own_run's): its run id from its brief, else the
+    marker's; {} without a run folder."""
+    if not marker or not marker.get("run_dir"):
+        return {}
+    from . import ops
+
+    slug = str(marker.get("slug") or "")
+    rid = (ops.brief_fields(marker["run_dir"], slug).get("run_id") if slug else None) or marker.get("run_id")
+    found = {"run": Path(str(marker["run_dir"])).name, "slug": slug, "run_id": rid}
+    return {k: str(v) for k, v in found.items() if v}
+
+
+def _parked_ctx(parked: list[str]) -> JsonObj:
+    """{run, slug} when every parked file (`<path>: <error>`) is of one run folder and page; `init`: the code maps."""
+    found = set()
+    for item in parked:
+        f = Path(item.split(": ", 1)[0])
+        page = f.name[len("run-") : -len(".json")] if re.fullmatch(r"run-.+\.json", f.name) else ""
+        found.add(("init", "") if f.parent.name == "init" else (f.parent.parent.name, page) if page else ("", ""))
+    if len(found) != 1 or not next(iter(found))[0]:
+        return {}
+    run, slug = found.pop()
+    return {"run": run, **({"slug": slug} if slug else {})}
 
 
 def hook_input() -> JsonObj:
@@ -293,7 +322,7 @@ def _ingest_pending(args: list[str]) -> int:
             plugin_log.append_event(
                 Path(marker["run_dir"]).parent,
                 "hook_error",
-                {"hook": "ingest-pending", "error_type": type(e).__name__, "detail": str(e)},
+                {"hook": "ingest-pending", **_run_ctx(marker), "error_type": type(e).__name__, "detail": str(e)},
                 create=False,
             )
     for root in roots:
@@ -303,7 +332,12 @@ def _ingest_pending(args: list[str]) -> int:
             plugin_log.append_event(
                 root,
                 "hook_error",
-                {"hook": "ingest-pending", "error_type": type(e).__name__, "detail": str(e)},
+                {
+                    "hook": "ingest-pending",
+                    **plugin_log.active_run_context(root),
+                    "error_type": type(e).__name__,
+                    "detail": str(e),
+                },
                 create=False,
             )
             print(f"qa-mem: {e}", file=sys.stderr)
@@ -317,42 +351,39 @@ def _ingest_pending(args: list[str]) -> int:
     if stale and hin.get("hook_event_name") == "SubagentStop" and role == "qa-mapper":
         ingest.PARKED.extend(stale)
     todo = []
-    if explorer_stops and not hin.get("stop_hook_active"):
+    if explorer_stops:
         from . import audit, ops  # the marker was started MARKER_HOURS before it expires
 
         todo = audit.verify_run(marker["run_dir"], marker["slug"], float(marker["expires"]) - ops.MARKER_HOURS * 3600)
-    if todo:
-        plugin_log.append_event(
-            Path(marker["run_dir"]).parent,
-            "stop_bounce",
-            {
-                "agent": role,
-                "kind": "verify_run",
-                "run": Path(marker["run_dir"]).name,
-                "slug": marker.get("slug"),
-                "items": todo,
-            },
-            create=False,
-        )
+    return _stop_check(roots, marker if explorer_stops else None, hin.get("stop_hook_active"), role or "main", todo)
+
+
+def _stop_check(roots: list[str], marker: JsonObj | None, active: object, who: str, todo: list[str]) -> int:
+    """Exit 2 with what the stopping agent has left: its run's stop check (`todo`, an explorer's: `marker` names its
+    run), then the files memory could not save (ingest.PARKED). Once only: a stop already bounced (`active`) exits 0
+    and logs what is still open (`bounce_unresolved`)."""
+    from . import plugin_log
+
+    qa_out = next((Path(r) for r in roots if Path(r).is_dir()), None)
+    ctx = _run_ctx(marker) or _parked_ctx(ingest.PARKED)
+    if active:
+        if (todo or ingest.PARKED) and qa_out:
+            fields = {"kind": "bounce_unresolved", "agent": who, **ctx, "items": (todo + ingest.PARKED)[:5]}
+            plugin_log.append_event(qa_out, "notice", fields, create=False)
+        return 0
+    if todo and marker:
+        fields = {"agent": who, "kind": "verify_run", **ctx, "items": todo}
+        plugin_log.append_event(Path(marker["run_dir"]).parent, "stop_bounce", fields, create=False)
         print(
             "qa-sdet: before you stop, finish these (then stop again):\n" + "\n".join(f"- {t}" for t in todo),
             file=sys.stderr,
         )
         if not ingest.PARKED:
             return 2
-    if ingest.PARKED and not hin.get("stop_hook_active"):
-        qa_out = next((Path(r) for r in roots if Path(r).is_dir()), None)
+    if ingest.PARKED:
         if qa_out:
-            plugin_log.append_event(
-                qa_out,
-                "stop_bounce",
-                {
-                    "agent": role or "main",
-                    "kind": "parked",
-                    "items": ingest.PARKED[:5],
-                },
-                create=False,
-            )
+            fields = {"agent": who, "kind": "parked", **_parked_ctx(ingest.PARKED), "items": ingest.PARKED[:5]}
+            plugin_log.append_event(qa_out, "stop_bounce", fields, create=False)
         # Exit 2 from a Stop/SubagentStop hook shows this to the agent that just wrote the file, once.
         refs = Path(__file__).resolve().parent.parent.parent / "references"
         print(

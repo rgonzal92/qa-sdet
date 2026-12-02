@@ -48,10 +48,14 @@ def _qa_out(data):
 
 
 def _log_event(qa_out, event_type, fields):
+    """One plugin-log event; during a live run, of that run (no `run`, or the same one): its run, slug and run id."""
     try:
         _lib()
         from qa_sdet import plugin_log
 
+        live = plugin_log.active_run_context(qa_out)
+        if live and fields.get("run") in (None, live["run"]):
+            fields = {**live, **{k: v for k, v in fields.items() if v is not None}}
         plugin_log.append_event(qa_out, event_type, fields, create=False)
     except Exception:  # noqa: BLE001, S110 - logging is best effort
         pass
@@ -82,7 +86,7 @@ def code_map_feedback(data):
     _log_event(
         p.parent.parent if p.parent.name == "init" else _qa_out(data),
         "nudge",
-        {"agent": "qa-mapper", "kind": "code_map_lint", "detail": f"{p.name}: {err}"},
+        {"agent": "qa-mapper", "kind": "code_map_lint", "run": "init", "detail": f"{p.name}: {err}"},
     )
     refs = os.path.join(os.path.dirname(HERE), "references", "code-map.md")
     return (
@@ -537,17 +541,22 @@ def empty_search(raw, err):
 
 
 def _log_tool_failure(data, who):
+    """A failed call worth a `tool_fail`: a QA agent's, or a Bash call of a QA tool; a Write or Edit with its file."""
     tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     raw = str(tin.get("command") or "")
     cmd = " ".join(raw.split())
-    if who not in ("qa-explorer", "qa-mapper") and not QA_TOOL_RE.search(cmd):
+    tool = data.get("tool_name")
+    if who not in ("qa-explorer", "qa-mapper") and (tool != "Bash" or not QA_TOOL_RE.search(cmd)):
         return
     err = data.get("error") or data.get("tool_response") or ""
-    if empty_search(raw, err):
+    if tool == "Bash" and empty_search(raw, err):
         return
     if isinstance(err, (dict, list)):
         err = json.dumps(err, ensure_ascii=False, default=str)
-    _log_event(_qa_out(data), "tool_fail", {"agent": who or "main", "cmd": cmd, "error": str(err)})
+    what = (
+        {"cmd": cmd} if tool == "Bash" else {"tool": tool, "file": str(tin.get("file_path") or tin.get("path") or "")}
+    )
+    _log_event(_qa_out(data), "tool_fail", {"agent": who or "main", **what, "error": str(err)})
 
 
 def main():
@@ -557,8 +566,10 @@ def main():
         note = None
         who = role(data) if isinstance(data, dict) else ""
         tool = data.get("tool_name") if isinstance(data, dict) else None
-        if isinstance(data, dict) and data.get("hook_event_name") == "PostToolUseFailure" and tool == "Bash":
+        if isinstance(data, dict) and data.get("hook_event_name") == "PostToolUseFailure":
             _log_tool_failure(data, who)
+            if tool != "Bash":  # a Write or Edit that failed wrote nothing: nothing to count or check
+                return 0
         if tool in ("Bash", "Write") and who in AGENTS:
             note = (
                 " ".join(x for x in (run_feedback(data, who), file_lint(data) if tool == "Write" else None) if x)

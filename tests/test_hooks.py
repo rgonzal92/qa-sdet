@@ -138,6 +138,11 @@ class Hooks(Base):
             env=env,
         )
         self.assertEqual(r.returncode, 0)  # already blocked once this turn: no loop
+        recs = [json.loads(x) for x in (out.parent / "plugin-log.jsonl").read_text().splitlines()]
+        self.assertEqual(  # the run and page every parked file is of; what the second stop left open
+            [(r["type"], r["kind"], r.get("run"), r.get("slug"), len(r["items"])) for r in recs],
+            [("stop_bounce", "parked", "a", "x", 1), ("notice", "bounce_unresolved", "a", "x", 1)],
+        )
 
     def test_hook_entrypoint_never_fails(self):
         r = subprocess.run(
@@ -187,8 +192,10 @@ class Hooks(Base):
         self.assertEqual(entry["matcher"], "Bash|Write|Edit")  # Edit: a mapper fixing its rejected code map
         self.assertIn("/hooks/posttooluse.py", entry["hooks"][0]["command"])
         self.assertTrue(entry["hooks"][0]["command"].startswith(GATE))  # no Python start in unrelated projects
-        failed = hooks["PostToolUseFailure"][0]  # a failed Bash call fires only this event
-        self.assertEqual((failed["matcher"], failed["hooks"][0]["command"]), ("Bash", entry["hooks"][0]["command"]))
+        failed = hooks["PostToolUseFailure"][0]  # a failed call fires only this event: a Write's too
+        self.assertEqual(
+            (failed["matcher"], failed["hooks"][0]["command"]), ("Bash|Write|Edit", entry["hooks"][0]["command"])
+        )
 
     def marker_file(self):
         """The project's run marker, where ops.marker_start writes it: its home (made here)."""
@@ -887,6 +894,7 @@ print(json.dumps(heard))
                     "role": "qa-explorer",
                     "agent": "e1",
                     "slug": "notes",
+                    "run": d.name,
                     "models": ["claude-haiku-5-5"],
                     "requests": 2,
                     "peak_prompt": 105002,
@@ -1131,6 +1139,100 @@ print(json.dumps(heard))
         ops.marker_stop(self.proj)
         summaries = [r for r in self._read_plugin_log() if r["type"] == "run_summary"]
         self.assertEqual((summaries[-1]["status"], summaries[-1]["missing_run_file"]), ("MISSING", True))
+
+    def test_a_live_runs_events_name_its_run_slug_and_run_id(self):
+        """The plugin log joins a run's failures, nudges, bounces, token use and summary by its run id (ops.dispatch
+        writes it into the brief and the marker); a stop the explorer was already bounced from is never bounced again,
+        and what it left open is logged."""
+        from support import PLAN, cli
+
+        from qa_sdet import ops
+
+        d = self.rundir("2026-11-25-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
+        rid = "ticket-form-20261125-1000"
+        (d / ".data/brief-form.md").write_text(f"# Explorer brief: /form\nroute: /form\nrun_id: {rid}\n")
+        ops.marker_start(self.proj, run_dir=d, slug="form", mode="ticket", run_id=rid)
+        for _ in range(3):
+            self.pw("playwright-cli -s=qa click e5", failed=True)
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.proj)}):
+            self.assertEqual(cli("stale", "none")[0], 2)
+        t = self.transcript("e1", f"brief={d}/.data/brief-form.md\nRead the brief first: it is your input.")
+        self.said(t, ("m1", 3, 20000, 5000, 400))
+        self.assertEqual(self.explorer_stop(d, transcript=t, agent_id="e1").returncode, 2)
+        r = self.explorer_stop(d, transcript=t, agent_id="e1", active=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))  # bounced once already: never again
+        (d / ".data/run-form.json").write_text(json.dumps({**run(), "run_id": rid, "status": "INCOMPLETE"}))
+        ops.marker_stop(self.proj)
+        want = {"run": d.name, "slug": "form", "run_id": rid}
+        recs = [r for r in self._read_plugin_log() if r["type"] != "denial"]
+        seen = {(r["type"], r.get("kind")) for r in recs}
+        for kind in (
+            ("tool_fail", None),
+            ("nudge", "stuck"),
+            ("cli_error", None),
+            ("agent_usage", None),
+            ("stop_bounce", "verify_run"),
+            ("notice", "bounce_unresolved"),
+            ("run_summary", None),
+        ):
+            self.assertIn(kind, seen)
+        for r in recs:
+            with self.subTest(event=(r["type"], r.get("kind"))):
+                self.assertEqual({k: r.get(k) for k in want}, want)
+        unresolved = next(r for r in recs if r.get("kind") == "bounce_unresolved")
+        self.assertEqual(unresolved["agent"], "qa-explorer")
+        self.assertTrue(any("no run-form.json yet" in x for x in unresolved["items"]), unresolved["items"])
+        self.assertLessEqual(len(unresolved["items"]), 5)
+
+    def test_a_qa_agents_failed_write_or_edit_is_logged_and_hears_nothing(self):
+        """A failed Write or Edit fires only PostToolUseFailure: an explorer's or mapper's is logged with the file it
+        was for, and gets no feedback (it wrote nothing); the main session's is its own business."""
+        d = self.rundir("2026-11-25-PROJ-1")
+        self.default_run(run_dir=str(d), slug="form", run_id="ticket-form-20261125-1000", mode="ticket")
+        failed = lambda tool, agent, f: self.post(
+            {
+                "tool_name": tool,
+                "agent_type": agent,
+                "cwd": str(self.proj),
+                "hook_event_name": "PostToolUseFailure",
+                "tool_input": {"file_path": f, "content": "x"},
+                "error": "File has not been read yet. Read it first before writing to it.",
+            }
+        )
+        self.assertEqual(failed("Write", "qa-sdet:qa-explorer", str(d / "bugs/BUG-1.md")), "")
+        self.assertEqual(failed("Edit", "qa-sdet:qa-mapper", "qa-out/init/code-map-frontend.json"), "")
+        self.assertEqual(failed("Write", "", str(self.proj / "notes.md")), "")
+        fails = [r for r in self._read_plugin_log() if r["type"] == "tool_fail"]
+        self.assertEqual(
+            [(r["agent"], r["tool"], r["file"], r.get("run_id")) for r in fails],
+            [
+                ("qa-explorer", "Write", str(d / "bugs/BUG-1.md"), "ticket-form-20261125-1000"),
+                ("qa-mapper", "Edit", "qa-out/init/code-map-frontend.json", "ticket-form-20261125-1000"),
+            ],
+        )
+        self.assertIn("Read it first", fails[0]["error"])
+        self.assertFalse((self.home / ".active.progress").exists())  # no turn counted for a write that never landed
+
+    def test_a_pi_denial_says_pi(self):
+        """Found in an audit: denied.py said layer claude-code for a call Pi's own confirmation refused."""
+        self.home.mkdir(parents=True)
+        call = {"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": str(self.proj), "reason": "declined"}
+        for data, env in (
+            (call, {}),
+            (call, {"QA_SDET_HOST": "pi"}),
+            ({**call, "layer": "pi"}, {"QA_SDET_HOST": "pi"}),
+            ({**call, "layer": "guard"}, {}),  # never a layer the caller makes up
+        ):
+            subprocess.run(
+                [sys.executable, str(ROOT / "hooks/denied.py")],
+                input=json.dumps(data),
+                capture_output=True,
+                text=True,
+                check=True,
+                env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.proj), **env},
+            )
+        got = [(r["layer"], r.get("host")) for r in self._read_plugin_log()]
+        self.assertEqual(got, [("claude-code", None), ("pi", "pi"), ("pi", "pi"), ("claude-code", None)])
 
     def test_plugin_log_off_switch_silences_hooks(self):
         from qa_sdet import ops

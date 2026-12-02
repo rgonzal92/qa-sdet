@@ -126,18 +126,16 @@ USAGE = "usage: qa-mem <command> [args]; commands:\n" + "\n".join(
 
 
 def log_cli_error(cmd, code, reason):
-    """Log a qa-mem exit 1/2 failure to the project's plugin log (qa-out/plugin-log.jsonl) when its qa-out exists."""
+    """Log a qa-mem exit 1/2 failure to the project's plugin log (qa-out/plugin-log.jsonl) when its qa-out exists; during
+    a live run, with its run, slug and run id."""
     if not cmd or cmd in ("plugin-log", "-h", "--help", "help"):
         return
     try:
         from . import plugin_log
 
-        plugin_log.append_event(
-            plugin_log.resolve_project(),
-            "cli_error",
-            {"cmd": cmd, "exit_code": code, "reason": str(reason)},
-            create=False,
-        )
+        proj = plugin_log.resolve_project()
+        fields = {"cmd": cmd, "exit_code": code, "reason": str(reason), **plugin_log.active_run_context(proj)}
+        plugin_log.append_event(proj, "cli_error", fields, create=False)
     except Exception:  # noqa: BLE001, S110
         pass
 
