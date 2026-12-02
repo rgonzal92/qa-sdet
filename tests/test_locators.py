@@ -2,11 +2,12 @@
 shell route that shows them."""
 
 import json
+import re
 import unittest
 
-from support import Base, cli
+from support import Base, MemBase, cli
 
-from qa_sdet import core, ingest
+from qa_sdet import cards, core, ingest
 
 CFG = dict(
     app="x",
@@ -173,6 +174,48 @@ class LocatorCap(Base):
         )
         self.assertEqual(con.execute("SELECT count(*) FROM locators WHERE page='/zones'").fetchone()[0], 200)
         con.close()
+
+
+class Totals(MemBase):
+    """`qa-mem locators` with no route: the same counts as each page's own, read in a few queries for any page count."""
+
+    def setUp(self):
+        super().setUp()
+        rows = []
+        for i in range(20):
+            rows += [(f"/p{i}", "locator", f"L{k}", f"getByTestId('p{i}-{k}')", f"src/P{i}.tsx") for k in range(3)]
+        rows += [(f"/s/p{i}", "route", "Shell", f"module m{i} at /p{i}", "menu.json") for i in range(5)]
+        rows += [("/s/p1", "locator", "Own", "getByTestId('own')", "menu.tsx")]  # a shell route's own row too
+        with self.con:
+            self.con.executemany(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                [(*r[:4], r[4] + ":1", "/repo", "frontend", "t", r[4]) for r in rows],
+            )
+        framed = "locator('iframe:visible').nth(0).contentFrame()."
+        for i in range(0, 20, 2):
+            locs = [{"name": "L0", "locator": f"getByTestId('p{i}-0')"}]
+            locs += [{"name": "L1", "locator": f"{framed}getByTestId('p{i}-1')"}] if i % 4 == 0 else []
+            route = f"/s/p{i}" if i < 5 else f"/p{i}"
+            build = "unknown" if i % 6 == 0 else "2.0"
+            ingest.ingest(self.con, {"run_id": f"r{i}", "build": build, "pages": [{"route": route, "locators": locs}]})
+
+    def test_every_pages_totals_match_its_own_count_in_a_few_queries(self):
+        self.con.close()
+        self.con = core.connect()  # nothing cached yet
+        seen = []
+        self.con.set_trace_callback(seen.append)
+        out = cards.locators(self.con, "")
+        self.con.set_trace_callback(None)
+        self.assertLessEqual(len([q for q in seen if not q.startswith("PRAGMA")]), 10)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 2 + 20)  # header, one line per page (a module page under its shell), verified
+        for line in lines[1:-1]:
+            route, done, n = re.match(r"(\S+): (\d+) of (\d+) confirmed", line).groups()
+            own = cards.locators(self.con, route).splitlines()[0]
+            self.assertIn(f": {done} of {n} mapped locators confirmed", own, route)
+            placed = sum(core.by_place(v) for v in cards.confirmed_locators(self.con, route)[0].values())
+            self.assertEqual(f"{placed} saved by" in line, placed > 0, line)
+        self.assertTrue(any("saved by its frame's place" in x for x in lines), out)
 
 
 if __name__ == "__main__":

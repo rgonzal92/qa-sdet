@@ -738,6 +738,10 @@ def _read_calls(con):
 
 
 def group_calls(con, group):
+    """{(METHOD or '', path)} the pages of `group` call."""
+    if "*" not in group:
+        calls = _calls_by_page(con)
+        return set().union(*(calls.get(p, ()) for p in group))
     return _called(
         con.execute(
             f"SELECT kind,label,value FROM codemap WHERE kind='api' AND page IN ({','.join('?' * len(group))})",

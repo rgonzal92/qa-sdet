@@ -1,12 +1,24 @@
 """The page card (`qa-mem card`): what memory knows about one page, with the hints and bug lines it shows. The
 page-knowledge helpers the other readers share live here too."""
 
+from __future__ import annotations
+
 import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import codemap, core, scrub
+
+
+@core.record
+class Sources:
+    """What one card or one `gaps` call asks git: one `git log` per repo answers every question of the call. Made
+    fresh for each call, never kept on the connection: a commit between two calls shows on the second."""
+
+    floor: str  # the oldest time a question of the call reaches back to ('' when unknown): each log starts there
+    logs: dict  # {repo: (when its log starts, {file: newest commit time} or None when git failed)}
+    since: str | None = None  # the card's carry_since: when its checks carried over from earlier builds start
 
 
 def endpoint(raw):
@@ -25,6 +37,9 @@ def _frame(locator):
     return locator[: locator.rindex(core.FRAME_MARK) + len(core.FRAME_MARK)]
 
 
+FRAMED = f"instr(locator, '{core.FRAME_MARK}') > 0"  # as written in core.SCHEMA's partial index locators_framed
+
+
 def _frame_line(con, route, own=()):
     """The card's FRAME line ([] when no fresh locator of any page names a frame): the frame to put in front of a locator
     that lacks one. `own` are the frames this page's fresh locators name, newest first. An app shell draws its pages in
@@ -32,14 +47,13 @@ def _frame_line(con, route, own=()):
     in a second frame it opens beside that one (a panel, a chat)."""
     pages = {f: {route} for f in own}
     for x in con.execute(
-        "SELECT page, locator FROM locators WHERE page!=? AND stale=0 AND instr(locator, ?) ORDER BY last_verified DESC",
-        (route, core.FRAME_MARK),
+        f"SELECT page, locator FROM locators WHERE page!=? AND stale=0 AND {FRAMED} ORDER BY last_verified DESC",
+        (route,),
     ):
         pages.setdefault(_frame(x["locator"]), set()).add(x["page"])
     if not pages:  # after a deploy no locator is fresh yet: the frame the newest framed one sat in
         x = con.execute(
-            "SELECT locator, build FROM locators WHERE instr(locator, ?) ORDER BY last_verified DESC LIMIT 1",
-            (core.FRAME_MARK,),
+            f"SELECT locator, build FROM locators WHERE {FRAMED} ORDER BY last_verified DESC LIMIT 1"
         ).fetchone()
         if not x:
             return []
@@ -321,18 +335,24 @@ def confirmed_locators(con, route, deployed=None):
     rows = (
         con.execute(
             f"SELECT name, locator FROM locators WHERE page IN ({','.join('?' * len(current))}) AND stale=0 AND "
-            "(build IS NOT 'unknown' OR last_verified >= ?) ORDER BY last_verified",
+            "(build IS NOT 'unknown' OR last_verified >= ?) ORDER BY last_verified, page, name",
             (*current, week_ago()),
         ).fetchall()
         if current
         else []
     )
+    return _have(x["locator"] for x in rows), build
+
+
+def _have(locators):
+    """{bare locator: the one to use}, from the confirmed ones oldest first: the newest wins, one saved by its frame's
+    id over one saved by its frame's place."""
     have: dict[str, str] = {}
-    for x in rows:
-        bare = core.bare_locator(x["locator"])
-        if bare not in have or core.by_place(have[bare]) or not core.by_place(x["locator"]):
-            have[bare] = x["locator"]
-    return have, build
+    for loc in locators:
+        bare = core.bare_locator(loc)
+        if bare not in have or core.by_place(have[bare]) or not core.by_place(loc):
+            have[bare] = loc
+    return have
 
 
 # this app's history must hold this many bugs, or failed checks, before it reorders UNTRIED: fewer is noise
@@ -342,6 +362,11 @@ KEYBOARD_BY = 3  # keyboard-a11y stays within the first 3 untried: a low bug cou
 
 
 def heuristic_yield(con):
+    """A copy of _heuristic_yield, kept on the connection until the DB changes."""
+    return dict(codemap._cached(con, "heuristic_yield", lambda: _heuristic_yield(con)))
+
+
+def _heuristic_yield(con):
     """{heuristic: (bugs, failed checks)} of this app (one memory DB = one app), most productive first: most bugs (not
     INVALID), then most failed checks, then fewest tries (a blocked check is no try), then the default order. Only the
     ones that found something, and nothing until the app's history holds YIELD_MIN_BUGS bugs or YIELD_MIN_FAILS failed
@@ -399,15 +424,14 @@ def _current_build(con, pg):
     return core.meta(con, "build") or pg["build"]
 
 
-def _card_code(con, pg, since, shown, focus_words, full_rules=False, skip=None):
+def _card_code(con, pg, src: Sources, shown, focus_words, full_rules=False, skip=None):
     """FROM CODE (every rule and endpoint with `full_rules`), CHANGED SINCE LAST VISIT, COVERED, COVERED EARLIER (the
-    checks carried over `since`: carried_since), UNTRIED (less the heuristics `skip` rules out: NOT APPLICABLE) and
-    UNTESTED TARGETS."""
-    r, b, out = pg["route"], _current_build(con, pg), []
-    cov = coverage(con, r, b)[0]
-    _, tried, targets = coverage(con, r, b, since)  # checks carried over from earlier builds count too
+    checks carried over since `src.since`: carried_since), UNTRIED (less the heuristics `skip` rules out: NOT
+    APPLICABLE) and UNTESTED TARGETS."""
+    r, b, out, since = pg["route"], _current_build(con, pg), [], src.since
+    cov, tried, targets, earlier, builds = _card_coverage(con, r, b, since)
     untested = untested_rules(con, r, targets)
-    changed, in_changed = _changed_here(con, r, pg)
+    changed, in_changed = _changed_here(con, r, pg, src)
     out += codemap.codemap_block(
         con,
         r,
@@ -429,10 +453,9 @@ def _card_code(con, pg, since, shown, focus_words, full_rules=False, skip=None):
                 f"{h}({', '.join(t[:4])}{f', +{len(t) - 4} more' if len(t) > 4 else ''})" for h, t in cov.items()
             )
         )
-    earlier, builds = covered_earlier(con, r, b, since) if since else ({}, [])
-    if earlier:
+    if earlier:  # only with `since`
         out.append(
-            f"COVERED EARLIER (builds {', '.join(builds)}; no mapped source changed since {since[:10]}; each expires "
+            f"COVERED EARLIER (builds {', '.join(builds)}; no mapped source changed since {str(since)[:10]}; each expires "
             f"{CARRY_DAYS} days after its test): "
             + " | ".join(
                 f"{h}({', '.join(t[:4])}{f', +{len(t) - 4} more' if len(t) > 4 else ''})" for h, t in earlier.items()
@@ -457,10 +480,10 @@ def _card_code(con, pg, since, shown, focus_words, full_rules=False, skip=None):
     return out
 
 
-def _card_bugs(con, r, b):
+def _card_bugs(con, r, b, src: Sources | None = None):
     """The page's bugs, bugs on pages sharing an endpoint, and recurring signals."""
     out = []
-    out.append(bug_lines(con, r, b))
+    out.append(bug_lines(con, r, b, src))
     shared = _shared_bugs(con, r)
     if shared:
         out += [
@@ -555,7 +578,8 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=Non
         )
     r = pg["route"]
     b = _current_build(con, pg)  # coverage only counts on the build deployed now (or carried over to it)
-    since = carry_since(con, r, b)
+    src = Sources(_git_floor(con, pg, b), {})
+    since = src.since = carry_since(con, r, b, src)
     unknown_page = pg["build"] == core.UNKNOWN  # no run read its build (a map page without the footer, a planned page)
     code_only = pg["build"] is None  # known from the code map only: nothing observed yet, nothing to re-verify
     current = pg["build"] == b or unknown_page or code_only
@@ -585,8 +609,8 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=Non
     out += lines
     out += _frame_line(con, r, own)
     out += _card_screen(con, r, b, shown, ids)
-    out += _card_code(con, pg, since, shown, focus_words, full_rules, skip)
-    out += _card_bugs(con, r, b)
+    out += _card_code(con, pg, src, shown, focus_words, full_rules, skip)
+    out += _card_bugs(con, r, b, src)
     out += _card_unvisited(con, r, b, code_only)
     out += _card_routes(con, r)
     recurring = bug_patterns(con)[:3]
@@ -624,14 +648,32 @@ def _visited(con, pg):
     return max(times, default=None)
 
 
-def _changed_here(con, route, pg):
+def _git_floor(con, pg, build):
+    """The oldest time a card's git questions reach back to: the last visit, the oldest check that may carry over
+    (CARRY_DAYS), the oldest re-check of a FIXED bug ('' when none)."""
+    iso = lambda t: bool(t and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", t))  # as source_changes reads
+    times = [_visited(con, pg) or ""]
+    if build and build != core.UNKNOWN:
+        times.append(_carry_cutoff())
+    times.append(
+        con.execute(
+            "SELECT min(c.ts) FROM coverage c JOIN bugs b ON b.hash=lower(trim(c.target)) WHERE c.page=? AND "
+            "c.heuristic='other:regression' AND b.page=? AND b.status='FIXED'",
+            (pg["route"], pg["route"]),
+        ).fetchone()[0]
+        or ""
+    )
+    return min((t for t in times if iso(t)), default="")
+
+
+def _changed_here(con, route, pg, src: Sources | None = None):
     """(files changed since the last visit, labels of the code-map rules and endpoints defined in them)."""
     ts = _visited(con, pg)
     # the rows gaps reads (source_changes): a tab route's are its screen's, a shell route's its module page's too
     rows = codemap.codemap_rows(con, route) if ts else []
     if not any(x["src"] for x in rows):
         return [], set()
-    files = source_changes(con, {route: ts})[0].get(route, [])
+    files = source_changes(con, {route: ts}, src)[0].get(route, [])
     labels = {x["label"] for x in rows if x["src"] in files and x["kind"] in ("rule", "api")}
     return files, labels
 
@@ -699,7 +741,7 @@ def rechecked(con, route, build):
     }
 
 
-def settled(con, route):
+def settled(con, route, src: Sources | None = None):
     """{hash: build} of the page's FIXED bugs that need no more re-checks: re-checked (coverage `regression`, not
     blocked) since the fix on a known build other than the one the fix was marked on, never REGRESSED, and no file the
     code map ties to the page changed since that re-check (source_changes; a repo git can't read counts as changed).
@@ -717,7 +759,7 @@ def settled(con, route):
     out = {}
     for h, (build, ts) in newest.items():
         if ts not in changed:
-            files, failed = source_changes(con, {route: ts})
+            files, failed = source_changes(con, {route: ts}, src)
             changed[ts] = bool(files.get(route) or failed)
         if not changed[ts]:
             out[h] = build
@@ -731,11 +773,15 @@ def _shared_bugs(con, route, limit=3):
     found = {}
     cols = f"{BUG_COLS},endpoint,last_seen"
     if mine:
+        by_tail = {}
+        for c in mine:
+            by_tail.setdefault(codemap._endpoint_tail(c[1]), []).append(c)
         for x in con.execute(
             f"SELECT {cols} FROM bugs WHERE endpoint IS NOT NULL AND page!=? AND status IN (?,?,?,'FIXED')",
             (route, *core.VISIBLE),
         ):
-            if any(codemap.same_call(endpoint_ref(x["endpoint"]), c) for c in mine):
+            ref = endpoint_ref(x["endpoint"])
+            if any(codemap.same_call(ref, c) for c in by_tail.get(codemap._endpoint_tail(ref[1]), ())):
                 found[x["hash"]] = x
     sharing = codemap.sharing_pages(con, route)
     if sharing:
@@ -749,6 +795,11 @@ def _shared_bugs(con, route, limit=3):
 
 
 def bug_patterns(con, min_pages=2):
+    """A copy of _bug_patterns, kept on the connection until the DB changes (each group's dict is shared: read only)."""
+    return list(codemap._cached(con, ("bug_patterns", min_pages), lambda: _bug_patterns(con, min_pages)))
+
+
+def _bug_patterns(con, min_pages):
     """Bugs of one kind (their pattern tag, else the heuristic that found them) on min_pages+ pages, most pages first.
     INVALID bugs are never a pattern; a page counts when the bug was found or sighted there."""
     seen = {}
@@ -804,7 +855,11 @@ CARRIED = (
 )
 
 
-def carried_since(con, build, routes=None):
+def _carry_cutoff():
+    return datetime.fromtimestamp(time.time() - CARRY_DAYS * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def carried_since(con, build, routes=None, src: Sources | None = None):
     """{route: since} for the pages (all, or `routes`) whose checks on earlier builds still count on `build`: since is
     the oldest such check under CARRY_DAYS old, and no file the code map ties to the page (source_changes: its rows and
     the backend rows of its calls) changed in git since then. Nothing for an unknown build, a page without a mapped
@@ -813,7 +868,7 @@ def carried_since(con, build, routes=None):
     a hint, like CHANGED SINCE LAST VISIT. Page states are never carried."""
     if not build or build == core.UNKNOWN:
         return {}
-    cutoff = datetime.fromtimestamp(time.time() - CARRY_DAYS * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cutoff = _carry_cutoff()
     pick = f" AND page IN ({','.join('?' * len(routes))})" if routes is not None else ""
     oldest = {
         page: ts
@@ -827,28 +882,13 @@ def carried_since(con, build, routes=None):
     oldest = {p: ts for p, ts in oldest.items() if repos[p]}
     if not oldest:
         return {}
-    changed, failed = source_changes(con, oldest)
+    changed, failed = source_changes(con, oldest, src)
     return {p: ts for p, ts in oldest.items() if p not in changed and not repos[p] & set(failed)}
 
 
-def carry_since(con, route, build):
+def carry_since(con, route, build, src: Sources | None = None):
     """When the page's carried checks start (carried_since), or None: nothing of an earlier build counts here."""
-    return carried_since(con, build, [route]).get(route)
-
-
-def covered_earlier(con, route, build, since):
-    """({heuristic: ['target:result', ...]}, [builds]) of the checks carried over to `build` (carried_since) that no
-    check on `build` itself repeats."""
-    cov, builds = {}, set()
-    for c in con.execute(
-        f"SELECT heuristic, target, result, build FROM coverage c WHERE page=? AND {CARRIED} AND NOT EXISTS (SELECT 1 "
-        "FROM coverage n WHERE n.page=c.page AND n.heuristic=c.heuristic AND n.target=c.target AND n.build=?) "
-        "ORDER BY heuristic, result='pass', ts DESC",
-        (route, build, since, *core.HEURISTICS, build),
-    ):  # failures first
-        cov.setdefault(c["heuristic"], []).append(f"{core.short(c['target'], 40)}:{core.short(c['result'], 12)}")
-        builds.add(c["build"])
-    return cov, sorted(builds)
+    return carried_since(con, build, [route], src).get(route)
 
 
 def coverage(con, route, build, since=None):
@@ -862,12 +902,44 @@ def coverage(con, route, build, since=None):
         "ORDER BY heuristic, result='pass', ts DESC",
         (route, build, week_ago(), *params),
     ):  # failures first
-        cov.setdefault(c["heuristic"], []).append(f"{core.short(c['target'], 40)}:{core.short(c['result'], 12)}")
+        _add(cov, c)
         if c["result"] != "blocked" and c["heuristic"] in ADVERSARIAL:
             targets.add(core.norm(c["target"]))
-    # A heuristic only blocked (e.g. needs --faults) is still untried: the next run may be able to do it.
-    tried = {h for h, t in cov.items() if any(not x.endswith(":blocked") for x in t)}
-    return cov, tried, targets
+    return cov, _tried(cov), targets
+
+
+def _add(cov, c):
+    cov.setdefault(c["heuristic"], []).append(f"{core.short(c['target'], 40)}:{core.short(c['result'], 12)}")
+
+
+def _tried(cov):
+    """A heuristic only blocked (e.g. needs --faults) is still untried: the next run may be able to do it."""
+    return {h for h, t in cov.items() if any(not x.endswith(":blocked") for x in t)}
+
+
+def _card_coverage(con, route, build, since):
+    """(coverage(build)[0], the tried heuristics and checked targets of coverage(build, since), {heuristic:
+    ['target:result', ...]} and [builds] of the checks carried over to `build` that no check on `build` itself repeats
+    (empty without `since`)), from one read of the page's coverage."""
+    cov, every, targets, earlier, builds, here = {}, {}, set(), {}, set(), set()
+    carried, params = (CARRIED, (build, since, *core.HEURISTICS)) if since else ("0", ())
+    rows = con.execute(
+        f"SELECT heuristic, target, result, build, {ON_BUILD} AS now FROM coverage WHERE page=? AND "
+        f"({ON_BUILD} OR {carried}) ORDER BY heuristic, result='pass', ts DESC",
+        (build, week_ago(), route, build, week_ago(), *params),
+    ).fetchall()
+    for c in rows:  # failures first
+        _add(every, c)
+        if c["now"]:
+            _add(cov, c)
+            here |= {(c["heuristic"], c["target"])} if c["build"] == build else set()
+        if c["result"] != "blocked" and c["heuristic"] in ADVERSARIAL:
+            targets.add(core.norm(c["target"]))
+    for c in rows:  # carried over, and not checked again on this build
+        if not c["now"] and (c["heuristic"], c["target"]) not in here:
+            _add(earlier, c)
+            builds.add(c["build"])
+    return cov, _tried(every), targets, earlier, sorted(builds)
 
 
 def untested_rules(con, route, targets):
@@ -929,7 +1001,7 @@ def bug_line(x, with_page, n=100):
     )
 
 
-def bug_lines(con, route, build=None):
+def bug_lines(con, route, build=None, src: Sources | None = None):
     """The bug blocks of a card (route) or of a first visit (route None). A FIXED bug some run re-checked on `build`
     (coverage `regression` with its hash as the target) says so: the explorer re-checks the others."""
     q = f"SELECT {BUG_COLS} FROM bugs WHERE status IN (?,?,?)"
@@ -948,7 +1020,7 @@ def bug_lines(con, route, build=None):
     if rows:
         out += ["KNOWN BUGS (don't re-draft; to report a sighting put its hash in run.json):"] + [line(x) for x in rows]
     done = rechecked(con, route, build) if route is not None else set()
-    settle = settled(con, route) if route is not None and fixed else {}
+    settle = settled(con, route, src) if route is not None and fixed else {}
     # the ones still to re-check first: a bug fixed today keeps its old last_seen, and gaps counts it
     fixed = sorted(fixed, key=lambda x: x["hash"] in done or x["hash"] in settle)
     more, fixed = len(fixed) - 5, fixed[:5]
@@ -979,7 +1051,7 @@ def fts_query(groups, nots):
     return (f"({body})" if len(groups) > 1 else body) + "".join(f' NOT "{p}"' for p in nots)
 
 
-def source_changes(con, verified):
+def source_changes(con, verified, src: Sources | None = None):
     """({page: [src, ...]}, [repos git couldn't read]): the files of each visited page (its code-map rows and the
     backend rows of the endpoints it calls) that a commit touched after the page was last verified. Source HEAD may be
     ahead of the deployed build: a hint, not proof. A submodule's files are mapped under the parent repo, whose log
@@ -995,34 +1067,11 @@ def source_changes(con, verified):
             by_repo.setdefault(repo, []).append(ts)
     newest, failed = {}, []
     for repo, stamps in sorted(by_repo.items()):
-        # --first-parent -m: a merged branch counts when it landed; --no-renames: a renamed file's old path is listed
-        log = (
-            None
-            if core.GIT_SLOW
-            else core.git(
-                repo,
-                "log",
-                "--first-parent",
-                "-m",
-                "--no-renames",
-                "--relative",
-                "--name-only",
-                "--format=%x01%ct",
-                f"--since={min(stamps)}",
-                "--",
-                ".",
-                timeout=10,
-            )
-        )
-        if log is None:
+        times = _file_times(repo, min(stamps), src)
+        if times is None:
             failed.append(repo)
             continue
-        t = 0
-        for line in log.splitlines():
-            if line.startswith("\x01"):
-                t = int(line[1:]) if line[1:].isdigit() else 0
-            elif line:
-                newest[repo, line] = max(newest.get((repo, line), 0), t)
+        newest.update({(repo, f): t for f, t in times.items()})
     # the file itself, or a folder above it (only a submodule shows up in the log as a folder)
     stamp = lambda repo, src: max(
         newest.get((repo, src[:i]), 0) for i in [len(src)] + [m.start() for m in re.finditer("/", src)]
@@ -1035,12 +1084,50 @@ def source_changes(con, verified):
     return changed, failed
 
 
+def _file_times(repo, since, src: Sources | None):
+    """{file: its newest commit time} of the commits since `since` in `repo`, or None when git can't say. With `src`,
+    one log from src.floor answers every later question of the call that reaches back no further."""
+    if src is not None and repo in src.logs and src.logs[repo][0] <= since:
+        return src.logs[repo][1]
+    start = min(since, src.floor) if src is not None and src.floor else since
+    # --first-parent -m: a merged branch counts when it landed; --no-renames: a renamed file's old path is listed
+    log = (
+        None
+        if core.GIT_SLOW
+        else core.git(
+            repo,
+            "log",
+            "--first-parent",
+            "-m",
+            "--no-renames",
+            "--relative",
+            "--name-only",
+            "--format=%x01%ct",
+            f"--since={start}",
+            "--",
+            ".",
+            timeout=10,
+        )
+    )
+    times: dict[str, int] | None = None
+    if log is not None:
+        times, t = {}, 0
+        for line in log.splitlines():
+            if line.startswith("\x01"):
+                t = int(line[1:]) if line[1:].isdigit() else 0
+            elif line:
+                times[line] = max(times.get(line, 0), t)
+    if src is not None:
+        src.logs[repo] = (start, times)
+    return times
+
+
 # ---------- qa-mem locators: the page's code-map locators, confirmed or not ----------
 def page_locators(con, route):
     """The route's code-map locators as [(label, value, file)], one per label and value (a shell route's include its
     module page's)."""
     files = {}
-    for x in codemap.codemap_rows(con, route):
+    for x in codemap.codemap_rows(con, route, include_backend=False):
         if x["kind"] == "locator" and x["value"]:
             files.setdefault((x["label"], x["value"]), x["file"])
     return [(label, value, file) for (label, value), file in files.items()]
@@ -1081,15 +1168,34 @@ def _locator_totals(con):
     and what memory holds as verified."""
     bound = codemap.module_bindings(con)
     shell = {m: s for s, (_, m) in sorted(bound.items(), reverse=True)}
-    pages = {
-        shell.get(p, p) for (p,) in con.execute("SELECT DISTINCT page FROM codemap WHERE kind='locator' AND page!='*'")
-    }
+    mapped = {}  # what page_locators reads, for every page at once
+    for x in con.execute(
+        "SELECT page, label, value, file FROM codemap WHERE kind='locator' AND page!='*' AND value!=''"
+    ):
+        mapped.setdefault(x["page"], []).append(x)
+    builds = dict(con.execute("SELECT route, build FROM pages").fetchall())  # what confirmed_locators reads
+    deployed, fresh = core.meta(con, "build"), {}
+    for i, x in enumerate(
+        con.execute(
+            "SELECT page, locator FROM locators WHERE stale=0 AND (build IS NOT 'unknown' OR last_verified >= ?) "
+            "ORDER BY last_verified, page, name",
+            (week_ago(),),
+        )
+    ):
+        fresh.setdefault(x["page"], []).append((i, x["locator"]))
     lines, total, done, build = [], 0, 0, None
-    for route in sorted(pages):
-        locs, left, build = to_confirm(con, route)
+    for route in sorted({shell.get(p, p) for p in mapped}):
+        module = codemap.module_target(con, route, bound)
+        locs = list(
+            dict.fromkeys((x["label"], x["value"]) for p in {route, module or route} for x in mapped.get(p, ()))
+        )
+        build = deployed or builds.get(route)
+        group = codemap.page_group(con, route, bound)
+        current = [p for p in group if builds.get(p) in (build, core.UNKNOWN, None)]
+        have = _have(loc for _, loc in sorted(x for p in current for x in fresh.get(p, ())))
+        left = [loc for loc in locs if core.bare_locator(loc[1]) not in have]
         if not locs:
             continue
-        have = confirmed_locators(con, route)[0]
         placed = sum(core.by_place(v) for v in have.values())
         lines.append(
             (

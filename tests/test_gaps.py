@@ -417,6 +417,58 @@ class CarryOver(MemBase):
             self.con.execute("DELETE FROM codemap")
         self.assertIsNone(cards.carry_since(self.con, "/form", "2.0"))  # no mapped file: nothing to compare
 
+    def test_a_card_asks_git_once_per_repo_and_sees_the_next_commit(self):
+        self.tested()  # last verified, and checks to carry, 3 days ago
+        with self.con:
+            for h, days in (("aaaa11112222", 5), ("bbbb33334444", 4)):  # two fixed bugs, re-checked on another build
+                self.con.execute(
+                    "INSERT INTO bugs(hash, page, title, symptom, status, fixed_build, fixed_ts, last_seen) "
+                    "VALUES(?, '/form', ?, ?, 'FIXED', '1.0', ?, ?)",
+                    (h, f"bug {h}", f"bug {h}", days_ago(6), days_ago(6)),
+                )
+                self.con.execute(
+                    "INSERT INTO coverage(page, target, heuristic, result, build, run_id, ts) "
+                    "VALUES('/form', ?, 'other:regression', 'pass', '1.5', 'rx', ?)",
+                    (h, days_ago(days)),
+                )
+        self.new_build()
+        logs, real = [], core.git
+
+        def counted(repo, *args, **kwargs):
+            logs.extend([repo] if args[:1] == ("log",) else [])
+            return real(repo, *args, **kwargs)
+
+        with mock.patch.object(core, "git", side_effect=counted):
+            card = cards.card(self.con, "/form")
+        self.assertEqual(len(logs), 1, logs)
+        self.assertIn("COVERED EARLIER", card)
+        self.assertEqual(card.count("settled: re-checked on build 1.5"), 2)
+        self.commit(self.repo, "src/Form.jsx", days_ago(1))
+        card = cards.card(self.con, "/form")  # the commit shows: no cache outlives a call
+        self.assertNotIn("COVERED EARLIER", card)
+        self.assertNotIn("settled", card)
+        self.assertIn("CHANGED SINCE LAST VISIT", card)
+
+    def test_the_card_reads_its_coverage_once(self):
+        self.tested()
+        self.new_build()
+        cov = [{"target": "speed", "heuristic": "boundary", "result": "fail"}]  # re-checked on 2.0: not EARLIER
+        ingest.ingest(self.con, {"run_id": "r3", "build": "2.0", "pages": [{"route": "/form", "coverage": cov}]})
+        seen = []
+        self.con.set_trace_callback(seen.append)
+        card = cards.card(self.con, "/form")
+        self.con.set_trace_callback(None)
+        lines = {x.split(" ")[0] + x.split(" ")[1]: x for x in card.splitlines() if " " in x}
+        self.assertEqual(
+            lines["COVEREDon"],
+            "COVERED on build 2.0 (only-blocked ones are retried, listed in UNTRIED): boundary(speed:fail)",
+        )
+        earlier = next(x for x in card.splitlines() if x.startswith("COVERED EARLIER"))
+        self.assertTrue(earlier.endswith("): empty-null(name:fail)"), earlier)  # blocked is never carried
+        self.assertNotIn("boundary", card.split("UNTRIED: ")[1].splitlines()[0])
+        self.assertIn("sequence-repeat", card.split("UNTRIED: ")[1].splitlines()[0])
+        self.assertEqual(len([q for q in seen if "SELECT heuristic, target, result" in q]), 1)
+
     def test_states_are_not_carried(self):
         self.tested(states=[{"key": "tab: Layers", "status": "visited"}])
         self.new_build()
