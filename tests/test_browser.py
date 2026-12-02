@@ -462,7 +462,7 @@ class RunCases(BrowserBase):
         row = 'getByRole("row", { name: "qa-sdet-rc1" })'  # the fixture keeps the other tests' notes
         priority = {"check": f'{row}.locator("td").nth(1)', "read": "text", "expect": "normal", "timeout": 2}
         script = {
-            "TC-1": [press("Add note"), ["fill", 'getByLabel("Name")', "qa-sdet-rc1"],
+            "TC-1": [press("Add note"), ["type", 'getByLabel("Name")', "qa-sdet-rc1"],
                      ["select", 'getByLabel("Priority")', "high"], press("Save"),
                      {"check": 'locator("#toast")', "read": "text", "expect": "Saved note qa-sdet-rc1"},
                      ["click", f'{row}.getByRole("button", {{ name: "Edit" }})'],
@@ -506,7 +506,7 @@ class RunCases(BrowserBase):
         slug = self.dispatch("/notes.html", may_change=[f"create a note named {name}"])
         self.open("/notes.html")
         script = {
-            "TC-1": [["click", 'getByRole("button", { name: "Add note" })'], ["fill", 'getByLabel("Name")', name],
+            "TC-1": [["click", 'getByRole("button", { name: "Add note" })'], ["type", 'getByLabel("Name")', name],
                      ["click", 'getByRole("button", { name: "Save" })'],
                      {"check": 'locator("#err")', "read": "text", "expect": "", "timeout": 1}],
         }  # fmt: skip
@@ -521,10 +521,10 @@ class RunCases(BrowserBase):
         row = 'getByRole("row", { name: "qa-sdet-del1" })'
         script = {
             "TC-1": [["click", 'getByRole("button", { name: "Add note" })'],
-                     ["fill", 'getByLabel("Name")', "qa-sdet-del1"], ["click", 'getByRole("button", { name: "Save" })'],
+                     ["type", 'getByLabel("Name")', "qa-sdet-del1"], ["click", 'getByRole("button", { name: "Save" })'],
                      {"check": row, "read": "count", "expect": "1"},
                      ["click", f'{row}.getByRole("button", {{ name: "Delete" }})'],
-                     ["fill", 'getByLabel("Confirmation")', "delete"],
+                     ["type", 'getByLabel("Confirmation")', "delete"],
                      ["click", 'getByRole("dialog", { name: "Delete note" }).getByRole("button", { name: "Delete" })'],
                      {"check": row, "read": "count"}],
         }  # fmt: skip

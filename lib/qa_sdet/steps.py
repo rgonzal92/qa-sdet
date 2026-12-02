@@ -25,29 +25,63 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing s
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Collection
 
-# what a step may run (the guard keeps no copy): acts and
-# reads, never a file, a script, a dialog accepted or a press of the mouse button wherever the pointer is
+# what a step may run (the guard keeps no copy): a person's acts and reads, never a file, a script, a dialog accepted, a
+# press of the mouse button wherever the pointer is, or a value set at once (`fill`: no key is pressed, so a field that
+# reacts to keys hides its bug; a field is typed into, ["type", "<locator>", "<text>"])
 STEP_VERBS = {
     "goto",
     "click",
     "dblclick",
-    "fill",
+    "drag",
     "type",
     "press",
+    "keydown",
+    "keyup",
     "select",
     "check",
     "uncheck",
     "hover",
+    "mousewheel",
     "find",
     "go-back",
+    "go-forward",
     "reload",
     "tab-select",
     "dialog-dismiss",
 }
-STEP_OPTS = {"--modifiers", "--submit", "--regex", "--max-results"}
-CLICKS = {"click", "dblclick"}
+STEP_OPTS = {"--modifiers", "--submit", "--append", "--regex", "--max-results"}
+CLICKS = {"click", "dblclick", "drag"}  # under MAY CHANGE lines, these name their control by locator (never a ref)
 # the steps that leave the page: the browser drops every answer it held, so they are read first (body-check --all)
-NAVIGATIONS = {"goto", "reload", "go-back"}
+NAVIGATIONS = {"goto", "reload", "go-back", "go-forward"}
+# the positional words a step of these verbs takes, and the options it may add (any other: none at all)
+WORDS = {
+    "type": ((1, 2), {"--submit", "--append"}),
+    "drag": ((2,), set()),
+    "mousewheel": ((2,), set()),
+    "keydown": ((1,), set()),
+    "keyup": ((1,), set()),
+}
+NO_FILL = (
+    'fill sets a whole value without pressing a key, so a field that reacts to keys hides its bug: type it, ["type", '
+    '"<locator>", "<text>"] (a click on the field, its text cleared with the keyboard, then each key); a color, date '
+    "or range input no key can set is a direct playwright-cli fill, outside the script"
+)
+# a targeted type's field: whether it takes typed text (an input of text, a text area, an editable element; never a
+# button, box, select or a color or range input, which a click would press, tick or open) and whether it holds any
+FIELD_JS = (
+    "el => { const t = String(el.type || '').toLowerCase(), tag = el.tagName, ce = Boolean(el.isContentEditable); "
+    "const text = ce || tag === 'TEXTAREA' || (tag === 'INPUT' && "
+    "!/^(button|submit|reset|checkbox|radio|file|image|hidden|range|color)$/.test(t)); "
+    "const editable = text && !el.disabled && !el.readOnly && el.getAttribute('aria-readonly') !== 'true' "
+    "&& el.getAttribute('aria-disabled') !== 'true'; "
+    "const filled = ce ? (el.textContent || '').length > 0 "
+    ": String(el.value ?? '') !== '' || Boolean(el.validity && el.validity.badInput); "
+    "return JSON.stringify({editable, filled}); }"
+)
+NOT_TEXT = (
+    "not a text field: a targeted type types into an input of text, a text area or an editable element (a select "
+    "takes select, a box check or uncheck)"
+)
 SWEEP_SECONDS = 20  # a body-check before a navigation, at most: the call's BUDGET pays for it
 OPTION_RE = re.compile(r"--.|-[A-Za-z]|--$")  # a word playwright-cli reads as an option (minimist), or their end
 REF_RE = re.compile(r"(?:f\d+)?e\d+")  # a snapshot ref: every action numbers the elements again
@@ -246,9 +280,13 @@ def parse_locator_chain(text: str) -> list | None:
 
 # The steps a batch carries and the checks between them, in one fixed run-code (Node, with Playwright's page). Each
 # locator is built again from its parsed form (parse_locator_chain) with Playwright's own calls, which wait for the
-# element to be there and ready (at most 5 s, playwright-cli's own action timeout). After a click, a submit or an Enter
-# it waits playwright-cli's settle (D.settle) only when the next step could meet the page as it was before the action
-# (needDebounce, asked before it): a target already shown (a row a debounced filter is about to replace), a check with
+# element to be there and ready (at most 5 s, playwright-cli's own action timeout). A person's acts only: a targeted type
+# reads its field (FIELD_JS: one that takes text, never a button it would press), clicks it, clears it with Control+a and
+# Backspace only when it holds text (not with --append), then types each key (keyboard.type, no delay); a drag is
+# Playwright's dragTo between two locators; a wheel turn, a key held and let go are the page's mouse and keyboard. After
+# a click, a drag, a wheel turn, a submit or an Enter it waits playwright-cli's settle (D.settle) only when the next step
+# could meet the page as it was before the action (needDebounce, asked before it: a targeted type's field counts as its
+# target): a target already shown (a row a debounced filter is about to replace), a check with
 # no expect, a check whose expected value the page already shows (a negative check), or the case's last batch ending
 # (its end URL and box are read next). Else the next step's own wait covers a late change: Playwright's for its target,
 # the check's polling. Either way the action's requests are answered, and those their answers start (a delete, then
@@ -274,7 +312,7 @@ BATCH_JS = r"""async page => { const D = __DATA__;
     : (() => { throw new Error('no such locator link'); })();
   const build = chain => chain.reduce(by, page);
   const built = (s, run) => { let L = null;
-    try { L = s.loc ? build(s.loc) : null; } catch (e) { return {k: s.k, error: said(e), kind: 'invalid'}; }
+    try { L = s.loc ? build(s.loc) : null; if (s.loc2) build(s.loc2); } catch (e) { return {k: s.k, error: said(e), kind: 'invalid'}; }
     return run(L); };
   const norm = v => String(v).split(/\s+/).filter(Boolean).join(' ');
   const matches = (read, v, want) => { const g = norm(v), w = norm(want); return read === 'text' && w ? g.includes(w) : g === w; };
@@ -314,14 +352,22 @@ BATCH_JS = r"""async page => { const D = __DATA__;
         await sleep(Math.min(D.flush, left())); }
       if (nav) await page.mainFrame().waitForLoadState('load', {timeout: Math.max(1, Math.min(10000, END - Date.now()))}).catch(() => {});
     } finally { page.off('request', on); } };
+  const typeIn = async (s, L, o) => { if (L) { const f = JSON.parse(await L.evaluate(__FIELD__, undefined, o));
+      if (!f.editable) throw new Error(__NOT_TEXT__);
+      await L.click(o);
+      if (f.filled && !s.append) { await page.keyboard.press('ControlOrMeta+a'); await page.keyboard.press('Backspace'); } }
+    if (s.text) await page.keyboard.type(s.text); };
   const act = async (s, L, next) => { const o = {timeout: Math.max(1, Math.min(5000, END - Date.now()))};
     const enter = () => settled(() => (L ? L.press('Enter', o) : page.keyboard.press('Enter')), next);
     try {
       if (s.act === 'click') await settled(() => L.click(o), next);
       else if (s.act === 'dblclick') await settled(() => L.dblclick(o), next);
-      else if (s.act === 'fill') { await L.fill(s.text, o); if (s.submit) await enter(); }
-      else if (s.act === 'type') { await page.keyboard.type(s.text); if (s.submit) await enter(); }
+      else if (s.act === 'drag') await settled(() => L.dragTo(build(s.loc2), o), next);
+      else if (s.act === 'type') { await typeIn(s, L, o); if (s.submit) await enter(); }
       else if (s.act === 'press') await (s.text === 'Enter' ? enter() : page.keyboard.press(s.text));
+      else if (s.act === 'keydown') await page.keyboard.down(s.text);
+      else if (s.act === 'keyup') await page.keyboard.up(s.text);
+      else if (s.act === 'mousewheel') await settled(() => page.mouse.wheel(s.dx, s.dy), next);
       else if (s.act === 'select') await L.selectOption([s.text], o);
       else if (s.act === 'check') await L.check(o);
       else if (s.act === 'uncheck') await L.uncheck(o);
@@ -329,7 +375,8 @@ BATCH_JS = r"""async page => { const D = __DATA__;
       else throw new Error('no such step');
       return {k: s.k};
     } catch (e) {
-      if (L && !strict(e)) { try { if (await L.count() === 0) return {k: s.k, error: missing(s.target), kind: 'missing'}; } catch (x) {} }
+      if (L && !strict(e)) { try { if (await L.count() === 0) return {k: s.k, error: missing(s.target), kind: 'missing'};
+        if (s.loc2 && await build(s.loc2).count() === 0) return {k: s.k, error: missing(s.target2), kind: 'missing'}; } catch (x) {} }
       return {k: s.k, error: said(e), kind: strict(e) ? 'strict' : 'other'}; } };
   const boxOf = async L => { try { await L.evaluate(el => __SCROLL__, undefined, {timeout: 2000});
       const r = await L.boundingBox({timeout: 2000}); if (!r) return null;
@@ -351,6 +398,8 @@ BATCH_JS = (
     .replace("__VALUE__", READ_JS["value"])
     .replace("__VISIBLE__", READ_JS["visible"])
     .replace("__SCROLL__", evidence.SCROLL)
+    .replace("__FIELD__", FIELD_JS)
+    .replace("__NOT_TEXT__", json.dumps(NOT_TEXT))
 )
 BATCH = True  # False: every step its own playwright-cli command (the path of a step a batch can't carry; its tests)
 SETTLE_MS = (
@@ -359,8 +408,12 @@ SETTLE_MS = (
 # after a click with no settle to wait: the time a request it starts a moment later (a framework's effect) takes to
 # show, and the time an answer takes to be drawn (and the request it starts, a list's refetch after a delete, to show)
 FLUSH_MS = 50
-_ACTS = {"click": 1, "dblclick": 1, "fill": 2, "type": 1, "press": 1, "select": 2, "check": 1, "uncheck": 1, "hover": 1}
-_TARGETED = {"click", "dblclick", "fill", "select", "check", "uncheck", "hover"}  # their first word is the locator
+_ACTS = {  # the words of each verb a batch carries (a targeted type's two: batch_item)
+    **{"click": 1, "dblclick": 1, "drag": 2, "hover": 1, "mousewheel": 2},
+    **{"type": 1, "press": 1, "keydown": 1, "keyup": 1, "select": 2, "check": 1, "uncheck": 1},
+}
+_TARGETED = {"click", "dblclick", "drag", "select", "check", "uncheck", "hover"}  # their first word is the locator
+_TEXTS = {"select", "type", "press", "keydown", "keyup"}  # their last word is the text, the option or the key
 HINTS = {
     "missing": "nothing on the page matches it: find the control's name in the snapshot below (in a frame, its locator "
     "starts with the frame's)",
@@ -368,9 +421,15 @@ HINTS = {
 }
 
 
+def _type_words(step: list) -> tuple[list[str], bool, bool]:
+    """(the positional words, --submit, --append) of a type step."""
+    words = [w for w in step[1:] if w not in ("--submit", "--append")]
+    return words, "--submit" in step[1:], "--append" in step[1:]
+
+
 def batch_item(k: int, step: list | dict) -> dict | None:
     """Step k as a batch carries it (BATCH_JS's data), or None: a navigation, find, tab-select, dialog-dismiss, an option
-    but --submit, a ref or a locator parse_locator_chain doesn't read runs on its own."""
+    but a type's --submit and --append, a ref or a locator parse_locator_chain doesn't read runs on its own."""
     if isinstance(step, dict):
         loc = parse_locator_chain(step["check"])
         ms = round(float(step.get("timeout", WAIT)) * 1000)
@@ -378,19 +437,25 @@ def batch_item(k: int, step: list | dict) -> dict | None:
         return (
             {"k": k, "read": step["read"], "loc": loc, "want": want, "ms": ms, "target": step["check"]} if loc else None
         )
-    verb, words = step[0], [w for w in step[1:] if w != "--submit"]
-    submit = len(words) < len(step) - 1
-    if (
-        _ACTS.get(verb) != len(words)
-        or any(OPTION_RE.match(w) for w in words)
-        or (submit and verb not in ("fill", "type"))
-    ):
+    verb, (words, submit, append) = step[0], _type_words(step)
+    field = verb == "type" and len(words) == 2  # a targeted type: the field's locator, then the text
+    if (_ACTS.get(verb) != len(words) and not field) or any(OPTION_RE.match(w) for w in words):
         return None
-    loc = parse_locator_chain(words[0]) if verb in _TARGETED else None
-    if verb in _TARGETED and loc is None:
+    if (submit and verb != "type") or (append and not field):
         return None
-    text = words[-1] if verb in ("fill", "select", "type", "press") else None
-    return {"k": k, "act": verb, "loc": loc, "text": text, "submit": submit, "target": words[0] if loc else ""}
+    locs = [parse_locator_chain(w) for w in words[: 2 if verb == "drag" else 1]] if verb in _TARGETED or field else []
+    if None in locs:
+        return None
+    text = words[-1] if verb in _TEXTS else None
+    item = {"k": k, "act": verb, "loc": locs[0] if locs else None, "text": text, "submit": submit}
+    item["target"] = words[0] if locs else ""
+    if field:
+        item["append"] = append
+    if verb == "drag":
+        item |= {"loc2": locs[1], "target2": words[1]}
+    if verb == "mousewheel":
+        item |= {"dx": float(words[0]), "dy": float(words[1])}
+    return item
 
 
 # ---------- the script ----------
@@ -428,12 +493,36 @@ def _list_step(step: list, where: str, hosts: Collection[str]) -> None:
         raise core.BadInput(
             f"{where}: a step word can't hold a NUL or a lone surrogate (a command line can't carry it)"
         )
+    if step[0] == "fill":
+        raise core.BadInput(f"{where}: {NO_FILL}")
     if step[0] not in STEP_VERBS:
         raise core.BadInput(f"{where}: {step[0]!r} is no step verb (one of {', '.join(sorted(STEP_VERBS))})")
     if bad := next((w for w in step[1:] if OPTION_RE.match(w) and w.split("=", 1)[0] not in STEP_OPTS), None):
         raise core.BadInput(f"{where}: the option {bad!r} is none a step takes ({', '.join(sorted(STEP_OPTS))})")
     if step[0] == "goto" and not (len(step) == 2 and core.url_allowed(step[1], hosts)):
         raise core.BadInput(f"{where}: goto takes one full URL on allowedHosts")
+    _step_words(step, where)
+
+
+def _step_words(step: list, where: str) -> None:
+    """The words of a verb in WORDS (BadInput when they are not its own), and --submit and --append on a type only."""
+    verb, (words, submit, append) = step[0], _type_words(step)
+    if (submit or append) and verb != "type":
+        raise core.BadInput(f"{where}: --submit and --append belong to a type step")
+    if verb not in WORDS:
+        return
+    counts, opts = WORDS[verb]
+    if len(words) not in counts or any(OPTION_RE.match(w) and w not in opts for w in step[1:]):
+        shape = {
+            "type": '["type", "<text>"] or ["type", "<locator>", "<text>"], with --submit, and --append after a locator',
+            "drag": '["drag", "<locator>", "<locator of where it drops>"]',
+            "mousewheel": '["mousewheel", "<dx>", "<dy>"] (pixels)',
+        }.get(verb, f'["{verb}", "<key>"]')
+        raise core.BadInput(f"{where}: {verb} takes {shape}")
+    if append and len(words) == 1:
+        raise core.BadInput(f"{where}: --append keeps the text of the field it names: a type with a locator")
+    if verb == "mousewheel" and not all(re.fullmatch(r"-?\d{1,6}(?:\.\d{1,3})?", w, re.A) for w in words):
+        raise core.BadInput(f"{where}: mousewheel takes two numbers of pixels, dx and dy (-120, 300.5)")
 
 
 def _check_step(step: dict, where: str) -> None:
@@ -493,8 +582,8 @@ def parse(text: str, given: list[str], hosts: Collection[str]) -> dict[str, list
 
 def _may_change_rules(script: dict[str, list]) -> None:
     """A brief with MAY CHANGE lines: its script may save what they approve, one case a call (each change is judged
-    before the next starts), and each click names its control (a ref says nothing the guard's Delete or Remove check
-    can read). BadInput otherwise."""
+    before the next starts), and each click or drag names its controls (a ref says nothing the guard's Delete or Remove
+    check can read; a targeted type may use one: it types only into an editable field). BadInput otherwise."""
     if len(script) > 1:
         raise core.BadInput(
             "run-cases: a brief with MAY CHANGE lines runs one case a call (judge and record each change before the "
@@ -505,8 +594,8 @@ def _may_change_rules(script: dict[str, list]) -> None:
             ref = isinstance(step, list) and step[0] in CLICKS and any(REF_RE.fullmatch(w.strip()) for w in step[1:])
             if ref:
                 raise core.BadInput(
-                    f"run-cases: {cid} step {k}: under MAY CHANGE lines a click names its control by locator (the "
-                    "card's, or one `find` gave), never by a snapshot ref"
+                    f"run-cases: {cid} step {k}: under MAY CHANGE lines a click or drag names its control by locator "
+                    "(the card's, or one `find` gave), never by a snapshot ref"
                 )
 
 
@@ -738,11 +827,33 @@ def _run_step(cr: CaseRun, st: CaseState, k: int, step: list | dict) -> None:
         return
     if step[0] in NAVIGATIONS:
         st.lines += _read_bodies(cr, f"step {k} {step[0]}")
-    ok, said = session.pw(step, _left(cr.deadline))
+    targeted = step[0] == "type" and len(_type_words(step)[0]) == 2
+    ok, said = _type_into(step, cr.deadline) if targeted else session.pw(step, _left(cr.deadline))
     if not ok:
         _stop(st, k, step, _error(said))
     elif step[0] == "find":
         st.lines.append(f"  step {k} find: {next((x for x in said.splitlines() if x and x[0] != '#'), '')[:200]}")
+
+
+def _type_into(step: list, deadline: float) -> tuple[bool, str]:
+    """A targeted type on its own (a ref, a locator the batch doesn't read), as BATCH_JS types: one read of the field
+    (FIELD_JS), a real click on it, Control+a and Backspace only when it holds text (not with --append), then its keys
+    (playwright-cli type: each key, no delay) or, with no text, Enter for --submit. (ok, what the failed call said)."""
+    (target, text), submit, append = _type_words(step)
+    ok, said = session.pw(["--raw", "eval", FIELD_JS, target], _left(deadline))
+    field = session.raw_json(said) if ok else None
+    if not isinstance(field, dict):
+        return False, said if not ok else f"no answer from the page: {said}"
+    if not field.get("editable"):
+        return False, NOT_TEXT
+    calls = [["click", target]]
+    calls += [["press", "ControlOrMeta+a"], ["press", "Backspace"]] if field.get("filled") and not append else []
+    calls += [["type", text, *(["--submit"] if submit else [])]] if text else [["press", "Enter"]] if submit else []
+    for call in calls:
+        ok, said = session.pw(call, _left(deadline))
+        if not ok:
+            return False, said
+    return True, ""
 
 
 def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:

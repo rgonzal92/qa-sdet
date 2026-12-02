@@ -38,11 +38,13 @@ class Clock:
 class Page:
     """playwright-cli as session.pw runs it for run-cases. texts: {locator: values read in turn, the last one stays};
     counts: {the counted locator's first argument (a role, a test id, a CSS selector): elements counted, or an error
-    text Playwright throws}; missing: locators that match nothing. `counted`: each count's (frames, locator) data."""
+    text Playwright throws}; missing: locators that match nothing; fields: {locator: a targeted type's read of its
+    field, {editable, filled}} (any other: an empty text field). `counted`: each count's (frames, locator) data."""
 
     def __init__(self, clock, texts=None, counts=None, missing=(), box="10,10,40,20,200,120", is_open=True, cost=0.5):
         self.clock, self.texts, self.counts, self.missing = clock, texts or {}, counts or {}, set(missing)
         self.box, self.open, self.cost, self.url, self.calls, self.counted = box, is_open, cost, "", [], []
+        self.fields = {}
 
     def __call__(self, args, timeout):
         self.calls.append(list(args))
@@ -74,6 +76,9 @@ class Page:
             if "getBoundingClientRect" in js:
                 answer = json.dumps({"box": self.box, "href": self.url})
                 return (True, json.dumps(answer) + "\n") if self.box else (False, "### Error\nno box")
+            if js == steps.FIELD_JS:
+                field = self.fields.get(target, {"editable": True, "filled": False})
+                return True, json.dumps(json.dumps(field)) + "\n"
             values = self.texts[target]
             v = values.pop(0) if len(values) > 1 else values[0]
             return True, json.dumps(json.dumps({"v": v})) + "\n"
@@ -132,10 +137,13 @@ class Refusals(RunCasesBase):
         call, so each change is judged before the next; a click names its control, so the guard can hold a Delete."""
         brief(self.d, extra=MAY)
         self.refused({"TC-1": [["click", "e1"]]}, "ref")
-        self.refused({"TC-1": [["fill", "e3", "x"], ["dblclick", "f1e4"]]}, "ref")
+        self.refused({"TC-1": [["type", "e3", "x"], ["dblclick", "f1e4"]]}, "ref")
+        self.refused({"TC-1": [["drag", "e3", "getByText('Done')"]]}, "ref")
+        self.refused({"TC-1": [["drag", "getByText('Card 1')", "f1e2"]]}, "ref")
         self.refused({"TC-1": [["press", "Tab"]], "TC-2": [["press", "Tab"]]}, "one case")
         save = ["click", "getByRole('button', { name: 'Save' })"]
-        code, out, page = self.run_cases({"TC-2": [["fill", "e3", "qa-sdet-1"], save]})
+        # a targeted type may name its field by ref: it types only into an editable field, never presses a button
+        code, out, page = self.run_cases({"TC-2": [["type", "e3", "qa-sdet-1"], save]})
         self.assertEqual(code, 0, out)
         self.assertIn(save, page.calls)
         self.assertIn("TC-2:", out)
@@ -162,18 +170,54 @@ class Refusals(RunCasesBase):
             with self.subTest(step=step):
                 self.refused({"TC-1": [step]}, "TC-1 step 1")
 
+    def test_fill_is_no_step_and_says_to_type_key_by_key(self):
+        """fill sets a whole value without a keystroke: a field that reacts to keys (a time of parts, a mask, an
+        autocomplete) hides its bug from it (changed 2026-12-02: fill was a step verb)."""
+        self.refused({"TC-1": [["fill", "getByLabel('Name')", "x"]]}, '["type", "<locator>", "<text>"]')
+        code, out, _ = self.run_cases({"TC-1": [["fill", "getByLabel('Name')", "x"]]})
+        self.assertIn("keyboard", out)
+
+    def test_each_verb_takes_its_own_words(self):
+        """type: its text, or a field and its text (--append keeps what the field holds); drag: two locators;
+        mousewheel: two finite numbers; keydown and keyup: one key. Nothing else."""
+        for step in (
+            ["type"],
+            ["type", "#a", "b", "c"],
+            ["type", "x", "--append"],  # nothing to append to: no field named
+            ["click", "#a", "--append"],
+            ["press", "Tab", "--submit"],
+            ["drag", "#a"],
+            ["drag", "#a", "#b", "#c"],
+            ["drag", "#a", "#b", "--submit"],
+            ["mousewheel", "0"],
+            ["mousewheel", "x", "10"],
+            ["mousewheel", "nan", "1"],
+            ["mousewheel", "0", "inf"],
+            ["mousewheel", "0", "100", "--submit"],
+            ["keydown"],
+            ["keyup", "Shift", "a"],
+            ["keydown", "Shift", "--submit"],
+        ):
+            with self.subTest(step=step):
+                self.refused({"TC-1": [step]}, "TC-1 step 1")
+        script = {"TC-1": [["type", "x"], ["type", "x", "--submit"], ["type", "#a", ""], ["type", "#a", "b", "--append"],
+                           ["drag", "#a", "#b"], ["mousewheel", "0", "-120.5"], ["keydown", "Shift"],
+                           ["keyup", "Shift"], ["go-forward"]]}  # fmt: skip
+        code, out, _ = self.run_cases(script)
+        self.assertEqual(code, 0, out)
+
     def test_no_file_and_no_other_option(self):
         for step in (
             ["find", "Save", "--filename=/tmp/x.md"],
             ["find", "Save", "--filename", "/tmp/x.md"],
             ["click", "e1", "-s=other"],
             ["click", "e1", "--raw"],
-            ["fill", "e1", "--", "x"],
+            ["type", "e1", "--", "x"],
         ):
             with self.subTest(step=step):
                 self.refused({"TC-1": [step]}, "option")
         code, out, _ = self.run_cases(
-            {"TC-1": [["click", "e1", "--modifiers", "Shift"], ["fill", "e2", "x", "--submit"]]}
+            {"TC-1": [["click", "e1", "--modifiers", "Shift"], ["type", "e2", "x", "--submit", "--append"]]}
         )
         self.assertEqual(code, 0, out)
 
@@ -181,7 +225,7 @@ class Refusals(RunCasesBase):
         """A NUL or a lone surrogate in a step is a ValueError from subprocess: a traceback in the middle of the call,
         the case's lines lost and the later cases never run."""
         for step in (
-            ["fill", "e1", "a\x00b"],
+            ["type", "e1", "a\x00b"],
             ["type", "x\ud800y"],
             {"check": "getByText('a\x00b')", "read": "text"},
             {"check": "getByText('x\udfffy')", "read": "text"},
@@ -221,15 +265,16 @@ class Runs(RunCasesBase):
     def test_each_case_starts_at_the_target_and_ends_with_its_url(self):
         page = Page(self.clock, texts={"getByRole('status')": ["Saved 130"]})
         script = {
-            "TC-1": [["fill", "getByLabel('Speed')", "130"], ["press", "Enter"],
+            "TC-1": [["type", "getByLabel('Speed')", "130"], ["press", "Enter"],
                      {"check": "getByRole('status')", "read": "text", "expect": "Saved"}],
-            "TC-2": [["fill", "getByLabel('Speed')", "131"]],
+            "TC-2": [["type", "getByLabel('Speed')", "131"]],
         }  # fmt: skip
         code, out, page = self.run_cases(script, page)
         self.assertEqual(code, 0, out)
         gotos = [c for c in page.calls if c[0] == "goto"]
         self.assertEqual(gotos, [["goto", f"{BASE}/form"]] * 2)
-        self.assertEqual(page.calls[page.calls.index(gotos[0]) + 1], ["fill", "getByLabel('Speed')", "130"])
+        start = page.calls.index(gotos[0]) + 1
+        self.assertEqual(page.calls[start + 1 : start + 3], [["click", "getByLabel('Speed')"], ["type", "130"]])
         self.assertIn("TC-1", out)
         self.assertIn("'Saved 130'", out)
         self.assertIn("match", out)
@@ -243,7 +288,7 @@ class Runs(RunCasesBase):
         script = {
             "TC-1": [{"check": "getByRole('status')", "read": "text", "expect": "Saved"},
                      {"check": "getByRole('status')", "read": "text"}],
-            "TC-2": [["fill", "getByLabel('Speed')", "131"]],
+            "TC-2": [["type", "getByLabel('Speed')", "131"]],
         }  # fmt: skip
         with mock.patch("qa_sdet.evidence.annotate", return_value=True) as drawn:
             code, out, page = self.run_cases(script, page)
@@ -458,11 +503,11 @@ class Runs(RunCasesBase):
 
     def test_the_label_of_a_stopped_case_names_its_step_whole_even_with_a_colon_in_it(self):
         locator = "getByLabel('Time: ')"
-        script = {"TC-1": [["fill", locator, "x"]]}
+        script = {"TC-1": [["type", locator, "x"]]}
         with mock.patch("qa_sdet.evidence.annotate", return_value=True) as drawn:
             code, out, _ = self.run_cases(script, Page(self.clock, missing={locator}))
         self.assertEqual(code, 0, out)
-        self.assertEqual(drawn.call_args.args[2], f"TC-1: stopped, step 1 fill {locator} x")
+        self.assertEqual(drawn.call_args.args[2], f"TC-1: stopped, step 1 type {locator} x")
 
     def test_a_text_check_whose_element_never_comes_is_a_failed_step(self):
         page = Page(self.clock, missing={"getByRole('status')"})
@@ -531,10 +576,55 @@ class Runs(RunCasesBase):
     def test_the_lib_copy_of_the_step_rules(self):
         self.assertEqual(
             steps.STEP_VERBS,
-            set("goto click dblclick fill type press select check uncheck hover find go-back reload tab-select "
-                "dialog-dismiss".split()),
+            set("goto click dblclick drag type press keydown keyup select check uncheck hover mousewheel find go-back "
+                "go-forward reload tab-select dialog-dismiss".split()),
         )  # fmt: skip
         self.assertTrue(core.FRAME_MARK)
+
+    def typed(self, step, field=None):
+        """The browser calls a targeted type step made after the case's load, and the output."""
+        page = Page(self.clock)
+        page.fields["getByLabel('Name')"] = field or {"editable": True, "filled": False}
+        code, out, page = self.run_cases({"TC-1": [step]}, page)
+        self.assertEqual(code, 0, out)
+        return self.after_load(page), out
+
+    @staticmethod
+    def after_load(page):
+        """The browser calls after the case's load, but the end URL's read and the reads of the bodies (requests)."""
+        calls = page.calls[page.calls.index(["goto", f"{BASE}/form"]) + 1 :]
+        return [c for c in calls if c != ["--raw", "eval", "location.href"] and c[0] != "requests"]
+
+    def test_a_targeted_type_clicks_the_field_clears_only_what_it_holds_and_types_key_by_key(self):
+        """On its own (a ref, a locator the batch can't read): one read of the field, then a real click, Control+a and
+        Backspace only when it holds text (an empty chip or code field gets no stray Backspace), then the keys."""
+        name, full = "getByLabel('Name')", {"editable": True, "filled": True}
+        calls, _ = self.typed(["type", name, "qa-sdet-1", "--submit"])
+        self.assertEqual(calls[0][:2], ["--raw", "eval"])
+        self.assertEqual(calls[0][3:], [name])  # the field is the eval's target, never code
+        self.assertEqual(calls[1:], [["click", name], ["type", "qa-sdet-1", "--submit"]])
+        calls, _ = self.typed(["type", name, "qa-sdet-1"], full)
+        clear = [["press", "ControlOrMeta+a"], ["press", "Backspace"]]
+        self.assertEqual(calls[1:], [["click", name], *clear, ["type", "qa-sdet-1"]])
+        calls, _ = self.typed(["type", name, "-2", "--append"], full)
+        self.assertEqual(calls[1:], [["click", name], ["type", "-2"]])
+        calls, _ = self.typed(["type", name, ""], full)  # empty text: cleared, nothing typed
+        self.assertEqual(calls[1:], [["click", name], *clear])
+        calls, _ = self.typed(["type", name, "", "--submit"])
+        self.assertEqual(calls[1:], [["click", name], ["press", "Enter"]])
+
+    def test_a_targeted_type_never_clicks_what_is_no_text_field(self):
+        calls, out = self.typed(["type", "getByLabel('Name')", "x"], {"editable": False, "filled": False})
+        self.assertEqual(calls[0][:2], ["--raw", "eval"])
+        self.assertNotIn(["click", "getByLabel('Name')"], calls)
+        self.assertIn("FAILED step 1 type getByLabel('Name') x: not a text field", out)
+
+    def test_drag_mousewheel_keys_and_go_forward_run_as_their_own_commands(self):
+        script = {"TC-1": [["drag", "#card", "#done"], ["mousewheel", "0", "-120"], ["keydown", "Shift"],
+                           ["click", "#row", "--modifiers", "Shift"], ["keyup", "Shift"], ["go-forward"]]}  # fmt: skip
+        code, out, page = self.run_cases(script)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.after_load(page), script["TC-1"])
 
 
 class BodiesBeforeANavigation(RunCasesBase):
@@ -559,16 +649,16 @@ class BodiesBeforeANavigation(RunCasesBase):
     def test_each_navigation_comes_after_a_body_check_of_at_most_twenty_seconds(self):
         script = {
             "TC-1": [["click", "#save"], ["reload"], {"check": "getByRole('status')", "read": "text"}, ["go-back"],
-                     ["goto", f"{BASE}/form?tab=2"]],
+                     ["go-forward"], ["goto", f"{BASE}/form?tab=2"]],
             "TC-2": [["press", "Tab"]],
         }  # fmt: skip
         out, page = self.run_swept(script)
-        navigations = [k for k, c in enumerate(page.calls) if c[0] in ("goto", "reload", "go-back")]
-        self.assertEqual(len(navigations), 5, page.calls)  # two case starts, three steps
+        navigations = [k for k, c in enumerate(page.calls) if c[0] in ("goto", "reload", "go-back", "go-forward")]
+        self.assertEqual(len(navigations), 6, page.calls)  # two case starts, four steps
         for k in navigations:
             self.assertEqual(page.calls[k - 1][:2], ["body-check", "form"], page.calls[k - 1 : k + 1])
             self.assertLessEqual(page.calls[k - 1][2], 20)
-        self.assertEqual(sum(c[0] == "body-check" for c in page.calls), 5)
+        self.assertEqual(sum(c[0] == "body-check" for c in page.calls), 6)
 
     def test_no_body_check_when_the_first_case_starts_where_the_page_is(self):
         calls = self.run_swept({"TC-1": [["press", "Tab"]]})[1].calls
@@ -627,7 +717,7 @@ class Batched(RunCasesBase):
         answer = {"out": [{"k": 1}, {"k": 2}, {"k": 3, "v": "Saved 130"}, {"k": 4, "v": "3"}], "href": self.URL}
         page = BatchPage(self.clock, [answer])
         script = {
-            "TC-1": [["fill", "getByLabel('Speed')", evil, "--submit"], ["press", "Tab"],
+            "TC-1": [["type", "getByLabel('Speed')", evil, "--submit"], ["press", "Tab"],
                      {"check": "getByRole('status')", "read": "text", "expect": "Saved", "timeout": 2},
                      {"check": "locator('#prefs').contentFrame().getByRole('row')", "read": "count", "expect": "3"}],
         }  # fmt: skip
@@ -638,8 +728,8 @@ class Batched(RunCasesBase):
         self.assertEqual(
             data["steps"],
             [
-                {"k": 1, "act": "fill", "loc": [["label", "Speed", False]], "text": evil, "submit": True,
-                 "target": "getByLabel('Speed')"},
+                {"k": 1, "act": "type", "loc": [["label", "Speed", False]], "text": evil, "submit": True,
+                 "target": "getByLabel('Speed')", "append": False},
                 {"k": 2, "act": "press", "loc": None, "text": "Tab", "submit": False, "target": ""},
                 {"k": 3, "read": "text", "loc": [["role", "status", None, False]], "want": "Saved", "ms": 2000,
                  "target": "getByRole('status')"},
@@ -698,6 +788,35 @@ class Batched(RunCasesBase):
         self.assertEqual([[s["k"] for s in b["steps"]] for b in page.batches], [[1, 2], [9]])
         self.assertEqual([b["box"] for b in page.batches], [False, None])
 
+    def test_typing_pointer_and_key_steps_are_carried_as_data(self):
+        """A typed text into a field (or the focused one), a drag from one locator to another, a wheel turn and a key
+        held down and let go: one batch. A drag that names an end by ref, and go-forward, run on their own."""
+        answers = [{"out": [{"k": k} for k in range(1, 7)], "href": self.URL}, {"out": [{"k": 9}], "href": self.URL}]
+        page = BatchPage(self.clock, answers)
+        script = {
+            "TC-1": [["type", "#name", "qa", "--append"], ["type", "x"], ["drag", "getByText('Card 1')", "#done"],
+                     ["mousewheel", "0", "-120.5"], ["keydown", "Shift"], ["keyup", "Shift"],
+                     ["drag", "#a", "e7"], ["go-forward"], ["press", "Tab"]],
+        }  # fmt: skip
+        with mock.patch.object(signals, "sweep_bodies", return_value=None):
+            code, out, page = self.run_cases(script, page)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(page.verbs(), ["goto", "run-code", "drag", "go-forward", "run-code"])
+        self.assertEqual(
+            page.batches[0]["steps"],
+            [
+                {"k": 1, "act": "type", "loc": [["css", "#name"]], "text": "qa", "submit": False, "target": "#name",
+                 "append": True},
+                {"k": 2, "act": "type", "loc": None, "text": "x", "submit": False, "target": ""},
+                {"k": 3, "act": "drag", "loc": [["text", "Card 1", False]], "text": None, "submit": False,
+                 "target": "getByText('Card 1')", "loc2": [["css", "#done"]], "target2": "#done"},
+                {"k": 4, "act": "mousewheel", "loc": None, "text": None, "submit": False, "target": "", "dx": 0.0,
+                 "dy": -120.5},
+                {"k": 5, "act": "keydown", "loc": None, "text": "Shift", "submit": False, "target": ""},
+                {"k": 6, "act": "keyup", "loc": None, "text": "Shift", "submit": False, "target": ""},
+            ],
+        )  # fmt: skip
+
     def test_a_failed_step_stops_its_case_says_why_and_the_next_case_runs(self):
         ghost = "getByRole('button', { name: 'Ghost' })"
         answers = [
@@ -736,9 +855,9 @@ class Batched(RunCasesBase):
         self.assertTrue((self.d / "scratch/TC-1-fail.yml").is_file())
 
 
-# A page as BATCH_JS drives it, in Node. Each locator is a CSS key into `state` ({n, visible, text}); `acts[key]` is what
-# a click on it does; `request(ms, then, nav)` is a request the page starts, answered ms later (then `then` runs). `log`
-# holds what happened: [what, key or text or null, ms since the start (, the value read)].
+# A page as BATCH_JS drives it, in Node. Each locator is a CSS key into `state` ({n, visible, text, tag}); `acts[key]` is
+# what a click on it does; `request(ms, then, nav)` is a request the page starts, answered ms later (then `then` runs).
+# `log` holds what happened: [what, key or text or null, ms since the start (, the value read or the drag's end)].
 FAKE_PAGE_JS = r"""
 const t0 = Date.now(), at = () => Date.now() - t0, log = [], state = {}, acts = {}, listeners = new Set();
 let href = 'http://qa.example.com/form';
@@ -747,28 +866,31 @@ const request = (ms, then, nav = false) => { log.push(['request', null, at()]);
   const r = {isNavigationRequest: () => nav, resourceType: () => (nav ? 'document' : 'fetch'), response: () => answer};
   for (const f of [...listeners]) f(r);
   return r; };
-const el = s => ({isConnected: true, tagName: 'P', type: '', innerText: s.text, textContent: s.text, value: s.text,
+const el = s => ({isConnected: true, tagName: s.tag || 'P', type: s.type || '', innerText: s.text, textContent: s.text,
+  value: s.text, disabled: false, readOnly: false, getAttribute: () => null,
   checkVisibility: () => s.visible, getClientRects: () => (s.visible ? [1] : [])});
 const loc = key => { const s = () => state[key] || {n: 0, visible: false, text: ''};
   const act = name => async () => { log.push([name, key, at()]);
     if (!s().n) throw new Error('Timeout 5000ms exceeded waiting for locator(' + key + ')');
     if (acts[key]) acts[key](); };
-  return {first: () => loc(key), count: async () => s().n, isVisible: async () => s().n > 0 && s().visible,
-    evaluate: async fn => { const v = fn(el(s())); log.push(['read', key, at(), v]); return v; },
-    click: act('click'), dblclick: act('dblclick'), fill: act('fill'), press: act('press')}; };
+  return {key, first: () => loc(key), count: async () => s().n, isVisible: async () => s().n > 0 && s().visible,
+    evaluate: async fn => { if (!s().n) throw new Error('Timeout 5000ms exceeded waiting for locator(' + key + ')');
+      const v = fn(el(s())); log.push(['read', key, at(), v]); return v; },
+    dragTo: async to => { log.push(['drag', key, at(), to.key]);
+      if (!s().n || !(state[to.key] || {}).n) throw new Error('Timeout 5000ms exceeded waiting for locator');
+      if (acts[key]) acts[key](); },
+    click: act('click'), dblclick: act('dblclick'), press: act('press'), hover: act('hover')}; };
 const page = {on: (e, f) => listeners.add(f), off: (e, f) => listeners.delete(f), url: () => href, locator: loc,
-  keyboard: {type: async t => log.push(['type', t, at()]), press: async k => log.push(['press', k, at()])},
+  keyboard: {type: async t => log.push(['type', t, at()]), press: async k => log.push(['press', k, at()]),
+    down: async k => log.push(['down', k, at()]), up: async k => log.push(['up', k, at()])},
+  mouse: {wheel: async (x, y) => log.push(['wheel', x + ',' + y, at()])},
   mainFrame: () => ({waitForLoadState: async () => { log.push(['load', null, at()]); }})};
 """
 
 
 @unittest.skipUnless(shutil.which("node"), "needs node to run BATCH_JS")
-class BatchSettle(unittest.TestCase):
-    """After a click, a submit or an Enter, BATCH_JS waits its settle only when the next step could meet the page as it
-    was before the click: a target already shown (a row a debounced filter is about to replace), a check with no expect,
-    or one whose expected value the page shows already (a negative check). Otherwise the next step's own wait (Playwright's
-    for its target, the check's polling) covers it. Every request the click started is answered first, and so are the
-    requests their answers start (a delete, then the list again). Run in Node on a fake page, with a 160 ms settle."""
+class NodeBatch(unittest.TestCase):
+    """BATCH_JS run in Node on FAKE_PAGE_JS, with a 160 ms settle."""
 
     SETTLE, FLUSH = 160, 20
 
@@ -799,12 +921,28 @@ class BatchSettle(unittest.TestCase):
         start = self.find(got, "click", clicked)[0]
         return next(e[2:] for e in got["log"][start:] if e[0] == "read" and e[1] == key)
 
+
+class BatchSettle(NodeBatch):
+    """After a click, a submit or an Enter, BATCH_JS waits its settle only when the next step could meet the page as it
+    was before the click: a target already shown (a row a debounced filter is about to replace), a check with no expect,
+    or one whose expected value the page shows already (a negative check). Otherwise the next step's own wait (Playwright's
+    for its target, the check's polling) covers it. Every request the click started is answered first, and so are the
+    requests their answers start (a delete, then the list again)."""
+
     def test_a_click_whose_next_target_is_not_shown_yet_leaves_the_wait_to_that_step(self):
-        scene = "state['#add'] = {n: 1, visible: true}; state['#name'] = {n: 1, visible: false};" \
+        scene = "state['#add'] = {n: 1, visible: true}; state['#name'] = {n: 1, visible: false, tag: 'INPUT'};" \
                 "acts['#add'] = () => { state['#name'].visible = true; };"  # fmt: skip
-        got = self.batch(scene, [["click", "#add"], ["fill", "#name", "qa-sdet-1"]])
+        got = self.batch(scene, [["click", "#add"], ["type", "#name", "qa-sdet-1"]])
         self.assertEqual(got["res"]["out"], [{"k": 1}, {"k": 2}])
-        self.assertLess(self.when(got, "fill", "#name"), 100)  # the flush only, not the settle
+        self.assertLess(self.when(got, "click", "#name"), 100)  # the flush only, not the settle
+
+    def test_a_click_before_typing_into_a_field_shown_already_waits_the_settle(self):
+        """A targeted type clicks its field first: like a click on a shown target, it could land on the field a
+        debounced re-render is about to replace (or reset), so the click before it waits the settle (as `fill` did)."""
+        scene = "state['#add'] = {n: 1, visible: true}; state['#name'] = {n: 1, visible: true, tag: 'INPUT'};"
+        got = self.batch(scene, [["click", "#add"], ["type", "#name", "qa-sdet-1"]])
+        self.assertEqual(got["res"]["out"], [{"k": 1}, {"k": 2}])
+        self.assertGreaterEqual(self.when(got, "click", "#name"), self.SETTLE - 10)
 
     def test_a_click_that_starts_a_request_waits_for_its_answer_not_the_settle(self):
         scene = "state['#save'] = {n: 1, visible: true}; state['#toast'] = {n: 1, visible: true, text: ''};" \
@@ -882,6 +1020,70 @@ class BatchSettle(unittest.TestCase):
         self.assertEqual(got["res"]["out"][0]["kind"], "missing")
         self.assertEqual((got["listeners"], len(got["res"]["out"])), (0, 1))
         self.assertLess(got["ms"], 50)
+
+    def test_a_drag_or_a_wheel_turn_waits_for_what_it_started(self):
+        """A drop saves the card's new column; a wheel turn loads the next rows: the next step meets their answer."""
+        scene = "state['#card'] = {n: 1, visible: true}; state['#done'] = {n: 1, visible: true};" \
+                "state['#rows'] = {n: 1, visible: true, text: '10'};" \
+                "page.mouse.wheel = async (x, y) => { log.push(['wheel', x + ',' + y, at()]);" \
+                "  request(30, () => { state['#rows'].text = '20'; }); };"  # fmt: skip
+        check = {"check": "#rows", "read": "text", "expect": "20", "timeout": 1}
+        got = self.batch(scene, [["mousewheel", "0", "600"], check])
+        wheel = self.find(got, "wheel")[0]
+        first = next(e for e in got["log"][wheel:] if e[0] == "read")  # not the look before the turn
+        self.assertGreater(first[2], self.when(got, "answer"))
+        self.assertEqual(first[3], "20")
+        self.assertEqual(got["res"]["out"][1], {"k": 2, "v": "20"})
+        got = self.batch(scene + "acts['#card'] = () => request(30);", [["drag", "#card", "#done"], ["press", "Tab"]])
+        self.assertLess(self.find(got, "answer"), self.find(got, "press"))
+
+
+class BatchActs(NodeBatch):
+    """What BATCH_JS does for a step that types, drags, scrolls or holds a key: a person's own actions, with Playwright's
+    checks that the element is there, shown and takes the event; no value set at once, no delay between keys."""
+
+    @staticmethod
+    def acts(got):
+        return [e[:2] + e[3:] for e in got["log"] if e[0] not in ("read", "request", "answer")]
+
+    def test_a_targeted_type_clicks_its_field_clears_only_what_it_holds_and_types(self):
+        clear = [["press", "ControlOrMeta+a"], ["press", "Backspace"]]
+        for text, step, want in (
+            ("old", ["type", "#f", "new"], [["click", "#f"], *clear, ["type", "new"]]),
+            ("", ["type", "#f", "new"], [["click", "#f"], ["type", "new"]]),  # empty: no stray Backspace
+            ("old", ["type", "#f", " more", "--append"], [["click", "#f"], ["type", " more"]]),
+            ("old", ["type", "#f", ""], [["click", "#f"], *clear]),
+            ("", ["type", "#f", "x", "--submit"], [["click", "#f"], ["type", "x"], ["press", "#f"]]),
+            ("", ["type", "x", "--submit"], [["type", "x"], ["press", "Enter"]]),
+        ):
+            with self.subTest(step=step, text=text):
+                got = self.batch(f"state['#f'] = {{n: 1, visible: true, tag: 'INPUT', text: '{text}'}};", [step])
+                self.assertEqual(got["res"]["out"], [{"k": 1}])
+                self.assertEqual(self.acts(got), want)
+
+    def test_a_targeted_type_never_clicks_what_is_no_text_field(self):
+        for tag in ("'BUTTON'", "'INPUT', type: 'checkbox'", "'SELECT'"):
+            with self.subTest(tag=tag):
+                got = self.batch(
+                    f"state['#f'] = {{n: 1, visible: true, tag: {tag}, text: 'x'}};", [["type", "#f", "y"]]
+                )
+                (r,) = got["res"]["out"]
+                self.assertIn("not a text field", r.get("error", ""))
+                self.assertEqual(self.acts(got), [])
+        got = self.batch("", [["type", "#ghost", "y"]])
+        self.assertEqual(got["res"]["out"][0]["kind"], "missing")
+
+    def test_drag_wheel_and_held_keys_are_the_pointer_and_the_keyboard(self):
+        scene = "state['#card'] = {n: 1, visible: true}; state['#done'] = {n: 1, visible: true};"
+        script = [["drag", "#card", "#done"], ["mousewheel", "0", "-120.5"], ["keydown", "Shift"], ["keyup", "Shift"]]
+        got = self.batch(scene, script)
+        self.assertEqual(got["res"]["out"], [{"k": k} for k in range(1, 5)])
+        self.assertEqual(
+            self.acts(got), [["drag", "#card", "#done"], ["wheel", "0,-120.5"], ["down", "Shift"], ["up", "Shift"]]
+        )
+        got = self.batch("state['#card'] = {n: 1, visible: true};", [["drag", "#card", "#gone"]])
+        self.assertEqual(got["res"]["out"][0]["kind"], "missing")
+        self.assertIn('"#gone" does not match', got["res"]["out"][0]["error"])
 
 
 class LiveTrace(RunCasesBase):

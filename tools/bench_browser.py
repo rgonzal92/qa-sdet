@@ -270,10 +270,10 @@ PREFERENCES = lambda _rep: {
 }
 SEARCH = lambda _rep: {
     "TC-1": [
-        ["fill", 'getByLabel("Search devices")', "Camera"],
+        ["type", 'getByLabel("Search devices")', "Camera"],
         {"check": 'locator("#count")', "read": "text", "expect": "2 devices"},
         {"check": 'getByRole("listitem")', "read": "count", "expect": "2"},
-        ["fill", 'getByLabel("Search devices")', "S"],
+        ["type", 'getByLabel("Search devices")', "S"],
         {"check": 'locator("#count")', "read": "text", "expect": "3 devices"},
     ]
 }
@@ -286,7 +286,7 @@ def notes(rep: int) -> dict:
     row = f'getByRole("row", {{ name: "{name}" }})'
     priority = {"check": f'{row}.locator("td").nth(1)', "read": "text", "expect": "normal", "timeout": 2}
     return {
-        "TC-1": [press("Add note"), ["fill", 'getByLabel("Name")', name], ["select", 'getByLabel("Priority")', "high"],
+        "TC-1": [press("Add note"), ["type", 'getByLabel("Name")', name], ["select", 'getByLabel("Priority")', "high"],
                  press("Save"), {"check": 'locator("#toast")', "read": "text", "expect": f"Saved note {name}"},
                  ["click", f'{row}.getByRole("button", {{ name: "Edit" }})'],
                  ["select", 'getByLabel("Priority")', "normal"], press("Save"), priority, ["reload"], priority],
