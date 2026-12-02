@@ -26,7 +26,7 @@ def _newest_run_file(run_dir):
 
 def _run_date(run_dir, plan):
     """A folder's date: from its name (a dated run folder), else the local day its newest run file was written (a
-    ticket's folder, qa-out/<KEY>/, holds every re-run), else the plan's `created`."""
+    ticket's folder, qa-out/<KEY>-<slug>/, holds every re-run), else the plan's `created`."""
     m = re.match(r"\d{4}-\d{2}-\d{2}", Path(run_dir).name)
     if m:
         return m.group(0)
