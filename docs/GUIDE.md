@@ -33,6 +33,8 @@ Jira ticket  →  test plan  →  test cases  →  browser run  →  REPORT.md +
 
 It **never** writes to Jira for you. It prints the exact command to file a bug or post a comment, and you run it.
 
+It uses your app as a person does: it types each key, clicks, drags and scrolls the real controls (a control a person can't use is a finding, never worked around), and walks each page with the keyboard alone. Setting a value in one go is kept for setup and for inputs no key can set, such as a color picker.
+
 ---
 
 ## 3. Get started (about 10 minutes)
@@ -594,7 +596,7 @@ qa-sdet has a guard that checks QA work before it runs: every call of its tester
 - **Leave your QA app.** The browser and `qa-mem` only open and call the hosts in `allowedHosts`, and the explorer's `curl` or `wget` must target them too. Other network commands (in your session, and the explorer's `dig`, `git clone` or `python3 -m <module>`) go to Claude Code's own permission check.
 - **Read your cookies or login.** Your sign-in stays inside qa-sdet's own browser profile, and commands that name it are denied (a command that walks your whole home folder, such as `grep -r x ~`, is not blocked).
 - **Delete its memory.** The memory database is protected; when Claude runs one of the big forgets, you are asked first (typed in your own terminal, they run at once).
-- **Click Delete or Remove without asking you**, when the control clicked (the locator's last part, not the dialog or list it sits in) says Delete or Remove (unless it names a `qa-sdet-` record, or the tester presses it within 60 seconds of a Delete or Remove press on a `qa-sdet-` record with only page reads, or the confirmation typed into its dialog, between: that record's confirm dialog). Cancel, Close or Restore in a Delete dialog, and a tab or filter of deleted items, are no delete. A click by a snapshot ref (`click e15`), an icon-only or non-English button, `press Enter`, or `check` on such a control is not caught.
+- **Click Delete or Remove without asking you**, when the control clicked (the locator's last part, not the dialog or list it sits in) says Delete or Remove (unless it names a `qa-sdet-` record, or the tester presses it within 60 seconds of a Delete or Remove press on a `qa-sdet-` record with only page reads, or the confirmation typed into its dialog (a click on its field, the keys that clear it, the word), between: that record's confirm dialog). Cancel, Close or Restore in a Delete dialog, and a tab or filter of deleted items, are no delete. A click by a snapshot ref (`click e15`), an icon-only or non-English button, `press Enter`, or `check` on such a control is not caught.
 - **Change data through the API** from the browser: an `eval` that calls `fetch` with a written-out POST, PUT, PATCH or DELETE, or uses `XMLHttpRequest` or `sendBeacon`, is denied (a method built at run time is not seen), and `qa-mem api-probe` sends reads only (GET, HEAD, OPTIONS). A `curl` write to an allowed host is not blocked by this; it carries no QA sign-in.
 
 It also changes nothing in your app's data unless you approved that change for the run: it asks you before it starts (the plan's `may_change`), and a test that needs a record you did not approve is reported as blocked, never set up on its own. This one is a rule the tester follows, not a guard check.

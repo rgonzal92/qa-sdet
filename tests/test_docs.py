@@ -258,7 +258,14 @@ class Docs(unittest.TestCase):
         pointers = small["In playwright-cli-tips.md, when you need it"]
         self.assertIn("offset", pointers)
         named = re.findall(r'"([^"]+)"', pointers)
-        for title in ("Bug video", "Server-boundary probes", "Look for broken output"):
+        for title in (
+            "Bug video",
+            "Server-boundary probes",
+            "Look for broken output",
+            "Human-like interaction and exceptions",
+            "Keyboard-only accessibility",
+            "Type key by key",
+        ):
             self.assertIn(title, named)
         heads = lambda titles, t: any(h.startswith(t) for h in titles)
         for title in named:
@@ -301,18 +308,26 @@ class Docs(unittest.TestCase):
                 for verb in re.findall(r"playwright-cli (?:-s=[\w-]+ )?(?:--raw )?([a-z][a-z-]+)", span):
                     self.assertIn(verb, PW_VERBS, f"{f.name}: `{span}`")
 
-    def test_the_batch_eval_recipe_and_the_link_harvester_keep_their_fixes(self):
+    def test_the_tips_act_as_a_person_and_the_link_harvester_keeps_its_fixes(self):
+        """Changed 2026-12-02: the batch eval that set many values with the native setter and submitted by script is
+        gone; text is typed key by key, a control is used as a person uses it, and a script submit is a server-boundary
+        probe's fallback only."""
         tips = text("references/playwright-cli-tips.md")
-        recipe = tips.split("Many values in one eval")[1].split("```")[1]
-        for want in ("HTMLTextAreaElement", "HTMLSelectElement", "el.tagName", "checkValidity()", "requestSubmit()"):
-            self.assertIn(want, recipe)  # the native setter of each tag; a form the browser blocks is never submitted
-        self.assertNotIn("setTimeout(r, 300)", recipe)  # a bounded wait for the answer, not a fixed 300 ms
-        for region in ("[role=status]", "[role=alert]", "[aria-live]"):  # found live: an app with toasts in a live
-            self.assertIn(region, recipe)  # region and no role=status: every value read "undefined (unchanged…)"
-        self.assertLess(recipe.index("checkValidity()"), recipe.index("requestSubmit()"))
-        # found live: a create dialog built without a <form>, where `el.form.checkValidity()` threw and no value
-        # got an answer
-        self.assertLess(recipe.index("if (!el.form) return"), recipe.index("el.form.checkValidity()"))
+        section = lambda title: tips.split(f"\n## {title}")[1].split("\n## ")[0]
+        self.assertNotIn("Many values in one eval", tips)
+        human = section("Human-like interaction and exceptions")
+        for word in ("Control+a", "Backspace", '["type", "<locator>", "<text>"]', "drag", "mousewheel", "keydown",
+                     "force: true", 'type="color', "Setup is not the check", "Server-boundary probes"):  # fmt: skip
+            self.assertIn(word, human)
+        self.assertIn("qa-mem probe keyboard", section("Keyboard-only accessibility"))
+        self.assertIn("Escape", section("Keyboard-only accessibility"))
+        probes = section("Server-boundary probes (no secrets read)")
+        self.assertLess(probes.index("type '131'"), probes.index("requestSubmit()"))  # typed first; script submit last
+        for title in (t.split("\n", 1)[0] for t in tips.split("\n## ")[1:]):
+            body = section(title)
+            if not title.startswith("Server-boundary probes"):
+                self.assertNotIn("requestSubmit", body, title)  # no other recipe submits by script
+            self.assertNotRegex(body, r"playwright-cli -s=qa fill\b", title)  # no recipe fills a value
         from qa_sdet import session  # `qa-mem probe map` runs this harvester: one copy
 
         self.assertIn("qa-mem probe map", tips.split("## Map the page's states and links")[1].split("\n## ")[0])
@@ -757,6 +772,8 @@ class Docs(unittest.TestCase):
                     script = next(c for c in calls if c.startswith("qa-mem run-cases "))
                     parsed = steps.parse(shlex.split(script)[-1], ["TC-1", "TC-2"], {"qa.example.com"})
                     self.assertEqual(list(parsed), ["TC-1", "TC-2"])  # the example is read as it teaches
+                    typed = [s for c in parsed.values() for s in c if isinstance(s, list) and s[0] == "type"]
+                    self.assertTrue(typed and all(len(s) == 3 for s in typed), parsed)  # into a field, key by key
                     pipe = "playwright-cli -s=qa response-body 7 | qa-mem body-check '<out>' --slug form 7"
                     self.assertIn("| qa-mem body-check '<out>' --slug <slug> <#>", explorer)
                     self.assertEqual(ev(filled(pipe, str(run)), ex), (None, True))
@@ -789,6 +806,7 @@ class Docs(unittest.TestCase):
                         "Browser conditions",
                         "Second tab or popup",
                         "Type key by key",
+                        "Keyboard-only accessibility",
                         "Settled, not just loaded",
                     )
                     for title in titles:
@@ -844,7 +862,11 @@ class Docs(unittest.TestCase):
         self.assertLess(step9.index("delete each record you created"), step9.index("qa-mem finish"))  # undo, then close
         self.assertIn("never for login, session, token or profile calls", explorer)  # no secret-bearing body read
         self.assertIn("Never open a state that deletes, removes or signs out", explorer)
-        self.assertIn("never `fill`", explorer)  # a field made of parts is typed key by key
+        self.assertIn("never `fill`", explorer)  # text is typed key by key
+        self.assertIn("qa-mem probe keyboard", explorer)  # keyboard-a11y with real Tab presses
+        self.assertIn("force: true", explorer)  # never past the checks a person's click meets
+        self.assertIn("pressSequentially", text("references/bug-draft.md"))  # a repro types as the run did
+        self.assertIn("qa-mem probe keyboard", text("references/heuristics.md"))
         self.assertIn("Delete or Remove", explorer)  # the hold it waits on
         plan = json.loads(re.search(r"```json\n(.*?)```", text("references/planning.md"), re.S).group(1))
         self.assertEqual(ops.may_change(plan), (plan["may_change"], False))  # the example is lines the tool takes

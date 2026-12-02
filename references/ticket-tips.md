@@ -6,7 +6,7 @@ Every command starts `playwright-cli -s=qa <cmd>`. page-start opened the browser
 ```
 playwright-cli -s=qa click "<locator>"; playwright-cli -s=qa --raw eval "<the wait script>"; playwright-cli -s=qa find --regex '/error|invalid|saved/i'
 ```
-The card's locator as written; no `sleep`. A `find` ref (`f1e…`) is good for the next call only.
+The card's locator as written; no `sleep`. A `find` ref (`f1e…`) is good for the next call only. Type as a person: `click` the field, `press Control+a` and `press Backspace` if it holds text, `type '<text>'`; never `fill` or an `eval` that clicks or submits.
 
 ## A page inside a frame
 **A page inside a frame**: an eval reads the top document, so wrap the script and aim it at the frame's root by the card's `FRAME:` prefix (or a `f1e…` ref): `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`.
@@ -59,6 +59,7 @@ Triage shows a bad body until a draft or `notes` names the call. A bug, not a no
 qa-mem run-cases '<out>' --slug <slug> --steps '{"TC-<n>": [["click", "getByRole(\"tab\", { name: \"Archived\" })"], {"check": "getByRole(\"row\")", "read": "count", "expect": "3"}]}'
 ```
 - A step: a `playwright-cli` argument list (no file option) or a check (`read` text|value|visible|count, `timeout` at most 8 s) that waits for its `expect` (text: contains); put one before a late element. At most 10 cases of 25 steps a call.
+- A field: `["type", "<locator>", "<text>"]` clicks it, clears what it holds and types each key (`--append` keeps the text, `--submit` presses Enter); `fill` is refused. Also `drag` (two locators), `mousewheel` (after a `hover`), `keydown`, `keyup`, `go-forward`.
 - Quoting: a locator's `'` is `\"`, page text's `'` is `'\''`, a `$` stays.
 - Judge each case from its printed values; record all in one call joined by `;`. A failed step saves `<out>/scratch/TC-<n>-fail.yml`: fix and rerun that case, or do it by hand. A failed step or NO MATCH saves `TC-<n>.png`.
 - MAY CHANGE lines: their change only, one case a call, clicks by locator, never by ref; a Delete or Remove click waits for the user unless it names a `qa-sdet-` record or confirms one.
@@ -74,4 +75,6 @@ Grep `<refs>/playwright-cli-tips.md` for `^## ` with line numbers; Read one sect
 - "Bug video", "Network evidence": a new bug.
 - "Look for broken output", "Server-boundary probes": a lead, an AC's limit.
 - "A control that moved": before calling a control missing.
+- "Human-like interaction and exceptions": a value no key sets, setup.
+- "Keyboard-only accessibility": an AC on keys or focus.
 - "Browser conditions", "Second tab or popup", "Type key by key", "A grid that draws only the rows in view".

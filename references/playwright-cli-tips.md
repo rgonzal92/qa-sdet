@@ -9,35 +9,28 @@ Every command starts `playwright-cli -s=qa <cmd>`. `qa-mem page-start` opened th
 | Structure | `snapshot --depth=4`, `snapshot <ref>`; to keep: `generate-locator <ref>` | whole-page snapshots |
 | Silent failure | `console error`, `requests`, then `response-body <n>` / `request-body <n>` | `request <n>`, `response-headers <n>` (denied); `--clear` (empties step 9's list) |
 | Read a value | `--raw eval "document.querySelector('#x').textContent"` | snapshot + reading |
-| Many input values | one `--raw eval` loop (below) | a fill and read per value; `run-code` (denied) |
-| Several steps | one Bash call: `playwright-cli -s=qa fill "<locator>" 131 && playwright-cli -s=qa click "<locator>"` | a variable, `$(…)`, a loop or `{a,b}` (a 5 s permission check) |
+| Enter a value | `click` the field, `press Control+a` and `press Backspace` when it holds text, `type '131'` ("Type key by key") | `fill` (no key pressed), an `eval` that sets `.value`; `run-code` (denied) |
+| Several steps | one Bash call: `playwright-cli -s=qa click "<locator>" && playwright-cli -s=qa type 131 && playwright-cli -s=qa click "<locator>"` | a variable, `$(…)`, a loop or `{a,b}` (a 5 s permission check) |
 
-Many values in one eval (it submits the form: a change, only under a `MAY CHANGE:` line naming it); repeat a suspicious one with real `fill` / `click` before calling it a bug:
-```
-playwright-cli -s=qa --raw eval "(async () => { const el = document.querySelector('[name=speed]'), out = {};
-  const proto = {INPUT: HTMLInputElement, TEXTAREA: HTMLTextAreaElement, SELECT: HTMLSelectElement}[el.tagName].prototype;
-  const set = Object.getOwnPropertyDescriptor(proto, 'value').set;  // the native setter of this tag: React inputs too
-  const live = '[role=status], [role=alert], [aria-live]';  // where a page announces a result: a toast, an error
-  const status = () => [...document.querySelectorAll(live)].filter(e => !e.parentElement?.closest(live)).map(e => e.textContent.trim()).filter(Boolean).join(' | ');
-  if (!el.form) return JSON.stringify({error: 'this field sits in no <form>, so the script cannot submit it: set each value with fill and click the save control'});
-  for (const v of ['129', '131']) { const before = status(); set.call(el, v); el.dispatchEvent(new Event('input', {bubbles: true}));
-    if (!el.form.checkValidity()) { const bad = el.form.querySelector(':invalid'); out[v] = 'blocked by the browser: ' + bad.name + ' ' + bad.validationMessage; continue; }  // never submitted
-    el.form.requestSubmit();
-    for (let i = 0; i < 20 && status() === before; i++) await new Promise(r => setTimeout(r, 100));  // up to 2 s for the answer
-    out[v] = status() + (status() === before ? ' (unchanged: the earlier value\'s text, or none)' : ''); }
-  return JSON.stringify(out); })()"
-```
 **A page inside a frame**: an eval reads the top document, so wrap the script and aim it at the frame's root by the card's `FRAME:` prefix (or a `f1e…` ref): `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`.
 A card locator starting with its frame works as written; else act by the `find` ref.
 
-A value the browser blocks (`min`, `max`, `required`) is reported blocked; an `unchanged` one, or an `error` (no `<form>`): use real `fill` and `click`. An empty status before the submit is normal.
+## Human-like interaction and exceptions
+Use the page as a person does: the app's own handlers run, and a control a person can't use stays a bug.
+- **Text:** `click` the field, `press Control+a` and `press Backspace` only when it holds text, then `type '<text>'`: every key, at full speed (no delay, no `sleep`). A step script's `["type", "<locator>", "<text>"]` does the same (`--append` keeps the text).
+- **Pointer:** act on the element: `click`, `dblclick`, `hover`, `drag <from> <to>`, `check`, `select`; Playwright first checks it is shown, enabled and not covered. To scroll a list, `hover` it, then `mousewheel 0 300`. A control a click can't reach (covered, disabled, off screen) is a finding, never a reason to go round it.
+- **Keys:** `press Enter`, `Escape`, `Tab`, arrow keys; hold one with `keydown Shift` … `keyup Shift`, or `click "<locator>" --modifiers Shift`.
+- **Wait** for the page, not the clock ("Settled, not just loaded").
+- **Never** `{ force: true }`, an `eval` that clicks, submits, sets `.value` or dispatches events, or `mousedown` at a place on screen (a hook names one you use).
+
+Setup is not the check: a step that only gets you to the behaviour under test may take the quick way. Justified exceptions, each named in `notes`: a native `<input type="color">`, `date`, `time`, `month`, `week` or `range` no key sets the same way everywhere (`fill` it); a prerequisite the case doesn't check; a server-boundary value the page's script clamps ("Server-boundary probes"); read-only `eval` reads and waits.
 
 ## Bug video (the clean-state repro)
 ```
 playwright-cli -s=qa recording-start && playwright-cli -s=qa video-start '<out>/evidence/BUG-<n>.webm' --fps 10 && playwright-cli -s=qa video-show-actions --duration 200 --highlight-style 'outline: 3px solid red' --position top-right && playwright-cli -s=qa reload
 playwright-cli -s=qa video-hide-actions; playwright-cli -s=qa video-stop && playwright-cli -s=qa recording-stop
 ```
-- The first call starts the recording and a 10 fps video with each action named and boxed, and reloads (labels fail on an older playwright-cli: drop `video-show-actions`). Then the repro steps with real `fill` / `click`, then the second line.
+- The first call starts the recording and a 10 fps video with each action named and boxed, and reloads (labels fail on an older playwright-cli: drop `video-show-actions`). Then the repro steps as a person (`click`, `type`, `press`), then the second line.
 - Not shown again (SUSPECTED): keep the video; the draft says so.
 - No cursor option exists, so the pointer adds about 800 ms an action: keep the repro short. No videos for cases.
 
@@ -80,7 +73,7 @@ qa-mem probe dark
 ```
 `ignores_dark_mode` true is no bug and no question. Text it lists only in dark (light on light, dark on dark): a rendering bug (`ui-state`), a screenshot in each scheme.
 
-**Unsaved edits** (an edit or create form; skip one that saves as you type): `fill` one field with a `qa-sdet-` value, then `click` a link that leaves the page (a menu entry or Cancel; never a delete link). Then:
+**Unsaved edits** (an edit or create form; skip one that saves as you type): type a `qa-sdet-` value into one field, then `click` a link that leaves the page (a menu entry or Cancel; never a delete link). Then:
 - A dialog (`### Modal state`): `playwright-cli -s=qa dialog-dismiss`, then the field must still hold the value. Never `dialog-accept`: it loses the edit, and an unexpected confirm may be destructive.
 - A modal in the page (`Discard changes?`): its Cancel or Stay, never Discard.
 - No guard, the edit lost: a QUESTION unless an AC says unsaved changes are protected.
@@ -105,11 +98,23 @@ playwright-cli -s=qa tab-close 1; playwright-cli -s=qa tab-select 0
 Oracle: the new tab shows what was asked for, or it closed and the first tab says why. A tab still `about:blank` after its call ended (`requests` in tab 0), with no message, is a bug. Take the evidence image in the tab that shows it.
 
 ## Type key by key
-`fill` and the batch eval set a whole value without a keystroke, skipping what typing does to a field of parts (a time with hour and minute boxes, a masked number). Type as a user does, then read what it shows:
+`fill` sets a whole value without a keystroke, skipping what typing does: a field of parts (hour and minute boxes), a mask, an autocomplete, a counter. Every value is typed: click, clear only what the field holds, type, then read what it shows:
 ```
 playwright-cli -s=qa click "<locator of the first part>"; playwright-cli -s=qa press Control+a; playwright-cli -s=qa press Backspace; playwright-cli -s=qa type '09'; playwright-cli -s=qa press Tab; playwright-cli -s=qa type '30'; playwright-cli -s=qa --raw eval "[...document.querySelectorAll('<css of the parts>')].map(e => e.value).join(':')"
 ```
-Oracle: the field shows the time typed (`09:30`). A part that empties or resets as you type the next is a bug (`keyboard-a11y`), even when `fill` works.
+Oracle: the field shows the time typed (`09:30`). A part that empties or resets as you type the next is a bug (`keyboard-a11y`), even when `fill` works; so are suggestions a key behind what you typed.
+
+## Keyboard-only accessibility
+`qa-mem probe keyboard` walks the page with real Tab and Shift+Tab presses (never Enter, Space or a click: nothing is pressed or saved). Run it on the page, and again with each dialog or drawer open:
+```
+qa-mem probe keyboard
+```
+Its JSON: `stops` (the focus order), `no_focus_ring` (a control that looks the same with the focus), `unreachable` (a shown control a click could use that Tab never reaches; listed when `wrapped` is true), `traps` (focus that can't move on), `escaped_modal` (focus leaving the open `dialog`), `reverse_mismatch` (Shift+Tab not retracing the order). Each is a lead (`keyboard-a11y`): repeat it by hand. Then with keys only:
+- `press Enter` and `press Space` on a focused button, link or box do what a click does; arrow keys move in a menu, tab list, radio group or grid.
+- `press Escape` closes the top dialog or menu only, and the focus returns to what opened it:
+```
+playwright-cli -s=qa press Escape && playwright-cli -s=qa --raw eval "document.activeElement.outerHTML.slice(0, 120)"
+```
 
 ## Settled, not just loaded
 A streamed count can still change after the spinner goes. Before judging a list against its count, read it until two reads 300 ms apart agree:
@@ -140,21 +145,26 @@ The second line is the same read by hand.
 ## Server-boundary probes (no secrets read)
 A limit the page enforces (`max`, `required`, a `<select>` list, a disabled button) stops a value before it is sent: test that the server holds it too. `curl` carries no sign-in, and the guard denies an `eval` that calls `fetch` with a written-out POST, PUT, PATCH or DELETE, or uses `XMLHttpRequest` or `sendBeacon`.
 
-**1. Bypass the page's checks, then submit through the UI** (a change: only under a `MAY CHANGE:` line that names it, else a `not_tested` line, `needs_setup`). The app's own signed-in client sends it. One eval relaxes the form, sets one value (past `max`, a decimal, `   `, past `maxlength`, outside a `<select>`'s list; `qa-sdet-` text in a text field) and submits; a record it creates is deleted in step 9:
+**1. Lift the page's checks, then send through the UI** (a change: only under a `MAY CHANGE:` line that names it, else a `not_tested` line, `needs_setup`). The app's own signed-in client sends it. One eval lifts the form's limits (and adds an option the list doesn't offer); then type the value (past `max`, a decimal, `   `, past `maxlength`; `qa-sdet-` text in a text field; a `<select>`: `select` the added option) and click the real Save; a record it creates is deleted in step 9:
 ```
 playwright-cli -s=qa --raw eval "(() => { const f = document.querySelector('form'), el = f.querySelector('[name=speed]'), v = '131';
   f.noValidate = true;
-  for (const e of f.elements) for (const a of ['max', 'min', 'maxlength', 'minlength', 'required', 'pattern', 'step', 'readonly']) e.removeAttribute(a);
+  for (const e of f.elements) for (const a of ['max', 'min', 'maxlength', 'minlength', 'required', 'pattern', 'step', 'readonly', 'disabled']) e.removeAttribute(a);
   if (el.tagName === 'SELECT' && ![...el.options].some(o => o.value === v)) el.add(new Option(v, v));  // an option the list doesn't offer
-  const proto = {INPUT: HTMLInputElement, TEXTAREA: HTMLTextAreaElement, SELECT: HTMLSelectElement}[el.tagName].prototype;
-  Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);  // the native setter: React inputs too
-  el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true}));
-  f.requestSubmit();
-  return 'sent ' + el.name + '=' + v; })()"
+  return 'lifted ' + f.elements.length + ' fields'; })()"
+playwright-cli -s=qa click "<locator of the field>" && playwright-cli -s=qa press Control+a && playwright-cli -s=qa press Backspace && playwright-cli -s=qa type '131' && playwright-cli -s=qa click "<locator of Save>"
 playwright-cli -s=qa requests --filter '/api/' | tail -40
 playwright-cli -s=qa response-body <#> | head -c 4000
 ```
-- The server must refuse it: a 4xx, no record. A 2xx, a saved record (reload and read) or a 500 is a bug (boundary / invalid-format / empty-null); the draft says the page's check was bypassed (`BUG-<n>-network.txt`). No `<form>`: relax the inputs, `click` the real button.
+- The server must refuse it: a 4xx, no record. A 2xx, a saved record (reload and read) or a 500 is a bug (boundary / invalid-format / empty-null); the draft says the page's check was lifted (`BUG-<n>-network.txt`). No `<form>`: lift each input's limits the same way.
+- Only when the page's own script clamps the keys or keeps Save disabled (a justified exception, named in `notes` and the draft), set the value past it and submit by script:
+```
+playwright-cli -s=qa --raw eval "(() => { const el = document.querySelector('[name=speed]'), v = '131';
+  const proto = {INPUT: HTMLInputElement, TEXTAREA: HTMLTextAreaElement, SELECT: HTMLSelectElement}[el.tagName].prototype;
+  Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);  // the native setter: React inputs too
+  el.dispatchEvent(new Event('input', {bubbles: true})); el.dispatchEvent(new Event('change', {bubbles: true}));
+  el.form.requestSubmit(); return 'sent ' + el.name + '=' + v; })()"
+```
 
 **2. Read with `qa-mem api-probe`** (every run). One request from the signed-in browser: `{status, ok, headers, body}`, scrubbed:
 ```
