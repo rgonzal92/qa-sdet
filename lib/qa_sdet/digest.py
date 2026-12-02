@@ -78,6 +78,8 @@ _RUN_FILE_RE = re.compile(
     r"(run|brief|prior|requests|console|probes|trace|map|page|BUG|TC)-(.+?)((?:\.[A-Za-z0-9]{1,5})?)"
 )
 _DATED_RE = re.compile(r"(\d{4}-\d{2}-\d{2})-(.+)")  # a run folder: its date stays
+# a ticket's folder, <KEY>-<slug> with its key masked: the key's alias stays, the slug (its Jira title) is one alias
+_TICKET_DIR_RE = re.compile(r"(TICKET-\d+)-(.+)")
 # a host no config names (found live: the source host, with the company's name): any name ending in a common suffix
 _HOST_RE = re.compile(
     r"(?<![A-Za-z0-9_.@/<-])((?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|cloud|internal|local|corp|lan|intranet|co|ai"
@@ -106,6 +108,8 @@ _MARKUP_TEXT_RE = re.compile(r"(<[A-Za-z][^<>]*>)[^<>]+(?=</)")
 _PAGE_TITLE_RE = re.compile(r"(Page Title:)[^\n]*?(?=\s+(?:- |### )|$)")
 # a run folder or a CSS selector by id or class named alone (found in an audit): its words are a route's or the app's
 _DATED_BARE_RE = re.compile(r"(?<![A-Za-z0-9_./<-])(\d{4}-\d{2}-\d{2})-([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)")
+# a ticket's folder named alone, or in a path text() leaves whole (`qa-out/<KEY>-<slug>`: one slash, no extension)
+_TICKET_DIR_BARE_RE = re.compile(r"(?<![A-Za-z0-9_.-])(TICKET-\d+)-([a-z0-9][a-z0-9-]*)")
 _CSS_RE = re.compile(r"(?<![\w&#./<)\]-])([#.])([A-Za-z][\w-]*)(?![\w(-])")  # never a call: .nth(1)
 # a file type named alone (`the .json files`) is no class: kept
 _FILE_TYPES = frozenset(
@@ -294,7 +298,7 @@ class Anonymizer:
         folder its date."""
         if seg in _KEEP_SEGS or seg.startswith(("qa-", ":", "<")) or re.fullmatch(r"v\d+", seg):
             return seg
-        if m := _DATED_RE.fullmatch(seg):
+        if m := _DATED_RE.fullmatch(seg) or _TICKET_DIR_RE.fullmatch(seg):
             return f"{m.group(1)}-{self._word(m.group(2))}"
         if m := _RUN_FILE_RE.fullmatch(seg):
             return f"{m.group(1)}-{self._word(m.group(2))}{m.group(3)}"
@@ -335,7 +339,7 @@ class Anonymizer:
     def name(self, s):
         """A run folder's name or a slug: its date and masked ticket keys stay, its words (a route's) do not."""
         out = self.text(s)
-        m = _DATED_RE.fullmatch(out)
+        m = _DATED_RE.fullmatch(out) or _TICKET_DIR_RE.fullmatch(out)
         return f"{m.group(1)}-{self._word(m.group(2))}" if m else self._word(out) if out else ""
 
     def excerpt(self, s):
@@ -376,7 +380,8 @@ class Anonymizer:
         out = _PATH_RE.sub(lambda m: m.group(1) + self._path(m.group(2), m.group(1)), out)
         for named in (_BARE_RUN_RE, _RUN_ID_RE):
             out = named.sub(lambda m: f"{m.group(1)}-{self._word(m.group(2))}{m.group(3)}", out)
-        out = _DATED_BARE_RE.sub(lambda m: f"{m.group(1)}-{self._word(m.group(2))}", out)
+        for named in (_DATED_BARE_RE, _TICKET_DIR_BARE_RE):
+            out = named.sub(lambda m: f"{m.group(1)}-{self._word(m.group(2))}", out)
         out = _MCP_RE.sub(lambda m: f"mcp__{self._word(m.group(1))}__", out)
         out = _ATTR_RE.sub(r"[\1<redacted>]", _SRC_FILE_RE.sub(self._file, out))
         return _CSS_RE.sub(

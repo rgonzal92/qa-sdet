@@ -614,6 +614,28 @@ class PluginLogAnonymizerAndExport(Base):
         for same in ("see #12 and C# in plan.json, run.json, ### Error, 2026-11-30, a .5s wait", "hooks/guard.py"):
             self.assertEqual(anon.text(same), same)
 
+    def test_a_ticket_folder_keeps_its_ticket_alias_and_loses_its_title_words(self):
+        """A ticket's folder is <KEY>-<slug>: the slug is the Jira title's words. They left a digest whole in free text
+        and a short path, and a full path turned the folder into one word, losing which ticket it was."""
+        anon = digest.Anonymizer(self.proj, core.config())
+        name = "PROJ-456-fix-intermittent-api-timeout"
+        cases = {
+            f"{self.proj}/qa-out/{name}/REPORT.md": "<project>/qa-out/TICKET-1-w1/REPORT.md",
+            f"wrote qa-out/{name} and {name}/bugs/BUG-1.md": "wrote qa-out/TICKET-1-w1 and TICKET-1-w1/bugs/BUG-1.md",
+            f"qa-mem rundir: renamed PROJ-456 -> {name}": "qa-mem rundir: renamed TICKET-1 -> TICKET-1-w1",
+        }
+        for raw, want in cases.items():
+            self.assertEqual(anon.text(raw), want, raw)
+        self.assertEqual(anon.name(name), "TICKET-1-w1")
+        self.assertEqual(anon.name("TICKET-1-w1"), "TICKET-1-w1")  # already masked: as it is
+        cmd = anon.command(f"qa-mem rundir '{self.proj}' --keys PROJ-456 --title 'Fix intermittent API timeout'")
+        outs = [*(anon.text(r) for r in cases), anon.name(name), cmd]
+        for word in ("fix", "intermittent", "api", "timeout"):
+            for out in outs:
+                self.assertNotIn(word, out.lower(), out)
+        for same in ("TICKET-1-TICKET-2", "TICKET-1-w1", "2026-11-24-TICKET-1"):
+            self.assertEqual(anon.text(same), same)
+
     def test_a_program_or_mcp_server_the_guard_names_is_aliased(self):
         """Found in an audit: the blocking word of a call (a program's name) and the MCP tool in a denial's reason kept
         the names the same call's command, masked, turned into aliases."""
