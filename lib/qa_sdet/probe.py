@@ -168,64 +168,39 @@ def _note_probe(method, url, status):
             return
 
 
-def _eval(js, target=None):
-    """One script in the `qa` browser's page, or in the frame `target` names: (what it returned, None), or (None,
-    'api-probe: …' problem)."""
+# api-probe's one run-code: the request is sent from the page, or, for a URL on another host than the page's, from the
+# first shown iframe that host serves (an app shell's module: from the shell's page the browser's cross-origin rule
+# refuses it, which read like an outage of the app, found live); the page sends it when no shown frame does. The
+# sending function runs in the page or the frame, as an eval's script does; the URL, the request and the header names
+# enter as JSON data (__DATA__), never as code.
+API_RC = """async page => { const [url, init, ok, cap, max] = __DATA__;
+  const send = async ([url, init, ok, cap]) => { try { const r = await fetch(url, init), h = {};
+      r.headers.forEach((v, k) => { if (ok.includes(k) || k.startsWith('x-ratelimit-')) h[k] = v; });
+      const t = await r.text(); return {status: r.status, ok: r.ok, url: r.url, headers: h, body: t.slice(0, cap)}; }
+    catch (e) { return {error: String(e), from: location.host, cross: new URL(url).host !== location.host}; } };
+  const host = u => { try { return new URL(u).host; } catch (e) { return ''; } }, want = host(url);
+  if (host(page.url()) !== want) for (const h of (await page.locator('iframe:visible').elementHandles()).slice(0, max)) {
+    const f = await h.contentFrame(); if (f && host(f.url()) === want) return f.evaluate(send, [url, init, ok, cap]); }
+  return page.evaluate(send, [url, init, ok, cap]); }"""
+
+
+def _probe_page(method, url, headers):
+    """One fetch inside the signed-in `qa` browser, in one call (API_RC): (result, None), or (None, 'api-probe: …'
+    problem)."""
+    init = {"method": method, "credentials": "include", "headers": headers}
+    data = [url, init, list(API_SAFE_HEADERS), API_PAGE_CAP, session.MAX_FRAMES]
     hint = "is the browser open? (qa-mem browser-open or page-start)"
     try:
-        r = session.pw_run(["-s=qa", "--raw", "eval", js] + ([target] if target else []), session.pw_env(), 30)
+        code = API_RC.replace("__DATA__", json.dumps(data))
+        r = session.pw_run(["-s=qa", "--raw", "run-code", code], session.pw_env(), 30)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, f"api-probe: browser tool failed ({e}); {hint}"
     if r.returncode != 0:
         detail = core.short((r.stderr or r.stdout or f"exited {r.returncode}").strip(), 200)
         return None, f"api-probe: browser tool failed ({detail}); {hint}"
-    res = session.unwrap_raw(r.stdout)
-    if isinstance(res, str):
-        res = session.unwrap_raw(res)
-    if not isinstance(res, dict):
+    res = session.raw_json(r.stdout)
+    if res is None:
         return None, f"api-probe: unexpected browser output ({core.short(r.stdout.strip(), 120)})"
-    return res, None
-
-
-def _probe_page(method, url, headers):
-    """One fetch inside the signed-in `qa` browser: (result, None), or (None, 'api-probe: …' problem). Every value
-    is a JSON string in the script, so page or caller text can't break out of it. A URL on another host than the
-    page's is sent from the shown frame that host serves (an app shell's module): from the shell's page the browser's
-    cross-origin rule refuses it, which read like an outage of the app (found live)."""
-
-    init = {"method": method, "credentials": "include", "headers": headers}
-    want = f"new URL({json.dumps(url)}).host"
-    send = (
-        f"try {{ const r = await fetch({json.dumps(url)}, {json.dumps(init)}), h = {{}}, "
-        f"ok = {json.dumps(list(API_SAFE_HEADERS))}; "
-        "r.headers.forEach((v, k) => { if (ok.includes(k) || k.startsWith('x-ratelimit-')) h[k] = v; }); "
-        "const t = await r.text(), out = {status: r.status, ok: r.ok, url: r.url, headers: h, "
-        f"body: t.slice(0, {API_PAGE_CAP})}}; "
-        "return JSON.stringify(out); } catch (e) { return JSON.stringify({error: String(e), from: location.host, "
-        f"cross: {want} !== location.host}}); }}"
-    )
-    framed = (
-        f"if ({want} !== location.host && [...document.querySelectorAll('iframe')].some(f => {{ try {{ "
-        f"return new URL(f.src, location.href).host === {want}; }} catch (e) {{ return false; }} }})) "
-        "return JSON.stringify({in_frame: true}); "
-    )
-    res, problem = _eval(f"(async () => {{ {framed}{send} }})()")
-    if problem:
-        return None, problem
-    if res.get("in_frame"):
-        res = None
-        in_frame = f"async el => {{ if ({want} !== location.host) return JSON.stringify({{skip: true}}); {send} }}"
-        for n in range(session.MAX_FRAMES):
-            got, problem = _eval(in_frame, session.FRAME.format(n))
-            if problem:  # no such frame (the module is mounted and hidden, or it went away)
-                break
-            if not got.get("skip"):
-                res = got
-                break
-        if res is None:  # the page sends it after all, as it does for a host no frame serves
-            res, problem = _eval(f"(async () => {{ {send} }})()")
-            if problem:
-                return None, problem
     if res.get("error"):
         _note_probe(method, url, "FAILED")
         cross = (
@@ -362,44 +337,125 @@ ROWS_JS = (
 )
 
 
-def _page_value(expr, target=None):
-    """(the parsed JSON object one `--raw eval` of expr returned, None) or (None, the error text)."""
+# One run-code call (Node, with Playwright's page) reads a page script in the top document and in each shown iframe at
+# once, with each iframe's [id, name] and host in the same pass: playwright-cli waits its settle (500 ms) after every
+# call, so an eval per frame waited it again for each frame. A look is {top, expr}: the expression the top document
+# answers ({v, frames} or the harvester's own) and the one each frame answers. The scripts and every value enter as one
+# JSON literal (__DATA__), never as code; the scripts run in the page, as an eval's do. Kind narrow and dark set the
+# window size or the color scheme and put it back in a `finally`; kind start is page-start's first look
+# (session.start_code): the page state, then, on the target's own host, signed in, with no HTTP error, the build
+# sources (a url or header read through the context's own request, which the page's request log doesn't list and the
+# settle doesn't wait for; the page's fetch when that fails) and the looks.
+PAGE_RC = """async page => { const D = __DATA__;
+  const said = e => String((e && e.message) || e).slice(0, 300);
+  const frame = async (h, i, expr) => { try { const f = await h.contentFrame(); if (!f) return {i, gone: true};
+      const [v, ident] = await Promise.all([f.evaluate(expr), h.evaluate(el => [el.id, el.getAttribute('name') || ''])]);
+      let host = ''; try { host = new URL(f.url()).host; } catch (e) {}
+      return {i, v, ident, host}; } catch (e) { return {i, error: said(e)}; } };
+  const everywhere = async look => { const top = await page.evaluate(look.top);
+      const n = Math.min(Number(top && top.frames) || 0, D.max);
+      const hs = (await page.locator('iframe:visible').elementHandles()).slice(0, n);
+      return {top, frames: await Promise.all(hs.map((h, i) => frame(h, i, look.expr)))}; };
+  const fetched = async b => { const u = new URL(b.type === 'url' ? b.value : page.url(), page.url()).href;
+      let r = null; try { r = await page.context().request.get(u, {timeout: 10000}); } catch (e) {}
+      if (r && r.ok()) return b.type === 'url' ? r.text()
+        : r.headersArray().filter(h => h.name.toLowerCase() === b.value.toLowerCase()).map(h => h.value).join(', ');
+      return page.evaluate(([u, url, h]) => fetch(u).then(r => url ? r.text() : (r.headers.get(h) || '')), [u, b.type === 'url', b.value]); };
+  const build = async b => { try { const t = b.type === 'selector' ? await page.evaluate(async sel => {
+        for (let i = 0; i < 20; i++) { const t = ((document.querySelector(sel) || {}).textContent || '').trim(); if (t) return t;
+          await new Promise(r => setTimeout(r, 100)); } return ''; }, b.value) : await fetched(b);
+      return {text: String(t ?? '')}; } catch (e) { return {error: said(e)}; } };
+  if (D.kind === 'start') { const s = await page.evaluate(D.state);
+    if (s.host !== D.host || s.hasPassword || s.status >= 400) return s;
+    const builds = await Promise.all(D.builds.map(build));
+    return {...s, builds, looks: await Promise.all(D.looks.map(l => everywhere(l).catch(e => ({error: said(e)}))))}; }
+  if (D.kind === 'narrow') { const size = await page.evaluate('[innerWidth, innerHeight]');
+    try { await page.setViewportSize(D.size); return {size, ...(await everywhere(D.looks[0]))}; }
+    finally { await page.setViewportSize({width: size[0] || 1280, height: size[1] || 800}); } }
+  if (D.kind === 'dark') { const light = await everywhere(D.looks[0]);
+    try { await page.emulateMedia({colorScheme: 'dark'}); return {light, dark: await everywhere(D.looks[0])}; }
+    finally { await page.emulateMedia({colorScheme: null}); } }
+  return everywhere(D.looks[0]); }"""
 
-    ok, out = session.pw(["--raw", "eval", expr] + ([target] if target else []), session.EVAL_SECONDS)
-    v = session.unwrap_raw(out) if ok else None
-    v = session.unwrap_raw(v) if isinstance(v, str) else v  # --raw prints the JSON string, quoted or not
-    if isinstance(v, dict):
+
+def look(expr):
+    """The look of a page script whose value is JSON: {v, frames} in the top document, the value in a frame."""
+    return {"top": f"({{v: {expr}, frames: {VISIBLE_FRAMES_JS}}})", "expr": expr}
+
+
+MAP_LOOK = {
+    "top": f"({{...JSON.parse({session.HARVESTER_JS}), frames: {VISIBLE_FRAMES_JS}}})",
+    "expr": session.HARVESTER_JS,
+}
+
+
+def page_code(kind, looks, **data):
+    """The run-code script of a PAGE_RC kind: its data in one JSON literal (ASCII: every other character escaped)."""
+    return PAGE_RC.replace("__DATA__", json.dumps({"kind": kind, "looks": looks, "max": session.MAX_FRAMES, **data}))
+
+
+def _page_run(kind, looks, **data):
+    """(the object one PAGE_RC run-code returned, None) or (None, the error text)."""
+    ok, out = session.pw(["--raw", "run-code", page_code(kind, looks, **data)], session.EVAL_SECONDS)
+    v = session.raw_json(out) if ok else None
+    if v is not None:
         return v, None
     return None, (out if not ok else f"unexpected browser output ({core.short(' '.join(out.split()), 120)})")
 
 
-def _everywhere(expr):
-    """expr (a JS expression whose value is JSON) in the top document, then in each shown iframe as session.FRAME enters
-    it, at most session.MAX_FRAMES: (([(where, value)], notes, shown frames), None), where "" is the top document and a
-    frame is named by the prefix a locator takes in it (core.frame_prefix); (None, error text) when the top document
-    can't be read."""
-
-    top, err = _page_value(f"JSON.stringify({{v: {expr}, frames: {VISIBLE_FRAMES_JS}}})")
-    if top is None:
-        return None, err
-    found, notes = [("", top.get("v"))], []
-    frames = top.get("frames") if isinstance(top.get("frames"), int) else 0
-    for f in range(min(frames, session.MAX_FRAMES)):
-        res, err = _page_value(f"el => JSON.stringify({{v: {expr}}})", session.FRAME.format(f))
-        if res is None:  # no such frame (it went away) is no failure
-            if "does not match any elements" not in err:
-                notes.append(f"frame {f} failed ({core.short(' '.join(err.split()), 120)})")
+def framed(got):
+    """(the top document's answer, the shown frames read in order up to one that went away or failed, notes, the
+    shown frames counted) of an `everywhere` answer, or None when it holds no top document's answer. A frame that went
+    away is no failure; one that failed is named in notes."""
+    top = got.get("top") if isinstance(got, dict) else None
+    if not isinstance(top, dict):
+        return None
+    frames, notes = [], []
+    for f in got.get("frames") if isinstance(got.get("frames"), list) else []:
+        if not isinstance(f, dict) or f.get("gone"):
             break
-        if res.get("v"):  # one more call, only for a frame that holds something
-            found.append((core.frame_prefix(f, *session.frame_ident(f)), res["v"]))
-    return (found, notes, frames), None
+        if f.get("error"):
+            notes.append(f"frame {len(frames)} failed ({core.short(' '.join(str(f['error']).split()), 120)})")
+            break
+        frames.append(f)
+    count = top.get("frames") if isinstance(top.get("frames"), int) else 0
+    return top, frames, notes, count
 
 
-def _broken():
-    got, err = _everywhere(BROKEN_JS)
-    if got is None:
+def _unread(got):
+    """Why an `everywhere` answer holds no top document's answer: the error it caught, or what came instead."""
+    if isinstance(got, dict) and got.get("error"):
+        return core.short(" ".join(str(got["error"]).split()), 200)
+    return f"unexpected browser output ({core.short(json.dumps(got), 120)})"
+
+
+def _found(got):
+    """(([(where, value)], notes, shown frames), None) of an `everywhere` answer: "" is the top document, a frame is
+    named by the prefix a locator takes in it (core.frame_prefix), and only a frame that holds something is listed."""
+    read = framed(got)
+    if read is None:
+        return None, _unread(got)
+    top, frames, notes, count = read
+    ident = lambda f: [x for x in f.get("ident") or [] if isinstance(x, str)][:2]
+    found = [("", top.get("v"))] + [
+        (core.frame_prefix(k, *ident(f)), f["v"]) for k, f in enumerate(frames) if f.get("v")
+    ]
+    return (found, notes, count), None
+
+
+def _everywhere(expr, kind="look", **data):
+    """expr in the top document and in each shown iframe, at most session.MAX_FRAMES, in one call (PAGE_RC): as
+    _found gives it, or (None, error text) when the top document can't be read."""
+    got, err = _page_run(kind, [look(expr)], **data)
+    return _found(got) if got is not None else (None, err)
+
+
+def broken_result(got):
+    """probe broken's result from an `everywhere` answer of BROKEN_JS (page-start reads it in its own call)."""
+    found, err = _found(got)
+    if found is None:
         return None, err
-    found, notes, frames = got
+    found, notes, frames = found
     hits = [
         (f"in frame {where}: " if where else "") + str(h)
         for where, v in found
@@ -408,37 +464,31 @@ def _broken():
     return {"probe": "broken", "frames": frames, "hits": hits} | ({"notes": notes} if notes else {}), None
 
 
-def _narrow():
-    """The broken-output probe at a phone's width; the window size is put back whatever happens."""
+def _broken():
+    got, err = _page_run("look", [look(BROKEN_JS)])
+    return broken_result(got) if got is not None else (None, err)
 
-    size, err = _page_value("JSON.stringify({w: innerWidth, h: innerHeight})")
-    if size is None:
-        return None, err
-    back = [str(int(size.get("w") or 1280)), str(int(size.get("h") or 800))]
-    try:
-        ok, out = session.pw(["resize", *NARROW], session.EVAL_SECONDS)
-        res, err = _broken() if ok else (None, out)
-    finally:
-        session.pw(["resize", *back], session.EVAL_SECONDS)
+
+def _narrow():
+    """The broken-output probe at a phone's width, in one call; the window size is put back whatever happens."""
+    got, err = _page_run("narrow", [look(BROKEN_JS)], size={"width": int(NARROW[0]), "height": int(NARROW[1])})
+    res, err = broken_result(got) if got is not None else (None, err)
     if res is None:
         return None, err
+    size = got.get("size") if isinstance(got.get("size"), list) and len(got["size"]) == 2 else [0, 0]
+    back = [str(int(n) if isinstance(n, (int, float)) and n else d) for n, d in zip(size, (1280, 800))]
     return res | {"probe": "narrow", "size": "x".join(NARROW), "restored": "x".join(back)}, None
 
 
 def _dark():
-    """The contrast read in light, then in dark mode; the emulation is cleared whatever happens."""
-
-    light, err = _everywhere(DARK_JS)
-    if light is None:
+    """The contrast read in light, then in dark mode, in one call; the emulation is cleared whatever happens."""
+    got, err = _page_run("dark", [look(DARK_JS)])
+    if got is None:
         return None, err
-    try:
-        ok, out = session.pw(["set-color-scheme", "dark"], session.EVAL_SECONDS)
-        dark, err = _everywhere(DARK_JS) if ok else (None, out)
-    finally:
-        session.pw(["clear-color-scheme"], session.EVAL_SECONDS)
-    if dark is None:
-        return None, err
-    lt, dk = ({where or "top": v for where, v in got[0]} for got in (light, dark))
+    (light, err), (dark, err2) = _found(got.get("light")), _found(got.get("dark"))
+    if light is None or dark is None:
+        return None, err or err2
+    lt, dk = ({where or "top": v for where, v in read[0]} for read in (light, dark))
     res = {"probe": "dark", "light": lt.pop("top", None), "dark": dk.pop("top", None)}
     res["ignores_dark_mode"] = (res["light"] or {}).get("background") == (res["dark"] or {}).get("background")
     if lt or dk:
@@ -453,29 +503,25 @@ def _found_in(expr, key, kind):
         return None, err
     found, notes, _ = got
     res = {"probe": kind, key: next((v for where, v in found if v and not where), [])}
-    framed = {where: v for where, v in found if where and v}
-    if framed:
-        res["in_frames"] = framed
+    framed_ = {where: v for where, v in found if where and v}
+    if framed_:
+        res["in_frames"] = framed_
     return res | ({"notes": notes} if notes else {}), None
 
 
-def _map(hosts):
-    """The page's same-host links and the triggers of its in-page states (session.HARVESTER_JS), with the states of the
-    shown frames on allowedHosts (a frame's own links are no page users open)."""
-
-    top, err = _page_value(f"JSON.stringify({{...JSON.parse({session.HARVESTER_JS}), frames: {VISIBLE_FRAMES_JS}}})")
-    if top is None:
-        return None, err
+def map_result(got, hosts):
+    """probe map's result from an `everywhere` answer of MAP_LOOK: the page's same-host links and the triggers of its
+    in-page states (session.HARVESTER_JS), with the states of the shown frames on allowedHosts (a frame's own links are
+    no page users open)."""
+    read = framed(got)
+    if read is None:
+        return None, _unread(got)
+    top, frames, notes, _ = read
     pairs = lambda v: [x for x in (v if isinstance(v, list) else []) if isinstance(x, list) and len(x) == 2]
-    states, notes = pairs(top.get("states")), []
-    frames = top.get("frames") if isinstance(top.get("frames"), int) else 0
-    for f in range(min(frames, session.MAX_FRAMES)):
-        fh, err = _page_value(session.FRAME_HARVEST_JS, session.FRAME.format(f))
-        if fh is None:
-            if "does not match any elements" not in err:
-                notes.append(f"frame {f} failed ({core.short(' '.join(err.split()), 120)})")
-            break
-        if core.url_allowed(f"https://{fh.get('host') or ''}/", hosts):
+    states = pairs(top.get("states"))
+    for f in frames:
+        fh = session.raw_json(f["v"]) if isinstance(f.get("v"), str) else None
+        if fh is not None and core.url_allowed(f"https://{f.get('host') or ''}/", hosts):
             states += pairs(fh.get("states"))
     kept = {}  # one per kind and trigger; one that deletes or signs out is never opened
     for st in states:
@@ -483,6 +529,11 @@ def _map(hosts):
             kept.setdefault((st[0], st[1]), st)
     res = {"probe": "map", "links": pairs(top.get("links")), "states": list(kept.values())}
     return res | ({"notes": notes} if notes else {}), None
+
+
+def _map(hosts):
+    got, err = _page_run("look", [MAP_LOOK])
+    return map_result(got, hosts) if got is not None else (None, err)
 
 
 def map_transitions(links, base_url, hosts, here=""):

@@ -144,8 +144,14 @@ class PlaywrightCli(BrowserBase):
         sources = [{"type": "selector", "value": "#build"}, {"type": "url", "value": "/modules/version.txt"}]
         self.config(**{**json.loads(core.CONFIG.read_text()), "buildSource": sources})
         one_eval = mock.patch.object(session, "_read_build", side_effect=AssertionError("read source by source"))
-        with one_eval:  # page-start reads both in its sign-in check's eval
+        with one_eval:  # page-start reads both in its sign-in check's call
             self.assertEqual(self.open("/console/schedules")["build"], "1.0.0+schedules-1.0")
+        # the url read through the context's own request: the page's request log doesn't list it (the explorer's
+        # requests and body-check read that log) and the call's settle doesn't wait a second time for it
+        self.assertNotIn("version.txt", self.pw("requests", "--all"))
+        code, out, err = cli("page-start", self.base + "/console/schedules")
+        self.assertEqual((code, json.loads(out)["build"]), (0, "1.0.0+schedules-1.0"), err)
+        self.assertNotIn("version.txt", self.pw("requests", "--all"))
 
     def test_a_response_body_is_printed_alone(self):  # the explorer pipes it into `qa-mem body-check`
         self.open("/gql.html")

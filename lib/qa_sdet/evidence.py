@@ -45,6 +45,21 @@ SCROLL = "el.scrollIntoView({block: 'center', behavior: 'instant'})"
 BOX = "[r.x, r.y, Math.max(1, r.width), Math.max(1, r.height), innerWidth, innerHeight].map(Math.round).join(',')"
 
 
+# evidence's one call: the element scrolled to and its box read (a CSS selector's first shown match through `find`, an
+# eval's script; a snapshot ref through Playwright's locator, which reaches into a frame), then, when the box is on
+# screen and Pillow will draw on it (png), the screenshot at once: nothing moves between the box and the image. Every
+# value enters as JSON data (__DATA__); `got` is the box ('x,y,w,h,viewport width,viewport height'), 'hidden', or ''.
+EVIDENCE_RC = """async page => { const D = __DATA__; let got;
+  if (D.ref === null) got = await page.evaluate(D.find);
+  else { const l = page.locator('aria-ref=' + D.ref); await l.evaluate(el => __SCROLL__);
+    const r = await l.boundingBox(); if (!r || r.width <= 0 || r.height <= 0) return {got: 'hidden'};
+    const [innerWidth, innerHeight] = await page.evaluate(() => [innerWidth, innerHeight]); got = __BOX__; }
+  const [x, y, w, h, vw, vh] = String(got || '').split(',').map(Number);
+  if (!D.png || !(x < vw && y < vh && x + w > 0 && y + h > 0)) return {got};
+  try { await page.screenshot({path: D.png, type: 'png'}); } catch (e) { return {got, error: String((e && e.message) || e).slice(0, 300)}; }
+  return {got, shot: true}; }""".replace("__SCROLL__", SCROLL).replace("__BOX__", BOX)
+
+
 def has_pillow():
     """Whether Pillow imports: checked before a screenshot only Pillow would draw on (without it, the browser draws the
     box and its screenshot is the image)."""
@@ -97,17 +112,27 @@ def evidence(path, label, selector=None, ref=None):
         print(f"evidence: {what}" + (f": {detail}" if detail else ""), file=sys.stderr)
         return 1
 
-    if selector is not None:  # the selector reaches the page as a JSON string, never as code
-        # its first match that is shown: a hidden twin (an old message, a template) shows no problem. Found in an
-        # audit: exit 2 with a message about `--box`, and an image with no box left where the evidence belongs
-        js = (
-            f"(() => {{ const all = [...document.querySelectorAll({json.dumps(selector)})]; if (!all.length) return ''; "
-            "const el = all.find(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }); "
-            f"if (!el) return 'hidden'; {SCROLL}; const r = el.getBoundingClientRect(); return {BOX}; }})()"
-        )
-        r = pw("--raw", "eval", js)
-        got = session.unwrap_raw(r.stdout) if r.returncode == 0 else None
-        if r.returncode:
+    # the selector reaches the page as a JSON string, never as code: its first match that is shown, as a hidden twin (an
+    # old message, a template) shows no problem. Found in an audit: exit 2 with a message about `--box`, and an image
+    # with no box left where the evidence belongs. A ref may sit in a frame, where a selector can't reach: its box in
+    # the page's own coordinates takes Playwright's locator, so the one fixed script runs through `run-code` (the guard
+    # keeps that verb from agents; the ref is checked above). Found in an audit: the browser's own highlight dimmed the
+    # element and put a tooltip with an internal locator under it, over the error line the image was taken for.
+    find = (
+        f"(() => {{ const all = [...document.querySelectorAll({json.dumps(selector)})]; if (!all.length) return ''; "
+        "const el = all.find(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }); "
+        f"if (!el) return 'hidden'; {SCROLL}; const r = el.getBoundingClientRect(); return {BOX}; }})()"
+    )
+    pillow = has_pillow()
+    data = {"find": find if selector is not None else None, "ref": ref, "png": str(png) if pillow else None}
+    r = pw("--raw", "run-code", EVIDENCE_RC.replace("__DATA__", json.dumps(data)))
+    res = session.raw_json(r.stdout) if r.returncode == 0 else None
+    got = res.get("got") if res else None
+    shot = lambda box: res is not None and res.get("shot") is True and annotate(png, [box], label)
+    if res is not None and res.get("error"):
+        return fail(f"screenshot failed: {core.short(str(res['error']), 200)}")
+    if selector is not None:
+        if res is None:
             return fail("the element lookup failed", r)
         if not isinstance(got, str) or not got.strip():
             return fail(f"no element matches {selector!r} (in a frame? use --ref from `find`)")
@@ -116,40 +141,22 @@ def evidence(path, label, selector=None, ref=None):
         box = _on_screen(got)
         if box is None:
             return fail(f"the element {selector!r} is not on screen after scrolling to it: nothing saved")
-        if has_pillow():
-            r = pw("screenshot", f"--filename={png}")
-            if r.returncode:
-                return fail("screenshot failed", r)
-            if annotate(png, [box], label):
-                print(json.dumps({"path": str(png), "annotated": True, "method": "pillow"}))
-                return 0
+        if shot(box):
+            print(json.dumps({"path": str(png), "annotated": True, "method": "pillow"}))
+            return 0
         target = selector  # no Pillow: the screenshot with the browser's own box
     else:
-        # A ref may sit in a frame, where a selector can't reach. Its box in the page's own coordinates takes
-        # Playwright's locator, so this one fixed script runs through `run-code` (the guard keeps that verb from agents;
-        # the ref is checked above). Found in an audit: the browser's own highlight dimmed the element and put a tooltip
-        # with an internal locator under it, over the error line the image was taken for.
-        code = (
-            f"async page => {{ const l = page.locator('aria-ref={ref}'); await l.evaluate(el => {SCROLL}); "
-            "const r = await l.boundingBox(); if (!r || r.width <= 0 || r.height <= 0) return 'hidden'; "
-            "const [innerWidth, innerHeight] = await page.evaluate(() => [innerWidth, innerHeight]); "
-            f"return {BOX}; }}"
-        )
-        r = pw("--raw", "run-code", code)
-        got = session.unwrap_raw(r.stdout) if r.returncode == 0 else None
         if isinstance(got, str) and got.strip() == "hidden":
             return fail(f"the element {ref!r} has no size on the page (hidden, or empty): nothing saved")
         box = _on_screen(got) if isinstance(got, str) else None
         if box is None and _numbers(got) is not None:  # a box, but off screen: as for a selector, nothing saved
             return fail(f"the element {ref!r} is not on screen after scrolling to it: nothing saved")
-        if box is not None:
-            r = pw("screenshot", f"--filename={png}") if has_pillow() else None
-            if r is not None and r.returncode:
-                return fail("screenshot failed", r)
-            if r is not None and annotate(png, [box], label):
-                print(json.dumps({"path": str(png), "annotated": True, "method": "pillow"}))
-                return 0
-        else:  # the browser tool gave no box (an older one, a ref that is gone): scroll to it, or say it is gone
+        if box is not None and shot(box):
+            print(json.dumps({"path": str(png), "annotated": True, "method": "pillow"}))
+            return 0
+        if (
+            box is None
+        ):  # the browser tool gave no box (an older one, a ref that is gone): scroll to it, or say it is gone
             r = pw("eval", f"el => {SCROLL}", ref)
             if r.returncode:
                 return fail(f"no element {ref!r} (take a fresh `find`)", r)

@@ -9,7 +9,7 @@ from unittest import mock
 
 from support import SESSION_CFG, Base, cli, done
 
-from qa_sdet import probe
+from qa_sdet import probe, session
 
 
 class ApiProbe(Base):
@@ -98,7 +98,7 @@ class ApiProbe(Base):
         )  # no set-cookie, no unknown name
         self.assertEqual(json.loads(out["body"]), {"name": "qa-sdet-zone-1", "apiToken": "[REDACTED]", "speed": 130})
         cmd = mrun.call_args[0][0]
-        self.assertEqual(cmd[:4], ["playwright-cli", "-s=qa", "--raw", "eval"])
+        self.assertEqual(cmd[:4], ["playwright-cli", "-s=qa", "--raw", "run-code"])
         for needle in ('"credentials": "include"', json.dumps(self.URL), '"method": "GET"'):
             self.assertIn(needle, cmd[4])
         for secret in ("cookie", "localStorage", "sessionStorage"):
@@ -113,6 +113,8 @@ class ApiProbe(Base):
         for v in (url, evil, "X-Note"):
             self.assertIn(json.dumps(v)[1:-1], js)  # as the JSON-escaped text of a string literal
         self.assertNotIn(evil, js)  # never as raw text
+        data = json.loads(js.split("= ", 1)[1].split(";\n", 1)[0])
+        self.assertEqual(js.replace(json.dumps(data), "__DATA__"), probe.API_RC)  # the code itself is fixed
 
     def test_a_non_json_body_is_scrubbed_and_capped(self):
         html = "<p>Authorization: Bearer abc.def.ghi</p>\n" + "x" * 6000
@@ -199,23 +201,17 @@ class ApiProbe(Base):
 
     def test_a_request_to_a_modules_host_is_sent_from_the_frame_that_host_serves(self):
         """Found live: an app shell loads a module from another host. A probe of that host's API sent from the shell's
-        page got a network error (the browser's cross-origin rule) where the module's own call got 200."""
+        page got a network error (the browser's cross-origin rule) where the module's own call got 200. One call finds
+        the shown frame of that host and sends it from there (tests/test_browser.py ApiProbe runs it)."""
         self.config(**{**self.CFG, "allowedHosts": ["qa.example.com", "mod.example.com"]})
         url = "https://mod.example.com/api/signs"
-        seq = [self.raw(in_frame=True), self.raw(skip=True), self.page(body='{"n": 1}', url=url)]
-        code, out, err, mrun = self.probe("GET", url, seq=seq)
+        code, out, err, mrun = self.probe("GET", url, seq=[self.page(body='{"n": 1}', url=url)])
         self.assertEqual((code, out["status"], out["body"]), (0, 200, '{"n":1}'), err)
-        calls = [c[0][0] for c in mrun.call_args_list]
-        self.assertEqual([len(c) for c in calls], [5, 6, 6])  # the page, then one shown frame after the other
-        self.assertEqual([c[5].split(" >> ")[1] for c in calls[1:]], ["nth=0", "nth=1"])
-        self.assertIn("location.host", calls[1][4])  # a frame of another host answers `skip` and sends nothing
-        # no frame of that host is shown after all (a module kept mounted and hidden): the page sends it, as before
-        gone = done(1, err="Error: locator.evaluate: Locator 'x' does not match any elements")
-        code, out, err, mrun = self.probe("GET", url, seq=[self.raw(in_frame=True), gone, self.page(url=url)])
-        self.assertEqual((code, out["status"]), (0, 200), err)
-        last = mrun.call_args_list[-1][0][0]
-        self.assertEqual(len(last), 5)
-        self.assertNotIn("in_frame", last[4])  # it does not ask for a frame a second time
+        self.assertEqual(mrun.call_count, 1)
+        js = mrun.call_args[0][0][4]
+        self.assertEqual(json.loads(js.split("= ", 1)[1].split(";\n", 1)[0])[4], session.MAX_FRAMES)
+        for part in ("iframe:visible", "f.evaluate(send", "page.evaluate(send"):
+            self.assertIn(part, js)
 
     def test_a_request_the_browser_refused_to_another_host_says_so(self):
         """Found live: `TypeError: Failed to fetch` on a module's host read like an outage of the app."""
@@ -252,12 +248,24 @@ def raw(value):
     return done(0, out=json.dumps(json.dumps(value)) + "\n")
 
 
-NO_FRAME = done(1, err="Error: locator.evaluate: does not match any elements")
+def rc(value):
+    """What `playwright-cli --raw run-code` prints for a script that returns value."""
+    return done(0, out=json.dumps(value) + "\n")
+
+
+def everywhere(top, *frames):
+    """probe.PAGE_RC's answer for one look: the top document's, then each shown frame's, in order."""
+    return {"top": top, "frames": [{"i": i, **f} for i, f in enumerate(frames)]}
+
+
+def rc_data(code):
+    return json.loads(code.split("const D = ", 1)[1].split(";\n", 1)[0])
 
 
 class PageProbe(Base):
     """`qa-mem probe <kind>`: the tips file's read-only page checks, run by the tool in the top document and in each
-    shown iframe (session.FRAME), so the explorer retypes no script and misses no frame."""
+    shown iframe in one run-code call (one settle wait, not one a frame), so the explorer retypes no script and misses
+    no frame."""
 
     CFG = SESSION_CFG
 
@@ -270,18 +278,13 @@ class PageProbe(Base):
             code, out, err = cli("probe", *args)
         return code, (json.loads(out) if out.strip() else None), err, [c[0][0] for c in mrun.call_args_list]
 
-    def test_broken_reads_the_top_document_and_each_shown_frame(self):
-        from qa_sdet import session
-
-        code, out, err, calls = self.probe(
-            "broken",
-            seq=[
-                raw({"v": ["text: NaN km/h"], "frames": 2}),
-                raw({"v": ["raw timestamp: 2026-11-15T14:30:00Z", "over 100%: 800%"]}),
-                raw(["module", ""]),  # the frame's id: its hits are named by the prefix a locator takes
-                raw({"v": []}),
-            ],
+    def test_broken_reads_the_top_document_and_each_shown_frame_in_one_call(self):
+        answer = everywhere(
+            {"v": ["text: NaN km/h"], "frames": 2},
+            {"v": ["raw timestamp: 2026-11-15T14:30:00Z", "over 100%: 800%"], "ident": ["module", ""], "host": "q"},
+            {"v": [], "ident": ["", ""], "host": "q"},
         )
+        code, out, err, calls = self.probe("broken", seq=[rc(answer)])
         self.assertEqual(code, 0, err)
         self.assertEqual(
             out,
@@ -295,65 +298,74 @@ class PageProbe(Base):
                 ],
             },
         )
-        self.assertEqual(calls[1][-1], session.FRAME.format(0))
-        self.assertTrue(calls[1][-2].startswith("el => "))
-        self.assertEqual(calls[3][-1], session.FRAME.format(1))
-        self.assertIn("checkVisibility", calls[0][-1])  # the shown frames only, as session.FRAME matches them
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:4], ["playwright-cli", "-s=qa", "--raw", "run-code"])
+        data = rc_data(calls[0][-1])
+        self.assertEqual(
+            (data["kind"], data["max"], data["looks"]), ("look", max_frames(), [probe.look(probe.BROKEN_JS)])
+        )
+        self.assertEqual(calls[0][-1].replace(json.dumps(data), "__DATA__"), probe.PAGE_RC)  # the code itself is fixed
+        self.assertIn("checkVisibility", data["looks"][0]["top"])  # the shown frames only, as iframe:visible
         for part in ("elementFromPoint", "zero count", "raw timestamp", "over 100%", "no accessible name"):
-            self.assertIn(part, calls[0][-1])
+            self.assertIn(part, data["looks"][0]["expr"])
 
     def test_a_frame_that_went_away_ends_the_frames_and_a_failed_one_is_named(self):
-        _, out, _, calls = self.probe("broken", seq=[raw({"v": [], "frames": 3}), NO_FRAME])
-        self.assertEqual((out["hits"], len(calls)), ([], 2))
+        gone = everywhere({"v": [], "frames": 3}, {"gone": True}, {"v": ["x"], "ident": ["a", ""]})
+        _, out, _, calls = self.probe("broken", seq=[rc(gone)])
+        self.assertEqual((out["hits"], len(calls)), ([], 1))
         self.assertNotIn("notes", out)
-        _, out, _, _ = self.probe("broken", seq=[raw({"v": [], "frames": 1}), done(1, err="Error: Target crashed")])
-        self.assertIn("frame 0 failed", out["notes"][0])
-        _, out, _, calls = self.probe("broken", seq=[raw({"v": [], "frames": 9}), *[raw({"v": []})] * 9])
-        self.assertEqual(len(calls), 1 + max_frames())
+        crashed = everywhere({"v": [], "frames": 1}, {"error": "Target crashed"})
+        _, out, _, _ = self.probe("broken", seq=[rc(crashed)])
+        self.assertIn("frame 0 failed (Target crashed)", out["notes"][0])
 
     def test_no_open_browser_is_exit_1_without_a_stack_trace(self):
-        for seq in ([done(1, err="Error: the browser 'qa' is not open")], [done(0, out="garbage")]):
+        for seq in ([done(1, err="Error: the browser 'qa' is not open")], [done(0, out="garbage")], [rc({"x": 1})]):
             code, out, err, _ = self.probe("broken", seq=seq)
             self.assertEqual((code, out), (1, None))
             self.assertIn("probe broken", err)
             self.assertNotIn("Traceback", err)
 
-    def test_narrow_restores_the_window_even_when_the_probe_fails(self):
-        code, out, _, calls = self.probe(
-            "narrow",
-            seq=[raw({"w": 1280, "h": 800}), done(0), raw({"v": ["wider than the window"], "frames": 0}), done(0)],
-        )
+    def test_narrow_resizes_and_restores_the_window_in_the_same_call(self):
+        answer = {"size": [1280, 800], **everywhere({"v": ["wider than the window"], "frames": 0})}
+        code, out, _, calls = self.probe("narrow", seq=[rc(answer)])
         self.assertEqual(code, 0)
-        self.assertEqual((out["probe"], out["size"], out["hits"]), ("narrow", "390x844", ["wider than the window"]))
-        self.assertEqual([calls[1][2:], calls[3][2:]], [["resize", "390", "844"], ["resize", "1280", "800"]])
-        code, _, _, calls = self.probe(
-            "narrow", seq=[raw({"w": 1024, "h": 700}), done(0), done(1, err="boom"), done(0)]
+        self.assertEqual(
+            (out["probe"], out["size"], out["restored"], out["hits"]),
+            ("narrow", "390x844", "1280x800", ["wider than the window"]),
         )
-        self.assertEqual((code, calls[-1][2:]), (1, ["resize", "1024", "700"]))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(rc_data(calls[0][-1])["size"], {"width": 390, "height": 844})
+        self.assertIn("finally { await page.setViewportSize({width: size[0] || 1280", calls[0][-1])
+        code, out, err, _ = self.probe("narrow", seq=[done(1, err="boom")])
+        self.assertEqual((code, out), (1, None))
+        self.assertIn("boom", err)
 
-    def test_dark_compares_light_and_dark_and_clears_the_scheme(self):
+    def test_dark_compares_light_and_dark_and_clears_the_scheme_in_the_same_call(self):
         light = {"background": "rgb(255, 255, 255)", "faint": []}
         dark = {"background": "rgb(0, 0, 0)", "faint": ["Total (1.1)"]}
-        code, out, _, calls = self.probe(
-            "dark",
-            seq=[raw({"v": light, "frames": 0}), done(0), raw({"v": dark, "frames": 0}), done(0)],
-        )
+        answer = {"light": everywhere({"v": light, "frames": 0}), "dark": everywhere({"v": dark, "frames": 0})}
+        code, out, _, calls = self.probe("dark", seq=[rc(answer)])
         self.assertEqual(code, 0)
         self.assertEqual((out["light"], out["dark"], out["ignores_dark_mode"]), (light, dark, False))
-        self.assertEqual([calls[1][2:], calls[3][2:]], [["set-color-scheme", "dark"], ["clear-color-scheme"]])
-        _, _, _, calls = self.probe("dark", seq=[raw({"v": light, "frames": 0}), done(0), done(1, err="x"), done(0)])
-        self.assertEqual(calls[-1][2:], ["clear-color-scheme"])
+        self.assertEqual((len(calls), rc_data(calls[0][-1])["kind"]), (1, "dark"))
+        self.assertIn("finally { await page.emulateMedia({colorScheme: null}); }", calls[0][-1])
+        framed = {
+            "light": everywhere({"v": light, "frames": 1}, {"v": dark, "ident": ["m", ""]}),
+            "dark": answer["dark"],
+        }
+        _, out, _, _ = self.probe("dark", seq=[rc(framed)])
+        self.assertEqual(out["frames"], {"light": {"locator('#m').contentFrame().": dark}, "dark": {}})
 
     def test_canary_and_rows_take_their_text_as_data(self):
         tricky = "qa-sdet-canary'); alert(1); ('"
-        code, out, _, calls = self.probe(
-            "canary", tricky, seq=[raw({"v": [{"tag": "TD", "text": "x", "injected": 1}], "frames": 0})]
-        )
+        answer = everywhere({"v": [{"tag": "TD", "text": "x", "injected": 1}], "frames": 0})
+        code, out, _, calls = self.probe("canary", tricky, seq=[rc(answer)])
         self.assertEqual((code, out["found"]), (0, [{"tag": "TD", "text": "x", "injected": 1}]))
-        self.assertIn(json.dumps(tricky), calls[0][-1])
-        code, out, _, calls = self.probe("rows", "[role=row]", seq=[raw({"v": ["A", "B"], "frames": 0})])
+        self.assertIn(json.dumps(tricky), rc_data(calls[0][-1])["looks"][0]["expr"])
+        self.assertEqual(calls[0][-1].replace(json.dumps(rc_data(calls[0][-1])), "__DATA__"), probe.PAGE_RC)
+        code, out, _, calls = self.probe("rows", "[role=row]", seq=[rc(everywhere({"v": ["A", "B"], "frames": 0}))])
         self.assertEqual((code, out["rows"]), (0, ["A", "B"]))
-        self.assertIn(json.dumps("[role=row]"), calls[0][-1])
+        self.assertIn(json.dumps("[role=row]"), rc_data(calls[0][-1])["looks"][0]["expr"])
 
     def test_map_lists_links_and_states_of_the_page_and_of_frames_on_allowed_hosts(self):
         top = {
@@ -361,17 +373,19 @@ class PageProbe(Base):
             "states": [["tab", "Details"], ["menuitem", "Delete all"]],
             "frames": 2,
         }
-        code, out, _, calls = self.probe(
-            "map",
-            seq=[
-                raw(top),
-                raw({"links": [["/m/x", "X"]], "states": [["button-by-word", "New zone"]], "host": "qa.example.com"}),
-                raw({"links": [], "states": [["tab", "Ads"]], "host": "ads.other.example"}),
-            ],
+        answer = everywhere(
+            top,
+            {
+                "v": json.dumps({"links": [["/m/x", "X"]], "states": [["button-by-word", "New zone"]]}),
+                "host": "qa.example.com",
+            },
+            {"v": json.dumps({"links": [], "states": [["tab", "Ads"]]}), "host": "ads.other.example"},
         )
+        code, out, _, calls = self.probe("map", seq=[rc(answer)])
         self.assertEqual(code, 0)
         self.assertEqual(out["links"], [["/app/list", "List"]])  # a module's own URL is no page users open
         self.assertEqual(out["states"], [["tab", "Details"], ["button-by-word", "New zone"]])
+        self.assertEqual((len(calls), rc_data(calls[0][-1])["looks"]), (1, [probe.MAP_LOOK]))
 
     def test_usage_errors(self):
         for args in ((), ("nope",), ("canary",), ("rows",), ("broken", "x"), ("canary", " ")):

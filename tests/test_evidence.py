@@ -357,6 +357,21 @@ class Annotate(Base):
         self.assertEqual(img.getpixel((30, img.height - 40 + 30)), (128, 128, 128))
 
 
+def box(got):
+    """What evidence's run-code prints when it read the element's box (or 'hidden', or '') and took no screenshot."""
+    return done(0, out=json.dumps({"got": got}) + "\n")
+
+
+def shot(got):
+    """... and when it took the screenshot as well (the box on screen, Pillow there)."""
+    return done(0, out=json.dumps({"got": got, "shot": True}) + "\n")
+
+
+def rc_data(code):
+    """The JSON data a fixed run-code script carries."""
+    return json.loads(code.split("const D = ", 1)[1].split("; let got;", 1)[0])
+
+
 class Evidence(Base):
     """`qa-mem evidence <png> (--selector <css> | --ref <ref>) --label <text>`: the evidence image in one call."""
 
@@ -398,23 +413,35 @@ class Evidence(Base):
                     self.assertEqual((code, out), (1, ""))
                     self.assertTrue(err.startswith("evidence: "), err)
 
-    def test_selector_box_is_drawn_with_pillow(self):
-        sel = 'a[title="it\'s"]'
+    def test_selector_box_and_screenshot_are_one_call_drawn_with_pillow(self):
+        """Scroll, box and screenshot in one fixed run-code: one settle wait, and nothing moves between the box and the
+        image. The selector and the image's path enter as JSON data only."""
+        sel = "a[title=\"it's\"]'); process.exit(1); //`${x}`"
         code, out, calls, ann, _ = self.run_evidence(
-            "--selector", sel, "--label", "TC-1 PASS: 130 saved", outputs=[done(0, out='"10,20,30,40,1280,720"\n')]
+            "--selector", sel, "--label", "TC-1 PASS: 130 saved", outputs=[shot("10,20,30,40,1280,720")]
         )
         self.assertEqual((code, out), (0, {"path": str(self.png), "annotated": True, "method": "pillow"}))
-        self.assertIn(json.dumps(sel), calls[0][-1])  # the selector reaches the page as a JS string, never as code
-        self.assertEqual(calls[1], ["playwright-cli", "-s=qa", "screenshot", f"--filename={self.png}"])
+        self.assertEqual([c[2:4] for c in calls], [["--raw", "run-code"]])  # no screenshot command of its own
+        data = rc_data(calls[0][-1])
+        self.assertIn(json.dumps(sel), data["find"])  # the selector reaches the page as a JS string, never as code
+        self.assertEqual((data["png"], data["ref"]), (str(self.png), None))
+        self.assertEqual(calls[0][-1].replace(json.dumps(data), "__DATA__"), evidence.EVIDENCE_RC)
         self.assertEqual(ann.call_args[0][1:], ([(10, 20, 30, 40)], "TC-1 PASS: 130 saved"))
+        code, out, calls, _, err = self.run_evidence(
+            "--selector",
+            "#msg",
+            "--label",
+            "x",
+            outputs=[done(0, out=json.dumps({"got": "1,2,3,4,9,9", "error": "disk"}))],
+        )
+        self.assertEqual((code, out, len(calls)), (1, None, 1))
+        self.assertIn("screenshot failed: disk", err)
 
     def test_the_page_is_scrolled_at_once_before_the_box_is_read(self):
         """Found in an audit: on a page with CSS `scroll-behavior: smooth` the box was read while the page was still on
         its way, so the red box and its label were drawn where the element had been, with exit 0."""
-        _, _, calls, _, _ = self.run_evidence(
-            "--selector", "#msg", "--label", "x", outputs=[done(0, out='"1,2,3,4,1280,720"')]
-        )
-        self.assertIn("behavior: 'instant'", calls[0][-1])
+        _, _, calls, _, _ = self.run_evidence("--selector", "#msg", "--label", "x", outputs=[shot("1,2,3,4,1280,720")])
+        self.assertIn("behavior: 'instant'", rc_data(calls[0][-1])["find"])
         _, _, calls, _, _ = self.run_evidence("--ref", "e5", "--label", "x", annotate=False)
         self.assertIn("behavior: 'instant'", " ".join(calls[0]))
 
@@ -422,23 +449,21 @@ class Evidence(Base):
         """Found in an audit: a selector whose first match was hidden gave exit 2 with a message about `--box`, an
         option the caller never used, and left an image with no box where the evidence belongs. A shown element that
         matched too was passed over."""
-        code, out, calls, _, err = self.run_evidence(
-            "--selector", ".err", "--label", "x", outputs=[done(0, out='"hidden"')]
-        )
+        code, out, calls, _, err = self.run_evidence("--selector", ".err", "--label", "x", outputs=[box("hidden")])
         self.assertEqual((code, out, len(calls)), (1, None, 1))  # no screenshot was taken
         self.assertIn("has no size on the page", err)
         self.assertNotIn("--box", err)
         self.assertFalse(self.png.exists())
         self.assertIn(".find(", calls[0][-1])  # the first match that is shown, not the first match
         code, out, calls, _, err = self.run_evidence(
-            "--selector", "#far", "--label", "x", outputs=[done(0, out='"10,3000,30,40,1280,720"')]
+            "--selector", "#far", "--label", "x", outputs=[box("10,3000,30,40,1280,720")]
         )
         self.assertEqual((code, out, len(calls)), (1, None, 1))  # fixed off screen, or in a container that stays shut
         self.assertIn("not on screen", err)
 
     def test_without_pillow_or_with_a_ref_the_browser_draws_the_box_and_always_hides_it(self):
         code, out, calls, _, _ = self.run_evidence(
-            "--selector", "#msg", "--label", "x", outputs=[done(0, out="1,2,3,4,1280,720")], annotate=False
+            "--selector", "#msg", "--label", "x", outputs=[box("1,2,3,4,1280,720")], annotate=False
         )
         self.assertEqual((code, out["method"], out["annotated"]), (0, "highlight", True))
         self.assertEqual(calls[-1], ["playwright-cli", "-s=qa", "highlight", "--hide"])
@@ -453,7 +478,7 @@ class Evidence(Base):
         )  # no red box left for the next image
 
     def test_without_pillow_the_browser_draws_the_box_and_the_image_is_kept(self):
-        outs = [done(0, out='"1,2,3,4,1280,720"')]
+        outs = [box("1,2,3,4,1280,720")]
         calls = []
 
         def fake(cmd, **kw):
@@ -475,8 +500,8 @@ class Evidence(Base):
     def test_without_pillow_one_screenshot_is_taken(self):
         """Pillow is checked before the first screenshot: without it, that screenshot was taken, dropped and taken again
         with the browser's box (5 browser commands for a selector, now 4)."""
-        for how, box in ((("--selector", "#msg"), '"1,2,3,4,1280,720"'), (("--ref", "f1e3"), '"1,2,3,4,1280,720"')):
-            outs, calls = [done(0, out=box)], []
+        for how in (("--selector", "#msg"), ("--ref", "f1e3")):
+            outs, calls = [box("1,2,3,4,1280,720")], []
 
             def fake(cmd, outs=outs, calls=calls, **kw):
                 calls.append(cmd)
@@ -496,14 +521,15 @@ class Evidence(Base):
         element: it dimmed it and put a tooltip with an internal locator under it, over the error line the image was
         taken for. The box in the page's coordinates comes from one fixed `run-code` script instead."""
         code, out, calls, ann, _ = self.run_evidence(
-            "--ref", "f1e15", "--label", "TC-1 FAIL: 131", outputs=[done(0, out='"83,160,75,21,1280,720"\n')]
+            "--ref", "f1e15", "--label", "TC-1 FAIL: 131", outputs=[shot("83,160,75,21,1280,720")]
         )
         self.assertEqual((code, out["method"]), (0, "pillow"))
-        self.assertEqual([c[2:4] for c in calls], [["--raw", "run-code"], ["screenshot", f"--filename={self.png}"]])
-        self.assertIn("page.locator('aria-ref=f1e15')", calls[0][-1])
+        self.assertEqual([c[2:4] for c in calls], [["--raw", "run-code"]])
+        self.assertEqual((rc_data(calls[0][-1])["ref"], rc_data(calls[0][-1])["find"]), ("f1e15", None))
+        self.assertIn("page.locator('aria-ref=' + D.ref)", calls[0][-1])
         self.assertIn("boundingBox()", calls[0][-1])
         self.assertEqual(ann.call_args[0][1:], ([(83, 160, 75, 21)], "TC-1 FAIL: 131"))
-        code, out, calls, _, err = self.run_evidence("--ref", "e5", "--label", "x", outputs=[done(0, out='"hidden"')])
+        code, out, calls, _, err = self.run_evidence("--ref", "e5", "--label", "x", outputs=[box("hidden")])
         self.assertEqual((code, out, len(calls)), (1, None, 1))
         self.assertIn("has no size on the page", err)
         # a browser tool without `run-code`: the browser's own box, with a clear overlay over the element
@@ -518,14 +544,12 @@ class Evidence(Base):
         """Found in an audit: a ref whose box lay outside the viewport after scrolling (fixed off screen, in a container
         that stays shut) fell through to the browser's highlight and saved an image without the element, exit 0 and
         `annotated` true; a selector's element there saves nothing. So did a ref with no height or width."""
-        for box in ("10,3000,30,40,1280,720", "-500,20,30,40,1280,720"):
-            code, out, calls, _, err = self.run_evidence(
-                "--ref", "f1e3", "--label", "x", outputs=[done(0, out=f'"{box}"')]
-            )
-            self.assertEqual((code, out, len(calls)), (1, None, 1), box)  # no screenshot was taken
+        for far in ("10,3000,30,40,1280,720", "-500,20,30,40,1280,720"):
+            code, out, calls, _, err = self.run_evidence("--ref", "f1e3", "--label", "x", outputs=[box(far)])
+            self.assertEqual((code, out, len(calls)), (1, None, 1), far)  # no screenshot was taken
             self.assertIn("not on screen", err)
             self.assertFalse(self.png.exists())
-        _, _, calls, _, _ = self.run_evidence("--ref", "f1e3", "--label", "x", outputs=[done(0, out='"hidden"')])
+        _, _, calls, _, _ = self.run_evidence("--ref", "f1e3", "--label", "x", outputs=[box("hidden")])
         self.assertIn("r.width <= 0 || r.height <= 0", calls[0][-1])  # an empty element is no size, as for a selector
 
     def test_a_ref_image_the_browser_boxed_gets_its_label_as_a_caption(self):  # the box lookup gave nothing
@@ -534,7 +558,7 @@ class Evidence(Base):
         self.assertEqual(ann.call_args[0][1:], ([], "Saved at 131"))
 
     def test_refusals(self):
-        code, _, calls, _, err = self.run_evidence("--selector", "#none", "--label", "x", outputs=[done(0, out='""')])
+        code, _, calls, _, err = self.run_evidence("--selector", "#none", "--label", "x", outputs=[box("")])
         self.assertEqual(code, 1)
         self.assertIn("no element matches", err)
         outside = self.proj / "qa-out/r/bugs/x.png"

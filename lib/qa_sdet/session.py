@@ -580,16 +580,16 @@ def page_signed_in(cfg, parsed):
     return not (is_sso or parsed.get("hasPassword")), status
 
 
-def _sign_in_state(cfg, hosts, env, js=None):
+def _sign_in_state(cfg, hosts, env, js=None, verb="eval"):
     """(signed_in, problem, status, off, parsed) of the page the `qa` session shows: problem is a 'browser tool failed:
     …' line when the check itself failed; signed_in is False on ssoHost or a page with a password field; status is the
     HTTP status of the page's own document (0 when the browser doesn't expose it); off is the page's host when it is
     outside allowedHosts (a sign-in page of a host other than ssoHost, a redirect away from the app: not a page to test),
     else ''; parsed is the eval's whole result. `js`: an eval whose result holds PAGE_STATE_JS's (start_js), else that
-    alone."""
+    alone; with `verb` run-code, page-start's whole first look (start_code)."""
     js = js or f"JSON.stringify({PAGE_STATE_JS})"
     try:
-        r = pw_run(["-s=qa", "--raw", "eval", js], env, 30)
+        r = pw_run(["-s=qa", "--raw", verb, js], env, 30 if verb == "eval" else 60)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, f"browser tool failed: session-check eval failed ({e})", 0, "", {}
     if r.returncode != 0:
@@ -736,6 +736,18 @@ def start_js(url, scripts):
     )
 
 
+def start_code(url, pairs, looks):
+    """page-start's one run-code (probe.PAGE_RC, kind start): the page state (PAGE_STATE_JS); then, on the target's own
+    host with no password field and no HTTP error, every build source in order (`builds`, as start_js gives them) and
+    the probes' looks (`looks`, in the order given): one call, so playwright-cli's settle is waited once, not once a
+    read. A sign-in page or another host gets neither. Every value enters as JSON data."""
+    from . import probe  # it sits below this module
+
+    sources = [{"type": bs.get("type"), "value": str(bs.get("value") or "").strip()} for bs, _ in pairs]
+    host = _norm_host(urlsplit(url).netloc)[0]
+    return probe.page_code("start", looks, state=f"({PAGE_STATE_JS})", host=host, builds=sources)
+
+
 def _start_build(cfg, hosts, env, pairs, parsed):
     """The build of a page that opened signed in: from start_js's `builds`; read source by source when they didn't run
     there (the page went on to another allowed host than the target's)."""
@@ -786,14 +798,16 @@ def session_check(record=False, read_build=False, keep_open=False):
         return 2
     env, ok = pw_env(), False
     try:
-        signed_in, problem, _, off, _ = _sign_in_state(cfg, hosts, env)
+        pairs, build = _build_sources(cfg, hosts) if read_build else ([], None)  # read in the sign-in check's eval
+        js = start_js(base_url, [bjs for _, bjs in pairs]) if pairs else None
+        signed_in, problem, _, off, parsed = _sign_in_state(cfg, hosts, env, js)
         if problem:
             print(problem, file=sys.stderr)
             return 2
         if not signed_in or off:
             print(_expired_reason(signed_in, off), file=sys.stderr)
             return 1
-        build = _read_build(cfg, hosts, env) if read_build else None
+        build = _start_build(cfg, hosts, env, pairs, parsed) if pairs else build
         if record:
             ensure_profile_dir()
             core.write(signed_in_stamp(), datetime.now().strftime("%Y-%m-%d %H:%M") + "\n")  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
@@ -812,15 +826,18 @@ def page_start(url):
     and links (`probe map`) into the run file. Prints one JSON line: {status: ok, build, url, broken, map} with the
     browser left open (exit 0), or {status: blocked, block_scope: browser|session|page, reason} (exit 1; a sign-in page
     closes the browser, an HTTP error page leaves it open for the explorer's finish)."""
+    from . import probe  # it sits below this module
+
     cfg, hosts = qa_config("page-start")
     if not core.url_allowed(url, hosts):
         raise core.BadInput(f"page-start: {url!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
-    started = start_at(cfg, hosts, url)
     live = _live_brief(url)
-    mode = live[2].get("mode") if live else None
+    explore = live if live and live[2].get("mode") == "explore" else None
+    looks = [probe.look(probe.BROKEN_JS), *([probe.MAP_LOOK] if explore else [])]
+    started, parsed = _start(cfg, hosts, url, looks=looks)
     mapped: dict = {}
     if started["status"] == "ok":
-        mapped = _start_probes(cfg, hosts, started, live if mode == "explore" else None)
+        mapped = _start_probes(cfg, hosts, started, explore, parsed.get("looks"))
         if started.get("probe_failed"):
             _notice("probe_failed", {"detail": started["probe_failed"]})
     if live and (f := _record_start(live, started, mapped)):
@@ -843,20 +860,22 @@ def _live_brief(url):
     return run, slug, fields
 
 
-def _start_probes(cfg, hosts, started, explore):
+def _start_probes(cfg, hosts, started, explore, looks):
     """The page's first look, added to `started`: `broken` (probe broken's hits, the explorer's step 5 first check), and
     with `explore` (an explore run's live brief) `map`: the states and same-host links probe map found, as the run-file
-    fragment returned (states unvisited, links as transitions). A probe that fails leaves the start as it is: it finds
-    leads, it judges nothing."""
+    fragment returned (states unvisited, links as transitions). `looks`: what start_code read of them (a probe it
+    didn't read, on a page that went on to another allowed host, runs now). A probe that fails leaves the start as it
+    is: it finds leads, it judges nothing."""
     from . import probe  # it sits below this module
 
-    res, problem = probe.page_probe("broken")
+    looks = looks if isinstance(looks, list) else []
+    res, problem = probe.broken_result(looks[0]) if looks else probe.page_probe("broken")
     started["broken"] = res["hits"] if res else []
     if problem or (res or {}).get("notes"):
         started["probe_failed"] = problem or "; ".join(res["notes"])
     if not explore:
         return {}
-    res, problem = probe.page_probe("map")
+    res, problem = probe.map_result(looks[1], hosts) if len(looks) > 1 else probe.page_probe("map")
     if res is None:
         started["probe_failed"] = "; ".join(x for x in (started.get("probe_failed"), problem) if x)
         return {}
@@ -963,7 +982,14 @@ def start_at(cfg, hosts, url, settle=None):
     the browser it opens (a run file records it). `settle`: as pw_env's (0 for a session that clicks nothing); with
     the explorer's (None) a browser an earlier page-start left open is reused (warm_start), else it is closed and the
     browser opens again."""
-    out = lambda d: d | {"browser": cfg.get("browser")}
+    return _start(cfg, hosts, url, settle)[0]
+
+
+def _start(cfg, hosts, url, settle=None, looks=()):
+    """(start_at's result, start_code's whole answer: {} when the browser didn't open); `looks` are read in the same
+    call when the page is the app's, signed in."""
+    out = lambda d: (d | {"browser": cfg.get("browser")}, parsed)
+    parsed: dict = {}
     if settle is None and warm_start(cfg, url, pw_env()):
         rc, err = 0, io.StringIO()
     else:
@@ -977,8 +1003,7 @@ def start_at(cfg, hosts, url, settle=None):
         return out({"status": "blocked", "block_scope": "browser", "reason": core.short(first, 300)})
     env = pw_env()
     pairs, build = _build_sources(cfg, hosts)
-    js = start_js(url, [bjs for _, bjs in pairs]) if pairs else None
-    signed_in, problem, status, off, parsed = _sign_in_state(cfg, hosts, env, js)
+    signed_in, problem, status, off, parsed = _sign_in_state(cfg, hosts, env, start_code(url, pairs, looks), "run-code")
     if problem or not signed_in or off:
         close_qa(env)
         return out(

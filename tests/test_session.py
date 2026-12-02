@@ -15,7 +15,7 @@ from support import SESSION_CFG, Base, cli, cli_mod, core, done
 
 from qa_sdet import session
 
-NO_HITS = done(0, out=json.dumps(json.dumps({"v": [], "frames": 0})) + "\n")  # the broken-output probe: nothing
+NO_HITS = done(0, out=json.dumps({"top": {"v": [], "frames": 0}, "frames": []}) + "\n")  # probe broken: nothing
 
 
 def notices(home):
@@ -580,6 +580,23 @@ class SessionCheck(Base):
         self.assertTrue(session.signed_in_stamp().exists())
         self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
 
+    def test_the_sign_in_check_reads_every_build_source_in_its_own_eval(self):
+        """As page-start's: one eval, not one more a source (each waits the session's settle)."""
+        sources = [{"type": "selector", "value": "footer .version"}, {"type": "url", "value": "/version.txt"}]
+        self.config(**{**self.CFG, "buildSource": sources})
+        state = {"host": "qa.example.com", "hasPassword": False, "builds": [{"text": "1.43.0"}, {"text": "mod-1.0"}]}
+        seq = [done(0, out="opened"), done(0, out=json.dumps(state)), done(0)]
+        with mock.patch.object(subprocess, "run", side_effect=seq) as mrun:
+            code, out, err = cli("session-check", "--build")
+        self.assertEqual((code, out, err), (0, "ok  build=1.43.0+mod-1.0\n", ""))
+        js = mrun.call_args_list[1][0][0][-1]
+        self.assertEqual(mrun.call_args_list[1][0][0][:4], ["playwright-cli", "-s=qa", "--raw", "eval"])
+        for part in ("footer .version", "/version.txt", 'location.host === "qa.example.com"', "hasPassword"):
+            self.assertIn(part, js)
+        failed = {**state, "builds": [{"text": "1.43.0"}, {"error": "TypeError: Failed to fetch"}]}
+        with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=json.dumps(failed)), done(0)]):
+            self.assertEqual(cli("session-check", "--build")[1], "ok  build=unknown\n")
+
     def test_keep_open_leaves_the_browser_for_the_first_page_start(self):
         """--keep-open: the check's browser opens the explorer's way (the default settle, recorded) and stays open, so
         the first page-start reuses it; without it the check opens with no settle and closes."""
@@ -805,7 +822,7 @@ class PageStart(Base):
         signed_in = [done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
         code, out, mrun = self.start([*signed_in, done(0, out="1.43.0\n"), done(0, out="mod-1.0\n")])
         self.assertEqual((code, out["build"]), (0, "1.43.0+mod-1.0"))
-        evals = [c[0][0][-1] for c in mrun.call_args_list if "eval" in c[0][0]][1:]  # after the sign-in check
+        evals = [c[0][0][-1] for c in mrun.call_args_list if "eval" in c[0][0]]  # the check itself is a run-code
         self.assertEqual(["footer .version" in evals[0], "version.txt" in evals[1]], [True, True])
         code, out, _ = self.start([*signed_in, done(0, out="1.43.0\n"), done(0, out="mod-1.1\n")])
         self.assertEqual(out["build"], "1.43.0+mod-1.1")  # the module was deployed alone: a new build
@@ -819,34 +836,34 @@ class PageStart(Base):
         code, out, mrun = self.start(list(signed_in))
         self.assertEqual(out["build"], "unknown")  # a source that can't be read as configured: none is read
 
-    def test_the_sign_in_check_and_every_build_source_are_one_eval(self):
-        """Found by the perf review: the sign-in check and each build source were an eval each (a Node start and the
-        session's settle wait apiece). One eval checks the sign-in and, on the target's own host with no password
-        field, reads every source at once; a source that fails is named in the notice, and leaves the build unknown."""
+    def test_the_sign_in_check_every_build_source_and_the_first_probe_are_one_call(self):
+        """Found by the perf review: the sign-in check, each build source and the broken-output probe (its top
+        document and each frame) were a call each, and playwright-cli waits its settle after every call. One run-code
+        checks the sign-in and, on the target's own host with no password field, reads every source, then the probe;
+        a source that fails is named in the notice, and leaves the build unknown."""
+        from qa_sdet import probe
+
         sources = [{"type": "selector", "value": "footer .version"}, {"type": "url", "value": "/version.txt"}]
         self.config(**{**self.CFG, "buildSource": sources})
         state = {"host": "qa.example.com", "hasPassword": False, "status": 200}
-        both = done(0, out=json.dumps({**state, "builds": [{"text": "1.43.0\n"}, {"text": "mod-1.0"}]}))
-        code, out, mrun = self.start([done(0, out="opened"), both])
-        self.assertEqual((code, out["status"], out["build"]), (0, "ok", "1.43.0+mod-1.0"))
-        self.assertEqual(len(mrun.call_args_list), 3)  # open, one eval, then the broken-output probe
-        self.assertIn("elementFromPoint", mrun.call_args_list[2][0][0][-1])
-        js = mrun.call_args_list[1][0][0][-1]
-        for part in (
-            "Promise.all",
-            "footer .version",
-            "/version.txt",
-            "hasPassword",
-            'location.host === "qa.example.com"',
-        ):
-            self.assertIn(part, js)
-        failed = done(
-            0, out=json.dumps({**state, "builds": [{"text": "1.43.0"}, {"error": "TypeError: Failed to fetch"}]})
-        )
+        look = {"top": {"v": [], "frames": 0}, "frames": []}
+        both = {**state, "builds": [{"text": "1.43.0\n"}, {"text": "mod-1.0"}], "looks": [look]}
+        code, out, mrun = self.start([done(0, out="opened"), done(0, out=json.dumps(both))])
+        self.assertEqual((code, out["status"], out["build"], out["broken"]), (0, "ok", "1.43.0+mod-1.0", []))
+        self.assertEqual(len(mrun.call_args_list), 2)  # open, then one run-code
+        cmd = mrun.call_args_list[1][0][0]
+        self.assertEqual(cmd[:4], ["playwright-cli", "-s=qa", "--raw", "run-code"])
+        data = json.loads(cmd[4].split("const D = ", 1)[1].split(";\n", 1)[0])
+        self.assertEqual((data["kind"], data["host"]), ("start", "qa.example.com"))
+        self.assertEqual(data["builds"], sources)
+        self.assertIn("hasPassword", data["state"])
+        self.assertEqual(data["looks"], [probe.look(probe.BROKEN_JS)])
+        self.assertEqual(cmd[4].replace(json.dumps(data), "__DATA__"), probe.PAGE_RC)  # the code itself is fixed
+        failed = {**both, "builds": [{"text": "1.43.0"}, {"error": "TypeError: Failed to fetch"}]}
         self.home.mkdir(parents=True)  # a project with a home: the notice goes in its plugin log
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
-        code, out, mrun = self.start([done(0, out="opened"), failed])
-        self.assertEqual((code, out["build"], len(mrun.call_args_list)), (0, "unknown", 3))  # the probe's the third
+        code, out, mrun = self.start([done(0, out="opened"), done(0, out=json.dumps(failed))])
+        self.assertEqual((code, out["build"], len(mrun.call_args_list)), (0, "unknown", 2))
         notice = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()][-1]
         self.assertEqual((notice["kind"], notice["source"]), ("build_unreadable", "url"))
         self.assertIn("Failed to fetch", notice["detail"])
@@ -951,19 +968,33 @@ class PageStart(Base):
         tips file. page-start runs it once the page opened (its frames too) and prints what it found."""
         self.config(**self.CFG)
         state = {"host": "qa.example.com", "hasPassword": False, "status": 200, "builds": [{"text": "1.43.0"}]}
-        hits = {"v": ["text: NaN km/h"], "frames": 0}
-        code, out, mrun = self.start([done(0, out="opened"), done(0, out=json.dumps(state)), raw(hits)])
-        self.assertEqual((code, out["status"], out["broken"]), (0, "ok", ["text: NaN km/h"]))
-        self.assertIn("elementFromPoint", mrun.call_args_list[2][0][0][-1])
+        frame = {"i": 0, "v": ["over 100%: 800%"], "ident": ["module", ""], "host": "qa.example.com"}
+        hits = {"top": {"v": ["text: NaN km/h"], "frames": 1}, "frames": [frame]}
+        code, out, mrun = self.start([done(0, out="opened"), done(0, out=json.dumps({**state, "looks": [hits]}))])
+        self.assertEqual((code, out["status"]), (0, "ok"))
+        self.assertEqual(
+            out["broken"], ["text: NaN km/h", "in frame locator('#module').contentFrame().: over 100%: 800%"]
+        )
+        self.assertIn("elementFromPoint", mrun.call_args_list[1][0][0][-1])
+        self.assertEqual(len(mrun.call_args_list), 2)
         code, out, mrun = self.start([done(0, out="opened"), done(0, out=json.dumps({**state, "status": 404}))])
         self.assertEqual((code, out["block_scope"], "broken" in out, len(mrun.call_args_list)), (1, "page", False, 2))
-        failed = done(1, err="Error: Target crashed")
+        crashed = {**state, "looks": [{"error": "Target crashed"}]}  # the probe's own failure, caught in the call
         with mock.patch.object(
-            subprocess, "run", side_effect=[done(0, out="opened"), done(0, out=json.dumps(state)), failed]
+            subprocess, "run", side_effect=[done(0, out="opened"), done(0, out=json.dumps(crashed))]
         ):
             code, out, _ = cli("page-start", "https://qa.example.com/app/form")
         out = json.loads(out)
         self.assertEqual((code, out["status"], out["broken"]), (0, "ok", []))  # a lead finder: the start stands
+        self.assertIn("Target crashed", out["probe_failed"])
+        failed = done(1, err="Error: Target crashed")  # a page that went on to another allowed host: probed on its own
+        moved = {"host": "api.qa.example.com", "hasPassword": False, "status": 200}
+        with mock.patch.object(
+            subprocess, "run", side_effect=[done(0, out="opened"), done(0, out=json.dumps(moved)), done(0), failed]
+        ):
+            code, out, _ = cli("page-start", "https://qa.example.com/app/form")
+        out = json.loads(out)
+        self.assertEqual((code, out["status"], out["broken"]), (0, "ok", []))
         self.assertIn("Target crashed", out["probe_failed"])
 
     def test_a_probe_or_a_record_that_failed_is_logged(self):
@@ -1032,13 +1063,19 @@ class PageStart(Base):
                     }
                 )
             )
-            seq = [done(0, out="opened"), done(0, out=json.dumps(state)), raw({"v": [], "frames": 0}), raw(harvest)]
+            looks = [{"top": {"v": [], "frames": 0}, "frames": []}, {"top": harvest, "frames": []}]
+            seq = [
+                done(0, out="opened"),
+                done(0, out=json.dumps({**state, "looks": looks[: 2 if mode == "explore" else 1]})),
+            ]
             code, out, mrun = self.start(seq, url=url)
             self.assertEqual((code, out["recorded"]), (0, "run-form.json"))
             (page,) = json.loads(rf.read_text())["pages"]
+            asked = json.loads(mrun.call_args_list[1][0][0][-1].split("const D = ", 1)[1].split(";\n", 1)[0])["looks"]
+            self.assertEqual(len(asked), 2 if mode == "explore" else 1)
             if mode == "ticket":
                 self.assertNotIn("map", out)
-                self.assertEqual(len(mrun.call_args_list), 3)  # open, the sign-in and build eval, broken
+                self.assertEqual(len(mrun.call_args_list), 2)  # open, then the sign-in, build and broken in one call
                 self.assertEqual((len(page["states"]), "transitions" in page), (1, False))
                 continue
             self.assertEqual(out["map"], {"states": ["tab: Details", "tab: History"], "links": 1})
