@@ -301,6 +301,17 @@ export async function runPreToolUse(
   }
 }
 
+const SUBAGENT_GATED_TOOLS = new Set(["bash", "write", "edit"]);
+
+/** What Pi does with the guard's decision. Claude Code's own permission check decides what the guard leaves undecided
+ * (a subshell, a heredoc, a curl); Pi has none, so a subagent's undecided bash/write/edit asks the user instead. */
+export function guardAction(decision: PreToolDecision, toolName: string, isSubagent: boolean): "block" | "confirm" | "allow" {
+  if (decision.decision === "deny") return "block";
+  if (decision.decision === "ask") return "confirm";
+  if (decision.decision === "undecided" && isSubagent && SUBAGENT_GATED_TOOLS.has(toolName)) return "confirm";
+  return "allow";
+}
+
 export async function runPostToolUse(
   pluginRoot: string,
   payload: NormalizedHookInput,

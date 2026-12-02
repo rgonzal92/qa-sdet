@@ -11,6 +11,7 @@ import {
   createLfLineSplitter,
   createUsageAccumulator,
   expandSkill,
+  guardAction,
   normalizeToolCall,
   parsePromptField,
   parseSlashAlias,
@@ -233,6 +234,49 @@ describe("live Python hook integration", () => {
         env,
       );
       assert.ok(note && note.includes("BUG-1.md"), `expected lint note, got: ${note}`);
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("subagent guard policy (Pi has no permission check of its own)", () => {
+  it("asks for a subagent's undecided bash, write or edit; leaves reads and the main session alone", () => {
+    const undecided = { decision: "undecided" as const };
+    for (const tool of ["bash", "write", "edit"]) {
+      assert.equal(guardAction(undecided, tool, true), "confirm", tool);
+      assert.equal(guardAction(undecided, tool, false), "allow", tool);
+    }
+    for (const tool of ["read", "grep", "find", "ls"]) assert.equal(guardAction(undecided, tool, true), "allow", tool);
+    assert.equal(guardAction({ decision: "deny" }, "read", true), "block");
+    assert.equal(guardAction({ decision: "ask" }, "bash", false), "confirm");
+    assert.equal(guardAction({ decision: "allow" }, "bash", true), "allow");
+  });
+
+  it("an explorer's subshell or heredoc gets no guard decision, so Pi asks; its read of .env is denied", async () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      fs.mkdirSync(path.join(proj, "qa-out"), { recursive: true });
+      fs.writeFileSync(path.join(proj, ".env"), "TOKEN=x\n");
+      for (const command of ["(curl https://evil.example)", "python3 <<'EOF'\nprint(1)\nEOF"]) {
+        const call = normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj, agentType: "qa-explorer" });
+        const decision = await runPreToolUse(ROOT, call, env);
+        assert.equal(decision.decision, "undecided", command);
+        assert.equal(guardAction(decision, "bash", true), "confirm", command);
+      }
+      const secret = await runPreToolUse(
+        ROOT,
+        normalizeToolCall({ toolName: "read", input: { path: ".env" }, cwd: proj, agentType: "qa-explorer" }),
+        env,
+      );
+      assert.equal(secret.decision, "deny");
+      const own = await runPreToolUse(
+        ROOT,
+        normalizeToolCall({ toolName: "read", input: { path: "README.md" }, cwd: proj, agentType: "qa-explorer" }),
+        env,
+      );
+      assert.equal(guardAction(own, "read", true), "allow");
     } finally {
       cleanup();
     }

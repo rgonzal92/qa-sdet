@@ -478,6 +478,20 @@ class Explorer(Case):
         os.link(OUT / "bugs/linked.md", OUT / "scratch/other.md")
         self.assertEqual(file_tool("Write", OUT / "bugs/linked.md", EX, content="x"), "deny")  # it writes through
 
+    def test_reads_no_local_secret(self):  # Pi has no permission prompt of its own: a read there runs at once
+        (ERUN / ".env").write_text("x")
+        for path in (ERUN / ".env", HOME / ".ssh/id_rsa", HOME / ".aws/credentials", DB, ERUN / "secrets.yaml"):
+            for tool in ("Read", "Grep", "Glob"):
+                self.assertEqual(file_tool(tool, path, EX, pattern="*"), "deny", (tool, path))
+        grep = {"tool_name": "Grep", "tool_input": {"pattern": "K", "path": str(HOME)}, "cwd": str(ERUN)}
+        self.assertEqual(call({**grep, "agent_type": EX}), "deny")  # a search above ~/.ssh reads it
+        self.assertEqual(call({**grep, "tool_name": "LS", "agent_type": EX}), "deny")
+        (ERUN / ".playwright-cli").mkdir(exist_ok=True)
+        for path in (OUT / "bugs/BUG-1.md", g.REFERENCES + "/bug-draft.md", ERUN / ".playwright-cli/page-1.yml", CFG):
+            self.assertIsNone(file_tool("Read", path, EX), path)
+        self.assertIsNone(file_tool("Grep", ERUN, EX, pattern="Save"))
+        self.assertIsNone(file_tool("Read", ERUN / ".env"))  # the main session's: Claude Code asks
+
 
 class Mapper(Case):
     def test_reads_source_never_secrets(self):

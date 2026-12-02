@@ -4,9 +4,9 @@ docs/GUIDE.md "Safety" lists them: 1 Jira stays read-only. 2 The browser goes on
 secrets, injects faults only with --faults, and a press on Delete or Remove asks the user (not a qa-sdet- record's, nor
 the explorer's confirm right after one: the call trace keeps that press). 3 Nobody reads the browser
 profile or writes the data folder. 4 qa-mem removals and settings changes ask. 5 The qa-explorer writes only its run,
-runs no inline code, no other agent, no coordinator command, and fetches only from allowedHosts. 6 The qa-mapper reads
-no secret and writes only its code map. 7 A plain call made of checked QA tools and read-only filters is approved at
-once. 8 A guard error on QA work denies it.
+reads no secret, runs no inline code, no other agent, no coordinator command, and fetches only from allowedHosts. 6 The
+qa-mapper reads no secret and writes only its code map. 7 A plain call made of checked QA tools and read-only filters is
+approved at once. 8 A guard error on QA work denies it.
 
 A command it can't read simply ($(…), a backquote, a heredoc, a subshell, &) gets no decision: Claude Code's own
 permission check decides it. Obfuscation is out of scope."""
@@ -631,6 +631,11 @@ def check_files(call, tool, tin):
         if not all(run_file(call, p) for p in paths):
             return RUN_FILES, False
         return None, tool == "Write" and call.run is not None
+    if call.explorer:  # its reads: no secret (Pi runs a read at once, with no permission prompt of its own)
+        roots = secret_roots(config=False)
+        above = tool in ("Grep", "Glob", "LS") and any(gp.ancestor(p, r) for p in paths for r in roots)
+        if above or any(is_secret(p, roots) for p in paths):
+            return "the explorer reads no secret (.env, keys, credentials, qa-sdet data)", False
     return None, False
 
 
