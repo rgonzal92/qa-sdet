@@ -579,6 +579,106 @@ class Database(MemBase):
                 self.assertEqual(cli.main(["card", "/x"]), 2)
             self.assertIn("from before qa-sdet 0.4", err.getvalue())
 
+    def test_a_current_database_opens_with_a_few_reads_and_no_write(self):
+        self.con.close()
+        seen = []
+
+        class Traced(core.Connection):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.set_trace_callback(seen.append)
+
+        with mock.patch.object(core, "Connection", Traced):
+            self.con = core.connect()
+        self.assertIsInstance(self.con, Traced)
+        self.assertLessEqual(len(seen), 8, seen)
+        writes = [s for s in seen if re.match(r"\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|BEGIN)", s, re.I)]
+        self.assertEqual(writes, [])
+        self.assertEqual(self.con.total_changes, 0)
+        pragma = lambda p: self.con.execute(f"PRAGMA {p}").fetchone()[0]
+        self.assertEqual((pragma("synchronous"), pragma("temp_store"), pragma("journal_mode")), (1, 2, "wal"))
+
+    def test_an_index_added_by_hand_sends_the_next_open_through_the_upgrade(self):
+        self.con.execute("CREATE INDEX facts_page ON facts(page, kind)")  # a 0.21 DB had it
+        self.con.close()
+        self.con = core.connect()
+        names = {r[0] for r in self.con.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        self.assertNotIn("facts_page", names)
+        self.assertIn("codemap_repo_area_src", names)
+
+    def test_the_connection_cache_is_dropped_by_any_change(self):
+        def filled():
+            c = core.db_cache(self.con)
+            c["k"] = 1
+            self.assertEqual(core.db_cache(self.con), {"k": 1})  # unchanged DB: the same cache
+
+        filled()
+        self.con.execute("INSERT INTO meta VALUES('a', '1')")
+        self.assertIsNone(core.db_cache(self.con))  # inside a transaction: nothing is cached
+        self.con.commit()
+        self.assertEqual(core.db_cache(self.con), {})
+        filled()
+        self.con.execute("INSERT INTO meta VALUES('b', '1')")
+        self.con.rollback()
+        self.assertEqual(core.db_cache(self.con), {})
+        filled()
+        self.con.execute("BEGIN")
+        self.con.execute("INSERT INTO meta VALUES('c', '1')")
+        self.con.execute("ROLLBACK")
+        self.assertEqual(core.db_cache(self.con), {})
+        filled()
+        other = core.connect()
+        with other:
+            other.execute("INSERT INTO meta VALUES('d', '1')")
+        other.close()
+        self.assertEqual(core.db_cache(self.con), {})  # another connection's commit
+        plain = sqlite3.connect(":memory:")
+        self.assertIsNone(core.db_cache(plain))
+        plain.close()
+
+    def test_a_read_only_open_never_creates_or_writes(self):
+        with mock.patch.dict(os.environ, {"QA_MEM_DB": str(Path(self.tmp.name) / "none.db")}):
+            self.assertIsNone(core.connect_ro())
+            self.assertFalse(Path(os.environ["QA_MEM_DB"]).exists())
+        ro = core.connect_ro(timeout=1)
+        try:
+            self.assertEqual(ro.execute("SELECT count(*) FROM bugs").fetchone()[0], 0)
+            with self.assertRaises(sqlite3.OperationalError):
+                ro.execute("INSERT INTO meta VALUES('x', '1')")
+        finally:
+            ro.close()
+
+    def test_a_bug_seen_again_leaves_the_search_index_alone(self):
+        def index_state():
+            return tuple(self.con.execute("SELECT count(*), sum(length(block)) FROM bugs_fts_data").fetchone())
+
+        for legacy in (False, True):
+            if legacy:  # a DB from before: its trigger rewrote the index on every update
+                self.con.executescript(
+                    "DROP TRIGGER bugs_au; CREATE TRIGGER bugs_au AFTER UPDATE ON bugs BEGIN "
+                    "INSERT INTO bugs_fts(bugs_fts, rowid, title, symptom, page, jira_key, status) "
+                    "VALUES ('delete', old.rowid, old.title, old.symptom, old.page, old.jira_key, old.status); "
+                    "INSERT INTO bugs_fts(rowid, title, symptom, page, jira_key, status) "
+                    "VALUES (new.rowid, new.title, new.symptom, new.page, new.jira_key, new.status); END;"
+                )
+                self.con.close()
+                self.con = core.connect()
+            with self.con:
+                self.con.execute("DELETE FROM bugs")
+                self.con.execute("INSERT INTO bugs(hash, page, title, status) VALUES('h1', '/x', 'Save fails', 'OPEN')")
+            before = index_state()
+            with self.con:
+                self.con.execute("UPDATE bugs SET seen_count=seen_count+1, last_seen='2026-01-01' WHERE hash='h1'")
+            self.assertEqual(index_state(), before, legacy)
+            with self.con:
+                self.con.execute("UPDATE bugs SET title='Export hangs', status='FIXED' WHERE hash='h1'")
+            self.assertEqual(
+                [r[0] for r in self.con.execute("SELECT rowid FROM bugs_fts WHERE bugs_fts MATCH 'export'")], [1]
+            )
+            self.assertEqual(
+                self.con.execute("SELECT count(*) FROM bugs_fts WHERE bugs_fts MATCH 'save'").fetchone()[0], 0
+            )
+
 
 class AuditFollowUps(MemBase):
     """Bug state, gaps tiers and upgrades the audit of the 0.4 features found wrong."""

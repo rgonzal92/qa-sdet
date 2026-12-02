@@ -375,11 +375,10 @@ def _sign_in_state(cfg, hosts, env, js=None):
 
 def stored_build():
     """The build the user last recorded with `qa-mem stale`, or None. Read-only: never creates the DB."""
-    p = core.db_path()
-    if not p.is_file():
-        return None
     try:
-        con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+        con = core.connect_ro(timeout=1)
+        if con is None:
+            return None
         try:
             row = con.execute("SELECT value FROM meta WHERE key='build'").fetchone()
         finally:

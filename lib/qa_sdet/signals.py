@@ -750,11 +750,10 @@ def signal_baseline():
     report renders without a DB too)."""
     import sqlite3
 
-    p = core.db_path()
-    if not p.is_file():
-        return {}
     try:
-        con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
+        con = core.connect_ro()
+        if con is None:
+            return {}
         try:
             return {
                 (r[0], r[1], r[2]): (r[3], r[4], r[5])

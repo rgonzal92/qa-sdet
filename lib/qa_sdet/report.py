@@ -52,11 +52,10 @@ def _db_bug_states():
     from the memory DB, opened read-only; {} without one (the report renders without it)."""
     import sqlite3
 
-    p = core.db_path()
-    if not p.is_file():
-        return {}
     try:
-        con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True)
+        con = core.connect_ro()
+        if con is None:
+            return {}
         try:
             seen: dict[str, set[str]] = {}
             for h, rid in con.execute("SELECT hash, run_id FROM sightings"):

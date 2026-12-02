@@ -18,6 +18,7 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true); importin
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Iterable, Mapping
     from dataclasses import dataclass as record
+    from typing import Any
 
     from .contracts import JsonObj
 else:
@@ -80,11 +81,10 @@ HEURISTICS = [
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
-CREATE TABLE IF NOT EXISTS pages(route TEXT PRIMARY KEY, name TEXT, build TEXT, last_verified TEXT);
+CREATE TABLE IF NOT EXISTS pages(route TEXT PRIMARY KEY, name TEXT, build TEXT, last_verified TEXT, explored TEXT);
 CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY, page TEXT NOT NULL, kind TEXT NOT NULL,
   text TEXT NOT NULL, source TEXT, build TEXT, ts TEXT, stale INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0,
   UNIQUE(page, kind, text));
-CREATE INDEX IF NOT EXISTS facts_page ON facts(page, kind);
 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(text, content='facts', content_rowid='id',
   tokenize='porter unicode61');
 CREATE TRIGGER IF NOT EXISTS facts_ai AFTER INSERT ON facts BEGIN
@@ -93,14 +93,18 @@ CREATE TRIGGER IF NOT EXISTS facts_ad AFTER DELETE ON facts BEGIN
   INSERT INTO facts_fts(facts_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
 CREATE TABLE IF NOT EXISTS locators(page TEXT, name TEXT, locator TEXT, build TEXT,
   last_verified TEXT, stale INTEGER DEFAULT 0, PRIMARY KEY(page, name));
+CREATE INDEX IF NOT EXISTS locators_framed ON locators(stale, last_verified DESC)
+  WHERE instr(locator, '.contentFrame().') > 0;
 CREATE TABLE IF NOT EXISTS coverage(page TEXT, target TEXT, heuristic TEXT, result TEXT, build TEXT,
   run_id TEXT, ts TEXT, PRIMARY KEY(page, target, heuristic, build));
 CREATE INDEX IF NOT EXISTS coverage_page ON coverage(page, build);
 CREATE TABLE IF NOT EXISTS bugs(hash TEXT PRIMARY KEY, page TEXT, title TEXT, severity TEXT,
   classification TEXT, status TEXT DEFAULT 'OPEN', draft_path TEXT, first_seen TEXT, last_seen TEXT,
   seen_count INTEGER DEFAULT 1, last_run TEXT, symptom TEXT, jira_key TEXT, fixed_ts TEXT, heuristic TEXT, endpoint TEXT,
-  pattern TEXT, ticket TEXT, first_build TEXT, last_build TEXT, fixed_build TEXT, regressed_count INTEGER DEFAULT 0);
+  pattern TEXT, ticket TEXT, first_build TEXT, last_build TEXT, fixed_build TEXT, regressed_count INTEGER DEFAULT 0,
+  regressed_by TEXT, filed_runs TEXT);
 CREATE INDEX IF NOT EXISTS bugs_page ON bugs(page, status);
+CREATE INDEX IF NOT EXISTS bugs_status_seen ON bugs(status, last_seen DESC);
 CREATE VIRTUAL TABLE IF NOT EXISTS bugs_fts USING fts5(title, symptom, page, jira_key, status, content='bugs',
   content_rowid='rowid', tokenize='porter unicode61');
 CREATE TRIGGER IF NOT EXISTS bugs_ai AFTER INSERT ON bugs BEGIN
@@ -109,7 +113,9 @@ CREATE TRIGGER IF NOT EXISTS bugs_ai AFTER INSERT ON bugs BEGIN
 CREATE TRIGGER IF NOT EXISTS bugs_ad AFTER DELETE ON bugs BEGIN
   INSERT INTO bugs_fts(bugs_fts, rowid, title, symptom, page, jira_key, status)
   VALUES ('delete', old.rowid, old.title, old.symptom, old.page, old.jira_key, old.status); END;
-CREATE TRIGGER IF NOT EXISTS bugs_au AFTER UPDATE ON bugs BEGIN
+CREATE TRIGGER IF NOT EXISTS bugs_au AFTER UPDATE OF title, symptom, page, jira_key, status ON bugs
+WHEN old.title IS NOT new.title OR old.symptom IS NOT new.symptom OR old.page IS NOT new.page
+  OR old.jira_key IS NOT new.jira_key OR old.status IS NOT new.status BEGIN
   INSERT INTO bugs_fts(bugs_fts, rowid, title, symptom, page, jira_key, status)
   VALUES ('delete', old.rowid, old.title, old.symptom, old.page, old.jira_key, old.status);
   INSERT INTO bugs_fts(rowid, title, symptom, page, jira_key, status)
@@ -119,6 +125,7 @@ CREATE INDEX IF NOT EXISTS sightings_hash ON sightings(hash);
 CREATE TABLE IF NOT EXISTS runs(id TEXT PRIMARY KEY, mode TEXT, target TEXT, build TEXT, status TEXT,
   summary TEXT, ts TEXT, cases_pass INTEGER DEFAULT 0, cases_fail INTEGER DEFAULT 0, cases_blocked INTEGER DEFAULT 0,
   bugs_found INTEGER DEFAULT 0);
+CREATE INDEX IF NOT EXISTS runs_ts ON runs(ts DESC);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS page_states(page TEXT NOT NULL, state_key TEXT NOT NULL, kind TEXT, trigger TEXT,
   status TEXT, build TEXT, ts TEXT, PRIMARY KEY(page, state_key));
@@ -133,16 +140,30 @@ CREATE TABLE IF NOT EXISTS questions(id INTEGER PRIMARY KEY, page TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS codemap(page TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, value TEXT,
   file TEXT, repo TEXT NOT NULL, area TEXT NOT NULL, ts TEXT, src TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(page, kind, label, repo, area, src));
-CREATE INDEX IF NOT EXISTS codemap_page ON codemap(page, kind);
+CREATE INDEX IF NOT EXISTS codemap_repo_area_src ON codemap(repo, area, src);
+CREATE INDEX IF NOT EXISTS codemap_kind_page ON codemap(kind, page);
 CREATE TABLE IF NOT EXISTS blind_spots(page TEXT NOT NULL, category TEXT NOT NULL, text TEXT NOT NULL COLLATE NOCASE,
   build TEXT, first_seen TEXT, last_seen TEXT, seen_runs INTEGER DEFAULT 1, last_run TEXT, resolved INTEGER DEFAULT 0,
   PRIMARY KEY(page, category, text));
 CREATE TABLE IF NOT EXISTS observed_endpoints(method TEXT NOT NULL, path TEXT NOT NULL, status_class TEXT NOT NULL,
   route TEXT NOT NULL, build TEXT NOT NULL, ts TEXT, PRIMARY KEY(route, method, path, status_class, build));
+DROP INDEX IF EXISTS facts_page;
+DROP INDEX IF EXISTS codemap_page;
 """
 
 
 FTS_VERSION = "2"  # porter-stemmed facts_fts, and bugs_fts
+# what connect() checks to skip the upgrade: the SCHEMA text's hash, so editing SCHEMA re-runs it; bump the "1" when
+# the column migrations or backfills in connect() change
+SCHEMA_REV = "1." + hashlib.sha1(SCHEMA.encode(), usedforsecurity=False).hexdigest()[:8]
+# pragmas of the connection only (none writes the file): a crash loses no committed run with WAL and NORMAL, only an
+# OS crash may lose the last commits
+CONNECTION_PRAGMAS = (
+    "PRAGMA synchronous=NORMAL",
+    "PRAGMA temp_store=MEMORY",
+    "PRAGMA cache_size=-16000",
+    "PRAGMA journal_size_limit=16777216",
+)
 
 # meta keys of the removed orphan-route bookkeeping of the code map
 STALE_META = (
@@ -182,14 +203,78 @@ def db_path() -> Path:
     return DATA_DIR / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', app)}.db"
 
 
+class Connection(sqlite3.Connection):
+    """A connection that keeps what readers compute from the DB (db_cache) until the DB changes."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._cache: dict[Any, Any] = {}
+        self._cache_key: tuple[int, int] | None = None
+
+    def rollback(self) -> None:
+        self._cache.clear()
+        self._cache_key = None
+        super().rollback()
+
+    def close(self) -> None:
+        self._cache.clear()
+        self._cache_key = None
+        super().close()
+
+
+def db_cache(con: sqlite3.Connection) -> dict[Any, Any] | None:
+    """The connection's cache of derived reads, emptied when anything changed the DB since (a write on this connection,
+    a commit on another), or None: inside a transaction (it may roll back) or on a plain sqlite3 connection. Callers
+    keep their values unchanged and hand out copies."""
+    if not isinstance(con, Connection):
+        return None
+    if con.in_transaction:
+        con._cache.clear()
+        con._cache_key = None
+        return None
+    key = (con.total_changes, con.execute("PRAGMA data_version").fetchone()[0])
+    if con._cache_key != key:
+        con._cache.clear()
+        con._cache_key = key
+    return con._cache
+
+
+def connect_ro(timeout: float = 5.0) -> Connection | None:
+    """The memory DB opened read-only, or None when there is none: never creates, upgrades or writes it. Raises
+    sqlite3.Error or OSError for the caller to handle."""
+    p = db_path()
+    if not p.is_file():
+        return None
+    con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro", uri=True, timeout=timeout, factory=Connection)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def _schema_sig(con: sqlite3.Connection) -> str:
+    return f"{SCHEMA_REV}:{FTS_VERSION}:{con.execute('PRAGMA schema_version').fetchone()[0]}"
+
+
+def _current(con: sqlite3.Connection) -> bool:
+    """Whether the DB is as this version's connect() leaves it: nothing to create, upgrade or clean (reads only)."""
+    try:
+        have = dict(con.execute("SELECT key, value FROM meta WHERE key IN ('schema_sig', 'fts')").fetchall())
+    except sqlite3.OperationalError:  # a new DB: no meta table yet
+        return False
+    return have.get("fts") == FTS_VERSION and have.get("schema_sig") == _schema_sig(con)
+
+
 def connect() -> sqlite3.Connection:
     p = db_path()
     try:
         p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)  # app facts and bugs: owner only
     except OSError as e:
         raise BadInput(f"can't create the memory DB folder {p.parent}: {e.strerror}") from e
-    con = sqlite3.connect(p, timeout=10)
+    con = sqlite3.connect(p, timeout=10, factory=Connection)
     con.row_factory = sqlite3.Row
+    for pragma in CONNECTION_PRAGMAS:
+        con.execute(pragma)
+    if _current(con):
+        return con
     for table, cols in (("bugs", {"last_run", "symptom"}), ("codemap", {"src"})):  # no migrations: refuse a pre-0.4 DB
         have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
         if have and not cols <= have:
@@ -205,8 +290,10 @@ def connect() -> sqlite3.Connection:
         con.executescript(
             "DROP TRIGGER IF EXISTS facts_ai; DROP TRIGGER IF EXISTS facts_ad; DROP TABLE IF EXISTS facts_fts;"
         )
+    old_au = con.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='bugs_au'").fetchone()
+    if old_au and "AFTER UPDATE OF" not in old_au[0]:  # before 0.22 every update (a sighting) rewrote the search index
+        con.execute("DROP TRIGGER bugs_au")
     con.executescript(SCHEMA)
-    have = {r[1] for r in con.execute("PRAGMA table_info(bugs)")}
     backfill = {  # what rows from before a column get, instead of a later run's value
         "first_build": "UPDATE bugs SET first_build='' WHERE first_build IS NULL",  # found on a build nobody recorded:
         # never "new" on a later one
@@ -247,6 +334,7 @@ def connect() -> sqlite3.Connection:
             name, _, kind = col.partition(":")
             if name not in have:
                 _add_column(con, table, name, kind or "TEXT", backfill=name in backfill)
+    con.execute("CREATE INDEX IF NOT EXISTS sightings_page ON sightings(page, hash)")  # page: a column added above
     if "pinned" not in {r[1] for r in con.execute("PRAGMA table_info(facts)")}:
         with con:
             con.execute("ALTER TABLE facts ADD COLUMN pinned INTEGER DEFAULT 0")
@@ -267,6 +355,9 @@ def connect() -> sqlite3.Connection:
     ).fetchone():  # one-time clean-up (read first: no write lock)
         with con:
             con.execute(f"DELETE FROM meta WHERE {STALE_META}")
+    con.execute("PRAGMA optimize")  # may create sqlite_stat1, a schema change: the signature is read after it
+    with con:
+        set_meta(con, "schema_sig", _schema_sig(con))
     return con
 
 
@@ -295,6 +386,9 @@ def txt(v: object, field: str) -> str | None:
     return str(v)
 
 
+_JSESSIONID_RE = re.compile(r"(?i);jsessionid=[^/;]*")
+
+
 def norm_route(r: object) -> str:
     """'/form.html', 'http://host/form.html?x=1', '/form.html/' -> '/form.html'. Keeps SPA hash routes (#/..., #!/...)."""
     r = str(r or "").strip()
@@ -305,7 +399,7 @@ def norm_route(r: object) -> str:
     except ValueError:  # 'http://[x': no route in it (ingest then reports the missing route; card finds no page)
         return ""
     # a Java app's URL-rewritten session (`/orders;jsessionid=…`): a parameter of its segment, new in every session
-    path = mask_ids(re.sub(r"(?i);jsessionid=[^/;]*", "", parts.path)) or "/"
+    path = mask_ids(_JSESSIONID_RE.sub("", parts.path)) or "/"
     f = parts.fragment.split("?")[0]
     bang = "!" if f.startswith("!/") else ""  # AngularJS hashbang routes: #!/incidents
     frag = mask_ids(f[len(bang) :]) if f[len(bang) :].startswith("/") else ""
@@ -394,8 +488,11 @@ def norm_build(v: object) -> str:
     return build
 
 
+_NON_WORD_RE = re.compile(r"[\W_]+")
+
+
 def norm(s: object) -> str:
-    return " ".join(re.sub(r"[\W_]+", " ", as_text(s).lower()).split())
+    return " ".join(_NON_WORD_RE.sub(" ", as_text(s).lower()).split())
 
 
 def bug_hash(route: object, symptom: object) -> str:
@@ -419,6 +516,28 @@ def meta(con: sqlite3.Connection, key: str) -> str | None:
 
 def set_meta(con: sqlite3.Connection, key: str, value: object) -> None:
     con.execute("INSERT OR REPLACE INTO meta VALUES(?, ?)", (key, value))
+
+
+def prefix_bounds(prefix: str) -> tuple[str, str]:
+    """(lo, hi): `key >= lo AND key < hi` is `substr(key, 1, len(prefix)) = prefix` as a seek on key's index."""
+    return prefix, prefix[:-1] + chr(ord(prefix[-1]) + 1)
+
+
+def reclaim_space(con: sqlite3.Connection) -> bool:
+    """After a bulk delete (outside a transaction): fresh planner statistics, and the file shrunk when a fifth of it or
+    more is free pages. False when nothing was shrunk; a busy DB just keeps its size until the next forget."""
+    if con.in_transaction:
+        return False
+    try:
+        con.execute("PRAGMA optimize")
+        free = con.execute("PRAGMA freelist_count").fetchone()[0]
+        if free <= 64 or free * 5 < con.execute("PRAGMA page_count").fetchone()[0]:
+            return False
+        con.execute("VACUUM")
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.OperationalError:
+        return False
+    return True
 
 
 def dicts(obj: Mapping[str, object], key: str) -> list[JsonObj]:
@@ -449,11 +568,12 @@ def coverage_result(r: object) -> str:
 
 
 CASE_STATUSES = ("PASS", "FAIL", "BLOCKED", "NOT_RUN", "QUESTION")
+_CASE_SEP_RE = re.compile(r"[\s-]+")
 
 
 def case_status(v: object) -> str | None:
     """'pass', 'Not run', 'not-run' -> PASS / NOT_RUN; None when it isn't one of CASE_STATUSES."""
-    s = re.sub(r"[\s-]+", "_", str(v or "").strip().upper())
+    s = _CASE_SEP_RE.sub("_", str(v or "").strip().upper())
     return s if s in CASE_STATUSES else None
 
 
@@ -517,19 +637,25 @@ def in_frame(value: str, frame: str, css: bool) -> str:
     return frame + re.sub(r"^(?:[A-Za-z_$][\w$]*\.)+", "", value.strip())
 
 
+_FRAME_CSS_RE = re.compile(r"locator\('((?:[^'\\]|\\.)*)'\)", re.S)
+_UNESCAPE_RE = re.compile(r"\\(.)", re.S)
+_BARE_PREFIX_RE = re.compile(r"^(?:[A-Za-z_$][\w$]*\.)+(?=getBy|locator\()")
+_BARE_CSS_RE = re.compile(r"locator\(\s*(['\"])((?:(?!\1)[^\\]|\\.)*)\1\s*\)", re.S)
+
+
 def frame_tail(locator: str) -> str:
     """A locator without the frame in front of it, as the code map writes the same element."""
     tail = locator.rpartition(FRAME_MARK)[2]
-    css = re.fullmatch(r"locator\('((?:[^'\\]|\\.)*)'\)", tail, re.S) if tail != locator else None
-    return re.sub(r"\\(.)", r"\1", css.group(1), flags=re.S) if css else tail
+    css = _FRAME_CSS_RE.fullmatch(tail) if tail != locator else None
+    return _UNESCAPE_RE.sub(r"\1", css.group(1)) if css else tail
 
 
 def bare_locator(locator: str) -> str:
     """A locator as the code map and a run both mean it: without the frame a run found it in, and without the `page.`
     or `this.page.` a page object's code calls it on, and CSS without the `locator('…')` around it."""
-    t = re.sub(r"^(?:[A-Za-z_$][\w$]*\.)+(?=getBy|locator\()", "", frame_tail(locator.strip()))
-    css = re.fullmatch(r"locator\(\s*(['\"])((?:(?!\1)[^\\]|\\.)*)\1\s*\)", t, re.S)  # CSS in its call is that CSS
-    return re.sub(r"\\(.)", r"\1", css.group(2), flags=re.S) if css else t
+    t = _BARE_PREFIX_RE.sub("", frame_tail(locator.strip()))
+    css = _BARE_CSS_RE.fullmatch(t)  # CSS in its call is that CSS
+    return _UNESCAPE_RE.sub(r"\1", css.group(2)) if css else t
 
 
 class BadInput(ValueError):

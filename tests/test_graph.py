@@ -291,6 +291,26 @@ class Lookups(MemBase):
             plan = " ".join(str(r[-1]) for r in self.con.execute(f"EXPLAIN QUERY PLAN {sql}", ("x",)))
             self.assertIn("USING INDEX", plan.replace("USING COVERING INDEX", "USING INDEX"), sql)
 
+    def test_the_hot_queries_use_their_own_index(self):
+        for sql, index in (
+            ("DELETE FROM codemap WHERE repo=? AND area=? AND src=?", "codemap_repo_area_src"),
+            ("SELECT page, label FROM codemap WHERE kind=? AND page!='*'", "codemap_kind_page"),
+            ("SELECT hash FROM sightings WHERE page=?", "sightings_page"),
+            ("SELECT hash FROM bugs WHERE status=? ORDER BY last_seen DESC", "bugs_status_seen"),
+            ("SELECT id FROM runs ORDER BY ts DESC LIMIT ?", "runs_ts"),
+            (
+                f"SELECT locator FROM locators WHERE stale=? AND instr(locator, '{core.FRAME_MARK}') > 0 "
+                "ORDER BY last_verified DESC",
+                "locators_framed",
+            ),
+            ("SELECT hash FROM bugs WHERE hash >= ? AND hash < ?", "sqlite_autoindex_bugs_1"),
+        ):
+            plan = " ".join(str(r[-1]) for r in self.con.execute(f"EXPLAIN QUERY PLAN {sql}", ("x",) * sql.count("?")))
+            self.assertIn(f"INDEX {index}", plan, sql)
+            self.assertNotIn("TEMP B-TREE", plan, sql)
+        names = {r[0] for r in self.con.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        self.assertFalse(names & {"facts_page", "codemap_page"})  # prefixes of a UNIQUE / PRIMARY KEY index
+
 
 if __name__ == "__main__":
     unittest.main()

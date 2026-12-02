@@ -45,16 +45,17 @@ def _shell_routes(routes):
     name the shell route), from the memory DB read-only; {} without one."""
     from . import codemap
 
-    if not routes or not core.db_path().is_file():
+    if not routes:
         return {}
     import sqlite3
 
     try:
-        con = sqlite3.connect(core.db_path().resolve().as_uri() + "?mode=ro", uri=True)
-    except sqlite3.Error:
+        con = core.connect_ro()
+    except (OSError, sqlite3.Error):
+        return {}
+    if con is None:
         return {}
     try:
-        con.row_factory = sqlite3.Row
         return {r: _spell(s[0]) for r in routes if (s := codemap.shell_alias(con, core.norm_route(r)))}
     except sqlite3.Error:
         return {}

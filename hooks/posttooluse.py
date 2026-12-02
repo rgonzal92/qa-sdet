@@ -106,15 +106,11 @@ def draft_match(name, text):
     actual = re.search(r"^## Actual[ \t]*\n(.*?)(?=(?:^## )|\Z)", text, re.M | re.S)
     net = re.search(r"Network:\s*`?([A-Z]+ /[^\s`]+)", text)
     try:
-        import sqlite3
-
         from qa_sdet import core, memory
 
-        db = core.db_path()
-        if not db.is_file():
+        con = core.connect_ro(timeout=1)
+        if con is None:
             return None
-        con = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
-        con.row_factory = sqlite3.Row
         try:
             hits = [
                 x

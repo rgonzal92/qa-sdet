@@ -509,10 +509,11 @@ class Apply(CodeMapCase):
         with self.con:
             for k in keys + keep:
                 core.set_meta(self.con, k, "x")
+            self.con.execute("DELETE FROM meta WHERE key='schema_sig'")  # a DB an older qa-mem left
         self.con.close()
         self.con = core.connect()
         self.assertEqual(
-            sorted(r[0] for r in self.con.execute("SELECT key FROM meta")), sorted(keep + ("fts",))
+            sorted(r[0] for r in self.con.execute("SELECT key FROM meta")), sorted(keep + ("fts", "schema_sig"))
         )  # + core's own
 
 
