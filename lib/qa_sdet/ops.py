@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import sqlite3
 import stat
+import sys
 import time
 from collections import Counter
 from datetime import datetime, timezone
@@ -16,6 +18,9 @@ from . import codemap, core, session
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
+    from collections.abc import Iterator
+    from typing import Any
+
     from .contracts import JsonObj, Marker
 
 
@@ -131,24 +136,305 @@ def init_explore_plan(run, route, title):
     core.write(f, json.dumps(plan, indent=1) + "\n")
 
 
-def ticket_rundir(project, key):
-    """<project>/qa-out/<KEY>/: one folder per ticket, made once and reused by every re-run (results stay in its run
-    files). A path of that name that is no real folder is refused: a planted link must not take the run's files."""
+# ---------- a ticket's folder: qa-out/<KEY>-<slug> ----------
+TICKET_SLUG_MAX = 50  # characters of the title part of a ticket's folder name
+_TICKET_DIR_RE = re.compile(r"([A-Z][A-Z0-9]+-\d+)(?:-.+)?", re.ASCII | re.S)  # upper case: never plan-1, run-2
+_APOSTROPHES_RE = re.compile("['`‘’]")
+_NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+def ticket_slug(title: object, max_len: int = TICKET_SLUG_MAX) -> str:
+    """A title as a folder name's words: lowercase ASCII joined by single hyphens ("Can't save: Café" ->
+    'cant-save-cafe'), cut at a word boundary to `max_len` characters; '' when no letter or digit is left."""
+    import unicodedata  # only where a title is named: not on every qa-mem call
+
+    text = _APOSTROPHES_RE.sub("", core.as_text(title).strip())  # a contraction stays one word
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii").lower()
+    slug = _NON_SLUG_RE.sub("-", text).strip("-")
+    if max_len <= 0 or len(slug) <= max_len:
+        return slug
+    cut = slug.rfind("-", 0, max_len + 1)
+    return slug[:cut] if cut >= max_len // 2 else slug[:max_len].rstrip("-")
+
+
+def _ticket_key(key: object) -> str:
+    """A ticket key as its folder is named by it (upper case, as Jira writes it), or BadInput."""
+    k = str(key or "").strip()
+    k = k.upper() if k.isascii() else k  # "ß-12".upper() is "SS-12": non-ASCII must fail, not morph
+    if not KEY_RE.fullmatch(k):
+        raise core.BadInput(f"not a ticket key: {key!r} (use PROJ-1234)")
+    return k
+
+
+def ticket_folder_name(key: str, title: object = None) -> str:
+    """The name of a ticket's folder in qa-out: <KEY>-<slug> ('PROJ-456', 'Fix API timeout' ->
+    'PROJ-456-fix-api-timeout'), the bare <KEY> when the title leaves no slug. A title that starts with its key
+    ('PROJ-456: Fix', '[PROJ-456] Fix') names it once."""
+    k = _ticket_key(key)
+    lead = rf"^(?:\[\s*{re.escape(k)}\s*\]|{re.escape(k)})(?:\s*[:–—-]+\s*|\s+|$)"
+    slug = ticket_slug(re.sub(lead, "", core.as_text(title).strip(), flags=re.I))
+    return f"{k}-{slug}" if slug else k
+
+
+def ticket_folder_key(name: str) -> str:
+    """The key of a ticket's folder name ('PROJ-123', 'PROJ-123-login-validation' -> 'PROJ-123'); '' for any other
+    folder: a dated or combined run, a text plan, runs/, init/."""
+    m = _TICKET_DIR_RE.fullmatch(str(name))
+    return m.group(1) if m else ""
+
+
+def _ticket_entries(root: Path, key: str) -> list[Path]:
+    """Every entry directly in qa-out (root) named as a folder of ticket `key`, a link or a file too, by name."""
+    try:
+        return sorted((p for p in Path(root).iterdir() if ticket_folder_key(p.name) == key), key=lambda p: p.name)
+    except OSError:  # no qa-out yet
+        return []
+
+
+def ticket_folders_for(qa_out: str | Path, key: str) -> list[Path]:
+    """The real folders of ticket `key` in qa_out (<KEY>/, <KEY>-<slug>/; never a link or a file), by name: one, or
+    none; two are a conflict the caller names."""
+    want = str(key or "").strip()
+    want = want.upper() if want.isascii() else want
+    if not KEY_RE.fullmatch(want):
+        return []
+    return [p for p in _ticket_entries(Path(qa_out), want) if p.is_dir() and not p.is_symlink()]
+
+
+def _unsafe_subdir(run: Path) -> Path | None:
+    """The first of a run folder's own folders (the explorer's, .data) that is a link or no folder: its files would go
+    elsewhere. None when there is none."""
+    subs = (run / s for s in (*EXPLORER_SUBDIRS, ".data"))
+    return next((p for p in subs if p.is_symlink() or (p.exists() and not p.is_dir())), None)
+
+
+def _own_folder(root: Path, key: str) -> Path | None:
+    """The one folder of ticket `key` in qa-out (root), or None. Refused: an entry of its names that is no real folder
+    (a planted link must not take the run's files), or two folders (which holds the ticket's results is the user's
+    call)."""
+    entries = _ticket_entries(root, key)
+    if bad := next((p for p in entries if p.is_symlink() or not p.is_dir()), None):
+        raise core.BadInput(f"not a folder: {bad} (move it away to test {key} here)")
+    if len(entries) > 1:
+        raise core.BadInput(
+            f"several folders for {key} in {root}: {', '.join(p.name for p in entries)} (keep one: merge the others "
+            "into it or move them away, then run again)"
+        )
+    if entries and (bad := _unsafe_subdir(entries[0])):  # an earlier run's are kept; the explorer's come at dispatch
+        raise core.BadInput(f"not a folder: {bad} (move it away to test {key} here)")
+    return entries[0] if entries else None
+
+
+def ticket_rundir(project: str | Path, key: str, title: object = None, rename: bool = False) -> Path:
+    """<project>/qa-out/<KEY>-<slug>/ (ticket_folder_name; <KEY>/ without a title): one folder per ticket, made once and
+    reused by every re-run (results stay in its run files). Its name stays when the title changes (pasted links and
+    open tabs keep working) unless `rename`; a legacy <KEY>/ folder takes its slug once a title is given. A rename
+    carries every reference with it (_rename_ticket_dir) and is said on stderr: stdout is the folder alone."""
     project = project_dir(project)
     root = core.ensure_qa_out(project)
-    run = root / run_label(keys=[key])
-    try:
-        run.mkdir(mode=0o700)
-    except FileExistsError:
-        if run.is_symlink() or not run.is_dir():
-            raise core.BadInput(f"not a folder: {run} (move it away to test {key} here)") from None
-    for sub in (*EXPLORER_SUBDIRS, ".data"):  # an earlier run's are kept; the explorer's come at dispatch
-        p = run / sub
-        if p.is_symlink() or (p.exists() and not p.is_dir()):
-            raise core.BadInput(f"not a folder: {p} (move it away to test {key} here)")
+    key = _ticket_key(key)
+    name = ticket_folder_name(key, title)
+    run = _own_folder(root, key)
+    if run is None:
+        run = root / name
+        try:
+            run.mkdir(mode=0o700)
+        except FileExistsError:  # made by another call since
+            if run.is_symlink() or not run.is_dir():
+                raise core.BadInput(f"not a folder: {run} (move it away to test {key} here)") from None
+    elif run.name != name and name != key and (run.name == key or rename):
+        print(f"qa-mem rundir: renamed {run.name} -> {name}", file=sys.stderr)
+        run = _rename_ticket_dir(root, run, root / name)
     (run / ".data").mkdir(exist_ok=True)  # one the user removed comes back
     core.git_exclude(project)
     return run
+
+
+@contextlib.contextmanager
+def _locked(root: Path) -> Iterator[None]:
+    """qa-out's lock, the one report.write_report takes (flock on the folder itself): no report renders into a folder
+    as it moves. Released before a write_report: a process that takes it twice waits on itself."""
+    import fcntl
+
+    fd = os.open(root, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _live_in(root: Path, run: Path) -> bool:
+    """Whether the live run marker of qa-out (root) names `run` as the folder its explorer works in."""
+    found = run_of(root)
+    if not found:
+        return False
+    try:
+        live = float(found[0].get("expires") or 0) > time.time()
+    except (TypeError, ValueError):
+        live = False
+    return live and found[1].resolve() == run.resolve()
+
+
+def _rename_ticket_dir(root: Path, old: Path, new: Path, index: bool = True) -> Path:
+    """Ticket folder `old` moved to `new` in qa-out (root), its references with it: a sibling's retest_of, REPORT.md
+    (its filing commands name the folder's path) and, with `index`, qa-out/README.md, and the memory DB's paths. The
+    brief and run files are never written: their mtimes decide what a re-dispatch runs. Refused while a run works in
+    it, when it holds a link where a folder goes, or when `new` exists."""
+    if _live_in(root, old):
+        raise core.BadInput(
+            f"cannot rename {old.name}: a run is active in it (let it finish, or stop it with "
+            f"`qa-mem marker stop '{root.parent}'`)"
+        )
+    if bad := _unsafe_subdir(old):
+        raise core.BadInput(f"not a folder: {bad} (move it away, then run again)")
+    with _locked(root):
+        if os.path.lexists(new):
+            raise core.BadInput(f"cannot rename {old.name} to {new.name}: {new} exists")
+        if old.is_symlink() or not old.is_dir():
+            raise core.BadInput(f"not a folder: {old}")
+        os.rename(old, new)
+    _follow_rename(root, old.name, new, index)
+    _move_db_paths(old, new)
+    return new
+
+
+def _follow_rename(root: Path, old_name: str, new: Path, index: bool) -> None:
+    """After a rename: a sibling's plan that retests the old name names the new one, and the reports that show the
+    folder's name or path are rendered again (the folder's REPORT.md, a sibling's that says what it retests, and with
+    `index` qa-out/README.md)."""
+    from . import report
+
+    for sib in sorted(root.iterdir()):
+        if sib == new or sib.name in core.RUN_ROOTS_ONLY or sib.is_symlink() or not sib.is_dir():
+            continue
+        if _retarget_retest(sib / ".data" / "plan.json", old_name, new.name) and (sib / "REPORT.md").is_file():
+            report.write_report(sib, index=False)
+    if (new / "REPORT.md").is_file():
+        report.write_report(new, index=index)
+    elif index and (root / "README.md").is_file():
+        _write_index(root)
+
+
+def _retarget_retest(f: Path, old_name: str, new_name: str) -> bool:
+    """A plan.json whose retest_of is `old_name` made to name `new_name`, its mtime kept (plan-find and the inbox take
+    the folder whose plan or run files changed last as a ticket's latest run). Whether it was."""
+    if f.is_symlink() or not f.is_file():
+        return False
+    try:
+        st, plan = f.stat(), json.loads(f.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    if not isinstance(plan, dict) or plan.get("retest_of") != old_name:
+        return False
+    core.write(f, json.dumps({**plan, "retest_of": new_name}, indent=1, ensure_ascii=False) + "\n")
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
+    return True
+
+
+def _write_index(root: Path) -> None:
+    """qa-out/README.md rendered again, under qa-out's lock."""
+    from . import report
+
+    with _locked(root):
+        core.write(root / "README.md", report.render_index(root))
+
+
+def _move_db_paths(old: Path, new: Path) -> None:
+    """The memory DB's paths under the moved folder (bug drafts, the run files that sighted a bug) moved with it. Only
+    in a DB that exists; a busy or unreadable one is said, not fatal: the folder has moved already."""
+    if not core.db_path().is_file():
+        return
+    was = str(old) + os.sep
+    lo, hi = core.prefix_bounds(was)  # never LIKE: a _ or % in a path is no wildcard
+    moved = (str(new) + os.sep, len(was) + 1, lo, hi)
+    try:
+        con = core.connect()
+        try:
+            with con:
+                con.execute(
+                    "UPDATE bugs SET draft_path = ? || substr(draft_path, ?) WHERE draft_path >= ? AND draft_path < ?",
+                    moved,
+                )
+                con.execute(
+                    "UPDATE OR IGNORE sightings SET src = ? || substr(src, ?) WHERE src >= ? AND src < ?", moved
+                )
+                con.execute("DELETE FROM sightings WHERE src >= ? AND src < ?", (lo, hi))  # the new path had it already
+        finally:
+            con.close()
+    except (sqlite3.Error, core.BadInput) as e:
+        print(f"qa-mem: {old.name} -> {new.name}: the memory DB's paths were not updated ({e})", file=sys.stderr)
+
+
+def migrate_ticket_folders(project: str | Path, apply: bool = False) -> dict[str, list[Any]]:
+    """`qa-mem migrate-folders`: each legacy qa-out/<KEY>/ folder whose plan.json names its ticket's title, renamed to
+    <KEY>-<slug>/ as `rundir --title` would (with `apply`; else what it would do). {renamed, planned: [(old, new)],
+    ok: [a folder named so already], skipped: [(folder, why)], conflicts: [(folders, why)]: for the user to settle}.
+    Dated and combined runs, text plans, runs/ and init/ are no ticket's folder: never touched."""
+    root = core.qa_out_of(project_dir(project))
+    out: dict[str, list[Any]] = {k: [] for k in ("renamed", "planned", "ok", "skipped", "conflicts")}
+    if root.is_symlink() or not root.is_dir():
+        return out
+    groups: dict[str, list[Path]] = {}
+    for p in sorted(root.iterdir(), key=lambda p: p.name):
+        if key := ticket_folder_key(p.name):
+            groups.setdefault(key, []).append(p)
+    for key, entries in sorted(groups.items()):
+        bucket, item = _migration(root, key, entries, apply)
+        out[bucket].append(item)
+    if out["renamed"] and (root / "README.md").is_file():
+        _write_index(root)  # once, for every folder renamed
+    return out
+
+
+def _migration(root: Path, key: str, entries: list[Path], apply: bool) -> tuple[str, object]:
+    """(the bucket of migrate_ticket_folders, its item) for ticket `key`'s entries in qa-out."""
+    names = ", ".join(p.name for p in entries)
+    bad = next((p for p in entries if p.is_symlink() or not p.is_dir()), None)
+    if bad or (len(entries) == 1 and (bad := _unsafe_subdir(entries[0]))):
+        return "conflicts", (names, f"not a folder: {bad} (move it away)")
+    if len(entries) > 1:
+        return "conflicts", (names, f"several folders for {key}: keep one (merge the others into it or move them away)")
+    old = entries[0]
+    if old.name != key:
+        return "ok", old.name
+    title, why = _plan_title(old, key)
+    new = ticket_folder_name(key, title)
+    if not why and new == key:
+        why = f"its title {core.short(title, 40)!r} has no letter or digit to name a folder by"
+    if not why and _live_in(root, old):
+        why = "a run is active in it: migrate it once the run finished"
+    if why:
+        return "skipped", (old.name, why)
+    if not apply:
+        return "planned", (old.name, new)
+    try:
+        _rename_ticket_dir(root, old, root / new, index=False)
+    except core.BadInput as e:  # made or locked since the check
+        return "conflicts", (old.name, str(e))
+    return "renamed", (old.name, new)
+
+
+def _plan_title(run: Path, key: str) -> tuple[str, str]:
+    """(the title (summary) of ticket `key` in the folder's plan.json, why there is none)."""
+    from . import results
+
+    f = run / ".data" / "plan.json"
+    if f.is_symlink() or not f.is_file():
+        return "", f"no plan.json to read its title from (`qa-mem rundir` with --keys {key} --title names it)"
+    try:
+        plan = json.loads(f.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        plan = None
+    if not isinstance(plan, dict):
+        return "", "unreadable plan.json"
+    tickets = results.plan_tickets(plan)
+    if len(tickets) > 1:
+        return "", f"its plan.json names {len(tickets)} tickets"
+    if not tickets or tickets[0]["key"].strip().upper() != key:
+        return "", f"its plan.json names no ticket {key}"
+    title = core.as_text(tickets[0].get("summary")).strip()
+    return (title, "") if title else ("", "no title (summary) for it in its plan.json")
 
 
 MARKER_HOURS = 8  # the guard ignores a marker after this (a crashed run)
