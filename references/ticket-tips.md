@@ -25,12 +25,12 @@ playwright-cli -s=qa click "<locator>"; playwright-cli -s=qa --raw eval "(async 
 ```
 `timeout` is a result to judge, not a reason to wait again. In a frame: the `el => (<the script>)` wrap.
 
-## Evidence image (bug or case)
-A bug: after `recording-stop` (its toolbar shows in screenshots). A case: before you cancel a dialog. Its own call:
+## Evidence image (bug or failed case)
+A bug: after `recording-stop` (its toolbar shows in screenshots). A failed case: before you cancel a dialog. Its own call:
 ```
 qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label '<the label>'
 ```
-- It boxes the element in red, the label above. Bug label: actual vs expected (`Saved at 131 km/h; max is 130`); case label: `TC-<n> <STATUS>: <value you read>`.
+- It boxes the element in red, the label above. Bug label: actual vs expected (`Saved at 131 km/h; max is 130`); case label: `TC-<n> FAIL: <value you read>`.
 - `method` `highlight` (no Pillow): no label, so put its text in the draft's Actual or the case's `actual`.
 - In a frame: `find '<its text>'` shows its ref (`[ref=f1e15]`), then `qa-mem evidence '<png>' --ref f1e15 --label '<text>'`.
 - `no element matches`: fix the selector or use `--ref`. Never `--hires` or `--full-page`.
@@ -60,14 +60,14 @@ qa-mem run-cases '<out>' --slug <slug> --steps '{"TC-<n>": [["click", "getByRole
 ```
 - A step: a `playwright-cli` argument list (no file option) or a check (`read` text|value|visible|count, `timeout` at most 8 s) that waits for its `expect` (text: contains); put one before a late element. At most 10 cases of 25 steps a call.
 - Quoting: a locator's `'` is `\"`, page text's `'` is `'\''`, a `$` stays.
-- Judge each case from its printed values; record all in one call joined by `;`. A failed step saves `<out>/scratch/TC-<n>-fail.yml`: fix and rerun that case, or do it by hand.
+- Judge each case from its printed values; record all in one call joined by `;`. A failed step saves `<out>/scratch/TC-<n>-fail.yml`: fix and rerun that case, or do it by hand. A failed step or NO MATCH saves `TC-<n>.png`.
 - MAY CHANGE lines: their change only, one case a call, clicks by locator, never by ref; a Delete or Remove click waits for the user unless it names a `qa-sdet-` record or confirms one.
 
 ## Case, record, finish
 ```
 qa-mem case '<out>' --slug <slug> TC-<n> FAIL --note '<what you saw>' --bug BUG-<n> --evidence '<out>/evidence/TC-<n>.png'
 ```
-BLOCKED or QUESTION: `--note` names the step and why. The rest: `record` (`run-json.md`).
+PASS: no `--evidence`. BLOCKED or QUESTION: `--note` names the step and why. The rest: `record` (`run-json.md`).
 
 ## In playwright-cli-tips.md, when you need it
 Grep `<refs>/playwright-cli-tips.md` for `^## ` with line numbers; Read one section (offset, limit).

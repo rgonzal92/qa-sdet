@@ -245,7 +245,7 @@ class Docs(unittest.TestCase):
         shared = small.keys() & large.keys()
         for title in (
             "Settled, not just loaded",
-            "Evidence image (bug or case)",
+            "Evidence image (bug or failed case)",
             "Error bodies: disguised failures and leaks (step 9, or when a call looks wrong)",
         ):
             self.assertIn(title, shared)
@@ -254,6 +254,7 @@ class Docs(unittest.TestCase):
         frame = next(x for x in big.splitlines() if x.startswith("**A page inside a frame**"))
         self.assertIn(frame, small["A page inside a frame"])
         self.assertLess(len(tips), len(big) // 3)
+        self.assertIn("PASS: no `--evidence`", small["Case, record, finish"])  # runfile.set_case refuses it
         pointers = small["In playwright-cli-tips.md, when you need it"]
         self.assertIn("offset", pointers)
         named = re.findall(r'"([^"]+)"', pointers)
@@ -639,7 +640,7 @@ class Docs(unittest.TestCase):
             "<the wait script>": "1",
             "<BUG-n or TC-n>": "TC-1",
             "<css>": "#range",
-            "<the label>": "TC-1 PASS: 12 rows",
+            "<the label>": "TC-1 FAIL: 131 saved",
             "<what you saw>": "12 rows",
             "<its message>": "TypeError: rows is undefined",
             "<its hash>": "a1b2c3d4",

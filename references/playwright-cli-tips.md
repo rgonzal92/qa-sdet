@@ -171,12 +171,12 @@ qa-mem probe canary 'qa-sdet-canary'
 ```
 It must show as typed, `injected` 0. `injected` above 0 is unescaped output; `&amp;amp;` or `&lt;b&gt;` as text is double-encoding. Never a `<script>` tag or an event handler.
 
-## Evidence image (bug or case)
-A bug: after `recording-stop` (its toolbar shows in screenshots). A case: before you cancel a dialog. Its own call:
+## Evidence image (bug or failed case)
+A bug: after `recording-stop` (its toolbar shows in screenshots). A failed case: before you cancel a dialog. Its own call:
 ```
 qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label '<the label>'
 ```
-- It boxes the element in red, the label above. Bug label: actual vs expected (`Saved at 131 km/h; max is 130`); case label: `TC-<n> <STATUS>: <value you read>`.
+- It boxes the element in red, the label above. Bug label: actual vs expected (`Saved at 131 km/h; max is 130`); case label: `TC-<n> FAIL: <value you read>`.
 - `method` `highlight` (no Pillow): no label, so put its text in the draft's Actual or the case's `actual`.
 - In a frame: `find '<its text>'` shows its ref (`[ref=f1e15]`), then `qa-mem evidence '<png>' --ref f1e15 --label '<text>'`.
 - `no element matches`: fix the selector or use `--ref`. Never `--hires` or `--full-page`.
