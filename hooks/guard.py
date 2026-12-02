@@ -125,6 +125,12 @@ SAFE_PRESS_RE = re.compile(r"(?i)\s*(cancel|close|no|stay|keep|back|dismiss|undo
 READ_ROLES = {"tab", "heading", "link", "checkbox", "switch", "combobox", "option", "menuitemcheckbox"}
 # typed into a delete's confirmation dialog: the word it asks for, the record's name, or into the dialog's own field
 CONFIRM_TEXT_RE = re.compile(r"(?i)\s*(delete|remove|confirm|yes)\s*")
+# the keys that clear that field before the word is typed (never one that presses, submits or leaves: Enter, Space, Tab)
+CONFIRM_KEYS = {"control+a", "controlormeta+a", "meta+a", "backspace", "delete"}
+# the field a click focuses to type it: a text field by its label, placeholder or role (the locator's last part)
+CONFIRM_FIELD_RE = re.compile(
+    r"""\s*\.?\s*(?:getBy(?:Label|Placeholder)\(|getByRole\(\s*['"](?:textbox|searchbox)['"])"""
+)
 # what may come between a qa-sdet- record's Delete press and its confirm: reads of the page, no action on it
 PW_READS = set("snapshot screenshot find console requests network request-body response-body tab-list".split())
 
@@ -155,11 +161,30 @@ def risky_press(words):
 
 def confirm_typing(verb, rest):
     """A fill or type that answers a delete's confirmation: the word it asks for, the record's qa-sdet- name, or any
-    text in a field of a dialog or named for the confirmation."""
+    text in a field of a dialog or named for the confirmation (a fill's or a run-cases type's first word)."""
     if verb not in ("fill", "type") or not rest:
         return False
-    text, target = rest[-1], rest[0] if verb == "fill" and len(rest) > 1 else ""
+    text, target = rest[-1], rest[0] if len(rest) > 1 else ""
     return bool(CONFIRM_TEXT_RE.fullmatch(text) or "qa-sdet-" in text or re.search(r"(?i)confirm|dialog", target))
+
+
+def confirm_step(verb, rest):
+    """A step of typing a delete's confirmation as a person does: the typing (confirm_typing), a key that clears the
+    field (CONFIRM_KEYS), or a click on the field itself: a text field by locator (never a ref, a button or a control
+    named like an action, `Confirm`), in a dialog or named for the confirmation."""
+    if confirm_typing(verb, rest):
+        return True
+    if verb == "press":
+        return len(rest) == 1 and rest[0].lower() in CONFIRM_KEYS
+    if verb != "click" or len(rest) != 1 or risky_press(rest[0]):
+        return False
+    leaf = LEAF_RE.split(rest[0])[-1]
+    said = [a or b for a, b in QUOTED_RE.findall(leaf)]
+    return bool(
+        CONFIRM_FIELD_RE.match(leaf)
+        and not (said and CONFIRM_TEXT_RE.fullmatch(said[-1]))
+        and re.search(r"(?i)confirm|dialog", rest[0])
+    )
 
 
 def check_eval(js, hosts):
@@ -178,7 +203,8 @@ def check_eval(js, hosts):
 def check_pw(call, args):
     """Rule 2 for one playwright-cli call; a press on Delete or Remove is held (call.hold)."""
     (verb, rest), hosts = pw_words(args), call.hosts()
-    if confirm_typing(verb, rest) and call.explorer and (call.own or (call.own is None and call.after_own_delete())):
+    kept = confirm_step(verb, rest) and call.explorer and (call.own or (call.own is None and call.after_own_delete()))
+    if kept:
         call.own = True  # the confirmation typed between a qa-sdet- record's Delete press and its confirm
     elif verb not in PW_READS | PRESSES:  # an action between a Delete press and its confirm (eval included)
         call.own = False
@@ -199,7 +225,7 @@ def check_pw(call, args):
         if not (own or confirm):
             call.hold(gp.RISKY_WORD)
         call.own = own  # a confirm is no record's delete: the next press asks
-    elif verb in PRESSES:
+    elif verb in PRESSES and not kept:
         call.own = False
     return None
 
@@ -269,7 +295,7 @@ def risky_steps(text, pair=False):
                 if "qa-sdet-" not in words and not (pair and own):
                     return True
                 own = "qa-sdet-" in words and isinstance(x, list)
-            elif not (isinstance(step, dict) or (plain and (step[0] == "find" or confirm_typing(step[0], step[1:])))):
+            elif not (isinstance(step, dict) or (plain and (step[0] == "find" or confirm_step(step[0], step[1:])))):
                 own = False
     return False
 
