@@ -18,6 +18,7 @@ Shared
 - `md`: text made safe for Markdown
 - `contracts`: `JsonObj`, `Verdict` and the run marker's `Marker` (type checker only)
 - `plugin_log`: the per-project event log: its writer, `plugin-log` note, show and clear
+- `diagnostics`: `plugin-log analyze`, the log read as runs and tiered findings (confirmed, suspected, opportunity)
 - `digest`: `plugin-log export`, the anonymizer
 
 Memory DB
