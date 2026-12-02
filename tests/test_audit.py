@@ -415,14 +415,22 @@ class AuditBugs(Rendering):
         self.assertIn("evidence/BUG-1-network.txt", r.split("- File it:")[1])  # attached to the Jira bug too
         self.assertNotIn("abcdefghijklmnopqrst", (d / "bugs/BUG-1.md").read_text())  # scrubbed before it was linked
 
-    def test_a_checked_case_without_its_image_is_an_evidence_gap(self):
-        d = self.rundir("2026-11-25-gap", plan=PLAN1_ANSWERED, runs=[("form", RUN1)])
-        (d / "evidence/TC-1.png").write_bytes(b"png")
+    def test_a_failed_case_without_its_image_is_an_evidence_gap(self):
+        """Only a FAIL needs its image (changed 2026-12-02: a PASS did too)."""
+        plan = {**PLAN1_ANSWERED, "cases": [*PLAN1["cases"], {**PLAN1["cases"][1], "id": "TC-3"}]}
+        cases = [
+            {"id": "TC-1", "status": "PASS", "actual": "Saved"},  # no image: none needed
+            {"id": "TC-2", "status": "FAIL", "actual": "131 saved"},
+            {"id": "TC-3", "status": "FAIL", "actual": "132 saved"},
+        ]
+        d = self.rundir("2026-11-25-gap", plan=plan, runs=[("form", {**RUN1, "cases": cases})])
         (d / "evidence/TC-2.png").write_bytes(b"")  # 0 bytes: no image
+        (d / "evidence/TC-3.png").write_bytes(b"png")
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
         self.assertIn(" after these checks:\n   - TC-2 has no evidence image: take it or say why.\n", r)
         self.assertNotIn("TC-1 has no evidence image", r)
+        self.assertNotIn("TC-3 has no evidence image", r)
 
     def test_contract_warnings(self):
         spec = (

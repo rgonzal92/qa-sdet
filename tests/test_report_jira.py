@@ -172,7 +172,9 @@ class JiraDraft(Rendering):
                 "\n\n**Build/Version:** 3.4.0 (Release-A-3.4.0, ", (d / "jira-comment-PROJ-2.txt").read_text()
             )
 
-    def test_draft_takes_one_passing_image_per_route(self):  # one route and two passes proved neither
+    def test_a_passing_ticket_asks_for_no_image_before_posting(self):
+        """Only a failed case needs its image (changed 2026-12-02: a pass asked for one passing image per page, and
+        for "a screenshot" when there was none)."""
         plan = {
             **PLAN1,
             "cases": PLAN1["cases"]
@@ -192,14 +194,16 @@ class JiraDraft(Rendering):
             ("list", {**RUN1, "target": "/list", "cases": [{"id": "TC-3", "status": "PASS"}]}),
         ]
         d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=runs)
-        for cid in ("TC-1", "TC-2", "TC-3"):
-            (d / "evidence" / f"{cid}.png").write_bytes(b"png")
         self.config(releaseTemplates=TEMPLATES)
-        report.write_report(d)
-        checks = (d / "REPORT.md").read_text().split("Post the Jira comment")[1].split("\n## ")[0]
-        self.assertIn("   - Add TC-2's image (/form) to the comment in Jira.\n", checks)  # TC-1 is first, but no pass
-        self.assertIn("   - Add TC-3's image (/list) to the comment in Jira.\n", checks)
-        self.assertNotIn("TC-1", checks)
+        for images in (False, True):
+            with self.subTest(images=images):
+                for cid in ("TC-1", "TC-2", "TC-3"):
+                    (d / "evidence" / f"{cid}.png").write_bytes(b"png" if images else b"")
+                report.write_report(d)
+                r = (d / "REPORT.md").read_text()
+                self.assertIn("Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below.\n", r)
+                for asked in ("'s image (", "No screenshot", "has no evidence image", "evidence/TC-"):
+                    self.assertNotIn(asked, r)
 
     def test_draft_lines_stay_single_and_true_is_no_text(self):
         plan = {
@@ -216,7 +220,8 @@ class JiraDraft(Rendering):
         report.write_report(d)
         r, draft = (d / "REPORT.md").read_text(), (d / "jira-comment.txt").read_text()
         self.assertIn("\n\n**Build/Version:** 1.42\n\n", draft)  # JSON true is no fix version: no release names
-        self.assertIn("   - Add TC-1's image (/form injected) to the comment in Jira.\n", r)
+        self.assertIn("Page: /form injected", r)
+        self.assertNotIn("Add TC-1's image", r)
         self.assertNotIn("- True", r)
         self.assertIn("Real gap", r)
         self.config(releaseTemplates=["Rel-\n{version}"])
@@ -224,7 +229,7 @@ class JiraDraft(Rendering):
         report.write_report(d)
         self.assertIn("\n\n**Build/Version:** 1.42 (Rel- 3.5.0)\n\n", (d / "jira-comment.txt").read_text())
 
-    def test_draft_shows_one_image_per_route_and_is_paste_ready_markdown(self):
+    def test_draft_is_paste_ready_markdown_and_asks_for_no_passing_image(self):
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
         (d / "evidence").mkdir(exist_ok=True)
         (d / "evidence" / "TC-1.png").write_bytes(b"png")
@@ -232,8 +237,8 @@ class JiraDraft(Rendering):
         self.config(releaseTemplates=TEMPLATES)
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
-        self.assertEqual(r.count("'s image ("), 1)  # both cases are on /form: the first passing one only
-        self.assertIn("   - Add TC-1's image (/form) to the comment in Jira.\n", r)
+        self.assertNotIn("'s image (", r)  # both cases passed: no image to add
+        self.assertNotIn("No screenshot", r)
         draft = (d / "jira-comment.txt").read_text()
         self.assertRegex(  # Jira Cloud's paste: four blocks apart, real headings, one-level bullets
             draft,

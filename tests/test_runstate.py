@@ -216,12 +216,8 @@ class PlanFindAndRetest(Rendering):
         )
         checks = r.split("Post the Jira comment for PROJ-2")[1].split("\n## ")[0]
         self.assertNotIn("unknown in this run", checks)
-        self.assertNotIn("No screenshot", checks)
-        self.assertIn(
-            f"   - Add [../2026-11-23-PROJ-1+PROJ-2/evidence/{pid}.png](../2026-11-23-PROJ-1%2BPROJ-2/evidence/{pid}.png) "
-            "(/list) to the comment in Jira.\n",
-            checks,
-        )
+        for asked in ("No screenshot", "Add ", "evidence/"):  # a pass needs no image (changed 2026-12-02)
+            self.assertNotIn(asked, checks)
         self.assertIn(
             "\n- **TC-03** `[PASS]` — Sort. (verified on build 1.42, not re-run on 1.43)\n"
             "- **TC-04** `[PASS]` — Ties. (verified on build 1.42, not re-run on 1.43)\n",

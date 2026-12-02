@@ -12,6 +12,8 @@ from support import PLAN, PLAN1, PLAN1_ANSWERED, RUN1, RUN_FORM, RUN_LIST, Base,
 
 from qa_sdet import cards, core, inbox, ingest, report, report_blocks
 
+RUN1_FAIL = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}
+
 
 class Report(Base):
     """REPORT.md and the index as a whole: report kinds, odd input and the run index."""
@@ -484,9 +486,8 @@ class Layout(Rendering):
         self.assertIn(
             "\n\n✅ PASS · build 1.42 · 2026-11-23 · 2 of 2 cases passed · no bugs\n\nall 2 cases passed\n\n", r
         )
-        self.assertIn(
-            "1. Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below after these checks:\n",
-            r,
+        self.assertIn(  # nothing to check first: a pass needs no image (changed 2026-12-02)
+            "1. Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below.\n", r
         )
         self.assertNotIn("| Ticket", r)  # one ticket: no table
         self.assertLess(r.index("## What to do"), r.index("## Results"))  # actions come before the detail
@@ -526,9 +527,9 @@ class Layout(Rendering):
             "Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below.",
         )
         self.assertEqual(
-            report_blocks.post_item("PROJ-2", "c.txt", ["Add TC-3's image."], True),
+            report_blocks.post_item("PROJ-2", "c.txt", ["TC-3 has no evidence image: take it or say why."], True),
             "Post the Jira comment for PROJ-2: [c.txt](c.txt) — run its line in the block below after these checks:\n"
-            "- Add TC-3's image.",
+            "- TC-3 has no evidence image: take it or say why.",
         )
 
     def test_a_bug_with_nothing_to_list_is_its_heading_alone(self):
@@ -666,36 +667,27 @@ class Layout(Rendering):
         self.assertIn("  </details>\n\n- **TC-5 t5: FAIL.**\n\n  <details open>", ac)  # a blank line between cases
         self.assertIn("**PASS**\n\n- **TC-1 t1: PASS.**\n\n  ok\n\n  <details><summary>", ac)
 
-    def test_case_image_is_linked_and_embedded_only_when_the_file_exists(self):
-        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
-        self.assertIn("- **TC-1 Save 130: PASS.**\n\n  Saved\n\n  <details>", report.render_report(d))
-        (d / "evidence").mkdir(exist_ok=True)
-        (d / "evidence" / "TC-1.png").write_bytes(b"png")
+    def test_a_failed_cases_image_is_linked_only_when_the_file_exists(self):
+        """Only a FAIL links its image (changed 2026-12-02: every checked case did). A passing case's image left on
+        disk, from an earlier failed run in a reused ticket folder, is never linked."""
+        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", RUN1_FAIL)])
         r = report.render_report(d)
-        self.assertIn("- **TC-1 Save 130: PASS.**\n\n  Saved\n\n  [image](evidence/TC-1.png)\n", r)
-        self.assertEqual(r.count("evidence/TC-1.png"), 1)  # linked once, never embedded
+        self.assertIn("- **TC-2 Reject 131: FAIL.**\n\n  131 saved\n\n  <details open>", r)
+        self.assertIn("   - TC-2 has no evidence image: take it or say why.\n", r)
+        (d / "evidence" / "TC-1.png").write_bytes(b"png")
+        (d / "evidence" / "TC-2.png").write_bytes(b"png")
+        r = report.render_report(d)
+        self.assertIn("- **TC-2 Reject 131: FAIL.**\n\n  131 saved\n\n  [image](evidence/TC-2.png)\n", r)
+        self.assertEqual(r.count("evidence/TC-2.png"), 1)  # linked once, never embedded
         self.assertNotIn("![", r)
-        self.assertIn("   - Add TC-1's image (/form) to the comment in Jira.\n", r)
-        # annotated=False on a planned case result must surface as "(not highlighted)"
-        d2 = self.rundir(
-            "2026-11-23-PROJ-1-nohl",
-            plan=PLAN1,
-            runs=[
-                (
-                    "form",
-                    {
-                        **RUN1,
-                        "cases": [
-                            {"id": "TC-1", "status": "PASS", "actual": "Saved", "annotated": False},
-                            {"id": "TC-2", "status": "PASS"},
-                        ],
-                    },
-                )
-            ],
-        )
-        (d2 / "evidence").mkdir(exist_ok=True)
-        (d2 / "evidence" / "TC-1.png").write_bytes(b"png")
-        self.assertIn("[image](evidence/TC-1.png) (not highlighted)", report.render_report(d2))
+        self.assertNotIn("has no evidence image", r)
+        self.assertIn("- **TC-1 Save 130: PASS.**\n\n  Saved\n\n  <details>", r)
+        self.assertNotIn("evidence/TC-1.png", r)
+        # annotated=False on a failed case result must surface as "(not highlighted)"
+        nohl = {**RUN1_FAIL, "cases": [RUN1_FAIL["cases"][0], {**RUN1_FAIL["cases"][1], "annotated": False}]}
+        d2 = self.rundir("2026-11-23-PROJ-1-nohl", plan=PLAN1, runs=[("form", nohl)])
+        (d2 / "evidence" / "TC-2.png").write_bytes(b"png")
+        self.assertIn("[image](evidence/TC-2.png) (not highlighted)", report.render_report(d2))
 
     def test_mistagged_bug_table_matches_verdict_ticket(self):
         runs = [
@@ -725,20 +717,22 @@ class Layout(Rendering):
         self.assertNotIn("none", r.split("## Bugs")[1])
 
     def test_a_folder_named_like_a_case_image_is_not_one(self):
-        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
-        (d / "evidence" / "TC-1.png").mkdir(parents=True)
+        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", RUN1_FAIL)])
+        (d / "evidence" / "TC-2.png").mkdir(parents=True)
         r = report.render_report(d)
-        self.assertIn("- **TC-1 Save 130: PASS.**\n\n  Saved\n\n  <details>", r)
-        self.assertNotIn("evidence/TC-1.png", r)
+        self.assertIn("- **TC-2 Reject 131: FAIL.**\n\n  131 saved\n\n  <details open>", r)
+        self.assertNotIn("evidence/TC-2.png", r)
+        self.assertIn("   - TC-2 has no evidence image: take it or say why.\n", r)
 
-    def test_an_empty_case_image_is_no_image(self):  # an interrupted screenshot: both "none" and "add it"
-        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
+    def test_an_empty_case_image_is_no_image(self):  # an interrupted screenshot
+        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", RUN1_FAIL)])
         (d / "evidence" / "TC-1.png").write_bytes(b"")
+        (d / "evidence" / "TC-2.png").write_bytes(b"")
         r = report.render_report(d)
-        self.assertIn("   - TC-1 has no evidence image: take it or say why.\n", r)
-        self.assertNotIn("evidence/TC-1.png", r)
-        self.assertNotIn("Add TC-1's image", r)
-        self.assertIn("   - No screenshot for this ticket yet: add one before you post.\n", r)
+        self.assertIn("   - TC-2 has no evidence image: take it or say why.\n", r)
+        self.assertNotIn("evidence/TC-2.png", r)
+        self.assertNotIn("TC-1 has no evidence image", r)  # it passed: it needs none
+        self.assertNotIn("No screenshot", r)
 
     def test_case_fold_opens_when_a_case_did_not_pass(self):  # the outer fold was never checked
         runs = [("form", {**RUN1, "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "FAIL"}]})]

@@ -158,12 +158,6 @@ def fold(summary, blocks, opened=False):
     return "\n\n".join([head, *blocks, "</details>"])
 
 
-def _link(text, target):
-    """[text](target): the text escaped, `target` a relative path already URL-quoted."""
-    shown = md.one_line(text).replace("[", "\\[").replace("]", "\\]")
-    return f"[{shown}]({target})"
-
-
 def _sh(lines):
     return "```sh\n" + "\n".join(lines) + "\n```"
 
@@ -173,8 +167,8 @@ def worst_status(cases):
 
 
 def case_item(c, run_dir, with_status):
-    """A case as a list item: id, title and result in bold, then what it saw and its image (with a result: each on its
-    own line); its page, steps and expected result folded (open when it did not pass)."""
+    """A case as a list item: id, title and result in bold, then what it saw and, for a FAIL, its image (with a result:
+    each on its own line); its page, steps and expected result folded (open when it did not pass)."""
     esc = lambda v: md.one_line(v).replace("*", "\\*")
     head = " ".join(x for x in (esc(c["id"]), esc(c.get("title"))) if x)
     if with_status:
@@ -183,7 +177,7 @@ def case_item(c, run_dir, with_status):
             word += f" on build {esc(c.get('build') or core.UNKNOWN)}, not re-run here"
         head += f": {word}" + (f" ({bug_link(c['bug'], run_dir)})" if c.get("bug") else "")
     actual, notes = md.cell(c.get("actual")), md.cell(c.get("notes"))
-    img = _evidence_file(run_dir, c["id"]) if with_status else ""
+    img = _evidence_file(run_dir, c["id"]) if with_status and c["status"] == "FAIL" else ""  # a pass needs none
     said = [
         x
         for x in (
@@ -511,20 +505,20 @@ def bug_entry(b, owners, here, level, folder: Folder):
 
 
 def _evidence_gaps(cases, run_dir):
-    """Ids of the cases checked to PASS or FAIL without a non-empty evidence/<id>.png."""
+    """Ids of the FAIL cases without a non-empty evidence/<id>.png (a passing case needs no image)."""
     out = []
     for c in cases:
         p = Path(run_dir) / "evidence" / f"{c['id']}.png"
-        if c["status"] in ("PASS", "FAIL") and re.fullmatch(r"[A-Za-z]+-\d+", str(c["id"])) and not _has_image(p):
+        if c["status"] == "FAIL" and re.fullmatch(r"[A-Za-z]+-\d+", str(c["id"])) and not _has_image(p):
             out.append(c["id"])
     return out
 
 
 def post_checks(t, i: TicketResult, run_dir, retest_of):
     """What to check before posting a ticket's Jira comment (`i`: the ticket's verdict, cases, builds and signals as
-    render_report_parts gathers them): an unknown build, passes not re-run here, cases without their image; for a pass,
-    the image to add per page and the unexplained browser signals on its pages (a pass over a 5xx may hide a bug; the
-    verdict never changes)."""
+    render_report_parts gathers them): an unknown build, passes not re-run here, failed cases without their image; for
+    a pass, the unexplained browser signals on its pages (a pass over a 5xx may hide a bug; the verdict never
+    changes)."""
     v, mine, prior, builds, unexplained = i.v, i.mine, i.prior, i.builds, i.signals
     out = []
     if not builds or any(core.norm_build(b) == core.UNKNOWN for b in builds):
@@ -547,23 +541,6 @@ def post_checks(t, i: TicketResult, run_dir, retest_of):
     out += [f"{md.one_line(cid)} has no evidence image: take it or say why." for cid in _evidence_gaps(mine, run_dir)]
     if v not in ("PASS", "PASS WITH NOTES"):
         return out
-    route_of = lambda c: " ".join(str(c.get("route") or "").split())
-    shots, seen = [], set()  # one passing image per page: one page and two passes proved neither
-    for c in mine:  # the case links its image: named here, not linked again
-        if route_of(c) not in seen and c["status"] == "PASS" and _evidence_file(run_dir, c["id"]):
-            seen.add(route_of(c))
-            shots.append((route_of(c), f"{md.one_line(c['id'])}'s image"))
-    if not mine and retest_of:  # every case carried from the retested folder: its images are the ones to use
-        for c in prior:
-            rel = _evidence_file(Path(run_dir).parent / retest_of, c.get("id"))
-            if rel and route_of(c) not in seen:
-                seen.add(route_of(c))
-                shots.append(
-                    (route_of(c), _link(f"../{retest_of}/evidence/{c['id']}.png", quote(f"../{retest_of}/") + rel))
-                )
-    out += [f"Add {what} ({md.one_line(r or 'test page')}) to the comment in Jira." for r, what in shots]
-    if not shots:
-        out.append("No screenshot for this ticket yet: add one before you post.")
     severe = [k for _, k in unexplained if signals.signal_severity(k) == "severe"]
     if severe:
         out.append(
