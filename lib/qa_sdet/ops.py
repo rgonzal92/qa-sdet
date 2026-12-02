@@ -615,6 +615,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         raise core.BadInput(f"dispatch: {target!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
     page, tag = _tested_page(con, route, order.target_route, order.open_record)
     mode = order.mode or ("explore" if plan.get("kind") == "explore" else "ticket")
+    if plan.get("kind") == "analysis" and mode == "ticket":
+        raise core.BadInput("dispatch: plan.json has kind 'analysis' (no test cases yet); run /qa-sdet:qa-plan first")
     keys = {core.route_key(page), core.route_key(asked)}
     cases = [c for c in _dicts(plan, "cases") if core.route_key(c.get("route")) in keys]
     slug = _brief_slug(data, page, tag)

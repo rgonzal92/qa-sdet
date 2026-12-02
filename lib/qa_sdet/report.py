@@ -116,8 +116,8 @@ class Report:
 
     folder: report_blocks.Folder  # its plan, cases and bugs, and what is known about the bugs
     runs: list[tuple[str, JsonObj]]  # [(file name, run)] of its run files
-    kind: str  # the plan's kind ("plan", "ticket", "explore"), else the first run's mode
-    with_status: bool  # False for a plan: nothing ran, so its cases have no result to show
+    kind: str  # the plan's kind ("analysis", "plan", "ticket", "explore"), else the first run's mode
+    with_status: bool  # False for an analysis or a plan: nothing ran, so its cases have no result to show
     tickets: list[JsonObj]  # the plan's tickets that can get a verdict
     single: bool  # one ticket: the report is that ticket's
     multi: bool  # several tickets: a section each
@@ -227,19 +227,22 @@ def _status_line(rep: Report, t, whole):
 def _head_blocks(rep: Report, open_qs, resolved_fold):
     """The status line(s) under the title, then a plan's questions or a run's What to do."""
     blocks = []
-    if rep.kind == "plan":
+    if rep.kind in ("analysis", "plan"):
+        n_ac = sum(len(results.entries(t, "acs")) for t in rep.tickets)
         blocks.append(
             report_blocks.dot_line(
-                ["plan", rep.folder.date, "not run yet", report_blocks.plural(len(rep.folder.cases), "case")]
+                ["analysis", rep.folder.date, "not planned yet", report_blocks.plural(n_ac, "AC")]
+                if rep.kind == "analysis"
+                else ["plan", rep.folder.date, "not run yet", report_blocks.plural(len(rep.folder.cases), "case")]
             )
         )
         if rep.multi:
+            cases = lambda t: (
+                "" if rep.kind == "analysis" else f", {report_blocks.plural(len(rep.info[t['key']].mine), 'case')}"
+            )
             blocks.append(
                 report_blocks.bullets(
-                    [
-                        f"- {_heading(t)} — {len(results.entries(t, 'acs'))} AC, {report_blocks.plural(len(rep.info[t['key']].mine), 'case')}"
-                        for t in rep.tickets
-                    ]
+                    [f"- {_heading(t)} — {len(results.entries(t, 'acs'))} AC{cases(t)}" for t in rep.tickets]
                 )
             )
         if open_qs:
@@ -310,9 +313,11 @@ def _ticket_blocks(rep: Report):
         if rep.multi:
             blocks.append(f"## {_heading(t)}")
             blocks += [_status_line(rep, t, False)] if rep.with_status else []
-        res = report_blocks.ac_results(t, i.mine + i.prior, rep.folder.run_dir, rep.with_status, level + 1)
+        analysis = rep.kind == "analysis"
+        res = report_blocks.ac_results(t, i.mine + i.prior, rep.folder.run_dir, rep.with_status, level + 1, analysis)
         if res:
-            blocks += [f"{'#' * level} {'Results' if rep.with_status else 'Cases'}", *res]
+            title = "Results" if rep.with_status else "Acceptance criteria" if analysis else "Cases"
+            blocks += [f"{'#' * level} {title}", *res]
         mine_bugs = [(b, o) for b, o in zip(rep.folder.bugs, rep.owners) if rep.single or (o and o[0] == t["key"])]
         elsewhere = [  # a bug of several tickets is listed once, under the first
             f"- {report_blocks.bug_name(b, rep.folder.run_dir)}: listed under {md.one_line(o[0])}."
@@ -456,7 +461,7 @@ def render_report_parts(
     prior_all = results.prior_passed(plan, keys, cases)
     _warn_unknown_acs(tickets, cases, d)
     retest_of = " ".join(plan["retest_of"].split()) if isinstance(plan.get("retest_of"), str) else ""
-    with_status = kind != "plan"
+    with_status = kind not in ("analysis", "plan")
     cfg = core.config() if cfg is None else cfg
     vmap = results.verdicts(plan, runs, cases, bugs, d["unread"]) if tickets and with_status else {}
     testing = results.testing_of(plan, runs, cases, d["unread"])  # as verdicts() reads them
@@ -555,7 +560,9 @@ def run_summary(run_dir: str | Path, loaded: dict[str, Any] | None = None) -> tu
     kind = str(plan.get("kind") or (runs[0][1].get("mode") if runs else "") or "explore")
     cases, bugs = results.merged_cases(plan, runs), results.run_bugs(runs)
     tickets = results.plan_tickets(plan)
-    if kind == "plan":
+    if kind == "analysis":
+        verdicts = f"analysis only ({report_blocks.plural(sum(len(results.entries(t, 'acs')) for t in tickets), 'AC')})"
+    elif kind == "plan":
         verdicts = f"plan only ({len(cases)} cases)"
     elif tickets:
         vmap = results.verdicts(plan, runs, cases, bugs, d["unread"])

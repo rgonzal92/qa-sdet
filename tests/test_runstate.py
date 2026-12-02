@@ -432,7 +432,9 @@ class TicketFolder(Rendering):
         lr = runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]
         self.assertEqual((lr["incomplete_routes"], lr["completed_routes"]), (["/m/zones"], ["/form"]))
 
-    def test_a_retest_dispatches_each_query_route_with_its_own_cases(self):  # qa-ticket's --retest row, as written
+    def test_a_retest_dispatches_each_query_route_with_its_own_cases(
+        self,
+    ):  # ticket-stages.md's --retest row, as written
         self.config(qaBaseUrl="https://qa.example", allowedHosts=["qa.example"], browser="chrome")
         on = lambda q, i: {**PLAN1["cases"][0], "id": i, "route": f"/list?status={q}"}
         plan = {**PLAN1, "cases": [on("open", "TC-1"), on("closed", "TC-2")]}
@@ -513,6 +515,27 @@ class TicketFolder(Rendering):
         self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1"])["reusable_plan"], None)
         plan_only = self.rundir("PROJ-2", plan={**PLAN1, "kind": "plan"})  # control: nothing ran, a plan only
         self.assertEqual(report.run_summary(plan_only)[2], "plan only (2 cases)")
+
+    def test_an_analysis_waits_for_its_cases_and_never_hides_a_run(self):
+        analysis = {**PLAN1, "kind": "analysis", "cases": []}
+        d = self.rundir("PROJ-1", plan=analysis)
+        for found in (runstate.plan_find(self.proj, keys=["PROJ-1"]), runstate.plan_find(self.proj, run_dir=str(d))):
+            self.assertEqual((found["reusable_plan"]["kind"], found["reusable_plan"]["total_cases"]), ("analysis", 0))
+        older = self.rundir("2026-11-20-PROJ-1", plan=PLAN1, runs=[("form", RUN_FORM)])
+        self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]["run_dir"], str(older))
+        t = self.rundir(
+            "PROJ-2", plan={**PLAN1, "tickets": [{**PLAN1["tickets"][0], "key": "PROJ-2"}]}, runs=[("form", RUN_FORM)]
+        )
+        report.write_report(t)
+        verdict = report.run_summary(t)[2]
+        (t / ".data/plan.json").write_text(
+            json.dumps({**analysis, "tickets": [{**PLAN1["tickets"][0], "key": "PROJ-2"}]})
+        )
+        report.write_report(t)
+        self.assertEqual(report.run_summary(t)[2], verdict)
+        self.assertIn("kind `analysis`", (t / "REPORT.md").read_text())
+        self.assertTrue((t / "jira-comment.txt").is_file())
+        self.assertIsNone(runstate.plan_find(self.proj, keys=["PROJ-2"])["reusable_plan"])
 
     def test_history_one_line_per_date_build_and_ticket(self):
         d = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", self.ran(("TC-1", "PASS"), ("TC-2", "PASS")))])

@@ -333,7 +333,7 @@ class JiraDraft(Rendering):
             out = inbox.inbox(
                 con, self.proj, [{"key": "SS-12", "fields": {"summary": "x", "status": {"name": "Open"}}}], prefix="ß"
             )
-            self.assertIn("Next: /qa-sdet:qa-ticket SS-12", out)
+            self.assertIn("Next: /qa-sdet:qa-verify SS-12", out)
         finally:
             con.close()
 
@@ -559,7 +559,7 @@ class JiraBundles(Rendering):
 
     def test_a_draft_filed_from_this_report_asks_for_no_comment_until_a_later_run_sees_it_again(self):
         """Found in an audit: after the filing block's `qa-mem bug-status <hash> FILED PROJ-77`, the next `qa-mem
-        report` (qa-ticket re-renders it on every call) told the user to add the same draft to PROJ-77 as a comment."""
+        report` (qa-report re-renders it on every call) told the user to add the same draft to PROJ-77 as a comment."""
         run = {**RUN_FORM, "bugs": [{**RUN_FORM["bugs"][0], "symptom": "131 saved"}]}
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", run)])
         (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")

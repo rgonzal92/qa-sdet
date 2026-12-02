@@ -186,6 +186,31 @@ class Report(Base):
             ["# PROJ-1: Speed limit form", "plan · 2026-11-23 · not run yet · 2 cases", "## Cases"],
         )
 
+    def test_analysis_kind(self):
+        acs = [{"id": "AC-1", "text": "Saves 0-130", "route": "/form"}, {"id": "AC-2", "text": "Rejects 131"}]
+        t = {**PLAN1["tickets"][0], "acs": acs, "plan": {"risks": ["Rounding at 130.5"]}}
+        analysis = {**PLAN1, "kind": "analysis", "tickets": [t], "cases": [], "may_change": []}
+        d = self.rundir("PROJ-1", plan=analysis)
+        report.write_report(d)
+        r = (d / "REPORT.md").read_text()
+        self.assertEqual(
+            r.split("\n\n")[:2], ["# PROJ-1: Speed limit form", "analysis · 2026-11-23 · not planned yet · 2 ACs"]
+        )
+        self.assertIn("## Questions\n\n- Q1 [BLOCKING] Is 0 a valid speed?", r)
+        self.assertIn("## Acceptance criteria\n\n<details open><summary>Analysis</summary>", r)
+        self.assertIn("- **Risks:**\n  - Rounding at 130.5", r)
+        self.assertIn("### AC-1 Saves 0-130\n\nPage: /form\n\n### AC-2 Rejects 131", r)
+        for absent in ("not covered by a case", "PASS", "NOT RUN", "What to do", "jira-comment"):
+            self.assertNotIn(absent, r)
+        self.assertFalse((d / "jira-comment.txt").exists())
+        self.assertFalse((d / ".data/history.jsonl").exists())
+        self.assertEqual(report.run_summary(d)[1:3], ("analysis", "analysis only (2 ACs)"))
+        self.assertIn("| analysis | analysis only (2 ACs) |", (self.proj / "qa-out/README.md").read_text())
+        both = {**PLAN, "kind": "analysis", "cases": []}
+        r = report.render_report(self.rundir("2026-11-23-plan-PROJ-1", plan=both))
+        self.assertIn("analysis · 2026-11-23 · not planned yet · 3 ACs", r)
+        self.assertIn("- PROJ-1: Speed limit form — 2 AC\n- PROJ-2: Incident list — 1 AC\n", r)
+
     def test_plan_questions_render(self):
         q = {**PLAN, "kind": "plan", "questions": ["Q1 [BLOCKING] Is 0 a valid speed?", "Q2 [LOW] Units?"]}
         r = report.render_report(self.rundir("2026-11-23-plan-PROJ-1", plan=q))

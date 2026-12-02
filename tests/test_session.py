@@ -380,7 +380,7 @@ class SessionCheck(Base):
             self.assertEqual(cli("session-check")[0], 0)
 
     def test_a_build_eval_that_fails_prints_build_unknown_as_page_start_does(self):
-        """qa-ticket picks `--all` for a known build not run before: `build=None` was such a build."""
+        """qa-run picks `--all` for a known build not run before: `build=None` was such a build."""
         self.config(**self.CFG)
         seq = [
             done(0),

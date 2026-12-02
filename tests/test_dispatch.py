@@ -39,6 +39,16 @@ class Dispatch(Base):
         code, out, err = cli("dispatch", str(self.run_dir), "--route", route, *extra)
         return code, (json.loads(out) if code == 0 else None), err
 
+    def test_an_analysis_has_no_cases_to_run(self):
+        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
+        (self.run_dir / ".data/plan.json").write_text(json.dumps({**plan, "kind": "analysis", "cases": []}))
+        code, _, err = self.dispatch("/list")
+        self.assertEqual(code, 2)
+        self.assertIn("kind 'analysis'", err)
+        self.assertIn("/qa-sdet:qa-plan", err)
+        (self.run_dir / ".data/plan.json").write_text(json.dumps({**plan, "kind": "plan"}))  # control
+        self.assertEqual(self.dispatch("/list?a=1")[0], 0)
+
     def test_a_plan_that_is_not_an_object_is_refused_even_with_asserts_off(self):  # python -O drops an assert
         (self.run_dir / ".data/plan.json").write_text("[]")
         for flags in ([], ["-O"]):
@@ -216,7 +226,7 @@ class Dispatch(Base):
         self.assertEqual(run.parent, self.proj.resolve() / "qa-out/runs")
 
     def test_resume_and_retest_in_a_ticket_folder(self):
-        """qa-ticket's --resume and --retest run in the ticket's own folder, qa-out/<KEY>/: plan-find reads its state
+        """qa-run's and qa-verify's --resume and --retest run in the ticket's own folder, qa-out/<KEY>/: plan-find reads its state
         there, and dispatch gives the open cases (resume) or the ones it names (retest) with the marker in qa-out."""
         from support import PLAN1
 

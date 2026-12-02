@@ -98,7 +98,7 @@ def _check_browser_tool(line, cfg):
             line(
                 False,
                 "config has browser (chrome, msedge, firefox or webkit)",
-                "qa-explore / qa-ticket / qa-login ask you which installed browser to use (`qa-mem browsers` lists them)",
+                "qa-explore / qa-verify / qa-run / qa-login ask you which installed browser to use (`qa-mem browsers` lists them)",
             )
         elif chosen not in core.BROWSERS:
             line(

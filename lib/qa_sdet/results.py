@@ -92,9 +92,9 @@ def load_run(run_dir: str | Path) -> dict[str, Any]:
                     )
         elif r is not None:
             warnings.append(f"{f.name} is not an object")
-    if plan is not None and plan.get("kind") == "plan" and (runs or unread):
-        # qa-plan writes the ticket's folder, qa-out/<KEY>/, which may hold its earlier runs: they still ran
-        warnings.append("plan.json has kind `plan`, but this folder has test runs: read as a ticket run")
+    if plan is not None and plan.get("kind") in ("analysis", "plan") and (runs or unread):
+        # qa-analyze and qa-plan write the ticket's folder, qa-out/<KEY>/, which may hold its earlier runs: they ran
+        warnings.append(f"plan.json has kind `{plan['kind']}`, but this folder has test runs: read as a ticket run")
         plan = {**plan, "kind": "ticket"}
     return {"plan": plan or {}, "runs": runs, "warnings": warnings, "unread": unread}
 

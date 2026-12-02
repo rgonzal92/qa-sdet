@@ -104,7 +104,7 @@ def _retest_lists(cases, trusted, case_build, builds, plan, tickets):
             "id": c["id"],
             "ticket": c.get("ticket") or "",
             "ac": c.get("ac") or "",
-            "route": _spell(c.get("route")),  # the --route its --cases dispatch takes (qa-ticket, --retest)
+            "route": _spell(c.get("route")),  # the --route its --cases dispatch takes (qa-run, --retest)
             "status": c["status"],
             "title": c.get("title") or "",
         }
@@ -240,7 +240,7 @@ def plan_find(project, keys=None, run_dir=None):
         st = _run_state(target)
         if st is None:
             raise core.BadInput(f"plan-find: missing or unreadable plan.json in {target}")
-        reusable = st if (st["kind"] == "plan" or not st["has_runs"] or st["zero_executed"]) else None
+        reusable = st if (st["kind"] in ("analysis", "plan") or not st["has_runs"] or st["zero_executed"]) else None
         return {"reusable_plan": reusable, "latest_run": st}
     want = {k.strip().upper() for k in (keys or []) if k and str(k).strip()}
     if not want:
@@ -252,7 +252,7 @@ def plan_find(project, keys=None, run_dir=None):
     mine = qa_out / ops.run_label(keys=[key]) if ops.KEY_RE.fullmatch(key) else None
     st = _run_state(mine) if mine and mine.is_dir() and not mine.is_symlink() else None
     reusable_kind = lambda s: (
-        s["kind"] == "plan" or (s["kind"] == "ticket" and (not s["has_runs"] or s["zero_executed"]))
+        s["kind"] in ("analysis", "plan") or (s["kind"] == "ticket" and (not s["has_runs"] or s["zero_executed"]))
     )
     if (
         st and st["has_runs"]

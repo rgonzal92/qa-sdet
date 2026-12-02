@@ -88,11 +88,13 @@ def _qa_verdicts_by_key(qa_out, keys):
         kind = str(plan.get("kind") or "")
         vmap = (
             {}
-            if kind == "plan"
+            if kind in ("analysis", "plan")
             else results.verdicts(plan, runs, results.merged_cases(plan, runs), results.run_bugs(runs), d["unread"])
         )
         for t in matching:
-            found[t["key"].strip().upper()] = "plan" if kind == "plan" else results.VERDICT_ICON[vmap[t["key"]][0]]
+            found[t["key"].strip().upper()] = (
+                kind if kind in ("analysis", "plan") else results.VERDICT_ICON[vmap[t["key"]][0]]
+            )
         if len(found) == len(keys):
             break
     return found
@@ -147,8 +149,9 @@ def inbox(con, project, data, prefix=None, today=None):
     urgent = [x["key"] for x in items if x["tag"] in ("NEW", "CHANGED")]
     unpassed = [x["key"] for x in items if qa_map.get(x["key"]) != results.VERDICT_ICON["PASS"]]
     # found live: Next named two tickets already tested while four untested ones sat lower in the list
-    # a plan that never ran (qa-plan, a --review) leaves its ticket untested: Last QA says plan or NOT STARTED
-    never_ran = (None, "plan", results.VERDICT_ICON["NOT STARTED"])
+    # an analysis or a plan that never ran (qa-analyze, qa-plan, a --review) leaves its ticket untested: Last QA says
+    # analysis, plan or NOT STARTED
+    never_ran = (None, "analysis", "plan", results.VERDICT_ICON["NOT STARTED"])
     untested = [x["key"] for x in items if qa_map.get(x["key"]) in never_ran] if qa_map else []
     fresh = [k for k in urgent if k in untested] or untested[:3]
     pick = fresh or urgent or unpassed[:3]  # every ticket passed here, none new or changed: nothing to pick
@@ -156,7 +159,7 @@ def inbox(con, project, data, prefix=None, today=None):
     p = p.upper() if p.isascii() else ""
     nums = [k[len(p) + 1 :] if p and k.startswith(p + "-") else k for k in pick]
     done = "Next: nothing to test: every listed ticket already passed QA here (they are still open in Jira)"
-    lines += ["", f"Next: /qa-sdet:qa-ticket {' '.join(nums)}" if nums else done if items else "Next: nothing to test"]
+    lines += ["", f"Next: /qa-sdet:qa-verify {' '.join(nums)}" if nums else done if items else "Next: nothing to test"]
     text = "\n".join(lines) + "\n"
     core.write(inbox_path(proj, create=True), text)
     # remembered only once INBOX.md is written (a failed write keeps them NEW); today's keys are always kept, older

@@ -228,18 +228,20 @@ def case_list(items, with_status):
     return out
 
 
-def ac_results(t, cases, run_dir, with_status, level):
+def ac_results(t, cases, run_dir, with_status, level, analysis=False):
     """Blocks for a ticket's cases: its test plan folded, a heading per AC with the cases that cover it (a case under the
     first AC it names, the others pointing there), then the ticket's cases that name none of its ACs; with results,
-    each group's cases by outcome (case_list)."""
-    blocks = [fold("Test plan", ["\n".join(_plan_lines(t))])] if _plan_lines(t) else []
+    each group's cases by outcome (case_list). An `analysis` (qa-analyze: no cases yet) shows its notes open and each
+    AC's page instead."""
+    notes = ["\n".join(_plan_lines(t))] if _plan_lines(t) else []
+    blocks = [fold("Analysis" if analysis else "Test plan", notes, opened=analysis)] if notes else []
     placed, acs = {}, results.entries(t, "acs")
     for ac in acs:
         aid = results.ac_id(ac)
         covering = [c for c in cases if aid and results.ac_key(aid) in results.case_acs(c)]
         now = [c for c in covering if not c.get("prior")]
         state = (
-            "not covered by a case"
+            ("" if analysis else "not covered by a case")
             if not covering
             else ""
             if not with_status
@@ -249,6 +251,8 @@ def ac_results(t, cases, run_dir, with_status, level):
         )
         title = " ".join(x for x in (md.one_line(aid), md.heading(ac.get("text"))) if x) or "untitled"
         blocks.append(f"{'#' * level} {title}" + (f": {md.one_line(state)}" if state else ""))
+        if analysis and isinstance(ac.get("route"), str) and ac["route"].strip():
+            blocks.append(f"Page: {md.one_line(ac['route'])}")
         items = []
         for c in covering:
             if c["id"] in placed:
