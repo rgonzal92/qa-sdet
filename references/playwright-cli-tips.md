@@ -4,7 +4,7 @@ Every command starts `playwright-cli -s=qa <cmd>`. `qa-mem page-start` opened th
 
 | Need | Use | Avoid |
 |---|---|---|
-| Is X on the page? | `find 'Save' --max-results=5`, `find --regex '/error|invalid/i' --max-results=5` | a full `snapshot` |
+| Is X on the page? | `find 'Save' --max-results=5`, `find --regex '/error|invalid/i' --max-results=5`; several controls in one: `find --regex '/Save|Cancel|Status/i' --max-results=10` | a full `snapshot`; a `find` per control (each reads the whole page) |
 | Act | a card locator directly: `click "getByRole('button', { name: 'Save' })"` | a snapshot just for a ref |
 | Structure | `snapshot --depth=4`, `snapshot <ref>`; to keep: `generate-locator <ref>` | whole-page snapshots |
 | Silent failure | `console error`, `requests`, then `response-body <n>` / `request-body <n>` | `request <n>`, `response-headers <n>` (denied); `--clear` (empties step 9's list) |
