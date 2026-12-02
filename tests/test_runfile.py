@@ -176,13 +176,32 @@ class Case(RunFileBase):
         (ev / "TC-2.png").write_bytes(b"png")
         outside = self.t / "TC-1.png"
         outside.write_bytes(b"png")
+        failed = ("TC-1", "FAIL", "--note", "131 saved", "--bug", "BUG-1", "--evidence")
         for path in (str(outside), str(ev / "TC-2.png"), str(ev / "TC-3.png"), str(self.d / "scratch/TC-1.png")):
             with self.subTest(path=path):
-                code, out = self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence", path)
+                code, out = self.qa("case", *failed, path)
                 self.assertEqual(code, 2, out)
                 self.assertIn("evidence/TC-1.png", out)
+        (ev / "TC-1.png").write_bytes(b"")
+        code, out = self.qa("case", *failed, str(ev / "TC-1.png"))
+        self.assertEqual(code, 2, out)
+        self.assertIn("no image", out)
         self.assertFalse(self.f.exists())
-        self.assertEqual(self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(ev / "TC-1.png"))[0], 0)
+        (ev / "TC-1.png").write_bytes(b"png")
+        self.assertEqual(self.qa("case", *failed, str(ev / "TC-1.png"))[0], 0)
+
+    def test_only_a_failed_case_takes_an_image(self):
+        """A passing case needs no screenshot (changed 2026-12-02): --evidence on any other status is refused, so an
+        explorer still taking one hears so at once."""
+        (self.d / "evidence/TC-1.png").write_bytes(b"png")
+        for status in ("PASS", "BLOCKED", "QUESTION", "NOT_RUN"):
+            with self.subTest(status=status):
+                code, out = self.qa(
+                    "case", "TC-1", status, "--note", "Saved", "--evidence", str(self.d / "evidence/TC-1.png")
+                )
+                self.assertEqual(code, 2, out)
+                self.assertIn("FAIL", out)
+        self.assertFalse(self.f.exists())
 
     def test_an_earlier_attempts_file_is_started_over(self):
         """A route dispatched again keeps its earlier run file (dispatch saved a copy for carry_prior): the first case

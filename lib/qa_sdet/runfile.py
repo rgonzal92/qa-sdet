@@ -78,7 +78,7 @@ class CaseResult:
     case_id: str  # the id the brief gives it (TC-n)
     status: str  # PASS, FAIL, BLOCKED, QUESTION or NOT_RUN
     note: str  # PASS and FAIL: what was seen (`actual`); the others: which step and why (`notes`)
-    evidence: str = ""  # the case image, <run>/evidence/<id>.png; "" for none
+    evidence: str = ""  # a FAIL's case image, <run>/evidence/<id>.png; "" for none (a passing case takes none)
     bug: str = ""  # BUG-n of a draft, a known bug's hash or a Jira key; a FAIL needs one
 
 
@@ -173,6 +173,8 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
     if status == "FAIL" and not results.names_bug(bug):
         raise core.BadInput("case: a FAIL names its bug: --bug BUG-<n>, a known bug's hash or a Jira key")
     if result.evidence:
+        if status != "FAIL":
+            raise core.BadInput("case: --evidence is a FAIL's image only; a passing case needs no screenshot")
         _case_image(run, cid, result.evidence)
     fields = _brief(run, slug, "case")
     given = results.given_cases(run, slug)
