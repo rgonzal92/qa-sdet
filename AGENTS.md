@@ -40,9 +40,10 @@ What a run writes on the user's machine (`qa-out/`, the memory DB, the config): 
 
 | Reference | Read by | When |
 |---|---|---|
-| `run-setup.md` | `qa-ticket`, `qa-explore`; its Config section `qa-setup` and `qa-login` | before a browser run: setup, delegating to the explorer, teardown, the reply; its Quoting rule for any shell command |
-| `planning.md` | `qa-plan`, `qa-ticket`, `qa-explore` | writing `plan.json`: cases, questions, `may_change`, a retest from an older folder |
-| `jira.md` | `qa-plan`, `qa-ticket` | reading a ticket |
+| `ticket-stages.md` | `qa-analyze`, `qa-plan`, `qa-run`, `qa-report`, `qa-verify` | a ticket's four stages (analyze, plan and cases, execute, report and handoff): what each reads, writes and refuses |
+| `run-setup.md` | `qa-verify`, `qa-run`, `qa-report`, `qa-explore`; its Config section `qa-setup` and `qa-login` | before a browser run: setup, delegating to the explorer, teardown, the reply; its Quoting rule for any shell command |
+| `planning.md` | `qa-analyze`, `qa-plan`, `qa-run`, `qa-verify`, `qa-explore` | writing `plan.json`: cases, questions, `may_change`, a retest from an older folder |
+| `jira.md` | `qa-analyze`, `qa-plan`, `qa-verify` | reading a ticket |
 | `playwright-cli-tips.md` | `qa-explorer`, explore mode | browser recipes, evidence images, probes, browser conditions |
 | `ticket-tips.md` | `qa-explorer`, ticket mode | the ticket-run part of the tips; it names the sections to read from `playwright-cli-tips.md` |
 | `heuristics.md` | `qa-explorer`, explore mode | choosing checks; its ids are `HEURISTICS` in `lib/qa_sdet/core.py` |

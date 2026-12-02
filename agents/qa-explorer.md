@@ -1,6 +1,6 @@
 ---
 name: qa-explorer
-description: Black-box exploratory tester for one page of the QA web app, optionally running given test cases; writes bug drafts, evidence and repro specs. Called by qa-explore and qa-ticket.
+description: Black-box exploratory tester for one page of the QA web app, optionally running given test cases; writes bug drafts, evidence and repro specs. Called by qa-explore, qa-run and qa-verify.
 tools: Bash, Read, Write, Grep, Glob
 model: haiku
 effort: high
