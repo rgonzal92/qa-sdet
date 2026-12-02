@@ -286,8 +286,8 @@ class PlaywrightCli(BrowserBase):
 
 
 class FrameNames(BrowserBase):
-    """session.frame_ident: what the probes find in a frame is named by the frame's id, else its name, before its
-    place among the shown ones (moved here from the crawl's tests, 2026-12-01)."""
+    """probe.PAGE_RC: what the probes find in a frame is named by the frame's id, else its name, before its place
+    among the shown ones, read in the same call (moved here from the crawl's tests, 2026-12-01)."""
 
     def test_a_frame_is_named_by_its_id_or_its_name_and_acts_as_written(self):
         """A frame's place shifts while a dialog or a panel shows another. Found live: a shell loads its modules from
@@ -298,9 +298,9 @@ class FrameNames(BrowserBase):
             ("/remote.html", "locator('#remote-signs').contentFrame().", "/modules/signs.html"),  # another origin
         ):
             self.open(route)
-            prefix = core.frame_prefix(0, *session.frame_ident(0))
-            self.assertEqual(prefix, want, route)
-            self.assertEqual(self.js("el => location.pathname", prefix + "locator(':root')"), path, route)
+            (found, notes, _), err = probe._everywhere("location.pathname")
+            self.assertEqual((err, notes, found[1:]), (None, [], [(want, path)]), route)  # the frame's own document
+            self.assertEqual(self.js("el => location.pathname", want + "locator(':root')"), path, route)
 
 
 class Harvester(BrowserBase):

@@ -1025,8 +1025,6 @@ MAX_FRAMES = 5  # shown iframes read per page, by index
 # eval inside a frame, cross-origin too. Only a frame that is shown: an app shell keeps every module's iframe mounted
 # and hides all but one, and a hidden module's elements are not this page's
 FRAME = "iframe:visible >> nth={} >> internal:control=enter-frame >> :root"
-FRAME_EL = "iframe:visible >> nth={}"  # the iframe element FRAME enters, in the page that holds it
-FRAME_ID_JS = "el => JSON.stringify([el.id, el.getAttribute('name') || ''])"
 
 
 def pw(args, timeout):
@@ -1045,19 +1043,6 @@ def raw_json(out):
     v = unwrap_raw(out)
     v = unwrap_raw(v) if isinstance(v, str) else v  # --raw prints the JSON string, quoted or not
     return v if isinstance(v, dict) else None
-
-
-def frame_ident(f):
-    """[id, name] of the nth shown iframe, read on the iframe element in the page that holds it ([] when it can't be
-    read). From inside, a frame of another origin sees neither: its `frameElement` is null (found live: every framed
-    locator a crawl saved kept the frame's place)."""
-    ok, out = pw(["--raw", "eval", FRAME_ID_JS, FRAME_EL.format(f)], EVAL_SECONDS)
-    v = unwrap_raw(out) if ok else ""  # --raw prints the JSON string, quoted or not
-    try:
-        v = json.loads(v) if isinstance(v, str) else v
-    except ValueError:
-        v = None
-    return [x for x in v[:2] if isinstance(x, str)] if isinstance(v, list) else []
 
 
 # The harvester of references/playwright-cli-tips.md ("Map the page's states and links"), verbatim: tests/test_docs.py
@@ -1080,5 +1065,3 @@ HARVESTER_JS = """(() => { const out = {links: [], states: []}, seen = new Set()
       && !/log[ _-]?(out|off)|sign[ _-]?(out|off)|end[ _-]?session|delete|remove|save|send|export|upload|download|import|sync|deploy|publish|share|apply|reset|clear|submit|activate/i.test(name)) { const k = id ? 'id ' + id : 'text ' + t, g = words.get(k) || {label: t || id, id, n: 0}; g.n++; words.set(k, g); } }
   for (const g of words.values()) out.states.push(['button-by-word', (g.n > 1 && g.id ? g.id.slice(0, 33) + ' (x' + g.n + ')' : g.label).slice(0, 40)]);
   return JSON.stringify({links: out.links.slice(0, 40), states: out.states.slice(0, 40)}); })()"""
-# run on FRAME's element: `document` and `location` are the frame's
-FRAME_HARVEST_JS = f"el => JSON.stringify({{...JSON.parse({HARVESTER_JS}), host: location.host}})"
