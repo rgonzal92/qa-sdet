@@ -475,6 +475,29 @@ class TicketFolder(Rendering):
         self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1", "PROJ-2"])["latest_run"]["name"], both.name)
         self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-2"])["latest_run"]["name"], both.name)
 
+    def test_a_ticket_folder_named_by_its_title_is_the_tickets_own(self):
+        """qa-out/<KEY>-<slug>/ is the ticket's folder as qa-out/<KEY>/ was: found before an older combined run, even
+        one changed later; two folders for one key are refused (which one holds its results is the user's call)."""
+        both = self.rundir(plan=PLAN, runs=[("form", RUN_FORM)])
+        mine = self.rundir("PROJ-1-speed-limit-form", plan=PLAN1, runs=[("form", self.ran(("TC-2", "PASS")))])
+        self.age(mine)  # older than the combined run: still the ticket's folder
+        lr = runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]
+        self.assertEqual(lr["name"], mine.name)
+        self.assertNotIn("subset_of", lr)
+        self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-2"])["latest_run"]["name"], both.name)
+        by_key = runstate.plan_find(self.proj, run_dir="PROJ-1")["latest_run"]  # --run with the key alone
+        self.assertEqual(by_key["run_dir"], str(mine.resolve()))
+        legacy = self.rundir("PROJ-1", plan=PLAN1)
+        with self.assertRaisesRegex(core.BadInput, "PROJ-1, PROJ-1-speed-limit-form"):
+            runstate.plan_find(self.proj, keys=["PROJ-1"])
+        self.assertEqual(cli("plan-find", str(self.proj), "--keys", "PROJ-1")[0], 2)
+        for d in (legacy, mine):  # each still read by its own name or path
+            for given in (d.name, str(d)):
+                self.assertEqual(runstate.plan_find(self.proj, run_dir=given)["latest_run"]["name"], d.name)
+        legacy.rename(legacy.with_name("PROJ-1-old-title"))
+        with self.assertRaisesRegex(core.BadInput, "PROJ-1-old-title, PROJ-1-speed-limit-form"):
+            runstate.plan_find(self.proj, run_dir="PROJ-1")
+
     def test_the_newest_ticket_folder_is_the_tickets_latest_qa(self):
         self.age(self.rundir(plan=PLAN, runs=[("form", RUN_FORM)]))
         self.rundir("PROJ-1", plan=PLAN1, runs=[("form", self.ran(("TC-1", "PASS"), ("TC-2", "PASS")))])

@@ -222,12 +222,26 @@ def _run_state(run_dir):
 
 
 def _named_run(proj, run_dir):
-    """`--run`: a path, or a run folder's name: qa-out's, else qa-out/runs/'s (resolved)."""
+    """`--run`: a path, or a run folder's name: qa-out's, else qa-out/runs/'s, else a ticket key's one folder
+    (`--run PROJ-1` for qa-out/PROJ-1-<slug>/) (resolved)."""
     target = Path(run_dir)
     if not target.is_absolute() and not target.exists():
         mine = proj / "qa-out" / target
         target = mine if mine.exists() else proj / "qa-out" / "runs" / target
+        if not target.exists() and (own := _own_folder(proj / "qa-out", str(run_dir))):
+            target = own
     return target.resolve()
+
+
+def _own_folder(qa_out, key):
+    """The one folder of ticket `key` in qa_out (ops.ticket_folders_for), or None; BadInput when it has two."""
+    found = ops.ticket_folders_for(qa_out, key)
+    if len(found) > 1:
+        raise core.BadInput(
+            f"plan-find: several folders for {key.strip().upper()} in {qa_out}: {', '.join(p.name for p in found)} "
+            "(keep one: merge the others into it or move them away, or name one with --run <folder>)"
+        )
+    return found[0] if found else None
 
 
 def plan_find(project, keys=None, run_dir=None):
@@ -249,8 +263,8 @@ def plan_find(project, keys=None, run_dir=None):
     if not qa_out.is_dir():
         return {"reusable_plan": None, "latest_run": None}
     key = next(iter(want)) if len(want) == 1 else ""  # several keys: a combined run, found as before
-    mine = qa_out / ops.run_label(keys=[key]) if ops.KEY_RE.fullmatch(key) else None
-    st = _run_state(mine) if mine and mine.is_dir() and not mine.is_symlink() else None
+    mine = _own_folder(qa_out, key) if key else None  # qa-out/<KEY>-<slug>/ or a legacy qa-out/<KEY>/
+    st = _run_state(mine) if mine else None
     reusable_kind = lambda s: (
         s["kind"] in ("analysis", "plan") or (s["kind"] == "ticket" and (not s["has_runs"] or s["zero_executed"]))
     )

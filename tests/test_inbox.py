@@ -352,6 +352,11 @@ class Inbox(Base):
         for broken in ('{"kind": "ticket", "tickets": [', "[]"):
             (own / ".data/plan.json").write_text(broken)
             self.assertEqual(last_qa(), {"PROJ-1": "⛔ BLOCKED"})
+        own.rename(own.with_name("PROJ-1-speed-limit-form"))  # named by its title: still the ticket's own folder
+        self.assertEqual(last_qa(), {"PROJ-1": "⛔ BLOCKED"})
+        d = {"runs": [("form", {})], "unread": [], "plan": []}
+        for name, key in (("PROJ-1-speed-limit-form", "PROJ-1"), ("2026-11-24-PROJ-1", ""), ("plan-1", "")):
+            self.assertEqual(inbox.unread_plan_key(self.proj / "qa-out" / name, d), key, name)
 
 
 def acli(views, comments=None, calls=None, barrier=None):

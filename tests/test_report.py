@@ -332,6 +332,17 @@ class Report(Base):
         self.assertIn("PROJ-1 ⛔ BLOCKED", row())
         self.assertNotIn("COMPLETED", row())
 
+    def test_a_ticket_folder_named_by_its_title_is_its_tickets_in_the_index(self):
+        """qa-out/<KEY>-<slug>/ is read as the ticket's folder, like qa-out/<KEY>/: a plan that can't be read is that
+        ticket's BLOCKED, and its row links the folder by its name."""
+        run = {**RUN_FORM, "cases": [{"id": "TC-1", "status": "FAIL"}, {"id": "TC-2", "status": "PASS"}]}
+        d = self.rundir("PROJ-1-speed-limit-form", plan=PLAN1, runs=[("form", run)])
+        row = lambda: next(x for x in report.render_index(self.proj / "qa-out").splitlines() if "PROJ-1" in x)
+        self.assertIn("[PROJ-1 — Speed limit form](PROJ-1-speed-limit-form/REPORT.md)", row())
+        (d / ".data/plan.json").write_text("[]")
+        self.assertIn("PROJ-1 ⛔ BLOCKED", row())
+        self.assertIn("(PROJ-1-speed-limit-form/REPORT.md)", row())
+
     def test_index_newest_first(self):
         a = self.rundir("2026-11-20-PROJ-1", plan=PLAN, runs=[("form", RUN_FORM)])
         b = self.rundir("2026-11-23-plan-PROJ-9", plan={**PLAN, "kind": "plan"})
