@@ -246,10 +246,15 @@ def parse_locator_chain(text: str) -> list | None:
 
 # The steps a batch carries and the checks between them, in one fixed run-code (Node, with Playwright's page). Each
 # locator is built again from its parsed form (parse_locator_chain) with Playwright's own calls, which wait for the
-# element to be there and ready (at most 5 s, playwright-cli's own action timeout); after a click, a submit or an Enter
-# it waits as playwright-cli does (its settle, the requests the action started, the settle again if there were any), so
-# a list a filter refetches is read after it came. A check polls every 100 ms until its value matches or its time is
-# up. No step command: no page snapshot is written, and no settle is waited after a check. The case's last batch reads
+# element to be there and ready (at most 5 s, playwright-cli's own action timeout). After a click, a submit or an Enter
+# it waits playwright-cli's settle (D.settle) only when the next step could meet the page as it was before the action
+# (needDebounce, asked before it): a target already shown (a row a debounced filter is about to replace), a check with
+# no expect, a check whose expected value the page already shows (a negative check), or the case's last batch ending
+# (its end URL and box are read next). Else the next step's own wait covers a late change: Playwright's for its target,
+# the check's polling. Either way the action's requests are answered, and those their answers start (a delete, then
+# the list's refetch), up to 3 rounds of D.flush each; with none, D.flush catches one started a moment later; a
+# navigation waits for the load. A check polls every 100 ms until its value matches or its time is up. No step
+# command: no page snapshot is written, and no settle is waited after a check. The case's last batch reads
 # the end URL and the first mismatched element's box (scrolled into view) in the same call. Every step, locator and value
 # is JSON data (__DATA__), never code; the batch stops at the first step that fails. Its answer: {out: [{k} | {k, v} |
 # {k, error, kind: missing|strict|invalid|other}], href, box?, stopped? (the step the time cap kept from starting)}. A
@@ -287,18 +292,33 @@ BATCH_JS = r"""async page => { const D = __DATA__;
       if (v !== null && (s.want === null || matches(s.read, v, s.want))) return {k: s.k, v};
       if (Date.now() + 100 >= end) return v !== null ? {k: s.k, v} : {k: s.k, error: missing(s.target), kind: 'missing'};
       await sleep(100); } };
-  const settled = async fn => { const reqs = [], on = r => reqs.push(r); page.on('request', on);
-    try { await fn(); await sleep(D.settle); } finally { page.off('request', on); }
-    if (reqs.some(r => r.isNavigationRequest())) return page.mainFrame().waitForLoadState('load', {timeout: 10000}).catch(() => {});
-    const done = reqs.map(r => ['document', 'stylesheet', 'script', 'xhr', 'fetch'].includes(r.resourceType())
-      ? r.response().then(x => x && x.finished()).catch(() => {}) : r.response().catch(() => {}));
-    await Promise.race([Promise.all(done), sleep(5000)]);
-    if (reqs.length) await sleep(D.settle); };
-  const act = async (s, L) => { const o = {timeout: Math.max(1, Math.min(5000, END - Date.now()))};
-    const enter = () => settled(() => (L ? L.press('Enter', o) : page.keyboard.press('Enter')));
+  const needDebounce = async next => {
+    if (!next) return D.box !== false;
+    if (next.read) {
+      if (next.want === null) return true;
+      try { const v = await value(build(next.loc), next.read, 250); return v !== null && v !== undefined && matches(next.read, v, next.want); }
+      catch (e) { return false; } }
+    if (!next.loc) return false;
+    try { return await build(next.loc).first().isVisible(); } catch (e) { return false; } };
+  const settled = async (fn, next) => { const wait = await needDebounce(next), reqs = [];
+    let nav = false; const on = r => { nav = nav || r.isNavigationRequest(); reqs.push(r); };
+    page.on('request', on);
     try {
-      if (s.act === 'click') await settled(() => L.click(o));
-      else if (s.act === 'dblclick') await settled(() => L.dblclick(o));
+      await fn();
+      const cap = Math.min(END, Date.now() + 5000), left = () => Math.max(0, cap - Date.now());
+      if (!nav) await sleep(Math.min(wait ? D.settle : reqs.length ? 0 : D.flush, left()));
+      for (let wave = 0; wave < 3 && !nav && reqs.length && left(); wave++) {
+        const done = reqs.splice(0).map(r => ['document', 'stylesheet', 'script', 'xhr', 'fetch'].includes(r.resourceType())
+          ? r.response().then(x => x && x.finished()).catch(() => {}) : r.response().catch(() => {}));
+        await Promise.race([Promise.all(done), sleep(left())]);
+        await sleep(Math.min(D.flush, left())); }
+      if (nav) await page.mainFrame().waitForLoadState('load', {timeout: Math.max(1, Math.min(10000, END - Date.now()))}).catch(() => {});
+    } finally { page.off('request', on); } };
+  const act = async (s, L, next) => { const o = {timeout: Math.max(1, Math.min(5000, END - Date.now()))};
+    const enter = () => settled(() => (L ? L.press('Enter', o) : page.keyboard.press('Enter')), next);
+    try {
+      if (s.act === 'click') await settled(() => L.click(o), next);
+      else if (s.act === 'dblclick') await settled(() => L.dblclick(o), next);
       else if (s.act === 'fill') { await L.fill(s.text, o); if (s.submit) await enter(); }
       else if (s.act === 'type') { await page.keyboard.type(s.text); if (s.submit) await enter(); }
       else if (s.act === 'press') await (s.text === 'Enter' ? enter() : page.keyboard.press(s.text));
@@ -316,9 +336,9 @@ BATCH_JS = r"""async page => { const D = __DATA__;
       const [w, h] = await page.evaluate(() => [innerWidth, innerHeight]);
       return [r.x, r.y, Math.max(1, r.width), Math.max(1, r.height), w, h].map(Math.round).join(','); } catch (e) { return null; } };
   const out = [];
-  for (const s of D.steps) {
+  for (let i = 0; i < D.steps.length; i++) { const s = D.steps[i];
     if (Date.now() >= END) return {out, stopped: s.k, href: page.url()};
-    const r = await built(s, L => (s.read ? check(s, L) : act(s, L)));
+    const r = await built(s, L => (s.read ? check(s, L) : act(s, L, D.steps[i + 1] || null)));
     out.push(r);
     if (r.error) return {out, href: page.url()};
   }
@@ -336,6 +356,9 @@ BATCH = True  # False: every step its own playwright-cli command (the path of a 
 SETTLE_MS = (
     500  # playwright-cli's settle in the explorer's session (session.pw_env: None keeps 500), as the batch waits it
 )
+# after a click with no settle to wait: the time a request it starts a moment later (a framework's effect) takes to
+# show, and the time an answer takes to be drawn (and the request it starts, a list's refetch after a delete, to show)
+FLUSH_MS = 50
 _ACTS = {"click": 1, "dblclick": 1, "fill": 2, "type": 1, "press": 1, "select": 2, "check": 1, "uncheck": 1, "hover": 1}
 _TARGETED = {"click", "dblclick", "fill", "select", "check", "uncheck", "hover"}  # their first word is the locator
 HINTS = {
@@ -729,7 +752,7 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
     before = (parse_locator_chain(st.loc) or False) if st.loc else None
     budget = max(0, round((cr.deadline - time.monotonic()) * 1000))
     data = {"steps": [item for _, _, item in seg], "budget": budget, "box": before if last else False}
-    data["settle"] = SETTLE_MS
+    data["settle"], data["flush"] = SETTLE_MS, FLUSH_MS
     ok, said = session.pw(
         ["--raw", "run-code", BATCH_JS.replace("__DATA__", json.dumps(data))], budget / 1000 + CLOSE_SECONDS
     )

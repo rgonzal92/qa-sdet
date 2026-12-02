@@ -647,7 +647,7 @@ class Batched(RunCasesBase):
                  "want": "3", "ms": 5000, "target": "locator('#prefs').contentFrame().getByRole('row')"},
             ],
         )  # fmt: skip
-        self.assertEqual((data["box"], data["settle"]), (None, 500))  # the case's last batch boxes a mismatch itself
+        self.assertEqual((data["box"], data["settle"], data["flush"]), (None, 500, 50))  # last batch: it boxes itself
         self.assertEqual(page.code.replace(json.dumps(data), "__DATA__"), steps.BATCH_JS)  # the code itself is fixed
         self.assertNotIn(evil, page.code)
         self.assertIn("step 3 check text getByRole('status'): 'Saved 130' match", out)
@@ -734,6 +734,154 @@ class Batched(RunCasesBase):
         self.assertEqual(code, 0, out)
         self.assertIn("FAILED step 1 press Tab: boom", out)
         self.assertTrue((self.d / "scratch/TC-1-fail.yml").is_file())
+
+
+# A page as BATCH_JS drives it, in Node. Each locator is a CSS key into `state` ({n, visible, text}); `acts[key]` is what
+# a click on it does; `request(ms, then, nav)` is a request the page starts, answered ms later (then `then` runs). `log`
+# holds what happened: [what, key or text or null, ms since the start (, the value read)].
+FAKE_PAGE_JS = r"""
+const t0 = Date.now(), at = () => Date.now() - t0, log = [], state = {}, acts = {}, listeners = new Set();
+let href = 'http://qa.example.com/form';
+const request = (ms, then, nav = false) => { log.push(['request', null, at()]);
+  const answer = new Promise(ok => setTimeout(ok, ms)).then(() => { log.push(['answer', null, at()]); if (then) then(); return {finished: async () => null}; });
+  const r = {isNavigationRequest: () => nav, resourceType: () => (nav ? 'document' : 'fetch'), response: () => answer};
+  for (const f of [...listeners]) f(r);
+  return r; };
+const el = s => ({isConnected: true, tagName: 'P', type: '', innerText: s.text, textContent: s.text, value: s.text,
+  checkVisibility: () => s.visible, getClientRects: () => (s.visible ? [1] : [])});
+const loc = key => { const s = () => state[key] || {n: 0, visible: false, text: ''};
+  const act = name => async () => { log.push([name, key, at()]);
+    if (!s().n) throw new Error('Timeout 5000ms exceeded waiting for locator(' + key + ')');
+    if (acts[key]) acts[key](); };
+  return {first: () => loc(key), count: async () => s().n, isVisible: async () => s().n > 0 && s().visible,
+    evaluate: async fn => { const v = fn(el(s())); log.push(['read', key, at(), v]); return v; },
+    click: act('click'), dblclick: act('dblclick'), fill: act('fill'), press: act('press')}; };
+const page = {on: (e, f) => listeners.add(f), off: (e, f) => listeners.delete(f), url: () => href, locator: loc,
+  keyboard: {type: async t => log.push(['type', t, at()]), press: async k => log.push(['press', k, at()])},
+  mainFrame: () => ({waitForLoadState: async () => { log.push(['load', null, at()]); }})};
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node to run BATCH_JS")
+class BatchSettle(unittest.TestCase):
+    """After a click, a submit or an Enter, BATCH_JS waits its settle only when the next step could meet the page as it
+    was before the click: a target already shown (a row a debounced filter is about to replace), a check with no expect,
+    or one whose expected value the page shows already (a negative check). Otherwise the next step's own wait (Playwright's
+    for its target, the check's polling) covers it. Every request the click started is answered first, and so are the
+    requests their answers start (a delete, then the list again). Run in Node on a fake page, with a 160 ms settle."""
+
+    SETTLE, FLUSH = 160, 20
+
+    def batch(self, scene, script, box=False):
+        """BATCH_JS's answer, its log and the request listeners left, for the steps of script on the page scene sets."""
+        items = [steps.batch_item(k, s) for k, s in enumerate(script, 1)]
+        data = {"steps": items, "budget": 5000, "box": box, "settle": self.SETTLE, "flush": self.FLUSH}
+        js = (
+            f"{FAKE_PAGE_JS}{scene}\n({steps.BATCH_JS.replace('__DATA__', json.dumps(data))})(page).then("
+            "res => { console.log(JSON.stringify({res, log, ms: at(), listeners: listeners.size})); process.exit(0); },"
+            " e => { console.error(String(e)); process.exit(1); });"
+        )
+        out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    @staticmethod
+    def find(got, what, key=None):
+        """(place in the log, ms) of the first `what` (on key)."""
+        return next((i, e[2]) for i, e in enumerate(got["log"]) if e[0] == what and (key is None or e[1] == key))
+
+    def when(self, got, what, key=None):
+        """The ms of the first `what` (on key)."""
+        return self.find(got, what, key)[1]
+
+    def read_after(self, got, key, clicked):
+        """[ms, value] of the first read of key after the click on `clicked` (not the look before it)."""
+        start = self.find(got, "click", clicked)[0]
+        return next(e[2:] for e in got["log"][start:] if e[0] == "read" and e[1] == key)
+
+    def test_a_click_whose_next_target_is_not_shown_yet_leaves_the_wait_to_that_step(self):
+        scene = "state['#add'] = {n: 1, visible: true}; state['#name'] = {n: 1, visible: false};" \
+                "acts['#add'] = () => { state['#name'].visible = true; };"  # fmt: skip
+        got = self.batch(scene, [["click", "#add"], ["fill", "#name", "qa-sdet-1"]])
+        self.assertEqual(got["res"]["out"], [{"k": 1}, {"k": 2}])
+        self.assertLess(self.when(got, "fill", "#name"), 100)  # the flush only, not the settle
+
+    def test_a_click_that_starts_a_request_waits_for_its_answer_not_the_settle(self):
+        scene = "state['#save'] = {n: 1, visible: true}; state['#toast'] = {n: 1, visible: true, text: ''};" \
+                "acts['#save'] = () => request(10, () => { state['#toast'].text = 'Saved'; });"  # fmt: skip
+        check = {"check": "#toast", "read": "text", "expect": "Saved", "timeout": 1}
+        got = self.batch(scene, [["click", "#save"], check])
+        first = self.read_after(got, "#toast", "#save")
+        self.assertEqual(first[1], "Saved")  # its answer came before the check's first read
+        self.assertLess(first[0], 100)
+        self.assertEqual(got["res"]["out"][1], {"k": 2, "v": "Saved"})
+
+    def test_a_click_before_typing_does_not_wait_the_settle(self):
+        scene = "state['#hours'] = {n: 1, visible: true};"
+        got = self.batch(scene, [["click", "#hours"], ["type", "09"]])
+        self.assertLess(self.when(got, "type"), 100)
+
+    def test_the_last_click_waits_the_settle_only_in_the_batch_that_reads_the_end(self):
+        """A batch that is not its case's last ends where the next step runs on its own, after playwright-cli's own
+        settle; the case's last batch reads the end URL (and the box of a mismatch) itself, so its last click waits."""
+        scene = "state['#go'] = {n: 1, visible: true};" \
+                "acts['#go'] = () => request(10, () => { href = 'http://qa.example.com/done'; });"  # fmt: skip
+        got = self.batch(scene, [["click", "#go"]])
+        self.assertEqual(got["res"]["href"], "http://qa.example.com/done")  # the answer came before the URL was read
+        self.assertLess(got["ms"], 100)
+        got = self.batch(scene, [["click", "#go"]], box=None)
+        self.assertEqual(got["res"]["href"], "http://qa.example.com/done")
+        self.assertGreaterEqual(got["ms"], self.SETTLE - 10)
+
+    def test_a_click_before_one_on_a_shown_target_waits_out_a_debounced_refetch(self):
+        """A filter refetches its list 80 ms after the click: the next click, on a row shown before it, must not land on
+        that stale row. One settle, then the request's answer, not a second settle."""
+        scene = "state['#cams'] = {n: 1, visible: true}; state['#row'] = {n: 1, visible: true, text: 'Sensor A1'};" \
+                "acts['#cams'] = () => setTimeout(() => request(10, () => { state['#row'] = {n: 0}; }), 80);"  # fmt: skip
+        got = self.batch(scene, [["click", "#cams"], ["click", "#row"]])
+        self.assertEqual(got["res"]["out"][1].get("kind"), "missing")  # the row went: no click on the stale one
+        self.assertGreaterEqual(self.when(got, "click", "#row"), self.SETTLE - 10)
+        self.assertLess(self.when(got, "click", "#row"), 280)
+
+    def test_a_check_with_no_expect_or_one_the_page_already_shows_waits_the_settle(self):
+        """A negative check (the error not shown) would pass on the page before the click; a check with no expect would
+        read it. Both wait the settle, then read what the debounced request brought."""
+        scene = "state['#save'] = {n: 1, visible: true}; state['#err'] = {n: 1, visible: false, text: ''};" \
+                "acts['#save'] = () => setTimeout(() => request(10, () => { state['#err'].visible = true; }), 80);"  # fmt: skip
+        for expect in ({"expect": "false", "timeout": 0.2}, {}):
+            with self.subTest(expect=expect):
+                got = self.batch(scene, [["click", "#save"], {"check": "#err", "read": "visible", **expect}])
+                first = self.read_after(got, "#err", "#save")
+                self.assertEqual(first[1], "true")
+                self.assertGreaterEqual(first[0], self.SETTLE - 10)
+                self.assertLess(first[0], 280)  # no second settle after the request's answer
+                self.assertEqual(got["res"]["out"][1]["v"], "true")
+
+    def test_requests_an_answer_starts_are_answered_before_the_next_step(self):
+        """notes.html's delete: the DELETE's answer starts the list's GET. The next step waits for both."""
+        scene = "state['#del'] = {n: 1, visible: true};" \
+                "acts['#del'] = () => request(200, () => request(250));"  # fmt: skip
+        got = self.batch(scene, [["click", "#del"], ["press", "Tab"]])
+        self.assertEqual([e[0] for e in got["log"] if e[0] in ("answer", "press")], ["answer", "answer", "press"])
+
+    def test_a_click_that_navigates_waits_for_the_load_not_the_settle(self):
+        scene = "state['#link'] = {n: 1, visible: true}; state['#next'] = {n: 1, visible: true};" \
+                "acts['#link'] = () => request(5, null, true);"  # fmt: skip
+        got = self.batch(scene, [["click", "#link"], ["click", "#next"]])
+        self.assertLess(self.find(got, "load"), self.find(got, "click", "#next"))
+        self.assertLess(self.when(got, "click", "#next"), 100)
+
+    def test_a_page_that_keeps_polling_is_drained_three_rounds_at_most(self):
+        scene = "state['#poll'] = {n: 1, visible: true};" \
+                "acts['#poll'] = () => { const tick = () => { request(5); setTimeout(tick, 15); }; tick(); };"  # fmt: skip
+        got = self.batch(scene, [["click", "#poll"], ["press", "Tab"]])
+        self.assertLess(self.when(got, "press"), 150)
+
+    def test_a_click_that_fails_waits_nothing_and_leaves_no_listener(self):
+        got = self.batch("", [["click", "#ghost"], ["press", "Tab"]])
+        self.assertEqual(got["res"]["out"][0]["kind"], "missing")
+        self.assertEqual((got["listeners"], len(got["res"]["out"])), (0, 1))
+        self.assertLess(got["ms"], 50)
 
 
 class LiveTrace(RunCasesBase):
