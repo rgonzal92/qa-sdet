@@ -456,6 +456,24 @@ class AuditBugs(Rendering):
         self.assertEqual(audit.spec_issues(GOOD_SPEC), [])
         self.assertEqual(audit.draft_issues(good_draft(self.H)), [])
 
+    def test_a_spec_that_acts_past_a_person_is_warned(self):
+        """A repro replays what a person did: a forced click passes a covered or disabled control, a synthetic event or
+        a script submit skips the keys and the Save button, a value set through the native setter skips typing. Each
+        is a warning, not critical: the spec may still show the bug."""
+        act = "  await page.getByLabel('Speed limit').pressSequentially('131');"
+        self.assertIn(act, GOOD_SPEC)  # the human-like form passes clean
+        for line, want in (
+            ("await page.getByRole('button', { name: 'Save' }).click({ force: true });", "force: true"),
+            ("await page.getByLabel('Speed limit').dispatchEvent('input');", "synthetic"),
+            ("await page.evaluate(() => document.querySelector('form').requestSubmit());", "DOM shortcut"),
+            ("await page.evaluate(() => Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'));",
+             "DOM shortcut"),
+        ):  # fmt: skip
+            with self.subTest(line=line):
+                issues = audit.spec_issues(GOOD_SPEC.replace(act, act + "\n  " + line))
+                self.assertEqual([c for c, _ in issues], [False], issues)
+                self.assertIn(want, issues[0][1])
+
 
 if __name__ == "__main__":
     unittest.main()

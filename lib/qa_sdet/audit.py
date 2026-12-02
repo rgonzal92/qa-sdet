@@ -23,6 +23,22 @@ SPEC_CHECKS = [
         lambda t: re.search(r"goto\(\s*['\"`]https?://", t),
     ),
     (False, "waits with waitForTimeout (wait for the element instead)", lambda t: "waitForTimeout" in t),
+    # a repro replays a person's actions: these pass a control a person can't use, or skip the keys and the pointer
+    (
+        False,
+        "bypasses the actionability checks with force: true (act as a person: a covered or disabled control is the bug)",
+        lambda t: re.search(r"\bforce\s*:\s*true\b", t),
+    ),
+    (
+        False,
+        "dispatches a synthetic event (use a real click, press or pressSequentially)",
+        lambda t: re.search(r"\.dispatchEvent\s*\(", t),
+    ),
+    (
+        False,
+        "submits or sets a value through a DOM shortcut (requestSubmit, the native value setter): type and click instead",
+        lambda t: re.search(r"\.requestSubmit\s*\(|getOwnPropertyDescriptor", t),
+    ),
 ]
 DRAFT_SECTIONS = ("## Steps", "## Expected", "## Actual", "## Evidence")
 # what `qa-mem finish` records on its own (runfile): the target of its coverage, the end of its not_tested lines

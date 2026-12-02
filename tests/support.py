@@ -407,7 +407,9 @@ test.use({ baseURL: process.env.BASE_URL ?? 'https://qa.example',
   ...(process.env.STORAGE_STATE ? { storageState: process.env.STORAGE_STATE } : {}) });
 test('speed above 130 is rejected', async ({ page }) => {
   await page.goto('/form');
-  await page.getByLabel('Speed limit').fill('131');
+  await page.getByLabel('Speed limit').click();
+  await page.getByLabel('Speed limit').pressSequentially('131');
+  await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByRole('status')).toHaveText(/between 0 and 130/);
 });
 """
