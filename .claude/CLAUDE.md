@@ -30,7 +30,7 @@ Memory DB
 - `ingest`: `ingest`, `ingest-pending`, `init-status`, `check_run`
 
 Browser
-- `session`: `browser-open`, `session-check`, `page-start` (and its warm start in the open browser), the build read, how every playwright-cli command starts (`pw_run`: the client directly, else playwright-cli), qa-mem's own browser calls (`pw`), the shown frames and the page harvester
+- `session`: `browser-open`, `session-check`, `page-start` (and its warm start in the open browser), the build read, how every playwright-cli command starts (`pw_run`: the open browser's daemon socket, else the client directly, else playwright-cli), qa-mem's own browser calls (`pw`), the shown frames and the page harvester
 - `doctor`: `doctor`, `browsers`, `setup-permissions`
 - `evidence`: `evidence`, the red box and label drawn on an image
 
