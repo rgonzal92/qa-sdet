@@ -1,7 +1,6 @@
 """What every hook shares about qa-sdet's folders and the hook input: the allowed hosts, the data and profile folders,
-a project's home and run marker, the caller's role and folder, and whether a call is QA work at all (in_scope)."""
+a project's qa-out and run marker, the caller's role and folder, and whether a call is QA work at all (in_scope)."""
 
-import hashlib
 import json
 import math
 import os
@@ -11,11 +10,6 @@ from pathlib import Path
 
 CONFIG = Path(os.environ.get("QA_SDET_CONFIG") or "~/.config/qa-sdet/config.json").expanduser()
 DATA_DIR = os.path.realpath(Path(os.environ.get("QA_SDET_DATA") or "~/.local/share/qa-sdet").expanduser())
-# the project homes (lib's core.PROJECTS, absolute only): the run marker, the plugin log and every run no ticket's
-_PROJECTS_ENV = os.path.expanduser(os.environ.get("QA_SDET_PROJECTS") or "")
-PROJECTS = os.path.realpath(
-    _PROJECTS_ENV if os.path.isabs(_PROJECTS_ENV) else os.path.expanduser("~/.local/share/qa-sdet-projects")
-)
 PLUGIN_QA_MEM = os.path.realpath(Path(__file__).resolve().parent.parent / "bin" / "qa-mem")
 _QA_TOOLS = r"(?<![.\w])playwright-cli|@playwright/cli|(?<![\w.-])qa-mem(?![\w-])"
 QA_TOOL_RE = re.compile(_QA_TOOLS)  # checked in every session: setup-permissions allows them globally (in_scope)
@@ -101,8 +95,7 @@ def spelled(p):
 
 
 def mentions_data_dir(text, folder=DATA_DIR):
-    """A folder named whole (spelled): followed by no -, . or word character, so the project homes beside the data
-    folder (~/.local/share/qa-sdet-projects) or a qa-sdet.bak are not it."""
+    """A folder named whole (spelled): followed by no -, . or word character, so a sibling (qa-sdet.bak) is not it."""
     return any(re.search(re.escape(f) + r"(?![\w.-])", text) for f in spelled(folder))
 
 
@@ -123,48 +116,25 @@ def mentions_guarded(text):
     )
 
 
-# ---------- a project's home and run marker ----------
-def project_home(project):
-    """lib's core.project_home without create (tests/test_guard.py LibMirrorsGuard pins the two): <PROJECTS>/
-    <basename>-<hash8> of a project folder, or the home a path inside PROJECTS is in."""
-    path = os.path.realpath(project)
-    if path.startswith(PROJECTS + os.sep):
-        return os.path.join(PROJECTS, path[len(PROJECTS) + 1 :].split(os.sep, 1)[0])
-    base = re.sub(r"[^A-Za-z0-9._-]", "", os.path.basename(path))[:40] or "root"
-    return os.path.join(PROJECTS, f"{base}-{hashlib.sha256(os.fsencode(path)).hexdigest()[:8]}")
-
-
-def _qa_out_at(path):
-    """The index of the nearest qa-out folder in path's parts, or None."""
-    parts = path.split(os.sep)
-    return next((i for i in range(len(parts) - 1, 0, -1) if parts[i] == "qa-out"), None)
-
-
-def home_of(path):
-    """lib's core.home_of (pinned by LibMirrorsGuard): the home of the project of the nearest qa-out folder at or above
-    path, else of path itself (a path in a home: that home). A hook's cwd may be qa-out or a ticket's folder in it."""
-    path = os.path.realpath(path)
-    k = _qa_out_at(path)
-    return project_home(os.sep.join(path.split(os.sep)[:k]) or os.sep if k is not None else path)
+# ---------- a project's qa-out and run marker ----------
+def qa_out_of(path):
+    """lib's core.qa_out_of (tests/test_guard.py LibMirrorsGuard pins the two): the nearest folder named qa-out at or
+    above path's real path, else <path>/qa-out. A hook's cwd may be the project, qa-out or a run folder in it."""
+    parts = os.path.realpath(path).split(os.sep)
+    k = next((i for i in range(len(parts) - 1, 0, -1) if parts[i] == "qa-out"), None)
+    return os.sep.join(parts[: k + 1]) if k is not None else os.path.join(os.sep.join(parts) or os.sep, "qa-out")
 
 
 def run_roots(bases):
-    """The folders run folders sit in, for the project folders `bases`: qa-out (tickets, plans) and <home>/runs; a
-    base at or below a qa-out folder (a hook's cwd, as home_of reads it) is in that qa-out's project."""
-    out = set()
-    for b in filter(None, bases):
-        out |= {os.path.realpath(os.path.join(b, "qa-out")), os.path.join(home_of(b), "runs")}
-        k = _qa_out_at(os.path.realpath(b))
-        if k is not None:
-            out.add(os.sep.join(os.path.realpath(b).split(os.sep)[: k + 1]))
-    return out
+    """The folders run folders sit in, for the folders `bases`: qa-out (tickets, plans) and qa-out/runs."""
+    return {r for b in filter(None, bases) for r in (qa_out_of(b), os.path.join(qa_out_of(b), "runs"))}
 
 
 def read_marker(cwd):
     """(path, marker) of the active run, or (None, None): an expired or malformed marker is no run (no faults). The
     api_writes key older versions wrote may stay: such a marker is still the run's."""
     for base in dict.fromkeys(filter(None, (cwd, os.environ.get("CLAUDE_PROJECT_DIR")))):
-        path = Path(home_of(base), ".active")
+        path = Path(qa_out_of(base), ".active")
         try:
             marker = json.loads(path.read_text())
             expires = float(marker["expires"])

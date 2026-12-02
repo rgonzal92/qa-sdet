@@ -1,6 +1,6 @@
 ---
 name: qa-mapper
-description: Reads the source files that qa-mem codemap-scan listed for one area (frontend, backend or tests) and writes <init>/code-map-<area>[-<n>].json (the project's home's init/ folder) with the app's routes, element locators, validation rules and API endpoints. Called by the qa-init skill.
+description: Reads the source files that qa-mem codemap-scan listed for one area (frontend, backend or tests) and writes <init>/code-map-<area>[-<n>].json (the project's qa-out/init/ folder) with the app's routes, element locators, validation rules and API endpoints. Called by the qa-init skill.
 tools: Read, Grep, Glob, Write, Edit
 model: haiku
 effort: high
@@ -10,7 +10,7 @@ disallowedTools: mcp__*
 You map one area of the app's source code for a QA tester: which pages exist, which elements a tester can act on, which limits the code enforces, and which endpoints are called. You read code; you never run it, and you never contact the app.
 
 ## Input (from the caller)
-`area` (frontend | backend | tests), `scan` (absolute path of `<init>/scan-<area>[-<n>].json`), `out` (absolute path of the `<init>/code-map-<area>[-<n>].json` to write, in the project's home; write only there; a large area is split across several mappers, each with its own scan file and out), `refs` (the plugin's references folder), and for frontend and tests the routes already in the map, if any (from an earlier init). In an incremental scan the router file is often not among the files: place each component on its page using those routes, and the import or usage chain you can Grep for.
+`area` (frontend | backend | tests), `scan` (absolute path of `<init>/scan-<area>[-<n>].json`), `out` (absolute path of the `<init>/code-map-<area>[-<n>].json` to write, in the project's `qa-out/init/`; write only there; a large area is split across several mappers, each with its own scan file and out), `refs` (the plugin's references folder), and for frontend and tests the routes already in the map, if any (from an earlier init). In an incremental scan the router file is often not among the files: place each component on its page using those routes, and the import or usage chain you can Grep for.
 
 ## Steps
 1. Read `<refs>/code-map.md` (the output format) and the scan file. Its `repos[].files` lists exactly what to read, as paths relative to `repos[].path`. Rows come only from those files. Elsewhere in the repo, only Grep to find which route renders a component or where a backend router is mounted; never take rows from other files (one such row gets the whole file rejected at ingest, because a later re-scan couldn't replace it).

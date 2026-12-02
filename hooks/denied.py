@@ -1,6 +1,6 @@
 """PermissionDenied entry point (hooks.json): Claude Code's auto-mode classifier denied a call. It is logged next to the
-guard's own denials (<home>/plugin-log.jsonl, layer claude-code) when it concerns qa-sdet: its tools, its agents, or a
-project that already has a qa-out folder or a home. The denial stands."""
+guard's own denials (qa-out/plugin-log.jsonl, layer claude-code) when it concerns qa-sdet: its tools, its agents, or a
+project that already has a qa-out folder. The denial stands."""
 
 import json
 import os
@@ -23,6 +23,6 @@ if isinstance(data, dict):
     if (
         guard_paths.agent_role(data).startswith("qa-")
         or guard_paths.mentions_guarded(json.dumps(data.get("tool_input") or {}, ensure_ascii=False, default=str))
-        or (project and (os.path.isdir(os.path.join(project, "qa-out")) or os.path.isdir(guard_paths.home_of(project))))
+        or (project and os.path.isdir(guard_paths.qa_out_of(project)))
     ):
         guard_log.log_denial(data, data.get("reason") or "denied by Claude Code", layer="claude-code")

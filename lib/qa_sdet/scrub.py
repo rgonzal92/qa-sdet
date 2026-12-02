@@ -193,7 +193,7 @@ def scrub_file(f: Path) -> None:
 
 
 def scrub_tree(root: Path, budget: float = 4.0, stamp: Path | None = None) -> None:
-    """Scrub text files under root (qa-out, a project home) changed since the last scrub (also folders without a run
+    """Scrub text files under root (a project's qa-out) changed since the last scrub (also folders without a run
     file), oldest first,
     for at most `budget` seconds per call: a large backlog (an upgrade, weeks of runs) must not push the Stop hook
     past its timeout, which would leave the stamp unwritten and stall every turn. The stamp is the start time of the

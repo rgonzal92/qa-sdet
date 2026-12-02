@@ -1,6 +1,4 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -10,6 +8,7 @@ import {
   SKILL_NAMES,
   createUsageAccumulator,
   expandSkill,
+  findQaOut,
   guardAction,
   normalizeToolCall,
   parseSlashAlias,
@@ -29,24 +28,6 @@ import { registerQaAgentTool } from "./subagent.ts";
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SKILLS_ROOT = path.join(PLUGIN_ROOT, "skills");
 const POST_HOOK_TOOLS = new Set(["bash", "write", "edit"]);
-
-function projectHasQaState(cwd: string): boolean {
-  if (fs.existsSync(path.join(cwd, "qa-out"))) return true;
-  try {
-    const rawProjects = process.env.QA_SDET_PROJECTS || "";
-    const homeDir = process.env.HOME || os.homedir();
-    const expanded = rawProjects.startsWith("~/") ? path.join(homeDir, rawProjects.slice(2)) : rawProjects;
-    const projectsRoot = path.isAbsolute(expanded)
-      ? expanded
-      : path.join(homeDir, ".local", "share", "qa-sdet-projects");
-    const realCwd = fs.existsSync(cwd) ? fs.realpathSync(cwd) : path.resolve(cwd);
-    const base = path.basename(realCwd).replace(/[^A-Za-z0-9._-]/g, "").slice(0, 40) || "root";
-    const hash = crypto.createHash("sha256").update(Buffer.from(realCwd, "utf8")).digest("hex").slice(0, 8);
-    return fs.existsSync(path.join(projectsRoot, `${base}-${hash}`));
-  } catch {
-    return false;
-  }
-}
 
 function summarizeToolInput(toolName: string, input: Record<string, unknown>): string {
   if (toolName === "bash" && typeof input.command === "string") {
@@ -195,7 +176,7 @@ export default function qaSdetExtension(pi: ExtensionAPI): void {
     }
 
     if (!POST_HOOK_TOOLS.has(event.toolName)) return undefined;
-    if (!isSubagent && !projectHasQaState(ctx.cwd)) return undefined;
+    if (!isSubagent && !findQaOut(ctx.cwd)) return undefined;
 
     const failedBash = event.toolName === "bash" && event.isError;
     const normalized = normalizeToolCall({
@@ -216,7 +197,7 @@ export default function qaSdetExtension(pi: ExtensionAPI): void {
 
   pi.on("agent_before_settle", async (event, ctx) => {
     if (event.outcome === "aborted") return undefined;
-    if (!isSubagent && !projectHasQaState(ctx.cwd)) return undefined;
+    if (!isSubagent && !findQaOut(ctx.cwd)) return undefined;
 
     const res = await runIngestPending(PLUGIN_ROOT, {
       cwd: ctx.cwd,

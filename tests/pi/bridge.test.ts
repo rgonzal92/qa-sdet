@@ -11,6 +11,7 @@ import {
   createLfLineSplitter,
   createUsageAccumulator,
   expandSkill,
+  findQaOut,
   guardAction,
   normalizeToolCall,
   parsePromptField,
@@ -44,7 +45,6 @@ function makeTempEnv(): { dir: string; env: NodeJS.ProcessEnv; cleanup: () => vo
     HOME: dir,
     QA_SDET_CONFIG: cfgPath,
     QA_SDET_DATA: path.join(dir, "data"),
-    QA_SDET_PROJECTS: path.join(dir, "projects"),
     PATH: prependBinToPath(ROOT, process.env.PATH),
   };
   delete env.CLAUDE_PROJECT_DIR;
@@ -280,6 +280,27 @@ describe("subagent guard policy (Pi has no permission check of its own)", () => 
       assert.equal(guardAction(own, "read", true), "allow");
     } finally {
       cleanup();
+    }
+  });
+});
+
+describe("findQaOut", () => {
+  it("finds the project's qa-out from the project or from inside it, and nothing without one", () => {
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "qa-sdet-pi-qaout-")));
+    try {
+      const proj = path.join(dir, "proj");
+      fs.mkdirSync(proj);
+      assert.equal(findQaOut(proj), null);
+      const run = path.join(proj, "qa-out", "PROJ-1", "evidence");
+      fs.mkdirSync(run, { recursive: true });
+      const out = path.join(proj, "qa-out");
+      assert.equal(findQaOut(proj), out);
+      assert.equal(findQaOut(path.join(proj, "qa-out", "PROJ-1")), out);
+      assert.equal(findQaOut(run), out);
+      fs.symlinkSync(proj, path.join(dir, "link"));
+      assert.equal(findQaOut(path.join(dir, "link")), out); // by its real path, as qa-mem names it
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

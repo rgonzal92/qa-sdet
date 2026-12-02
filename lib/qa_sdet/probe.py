@@ -158,7 +158,7 @@ def _note_probe(method, url, status):
     it as it logs the page's own, and the report's signals leave it out (found live: a probe that failed on CORS was
     listed as a new severe app signal). Best effort: no run, or a file that can't be written, changes nothing."""
     for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
-        run = ops.run_of(core.home_of(base))
+        run = ops.run_of(core.qa_out_of(base))
         if run:
             try:
                 with open(run[1] / ".data" / f"probes-{run[2]}.jsonl", "a", encoding="utf-8") as f:

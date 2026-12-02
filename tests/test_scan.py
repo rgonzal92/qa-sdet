@@ -662,7 +662,7 @@ class Scan(CodeMapCase):
 
 
 class InitDir(CodeMapCase):
-    def test_the_scan_goes_to_the_projects_home_and_says_where(self):
+    def test_the_scan_goes_to_the_projects_qa_out_and_says_where(self):
         """Without --out the scan files go to <home>/init of the project (CLAUDE_PROJECT_DIR, else the cwd), never to
         qa-out; the summary's init_dir names the folder the mappers write their maps to."""
         import contextlib
@@ -672,11 +672,10 @@ class InitDir(CodeMapCase):
         buf = io.StringIO()
         with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(proj)}), contextlib.redirect_stdout(buf):
             self.assertEqual(cli.run_cmd(self.con, "codemap-scan", [str(FIX)]), 0)
-        init = core.project_home(proj) / "init"
+        init = core.qa_out_of(proj) / "init"
         out = json.loads(buf.getvalue())
         self.assertEqual(out["init_dir"], str(init))
         self.assertTrue((init / "scan-frontend.json").is_file())
-        self.assertFalse((proj / "qa-out").exists())
         self.assertTrue(all(m["out"].startswith(str(init) + "/") for m in out["areas"]["frontend"]["mappers"]))
         given = self.t / "elsewhere"
         with contextlib.redirect_stdout(io.StringIO()) as b2:

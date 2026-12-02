@@ -99,12 +99,12 @@ def _qa_verdicts_by_key(qa_out, keys):
 
 
 def inbox_path(project, create=False):
-    """<home>/INBOX.md of the project."""
-    return core.project_home(project, create=create) / "INBOX.md"
+    """qa-out/INBOX.md of the project."""
+    return (core.ensure_qa_out(project) if create else core.qa_out_of(project)) / "INBOX.md"
 
 
 def inbox(con, project, data, prefix=None, today=None):
-    """Markdown for INBOX.md (also printed), written in the project's home; tracks {key: status} in meta inbox_seen and
+    """Markdown for INBOX.md (also printed), written in the project's qa-out; tracks {key: status} in meta inbox_seen and
     cross-references the verdicts in qa-out/."""
     proj = ops.project_dir(project)  # a typo must not create a stray folder
     out = proj / "qa-out"

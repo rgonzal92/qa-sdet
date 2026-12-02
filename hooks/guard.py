@@ -525,8 +525,8 @@ class Call:
         return gp.under(p, self.run) if self.run else any(p.startswith(r + os.sep) for r in self.roots)
 
     def scratch(self, p):
-        """p is in /tmp, outside the project, the project homes and HOME: the explorer's writes there are not denied."""
-        inside = any(gp.under(p, r) for r in (self.project, gp.PROJECTS, gp.home()) if r)
+        """p is in /tmp, outside the project and HOME: the explorer's writes there are not denied."""
+        inside = any(gp.under(p, r) for r in (self.project, gp.home()) if r)
         return any(gp.under(p, d) for d in TMP_DIRS) and not inside
 
     def block(self, what):
@@ -602,7 +602,7 @@ def run_file(call, p):
     """One of the explorer's files (EXPLORER_FILES) in the marker's run folder, or with none, in a run of the project."""
     sub = os.path.dirname(p)
     name, run = EXPLORER_FILES.get(os.path.basename(sub)), os.path.dirname(sub)
-    pinned = run == call.run if call.run else os.path.dirname(run) in call.roots
+    pinned = run == call.run if call.run else os.path.dirname(run) in call.roots and os.path.basename(run) != "runs"
     return bool(name and re.fullmatch(name, os.path.basename(p)) and pinned and not linked(p))
 
 
@@ -617,9 +617,9 @@ def check_files(call, tool, tin):
     if write and any(gp.under(p, gp.DATA_DIR) for p in paths):
         return DB_REASON.format(tool), False
     if call.role == "qa-mapper":
-        init = {os.path.join(gp.home_of(b), "init") for b in (call.cwd, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
+        init = {os.path.join(gp.qa_out_of(b), "init") for b in (call.cwd, os.environ.get("CLAUDE_PROJECT_DIR")) if b}
         if write and not all(os.path.dirname(p) in init and CODE_MAP_RE.fullmatch(os.path.basename(p)) for p in paths):
-            return "the qa-mapper writes only <home>/init/code-map-<area>[-<n>].json, the `out` its prompt names", False
+            return "the qa-mapper writes only qa-out/init/code-map-<area>[-<n>].json, the `out` its prompt names", False
         above = tool == "Grep" and any(gp.ancestor(p, r) for p in paths for r in secret_roots())
         if not write and (above or any(map(is_secret, paths))):
             return (

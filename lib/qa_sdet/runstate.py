@@ -22,7 +22,11 @@ def plan_folders(qa_out):
     """Run folders with a plan.json, the most recently changed first (plan or a run file; not the folder, which a
     re-rendered REPORT.md or an editor's swap file touches): plan-find's latest run and the inbox's Last QA come from
     the same order."""
-    dirs = [p for p in qa_out.iterdir() if p.is_dir() and not p.is_symlink() and (p / ".data" / "plan.json").is_file()]
+    dirs = [
+        p
+        for p in qa_out.iterdir()
+        if p.is_dir() and not p.is_symlink() and p.name not in core.RUN_ROOTS_ONLY and (p / ".data/plan.json").is_file()
+    ]
     when = lambda p: max(
         (results.mtime(x) for x in [p / ".data" / "plan.json", *(p / ".data").glob("run-*.json")] if x.exists()),
         default=0.0,
@@ -217,11 +221,11 @@ def _run_state(run_dir):
 
 
 def _named_run(proj, run_dir):
-    """`--run`: a path, or a run folder's name: qa-out's, else the project home's runs/ (resolved)."""
+    """`--run`: a path, or a run folder's name: qa-out's, else qa-out/runs/'s (resolved)."""
     target = Path(run_dir)
     if not target.is_absolute() and not target.exists():
         mine = proj / "qa-out" / target
-        target = mine if mine.exists() else core.project_home(proj) / "runs" / target
+        target = mine if mine.exists() else proj / "qa-out" / "runs" / target
     return target.resolve()
 
 
@@ -231,7 +235,7 @@ def plan_find(project, keys=None, run_dir=None):
     if run_dir is not None:
         target = _named_run(proj, run_dir)
         if not target.is_dir() or not core.is_run_dir(target):
-            raise core.BadInput(f"plan-find: not a run folder (qa-out/<run>/ or <home>/runs/<run>/): {run_dir}")
+            raise core.BadInput(f"plan-find: not a run folder (qa-out/<run>/ or qa-out/runs/<run>/): {run_dir}")
         st = _run_state(target)
         if st is None:
             raise core.BadInput(f"plan-find: missing or unreadable plan.json in {target}")

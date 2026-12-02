@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -168,26 +167,32 @@ export function normalizeToolCall(params: {
   return out;
 }
 
-function activeMarkerExists(cwd: string, env: NodeJS.ProcessEnv): boolean {
+/** The project's qa-out as qa-mem names it (lib/qa_sdet/core.py qa_out_of): the nearest folder named qa-out at or
+ * above cwd's real path, else <cwd>/qa-out; null when that folder doesn't exist. */
+export function findQaOut(cwd: string): string | null {
+  let real: string;
   try {
-    const homeDir = env.HOME || os.homedir();
-    const rawProjects = env.QA_SDET_PROJECTS ? expandTilde(env.QA_SDET_PROJECTS, homeDir) : "";
-    const projectsRoot = path.isAbsolute(rawProjects)
-      ? rawProjects
-      : path.join(homeDir, ".local", "share", "qa-sdet-projects");
-    const realCwd = fs.existsSync(cwd) ? fs.realpathSync(cwd) : path.resolve(cwd);
-    const base = path.basename(realCwd).replace(/[^A-Za-z0-9._-]/g, "").slice(0, 40) || "root";
-    const hash = crypto.createHash("sha256").update(Buffer.from(realCwd, "utf8")).digest("hex").slice(0, 8);
-    return fs.existsSync(path.join(projectsRoot, `${base}-${hash}`, ".active"));
+    real = fs.realpathSync(cwd);
   } catch {
-    return false;
+    real = path.resolve(cwd);
+  }
+  for (let dir = real; ; dir = path.dirname(dir)) {
+    if (path.basename(dir) === "qa-out") return dir;
+    if (path.dirname(dir) === dir) break;
+  }
+  const own = path.join(real, "qa-out");
+  try {
+    return fs.statSync(own).isDirectory() ? own : null;
+  } catch {
+    return null;
   }
 }
 
 export function isQaWorkLikely(payload: NormalizedHookInput, env: NodeJS.ProcessEnv = process.env): boolean {
   const role = payload.agent_type.trim().toLowerCase().split(":").pop() ?? "";
   if (role === "qa-explorer" || role === "qa-mapper") return true;
-  if (activeMarkerExists(payload.cwd, env)) return true;
+  const qaOut = findQaOut(payload.cwd);
+  if (qaOut && fs.existsSync(path.join(qaOut, ".active"))) return true;
   const serialized = JSON.stringify(payload.tool_input ?? {});
   if (QA_TOOL_HINT_RE.test(serialized)) return true;
   const homeDir = env.HOME || os.homedir();
@@ -377,7 +382,7 @@ export async function runIngestPending(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const qaMem = path.join(pluginRoot, "bin", "qa-mem");
-  const qaOut = path.join(params.cwd, "qa-out");
+  const qaOut = findQaOut(params.cwd) ?? path.join(params.cwd, "qa-out");
   const hookPayload: Record<string, unknown> = {
     hook_event_name: params.hookEventName,
     cwd: params.cwd,

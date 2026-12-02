@@ -85,8 +85,7 @@ class Bugs(MemBase):
         """Memory deletes it on its own (a checkpoint listed it, the final run file didn't): the plugin log says so."""
         src = self.proj / "qa-out/2026-11-25-PROJ-1/.data/run-form.json"
         src.parent.mkdir(parents=True)
-        core.project_home(self.proj, create=True)
-        log = core.project_home(self.proj) / "plugin-log.jsonl"  # the project's home
+        log = core.ensure_qa_out(self.proj) / "plugin-log.jsonl"
         notices = lambda: [r for r in map(json.loads, log.read_text().splitlines()) if r["type"] == "notice"]
         x, y = {"route": "/form/7", "title": "X", "symptom": "x"}, {"route": "/form", "title": "Y", "symptom": "y"}
         a = lambda *b: {"run_id": "explore-f-1", "build": "1", "bugs": list(b)}

@@ -49,11 +49,6 @@ else:
 
 CONFIG = Path(os.environ.get("QA_SDET_CONFIG") or "~/.config/qa-sdet/config.json").expanduser()
 DATA_DIR = Path(os.environ.get("QA_SDET_DATA") or "~/.local/share/qa-sdet").expanduser()
-# each project's home: its plugin log, INBOX.md, init map, run marker and every run that is no ticket's or plan's (qa-out
-# holds those only). Absolute paths only: a relative one would name another folder in every cwd. hooks/guard_paths.py
-# keeps a copy of PROJECTS and project_home (tests/test_guard.py LibMirrorsGuard pins the two).
-_PROJECTS_ENV = os.path.expanduser(os.environ.get("QA_SDET_PROJECTS") or "")
-PROJECTS = Path(_PROJECTS_ENV if os.path.isabs(_PROJECTS_ENV) else "~/.local/share/qa-sdet-projects").expanduser()
 MAX_TEXT = 300
 MAX_FACTS, MAX_COVERAGE, MAX_RUNS = 100, 400, 2000  # per page, per page, total
 MAX_LOCATORS = 200  # confirmed locators kept per page: a crawl confirms every mapped one (about 90 on a busy page)
@@ -566,81 +561,68 @@ def write(path: str | Path, text: str | bytes) -> None:
         raise
 
 
-# ---------- a project's home ----------
-def project_home(project: str | Path, create: bool = False) -> Path:
-    """<PROJECTS>/<basename>-<hash8>: the home of the project folder `project` (its real path's sha256; the basename
-    cut to [A-Za-z0-9._-], 40 characters, `root` when nothing is left). A path inside PROJECTS is already in a home:
-    that home. create: made owner-only, refused when it is a link or no folder, or overlaps the data folder."""
-    root, real = os.path.realpath(PROJECTS), os.path.realpath(project)
-    inside = real.startswith(root + os.sep)
-    if inside:
-        home = os.path.join(root, Path(real[len(root) + 1 :]).parts[0])
-    else:
-        base = re.sub(r"[^A-Za-z0-9._-]", "", os.path.basename(real))[:40] or "root"
-        home = os.path.join(root, f"{base}-{hashlib.sha256(os.fsencode(real)).hexdigest()[:8]}")
-    if create:
-        _make_home(root, home)
-        if not inside and _read(os.path.join(home, PROJECT_FILE)) != real:  # its name holds a hash: the way back
-            try:
-                write(os.path.join(home, PROJECT_FILE), os.fsencode(real))
-            except OSError as e:  # a folder in its place
-                raise BadInput(f"can't record the project in {home}: {e.strerror} (move {PROJECT_FILE} away)") from e
-    return Path(home)
+# ---------- a project's qa-out ----------
+def qa_out_of(path: str | Path) -> Path:
+    """The qa-out folder a path belongs to: the nearest folder named qa-out at or above its real path, else
+    <path>/qa-out. It holds every run of the project (tickets and text plans at its top, every other run in runs/), the
+    code maps (init/), the run marker, INBOX.md and the plugin log. hooks/guard_paths.py keeps a copy
+    (tests/test_guard.py LibMirrorsGuard pins the two)."""
+    real = Path(os.path.realpath(path))
+    return next((p for p in (real, *real.parents) if p.name == "qa-out"), real / "qa-out")
 
 
-PROJECT_FILE = ".project"  # in a home: the real path of its project, as the file system spells it (project_of)
-
-
-def _read(path: str) -> str | None:
-    try:
-        return os.fsdecode(Path(path).read_bytes())
-    except OSError:
-        return None
-
-
-def project_of(run: str | Path) -> Path | None:
-    """The project folder of a run folder: the parent of its qa-out, or the one its home names; None when unknown. A
-    record is trusted only for a folder outside the homes whose own home this is (found in review: a planted one
-    named a folder in the run, and its qa-rules.md went into the brief)."""
-    run = Path(os.path.realpath(run))
-    if run.parent.name == "qa-out":
-        return run.parent.parent
-    home = home_of(run)
-    named = _read(os.path.join(home, PROJECT_FILE)) if is_run_dir(run) else None
-    root = os.path.realpath(PROJECTS)
-    if not named or not os.path.isabs(named) or os.path.commonpath([os.path.realpath(named), root]) == root:
-        return None
-    return Path(named) if project_home(named) == home else None
-
-
-def _make_home(root: str, home: str) -> None:
-    data = os.path.realpath(DATA_DIR)
+def ensure_qa_out(path: str | Path) -> Path:
+    """qa_out_of(path), made owner-only if missing and then listed in the repo's info/exclude. Refused when it is a link
+    or no folder (a planted link must not take the project's files), or overlaps the data folder the guard keeps closed."""
+    out, data = qa_out_of(path), os.path.realpath(DATA_DIR)
     inside = lambda p, r: os.path.commonpath([p, r]) == r
-    # the guard keeps the data folder closed: no root in it (no home in it then) and no home holding it
-    if inside(root, data) or inside(data, home):
-        raise BadInput(f"{home} overlaps the qa-sdet data folder {data}: set QA_SDET_PROJECTS to a folder outside it")
+    if inside(str(out), data) or inside(data, str(out)):
+        raise BadInput(f"{out} overlaps the qa-sdet data folder {data}")
     try:
-        os.makedirs(root, mode=0o700, exist_ok=True)
-        os.mkdir(home, 0o700)
+        os.mkdir(out, 0o700)
+        git_exclude(out.parent)
     except FileExistsError:
         pass
     except OSError as e:
-        raise BadInput(f"can't create the project's home {home}: {e.strerror}") from e
-    if os.path.islink(home) or not os.path.isdir(home):  # a planted link must not take the project's files
-        raise BadInput(f"not a folder: {home} (move it away)")
+        raise BadInput(f"can't create {out}: {e.strerror}") from e
+    if os.path.islink(out) or not os.path.isdir(out):
+        raise BadInput(f"not a folder: {out} (move it away)")
+    return out
 
 
-def home_of(path: str | Path) -> Path:
-    """The home of the project a path belongs to: the project of its nearest qa-out folder (itself or an ancestor), else
-    the path as a project folder; a path in a home is in that home (project_home)."""
-    real = Path(os.path.realpath(path))
-    qa_out = next((p for p in (real, *real.parents) if p.name == "qa-out"), None)
-    return project_home(qa_out.parent if qa_out else real)
+def git_exclude(project: str | Path, entries: tuple[str, ...] = ("qa-out/", ".playwright-cli/")) -> None:
+    """Keep run output out of commits: list `entries` in the repo's info/exclude (works in worktrees and submodules)."""
+    out = git(project, "rev-parse", "--git-path", "info/exclude")
+    if not out or not out.strip():
+        return
+    path = Path(out.strip())
+    path = path if path.is_absolute() else Path(project) / path
+    try:  # bytes: a Latin-1 comment in someone's exclude file must not stop the run
+        text = path.read_text(encoding="utf-8", errors="surrogateescape") if path.exists() else ""
+    except OSError:
+        return
+    have = {x.strip().strip("/") for x in text.splitlines()}
+    missing = [e for e in entries if e.strip("/") not in have]
+    if missing:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(("\n" if text and not text.endswith("\n") else "") + "".join(e + "\n" for e in missing))
+        except OSError:
+            pass  # an unwritable .git: the run still works, the output just isn't git-ignored
+
+
+RUN_ROOTS_ONLY = ("runs", "init")  # qa-out's folders that hold runs or code maps: no run folder themselves
 
 
 def is_run_dir(run: str | Path) -> bool:
-    """A run folder's place: <project>/qa-out/<run> (a ticket's or a plan's) or <home>/runs/<run>."""
+    """A run folder's place: qa-out/<run> (a ticket's or a text plan's; not runs/ or init/) or qa-out/runs/<run>."""
     run = Path(os.path.realpath(run))
-    return run.parent.name == "qa-out" or (
-        run.parent.name == "runs" and run.parent.parent.parent == Path(os.path.realpath(PROJECTS))
+    return (run.parent.name == "qa-out" and run.name not in RUN_ROOTS_ONLY) or (
+        run.parent.name == "runs" and run.parent.parent.name == "qa-out"
     )
+
+
+def project_of(run: str | Path) -> Path | None:
+    """The project folder of a run folder (the folder holding its qa-out), or None for anything else."""
+    return qa_out_of(run).parent if is_run_dir(run) else None

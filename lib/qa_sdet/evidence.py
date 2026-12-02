@@ -22,9 +22,9 @@ RED, WHITE = (224, 0, 0), (255, 255, 255)
 
 
 def evidence_png(path, must_exist=True):
-    """The real path of a .png inside <run>/evidence/ (a run in qa-out or in a project's home), or BadInput. Its owner is
-    the folder holding the run's qa-out or runs/ as the path names it (the project, the home); the png's real path
-    must stay inside it (a link to another project's evidence, or a run folder linked elsewhere, is refused).
+    """The real path of a .png inside <run>/evidence/ (a run in qa-out or qa-out/runs), or BadInput. Its owner is the
+    folder holding the run's qa-out as the path names it (the project); the png's real path must stay inside it (a link
+    to another project's evidence, or a run folder linked elsewhere, is refused).
     must_exist=False: an image about to be taken."""
     shape = lambda q: q.suffix.lower() == ".png" and q.parent.name == "evidence" and core.is_run_dir(q.parent.parent)
     given = Path(os.path.abspath(os.path.expanduser(str(path))))  # lexical: links not followed yet

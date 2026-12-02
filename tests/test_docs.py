@@ -47,7 +47,6 @@ def load_guard(tmp):
         "HOME": tmp,
         "QA_SDET_DATA": f"{tmp}/data",
         "QA_SDET_CONFIG": str(cfg),
-        "QA_SDET_PROJECTS": f"{tmp}/projects",
     }
     with mock.patch.dict(os.environ, env):
         os.environ.pop("CLAUDE_PROJECT_DIR", None)
@@ -61,8 +60,8 @@ def bash_denial(g, cmd, cwd, explorer=False):
 
 
 def marker_file(g, proj):
-    """The run marker of the project folder proj, in its home as the loaded guard names it (made here)."""
-    home = Path(g.guard_paths.project_home(str(proj)))
+    """The run marker of the project folder proj, in its qa-out as the loaded guard names it (made here)."""
+    home = Path(g.guard_paths.qa_out_of(str(proj)))
     home.mkdir(parents=True, exist_ok=True)
     return home / ".active"
 

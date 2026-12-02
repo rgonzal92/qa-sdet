@@ -106,7 +106,7 @@ FRAME_BOX_JS = (
 class CaseRun:
     """One case of a `run-cases` call."""
 
-    run: Path  # the run folder, qa-out/<run> or <home>/runs/<run>
+    run: Path  # the run folder, qa-out/<run> or qa-out/runs/<run>
     slug: str  # the brief's slug: the request log and the bodies read are the page's
     case_id: str  # TC-n, as the brief gives it
     target: str  # the brief's target URL: each case starts there

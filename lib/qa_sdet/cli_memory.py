@@ -193,7 +193,7 @@ def cmd_codemap_scan(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
         return 2
     from . import plugin_log, scan
 
-    out = o.get("--out") or core.project_home(plugin_log.resolve_project(), create=True) / "init"  # the init map
+    out = o.get("--out") or core.ensure_qa_out(plugin_log.resolve_project()) / "init"  # the init map
     print(json.dumps(scan.codemap_scan(con, paths, out, o.get("--full", False)), indent=1))
     return 0
 

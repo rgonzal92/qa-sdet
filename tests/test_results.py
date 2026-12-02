@@ -882,7 +882,7 @@ class CarryPrior(Rendering):
         again: without the copy, that last write would drop the earlier results after all."""
         f = self.earlier(["TC-2", "TC-3"], cases=[{"id": "TC-1", "status": "PASS", "actual": "Saved"}])
         d, copy = f.parent.parent, f.parent / "prior-form.json"
-        marker = core.project_home(d.parent.parent, create=True) / ".active"  # the run marker: in the project's home
+        marker = core.qa_out_of(d) / ".active"  # the run marker: in the project's qa-out
         marker.write_text(json.dumps({"expires": time.time() + 3600, "run_dir": str(d), "slug": "form"}))
         f.write_text(json.dumps({**RUN1, "run_id": "r2", "status": "INCOMPLETE", "cases": RUN1["cases"][1:]}))
         report.write_report(d)

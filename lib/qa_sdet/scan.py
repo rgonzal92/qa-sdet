@@ -583,7 +583,7 @@ def _write_scans(areas, chunk_files, chunk_tokens, stamp, out_dir, summary):
 
 def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_FILES, chunk_tokens=CHUNK_TOKENS):
     """List the source files each qa-mapper must read and write <out_dir>/scan-<area>[-<n>].json (one per mapper; the
-    project's home init/ unless --out names one).
+    project's qa-out/init/ unless --out names one).
     Incremental by content: per area and repo, a file is listed when its content differs from what was last mapped
     (new, edited, uncommitted), which also lists files whose map never landed. Files with
     rows that are gone or no longer this area's are listed as deleted. Whether routes moved is read from the route rows

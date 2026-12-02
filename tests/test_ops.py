@@ -103,8 +103,7 @@ class RunDir(Base):
         self.assertEqual(code, 0)
         self.assertTrue(run.is_absolute())
         self.assertRegex(run.name, r"^\d{4}-\d{2}-\d{2}-form$")
-        self.assertEqual(run.parent, self.home / "runs")  # a run that is no ticket's or plan's: the project's home
-        self.assertFalse((self.proj / "qa-out").exists())
+        self.assertEqual(run.parent, self.home / "runs")  # a run that is no ticket's or plan's: qa-out/runs
         # only .data/ (plan.json, the run files): bugs/ evidence/ repro/ scratch/ come with an explorer (dispatch)
         self.assertEqual(sorted(p.name for p in run.iterdir()), [".data"])
         self.assertEqual(stat.S_IMODE(run.stat().st_mode), 0o700)
@@ -113,24 +112,22 @@ class RunDir(Base):
         third = Path(cli("rundir", str(self.proj), "--route", "/form.html")[1].strip())
         self.assertEqual((second.name, third.name), (run.name + "-2", run.name + "-3"))
         lines = exclude.read_text().splitlines()
-        self.assertEqual(lines, ["# mine", "qa-out", ".playwright-cli/"])  # added once, no dupes
+        self.assertEqual(lines, ["# mine", "qa-out", ".playwright-cli/"])  # added once, no dupes (qa-out was there)
 
-    def test_a_text_plan_goes_to_qa_out_every_other_label_to_the_home(self):
+    def test_a_text_plan_goes_to_qa_out_every_other_label_to_qa_out_runs(self):
         code, out, _ = cli("rundir", str(self.proj), "--label", "speed limits", "--prefix", "plan-")
         plan = Path(out.strip())
         self.assertEqual((code, plan.parent), (0, self.proj.resolve() / "qa-out"))
         self.assertRegex(plan.name, r"^\d{4}-\d{2}-\d{2}-plan-speed-limits$")
         self.assertEqual(sorted(p.name for p in plan.iterdir()), [".data"])  # an empty bugs/ reads as bugs found
-        self.assertFalse(self.home.exists())
         for args in (("--label", "explore-1page"), ("--label", "init-crawl"), ("--route", "/x", "--prefix", "p-")):
             run = Path(cli("rundir", str(self.proj), *args)[1].strip())
             self.assertEqual(run.parent, self.home / "runs", args)
             self.assertTrue(core.is_run_dir(run))
-        self.assertEqual([p.name for p in (self.proj / "qa-out").iterdir()], [plan.name])
+        self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), sorted([plan.name, "runs"]))
         bad = self.t / "bad"
         bad.mkdir()
-        core.project_home(bad).parent.mkdir(parents=True, exist_ok=True)
-        core.project_home(bad).symlink_to(self.t)  # a planted link in the home's place takes no run
+        (bad / "qa-out").symlink_to(self.t)  # a planted link in qa-out's place takes no run
         code, _, err = cli("rundir", str(bad), "--label", "x")
         self.assertEqual(code, 2)
         self.assertIn("not a folder", err)
@@ -157,17 +154,18 @@ class RunDir(Base):
         self.assertEqual(sorted(p.name for p in run.parent.iterdir()), ["AB-1"])
 
     def test_run_roots_the_name_limit_and_what_git_ignores(self):
-        """The runs/ and qa-out/ folders are owner-only; after <date>-<label>-999 a label is refused; a home run
-        git-excludes only the browser's captures (it writes nothing in qa-out), a plan's or a ticket's folder qa-out/
-        too."""
+        """The runs/ and qa-out/ folders are owner-only; after <date>-<label>-999 a label is refused; every run
+        git-excludes qa-out/ and the browser's captures."""
         subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
         exclude = self.proj / ".git/info/exclude"
         ops.make_rundir(self.proj, "x", day="2026-01-01")
         self.assertEqual(stat.S_IMODE((self.home / "runs").stat().st_mode), 0o700)
-        self.assertEqual([x for x in exclude.read_text().splitlines() if not x.startswith("#")], [".playwright-cli/"])
-        ops.make_rundir(self.proj, "p", day="2026-01-01", plan=True)
         self.assertEqual(stat.S_IMODE((self.proj / "qa-out").stat().st_mode), 0o700)
-        self.assertIn("qa-out/", exclude.read_text().splitlines())
+        self.assertEqual(
+            [x for x in exclude.read_text().splitlines() if not x.startswith("#")], ["qa-out/", ".playwright-cli/"]
+        )
+        ops.make_rundir(self.proj, "p", day="2026-01-01", plan=True)
+        self.assertEqual(exclude.read_text().count("qa-out/"), 1)
         for n in range(3, 1000):  # -2 is the second call's
             (self.home / f"runs/2026-01-01-y-{n}").mkdir()
         ops.make_rundir(self.proj, "y", day="2026-01-01")
@@ -327,12 +325,11 @@ class Marker(Base):
         self.assertAlmostEqual(m["expires"], time.time() + 8 * 3600, delta=5)
         cli("marker", "start", str(self.proj), "--faults")
         self.assertIs(json.loads((self.home / ".active").read_text())["faults"], True)
-        self.assertEqual(sorted(p.name for p in self.home.iterdir()), [".active", ".project"])  # no temp file left
+        self.assertEqual(sorted(p.name for p in self.home.iterdir()), [".active"])  # no temp file left
         self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
-        self.assertFalse((self.proj / "qa-out").exists())  # qa-out holds tickets only
         (self.home / ".active.progress").write_text("x")
         self.assertEqual(cli("marker", "stop", str(self.proj))[0], 0)
-        self.assertEqual([p.name for p in self.home.iterdir()], [".project"])
+        self.assertEqual([p.name for p in self.home.iterdir()], [])
         self.assertEqual(cli("marker", "stop", str(self.proj))[0], 0)  # already gone: fine
 
     def start_run(self, slug="form"):
@@ -359,8 +356,7 @@ class Marker(Base):
         trace = d / ".data/trace-form.jsonl"
         self.assertEqual([r["ts"] for r in map(json.loads, trace.read_text().splitlines())], [2, 3])
         self.assertEqual(stat.S_IMODE(trace.stat().st_mode), 0o600)
-        self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), [d.name])
-        self.assertEqual(sorted(p.name for p in self.home.iterdir()), [".project", "plugin-log.jsonl"])
+        self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), [d.name, "plugin-log.jsonl"])
         _, e2 = self.start_run()  # the route resumed
         self.lines(e2 + 1, {"t": "q", "ts": 4})
         self.lines(e2, {"t": "q", "ts": 5})
@@ -384,7 +380,7 @@ class Marker(Base):
         ops.marker_start(self.proj)  # a crawl: no run file to keep it beside
         self.lines(1, {"t": "o"})
         ops.marker_stop(self.proj)
-        self.assertEqual([p.name for p in self.home.iterdir()], [".project"])
+        self.assertEqual([p.name for p in self.home.iterdir()], [])
         victim = self.t / "victim.txt"
         victim.write_text('{"e": 1}\n')
         d, e = self.start_run()
@@ -829,11 +825,11 @@ class Prune(Base):
         self.assertFalse((run / ".playwright-cli").exists() or (self.proj / "qa-out/.playwright-cli").exists())
 
     def test_a_capture_folder_the_cleanup_empties_goes(self):
-        """No empty folder is left behind: a .playwright-cli/ (in the project, the home, its init/, a run) whose old
+        """No empty folder is left behind: a .playwright-cli/ (in the project, qa-out, its init/, a run) whose old
         captures all went is removed, with the sub-folders it emptied. One still holding a file stays, and so does a
         link inside one, and what it points to."""
         run = ops.make_rundir(self.proj, "explore-x")
-        home = core.project_home(self.proj)
+        home = core.qa_out_of(self.proj)
         week_ago = time.time() - 8 * 86400
         emptied = [
             self.proj / ".playwright-cli",

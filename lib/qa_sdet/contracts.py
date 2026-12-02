@@ -12,7 +12,7 @@ JsonObj = dict[str, Any]  # a parsed JSON object: agents and users write these f
 Verdict = Literal["FAIL", "BLOCKED", "PASS WITH NOTES", "PASS", "NOT STARTED"]  # results.VERDICT_ICON
 
 
-class Marker(TypedDict, total=False):  # <home>/.active, written by ops.marker_start, read by hooks/guard.py
+class Marker(TypedDict, total=False):  # qa-out/.active, written by ops.marker_start, read by hooks/guard.py
     expires: int
     faults: bool
     run_dir: str

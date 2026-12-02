@@ -200,9 +200,9 @@ class Dispatch(Base):
         own = cli_mod._own_run(marker, {"agent_transcript_path": str(t)})
         self.assertEqual((own["run_dir"], own["slug"]), (str(self.run_dir), "list"))
 
-    def test_an_explore_run_in_the_home_gets_the_projects_rules_and_its_marker(self):
-        """An explore run sits in the project's home, which names the project only by its hash: the brief still holds
-        the project's qa-rules.md, and the marker names the run."""
+    def test_an_explore_run_gets_the_projects_rules_and_its_marker(self):
+        """An explore run sits in qa-out/runs: the brief still holds the project's qa-rules.md, and the marker names
+        the run."""
         from qa_sdet import ops
 
         run = ops.make_rundir(self.proj, "explore-list")
@@ -213,11 +213,11 @@ class Dispatch(Base):
         self.assertEqual(core.project_of(run), self.proj.resolve())
         m = json.loads((self.home / ".active").read_text())
         self.assertEqual((m["run_dir"], m["slug"]), (str(run), "list"))
-        self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), [self.run_dir.name])
+        self.assertEqual(run.parent, self.proj.resolve() / "qa-out/runs")
 
     def test_resume_and_retest_in_a_ticket_folder(self):
         """qa-ticket's --resume and --retest run in the ticket's own folder, qa-out/<KEY>/: plan-find reads its state
-        there, and dispatch gives the open cases (resume) or the ones it names (retest) with the marker in the home."""
+        there, and dispatch gives the open cases (resume) or the ones it names (retest) with the marker in qa-out."""
         from support import PLAN1
 
         from qa_sdet import ops, runstate
@@ -236,7 +236,7 @@ class Dispatch(Base):
         retest = json.loads(cli("dispatch", str(run), "--route", "/form", "--cases", "TC-2")[1])  # --retest
         self.assertEqual(retest["case_count"], 1)
         self.assertEqual(json.loads((self.home / ".active").read_text())["run_dir"], str(run))
-        self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), [self.run_dir.name, "PROJ-1"])
+        self.assertTrue({self.run_dir.name, "PROJ-1"} <= {p.name for p in (self.proj / "qa-out").iterdir()})
 
     def test_faults_goes_to_the_marker_and_the_brief(self):
         marker = lambda: json.loads((self.home / ".active").read_text())

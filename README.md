@@ -40,11 +40,11 @@ Bare ticket numbers use your prefix (`1234` → `PROJ-1234`). Plain requests ("e
 ## Where output goes
 
 ```
-qa-out/                        in your project: tickets and plans only
+qa-out/                        in your project, kept out of git: everything a run writes
   README.md                    index of every ticket and plan, newest first
   PROJ-1234/REPORT.md          open this: verdict, what to do, results, bugs
   PROJ-1234/bugs/ evidence/ repro/   bug drafts, screenshots and videos, Playwright repro specs
-~/.local/share/qa-sdet-projects/<project>-<hash>/   the project's home: runs/, init/, INBOX.md, plugin-log.jsonl
+  runs/ init/ INBOX.md plugin-log.jsonl   explorations, the code map, your inbox, the plugin's log
 ~/.local/share/qa-sdet/<app>.db                     the app's memory
 ~/.config/qa-sdet/config.json                       your settings
 ```

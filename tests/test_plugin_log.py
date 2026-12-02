@@ -22,7 +22,7 @@ class PluginLogCore(Base):
 
     def test_append_scrubs_secrets_stamps_version_and_caps(self):
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         version = json.loads((ROOT / ".claude-plugin/plugin.json").read_text())["version"]
         ok = pl.append_event(
             home,
@@ -57,7 +57,7 @@ class PluginLogCore(Base):
 
     def test_rotation_caps_jsonl_to_max_events(self):
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         log = home / pl.LOG_NAME
         seed = [
             json.dumps(
@@ -82,7 +82,7 @@ class PluginLogCore(Base):
     def test_an_event_holding_a_unicode_line_separator_stays_one_event(self):
         # JSON keeps U+2028, U+2029 and U+0085 raw (ensure_ascii=False): only "\n" ends a JSONL line
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         for ch in ("\u2028", "\u2029", "\x85"):
             pl.append_event(home, "tool_fail", {"agent": "qa-explorer", "error": f"button{ch}Save failed"})
         items, bad = pl.read_events(home)
@@ -92,7 +92,7 @@ class PluginLogCore(Base):
 
     def test_a_trim_cuts_the_log_at_event_boundaries_only(self):
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         log = home / pl.LOG_NAME
         seed = [json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "nudge", "detail": "x\u2028" * 60, "n": i},
                            ensure_ascii=False) for i in range(pl.MAX_EVENTS + 5)]  # fmt: skip
@@ -109,7 +109,7 @@ class PluginLogCore(Base):
         from unittest import mock
 
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         seed = [json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "nudge", "detail": "x" * 120, "n": i})
                 for i in range(pl.MAX_EVENTS)]  # fmt: skip
         (home / pl.LOG_NAME).write_text("\n".join(seed) + "\n")
@@ -134,7 +134,7 @@ class PluginLogCore(Base):
         import subprocess
         import time
 
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         code = ("import sys; sys.path.insert(0, sys.argv[1]); from qa_sdet import plugin_log as pl; "
                 "print(pl.append_event(sys.argv[2], 'nudge', {'detail': 'while held'}))")  # fmt: skip
         fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
@@ -153,7 +153,7 @@ class PluginLogCore(Base):
     def test_disabled_via_config_writes_nothing_and_refuses_manual_note(self):
         pl = self._mod()
         self.config(pluginLog=False)
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         self.assertFalse(pl.append_event(home, "nudge", {"kind": "spin"}))
         self.assertFalse((home / pl.LOG_NAME).exists())
         with self.assertRaises(core.BadInput) as ctx:
@@ -163,7 +163,7 @@ class PluginLogCore(Base):
 
     def test_symlink_and_fifo_never_followed_or_raise(self):
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         victim = self.t / "victim.txt"
         victim.write_text("keep\n")
         log = home / pl.LOG_NAME
@@ -174,30 +174,29 @@ class PluginLogCore(Base):
         os.mkfifo(log)
         self.assertFalse(pl.append_event(home, "nudge", {"kind": "spin"}))
 
-    def test_the_log_sits_in_the_projects_home_never_in_qa_out(self):
-        """qa-out holds tickets only: every writer and reader of the log, given qa-out, a run folder or the home, uses
-        the project's home; a writer that may not create one makes nothing."""
+    def test_the_log_sits_in_the_projects_qa_out(self):
+        """Every writer and reader of the log, given the project, qa-out or a run folder, uses the project's qa-out; a
+        writer that may not create it makes nothing."""
         pl = self._mod()
-        ticket = self.rundir("PROJ-1")
-        self.assertFalse(pl.append_event(self.proj / "qa-out", "nudge", {"kind": "spin"}))  # no home yet
+        self.assertFalse(pl.append_event(self.proj, "nudge", {"kind": "spin"}))  # no qa-out yet
         self.assertFalse(self.home.exists())
-        self.assertTrue(pl.append_event(ticket, "nudge", {"kind": "spin"}, create=True))
+        self.assertTrue(pl.append_event(self.proj, "nudge", {"kind": "spin"}, create=True))
         self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
-        self.assertTrue(pl.append_event(self.proj / "qa-out", "nudge", {"kind": "stuck"}))
-        self.assertEqual([d["kind"] for _, d in pl.read_events(self.proj / "qa-out")[0]], ["spin", "stuck"])
+        ticket = self.rundir("PROJ-1")
+        self.assertTrue(pl.append_event(ticket, "nudge", {"kind": "stuck"}))
+        self.assertEqual([d["kind"] for _, d in pl.read_events(self.proj)[0]], ["spin", "stuck"])
         self.assertEqual(pl.read_events(ticket), pl.read_events(self.home))
         self.assertTrue((self.home / pl.LOG_NAME).is_file())
-        pl.write_cursor(self.proj / "qa-out", "abc", "t")
+        pl.write_cursor(ticket, "abc", "t")
         self.assertEqual(pl.read_cursor(self.home), {"ts": "t", "line_hash": "abc"})
-        self.assertEqual(pl.drop_lines(self.proj / "qa-out", [pl.read_events(self.home)[0][0][0]]), 1)
+        self.assertEqual(pl.drop_lines(self.proj, [pl.read_events(self.home)[0][0][0]]), 1)
         self.assertFalse((self.home / pl.CURSOR_NAME).exists())
         explore = self.home / "runs/2026-11-30-explore"
         (explore / ".data").mkdir(parents=True)
         self.assertTrue(pl.append_event(explore, "notice", {"kind": "x"}))
         self.assertEqual([d["kind"] for _, d in pl.read_events(self.home)[0]], ["stuck", "x"])
-        self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), ["PROJ-1"])
 
-    def test_a_note_names_the_newest_run_in_the_home_or_qa_out(self):
+    def test_a_note_names_the_newest_run_in_qa_out_or_its_runs(self):
         pl = self._mod()
         ticket = self.rundir("PROJ-1", runs=[("form", {"run_id": "t", "mode": "ticket", "target": "/form"})])
         explore = self.home / "runs/2026-11-30-explore-zones"
@@ -212,7 +211,6 @@ class PluginLogCore(Base):
         live = {"expires": time.time() + 60, "run_dir": str(explore), "slug": "zones"}
         (self.home / ".active").write_text(json.dumps(live))  # a live marker names its run
         self.assertEqual(pl.add_note(self.proj, "third")["run"], "2026-11-30-explore-zones")
-        self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), ["PROJ-1"])
 
     def test_manual_note_attaches_latest_run_context_and_validates(self):
         pl = self._mod()
@@ -343,25 +341,23 @@ class PluginLogAnonymizerAndExport(Base):
         fresh = digest.Anonymizer(self.proj, core.config())
         self.assertEqual(fresh.text("curl https://admin:hunter22@db.acmefin.net/x"), "curl https://<host-1>/w1")
 
-    def test_the_projects_home_shows_as_its_alias_never_by_its_folder_name(self):
-        """The home's folder is named after the project (<basename>-<hash8>): a digest shows <qa-home> and the plugin's
-        own names below it, and another project's home by an alias."""
+    def test_the_projects_qa_out_shows_under_the_project_alias(self):
+        """A path in the project's qa-out shows as <project>/qa-out/… with the plugin's own names below it kept."""
         self.proj = self.t / "zone-planner"
         self.proj.mkdir()
-        home = core.project_home(self.proj)
+        out = core.qa_out_of(self.proj)
         anon = digest.Anonymizer(self.proj, {})
         txt = anon.text(
-            f"wrote {home}/runs/2026-11-30-explore-depots/.data/run-depots.json, {home}/INBOX.md and "
-            f"{home}/init/code-map-frontend.json; ~/.local/share/qa-sdet-projects/billing-desk-0a1b2c3d/runs/x"
+            f"wrote {out}/runs/2026-11-30-explore-depots/.data/run-depots.json, {out}/INBOX.md and "
+            f"{out}/init/code-map-frontend.json"
         )
-        for leak in ("zone-planner", "depots", "billing", "desk", home.name[-8:]):
+        for leak in ("zone-planner", "depots"):
             self.assertNotIn(leak, txt, f"leaked {leak!r} in: {txt}")
         for keep in (
-            "<qa-home>/runs/2026-11-30-",
+            "<project>/qa-out/runs/2026-11-30-",
             "/.data/run-",
-            "<qa-home>/INBOX.md",
-            "<qa-home>/init/",
-            "qa-sdet-projects/",
+            "<project>/qa-out/INBOX.md",
+            "<project>/qa-out/init/",
         ):
             self.assertIn(keep, txt)
 
@@ -519,7 +515,7 @@ class PluginLogAnonymizerAndExport(Base):
         click = anon.command("playwright-cli -s=qa click \"getByRole('button', { name: 'Depot' }).nth(1)\"")
         self.assertEqual(click, "playwright-cli -s=qa click \"getByRole('button', <redacted>).nth(1)\"")
         # the whole way: a failed call the hook logged, as the exported digest shows it
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         for i, cmd in enumerate(typed[:10]):
             self._mod().append_event(
                 home,
@@ -564,7 +560,7 @@ class PluginLogAnonymizerAndExport(Base):
         """denied.py and the hooks log the agent type of any agent in a project that uses qa-sdet: a name the user gave
         their own agent (`acmefin-payroll-reviewer`) is theirs, not the plugin's."""
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         for who in ("qa-explorer", "qa-mapper", "main", "acmefin-payroll-reviewer"):
             pl.append_event(home, "denial", {"layer": "claude-code", "agent": who, "reason": "r", "call": "ls"})
             pl.append_event(home, "tool_fail", {"agent": who, "cmd": "ls", "error": "e"})
@@ -675,7 +671,7 @@ class PluginLogAnonymizerAndExport(Base):
         self.config(
             app="CorpApp", qaBaseUrl="https://qa.corp.example", allowedHosts=["qa.corp.example"], jiraProject="CORP"
         )
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         t1, t2, t3 = "2026-11-25T10:00:00Z", "2026-11-25T10:05:00Z", "2026-11-25T10:10:00Z"
         pl.append_event(
             home,
@@ -799,7 +795,7 @@ class PluginLogAnonymizerAndExport(Base):
         """A window is a look at part of the log, not a report of all of it: `export --since X` writes its digest but
         moves no cursor (as --preview), so the events before X still come out of the next plain export."""
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)
+        home = core.ensure_qa_out(self.proj)
         t1, t2, t3 = "2026-11-25T10:00:00Z", "2026-11-25T10:05:00Z", "2026-11-25T10:10:00Z"
         for n, ts in enumerate((t1, t2, t3)):
             pl.append_event(home, "user_note", {"kind": "idea", "text": f"note number {n}"}, ts=ts)
@@ -813,7 +809,7 @@ class PluginLogAnonymizerAndExport(Base):
 
     def test_build_detection_counts_only_runs_that_read_a_build(self):  # a code map reads source, never a build
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         for i in range(3):
             pl.append_event(home, "run_summary", {"run": "init", "slug": f"code-map-{i}", "mode": "map"})
         md = digest.export_digest(self.proj, preview=True)["markdown"]
@@ -826,7 +822,7 @@ class PluginLogAnonymizerAndExport(Base):
     def test_the_digest_shows_where_run_time_went_and_the_notices(self):
         pl = self._mod()
         self.config(qaBaseUrl="https://qa.corp.example", allowedHosts=["qa.corp.example"])
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         self.assertIn("notice", pl.EVENT_TYPES)
         totals = lambda **kw: {
             "calls": 40,
@@ -867,7 +863,7 @@ class PluginLogAnonymizerAndExport(Base):
     def test_the_digest_shows_each_agents_token_use_once(self):
         """A bounced explorer stops twice: its transcript totals grow, so its last line counts and the first doesn't."""
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         self.assertIn("agent_usage", pl.EVENT_TYPES)
         use = lambda role, agent, peak, over, reqs, **kw: {
             "role": role,
@@ -899,7 +895,7 @@ class PluginLogAnonymizerAndExport(Base):
 
     def test_show_and_clear(self):
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         pl.append_event(home, "user_note", {"kind": "nuisance", "text": "too verbose"}, ts="2026-11-25T10:00:00Z")
         pl.append_event(
             home, "nudge", {"agent": "qa-explorer", "kind": "spin", "detail": "8 calls"}, ts="2026-11-25T10:01:00Z"
@@ -917,7 +913,7 @@ class PluginLogAnonymizerAndExport(Base):
         from unittest import mock
 
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         pl.append_event(home, "user_note", {"kind": "bug", "text": "first"}, ts="2026-11-25T10:00:00Z")
         pl.append_event(home, "user_note", {"kind": "bug", "text": "second"}, ts="2026-11-25T10:00:00Z")
         render = digest.render_digest
@@ -943,7 +939,7 @@ class PluginLogAnonymizerAndExport(Base):
         """`export` moves the cursor past what it reported and leaves those lines in the log; a later `export --clear`
         drops only its own, so the cursor still holds, or the next export would report the first batch a second time."""
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         pl.append_event(home, "user_note", {"kind": "bug", "text": "first"}, ts="2026-11-25T10:00:00Z")
         pl.append_event(home, "user_note", {"kind": "bug", "text": "second"}, ts="2026-11-25T10:01:00Z")
         digest.export_digest(self.proj, day="2026-11-25")  # plain: both reported, both stay in the log
@@ -958,9 +954,9 @@ class PluginLogAnonymizerAndExport(Base):
 
     def test_export_clear_with_nothing_new_changes_nothing(self):
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         self.assertIn("no new plugin-log events", digest.export_digest(self.proj, clear=True)["summary"])
-        self.assertEqual(sorted(p.name for p in home.iterdir()), [core.PROJECT_FILE])  # nothing written
+        self.assertEqual(sorted(p.name for p in home.iterdir()), [])  # nothing written
         pl.append_event(home, "user_note", {"kind": "bug", "text": "once"})
         digest.export_digest(self.proj, day="2026-11-25")
         before = (home / pl.LOG_NAME).read_text()
@@ -973,7 +969,7 @@ class PluginLogAnonymizerAndExport(Base):
         """`--since 2026-11-25T10:00Z` is 10:00:00: a stored `2026-11-25T10:00:30Z` is after it (the Z of the bare form
         sorted above the `:` of the seconds, so the whole minute was left out)."""
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         for ts, text in (("09:59:59", "before"), ("10:00:00", "on the minute"), ("10:00:30", "inside it")):
             pl.append_event(home, "user_note", {"kind": "bug", "text": text}, ts=f"2026-11-25T{ts}Z")
         for since in ("2026-11-25T10:00Z", "2026-11-25T10:00", "2026-11-25T10:00:00Z"):
@@ -984,7 +980,7 @@ class PluginLogAnonymizerAndExport(Base):
 
     def test_the_digest_lists_every_group_with_up_to_three_full_samples(self):
         pl = self._mod()
-        home = core.project_home(self.proj, create=True)  # the plugin log's folder
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         for i in range(20):
             pl.append_event(home, "cli_error", {"cmd": f"stale{i}", "exit_code": 2, "reason": "bad"})
         details = [f"failure number {n} " + "word " * 60 for n in range(4)]
@@ -1038,11 +1034,11 @@ class PluginLogCli(Base):
         from support import cli
 
         with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.proj)}):
-            # Project has no home yet: failing CLI command must NOT create it, nor qa-out/
+            # Project has no qa-out yet: a failing CLI command must NOT create it
             self.assertEqual(cli("stale", "none")[0], 2)
-            self.assertFalse((self.proj / "qa-out").exists() or self.home.exists())
+            self.assertFalse(self.home.exists())
 
-            # Manual note creates the project's home (never qa-out/) and records a user_note
+            # Manual note creates the project's qa-out and records a user_note
             code, out, err = cli(
                 "plugin-log",
                 "note",
@@ -1057,9 +1053,8 @@ class PluginLogCli(Base):
             self.assertEqual((code, err), (0, ""))
             self.assertIn("logged [nuisance/low]", out)
             self.assertIn(str(self.home / "plugin-log.jsonl"), out)
-            self.assertFalse((self.proj / "qa-out").exists())
 
-            # Now the home exists: a failing qa-mem command logs cli_error; --help does NOT
+            # Now qa-out exists: a failing qa-mem command logs cli_error; --help does NOT
             self.assertEqual(cli("stale", "none")[0], 2)
             self.assertEqual(cli("stale", "--help")[0], 2)
             recs = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()]

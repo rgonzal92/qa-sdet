@@ -90,23 +90,17 @@ def _plugin_log_enabled():
 
 
 def _home(data):
-    """The project's home for the log, or None: made (owner-only) when Claude Code names the project, never in the data
-    folder; with no project named only one that exists (never a new home for whatever folder this ran from)."""
+    """The project's qa-out for the log, or None: only one that exists (a hook never makes it: qa-mem does, and lists
+    it in the repo's info/exclude), never in or above the data folder."""
     project = os.environ.get("CLAUDE_PROJECT_DIR")
-    home = guard_paths.home_of(project or str(data.get("cwd") or os.getcwd()))
+    home = guard_paths.qa_out_of(project or str(data.get("cwd") or os.getcwd()))
     if guard_paths.under(home, guard_paths.DATA_DIR) or guard_paths.ancestor(home, guard_paths.DATA_DIR):
         return None
-    if project:
-        os.makedirs(guard_paths.PROJECTS, mode=0o700, exist_ok=True)
-        try:
-            os.mkdir(home, 0o700)
-        except FileExistsError:
-            pass
-    return home
+    return home if os.path.isdir(home) else None
 
 
 def log_event(data, event_type, fields):
-    """Append one masked JSONL record to <home>/plugin-log.jsonl (newest DENIAL_LOG_LINES kept). Best effort."""
+    """Append one masked JSONL record to qa-out/plugin-log.jsonl (newest DENIAL_LOG_LINES kept). Best effort."""
     try:
         if not _plugin_log_enabled():
             return
@@ -129,7 +123,7 @@ def log_event(data, event_type, fields):
         pass
 
 
-LOCK_WAIT = 1.0  # seconds: a holder that sleeps (`flock <home> sleep 600`, a stopped job) must never hang the hook
+LOCK_WAIT = 1.0  # seconds: a holder that sleeps (`flock qa-out sleep 600`, a stopped job) must never hang the hook
 
 
 def lock_for(fd, wait=LOCK_WAIT):
@@ -178,7 +172,7 @@ def _append_line(folder, line, trim=True):
 
 
 def log_denial(data, reason, layer="guard"):
-    """One JSONL denial record in <home>/plugin-log.jsonl, secrets masked, newest DENIAL_LOG_LINES kept."""
+    """One JSONL denial record in qa-out/plugin-log.jsonl, secrets masked, newest DENIAL_LOG_LINES kept."""
     try:
         tin = data.get("tool_input")
         what = (
@@ -244,7 +238,7 @@ def own_delete_before(marker_path, expires, now=None):
 
 
 def trace_request(data, reason, approve, blocker, mark=None):
-    """One request line in <home>/.active.progress for an explorer's Bash call in a live run: when the guard saw it and
+    """One request line in qa-out/.active.progress for an explorer's Bash call in a live run: when the guard saw it and
     what it decided (a approved, d denied, c left to Claude Code's own check or asked of the user), and what kept it
     from being approved (`w`: the held kind of an asked call, else the first blocker). PostToolUse adds the result line;
     the time between the two is what a call waited, and its `w` is the word posttooluse names to the explorer. `mark`

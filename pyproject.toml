@@ -110,7 +110,7 @@ also_copy = ["hooks", "bin", "references", "agents", "skills", ".claude-plugin",
 # bin/qa-mem) can't be attributed
 pytest_add_cli_args_test_selection = [
     "tests/test_guard.py::LibMirrorsGuard",
-    "tests/test_qa_out_layout.py::ProjectHome",  # core.project_home, home_of, is_run_dir, project_of (no subprocess)
+    "tests/test_qa_out_layout.py::QaOut",  # core.qa_out_of, ensure_qa_out, is_run_dir, project_of
     "tests/test_scrub.py",
     "tests/test_properties.py",
     "tests/test_report.py",  # with the six below: one file until it was split by module
@@ -126,5 +126,5 @@ pytest_add_cli_args_test_selection = [
     # the done-when runs (in-process; the class's other tests start the hooks as subprocesses)
     "tests/test_qa_out_layout.py::Layout::test_a_finished_run_keeps_only_the_folders_it_used",
     "tests/test_qa_out_layout.py::Layout::test_a_scan_with_nothing_to_map_makes_no_init_folder",
-    "tests/test_qa_out_layout.py::HomeRuns::test_evidence_of_a_home_run_stays_in_that_home",
+    "tests/test_qa_out_layout.py::ExploreRuns::test_evidence_of_an_explore_run_stays_in_its_project",
 ]

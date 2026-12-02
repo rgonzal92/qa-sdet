@@ -20,7 +20,7 @@ qa-sdet is a Claude Code plugin and Pi package. Its skills plan tests from Jira 
 | `.claude/` | `.claude/CLAUDE.md`, the rules for developing this repo |
 | `.github/` | the CI and CodeQL workflows, Dependabot |
 
-What a run writes on the user's machine (`qa-out/`, the project's home, the memory DB, the config): `docs/GUIDE.md`, "Output" and "Memory DB".
+What a run writes on the user's machine (`qa-out/`, the memory DB, the config): `docs/GUIDE.md`, "Output" and "Memory DB".
 
 ## Skills and agents
 

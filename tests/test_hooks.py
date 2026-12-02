@@ -35,62 +35,39 @@ class Hooks(Base):
             self.assertTrue(hooks[event][0]["hooks"][0]["command"].startswith(GATE), event)
 
     def test_the_gate_runs_its_command_only_in_a_qa_project(self):
-        """hooks/when-qa.sh: the command runs when qa-out is in the cwd or the project, or the project has a home
-        (a run that is no ticket's made it). An odd folder name (no home name the shell can spell) falls back to "the
-        homes' folder exists": a Python start too many, never a hook missed."""
+        """hooks/when-qa.sh: the command runs when qa-out is in the cwd or the project, or the cwd is inside a qa-out
+        (a run folder); never elsewhere."""
         base = Path(self.tmp.name)
-        root, done = base / "projects", base / "ran"
+        done = base / "ran"
         gate = lambda cwd, **env: (
             subprocess.run(
                 ["sh", str(ROOT / "hooks/when-qa.sh"), "touch", str(done)],
                 cwd=cwd,
-                env={"PATH": os.environ["PATH"], "HOME": str(base / "home"), "QA_SDET_PROJECTS": str(root), **env},
+                env={"PATH": os.environ["PATH"], "HOME": str(base / "home"), **env},
                 capture_output=True,
             ).returncode
         )
         ran = lambda: done.exists() and (done.unlink() or True)
         other = base / "other"
         other.mkdir()
-        self.assertEqual((gate(other), ran()), (0, False))  # no qa-out, no homes
-        root.mkdir()
-        self.assertEqual((gate(other), ran()), (0, False))  # homes, but none of this project's
+        self.assertEqual((gate(other), ran()), (0, False))  # no qa-out anywhere
         self.assertEqual((gate(other, CLAUDE_PROJECT_DIR=str(self.proj)), ran()), (0, False))
-        core.project_home(self.proj, create=True)
-        self.assertEqual((gate(other, CLAUDE_PROJECT_DIR=str(self.proj)), ran()), (0, True))  # the project's home
-        self.assertEqual((gate(self.proj), ran()), (0, True))  # the cwd's home
+        run = self.proj / "qa-out/PROJ-1/evidence"
+        run.mkdir(parents=True)
+        self.assertEqual((gate(other, CLAUDE_PROJECT_DIR=str(self.proj)), ran()), (0, True))  # the project's qa-out
+        self.assertEqual((gate(self.proj), ran()), (0, True))  # the cwd's
+        self.assertEqual((gate(run), ran()), (0, True))  # from inside a run folder
         link = base / "link"
-        link.symlink_to(self.proj)
-        self.assertEqual((gate(link), ran()), (0, True))  # by its real path, as lib names the home
-        (other / "qa-out").mkdir()
-        self.assertEqual((gate(other), ran()), (0, True))  # a qa-out alone
-        (other / "qa-out").rmdir()
-        odd = base / "a b"
-        odd.mkdir()
-        self.assertEqual((gate(odd), ran()), (0, True))  # an odd name: the homes' folder exists
-        self.assertEqual((gate(odd, QA_SDET_PROJECTS=str(base / "none")), ran()), (0, False))
-        far = base / ("x" * 45)
-        far.mkdir()
-        self.assertEqual((gate(far), ran()), (0, True))  # longer than a home's name keeps
-        # a value the shell can't read as lib does (relative, ~user/…), or no HOME: always run (found in review)
-        for env in (
-            {"QA_SDET_PROJECTS": "rel"},
-            {"QA_SDET_PROJECTS": "~nobody/x"},
-            {"HOME": "", "QA_SDET_PROJECTS": ""},
-        ):
-            self.assertEqual((gate(other, **env), ran()), (0, True), env)
-        unset = subprocess.run(  # no HOME at all: lib reads the passwd entry, the shell can't
+        link.symlink_to(self.proj / "qa-out")
+        self.assertEqual((gate(link), ran()), (0, True))  # by its real path
+        self.assertEqual((gate(other, CLAUDE_PROJECT_DIR=str(base / "gone")), ran()), (0, False))  # a project gone
+        unset = subprocess.run(  # no HOME and no CLAUDE_PROJECT_DIR: the cwd alone decides
             ["sh", str(ROOT / "hooks/when-qa.sh"), "touch", str(done)],
-            cwd=other,
+            cwd=self.proj,
             env={"PATH": os.environ["PATH"]},
             capture_output=True,
         )
         self.assertEqual((unset.returncode, ran()), (0, True))
-        (base / "home/.local/share").mkdir(parents=True)
-        (base / "home/.local/share/qa-sdet-projects").symlink_to(root)
-        self.assertEqual((gate(self.proj, QA_SDET_PROJECTS="~/.local/share/qa-sdet-projects"), ran()), (0, True))
-        self.assertEqual((gate(other, QA_SDET_PROJECTS="~"), ran()), (0, False))
-        self.assertEqual(gate(self.proj, CLAUDE_PROJECT_DIR=str(base / "gone")), 0)  # a project that is gone
-        self.assertTrue(ran())  # the cwd's home still counts
 
     def test_stop_hook_command_skips_python_without_qa_out(self):  # no Python start in unrelated projects
         hooks = json.loads((ROOT / "hooks/hooks.json").read_text())["hooks"]
@@ -116,11 +93,11 @@ class Hooks(Base):
         self.assertEqual(sh(other).returncode, 0)
         self.assertFalse((base / "db").exists())
         self.assertFalse((base / "python-started").exists())
-        explore = core.project_home(proj, create=True) / "runs/2026-11-30-explore-x"  # the project's home alone
-        runfile(explore).write_text(json.dumps(run(facts=[{"kind": "note", "text": "home"}])))
+        explore = core.ensure_qa_out(proj) / "runs/2026-11-30-explore-x"  # an explore run alone
+        runfile(explore).write_text(json.dumps(run(facts=[{"kind": "note", "text": "explore"}])))
         self.assertEqual(sh(other).returncode, 0)
         self.assertTrue((base / "python-started").exists())
-        self.assertTrue((explore / ".data/run-x.json.ingested").exists())  # ingest-pending reads the home too
+        self.assertTrue((explore / ".data/run-x.json.ingested").exists())  # ingest-pending reads qa-out/runs too
         (proj / "qa-out/a").mkdir(parents=True)  # the project's folder, reached from another cwd
         runfile(proj / "qa-out/a").write_text(json.dumps(run(facts=[{"kind": "note", "text": "hi"}])))
         self.assertEqual(sh(other).returncode, 0)
@@ -1069,7 +1046,7 @@ print(json.dumps(heard))
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 
     def _read_plugin_log(self, proj=None):
-        p = core.project_home(proj or self.proj) / "plugin-log.jsonl"
+        p = core.qa_out_of(proj or self.proj) / "plugin-log.jsonl"
         return [json.loads(line) for line in p.read_text().splitlines()] if p.is_file() else []
 
     def test_hooks_and_marker_stop_record_nudges_tool_fails_bounces_and_run_summaries(self):

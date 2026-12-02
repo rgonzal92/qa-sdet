@@ -578,7 +578,10 @@ def render_index(qa_out, loaded=None):
     runs = [
         p
         for p in qa_out.iterdir()
-        if p.is_dir() and not p.is_symlink() and ((p / "REPORT.md").exists() or (p / ".data" / "plan.json").exists())
+        if p.is_dir()
+        and not p.is_symlink()
+        and p.name not in core.RUN_ROOTS_ONLY  # explore runs and code maps: no ticket or plan
+        and ((p / "REPORT.md").exists() or (p / ".data" / "plan.json").exists())
     ]
     when = lambda p: max(
         (results.mtime(x) for x in (p, p / "REPORT.md", p / ".data" / "plan.json") if x.exists()), default=0.0
@@ -593,7 +596,7 @@ def render_index(qa_out, loaded=None):
             m = re.match(r"\d{4}-\d{2}-\d{2}", p.name)
             date, kind, verdicts, n, ts = (m.group(0) if m else ""), "?", f"unreadable ({type(e).__name__})", "?", 0.0
             label = p.name
-        if kind in ("explore", "map", "locators"):  # an exploration's (an older version's): in the home now
+        if kind in ("explore", "map", "locators"):  # an exploration's (an older version's): in qa-out/runs now
             continue
         name = md.one_line(label).replace("[", "\\[").replace("]", "\\]")
         rows.append(
@@ -682,10 +685,10 @@ def write_report(run_dir: str | Path, index: bool = True) -> Path:
     the history, the render and the audit alike."""
     run_dir = Path(run_dir).resolve()
     if not run_dir.is_dir() or not core.is_run_dir(run_dir):
-        raise core.BadInput(f"report: not a run folder (qa-out/<run>/ or <home>/runs/<run>/): {run_dir}")
+        raise core.BadInput(f"report: not a run folder (qa-out/<run>/ or qa-out/runs/<run>/): {run_dir}")
     from . import ops  # ops imports this module inside its functions too
 
-    live = ops.run_of(core.home_of(run_dir))  # this folder's page whose explorer still runs: it will write again
+    live = ops.run_of(core.qa_out_of(run_dir))  # this folder's page whose explorer still runs: it will write again
     live = live[2] if live and live[1].resolve() == run_dir else None
     for p in sorted((run_dir / ".data").glob("prior-*.json")):  # an explorer that crashed never reached the stop hook
         slug = p.name[len("prior-") : -len(".json")]
@@ -697,7 +700,7 @@ def write_report(run_dir: str | Path, index: bool = True) -> Path:
     # Two reports at once (two sessions, or report + hook): without the lock the later index write could be one
     # rendered before the other run's REPORT.md existed, and that run would vanish from the index; and two renders
     # must not both read the old history file. The history line goes first: REPORT.md's History shows this run too.
-    fd = os.open(run_dir.parent, os.O_RDONLY)  # the runs' folder itself (qa-out, <home>/runs): no lock file left
+    fd = os.open(run_dir.parent, os.O_RDONLY)  # the runs' folder itself (qa-out, qa-out/runs): no lock file left
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:
@@ -725,7 +728,7 @@ def write_report(run_dir: str | Path, index: bool = True) -> Path:
         for old in [*run_dir.glob("jira-comment*.md"), *run_dir.glob("jira-comment*.txt")]:
             if old.name not in drafts and (old.is_symlink() or old.is_file()):
                 old.unlink(missing_ok=True)
-        if index and run_dir.parent.name == "qa-out":  # the index of tickets and plans; a run in the home has none
+        if index and run_dir.parent.name == "qa-out":  # the index of tickets and plans; an explore run has none
             core.write(run_dir.parent / "README.md", render_index(run_dir.parent, {run_dir: loaded}))
     finally:
         os.close(fd)

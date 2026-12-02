@@ -74,30 +74,6 @@ def run_label(keys=None, route=None, label=None, prefix=""):
     return re.sub(r"[^A-Za-z0-9+._-]", "-", f"{prefix or ''}{text}")[:80]
 
 
-def git_exclude(project, entries=None):
-    """Keep run output out of commits: list it (qa-out/ and .playwright-cli/ unless named) in the repo's info/exclude
-    (works in worktrees and submodules)."""
-    entries = entries or ("qa-out/", ".playwright-cli/")
-    out = core.git(project, "rev-parse", "--git-path", "info/exclude")
-    if not out or not out.strip():
-        return
-    path = Path(out.strip())
-    path = path if path.is_absolute() else Path(project) / path
-    try:  # bytes: a Latin-1 comment in someone's exclude file must not stop the run
-        text = path.read_text(encoding="utf-8", errors="surrogateescape") if path.exists() else ""
-    except OSError:
-        return
-    have = {x.strip().strip("/") for x in text.splitlines()}
-    missing = [e for e in entries if e.strip("/") not in have]
-    if missing:
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "a", encoding="utf-8") as fh:
-                fh.write(("\n" if text and not text.endswith("\n") else "") + "".join(e + "\n" for e in missing))
-        except OSError:
-            pass  # an unwritable .git: the run still works, the output just isn't git-ignored
-
-
 def project_dir(project):
     """The project folder, or BadInput (a typo must not create a stray folder or report a silent no-op)."""
     project = Path(project).resolve()
@@ -113,10 +89,9 @@ EXPLORER_SUBDIRS = ("bugs", "evidence", "repro", "scratch")
 
 def make_rundir(project, label, day=None, plan=False):
     """<YYYY-MM-DD>-<label>[-n]/ with .data/ (bugs/ evidence/ repro/ scratch/ come with an explorer: dispatch); a fresh
-    folder every run: a text plan's in <project>/qa-out (git-excluded), every other run's in the project's home,
-    <home>/runs (qa-out holds tickets and plans only)."""
+    folder every run: a text plan's in <project>/qa-out, every other run's in qa-out/runs (both git-excluded)."""
     project = project_dir(project)
-    root = project / "qa-out" if plan else core.project_home(project, create=True) / "runs"
+    root = core.ensure_qa_out(project) / ("" if plan else "runs")
     root.mkdir(mode=0o700, exist_ok=True)
     base = f"{day or datetime.now().strftime('%Y-%m-%d')}-{label}"  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
     for n in range(1, 1000):
@@ -129,7 +104,7 @@ def make_rundir(project, label, day=None, plan=False):
     else:
         raise core.BadInput(f"too many run folders named {base}")
     (run / ".data").mkdir()
-    git_exclude(project, None if plan else (".playwright-cli/",))  # the browser's captures land in the project
+    core.git_exclude(project)  # qa-out, and the browser's captures in the project
     return run
 
 
@@ -160,8 +135,7 @@ def ticket_rundir(project, key):
     """<project>/qa-out/<KEY>/: one folder per ticket, made once and reused by every re-run (results stay in its run
     files). A path of that name that is no real folder is refused: a planted link must not take the run's files."""
     project = project_dir(project)
-    root = project / "qa-out"
-    root.mkdir(exist_ok=True)
+    root = core.ensure_qa_out(project)
     run = root / run_label(keys=[key])
     try:
         run.mkdir(mode=0o700)
@@ -173,7 +147,7 @@ def ticket_rundir(project, key):
         if p.is_symlink() or (p.exists() and not p.is_dir()):
             raise core.BadInput(f"not a folder: {p} (move it away to test {key} here)")
     (run / ".data").mkdir(exist_ok=True)  # one the user removed comes back
-    git_exclude(project)
+    core.git_exclude(project)
     return run
 
 
@@ -182,11 +156,11 @@ MARKER_HOURS = 8  # the guard ignores a marker after this (a crashed run)
 
 def other_live_run(run: str | Path) -> str:
     """Why `run` may not start an explorer now: another live run marker (one younger than MARKER_HOURS, as the guard
-    reads it) in its project's home names another run folder, or none (`qa-mem marker start` by hand). "" when there is none, or
+    reads it) in its project's qa-out names another run folder, or none (`qa-mem marker start` by hand). "" when there is none, or
     it names `run` itself (a crashed explorer dispatched again)."""
     run = Path(run).resolve()
     try:
-        m = json.loads((core.home_of(run) / ".active").read_text())
+        m = json.loads((core.qa_out_of(run) / ".active").read_text())
     except (OSError, ValueError):
         return ""
     if not isinstance(m, dict):
@@ -198,7 +172,7 @@ def other_live_run(run: str | Path) -> str:
     other = Path(str(m["run_dir"])).resolve() if m.get("run_dir") else None
     if not live or other == run:
         return ""
-    project = f"'{run.parent.parent}'" if run.parent.name == "qa-out" else "<project>"
+    project = f"'{core.project_of(run)}'" if core.is_run_dir(run) else "<project>"
     named = f"{other} (page {m.get('slug') or '?'})" if other else "a marker with no run folder (qa-mem marker start)"
     return (
         f"dispatch: another run is live: {named}. One explorer at a time: let it finish (its teardown stops its "
@@ -215,10 +189,10 @@ def marker_start(
     slug: str | None = None,
     mode: str | None = None,
 ) -> Marker:
-    """<home>/.active (the project's home) for the guard, written atomically. run_dir and slug (from dispatch) name the explorer's run for the
+    """qa-out/.active for the guard, written atomically. run_dir and slug (from dispatch) name the explorer's run for the
     hooks. faults is the run's opt-in flag (route / network-state-set). mode is the run's ("ticket" or "explore": the hooks read it). A run has no limit: it goes until the agent reaches its verdict."""
     t = time.time() if t is None else t
-    root = core.project_home(project_dir(project), create=True)
+    root = core.ensure_qa_out(project_dir(project))
     data: Marker = {"expires": int(t + MARKER_HOURS * 3600), "faults": bool(faults)}
     if run_dir:
         data |= {"run_dir": str(run_dir), "slug": str(slug)}
@@ -274,7 +248,7 @@ def _plan_of_run(run: str | Path) -> tuple[Path, Path, dict]:
     run = Path(run).resolve()
     data = run / ".data"
     if not core.is_run_dir(run) or not data.is_dir():
-        raise core.BadInput(f"dispatch: not a run folder (qa-out/<run>/ or <home>/runs/<run>/): {run}")
+        raise core.BadInput(f"dispatch: not a run folder (qa-out/<run>/ or qa-out/runs/<run>/): {run}")
     try:
         plan = json.loads((data / "plan.json").read_text(encoding="utf-8-sig"))
         why = type(plan).__name__
@@ -760,24 +734,24 @@ def _held_notice(run, slug, given, held):
         pass
 
 
-def run_of(home):
-    """(marker, run folder, slug) of the explorer run the marker in the project's home names, or None (a marker with no
+def run_of(qa_out):
+    """(marker, run folder, slug) of the explorer run the marker in a project's qa-out names, or None (a marker with no
     run folder, a malformed marker, a run folder of another project)."""
     try:
-        m = json.loads((Path(home) / ".active").read_text())
+        m = json.loads((Path(qa_out) / ".active").read_text())
     except (OSError, ValueError):
         return None
     if not isinstance(m, dict) or not (m.get("run_dir") and m.get("slug")):
         return None
     rdir = Path(str(m["run_dir"]))
-    return (m, rdir, str(m["slug"])) if core.is_run_dir(rdir) and core.home_of(rdir) == Path(home) else None
+    return (m, rdir, str(m["slug"])) if core.is_run_dir(rdir) and core.qa_out_of(rdir) == Path(qa_out) else None
 
 
 def live_run():
-    """(marker, run folder, slug) of the explorer run a live marker names: the one in the home of the working folder's
-    project, else of CLAUDE_PROJECT_DIR's (the first marker found decides); None without one, or when it expired."""
+    """(marker, run folder, slug) of the explorer run a live marker names: the one in the working folder's qa-out, else
+    in CLAUDE_PROJECT_DIR's (the first marker found decides); None without one, or when it expired."""
     for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
-        found = run_of(core.home_of(base))
+        found = run_of(core.qa_out_of(base))
         if not found:
             continue
         try:
@@ -797,7 +771,7 @@ def next_bug(run_dir):
 
 
 def _trace_lines(root, expires):
-    """[(raw line, record)] of this marker in <home>/.active.progress: the hooks' lines, read through no link or FIFO."""
+    """[(raw line, record)] of this marker in qa-out/.active.progress: the hooks' lines, read through no link or FIFO."""
     out = []
     try:
         fd = os.open(root / ".active.progress", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -948,7 +922,7 @@ def _log_run_summary(root, run, lines):
 
 
 def marker_stop(project: str | Path) -> None:
-    root = core.project_home(project_dir(project))
+    root = core.qa_out_of(project_dir(project))
     run = run_of(root)
     lines = _trace_lines(root, run[0].get("expires")) if run else []
     _log_run_summary(root, run, lines)
@@ -960,12 +934,11 @@ def marker_stop(project: str | Path) -> None:
 
 def capture_dirs(project):
     """The .playwright-cli/ folders of a project. playwright-cli writes one under the folder it is called from: the
-    project, qa-out/ or a run folder, the project's home or a folder or run in it. A link is never followed."""
-    out_dir, home = Path(project) / "qa-out", core.project_home(project)
-    homes = [Path(project), out_dir, *(d for d in out_dir.glob("*") if not d.is_symlink())]
-    homes += [home, *(d for d in home.glob("*") if not d.is_symlink())]
-    homes += [d for d in (home / "runs").glob("*") if not d.is_symlink() and not (home / "runs").is_symlink()]
-    return [top for top in (h / ".playwright-cli" for h in homes) if top.is_dir() and not top.is_symlink()]
+    project, qa-out/, a run folder or runs/ (qa-out/runs/<run> too). A link is never followed."""
+    out_dir = Path(project) / "qa-out"
+    folders = [Path(project), out_dir, *(d for d in out_dir.glob("*") if not d.is_symlink())]
+    folders += [d for d in (out_dir / "runs").glob("*") if not d.is_symlink() and not (out_dir / "runs").is_symlink()]
+    return [top for top in (h / ".playwright-cli" for h in folders) if top.is_dir() and not top.is_symlink()]
 
 
 def _remove_tree(top):
@@ -995,7 +968,7 @@ def _remove_tree(top):
 
 def prune(project, days=7, t=None, run=None):
     """Delete page snapshots older than `days` (regular files only; links are never followed): the .playwright-cli/
-    folder of the project, of qa-out/ and of each run folder, and of the project's home. With a run folder also that
+    folder of the project, of qa-out/ and of each run folder. With a run folder also that
     run's temp files: <run>/.data/snapshot*.md and map-*.png, its scratch/ and .playwright-cli/ folders and qa-out's
     (removed whole: qa-out keeps a ticket's results only), and the snapshots taken since the run began (its newest
     brief: the dispatch of the explorer it tears down; without one its oldest file); its bugs/, evidence/ and repro/
@@ -1088,7 +1061,7 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
 
     run = Path(run_dir).resolve()
     if not run.is_dir() or not core.is_run_dir(run) or not (run / ".data").is_dir():
-        raise core.BadInput(f"teardown: not a run folder (qa-out/<run>/ or <home>/runs/<run>/): {run_dir}")
+        raise core.BadInput(f"teardown: not a run folder (qa-out/<run>/ or qa-out/runs/<run>/): {run_dir}")
     if not re.fullmatch(r"[\w.-]+", slug):
         raise core.BadInput(f"teardown: {slug!r} is no slug (dispatch printed it)")
     try:

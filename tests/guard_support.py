@@ -26,12 +26,11 @@ CFG = HOME / ".config/qa-sdet/config.json"
 PROJ, RUN = TMP / "proj", TMP / "run"  # a project without a run marker; one with a marker
 Q = ROOT / "bin/qa-mem"
 sys.path.insert(0, str(ROOT / "lib"))
-from support import core, load_hook
+from support import load_hook
 
 ACLI_W = "acli jira workitem create --summary x"
 EX, MAPPER = "qa-sdet:qa-explorer", "qa-sdet:qa-mapper"
-PROJECTS = Path(os.path.realpath(core.PROJECTS))  # the project homes (lib's, in tests): marker, plugin log, runs
-_ENV = {"HOME": str(HOME), "QA_SDET_DATA": str(D), "QA_SDET_CONFIG": str(CFG), "QA_SDET_PROJECTS": str(PROJECTS)}
+_ENV = {"HOME": str(HOME), "QA_SDET_DATA": str(D), "QA_SDET_CONFIG": str(CFG)}
 _DROP = ("CLAUDE_PROJECT_DIR", "XDG_DATA_HOME")  # a developer's own session may set these
 _SAVED = {}
 
@@ -55,8 +54,8 @@ restore_env()
 
 
 def home(cwd):
-    """The project home of a project folder, as the guard names it: its run marker, plugin log and explore runs."""
-    return Path(gp.project_home(str(cwd)))
+    """The qa-out of a project folder, as the guard names it: its runs, run marker and plugin log."""
+    return Path(gp.qa_out_of(str(cwd)))
 
 
 RH = home(RUN)  # RUN's home

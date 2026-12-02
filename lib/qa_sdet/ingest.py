@@ -777,36 +777,18 @@ def check_report_fields(run):
 
 
 def _tree(root):
-    """The tree ingest-pending reads for a path: the project home it is in (its runs/ and init/), else its qa-out
-    (a ticket's or a plan's run folder given, or the folder itself)."""
-    root = Path(root)
-    if str(os.path.realpath(root)).startswith(os.path.realpath(core.PROJECTS) + os.sep):
-        return core.home_of(root)
-    if root.name != "qa-out":
-        root = next((p for p in root.parents if p.name == "qa-out"), root)
-    return root
-
-
-def _scrub(root):
-    """Scrub the tree; its stamp sits in the project's home (.scrubbed, or .scrubbed-qa-out for qa-out, which holds
-    tickets only), made for it. A home that can't be made: no stamp, every file looked at again next time."""
-    home = core.home_of(root)
-    try:
-        core.project_home(home, create=True)
-    except core.BadInput:
-        scrub.scrub_tree(root, stamp=None)
-        return
-    scrub.scrub_tree(root, stamp=home / (".scrubbed" if home == root else ".scrubbed-qa-out"))
+    """The tree ingest-pending reads for a path: its project's qa-out (a run folder, qa-out or the project given)."""
+    return core.qa_out_of(root)
 
 
 def ingest_pending(root):
-    """Scrub the tree (qa-out or a project home), then ingest every run file and code map that changed since its last
+    """Scrub the project's qa-out (its stamp: qa-out/.scrubbed), then ingest every run file and code map that changed since its last
     ingest. Never raises. Touches nothing when root doesn't exist, and no DB when there is nothing new (the hook runs
     everywhere)."""
     root = _tree(root)
-    if not root.is_dir():
+    if not root.is_dir() or root.is_symlink():
         return 0
-    _scrub(root)
+    scrub.scrub_tree(root)
     if not _pending(root):  # the common case on every Stop: nothing new, so no DB, no lock
         return 0
     if not os.environ.get("QA_MEM_DB"):  # the config's app names the DB: unreadable, the runs would be stamped into
@@ -843,12 +825,10 @@ def _pending(root):
     ingest, oldest first. Sentinels hold the sha1 of the file they cover, so clock skew or copied mtimes can't
     cause loops."""
     out = []
-    runs = root / "runs" if root.name != "qa-out" else root  # a home's runs sit in runs/, qa-out's in it
     for f in [
-        *runs.glob("*/.data/run-*.json"),
-        *runs.glob("*/.data/plan.json"),
+        *(f for runs in (root, root / "runs") for g in ("run-*.json", "plan.json") for f in runs.glob(f"*/.data/{g}")),
         *(root / "init").glob("code-map-*.json"),
-    ]:  # run folders (runs and plans); code maps: <home>/init (an old qa-out/init too)
+    ]:  # run folders: tickets and plans in qa-out, every other run in qa-out/runs; code maps in qa-out/init
         try:
             data, mtime = f.read_bytes(), f.stat().st_mtime
         except OSError:
@@ -947,7 +927,7 @@ def init_status(init_dir):
 
 
 def parked_codemaps(root):
-    """["<file>: <error>"] for the code maps in <home>/init (or an old <qa-out>/init) parked and unchanged since."""
+    """["<file>: <error>"] for the code maps in qa-out/init parked and unchanged since."""
     root = _tree(root)
     return [f"{f}: {e}" for f in sorted((root / "init").glob("code-map-*.json")) if (e := parked(f))]
 
@@ -967,7 +947,7 @@ def _log_feedback(run, f):
         return
     from . import plugin_log
 
-    qa_out, rid = f.parent.parent.parent, str(run.get("run_id"))  # its runs folder: the log is its project's home's
+    qa_out, rid = f.parent.parent.parent, str(run.get("run_id"))  # its runs folder: the log is its qa-out's
     known = [e.get("text") for _, e in plugin_log.read_events(qa_out)[0] if e.get("type") == "agent_note"
              and e.get("run_id") == rid]  # fmt: skip
     for text in (plugin_log.scrub_text(core.cap(x), 300) for x in lines):

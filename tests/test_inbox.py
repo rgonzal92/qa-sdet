@@ -62,8 +62,7 @@ class Inbox(Base):
             ],
         )
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-ticket 7 5")
-        self.assertEqual((self.home / "INBOX.md").read_text(), out)  # the project's home: qa-out holds tickets only
-        self.assertFalse((self.proj / "qa-out").exists())
+        self.assertEqual((self.home / "INBOX.md").read_text(), out)  # in the project's qa-out
         self.assertTrue(out.startswith("# Jira inbox\n"))
         wrapped = {"issues": self.ACLI + [{"key": "OPS-9", "fields": {"summary": "Other", "updated": "2026-11-01"}}]}
         code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(wrapped))  # an object with `issues` works too
@@ -383,6 +382,8 @@ class InboxSync(Base):
         from support import done
 
         def run(argv, **kw):
+            if argv[0] == "git":  # qa-out made for INBOX.md: no repo here, nothing to exclude
+                return done(128)
             calls.append(list(argv))
             if argv[1:4] != ["jira", "workitem", "search"]:
                 raise AssertionError(f"not a search: {argv}")
