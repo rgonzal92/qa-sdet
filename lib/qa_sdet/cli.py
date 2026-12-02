@@ -425,13 +425,16 @@ def _main(argv: list[str]) -> int:
             return usage.error(cmd)
         print(json.dumps(ingest.init_status(args[0]), indent=1))
         return 0
-    if cmd == "doctor":
+    if cmd == "doctor":  # its exit 1 is setup gaps, the answer it was asked for: no cli_error in the plugin log
         from . import doctor
 
-        problems = doctor.doctor()
-        if problems:
-            usage.log_cli_error("doctor", 1, f"{problems} doctor gap(s)")
-        return 1 if problems else 0
+        try:
+            o = usage.opts(args, flags=("--json",))
+        except core.BadOption as e:
+            return usage.error(cmd, str(e))
+        if o["_"]:
+            return usage.error(cmd, f"unexpected argument {o['_'][0]!r}")
+        return 1 if doctor.doctor(as_json=bool(o.get("--json"))) else 0
     try:
         with _tee_stderr() as tee:
             code_ = wrapper_cmd(cmd, args)

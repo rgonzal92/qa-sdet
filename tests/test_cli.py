@@ -41,6 +41,29 @@ class Cli(Base):
         self.assertEqual(cli("rundir", str(self.proj), "--label", "-h")[0], 0)
         self.assertEqual(cli("code", "--repos")[0], 0)
 
+    def test_doctor_json_exit_codes_and_no_cli_error_for_setup_gaps(self):
+        """Setup gaps are doctor's answer, not a qa-mem failure: they stay out of the plugin log (was: a cli_error each
+        run). Bad arguments are still usage errors."""
+        from qa_sdet import doctor
+
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        (self.proj / "qa-out").mkdir()  # a project whose plugin log takes events
+        self.config(app="x")
+        with mock.patch("shutil.which", lambda *a, **k: None):
+            code, out, _ = cli("doctor", "--json")
+        self.assertEqual((code, json.loads(out)["ok"]), (1, False))
+        self.assertFalse((self.proj / "qa-out/plugin-log.jsonl").exists())
+        for args in (["now"], ["--bogus"], ["--json", "now"], ["--json=yes"]):
+            code, _, err = cli("doctor", *args)
+            self.assertEqual(code, 2, args)
+            self.assertIn("usage: qa-mem doctor [--json]", err, args)
+        clean = doctor.DoctorReport([doctor.Check("python", "runtime", "ok", "python 3.x")], 12.0)
+        with mock.patch.object(doctor, "run_checks", return_value=clean):
+            code, out, _ = cli("doctor")
+            self.assertEqual((code, out), (0, "ok   python 3.x\nsummary: 1 ok, 0 to fix, 0 notes (12 ms)\n"))
+            code, out, _ = cli("doctor", "--json")
+            self.assertEqual((code, json.loads(out)["checks"][0]["severity"]), (0, "ok"))
+
     def test_rundir_usage_names_one_key(self):  # one folder per ticket: the usage must not invite K1,K2
         self.assertEqual(
             usage.COMMANDS["rundir"],

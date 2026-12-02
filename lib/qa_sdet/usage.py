@@ -53,7 +53,7 @@ def count(o: Mapping[str, Any], name: str, most: int | None = None) -> int:
 
 
 COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help` and bad input
-    "doctor": "",
+    "doctor": "[--json]",
     "browsers": "",
     "where": "",
     "card": "<route|page name> [--focus <terms>] [--ids]",
