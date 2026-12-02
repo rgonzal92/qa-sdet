@@ -104,6 +104,42 @@ describe("normalizeToolCall", () => {
 });
 
 describe("live Python hook integration", () => {
+  it("keeps an explorer's video and evidence images in its run folder and out of the data folder", async () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      const run = path.join(proj, "qa-out", "T-1");
+      fs.mkdirSync(path.join(run, "evidence"), { recursive: true });
+      fs.writeFileSync(
+        path.join(proj, "qa-out", ".active"),
+        JSON.stringify({ expires: Date.now() / 1000 + 3600, run_dir: run, slug: "form", mode: "ticket" }),
+      );
+      const decide = async (command: string, agentType = "qa-explorer") =>
+        (await runPreToolUse(ROOT, normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj, agentType }), env))
+          .decision;
+      const other = path.join(proj, "qa-out", "T-2", "evidence");
+      const data = path.join(dir, "data");
+      for (const command of [
+        `playwright-cli -s=qa video-start --fps 10 '${path.join(proj, "src.webm")}'`,
+        `playwright-cli -s=qa video-start '${path.join(data, "app.db")}'`,
+        `qa-mem evidence --label '-1 row' '${path.join(other, "BUG-1.png")}' --selector '#save'`,
+        `qa-mem console-card '${path.join(other, "BUG-1-console.png")}'`,
+      ]) {
+        assert.equal(await decide(command), "deny", command);
+      }
+      assert.equal(await decide(`playwright-cli -s=qa video-start '${path.join(data, "v.webm")}'`, ""), "deny");
+      for (const command of [
+        `playwright-cli -s=qa video-start '${path.join(run, "evidence", "BUG-1.webm")}' --fps 10`,
+        `qa-mem evidence '${path.join(run, "evidence", "BUG-1.png")}' --selector '#save' --label 'Save stays on'`,
+        `qa-mem console-card '${path.join(run, "evidence", "BUG-1-console.png")}' --match Error`,
+      ]) {
+        assert.equal(await decide(command), "allow", command);
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
   it("enforces allowedHosts, Jira read-only, profile protection, and ask confirmations via pretooluse.py", async () => {
     const { dir, env, cleanup } = makeTempEnv();
     try {

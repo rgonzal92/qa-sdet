@@ -273,6 +273,18 @@ class ProfileAndData(Case):
         )
         self.each(None, [f"sqlite3 -readonly {DB} .tables", f"cat {DB}", f"ls {D}", "rm -rf ~/.local/share/other"])
 
+    def test_a_video_or_evidence_image_never_lands_in_the_data_folder(self):  # their output path is positional
+        cmds = [
+            f"playwright-cli -s=qa video-start {DB}",
+            f"playwright-cli -s=qa video-start --fps 10 {D}/v.webm",
+            f"playwright-cli -s=qa video-start {D}/v.webm --size 800x600 --cursor",
+            f"qa-mem evidence {D}/x.png --selector '#save'",
+            f"qa-mem evidence --label '-x' {D}/x.png",
+            f"qa-mem console-card {D}/x.png --match Error",
+        ]
+        self.each("deny", cmds)
+        self.each("deny", cmds, ex)
+
     def test_file_tools(self):
         for name, path in (("Read", CK), ("Grep", MAIN), ("Glob", PROF), ("Write", DB), ("Edit", D / "x")):
             with self.subTest(tool=name):
@@ -386,6 +398,34 @@ class Explorer(Case):
         )
         self.each(None, ["echo x > /tmp/y", "cat x > /tmp/y"], ex)
         self.assertEqual(ex(f"rm '{OUT}/scratch/p.yml'"), "allow")  # a throwaway file of its own
+
+    def test_videos_and_evidence_images_stay_in_the_run(self):
+        other = ERUN / "qa-out/T-2/evidence"
+        self.each(
+            "deny",
+            [
+                f"playwright-cli -s=qa video-start '{ERUN}/src.webm'",
+                f"playwright-cli -s=qa video-start '{ERUN}/src.webm' --fps 10",
+                f"playwright-cli -s=qa video-start --fps 10 '{ERUN}/src.webm'",
+                f"qa-mem evidence '{other}/BUG-1.png' --selector '#save'",
+                f"qa-mem evidence --selector '#save' --label '-1 row' '{other}/BUG-1.png'",
+                f"qa-mem console-card '{other}/BUG-1-console.png'",
+                f"qa-mem console-card --match Error '{other}/BUG-1-console.png'",
+            ],
+            ex,
+        )
+        self.each(
+            "allow",
+            [
+                f"playwright-cli -s=qa video-start '{OUT}/evidence/BUG-1.webm'",
+                f"playwright-cli -s=qa video-start --fps 10 '{OUT}/evidence/BUG-1.webm'",
+                "playwright-cli -s=qa video-start --fps 10",
+                f"qa-mem evidence '{OUT}/evidence/BUG-1.png' --selector '#save' --label 'Save stays enabled'",
+                f"qa-mem evidence --label '-1 row' '{OUT}/evidence/TC-1.png' --ref e12",
+                f"qa-mem console-card --match Error '{OUT}/evidence/BUG-1-console.png'",
+            ],
+            ex,
+        )
         self.assertEqual(ex(f"playwright-cli -s=qa snapshot > '{OUT}/scratch/p.yml'"), "allow")
 
     def test_write_tool_only_to_its_run_files(self):

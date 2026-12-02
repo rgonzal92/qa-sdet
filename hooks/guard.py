@@ -253,7 +253,8 @@ def opt_value(args, opt):
 
 def changes(name, args):
     """(the paths a command writes, the ones it removes), as words: rm and kin, mv, cp's destination, tee, touch,
-    truncate, sed -i, sqlite3 without -readonly, and playwright-cli's --filename."""
+    truncate, sed -i, sqlite3 without -readonly, playwright-cli's --filename and video-start file, and the image of
+    qa-mem evidence and console-card."""
     pos = [a for a in args if not a.startswith("-")]
     tdir = opt_value(args, "-t") + opt_value(args, "--target-directory")
     return (
@@ -269,10 +270,35 @@ def changes(name, args):
         if name == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", a) for a in args)
         else (pos[:1], [])
         if name == "sqlite3" and not {"-readonly", "--readonly"} & set(args)
-        else (opt_value(args, "--filename"), [])
+        else (_pw_writes(args), [])
         if name == "playwright-cli"
+        else (_qamem_writes(args), [])
+        if name == "qa-mem"
         else ([], [])
     )
+
+
+def _pos_skipping(args, value_opts):
+    """The positional words of args, an option in value_opts taking the next word as its value."""
+    pos, skip = [], False
+    for a in args:
+        pos += [] if skip or a.startswith("-") else [a]
+        skip = not skip and a in value_opts
+    return pos
+
+
+def _pw_writes(args):
+    """playwright-cli's written paths: every --filename, and video-start's positional file (its only such verb)."""
+    video = pw_words(args)[0] == "video-start"
+    return opt_value(args, "--filename") + (
+        _pos_skipping(args, PW_VALUE_OPTS | {"--fps", "--size"})[1:2] if video else []
+    )
+
+
+def _qamem_writes(args):
+    """The image qa-mem evidence and console-card write: their first positional word."""
+    opts = {"evidence": {"--selector", "--ref", "--label"}, "console-card": {"--match"}}.get(args[0] if args else "")
+    return _pos_skipping(args[1:], opts)[:1] if opts is not None else []
 
 
 def check_paths(call, seg):
