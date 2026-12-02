@@ -18,3 +18,4 @@ class Marker(TypedDict, total=False):  # qa-out/.active, written by ops.marker_s
     run_dir: str
     slug: str
     mode: str  # "ticket" or "explore"; from dispatch
+    run_id: str  # the explorer's run id (its brief's), from dispatch: the plugin log's events of the run name it

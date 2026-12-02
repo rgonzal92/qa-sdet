@@ -95,12 +95,81 @@ class PluginLogCore(Base):
         home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         log = home / pl.LOG_NAME
         seed = [json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "nudge", "detail": "x\u2028" * 60, "n": i},
-                           ensure_ascii=False) for i in range(pl.MAX_EVENTS + 5)]  # fmt: skip
+                           ensure_ascii=False) for i in range(pl.TRIM_HIGH + 5)]  # fmt: skip
         log.write_text("\n".join(seed) + "\n", encoding="utf-8")
         pl.append_event(home, "nudge", {"detail": "newest"})
         items, bad = pl.read_events(home)
         self.assertEqual((len(items), bad), (pl.MAX_EVENTS, 0))
-        self.assertEqual((items[0][1]["n"], items[-1][1]["detail"]), (6, "newest"))
+        self.assertEqual((items[0][1]["n"], items[-1][1]["detail"]), (pl.TRIM_HIGH + 6 - pl.MAX_EVENTS, "newest"))
+
+    def _seed(self, home, n, notes=(), detail="x" * 120):
+        """n events in the log, oldest first, numbered `n`: nudges, and user notes at the numbers in `notes`."""
+        pl = self._mod()
+        rows = [
+            {"ts": "2026-11-20T00:00:00Z", "type": "user_note" if i in notes else "nudge", "detail": detail, "n": i}
+            for i in range(n)
+        ]
+        (home / pl.LOG_NAME).write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+
+    def test_a_log_just_past_its_cap_is_not_rewritten_on_every_append(self):
+        """Found in an audit: past MAX_EVENTS lines every append read, decoded and rewrote the whole log. It is left
+        alone until TRIM_HIGH lines, then cut back to MAX_EVENTS."""
+        pl = self._mod()
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
+        log = home / pl.LOG_NAME
+        self._seed(home, pl.MAX_EVENTS + 50)
+        inode = log.stat().st_ino
+        self.assertGreater(log.stat().st_size, pl.TRIM_BYTES)
+        pl.append_event(home, "nudge", {"detail": "newest"})
+        self.assertEqual((len(log.read_text().splitlines()), log.stat().st_ino), (pl.MAX_EVENTS + 51, inode))
+        self._seed(home, pl.TRIM_HIGH + 5)
+        pl.append_event(home, "nudge", {"detail": "newest"})
+        items, _ = pl.read_events(home)
+        self.assertEqual(len(items), pl.MAX_EVENTS)
+        self.assertEqual((items[0][1]["n"], items[-1][1]["detail"]), (pl.TRIM_HIGH + 6 - pl.MAX_EVENTS, "newest"))
+
+    def test_a_trim_keeps_the_users_notes_a_flood_of_errors_would_push_out(self):
+        pl = self._mod()
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
+        self._seed(home, 2300, notes=range(3))
+        pl.append_event(home, "nudge", {"detail": "newest"})
+        items, _ = pl.read_events(home)
+        notes = [d["n"] for _, d in items if d["type"] == "user_note"]
+        self.assertEqual((len(items), notes, items[-1][1]["detail"]), (pl.MAX_EVENTS, [0, 1, 2], "newest"))
+        self._seed(home, pl.TRIM_HIGH + 100, notes=range(pl.MAX_PINNED_NOTES + 50))  # the newest MAX_PINNED_NOTES
+        pl.append_event(home, "nudge", {"detail": "newest"})
+        items, _ = pl.read_events(home)
+        notes = [d["n"] for _, d in items if d["type"] == "user_note"]
+        self.assertEqual((len(items), notes), (pl.MAX_EVENTS, list(range(50, pl.MAX_PINNED_NOTES + 50))))
+
+    def test_a_trim_holds_the_log_under_its_byte_cap(self):
+        pl = self._mod()
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
+        self._seed(home, 40, detail="x" * 100_000)  # 4 MB in 40 events
+        pl.append_event(home, "nudge", {"detail": "newest"})
+        items, bad = pl.read_events(home)
+        self.assertLessEqual((home / pl.LOG_NAME).stat().st_size, pl.MAX_BYTES)
+        kept = [d.get("n") for _, d in items[:-1]]
+        self.assertEqual((items[-1][1]["detail"], bad), ("newest", 0))
+        self.assertEqual(kept, list(range(40 - len(kept), 40)))  # the newest, as many as fit
+        self.assertGreater(len(kept), pl.MAX_BYTES // 100_100 - 2)
+
+    def test_a_log_over_the_read_cap_keeps_and_shows_its_newest_events(self):
+        """Found in an audit: a log over READ_CAP was read from its start, so the reader saw only its oldest events
+        and a trim kept those, dropping every newer one."""
+        from unittest import mock
+
+        pl = self._mod()
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
+        self._seed(home, 3000)
+        with mock.patch.object(pl, "READ_CAP", 50_000):
+            items, bad = pl.read_events(home)
+            self.assertEqual((items[-1][1]["n"], bad), (2999, 0))  # the newest, and no half line
+            with mock.patch.object(pl, "MAX_BYTES", 100_000):
+                pl.append_event(home, "nudge", {"detail": "newest"})
+        items, bad = pl.read_events(home)
+        self.assertEqual((items[-1][1]["detail"], items[-2][1]["n"], bad), ("newest", 2999, 0))
+        self.assertLessEqual((home / pl.LOG_NAME).stat().st_size, 100_000)
 
     def test_an_event_appended_during_a_trim_is_kept(self):  # parallel hooks: the trim's rewrite dropped it
         import subprocess
@@ -111,7 +180,7 @@ class PluginLogCore(Base):
         pl = self._mod()
         home = core.ensure_qa_out(self.proj)  # the plugin log's folder
         seed = [json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "nudge", "detail": "x" * 120, "n": i})
-                for i in range(pl.MAX_EVENTS)]  # fmt: skip
+                for i in range(pl.TRIM_HIGH)]  # fmt: skip
         (home / pl.LOG_NAME).write_text("\n".join(seed) + "\n")
         code = ("import sys; sys.path.insert(0, sys.argv[1]); from qa_sdet import plugin_log as pl; "
                 "pl.append_event(sys.argv[2], 'nudge', {'detail': 'other hook'})")  # fmt: skip
@@ -914,6 +983,64 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertIn("- **qa-mapper:** 1 agent (claude-haiku-5-5), 8 requests; peak prompt 60,000", md)
         self.assertNotIn("zebrapage", md)
         self.assertNotIn("code-map-tests", md)
+
+    def test_show_gives_every_event_a_detail_and_filters_by_run(self):
+        """Found in an audit: `show` printed no detail for agent_usage, cases_held and bug_dropped, and an agent's id
+        where its role belongs."""
+        from unittest import mock
+
+        from qa_sdet import plugin_log as pl
+
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
+        usage = {"role": "qa-explorer", "agent": "a1b2c3d4e5f6", "requests": 12, "peak_prompt": 104000}
+        events = [
+            ("agent_usage", {**usage, "over_100k": 2, "models": ["claude-haiku-4-5"], "run": "r1"}),
+            ("notice", {"kind": "cases_held", "run": "r1", "slug": "zones", "given": 2, "held": 3}),
+            ("notice", {"kind": "bug_dropped", "hash": "abc123def456", "route": "/zones"}),
+            ("tool_fail", {"agent": "qa-mapper", "tool": "Write", "file": "qa-out/init/code-map-frontend.json"}),
+            ("notice", {"kind": "warm_start_fallback", "step": "tab-new", "run": "r2"}),
+        ]
+        for event_type, fields in events:
+            pl.append_event(home, event_type, fields)
+        with mock.patch.dict(os.environ, {"QA_SDET_HOST": "pi"}):
+            pl.append_event(home, "hook_error", {"hook": "pi-pretooluse", "detail": "timed out", "run": "r1"})
+        out = pl.show_log(self.proj).splitlines()
+        self.assertEqual(len(out), 6)
+        for line, want in zip(
+            out,
+            (
+                "qa-explorer  [r1] 12 reqs peak=104,000 over100k=2 (claude-haiku-4-5)",
+                "[r1] given=2 held=3 (zones)",
+                "abc123def456 /zones",
+                "Write qa-out/init/code-map-frontend.json",
+                "[r2] step=tab-new",
+                "[r1] (pi) timed out",
+            ),
+        ):
+            with self.subTest(line=line):
+                self.assertIn(want, line)
+        self.assertEqual(len(pl.show_log(self.proj, run="r1").splitlines()), 3)
+        self.assertEqual(pl.show_log(self.proj, run="r9"), "no plugin-log events")
+
+    def test_the_live_run_names_its_run_slug_and_run_id(self):
+        from qa_sdet import plugin_log as pl
+
+        home = core.ensure_qa_out(self.proj)  # the plugin log's folder
+        marker = home / ".active"
+        live = {"expires": time.time() + 600, "run_dir": str(home / "PROJ-1-zones"), "slug": "zones"}
+        marker.write_text(json.dumps({**live, "run_id": "ticket-zones-20261201-1000"}))
+        want = {"run": "PROJ-1-zones", "slug": "zones", "run_id": "ticket-zones-20261201-1000"}
+        self.assertEqual(pl.active_run_context(self.proj), want)
+        self.assertEqual(pl.active_run_context(home / "PROJ-1-zones"), want)  # from a run folder: its project's
+        marker.write_text(json.dumps(live))  # a marker from before run_id
+        self.assertEqual(pl.active_run_context(self.proj), {"run": "PROJ-1-zones", "slug": "zones"})
+        for body in ({**live, "expires": time.time() - 1}, {"expires": time.time() + 600}, ["x"]):
+            marker.write_text(json.dumps(body))
+            self.assertEqual(pl.active_run_context(self.proj), {}, body)
+        marker.unlink()
+        marker.symlink_to(self.t / "elsewhere.json")
+        (self.t / "elsewhere.json").write_text(json.dumps(live))
+        self.assertEqual(pl.active_run_context(self.proj), {})
 
     def test_show_and_clear(self):
         pl = self._mod()

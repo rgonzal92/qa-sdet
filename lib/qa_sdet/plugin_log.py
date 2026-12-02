@@ -32,8 +32,11 @@ if TYPE_CHECKING:  # NOSONAR
 LOG_NAME = "plugin-log.jsonl"
 CURSOR_NAME = ".plugin-log.cursor"
 MAX_EVENTS = 2000
-TRIM_BYTES = 150_000
-READ_CAP = 8 << 20
+TRIM_HIGH = MAX_EVENTS + 200  # lines before a trim cuts back to MAX_EVENTS: no rewrite on every append past the cap
+TRIM_BYTES = 150_000  # under this size an append never reads the log back
+MAX_BYTES = 2 << 20  # a trim also holds the log under this many bytes
+READ_CAP = 8 << 20  # bytes read of a log, its newest
+MAX_PINNED_NOTES = 200  # the newest user notes a trim keeps however many automatic events came after them
 LOCK_WAIT = 1.0  # seconds (hooks/guard_log.LOCK_WAIT): without the lock a line is appended and the trim skipped
 NOTE_KINDS = ("bug", "nuisance", "idea")
 SEVERITIES = ("low", "med", "high")
@@ -127,6 +130,54 @@ def _scrub_fields(obj, long_keys=("text",)):
     return obj
 
 
+def _read_tail(fh):
+    """The newest READ_CAP bytes of an open log, from its first whole line: a log over the cap loses its oldest events,
+    never its newest."""
+    size = os.fstat(fh.fileno()).st_size
+    if size <= READ_CAP:
+        return fh.read(READ_CAP)
+    fh.seek(size - READ_CAP)
+    raw = fh.read(READ_CAP)
+    return raw.split(b"\n", 1)[1] if b"\n" in raw else b""
+
+
+def _lines(raw):
+    # "\n" alone ends an event: splitlines() also cuts at U+2028, U+2029 and U+0085, which JSON keeps raw
+    return [x + "\n" for x in raw.decode("utf-8", "replace").split("\n") if x]
+
+
+def _is_note(line):
+    if '"user_note"' not in line:  # most lines: no parse
+        return False
+    try:
+        return json.loads(line).get("type") == "user_note"
+    except (ValueError, AttributeError):
+        return False
+
+
+def _trim_lines(lines):
+    """The lines a trim keeps, or None when the log is within MAX_EVENTS and MAX_BYTES: the newest, with up to
+    MAX_PINNED_NOTES newest user notes from the part that goes in place of as many automatic events, and the oldest
+    automatic events dropped first to fit MAX_BYTES (the newest line always stays)."""
+    sizes = [len(x.encode("utf-8", "replace")) for x in lines]
+    over_bytes = sum(sizes) - MAX_BYTES
+    if len(lines) <= MAX_EVENTS and over_bytes <= 0:
+        return None
+    cut = max(0, len(lines) - MAX_EVENTS)
+    pinned = [i for i in range(cut) if _is_note(lines[i])][-MAX_PINNED_NOTES:]
+    keep = pinned + list(range(cut, len(lines)))
+    over_bytes -= sum(sizes[:cut]) - sum(sizes[i] for i in pinned)
+    over_count, drop = len(pinned), set()
+    for notes_too in (False, True):
+        for i in keep[:-1]:
+            if over_count <= 0 and over_bytes <= 0:
+                break
+            if i not in drop and (notes_too or not _is_note(lines[i])):
+                drop.add(i)
+                over_count, over_bytes = over_count - 1, over_bytes - sizes[i]
+    return [lines[i] for i in keep if i not in drop]
+
+
 def _rewrite_log(log_path, keep_fn):
     """Replace the log with keep_fn(its lines) atomically, never following links or FIFOs; keep_fn returns None to
     leave it alone. Returns how many lines went. Raises OSError."""
@@ -135,8 +186,7 @@ def _rewrite_log(log_path, keep_fn):
     with os.fdopen(fd, "rb") as fh:
         if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
             return 0
-        # "\n" alone ends an event: splitlines() also cuts at U+2028, U+2029 and U+0085, which JSON keeps raw
-        lines = [x + "\n" for x in fh.read(READ_CAP).decode("utf-8", "replace").split("\n") if x]
+        lines = _lines(_read_tail(fh))
     keep = keep_fn(lines)
     if keep is None:
         return 0
@@ -153,10 +203,16 @@ def _rewrite_log(log_path, keep_fn):
     return len(lines) - len(keep)
 
 
-def _trim_log(log_path, cap=MAX_EVENTS):
-    """Keep only the newest `cap` lines."""
+def _trim_log(log_path):
+    """Cut the log back (_trim_lines) once it is past TRIM_HIGH lines or MAX_BYTES; below both nothing is decoded or
+    rewritten."""
     try:
-        _rewrite_log(log_path, lambda lines: lines[-cap:] if len(lines) > cap else None)
+        # not a vulnerability (S2083): the project's own qa-out (CLAUDE_PROJECT_DIR or the cwd), not agent data
+        fd = os.open(log_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)  # NOSONAR
+        with os.fdopen(fd, "rb") as fh:
+            if os.fstat(fh.fileno()).st_size <= MAX_BYTES and _read_tail(fh).count(b"\n") <= TRIM_HIGH:
+                return
+        _rewrite_log(log_path, lambda lines: _trim_lines(lines) or lines)  # a log over READ_CAP: what was read
     except OSError:
         pass
 
@@ -182,6 +238,8 @@ def append_event(
         elif not folder.is_dir():  # NOSONAR
             return False
         rec = {"ts": ts or core.now(), "v": plugin_version(), "type": str(event_type)}
+        if os.environ.get("QA_SDET_HOST") == "pi":  # Claude Code's events have no host: hooks/guard_log.py alike
+            rec["host"] = "pi"
         if isinstance(fields, dict):
             rec.update(_scrub_fields(fields))
         line = json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n"
@@ -236,24 +294,47 @@ def resolve_project(project: str | None = None, cwd: str | None = None) -> Path:
     return Path(raw).resolve()
 
 
+def _live_marker(qa_out):
+    """The run marker in qa_out (.active, never through a link) while it is live and names a run folder, else None."""
+    try:
+        marker = Path(qa_out) / ".active"
+        if marker.is_file() and not marker.is_symlink():
+            m = json.loads(marker.read_text(encoding="utf-8"))
+            if isinstance(m, dict) and float(m.get("expires") or 0) > time.time() and m.get("run_dir"):
+                return m
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def active_run_context(where: str | Path) -> dict[str, str]:
+    """{run, slug, run_id} of the live run in the qa-out of the project `where` belongs to, as far as its marker names
+    them (hooks/guard_log.run_fields alike); {} without one. Never raises."""
+    try:
+        m = _live_marker(core.qa_out_of(where))
+    except (OSError, ValueError):
+        m = None
+    if not m:
+        return {}
+    return {"run": Path(str(m["run_dir"])).name, **{k: str(m[k]) for k in ("slug", "run_id") if m.get(k)}}
+
+
 def latest_run_context(project):
     """Best-effort {run, slug, mode, route} from the active marker or the newest run folder of the project: the tickets
     and plans in its qa-out, and the runs in qa-out/runs."""
     qa_out = core.qa_out_of(project)
     ctx = {}
-    try:
-        marker = qa_out / ".active"
-        if marker.is_file() and not marker.is_symlink():
-            m = json.loads(marker.read_text(encoding="utf-8"))
-            if isinstance(m, dict) and float(m.get("expires") or 0) > time.time() and m.get("run_dir"):
-                rdir = Path(m["run_dir"])
-                ctx["run"] = rdir.name
-                if m.get("slug"):
-                    ctx["slug"] = str(m["slug"])
-                _fill_run_meta(rdir, ctx)
-                return ctx
-    except (OSError, ValueError, TypeError):
-        pass
+    m = _live_marker(qa_out)
+    if m:
+        rdir = Path(str(m["run_dir"]))
+        ctx["run"] = rdir.name
+        if m.get("slug"):
+            ctx["slug"] = str(m["slug"])
+        try:
+            _fill_run_meta(rdir, ctx)
+        except (OSError, ValueError, TypeError):
+            pass
+        return ctx
     runs = []
     for folder in (qa_out / "runs", qa_out):
         try:
@@ -341,7 +422,7 @@ def read_events(where):
         with os.fdopen(fd, "rb") as fh:
             if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                 return [], 0
-            raw = fh.read(READ_CAP).decode("utf-8", "replace")
+            raw = _read_tail(fh).decode("utf-8", "replace")
     except OSError:
         return [], 0
     items, bad = [], 0
@@ -371,37 +452,60 @@ def write_cursor(where, line_hash, ts):
     core.write(core.qa_out_of(where) / CURSOR_NAME, json.dumps({"ts": ts, "line_hash": line_hash}) + "\n")
 
 
-def show_log(project: Path, *, limit: int = 30, event_type: str | None = None) -> str:
-    """Compact local terminal view of recent events (raw local, secrets already scrubbed on write)."""
+ENVELOPE = ("ts", "v", "type", "kind", "agent", "role", "host", "run", "slug", "run_id")  # every event's own keys
+
+
+def _num(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else 0
+
+
+def _usage_detail(e):
+    models = e.get("models") if isinstance(e.get("models"), list) else []
+    return (
+        f"{_num(e.get('requests'))} reqs peak={_num(e.get('peak_prompt')):,} over100k={_num(e.get('over_100k'))} "
+        f"({','.join(str(m) for m in models) or '?'})"
+    )
+
+
+def _notice_detail(e):
+    """A notice with no `detail` of its own: what its kind records."""
+    if e.get("kind") == "cases_held":
+        return f"given={e.get('given', 0)} held={e.get('held', 0)} ({e.get('slug') or '-'})"
+    if e.get("kind") == "bug_dropped":
+        return f"{e.get('hash', '')} {e.get('route', '')}".strip()
+    return " ".join(f"{k}={v}" for k, v in e.items() if k not in ENVELOPE and isinstance(v, (str, int, float)))
+
+
+def _show_detail(e):
+    et = e.get("type")
+    if et == "agent_usage":
+        return _usage_detail(e)
+    if et == "run_summary":
+        return f"{e.get('status')} stop={e.get('stop_reason') or '-'} turns={e.get('turns', '-')}"
+    if et == "tool_fail" and not e.get("cmd") and e.get("tool"):  # a failed Write or Edit
+        return " ".join(str(x) for x in (e["tool"], e.get("file"), e.get("error")) if x)
+    said = e.get("text") or e.get("reason") or e.get("detail") or e.get("error") or "; ".join(e.get("items") or [])
+    return said or e.get("cmd") or e.get("call") or (_notice_detail(e) if et == "notice" else "")
+
+
+def show_log(project: Path, *, limit: int = 30, event_type: str | None = None, run: str | None = None) -> str:
+    """Compact local terminal view of recent events (raw local, secrets already scrubbed on write); `run`: one run's."""
     items, _ = read_events(core.qa_out_of(project))
     events = [d for _, d in items]
     if event_type:
         if event_type not in EVENT_TYPES:
             raise core.BadInput(f"plugin-log show: --type must be one of {', '.join(EVENT_TYPES)} (got {event_type!r})")
         events = [e for e in events if e.get("type") == event_type]
+    if run:
+        events = [e for e in events if e.get("run") == run]
     if not events:
         return "no plugin-log events"
     lines = []
     for e in events[-max(1, int(limit or 30)) :]:
-        et = e.get("type", "?")
-        agent = e.get("agent") or "-"
-        detail = (
-            e.get("text")
-            or e.get("reason")
-            or e.get("detail")
-            or e.get("error")
-            or ("; ".join(e.get("items") or []))
-            or (
-                f"{e.get('status')} stop={e.get('stop_reason') or '-'} turns={e.get('turns', '-')}"
-                if et == "run_summary"
-                else ""
-            )
-            or e.get("cmd")
-            or e.get("call")
-            or ""
-        )
-        tag = f"{et}/{e['kind']}" if e.get("kind") else et
-        lines.append(f"{e.get('ts', '?')}  {tag:20}  {agent:11}  {core.short(detail, 120)}")
+        agent = str((e.get("role") if e.get("type") == "agent_usage" else None) or e.get("agent") or "-")
+        tag = f"{e.get('type', '?')}/{e['kind']}" if e.get("kind") else e.get("type", "?")
+        where = (f"[{e['run']}] " if e.get("run") else "") + ("(pi) " if e.get("host") == "pi" else "")
+        lines.append(f"{e.get('ts', '?')}  {tag:20}  {agent:11}  {where}{core.short(_show_detail(e), 120)}")
     return "\n".join(lines)
 
 

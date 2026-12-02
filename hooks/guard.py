@@ -689,6 +689,7 @@ def main(data=None):
         reason, approve, blocker, ask, mark = judge(data)
     except Exception as e:  # noqa: BLE001 - a crashing guard must not mean "allowed" for QA work
         error = {"hook": "pretooluse", "agent": gp.agent_role(data) or "main", "error_type": type(e).__name__}
+        error |= guard_log.run_fields(data)
         guard_log.log_event(data, "hook_error", {**error, "detail": " ".join(guard_log.mask(str(e)).split())[:300]})
         reason, approve = (f"guard error ({type(e).__name__}) on QA work" if gp.in_scope(data) else None), False
     why = reason or HELD.get(ask or "")

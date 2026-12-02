@@ -62,6 +62,12 @@ _MASKS = [
 ]
 DENIAL_LOG_LINES = 2000
 PLUGIN_LOG_NAME = "plugin-log.jsonl"
+# lib's plugin_log writes the same log by the same caps (tests/test_guard.py LibMirrorsGuard pins the two)
+TRIM_HIGH = DENIAL_LOG_LINES + 200  # lines before a trim cuts back to DENIAL_LOG_LINES
+TRIM_BYTES = 150_000  # under this size an append never reads the log back
+MAX_BYTES = 2 << 20  # a trim also holds the log under this many bytes
+READ_CAP = 8 << 20  # bytes read of a log, its newest
+MAX_PINNED_NOTES = 200  # the newest user notes a trim keeps however many automatic events came after them
 
 
 def mask(text):
@@ -99,6 +105,28 @@ def _home(data):
     return home if os.path.isdir(home) else None
 
 
+def _clean_fields(obj):
+    """Every text in an event's fields masked and on one line, as lib's plugin_log.scrub_text keeps its own."""
+    if isinstance(obj, str):
+        return mask(re.sub(r"[\x00-\x1f\x7f]+", " ", obj).strip())[:1500]
+    if isinstance(obj, dict):
+        return {k: _clean_fields(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_clean_fields(v) for v in obj[:20]]
+    return obj
+
+
+def run_fields(data):
+    """{run, slug, run_id} of the live run marker, as far as it names them; {} without one. Best effort."""
+    try:
+        _, m = guard_paths.read_marker(guard_paths.cwd_of(data))
+        if not m or not m.get("run_dir"):
+            return {}
+        return {"run": os.path.basename(str(m["run_dir"])), **{k: str(m[k]) for k in ("slug", "run_id") if m.get(k)}}
+    except Exception:  # noqa: BLE001 - a log's context never breaks the hook
+        return {}
+
+
 def log_event(data, event_type, fields):
     """Append one masked JSONL record to qa-out/plugin-log.jsonl (newest DENIAL_LOG_LINES kept). Best effort."""
     try:
@@ -111,7 +139,8 @@ def log_event(data, event_type, fields):
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "v": _plugin_version(),
             "type": event_type,
-            **fields,
+            **({"host": "pi"} if os.environ.get("QA_SDET_HOST") == "pi" else {}),
+            **_clean_fields(fields),
         }
         line = json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n"
         dfd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)  # no home, or a link in its place: no log
@@ -152,23 +181,65 @@ def _append_line(folder, line, trim=True):
         f.write(line)
         f.flush()
         size = os.fstat(f.fileno()).st_size
-    if trim and size > 150_000:
+    if trim and size > TRIM_BYTES:
         rfd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(rfd, "rb") as rf:
             if not stat.S_ISREG(os.fstat(rf.fileno()).st_mode):
                 return
+            raw = _read_tail(rf)
+        if size > MAX_BYTES or raw.count(b"\n") > TRIM_HIGH:  # below both: nothing decoded or rewritten
             # "\n" alone ends an event: splitlines() also cuts at U+2028, U+2029 and U+0085, which JSON keeps raw
-            lines = [x + "\n" for x in rf.read(8 << 20).decode("utf-8", "replace").split("\n") if x]
-        if len(lines) > DENIAL_LOG_LINES:
+            lines = [x + "\n" for x in raw.decode("utf-8", "replace").split("\n") if x]
             tfd, tmp = tempfile.mkstemp(dir=folder, prefix=".plugin-log.", suffix=".tmp")
             try:
                 with os.fdopen(tfd, "w", encoding="utf-8", errors="replace") as tf:
-                    tf.writelines(lines[-DENIAL_LOG_LINES:])
+                    tf.writelines(_trim_lines(lines) or lines)  # a log over READ_CAP: what was read
                 os.chmod(tmp, 0o600)
                 os.replace(tmp, log)
             except BaseException:
                 Path(tmp).unlink(missing_ok=True)
                 raise
+
+
+def _read_tail(fh):
+    """lib's plugin_log._read_tail: the newest READ_CAP bytes of an open log, from its first whole line."""
+    size = os.fstat(fh.fileno()).st_size
+    if size <= READ_CAP:
+        return fh.read(READ_CAP)
+    fh.seek(size - READ_CAP)
+    raw = fh.read(READ_CAP)
+    return raw.split(b"\n", 1)[1] if b"\n" in raw else b""
+
+
+def _is_note(line):
+    if '"user_note"' not in line:
+        return False
+    try:
+        return json.loads(line).get("type") == "user_note"
+    except (ValueError, AttributeError):
+        return False
+
+
+def _trim_lines(lines):
+    """lib's plugin_log._trim_lines: the newest lines, up to MAX_PINNED_NOTES older user notes in place of as many
+    automatic events, the oldest automatic events dropped first to fit MAX_BYTES; None when within both caps."""
+    sizes = [len(x.encode("utf-8", "replace")) for x in lines]
+    over_bytes = sum(sizes) - MAX_BYTES
+    if len(lines) <= DENIAL_LOG_LINES and over_bytes <= 0:
+        return None
+    cut = max(0, len(lines) - DENIAL_LOG_LINES)
+    pinned = [i for i in range(cut) if _is_note(lines[i])][-MAX_PINNED_NOTES:]
+    keep = pinned + list(range(cut, len(lines)))
+    over_bytes -= sum(sizes[:cut]) - sum(sizes[i] for i in pinned)
+    over_count, drop = len(pinned), set()
+    for notes_too in (False, True):
+        for i in keep[:-1]:
+            if over_count <= 0 and over_bytes <= 0:
+                break
+            if i not in drop and (notes_too or not _is_note(lines[i])):
+                drop.add(i)
+                over_count, over_bytes = over_count - 1, over_bytes - sizes[i]
+    return [lines[i] for i in keep if i not in drop]
 
 
 def log_denial(data, reason, layer="guard"):
@@ -189,6 +260,7 @@ def log_denial(data, reason, layer="guard"):
                 "tool": guard_paths.clean(data.get("tool_name") or ""),
                 "reason": " ".join(mask(str(reason)).split())[:400],
                 "call": " ".join(mask(what).split())[:300],
+                **run_fields(data),
             },
         )
     except Exception:  # noqa: BLE001, S110 - logging is best effort

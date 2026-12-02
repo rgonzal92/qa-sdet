@@ -338,6 +338,8 @@ class LibMirrorsGuard(unittest.TestCase):
         from qa_sdet import plugin_log as pl
 
         self.assertEqual((gl.PLUGIN_LOG_NAME, gl.DENIAL_LOG_LINES), (pl.LOG_NAME, pl.MAX_EVENTS))
+        names = ("TRIM_HIGH", "TRIM_BYTES", "MAX_BYTES", "READ_CAP", "MAX_PINNED_NOTES")
+        self.assertEqual([getattr(gl, n) for n in names], [getattr(pl, n) for n in names])
         cfg = TMP / "mirror-plugin-log.json"
         for body in ("{}", '{"pluginLog": false}', '{"pluginLog": 0}', '{"pluginLog": "false"}', "[]", "not json"):
             cfg.write_text(body)
@@ -352,13 +354,113 @@ class LibMirrorsGuard(unittest.TestCase):
         home(proj).mkdir(parents=True, exist_ok=True)
         log = home(proj) / gl.PLUGIN_LOG_NAME
         seed = [json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "tool_fail", "error": "x " * 60, "n": i},
-                           ensure_ascii=False) for i in range(gl.DENIAL_LOG_LINES + 5)]  # fmt: skip
+                           ensure_ascii=False) for i in range(gl.TRIM_HIGH + 5)]  # fmt: skip
         log.write_text("\n".join(seed) + "\n", encoding="utf-8")
         with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(proj)}):
             gl.log_event({}, "denial", {"reason": "newest"})
         items, bad = pl.read_events(home(proj))
         self.assertEqual((len(items), bad), (gl.DENIAL_LOG_LINES, 0))
-        self.assertEqual((items[0][1]["n"], items[-1][1]["reason"]), (6, "newest"))
+        self.assertEqual((items[0][1]["n"], items[-1][1]["reason"]), (gl.TRIM_HIGH + 6 - gl.DENIAL_LOG_LINES, "newest"))
+
+    def test_the_guards_trim_keeps_what_libs_keeps(self):
+        """Both writers trim one log: past TRIM_HIGH lines or MAX_BYTES, the newest events and user notes stay, and a
+        log over READ_CAP keeps its newest lines (tests/test_plugin_log.py pins each rule on lib's writer)."""
+        from qa_sdet import plugin_log as pl
+
+        proj = TMP / "trim-alike"
+        proj.mkdir(exist_ok=True)
+        home(proj).mkdir(parents=True, exist_ok=True)
+        log = home(proj) / gl.PLUGIN_LOG_NAME
+        row = lambda i, notes, size: json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "user_note" if i in notes else
+                                                 "nudge", "detail": "x" * size, "n": i}, separators=(",", ":"))  # fmt: skip
+        cases = {
+            "under the high mark": (gl.DENIAL_LOG_LINES + 50, (), 120, {}),
+            "a flood after notes": (2300, range(3), 120, {}),
+            "more notes than kept": (gl.TRIM_HIGH + 100, range(gl.MAX_PINNED_NOTES + 50), 120, {}),
+            "over the byte cap": (40, (), 100_000, {}),
+            "over the read cap": (3000, (), 120, {"READ_CAP": 50_000, "MAX_BYTES": 100_000}),
+        }
+        for name, (n, notes, size, caps) in cases.items():
+            kept = []
+            for write in (
+                lambda: gl.log_event({}, "nudge", {"detail": "newest"}),
+                lambda: pl.append_event(home(proj), "nudge", {"detail": "newest"}),
+            ):
+                log.write_text("".join(row(i, notes, size) + "\n" for i in range(n)))
+                with (
+                    mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(proj)}),
+                    mock.patch.multiple(gl, **caps) if caps else contextlib.nullcontext(),
+                    mock.patch.multiple(pl, **caps) if caps else contextlib.nullcontext(),
+                ):
+                    write()
+                items, bad = pl.read_events(home(proj))
+                kept.append(([d.get("n") for _, d in items], bad, log.stat().st_size <= pl.MAX_BYTES))
+            with self.subTest(case=name):
+                self.assertEqual(kept[0], kept[1])
+                self.assertEqual(kept[0][0][-1], None)  # the new event, last
+
+    def test_both_writers_mark_an_event_of_pi_and_no_other(self):
+        from qa_sdet import plugin_log as pl
+
+        proj = TMP / "host-alike"
+        proj.mkdir(exist_ok=True)
+        home(proj).mkdir(parents=True, exist_ok=True)
+        for host, want in (("pi", "pi"), ("", None), ("claude-code", None)):
+            (home(proj) / gl.PLUGIN_LOG_NAME).unlink(missing_ok=True)
+            with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(proj), "QA_SDET_HOST": host}):
+                gl.log_event({}, "denial", {"reason": "r"})
+                pl.append_event(home(proj), "notice", {"kind": "k"})
+            with self.subTest(host=host):
+                self.assertEqual([d.get("host") for _, d in pl.read_events(home(proj))[0]], [want, want])
+
+    def test_the_guards_log_masks_and_flattens_every_text_field(self):
+        """Found in an audit: only its callers masked what they passed (log_denial), so a hook_error's detail or any
+        new field could carry a secret or a newline into the log."""
+        from qa_sdet import plugin_log as pl
+
+        proj = TMP / "mask-every-field"
+        proj.mkdir(exist_ok=True)
+        home(proj).mkdir(parents=True, exist_ok=True)
+        fields = {
+            "detail": "boom\nAuthorization: Bearer abcdefghijklmnop\x07",
+            "nested": {"why": ["curl -u bob:hunter22x https://qa.example"], "n": 3},
+            "long": "y" * 5000,
+        }
+        with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(proj)}):
+            gl.log_event({}, "hook_error", fields)
+        raw = (home(proj) / gl.PLUGIN_LOG_NAME).read_text()
+        rec = pl.read_events(home(proj))[0][0][1]
+        for secret in ("abcdefghijklmnop", "hunter22x"):
+            self.assertNotIn(secret, raw)
+        self.assertEqual(
+            (rec["detail"], rec["nested"]["n"], len(rec["long"])), ("boom Authorization: [masked]", 3, 1500)
+        )
+
+    def test_a_denial_and_a_guard_crash_name_the_live_run(self):
+        from qa_sdet import plugin_log as pl
+
+        proj = project()
+        run = home(proj) / "2026-12-01-PROJ-1-zones"
+        marker(proj, run_dir=str(run), slug="zones", run_id="ticket-zones-20261201-1000")
+        data = {"tool_name": "Bash", "tool_input": {"command": "playwright-cli goto x"}, "cwd": str(proj)}
+        with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(proj)}):
+            gl.log_denial(data, "no")
+            with (
+                mock.patch.object(g, "judge", side_effect=RuntimeError("x")),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                g.main(data)
+        want = {"run": run.name, "slug": "zones", "run_id": "ticket-zones-20261201-1000"}
+        recs = [d for _, d in pl.read_events(home(proj))[0]]
+        self.assertEqual([r["type"] for r in recs], ["denial", "hook_error", "denial"])
+        for r in recs:
+            with self.subTest(type=r["type"]):
+                self.assertEqual({k: r.get(k) for k in want}, want)
+        no_run = project()
+        home(no_run).mkdir(parents=True)
+        with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(no_run)}):
+            gl.log_denial({**data, "cwd": str(no_run)}, "no")
+        self.assertNotIn("run", pl.read_events(home(no_run))[0][0][1])
 
     def test_lib_and_the_guard_find_a_projects_qa_out_alike(self):
         """The guard reads the run marker and the explorer's run files in a project's qa-out: it must name the qa-out lib
