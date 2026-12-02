@@ -33,7 +33,7 @@ To update: `claude plugin marketplace update qa-sdet && claude plugin update qa-
 | `/qa-sdet:qa-explore <page>... \| --changed \| --top N` | Exploratory bug hunt on one or more pages; with no page, offers the top 5 |
 | `/qa-sdet:qa-init [folders] [--full]` | Maps routes, locators, rules and endpoints from source into memory |
 | `/qa-sdet:qa-memory <subcommand>` | Queries or updates memory (`card`, `gaps`, `bugs`, `bug-status`, `stale`, …) |
-| `/qa-sdet:qa-feedback [note \| show \| export \| report]` | Logs a plugin problem or exports an anonymized digest of the plugin log |
+| `/qa-sdet:qa-feedback [note \| show \| analyze \| export \| report]` | Logs a plugin problem, lists what keeps going wrong, or exports an anonymized digest of the plugin log |
 
 Bare ticket numbers use your prefix (`1234` → `PROJ-1234`). Plain requests ("explore the closures page") trigger the matching skill. Every flag: the guide, section 5 and its Technical reference, "Commands".
 

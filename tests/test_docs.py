@@ -618,10 +618,24 @@ class Docs(unittest.TestCase):
         self.assertIn("UNEXERCISED ENDPOINTS", text("agents/qa-explorer.md"))
 
     def test_plugin_log_and_feedback_skill_match_code(self):
+        from qa_sdet import plugin_log
+
         self.assertIn("plugin-log", usage.COMMANDS)
-        self.assertTrue((ROOT / "skills/qa-feedback/SKILL.md").is_file())
-        self.assertIn("plugin-log.jsonl", text("docs/GUIDE.md"))
-        self.assertIn("pluginLog", text("docs/GUIDE.md"))
+        skill, guide = text("skills/qa-feedback/SKILL.md"), text("docs/GUIDE.md")
+        self.assertIn("plugin-log.jsonl", guide)
+        self.assertIn("pluginLog", guide)
+        # found in an audit: the skill's --type list left out agent_usage, so `show --type agent_usage` was never offered
+        types = re.search(r"`--type ([a-z_|]+)`", skill)
+        self.assertIsNotNone(types, "the skill names the --type values")
+        self.assertEqual(types.group(1).split("|"), list(plugin_log.EVENT_TYPES))
+        for sub in ("analyze", "export", "show", "note", "clear"):
+            self.assertIn(f"{sub} [", usage.COMMANDS["plugin-log"])
+            self.assertIn(f"plugin-log {sub}", skill, sub)
+            self.assertIn(f"- `{sub}", guide.split("### 7.10 Plugin log", 1)[1].split("\n---", 1)[0], sub)
+        for flag in ("--run", "--json"):
+            self.assertIn(flag, usage.COMMANDS["plugin-log"])
+            self.assertIn(flag, skill)
+            self.assertIn(flag, guide)
 
     def test_every_command_the_docs_give_runs_at_once(self):
         """A documented command the guard doesn't approve sends the whole call to Claude Code's slow permission check (or

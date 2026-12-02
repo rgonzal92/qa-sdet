@@ -221,19 +221,21 @@ Runs one `qa-mem` memory command for you (see section 7). With nothing after it,
 
 ### `/qa-sdet:qa-feedback` — report a qa-sdet problem
 
-Log a bug, annoyance or idea about qa-sdet itself, see recent plugin events, or export a safe, anonymized summary to share.
+Log a bug, annoyance or idea about qa-sdet itself, see recent plugin events, find out what keeps going wrong, or export a safe, anonymized summary to share.
 
 | Use | What it does |
 |---|---|
 | `note "<text>"` | Log a note (`--kind bug\|nuisance\|idea`, `--severity low\|med\|high`) |
-| `show` | Show recent plugin events (`--limit N`, `--type denial`) |
-| `export` | Write an anonymized digest you can share (`--since 7d`, `--all`, `--preview`) |
+| `show` | Show recent plugin events (`--limit N`, `--type denial`, `--run <run folder>`) |
+| `analyze` | Read the whole log and list what to fix: confirmed problems, suspected issues and improvement opportunities, each with its evidence and what to do, then the runs worth a look (`--since 7d`, `--json`). It keeps your routes and run names: it is for your machine |
+| `export` | Write an anonymized digest you can share, with the same findings anonymized (`--since 7d`, `--all`, `--preview`) |
 | `report` | Write the digest, then drop what it reported from the log (`export --clear`): paste it into the qa-sdet session |
 | `clear` | Empty the plugin log |
 
 ```
 /qa-sdet:qa-feedback note --kind nuisance "too many prompts on login"
 /qa-sdet:qa-feedback show --type denial
+/qa-sdet:qa-feedback analyze
 /qa-sdet:qa-feedback export
 /qa-sdet:qa-feedback report
 ```
@@ -534,11 +536,13 @@ These are the building blocks the skills and explorer agents use during a run.
 
 **`qa-mem plugin-log ...`** — The same as `/qa-sdet:qa-feedback`:
 - `note [--kind bug|nuisance|idea] [--severity low|med|high] <text>` — log a note
-- `show [--limit N] [--type TYPE]` — recent events
-- `export [--all] [--since <ISO|Nd>] [--preview] [--stdout] [--clear]` — anonymized digest; `--since` leaves the export cursor alone (older events still come out in the next plain export); `--clear` then drops the events it reported from the log
+- `show [--limit N] [--type TYPE] [--run RUN]` — recent events, every type with a one-line detail; `--run` one run folder's
+- `analyze [--all] [--since <ISO|Nd>] [--json]` — the whole log (an export hides nothing from it; `--since` a window) read as runs, then findings in three tiers, each with its evidence and what to do: **confirmed problems** (a hook that crashed, a run file that never came, a stop check left open, memory or the report losing part of a run, a hung browser, a build that is never read, a `qa-mem` command that keeps failing, a damaged or trimmed log), **suspected issues** (many runs ending before COMPLETED, one page that keeps failing, the same call failing or denied again and again, loops, repeated stop-check bounces, a newer plugin version doing worse, slower browser fallbacks, bug drafts failing the audit) and **improvement opportunities** (waits for Claude Code's permission check, time after a ticket's cases, slow or flaky verbs, prompts over Haiku's 100K price step or missing the cache, files that keep failing their check, notes left about the plugin). A failed `qa-mem` call that is logged twice counts once. Routes and run names stay as they are: it is for this machine. `--json` prints the same as JSON
+- `export [--all] [--since <ISO|Nd>] [--preview] [--stdout] [--clear]` — anonymized digest, with the findings anonymized under Diagnostic Findings; `--since` leaves the export cursor alone (older events still come out in the next plain export); `--clear` then drops the events it reported from the log. A digest says when the log was trimmed past the last export
 - `clear` — empty the log
 ```
 qa-mem plugin-log show --limit 20
+qa-mem plugin-log analyze --since 7d
 ```
 
 ---
@@ -681,7 +685,7 @@ To update: `pi update --extensions` (or `/reload` inside Pi after pulling a loca
 | `/qa-sdet:qa-explore <url \| route \| page name>... \| --changed \| --top N [--faults] [--may-change '<what>'] [--focus '<charter>']` | Exploratory bug hunt on one or more pages (or `--changed` / `--top N` from `qa-mem gaps`) into one report; with no page, offers the top 5; `--focus` narrows to a charter |
 | `/qa-sdet:qa-init [folders] [--full]` | Maps routes, locators, validation rules and endpoints from source into memory |
 | `/qa-sdet:qa-memory <subcommand>` | Queries or updates memory (`card`, `gaps`, `search`, `bugs`, `bug-status`, `bug-sync`, `stale`, `hash`, `doctor`, `browsers`, `where`) |
-| `/qa-sdet:qa-feedback [note \| export \| report \| show \| clear]` | Logs a plugin bug, nuisance, or idea to the project's plugin log (`qa-out/plugin-log.jsonl`), views recent plugin events, or exports a work-safe anonymized Markdown digest to share for self-improvement (`report`: export, then drop the reported events from the log) |
+| `/qa-sdet:qa-feedback [note \| analyze \| export \| report \| show \| clear]` | Logs a plugin bug, nuisance, or idea to the project's plugin log (`qa-out/plugin-log.jsonl`), views recent plugin events, analyzes the log into tiered findings (`qa-mem plugin-log analyze`), or exports a work-safe anonymized Markdown digest to share for self-improvement (`report`: export, then drop the reported events from the log) |
 
 - **Tickets:** bare numbers use `jiraKeyPrefix` (`1234` → `PROJ-1234`); full keys (`OPS-7`) work too; pass several separated by spaces or commas. Plain requests ("write test cases for 1234", "explore the closures page") also trigger the matching skill.
 - **`qa-mem` CLI:** skills call `qa-mem` bare because the plugin's `bin/` directory is on the Bash `PATH` while enabled. Outside Claude Code (or if `qa-mem` is not on `PATH`), run `python3 <plugin folder>/bin/qa-mem`: the plugin folder is the `installPath` in `~/.claude/plugins/installed_plugins.json` (a marketplace install sits under `~/.claude/plugins/cache/`; the exact layout below it is Claude Code's), or a local clone's own folder.
@@ -720,7 +724,7 @@ qa-out/                           in the project (git-excluded, owner-only): eve
   runs/2026-11-24-form/           an exploration run (qa-explore): a fresh dated folder each time
   init/                           from qa-init: scan-<area>.json and code-map-<area>.json (only when an area has files to map)
   INBOX.md                        from qa-inbox
-  plugin-log.jsonl                plugin self-improvement log: denials, hook/CLI errors, nudges, notices, run summaries, user notes (secrets masked)
+  plugin-log.jsonl                plugin self-improvement log: denials, hook/CLI errors, failed calls, nudges, stop bounces, notices, run summaries, token use, user notes (secrets masked)
   plugin-digest-YYYY-MM-DD.md     anonymized Markdown digest exported by `qa-mem plugin-log export` / `/qa-sdet:qa-feedback export`
   .active                         the run marker while a run is live
   .scrubbed                       when the secret scrub last went over qa-out
@@ -892,7 +896,7 @@ The guard prevents mistakes during QA work; it is not a sandbox. It cuts a Bash 
 
 **Expansions:** a `playwright-cli`, `acli` or `qa-mem` call with a `$` the shell fills in (unquoted or in double quotes, `$'…'` too), a `$(…)` or a backquote is denied: `Bash(playwright-cli -s=qa *)` would run what it builds unchecked. In single quotes a `$` is text (`fill e5 '$5'` is approved).
 
-**Log:** every denial and qa-sdet-related auto-mode denial (`PermissionDenied` hook), hook errors, nudges, failed qa-sdet tool calls (not a `grep` that found nothing), run summaries, each explorer's and mapper's token use, user notes and `plugin_feedback` lines go to the project's plugin log (`qa-out/plugin-log.jsonl`, once `qa-out/` exists; secrets masked, newest 2,000 events; `"pluginLog": false` in config turns it off). The hooks keep a line per explorer Bash call (its decision, the rule or blocking word, the verbs it ran, a hash of the command) in `<run>/.data/trace-<page>.jsonl`; `qa-mem plugin-log export` (`/qa-sdet:qa-feedback export`) renders an anonymized digest, `--clear` (`report`) then removes what it reported.
+**Log:** every denial and qa-sdet-related auto-mode denial (`PermissionDenied` hook; in Pi, layer `pi`), hook errors (Pi's own hook crashes and timeouts too, through `hooks/log_event.py`), nudges, failed qa-sdet tool calls (not a `grep` that found nothing; an explorer's or mapper's failed Write or Edit with its file), run summaries (with the run id, the trace's span and the time and failures of its slowest verbs), each explorer's and mapper's token use, notices (a fallback or a part of a run lost that nobody would see otherwise: a browser client or warm start that fell back, a probe or start record that failed, a browser that hung on close, a run-cases time cap, a stop check left open, a memory or report write that failed, a Pi subagent that failed or changed model), user notes and `plugin_feedback` lines go to the project's plugin log (`qa-out/plugin-log.jsonl`, once `qa-out/` exists; secrets masked in every field; an event of a live run names its run, page and run id; one written in Pi says `host` pi). It keeps the newest 2,000 events: it is trimmed once it passes 2,200 lines or 2 MB, and a trim keeps up to 200 older user notes; `"pluginLog": false` in config turns every write off. `qa-mem plugin-log analyze` reads it into findings on this machine; nothing is sent anywhere. The hooks keep a line per explorer Bash call (its decision, the rule or blocking word, the verbs it ran, a hash of the command) in `<run>/.data/trace-<page>.jsonl`; `qa-mem plugin-log export` (`/qa-sdet:qa-feedback export`) renders an anonymized digest, `--clear` (`report`) then removes what it reported.
 
 **Known guard limits** (pinned in `tests/test_guard.py`, `KnownLimits`):
 

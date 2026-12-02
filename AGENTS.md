@@ -37,7 +37,7 @@ What a run writes on the user's machine (`qa-out/`, the memory DB, the config): 
 | `/qa-sdet:qa-explore` | bug hunt on one or more pages | `qa-explorer` |
 | `/qa-sdet:qa-init` | the code map from source | `qa-mapper` |
 | `/qa-sdet:qa-memory` | one `qa-mem` memory command | |
-| `/qa-sdet:qa-feedback` | the plugin log: notes, events, anonymized digests | |
+| `/qa-sdet:qa-feedback` | the plugin log: notes, events, its analysis into findings, anonymized digests | |
 
 ## Which reference to read when
 
