@@ -678,20 +678,22 @@ def _changed_here(con, route, pg, src: Sources | None = None):
     return files, labels
 
 
-def unexercised_apis(con, route, build, bound=None):
+def unexercised_apis(con, route, build, bound=None, observed=None):
     """['METHOD /path'] the page's code maps (a frontend `api` row, its module and shell routes included, a tab's
     screen's) that no run observed on `build` (writes first). Empty for a page with no observed call on this build at
-    all: without a request log nothing is known, which isn't a gap."""
+    all: without a request log nothing is known, which isn't a gap. `observed`: observed_by_route, read once."""
     group = codemap.page_group(con, route, bound)
     mapped = codemap.group_calls(con, codemap.code_group(con, route, bound))  # a tab's are its screen's
     if not mapped or not build:
         return []
+    if observed is None:
+        observed = observed_by_route(con, group)
+    week = week_ago()
     seen = {
-        codemap.api_ref(f"{m} {p}")
-        for m, p in con.execute(
-            f"SELECT DISTINCT method, path FROM observed_endpoints WHERE route IN ({','.join('?' * len(group))}) AND {ON_BUILD}",
-            (*sorted(group), build, week_ago()),
-        )
+        codemap.api_ref(f"{x['method']} {x['path']}")
+        for r in group
+        for x in observed.get(r, ())
+        if on_build(x["build"], x["ts"], build, week)
     }
     todo = sorted(
         (c for c in mapped if seen and not any(codemap.same_call(c, o) for o in seen)),
@@ -700,15 +702,47 @@ def unexercised_apis(con, route, build, bound=None):
     return [f"{m} /{p}" if m else f"/{p}" for m, p in todo]
 
 
-def due_states(con, route, build):
+def observed_by_route(con, routes=None):
+    """{route: [observed_endpoints rows]} of `routes` (all when None)."""
+    pick = f" WHERE route IN ({','.join('?' * len(routes))})" if routes is not None else ""
+    out = {}
+    for x in con.execute(
+        f"SELECT route, method, path, status_class, build, ts FROM observed_endpoints{pick}", sorted(routes or ())
+    ):
+        out.setdefault(x["route"], []).append(x)
+    return out
+
+
+def on_build(build, ts, current, week):
+    """ON_BUILD for a row already read: on `current` (a known build), or on an unknown build within the week."""
+    return (current is not None and build == current and current != core.UNKNOWN) or (
+        build == core.UNKNOWN and ts is not None and ts >= week
+    )
+
+
+def states_by_page(con):
+    """{page: its page_states rows, newest first}, as due_states reads them."""
+    out = {}
+    for x in con.execute("SELECT page, state_key, trigger, status, build, ts FROM page_states ORDER BY ts DESC, rowid"):
+        out.setdefault(x["page"], []).append(x)
+    return out
+
+
+def due_states(con, route, build, states=None):
     """The page's in-page states not opened on `build` (newest first): what the card's UNVISITED STATES and `gaps` count.
-    A state that deletes, removes or signs out is never listed: opening it is no check."""
+    A state that deletes, removes or signs out is never listed: opening it is no check. `states`: states_by_page."""
     week = week_ago()
+    rows = (
+        states.get(route, ())
+        if states is not None
+        else con.execute(
+            "SELECT state_key, trigger, status, build, ts FROM page_states WHERE page=? ORDER BY ts DESC, rowid",
+            (route,),
+        )
+    )
     return [
         x
-        for x in con.execute(
-            "SELECT state_key, trigger, status, build, ts FROM page_states WHERE page=? ORDER BY ts DESC", (route,)
-        )
+        for x in rows
         # a run that couldn't read the build confirmed it for a week, as with locators: else, with a recorded build,
         # every visited state is due again on every run
         if not (
@@ -741,28 +775,55 @@ def rechecked(con, route, build):
     }
 
 
+def rechecks_by_page(con):
+    """{page: [(hash, build, ts, the bug's fixed_ts or '')]} of every regression re-check that wasn't blocked: what
+    rechecked reads, for every page at once."""
+    out = {}
+    for x in con.execute(
+        "SELECT page, lower(trim(target)) AS h, build, ts, coalesce((SELECT fixed_ts FROM bugs WHERE "
+        "hash=lower(trim(coverage.target))), '') AS since FROM coverage WHERE heuristic='other:regression' AND "
+        "result!='blocked'"
+    ):
+        out.setdefault(x["page"], []).append((x["h"], x["build"], x["ts"], x["since"]))
+    return out
+
+
+def rechecked_in(rows, build):
+    """rechecked, from rechecks_by_page's rows of one page."""
+    week = week_ago()
+    return {h for h, b, ts, since in rows if on_build(b, ts, build, week) and ts is not None and ts >= since}
+
+
 def settled(con, route, src: Sources | None = None):
+    """settled_pages for one page."""
+    return settled_pages(con, src, route).get(route, {})
+
+
+def settled_pages(con, src: Sources | None = None, route=None):
     """{hash: build} of the page's FIXED bugs that need no more re-checks: re-checked (coverage `regression`, not
     blocked) since the fix on a known build other than the one the fix was marked on, never REGRESSED, and no file the
     code map ties to the page changed since that re-check (source_changes; a repo git can't read counts as changed).
     The build is the newest such re-check's."""
     rows = con.execute(
-        "SELECT b.hash AS hash, c.build AS build, c.ts AS ts FROM bugs b JOIN coverage c ON c.page=b.page AND "
-        "lower(trim(c.target))=b.hash WHERE b.page=? AND b.status='FIXED' AND coalesce(b.regressed_count, 0)=0 AND "
+        "SELECT b.page AS page, b.hash AS hash, c.build AS build, c.ts AS ts FROM bugs b JOIN coverage c ON "
+        "c.page=b.page AND lower(trim(c.target))=b.hash WHERE b.status='FIXED' AND coalesce(b.regressed_count, 0)=0 AND "
         "c.heuristic='other:regression' AND c.result!='blocked' AND coalesce(b.fixed_build, 'unknown') NOT IN "
         "('unknown', '') AND c.build IS NOT NULL AND c.build NOT IN ('unknown', b.fixed_build) AND "
-        "c.ts >= coalesce(b.fixed_ts, '') ORDER BY c.ts",
-        (route,),
+        "c.ts >= coalesce(b.fixed_ts, '')" + (" AND b.page=?" if route is not None else "") + " ORDER BY c.ts",
+        (route,) if route is not None else (),
     ).fetchall()
-    newest = {x["hash"]: (x["build"], x["ts"]) for x in rows}  # in time order: the last one stays
-    changed: dict[str, bool] = {}
-    out = {}
-    for h, (build, ts) in newest.items():
-        if ts not in changed:
-            files, failed = source_changes(con, {route: ts}, src)
-            changed[ts] = bool(files.get(route) or failed)
-        if not changed[ts]:
-            out[h] = build
+    newest: dict[str, dict] = {}  # {page: {hash: (build, ts)}}, in time order: the last one stays
+    for x in rows:
+        newest.setdefault(x["page"], {})[x["hash"]] = (x["build"], x["ts"])
+    out: dict[str, dict] = {}
+    for page, bugs in newest.items():
+        changed: dict[str, bool] = {}
+        for h, (build, ts) in bugs.items():
+            if ts not in changed:
+                files, failed = source_changes(con, {page: ts}, src)
+                changed[ts] = bool(files.get(page) or failed)
+            if not changed[ts]:
+                out.setdefault(page, {})[h] = build
     return out
 
 
@@ -906,6 +967,25 @@ def coverage(con, route, build, since=None):
         if c["result"] != "blocked" and c["heuristic"] in ADVERSARIAL:
             targets.add(core.norm(c["target"]))
     return cov, _tried(cov), targets
+
+
+def coverage_pages(con, build, carried):
+    """{page: coverage(page, build, carried.get(page))} for every page with coverage, from one read."""
+    since = min(carried.values(), default=None)
+    clause, params = (CARRIED, (build, since, *core.HEURISTICS)) if since else ("0", ())
+    out: dict[str, tuple] = {}
+    for c in con.execute(
+        f"SELECT page, heuristic, target, result, ts, {ON_BUILD} AS now FROM coverage WHERE {ON_BUILD} OR {clause} "
+        "ORDER BY page, heuristic, result='pass', ts DESC",
+        (build, week_ago(), build, week_ago(), *params),
+    ):  # failures first
+        if not c["now"] and not (c["page"] in carried and c["ts"] >= carried[c["page"]]):
+            continue
+        cov, _, targets = out.setdefault(c["page"], ({}, set(), set()))
+        _add(cov, c)
+        if c["result"] != "blocked" and c["heuristic"] in ADVERSARIAL:
+            targets.add(core.norm(c["target"]))
+    return {page: (cov, _tried(cov), targets) for page, (cov, _, targets) in out.items()}
 
 
 def _add(cov, c):

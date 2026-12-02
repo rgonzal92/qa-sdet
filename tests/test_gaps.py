@@ -476,6 +476,93 @@ class CarryOver(MemBase):
         self.assertIn("UNVISITED STATES", cards.card(self.con, "/form"))
 
 
+class Bulk(MemBase):
+    """gaps, blindspots, hotspots and history read each table once, whatever the page count; git once per repo."""
+
+    PER_PAGE = (  # what a per-page read looks like
+        "FROM bugs WHERE page=",
+        "FROM page_states WHERE page=",
+        "FROM observed_endpoints WHERE route IN",
+        "FROM coverage WHERE page=",
+        "FROM transitions WHERE to_route=",
+        "FROM blind_spots WHERE page=",
+        "FROM runs WHERE build=",
+    )
+
+    def build(self, n):
+        os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = days_ago(30)
+        repo = os.path.realpath(git_repo(self.t / f"app{n}", {f"src/P{i}.jsx": "x" for i in range(n)}))
+        with self.con:
+            for i in range(n):
+                page = f"/p{i}" if i % 4 else f"/d{i}/:id"
+                for kind, label, value in (("rule", "name", "required"), ("api", "c", f"POST /api/r{i % 3}")):
+                    self.con.execute(
+                        "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (page, kind, label, value, f"src/P{i}.jsx:1", repo, "frontend", "t", f"src/P{i}.jsx"),
+                    )
+                self.con.execute("INSERT INTO transitions VALUES(?, ?, 'open', NULL, 'link', '1', ?)",
+                                 (f"/p{i + 1}", page, days_ago(1)))  # fmt: skip
+                self.con.execute("INSERT INTO observed_endpoints VALUES('GET', 'api/x', '2xx', ?, '2.0', ?)",
+                                 (page, days_ago(1)))  # fmt: skip
+                self.con.execute("INSERT INTO blind_spots VALUES(?, 'role', 'admin', '2.0', ?, ?, 2, 'r', 0)",
+                                 (page, days_ago(2), days_ago(1)))  # fmt: skip
+        for i in range(n):
+            page = f"/p{i}" if i % 4 else f"/d{i}/:id"
+            bug = {"route": page, "title": f"b{i}", "symptom": f"b{i}", "severity": "HIGH"}
+            states = [{"key": "tab: A", "status": "seen"}]
+            run = {"run_id": f"r{i}", "build": "2.0", "target": page, "bugs": [bug],
+                   "pages": [{"route": page, "states": states, "coverage": [
+                       {"target": "name", "heuristic": "boundary", "result": "fail"}]}]}  # fmt: skip
+            ingest.ingest(self.con, run, days_ago(3))
+            h = core.bug_hash(page, f"b{i}")
+            with self.con:
+                if i % 2:
+                    self.con.execute(
+                        "UPDATE bugs SET status='FIXED', fixed_build='1.0', fixed_ts=? WHERE hash=?", (days_ago(9), h)
+                    )
+                    self.con.execute(
+                        "INSERT INTO coverage VALUES(?, ?, 'other:regression', 'pass', '1.5', 'rx', ?)",
+                        (page, h, days_ago(8 - i % 5)),
+                    )
+
+    def traced(self, fn, *args, **kwargs):
+        self.con.close()
+        self.con = core.connect()  # nothing cached
+        seen, logs, real = [], [], core.git
+
+        def counted(repo, *a, **k):
+            logs.extend([repo] if a[:1] == ("log",) else [])
+            return real(repo, *a, **k)
+
+        self.con.set_trace_callback(seen.append)
+        with mock.patch.object(core, "git", side_effect=counted):
+            out = fn(self.con, *args, **kwargs)
+        self.con.set_trace_callback(None)
+        return out, [q for q in seen if not q.startswith("PRAGMA")], logs
+
+    def test_gaps_reads_no_table_per_page_and_asks_git_once(self):
+        self.build(12)
+        out, queries, logs = self.traced(gaps.gaps)
+        self.assertIn("/p1", out)
+        self.assertEqual(len(logs), 1, logs)
+        self.assertEqual([q for q in queries if any(x in q for x in self.PER_PAGE)], [])
+        self.assertEqual(len([q for q in queries if "value LIKE 'module %at %'" in q]), 1)
+
+    def test_blindspots_hotspots_and_history_read_each_table_once(self):
+        self.build(12)
+        for fn, args, most in (
+            (gaps.blindspots, (), 10),
+            (gaps.blindspots, ("/p1",), 10),
+            (gaps.hotspots, (), 2),
+            (gaps.history, (), 5),
+            (gaps.history, ("/p1",), 1),
+        ):
+            out, queries, _ = self.traced(fn, *args)
+            self.assertEqual([q for q in queries if any(x in q for x in self.PER_PAGE)], [], fn)
+            self.assertLessEqual(len(queries), most, (fn, args, queries))
+            self.assertNotIn("no ", out[:3], (fn, out))
+
+
 class History(MemBase):
     """Bug build lifecycle, run counters, `qa-mem history` (build over build, a page's timeline) and `qa-mem hotspots`."""
 

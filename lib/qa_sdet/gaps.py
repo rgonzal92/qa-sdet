@@ -17,8 +17,14 @@ def _unrechecked_fixed(con, route, build):
     rows = [r[0] for r in con.execute("SELECT hash FROM bugs WHERE page=? AND status='FIXED'", (route,))]
     if not rows:
         return 0
-    checked = cards.rechecked(con, route, build) | set(cards.settled(con, route))
-    return sum(h.lower() not in checked for h in rows)
+    return _unrechecked(rows, cards.rechecks_by_page(con).get(route, ()), cards.settled(con, route), build)
+
+
+def _unrechecked(fixed, rechecks, settled, build):
+    """How many of `fixed` (hashes) no re-check on `build` (rechecks: cards.rechecks_by_page's rows of the page) or
+    settling (cards.settled) cleared."""
+    checked = cards.rechecked_in(rechecks, build) | set(settled)
+    return sum(h.lower() not in checked for h in fixed)
 
 
 ENTRY_DEPTH = 4
@@ -27,25 +33,38 @@ SAFE_ROUTE_RE = re.compile(
 )  # a path the coordinator can single-quote into a command
 
 
-def entry_chain(con, route, max_depth=ENTRY_DEPTH):
+def incoming_transitions(con):
+    """{to_route: [(from_route, trigger)], newest first}: what entry_chain reads, for every route at once."""
+    out = {}
+    for x in con.execute("SELECT to_route, from_route, trigger FROM transitions ORDER BY ts DESC, rowid"):
+        out.setdefault(x["to_route"], []).append((x["from_route"], x["trigger"]))
+    return out
+
+
+def entry_chain(con, route, max_depth=ENTRY_DEPTH, incoming=None):
     """The shortest way from a page with no record id to a detail route (`/incidents/:id/history`), over the stored
     transitions: [{from, to, trigger}, ...] from the static page down to `route`; [] for a route with no `:id`, or when
     no chain of at most `max_depth` transitions starts at one. Routes are paths on the QA app (a transition recorded
-    with another host is skipped; dispatch refuses hosts outside allowedHosts too). Cycles end the search."""
+    with another host is skipped; dispatch refuses hosts outside allowedHosts too). Cycles end the search. `incoming`:
+    incoming_transitions, read once."""
     if "/:id" not in route:
         return []
     seen, level = {route}, [(route, [])]
     for _ in range(max_depth):
         found = []
         for node, path in level:
-            for x in con.execute(
-                "SELECT from_route, trigger FROM transitions WHERE to_route=? ORDER BY ts DESC", (node,)
-            ):
-                src = x["from_route"]
+            ways = (
+                incoming.get(node, ())
+                if incoming is not None
+                else con.execute(
+                    "SELECT from_route, trigger FROM transitions WHERE to_route=? ORDER BY ts DESC, rowid", (node,)
+                )
+            )
+            for src, trigger in ways:
                 if src in seen or "://" in src:
                     continue
                 seen.add(src)
-                way = [{"from": src, "to": node, "trigger": x["trigger"] or ""}] + path
+                way = [{"from": src, "to": node, "trigger": trigger or ""}] + path
                 if "/:id" not in src:
                     return way
                 found.append((src, way))
@@ -95,6 +114,16 @@ class Survey:
     forms: set[str]  # the pages with something to submit
     hot: dict[str, int]  # {page: its hotspot score, from its bug history}
     regressed: set[str]  # the pages with a bug that regressed
+    src: cards.Sources  # one git log per repo for the whole call
+    # what each page's line reads, read once for every page
+    open_bugs: dict[str, int]  # {page: its OPEN, FILED and REGRESSED bugs}
+    fixed: dict[str, list[str]]  # {page: hashes of its FIXED bugs}
+    rechecks: dict[str, list]  # cards.rechecks_by_page
+    settled: dict[str, dict]  # cards.settled_pages
+    states: dict[str, list]  # cards.states_by_page
+    observed: dict[str, list]  # cards.observed_by_route
+    incoming: dict[str, list] | None  # incoming_transitions; None: no detail page to chain
+    coverage: dict  # {build: cards.coverage_pages}, filled as builds come up
 
 
 def _ranked_page(ctx: Survey, pg):
@@ -103,14 +132,15 @@ def _ranked_page(ctx: Survey, pg):
     r, b = pg["route"], ctx.current or pg["build"]
     never, unread = pg["explored"] is None, pg["build"] == core.UNKNOWN
     old = not never and not unread and pg["build"] != b
-    _, tried, targets = cards.coverage(ctx.con, r, b, ctx.carried.get(r))  # (carried: only with a current build)
+    if b not in ctx.coverage:  # carried checks count only on the current build (carried_since)
+        ctx.coverage[b] = cards.coverage_pages(ctx.con, b, ctx.carried if b == ctx.current else {})
+    _, tried, targets = ctx.coverage[b].get(r, ({}, set(), set()))
     untried, untested = sum(h not in tried for h in core.HEURISTICS), len(cards.untested_rules(ctx.con, r, targets))
-    open_bugs = ctx.con.execute(
-        "SELECT count(*) FROM bugs WHERE page=? AND status IN (?,?,?)", (r, *core.VISIBLE)
-    ).fetchone()[0]
-    fixed_recheck = _unrechecked_fixed(ctx.con, r, b)
-    states = len(cards.due_states(ctx.con, r, b))
-    apis = cards.unexercised_apis(ctx.con, r, b, ctx.bound)
+    open_bugs = ctx.open_bugs.get(r, 0)
+    fixed = ctx.fixed.get(r, [])
+    fixed_recheck = _unrechecked(fixed, ctx.rechecks.get(r, ()), ctx.settled.get(r, {}), b) if fixed else 0
+    states = len(cards.due_states(ctx.con, r, b, ctx.states))
+    apis = cards.unexercised_apis(ctx.con, r, b, ctx.bound, ctx.observed)
     src = ctx.changed.get(r, [])
     if ctx.changed_only and not src:
         return ranked
@@ -141,7 +171,7 @@ def _ranked_page(ctx: Survey, pg):
         parts.append("a bug regressed")
     if ctx.hot.get(r, 0) >= 3:
         parts.append(f"hotspot {ctx.hot[r]} (bug history)")
-    chain = entry_chain(ctx.con, r)
+    chain = entry_chain(ctx.con, r, incoming=ctx.incoming)
     if (
         "/:id" in r
     ):  # a detail page: opened from the page that leads to it (maybe through others), else it needs a record
@@ -196,21 +226,38 @@ def gaps(con, changed_only=False, top=None, as_json=False):
             return json.dumps({"build": current or core.UNKNOWN, "pages": [], "unchecked_repos": []}, indent=1)
         return "no pages yet: /qa-sdet:qa-init maps them from the source, or /qa-sdet:qa-explore <route> visits one"
     verified = _last_visits(con, pages)
-    changed, unchecked = cards.source_changes(con, verified)
+    src = cards.Sources(_git_floor(con, verified, current), {})
+    changed, unchecked = cards.source_changes(con, verified, src)
     hot = _hotspots(con)
     regressed = {p for (p,) in con.execute("SELECT DISTINCT page FROM bugs WHERE status='REGRESSED'")}
     forms = _pages_with_forms(con, bound)
+    fixed: dict[str, list[str]] = {}
+    for page, h in con.execute("SELECT page, hash FROM bugs WHERE status='FIXED'"):
+        fixed.setdefault(page, []).append(h)
     ranked = []
     ctx = Survey(
         con=con,
         current=current,
         bound=bound,
         changed=changed,
-        carried=cards.carried_since(con, current),  # one git pass for every page, as the card reads one page's
+        carried=cards.carried_since(con, current, None, src),  # the same git log answers every page
         changed_only=changed_only,
         forms=forms,
         hot=hot,
         regressed=regressed,
+        src=src,
+        open_bugs=dict(
+            con.execute(
+                "SELECT page, count(*) FROM bugs WHERE status IN (?,?,?) GROUP BY page", core.VISIBLE
+            ).fetchall()
+        ),
+        fixed=fixed,
+        rechecks=cards.rechecks_by_page(con) if fixed else {},
+        settled=cards.settled_pages(con, src) if fixed else {},
+        states=cards.states_by_page(con),
+        observed=cards.observed_by_route(con),
+        incoming=incoming_transitions(con) if any("/:id" in pg["route"] for pg in pages) else None,
+        coverage={},
     )
     for pg in pages:
         ranked += _ranked_page(ctx, pg)
@@ -247,17 +294,32 @@ def gaps(con, changed_only=False, top=None, as_json=False):
     return "\n".join(out + [f"Next: /qa-sdet:qa-explore '{route}'"])
 
 
-def _write_errors_untried(con, route, build, bound=None):
+def _git_floor(con, verified, current):
+    """The oldest time a `gaps` call's git questions reach back to (cards.Sources): the oldest visit, the oldest check
+    that may carry over, the oldest re-check of a FIXED bug ('' when none)."""
+    iso = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+    times = list(verified.values())
+    if current and current != core.UNKNOWN:
+        times.append(cards._carry_cutoff())
+    times.append(
+        con.execute(
+            "SELECT min(c.ts) FROM coverage c JOIN bugs b ON b.hash=lower(trim(c.target)) AND b.page=c.page "
+            "WHERE c.heuristic='other:regression' AND b.status='FIXED'"
+        ).fetchone()[0]
+    )
+    return min((t for t in times if t and iso.fullmatch(t)), default="")
+
+
+def _write_errors_untried(con, route, build, bound=None, observed=None):
     """['POST /api/zones'] writes (POST, PUT, PATCH) the page's runs sent on `build` that only ever got a 2xx: the
-    server's refusal of bad input was never provoked."""
+    server's refusal of bad input was never provoked. `observed`: cards.observed_by_route, read once."""
     group = sorted(codemap.page_group(con, route, bound))
-    seen = {}
-    for m, p, k in con.execute(
-        f"SELECT method, path, status_class FROM observed_endpoints WHERE route IN "
-        f"({','.join('?' * len(group))}) AND {cards.ON_BUILD}",
-        (*group, build, cards.week_ago()),
-    ):
-        seen.setdefault((m, p), set()).add(k)
+    observed = cards.observed_by_route(con, group) if observed is None else observed
+    seen, week = {}, cards.week_ago()
+    for r in group:
+        for x in observed.get(r, ()):
+            if cards.on_build(x["build"], x["ts"], build, week):
+                seen.setdefault((x["method"], x["path"]), set()).add(x["status_class"])
     return sorted(
         f"{m} {p}"
         for (m, p), k in seen.items()
@@ -279,23 +341,23 @@ def blindspots(con, route=None, as_json=False):
         for pg in rows
         if (pg["route"] not in mounted or pg["route"] in bound) and (only is None or pg["route"] == only)
     ]
-    out = []
+    out, observed, states, deferred = [], cards.observed_by_route(con), cards.states_by_page(con), {}
+    for x in con.execute(
+        "SELECT page, category, text, seen_runs FROM blind_spots WHERE resolved=0 AND seen_runs >= 2 "
+        "ORDER BY seen_runs DESC, last_seen DESC, rowid"
+    ):
+        deferred.setdefault(x["page"], []).append(
+            {"category": x["category"], "text": x["text"], "runs": x["seen_runs"]}
+        )
     for pg in pages:
         r, b = pg["route"], current or pg["build"]
         item = {
             "route": r,
             "build": b,
-            "unexercised_apis": cards.unexercised_apis(con, r, b, bound),
-            "untested_write_errors": _write_errors_untried(con, r, b, bound),
-            "unvisited_states": [x["state_key"] for x in cards.due_states(con, r, b)],
-            "not_tested": [
-                {"category": x["category"], "text": x["text"], "runs": x["seen_runs"]}
-                for x in con.execute(
-                    "SELECT category, text, seen_runs FROM blind_spots WHERE page=? AND resolved=0 AND seen_runs >= 2 "
-                    "ORDER BY seen_runs DESC, last_seen DESC",
-                    (r,),
-                )
-            ],
+            "unexercised_apis": cards.unexercised_apis(con, r, b, bound, observed),
+            "untested_write_errors": _write_errors_untried(con, r, b, bound, observed),
+            "unvisited_states": [x["state_key"] for x in cards.due_states(con, r, b, states)],
+            "not_tested": deferred.get(r, []),
         }
         if any(item[k] for k in ("unexercised_apis", "untested_write_errors", "unvisited_states", "not_tested")):
             out.append(item)
@@ -350,33 +412,41 @@ SEVERITY_WEIGHT = {"critical": 4, "high": 3, "medium": 2, "low": 1}
 def _hotspots(con):
     """{page: score} from its bug history: each bug by severity (CRITICAL 4 … LOW 1; INVALID never), +4 for a bug that
     regressed, +1 per build a check failed on. Deterministic, and shown as is (gaps, hotspots)."""
-    score = {}
+    return _bug_history(con)[0]
+
+
+def _bug_history(con):
+    """(_hotspots' {page: score}, {page: {severity word: bugs}}, {page: regressions}, {page: builds a check failed on})
+    from one read of bugs and one of coverage."""
+    score, sev, reg = {}, {}, {}
     for x in con.execute("SELECT page, severity, status, regressed_count FROM bugs WHERE status != 'INVALID'"):
         regressions = max(x["regressed_count"] or 0, int(x["status"] == "REGRESSED"))
-        w = SEVERITY_WEIGHT.get((core.norm(x["severity"]).split() or [""])[0], 1) + 4 * regressions
+        words = core.norm(x["severity"]).split()
+        w = SEVERITY_WEIGHT.get((words or [""])[0], 1) + 4 * regressions
         score[x["page"]] = score.get(x["page"], 0) + w
-    for page, n in con.execute("SELECT page, count(DISTINCT build) FROM coverage WHERE result='fail' GROUP BY page"):
+        k, bugs = (words or ["unrated"])[0], sev.setdefault(x["page"], {})
+        bugs[k] = bugs.get(k, 0) + 1
+        reg[x["page"]] = reg.get(x["page"], 0) + regressions
+    fails = dict(
+        con.execute("SELECT page, count(DISTINCT build) FROM coverage WHERE result='fail' GROUP BY page").fetchall()
+    )
+    for page, n in fails.items():
         score[page] = score.get(page, 0) + n
-    return score
+    return score, sev, reg, fails
 
 
 def hotspots(con, top=10, as_json=False):
     """Pages ranked by bug history (the score gaps breaks ties with), with what makes it up."""
-    score, rows = _hotspots(con), []
-    fails = dict(
-        con.execute("SELECT page, count(DISTINCT build) FROM coverage WHERE result='fail' GROUP BY page").fetchall()
-    )
+    (score, sev, reg, fails), rows = _bug_history(con), []
     for page in sorted(score, key=lambda p: (-score[p], p))[:top]:
-        sev = {}
-        reg = 0
-        for x in con.execute(
-            "SELECT severity, status, regressed_count FROM bugs WHERE page=? AND status != 'INVALID'", (page,)
-        ):
-            k = (core.norm(x["severity"]).split() or ["unrated"])[0]
-            sev[k] = sev.get(k, 0) + 1
-            reg += max(x["regressed_count"] or 0, int(x["status"] == "REGRESSED"))
         rows.append(
-            {"page": page, "score": score[page], "bugs": sev, "regressions": reg, "failed_builds": fails.get(page, 0)}
+            {
+                "page": page,
+                "score": score[page],
+                "bugs": sev.get(page, {}),
+                "regressions": reg.get(page, 0),
+                "failed_builds": fails.get(page, 0),
+            }
         )
     if as_json:
         return json.dumps(rows, indent=1)
@@ -397,11 +467,12 @@ def history(con, route=None, builds=5, as_json=False):
     plural = lambda n, w: f"{n} {w}{'s' * (n != 1)}"
     if route:
         page = core.norm_route(route)
-        runs = sorted(
-            (x for x in con.execute("SELECT * FROM runs") if core.norm_route(x["target"]) == page),
-            key=lambda x: x["ts"] or "",
-            reverse=True,
-        )[:20]
+        runs = []
+        for x in con.execute("SELECT * FROM runs ORDER BY coalesce(ts, '') DESC, rowid"):  # newest first
+            if core.norm_route(x["target"]) == page:
+                runs.append(x)
+                if len(runs) == 20:
+                    break
         if as_json:
             return json.dumps({"page": page, "runs": [dict(x) for x in runs]}, indent=1)
         return (
@@ -418,13 +489,22 @@ def history(con, route=None, builds=5, as_json=False):
             else f"no runs on {page} yet"
         )
     out = []
-    for b, last in con.execute(
+    top = con.execute(
         "SELECT build, max(ts) FROM runs GROUP BY build ORDER BY max(ts) DESC LIMIT ?", (builds,)
+    ).fetchall()
+    keys = [b for b, _ in top]
+    marks = ",".join("?" * len(keys))
+    by_build: dict = {}
+    for x in con.execute(
+        f"SELECT build, target, cases_pass, cases_fail, cases_blocked FROM runs WHERE build IN ({marks})", keys
     ):
-        rs = con.execute(
-            "SELECT target, cases_pass, cases_fail, cases_blocked FROM runs WHERE build=?", (b,)
-        ).fetchall()
-        n = lambda sql: con.execute(sql, (b,)).fetchone()[0]  # noqa: B023 - called in this loop pass
+        by_build.setdefault(x["build"], []).append(x)
+    count = lambda sql: dict(con.execute(sql.format(marks), keys).fetchall())
+    new = count("SELECT first_build, count(*) FROM bugs WHERE first_build IN ({}) AND status != 'INVALID' GROUP BY 1")
+    fixed = count("SELECT fixed_build, count(*) FROM bugs WHERE fixed_build IN ({}) GROUP BY 1")
+    back = count("SELECT last_build, count(*) FROM bugs WHERE last_build IN ({}) AND status='REGRESSED' GROUP BY 1")
+    for b, last in top:
+        rs = by_build.get(b, [])
         out.append(
             {
                 "build": b,
@@ -434,9 +514,9 @@ def history(con, route=None, builds=5, as_json=False):
                 "cases_pass": sum(x["cases_pass"] or 0 for x in rs),
                 "cases_fail": sum(x["cases_fail"] or 0 for x in rs),
                 "cases_blocked": sum(x["cases_blocked"] or 0 for x in rs),
-                "new_bugs": n("SELECT count(*) FROM bugs WHERE first_build=? AND status != 'INVALID'"),
-                "fixed": n("SELECT count(*) FROM bugs WHERE fixed_build=?"),
-                "regressed": n("SELECT count(*) FROM bugs WHERE last_build=? AND status='REGRESSED'"),
+                "new_bugs": new.get(b, 0),
+                "fixed": fixed.get(b, 0),
+                "regressed": back.get(b, 0),
             }
         )
     if as_json:
