@@ -32,7 +32,7 @@ To update: `claude plugin marketplace update qa-sdet && claude plugin update qa-
 | `qa-analyze`, `qa-plan`, `qa-run`, `qa-report` `1234` | One stage at a time on that folder: analysis, cases (no browser), the run (`--cases TC-1,TC-2`), the Jira handoff |
 | `/qa-sdet:qa-explore <page>... \| --changed \| --top N` | Exploratory bug hunt on one or more pages; with no page, offers the top 5 |
 | `/qa-sdet:qa-init [folders] [--full]` | Maps routes, locators, rules and endpoints from source into memory |
-| `/qa-sdet:qa-trace <feature\|route\|ticket> [--repo <dir>] [--save]` | Read-only trace of a feature through frontend, backend, database, config, integrations and tests, with `file:line` evidence and what to test |
+| `/qa-sdet:qa-trace <feature\|route\|ticket> [--repo <dir>] [--save] [--technical]` | Read-only, plain-English guide to a feature from its code: pages and routes, where each part is and how to reveal it, steps, rules, test cases; `--technical` adds the code references |
 | `/qa-sdet:qa-memory <subcommand>` | Queries or updates memory (`card`, `gaps`, `bugs`, `bug-status`, `stale`, …) |
 | `/qa-sdet:qa-feedback [note \| show \| analyze \| export \| report]` | Logs a plugin problem, lists what keeps going wrong, or exports an anonymized digest of the plugin log |
 

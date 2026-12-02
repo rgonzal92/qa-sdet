@@ -215,7 +215,7 @@ Reads your source folders and maps routes, element locators, validation rules an
 
 ### `/qa-sdet:qa-trace` — how a feature works, from its code
 
-Explains one feature from the source: give it a feature or component name, a route (`/settings`), an endpoint (`POST /api/zones`), a ticket (`1234`) or a description in plain words. It follows the real code path through every layer: the screens and forms, the API and its validation, the database, permissions, feature flags and config, shared code and events, and the automated tests. The answer is a report in seven parts: what the feature does, how to reach it, its rules, the code path with `file:line` references, what else it affects, what to test (with the gaps in today's tests), and anything odd it found. Each statement says where it comes from: the ticket (intended), the code (source-verified) or an earlier QA run in memory (runtime-verified). A place where these disagree, such as a form field the API names differently, is called out.
+Explains one feature from the source: give it a feature or component name, a route (`/settings`), an endpoint (`POST /api/zones`), a ticket (`1234`) or a description in plain words. It reads the real code path through every layer behind the scenes: the screens and forms, the API and its validation, the database, permissions, feature flags and config, shared code and events, and the automated tests. The answer is a plain-English Feature Guide in seven parts, with no file names or source code: what the feature does; the pages and routes it touches, where each part sits on the page and how to reveal it (the clicks, role, setting or data it needs); how to use it, step by step; its rules and edge cases; what else it affects; test cases, when there is something to test; and the discrepancies, gaps and open questions. Add `--technical` for an eighth part for developers: `file:line` references, API paths, database details, config keys and test files. Each statement says where it comes from: the ticket (intended), the code (source-verified) or an earlier QA run in memory (runtime-verified). A place where these disagree, such as a form field the API names differently, is called out.
 
 It is read-only: no browser, no Jira writes, no change to your code, and no file unless you ask for one. With a ticket it reads Jira through `acli` (without `acli`, it traces from your words or asks you to paste the ticket). It traces the folders in `sourcePaths`, the ones `qa-init` mapped, and the project.
 
@@ -223,11 +223,13 @@ It is read-only: no browser, no Jira writes, no change to your code, and no file
 |---|---|
 | `--repo <dir>` | Also trace this source folder (repeat for several) |
 | `--save` | Also save the report to `qa-out/traces/<YYYY-MM-DD>-<slug>.md` |
+| `--technical` | Append a Technical Reference section with `file:line` references, API paths, database details and test files |
 
 ```
 /qa-sdet:qa-trace speed zone form
 /qa-sdet:qa-trace 1234 --save
 /qa-sdet:qa-trace "how are incidents sorted?" --repo ~/work/traffic-api
+/qa-sdet:qa-trace 1234 --technical --save
 ```
 
 ### `/qa-sdet:qa-memory` — ask the memory
@@ -717,7 +719,7 @@ To update: `pi update --extensions` (or `/reload` inside Pi after pulling a loca
 | `/qa-sdet:qa-report 1234` or a `qa-out/` folder | Stage 4: `dup-check --all`, `audit-bugs` and `report` on the folder, then the verdicts and the Jira comment and filing commands to run; no browser |
 | `/qa-sdet:qa-explore <url \| route \| page name>... \| --changed \| --top N [--faults] [--may-change '<what>'] [--focus '<charter>']` | Exploratory bug hunt on one or more pages (or `--changed` / `--top N` from `qa-mem gaps`) into one report; with no page, offers the top 5; `--focus` narrows to a charter |
 | `/qa-sdet:qa-init [folders] [--full]` | Maps routes, locators, validation rules and endpoints from source into memory |
-| `/qa-sdet:qa-trace <feature \| component \| route \| endpoint \| ticket \| "description"> [--repo <dir>] [--save]` | Read-only trace of one feature through the source (frontend, backend, database, permissions and config, integrations and events, tests) from `qa-mem trace-context`, replied as a seven-section report (`references/feature-trace.md`) with `file:line` evidence, each claim labelled Intended, Source-verified or Runtime-verified; no browser, no Jira write, no file unless `--save` (`qa-mem trace-out`, then `qa-out/traces/`) |
+| `/qa-sdet:qa-trace <feature \| component \| route \| endpoint \| ticket \| "description"> [--repo <dir>] [--save] [--technical]` | Read-only trace of one feature through the source (frontend, backend, database, permissions and config, integrations and events, tests) from `qa-mem trace-context`, replied as a seven-section plain-English Feature Guide (`references/feature-trace.md`): pages and routes, where each part sits and how to reveal it, steps, rules, impact, test cases and discrepancies, each claim labelled Intended, Source-verified or Runtime-verified, with no file names or code; `--technical` appends section 8 with the `file:line` references; no browser, no Jira write, no file unless `--save` (`qa-mem trace-out`, then `qa-out/traces/`) |
 | `/qa-sdet:qa-memory <subcommand>` | Queries or updates memory (`card`, `gaps`, `search`, `bugs`, `bug-status`, `bug-sync`, `stale`, `hash`, `doctor`, `browsers`, `where`) |
 | `/qa-sdet:qa-feedback [note \| analyze \| export \| report \| show \| clear]` | Logs a plugin bug, nuisance, or idea to the project's plugin log (`qa-out/plugin-log.jsonl`), views recent plugin events, analyzes the log into tiered findings (`qa-mem plugin-log analyze`), or exports a work-safe anonymized Markdown digest to share for self-improvement (`report`: export, then drop the reported events from the log) |
 

@@ -886,18 +886,33 @@ class Docs(unittest.TestCase):
     def test_the_trace_reference_gives_the_reports_sections_and_its_evidence_labels(self):
         ref, skill = text("references/feature-trace.md"), text("skills/qa-trace/SKILL.md")
         sections = (
-            "1. Functional Overview",
-            "2. Access and Usage",
-            "3. Behavior and Business Rules",
-            "4. Implementation Trace",
-            "5. Dependencies and Impact",
-            "6. QA Considerations",
-            "7. Additional Findings",
+            "1. Plain-English Overview",
+            "2. Affected Pages, Routes, and Components",
+            "3. How to Access and Use It",
+            "4. Rules, Behavior, and Edge Cases",
+            "5. What Else It Affects",
+            "6. Test Cases (When Applicable)",
+            "7. Discrepancies, Gaps, and Open Questions",
+            "8. Technical Reference (--technical)",
         )
         self.assertEqual(tuple(re.findall(r"^## (\d\. .+)$", ref, re.M)), sections)
         for label in ("Intended", "Source-verified", "Runtime-verified"):
             self.assertIn(f"**{label}**", ref, label)
-        self.assertEqual(len(re.findall(r"^### Layer \d", ref, re.M)), 6)  # frontend to tests
+        self.assertEqual(len(re.findall(r"^### Layer \d", ref, re.M)), 6)  # frontend to tests: read behind the scenes
+        # the guide's tables: where each component sits and how to reveal it, and the test cases
+        self.assertIn("| Page | Route / URL | Role in This Feature |", ref)
+        self.assertIn("| Page & Route | Component / UI Element | Where on the Page | How to View / Reveal It |", ref)
+        self.assertIn("| ID | Page / Area | Scenario | Steps | Expected Result | Priority |", ref)
+        self.assertIn("| AC | Requirement (Intended) | Current App Behavior (Source-verified) | Status |", ref)
+        self.assertIn("| Layer | File:Line | Symbol / Endpoint | What It Does |", ref)
+        self.assertIn("Not applicable: <reason>", ref)  # an informational question gets no padded test cases
+        # sections 1 to 7 are plain English; code details only in section 8, only with --technical
+        rules = ref[ref.index("## Plain-English output rules") :]
+        for left_out in ("file names", "line numbers", "code snippets", "API paths", "table", "environment variable"):
+            self.assertIn(left_out, rules, left_out)
+        self.assertIn("only when the user passed `--technical`", ref)
+        self.assertIn("--technical", skill)
+        self.assertIn("--technical", text("docs/GUIDE.md"))
         self.assertIn("feature-trace.md", skill)
         self.assertIn("qa-out/traces/", skill)
 
