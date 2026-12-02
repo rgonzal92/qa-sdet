@@ -403,6 +403,16 @@ class Explorer(Case):
         self.assertIn("inbox-sync", g.MANUAL_WRITES)  # it runs bug-sync, the user's
         self.assertIn("dup-check", g.COORDINATOR_CMDS)  # --all too
 
+    def test_the_run_folders_are_the_coordinators(self):  # rundir makes and renames them, migrate-folders renames
+        for cmd in (
+            f"qa-mem rundir '{ERUN}' --keys T-2 --title 'Speed form'",
+            f"qa-mem rundir '{ERUN}' --keys T-1 --title 'Speed form' --rename",
+            f"qa-mem migrate-folders '{ERUN}' --apply",
+        ):
+            self.assertEqual(ex(cmd), "deny", cmd)
+            self.assertEqual(run(cmd), "allow", cmd)
+        self.assertLessEqual({"rundir", "migrate-folders"}, g.COORDINATOR_CMDS)
+
     def test_the_page_probes_are_the_explorers_and_approved_at_once(self):
         for cmd in ("qa-mem probe broken", "qa-mem probe narrow", "qa-mem probe rows '[role=row]'"):
             self.assertEqual(ex(cmd), "allow", cmd)

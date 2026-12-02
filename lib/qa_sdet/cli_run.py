@@ -15,14 +15,23 @@ from . import core, usage
 def cmd_rundir(args: list[str]) -> int | None:
     from . import ops
 
-    o = usage.opts(args, valued=("--keys", "--route", "--label", "--prefix", "--title"), flags=("--init-explore",))
+    o = usage.opts(
+        args, valued=("--keys", "--route", "--label", "--prefix", "--title"), flags=("--init-explore", "--rename")
+    )
     if len(o["_"]) != 1 or sum(k in o for k in ("--keys", "--route", "--label")) != 1:
         raise core.BadInput(f"usage: qa-mem rundir {usage.COMMANDS['rundir']}")
     if (o.get("--init-explore") and ("--keys" in o or "--prefix" in o)) or (
-        "--title" in o and not o.get("--init-explore")
+        "--title" in o and not o.get("--init-explore") and "--keys" not in o
     ):
-        raise core.BadInput("rundir: --init-explore (and its --title) is for an explore run's --route or --label")
-    if "--keys" in o:  # a ticket's folder is its key, reused by every re-run: one ticket each, a plan in it too
+        raise core.BadInput(
+            "rundir: --title names a ticket's folder (--keys) or an explore run's plan (--init-explore, for --route "
+            "or --label)"
+        )
+    if o.get("--rename") and not ("--keys" in o and "--title" in o):
+        raise core.BadInput(
+            "rundir: --rename moves a ticket's folder to the name its --title gives (--keys KEY --title)"
+        )
+    if "--keys" in o:  # a ticket's folder is <KEY>-<slug>, reused by every re-run: one ticket each, a plan in it too
         keys = ops.expand_keys([o["--keys"]], core.config().get("jiraKeyPrefix"))
         if len(keys) > 1:
             raise core.BadInput(
@@ -30,7 +39,7 @@ def cmd_rundir(args: list[str]) -> int | None:
             )
         if "--prefix" in o:
             raise core.BadInput("rundir: --prefix is for --route and --label; a ticket's plan goes in its folder")
-        print(ops.ticket_rundir(o["_"][0], keys[0]))
+        print(ops.ticket_rundir(o["_"][0], keys[0], o.get("--title"), bool(o.get("--rename"))))
     else:
         label = ops.run_label(None, o.get("--route"), o.get("--label"), o.get("--prefix") or "")
         run = ops.make_rundir(o["_"][0], label, plan=o.get("--prefix") == "plan-")  # a plan in qa-out, else qa-out/runs
@@ -38,6 +47,30 @@ def cmd_rundir(args: list[str]) -> int | None:
             ops.init_explore_plan(run, o.get("--route"), o.get("--title") or o.get("--route") or o["--label"])
         print(run)
     return 0
+
+
+def cmd_migrate_folders(args: list[str]) -> int | None:
+    """Each legacy qa-out/<KEY>/ folder to <KEY>-<slug>/ (ops.migrate_ticket_folders): a dry run unless --apply; exit 1
+    when a conflict is left for the user."""
+    from . import ops
+
+    o = usage.opts(args, flags=("--apply",))
+    if len(o["_"]) != 1:
+        raise core.BadInput(f"usage: qa-mem migrate-folders {usage.COMMANDS['migrate-folders']}")
+    got = ops.migrate_ticket_folders(o["_"][0], apply=bool(o.get("--apply")))
+    lines = [f"{tag} {old} -> {new}" for tag, k in (("RENAMED", "renamed"), ("PLAN", "planned")) for old, new in got[k]]
+    lines += [f"OK {name}" for name in got["ok"]]
+    lines += [
+        f"{tag} {name}: {why}" for tag, k in (("SKIP", "skipped"), ("CONFLICT", "conflicts")) for name, why in got[k]
+    ]
+    n = {k: len(v) for k, v in got.items()}
+    lines.append(
+        f"migrate-folders: {n['renamed']} renamed, {n['planned']} to rename, {n['ok']} named already, "
+        f"{n['skipped']} skipped, {n['conflicts']} to settle by hand"
+        + ("; a dry run: run it again with --apply to rename" if got["planned"] else "")
+    )
+    print("\n".join(lines))
+    return 1 if got["conflicts"] else 0
 
 
 def cmd_marker(args: list[str]) -> int | None:
@@ -398,6 +431,7 @@ def cmd_plugin_log(args: list[str]) -> int | None:
 
 HANDLERS = {  # the commands that need no memory DB
     "rundir": cmd_rundir,
+    "migrate-folders": cmd_migrate_folders,
     "marker": cmd_marker,
     "browser-open": cmd_browser_open,
     "session-check": cmd_session_check,

@@ -184,6 +184,8 @@ COORDINATOR_CMDS = {
     "dup-check",
     "next-action",
     "teardown",
+    "rundir",  # makes and renames run folders
+    "migrate-folders",
 }
 SHELLS, INTERP_RE = {"bash", "sh", "zsh", "dash", "ksh", "fish"}, re.compile(r"python[\d.]*|node|nodejs|perl|ruby")
 AGENT_RE = re.compile(r"claude(-code)?|codex|gemini(-cli)?|aider(-chat)?")

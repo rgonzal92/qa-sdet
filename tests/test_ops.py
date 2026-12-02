@@ -286,6 +286,66 @@ class TicketFolderName(Base):
         self.assertEqual(ops.ticket_folders_for(self.t / "nope", "PROJ-1"), [])
 
 
+class TicketFolderCli(Base):
+    """`qa-mem rundir --keys KEY [--title <text>] [--rename]` and `qa-mem migrate-folders <project> [--apply]`."""
+
+    def setUp(self):
+        super().setUp()
+        self.out = ops.project_dir(self.proj) / "qa-out"
+
+    def test_rundir_names_a_ticket_folder_by_its_title_and_prints_only_its_path(self):
+        self.config(jiraKeyPrefix="PROJ")
+        code, out, err = cli("rundir", str(self.proj), "--keys", "123", "--title", "Login validation")
+        self.assertEqual((code, out, err), (0, f"{self.out / 'PROJ-123-login-validation'}\n", ""))
+        (self.out / "PROJ-124").mkdir()  # a legacy folder: upgraded, said on stderr
+        code, out, err = cli("rundir", str(self.proj), "--keys", "PROJ-124", "--title=Speed form")
+        self.assertEqual((code, out), (0, f"{self.out / 'PROJ-124-speed-form'}\n"))
+        self.assertIn("renamed PROJ-124 -> PROJ-124-speed-form", err)
+        code, out, err = cli("rundir", str(self.proj), "--keys", "123", "--title", "Login form", "--rename")
+        self.assertEqual((code, out), (0, f"{self.out / 'PROJ-123-login-form'}\n"))
+        self.assertIn("renamed PROJ-123-login-validation -> PROJ-123-login-form", err)
+        self.assertEqual(cli("rundir", str(self.proj), "--keys", "123")[1], out)  # no title: the folder there
+        for bad in (
+            ("--keys", "PROJ-1", "--rename"),  # no name to move to
+            ("--label", "x", "--rename"),
+            ("--route", "/x", "--title", "t"),  # a title of a dated run's folder: --init-explore's plan only
+            ("--keys", "PROJ-1", "--title", "t", "--init-explore"),
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(cli("rundir", str(self.proj), *bad)[:2], (2, ""))
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["PROJ-123-login-form", "PROJ-124-speed-form"])
+
+    def test_migrate_folders_previews_then_applies_and_says_what_needs_a_hand(self):
+        from support import PLAN1
+
+        (self.out / "PROJ-1/.data").mkdir(parents=True)
+        (self.out / "PROJ-1/.data/plan.json").write_text(json.dumps(PLAN1))
+        code, out, err = cli("migrate-folders", str(self.proj))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("PLAN PROJ-1 -> PROJ-1-speed-limit-form", out)
+        self.assertIn("--apply", out)
+        self.assertTrue((self.out / "PROJ-1").is_dir())
+        code, out, _ = cli("migrate-folders", str(self.proj), "--apply")
+        self.assertEqual(code, 0)
+        self.assertIn("RENAMED PROJ-1 -> PROJ-1-speed-limit-form", out)
+        self.assertTrue((self.out / "PROJ-1-speed-limit-form/.data/plan.json").is_file())
+        code, out, _ = cli("migrate-folders", str(self.proj), "--apply")
+        self.assertEqual(code, 0)
+        self.assertIn("OK PROJ-1-speed-limit-form", out)
+        self.assertNotIn("RENAMED", out)
+        for name in ("PROJ-2", "PROJ-2-x"):
+            (self.out / name).mkdir()
+        (self.out / "PROJ-3").mkdir()
+        code, out, _ = cli("migrate-folders", str(self.proj), "--apply")
+        self.assertEqual(code, 1)  # a conflict is the user's to settle; the rest is still reported
+        self.assertIn("CONFLICT PROJ-2, PROJ-2-x: several folders for PROJ-2", out)
+        self.assertIn("SKIP PROJ-3: no plan.json", out)
+        self.assertIn("OK PROJ-1-speed-limit-form", out)
+        for bad in ((), (str(self.t / "nope"),), (str(self.proj), "--bogus"), (str(self.proj), str(self.proj))):
+            with self.subTest(bad=bad):
+                self.assertEqual(cli("migrate-folders", *bad)[0], 2)
+
+
 class TicketFolderLife(Base):
     """ops.ticket_rundir: a ticket's folder is made once as <KEY>-<slug>, kept when the title changes, renamed only
     on request, and a legacy bare <KEY> folder is upgraded in place; two folders for one key, a link or a live run is

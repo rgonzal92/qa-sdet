@@ -6,8 +6,9 @@ source files deterministically, the qa-mapper agent writes qa-out/init/code-map-
 hook ingests it into the `codemap` table (hints from source, never requirements). The user's manual writes
 are `bug-status` and `stale`.
 
-Run folders (qa-out/<KEY>/ per ticket, reused by its re-runs, and qa-out/<date>-plan-<label>/ per text plan; every
-other run in qa-out/runs/<date>-<label>/, core.qa_out_of): `rundir` makes one, `case`, `record` and `finish` write an explorer's .data/run-<slug>.json (ingested like run.json), and `report` renders REPORT.md
+Run folders (qa-out/<KEY>-<slug>/ per ticket, reused by its re-runs, and qa-out/<date>-plan-<label>/ per text plan;
+every other run in qa-out/runs/<date>-<label>/, core.qa_out_of): `rundir` makes one, `migrate-folders` renames a
+legacy qa-out/<KEY>/, `case`, `record` and `finish` write an explorer's .data/run-<slug>.json (ingested like run.json), and `report` renders REPORT.md
 (and qa-out/README.md for a ticket or a plan) from .data/plan.json and those files.
 Wrappers (`marker`, `browser-open`, `prune`, `setup-permissions`) keep skill commands to one shape.
 """

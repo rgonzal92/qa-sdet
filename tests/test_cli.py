@@ -67,8 +67,8 @@ class Cli(Base):
     def test_rundir_usage_names_one_key(self):  # one folder per ticket: the usage must not invite K1,K2
         self.assertEqual(
             usage.COMMANDS["rundir"],
-            "<project> (--keys KEY | --route <route> [--prefix plan-] | --label <text> [--prefix plan-]) "
-            "[--init-explore [--title <text>]]",
+            "<project> (--keys KEY [--title <text>] [--rename] | --route <route> [--prefix plan-] | --label <text> "
+            "[--prefix plan-]) [--init-explore [--title <text>]]",
         )
         self.config(jiraKeyPrefix="PROJ")
         code, out, _ = cli("rundir", str(self.proj), "--keys", "7")
