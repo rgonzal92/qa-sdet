@@ -15,6 +15,7 @@ from guard_support import (
     MAIN,
     MAPPER,
     PROF,
+    PROJ,
     RUN,
     TMP,
     D,
@@ -315,6 +316,17 @@ class Explorer(Case):
             self.assertEqual(run(cmd), "allow", cmd)
         self.assertLessEqual({"rundir", "migrate-folders"}, g.COORDINATOR_CMDS)
 
+    def test_a_saved_trace_is_the_main_sessions(self):  # /qa-sdet:qa-trace --save: qa-out/traces/ holds no run
+        cmd = f"qa-mem trace-out '{ERUN}' --label 'speed-zones'"
+        self.assertEqual(ex(cmd), "deny")
+        self.assertEqual(run(cmd), "allow")
+        self.assertIn("trace-out", g.COORDINATOR_CMDS)
+        bare = project(slug="form")  # a marker without run_dir: the explorer's files may go in any run of the project
+        for folder in ("traces", "init", "runs"):  # qa-out's folders that are no run themselves
+            path = bare / f"qa-out/{folder}/bugs/BUG-1.md"
+            self.assertEqual(file_tool("Write", path, EX, bare, content="x"), "deny", path)
+        self.assertIsNone(file_tool("Write", bare / "qa-out/T-2/bugs/BUG-1.md", EX, bare, content="x"))  # a run's
+
     def test_the_page_probes_are_the_explorers_and_approved_at_once(self):
         for cmd in (
             "qa-mem probe broken",
@@ -574,6 +586,16 @@ class Approval(Case):
         )
         self.each("allow", ["playwright-cli -s=qa snapshot | grep x", f"cd {RUN} && qa-mem where"])  # filters: any role
         self.each(None, ["git status", "cd /tmp && qa-mem where"])
+
+    def test_the_trace_helpers_run_at_once(self):  # /qa-sdet:qa-trace: one bundle call, and --save's path
+        cmds = [
+            f"qa-mem trace-context '{PROJ}' --query 'speed zones' --repo '{PROJ}'",
+            f"qa-mem trace-context '{PROJ}' --tickets '1234,OPS-7'",
+            f"qa-mem trace-out '{PROJ}' --label 'speed-zones'",
+            f"qa-mem trace-out '{PROJ}' --keys '1234' --title 'Speed limit form'",
+        ]
+        self.each("allow", cmds, lambda c: run(c, cwd=PROJ))
+        self.assertEqual(ex(cmds[0].replace(str(PROJ), str(ERUN))), "allow")  # a read: the explorer's too
 
     def test_write_approvals(self):
         self.assertIsNone(file_tool("Write", OUT / "bugs/BUG-2.md", "", content="x"))  # the main session's

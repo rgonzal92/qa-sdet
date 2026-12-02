@@ -534,10 +534,10 @@ describe("skill expansion and slash aliases", () => {
   it("lists every skill folder on disk, and only those", () => {
     const onDisk = fs.readdirSync(path.join(ROOT, "skills")).filter((d) => fs.existsSync(path.join(ROOT, "skills", d, "SKILL.md")));
     assert.deepEqual([...SKILL_NAMES].sort(), onDisk.sort());
-    assert.equal(SKILL_NAMES.length, 12);
+    assert.equal(SKILL_NAMES.length, 13);
   });
 
-  it("parses /skill:qa-* and /qa-sdet:qa-* aliases for all 12 skills", () => {
+  it("parses /skill:qa-* and /qa-sdet:qa-* aliases for all 13 skills", () => {
     for (const skill of SKILL_NAMES) {
       assert.deepEqual(parseSlashAlias(`/skill:${skill} 123 --retest`), { skill, args: "123 --retest" });
       assert.deepEqual(parseSlashAlias(`/qa-sdet:${skill}`), { skill, args: "" });
@@ -547,7 +547,7 @@ describe("skill expansion and slash aliases", () => {
     assert.equal(parseSlashAlias("plain text"), null);
   });
 
-  it("expands all 12 SKILL.md files with zero leftover Claude placeholders", () => {
+  it("expands all 13 SKILL.md files with zero leftover Claude placeholders", () => {
     for (const skill of SKILL_NAMES) {
       const expanded = expandSkill(ROOT, skill, "1234", "/tmp/my proj");
       assert.ok(!expanded.includes("${CLAUDE_SKILL_DIR}"), `${skill} still contains CLAUDE_SKILL_DIR`);

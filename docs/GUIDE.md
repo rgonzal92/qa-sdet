@@ -29,6 +29,7 @@ Jira ticket  →  test plan  →  test cases  →  browser run  →  REPORT.md +
 | Get test cases only | Writes the plan and cases, no browser |
 | Find bugs on a page | Runs an exploratory bug hunt, no ticket needed |
 | Learn your app | Reads your source code and maps pages, fields, rules and API calls |
+| Understand a feature | Traces it through the source, screen to database to tests, and explains how it works and what to test; changes nothing |
 | Know what it knows | Answers questions about pages, bugs and coverage from its memory |
 
 It **never** writes to Jira for you. It prints the exact command to file a bug or post a comment, and you run it.
@@ -82,6 +83,7 @@ Then restart Claude Code.
 | Hunt bugs on one page | `/qa-sdet:qa-explore /settings` |
 | Ask what to explore next | `/qa-sdet:qa-explore` (offers the top 5) |
 | Explore pages whose code changed | `/qa-sdet:qa-explore --changed` |
+| Learn how a feature works, before testing it | `/qa-sdet:qa-trace speed zone form` (or a ticket, route or endpoint; read-only) |
 | See what it knows about a page | `/qa-sdet:qa-memory card /settings` |
 | Mark a bug as filed in Jira | `/qa-sdet:qa-memory bug-status a1b2c3 FILED PROJ-999` |
 | Tell it there's a new build | `/qa-sdet:qa-memory stale 1.44.0` |
@@ -95,7 +97,7 @@ You can also just ask in plain words: "write test cases for 1234" or "explore th
 
 ## 5. Slash commands
 
-There are 12. You type these in Claude Code. A ticket goes through four stages, each its own command on the ticket's folder `qa-out/<KEY>-<slug>/` (its key and its title in a few words): `qa-analyze` (what to test), `qa-plan` (the cases), `qa-run` (the browser run) and `qa-report` (the Jira handoff); `qa-verify` runs all four.
+There are 13. You type these in Claude Code. A ticket goes through four stages, each its own command on the ticket's folder `qa-out/<KEY>-<slug>/` (its key and its title in a few words): `qa-analyze` (what to test), `qa-plan` (the cases), `qa-run` (the browser run) and `qa-report` (the Jira handoff); `qa-verify` runs all four.
 
 ### `/qa-sdet:qa-setup` — one-time setup
 
@@ -211,6 +213,23 @@ Reads your source folders and maps routes, element locators, validation rules an
 /qa-sdet:qa-init ~/work/traffic-ui --full
 ```
 
+### `/qa-sdet:qa-trace` — how a feature works, from its code
+
+Explains one feature from the source: give it a feature or component name, a route (`/settings`), an endpoint (`POST /api/zones`), a ticket (`1234`) or a description in plain words. It follows the real code path through every layer: the screens and forms, the API and its validation, the database, permissions, feature flags and config, shared code and events, and the automated tests. The answer is a report in seven parts: what the feature does, how to reach it, its rules, the code path with `file:line` references, what else it affects, what to test (with the gaps in today's tests), and anything odd it found. Each statement says where it comes from: the ticket (intended), the code (source-verified) or an earlier QA run in memory (runtime-verified). A place where these disagree, such as a form field the API names differently, is called out.
+
+It is read-only: no browser, no Jira writes, no change to your code, and no file unless you ask for one. With a ticket it reads Jira through `acli` (without `acli`, it traces from your words or asks you to paste the ticket). It traces the folders in `sourcePaths`, the ones `qa-init` mapped, and the project.
+
+| Flag | What it does |
+|---|---|
+| `--repo <dir>` | Also trace this source folder (repeat for several) |
+| `--save` | Also save the report to `qa-out/traces/<YYYY-MM-DD>-<slug>.md` |
+
+```
+/qa-sdet:qa-trace speed zone form
+/qa-sdet:qa-trace 1234 --save
+/qa-sdet:qa-trace "how are incidents sorted?" --repo ~/work/traffic-api
+```
+
 ### `/qa-sdet:qa-memory` — ask the memory
 
 Runs one `qa-mem` memory command for you (see section 7). With nothing after it, shows known bugs and where the memory file is.
@@ -261,6 +280,7 @@ qa-out/                in your project: everything qa-sdet writes for it
   runs/2026-11-24-form/  an exploration run (fresh folder each time)
   INBOX.md             your Jira tickets (from qa-inbox)
   init/                the code map's scan files (from qa-init)
+  traces/              saved traces (from qa-trace --save)
   plugin-log.jsonl     the plugin's own log (/qa-sdet:qa-feedback)
 ```
 
@@ -501,6 +521,11 @@ qa-mem report qa-out/PROJ-1234-speed-limit-form
 qa-mem prep . 1234
 ```
 
+**`qa-mem trace-context <project> [--tickets K1,K2] [--query <text>] [--repo <dir>]...`** — `/qa-sdet:qa-trace`'s starting point, in one read-only call (it needs `--tickets` or `--query`): the source folders to trace (each `--repo`, `sourcePaths`, the folders the code map knows, the project; each once, with its git branch, commit and whether it has changes; a configured or mapped folder that is gone is a warning, a `--repo` that is no folder a usage error), the tickets read from Jira with read-only `acli` (`acli: false` with the reason when it is missing or signed out), memory's context for the words (routes, facts, bugs, decisions), the code-map rows of every area that match them (frontend, backend endpoints no page calls, tests), the top pages' cards, blind spots and code rows, `qa-rules.md` and any warnings, secrets scrubbed. It never creates or changes the memory DB (none, or an unreadable one, is said in the output), makes no `qa-out/` and runs `git status` without refreshing any index.
+```
+qa-mem trace-context . --query 'speed zone form' --repo ~/work/traffic-api
+```
+
 **`qa-mem inbox <project>`** — Turns a Jira search (on stdin) into the inbox table with NEW / CHANGED marks.
 
 **`qa-mem inbox-sync <project>`** — `qa-inbox` in one call: the inbox search (`inboxJql`) into the inbox table and INBOX.md, and the filed bugs' Jira states into memory (as `bug-sync`), with read-only acli searches run at once.
@@ -533,6 +558,7 @@ These are the building blocks the skills and explorer agents use during a run.
 | `qa-mem ingest <run.json>` | Loads one run file into memory |
 | `qa-mem ingest-pending <dir>...` | Loads every changed run file (the hooks run this) |
 | `qa-mem prune <project> [<run dir>]` | Deletes old page snapshots and temp files |
+| `qa-mem trace-out <project> (--keys K1,K2 [--title <text>] \| --label <text>)` | `/qa-sdet:qa-trace --save`: prints a fresh path `qa-out/traces/<YYYY-MM-DD>-<slug>.md` for the report (the ticket's folder name, the keys joined, or the label's words; `-2`, `-3` on a clash, never an existing file or link), making `qa-out/traces/` owner-only and `qa-out/` git-excluded; refuses a link or file in their place. The file itself is the skill's to write |
 
 ### 7.10 Plugin log
 
@@ -685,6 +711,7 @@ To update: `pi update --extensions` (or `/reload` inside Pi after pulling a loca
 | `/qa-sdet:qa-report 1234` or a `qa-out/` folder | Stage 4: `dup-check --all`, `audit-bugs` and `report` on the folder, then the verdicts and the Jira comment and filing commands to run; no browser |
 | `/qa-sdet:qa-explore <url \| route \| page name>... \| --changed \| --top N [--faults] [--may-change '<what>'] [--focus '<charter>']` | Exploratory bug hunt on one or more pages (or `--changed` / `--top N` from `qa-mem gaps`) into one report; with no page, offers the top 5; `--focus` narrows to a charter |
 | `/qa-sdet:qa-init [folders] [--full]` | Maps routes, locators, validation rules and endpoints from source into memory |
+| `/qa-sdet:qa-trace <feature \| component \| route \| endpoint \| ticket \| "description"> [--repo <dir>] [--save]` | Read-only trace of one feature through the source (frontend, backend, database, permissions and config, integrations and events, tests) from `qa-mem trace-context`, replied as a seven-section report (`references/feature-trace.md`) with `file:line` evidence, each claim labelled Intended, Source-verified or Runtime-verified; no browser, no Jira write, no file unless `--save` (`qa-mem trace-out`, then `qa-out/traces/`) |
 | `/qa-sdet:qa-memory <subcommand>` | Queries or updates memory (`card`, `gaps`, `search`, `bugs`, `bug-status`, `bug-sync`, `stale`, `hash`, `doctor`, `browsers`, `where`) |
 | `/qa-sdet:qa-feedback [note \| analyze \| export \| report \| show \| clear]` | Logs a plugin bug, nuisance, or idea to the project's plugin log (`qa-out/plugin-log.jsonl`), views recent plugin events, analyzes the log into tiered findings (`qa-mem plugin-log analyze`), or exports a work-safe anonymized Markdown digest to share for self-improvement (`report`: export, then drop the reported events from the log) |
 
@@ -724,6 +751,7 @@ qa-out/                           in the project (git-excluded, owner-only): eve
   2026-11-24-plan-speed-limits/   a plan from text (qa-plan): a fresh dated folder each time
   runs/2026-11-24-form/           an exploration run (qa-explore): a fresh dated folder each time
   init/                           from qa-init: scan-<area>.json and code-map-<area>.json (only when an area has files to map)
+  traces/<YYYY-MM-DD>-<slug>.md   a saved trace (qa-trace --save): no run folder, never indexed
   INBOX.md                        from qa-inbox
   plugin-log.jsonl                plugin self-improvement log: denials, hook/CLI errors, failed calls, nudges, stop bounces, notices, run summaries, token use, user notes (secrets masked)
   plugin-digest-YYYY-MM-DD.md     anonymized Markdown digest exported by `qa-mem plugin-log export` / `/qa-sdet:qa-feedback export`
@@ -888,7 +916,7 @@ The guard prevents mistakes during QA work; it is not a sandbox. It cuts a Bash 
 | 2 | The browser stays on `allowedHosts` and keeps its session | `goto`/`open`/`tab-new` and the URLs in an `eval` (`https://…`, `//host`) only to `allowedHosts`; denies `cookie-list\|get`, `localstorage-` and `sessionstorage-get\|list`, `request-headers`, `response-headers`, `state-save`, `tracing-start`, `run-code`, `delete-data`, `attach`, `install`, `--config`, `--cdp`, `--endpoint`, `--extension`; an `eval` reading `document.cookie` or storage values (`getItem`, `localStorage[…]`, `localStorage.<key>`) or sending a write (`fetch` with POST/PUT/PATCH/DELETE, `XMLHttpRequest`, `sendBeacon`); `route` and `network-state-set` without `--faults`. The explorer also may not clear or set cookies or storage, `state-load`, `webmcp-call`, `install-browser` or `open` a new browser |
 | 3 | Your sign-in and the memory DB stay safe | denies any word or redirection inside a browser profile (`open --profile <main profile>` aside) and `Read`/`Grep`/`Glob` on one; writes into the data folder (`>`, `>>`, `rm`, `mv`, a `cp` destination, `tee`, `truncate`, `sed -i`, `sqlite3` without `-readonly`, the file tools) and removing it or a folder above it short of HOME |
 | 4 | Memory removals ask | `qa-mem forget findings`, `codemap-forget` and `setup-permissions --apply` ask you |
-| 5 | The `qa-explorer` keeps to its run | `Write`/`Edit` only its run files (`<run>/bugs\|repro\|evidence\|scratch/<file>`, `.data/requests-`/`console-*.log`, `map-<n>.png` of the run folder the marker names; never `run-*.json`, `plan.json`, a brief, `REPORT.md`, the marker or the config); Bash writes (`>`, `>>`, `rm`, `mv`, `cp`, `tee`, `touch`, `truncate`, `sed -i`, `playwright-cli --filename`) only in its run folder or `/tmp`; no coordinator or manual `qa-mem` command (`report`, `ingest`, `prune`, `dispatch`, `marker`, `dup-check`, `next-action`, `rundir`, `migrate-folders`, the user's memory writes); no inline code (`python3 -c`, `node -e`, `bash -c`, `eval`, a pipe into a shell or interpreter); no other agent CLI; `curl`/`wget` only with a full URL on `allowedHosts`; no `nc`, `ssh`, `scp`, `telnet`, `socat`, `ftp` or `aria2c`; no `Read`/`Grep`/`Glob`/`LS` of a secret file (`.env*`, keys, credentials), credential folder (`~/.ssh`, `~/.aws`, …) or qa-sdet data, nor a `Grep`/`Glob`/`LS` rooted above one |
+| 5 | The `qa-explorer` keeps to its run | `Write`/`Edit` only its run files (`<run>/bugs\|repro\|evidence\|scratch/<file>`, `.data/requests-`/`console-*.log`, `map-<n>.png` of the run folder the marker names, or with a marker that names none, of a run of the project, never in `qa-out/runs/`, `init/` or `traces/` themselves; never `run-*.json`, `plan.json`, a brief, `REPORT.md`, the marker or the config); Bash writes (`>`, `>>`, `rm`, `mv`, `cp`, `tee`, `touch`, `truncate`, `sed -i`, `playwright-cli --filename`) only in its run folder or `/tmp`; no coordinator or manual `qa-mem` command (`report`, `ingest`, `prune`, `dispatch`, `marker`, `dup-check`, `next-action`, `rundir`, `migrate-folders`, `trace-out`, the user's memory writes); no inline code (`python3 -c`, `node -e`, `bash -c`, `eval`, a pipe into a shell or interpreter); no other agent CLI; `curl`/`wget` only with a full URL on `allowedHosts`; no `nc`, `ssh`, `scp`, `telnet`, `socat`, `ftp` or `aria2c`; no `Read`/`Grep`/`Glob`/`LS` of a secret file (`.env*`, keys, credentials), credential folder (`~/.ssh`, `~/.aws`, …) or qa-sdet data, nor a `Grep`/`Glob`/`LS` rooted above one |
 | 6 | The `qa-mapper` reads source | no secret file (`.env*`, keys, credentials), credential folder (`~/.ssh`, `~/.aws`, …), qa-sdet data or config, nor a `Grep` rooted above one; `Write`/`Edit` only `qa-out/init/code-map-<area>[-<n>].json` |
 | 7 | Plain calls run at once | approved: `playwright-cli`, the plugin's `qa-mem` (but the asks), read-only `acli`, `sleep` up to 30, and the read-only filters `grep`, `head`, `tail`, `sed -n 'N,Mp'`, `cut`, `sort`, `uniq`, `wc`, `cat`, `tr`, `awk`, `jq` (no `-f`, `-L`, `--rawfile`, `--slurpfile`, `$ENV`, `env`, `import`, `include`), `echo`, `printf`, `true`/`:`, `date` (`+FORMAT`, `-u`, `-I…`, `--iso-8601…` and `-R`, with no redirection), `test`, `stat`, `diff`, `ls` and `cd`, on files in the project or a run folder (never a secret file; jq's `.env` key and `awk -v` are fine), with an input redirection only from such a file and outputs only into a run folder or `/dev/null`; also the explorer's `rm`/`rm -f` of files inside its run's `scratch/` (not through a link out of it), its `Write` and `Edit` of its run files and its `Read`/`Grep`/`Glob`/`LS` in its run, its project and the plugin's references; the mapper's reads of its project and its `Write` or `Edit` of its code map. Never approved: a `$` outside single quotes, an unquoted glob outside a path's last part, a brace list, an assignment or wrapper in front |
 | 8 | Fail closed | a guard error on a call of QA work denies it; a command over 100 KB is denied |

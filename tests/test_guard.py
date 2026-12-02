@@ -503,12 +503,13 @@ class LibMirrorsGuard(unittest.TestCase):
                 self.assertEqual(gp.qa_out_of(str(p)), str(core.qa_out_of(p)))  # a cwd in qa-out is its project's
                 q = core.qa_out_of(p)
                 self.assertEqual(gp.run_roots({str(p), None, ""}), {str(q), str(q / "runs")})
-        runs = (out / "PROJ-1", out / "runs/r", out / "runs", out / "init", proj / "r", proj / "runs/r")
+        self.assertEqual(g.RUN_ROOTS_ONLY, core.RUN_ROOTS_ONLY)  # run_file keeps the explorer out of these
+        self.assertEqual(core.RUN_ROOTS_ONLY, ("runs", "init", "traces"))
+        runs = (out / "PROJ-1", out / "runs/r", out / "runs", out / "init", out / "traces", proj / "r", proj / "runs/r")
         for run in runs + (out / "x/runs/r",):
             with self.subTest(run=run):
                 inside = os.path.dirname(run) in gp.run_roots({str(proj)}) and os.path.basename(run) not in (
-                    "runs",
-                    "init",
+                    g.RUN_ROOTS_ONLY
                 )
                 self.assertEqual(core.is_run_dir(run), inside)
 

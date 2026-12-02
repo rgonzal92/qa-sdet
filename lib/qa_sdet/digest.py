@@ -67,7 +67,7 @@ _PATH_RE = re.compile(
 )
 _SYS_DIRS = {"usr", "dev", "bin", "etc", "proc", "sys"}  # a path of the machine: kept whole (not /tmp/<a record>)
 _KEEP_SEGS = {"qa-out", ".data", "bugs", "evidence", "repro", "scratch", "init", ".playwright-cli", "api", "graphql"}
-_KEEP_SEGS |= {"runs"}  # qa-out/runs/<run>
+_KEEP_SEGS |= {"runs", "traces"}  # qa-out/runs/<run>, qa-out/traces/<date>-<slug>.md
 _KEEP_SEGS |= {"plan.json", "REPORT.md", "INBOX.md", "jira-comment.txt", "plugin-log.jsonl", "history.jsonl"}
 _KEEP_SEGS |= {"review.json", "config.json", "qa-rules.md", "app.db", "#", "#!", ".active", ".active.progress"}
 _PLUGIN_DIRS = ("hooks/", "agents/", "skills/", "references/", "bin/", "tests/", "lib/qa_sdet/")  # the plugin's own

@@ -361,6 +361,32 @@ def cmd_plan_find(args: list[str]) -> int | None:
     return 0
 
 
+def cmd_trace_context(args: list[str]) -> int | None:
+    """/qa-sdet:qa-trace's read-only bundle: here, not in cli_memory, so a machine with no memory DB gets none made."""
+    from . import trace
+
+    o = usage.opts(args, valued=("--tickets", "--query"), multi=("--repo",))
+    tickets, query = o.get("--tickets", "").strip(), o.get("--query", "").strip()
+    if len(o["_"]) != 1 or not (tickets or query):
+        raise core.BadInput(f"usage: qa-mem trace-context {usage.COMMANDS['trace-context']} (--tickets or --query)")
+    bundle = trace.trace_context(
+        o["_"][0], ticket_args=[tickets] if tickets else (), query=query, repos=o.get("--repo", ())
+    )
+    print(json.dumps(bundle, indent=1))
+    return 0
+
+
+def cmd_trace_out(args: list[str]) -> int | None:
+    from . import ops, trace
+
+    o = usage.opts(args, valued=("--keys", "--title", "--label"))
+    if len(o["_"]) != 1 or ("--keys" in o) == ("--label" in o) or ("--title" in o and "--keys" not in o):
+        raise core.BadInput(f"usage: qa-mem trace-out {usage.COMMANDS['trace-out']}")
+    keys = ops.expand_keys([o["--keys"]], core.config().get("jiraKeyPrefix")) if "--keys" in o else []
+    print(trace.trace_out(o["_"][0], keys=keys, title=o.get("--title"), label=o.get("--label")))
+    return 0
+
+
 def cmd_setup_permissions(args: list[str]) -> int | None:
 
     from . import doctor
@@ -480,6 +506,8 @@ HANDLERS = {  # the commands that need no memory DB
     "dup-check": cmd_dup_check,
     "audit-bugs": cmd_audit_bugs,
     "plan-find": cmd_plan_find,
+    "trace-context": cmd_trace_context,
+    "trace-out": cmd_trace_out,
     "setup-permissions": cmd_setup_permissions,
     "plugin-log": cmd_plugin_log,
 }

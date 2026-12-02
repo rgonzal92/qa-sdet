@@ -47,6 +47,7 @@ Run folder
 - `report`: `report` (REPORT.md assembled section by section, the run index)
 - `runstate`: `plan-find`, `next-action`
 - `inbox`: `inbox`, `inbox-sync`, `prep`, `dup-check --all`
+- `trace`: `trace-context` (the read-only bundle of `/qa-sdet:qa-trace`: source folders and their git state, Jira, memory, the code map), `trace-out` (a saved trace's path in `qa-out/traces/`)
 
 Entry points
 - `usage`: the command table (`COMMANDS`), option parsing, usage errors

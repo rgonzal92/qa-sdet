@@ -67,7 +67,8 @@ class QaOut(Base):
     def test_is_run_dir_takes_tickets_plans_and_explore_runs_not_runs_or_init(self):
         out = self.proj / "qa-out"
         yes = [out / "PROJ-1", out / "2026-11-30-plan-x", out / "runs/2026-12-01-form"]
-        no = [out, out / "runs", out / "init", self.proj / "PROJ-1", self.proj / "runs/r", out / "runs/r/evidence"]
+        no = [out, out / "runs", out / "init", out / "traces", self.proj / "PROJ-1", self.proj / "runs/r"]
+        no += [out / "runs/r/evidence"]
         for p in yes + no:
             with self.subTest(p=p):
                 self.assertEqual(core.is_run_dir(p), p in yes)
@@ -77,7 +78,12 @@ class QaOut(Base):
         for run in (self.proj / "qa-out/PROJ-1", self.proj / "qa-out/runs/r"):
             with self.subTest(run=run):
                 self.assertEqual(core.project_of(run), proj)
-        for no in (self.proj / "qa-out/init", self.proj / "qa-out/runs", self.proj / "qa-out"):
+        for no in (
+            self.proj / "qa-out/init",
+            self.proj / "qa-out/runs",
+            self.proj / "qa-out/traces",
+            self.proj / "qa-out",
+        ):
             with self.subTest(no=no):
                 self.assertIsNone(core.project_of(no))
 
@@ -85,14 +91,15 @@ class QaOut(Base):
         from qa_sdet import report, runstate
 
         out = self.proj / "qa-out"
-        for sub in ("runs/2026-12-01-form/.data", "init/.data", "PROJ-1/.data"):
+        for sub in ("runs/2026-12-01-form/.data", "init/.data", "traces/.data", "PROJ-1/.data"):
             (out / sub).mkdir(parents=True)
             (out / sub / "plan.json").write_text(json.dumps({"kind": "ticket", "tickets": [{"key": "PROJ-1"}]}))
         self.assertEqual([p.name for p in runstate.plan_folders(out)], ["PROJ-1"])
         index = report.render_index(out)
         self.assertIn("PROJ-1", index)
-        self.assertNotIn("(runs/", index)  # no row links into qa-out/runs or qa-out/init
+        self.assertNotIn("(runs/", index)  # no row links into qa-out/runs, qa-out/init or qa-out/traces
         self.assertNotIn("(init/", index)
+        self.assertNotIn("(traces/", index)
 
 
 class Layout(Base):
@@ -134,6 +141,8 @@ class Layout(Base):
         subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
         self.config(app="x", browser="chrome", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"])
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        trace = Path(self.qa("trace-out", str(self.proj), "--label", "speed-zones").strip())  # first: the runs after it
+        trace.write_text("# Trace: speed zones\n")  # the skill's Write, with --save; prune and the index leave it be
         ticket = Path(self.qa("rundir", str(self.proj), "--keys", "PROJ-1").strip())
         self.run_page(ticket, PLAN1)
         explore = Path(self.qa("rundir", str(self.proj), "--label", "explore-1page").strip())
@@ -180,7 +189,19 @@ class Layout(Base):
         self.assertEqual(scan["init_dir"], str(qa_out / "init"))
         self.assertTrue((qa_out / "init/scan-frontend.json").is_file())
         top = {p.name for p in qa_out.iterdir()}
-        for want in ("PROJ-1", plan.name, "README.md", "runs", "init", "INBOX.md", "plugin-log.jsonl", ".scrubbed"):
+        self.assertEqual(trace.parent, qa_out / "traces")
+        self.assertEqual(trace.read_text(), "# Trace: speed zones\n")
+        for want in (
+            "PROJ-1",
+            plan.name,
+            "README.md",
+            "runs",
+            "init",
+            "traces",
+            "INBOX.md",
+            "plugin-log.jsonl",
+            ".scrubbed",
+        ):
             self.assertIn(want, top)
         self.assertTrue(any(n.startswith("plugin-digest-") for n in top), top)
         self.assertFalse(top & {".active", ".active.progress"})  # the marker is gone with the run
@@ -190,6 +211,7 @@ class Layout(Base):
         self.assertIn("PROJ-1", index)
         self.assertIn(plan.name, index)
         self.assertNotIn("explore", index)
+        self.assertNotIn("traces", index)
         log = [json.loads(x) for x in (qa_out / "plugin-log.jsonl").read_text().splitlines()]
         self.assertIn("denial", [e["type"] for e in log])  # after the export: the guard's line is new
         excluded = (self.proj / ".git/info/exclude").read_text().splitlines()

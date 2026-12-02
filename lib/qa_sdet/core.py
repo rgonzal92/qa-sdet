@@ -713,8 +713,8 @@ def write(path: str | Path, text: str | bytes) -> None:
 def qa_out_of(path: str | Path) -> Path:
     """The qa-out folder a path belongs to: the nearest folder named qa-out at or above its real path, else
     <path>/qa-out. It holds every run of the project (tickets and text plans at its top, every other run in runs/), the
-    code maps (init/), the run marker, INBOX.md and the plugin log. hooks/guard_paths.py keeps a copy
-    (tests/test_guard.py LibMirrorsGuard pins the two)."""
+    code maps (init/), saved traces (traces/), the run marker, INBOX.md and the plugin log. hooks/guard_paths.py keeps a
+    copy (tests/test_guard.py LibMirrorsGuard pins the two)."""
     real = Path(os.path.realpath(path))
     return next((p for p in (real, *real.parents) if p.name == "qa-out"), real / "qa-out")
 
@@ -760,11 +760,14 @@ def git_exclude(project: str | Path, entries: tuple[str, ...] = ("qa-out/", ".pl
             pass  # an unwritable .git: the run still works, the output just isn't git-ignored
 
 
-RUN_ROOTS_ONLY = ("runs", "init")  # qa-out's folders that hold runs or code maps: no run folder themselves
+# qa-out's folders that hold runs, code maps or saved traces (/qa-sdet:qa-trace --save): no run folder themselves.
+# hooks/guard.py keeps a copy (tests/test_guard.py LibMirrorsGuard pins the two)
+RUN_ROOTS_ONLY = ("runs", "init", "traces")
 
 
 def is_run_dir(run: str | Path) -> bool:
-    """A run folder's place: qa-out/<run> (a ticket's or a text plan's; not runs/ or init/) or qa-out/runs/<run>."""
+    """A run folder's place: qa-out/<run> (a ticket's or a text plan's; not runs/, init/ or traces/) or
+    qa-out/runs/<run>."""
     run = Path(os.path.realpath(run))
     return (run.parent.name == "qa-out" and run.name not in RUN_ROOTS_ONLY) or (
         run.parent.name == "runs" and run.parent.parent.name == "qa-out"

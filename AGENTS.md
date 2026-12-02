@@ -36,6 +36,7 @@ What a run writes on the user's machine (`qa-out/`, the memory DB, the config): 
 | `/qa-sdet:qa-report` | Stage 4: duplicate check, bug audit, `REPORT.md` again, the Jira commands; no browser | |
 | `/qa-sdet:qa-explore` | bug hunt on one or more pages | `qa-explorer` |
 | `/qa-sdet:qa-init` | the code map from source | `qa-mapper` |
+| `/qa-sdet:qa-trace` | read-only trace of a feature, component, route or ticket through every layer of the source, as a report with `file:line` evidence; writes `qa-out/traces/` only with `--save` (`--repo` adds a folder) | |
 | `/qa-sdet:qa-memory` | one `qa-mem` memory command | |
 | `/qa-sdet:qa-feedback` | the plugin log: notes, events, its analysis into findings, anonymized digests | |
 
@@ -53,6 +54,7 @@ What a run writes on the user's machine (`qa-out/`, the memory DB, the config): 
 | `run-json.md` | `qa-explorer`, explore and ticket modes | the run file's fields, written through `qa-mem case`, `qa-mem record` and `qa-mem finish` |
 | `bug-draft.md` | `qa-explorer` | the first bug: severity, draft, repro spec, hash |
 | `code-map.md` | `qa-mapper` | the format of `code-map-<area>.json` |
+| `feature-trace.md` | `qa-trace` | tracing a feature: the six layers, the evidence labels (Intended, Source-verified, Runtime-verified), depth by size, the seven-section report |
 
 ## Hard rules
 

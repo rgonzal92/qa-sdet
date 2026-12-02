@@ -417,16 +417,17 @@ class PluginLogAnonymizerAndExport(Base):
         out = core.qa_out_of(self.proj)
         anon = digest.Anonymizer(self.proj, {})
         txt = anon.text(
-            f"wrote {out}/runs/2026-11-30-explore-depots/.data/run-depots.json, {out}/INBOX.md and "
-            f"{out}/init/code-map-frontend.json"
+            f"wrote {out}/runs/2026-11-30-explore-depots/.data/run-depots.json, {out}/INBOX.md, "
+            f"{out}/init/code-map-frontend.json and {out}/traces/2026-12-02-depot-closures.md"
         )
-        for leak in ("zone-planner", "depots"):
+        for leak in ("zone-planner", "depots", "closures"):
             self.assertNotIn(leak, txt, f"leaked {leak!r} in: {txt}")
         for keep in (
             "<project>/qa-out/runs/2026-11-30-",
             "/.data/run-",
             "<project>/qa-out/INBOX.md",
             "<project>/qa-out/init/",
+            "<project>/qa-out/traces/2026-12-02-",  # a saved /qa-sdet:qa-trace report
         ):
             self.assertIn(keep, txt)
 

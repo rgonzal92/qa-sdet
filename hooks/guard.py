@@ -173,6 +173,7 @@ COORDINATOR_CMDS = {
     "teardown",
     "rundir",  # makes and renames run folders
     "migrate-folders",
+    "trace-out",  # a saved /qa-sdet:qa-trace report's path in qa-out/traces/
 }
 SHELLS, INTERP_RE = {"bash", "sh", "zsh", "dash", "ksh", "fish"}, re.compile(r"python[\d.]*|node|nodejs|perl|ruby")
 AGENT_RE = re.compile(r"claude(-code)?|codex|gemini(-cli)?|aider(-chat)?")
@@ -574,11 +575,19 @@ def linked(p):
         return True
 
 
+# lib's core.RUN_ROOTS_ONLY (tests/test_guard.py LibMirrorsGuard pins the two): qa-out's folders that are no run
+RUN_ROOTS_ONLY = ("runs", "init", "traces")
+
+
 def run_file(call, p):
     """One of the explorer's files (EXPLORER_FILES) in the marker's run folder, or with none, in a run of the project."""
     sub = os.path.dirname(p)
     name, run = EXPLORER_FILES.get(os.path.basename(sub)), os.path.dirname(sub)
-    pinned = run == call.run if call.run else os.path.dirname(run) in call.roots and os.path.basename(run) != "runs"
+    pinned = (
+        run == call.run
+        if call.run
+        else os.path.dirname(run) in call.roots and os.path.basename(run) not in RUN_ROOTS_ONLY
+    )
     return bool(name and re.fullmatch(name, os.path.basename(p)) and pinned and not linked(p))
 
 

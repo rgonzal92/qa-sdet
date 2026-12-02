@@ -840,6 +840,46 @@ class Docs(unittest.TestCase):
                             if not re.search(r"<[A-Za-z][^<>\n]*>", cmd):
                                 self.assertEqual((reason, approve), (None, True), (mode, cmd))
 
+    def test_the_trace_skill_reads_and_saves_with_calls_that_run_at_once(self):
+        """/qa-sdet:qa-trace makes two qa-mem calls: each runs at once in the main session (no permission prompt for a
+        read-only trace) and takes only options its command has."""
+        import shlex
+
+        calls = re.findall(r"`(qa-mem trace-(?:context|out) [^`]+)`", text("skills/qa-trace/SKILL.md"))
+        self.assertEqual({c.split()[1] for c in calls}, {"trace-context", "trace-out"})
+        with tempfile.TemporaryDirectory() as d:
+            g, env = load_guard(os.path.realpath(d))
+            proj = Path(os.path.realpath(d)) / "my project"
+            proj.mkdir()
+            with mock.patch.dict(os.environ, env):
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+                for call in calls:
+                    cmd = re.sub(r"<[^<>]*>", "speed zones", call.replace("${CLAUDE_PROJECT_DIR}", str(proj)))
+                    data = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(proj), "agent_type": ""}
+                    self.assertEqual(g.evaluate(data), (None, True), cmd)
+                    words = shlex.split(cmd)
+                    self.assertEqual(words[2], str(proj), cmd)  # the project, quoted: it may hold a space
+                    known = set(re.findall(r"--[a-z][a-z-]*[a-z]", usage.COMMANDS[words[1]]))
+                    self.assertLessEqual({w for w in words if w.startswith("--")}, known, cmd)
+
+    def test_the_trace_reference_gives_the_reports_sections_and_its_evidence_labels(self):
+        ref, skill = text("references/feature-trace.md"), text("skills/qa-trace/SKILL.md")
+        sections = (
+            "1. Functional Overview",
+            "2. Access and Usage",
+            "3. Behavior and Business Rules",
+            "4. Implementation Trace",
+            "5. Dependencies and Impact",
+            "6. QA Considerations",
+            "7. Additional Findings",
+        )
+        self.assertEqual(tuple(re.findall(r"^## (\d\. .+)$", ref, re.M)), sections)
+        for label in ("Intended", "Source-verified", "Runtime-verified"):
+            self.assertIn(f"**{label}**", ref, label)
+        self.assertEqual(len(re.findall(r"^### Layer \d", ref, re.M)), 6)  # frontend to tests
+        self.assertIn("feature-trace.md", skill)
+        self.assertIn("qa-out/traces/", skill)
+
     def test_the_explorer_carries_its_safety_rules(self):
         """The few lines that keep a run from changing or exposing what it must not: a later trim of the explorer's
         prompt must not drop them unnoticed. Everything else in the prompt may be reworded freely."""

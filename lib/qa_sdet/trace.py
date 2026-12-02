@@ -1,0 +1,340 @@
+"""/qa-sdet:qa-trace's helpers: `trace-context`, the one read-only bundle a source trace starts from (the source
+folders with their git state, the Jira tickets, memory and the code map across frontend, backend and tests,
+qa-rules.md), and `trace-out`, a saved trace's path in qa-out/traces/ (only with --save)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sqlite3
+from datetime import datetime
+
+from . import cards, codemap, core, gaps, inbox, memory, ops, scrub
+
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:  # NOSONAR
+    from collections.abc import Iterable, Mapping, Sequence
+    from pathlib import Path
+    from typing import Any
+
+    from .contracts import JsonObj
+
+MAX_CODEMAP_HITS = 40  # code-map rows a bundle lists: a big repo's bundle stays readable
+MAX_ROUTES = 4  # candidate pages a bundle gives with their card, blind spots, sharing pages and code rows
+MAX_TERMS = 12  # words of the query and the tickets the lookup uses
+ROUTE_ROWS = 60  # code-map rows per candidate page
+TRACES_DIR = "traces"  # qa-out/traces/: saved traces, no run folder (core.RUN_ROOTS_ONLY)
+_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
+_CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
+# a route or endpoint as the text names it: a path or an SPA hash route (memory.ticket_context's form, without URLs)
+_ROUTE_RE = re.compile(r"(?<![\w.:/])#!?/[\w/.-]*|(?<![\w.:/])/[\w#!/.-]+")
+_PATH_WORDS = {"api", "http", "https", "www", "com"}  # in a path or URL they name no feature
+
+
+# ---------- the words and routes a query names ----------
+def extract_terms(text: str) -> list[str]:
+    """The words a lookup uses, the most said first (then in order): each name whole and in its parts
+    ('SpeedZoneForm' -> speedzoneform, speed, zone, form; 'zone_limits' -> zone, limits; '/api/admin/stats' ->
+    admin, stats), 3+ letters, no stop word; at most MAX_TERMS."""
+    counts: dict[str, int] = {}
+    for tok in _WORD_RE.findall(str(text)):
+        for w in dict.fromkeys([tok.lower()] + [p.lower() for p in _CAMEL_RE.findall(tok)]):
+            if len(w) >= 3 and not w.isdigit() and w not in memory.STOP_WORDS and w not in _PATH_WORDS:
+                counts[w] = counts.get(w, 0) + 1
+    return sorted(counts, key=lambda w: -counts[w])[:MAX_TERMS]  # sorted is stable: ties keep the text's order
+
+
+def named_routes(text: str) -> list[str]:
+    """The routes and endpoint paths the text names ('/form.html', '#/zones', '/api/admin/stats'), normalized."""
+    return list(dict.fromkeys(core.norm_route(m.rstrip(".,;:!?")) for m in _ROUTE_RE.findall(str(text))))
+
+
+# ---------- source folders ----------
+def repo_info(path: str | Path, sources: Sequence[str], rows: int = 0) -> JsonObj:
+    """One source folder, read only: its real path, whether it exists, where it was named (sources), its code-map
+    rows, and its git root, branch, short HEAD and whether it has changes (None outside git)."""
+    p = os.path.realpath(os.path.expanduser(str(path)))
+    info: JsonObj = {"path": p, "exists": os.path.isdir(p), "sources": list(sources), "codemap_rows": rows}
+    info |= dict.fromkeys(("git_root", "branch", "head", "dirty"))
+    root = (core.git(p, "rev-parse", "--show-toplevel") or "").strip() if info["exists"] else ""
+    if root:
+        info["git_root"] = root
+        info["branch"] = (core.git(p, "rev-parse", "--abbrev-ref", "HEAD") or "").strip() or None
+        info["head"] = (core.git(p, "rev-parse", "--short", "HEAD") or "").strip() or None
+        # no index refresh (nothing written), and only this folder: a --repo inside a bigger repo is dirty on its own
+        status = core.git(p, "--no-optional-locks", "status", "--porcelain", "--", ".")
+        info["dirty"] = None if status is None else bool(status.strip())
+    return info
+
+
+def explicit_repos(repos: Iterable[str]) -> list[str]:
+    """The --repo folders as real paths; BadInput for one that is no folder (a typo must not trace nothing)."""
+    out = []
+    for r in repos:
+        real = os.path.realpath(os.path.expanduser(r))
+        if not os.path.isdir(real):
+            raise core.BadInput(f"--repo: not a folder: {r}")
+        out.append(real)
+    return out
+
+
+def discover_repos(
+    project: Path, cfg: Mapping[str, Any], mapped: Sequence[tuple[str, int, bool]], extra: Sequence[str] = ()
+) -> tuple[list[JsonObj], list[str]]:
+    """(source folders, warnings): the --repo folders (`extra`, already real paths), config's sourcePaths, the code
+    map's folders (`mapped`: codemap.codemap_repos) and the project, once each by real path, each with every place
+    that named it. A configured or mapped folder that is gone is listed and warned about, never fatal."""
+    named: dict[str, list[str]] = {}
+    rows: dict[str, int] = {}
+    for source, paths in (
+        ("arg", list(extra)),
+        ("config", core.strs(cfg, "sourcePaths")),
+        ("codemap", [repo for repo, _, _ in mapped]),
+        ("project", [str(project)]),
+    ):
+        for p in paths:
+            places = named.setdefault(os.path.realpath(os.path.expanduser(p)), [])
+            if source not in places:
+                places.append(source)
+    for repo, n, _ in mapped:
+        real = os.path.realpath(os.path.expanduser(repo))
+        rows[real] = rows.get(real, 0) + n
+    repos = [repo_info(p, sources, rows.get(p, 0)) for p, sources in named.items()]
+    warnings = []
+    for r in repos:
+        if r["exists"]:
+            continue
+        if "codemap" in r["sources"]:
+            warnings.append(f"the code map's source folder is gone: {r['path']} (qa-mem codemap-forget '<it>')")
+        else:
+            warnings.append(f"sourcePaths names a folder that is gone: {r['path']}")
+    return repos, warnings
+
+
+# ---------- memory and the code map ----------
+def _empty_memory(terms: list[str], exists: bool) -> JsonObj:
+    return {
+        "db_exists": exists,
+        "deployed_build": None,
+        "terms": terms,
+        "candidate_routes": [],
+        "relevant_facts": [],
+        "relevant_bugs": [],
+        "decisions": [],
+        "patterns": [],
+        "codemap_hits": [],
+        "routes": [],
+    }
+
+
+def _row(x: Mapping[str, Any]) -> JsonObj:
+    return {k: x[k] for k in ("repo", "area", "page", "kind", "label", "value", "file")}
+
+
+def codemap_hits(
+    con: sqlite3.Connection, terms: Sequence[str], routes: Sequence[str], limit: int = MAX_CODEMAP_HITS
+) -> list[JsonObj]:
+    """Code-map rows of every area (frontend, the backend's page '*', tests) the query names, best first: a route or
+    endpoint path it names (+10), each of its words in the page, label or file (+3), each other word in the value
+    (+1). A word matches by its stem ('zones' finds 'zone'). At most `limit`."""
+    stems = list(dict.fromkeys(t[:-1] if len(t) > 3 and t.endswith("s") else t for t in terms))
+    paths = [r.lower() for r in routes]
+    scored = []
+    for x in con.execute("SELECT repo, area, page, kind, label, value, file, src FROM codemap"):
+        main = " ".join(str(x[k] or "") for k in ("page", "label", "file", "src")).lower()
+        value = str(x["value"] or "").lower()
+        hit = {s for s in stems if s in main}
+        score = 3 * len(hit) + sum(1 for s in stems if s not in hit and s in value)
+        if any(p == str(x["page"]).lower() or p in main or p in value for p in paths):
+            score += 10
+        if score:
+            scored.append({**_row(x), "score": score})
+    scored.sort(key=lambda h: (-h["score"], h["area"], h["page"], h["kind"], h["label"], str(h["file"] or "")))
+    return scored[:limit]
+
+
+def candidate_routes(
+    con: sqlite3.Connection, named: Sequence[str], context: Mapping[str, Any], query: str, hits: Sequence[JsonObj]
+) -> list[str]:
+    """The pages to bundle, at most MAX_ROUTES: those the text names, memory's candidates for it, the page the query
+    reads as, then the frontend pages of the code-map hits; each a page memory knows."""
+    out: list[str] = []
+    found = codemap.find_page(con, query) if query.strip() else None
+    for r in [
+        *named,
+        *(c["route"] for c in context.get("candidate_routes") or []),
+        *([found["route"]] if found else []),
+        *(h["page"] for h in hits if h["area"] == "frontend" and h["page"] != "*"),
+    ]:
+        if r not in out and r != "*" and _known(con, r):
+            out.append(r)
+        if len(out) == MAX_ROUTES:
+            break
+    return out
+
+
+def _known(con: sqlite3.Connection, route: str) -> bool:
+    return con.execute("SELECT 1 FROM pages WHERE route=?", (route,)).fetchone() is not None
+
+
+def route_bundle(con: sqlite3.Connection, routes: Sequence[str], focus: str) -> list[JsonObj]:
+    """Per page: its card (what runs saw, the bugs, the code map in short), its blind spots, the pages sharing its
+    endpoints and its code-map rows (with the backend rows of the endpoints it calls; at most ROUTE_ROWS)."""
+    return [
+        {
+            "route": r,
+            "card": cards.card(con, r, focus=focus or None),
+            "blindspots": json.loads(gaps.blindspots(con, r, as_json=True)),
+            "sharing_pages": codemap.sharing_pages(con, r),
+            "code_rows": [{k: v for k, v in _row(x).items() if k != "page"} for x in codemap.codemap_rows(con, r)][
+                :ROUTE_ROWS
+            ],
+        }
+        for r in routes[:MAX_ROUTES]
+    ]
+
+
+def _memory(con: sqlite3.Connection, text: str, terms: list[str], query: str) -> JsonObj:
+    """What memory and the code map hold for the text (terms: its words): the memory part of the bundle."""
+    context = memory.ticket_context(con, text + "\n" + " ".join(terms)) if text.strip() or terms else {}
+    named = named_routes(text)
+    hits = codemap_hits(con, terms, named)
+    routes = candidate_routes(con, named, context, query, hits)
+    return {
+        **_empty_memory(terms, True),
+        "deployed_build": core.meta(con, "build"),
+        "candidate_routes": context.get("candidate_routes") or [],
+        "relevant_facts": context.get("relevant_facts") or [],
+        "relevant_bugs": context.get("relevant_bugs") or [],
+        "decisions": context.get("decisions") or [],
+        "patterns": context.get("patterns") or [],
+        "codemap_hits": hits,
+        "routes": route_bundle(con, routes, query or " ".join(terms)),
+    }
+
+
+# ---------- Jira and the project's rules ----------
+def _tickets(keys: list[str], ac_field: str) -> tuple[bool | None, str, list[JsonObj], list[str]]:
+    """(acli usable, its sign-in problem, the tickets, warnings) for the keys, through inbox's read-only acli calls;
+    acli None when no ticket was asked for."""
+    if not keys:
+        return None, "", [], []
+    acli = shutil.which("acli")
+    if not acli:
+        return False, "", [], ["acli not installed: ticket details were not fetched from Jira (paste the ticket text)"]
+    tickets, signed_out = inbox._jira_tickets(acli, keys, ac_field)
+    if signed_out:
+        why = "acli is not signed in: ticket details were not fetched (run `acli jira auth login`, or paste the text)"
+        return False, signed_out, [], [why]
+    return True, "", tickets, [f"{t['key']}: {t['error']}" for t in tickets if t.get("error")]
+
+
+def _ticket_text(tickets: Sequence[JsonObj], ac_field: str) -> str:
+    """The tickets' own words (summary, description, ACs, components, labels): what the lookup reads, as prep does."""
+    said = []
+    for t in tickets:
+        f = fd if isinstance(fd := t.get("fields"), dict) else {}
+        said += [f[k] for k in ("summary", "description", ac_field) if k and isinstance(f.get(k), str)]
+        said += [
+            str(x.get("name") if isinstance(x, dict) else x)
+            for k in ("components", "labels")
+            for x in (f[k] if isinstance(f.get(k), list) else [])
+        ]
+    return "\n".join(said)
+
+
+def _rules(proj: Path) -> str:
+    """The project's qa-rules.md as prep and the brief take it: a regular file only, cut at RULES_CAP."""
+    path = proj / "qa-rules.md"
+    if not path.is_file() or path.is_symlink():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()[: ops.RULES_CAP]
+    except OSError:
+        return ""
+
+
+def trace_context(
+    project: str | Path, *, ticket_args: Sequence[str] = (), query: str = "", repos: Sequence[str] = ()
+) -> JsonObj:
+    """`trace-context`: one scrubbed bundle for /qa-sdet:qa-trace. Writes nothing: the memory DB is opened read-only
+    (none, or an unreadable one, is said in `memory` and `warnings`), no qa-out/, nothing in a source folder."""
+    proj = ops.project_dir(project)
+    cfg = core.config()
+    keys = ops.expand_keys(ticket_args, cfg.get("jiraKeyPrefix")) if ticket_args else []
+    extra = explicit_repos(repos)
+    ac_field = str(cfg.get("jiraAcField") or "").strip()
+    ac_field = ac_field if re.fullmatch(r"customfield_\d+", ac_field) else ""
+    acli, acli_error, tickets, warnings = _tickets(keys, ac_field)
+    text = "\n".join(x for x in (query, _ticket_text(tickets, ac_field)) if x.strip())
+    terms = list(dict.fromkeys(extract_terms(query) + extract_terms(text)))[:MAX_TERMS]  # the user's words first
+    mem, mapped = _empty_memory(terms, False), []
+    try:
+        con = core.connect_ro()
+        if con is not None:
+            try:
+                mem["db_exists"] = True
+                mapped = codemap.codemap_repos(con)
+                mem = _memory(con, text, terms, query)
+            finally:
+                con.close()
+    except (sqlite3.Error, OSError, ValueError) as e:
+        warnings.append(f"memory DB not readable ({type(e).__name__}: {core.short(str(e), 120)}): memory left out")
+    found, repo_warnings = discover_repos(proj, cfg, mapped, extra)
+    bundle = {
+        "project": str(proj),
+        "query": query,
+        "keys": keys,
+        "acli": acli,
+        "acli_error": acli_error,
+        "tickets": tickets,
+        "repos": found,
+        "warnings": warnings + repo_warnings,
+        "memory": mem,
+        "rules": _rules(proj),
+    }
+    return scrub.redact_json(bundle)
+
+
+# ---------- --save ----------
+def trace_out(
+    project: str | Path,
+    *,
+    keys: Sequence[str] = (),
+    title: str | None = None,
+    label: str | None = None,
+    day: str | None = None,
+) -> Path:
+    """`trace-out`: a fresh path <project>/qa-out/traces/<YYYY-MM-DD>-<stem>[-n].md for a saved trace, never one that
+    exists (a dangling link counts). Makes qa-out/ (owner-only, git-excluded) and traces/ (owner-only); refuses a link
+    or a file in either's place. The stem: the ticket's folder name (one key), the keys joined (several, the title's
+    slug after them), or the label's slug."""
+    proj = ops.project_dir(project)
+    if bool(keys) == bool(label) or (title and not keys):
+        raise core.BadInput("trace-out: give --keys (with an optional --title) or --label")
+    if len(keys) == 1:
+        stem = ops.ticket_folder_name(keys[0], title)
+    elif keys:
+        slug = ops.ticket_slug(title)
+        stem = ops.run_label(keys=list(keys)) + (f"-{slug}" if slug else "")
+    else:
+        stem = ops.ticket_slug(label, max_len=60) or "trace"
+    out = core.ensure_qa_out(proj)
+    core.git_exclude(proj)  # a qa-out made before git init, or by hand: excluded now too
+    traces = out / TRACES_DIR
+    try:
+        os.mkdir(traces, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as e:
+        raise core.BadInput(f"can't create {traces}: {e.strerror}") from e
+    if os.path.islink(traces) or not os.path.isdir(traces):
+        raise core.BadInput(f"not a folder: {traces} (move it away)")
+    base = f"{day or datetime.now().strftime('%Y-%m-%d')}-{stem}"  # noqa: DTZ005 - the user's local date, as rundir
+    for n in range(1, 1000):
+        path = traces / (f"{base}.md" if n == 1 else f"{base}-{n}.md")
+        if not os.path.lexists(path):
+            return path
+    raise core.BadInput(f"trace-out: {traces} already holds {base}.md to {base}-999.md")
