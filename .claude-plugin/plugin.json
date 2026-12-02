@@ -1,6 +1,6 @@
 {
   "name": "qa-sdet",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "description": "SDET helper: Jira ticket testing (plan, test cases, playwright-cli runs, one readable report with a verdict per ticket), exploratory bug hunting with annotated bug images, and an auto-updating SQLite memory of the app.",
   "author": {
     "name": "local"
