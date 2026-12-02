@@ -658,6 +658,44 @@ class Signals(Rendering):
         self.assertGreater(reads[4][2], reads[1][2])  # more bodies read ...
         self.assertEqual(reads[1][:2], reads[4][:2], reads)  # ... from files read as often
 
+    def bodies_writes(self, write):
+        return [c for c in write.call_args_list if c[0][0].name == "bodies-form.json"]
+
+    def test_a_sweep_saves_the_bodies_file_once_however_many_bodies_it_reads(self):
+        """Each body's verdict rewrote the whole file (a fresh temp file and a rename, up to 30 a sweep): a sweep keeps
+        them in memory and saves once; one that read nothing new saves nothing; one body read by hand saves at once."""
+        log = "".join(f"{i}. [POST] http://localhost:8765/graphql => [200] OK\n" for i in range(1, 5))
+        d = self.triage_dir(log)
+        with mock.patch.object(signals.core, "write", wraps=signals.core.write) as write:
+            code, out, calls = self.sweep(d, {str(i): '{"data": {}}' for i in range(1, 5)}, log=log)
+        self.assertEqual((code, sum(c.startswith("response-body") for c in calls)), (0, 4), out)
+        self.assertEqual(len(self.bodies_writes(write)), 1)
+        saved = json.loads((d / ".data/bodies-form.json").read_text())
+        self.assertEqual([saved[str(i)] for i in range(1, 5)], [[]] * 4)  # every verdict, in the one save
+        with mock.patch.object(signals.core, "write", wraps=signals.core.write) as write:
+            self.sweep(d, {}, log=log)  # every call checked already: nothing left to read
+        self.assertEqual(self.bodies_writes(write), [])
+        with mock.patch.object(signals.core, "write", wraps=signals.core.write) as write:
+            code = cli("body-check", str(d), "--slug", "form", "1", stdin='{"data": {"notes": []}}')[0]
+        self.assertEqual((code, len(self.bodies_writes(write))), (0, 1))
+
+    def test_a_sweep_cut_short_keeps_what_it_read(self):
+        log = "".join(f"{i}. [POST] http://localhost:8765/graphql => [200] OK\n" for i in range(1, 5))
+        d = self.triage_dir(log)
+        verdict = signals.body_verdict
+        judged = []
+
+        def fails_third(*a, **kw):
+            judged.append(a)
+            if len(judged) == 3:
+                raise RuntimeError("the sweep breaks")
+            return verdict(*a, **kw)
+
+        with mock.patch.object(signals, "body_verdict", side_effect=fails_third), self.assertRaises(RuntimeError):
+            self.sweep(d, {str(i): '{"data": {}}' for i in range(1, 5)}, log=log)
+        saved = json.loads((d / ".data/bodies-form.json").read_text())
+        self.assertEqual((saved.get("1"), saved.get("2"), "3" in saved), ([], [], False))
+
     def test_the_bodies_file_is_saved_through_a_fresh_temp_file(self):
         """A fixed `.bodies-<slug>.tmp` was written through: a link planted under that name sent the verdicts to the
         file it points at, and the bodies file became that link."""

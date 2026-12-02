@@ -268,7 +268,9 @@ class Held:
     data: Path  # the run's .data folder
     slug: str  # the page's slug: requests-<slug>.log, bodies-<slug>.json
     lines: dict  # {request number: its REQUEST_LINE match} (_log_lines)
-    raw: dict  # bodies-<slug>.json as read (_bodies_file), then as last written
+    raw: dict  # bodies-<slug>.json as read (_bodies_file), then as last recorded
+    defer: bool = False  # a sweep's: each verdict stays in raw, and the sweep saves them once (_flush_bodies)
+    dirty: bool = False  # raw holds a verdict not saved yet
 
 
 def held(data: Path, slug: str) -> Held:
@@ -307,8 +309,8 @@ def _record(h: Held, index, op="", mutation: bool | None = None, findings=None, 
     """Write to .data/bodies-<slug>.json what is known of request `index`: the findings of a body that was judged, or
     that its body was gone, and its GraphQL operation's name and kind when its request was read. Neither findings nor
     gone: the answer could not be read, and what the request said is kept (found live: a create mutation with no name
-    in its run's log). Saved through a fresh temp file (core.write: a fixed temp name was written through a link
-    planted under it); h.raw becomes what was saved. Returns {request number: operation name}."""
+    in its run's log). h.raw becomes what is recorded, saved at once (_flush_bodies), or by the sweep that defers it.
+    Returns {request number: operation name}."""
     recorded: dict[str, Any] = _bodies(h.raw)
     names, lost, kinds = _body_ops(h.raw), _body_gone(h.raw), _body_kinds(h.raw)
     if gone:
@@ -325,9 +327,17 @@ def _record(h: Held, index, op="", mutation: bool | None = None, findings=None, 
         recorded["kinds"] = kinds
     if lost:
         recorded["gone"] = sorted(lost, key=lambda x: (len(x), x))
-    core.write(h.data / f"bodies-{h.slug}.json", json.dumps(recorded, ensure_ascii=False))
-    h.raw = recorded
+    h.raw, h.dirty = recorded, True
+    if not h.defer:
+        _flush_bodies(h)
     return names
+
+
+def _flush_bodies(h: Held) -> None:
+    """Save h.raw as .data/bodies-<slug>.json, through a fresh temp file (core.write: a fixed temp name was written
+    through a link planted under it)."""
+    core.write(h.data / f"bodies-{h.slug}.json", json.dumps(h.raw, ensure_ascii=False))
+    h.dirty = False
 
 
 def _gql_operation(text):
@@ -441,8 +451,20 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
             f"body-check --all: the browser isn't open and there is no {log} ({core.short(' '.join(listed.split()), 120)})"
         )
     todo = triage_signals(run_dir, slug, {})["unchecked"]
-    h = held(log.parent, slug)  # read once: each body's verdict is saved through it
-    checked, gone, unread, why, deadline = [], 0, 0, "", time.monotonic() + seconds
+    h = held(log.parent, slug)  # read once; the verdicts are saved once, at the end (a cut sweep keeps what it read)
+    h.defer = True
+    try:
+        return _sweep(run_dir, slug, h, todo, (asked, time.monotonic() + seconds))
+    finally:
+        if h.dirty:
+            _flush_bodies(h)
+
+
+def _sweep(run_dir, slug, h: Held, todo, limits):
+    """sweep_bodies' reads, its verdicts recorded through h. limits: (the requests the browser can still be asked
+    about, or None; the time the sweep stops at)."""
+    asked, deadline = limits
+    checked, gone, unread, why = [], 0, 0, ""
     reached = 0
     for index, _method, path in todo[:SWEEP_CALLS]:
         if time.monotonic() >= deadline:
