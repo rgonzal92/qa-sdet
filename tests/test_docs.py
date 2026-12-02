@@ -568,7 +568,14 @@ class Docs(unittest.TestCase):
     def test_the_ticket_stages_read_only_what_the_cli_gives(self):
         """The rundir and dispatch flags the ticket stages and skills use, and the plan_state fields they read, exist."""
         stages = text("references/ticket-stages.md")
-        self.assertIn("--keys KEY", usage.COMMANDS["rundir"])
+        self.assertIn("--keys KEY [--title <text>] [--rename]", usage.COMMANDS["rundir"])
+        for stage in ("## Stage 1", "## Stage 2"):  # a ticket's folder is named by its title: <KEY>-<slug>
+            body = stages.split(stage, 1)[1].split("\n## ", 1)[0]
+            self.assertIn("qa-mem rundir '<project>' --keys <KEY> --title '<its Jira summary>'", body, stage)
+        for f in ("references/ticket-stages.md", "references/run-setup.md", "references/planning.md", "README.md"):
+            self.assertIn("<KEY>-<slug>", text(f), f)
+        self.assertIn("qa-mem migrate-folders '<project>'", text("references/run-setup.md"))
+        self.assertIn("`migrate-folders`", text(".claude/CLAUDE.md").split("- `ops`: ", 1)[1].split("\n", 1)[0])
         rows = re.findall(r"\| `(--[a-z-]+)", stages.split("## Stage 3: Execute")[1].split("## Stage 4")[0])
         self.assertLessEqual({"--cases", "--retest", "--all"}, set(rows))
         for flag in rows:

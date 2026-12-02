@@ -34,7 +34,7 @@ Browser
 - `evidence`: `evidence`, the red box and label drawn on an image
 
 Run folder
-- `ops`: `rundir`, `marker`, `dispatch`, `teardown`, `prune`, the call trace
+- `ops`: `rundir` (a ticket's `<KEY>-<slug>` folder), `migrate-folders`, `marker`, `dispatch`, `teardown`, `prune`, the call trace
 - `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows)
 - `results`: plan and run files merged into cases, bugs, questions and the verdict
 - `audit`: `audit-bugs`, the explorer's stop check
