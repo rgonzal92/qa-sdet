@@ -182,7 +182,7 @@ def _todo(rep: Report, open_qs):
     # a call is no proof of a change (a POST may only read): after the bugs and the questions
     todo += [report_blocks.unapproved_todo(target, c) for target, c in unapproved if not c["unapproved_said"]]
     for (name, r), (_, c) in zip(
-        rep.runs, rep.changed
+        rep.runs, rep.changed, strict=True
     ):  # an explorer builds no setup: the user approves it, or makes it
         lacked = [text for cat, text in results.not_tested(r) if cat == "needs_setup"] if c else []
         if lacked:
@@ -317,10 +317,12 @@ def _bug_blocks(rep: Report):
         if rep.multi:
             blocks.append(f"## {_heading(t)}")
             blocks += [_status_line(rep, t, False)] if rep.with_status else []
-        mine_bugs = [(b, o) for b, o in zip(rep.folder.bugs, rep.owners) if rep.single or (o and o[0] == t["key"])]
+        mine_bugs = [
+            (b, o) for b, o in zip(rep.folder.bugs, rep.owners, strict=True) if rep.single or (o and o[0] == t["key"])
+        ]
         elsewhere = [  # a bug of several tickets is listed once, under the first
             f"- {report_blocks.bug_name(b, rep.folder.run_dir)}: listed under {md.one_line(o[0])}."
-            for b, o in zip(rep.folder.bugs, rep.owners)
+            for b, o in zip(rep.folder.bugs, rep.owners, strict=True)
             if rep.multi and t["key"] in o[1:]
         ]
         if mine_bugs or elsewhere:
@@ -331,7 +333,7 @@ def _bug_blocks(rep: Report):
         if rep.multi and (table := _history(rep, t["key"])):
             blocks += ["### History", table]
     if not rep.single:
-        rest = [(b, o) for b, o in zip(rep.folder.bugs, rep.owners) if not (o and o[0] in rep.folder.keys)]
+        rest = [(b, o) for b, o in zip(rep.folder.bugs, rep.owners, strict=True) if not (o and o[0] in rep.folder.keys)]
         if rest:
             blocks.append("## Other bugs" if rep.tickets else "## Bugs")
             for b, o in rest:
@@ -437,7 +439,7 @@ def _fill_tickets(rep: Report, vmap, blocked):
             mine=mine,
             prior=prior,
             builds=builds,
-            bugs=[b for b, o in zip(rep.folder.bugs, rep.owners) if key in o],
+            bugs=[b for b, o in zip(rep.folder.bugs, rep.owners, strict=True) if key in o],
             v=v,
             why=why,
             blocked=blocked.get(key, []),

@@ -8,7 +8,7 @@ import os
 import re
 import sqlite3
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import codemap, core, scrub
@@ -591,7 +591,7 @@ def codemap_scan(con, paths, out_dir, full=False, stamp=None, chunk_files=CHUNK_
     `remap` names why (notes of the scan before are cleared). Areas with nothing to read are settled here. Rows on mock and dev routes (codemap.dev_route) go; `dev_routes_dropped` lists
     those routes. Returns a summary dict for the skill (`init_dir`: the folder, where the maps go too; made only when a
     mapper has files to read, and removed when the old files it held were all and nothing is left to read)."""
-    stamp = stamp or datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    stamp = stamp or datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
     out_dir = Path(out_dir)
     cleared = _clear_old_scans(out_dir)
     summary: dict[str, Any] = {"incremental": False, "total_files": 0, "tokens": 0, "areas": {}, "skipped": []}

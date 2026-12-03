@@ -585,7 +585,7 @@ class BugSync(MemBase):
         out = memory.bug_sync(self.con, [item(f"PROJ-{60 + n}", res) for n, res in enumerate(names)])
         statuses = dict(self.con.execute("SELECT hash, status FROM bugs").fetchall())
         self.assertEqual([statuses[h] for h in hashes], ["FILED"] * len(others) + ["FIXED"] * len(fixes), out)
-        for n, (h, res) in enumerate(zip(hashes, others)):
+        for n, (h, res) in enumerate(zip(hashes, others, strict=False)):
             self.assertIn(
                 f"- {h} PROJ-{60 + n} (/p{n}) closed as {res} -> "
                 f"qa-mem bug-status {h} FIXED PROJ-{60 + n}, or qa-mem bug-status {h} INVALID",

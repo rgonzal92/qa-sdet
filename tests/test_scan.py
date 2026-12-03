@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import unittest
+from datetime import UTC
 from pathlib import Path
 from unittest import mock
 
@@ -521,7 +522,7 @@ class Scan(CodeMapCase):
         listed bytes // 4 and the summary's their sum; an area with nothing to read needs no mapper. A re-scan is
         incremental unless asked for in full."""
         import time
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         try:
             with mock.patch.dict(os.environ, {"TZ": "Asia/Kolkata"}):  # local time far from UTC
@@ -536,7 +537,7 @@ class Scan(CodeMapCase):
             self.assertTrue(text.startswith('{\n "scan_id": '), text[:30])
             scan = json.loads(text)
             stamp = datetime.strptime(scan["scan_id"].removeprefix(f"{area}-") + "+0000", "%Y%m%d-%H%M%S%z")
-            self.assertLess(abs(stamp - datetime.now(timezone.utc)).total_seconds(), 120)
+            self.assertLess(abs(stamp - datetime.now(UTC)).total_seconds(), 120)
             self.assertFalse([r for r in scan["repos"] if "sizes" in r])
             self.assertFalse(
                 [r for r in scan["repos"] if "hashes" in r]

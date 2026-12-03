@@ -1031,6 +1031,7 @@ class PluginLogAnonymizerAndExport(Base):
                 "[r2] step=tab-new",
                 "[r1] (pi) timed out",
             ),
+            strict=True,
         ):
             with self.subTest(line=line):
                 self.assertIn(want, line)

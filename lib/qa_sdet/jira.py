@@ -4,7 +4,7 @@ turned into text, and the fingerprint a plan keeps of its ticket. Never a write.
 import json
 import re
 import subprocess
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from . import core
 
@@ -45,7 +45,7 @@ def _adf_attr_text(node):
     """Text of the inline nodes that carry it in attrs: a mention, a link card, a status lozenge, a date."""
     a = node.get("attrs") if isinstance(node.get("attrs"), dict) else {}
     if node.get("type") == "date" and str(a.get("timestamp") or "").isdigit():
-        return datetime.fromtimestamp(int(a["timestamp"]) / 1000, timezone.utc).strftime("%Y-%m-%d")
+        return datetime.fromtimestamp(int(a["timestamp"]) / 1000, UTC).strftime("%Y-%m-%d")
     return next((str(a[k]) for k in ("text", "url", "shortName") if isinstance(a.get(k), (str, int)) and str(a[k])), "")
 
 
@@ -179,7 +179,7 @@ def tickets(acli, keys, ac_field):
     if signed_out:
         return [], signed_out
     tickets = []
-    for key, (data, err, used_ac, comm_raw, comm_err) in zip(keys, answers):
+    for key, (data, err, used_ac, comm_raw, comm_err) in zip(keys, answers, strict=True):
         item = {
             "key": key,
             "fields": data.get("fields", data) if isinstance(data, dict) else data,

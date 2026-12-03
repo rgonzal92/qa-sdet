@@ -325,7 +325,7 @@ def check_paths(call, seg):
 
 # ---------- reading a Bash call ----------
 DOLLAR, OUT, IN = "", "", ""  # an expansion, an output and an input redirection, as read_bash marks them
-GLOBS = dict(zip("*?[{", ""))  # an unquoted glob or brace character
+GLOBS = dict(zip("*?[{", "", strict=True))  # an unquoted glob or brace character
 PLAIN = str.maketrans({DOLLAR: "$", **{v: k for k, v in GLOBS.items()}})
 REDIRECT_RE = re.compile(r"&>>|&>|>>|>\||>&|<&|<>|<<|<\(|>\(|>|<")
 KEYWORDS = set("if then elif else do while until ! { } fi done esac time".split())

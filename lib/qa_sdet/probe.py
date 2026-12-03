@@ -431,7 +431,7 @@ def _narrow():
     if res is None:
         return None, err
     size = got.get("size") if isinstance(got.get("size"), list) and len(got["size"]) == 2 else [0, 0]
-    back = [str(int(n) if isinstance(n, (int, float)) and n else d) for n, d in zip(size, (1280, 800))]
+    back = [str(int(n) if isinstance(n, (int, float)) and n else d) for n, d in zip(size, (1280, 800), strict=True)]
     return res | {"probe": "narrow", "size": "x".join(NARROW), "restored": "x".join(back)}, None
 
 

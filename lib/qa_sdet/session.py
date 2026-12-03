@@ -426,19 +426,19 @@ def _build_sources(cfg, hosts):
     sources = listed if isinstance(listed, list) else [listed]
     scripts = [build_js(bs, hosts) for bs in sources]
     if not scripts or not all(scripts):  # configured but not readable as written: no build is claimed
-        bad = next((bs for bs, bjs in zip(sources, scripts) if not bjs), None)
+        bad = next((bs for bs, bjs in zip(sources, scripts, strict=True) if not bjs), None)
         _build_notice(
             bad if isinstance(bad, dict) else {}, "not {type: selector|url|header, value} (a url on allowedHosts)"
         )
         return [], core.UNKNOWN
-    return list(zip(sources, scripts)), None
+    return list(zip(sources, scripts, strict=True)), None
 
 
 def _joined_build(sources, reads):
     """The build from each source's read, in order ((text, None), or (None, why) for one that failed): joined with '+';
     a part that failed or read empty leaves it unknown, with a notice naming its source."""
     parts = []
-    for bs, (text, error) in zip(sources, reads):
+    for bs, (text, error) in zip(sources, reads, strict=False):  # reads stop at the first that failed
         if error is not None:
             _build_notice(bs, error)
             return core.UNKNOWN  # as a timeout: session-check --build prints it, page-start too

@@ -11,7 +11,7 @@ import re
 import sqlite3
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -1073,7 +1073,7 @@ def _log_feedback(run, f):
 def finished(mtime):
     """When the run of a run file with this mtime finished; never in the future (a skewed mtime would freeze the current
     build). The hook and `qa-mem ingest` both date a run by it, so an old file loaded by hand is a late run too."""
-    return datetime.fromtimestamp(min(mtime, time.time()), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(min(mtime, time.time()), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _notice(where, kind, fields):

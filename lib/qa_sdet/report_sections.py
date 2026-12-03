@@ -1023,7 +1023,11 @@ def finding_blocks(rep: Report, n, b, owners):
 
 
 def findings_section(rep: Report):
-    return [x for n, (b, o) in enumerate(zip(rep.folder.bugs, rep.owners), 1) for x in finding_blocks(rep, n, b, o)]
+    return [
+        x
+        for n, (b, o) in enumerate(zip(rep.folder.bugs, rep.owners, strict=True), 1)
+        for x in finding_blocks(rep, n, b, o)
+    ]
 
 
 # ---------- Source Code Analysis (only when the plan holds one: never made up from the code map)
@@ -1534,7 +1538,7 @@ def _run_recs(rep: Report):
                 "Their results are unknown.",
             )
         )
-    for (name, r), (_, c) in zip(rep.runs, rep.changed):
+    for (name, r), (_, c) in zip(rep.runs, rep.changed, strict=True):
         lacked = [text for cat, text in results.not_tested(r) if cat == "needs_setup"] if c else []
         if lacked:
             out.append(

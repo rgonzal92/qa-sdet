@@ -8,7 +8,7 @@ import json
 import os
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from . import cards, codemap, core, scrub, workspace
 
@@ -409,7 +409,7 @@ def forget_findings(con):
     if not any(con.execute(left(table)).fetchone() for table, _ in FINDINGS):
         return None, {}
     src = core.db_path()
-    stem, n = f"{src.stem}-backup-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}", 1
+    stem, n = f"{src.stem}-backup-{datetime.now(UTC):%Y%m%d-%H%M%S}", 1
     while True:  # a name of its own: a second run within the second wrote the emptied DB over the only copy
         backup = src.with_name(f"{stem}{'' if n == 1 else f'-{n}'}.db")
         try:

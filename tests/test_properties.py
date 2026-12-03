@@ -1,5 +1,5 @@
 """Invariants the docs state, checked on generated inputs. Hypothesis is a dev dependency (`uv sync`): without it,
-plain `python3 -m unittest` and the Python 3.9 runtime job skip the property classes. Under CI, Hypothesis loads its
+plain `python3 -m unittest` and the Python 3.12 runtime job skip the property classes. Under CI, Hypothesis loads its
 derandomized `ci` profile; HYPOTHESIS_PROFILE=extended runs 2000 examples per property, =mutation is make mutation's."""
 
 import os

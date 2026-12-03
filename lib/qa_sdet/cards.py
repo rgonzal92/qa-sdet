@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import codemap, core, scrub
@@ -755,7 +755,7 @@ ON_BUILD = "((build=? AND build!='unknown') OR (build='unknown' AND ts >= ?))"
 
 
 def week_ago():
-    return datetime.fromtimestamp(time.time() - 7 * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(time.time() - 7 * 86400, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def rechecked(con, route, build):
@@ -916,7 +916,7 @@ CARRIED = (
 
 
 def _carry_cutoff():
-    return datetime.fromtimestamp(time.time() - CARRY_DAYS * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(time.time() - CARRY_DAYS * 86400, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def carried_since(con, build, routes=None, src: Sources | None = None):
@@ -1142,7 +1142,7 @@ def source_changes(con, verified, src: Sources | None = None):
     files, by_repo = {}, {}
     for page, ts in verified.items():
         try:
-            when = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+            when = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC).timestamp()
         except ValueError:
             continue
         files[page] = (when, {(x["repo"], x["src"]) for x in codemap.codemap_rows(con, page) if x["src"]})

@@ -10,7 +10,7 @@ import sqlite3
 import stat
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import codemap, core, session
@@ -377,7 +377,7 @@ def _earlier_run(data, slug, run):
     results.carry_prior(run, slug)  # an earlier dispatch's copy no stop hook or report merged (a crashed explorer)
     try:
         earlier = json.loads(rf.read_text(encoding="utf-8-sig"))
-        ran = datetime.fromtimestamp(rf.stat().st_mtime, timezone.utc).strftime("%Y-%m-%d")
+        ran = datetime.fromtimestamp(rf.stat().st_mtime, UTC).strftime("%Y-%m-%d")
     except (OSError, ValueError, RecursionError):
         earlier, ran = None, ""
     earlier = earlier if isinstance(earlier, dict) else None

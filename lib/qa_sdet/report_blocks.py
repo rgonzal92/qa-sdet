@@ -124,7 +124,7 @@ def bullets(items):
     """A tight list from its item texts (continuation lines indented by the caller): no blank line between items, but
     one below an item that ends in a fence or a fold (a fold's HTML runs on to the next blank line)."""
     gaps = ["\n\n" if item.rpartition("\n")[2].strip() in ("```", "</details>") else "\n" for item in items[:-1]]
-    return "".join(item + gap for item, gap in zip(items, [*gaps, ""]))
+    return "".join(item + gap for item, gap in zip(items, [*gaps, ""], strict=False))  # no items: one gap left over
 
 
 def numbered(items):

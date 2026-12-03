@@ -445,7 +445,7 @@ class Curation(MemBase):
         run within a second replaced the only copy of the removed findings with the emptied DB."""
         bug = {"route": "/form", "title": "Saves 131", "symptom": "saves 131", "severity": "HIGH"}
         stamp = mock.Mock(wraps=memory.datetime)
-        stamp.now.return_value = memory.datetime(2026, 11, 29, 7, 0, 0, tzinfo=memory.timezone.utc)
+        stamp.now.return_value = memory.datetime(2026, 11, 29, 7, 0, 0, tzinfo=memory.UTC)
         with mock.patch.object(memory, "datetime", stamp):
             ingest.ingest(self.con, {**run(), "bugs": [bug]})
             first = Path(re.search(r"backup: (\S+)", qa_mem("forget", "findings")[1]).group(1))

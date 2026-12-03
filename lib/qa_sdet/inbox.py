@@ -402,7 +402,7 @@ def dup_check_all(run_dir):
         return jira.acli_json(acli, ["jira", "workitem", "search", "--jql", jql, "--limit", "10", "--json"], timeout=60)
 
     with ThreadPoolExecutor(max_workers=min(6, len(drafts))) as pool:
-        answers = dict(zip(drafts, pool.map(search, drafts.values())))
+        answers = dict(zip(drafts, pool.map(search, drafts.values()), strict=True))
     failed = {bid: err for bid, (_, err) in answers.items() if err}
     saved = save_dups(run, {bid: data for bid, (data, err) in answers.items() if not err})
     lines = []

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -10,7 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -31,11 +32,11 @@ else:
         defaults = {n: getattr(cls, n) for n in names if hasattr(cls, n)}
         if any(isinstance(v, (list, dict, set)) for v in defaults.values()):
             raise ValueError(f"{cls.__name__}: a list, dict or set default would be shared by every record")
-        if any(a in defaults and b not in defaults for a, b in zip(names, names[1:])):
+        if any(a in defaults and b not in defaults for a, b in itertools.pairwise(names)):
             raise TypeError(f"{cls.__name__}: a field without a default follows one with a default")
 
         def __init__(self, *args, **fields):
-            given = dict(zip(names, args))
+            given = dict(zip(names, args, strict=False))  # fewer args than fields: the rest by name
             if len(args) > len(names) or given.keys() & fields.keys() or fields.keys() - set(names):
                 raise TypeError(f"{cls.__name__} takes {', '.join(names)}")
             given.update(fields)
@@ -168,7 +169,7 @@ CONNECTION_PRAGMAS = (
 
 # meta keys of the removed orphan-route bookkeeping of the code map
 def now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def config(strict: bool = False) -> JsonObj:

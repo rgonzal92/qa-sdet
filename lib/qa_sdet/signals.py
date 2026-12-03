@@ -722,7 +722,7 @@ def triage_lines(t, run_dir, slug, quiet=False):
             f"response-body <#> | qa-mem body-check {d} --slug {slug} <#>`; a real failure is a bug, a known one goes in "
             "notes by method and path):\n"
             + "\n".join(
-                f"{title}:\n" + "\n".join(line for line, v in zip(lines, sev) if v == kind)
+                f"{title}:\n" + "\n".join(line for line, v in zip(lines, sev, strict=True) if v == kind)
                 for kind, title in groups
                 if kind in sev
             )

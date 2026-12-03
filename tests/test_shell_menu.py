@@ -118,7 +118,7 @@ class ShellMenu(CodeMapCase):
 
     def test_deeply_nested_shell_menu_never_breaks_the_scan(self):  # RecursionError escaped "never raises"
         leaf = json.dumps({"key": "a", "title": "A", "module": {"id": "m", "url": "/m/a"}})
-        deep = '{"key": "a", "children": [' * 3000 + leaf + "]}" * 3000  # as text: json.dumps recurses too on 3.9
+        deep = '{"key": "a", "children": [' * 3000 + leaf + "]}" * 3000  # as text: json.dumps recurses too
         ui = git_repo(
             self.dir / "ui",
             {

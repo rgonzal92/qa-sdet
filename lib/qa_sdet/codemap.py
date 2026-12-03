@@ -630,7 +630,9 @@ def pattern_page(con, route):
             pat_, extra = pat, 0
         else:
             continue
-        if all(p == r or p.startswith(":") for p, r in zip(pat_, parts)) and any(not p.startswith(":") for p in pat_):
+        if all(p == r or p.startswith(":") for p, r in zip(pat_, parts, strict=True)) and any(
+            not p.startswith(":") for p in pat_
+        ):
             rank = (extra, sum(p.startswith(":") for p in pat_), page)  # same length first, then the fewest params
             best = min(best, (rank, page)) if best else (rank, page)
     return best[1] if best else None
