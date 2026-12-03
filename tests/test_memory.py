@@ -726,9 +726,10 @@ class Database(MemBase):
             )
             core.set_meta(self.con, "schema_sig", core._schema_sig(self.con))  # as connect() signs it
         codemap.apply_codemap(self.con, {"area": "frontend", "rows": []}, {"repos": []})
-        self.assertEqual(
-            self.con.execute("SELECT count(*) FROM sqlite_master WHERE name='sqlite_stat1'").fetchone()[0], 1
-        )
+        if sqlite3.sqlite_version_info >= (3, 46):  # an older SQLite's optimize only analyzes what queries used
+            self.assertEqual(
+                self.con.execute("SELECT count(*) FROM sqlite_master WHERE name='sqlite_stat1'").fetchone()[0], 1
+            )
         self.assertTrue(core._current(self.con))
         self.findings()
         self.assertEqual(memory.forget_findings(self.con)[1]["coverage rows"], 4000)
