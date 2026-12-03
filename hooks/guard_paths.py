@@ -12,7 +12,8 @@ CONFIG = Path(os.environ.get("QA_SDET_CONFIG") or "~/.config/qa-sdet/config.json
 DATA_DIR = os.path.realpath(Path(os.environ.get("QA_SDET_DATA") or "~/.local/share/qa-sdet").expanduser())
 PLUGIN_QA_MEM = os.path.realpath(Path(__file__).resolve().parent.parent / "bin" / "qa-mem")
 _QA_TOOLS = r"(?<![.\w])playwright-cli|@playwright/cli|(?<![\w.-])qa-mem(?![\w-])"
-QA_TOOL_RE = re.compile(_QA_TOOLS)  # checked in every session: setup-permissions allows them globally (in_scope)
+QA_TOOL_RE = re.compile(_QA_TOOLS + r"|(?<![\w.-])sqlite3(?![\w-])")  # in every session (in_scope): setup-permissions
+# allows the QA tools globally, and sqlite3 may name the data folder by a relative path only the guard resolves
 GUARDED_TOOL_RE = re.compile(_QA_TOOLS + r"|\bacli\b")
 EXPLORERS = {"qa-explorer"}  # the agent that reads untrusted pages
 QA_ROLES = {"qa-explorer", "qa-mapper"}  # the plugin's subagents: each of their calls is QA work
@@ -242,7 +243,7 @@ def cwd_of(data):
 
 def in_scope(data):
     """Whether a tool call is QA work, the only work the guard checks (docs/GUIDE.md, Safety): a call of a qa-explorer
-    or qa-mapper; any call while a run marker is live; a Bash call that names playwright-cli or qa-mem
+    or qa-mapper; any call while a run marker is live; a Bash call that names playwright-cli, qa-mem or sqlite3
     (acli alone is not QA work: Jira writes are the user's outside it), the data or a profile folder, or a folder above
     the data folder short of HOME (`rm -rf ~/.local`); a file tool on or above one of those folders, or that names one. Any error here counts as QA work: the guard decides."""
     try:

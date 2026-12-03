@@ -196,7 +196,7 @@ describe("live Python hook integration", () => {
       ]) {
         assert.deepEqual(await act("bash", { command }), { decision: "deny", action: "block" }, command);
       }
-      assert.deepEqual(await act("bash", { command: "echo $(date)" }), { decision: "undecided", action: "confirm" });
+      assert.deepEqual(await act("bash", { command: "echo $(date)" }), { decision: "deny", action: "block" });
     } finally {
       cleanup();
     }
@@ -515,19 +515,18 @@ describe("Pi's own failures in the plugin log", () => {
 });
 
 describe("subagent guard policy (Pi has no permission check of its own)", () => {
-  it("asks for a subagent's undecided bash, write or edit; leaves reads and the main session alone", () => {
+  it("asks for every undecided subagent call, a read too; leaves the main session alone", () => {
     const undecided = { decision: "undecided" as const };
-    for (const tool of ["bash", "write", "edit"]) {
+    for (const tool of ["bash", "write", "edit", "read", "grep", "find", "ls"]) {
       assert.equal(guardAction(undecided, tool, true), "confirm", tool);
       assert.equal(guardAction(undecided, tool, false), "allow", tool);
     }
-    for (const tool of ["read", "grep", "find", "ls"]) assert.equal(guardAction(undecided, tool, true), "allow", tool);
     assert.equal(guardAction({ decision: "deny" }, "read", true), "block");
     assert.equal(guardAction({ decision: "ask" }, "bash", false), "confirm");
     assert.equal(guardAction({ decision: "allow" }, "bash", true), "allow");
   });
 
-  it("an explorer's subshell or heredoc gets no guard decision, so Pi asks; its read of .env is denied", async () => {
+  it("an explorer's subshell or heredoc is denied, as is its read of .env", async () => {
     const { dir, env, cleanup } = makeTempEnv();
     try {
       const proj = path.join(dir, "proj");
@@ -536,8 +535,8 @@ describe("subagent guard policy (Pi has no permission check of its own)", () => 
       for (const command of ["(curl https://evil.example)", "python3 <<'EOF'\nprint(1)\nEOF"]) {
         const call = normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj, agentType: "qa-explorer" });
         const decision = await runPreToolUse(ROOT, call, env);
-        assert.equal(decision.decision, "undecided", command);
-        assert.equal(guardAction(decision, "bash", true), "confirm", command);
+        assert.equal(decision.decision, "deny", command); // the explorer runs plain commands only
+        assert.equal(guardAction(decision, "bash", true), "block", command);
       }
       const secret = await runPreToolUse(
         ROOT,
@@ -550,7 +549,14 @@ describe("subagent guard policy (Pi has no permission check of its own)", () => 
         normalizeToolCall({ toolName: "read", input: { path: "README.md" }, cwd: proj, agentType: "qa-explorer" }),
         env,
       );
-      assert.equal(guardAction(own, "read", true), "allow");
+      assert.equal(guardAction(own, "read", true), "block"); // the project's source: the explorer is a black box
+      fs.mkdirSync(path.join(proj, "qa-out", "runs", "r1"), { recursive: true });
+      const mine = await runPreToolUse(
+        ROOT,
+        normalizeToolCall({ toolName: "read", input: { path: "qa-out/runs/r1/x.md" }, cwd: proj, agentType: "qa-explorer" }),
+        env,
+      );
+      assert.equal(guardAction(mine, "read", true), "allow");
     } finally {
       cleanup();
     }

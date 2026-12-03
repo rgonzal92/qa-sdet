@@ -212,7 +212,7 @@ function realish(p: string): string {
 }
 
 const FILE_TOOL_NAMES = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob", "LS"]);
-const QA_TOOL_HINT_RE = /playwright-cli|@playwright\/cli|(?<![\w.-])qa-mem(?![\w-])|qa-sdet\/profiles/;
+const QA_TOOL_HINT_RE = /playwright-cli|@playwright\/cli|(?<![\w.-])qa-mem(?![\w-])|sqlite3|qa-sdet\/profiles/;
 const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 const clean = (s: string) => s.replace(/\0/g, "").replace(LONE_SURROGATE_RE, "?"); // guard_paths.clean
 const under = (p: string, r: string) => p === r || p.startsWith(r.replace(/\/+$/, "") + "/");
@@ -460,14 +460,12 @@ export async function runPreToolUse(
   }
 }
 
-const SUBAGENT_GATED_TOOLS = new Set(["bash", "write", "edit"]);
-
 /** What Pi does with the guard's decision. Claude Code's own permission check decides what the guard leaves undecided
- * (a subshell, a heredoc, a curl); Pi has none, so a subagent's undecided bash/write/edit asks the user instead. */
+ * (a subshell, a heredoc, a curl); Pi has none, so any undecided subagent call (a read too) asks the user instead. */
 export function guardAction(decision: PreToolDecision, toolName: string, isSubagent: boolean): "block" | "confirm" | "allow" {
   if (decision.decision === "deny") return "block";
   if (decision.decision === "ask") return "confirm";
-  if (decision.decision === "undecided" && isSubagent && SUBAGENT_GATED_TOOLS.has(toolName)) return "confirm";
+  if (decision.decision === "undecided" && isSubagent) return "confirm";
   return "allow";
 }
 

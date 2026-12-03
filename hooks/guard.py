@@ -188,15 +188,10 @@ def check_pw(call, args):
         for w in files:
             p = call.real(w)
             in_run = run_file(call, p) and (scratch_of(call, p) or os.path.basename(os.path.dirname(p)) == "evidence")
-            if (
-                not p
-                or is_secret(p, call.secrets())
-                or os.path.isdir(p)
-                or not (gp.under(p, fixtures) or in_run or call.tmp(p))
-            ):
+            if not p or is_secret(p, call.secrets()) or os.path.isdir(p) or not (gp.under(p, fixtures) or in_run):
                 return (
                     f"playwright-cli {verb} blocked for the explorer: upload only files in references/upload-fixtures/, "
-                    "your run's scratch/ (any depth) or evidence/ folder, or /tmp"
+                    "your run's scratch/ (any depth) or evidence/ folder"
                 )
     if verb == "eval":
         return check_eval(" ".join(rest), hosts)
@@ -256,9 +251,10 @@ def check_explorer(seg):
         or (name in SHELLS and any(re.fullmatch(r"-[a-z]*c[a-z]*", a) for a in opts))
         or (re.fullmatch(r"python[\d.]*", name) and any(re.fullmatch(r"-[A-Za-z]*c", a) for a in opts))
         or (name in ("node", "nodejs") and any(re.fullmatch(r"-[a-z]*[ep]|--eval|--print", a) for a in opts))
+        or name == "sqlite3"  # it runs .shell, .open and -init scripts
     ):
         return (
-            "the explorer runs no inline code (python -c, node -e, bash -c, eval, a pipe into a shell or "
+            "the explorer runs no inline code (python -c, node -e, bash -c, eval, sqlite3, a pipe into a shell or "
             "interpreter): a page it read could have steered it; use qa-mem, playwright-cli and jq"
         )
     if AGENT_RE.fullmatch(name):
@@ -284,7 +280,6 @@ SECRET_HOME_PATHS = (
     ".claude/.credentials.json .local/share/keyrings .mozilla .config/google-chrome .config/chromium"
 ).split()
 STREAMS = ("/dev/null", "/dev/stdout", "/dev/stderr")
-TMP_DIRS = {"/tmp", os.path.realpath("/tmp")}  # noqa: S108 - the explorer may write there: no deny
 
 
 def secret_roots(config=True):
@@ -328,17 +323,9 @@ def _cp_mv_parts(args):
     return (pos, tdir) if tdir else (pos[:-1], pos[-1:])
 
 
-def sqlite_ro(args):
-    """sqlite3 opens read-only: -readonly first (no option before it can take it as a value), and no dot command
-    (.op opens), ATTACH or writefile in its words."""
-    text = " ".join(args)
-    return args[:1] in (["-readonly"], ["--readonly"]) and not re.search(r"(^|[\s;])\.\w|attach|writefile", text, re.I)
-
-
 def changes(name, args):
     """(the paths a command writes, the ones it removes), as words: rm and kin, mv, cp's destination, mkdir, tee,
-    touch, truncate, sed -i (its script too when -e or -f may hold it), sqlite3 without -readonly (every positional
-    word, the SQL too, so a valued option can't hide the file), playwright-cli's --filename and video-start file, and the image of qa-mem evidence and
+    touch, truncate, sed -i (its script too when -e or -f may hold it), playwright-cli's --filename and video-start file, and the image of qa-mem evidence and
     console-card."""
     pos = [a for a in args if not a.startswith("-")]
     if name in ("cp", "mv"):
@@ -353,8 +340,6 @@ def changes(name, args):
         if name in ("tee", "touch", "truncate")
         else (pos[0 if any(re.match(r"-[a-zA-Z]*[ef]|--(expression|file)", a) for a in args) else 1 :], [])
         if name == "sed" and any(re.match(r"-[a-zA-Z]*i|--i", a) for a in args)  # --in: GNU's abbreviation
-        else (pos, [])
-        if name == "sqlite3" and not sqlite_ro(args)
         else (_pw_writes(args), [])
         if name == "playwright-cli"
         else (_qamem_writes(args), [])
@@ -459,38 +444,37 @@ def _copy_dst_file(call, src_w, dst_w):
 
 
 def _file_ok(call, p):
-    """p, no folder, is one of the explorer's run files or in its /tmp (Call.tmp)."""
-    return not os.path.isdir(p) and (run_file(call, p) or call.tmp(p))
+    """p, no folder, is one of the explorer's run files."""
+    return not os.path.isdir(p) and run_file(call, p)
 
 
 def _check_explorer_paths(call, seg, cmd_writes, outs, removes):
-    """Rule 5 for the explorer's Bash writes and removals: EXPLORER_FILES parity (plus /tmp, allowed mkdir dirs,
+    """Rule 5 for the explorer's Bash writes and removals: EXPLORER_FILES parity (plus allowed mkdir dirs,
     copy/move artifact targets, and mv of .playwright-cli/ captures; never cp from a secret)."""
-    if any(not (call.scratch(call.real(w)) or run_file(call, call.real(w))) for w in outs):
+    if any(not run_file(call, call.real(w)) for w in outs):
         return RUN_FILES
     if seg.name == "mkdir":
-        if any(not (call.scratch(call.real(w)) or _explorer_dir_ok(call, w)) for w in cmd_writes):
+        if any(not _explorer_dir_ok(call, w) for w in cmd_writes):
             return RUN_FILES
     elif seg.name in ("cp", "mv"):
         srcs, _ = _cp_mv_parts(seg.plain)
         if seg.name == "cp" and any(is_secret(call.real(s), call.secrets(config=False)) for s in srcs):
             return "the explorer reads no secret (.env, keys, credentials, qa-sdet data)"
+        if any(not any(gp.under(call.real(s), r) for r in explorer_reads(call)) for s in srcs):
+            return "the explorer copies and moves only files of its run, .playwright-cli/ and the plugin's references"
         for w in cmd_writes:
             p = call.real(w)
-            dst_ok = (
-                call.scratch(p)
-                or (not os.path.isdir(p) and run_file(call, p))
-                or (bool(srcs) and all(_copy_dst_file(call, s, w) for s in srcs))
+            dst_ok = (not os.path.isdir(p) and run_file(call, p)) or (
+                bool(srcs) and all(_copy_dst_file(call, s, w) for s in srcs)
             )
             if not dst_ok:
                 return RUN_FILES
-    elif any(not (call.scratch(call.real(w)) or run_file(call, call.real(w))) for w in cmd_writes):
+    elif any(not run_file(call, call.real(w)) for w in cmd_writes):
         return RUN_FILES
     for w in removes:
         p = call.real(w)
         rm_ok = (
-            call.scratch(p)
-            or (not os.path.isdir(p) and run_file(call, p))
+            (not os.path.isdir(p) and run_file(call, p))
             or (os.path.isdir(p) and scratch_of(call, p) is not None)  # a folder inside scratch/, never scratch/
             or (seg.name == "mv" and _pw_capture_file(call, w))
         )
@@ -502,7 +486,7 @@ def _check_explorer_paths(call, seg, cmd_writes, outs, removes):
 def check_paths(call, seg):
     """Rules 3 and 5 for one command's paths: no word or redirection in a profile (but `open --profile` with `main` or
     the config's own profile), no write into the data folder or removal of it, and the explorer's writes only to its
-    EXPLORER_FILES (or /tmp, allowed mkdir dirs, copy/move targets)."""
+    EXPLORER_FILES (or allowed mkdir dirs, copy/move targets)."""
     is_open = seg.name == "playwright-cli" and pw_words(seg.plain)[0] == "open"
     names = ("main", gp.profile_key(gp.config_json())) if is_open else ()
     main = {os.path.join(r, n) for r in gp.profiles() for n in names}
@@ -515,9 +499,9 @@ def check_paths(call, seg):
     writes = [call.real(w) for w in raw_cmd_writes + raw_outs]
     removes = [call.real(w) for w in raw_removes]
     above = [p for p in removes if p.startswith(gp.home() + os.sep) and gp.ancestor(p, gp.DATA_DIR)]
-    sql_db = seg.name == "sqlite3" and gp.mentions_data_dir(
-        " ".join(seg.plain)
-    )  # only qa-mem opens it (.op, writefile)
+    sql_db = seg.name == "sqlite3" and (  # only qa-mem opens the data folder's DB, read-only or not
+        gp.mentions_data_dir(" ".join(seg.plain)) or any(gp.under(call.real(w), gp.DATA_DIR) for w in words)
+    )
     if above or sql_db or any(gp.under(p, gp.DATA_DIR) for p in writes + removes):
         return DB_REASON.format(seg.name or "a redirection")
     if call.explorer:
@@ -839,9 +823,9 @@ def uniq_ok(args):
 
 
 def readable(call, p):
-    """p is in the project, a run or the references (or /tmp, the explorer's), and no secret: a filter may read it."""
+    """p is in the project, a run or the references, and no secret: a filter may read it."""
     roots = {*call.roots, call.run, call.project, REFERENCES} - {None}
-    inside = any(gp.under(p, r) for r in roots) or (call.explorer and call.tmp(p))
+    inside = any(gp.under(p, r) for r in roots)
     return inside and not is_secret(p, call.secrets(config=False))
 
 
@@ -886,12 +870,11 @@ def _expanded(call, seg, keep=False):
 
 
 def _rm_ok(call, w, folders):
-    """w is a file the explorer may remove (_rm_file_ok, or one in /tmp), or with folders, a folder inside its run's
-    scratch/ (never scratch/ itself, never a link)."""
+    """w is a file the explorer may remove (_rm_file_ok), or with folders, a folder inside its run's scratch/ (never
+    scratch/ itself, never a link)."""
     lex, real = _lexical(call, w), call.real(w)
-    tmp = bool(lex and call.tmp(lex) and call.tmp(real)) and not os.path.isdir(real)
     folder = folders and lex == real and os.path.isdir(real) and scratch_of(call, real) is not None
-    return tmp or folder or _rm_file_ok(call, w)
+    return folder or _rm_file_ok(call, w)
 
 
 def run_rm(call, seg):
@@ -911,8 +894,7 @@ def run_mkdir(call, seg):
         return False
     flags = [w for w in seg.plain if w.startswith("-")]
     dirs = [w for w in seg.plain if not w.startswith("-")]
-    ok = lambda w: _explorer_dir_ok(call, w) or (call.tmp(call.real(w)) and call.tmp(_lexical(call, w)))
-    return bool(dirs) and all(f in ("-p", "--parents") for f in flags) and all(map(ok, dirs))
+    return bool(dirs) and all(f in ("-p", "--parents") for f in flags) and all(_explorer_dir_ok(call, w) for w in dirs)
 
 
 def _src_ok(call, w):
@@ -985,7 +967,7 @@ def approvable(call, seg):
     words, outs = seg.words[1:], [call.real(o) for o in seg.outs if o not in STREAMS]
     ins_ok = all(readable(call, call.real(i)) for i in seg.ins)
     outs_ok = (
-        not outs or (call.run is not None and all(run_file(call, o) or call.tmp(o) for o in outs))
+        not outs or (call.run is not None and all(run_file(call, o) for o in outs))
         if call.explorer
         else all(map(call.in_run, outs))
     )
@@ -1084,16 +1066,6 @@ class Call:
     def in_run(self, p):
         """p is in the marker's run folder, or with none, in a run folder of the project."""
         return gp.under(p, self.run) if self.run else any(p.startswith(r + os.sep) for r in self.roots)
-
-    def scratch(self, p):
-        """p is in /tmp, outside the project and HOME: the explorer's writes there are not denied."""
-        inside = any(gp.under(p, r) for r in (self.project, gp.home()) if r)
-        return any(gp.under(p, d) for d in TMP_DIRS) and not inside
-
-    def tmp(self, p):
-        """p is in a /tmp/qa-sdet* folder or file: the explorer's own /tmp, approved like its run (other /tmp files
-        can be a credential (krb5cc), another tool's output or Claude Code's own)."""
-        return self.scratch(p) and any(re.match(r"qa-sdet", os.path.relpath(p, d)) for d in TMP_DIRS if gp.under(p, d))
 
     def block(self, what):
         """No approval; `what` (a program) is the first that kept it, which PostToolUse names to the explorer."""
@@ -1258,6 +1230,13 @@ def run_file(call, p):
     return flat or scratch_of(call, p) is not None
 
 
+def explorer_reads(call):
+    """The folders the explorer reads, a black box that never reads the source: its run (any run of the project when
+    no marker pins one), the browser's .playwright-cli/ captures and the plugin's references."""
+    pw = {os.path.join(r, ".playwright-cli") for r in (call.project, call.run) if r}
+    return {*({call.run} if call.run else call.roots), *pw, REFERENCES} - {None}
+
+
 def check_files(call, tool, tin):
     """(deny reason, approve) for a file tool: rules 3, 5 and 6."""
     paths = [call.real(p or ".") for p in gp.tool_paths(tin)]
@@ -1281,7 +1260,12 @@ def check_files(call, tool, tin):
             )
         if not write:  # its project's source, its code maps, the rules it maps by, the configured source folders
             mine = {call.project, *init, REFERENCES, *gp.source_paths()} - {None}
-            return None, all(any(gp.under(p, r) for r in mine) for p in paths)
+            if not all(any(gp.under(p, r) for r in mine) for p in paths):
+                return (
+                    "the qa-mapper reads only its project's source, qa-out/init and the configured source folders",
+                    False,
+                )
+            return None, True
         return None, tool in ("Write", "Edit")  # Edit: fixing a rejected map
     if call.explorer and write:
         if not all(run_file(call, p) for p in paths):
@@ -1292,10 +1276,15 @@ def check_files(call, tool, tin):
         above = tool in ("Grep", "Glob", "LS") and any(gp.ancestor(p, r) for p in paths for r in roots)
         if above or any(is_secret(p, roots) for p in paths):
             return "the explorer reads no secret (.env, keys, credentials, qa-sdet data)", False
-        mine = {call.run, call.project, REFERENCES} - {None}  # its run, its project and the plugin's references
+        mine = explorer_reads(call)
         if tool == "Read":
             mine.add(os.path.realpath(gp.CONFIG))
-        return None, all(any(gp.under(p, r) for r in mine) for p in paths)
+        if not all(any(gp.under(p, r) for r in mine) for p in paths):
+            return (
+                "the explorer reads only its run, .playwright-cli/ and the plugin's references: it tests as a user",
+                False,
+            )
+        return None, True
     return None, False
 
 

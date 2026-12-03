@@ -568,7 +568,7 @@ class Explorer(Case):
             ],
             ex,
         )
-        self.each(None, ["echo x > /tmp/y", "cat x > /tmp/y"], ex)  # its /tmp folder is /tmp/qa-sdet-* (0.51)
+        self.each("deny", ["echo x > /tmp/y", "cat x > /tmp/y"], ex)  # /tmp is no one's scratch: <run>/scratch/ is
         self.assertEqual(ex(f"rm '{OUT}/scratch/p.yml'"), "allow")  # a throwaway file of its own
         bare = project(slug="form")  # unpinned marker: explorer Bash writes are never auto-approved
         self.each(
@@ -653,13 +653,13 @@ class Explorer(Case):
         (ERUN / ".playwright-cli").mkdir(exist_ok=True)
         for path in (OUT / "bugs/BUG-1.md", g.REFERENCES + "/bug-draft.md", ERUN / ".playwright-cli/page-1.yml"):
             self.assertEqual(file_tool("Read", path, EX), "allow", path)  # its run, project and references: at once
-        self.assertEqual(file_tool("Grep", ERUN, EX, pattern="Save"), "allow")
+        self.assertEqual(file_tool("Grep", OUT, EX, pattern="Save"), "allow")
         self.assertEqual(file_tool("Glob", OUT, EX, pattern="*.md"), "allow")
         self.assertEqual(file_tool("Read", CFG, EX), "allow")  # non-secret config.json: read-only at once
         for tool in ("Grep", "Glob", "LS"):
-            self.assertIsNone(file_tool(tool, CFG, EX, pattern="*"), tool)
-        self.assertIsNone(file_tool("Read", CFG.parent / "other.json", EX))
-        self.assertIsNone(file_tool("Read", TMP / "elsewhere.txt", EX))  # outside them: Claude Code's own check
+            self.assertEqual(file_tool(tool, CFG, EX, pattern="*"), "deny", tool)
+        self.assertEqual(file_tool("Read", CFG.parent / "other.json", EX), "deny")
+        self.assertEqual(file_tool("Read", TMP / "elsewhere.txt", EX), "deny")  # outside its workspace: none
         self.assertEqual(file_tool("Read", CFG, MAPPER, ERUN), "deny")  # mapper stays out of config
         self.assertIsNone(file_tool("Read", ERUN / ".env"))  # the main session's: Claude Code asks
 
@@ -720,11 +720,11 @@ class ExplorerWorkspace(Case):
         (out / "scratch/out").symlink_to(link)
         self.assertEqual(run(f"echo x > '{out}/scratch/out/src.ts'", EX, link), "deny")  # still no link out
 
-    def test_uploads_from_tmp_and_nested_scratch(self):
+    def test_uploads_never_from_tmp(self):
         tmp = Path(tempfile.mkdtemp(prefix="qa-sdet-", dir="/tmp"))
         self.addCleanup(shutil.rmtree, tmp)
         (tmp / "big.csv").write_text("a,b")
-        self.assertEqual(ex(f"playwright-cli -s=qa upload '{tmp}/big.csv'"), "allow")
+        self.assertEqual(ex(f"playwright-cli -s=qa upload '{tmp}/big.csv'"), "deny")
         (tmp / ".env").write_text("x")
         self.assertEqual(ex(f"playwright-cli -s=qa upload '{tmp}/.env'"), "deny")  # still no secret
 
@@ -733,7 +733,8 @@ class ExplorerWorkspace(Case):
         for name in (".env.example", ".env.sample", ".env.template", ".env.dist", ".ENV.Example"):
             (src / name).write_text("KEY=")
             self.assertEqual(file_tool("Read", src / name, MAPPER, src), "allow", name)
-            self.assertEqual(file_tool("Read", ERUN / name, EX), "allow", name)
+            (OUT / "scratch" / name).write_text("KEY=")
+            self.assertEqual(file_tool("Read", OUT / "scratch" / name, EX), "allow", name)
         for name in (".env", ".env.local", ".env.production", ".env.example.local", ".env.examples"):
             (src / name).write_text("KEY=1")
             self.assertEqual(file_tool("Read", src / name, MAPPER, src), "deny", name)
@@ -768,7 +769,6 @@ class LeanerApproval(Case):
                 f"rm -rf '{OUT}/scratch/old'",
                 f"cp '{OUT}/scratch/'*.png '{OUT}/evidence/'",
                 f"mv -t '{OUT}/evidence' '{OUT}/scratch/a.png' '{OUT}/scratch/b.png'",
-                "mkdir -p /tmp/qa-sdet-tmp",
                 f"file '{OUT}/evidence/a.png'",
                 "command -v ffmpeg",
                 f"basename '{OUT}/evidence/a.png'",
@@ -809,7 +809,6 @@ class LeanerApproval(Case):
                 "rg -e x ~/.ssh/id_rsa",
                 "rg -ex ~/.ssh/id_rsa",
                 "rg --files ~/.ssh",
-                "rm -rf /tmp",
                 "command -p ls",
             ],
             ex,
@@ -890,7 +889,11 @@ class LeanerApproval(Case):
                 self.assertEqual(run(cmd), "deny")
         self.assertEqual(run(f"sqlite3 -readonly '{D}/memory.db' 'select 1'", "", PROJ), "deny")  # only qa-mem
         tmp = "/tmp/qa-sdet-t"
-        self.each("allow", [f"mkdir -p {tmp}", f"echo x > {tmp}/y", f"echo x | tee {tmp}/z", f"rm -f {tmp}/y"], ex)
+        self.each(
+            "deny",
+            ["rm -rf /tmp", f"mkdir -p {tmp}", f"echo x > {tmp}/y", f"echo x | tee {tmp}/z", f"rm -f {tmp}/y"],
+            ex,
+        )
 
     def test_the_second_review_bypasses_stay_closed(self):  # the re-verification of the first round's fixes
         (HOME / ".ssh").mkdir(parents=True, exist_ok=True)
@@ -1024,6 +1027,49 @@ class ShellReader(Case):
         )
 
 
+class Workspaces(Case):
+    """Guard redesign TASK-002: the explorer is a black box inside its run (its run, the .playwright-cli/ captures, the
+    plugin's references, config.json read-only), the mapper inside its source, /tmp is no one's scratch, and sqlite3
+    never opens the data folder."""
+
+    def test_the_explorer_reads_only_its_workspace(self):
+        (ERUN / "src").mkdir(exist_ok=True)
+        (ERUN / "src/credentials.json").write_text("{}")
+        (ERUN / ".playwright-cli").mkdir(exist_ok=True)
+        (OUT / "bugs").mkdir(parents=True, exist_ok=True)
+        for tool, path in (("Read", OUT / "bugs/BUG-1.md"), ("Read", ERUN / ".playwright-cli/page-1.yml"),
+                           ("Read", Path(g.REFERENCES) / "bug-draft.md"), ("Read", CFG), ("Grep", OUT),
+                           ("Glob", OUT / "scratch")):  # fmt: skip
+            with self.subTest(tool=tool, path=path):
+                self.assertEqual(file_tool(tool, path, EX, pattern="x"), "allow")
+        for tool, path in (("Read", ERUN / "src/credentials.json"), ("Grep", ERUN / "src"), ("Glob", ERUN),
+                           ("Read", Path("/etc/passwd")), ("Read", HOME / ".bash_history"),
+                           ("Read", Path("/tmp/x.txt")), ("LS", ERUN)):  # fmt: skip
+            with self.subTest(tool=tool, path=path):
+                self.assertEqual(file_tool(tool, path, EX, pattern="x"), "deny")
+
+    def test_the_mapper_reads_only_its_source(self):
+        src = project()
+        self.assertEqual(file_tool("Read", src / "app.ts", MAPPER, src), "allow")
+        for path in (Path("/etc/passwd"), TMP / "elsewhere.txt", HOME / ".bash_history"):
+            with self.subTest(path=path):
+                self.assertEqual(file_tool("Read", path, MAPPER, src), "deny")
+
+    def test_tmp_is_no_ones_scratch(self):
+        tmp = Path(tempfile.mkdtemp(prefix="qa-sdet-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / "a.png").write_bytes(b"x")
+        for cmd in (f"echo x > {tmp}/y", f"mkdir -p {tmp}/d", f"echo x | tee {tmp}/z", f"rm -f {tmp}/a.png",
+                    f"playwright-cli -s=qa upload {tmp}/a.png", f"cp {tmp}/a.png '{OUT}/evidence/a.png'"):  # fmt: skip
+            with self.subTest(cmd=cmd):
+                self.assertEqual(ex(cmd), "deny")
+
+    def test_sqlite3_never_opens_the_data_folder(self):
+        self.assertEqual(ex(f"sqlite3 -readonly -init '{OUT}/scratch/x.sql' :memory:"), "deny")  # the explorer's: none
+        rel = os.path.relpath(D, PROJ)
+        self.assertEqual(run(f"sqlite3 -readonly {rel}/memory.db 'select 1'", "", PROJ), "deny")
+
+
 class Mapper(Case):
     def test_reads_source_never_secrets(self):
         src = project()
@@ -1041,13 +1087,13 @@ class Mapper(Case):
         self.assertEqual(file_tool("Read", src / "app.ts", MAPPER, src), "allow")  # its project's source, at once
         self.assertEqual(file_tool("Read", src / "README.md", MAPPER, src), "allow")
         self.assertEqual(file_tool("Grep", src, MAPPER, src, pattern="route"), "allow")
-        self.assertIsNone(file_tool("Read", TMP / "elsewhere.txt", MAPPER, src))
+        self.assertEqual(file_tool("Read", TMP / "elsewhere.txt", MAPPER, src), "deny")  # outside its source
 
     def test_reads_the_code_map_rules_and_the_configured_source_folders_at_once(self):  # agents/qa-mapper.md step 1
         src, other = project(), project()  # other: a repo of sourcePaths, outside the project (multi-repo qa-init)
         (other / "api.ts").write_text("x")
         (other / ".env").write_text("x")
-        self.assertIsNone(file_tool("Read", other / "api.ts", MAPPER, src))  # not configured: Claude Code's check
+        self.assertEqual(file_tool("Read", other / "api.ts", MAPPER, src), "deny")  # not configured: outside its source
         saved = CFG.read_text()
         self.addCleanup(CFG.write_text, saved)
         CFG.write_text(json.dumps({**json.loads(saved), "sourcePaths": [str(other), 7, "/no/such/folder"]}))
@@ -1057,7 +1103,7 @@ class Mapper(Case):
         self.assertEqual(file_tool("Read", other / ".env", MAPPER, src), "deny")  # a secret stays closed
         self.assertIsNone(file_tool("Read", other / "api.ts", "", src))  # the main session's: unchanged
         CFG.write_text("{broken")
-        self.assertIsNone(file_tool("Read", other / "api.ts", MAPPER, src))  # a broken config adds nothing
+        self.assertEqual(file_tool("Read", other / "api.ts", MAPPER, src), "deny")  # a broken config adds nothing
 
     def test_writes_only_its_code_map(self):
         src = project()
@@ -1144,7 +1190,8 @@ class Approval(Case):
         never = ["date -s 2020-01-01", "date --set=2020-01-01", "date -f days.txt", "date --file=days.txt"]
         never += ["date -r x", "date --reference=x", "date -us 2020-01-01"]
         self.each(None, never, ex)
-        self.each("allow", [f"date > '{OUT}/scratch/now.txt'", "date -Iseconds >> /tmp/qa-sdet-now"], ex)  # 0.51
+        self.each("allow", [f"date > '{OUT}/scratch/now.txt'"], ex)
+        self.assertEqual(ex("date -Iseconds >> /tmp/qa-sdet-now"), "deny")
         self.each("allow", ["date", "date +%s", "date -u +%H%M", "date -Iseconds", "date -R", "date '+%m/%d/%Y %H:%M'"])
         self.each(None, ["date -s 2020-01-01", "date -f days.txt", "date -r x"])  # the main session's too
 
@@ -1169,10 +1216,10 @@ class Approval(Case):
                 "playwright-cli -s=qa --raw generate-locator e5",
                 "playwright-cli -s=qa --raw requests --filter '/api/'",
                 "playwright-cli -s=qa --raw console error",
-                "playwright-cli -s=qa snapshot --filename=/tmp/page.yml",
             ],
             ex,
         )
+        self.assertEqual(ex("playwright-cli -s=qa snapshot --filename=/tmp/page.yml"), "deny")  # <run>/scratch/ is
         (scratch / "link").symlink_to(ERUN)
         self.each(
             "deny",
@@ -1216,8 +1263,7 @@ class Approval(Case):
             ],
             ex,
         )
-        self.each("allow", [f"rm {page} /tmp/qa-sdet-x", "echo hi | tee /tmp/qa-sdet-x"], ex)  # 0.51
-        self.each(None, [f"rm {page} /tmp/x", "echo hi | tee /tmp/x"], ex)
+        self.each("deny", [f"rm {page} /tmp/qa-sdet-x", "echo hi | tee /tmp/qa-sdet-x", f"rm {page} /tmp/x"], ex)
         self.each("deny", [f"rm -r '{OUT}/scratch'", f"rm '{OUT}/scratch'", f"rm {ERUN}/src.ts"], ex)
         (OUT / "scratch/out").symlink_to(ERUN)
         self.assertEqual(ex(f"rm '{OUT}/scratch/out/src.ts'"), "deny")  # through a link out of scratch
@@ -1293,7 +1339,7 @@ class Approval(Case):
             ],
             ex,
         )
-        self.assertEqual(ex("mkdir -p /tmp/qa-sdet-scratch-dir"), "allow")  # /tmp is its scratch too (0.51)
+        self.assertEqual(ex("mkdir -p /tmp/qa-sdet-scratch-dir"), "deny")  # <run>/scratch/ is its only scratch
         bare = project(slug="form")
         self.assertIsNone(run(f"mkdir -p '{bare}/qa-out/T-2/evidence'", EX, bare))
         self.assertIsNone(run(f"mkdir -p '{bare}/qa-out/tickets/T-2/scratch/sub'", EX, bare))

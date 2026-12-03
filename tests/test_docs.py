@@ -887,7 +887,7 @@ class Docs(unittest.TestCase):
                         f"echo hi | tee '{run}/scratch/t.txt'; "
                         f"cp '{run}/scratch/t.txt' '{run}/evidence/BUG-1-network.txt'; "
                         f"grep -e '/api/x' '{run}/scratch/page.yml'; "
-                        f"rg -e Save '{run}/scratch/page.yml'; mkdir -p '{run}/scratch/sub' /tmp/qa-sdet; "
+                        f"rg -e Save '{run}/scratch/page.yml'; mkdir -p '{run}/scratch/sub'; "
                         f"playwright-cli -s=qa snapshot > '{run}/scratch/sub/p.yml'; rm '{run}/scratch/sub/p.yml'; "
                         "playwright-cli -s=qa snapshot | sed -e 's/a/b/' -e '/x/d' | head; "
                         f"grep -n Save '{run}/scratch/page.yml' | head -5 | tail -2; ls '{run}/scratch'; "
