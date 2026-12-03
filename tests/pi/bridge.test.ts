@@ -554,7 +554,7 @@ describe("GitHub Copilot & Pi model resolution", () => {
     assert.equal(inherited.thinking, undefined); // the session's level, on a model that takes none: left out
     const capped = [...copilotModels, { provider: "github-copilot", id: "capped", reasoning: true, thinkingLevelMap: { xhigh: null, max: null } }];
     const capBase = { role: "qa-explorer", availableModels: capped, explicitModel: "github-copilot/capped" };
-    assert.match(failed(resolveSubagentModel({ ...capBase, explicitThinking: "max" })), /max/);
+    assert.match(failed(resolveSubagentModel({ ...capBase, explicitThinking: "max" })), /max \(it takes off, minimal, low, medium, high\)/);
     assert.equal(ok(resolveSubagentModel({ ...capBase, explicitThinking: "high" })).thinking, "high");
   });
 

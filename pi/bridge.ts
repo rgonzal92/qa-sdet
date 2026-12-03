@@ -805,8 +805,10 @@ export function resolveSubagentModel(params: {
     if (chosen?.reasoning === false && level !== "off") {
       return { ok: false, error: `${role}: ${modelSpec} doesn't reason: set effort off, leave effort out, or pick a reasoning model` };
     }
-    if (chosen?.thinkingLevelMap && chosen.thinkingLevelMap[level] === null) {
-      return { ok: false, error: `${role}: ${modelSpec} doesn't take thinking level ${level}: pick a lower one` };
+    const levels = chosen?.thinkingLevelMap;
+    if (levels && levels[level] === null) {
+      const takes = [...VALID_THINKING_LEVELS].filter((l) => l === "off" || levels[l] !== null);
+      return { ok: false, error: `${role}: ${modelSpec} doesn't take thinking level ${level} (it takes ${takes.join(", ")})` };
     }
     thinking = level === "off" && chosen?.reasoning === false ? undefined : (level as ThinkingLevelName);
   } else if (inherited && chosen?.reasoning !== false) {
