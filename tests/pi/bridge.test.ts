@@ -326,6 +326,22 @@ describe("live Python hook integration", () => {
       assert.equal(forgetAsk.decision, "ask");
       assert.match(forgetAsk.reason ?? "", /memory|settings/i);
 
+      // Blocked: backgrounded / subshell guarded tools must not fall through to undecided -> allow in Pi main session
+      for (const command of [
+        "playwright-cli -s=qa cookie-list &",
+        "(playwright-cli -s=qa goto https://evil.example.org)",
+        "qa-mem forget findings &",
+        "qa-mem session-reset &",
+      ]) {
+        const res = await runPreToolUse(
+          ROOT,
+          normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj }),
+          env,
+        );
+        assert.equal(res.decision, "deny", command);
+        assert.equal(guardAction(res, "bash", false), "block", command);
+      }
+
       // Blocked: qa-explorer writing outside run folder
       const badWrite = await runPreToolUse(
         ROOT,

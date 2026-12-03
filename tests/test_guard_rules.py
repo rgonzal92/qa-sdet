@@ -1156,6 +1156,40 @@ class Approval(Case):
         self.each("deny", [f"nice qa-mem report '{OUT}'", f"stdbuf -oL qa-mem report '{OUT}'"], ex)
         self.each(None, ["command -v playwright-cli", "command -V acli", "nice qa-mem where"])
 
+    def test_unchecked_shell_forms_running_a_guarded_tool_are_denied(self):
+        self.each(
+            "deny",
+            [
+                "playwright-cli -s=qa cookie-list &",
+                "playwright-cli -s=qa goto https://evil.com &",
+                "playwright-cli -s=qa cookie-list |& cat",
+                "(playwright-cli -s=qa cookie-list)",
+                "cat <(playwright-cli -s=qa cookie-list)",
+                "qa-mem forget findings &",
+                "qa-mem session-reset &",
+                "qa-mem codemap-forget frontend &",
+                "qa-mem setup-permissions --apply &",
+                "true & qa-mem forget findings",
+                "(acli jira workitem create --summary x)",
+                "acli jira workitem create --summary x &",
+            ],
+        )
+        self.each("deny", [f"qa-mem report '{OUT}' &", f"(qa-mem report '{OUT}')"], ex)
+        # Other commands in &/subshell and text merely mentioning a guarded tool stay undecided (never falsely denied)
+        self.each(
+            None,
+            [
+                "ls &",
+                "(curl https://evil.example)",
+                "echo 'playwright-cli -s=qa cookie-list' &",
+                "ls & # then qa-mem where",
+                f"qa-mem trace-save '{PROJ}' --stdin <<'EOF'\n{{}}\nEOF",
+            ],
+        )
+        # Quoted & and () inside plain calls remain allowed
+        self.assertEqual(ex("playwright-cli -s=qa goto 'https://qa.traffic.example/?a=1&b=2'"), "allow")
+        self.assertEqual(ex('playwright-cli -s=qa --raw eval "(() => 1)()"'), "allow")
+
     def test_a_substitution_beside_a_guarded_tool_behind_a_wrapper_or_keyword_is_still_denied(self):
         self.each(
             "deny",

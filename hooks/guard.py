@@ -7,8 +7,10 @@ agent, no coordinator command, and fetches only from allowedHosts. 6 The qa-mapp
 code map. 7 A plain call made of checked QA tools and read-only filters is approved at once. 8 A guard error on QA work
 denies it.
 
-A command it can't read simply ($(…), a backquote, a heredoc, a subshell, &) gets no decision: Claude Code's own
-permission check decides it. Obfuscation is out of scope."""
+A command it can't read simply ($(…), a backquote, a heredoc, a subshell, &, |&, process substitution) gets no decision:
+Claude Code's own permission check decides it — except when it runs playwright-cli, acli or qa-mem with $(…), a
+backquote, &, |&, a subshell or process substitution, which is denied so an allow rule can't run it unchecked.
+Obfuscation is out of scope."""
 
 import json
 import os
@@ -33,6 +35,10 @@ HELD = {
 }
 EXPANDS = "a playwright-cli, acli or qa-mem call with a word the shell fills in ($VAR, $(…), a backquote) can't be "
 EXPANDS += "checked, and an allow rule would run it; write the words out, and put text with a $ in single quotes"
+UNCHECKED_FORM = (
+    "a playwright-cli, acli or qa-mem call with &, |&, a subshell (…), or process substitution can't be checked, "
+    "and an allow rule would run it; write plain commands joined with ;, &&, || or |"
+)
 PROFILE_REASON = "the qa-sdet browser profile holds the signed-in QA session; only qa-mem browser-open may use it"
 DB_REASON = "{} on the qa-sdet memory DB directory is blocked (only qa-mem writes it)"
 RUN_FILES = "the explorer writes only in its run folder: <run>/{bugs,repro,evidence,scratch}/<file> and its .data/ "
@@ -626,10 +632,10 @@ def prog_name(word):
 
 
 def read_bash(cmd):
-    """(segments, substitutes): the call's simple commands cut at its unquoted ;, &&, ||, | and newlines (Segment), or
-    None for a form read here only roughly ($(…), a backquote, a heredoc, a subshell, &, an unclosed quote);
-    substitutes: it holds a $(…) or a backquote outside single quotes."""
-    parts, buf, q, i, odd, subst, after = [], [], None, 0, False, False, ""
+    """(segments, kind): the call's simple commands cut at its unquoted ;, &&, ||, | and newlines (Segment), or None
+    for a form read here only roughly ($(…), a backquote, a heredoc, a subshell, &, |&, process substitution, an
+    unclosed quote); kind is 'subst' for $(…) / backquote, 'grouped' for &, |&, (…), <(…), >(…), ;;, else ''."""
+    parts, buf, q, i, odd, subst, grouped, after = [], [], None, 0, False, False, False, ""
     while i < len(cmd):
         c, nxt, step = cmd[i], cmd[i + 1 : i + 2], 1
         if q == "'":
@@ -660,23 +666,26 @@ def read_bash(cmd):
             if k == 0 or buf[k - 1][-1:] in " \t":  # the fd number in front: 2>&1, 2>/dev/null
                 del buf[k:]
             odd = odd or op in ("<<", "<(", ">(")
+            grouped = grouped or op in ("<(", ">(")
             buf.append("" if fd else f" {IN if op in ('<', '<&') else OUT} ")
             step = len(op) + (len(fd.group(0)) if fd else 0)
         elif c in ";\n|&()":
             op = cmd[i : i + 2] if cmd[i : i + 2] in ("&&", "||") else c
-            odd = odd or op in ("&", "(", ")") or cmd[i : i + 2] in ("|&", ";;")
+            if op in ("&", "(", ")") or cmd[i : i + 2] in ("|&", ";;"):
+                odd = grouped = True
             parts.append(("".join(buf), after))
             buf, after, step = [], op, len(op)
         else:
             buf.append(c)
         i += step
     parts.append(("".join(buf), after))
+    kind = "subst" if subst else "grouped" if grouped else ""
     if odd or q or any(not parts[k][0].strip() and parts[k + 1][1] in ("&&", "||", "|") for k in range(len(parts) - 1)):
-        return None, subst
+        return None, kind
     try:
-        return [Segment(t, a) for t, a in parts if t.strip()], subst
+        return [Segment(t, a) for t, a in parts if t.strip()], kind
     except (ValueError, StopIteration):
-        return None, subst
+        return None, kind
 
 
 # ---------- 8 approval ----------
@@ -1116,12 +1125,14 @@ def _submit_text_only(call, segs):
 
 
 def check_bash(call, cmd):
-    segs, subst = read_bash(cmd)
+    segs, kind = read_bash(cmd)
     if "bug-submit" in gp.as_read(cmd) and not submit_alone(call, cmd, segs) and not _submit_text_only(call, segs):
         return SUBMIT_ALONE
     if segs is None:
-        call.block("$(…)" if subst else "a form the guard doesn't read")
-        return EXPANDS if subst and runs_guarded(cmd) else None
+        call.block("$(…)" if kind == "subst" else "a form the guard doesn't read")
+        if kind and runs_guarded(cmd):
+            return EXPANDS if kind == "subst" else UNCHECKED_FORM
+        return None
     for seg in segs:
         word = seg.words[seg.i].translate(PLAIN) if seg.i is not None else ""
         if seg.name == "qa-mem" and "/" in word and call.real(word) != gp.PLUGIN_QA_MEM:
