@@ -808,10 +808,15 @@ CLAUDE_MODELS = ("haiku", "sonnet", "opus", "fable")
 BUILTIN_CLAUDE = {"qa-explorer": ("haiku", "high"), "qa-mapper": ("haiku", "high")}
 
 
-def claude_agent(cfg, name):
+CLAUDE_OVERRIDES = {"model": "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "effort": "CLAUDE_CODE_EFFORT_LEVEL"}  # lib's
+
+
+def claude_agent(cfg, name, env=None):
     """(model, effort, error) of subagent `name` on Claude Code, as lib's subagents.resolve reads config's `subagents`
     (tests/test_guard.py LibMirrorsGuard pins the two): per field, subagents.claude.<name>, subagents.claude.defaults,
-    subagents.<name>, subagents.defaults, then the built-in default; None leaves the field to Claude Code."""
+    subagents.<name>, subagents.defaults, then the built-in default; None leaves the field to Claude Code, as does an
+    env override of Claude Code's (its Agent tool has no such parameter then)."""
+    env = os.environ if env is None else env
     block = cfg.get("subagents")
     block = {} if block is None else block
     if not isinstance(block, dict):
@@ -834,7 +839,7 @@ def claude_agent(cfg, name):
                 if value != "inherit" and value not in valid:
                     return None, None, f"{raw.strip()!r} is no {field} Claude Code takes ({', '.join(valid)}, inherit)"
                 break
-        got.append(None if value == "inherit" else value)
+        got.append(None if value == "inherit" or str(env.get(CLAUDE_OVERRIDES[field]) or "").strip() else value)
     return got[0], got[1], ""
 
 

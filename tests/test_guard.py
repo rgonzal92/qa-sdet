@@ -501,11 +501,12 @@ class LibMirrorsGuard(unittest.TestCase):
                 configs.append(
                     {"subagents": {"claude": {k: v for k, v in (("defaults", a), ("qa-mapper", b)) if v is not None}}}
                 )
+        envs = [{}, {"CLAUDE_CODE_EFFORT_LEVEL": "low"}, {"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"}]
         for cfg in configs:
-            for name in ("qa-explorer", "qa-mapper", "qa-new"):
-                r = subagents.resolve(name, cfg, "claude", {})
-                model, effort, error = g.claude_agent(cfg, name)
-                with self.subTest(cfg=cfg, name=name):
+            for name, env in ((n, e) for n in ("qa-explorer", "qa-mapper", "qa-new") for e in envs):
+                r = subagents.resolve(name, cfg, "claude", env)
+                model, effort, error = g.claude_agent(cfg, name, env)
+                with self.subTest(cfg=cfg, name=name, env=env):
                     self.assertEqual(
                         "error" if error else (model, effort), "error" if r.errors else (r.model, r.effort)
                     )

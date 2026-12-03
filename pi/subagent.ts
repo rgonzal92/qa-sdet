@@ -235,7 +235,7 @@ async function runSingleSubagent(params: {
       promptFilePath: tmp.filePath,
       modelSpec: resolved.modelSpec,
       thinking: resolved.thinking,
-      task: role === "qa-mapper" ? task : undefined,
+      task: role !== "qa-explorer" ? task : undefined,
     });
     const invocation = getPiInvocation(cliArgs);
     const env = childEnv(pluginRoot, ctx.cwd, role, task, resolved.thinking);

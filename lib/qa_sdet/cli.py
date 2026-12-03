@@ -190,7 +190,8 @@ def _log_usage(roots: list[str], marker: JsonObj | None, hin: JsonObj, role: str
         if use is not None:  # Claude Code's transcript: the effort the config gives (the transcript doesn't say it)
             from . import subagents
 
-            use = {"configured_effort": subagents.resolve(role, core.config(), "claude").effort or "inherit", **use}
+            r = subagents.resolve(role, core.config(), "claude")
+            use = {"configured_effort": subagents.shown(r.effort, r.effort_source), **use}
         use = use or _direct_usage(hin.get("usage"))
         qa_out = next((Path(r) for r in roots if Path(r).is_dir()), None)
         if use is None or qa_out is None:

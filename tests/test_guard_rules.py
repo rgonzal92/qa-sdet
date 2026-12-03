@@ -5,6 +5,7 @@ the ordinary form through in another. A call is decided as hooks/pretooluse.py d
 import json
 import os
 import unittest
+from unittest import mock
 
 from guard_support import (
     CFG,
@@ -857,6 +858,13 @@ class AgentCalls(Case):
         self.subagents({"qa-mapper": {"model": "sonnet", "effort": "medium"}})
         self.assertIsNone(call(self.data(MAPPER, model="sonnet", effort="medium")))
         self.assertEqual(call(self.data(MAPPER, model="haiku", effort="high")), "deny")
+
+    def test_a_field_claude_code_overrides_is_left_out(self):  # its Agent tool has no such parameter then
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_EFFORT_LEVEL": "high"}):
+            self.assertIsNone(call(self.data(EX, model="haiku")))
+            self.assertEqual(call(self.data(EX, model="haiku", effort="high")), "deny")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"}):
+            self.assertIsNone(call(self.data(EX, effort="high")))
 
     def test_inherit_means_the_call_leaves_it_out(self):
         self.subagents({"qa-explorer": {"model": "inherit"}, "defaults": {"effort": "inherit"}})

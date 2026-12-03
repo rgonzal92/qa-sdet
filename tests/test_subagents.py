@@ -87,13 +87,30 @@ class Resolve(unittest.TestCase):
         r = subagents.resolve("qa-explorer", {"subagents": {"defaults": {"effort": "minimal"}}}, "pi", NO_ENV)
         self.assertEqual((r.effort, r.errors), ("minimal", ()))  # fine on Pi
 
-    def test_claude_code_env_overrides_are_warnings(self):
-        env = {"CLAUDE_CODE_EFFORT_LEVEL": "low", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"}
-        r = subagents.resolve("qa-explorer", {}, "claude", env)
-        self.assertEqual((r.model, r.effort), ("haiku", "high"))  # what the Agent call is checked against
-        self.assertEqual(len(r.warnings), 2)
-        self.assertIn("CLAUDE_CODE_EFFORT_LEVEL", " ".join(r.warnings))
-        self.assertEqual(subagents.resolve("qa-explorer", {}, "pi", env).warnings, ())
+    def test_claude_code_env_overrides_leave_their_field_out(self):
+        """Claude Code drops `effort` from the Agent tool when CLAUDE_CODE_EFFORT_LEVEL is set (auto and unset too) and
+        `model` when CLAUDE_CODE_SUBAGENT_MODEL_FORCE is: the call can't pass them, so none is asked for."""
+        for env, want in (
+            ({"CLAUDE_CODE_EFFORT_LEVEL": "low"}, ("haiku", None)),
+            ({"CLAUDE_CODE_EFFORT_LEVEL": "auto"}, ("haiku", None)),
+            ({"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"}, (None, "high")),
+            ({"CLAUDE_CODE_EFFORT_LEVEL": "", "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": ""}, ("haiku", "high")),
+        ):
+            with self.subTest(env=env):
+                r = subagents.resolve("qa-explorer", {}, "claude", env)
+                self.assertEqual((r.model, r.effort), want)
+                self.assertEqual(len(r.warnings), sum(bool(v) for v in env.values()))
+        r = subagents.resolve("qa-explorer", {}, "claude", {"CLAUDE_CODE_EFFORT_LEVEL": "low"})
+        self.assertEqual(r.effort_source, "CLAUDE_CODE_EFFORT_LEVEL")
+        self.assertEqual(subagents.resolve("qa-explorer", {}, "pi", {"CLAUDE_CODE_EFFORT_LEVEL": "low"}).warnings, ())
+
+    def test_a_claude_alias_reaching_pi_fails_at_dispatch_not_in_qa_agent(self):
+        cfg = {"subagents": {"qa-mapper": {"model": "sonnet"}}}
+        self.assertEqual(resolved(cfg, "qa-mapper"), ("sonnet", "high"))
+        r = subagents.resolve("qa-mapper", cfg, "pi", NO_ENV)
+        self.assertIn("subagents.pi", " ".join(r.errors))
+        cfg["subagents"]["pi"] = {"defaults": {"model": "inherit"}}
+        self.assertEqual(subagents.resolve("qa-mapper", cfg, "pi", NO_ENV).errors, ())
 
     def test_the_agents_are_the_plugins_agent_files(self):
         self.assertEqual(subagents.discover_agents(), ("qa-explorer", "qa-mapper"))
@@ -135,6 +152,10 @@ class ValidateConfig(unittest.TestCase):
         self.assertEqual(fixes, [])
         self.assertIn("Claude Code", " ".join(what for what, _ in notes))  # still wrong on the other platform
         self.assertEqual(subagents.validate_config({}, "claude", NO_ENV), ([], []))
+        fixes, _ = subagents.validate_config({"subagents": []}, "claude", NO_ENV)
+        self.assertTrue(fixes)  # dispatch would refuse it: doctor says so
+        _, notes = subagents.validate_config({}, "claude", {"CLAUDE_CODE_EFFORT_LEVEL": "low"})
+        self.assertIn("CLAUDE_CODE_EFFORT_LEVEL", " ".join(what for what, _ in notes))
 
 
 class AgentsCommand(Base):

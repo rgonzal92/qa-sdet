@@ -127,17 +127,28 @@ def _field(layers: list[tuple[str, object]], field: str, platform: str) -> tuple
     return None, None, ""
 
 
+# Claude Code's env overrides: while one is set, its Agent tool has no such parameter (2.1.333 drops `model` under
+# CLAUDE_CODE_SUBAGENT_MODEL_FORCE, `effort` under any CLAUDE_CODE_EFFORT_LEVEL), so the call leaves the field out
+CLAUDE_OVERRIDES = {"model": "CLAUDE_CODE_SUBAGENT_MODEL_FORCE", "effort": "CLAUDE_CODE_EFFORT_LEVEL"}
+
+
+def _overridden(env: Mapping[str, str]) -> dict[str, str]:
+    """{field: the env var} of the fields Claude Code's env sets for every subagent."""
+    return {f: var for f, var in CLAUDE_OVERRIDES.items() if str(env.get(var) or "").strip()}
+
+
+def shown(value: str | None, source: str) -> str:
+    """A resolved field as doctor and `qa-mem agents` print it: its value, `env` when a Claude Code env var sets it, else
+    `inherit`."""
+    return value or ("env" if source in CLAUDE_OVERRIDES.values() else INHERIT)
+
+
 def _env_warnings(env: Mapping[str, str]) -> list[str]:
-    said = []
-    if str(env.get("CLAUDE_CODE_SUBAGENT_MODEL_FORCE") or "").strip().lower() in ("1", "true", "yes"):
-        said.append(
-            "CLAUDE_CODE_SUBAGENT_MODEL_FORCE is set: Claude Code runs every subagent on CLAUDE_CODE_SUBAGENT_MODEL"
-        )
-    if str(env.get("CLAUDE_CODE_EFFORT_LEVEL") or "").strip():
-        said.append(
-            f"CLAUDE_CODE_EFFORT_LEVEL={env['CLAUDE_CODE_EFFORT_LEVEL']} overrides every agent's effort in Claude Code"
-        )
-    return said
+    said = {
+        "model": "CLAUDE_CODE_SUBAGENT_MODEL_FORCE is set: Claude Code runs every subagent on CLAUDE_CODE_SUBAGENT_MODEL",
+        "effort": f"CLAUDE_CODE_EFFORT_LEVEL={env.get('CLAUDE_CODE_EFFORT_LEVEL')} sets every agent's effort in Claude Code",
+    }
+    return [said[f] for f in _overridden(env)]
 
 
 def resolve(
@@ -161,17 +172,16 @@ def resolve(
         values[field] = None if value == INHERIT or error else value
         sources[field] = key or "built-in"
     model_key = sources["model"]
-    if (
-        platform == "pi"
-        and values["model"]
-        and values["model"].lower() in CLAUDE_MODELS
-        and model_key.startswith("subagents.pi")
-    ):
-        warnings.append(
-            f"{model_key}: {values['model']!r} is a Claude alias; Pi takes provider/id or a model id (pi --list-models)"
+    if platform == "pi" and values["model"] and values["model"].lower() in CLAUDE_MODELS:  # never a Pi model id
+        errors.append(
+            f"{model_key}: {values['model']!r} is a Claude Code alias; give Pi a provider/id under subagents.pi "
+            "(pi --list-models), or inherit"
         )
+        values["model"] = None
     if platform == "claude":
         warnings += _env_warnings(env)
+        for field, var in _overridden(env).items():  # the Agent tool takes no such parameter now
+            values[field], sources[field] = None, var
     return ResolvedAgent(
         name,
         platform,
@@ -238,8 +248,6 @@ def validate_config(
     notes: list[tuple[str, str]] = []
     raw_pi = cfg.get("pi")
     old: JsonObj = raw_pi if isinstance(raw_pi, dict) else {}
-    if not cfg.get("subagents") and not (old.get("models") or old.get("thinking")):
-        return fixes, notes
     agents = discover_agents()
     for name in agents:
         here, there = resolve(name, cfg, platform, env), resolve(name, cfg, other, env)
@@ -270,9 +278,8 @@ def format_table(cfg: JsonObj, platform: str = "active", as_json: bool = False) 
     width = max(len(r.name) for r in rows)
     lines = []
     for r in rows:
-        shown = lambda v, src: f"{v or INHERIT} ({src})"
-        lines.append(
-            f"{r.platform:<6}  {r.name:<{width}}  model {shown(r.model, r.model_source)}  effort {shown(r.effort, r.effort_source)}"
-        )
+        model = f"{shown(r.model, r.model_source)} ({r.model_source})"
+        effort = f"{shown(r.effort, r.effort_source)} ({r.effort_source})"
+        lines.append(f"{r.platform:<6}  {r.name:<{width}}  model {model}  effort {effort}")
         lines += [f"  FIX  {e}" for e in r.errors] + [f"  note {w}" for w in r.warnings]
     return "\n".join(lines), bad

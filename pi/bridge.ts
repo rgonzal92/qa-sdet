@@ -811,7 +811,7 @@ export function resolveSubagentModel(params: {
       return { ok: false, error: `${role}: ${modelSpec} doesn't take thinking level ${level} (it takes ${takes.join(", ")})` };
     }
     thinking = level === "off" && chosen?.reasoning === false ? undefined : (level as ThinkingLevelName);
-  } else if (inherited && chosen?.reasoning !== false) {
+  } else if ((inherited || level === "inherit") && chosen?.reasoning !== false) {
     const active = params.activeThinking?.trim().toLowerCase() as ThinkingLevelName | undefined;
     thinking = active && VALID_THINKING_LEVELS.has(active) ? active : undefined; // the session's level
   } // a model given with no effort: Pi's own settings (modelThinkingLevels, defaultThinkingLevel) apply
@@ -1044,7 +1044,7 @@ export function buildSubagentArgs(params: {
   if (params.modelSpec) args.push("--model", params.modelSpec);
   if (params.thinking) args.push("--thinking", params.thinking);
   args.push("--append-system-prompt", params.promptFilePath);
-  if (params.role === "qa-mapper" && params.task !== undefined) {
+  if (params.role !== "qa-explorer" && params.task !== undefined) { // the explorer reads its task over RPC
     args.push(params.task);
   }
   return args;

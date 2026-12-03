@@ -640,7 +640,7 @@ class DoctorRun(Base):
         self.config(**GOOD, subagents={"qa-mapper": {"model": "sonnet"}})
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_EFFORT_LEVEL": "low"}):
             _, out = self.run_doctor()
-        self.assertIn("subagents (claude): qa-explorer haiku/high, qa-mapper sonnet/high", out)
+        self.assertIn("subagents (claude): qa-explorer haiku/env, qa-mapper sonnet/env", out)  # the env var decides
         self.assertIn("CLAUDE_CODE_EFFORT_LEVEL=low", out)
         self.assertNotIn("unknown config key 'subagents'", out)
 

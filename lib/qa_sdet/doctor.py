@@ -565,7 +565,7 @@ def _check_subagents(out, cfg):
     shown = []
     for name in subagents.discover_agents():
         r = subagents.resolve(name, cfg, platform)
-        shown.append(f"{name} {r.model or 'inherit'}/{r.effort or 'inherit'}")
+        shown.append(f"{name} {subagents.shown(r.model, r.model_source)}/{subagents.shown(r.effort, r.effort_source)}")
     out.info(f"subagents ({platform}): {', '.join(shown)}")
 
 

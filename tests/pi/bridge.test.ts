@@ -550,12 +550,23 @@ describe("GitHub Copilot & Pi model resolution", () => {
     assert.match(failed(resolveSubagentModel({ ...base, explicitModel: "github-copilot/custom-text-only", explicitThinking: "high" })), /doesn't reason/);
     const off = ok(resolveSubagentModel({ ...base, explicitModel: "github-copilot/custom-text-only", explicitThinking: "off" }));
     assert.deepEqual([off.modelSpec, off.thinking, off.supportsImages], ["github-copilot/custom-text-only", undefined, false]);
+    const named = ok(resolveSubagentModel({ ...base, activeThinking: "medium", config: { subagents: { "qa-explorer": { model: "github-copilot/kimi-k3", effort: "inherit" } } } }));
+    assert.equal(named.thinking, "medium"); // effort inherit: the session's level, beside a configured model too
+    const unset = ok(resolveSubagentModel({ ...base, activeThinking: "medium", config: { subagents: { "qa-explorer": { model: "github-copilot/kimi-k3" } } } }));
+    assert.equal(unset.thinking, undefined); // no effort at all: Pi's own settings for that model
     const inherited = ok(resolveSubagentModel({ ...base, activeModel: copilotModels[8], activeThinking: "high" }));
     assert.equal(inherited.thinking, undefined); // the session's level, on a model that takes none: left out
     const capped = [...copilotModels, { provider: "github-copilot", id: "capped", reasoning: true, thinkingLevelMap: { xhigh: null, max: null } }];
     const capBase = { role: "qa-explorer", availableModels: capped, explicitModel: "github-copilot/capped" };
     assert.match(failed(resolveSubagentModel({ ...capBase, explicitThinking: "max" })), /max \(it takes off, minimal, low, medium, high\)/);
     assert.equal(ok(resolveSubagentModel({ ...capBase, explicitThinking: "high" })).thinking, "high");
+  });
+
+  it("gives a new agent its task as the mapper gets it; the explorer reads its own over RPC", () => {
+    const args = (role: string) => buildSubagentArgs({ role, pluginRoot: ROOT, promptFilePath: "/p.md", task: "area=x" });
+    assert.equal(args("qa-reviewer").at(-1), "area=x");
+    assert.equal(args("qa-mapper").at(-1), "area=x");
+    assert.ok(!args("qa-explorer").includes("area=x"));
   });
 
   it("finds every agents/*.md as a subagent, a new one with no code change", () => {
