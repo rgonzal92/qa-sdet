@@ -48,7 +48,7 @@ Run folder
 - `report`: `report` and `report --handoff` (the folder read once, REPORT.md's applicable sections numbered, `validate_report_artifacts`, the handoff, the run index)
 - `runstate`: `plan-find`, `next-action`
 - `inbox`: `inbox`, `inbox-sync`, `prep`, `dup-check --all`
-- `trace`: `trace-context` (the read-only bundle of `/qa-sdet:qa-plan --trace`: source folders and their git state, Jira, memory, the code map), `trace-out` (a saved trace's path in `qa-out/traces/`)
+- `trace`: `trace-context` (the read-only bundle of `/qa-sdet:qa-plan --trace`: source folders and their git state, Jira, memory, the code map), `source_bundle` (prep's `source` block), `trace-out` (a saved trace's path in `qa-out/traces/`)
 
 Entry points
 - `usage`: the command table (`COMMANDS`), option parsing, usage errors

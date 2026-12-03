@@ -29,10 +29,10 @@ To update: `claude plugin marketplace update qa-sdet && claude plugin update qa-
 | Command | What it does |
 |---|---|
 | `/qa-sdet:qa-verify 1234 [--review] [--resume] [--retest] [--all]` | Tests tickets end to end, each in its own folder `qa-out/<KEY>-<slug>/`, reused by every re-run |
-| `qa-analyze`, `qa-plan`, `qa-run`, `qa-report` `1234` | One stage at a time on that folder: analysis, cases (no browser), the run (`--cases TC-1,TC-2`), the Jira handoff |
+| `qa-plan`, `qa-run` `1234` | One workflow at a time on that folder: the plan with its dependency trace (no browser; `--analyze-only`), or the run with the Jira handoff (`--cases TC-1,TC-2`; `--report-only`) |
 | `/qa-sdet:qa-explore <page>... \| --changed \| --top N` | Exploratory bug hunt on one or more pages; with no page, offers the top 5 |
 | `/qa-sdet:qa-init [folders] [--full]` | Maps routes, locators, rules and endpoints from source into memory |
-| `/qa-sdet:qa-trace <feature\|route\|ticket> [--repo <dir>] [--save] [--technical]` | Read-only, plain-English guide to a feature from its code: pages and routes, where each part is and how to reveal it, steps, rules, test cases; `--technical` adds the code references |
+| `/qa-sdet:qa-plan --trace <feature\|route\|ticket> [--repo <dir>] [--save] [--technical]` | Read-only, plain-English guide to a feature from its code: pages and routes, where each part is and how to reveal it, steps, rules, test cases; `--technical` adds the code references |
 | `/qa-sdet:qa-memory <subcommand>` | Queries or updates memory (`card`, `gaps`, `bugs`, `bug-status`, `stale`, …) |
 | `/qa-sdet:qa-feedback [note \| show \| analyze \| export \| report]` | Logs a plugin problem, lists what keeps going wrong, or exports an anonymized digest of the plugin log |
 

@@ -20,7 +20,8 @@ from qa_sdet import core, doctor, report, results, runstate, usage
 
 AGENTS = sorted(ROOT.glob("agents/*.md"))
 SKILLS = sorted(ROOT.glob("skills/*/SKILL.md"))
-TICKET_SKILLS = ("qa-analyze", "qa-plan", "qa-run", "qa-report", "qa-verify")  # references/ticket-stages.md
+TICKET_SKILLS = ("qa-plan", "qa-run", "qa-verify")  # references/ticket-stages.md
+REMOVED_SKILLS = tuple("-".join(("qa", s)) for s in ("analyze", "trace", "report", "ticket"))  # built: not named here
 DOCS = SKILLS + AGENTS + sorted(ROOT.glob("references/*.md"))
 ALL = DOCS + [ROOT / "README.md", ROOT / "docs/GUIDE.md", ROOT / "AGENTS.md"]
 text = lambda rel: (ROOT / rel).read_text()
@@ -190,7 +191,7 @@ class Docs(unittest.TestCase):
                 os.environ.pop("CLAUDE_PROJECT_DIR", None)
                 self.assertEqual(ev(""), (None, True))
                 self.assertIn("coordinator", ev("qa-sdet:qa-explorer")[0] or "")
-        for rel in ("references/ticket-stages.md", "skills/qa-report/SKILL.md", "references/run-setup.md"):
+        for rel in ("references/ticket-stages.md", "skills/qa-run/SKILL.md", "references/run-setup.md"):
             self.assertIn("qa-mem report '<run>' --handoff", text(rel), rel)
 
     def test_code_map_examples_ingest_whole(self):
@@ -633,27 +634,41 @@ class Docs(unittest.TestCase):
             for field in re.findall(r"`(?:latest_run|reusable_plan)\.(\w+)`", text(f)):
                 self.assertIn(f'"{field}"', state, f"{f}: {field}")
 
-    def test_the_ticket_stages_are_five_skills_and_the_old_one_is_gone(self):
-        """The one ticket skill was split into qa-analyze, qa-plan, qa-run and qa-report, and renamed qa-verify (0.22)."""
-        old = "-".join(("qa", "ticket"))  # built: this file must not name it either
+    def test_the_ticket_skills_are_three_and_the_removed_ones_are_gone(self):
+        """qa-analyze, qa-trace and qa-report became modes of qa-plan and qa-run (0.36), as qa-ticket became qa-verify
+        (0.22): their folders are gone, and no file names them but the guide's one migration line."""
         for skill in TICKET_SKILLS:
             self.assertTrue((ROOT / "skills" / skill / "SKILL.md").is_file(), skill)
-        self.assertFalse((ROOT / "skills" / old).exists())
-        for skill in ("qa-analyze", "qa-plan", "qa-report"):
-            self.assertRegex(text(f"skills/{skill}/SKILL.md").split("---\n", 2)[2], r"[Nn]ever opens? a browser", skill)
+        for old in REMOVED_SKILLS:
+            self.assertFalse((ROOT / "skills" / old).exists(), old)
+        plan, run = text("skills/qa-plan/SKILL.md"), text("skills/qa-run/SKILL.md")
+        self.assertRegex(plan.split("---\n", 2)[2], r"[Nn]ever opens? a browser")
+        for flag in ("--trace", "--technical", "--save", "--analyze-only", "--no-trace", "--repo", "--faults"):
+            self.assertIn(flag, plan, flag)
+        for ref in ("references/ticket-stages.md", "references/planning.md", "references/feature-trace.md"):
+            self.assertIn(ref, plan, ref)
+        self.assertIn("--report-only", run)
+        self.assertRegex(run, r"--report-only[^\n]*[Nn]ever opens? a browser")
         for skill in ("qa-run", "qa-verify"):
             body = text(f"skills/{skill}/SKILL.md")
             self.assertIn("references/run-setup.md", body, skill)
             self.assertIn("references/ticket-stages.md", body, skill)
-        for skill in ("qa-analyze", "qa-plan", "qa-report"):
-            self.assertIn("references/ticket-stages.md", text(f"skills/{skill}/SKILL.md"), skill)
+            self.assertIn("Discovery review", body, skill)
         try:
-            r = subprocess.run(["git", "-C", str(ROOT), "grep", "-l", old], capture_output=True, text=True, timeout=30)
+            r = subprocess.run(
+                ["git", "-C", str(ROOT), "grep", "-n", "-E", r"qa-(analyze|trace|report|ticket)\b", "--", ":!tests"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
         except OSError:
             self.skipTest("no git")
         if r.returncode not in (0, 1):
             self.skipTest("not a git checkout")
-        self.assertEqual(r.stdout, "", "files still naming the renamed skill")
+        left = [
+            x for x in r.stdout.splitlines() if not x.startswith("docs/GUIDE.md:") or "**Replaced in 0.36:**" not in x
+        ]
+        self.assertEqual(left, [], "files still naming a removed skill")
 
     def test_the_card_labels_the_explorer_and_the_stop_check_read_are_printed(self):
         from qa_sdet import audit  # noqa: F401 - the stop check reads these labels in the brief
@@ -873,12 +888,12 @@ class Docs(unittest.TestCase):
                                 self.assertEqual((reason, approve), (None, True), (mode, cmd))
 
     def test_the_trace_skill_reads_and_saves_with_calls_that_run_at_once(self):
-        """/qa-sdet:qa-trace makes two qa-mem calls: each runs at once in the main session (no permission prompt for a
-        read-only trace) and takes only options its command has."""
+        """qa-plan's qa-mem calls (prep; --trace's trace-context and trace-out): each runs at once in the main session
+        (no permission prompt for a read-only trace) and takes only options its command has."""
         import shlex
 
-        calls = re.findall(r"`(qa-mem trace-(?:context|out) [^`]+)`", text("skills/qa-trace/SKILL.md"))
-        self.assertEqual({c.split()[1] for c in calls}, {"trace-context", "trace-out"})
+        calls = re.findall(r"`(qa-mem (?:trace-(?:context|out)|prep) [^`]+)`", text("skills/qa-plan/SKILL.md"))
+        self.assertEqual({c.split()[1] for c in calls}, {"trace-context", "trace-out", "prep"})
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
             proj = Path(os.path.realpath(d)) / "my project"
@@ -895,7 +910,7 @@ class Docs(unittest.TestCase):
                     self.assertLessEqual({w for w in words if w.startswith("--")}, known, cmd)
 
     def test_the_trace_reference_gives_the_reports_sections_and_its_evidence_labels(self):
-        ref, skill = text("references/feature-trace.md"), text("skills/qa-trace/SKILL.md")
+        ref, skill = text("references/feature-trace.md"), text("skills/qa-plan/SKILL.md")
         sections = (
             "1. Plain-English Overview",
             "2. Affected Pages, Routes, and Components",
@@ -926,6 +941,19 @@ class Docs(unittest.TestCase):
         self.assertIn("--technical", text("docs/GUIDE.md"))
         self.assertIn("feature-trace.md", skill)
         self.assertIn("qa-out/traces/", skill)
+        trace = ref[ref.index("## Transitive dependency and impact tracing") :]
+        for said in ("upstream", "downstream", "Visited set", "circular", "memory_verified", "inaccessible_areas"):
+            self.assertIn(said, trace, said)
+        impact = text("references/planning.md").split("## Impact map", 1)[1]
+        for field in (
+            "covering_cases",
+            "exclusion_reason",
+            "dependency_kind",
+            "impact_ids",
+            "category",
+            "prerequisites",
+        ):
+            self.assertIn(f"`{field}`", impact, field)
 
     def test_the_explorer_carries_its_safety_rules(self):
         """The few lines that keep a run from changing or exposing what it must not: a later trim of the explorer's
