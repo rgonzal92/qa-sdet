@@ -22,6 +22,7 @@ import {
   prependBinToPath,
   postToolHookInput,
   readPiConfig,
+  resultHasErrorBanner,
   resultTextBytes,
   readQaConfig,
   discoverSubagents,
@@ -486,6 +487,23 @@ describe("Pi's own failures in the plugin log", () => {
     }
     const write = postToolHookInput({ ...call, toolName: "write", isError: false, errorText: "", responseBytes: 9 });
     assert.equal("response_bytes" in write, false); // only a bash result: posttooluse.py sizes browser calls
+  });
+
+  it("flags a bash result that printed `### Error`, never sending its text", () => {
+    const banner = [{ type: "text", text: "ok" }, { type: "image" }, { type: "text", text: "### Error\nZebra not found" }];
+    assert.equal(resultHasErrorBanner(banner), true);
+    assert.equal(resultHasErrorBanner([{ type: "text", text: "- heading \"Zebra\"" }]), false);
+    assert.equal(resultHasErrorBanner(undefined), false);
+    const call = { input: { command: "playwright-cli -s=qa click e5; echo ok" }, cwd: "/p", agentType: "qa-explorer" };
+    const bash = postToolHookInput({ ...call, toolName: "bash", isError: false, errorText: "", hasErrorBanner: true });
+    assert.equal(bash.has_error_banner, true);
+    assert.doesNotMatch(JSON.stringify(bash), /Zebra/);
+    for (const hasErrorBanner of [false, undefined]) {
+      const got = postToolHookInput({ ...call, toolName: "bash", isError: false, errorText: "", hasErrorBanner });
+      assert.equal("has_error_banner" in got, false, String(hasErrorBanner));
+    }
+    const write = postToolHookInput({ ...call, toolName: "write", isError: false, errorText: "", hasErrorBanner: true });
+    assert.equal("has_error_banner" in write, false);
   });
 
   it("sends a failed write or edit to posttooluse.py as PostToolUseFailure: an explorer's is logged", async () => {

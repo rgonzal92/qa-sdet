@@ -15,6 +15,7 @@ import {
   postToolHookInput,
   prependBinToPath,
   readPiConfig,
+  resultHasErrorBanner,
   resultTextBytes,
   runDenied,
   runIngestPending,
@@ -161,6 +162,11 @@ export default function qaSdetExtension(pi: ExtensionAPI): void {
       responseBytes:
         isSubagent && event.toolName === "bash"
           ? resultTextBytes(event.content as Array<{ type: string; text?: string }>)
+          : undefined,
+      // Claude Code's hook reads the text for `### Error`; Pi's gets only whether it is there
+      hasErrorBanner:
+        isSubagent && event.toolName === "bash" && !event.isError
+          ? resultHasErrorBanner(event.content as Array<{ type: string; text?: string }>)
           : undefined,
     });
     const note = await runPostToolUse(PLUGIN_ROOT, normalized);

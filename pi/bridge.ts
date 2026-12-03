@@ -61,6 +61,7 @@ export interface NormalizedHookInput {
   error?: string;
   tool_response?: string;
   response_bytes?: number; // a bash result's size in UTF-8 bytes (posttooluse.py's rb), never its text
+  has_error_banner?: boolean; // a bash result that worked printed `### Error` (a browser error), never its text
 }
 
 export interface PreToolDecision {
@@ -499,6 +500,12 @@ export async function runPostToolUse(
 }
 
 /** The UTF-8 bytes of a tool result's text chunks: how much it put in the prompt, a number only. */
+/** Whether a bash result printed playwright-cli's `### Error` banner: such a call can exit 0 (a chain's last command
+ * worked), and posttooluse.py must not save the locators it named. */
+export function resultHasErrorBanner(content: ReadonlyArray<{ type: string; text?: string }> | undefined): boolean {
+  return Boolean(content?.some((c) => c?.type === "text" && typeof c.text === "string" && c.text.includes("### Error")));
+}
+
 export function resultTextBytes(content: ReadonlyArray<{ type: string; text?: string }> | undefined): number {
   let n = 0;
   for (const c of content ?? []) if (c?.type === "text" && typeof c.text === "string") n += Buffer.byteLength(c.text);
@@ -517,8 +524,9 @@ export function postToolHookInput(params: {
   isError: boolean;
   errorText: string;
   responseBytes?: number;
+  hasErrorBanner?: boolean;
 }): NormalizedHookInput {
-  const { isError, errorText, responseBytes, ...call } = params;
+  const { isError, errorText, responseBytes, hasErrorBanner, ...call } = params;
   const out = normalizeToolCall({
     ...call,
     hookEventName: isError ? "PostToolUseFailure" : "PostToolUse",
@@ -527,6 +535,7 @@ export function postToolHookInput(params: {
   if (call.toolName === "bash" && Number.isSafeInteger(responseBytes) && (responseBytes as number) >= 0) {
     out.response_bytes = responseBytes;
   }
+  if (call.toolName === "bash" && hasErrorBanner === true) out.has_error_banner = true;
   return out;
 }
 

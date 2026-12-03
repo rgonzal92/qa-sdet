@@ -268,7 +268,9 @@ class Hooks(Base):
         marker.write_text(json.dumps({"expires": time.time() + 3600, **m}))
         return marker
 
-    def pw(self, cmd="playwright-cli -s=qa snapshot", agent="qa-sdet:qa-explorer", failed=False, tool="Bash"):
+    def pw(
+        self, cmd="playwright-cli -s=qa snapshot", agent="qa-sdet:qa-explorer", failed=False, tool="Bash", banner=False
+    ):
         """One call as Claude Code runs it: the guard first (its request line in the trace), then PostToolUse."""
         data = {"tool_name": tool, "agent_type": agent, "cwd": str(self.proj), "tool_input": {"command": cmd}}
         subprocess.run(
@@ -280,7 +282,9 @@ class Hooks(Base):
             check=True,
         )
         data["hook_event_name"] = "PostToolUseFailure" if failed else "PostToolUse"
-        return self.post(data | ({"error": "Exit code 1"} if failed else {}))
+        return self.post(
+            data | ({"error": "Exit code 1"} if failed else {}) | ({"has_error_banner": True} if banner else {})
+        )
 
     def test_an_explorer_hears_no_wind_down_however_long_it_runs(self):
         """No limits: a run goes until the agent reaches its verdict, whatever keys an older marker still holds."""
@@ -677,6 +681,7 @@ class Hooks(Base):
                 "playwright-cli -s=qa eval 'el => el.value' \"getByLabel('Name')\"")  # fmt: skip
         self.pw("playwright-cli -s=qa hover \"getByTestId('later')\"")  # the next call starts where goto went
         self.pw("playwright-cli -s=qa click \"getByTestId('failed')\"", failed=True)
+        self.pw("playwright-cli -s=qa click \"getByTestId('banner')\"; echo ok", banner=True)  # Pi: worked, printed one
         lines = [json.loads(x) for x in (run / ".data/auto-locators-zones.jsonl").read_text().splitlines()]
         self.assertEqual(
             lines,

@@ -347,7 +347,8 @@ def _response_text(data):
 def capture_locators(data):
     """The locators the explorer's own playwright-cli calls used, when the call worked, into the run's auto-locators
     sidecar (ingest saves them: the code map corroborates the page each was on), with the page it went to by goto."""
-    if data.get("hook_event_name") == "PostToolUseFailure" or "### Error" in _response_text(data):
+    failed = data.get("has_error_banner") is True or "### Error" in _response_text(data)  # Pi: a flag, no text
+    if data.get("hook_event_name") == "PostToolUseFailure" or failed:
         return
     tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     calls = _pw_targets(str(tin.get("command") or "")) if "playwright-cli" in str(tin.get("command") or "") else []
