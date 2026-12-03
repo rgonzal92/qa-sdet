@@ -717,6 +717,14 @@ def frame_tail(locator: str) -> str:
     return _UNESCAPE_RE.sub(r"\1", css.group(2)) if css else tail
 
 
+def with_frame(locator: str, frame: str) -> str:
+    """A locator as it works in `frame` (a FRAME: prefix, `locator('#app').contentFrame().`): unchanged with no frame or
+    one that names its own."""
+    if not frame or FRAME_MARK in locator:
+        return locator
+    return in_frame(locator, frame, css=not _CALL_RE.match(locator.strip()))
+
+
 def bare_locator(locator: str) -> str:
     """A locator as the code map and a run both mean it: without the frame a run found it in, and without the `page.`
     or `this.page.` a page object's code calls it on, and CSS without the `locator('…')` around it; one spelling

@@ -2,7 +2,7 @@
 
 Every command starts `playwright-cli -s=qa <cmd>`. page-start opened the browser: move with `goto` and a full URL (`qaBaseUrl` + path), never `open` or `qa-mem browser-open` (they restart it and lose the history step 9 saves); leave it open. `--raw` prints only the value.
 
-**A page inside a frame**: an eval reads the top document; aim it at the frame's root by the card's `FRAME:` prefix (or a `f1e…` ref): `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. A card locator that starts with its frame works as written (repeat verbatim; never put in `$F`); else act by the `find` ref.
+**A page inside a frame**: an eval reads the top document; aim it at the frame's root by the card's `FRAME:` prefix (or a `f1e…` ref): `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. A locator naming its frame works as written (never put in `$F`); `run-cases` frames a bare one; else act by the `find` ref.
 
 ## Human-like interaction and exceptions
 - **Text:** typed key by key (`press Control+a` and `press Backspace` clear it); in a step script `["type", "<locator>", "<text>"]` (`--append` keeps the text).

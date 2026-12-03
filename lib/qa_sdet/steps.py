@@ -151,6 +151,7 @@ class CaseRun:
     steps: list  # its steps, as parse checked them
     deadline: float  # time.monotonic() after which no step starts (BUDGET)
     goto: bool  # False: the page is at the target already (the first case, right after page-start)
+    frames: tuple = ()  # (prefix, its parsed chain) of each frame the brief's FRAME: line names (_brief_frames)
 
 
 # Locator parsing lives in evidence.py alongside LOCATOR_BUILD_JS (re-exported here for callers and tests).
@@ -175,7 +176,8 @@ parse_locator_chain = evidence.parse_locator_chain
 # command: no page snapshot is written, and no settle is waited after a check. The case's last batch reads
 # the end URL and the first mismatched element's box (scrolled into view) in the same call. Every step, locator and value
 # is JSON data (__DATA__), never code; the batch stops at the first step that fails. Its answer: {out: [{k} | {k, v} |
-# {k, error, kind: missing|strict|invalid|other}], href, urls ({k: the URL its step began on, when it changed}), box?,
+# {k, error, kind: missing|strict|invalid|other}, each with frame/frame2/capFrames: the D.frames prefix a locator that
+# named no frame was found in], href, urls ({k: the URL its step began on, when it changed}), box?,
 # stopped? (the step the time cap kept from starting)}. A read that found the element but could not finish (it left
 # the page mid-read) keeps the value read before it.
 BATCH_JS = r"""async page => { const D = __DATA__;
@@ -185,6 +187,27 @@ BATCH_JS = r"""async page => { const D = __DATA__;
   __BUILD__
   __HELPERS__
   const build = _build;
+  const found = async c => { try { return await build(c).count() > 0; } catch (e) { return false; } };
+  // a framed app (D.frames, the brief's FRAME: line): a locator that names no frame, where it is now (its frame first,
+  // then the top document) as [chain, the frame's prefix or ''], or null; unchanged when there is nothing to choose
+  const near = async c => { if (!D.frames || !c || c.some(x => x[0] === 'frame')) return [c, ''];
+    for (const [p, f] of D.frames) if (await found([...f, ...c])) return [[...f, ...c], p];
+    return (await found(c)) ? [c, ''] : null; };
+  const nearLoc = async c => ((await near(c)) || [c])[0];
+  // a step's loc (and loc2) as near finds it, polled until its wait ends; nowhere: an act is missing, a check reads once
+  // at its end (a negative check, the element gone from everywhere at once, reads it in the frame now)
+  const place = async s => { const until = Math.min(END, Date.now() + (s.read ? s.ms : 5000));
+    const neg = (s.read === 'visible' && s.want === 'false') || (s.read === 'count' && s.want === '0');
+    for (const [key, fk, tk] of [['loc', 'frame', 'target'], ['loc2', 'frame2', 'target2']]) {
+      if (!s[key]) continue;
+      try { build(s[key]); } catch (e) { return null; }  // built() says why
+      let got = await near(s[key]);
+      while (!got && !neg && Date.now() + 100 < until) { await sleep(100); got = await near(s[key]); }
+      if (!got && neg) got = [[...D.frames[0][1], ...s[key]], D.frames[0][0]];
+      if (!got && !s.read) return {k: s.k, error: missing(s[tk]), kind: 'missing'};
+      if (got) [s[key], s[fk]] = got; }
+    if (s.read) s.ms = Math.max(0, until - Date.now());
+    return null; };
   const built = (s, run) => { let L = null;
     try { L = s.loc ? build(s.loc) : null; if (s.loc2) build(s.loc2); } catch (e) { return {k: s.k, error: said(e), kind: 'invalid'}; }
     return run(L); };
@@ -209,10 +232,10 @@ BATCH_JS = r"""async page => { const D = __DATA__;
     if (next.capture !== undefined) return true;
     if (next.read) {
       if (next.want === null) return true;
-      try { const v = await value(build(next.loc), next.read, 250); return v !== null && v !== undefined && matches(next.read, v, next.want); }
+      try { const v = await value(build(await nearLoc(next.loc)), next.read, 250); return v !== null && v !== undefined && matches(next.read, v, next.want); }
       catch (e) { return false; } }
     if (!next.loc) return false;
-    try { return await build(next.loc).first().isVisible(); } catch (e) { return false; } };
+    try { return await build(await nearLoc(next.loc)).first().isVisible(); } catch (e) { return false; } };
   const settled = async (fn, next) => { const wait = await needDebounce(next), reqs = [];
     let nav = false; const on = r => { nav = nav || r.isNavigationRequest(); reqs.push(r); };
     page.on('request', on);
@@ -254,7 +277,7 @@ BATCH_JS = r"""async page => { const D = __DATA__;
         if (s.loc2 && await build(s.loc2).count() === 0) return {k: s.k, error: missing(s.target2), kind: 'missing'}; } catch (x) {} }
       return {k: s.k, error: said(e), kind: strict(e) ? 'strict' : 'other'}; } };
   const _findLoc = async t => { let L, n;
-    try { L = build(t.value); n = await L.count(); } catch (e) { return {status: 'invalid', target: t.raw, detail: said(e)}; }
+    try { const got = await near(t.value); if (got) [t.value, t.frame] = got; L = build(t.value); n = await L.count(); } catch (e) { return {status: 'invalid', target: t.raw, detail: said(e)}; }
     if (n === 0) return {status: 'missing', target: t.raw};
     if (n > 1) return {status: 'strict', target: t.raw, count: n};
     return {L}; };
@@ -303,8 +326,11 @@ BATCH_JS = r"""async page => { const D = __DATA__;
     if (Date.now() >= END) return {out, stopped: s.k, href: page.url(), urls};
     const u = page.url();
     if (u !== at) { urls[s.k] = u; at = u; }
-    const r = s.capture !== undefined ? await captureStep(s)
-      : await built(s, L => (s.read ? check(s, L) : act(s, L, D.steps[i + 1] || null)));
+    const gone = D.frames && s.capture === undefined ? await place(s) : null;
+    const r = gone || (s.capture !== undefined ? await captureStep(s)
+      : await built(s, L => (s.read ? check(s, L) : act(s, L, D.steps[i + 1] || null))));
+    if (D.frames) Object.assign(r, s.capture !== undefined ? {capFrames: (s.targets || []).map(t => t.frame || '')}
+      : {...(s.frame ? {frame: s.frame} : {}), ...(s.frame2 ? {frame2: s.frame2} : {})});
     out.push(r);
     if (r.error) return {out, href: page.url(), urls};
   }
@@ -1019,6 +1045,8 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
         items.append(entry)
     data: dict = {"steps": items, "budget": budget, "box": before if last else False}
     data["settle"], data["flush"] = SETTLE_MS, FLUSH_MS
+    if cr.frames:  # a framed app: a locator that names no frame is looked for in its frame first
+        data["frames"] = [list(f) for f in cr.frames]
     if last:
         try:
             data["endPng"] = str(_capture_png(cr.run, cr.case_id, ""))
@@ -1071,8 +1099,14 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
             if "capture" in step:
                 cap = r.get("capture")
                 _capture_result(cr, st, step, cap_pngs.get(k), cap if isinstance(cap, dict) else {})
-            else:
-                _checked(cr, st, k, step, str(r.get("v")))
+            else:  # as it ran: the case's image boxes it in its frame
+                _checked(
+                    cr,
+                    st,
+                    k,
+                    step | {"check": core.with_frame(step["check"], str(r.get("frame") or ""))},
+                    str(r.get("v")),
+                )
         else:
             st.last_action = core.short(_clean(" ".join(step)), 60)
         _learned(cr, url, _worked(item, r))
@@ -1083,13 +1117,18 @@ def _worked(item: dict, r: dict) -> list[str]:
     capture's targets once it boxed them."""
     if "capture" in item:
         cap = r.get("capture")
-        ok = isinstance(cap, dict) and not evidence._status_error(cap)
-        return [t["raw"] for t in item.get("targets") or []] if ok else []
+        if not (isinstance(cap, dict) and not evidence._status_error(cap)):
+            return []
+        frames = r["capFrames"] if isinstance(r.get("capFrames"), list) else []
+        return [
+            core.with_frame(t["raw"], str(frames[i] if i < len(frames) else "")) for i, t in enumerate(item["targets"])
+        ]
+    framed = [(item.get("target"), r.get("frame")), (item.get("target2"), r.get("frame2"))]
     if item.get("read"):
         v, read = r.get("v"), item["read"]
         found = v is not None and (read in ("text", "value") or v == {"visible": "true", "count": "1"}[read])
-        return [item["target"]] if found else []
-    return [t for t in (item.get("target"), item.get("target2")) if t]
+        framed = framed[:1] if found else []
+    return [core.with_frame(t, str(f or "")) for t, f in framed if t]  # as it ran: in the frame it was found in
 
 
 def _learned(cr: CaseRun, url: str, locs: list[str]) -> None:
@@ -1132,6 +1171,17 @@ def _case_end(cr: CaseRun, st: CaseState) -> list[str]:
     ok, msg = _finish_image(cr, st, found, label, fallback_plain=not passing)
     _emit_image(st, ok, msg)
     return lines
+
+
+def _brief_frames(brief: str) -> tuple:
+    """(prefix, its parsed chain) of each frame the brief's FRAME: line names, in its order (the one most pages load in
+    first): run-cases looks for a locator that names no frame in them before the top document."""
+    line = re.search(r"^FRAME:.*$", brief, re.M)
+    out: dict = {}
+    for p in re.findall(r"`([^`]+\.contentFrame\(\)\.)`", line.group() if line else ""):
+        if (c := parse_locator_chain(p[:-1])) and c[-1] == ["frame"]:
+            out.setdefault(p, c)
+    return tuple(out.items())
 
 
 def _trace_records(run: Path, slug: str) -> list:
@@ -1190,7 +1240,8 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
         raise core.BadInput(f"run-cases: no brief at {run / '.data' / f'brief-{slug}.md'} (dispatch writes it)")
     if fields.get("mode") != "ticket":
         raise core.BadInput(f"run-cases: a ticket run's tool; this brief's mode is {fields.get('mode') or '?'}")
-    may = workspace.brief_may_change(results.read_text(run / ".data" / f"brief-{slug}.md"))
+    brief = results.read_text(run / ".data" / f"brief-{slug}.md")
+    may = workspace.brief_may_change(brief)
     if may is None:
         raise core.BadInput(
             "run-cases: this brief has no MAY CHANGE block, so nothing says what a script may save: run these cases "
@@ -1203,6 +1254,7 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
     script = parse(text, results.given_cases(run, slug), hosts)
     if may:
         _may_change_rules(script)
+    frames = _brief_frames(brief)
     start = time.monotonic()
     deadline, left = start + BUDGET, []
     # page-start left the page at the target and nothing drove the browser since: no second load then. Only then is
@@ -1218,7 +1270,9 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
             left.append(cid)
             continue
         goto = k > 0 or here not in (target, f"{target}/")
-        cr = CaseRun(run=run, slug=slug, case_id=cid, target=target, steps=case, deadline=deadline, goto=goto)
+        cr = CaseRun(
+            run=run, slug=slug, case_id=cid, target=target, steps=case, deadline=deadline, goto=goto, frames=frames
+        )
         lines = run_case(cr)
         if lines is None:
             print(f"run-cases: no browser open: run `qa-mem page-start '{target}'` first", file=sys.stderr)

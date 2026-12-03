@@ -3,7 +3,7 @@
 Every command starts `playwright-cli -s=qa <cmd>`. Move with `goto` and a full URL, never `open` or `qa-mem browser-open`.
 
 ## A page inside a frame
-**A page inside a frame**: an eval reads the top document; aim it at the frame's root by the card's `FRAME:` prefix (or a `f1e…` ref): `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. A card locator that starts with its frame works as written (repeat verbatim; never put in `$F`); else act by the `find` ref.
+**A page inside a frame**: an eval reads the top document; aim it at the frame's root by the card's `FRAME:` prefix (or a `f1e…` ref): `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. A locator naming its frame works as written (never put in `$F`); `run-cases` frames a bare one; else act by the `find` ref.
 
 ## Settled, not just loaded
 A count: read until two reads 300 ms apart agree:

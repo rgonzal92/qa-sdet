@@ -513,6 +513,28 @@ class RunCases(ScriptBase):
         self.assertTrue((self.run_dir / "evidence/TC-2.png").stat().st_size)  # the screen as step 5 failed
         self.assertIn("image: ", out)
 
+    def test_a_bare_locator_runs_in_the_briefs_frame_and_is_saved_with_it(self):
+        """Found live: on a framed app the explorer skipped FROM CODE's bare locators, so nothing was confirmed."""
+        slug = self.dispatch("/console/preferences")
+        frame = "locator('#prefs').contentFrame()."
+        with (self.run_dir / f".data/brief-{slug}.md").open("a") as f:
+            f.write(f"FRAME: this page loads in a frame: put `{frame}` in front of a locator that lacks it\n")
+        self.open("/console/preferences")
+        script = {
+            "TC-1": [
+                ["select", 'getByLabel("Time zone")', "Europe/Madrid"],
+                {"check": 'getByLabel("Time zone")', "read": "value", "expect": "Europe/Madrid"},
+                {"check": 'getByRole("link")', "read": "count", "expect": "3"},  # none in the module: the shell's
+                {"check": 'getByRole("dialog")', "read": "visible", "expect": "false", "timeout": 3},
+            ]
+        }
+        out = self.run_script(slug, script)
+        self.assertNotIn("NO MATCH", out)
+        self.assertIn(f"check value {frame}getByLabel(\"Time zone\"): 'Europe/Madrid' match", out)
+        self.assertIn("check count getByRole(\"link\"): '3' match", out)
+        lines = (self.run_dir / f".data/auto-locators-{slug}.jsonl").read_text().splitlines()
+        self.assertEqual({json.loads(x)["locator"] for x in lines}, {f'{frame}getByLabel("Time zone")'})
+
     def test_mid_workflow_capture_and_auto_passing_screenshot(self):
         """A passing case with an inline capture step saves TC-1-dropdown.png before the next step (and skips a
         redundant TC-1.png); a passing case without capture steps auto-saves TC-2.png."""

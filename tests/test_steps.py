@@ -916,6 +916,35 @@ class Batched(RunCasesBase):
             ],
         )
 
+    def test_on_a_framed_app_a_bare_locator_is_saved_as_it_ran_in_its_frame(self):
+        frame = "locator('#app').contentFrame()."
+        brief(self.d, extra=NOTHING + f"FRAME: this page loads in a frame: put `{frame}` in front of a locator\n")
+        answer = {
+            "out": [{"k": 1, "frame": frame}, {"k": 2}, {"k": 3, "v": "Saved", "frame": frame}],
+            "urls": {"1": self.URL},
+            "href": self.URL,
+            "shot": True,
+        }
+        script = {"TC-1": [["click", "getByTestId('save')"], ["click", "#shell-menu"],
+                           {"check": "getByRole('status')", "read": "text", "expect": "Saved"}]}  # fmt: skip
+        code, out, page = self.run_cases(script, BatchPage(self.clock, [answer]))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(page.batches[0]["frames"], [[frame, [["css", "#app"], ["frame"]]]])
+        recs = [json.loads(x)["locator"] for x in (self.d / ".data/auto-locators-form.jsonl").read_text().splitlines()]
+        self.assertEqual(recs, [f"{frame}getByTestId('save')", "#shell-menu", f"{frame}getByRole('status')"])
+        self.assertIn(f"step 3 check text {frame}getByRole('status'): 'Saved' match", out)
+
+    def test_a_brief_without_a_frame_sends_none(self):
+        answer = {"out": [{"k": 1}], "urls": {"1": self.URL}, "href": self.URL, "shot": True}
+        _, _, page = self.run_cases({"TC-1": [["click", "getByTestId('save')"]]}, BatchPage(self.clock, [answer]))
+        self.assertNotIn("frames", page.batches[0])
+
+    def test_a_capture_target_is_saved_in_the_frame_it_was_boxed_in(self):
+        item = {"k": 1, "capture": "x", "targets": [{"raw": "#a"}, {"raw": "#b"}], "label": "x"}
+        frame = "locator('#app').contentFrame()."
+        got = steps._worked(item, {"k": 1, "capture": {"boxes": [], "shot": True}, "capFrames": [frame]})
+        self.assertEqual(got, [f"{frame}locator('#a')", "#b"])
+
     def test_a_failed_step_saves_no_locator(self):
         answer = {"out": [{"k": 1, "error": "x", "kind": "missing"}], "urls": {"1": self.URL}, "href": self.URL}
         self.run_cases({"TC-1": [["click", "getByTestId('save')"]]}, BatchPage(self.clock, [answer]))
@@ -1165,7 +1194,8 @@ const loc = key => { const s = () => state[key] || {n: 0, visible: false, text: 
     dragTo: async to => { log.push(['drag', key, at(), to.key]);
       if (!s().n || !(state[to.key] || {}).n) throw new Error('Timeout 5000ms exceeded waiting for locator');
       if (acts[key]) acts[key](); },
-    click: act('click'), dblclick: act('dblclick'), press: act('press'), hover: act('hover')}; };
+    click: act('click'), dblclick: act('dblclick'), press: act('press'), hover: act('hover'),
+    locator: k => loc(key + ' ' + k), contentFrame: () => ({locator: k => loc(key + ' >> ' + k)})}; };
 const page = {on: (e, f) => listeners.add(f), off: (e, f) => listeners.delete(f), url: () => href, locator: loc,
   evaluate: async fn => fn(), screenshot: async o => { log.push(['screenshot', o.path, at()]); },
   screencast: {hideOverlays: async () => { log.push(['hideOverlays', null, at()]); }},
@@ -1183,7 +1213,7 @@ class NodeBatch(unittest.TestCase):
 
     SETTLE, FLUSH = 160, 20
 
-    def batch(self, scene, script, box=False, end_png=None):
+    def batch(self, scene, script, box=False, end_png=None, frames=None):
         """BATCH_JS's answer, its log and the request listeners left, for the steps of script on the page scene sets."""
         items = [steps.batch_item(k, s) for k, s in enumerate(script, 1)]
         for it in items:
@@ -1192,6 +1222,8 @@ class NodeBatch(unittest.TestCase):
         data = {"steps": items, "budget": 5000, "box": box, "settle": self.SETTLE, "flush": self.FLUSH}
         if end_png:
             data["endPng"] = end_png
+        if frames:
+            data["frames"] = frames
         js = (
             f"{FAKE_PAGE_JS}{scene}\n({steps.BATCH_JS.replace('__DATA__', json.dumps(data))})(page).then("
             "res => { console.log(JSON.stringify({res, log, ms: at(), listeners: listeners.size})); process.exit(0); },"
@@ -1330,6 +1362,52 @@ class BatchSettle(NodeBatch):
         self.assertEqual(got["res"]["out"][1], {"k": 2, "v": "20"})
         got = self.batch(scene + "acts['#card'] = () => request(30);", [["drag", "#card", "#done"], ["press", "Tab"]])
         self.assertLess(self.find(got, "answer"), self.find(got, "press"))
+
+
+APP = "locator('#app').contentFrame()."
+
+
+class BatchFrames(NodeBatch):
+    """Found live: on a framed app the explorer skipped FROM CODE's bare locators (each needed the frame typed in front)
+    and clicked find refs, so nothing was confirmed. With the brief's FRAME: frames (D.frames) a locator that names no
+    frame is looked for in them first, then in the top document, and its answer says which frame it ran in."""
+
+    FRAMES = [[APP, [["css", "#app"], ["frame"]]]]
+
+    def framed(self, scene, script):
+        return self.batch(scene, script, frames=self.FRAMES)
+
+    def test_a_bare_locator_runs_in_the_frame_else_in_the_top_document(self):
+        got = self.framed("state['#app >> #save'] = {n: 1, visible: true};", [["click", "#save"]])
+        self.assertEqual(got["res"]["out"], [{"k": 1, "frame": APP}])
+        self.assertTrue(self.find(got, "click", "#app >> #save"))
+        got = self.framed("state['#save'] = {n: 1, visible: true};", [["click", "#save"]])
+        self.assertEqual(got["res"]["out"], [{"k": 1}])  # the shell's own control
+        self.assertTrue(self.find(got, "click", "#save"))
+
+    def test_one_drawn_late_is_waited_for_and_one_that_names_its_frame_is_left_alone(self):
+        scene = "setTimeout(() => { state['#app >> #late'] = {n: 1, visible: true}; }, 200);" \
+                "state['#other >> #save'] = {n: 1, visible: true};"  # fmt: skip
+        got = self.framed(scene, [["click", "#late"], ["click", "locator('#other').contentFrame().locator('#save')"]])
+        self.assertEqual(got["res"]["out"], [{"k": 1, "frame": APP}, {"k": 2}])
+        self.assertLess(self.when(got, "click", "#app >> #late"), 1000)
+
+    def test_a_negative_check_needs_no_wait_and_a_missing_one_says_so_at_its_end(self):
+        absent = {"check": "#gone", "read": "visible", "expect": "false", "timeout": 3}
+        got = self.framed("", [absent])
+        self.assertEqual(got["res"]["out"], [{"k": 1, "v": "false", "frame": APP}])
+        self.assertLess(got["ms"], 1000)  # absent from every frame at once: no poll
+        shown = absent | {"timeout": 0.3}
+        got = self.framed("state['#app >> #gone'] = {n: 1, visible: true, text: 'x'};", [shown])
+        self.assertEqual(got["res"]["out"], [{"k": 1, "v": "true", "frame": APP}])  # a NO MATCH, read in the frame
+        got = self.framed("", [{"check": "#none", "read": "text", "timeout": 0.3}])
+        self.assertEqual(got["res"]["out"][0]["kind"], "missing")
+
+    def test_a_drag_finds_each_end_where_it_is(self):
+        scene = "state['#app >> #card'] = {n: 1, visible: true}; state['#done'] = {n: 1, visible: true};"
+        got = self.framed(scene, [["drag", "#card", "#done"]])
+        self.assertEqual(got["res"]["out"], [{"k": 1, "frame": APP}])
+        self.assertEqual(got["log"][self.find(got, "drag")[0]][1:4:2], ["#app >> #card", "#done"])
 
 
 class BatchActs(NodeBatch):
