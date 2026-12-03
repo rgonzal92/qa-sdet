@@ -192,16 +192,104 @@ export function findQaOut(cwd: string): string | null {
   }
 }
 
+const QA_ROLE_NAMES = new Set(["qa-explorer", "qa-mapper"]);
+const FILE_TOOL_NAMES = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob", "LS"]);
+const PATH_FIELDS = ["file_path", "notebook_path", "path"];
+
+/** p's real path as Python's os.path.realpath gives it: links resolved in the part that exists, the rest kept. */
+function realish(p: string): string {
+  let head = path.resolve(p);
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(head), ...tail);
+    } catch {
+      if (path.dirname(head) === head) return path.resolve(p);
+      tail.unshift(path.basename(head));
+      head = path.dirname(head);
+    }
+  }
+}
+
+function strings(v: unknown, out: string[] = []): string[] {
+  if (typeof v === "string") out.push(v);
+  else if (Array.isArray(v)) for (const x of v) strings(x, out);
+  else if (v && typeof v === "object") for (const x of Object.values(v)) strings(x, out);
+  return out;
+}
+
+/** A path as hooks/guard_paths.py real() reads it: $VAR and ~ expanded, from cwd; both as written and resolved. */
+function pathForms(p: string, cwd: string, env: NodeJS.ProcessEnv, homeDir: string): string[] {
+  const vars = p.replace(/\$\{(\w+)\}|\$(\w+)/g, (m, a, b) => env[a || b] ?? m);
+  const abs = path.resolve(cwd, expandTilde(vars, homeDir));
+  return [...new Set([path.normalize(abs), realish(abs)])];
+}
+
+/** Whether a call may be QA work, a strict superset of hooks/guard_paths.py in_scope (fail closed): a QA subagent's
+ * call, any call while a run marker exists, a call naming a QA tool, the data folder, a folder above it below HOME or
+ * a browser profile (as written, or with quotes and backslashes taken out as bash reads it), a file tool on or above
+ * one of those folders, and anything malformed. Outside it Pi starts no Python for the guard (in_scope says no QA
+ * work: pretooluse.py would decide nothing). */
 export function isQaWorkLikely(payload: NormalizedHookInput, env: NodeJS.ProcessEnv = process.env): boolean {
-  const role = payload.agent_type.trim().toLowerCase().split(":").pop() ?? "";
-  if (role === "qa-explorer" || role === "qa-mapper") return true;
-  const qaOut = findQaOut(payload.cwd);
-  if (qaOut && fs.existsSync(path.join(qaOut, ".active"))) return true;
-  const serialized = JSON.stringify(payload.tool_input ?? {});
-  if (QA_TOOL_HINT_RE.test(serialized)) return true;
-  const homeDir = env.HOME || os.homedir();
-  const dataDir = expandTilde(env.QA_SDET_DATA || "~/.local/share/qa-sdet", homeDir);
-  return serialized.includes(dataDir) || serialized.includes(".local/share/qa-sdet");
+  try {
+    const role = String(payload.agent_type ?? "").trim().toLowerCase().split(":").pop()?.trim() ?? "";
+    if (QA_ROLE_NAMES.has(role)) return true;
+    for (const base of [payload.cwd, env.CLAUDE_PROJECT_DIR]) {
+      const qaOut = base ? findQaOut(base) : null;
+      if (qaOut && fs.existsSync(path.join(qaOut, ".active"))) return true;
+    }
+    const tin = payload.tool_input as unknown;
+    if (!tin || typeof tin !== "object" || Array.isArray(tin)) return true;
+    const homeDir = realish(env.HOME || os.homedir());
+    const dataRaw = path.resolve(expandTilde(env.QA_SDET_DATA || "~/.local/share/qa-sdet", env.HOME || os.homedir()));
+    const datas = [...new Set([dataRaw, realish(dataRaw)])];
+    const xdg = env.XDG_DATA_HOME ? path.resolve(expandTilde(env.XDG_DATA_HOME, homeDir)) : "";
+    const profiles = [...datas.map((d) => path.join(d, "profiles")), ...(xdg ? [path.join(xdg, "qa-sdet", "profiles")] : [])];
+    const roots = [...new Set([...datas, ...profiles, ...profiles.map(realish)])];
+    const ups: string[] = [];
+    for (const d of datas) {
+      for (let p = path.dirname(d); p.startsWith(homeDir + path.sep); p = path.dirname(p)) ups.push(p);
+    }
+    const spelled = (p: string) => {
+      const rel = p.startsWith(homeDir + path.sep) ? p.slice(homeDir.length) : "";
+      return [p, ...(rel ? ["~", "$HOME", "${HOME}"].map((h) => h + rel) : [])];
+    };
+    const named = [...roots, ...ups].flatMap(spelled);
+    const texts = strings(tin).flatMap((t) => [t, t.replace(/\\\n/g, "").replace(/[\\'"]/g, "")]);
+    if (texts.some((t) => QA_TOOL_HINT_RE.test(t) || t.includes("qa-sdet/profiles") || named.some((n) => t.includes(n)))) {
+      return true;
+    }
+    if (!FILE_TOOL_NAMES.has(payload.tool_name)) return false;
+    const fields = PATH_FIELDS.filter((k) => (tin as Record<string, unknown>)[k] !== undefined && (tin as Record<string, unknown>)[k] !== "");
+    if (fields.some((k) => typeof (tin as Record<string, unknown>)[k] !== "string")) return true;
+    const raw = fields.length ? fields.map((k) => (tin as Record<string, string>)[k]) : ["."];
+    const paths = raw.flatMap((p) => pathForms(p || ".", payload.cwd, env, homeDir));
+    const under = (p: string, r: string) => p === r || p.startsWith(r.replace(/\/+$/, "") + path.sep);
+    return paths.some((p) => roots.some((r) => under(p, r) || under(r, p)));
+  } catch {
+    return true;
+  }
+}
+
+/** Whether posttooluse.py has anything to do with a tool result (pi/index.ts tool_result): a failure of bash, write or
+ * edit (logged), a QA subagent's write or edit (lint, code map), a write or edit of a file in qa-out (lint, plan), a
+ * bash call during a live run (the call trace); never outside a project with qa-out, unless a QA subagent's. */
+export function shouldRunPostToolUse(
+  event: { toolName: string; input: Record<string, unknown>; isError: boolean },
+  cwd: string,
+  isSubagent: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (!["bash", "write", "edit"].includes(event.toolName)) return false;
+  const qaOut = findQaOut(cwd) ?? (env.CLAUDE_PROJECT_DIR ? findQaOut(env.CLAUDE_PROJECT_DIR) : null);
+  if (!isSubagent && !qaOut) return false;
+  if (event.isError) return true;
+  if (event.toolName === "bash") return Boolean(qaOut && fs.existsSync(path.join(qaOut, ".active")));
+  if (isSubagent) return true;
+  const p = event.input.path ?? event.input.file_path;
+  if (typeof p !== "string" || !p) return false;
+  const abs = path.resolve(cwd, expandTilde(p, env.HOME || os.homedir()));
+  return [abs, realish(abs)].some((x) => x.split(path.sep).includes("qa-out"));
 }
 
 export function runPython(
@@ -326,6 +414,7 @@ export async function runPreToolUse(
   payload: NormalizedHookInput,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<PreToolDecision> {
+  if (!isQaWorkLikely(payload, env)) return { decision: "undecided" }; // no QA work: pretooluse.py decides nothing
   const script = path.join(pluginRoot, "hooks", "pretooluse.py");
   const res = await runPython(
     [script],

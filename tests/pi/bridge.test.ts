@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -13,6 +14,7 @@ import {
   expandSkill,
   findQaOut,
   guardAction,
+  isQaWorkLikely,
   logPluginEvent,
   normalizeToolCall,
   parsePromptField,
@@ -25,6 +27,7 @@ import {
   runPostToolUse,
   runPreToolUse,
   runPython,
+  shouldRunPostToolUse,
   shouldSetCopilotAgentInitiator,
   type PiModelRef,
 } from "../../pi/bridge.ts";
@@ -664,5 +667,128 @@ describe("subagent CLI args, prompt parsing, usage accumulator, and LF framing",
       cache_write: 100,
       output: 500,
     });
+  });
+});
+
+describe("Pi's fast path past the guard", () => {
+  // guard_paths.in_scope, the Python guard's own scope check, for each payload: where it says QA work, Pi must start
+  // the guard (fail closed); a call outside QA work starts no Python in Pi at all.
+  function inScope(payloads: unknown[], env: NodeJS.ProcessEnv): boolean[] {
+    const code =
+      "import json, sys; sys.path.insert(0, sys.argv[1]); import guard_paths as g; " +
+      "print(json.dumps([g.in_scope(d) for d in json.load(sys.stdin)]))";
+    const r = spawnSync("python3", ["-c", code, path.join(ROOT, "hooks")], {
+      input: JSON.stringify(payloads),
+      env,
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout) as boolean[];
+  }
+
+  it("starts the guard for every call the guard counts as QA work, and for nothing it doesn't", () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      const data = path.join(dir, "data");
+      const xdg = path.join(dir, "xdg");
+      fs.mkdirSync(path.join(proj, "src"), { recursive: true });
+      fs.mkdirSync(path.join(data, "profiles", "main"), { recursive: true });
+      fs.symlinkSync(data, path.join(proj, "data-link"));
+      const e = { ...env, XDG_DATA_HOME: xdg };
+      const call = (toolName: string, input: Record<string, unknown>, agentType = "", cwd = proj) =>
+        normalizeToolCall({ toolName, input, cwd, agentType });
+      const qa = [
+        call("bash", { command: "playwright-cli -s=qa snapshot" }),
+        call("bash", { command: "play''wright-cli -s=qa cookie-list" }),
+        call("bash", { command: "p\\laywright-cli open" }),
+        call("bash", { command: "q\"a\"-mem where" }),
+        call("bash", { command: "npx @playwright/cli snapshot" }),
+        call("bash", { command: `rm -rf ${data}` }),
+        call("bash", { command: "rm -rf ~/data" }),
+        call("bash", { command: "rm -rf $HOME/data/app.db" }),
+        call("bash", { command: `ls ${path.join(xdg, "qa-sdet", "profiles")}` }),
+        call("bash", { command: "cat ~/.local/share/qa-sdet/profiles/main/Cookies" }),
+        call("read", { path: path.join(data, "app.db") }),
+        call("read", { path: "data-link/app.db" }),
+        call("read", { path: "~/data/app.db" }),
+        call("read", { path: "$HOME/data/x" }),
+        call("grep", { pattern: "x", path: dir }),
+        call("grep", { pattern: "x", path: "/" }),
+        call("find", { pattern: `${data}/**`, path: "." }),
+        call("ls", { path: path.join(data, "profiles") }),
+        call("write", { path: path.join(data, "x.txt"), content: "x" }),
+        call("edit", { path: "../data/app.db", oldText: "a", newText: "b" }),
+        call("read", { path: "src/a.ts" }, "qa-sdet:qa-explorer"),
+        call("read", { path: "src/a.ts" }, " QA-Mapper "),
+      ];
+      const plain = [
+        call("bash", { command: "ls -la" }),
+        call("bash", { command: "git status && npm test" }),
+        call("read", { path: "src/a.ts" }),
+        call("edit", { path: "src/a.ts", oldText: "a", newText: "b" }),
+        call("grep", { pattern: "TODO", path: "src" }),
+        call("ls", { path: "." }),
+      ];
+      const want = inScope([...qa, ...plain], e);
+      [...qa, ...plain].forEach((p, i) => {
+        if (want[i]) assert.equal(isQaWorkLikely(p, e), true, JSON.stringify(p));
+      });
+      assert.deepEqual(qa.filter((_, i) => !want[i]), [], "each qa case is the guard's QA work");
+      assert.deepEqual(plain.map((p) => isQaWorkLikely(p, e)), plain.map(() => false), "a plain call starts no Python");
+      assert.equal(isQaWorkLikely({ ...plain[0], tool_input: null as never }, e), true); // malformed: fail closed
+      assert.equal(isQaWorkLikely({ ...plain[2], tool_input: { path: 7 } as never }, e), true);
+      fs.mkdirSync(path.join(proj, "qa-out"));
+      fs.writeFileSync(path.join(proj, "qa-out", ".active"), "{}");
+      assert.equal(isQaWorkLikely(plain[0], e), true); // a live run: every call
+      assert.equal(isQaWorkLikely(call("bash", { command: "ls" }, "", path.join(proj, "src")), e), false);
+      assert.equal(isQaWorkLikely(call("bash", { command: "ls" }, "", path.join(dir)), { ...e, CLAUDE_PROJECT_DIR: proj }), true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("starts the guard's Python for no plain main-session call", async () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      fs.mkdirSync(proj);
+      const started = path.join(dir, "python-started");
+      const stub = path.join(dir, "stub");
+      fs.mkdirSync(stub);
+      fs.writeFileSync(path.join(stub, "python3"), `#!/bin/sh\ntouch "${started}"\nexit 0\n`, { mode: 0o755 });
+      const e = { ...env, PATH: `${stub}${path.delimiter}${env.PATH}` };
+      const ls = normalizeToolCall({ toolName: "bash", input: { command: "ls" }, cwd: proj });
+      assert.deepEqual(await runPreToolUse(ROOT, ls, e), { decision: "undecided" });
+      assert.equal(fs.existsSync(started), false);
+      const pw = normalizeToolCall({ toolName: "bash", input: { command: "playwright-cli -s=qa snapshot" }, cwd: proj });
+      await runPreToolUse(ROOT, pw, e);
+      assert.equal(fs.existsSync(started), true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("starts posttooluse.py only where it has something to do", () => {
+    const { dir, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      fs.mkdirSync(path.join(proj, "qa-out", "T-1", "bugs"), { recursive: true });
+      const bug = path.join(proj, "qa-out", "T-1", "bugs", "BUG-1.md");
+      const post = (tool: string, input: Record<string, unknown>, isError = false, isSubagent = false) =>
+        shouldRunPostToolUse({ toolName: tool, input, isError }, proj, isSubagent);
+      assert.equal(post("bash", { command: "ls" }), false); // no live run: no trace to write
+      assert.equal(post("bash", { command: "qa-mem where" }, true), true); // a failure: logged
+      assert.equal(post("edit", { path: "src/a.ts" }), false); // a source edit outside qa-out
+      assert.equal(post("write", { path: bug }), true); // a draft: linted
+      assert.equal(post("write", { path: "qa-out/T-1/bugs/BUG-1.md" }), true);
+      assert.equal(post("read", { path: bug }), false); // no PostToolUse tool
+      assert.equal(post("write", { path: "src/a.ts" }, false, true), true); // a QA subagent's: always
+      fs.writeFileSync(path.join(proj, "qa-out", ".active"), "{}");
+      assert.equal(post("bash", { command: "ls" }), true); // a live run: the trace
+      assert.equal(shouldRunPostToolUse({ toolName: "bash", input: {}, isError: false }, dir, false), false); // no qa-out
+    } finally {
+      cleanup();
+    }
   });
 });

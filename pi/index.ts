@@ -8,7 +8,6 @@ import {
   SKILL_NAMES,
   createUsageAccumulator,
   expandSkill,
-  findQaOut,
   guardAction,
   normalizeToolCall,
   parseSlashAlias,
@@ -21,6 +20,7 @@ import {
   runPostToolUse,
   runPreToolUse,
   runsStopHook,
+  shouldRunPostToolUse,
   shouldSetCopilotAgentInitiator,
   stopBounce,
   stripFrontmatterText,
@@ -29,7 +29,6 @@ import { registerQaAgentTool } from "./subagent.ts";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SKILLS_ROOT = path.join(PLUGIN_ROOT, "skills");
-const POST_HOOK_TOOLS = new Set(["bash", "write", "edit"]);
 
 function summarizeToolInput(toolName: string, input: Record<string, unknown>): string {
   if (toolName === "bash" && typeof input.command === "string") {
@@ -146,8 +145,8 @@ export default function qaSdetExtension(pi: ExtensionAPI): void {
       if (patched) return { content: patched };
     }
 
-    if (!POST_HOOK_TOOLS.has(event.toolName)) return undefined;
-    if (!isSubagent && !findQaOut(ctx.cwd)) return undefined;
+    const what = { toolName: event.toolName, input, isError: Boolean(event.isError) };
+    if (!shouldRunPostToolUse(what, ctx.cwd, isSubagent)) return undefined; // nothing for posttooluse.py: no Python
 
     const normalized = postToolHookInput({
       toolName: event.toolName,
