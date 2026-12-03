@@ -680,6 +680,8 @@ def _status_error(res: dict[str, Any]) -> str | None:
         return f"locator {who!r} matched {res.get('count')} elements: narrow it (.first(), .nth(i), or by name)"
     if st == "invalid":
         return f"invalid target {who!r}: {res.get('detail') or 'syntax error'}"
+    if st == "ambiguous":
+        return f"{res.get('detail') or who}: nothing saved"
     return f"element lookup failed ({st})"
 
 

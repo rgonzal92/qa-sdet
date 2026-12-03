@@ -943,7 +943,15 @@ class Batched(RunCasesBase):
         item = {"k": 1, "capture": "x", "targets": [{"raw": "#a"}, {"raw": "#b"}], "label": "x"}
         frame = "locator('#app').contentFrame()."
         got = steps._worked(item, {"k": 1, "capture": {"boxes": [], "shot": True}, "capFrames": [frame]})
-        self.assertEqual(got, [f"{frame}locator('#a')", "#b"])
+        self.assertEqual(got, [(f"{frame}locator('#a')", False), ("#b", False)])
+        got = steps._worked(item, {"k": 1, "capture": {"boxes": [], "shot": True}, "capFrames": [frame, ""]})
+        self.assertEqual(got[1], ("#b", True))  # looked for in the frame first, found outside it
+
+    def test_one_found_outside_the_apps_frame_is_saved_as_such(self):
+        answer = {"out": [{"k": 1, "top": True}], "urls": {"1": self.URL}, "href": self.URL, "shot": True}
+        self.run_cases({"TC-1": [["click", "getByTestId('close')"]]}, BatchPage(self.clock, [answer]))
+        recs = [json.loads(x) for x in (self.d / ".data/auto-locators-form.jsonl").read_text().splitlines()]
+        self.assertEqual([(r["locator"], r.get("top")) for r in recs], [("getByTestId('close')", True)])
 
     def test_a_failed_step_saves_no_locator(self):
         answer = {"out": [{"k": 1, "error": "x", "kind": "missing"}], "urls": {"1": self.URL}, "href": self.URL}
@@ -1131,6 +1139,14 @@ class Batched(RunCasesBase):
         self.assertEqual(page.verbs().count("snapshot"), 2)
         self.assertEqual(out.count(f"end: {self.URL}"), 2)
         self.assertEqual(len(page.batches[0]["steps"]), 3)  # the batch stops at the failure itself
+
+    def test_a_step_found_in_the_frame_and_outside_it_fails_with_how_to_choose(self):
+        said = "\"#close\" matches in `locator('#app').contentFrame().` and the page outside its frames"
+        page = BatchPage(self.clock, [{"out": [{"k": 1, "error": said, "kind": "ambiguous"}], "href": self.URL}])
+        code, out, page = self.run_cases({"TC-1": [["click", "#close"]]}, page)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"FAILED step 1 click #close: {said}", out)
+        self.assertIn("hint: it matches both in a frame and outside it: name the frame", out)
 
     def test_a_first_step_missing_after_the_cases_own_load_says_the_page_was_reloaded(self):
         """Found live: a case's first step looked for a dialog the explorer had opened by hand; run-cases loaded the
@@ -1382,8 +1398,18 @@ class BatchFrames(NodeBatch):
         self.assertEqual(got["res"]["out"], [{"k": 1, "frame": APP}])
         self.assertTrue(self.find(got, "click", "#app >> #save"))
         got = self.framed("state['#save'] = {n: 1, visible: true};", [["click", "#save"]])
-        self.assertEqual(got["res"]["out"], [{"k": 1}])  # the shell's own control
+        self.assertEqual(got["res"]["out"], [{"k": 1, "top": True}])  # the shell's own control, in no frame
         self.assertTrue(self.find(got, "click", "#save"))
+
+    def test_one_in_both_the_frame_and_the_top_document_is_clicked_in_neither(self):
+        """A Close in the shell and one in the frame: picking either could press the wrong one under MAY CHANGE."""
+        scene = "state['#app >> #close'] = {n: 1, visible: true}; state['#close'] = {n: 1, visible: true};"
+        got = self.framed(scene, [["click", "#close"]])
+        self.assertEqual(got["res"]["out"][0]["kind"], "ambiguous")
+        self.assertIn(APP, got["res"]["out"][0]["error"])
+        self.assertNotIn("click", [e[0] for e in got["log"]])
+        named = self.framed(scene, [["click", "locator('#app').contentFrame().locator('#close')"]])
+        self.assertEqual(named["res"]["out"], [{"k": 1}])  # naming the frame settles it
 
     def test_one_drawn_late_is_waited_for_and_one_that_names_its_frame_is_left_alone(self):
         scene = "setTimeout(() => { state['#app >> #late'] = {n: 1, visible: true}; }, 200);" \
@@ -1406,7 +1432,7 @@ class BatchFrames(NodeBatch):
     def test_a_drag_finds_each_end_where_it_is(self):
         scene = "state['#app >> #card'] = {n: 1, visible: true}; state['#done'] = {n: 1, visible: true};"
         got = self.framed(scene, [["drag", "#card", "#done"]])
-        self.assertEqual(got["res"]["out"], [{"k": 1, "frame": APP}])
+        self.assertEqual(got["res"]["out"], [{"k": 1, "frame": APP, "top2": True}])
         self.assertEqual(got["log"][self.find(got, "drag")[0]][1:4:2], ["#app >> #card", "#done"])
 
 

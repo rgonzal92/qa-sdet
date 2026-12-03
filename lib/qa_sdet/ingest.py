@@ -239,8 +239,9 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True):
             # late + same build, or unknown-build plan on a verified page: add, never overwrite/un-stale verified
             keep_old = late or (not stamp.known and bool(old and old["build"] not in (core.UNKNOWN, None)))
             con.execute(
-                f"INSERT OR {'IGNORE' if keep_old else 'REPLACE'} INTO locators VALUES(?,?,?,?,?,0)",
-                (route, loc_name, loc_val, stamp.build, stamp.ts),
+                f"INSERT OR {'IGNORE' if keep_old else 'REPLACE'} INTO locators"
+                "(page, name, locator, build, last_verified, stale, top) VALUES(?,?,?,?,?,0,?)",
+                (route, loc_name, loc_val, stamp.build, stamp.ts, int(loc.get("top") is True)),
             )
             saved = True
     if saved:
@@ -303,6 +304,9 @@ def _owned_locators(con, pages, target):
     return list(out.values())
 
 
+TOP_NOTE = " (outside the frame)"  # the name of a locator run-cases found outside every frame, beside its framed twin
+
+
 def _synth_name(loc):
     """A name for a locator the code map doesn't name: its test id, its role's name and role, its label, or itself."""
     b = core.bare_locator(loc)
@@ -337,17 +341,25 @@ def _auto_route(con, rec, code, moved):
 def _with_auto_locators(con, run, src):
     """`run` with the locators its tools saw work (the run folder's auto-locators sidecar: run-cases, evidence, the
     hook's playwright-cli calls) added to its pages: found live, 7 of 2,618 mapped locators were ever confirmed, as
-    only a hand-sent `record` saved any. One the run sent itself wins, but a framed one replaces a frameless twin."""
+    only a hand-sent `record` saved any. One the run sent itself wins, but a framed one replaces a frameless twin,
+    unless run-cases found that one outside every frame (top): a shell's Close beside the frame's is another control."""
+    if not isinstance(run, dict):
+        return run
+    run = json.loads(json.dumps(run))
+    for pg in core.dicts(run, "pages"):
+        for x in core.dicts(pg, "locators"):
+            x.pop("top", None)  # only the run's tools say where they found it, never its own run file
     name = Path(src).name if src else ""
-    if not (name.startswith("run-") and name.endswith(".json")) or not isinstance(run, dict):
+    if not (name.startswith("run-") and name.endswith(".json")):
         return run
     recs = scrub.redact_json(workspace.read_auto_locators(Path(src).parent.parent, name[4:-5]))
     if not any(isinstance(r, dict) and r.get("locator") for r in recs):
         return run
-    code, moved = _code_pages(con), any(isinstance(r, dict) and "route_hint" in r for r in recs)
-    out = json.loads(json.dumps(run))
+    code, moved = _code_pages(con), False
+    out = run
     pages = {core.norm_route(core.as_text(pg.get("route"))): pg for pg in core.dicts(out, "pages")}
     for rec in recs:
+        moved = moved or (isinstance(rec, dict) and "route_hint" in rec)  # a guess before the first hint keeps its page
         loc = core.canonical_locator(core.as_text(rec.get("locator")) if isinstance(rec, dict) else "")
         where = _auto_route(con, {**rec, "locator": loc}, code, moved) if loc else None
         if not where or core.locator_issue(loc):
@@ -357,16 +369,24 @@ def _with_auto_locators(con, run, src):
             page = pages[where[0]] = {"route": where[0]}
             out.setdefault("pages", []).append(page)
         have = page.setdefault("locators", [])
+        top = rec.get("top") is True and core.FRAME_MARK not in loc
         twin = next(
             (
                 x
                 for x in core.dicts(page, "locators")
-                if core.bare_locator(core.as_text(x.get("locator"))) == core.bare_locator(loc)
+                if core.bare_locator(c := core.canonical_locator(core.as_text(x.get("locator"))))
+                == core.bare_locator(loc)
+                and (c == loc if top else not x.get("top") or c == loc)
             ),
             None,
         )
         if twin is None:
-            have.append({"name": where[1] or _synth_name(loc), "locator": loc})
+            name = where[1] or _synth_name(loc)
+            have.append(
+                {"name": name + TOP_NOTE, "locator": loc, "top": True} if top else {"name": name, "locator": loc}
+            )
+        elif top and not twin.get("top"):  # proven outside the frame: kept beside a framed twin, under its own name
+            twin["top"], twin["name"] = True, core.as_text(twin.get("name")) + TOP_NOTE
         elif core.FRAME_MARK in loc and core.FRAME_MARK not in core.as_text(twin.get("locator")):
             twin["locator"] = loc
     return out
@@ -380,11 +400,11 @@ def _drop_frameless_twins(con, route):
     rows = [
         x
         for page in group
-        for x in con.execute("SELECT page, name, locator, stale FROM locators WHERE page=?", (page,))
+        for x in con.execute("SELECT page, name, locator, stale, top FROM locators WHERE page=?", (page,))
     ]
     framed = {core.bare_locator(x["locator"]) for x in rows if core.FRAME_MARK in x["locator"] and not x["stale"]}
-    for x in rows:
-        if core.FRAME_MARK not in x["locator"] and core.bare_locator(x["locator"]) in framed:
+    for x in rows:  # one run-cases found outside every frame (top) is another control: it stays
+        if core.FRAME_MARK not in x["locator"] and not x["top"] and core.bare_locator(x["locator"]) in framed:
             con.execute("DELETE FROM locators WHERE page=? AND name=?", (x["page"], x["name"]))
 
 

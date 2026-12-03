@@ -99,7 +99,7 @@ CREATE TRIGGER IF NOT EXISTS facts_ai AFTER INSERT ON facts BEGIN
 CREATE TRIGGER IF NOT EXISTS facts_ad AFTER DELETE ON facts BEGIN
   INSERT INTO facts_fts(facts_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
 CREATE TABLE IF NOT EXISTS locators(page TEXT, name TEXT, locator TEXT, build TEXT,
-  last_verified TEXT, stale INTEGER DEFAULT 0, PRIMARY KEY(page, name));
+  last_verified TEXT, stale INTEGER DEFAULT 0, top INTEGER DEFAULT 0, PRIMARY KEY(page, name));
 CREATE INDEX IF NOT EXISTS locators_framed ON locators(stale, last_verified DESC)
   WHERE instr(locator, '.contentFrame().') > 0;
 CREATE TABLE IF NOT EXISTS coverage(page TEXT, target TEXT, heuristic TEXT, result TEXT, build TEXT,
@@ -343,6 +343,7 @@ def connect() -> sqlite3.Connection:
             ),
         ),
         ("sightings", ("page", "build")),
+        ("locators", ("top:INTEGER DEFAULT 0",)),  # run-cases found it outside every frame of a framed app
         ("pages", ("explored",)),
         (
             "runs",

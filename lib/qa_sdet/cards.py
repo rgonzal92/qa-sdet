@@ -193,9 +193,15 @@ def _card_questions(con, r, ids, tickets, exclude=()):
 LOCATORS_SHOWN, LOCATORS_CHARS = 20, 2000  # a LOCATORS line's cap: the rest are named by their count
 
 
-def _frame_rank(locator):
-    """0 framed by the frame's id or name, 1 by its place among the shown frames, 2 no frame: the lower works more."""
-    return 2 if core.FRAME_MARK not in locator else int(core.by_place(locator))
+def _frame_rank(locator, top=0):
+    """0 framed by the frame's id or name, or found outside every frame (top), 1 by its place among the shown frames,
+    2 no frame: the lower works more."""
+    return (0 if top else 2) if core.FRAME_MARK not in locator else int(core.by_place(locator))
+
+
+def _as_written(x):
+    """Whether a card row runs as written: it names its frame, or run-cases found it outside every frame."""
+    return core.FRAME_MARK in x["locator"] or bool(x["top"])
 
 
 def _newest_first(rows):
@@ -204,11 +210,13 @@ def _newest_first(rows):
     live: the explorer ran a frameless twin "as written" and it matched nothing. The ones that carry their frame come
     first: in an app shell a page sits in an iframe, and a locator without it fails as given."""
     best = {}
-    for x in (x for x in rows if not core.locator_issue(x["locator"])):  # newest first; none an older version saved
-        k = core.bare_locator(x["locator"])
-        if k not in best or _frame_rank(x["locator"]) < _frame_rank(best[k]["locator"]):
+    rows = [x for x in rows if not core.locator_issue(x["locator"])]  # newest first; none an older version saved
+    top = {x["locator"] for x in rows if x["top"]}  # a shell's control beside the frame's: two entries
+    for x in rows:
+        k = (x["locator"] in top, core.bare_locator(x["locator"]))
+        if k not in best or _frame_rank(x["locator"], x["top"]) < _frame_rank(best[k]["locator"], best[k]["top"]):
             best[k] = x
-    return sorted(best.values(), key=lambda x: core.FRAME_MARK not in x["locator"])  # stable: newest first
+    return sorted(best.values(), key=lambda x: not _as_written(x))  # stable: newest first
 
 
 def _forms(locator):
@@ -247,7 +255,7 @@ def _card_locators(con, current, r, b):
         # a run that couldn't read the build confirmed them for a week, as its coverage (ON_BUILD): a deploy since may drop them
         rows = _newest_first(
             con.execute(
-                f"SELECT name,locator FROM locators WHERE page IN ({','.join('?' * len(group))}) AND stale=0 AND "
+                f"SELECT name,locator,top FROM locators WHERE page IN ({','.join('?' * len(group))}) AND stale=0 AND "
                 "(build IS NOT 'unknown' OR last_verified >= ?) ORDER BY last_verified DESC",
                 (*group, week_ago()),
             ).fetchall()
@@ -258,7 +266,7 @@ def _card_locators(con, current, r, b):
         if locs:
             # as `generate-locator` prints it: locator('iframe[name="module"]').contentFrame().getByTestId('save')
             own = list(dict.fromkeys(_frame(x["locator"]) for x in rows if core.FRAME_MARK in x["locator"]))
-            n = sum(core.FRAME_MARK in x["locator"] for x in rows[: len(locs)])  # framed ones come first
+            n = sum(_as_written(x) for x in rows[: len(locs)])  # they come first
             # a frameless one beside framed ones may be older than the frame: not to run as written
             sep = "; unframed (add FRAME if inside iframe): " if 0 < n < len(locs) else ""  # none after the last one
             out.append("LOCATORS (fresh): " + "; ".join(locs[:n]) + sep + "; ".join(locs[n:]) + more)
@@ -272,7 +280,7 @@ def _prior_locators(con, r, current, shown):
     `shown`."""
     group = sorted(codemap.page_group(con, r) | {r})
     rows = con.execute(
-        f"SELECT name,locator,build FROM locators WHERE page IN ({','.join('?' * len(group))}) "
+        f"SELECT name,locator,build,top FROM locators WHERE page IN ({','.join('?' * len(group))}) "
         + ("AND stale=1 " if current else "")
         + "ORDER BY last_verified DESC",
         group,

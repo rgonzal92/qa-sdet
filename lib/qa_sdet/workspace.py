@@ -348,18 +348,24 @@ def append_auto_locator(run_dir: str | Path, slug: str, rec: JsonObj) -> None:
 
 
 def read_auto_locators(run_dir: str | Path, slug: str) -> list[JsonObj]:
-    """The sidecar's records, its first AUTO_LOCATORS_MAX lines (a link or a line not a JSON object: none)."""
+    """The sidecar's first AUTO_LOCATORS_MAX distinct records (a link or a line not a JSON object: none). A locator
+    used again is one record: a step every case repeats wrote a line each and crowded later ones out. A route hint
+    always counts: their order names the page each later line was on."""
     path = auto_locators_path(run_dir, slug)
     if path.is_symlink():
         return []
-    out = []
-    for line in read_text(path).splitlines()[:AUTO_LOCATORS_MAX]:
+    out, seen = [], set()
+    for line in read_text(path).splitlines():
         try:
             rec = json.loads(line)
         except ValueError:
             continue
-        if isinstance(rec, dict):
-            out.append(rec)
+        if not isinstance(rec, dict) or ("route_hint" not in rec and line in seen):
+            continue
+        seen.add(line)
+        out.append(rec)
+        if len(out) >= AUTO_LOCATORS_MAX:
+            break
     return out
 
 

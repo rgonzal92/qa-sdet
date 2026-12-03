@@ -188,12 +188,16 @@ BATCH_JS = r"""async page => { const D = __DATA__;
   __HELPERS__
   const build = _build;
   const found = async c => { try { return await build(c).count() > 0; } catch (e) { return false; } };
-  // a framed app (D.frames, the brief's FRAME: line): a locator that names no frame, where it is now (its frame first,
-  // then the top document) as [chain, the frame's prefix or ''], or null; unchanged when there is nothing to choose
-  const near = async c => { if (!D.frames || !c || c.some(x => x[0] === 'frame')) return [c, ''];
-    for (const [p, f] of D.frames) if (await found([...f, ...c])) return [[...f, ...c], p];
-    return (await found(c)) ? [c, ''] : null; };
-  const nearLoc = async c => ((await near(c)) || [c])[0];
+  // a framed app (D.frames, the brief's FRAME: line): a locator that names no frame, where it is now as [chain, the
+  // frame's prefix or '' for the top document], null nowhere, {places} in more than one (a shell's Close and the
+  // frame's: either could be the wrong one); [c, null] when there is nothing to choose
+  const near = async c => { if (!D.frames || !c || c.some(x => x[0] === 'frame')) return [c, null];
+    const at = [];
+    for (const [p, f] of D.frames) if (await found([...f, ...c])) at.push([[...f, ...c], p]);
+    if (await found(c)) at.push([c, '']);
+    return at.length > 1 ? {places: at.map(x => x[1] ? '`' + x[1] + '`' : 'the page outside its frames')} : at[0] || null; };
+  const nearLoc = async c => { const got = await near(c); return Array.isArray(got) ? got[0] : c; };
+  const twice = (t, got) => '"' + t + '" matches in ' + got.places.join(' and ') + ': name its frame or narrow it';
   // a step's loc (and loc2) as near finds it, polled until its wait ends; nowhere: an act is missing, a check reads once
   // at its end (a negative check, the element gone from everywhere at once, reads it in the frame now)
   const place = async s => { const until = Math.min(END, Date.now() + (s.read ? s.ms : 5000));
@@ -205,6 +209,7 @@ BATCH_JS = r"""async page => { const D = __DATA__;
       while (!got && !neg && Date.now() + 100 < until) { await sleep(100); got = await near(s[key]); }
       if (!got && neg) got = [[...D.frames[0][1], ...s[key]], D.frames[0][0]];
       if (!got && !s.read) return {k: s.k, error: missing(s[tk]), kind: 'missing'};
+      if (got && !Array.isArray(got)) return {k: s.k, error: twice(s[tk], got), kind: 'ambiguous'};
       if (got) [s[key], s[fk]] = got; }
     if (s.read) s.ms = Math.max(0, until - Date.now());
     return null; };
@@ -277,7 +282,8 @@ BATCH_JS = r"""async page => { const D = __DATA__;
         if (s.loc2 && await build(s.loc2).count() === 0) return {k: s.k, error: missing(s.target2), kind: 'missing'}; } catch (x) {} }
       return {k: s.k, error: said(e), kind: strict(e) ? 'strict' : 'other'}; } };
   const _findLoc = async t => { let L, n;
-    try { const got = await near(t.value); if (got) [t.value, t.frame] = got; L = build(t.value); n = await L.count(); } catch (e) { return {status: 'invalid', target: t.raw, detail: said(e)}; }
+    try { const got = await near(t.value); if (got && !Array.isArray(got)) return {status: 'ambiguous', target: t.raw, detail: twice(t.raw, got)};
+      if (got) [t.value, t.frame] = got; L = build(t.value); n = await L.count(); } catch (e) { return {status: 'invalid', target: t.raw, detail: said(e)}; }
     if (n === 0) return {status: 'missing', target: t.raw};
     if (n > 1) return {status: 'strict', target: t.raw, count: n};
     return {L}; };
@@ -330,7 +336,8 @@ BATCH_JS = r"""async page => { const D = __DATA__;
     const r = gone || (s.capture !== undefined ? await captureStep(s)
       : await built(s, L => (s.read ? check(s, L) : act(s, L, D.steps[i + 1] || null))));
     if (D.frames) Object.assign(r, s.capture !== undefined ? {capFrames: (s.targets || []).map(t => t.frame || '')}
-      : {...(s.frame ? {frame: s.frame} : {}), ...(s.frame2 ? {frame2: s.frame2} : {})});
+      : {...(s.frame ? {frame: s.frame} : {}), ...(s.frame2 ? {frame2: s.frame2} : {}),
+         ...(s.frame === '' ? {top: true} : {}), ...(s.frame2 === '' ? {top2: true} : {})});  // top: found in no frame
     out.push(r);
     if (r.error) return {out, href: page.url(), urls};
   }
@@ -392,6 +399,8 @@ HINTS = {
     "missing": "nothing on the page matches it: find the control's name in the snapshot below (in a frame, its locator "
     "starts with the frame's)",
     "strict": "it matches several elements: narrow it (.first(), .nth(n), or the row or dialog it sits in)",
+    "ambiguous": "it matches both in a frame and outside it: name the frame (the brief's `FRAME:` prefix) or narrow it "
+    "by the part of the page it sits in",
 }
 
 
@@ -1112,33 +1121,35 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
         _learned(cr, url, _worked(item, r))
 
 
-def _worked(item: dict, r: dict) -> list[str]:
-    """The locators a passing batch step showed work: an act's target(s), a check that found its one element, a
-    capture's targets once it boxed them."""
+def _worked(item: dict, r: dict) -> list[tuple[str, bool]]:
+    """(locator, top) for each locator a passing batch step showed work: an act's target(s), a check that found its
+    one element, a capture's targets once it boxed them. As it ran: in the frame it was found in; top when a framed
+    app's frames were searched first and it was found in none of them (the shell's own control)."""
     if "capture" in item:
         cap = r.get("capture")
         if not (isinstance(cap, dict) and not evidence._status_error(cap)):
             return []
         frames = r["capFrames"] if isinstance(r.get("capFrames"), list) else []
-        return [
-            core.with_frame(t["raw"], str(frames[i] if i < len(frames) else "")) for i, t in enumerate(item["targets"])
-        ]
-    framed = [(item.get("target"), r.get("frame")), (item.get("target2"), r.get("frame2"))]
+        out = []
+        for i, t in enumerate(item["targets"]):
+            f = frames[i] if i < len(frames) else None
+            out.append((core.with_frame(t["raw"], str(f or "")), f == "" and core.FRAME_MARK not in t["raw"]))
+        return out
+    framed = [(item.get("target"), r.get("frame"), r.get("top")), (item.get("target2"), r.get("frame2"), r.get("top2"))]
     if item.get("read"):
         v, read = r.get("v"), item["read"]
         found = v is not None and (read in ("text", "value") or v == {"visible": "true", "count": "1"}[read])
         framed = framed[:1] if found else []
-    return [core.with_frame(t, str(f or "")) for t, f in framed if t]  # as it ran: in the frame it was found in
+    return [(core.with_frame(t, str(f or "")), top is True) for t, f, top in framed if t]
 
 
-def _learned(cr: CaseRun, url: str, locs: list[str]) -> None:
+def _learned(cr: CaseRun, url: str, locs: list[tuple[str, bool]]) -> None:
     """Each locator a step saw work, for ingest to save under the page its step began on (never a ref)."""
     route = workspace.page_route(url) if url else ""
-    for loc in locs:
+    for loc, top in locs:
         if route and not REF_RE.fullmatch(loc.strip()):
-            workspace.append_auto_locator(
-                cr.run, cr.slug, {"route": route, "locator": loc, "source": "run-cases", "exact": True}
-            )
+            rec = {"route": route, "locator": loc, "source": "run-cases", "exact": True}
+            workspace.append_auto_locator(cr.run, cr.slug, rec | {"top": True} if top else rec)
 
 
 def _case_end(cr: CaseRun, st: CaseState) -> list[str]:

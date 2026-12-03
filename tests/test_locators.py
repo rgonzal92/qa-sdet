@@ -333,7 +333,8 @@ class OneSpellingPerLocator(MemBase):
                 ("Name", "getByLabel('Name')"),
             ):
                 self.con.execute(
-                    "INSERT INTO locators VALUES(?,?,?,?,?,0)", ("/form", name, loc, "1.0", "2026-11-20T10:00:00Z")
+                    "INSERT INTO locators(page, name, locator, build, last_verified) VALUES(?,?,?,?,?)",
+                    ("/form", name, loc, "1.0", "2026-11-20T10:00:00Z"),
                 )
             self.con.execute("INSERT OR REPLACE INTO pages(route, build) VALUES('/form', '1.0')")
         _code(self.con, "/form", ("Save", "getByTestId('save')"))
@@ -422,7 +423,7 @@ class OnlyLocatorsThatLast(MemBase):
         self.assertEqual(stored, set(self.LASTING) - {"getByTestId('save')"})  # the framed one stands for its twin
         with self.con:  # an older version saved one
             self.con.execute(
-                "INSERT INTO locators VALUES(?,?,?,?,?,0)",
+                "INSERT INTO locators(page, name, locator, build, last_verified) VALUES(?,?,?,?,?)",
                 ("/form", "Row", self.PASSING[0], "1.0", "2026-11-20T10:00:00Z"),
             )
         card = cards.card(self.con, "/form")
@@ -514,6 +515,56 @@ class AutoLocators(MemBase):
             {"route": "/other", "locator": "getByLabel('Speed limit')", "source": "pw", "exact": False},
         )
         self.assertEqual(self.ingest(), {("/zones", "Speed", "getByLabel('Speed limit')")})
+
+    def test_a_guess_from_before_the_run_went_elsewhere_stays(self):
+        guess = {"route": "/zones", "locator": "getByTestId('home-a')", "source": "pw", "exact": False}
+        self.side(guess, {"route_hint": "/other"})
+        self.assertEqual(self.ingest(), {("/zones", "home-a", "getByTestId('home-a')")})
+
+    def test_a_locator_used_again_and_again_leaves_room_for_the_next_ones(self):
+        """A step every case repeats wrote one line each; ingest read 400 lines, so a later case's locator was lost."""
+        again = {"route": "/zones", "locator": "getByTestId('tab')", "source": "run-cases", "exact": True}
+        self.side(
+            *[again] * 419, {"route": "/zones", "locator": "getByTestId('late')", "source": "run-cases", "exact": True}
+        )
+        self.assertIn(("/zones", "late", "getByTestId('late')"), self.ingest())
+
+    def test_one_found_outside_the_frame_stays_beside_its_framed_twin(self):
+        """A Close in the shell and one in the frame are two controls: dropping the shell's left the card naming only
+        the frame's, for the explorer to press in its place."""
+        close, frame = "getByRole('button', { name: 'Close' })", "locator('#app').contentFrame()."
+        self.side(
+            {"route": "/zones", "locator": close, "source": "run-cases", "exact": True, "top": True},
+            {"route": "/zones", "locator": frame + close, "source": "run-cases", "exact": True},
+        )
+        self.assertEqual(
+            self.ingest(),
+            {("/zones", "Close button (outside the frame)", close), ("/zones", "Close button", frame + close)},
+        )
+        ingest.ingest(self.con, {"run_id": "r2", "build": "1.0", "pages": [{"route": "/zones", "locators": [
+            {"name": "Close", "locator": frame + close}]}]}, "2026-11-30T11:00:00Z")  # fmt: skip
+        line = next(x for x in cards.card(self.con, "/zones").splitlines() if x.startswith("LOCATORS (fresh)"))
+        self.assertIn(f"Close button (outside the frame)={close}", line.split("unframed")[0])  # runs as written
+        self.assertEqual(line.count("name: 'Close'"), 2)
+
+    def test_a_database_from_before_the_top_column_gets_it(self):
+        import os
+        import sqlite3
+
+        old = self.d / "old.db"
+        with sqlite3.connect(old) as c:
+            c.execute(
+                "CREATE TABLE locators(page TEXT, name TEXT, locator TEXT, build TEXT, last_verified TEXT, "
+                "stale INTEGER DEFAULT 0, PRIMARY KEY(page, name))"
+            )
+            c.execute("INSERT INTO locators VALUES('/zones', 'Save', 'getByTestId(''save'')', '1.0', '2026-11-20', 0)")
+        c.close()
+        os.environ["QA_MEM_DB"] = str(old)
+        con = core.connect()
+        try:
+            self.assertEqual(tuple(con.execute("SELECT name, top FROM locators").fetchone()), ("Save", 0))
+        finally:
+            con.close()
 
     def test_the_runs_own_record_wins_but_a_framed_one_replaces_its_frameless_twin(self):
         doc = json.loads(self.f.read_text())
