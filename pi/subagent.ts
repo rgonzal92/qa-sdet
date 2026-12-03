@@ -15,7 +15,8 @@ import {
   logPluginEvent,
   parsePromptField,
   prependBinToPath,
-  readPiConfig,
+  discoverSubagents,
+  readQaConfig,
   resolveSubagentModel,
   subagentFailureNotice,
   usageTokens,
@@ -40,6 +41,7 @@ interface SubagentOutcome {
   agent: SubagentRole;
   status: "completed" | "failed" | "aborted";
   model?: string;
+  thinking?: string; // the thinking level it was started at (none: the model's or Pi's default)
   output: string;
   stderr: string;
   errorMessage?: string;
@@ -119,9 +121,10 @@ function truncateText(text: string, maxBytes = DEFAULT_MAX_BYTES): string {
   return `${res.content}\n\n[Output truncated: ${res.totalBytes - res.outputBytes} bytes omitted]`;
 }
 
-function childEnv(pluginRoot: string, cwd: string, role: SubagentRole, task: string): NodeJS.ProcessEnv {
+function childEnv(pluginRoot: string, cwd: string, role: SubagentRole, task: string, thinking?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    QA_SDET_SUBAGENT_EFFORT: thinking ?? "", // its agent_usage event says the effort it ran at
     PATH: prependBinToPath(pluginRoot, process.env.PATH),
     CLAUDE_PROJECT_DIR: cwd,
     QA_SDET_HOST: "pi",
@@ -139,27 +142,34 @@ function childEnv(pluginRoot: string, cwd: string, role: SubagentRole, task: str
   return env;
 }
 
-function toModelRefs(ctx: ExtensionContext): { active?: PiModelRef; available: PiModelRef[] } {
-  const active = ctx.model
-    ? {
-        provider: ctx.model.provider,
-        id: ctx.model.id,
-        reasoning: ctx.model.reasoning,
-        input: Array.isArray(ctx.model.input) ? [...ctx.model.input] : undefined,
-      }
-    : undefined;
+type RegistryModel = { provider: string; id: string; reasoning?: boolean; input?: unknown; thinkingLevelMap?: unknown };
+
+function toModelRef(m: RegistryModel): PiModelRef {
+  return {
+    provider: m.provider,
+    id: m.id,
+    reasoning: m.reasoning,
+    input: Array.isArray(m.input) ? [...m.input] : undefined,
+    thinkingLevelMap: m.thinkingLevelMap && typeof m.thinkingLevelMap === "object" ? { ...(m.thinkingLevelMap as object) } : undefined,
+  };
+}
+
+function toModelRefs(ctx: ExtensionContext): { active?: PiModelRef; available: PiModelRef[]; all: PiModelRef[] } {
+  const active = ctx.model ? toModelRef(ctx.model as RegistryModel) : undefined;
   let available: PiModelRef[] = [];
   try {
-    available = ctx.modelRegistry.getAvailable().map((m) => ({
-      provider: m.provider,
-      id: m.id,
-      reasoning: m.reasoning,
-      input: Array.isArray(m.input) ? [...m.input] : undefined,
-    }));
+    available = ctx.modelRegistry.getAvailable().map((m) => toModelRef(m as RegistryModel));
   } catch {
     available = active ? [active] : [];
   }
-  return { active, available };
+  let all: PiModelRef[] = [];
+  try {
+    const registry = ctx.modelRegistry as { getAll?: () => RegistryModel[] };
+    all = typeof registry.getAll === "function" ? registry.getAll().map(toModelRef) : [];
+  } catch {
+    all = []; // an older Pi: an unknown model and a signed-out provider read alike
+  }
+  return { active, available, all };
 }
 
 function recordAssistantMessage(msg: Message, usage: SubagentUsage): { model?: string; stopReason?: string; errorMessage?: string } {
@@ -195,7 +205,7 @@ async function runSingleSubagent(params: {
     return { agent: role, status: "aborted", output: "", stderr: "", errorMessage: "Aborted before start", usage };
   }
 
-  const { active, available } = toModelRefs(ctx);
+  const { active, available, all } = toModelRefs(ctx);
   const resolved = resolveSubagentModel({
     role,
     explicitModel: params.explicitModel,
@@ -203,13 +213,14 @@ async function runSingleSubagent(params: {
     activeModel: active,
     activeThinking: ctx.thinkingLevel,
     availableModels: available,
-    config: readPiConfig(),
+    allModels: all,
+    config: readQaConfig(),
   });
-  if (resolved.warning && ctx.hasUI) {
-    ctx.ui.notify(resolved.warning, "warning");
-  }
-  if (resolved.warning) {
-    void logPluginEvent(pluginRoot, ctx.cwd, "notice", { kind: "pi_model_fallback", agent: role, detail: resolved.warning });
+  if (!resolved.ok) {
+    // a config that can't run it: nothing is started, and nothing else is swapped in
+    if (ctx.hasUI) ctx.ui.notify(resolved.error, "error");
+    void logPluginEvent(pluginRoot, ctx.cwd, "notice", { kind: "pi_subagent_config_error", agent: role, detail: resolved.error });
+    return { agent: role, status: "failed", output: "", stderr: "", errorMessage: resolved.error, usage };
   }
 
   let tmpDir: string | null = null;
@@ -227,7 +238,7 @@ async function runSingleSubagent(params: {
       task: role === "qa-mapper" ? task : undefined,
     });
     const invocation = getPiInvocation(cliArgs);
-    const env = childEnv(pluginRoot, ctx.cwd, role, task);
+    const env = childEnv(pluginRoot, ctx.cwd, role, task, resolved.thinking);
 
     const messages: Message[] = [];
     let stderr = "";
@@ -240,6 +251,7 @@ async function runSingleSubagent(params: {
       agent: role,
       status,
       model: actualModel,
+      thinking: resolved.thinking,
       output: lastAssistantText(messages),
       stderr,
       errorMessage,
@@ -418,26 +430,29 @@ function formatOutcome(o: SubagentOutcome): string {
   return parts.join("\n");
 }
 
-const TaskItemSchema = Type.Object({
-  agent: StringEnum(["qa-explorer", "qa-mapper"] as const, {
-    description: "Subagent to run: qa-explorer or qa-mapper",
-  }),
-  task: Type.String({ description: "Prompt to pass to the subagent" }),
-  model: Type.Optional(Type.String({ description: "Optional provider/model override (default: config or active model)" })),
-  thinking: Type.Optional(StringEnum(["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const)),
-});
+const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-const QaAgentParams = Type.Object({
-  agent: Type.Optional(StringEnum(["qa-explorer", "qa-mapper"] as const, { description: "Subagent for single mode" })),
-  task: Type.Optional(Type.String({ description: "Task prompt for single mode" })),
-  tasks: Type.Optional(
-    Type.Array(TaskItemSchema, {
-      description: "Multiple subagent tasks (qa-mapper runs up to 10 in parallel; qa-explorer always runs sequentially)",
-    }),
-  ),
-  model: Type.Optional(Type.String({ description: "Optional provider/model override for single mode" })),
-  thinking: Type.Optional(StringEnum(["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const)),
-});
+// the agents are the plugin's agents/*.md: a new one needs no code change here
+function qaAgentParams(agents: string[]) {
+  const agent = (description: string) => StringEnum(agents as [string, ...string[]], { description });
+  const TaskItemSchema = Type.Object({
+    agent: agent(`Subagent to run: ${agents.join(", ")}`),
+    task: Type.String({ description: "Prompt to pass to the subagent" }),
+    model: Type.Optional(Type.String({ description: "One-off provider/model override (default: config subagents, else the active model)" })),
+    thinking: Type.Optional(StringEnum(THINKING)),
+  });
+  return Type.Object({
+    agent: Type.Optional(agent("Subagent for single mode")),
+    task: Type.Optional(Type.String({ description: "Task prompt for single mode" })),
+    tasks: Type.Optional(
+      Type.Array(TaskItemSchema, {
+        description: "Multiple subagent tasks (qa-mapper runs up to 10 in parallel; qa-explorer always runs sequentially)",
+      }),
+    ),
+    model: Type.Optional(Type.String({ description: "One-off provider/model override for single mode" })),
+    thinking: Type.Optional(StringEnum(THINKING)),
+  });
+}
 
 export function registerQaAgentTool(pi: ExtensionAPI, pluginRoot: string): void {
   pi.on("tool_result", (event) => {
@@ -450,8 +465,8 @@ export function registerQaAgentTool(pi: ExtensionAPI, pluginRoot: string): void 
     name: "qa_agent",
     label: "QA Subagent",
     description:
-      "Run qa-sdet's isolated subagents (`qa-explorer` sequentially with interactive guard confirmation forwarding, or `qa-mapper` single/parallel up to 10). Inherits the active model (including any GitHub Copilot model) unless overridden in ~/.config/qa-sdet/config.json or `model`.",
-    parameters: QaAgentParams,
+      "Run qa-sdet's isolated subagents (`qa-explorer` sequentially with interactive guard confirmation forwarding, or `qa-mapper` single/parallel up to 10). Each runs on the model and effort `subagents` in ~/.config/qa-sdet/config.json gives it, else the active model (including any GitHub Copilot model); a config Pi can't run is refused, never swapped.",
+    parameters: qaAgentParams(discoverSubagents(pluginRoot)),
 
     async execute(_toolCallId, params, signal, onUpdate, ctx): Promise<AgentToolResult<SubagentToolDetails>> {
       const hasSingle = Boolean(params.agent && params.task);
@@ -485,7 +500,7 @@ export function registerQaAgentTool(pi: ExtensionAPI, pluginRoot: string): void 
           ctx,
           signal,
           onProgress: (partial) =>
-            emit([partial], `${role} running (${partial.usage.turns} turn${partial.usage.turns === 1 ? "" : "s"}, ${partial.model ?? "default"})...`),
+            emit([partial], `${role} running (${partial.usage.turns} turn${partial.usage.turns === 1 ? "" : "s"}, ${partial.model ?? "default"}${partial.thinking ? `, thinking ${partial.thinking}` : ""})...`),
         });
         return {
           content: [{ type: "text", text: truncateText(formatOutcome(result)) }],
@@ -524,7 +539,7 @@ export function registerQaAgentTool(pi: ExtensionAPI, pluginRoot: string): void 
       });
 
       const body = results
-        .map((r, i) => `=== ${r.agent} #${i + 1} (${r.status}${r.model ? `, ${r.model}` : ""}) ===\n${truncateText(formatOutcome(r), PER_TASK_OUTPUT_CAP)}`)
+        .map((r, i) => `=== ${r.agent} #${i + 1} (${r.status}${r.model ? `, ${r.model}` : ""}${r.thinking ? `, thinking ${r.thinking}` : ""}) ===\n${truncateText(formatOutcome(r), PER_TASK_OUTPUT_CAP)}`)
         .join("\n\n");
       return {
         content: [{ type: "text", text: body }],

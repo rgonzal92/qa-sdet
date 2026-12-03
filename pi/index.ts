@@ -56,7 +56,7 @@ export default function qaSdetExtension(pi: ExtensionAPI): void {
   const subagentBrief = process.env.QA_SDET_BRIEF || "";
   const subagentOut = process.env.QA_SDET_MAPPER_OUT || "";
 
-  const usageAcc = createUsageAccumulator();
+  const usageAcc = createUsageAccumulator(process.env.QA_SDET_SUBAGENT_EFFORT || undefined); // the effort qa_agent started it at
   let bouncedThisRun = false;
 
   pi.on("session_start", () => {

@@ -18,7 +18,7 @@ export const SKILL_NAMES = [
 ] as const;
 
 export type SkillName = (typeof SKILL_NAMES)[number];
-export type SubagentRole = "qa-explorer" | "qa-mapper";
+export type SubagentRole = string; // an agents/<name>.md stem: qa-explorer, qa-mapper, or a new one
 export type ThinkingLevelName = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export const VALID_THINKING_LEVELS = new Set<ThinkingLevelName>([
@@ -36,6 +36,7 @@ export interface PiModelRef {
   id: string;
   reasoning?: boolean;
   input?: string[];
+  thinkingLevelMap?: Record<string, unknown>; // a level mapped to null: the model doesn't take it
 }
 
 export interface PiConfig {
@@ -67,6 +68,7 @@ export interface PreToolDecision {
 }
 
 export interface AgentUsageSummary {
+  effort?: string; // the thinking level the subagent ran at, when one was passed
   models: string[];
   requests: number;
   peak_prompt: number;
@@ -77,14 +79,18 @@ export interface AgentUsageSummary {
   output: number;
 }
 
-export interface ResolvedSubagentModel {
-  modelSpec?: string;
-  provider?: string;
-  modelId?: string;
-  thinking?: ThinkingLevelName;
-  supportsImages: boolean;
-  warning?: string;
-}
+export type ResolvedSubagentModel =
+  | {
+      ok: true;
+      modelSpec?: string;
+      provider?: string;
+      modelId?: string;
+      thinking?: ThinkingLevelName;
+      supportsImages: boolean;
+      modelSource: string; // the config key that set it, "qa_agent model", or "inherit"
+      effortSource: string;
+    }
+  | { ok: false; error: string }; // the config can't run the agent: it is not started (no silent fallback)
 
 const LONG_PROMPT_TOKENS = 100_000;
 const QA_TOOL_HINT_RE = /playwright-cli|@playwright\/cli|(?<![\w.-])qa-mem(?![\w-])|qa-sdet\/profiles|\bacli\b/;
@@ -641,10 +647,80 @@ export function readPiConfig(env: NodeJS.ProcessEnv = process.env): PiConfig {
   }
 }
 
-function normalizeThinking(value?: string): ThinkingLevelName | undefined {
-  if (!value) return undefined;
-  const low = value.trim().toLowerCase() as ThinkingLevelName;
-  return VALID_THINKING_LEVELS.has(low) ? low : undefined;
+export function readQaConfig(env: NodeJS.ProcessEnv = process.env): Record<string, unknown> & { parseError?: string } {
+  const homeDir = env.HOME || os.homedir();
+  const cfgPath = expandTilde(env.QA_SDET_CONFIG || "~/.config/qa-sdet/config.json", homeDir);
+  let text: string;
+  try {
+    text = fs.readFileSync(cfgPath, "utf8");
+  } catch {
+    return {}; // no config: every agent on its defaults
+  }
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    return { parseError: `${cfgPath} is not one JSON object` };
+  } catch (e) {
+    return { parseError: `${cfgPath}: ${(e as Error).message}` };
+  }
+}
+
+export function discoverSubagents(pluginRoot: string): string[] {
+  try {
+    const found = fs
+      .readdirSync(path.join(pluginRoot, "agents"))
+      .filter((f) => f.endsWith(".md"))
+      .map((f) => f.slice(0, -3))
+      .sort();
+    if (found.length) return found;
+  } catch {
+    // no agents folder: the two the plugin ships
+  }
+  return ["qa-explorer", "qa-mapper"];
+}
+
+const LEGACY_PI_ROLE: Record<string, string> = { "qa-explorer": "explorer", "qa-mapper": "mapper" };
+const THINKING_SUFFIX_RE = /:(off|minimal|low|medium|high|xhigh|max)$/i;
+const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+// lib/qa_sdet/subagents.py's Pi order, per field: subagents.pi.<role>, pi.models/pi.thinking.<role> (old keys),
+// subagents.pi.defaults, subagents.<role>, subagents.defaults.
+function subagentLayers(role: string, config: Record<string, unknown>): { layers: [string, unknown][]; error?: string } {
+  const block = config.subagents ?? {};
+  if (!isObj(block)) return { layers: [], error: "subagents must be an object" };
+  const mine = block.pi ?? {};
+  if (!isObj(mine)) return { layers: [], error: "subagents.pi must be an object" };
+  const legacy: [string, unknown][] = [];
+  const old = config.pi;
+  const short = LEGACY_PI_ROLE[role];
+  if (short && isObj(old)) {
+    for (const [key, field] of [["models", "model"], ["thinking", "effort"]] as const) {
+      const table = old[key];
+      if (isObj(table) && short in table) legacy.push([`pi.${key}.${short}`, { [field]: table[short] }]);
+    }
+  }
+  return {
+    layers: [
+      [`subagents.pi.${role}`, mine[role]],
+      ...legacy,
+      ["subagents.pi.defaults", mine.defaults],
+      [`subagents.${role}`, block[role]],
+      ["subagents.defaults", block.defaults],
+    ],
+  };
+}
+
+function subagentField(layers: [string, unknown][], field: "model" | "effort"): { value?: string; source?: string; error?: string } {
+  for (const [key, entry] of layers) {
+    if (entry === undefined || entry === null) continue;
+    if (!isObj(entry)) return { error: `${key} must be an object with model and/or effort` };
+    if (!(field in entry)) continue;
+    const at = key.startsWith("pi.") ? key : `${key}.${field}`;
+    const raw = entry[field];
+    if (typeof raw !== "string" || !raw.trim()) return { error: `${at} must be a non-empty string` };
+    return { value: field === "effort" || raw.trim().toLowerCase() === "inherit" ? raw.trim().toLowerCase() : raw.trim(), source: at };
+  }
+  return {};
 }
 
 function findModelInPool(
@@ -676,50 +752,77 @@ export function resolveSubagentModel(params: {
   activeModel?: PiModelRef;
   activeThinking?: string;
   availableModels: PiModelRef[];
-  config?: PiConfig;
+  allModels?: PiModelRef[]; // every model the registry knows, signed in or not: tells a typo from a signed-out provider
+  config?: Record<string, unknown>;
 }): ResolvedSubagentModel {
-  const shortRole = params.role === "qa-explorer" ? "explorer" : "mapper";
-  const cfgModel = params.config?.models?.[shortRole];
-  const requested =
-    params.explicitModel?.trim() || (cfgModel && cfgModel.toLowerCase() !== "inherit" ? cfgModel : undefined);
+  const { role } = params;
+  const config = params.config ?? {};
+  if (typeof config.parseError === "string") return { ok: false, error: `qa-sdet config: ${config.parseError}` };
+  const { layers, error } = subagentLayers(role, config);
+  if (error) return { ok: false, error: `${role}: ${error}` };
+  const fromConfig = { model: subagentField(layers, "model"), effort: subagentField(layers, "effort") };
+  for (const f of [fromConfig.model, fromConfig.effort]) if (f.error) return { ok: false, error: `${role}: ${f.error}` };
+  const model = params.explicitModel?.trim()
+    ? { value: params.explicitModel.trim(), source: "qa_agent model" }
+    : fromConfig.model;
+  const effort = params.explicitThinking?.trim()
+    ? { value: params.explicitThinking.trim().toLowerCase(), source: "qa_agent thinking" }
+    : fromConfig.effort;
 
   let chosen: PiModelRef | undefined;
   let modelSpec: string | undefined;
-  let warning: string | undefined;
   let inherited = false;
-
-  if (requested && requested.toLowerCase() !== "inherit") {
-    const matched = findModelInPool(requested, params.availableModels, params.activeModel?.provider);
-    if (matched) {
-      chosen = matched;
-      modelSpec = `${matched.provider}/${matched.id}`;
-    } else if (params.availableModels.length === 0 && requested.includes("/")) {
-      modelSpec = requested;
-    } else {
-      warning = `Configured model "${requested}" for ${params.role} is not available; falling back to active session model.`;
-      chosen = params.activeModel;
-      modelSpec = chosen ? `${chosen.provider}/${chosen.id}` : undefined;
-      inherited = true;
-    }
-  } else {
+  const spec = model.value;
+  if (!spec || spec.toLowerCase() === "inherit") {
     chosen = params.activeModel;
     modelSpec = chosen ? `${chosen.provider}/${chosen.id}` : undefined;
     inherited = true;
+  } else if (THINKING_SUFFIX_RE.test(spec)) {
+    return { ok: false, error: `${role}: ${model.source}: put the thinking level in effort, not in the model id (${spec})` };
+  } else {
+    chosen = findModelInPool(spec, params.availableModels, params.activeModel?.provider);
+    if (chosen) {
+      modelSpec = `${chosen.provider}/${chosen.id}`;
+    } else if (params.availableModels.length === 0 && spec.includes("/")) {
+      modelSpec = spec; // no registry to check against: passed as written, Pi says if it is wrong
+    } else {
+      const known = findModelInPool(spec, params.allModels ?? []);
+      return {
+        ok: false,
+        error: known
+          ? `${role}: ${model.source} ${spec} is known but ${known.provider} is not signed in: run /login ${known.provider}, or pick another model`
+          : `${role}: ${model.source} ${spec} is not a model Pi has (pi --list-models lists them); it is not swapped for another`,
+      };
+    }
   }
 
-  const desiredThinking = normalizeThinking(
-    params.explicitThinking || params.config?.thinking?.[shortRole] || (inherited ? params.activeThinking : undefined),
-  );
-  const thinking = chosen?.reasoning === false ? undefined : desiredThinking;
-  const supportsImages = chosen?.input ? chosen.input.includes("image") : true;
+  let thinking: ThinkingLevelName | undefined;
+  const level = effort.value;
+  if (level && level !== "inherit") {
+    if (!VALID_THINKING_LEVELS.has(level as ThinkingLevelName)) {
+      return { ok: false, error: `${role}: ${effort.source}: unknown effort ${level} (off, minimal, low, medium, high, xhigh, max or inherit)` };
+    }
+    if (chosen?.reasoning === false && level !== "off") {
+      return { ok: false, error: `${role}: ${modelSpec} doesn't reason: set effort off, leave effort out, or pick a reasoning model` };
+    }
+    if (chosen?.thinkingLevelMap && chosen.thinkingLevelMap[level] === null) {
+      return { ok: false, error: `${role}: ${modelSpec} doesn't take thinking level ${level}: pick a lower one` };
+    }
+    thinking = level === "off" && chosen?.reasoning === false ? undefined : (level as ThinkingLevelName);
+  } else if (inherited && chosen?.reasoning !== false) {
+    const active = params.activeThinking?.trim().toLowerCase() as ThinkingLevelName | undefined;
+    thinking = active && VALID_THINKING_LEVELS.has(active) ? active : undefined; // the session's level
+  } // a model given with no effort: Pi's own settings (modelThinkingLevels, defaultThinkingLevel) apply
 
   return {
+    ok: true,
     modelSpec,
     provider: chosen?.provider,
     modelId: chosen?.id,
     thinking,
-    supportsImages,
-    warning,
+    supportsImages: chosen?.input ? chosen.input.includes("image") : true,
+    modelSource: model.source ?? "inherit",
+    effortSource: effort.source ?? (inherited ? "inherit" : "pi settings"),
   };
 }
 
@@ -771,7 +874,7 @@ export function piHostNoteForSkill(skillName: string): string {
   ];
   if (skillName === "qa-verify" || skillName === "qa-run" || skillName === "qa-explore" || skillName === "qa-init") {
     lines.push(
-      "- Delegate `qa-explorer` / `qa-mapper` using the `qa_agent` tool (not `Agent`). Run `qa-explorer` sequentially (`{ agent: \"qa-explorer\", task }`); run `qa-mapper` in parallel via `{ tasks: [...] }` (up to 10).",
+      "- Delegate `qa-explorer` / `qa-mapper` using the `qa_agent` tool (not `Agent`). Run `qa-explorer` sequentially (`{ agent: \"qa-explorer\", task }`); run `qa-mapper` in parallel via `{ tasks: [...] }` (up to 10). `qa_agent` applies the configured model and effort itself (`subagents` in ~/.config/qa-sdet/config.json): pass no `model` or `thinking` (the `agent` that dispatch or codemap-scan prints is Claude Code's) unless the user asks for a one-off.",
     );
   }
   if (skillName === "qa-verify" || skillName === "qa-run" || skillName === "qa-explore") {
@@ -779,7 +882,7 @@ export function piHostNoteForSkill(skillName: string): string {
   }
   if (skillName === "qa-setup") {
     lines.push(
-      "- Step 4 (Claude Code auto-mode `setup-permissions` for `~/.claude/settings.json`): skip in Pi because the `qa-sdet` Pi extension enforces `hooks/pretooluse.py` directly on every tool call. Instead, check model provider readiness (`pi auth check --provider github-copilot`, or instruct the user to run `/login github-copilot`) and mention optional `pi.models` / `pi.thinking` overrides in `~/.config/qa-sdet/config.json`.",
+      "- Step 4 (Claude Code auto-mode `setup-permissions` for `~/.claude/settings.json`): skip in Pi because the `qa-sdet` Pi extension enforces `hooks/pretooluse.py` directly on every tool call. Instead, check model provider readiness (`pi auth check --provider github-copilot`, or instruct the user to run `/login github-copilot`) and mention the optional `subagents` block in `~/.config/qa-sdet/config.json` (each agent's model and effort, `subagents.pi` for Pi's; `qa-mem agents --platform pi` shows them).",
     );
   }
   return lines.join("\n");
@@ -990,7 +1093,7 @@ export function usageTokens(usage?: { input?: number; output?: number; cacheRead
   return { input: n(usage?.input), output: n(usage?.output), cacheRead: n(usage?.cacheRead), cacheWrite: n(usage?.cacheWrite) };
 }
 
-export function createUsageAccumulator(): {
+export function createUsageAccumulator(effort?: string): {
   record: (msg: {
     provider?: string;
     model?: string;
@@ -1037,6 +1140,7 @@ export function createUsageAccumulator(): {
     summary() {
       if (requests === 0) return undefined;
       return {
+        ...(effort ? { effort } : {}),
         models: Array.from(models).sort(),
         requests,
         peak_prompt: peakPrompt,
