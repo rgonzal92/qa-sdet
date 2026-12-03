@@ -674,9 +674,17 @@ def _signed_in_at(stamp):
     return f": signed in {when}" if re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", when) else ""
 
 
+_CLAUDE_DENY_CONFLICT = re.compile(r"^Bash(?:\(\s*(?:\*+|(?:qa-mem|playwright-cli)(?:[\s:*).].*)?)\s*\))?$")
+
+
+def _sandbox_excludes(entries, cmd):
+    return any(e == "*" or e == cmd or e.startswith((f"{cmd} ", f"{cmd}*", f"{cmd}:")) for e in entries)
+
+
 def _check_claude_permissions(out, ctx):
     """Claude Code's auto mode runs qa-sdet's commands only with PERMISSION_RULES allowed (setup-permissions writes them);
-    other modes ask instead, so missing rules are a note. Read only. Pi has permissions of its own: skipped."""
+    other modes ask instead, so missing rules are a note. Also notes conflicting permissions.deny rules and an OS
+    sandbox missing playwright-cli/qa-mem exclusions. Read only. Pi has permissions of its own: skipped."""
     if ctx.pi_host:
         return
     path, setup = Path(os.path.expanduser("~/.claude/settings.json")), "qa-mem setup-permissions --apply"
@@ -686,7 +694,13 @@ def _check_claude_permissions(out, ctx):
         )
         return
     try:
-        allow = json.loads(path.read_text(encoding="utf-8")).get("permissions", {}).get("allow", [])
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(settings, dict):
+            raise ValueError("settings is not an object")
+        perms = settings.get("permissions", {})
+        if not isinstance(perms, dict):
+            raise ValueError("permissions is not an object")
+        allow = perms.get("allow", [])
         if not isinstance(allow, list):
             raise ValueError("permissions.allow is not a list")
     except (OSError, ValueError, AttributeError, RecursionError):  # as merge_permissions refuses it
@@ -700,6 +714,26 @@ def _check_claude_permissions(out, ctx):
         )
     else:
         out.line(True, f"Claude Code auto mode: the qa-sdet allow rules are in {path}")
+    deny = perms.get("deny")
+    if isinstance(deny, list):
+        blocked = [r.strip() for r in deny if isinstance(r, str) and _CLAUDE_DENY_CONFLICT.match(r.strip())]
+        if blocked:
+            shown = ", ".join(blocked[:3]) + (f" (+{len(blocked) - 3} more)" if len(blocked) > 3 else "")
+            out.note(
+                f"Claude Code permissions.deny in {path} overrides qa-sdet hook approvals ({shown})",
+                f"review or remove those deny entries in {path} so qa-mem and playwright-cli can run",
+            )
+    sandbox = settings.get("sandbox")
+    if isinstance(sandbox, dict) and sandbox.get("enabled") is True:
+        raw_ex = sandbox.get("excludedCommands")
+        excluded = [e.strip() for e in raw_ex if isinstance(e, str) and e.strip()] if isinstance(raw_ex, list) else []
+        missing_ex = [c for c in ("playwright-cli", "qa-mem") if not _sandbox_excludes(excluded, c)]
+        if missing_ex:
+            out.note(
+                f"Claude Code sandbox.enabled is true in {path} without {', '.join(missing_ex)} in "
+                "sandbox.excludedCommands (blocks Playwright sockets, browser/ffmpeg, or SQLite writes)",
+                f'add "sandbox": {{"excludedCommands": ["playwright-cli", "qa-mem"]}} to {path}',
+            )
 
 
 def _check_project_state(out, ctx):

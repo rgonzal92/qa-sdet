@@ -791,6 +791,67 @@ class DoctorRun(Base):
         os.environ["QA_SDET_HOST"] = "pi"
         self.assertNotIn("settings.json", self.run_doctor()[1])  # Pi has its own permissions
 
+    def test_claude_code_sandbox_and_deny_conflicts_are_read_only_notes(self):
+        """sandbox.enabled without playwright-cli/qa-mem excluded and conflicting permissions.deny rules are notes only."""
+        self.config(**GOOD)
+        settings = self.t / "home/.claude/settings.json"
+        settings.parent.mkdir(parents=True)
+        base = {"permissions": {"allow": doctor.PERMISSION_RULES}}
+        settings.write_text(json.dumps(base))
+        clean, out = self.run_doctor()
+        self.assertNotIn("sandbox.enabled", out)
+        self.assertNotIn("permissions.deny", out)
+
+        for sandbox, want in (
+            ({"enabled": True}, ("playwright-cli", "qa-mem")),
+            ({"enabled": True, "excludedCommands": ["playwright-cli"]}, ("qa-mem",)),
+            ({"enabled": True, "excludedCommands": ["qa-mem"]}, ("playwright-cli",)),
+        ):
+            body = json.dumps({**base, "sandbox": sandbox})
+            settings.write_text(body)
+            problems, out = self.run_doctor()
+            self.assertEqual(problems, clean, sandbox)
+            self.assertIn("note Claude Code sandbox.enabled", out, sandbox)
+            self.assertIn("excludedCommands", out, sandbox)
+            for cmd in want:
+                self.assertIn(cmd, out.split("sandbox.enabled", 1)[1].splitlines()[0], (sandbox, cmd))
+            self.assertEqual(settings.read_text(), body)  # strictly read-only
+
+        for sandbox in (
+            {"enabled": False},
+            {"enabled": True, "excludedCommands": ["playwright-cli", "qa-mem"]},
+            {"enabled": True, "excludedCommands": ["playwright-cli *", "qa-mem*"]},
+            {"enabled": True, "excludedCommands": ["*"]},
+        ):
+            settings.write_text(json.dumps({**base, "sandbox": sandbox}))
+            problems, out = self.run_doctor()
+            self.assertEqual(problems, clean, sandbox)
+            self.assertNotIn("sandbox.enabled", out, sandbox)
+
+        for rule in ("Bash(playwright-cli *)", "Bash(qa-mem *)", "Bash(*)", "Bash", "Bash(qa-mem:*)"):
+            body = json.dumps({"permissions": {"allow": doctor.PERMISSION_RULES, "deny": [rule]}})
+            settings.write_text(body)
+            problems, out = self.run_doctor()
+            self.assertEqual(problems, clean, rule)
+            self.assertIn("note Claude Code permissions.deny", out, rule)
+            self.assertIn(rule, out, rule)
+            self.assertEqual(settings.read_text(), body)
+
+        settings.write_text(
+            json.dumps({"permissions": {"allow": doctor.PERMISSION_RULES, "deny": ["Bash(rm *)", "Read(.env)"]}})
+        )
+        problems, out = self.run_doctor()
+        self.assertEqual(problems, clean)
+        self.assertNotIn("permissions.deny", out)
+        self.assertEqual([p.name for p in settings.parent.iterdir()], ["settings.json"])
+        self.assertEqual(len(doctor.PERMISSION_RULES), 13)  # global allow rules never widened
+
+        settings.write_text(json.dumps({"permissions": {"allow": [], "deny": ["Bash"]}, "sandbox": {"enabled": True}}))
+        os.environ["QA_SDET_HOST"] = "pi"
+        out = self.run_doctor()[1]
+        self.assertNotIn("sandbox.enabled", out)
+        self.assertNotIn("permissions.deny", out)
+
     def test_missing_git_or_node_is_a_note(self):
         self.config(**GOOD)
         problems, out = self.run_doctor()
