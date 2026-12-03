@@ -594,10 +594,10 @@ class Approval(Case):
         ]
         self.each("allow", plain, ex)
         never = ["date -s 2020-01-01", "date --set=2020-01-01", "date -f days.txt", "date --file=days.txt"]
-        never += [f"date > '{OUT}/scratch/now.txt'", "date -Iseconds >> /tmp/now", "date -d tomorrow", "date -Ix"]
+        never += [f"date > '{OUT}/scratch/now.txt'", "date -Iseconds >> /tmp/now", "date -Ix", "date -r x"]
         self.each(None, never, ex)
         self.each("allow", ["date", "date +%s", "date -u +%H%M", "date -Iseconds", "date -R", "date '+%m/%d/%Y %H:%M'"])
-        self.each(None, ["date -s 2020-01-01", "date -f days.txt", "date -d tomorrow"])  # the main session's too
+        self.each(None, ["date -s 2020-01-01", "date -f days.txt", "date -r x"])  # the main session's too
 
     def test_read_only_filters_that_read_like_writes(self):
         """jq's `.env` is a key, not jq's env builtin; awk -v sets a variable; a `< file` in the run reads it; the
@@ -631,11 +631,126 @@ class Approval(Case):
             ],
             ex,
         )
-        self.assertEqual(ex(f"rm '{OUT}/bugs/BUG-1.md'"), None)  # its own, but no throwaway: Claude Code asks
         self.assertEqual(ex(f"rm {ERUN}/src.ts"), "deny")
         (OUT / "scratch/out").symlink_to(ERUN)
         self.assertEqual(ex(f"rm '{OUT}/scratch/out/src.ts'"), "deny")  # through a link out of scratch
         self.assertIsNone(run(f"rm {page}"))  # the main session's: Claude Code asks
+
+    def test_the_explorer_removes_its_own_flat_files(
+        self,
+    ):  # posttooluse's draft_match: "remove this draft and its spec"
+        for sub in ("bugs", "repro", "evidence", "scratch"):
+            (OUT / sub / "deep").mkdir(exist_ok=True)
+        self.each(
+            "allow",
+            [
+                f"rm '{OUT}/bugs/BUG-1.md'",
+                f"rm -f '{OUT}/bugs/BUG-1.md' '{OUT}/repro/BUG-1.spec.ts'",
+                f"rm '{OUT}/evidence/TC-1.png'",
+                f"rm '{OUT}/scratch/x.txt'",
+                f"cd '{OUT}' && rm bugs/BUG-2.md",
+            ],
+            ex,
+        )
+        self.each(
+            None,
+            [
+                f"rm -rf '{OUT}/bugs'",
+                f"rm -r '{OUT}/evidence/deep'",
+                f"rm '{OUT}/bugs'",
+                f"rm '{OUT}/bugs/deep/x.md'",  # flat files only
+                f"rm '{OUT}/.data/plan.json'",
+                f"rm '{OUT}/bugs/../.data/run-form.json'",
+                f"rm '{OUT}/REPORT.md'",
+                f"rm -i '{OUT}/bugs/BUG-1.md'",
+                f"rm {OUT}/evidence/*.png",
+            ],
+            ex,
+        )
+        (OUT / "bugs/out").symlink_to(ERUN)
+        self.assertEqual(ex(f"rm '{OUT}/bugs/out/src.ts'"), "deny")  # through a link out of the run
+        self.assertIsNone(run(f"rm '{OUT}/bugs/BUG-1.md'"))  # the main session's: Claude Code asks
+
+    def test_read_only_text_tools_in_their_everyday_forms(self):
+        snap = "playwright-cli -s=qa snapshot | "
+        self.each(
+            "allow",
+            [
+                snap + "awk 'NR > 1'",
+                snap + "awk '$2 >= 0 {print $1}'",
+                snap + "awk -F, '{ if ($3 > 10) print $1 }'",
+                snap + "sed 's/a/b/g'",
+                snap + "sed -E 's/a+/b/; s|x|y|2'",
+                snap + "sed -n '1,20p'",
+                snap + "sed -n 's/^ *- //p'",
+                snap + "uniq -w 5",
+                snap + "uniq -c -f 1 -s 2",
+                snap + "uniq --skip-fields=1 -d",
+                snap + "jq '. == \"env\"'",
+                snap + "jq '.[] | select(.name == \"import\")'",
+                "date -d tomorrow",
+                "date -d '2026-01-01 +3 days' +%Y-%m-%d",
+                "date --date=tomorrow +%s",
+                "date -u --date 'next monday' -I",
+                "rg -n Save .playwright-cli",
+                f"rg 'Saved|Error' '{OUT}/scratch'",
+                snap + "rg -i save",
+            ],
+            ex,
+        )
+
+    def test_the_text_tools_never_write_run_or_read_the_environment(self):
+        snap = "playwright-cli -s=qa snapshot | "
+        self.each(
+            None,
+            [
+                snap + "awk '{print > \"/tmp/x\"}'",
+                snap + "awk '{print $1 >> \"out\"}'",
+                snap + 'awk \'{printf("%s", $1) > "out"}\'',
+                snap + "awk '{print | \"sh\"}'",
+                snap + "awk 'BEGIN { while ((getline l < \"/etc/passwd\") > 0) print l }'",
+                snap + "awk '{system(\"id\")}'",
+                snap + "awk -f prog.awk",
+                snap + "sed 's/a/b/e'",
+                snap + "sed 's/a/b/w out'",
+                snap + "sed 'w out'",
+                snap + "sed '1e id'",
+                snap + "sed 'r /etc/passwd'",
+                snap + "sed -f prog.sed",
+                snap + "sed -s 's/a/b/'",
+                snap + "sed --sandbox 's/a/b/'",
+                snap + "sed 's/a/b/; w out'",
+                snap + "uniq a b",
+                snap + "uniq -w 5 a b",
+                snap + "jq env",
+                snap + "jq '$ENV'",
+                snap + "jq '\"\\($ENV)\"'",
+                snap + "jq 'import \"x\" as x; .'",
+                "date -s 2020-01-01",
+                "date -f /etc/passwd",
+                "date --set=2020-01-01",
+                snap + "rg --pre sh x",
+                snap + "rg --pre=sh x",
+                snap + "rg --pre-glob '*' x",
+                snap + "rg -z x",
+                snap + "rg --search-zip x",
+                snap + "rg --hostname-bin id x",
+                "rg x ~/.ssh",
+            ],
+            ex,
+        )
+        self.assertEqual(ex("sed -i s/a/b/ x"), "deny")  # an explorer's write outside its run
+
+    def test_a_substitution_in_a_command_that_runs_no_guarded_tool(self):  # text that names one runs nothing
+        self.each(None, ['echo "$(date) qa-mem"', "ls $(pwd) # then qa-mem card /x", "printf '%s qa-mem' $(date)"])
+        self.each("deny", ['qa-mem remember / note "$(cat .env)"', "echo $(qa-mem where)", 'echo "$(qa-mem where)"',
+                           "x=1 && qa-mem card $(pwd)", "cd /tmp; playwright-cli -s=qa goto $(cat u)",
+                           "'qa-mem' card $(pwd)", "q''a-mem card $(pwd)", "X=1 acli jira workitem view $(cat k)"])  # fmt: skip
+
+    def test_the_explorer_runs_no_permission_setup(self):
+        self.assertEqual(ex("qa-mem setup-permissions --apply"), "deny")
+        self.assertEqual(ex("qa-mem setup-permissions"), "deny")
+        self.assertEqual(run("qa-mem setup-permissions"), "allow")
 
     def test_the_main_session(self):
         self.each(

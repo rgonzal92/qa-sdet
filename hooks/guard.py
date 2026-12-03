@@ -159,7 +159,7 @@ def check_pw(call, args):
 # ---------- 4 qa-mem; 5 what the explorer runs ----------
 MANUAL_WRITES = set(
     "bug-status bug-sync inbox-sync stale answer remember forget signal-ignore signal-unignore codemap-forget "
-    "plugin-log".split()
+    "plugin-log setup-permissions".split()
 )
 MARKER_WRITES = {"dispatch", "marker", "teardown"}
 COORDINATOR_CMDS = {
@@ -424,25 +424,79 @@ def read_bash(cmd):
 
 # ---------- 8 approval ----------
 FILTERS = set(
-    "grep egrep fgrep head tail sed cut sort uniq wc cat tr jq echo printf true : date test [ stat diff ls awk cd".split()
+    "grep egrep fgrep rg head tail sed cut sort uniq wc cat tr jq echo printf true : date test [ stat diff ls awk cd".split()
 )
 TEXT_ONLY = set("tr echo printf true : date".split())  # their words are text, never a file they read
-PATTERN_FIRST = set("grep egrep fgrep sed jq awk".split())  # the first operand is a pattern, script or filter
+PATTERN_FIRST = set("grep egrep fgrep rg sed jq awk".split())  # the first operand is a pattern, script or filter
 FILTER_BAD = {  # a form that writes, runs or reads beyond its operands, matched on the words joined by spaces
     "true": r".",
     ":": r".",
-    # jq's env, import and include builtins (`.env` is a key)
+    # jq's env, import and include builtins (`.env` is a key; a "string" holding the word is text, JQ_TEXT)
     "jq": r"(^| )(-[a-zA-Z]*[fL]|--from-file|--rawfile|--slurpfile)|\$ENV|(?<![.\w$])(env|import|include)\b",
     "sort": r"(^| )(-[a-zA-Z]*o|--output|--compress)",
-    "uniq": r"(^| )[^-\s]",  # uniq IN OUT writes OUT: stdin only
     "wc": r"--files0",
-    "awk": r"(^| )-(?![Fv]( |$))|system|getline|ENVIRON|close|[>|@]",  # -F and -v (a variable) only
-    "sed": r"(^| )(-[a-zA-Z]*[ifes]|--)|^(?!-n( -[Er])* (\d+|\$|/[^/]*/)(,(\d+|\$|/[^/]*/))?p( |$))",  # sed -n 'N,Mp' [file]
+    # -F and -v (a variable) only; `>` compares, but after print or printf it writes a file
+    "awk": r"(^| )-(?![Fv])|system|getline|ENVIRON|close|[|@]|\bprintf?\b[^;}\n]*>",
+    "rg": r"(^| )(--pre|--pre-glob|--hostname-bin|--search-zip|-[a-zA-Z]*z)(=| |$)",  # each runs another program
 }
-# each word of a `date` (the explorer reads the clock to type a date): never -s/--set, -f/--file, -d or a redirect
+JQ_TEXT = re.compile(r'"(?:[^"\\]|\\[^(])*"')  # a jq string with no \( … ) in it: text, never a builtin
+# sed: -n, -E, -r, then one script of `N,Mp` prints or s/…/…/ substitutions (flags g, p, i, I, a count), [files]
+SED_ADDR = r"(\d+|\$|/[^/]*/)(,(\d+|\$|/[^/]*/))?"
+SED_PRINT = re.compile(rf"{SED_ADDR}p")
+UNIQ_VALUED = {"-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"}
+# each word of a `date` (the explorer reads the clock to type a date): never -s/--set, -f/--file, -r or a redirect;
+# -d/--date <text> is date arithmetic, read only
 DATE_WORD = re.compile(
-    r"-u|--utc|-R|-I(date|hours|minutes|seconds|ns)?|--iso-8601(=(date|hours|minutes|seconds|ns))?|\+.*"
+    r"-u|--utc|-R|-I(date|hours|minutes|seconds|ns)?|--iso-8601(=(date|hours|minutes|seconds|ns))?|\+.*|--date=.*"
 )
+
+
+def sed_script_ok(script):
+    """A sed script that only prints: `N,Mp` lines, or s/…/…/ substitutions joined by `;` whose flags write and run
+    nothing (no e or w; no w, r, e, W or R command)."""
+    if SED_PRINT.fullmatch(script):
+        return True
+    rest = script.strip()
+    while rest:
+        m = re.match(rf"({SED_ADDR})?s(.)", rest)
+        if not m or m.group(m.lastindex) in "\\\n ":
+            return False
+        d, k, parts = m.group(m.lastindex), m.end(), 0
+        while k < len(rest) and parts < 2:  # the pattern and the replacement, a \ escaping the next character
+            k += 2 if rest[k] == "\\" else 1
+            parts += rest[k - 1] == d and rest[k - 2 : k - 1] != "\\"
+        flags = re.match(r"[gpiI0-9]*", rest[k:]).group()
+        rest = rest[k + len(flags) :].strip()
+        if parts < 2 or (rest and not rest.startswith(";")):
+            return False
+        rest = rest[1:].strip()
+    return bool(script.strip())
+
+
+def sed_ok(args):
+    """sed whose options are -n, -E or -r and whose first other word is a script sed_script_ok reads (no -i, -f, -e,
+    -s, -z or --long option)."""
+    words = [a for a in args if a not in ("-n", "-E", "-r")]
+    return bool(words) and not words[0].startswith("-") and sed_script_ok(words[0])
+
+
+def uniq_ok(args):
+    """uniq that reads one input at most: `uniq IN OUT` writes OUT. Its valued options take the next word."""
+    pos, skip = [], False
+    for a in args:
+        pos += [] if skip or a.startswith("-") else [a]
+        skip = not skip and a in UNIQ_VALUED
+    return len(pos) <= 1
+
+
+def date_ok(args):
+    """date with DATE_WORD words only, `-d`/`--date` taking the next word (any text: a date to compute)."""
+    skip = False
+    for a in args:
+        if not skip and a not in ("-d", "--date") and not DATE_WORD.fullmatch(a):
+            return False
+        skip = not skip and a in ("-d", "--date")
+    return not skip
 
 
 def readable(call, p):
@@ -451,19 +505,27 @@ def readable(call, p):
     return any(gp.under(p, r) for r in roots) and not is_secret(p, call.secrets(config=False))
 
 
-def scratch_rm(call, seg):
-    """The explorer's rm (or rm -f) of throwaway files in its own run's scratch/: each operand inside it, as written
-    and as its real path (never through a link out of it), never scratch/ itself, no glob."""
-    scratch = os.path.join(call.run, "scratch") if call.run and call.explorer else None
+RUN_RM_DIRS = ("scratch", "bugs", "repro", "evidence")  # the explorer's own files it may remove (a draft it drops)
+
+
+def run_rm(call, seg):
+    """The explorer's rm (or rm -f) of files directly in its own run's scratch/, bugs/, repro/ or evidence/: each
+    operand's folder is one of them, as written and as its real path (never through a link out), never a folder
+    itself or a file below a subfolder, no glob."""
+    dirs = {os.path.join(call.run, d) for d in RUN_RM_DIRS} if call.run and call.explorer else set()
     files = [w for w in seg.plain if w != "-f"]
     lexical = lambda w: os.path.normpath(os.path.join(call.cwd, os.path.expanduser(w)))
-    inside = lambda p: scratch is not None and p.startswith(scratch + os.sep)
-    return bool(scratch and files) and all(
-        not w.startswith("-")
-        and not any(c in w for c in GLOBS.values())
-        and inside(lexical(w))
-        and inside(call.real(w))
-        for w in files
+    globbed = any(c in w for w in seg.words[seg.i + 1 :] for c in GLOBS.values())  # as read: an unquoted * marked
+    return (
+        bool(dirs and files)
+        and not globbed
+        and all(
+            not w.startswith("-")
+            and os.path.dirname(lexical(w)) in dirs
+            and os.path.dirname(call.real(w)) in dirs
+            and not os.path.isdir(call.real(w))
+            for w in files
+        )
     )
 
 
@@ -484,10 +546,15 @@ def approvable(call, seg):
         return len(words) == 1 and bool(re.fullmatch(r"\d+(\.\d+)?", words[0])) and float(words[0]) <= 30
     if seg.name == "date":
         plain = not seg.outs and not any(c in w for w in words for c in GLOBS.values())
-        return plain and all(DATE_WORD.fullmatch(w) for w in seg.plain)
+        return plain and date_ok(seg.plain)
     if seg.name == "rm":
-        return scratch_rm(call, seg)
-    if seg.name not in FILTERS or re.search(FILTER_BAD.get(seg.name, "(?!)"), " ".join(seg.plain)):
+        return run_rm(call, seg)
+    joined = " ".join(seg.plain)
+    if seg.name == "jq":
+        joined = JQ_TEXT.sub('""', joined)
+    if seg.name not in FILTERS or re.search(FILTER_BAD.get(seg.name, "(?!)"), joined):
+        return False
+    if (seg.name == "sed" and not sed_ok(seg.plain)) or (seg.name == "uniq" and not uniq_ok(seg.plain)):
         return False
     files = [] if seg.name in TEXT_ONLY else seg.plain
     if seg.name in PATTERN_FIRST and "-e" not in files:  # the pattern, script or filter is no file
@@ -554,11 +621,23 @@ class Call:
         self.ask = self.ask or word
 
 
+# a guarded tool where a command starts: the line's start, after ; & | ( { $( or a backquote, past VAR=value words
+GUARDED_RUN = re.compile(r"(?:^|[;&|({`\n]|\$\()\s*(?:\w+=\S*\s+)*(?:\S*/)?(?:" + gp.GUARDED_TOOL_RE.pattern + ")")
+
+
+def runs_guarded(cmd):
+    """Does a command the guard can't read run a guarded tool? Not when the name is only text: in single quotes, a
+    comment, or a word of another command (`echo "$(date) qa-mem"`); quotes and backslashes inside a word still hide
+    nothing (`q''a-mem`, `'qa-mem'`)."""
+    text = re.sub(r"(?m)(^|\s)#.*$", r"\1", re.sub(r"'[^']*\s[^']*'", " ", cmd))  # text with a space: no name
+    return bool(GUARDED_RUN.search(gp.as_read(text)))
+
+
 def check_bash(call, cmd):
     segs, subst = read_bash(cmd)
     if segs is None:
         call.block("$(…)" if subst else "a form the guard doesn't read")
-        return EXPANDS if subst and gp.GUARDED_TOOL_RE.search(gp.as_read(cmd)) else None
+        return EXPANDS if subst and runs_guarded(cmd) else None
     for seg in segs:
         word = seg.words[seg.i].translate(PLAIN) if seg.i is not None else ""
         if seg.name == "qa-mem" and "/" in word and call.real(word) != gp.PLUGIN_QA_MEM:
