@@ -794,6 +794,45 @@ class Approval(Case):
         self.each("allow", ["date", "date +%s", "date -u +%H%M", "date -Iseconds", "date -R", "date '+%m/%d/%Y %H:%M'"])
         self.each(None, ["date -s 2020-01-01", "date -f days.txt", "date -r x"])  # the main session's too
 
+    def test_the_cheap_reads_the_explorer_is_taught_run_at_once(self):
+        """agents/qa-explorer.md "Inspect cheaply": --raw reads, bounded finds, scoped and shallow snapshots, and a whole
+        snapshot written by playwright-cli itself into scratch/; a --filename anywhere else in the project, through a
+        link, out of scratch by `..` or into a secret's folder is denied (/tmp stays the explorer's, as for any write)."""
+        scratch = OUT / "scratch"
+        self.each(
+            "allow",
+            [
+                f"playwright-cli -s=qa snapshot --filename='{scratch}/page.yml'",
+                f"playwright-cli -s=qa snapshot --filename='{scratch}/page.yml' && grep -n Save '{scratch}/page.yml'",
+                "playwright-cli -s=qa --raw snapshot --depth=4",
+                "playwright-cli -s=qa --raw snapshot --boxes --depth=4",
+                "playwright-cli -s=qa --raw snapshot e5",
+                "playwright-cli -s=qa --raw snapshot \"getByRole('dialog', { name: 'Edit' })\"",
+                "playwright-cli -s=qa --raw find 'Save' --max-results=5",
+                "playwright-cli -s=qa --raw find --regex '/Save|Cancel/i' --max-results=10",
+                f"playwright-cli -s=qa --raw find 'Save' --filename='{scratch}/find.md'",
+                f"playwright-cli -s=qa --raw eval 'document.title' --filename='{scratch}/eval.json'",
+                "playwright-cli -s=qa --raw generate-locator e5",
+                "playwright-cli -s=qa --raw requests --filter '/api/'",
+                "playwright-cli -s=qa --raw console error",
+                "playwright-cli -s=qa snapshot --filename=/tmp/page.yml",
+            ],
+            ex,
+        )
+        (scratch / "link").symlink_to(ERUN)
+        self.each(
+            "deny",
+            [
+                f"playwright-cli -s=qa snapshot --filename='{ERUN}/page.yml'",
+                f"playwright-cli -s=qa snapshot --filename='{OUT}/.data/page.yml'",
+                f"playwright-cli -s=qa snapshot --filename='{scratch}/../.data/page.yml'",
+                f"playwright-cli -s=qa snapshot --filename='{scratch}/link/page.yml'",
+                f"playwright-cli -s=qa --raw find Save --filename='{ERUN}/.env'",
+                "playwright-cli -s=qa snapshot --filename=~/.ssh/config",
+            ],
+            ex,
+        )
+
     def test_read_only_filters_that_read_like_writes(self):
         """jq's `.env` is a key, not jq's env builtin; awk -v sets a variable; a `< file` in the run reads it; the
         explorer's rm of a throwaway file in its own scratch folder removes nothing else."""

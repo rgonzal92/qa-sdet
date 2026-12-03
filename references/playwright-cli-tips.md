@@ -2,14 +2,6 @@
 
 Every command starts `playwright-cli -s=qa <cmd>`. page-start opened the browser: move with `goto` and a full URL (`qaBaseUrl` + path), never `open` or `qa-mem browser-open` (they restart it and lose the history step 9 saves); leave it open. `--raw` prints only the value.
 
-| Need | Use | Avoid |
-|---|---|---|
-| Is X there? | `find 'Save' --max-results=5`; several: `find --regex '/Save|Cancel|error/i' --max-results=10` | a full `snapshot`; a `find` per control |
-| Act | the card's locator: `click "getByRole('button', { name: 'Save' })"` | a snapshot for a ref; `run-code` (denied) |
-| Structure | `snapshot --depth=4`, `snapshot <ref>`; to keep: `generate-locator <ref>` | whole-page snapshots |
-| Silent failure | `console error`, `requests`, `response-body <n>`, `request-body <n>` | `request <n>`, `response-headers <n>` (denied); `--clear` (empties step 9's list) |
-| Read a value | `--raw eval "document.querySelector('#x').textContent"` | reading a snapshot |
-
 **A page inside a frame**: an eval reads the top document; aim it at the frame's root by the card's `FRAME:` prefix (or a `f1e…` ref): `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. A card locator that starts with its frame works as written (repeat verbatim; never put in `$F`); else act by the `find` ref.
 
 ## Human-like interaction and exceptions
@@ -81,15 +73,15 @@ playwright-cli -s=qa press Escape && playwright-cli -s=qa --raw eval "document.a
 ```
 
 ## Settled, not just loaded
-Read a count until two reads 300 ms apart agree:
+A count: read until two reads 300 ms apart agree:
 ```
 playwright-cli -s=qa --raw eval "(async () => { const read = () => document.querySelector('<css of the count>').textContent.trim(); let a = read(); for (let i = 0; i < 10; i++) { await new Promise(r => setTimeout(r, 300)); const b = read(); if (b === a) return a; a = b; } return a + ' (still changing)'; })()"
 ```
-Wait for a late result (a toast, a row) in the action's call, up to 10 s:
+A late result (toast, row), in the action's call, up to 10 s:
 ```
 playwright-cli -s=qa click "<locator>"; playwright-cli -s=qa --raw eval "(async () => { for (let i = 0; i < 100; i++) { const el = document.querySelector('<css of what appears>'); if (el && el.textContent.trim()) return el.textContent.trim(); await new Promise(r => setTimeout(r, 100)); } return 'timeout: not there after 10 s'; })()"
 ```
-`timeout` is a result: don't wait again. Compare values read in one eval. In a frame: the `el => (<the script>)` wrap.
+`timeout` is a result: don't wait again. Compare values read in one eval. In a frame: `el => (<the script>)`.
 
 ## A control that moved
 Not found: open the toolbar's overflow menu (`More`, `…`) before calling it missing; keep the card's locator. Stacked dialogs: act in the top one by name (`getByRole('dialog', { name: 'Delete note' }).getByRole('button', { name: 'Delete' })`); Escape closes only the top one. A menu Escape leaves open: click its trigger again, or an inert element.
@@ -134,7 +126,7 @@ Bug: after `recording-stop`. Case: while the checked state shows (before closing
 ```
 qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label '<the label>'
 ```
-- Targets: repeatable `--selector`/`--locator` (incl. `.contentFrame()`)/`--ref`, or `--no-box` (label-only). Never `--hires`/`--full-page`.
-- Label: specific (`Saved at 131 km/h; max is 130`; `TC-<n> PASS: 130 saved`); generic ones (`Test result`, `ok`) fail. `BUG-*.png`/`--keep-raw` keeps a raw copy in `.data/raw/`.
-- Denied/exit 1: retry `qa-mem evidence` standalone (no `$VAR`) or fix target first; only then fall back to `playwright-cli -s=qa screenshot --filename='<png>'` (`"annotated": false`/`--unannotated`; `qa-mem case` also flags plain PNGs). If capture fails, pass `--evidence-error '<why>'`. `highlight` draws no label: note in `actual`.
-- Console error: `qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'` (`made` false: note on Console; exit 1: none).
+- Targets: repeatable `--selector`/`--locator` (`.contentFrame()` too)/`--ref`, or `--no-box`. Never `--hires`/`--full-page`.
+- Label: specific (`Saved at 131 km/h; max is 130`; `TC-<n> PASS: 130 saved`); generic ones (`Test result`, `ok`) fail. `BUG-*.png` and `--keep-raw` keep a raw copy.
+- Denied or exit 1: fix the target, retry standalone; only then `playwright-cli -s=qa screenshot --filename='<png>'` (plain: `--unannotated`). No image: `--evidence-error '<why>'`. `highlight` draws no label: say so in `actual`.
+- Console error: `qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'` (`made` false or exit 1: say so on Console).

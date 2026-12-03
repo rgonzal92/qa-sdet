@@ -895,6 +895,25 @@ class Docs(unittest.TestCase):
                     for slow in ("X=1; " + chain, chain + " | jq -f x", "cd /tmp && playwright-cli -s=qa find Save"):
                         self.assertEqual(ev(slow, ex), (None, False), slow[:60])
 
+                with self.subTest("the explorer's cheap reads (Inspect cheaply), in either mode"):
+                    cheap = explorer.split("## Inspect cheaply", 1)[1].split("\n## ", 1)[0]
+                    cheap += " ".join(re.findall(r"`--raw generate-locator [^`]+`", explorer))  # step 4's
+                    reads = [
+                        s
+                        for s in re.findall(r"`([^`\n]+)`", cheap)
+                        if re.match(r"(--raw (eval|find|snapshot|generate-locator)|snapshot) ", s)
+                    ]
+                    self.assertGreaterEqual(len(reads), 6, reads)  # 5 rungs, 1 keep
+                    self.assertTrue(any("--filename='<out>/scratch/" in s for s in reads), reads)  # never inline
+                    for mode in ("ticket", "explore"):
+                        marker(run_dir=str(run), slug="form", mode=mode)
+                        for span in reads:
+                            cmd = filled(f"playwright-cli -s=qa {span}", str(run))
+                            cmd = cmd.replace("<expression>", "document.title").replace("<ref or locator>", "e5")
+                            cmd = cmd.replace("<ref>", "e5")
+                            self.assertNotIn("<", cmd, cmd)
+                            self.assertEqual(ev(cmd, ex), (None, True), (mode, cmd))
+
                 with self.subTest("server-boundary probes: reads only, approved"):
                     marker()
                     cmds = [filled(c, str(run)) for c in blocks(section("Server-boundary probes"))]

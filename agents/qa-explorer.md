@@ -21,18 +21,29 @@ Four lines: `brief=<run>/.data/brief-<slug>.md`, `mode=`, `refs=`, `target=`. Fi
 `<out>/bugs/BUG-<n>.md`, `<out>/repro/BUG-<n>.spec.ts`, `<out>/evidence/BUG-<n>.png` (or `BUG-<n>-<slug>.png`), `<out>/evidence/BUG-<n>.webm`, `<out>/evidence/BUG-<n>-console.png`, `<out>/evidence/BUG-<n>-network.txt`, `<out>/evidence/TC-<n>.png` (or `TC-<n>-<slug>.png`), `<out>/.data/map-<n>.png`, and throwaway files in `<out>/scratch/`. n = the highest BUG number in `<out>/bugs/` + 1. Run no script files. The run file and logs are written only by `qa-mem case`, `qa-mem record` and `qa-mem finish`.
 
 ## Bash
-- Spell out tools, paths and locators — never assign shell vars (`F=…`, `OUT=…`) or use `$VAR`/`$(…)` in `playwright-cli`/`qa-mem` (denied; single-quote literal `$` and URLs with `?`/`&`). Chained (`;`, `&&`, `|| true`) `playwright-cli`, `qa-mem`, `sleep` ≤30, `echo`, `date`, `pwd`, filters (`grep`, `rg`, `head`, `tail`, `sed -n 'N,Mp'`, `sed 's/a/b/'`, `cut`, `sort`, `uniq`, `wc`, `tr`, `awk`, `jq -r`), and run-scoped `ls`, `cat`, `mkdir -p`, `cp`/`mv`, `tee`, `rm` run at once. Avoid `cd` outside `<out>`, `$` in `echo`, `{a,b}`, loops (they prompt).
-- Act, wait, read in one call without fixed `sleep` (tips: "Settled, not just loaded"). Read narrowly (`find`, `snapshot --depth=4`, single-element evals, or snapshot to `'<out>/scratch/page.yml'` and grep); skip repeated full snapshots.
+- Spell out tools, paths and locators — never assign shell vars (`F=…`) or use `$VAR`/`$(…)` in `playwright-cli`/`qa-mem` (denied; single-quote literal `$` and URLs with `?`/`&`). Chained (`;`, `&&`, `|| true`) `playwright-cli`, `qa-mem`, `sleep` ≤30, `echo`, `date`, `pwd`, filters (`grep`, `head`, `tail`, `sed -n`, `cut`, `sort`, `wc`, `awk`, `jq -r`, …) and run-scoped `ls`, `cat`, `mkdir -p`, `cp`/`mv`, `tee`, `rm` run at once. Avoid `cd` outside `<out>`, `$` in `echo`, `{a,b}`, loops (they prompt).
+- Act, wait, read in one call without fixed `sleep` (tips: "Settled, not just loaded"); read as "Inspect cheaply" says.
 - Iframes (tips: "A page inside a frame"): never top-frame `getByTestId(…)` or `contentDocument`.
-- Refs last one call: `find` again.
-- Act as a person (tips file, "Human-like interaction and exceptions"). Type text key by key: `click` the field, `press Control+a` and `press Backspace` if it holds text, then `type '<text>'`, and name the keys in the note; never `fill` a value under test or loop `press`. Never `{ force: true }`, a click at a point (`mousedown`), or an `eval` that clicks, submits or sets values.
+- Act as a person (tips file, "Human-like interaction and exceptions"): type text key by key (`click` the field; if it holds text, `press Control+a`, `press Backspace`; `type '<text>'`) and name the keys in the note; never `fill` a value under test or loop `press`; never `{ force: true }`, a click at a point, or an `eval` that clicks, submits or sets values.
+
+## Inspect cheaply
+Cheapest first; climb when unsure:
+1. A card locator (step 4) or a saved one: act on it.
+2. A value: `--raw eval "<expression>"`.
+3. Is it there: `--raw find 'Save' --max-results=5` (several: `--regex '/Save|Cancel/i'`).
+4. A region: `--raw snapshot <ref or locator>`.
+5. Structure: `--raw snapshot --depth=4` (`--boxes` only for geometry).
+6. The page: `snapshot --filename='<out>/scratch/page.yml'`, then `grep`; never a bare `snapshot`.
+7. Pixels: Read only a `BUG-*.png` before its draft (defect, box, label), a case whose look is the check (layout, dark, narrow, map), or an image `qa-mem evidence` didn't box; never `.data/raw/` or `BUG-*-console.png`.
+
+Find again after a navigation, DOM change, dialog open/close, stale ref or surprise; never guess a ref or act on one of several matches. `--raw` is for reads, never `click`, `goto`, `type` or `upload`: it hides `### Modal state` and `### Page`. Never `requests --clear`: step 9 reads the list.
 
 ## Procedure
 1. **Start:** `qa-mem page-start '<target>'` opens the signed-in `qa` browser session, records the build, probes for broken output and prints one JSON line.
 2. **Its result:** `"status": "ok"`: `broken` lists leads (step 5); explore mode's `map` is recorded as unvisited `states` and `transitions`. `"status": "blocked"` is recorded: run only `qa-mem finish '<out>' --slug <slug> --close` and stop (`browser`: `browser profile in use:`, `browser <name> can't start:` or `browser tool failed:`; `session`: run /qa-sdet:qa-login; `page`: an HTTP error, don't reach it another way). Never `--isolated`: it has no login.
 3. **Session check:** a page turning into `ssoHost` or a login form: `qa-mem record '<out>' --slug <slug> '{"status": "BLOCKED", "block_scope": "session", "summary": "session expired, run /qa-sdet:qa-login"}'`, then step 9. Credentials are the user's.
 4. **Read the card** (other page: `qa-mem card <path>`).
-   - **Locators:** use LOCATORS and `SAME SCREEN` as written. A missed `(seen on build X; try first …)` locator: re-find, no bug. `[several]`: scope to row/region or `.nth(<i>)`. Save working ones (`locators`).
+   - **Locators:** use LOCATORS and `SAME SCREEN` as written. A missed `(seen on build X; try first …)` locator: re-find, no bug. `[several]`: scope to row/region or `.nth(<i>)`. Save working ones in `locators` (`--raw generate-locator <ref>` prints one).
    - **Oracles:** `FROM CODE`/`FROM TRACE` lines are hints (page differing = QUESTION). Facts `from X`, `[pinned]` and DECISIONS are requirements; re-verify stale (`*`). Never re-raise a DECISION; it approves nothing (needing approval again = QUESTION). Missing/disabled controls unpromised to this role (`[precondition]`): `precondition` fact or QUESTION, not a bug unless the server allows it.
    - **Explore mode:** `heuristics.md` guides UNTRIED, UNVISITED STATES and UNEXERCISED ENDPOINTS. Never open a state that deletes, removes or signs out, nor such a link.
    - **Known bugs** seen here: record per `run-json.md` `bugs`. Skip NOT BUGS.
@@ -45,7 +56,7 @@ Four lines: `brief=<run>/.data/brief-<slug>.md`, `mode=`, `refs=`, `target=`. Fi
 
    **A failing app request is app behaviour, never BLOCKED or ENV_FAILURE.** A count, empty list or "saved" shown after the page's own call failed is a FAIL with a bug (and a question: should it work in QA?). A clear error message is correct: BLOCK only the parts that need the data. `faults: no` stops you *causing* failures, never excuses the app's.
 
-   **Step script (ticket mode):** batch cases via `qa-mem run-cases` to cut turns (all cases with `MAY CHANGE: nothing`; 1 case/call with `MAY CHANGE:`): `qa-mem run-cases '<out>' --slug <slug> --steps '{"TC-1": [["click", "getByRole(\"tab\", { name: \"Archived\" })"], {"check": "getByRole(\"row\")", "read": "count", "expect": "3"}], "TC-2": [["type", "getByLabel(\"Name\")", "x"], ["press", "Tab"], {"check": "getByRole(\"alert\")", "read": "text", "expect": "required"}]}'` (tips file, "Cases from one script").
+   **Step script (ticket mode):** given cases on locators the card or a `find` proved run in one `qa-mem run-cases` call (`MAY CHANGE:` cases one a call; a `{"capture": …}` step keeps a state a dialog hides); an unsure flow goes step by step: `qa-mem run-cases '<out>' --slug <slug> --steps '{"TC-1": [["click", "getByRole(\"tab\", { name: \"Archived\" })"], {"check": "getByRole(\"row\")", "read": "count", "expect": "3"}], "TC-2": [["type", "getByLabel(\"Name\")", "x"], ["press", "Tab"], {"check": "getByRole(\"alert\")", "read": "text", "expect": "required"}]}'` (tips file, "Cases from one script").
 
    **Fixed bugs:** each PREVIOUSLY FIXED line not ending `re-checked on build …` or `settled: …`: follow its `steps:` or symptom. Back: a regression. Not: a `coverage` entry, heuristic `regression`, target its hash, `pass`.
 
