@@ -10,7 +10,7 @@ from unittest import mock
 
 from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli
 
-from qa_sdet import core, inbox, runstate, workspace
+from qa_sdet import core, inbox, workspace
 
 
 class Inbox(Base):
@@ -1059,72 +1059,6 @@ class Prep(Base):
         self.assertEqual(prep("Speed must be <= 130")["plan_state"]["drift"], {})  # same text: no drift from the format
         self.assertEqual(list(prep("Speed must be 120")["plan_state"]["drift"]), ["PROJ-1"])
 
-    def test_a_drifted_tickets_carried_pass_comes_back_with_its_case(self):
-        """A pass carried by an earlier partial retest has no case object in that plan: the original plan has it."""
-        import os
-        import subprocess
-        import time
-
-        from support import PLAN, done
-
-        self.config(jiraKeyPrefix="PROJ")
-        one = {
-            **PLAN,
-            "tickets": [{**PLAN["tickets"][0], "source_snapshot": {"fields_sha1": "old", "captured_at": "2026-11-20"}}],
-            "cases": PLAN["cases"][:2],
-        }
-        first = self.rundir(
-            "2026-11-20-PROJ-1",
-            plan=one,
-            runs=[
-                (
-                    "form",
-                    {
-                        "target": "/form",
-                        "status": "COMPLETED",
-                        "build": "1",
-                        "cases": [{"id": "TC-1", "status": "FAIL"}, {"id": "TC-2", "status": "PASS"}],
-                    },
-                )
-            ],
-        )
-        t = time.time() - 5000
-        for f in (first, first / ".data/plan.json", first / ".data/run-form.json"):
-            os.utime(f, (t, t))
-        retest = {
-            **one,
-            "retest_of": "2026-11-20-PROJ-1",
-            "cases": PLAN["cases"][:1],
-            "prior_passed": [
-                {"id": "TC-2", "ticket": "PROJ-1", "ac": "AC-2", "title": "Reject 131", "route": "/form", "build": "1"}
-            ],
-        }
-        self.rundir(
-            "2026-11-22-PROJ-1",
-            plan=retest,
-            runs=[
-                (
-                    "form",
-                    {
-                        "target": "/form",
-                        "status": "COMPLETED",
-                        "build": "2",
-                        "cases": [{"id": "TC-1", "status": "PASS"}],
-                    },
-                )
-            ],
-        )
-        view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Speed limit form", "description": "Max is now 120"}})
-        with (
-            mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-1": done(0, out=view)})),
-        ):
-            code, out, err = cli("prep", str(self.proj), "1")
-        self.assertEqual((code, err), (0, ""))
-        lr = json.loads(out)["plan_state"]["latest_run"]
-        moved = next(c for c in lr["retest_cases"] if c["id"] == "TC-2")
-        self.assertEqual(moved["case"]["steps"], ["Type 131"])  # the skill can put it back in the plan's cases
-
     def test_drift_is_found_however_the_plan_writes_the_ticket_key(self):
         """Case and spaces ignored, as plan-find reads the key: a plan key written `PROJ-1 ` hid the changed ticket,
         and its passes, checked against the old requirements, were carried."""
@@ -1190,35 +1124,6 @@ class Traceability(Rendering):
         )
         self.assertIn("**Partially Passed** (2/2 test cases passed) — requirements changed: description changed", r)
         self.assertIn("| AC-001 | Saves 0-130 | TC-001 | Partially Met | requirements changed |", r)
-
-    def test_one_ticket_is_found_inside_a_multi_ticket_run(self):
-        from support import PLAN
-
-        runs = [
-            (
-                "form",
-                {
-                    "target": "/form",
-                    "status": "COMPLETED",
-                    "build": "1",
-                    "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "PASS"}],
-                },
-            ),
-            (
-                "list",
-                {
-                    "target": "/list",
-                    "status": "COMPLETED",
-                    "build": "1",
-                    "cases": [{"id": "TC-3", "status": "FAIL"}, {"id": "TC-4", "status": "PASS"}],
-                },
-            ),
-        ]
-        self.rundir("2026-11-23-PROJ-1+PROJ-2", plan=PLAN, runs=runs)
-        lr = runstate.plan_find(self.proj, keys=["PROJ-2"])["latest_run"]
-        self.assertEqual(lr["subset_of"], ["PROJ-1", "PROJ-2"])
-        self.assertEqual([c["id"] for c in lr["retest_cases"]], ["TC-3"])
-        self.assertEqual([c["id"] for c in lr["passed_cases"]], ["TC-4"])  # TC ids kept
 
 
 if __name__ == "__main__":

@@ -43,7 +43,7 @@ What a run writes on the user's machine (`qa-out/`, the memory DB, the config): 
 |---|---|---|
 | `ticket-stages.md` | `qa-plan`, `qa-run`, `qa-verify` | a ticket's two workflows (Plan: analyze with the dependency trace, plan and cases; Execute and report: execute, the discovery review, report and handoff): what each stage reads, writes and refuses |
 | `run-setup.md` | `qa-verify`, `qa-run`, `qa-explore`; its Config section `qa-setup` and `qa-login` | before a browser run: setup, delegating to the explorer, teardown, the reply; its Quoting rule for any shell command |
-| `planning.md` | `qa-plan`, `qa-run`, `qa-verify`, `qa-explore` | writing `plan.json`: cases, questions, `may_change`, the impact map, a plan from a description, a retest from an older folder |
+| `planning.md` | `qa-plan`, `qa-run`, `qa-verify`, `qa-explore` | writing `plan.json`: cases, questions, `may_change`, the impact map, a plan from a description |
 | `jira.md` | `qa-plan`, `qa-verify` | reading a ticket |
 | `playwright-cli-tips.md` | `qa-explorer`, explore mode | browser recipes, evidence images, probes, browser conditions |
 | `ticket-tips.md` | `qa-explorer`, ticket mode | the ticket-run part of the tips; it names the sections to read from `playwright-cli-tips.md` |

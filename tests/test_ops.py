@@ -393,8 +393,8 @@ class TicketFolderLife(Base):
 
 
 class TicketFolderRename(Base):
-    """A rename keeps every reference whole: the folder's REPORT.md (its acli paths), qa-out/README.md, a sibling's
-    retest_of, the memory DB's draft paths and sightings; it never touches the brief and run files (their mtimes
+    """A rename keeps every reference whole: the folder's REPORT.md (its acli paths), qa-out/README.md, the memory
+    DB's draft paths and sightings; it never touches the brief and run files (their mtimes
     decide a re-dispatch) and makes no memory DB where there was none."""
 
     def setUp(self):
@@ -410,7 +410,7 @@ class TicketFolderRename(Base):
         old = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN_FORM)])
         (old / "bugs/BUG-1.md").write_text("# Speed accepts 131\n")
         (old / ".data/brief-form.md").write_text("route: /form\n")
-        sib = self.rundir("2026-12-01-PROJ-1", plan={**PLAN1, "retest_of": "PROJ-1"})
+        sib = self.rundir("2026-12-01-PROJ-1", plan=PLAN1)  # an older dated folder of the ticket: left alone
         return old, sib
 
     def test_every_reference_follows_the_folder(self):
@@ -430,7 +430,7 @@ class TicketFolderRename(Base):
         self.assertNotIn(str(old), (old / "REPORT.md").read_text())  # REPORT.md names no absolute path
         kept = {f: f.stat().st_mtime_ns for f in (old / ".data/brief-form.md", old / ".data/run-form.json")}
         sib_plan = sib / ".data/plan.json"
-        sib_mtime = sib_plan.stat().st_mtime_ns
+        sib_mtime, sib_text = sib_plan.stat().st_mtime_ns, sib_plan.read_text()
         history = (old / ".data/history.jsonl").read_text()
         with contextlib.redirect_stderr(io.StringIO()):
             new = ops.ticket_rundir(self.proj, "PROJ-1", "Speed limit form")
@@ -444,10 +444,9 @@ class TicketFolderRename(Base):
         index = (self.out / "README.md").read_text()
         self.assertIn("(PROJ-1-speed-limit-form/REPORT.md)", index)
         self.assertNotIn("(PROJ-1/REPORT.md)", index)
-        self.assertEqual(json.loads(sib_plan.read_text())["retest_of"], "PROJ-1-speed-limit-form")
-        self.assertEqual(sib_plan.stat().st_mtime_ns, sib_mtime)  # it must not become the newest folder
-        self.assertIn("retest of PROJ-1-speed-limit-form", report.render_handoff(sib))
-        self.assertIn("| Activity | Ticket Retest (of PROJ-1-speed-limit-form) |", (sib / "REPORT.md").read_text())
+        self.assertEqual(
+            (sib_plan.read_text(), sib_plan.stat().st_mtime_ns), (sib_text, sib_mtime)
+        )  # 0.37: no retest_of
         self.assertEqual((new / ".data/history.jsonl").read_text(), history)  # the same run: no second line
         rows = dict(con.execute("SELECT hash, draft_path FROM bugs").fetchall())
         self.assertEqual(rows.pop("decoy"), f"{self.t}/qa_projZZZx/qa-out/PROJ-1/b.md")

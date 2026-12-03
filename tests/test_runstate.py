@@ -5,7 +5,6 @@ import os
 import re
 import time
 import unittest
-from pathlib import Path
 
 from support import PLAN, PLAN1, PLAN1_ANSWERED, RUN1, RUN_FORM, Rendering, cli
 
@@ -13,7 +12,7 @@ from qa_sdet import core, inbox, report, results, runstate
 
 
 class PlanFindAndRetest(Rendering):
-    """`qa-mem plan-find` and honest partial-retest reporting (`retest_of` + `prior_passed`)."""
+    """`qa-mem plan-find` and honest partial-retest reporting (a pass kept from an earlier build in the folder)."""
 
     def test_reusable_plan_includes_zero_execution_blocked_run(self):
         blocked = {
@@ -109,12 +108,7 @@ class PlanFindAndRetest(Rendering):
         self.assertEqual([c["id"] for c in lr["retest_cases"]], ["TC-1", "TC-2", "TC-5"])
         self.assertEqual([c["id"] for c in lr["passed_cases"]], ["TC-3", "TC-4", "TC-6"])
         # the retest the skill builds from it: fixing TC-5 alone is no pass while TC-1 and TC-2 wait for a run
-        retest = {
-            **plan,
-            "retest_of": prior.name,
-            "cases": [c for c in plan["cases"] if c["id"] in ("TC-1", "TC-2", "TC-5")],
-            "prior_passed": lr["passed_cases"],
-        }
+        retest = {**plan, "cases": [c for c in plan["cases"] if c["id"] in ("TC-1", "TC-2", "TC-5")]}
         d = self.rundir(
             "2026-11-21-PROJ-1+PROJ-2", plan=retest, runs=[("fail", ran("/fail", "COMPLETED", ("TC-5", "PASS")))]
         )
@@ -151,10 +145,8 @@ class PlanFindAndRetest(Rendering):
         plan = {
             "kind": "ticket",
             "title": "QA-1, QA-2, QA-3, QA-4",
-            "retest_of": "2026-11-20-x",
             "tickets": [{"key": k, "acs": [{"id": "AC-1"}]} for k in ("QA-1", "QA-2", "QA-3", "QA-4")],
-            "cases": [case("TC-1", "QA-1", "/a"), case("TC-2", "QA-2", "/b"), case("TC-4", "QA-4", "/d")],
-            "prior_passed": [{**case("TC-3", "QA-3", "/c"), "build": "1.0"}],  # QA-3: only a prior-build pass
+            "cases": [case(f"TC-{n}", f"QA-{n}", r) for n, r in ((1, "/a"), (2, "/b"), (3, "/c"), (4, "/d"))],
             "questions": [{"text": "Q1 [BLOCKING] Which role?", "ticket": "QA-1"}],
         }  # QA-1: an open blocking question
         ran = lambda t, s, c: {"target": t, "build": "1.1", "status": s, "cases": [{"id": c, "status": "PASS"}]}
@@ -164,6 +156,7 @@ class PlanFindAndRetest(Rendering):
             runs=[
                 ("a", ran("/a", "COMPLETED", "TC-1")),
                 ("b", ran("/b", "BLOCKED", "TC-2")),
+                ("c", {**ran("/c", "COMPLETED", "TC-3"), "build": "1.0"}),  # QA-3: only a pass on an earlier build
                 ("d", ran("/d", "COMPLETED", "TC-4")),
             ],
         )
@@ -184,41 +177,20 @@ class PlanFindAndRetest(Rendering):
             con.close()
         self.assertEqual({k: re.search(rf"\| {k} \|.*\| ([^|]+) \|$", table, re.M).group(1) for k in want}, want)
 
-    def test_a_chained_retest_keeps_the_earlier_prior_passes(self):
-        """Run 1 -> retest 2 -> retest 3: what retest 2 carried as prior passes must reach retest 3's plan."""
-        plan = {
-            **PLAN1,
-            "retest_of": "r1",
-            "cases": [PLAN1["cases"][1]],
-            "prior_passed": [{**PLAN1["cases"][0], "build": "1.42"}],
-        }
-        d = self.rundir(
-            "2026-11-24-PROJ-1",
-            plan=plan,
-            runs=[("form", {**RUN1, "build": "1.43", "cases": [{"id": "TC-2", "status": "FAIL", "actual": "x"}]})],
-        )
-        st = runstate._run_state(d)
-        self.assertEqual([(c["id"], c["build"]) for c in st["passed_cases"]], [("TC-1", "1.42")])
-        self.assertEqual([c["id"] for c in st["retest_cases"]], ["TC-2"])
-
     def test_a_ticket_carried_only_by_prior_passes_reads_honestly(self):
-        """Multi-ticket partial retest: PROJ-2 was not re-run at all. No 0/0/0, no 'unknown build in this run'."""
-        plan = {
-            **PLAN,
-            "retest_of": "2026-11-23-PROJ-1+PROJ-2",
-            "cases": [c for c in PLAN["cases"] if c["ticket"] == "PROJ-1"],
-            "questions": [],
-            "prior_passed": [{**c, "build": "1.42"} for c in PLAN["cases"] if c["ticket"] == "PROJ-2"],
-        }
-        prior = self.rundir("2026-11-23-PROJ-1+PROJ-2")
-        pid = plan["prior_passed"][0]["id"]
-        (prior / f"evidence/{pid}.png").write_bytes(b"png")
-        run = {**RUN1, "build": "1.43", "cases": [{"id": c["id"], "status": "PASS"} for c in plan["cases"]]}
-        d, _ = self.render_run([("form", run)], plan=plan)
+        """A two-ticket folder's re-run on a new build reached PROJ-1's page only: PROJ-2's passes are from the earlier
+        build's run file. No 0/0/0, no 'unknown build in this run'."""
+        plan = {**PLAN, "questions": []}
+        mine = lambda t, build: [
+            {"id": c["id"], "status": "PASS", "build": build} for c in PLAN["cases"] if c["ticket"] == t
+        ]
+        old = {"target": "/list", "status": "COMPLETED", "build": "1.42", "cases": mine("PROJ-2", "1.42")}
+        run = {**RUN1, "build": "1.43", "cases": mine("PROJ-1", "1.43")}
+        d, _ = self.render_run([("list", old), ("form", run)], plan=plan)
         r = report.render_handoff(d)
-        self.assertIn("\n\nticket · 2026-11-23 · build 1.43 · retest of 2026-11-23-PROJ-1+PROJ-2\n\n", r)
+        self.assertIn("\n\nticket · 2026-11-23 · build 1.42, 1.43\n\n", r)  # the folder ran on both
         self.assertIn(
-            "## PROJ-2: Incident list\n\n⚠️ PASS WITH NOTES · build 1.43 · 2 of 2 cases passed (2 on an earlier build) · "
+            "## PROJ-2: Incident list\n\n⚠️ PASS WITH NOTES · build 1.42, 1.43 · 2 of 2 cases passed (2 on an earlier build) · "
             "no bugs\n",
             r,
         )
@@ -233,28 +205,23 @@ class PlanFindAndRetest(Rendering):
         )
 
     def test_partial_retest_verdict_is_pass_with_notes_and_honest_draft(self):
-        plan = {
-            **PLAN1,
-            "retest_of": "2026-11-23-PROJ-1",
-            "cases": [PLAN1["cases"][1]],  # only TC-2 retested
-            "prior_passed": [{**PLAN1["cases"][0], "build": "1.42"}],
-        }
+        plan = PLAN1  # a --retest on build 1.43 ran TC-2 only: TC-1's pass is the 1.42 run file's
+        old = ("form-1", {**RUN1, "build": "1.42", "cases": [{"id": "TC-1", "status": "PASS"}]})
         run_pass = {**RUN1, "build": "1.43", "cases": [{"id": "TC-2", "status": "PASS", "actual": "Error shown"}]}
-        d, report_md = self.render_run([("form", run_pass)], plan=plan)
+        d, report_md = self.render_run([old, ("form", run_pass)], plan=plan)
         r = report.render_handoff(d)
         self.assertIn(
-            "\n\n⚠️ PASS WITH NOTES · build 1.43 · 2026-11-23 · 2 of 2 cases passed (1 on an earlier build) · no bugs · "
-            "retest of 2026-11-23-PROJ-1\n\n",
+            "\n\n⚠️ PASS WITH NOTES · build 1.43 · 2026-11-23 · 2 of 2 cases passed (1 on an earlier build) · no bugs\n\n",
             r,
         )
-        self.assertIn("| Activity | Ticket Retest (of 2026-11-23-PROJ-1) |", report_md)
+        self.assertIn("| Activity | Ticket Verification |", report_md)
         self.assertIn("1 case verified on prior build 1.42; not re-run here", r)
         self.assertIn(
             "| TC-001 | [AC-001] Save 130 | AC-001 | Saved | (verified on build 1.42, not re-run here) | PASS | — |",
             report_md,
         )
         self.assertIn(
-            "   - TC-1 passed on build 1.42 and was not re-run here (retest of 2026-11-23-PROJ-1): the comment says so.\n",
+            "   - TC-1 passed on build 1.42 and was not re-run here: the comment says so.\n",
             r,
         )
         draft = (d / "jira-comment.txt").read_text()
@@ -265,7 +232,7 @@ class PlanFindAndRetest(Rendering):
         )
         # If the retested case fails, the verdict is FAIL and so is the comment
         run_fail = {**RUN1, "build": "1.43", "cases": [{"id": "TC-2", "status": "FAIL", "actual": "Still saves 131"}]}
-        d2, r2 = self.render_run([("form", run_fail)], plan=plan)
+        d2, r2 = self.render_run([old, ("form", run_fail)], plan=plan)
         self.assertIn("\n\n❌ FAIL · ", report.render_handoff(d2))
         self.assertIn("| Outcome | Failed |", r2)
         self.assertTrue(
@@ -283,46 +250,29 @@ class NewestRun(Rendering):
         for f in (d, d / ".data/plan.json", *d.glob(".data/run-*.json")):
             os.utime(f, (t, t))
 
-    def test_a_ticket_folder_nothing_ran_in_does_not_hide_the_results_of_an_older_folder(self):
-        """qa-plan or --review makes qa-out/<KEY>/ with a plan and no run: the ticket's results still sit in the older
-        dated folder it was tested in (a --retest from there), and latest_run must say so."""
+    def test_a_combined_run_is_no_single_tickets_latest_run(self):  # 0.37: no retest from another folder's slice
         ran = {"target": "/list", "status": "COMPLETED", "build": "2", "cases": [{"id": "TC-3", "status": "FAIL"}]}
-        self.age(self.rundir("2026-11-23-PROJ-1+PROJ-2", plan=PLAN, runs=[("list", ran)]))
+        both = self.rundir("2026-11-23-PROJ-1+PROJ-2", plan=PLAN, runs=[("list", ran)])
         only = {**PLAN, "kind": "plan", "tickets": [PLAN["tickets"][1]]}
         mine = self.rundir("PROJ-2", plan={**only, "cases": [c for c in PLAN["cases"] if c["ticket"] == "PROJ-2"]})
         out = runstate.plan_find(self.proj, keys=["PROJ-2"])
         self.assertEqual(out["reusable_plan"]["run_dir"], str(mine.resolve()))
-        self.assertEqual(out["latest_run"]["name"], "2026-11-23-PROJ-1+PROJ-2")
-        self.assertEqual([c["id"] for c in out["latest_run"]["retest_cases"]], ["TC-3", "TC-4"])  # FAIL, NOT_RUN
-
-    def test_a_newer_multi_ticket_run_beats_an_older_run_of_the_ticket_alone(
-        self,
-    ):  # else a retest plans from stale results
+        self.assertEqual(out["latest_run"]["name"], "PROJ-2")  # the ticket's own folder: its plan waits
+        self.assertNotIn("subset_of", out["latest_run"])
         alone = {
             **PLAN,
             "tickets": [PLAN["tickets"][1]],
             "cases": [c for c in PLAN["cases"] if c["ticket"] == "PROJ-2"],
         }
-        both = lambda tc3: [
-            (
-                "list",
-                {
-                    "target": "/list",
-                    "status": "COMPLETED",
-                    "build": "2",
-                    "cases": [{"id": "TC-3", "status": tc3}, {"id": "TC-4", "status": "PASS"}],
-                },
+        mine.rename(self.proj / "qa-out/2026-11-20-PROJ-2")  # an older dated folder of the ticket alone
+        self.age(
+            self.rundir(
+                "2026-11-20-PROJ-2", plan=alone, runs=[("list", {**ran, "cases": [{"id": "TC-3", "status": "PASS"}]})]
             )
-        ]
-        self.age(self.rundir("2026-11-20-PROJ-2", plan=alone, runs=both("PASS")))
-        self.rundir("2026-11-23-PROJ-1+PROJ-2", plan=PLAN, runs=both("FAIL"))
+        )
         lr = runstate.plan_find(self.proj, keys=["PROJ-2"])["latest_run"]
-        self.assertEqual((lr["name"], lr["subset_of"]), ("2026-11-23-PROJ-1+PROJ-2", ["PROJ-1", "PROJ-2"]))
-        self.assertEqual([c["id"] for c in lr["retest_cases"]], ["TC-3"])
-        skill = (
-            Path(report.__file__).parents[2] / "references/planning.md"
-        ).read_text()  # where the skill sends a retest from an older folder
-        self.assertIn("keeps only `latest_run.tickets`", skill)  # not the other ticket of that run: it'd render BLOCKED
+        self.assertEqual(lr["name"], "2026-11-20-PROJ-2")  # found, though the combined run is newer
+        self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1", "PROJ-2"])["latest_run"]["name"], both.name)
 
     def test_re_rendering_an_older_run_does_not_make_it_the_newest(self):  # nor a vim swap file beside its REPORT.md
         run = lambda st: [
@@ -469,21 +419,17 @@ class TicketFolder(Rendering):
                 (json.loads(out)["target"], json.loads(out)["case_count"]), (f"https://qa.example{route}", 1)
             )
 
-    def test_an_old_combined_folder_is_found_until_the_ticket_has_its_own(self):
+    def test_an_old_combined_folder_is_found_only_for_its_tickets_together(self):
         both = self.rundir(plan=PLAN, runs=[("form", RUN_FORM)])
-        lr = runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]
-        self.assertEqual((lr["name"], lr["subset_of"]), (both.name, ["PROJ-1", "PROJ-2"]))
-        # the first run in the new layout retests from it: retest_of names the older folder
-        one = {**PLAN1, "retest_of": both.name, "cases": PLAN1["cases"][1:], "prior_passed": lr["passed_cases"]}
-        mine = self.rundir("PROJ-1", plan=one, runs=[("form", self.ran(("TC-2", "PASS")))])
+        self.assertIsNone(runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"])  # 0.37: no slice of it
+        mine = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", self.ran(("TC-2", "PASS")))])
         self.age(mine)  # older than the combined run: still the ticket's folder
         found = runstate.plan_find(self.proj, keys=["PROJ-1"])
         self.assertEqual(found["latest_run"]["name"], "PROJ-1")
-        self.assertNotIn("subset_of", found["latest_run"])
         self.assertIsNone(found["reusable_plan"])
-        self.assertEqual(inbox._case_in_chain(mine, "TC-1")["steps"], ["Open form", "Type 130 | save"])
+        self.assertEqual(inbox._case_in_plan(mine, "TC-1")["steps"], PLAN1["cases"][0]["steps"])
+        self.assertIsNone(inbox._case_in_plan(mine, "TC-9"))
         self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1", "PROJ-2"])["latest_run"]["name"], both.name)
-        self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-2"])["latest_run"]["name"], both.name)
 
     def test_a_ticket_folder_named_by_its_title_is_the_tickets_own(self):
         """qa-out/<KEY>-<slug>/ is the ticket's folder as qa-out/<KEY>/ was: found before an older combined run, even
@@ -494,7 +440,7 @@ class TicketFolder(Rendering):
         lr = runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]
         self.assertEqual(lr["name"], mine.name)
         self.assertNotIn("subset_of", lr)
-        self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-2"])["latest_run"]["name"], both.name)
+        self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1", "PROJ-2"])["latest_run"]["name"], both.name)
         by_key = runstate.plan_find(self.proj, run_dir="PROJ-1")["latest_run"]  # --run with the key alone
         self.assertEqual(by_key["run_dir"], str(mine.resolve()))
         legacy = self.rundir("PROJ-1", plan=PLAN1)

@@ -394,7 +394,7 @@ def evidence_gaps(cases, run_dir):
     return out
 
 
-def post_checks(t, i: TicketResult, run_dir, retest_of):
+def post_checks(t, i: TicketResult, run_dir):
     """What to check before posting a ticket's Jira comment (`i`: the ticket's verdict, cases, builds and signals as
     render_report_parts gathers them): an unknown build, passes not re-run here, failed cases without their image; for
     a pass, the unexplained browser signals on its pages (a pass over a 5xx may hide a bug; the verdict never
@@ -415,7 +415,6 @@ def post_checks(t, i: TicketResult, run_dir, retest_of):
         out.append(
             dot_line([f"{', '.join(str(c['id']) for c in prior)} passed on build {pb}"])
             + f" and {'was' if len(prior) == 1 else 'were'} not re-run here"
-            + (f" (retest of {md.one_line(retest_of)})" if retest_of else "")
             + ": the comment says so."
         )
     out += [f"{md.one_line(cid)} has no evidence image: take it or say why." for cid in evidence_gaps(mine, run_dir)]

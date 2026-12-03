@@ -1905,9 +1905,8 @@ class Traceability(Rendering):
         self.assertIn("- **Recommended Disposition:** Further Investigation\n", r)
 
     def test_an_earlier_builds_pass_leaves_its_ac_partly_met(self):
-        prior = [{"id": "TC-1", "ac": "AC-1", "build": "1.40", "route": "/form", "title": "Save 130"}]
-        plan = {**PLAN1_ANSWERED, "cases": PLAN1["cases"][1:], "prior_passed": prior}  # a partial --retest
-        _, r = self.render_run([("form", {**RUN1, "cases": [RUN1["cases"][1]]})], plan=plan)
+        kept = {"id": "TC-1", "status": "PASS", "build": "1.40"}  # carry_prior kept it: a --retest ran TC-2 only
+        _, r = self.render_run([("form", {**RUN1, "cases": [kept, RUN1["cases"][1]]})], plan=PLAN1_ANSWERED)
         self.assertEqual(row(r, "AC-001")[3:], ["Partially Met", "TC-001 verified on an earlier build"])
         self.assertEqual(
             row(section(r, "Results"), "TC-001")[4:6], ["(verified on build 1.40, not re-run here)", "PASS"]

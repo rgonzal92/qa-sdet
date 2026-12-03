@@ -887,17 +887,14 @@ class CarryPrior(Rendering):
         self.assertFalse(copy.exists())
         self.assertEqual([c["id"] for c in json.loads(f.read_text())["cases"]], ["TC-1", "TC-2"])
 
-    def test_a_pass_kept_from_an_earlier_build_reads_like_a_plan_prior_pass(self):
+    def test_a_pass_kept_from_an_earlier_build_is_a_prior_pass(self):
         run = {**RUN1, "build": "1.43", "cases": [{**RUN1["cases"][0], "build": "1.42", "ran": "2026-11-20"}]}
         run["cases"].append(RUN1["cases"][1])
         d, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
         draft = (d / "jira-comment.txt").read_text()
         st = runstate._run_state(d)  # a --retest of this folder carries TC-1 on the build it passed on
         self.assertEqual([(c["id"], c["build"]) for c in st["passed_cases"]], [("TC-1", "1.42"), ("TC-2", "1.43")])
-        plan = {**PLAN1_ANSWERED, "cases": PLAN1["cases"][1:], "prior_passed": [{**PLAN1["cases"][0], "build": "1.42"}]}
-        d2, r2 = self.render_run([("form", {**run, "cases": RUN1["cases"][1:]})], plan=plan)
         verdict = lambda d: report.render_handoff(d).split("\n\n")[1:3]  # the status line and why
-        self.assertEqual(verdict(d), verdict(d2))
         self.assertEqual(
             verdict(d),
             [
@@ -915,7 +912,6 @@ class CarryPrior(Rendering):
             r"\n- \*\*TC-01\*\* `\[PASS\]` — Save 130\.( Saved\.)? \(verified on build 1\.42, not re-run on 1\.43\)\n"
         )
         self.assertRegex(draft, prior_entry)  # the case says the build it passed on
-        self.assertRegex((d2 / "jira-comment.txt").read_text(), prior_entry)  # a plan's prior pass: the same
 
     def stopped_before_list(self, build="1.42", **list_run):
         """A ticket's folder keeps every re-run's files: the 1.43 re-run stopped after /form, /list last ran on `build`."""

@@ -175,7 +175,7 @@ def _live_in(root: Path, run: Path) -> bool:
 
 
 def _rename_ticket_dir(root: Path, old: Path, new: Path, index: bool = True) -> Path:
-    """Ticket folder `old` moved to `new` in qa-out (root), its references with it: a sibling's retest_of, REPORT.md
+    """Ticket folder `old` moved to `new` in qa-out (root), its references with it: REPORT.md
     (its filing commands name the folder's path) and, with `index`, qa-out/README.md, and the memory DB's paths. The
     brief and run files are never written: their mtimes decide what a re-dispatch runs. Refused while a run works in
     it, when it holds a link where a folder goes, or when `new` exists."""
@@ -192,42 +192,20 @@ def _rename_ticket_dir(root: Path, old: Path, new: Path, index: bool = True) -> 
         if old.is_symlink() or not old.is_dir():
             raise core.BadInput(f"not a folder: {old}")
         os.rename(old, new)
-    _follow_rename(root, old.name, new, index)
+    _follow_rename(root, new, index)
     _move_db_paths(old, new)
     return new
 
 
-def _follow_rename(root: Path, old_name: str, new: Path, index: bool) -> None:
-    """After a rename: a sibling's plan that retests the old name names the new one, and the reports that show the
-    folder's name or path are rendered again (the folder's REPORT.md, a sibling's that says what it retests, and with
-    `index` qa-out/README.md)."""
+def _follow_rename(root: Path, new: Path, index: bool) -> None:
+    """After a rename: the reports that show the folder's name or path are rendered again (the folder's REPORT.md and,
+    with `index`, qa-out/README.md)."""
     from . import report
 
-    for sib in sorted(root.iterdir()):
-        if sib == new or sib.name in core.RUN_ROOTS_ONLY or sib.is_symlink() or not sib.is_dir():
-            continue
-        if _retarget_retest(sib / ".data" / "plan.json", old_name, new.name) and (sib / "REPORT.md").is_file():
-            report.write_report(sib, index=False)
     if (new / "REPORT.md").is_file():
         report.write_report(new, index=index)
     elif index and (root / "README.md").is_file():
         _write_index(root)
-
-
-def _retarget_retest(f: Path, old_name: str, new_name: str) -> bool:
-    """A plan.json whose retest_of is `old_name` made to name `new_name`, its mtime kept (plan-find and the inbox take
-    the folder whose plan or run files changed last as a ticket's latest run). Whether it was."""
-    if f.is_symlink() or not f.is_file():
-        return False
-    try:
-        st, plan = f.stat(), json.loads(f.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError, RecursionError):
-        return False
-    if not isinstance(plan, dict) or plan.get("retest_of") != old_name:
-        return False
-    core.write(f, json.dumps({**plan, "retest_of": new_name}, indent=1, ensure_ascii=False) + "\n")
-    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
-    return True
 
 
 def _write_index(root: Path) -> None:

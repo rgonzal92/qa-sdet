@@ -689,34 +689,16 @@ def testing_of(
         started=bool(runs or unread),
         known=keys,
         runs=runs,
-        prior_passed=prior_passed(plan, keys, cases),  # verdict() takes each ticket's own from them
+        prior_passed=prior_passed(cases),  # verdict() takes each ticket's own from them
         questions=question_items(plan, "test plan"),
         unread=unread,
     )
 
 
-def prior_passed(plan, keys, cases=()):
-    """Normalized prior_passed entries from a partial --retest plan.json, then the merged `cases` marked `prior` (a pass
-    carry_prior kept from an earlier build): both are passes not re-run here."""
-    canon = {k.strip().upper(): k for k in keys}
-    kept = [c for c in cases if c.get("prior")]
-    ids, out = {c["id"] for c in kept}, []
-    for c in entries(plan, "prior_passed"):
-        if str(c.get("id")) in ids:
-            continue
-        tk = c.get("ticket")
-        if isinstance(tk, str) and tk.strip():
-            tk = canon.get(tk.strip().upper(), tk)
-        elif len(keys) == 1:
-            tk = keys[0]
-        ac = c.get("ac")
-        ac = (
-            ", ".join(str(a) for a in ac if isinstance(a, (str, int)) and not isinstance(a, bool))
-            if isinstance(ac, list)
-            else ac
-        )
-        out.append({**c, "ticket": tk, "ac": ac})
-    return out + kept
+def prior_passed(cases):
+    """The merged `cases` marked `prior`: passes carry_prior kept from an earlier build in this folder, not re-run
+    here."""
+    return [c for c in cases if c.get("prior")]
 
 
 def stored_hash(b):

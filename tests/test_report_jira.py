@@ -431,10 +431,10 @@ class JiraDraft(Rendering):
         self.assertNotIn("not re-run", r + (d / "jira-comment.txt").read_text())
 
     def test_passes_kept_from_two_builds_each_name_their_own(self):  # REPORT.md said "1.40, 1.41", the comment "1.40"
-        plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][1]], "retest_of": "2026-11-01-PROJ-1"}
         old = {"ticket": "PROJ-1", "ac": "AC-1", "route": "/form"}
-        plan["prior_passed"] = [{**old, "id": "TC-7", "build": "1.40"}, {**old, "id": "TC-8", "build": "1.41"}]
-        d, r = self.render_run([("form", {**RUN1, "cases": [{"id": "TC-2", "status": "PASS"}]})], plan=plan)
+        plan = {**PLAN1, "questions": [], "cases": [PLAN1["cases"][1], {**old, "id": "TC-7"}, {**old, "id": "TC-8"}]}
+        kept = [{"id": "TC-7", "status": "PASS", "build": "1.40"}, {"id": "TC-8", "status": "PASS", "build": "1.41"}]
+        d, r = self.render_run([("form", {**RUN1, "cases": [{"id": "TC-2", "status": "PASS"}, *kept]})], plan=plan)
         self.assertIn(
             "| AC-001 | Saves 0-130 | TC-007, TC-008 | Partially Met | TC-007, TC-008 verified on an earlier build |", r
         )
@@ -465,9 +465,10 @@ class JiraDraft(Rendering):
         self.assertEqual(draft.count("131 saved"), 1, draft)
 
     def test_a_kept_pass_beside_a_case_run_here_says_its_build_on_its_own_line(self):
-        old = {"id": "TC-7", "ticket": "PROJ-1", "ac": "AC-1", "title": "Save 0", "route": "/form", "build": "1.40"}
-        plan = {**PLAN1, "questions": [], "retest_of": "2026-11-01-PROJ-1", "prior_passed": [old]}
-        d, _ = self.render_run([("form", RUN1)], plan=plan)
+        old = {"id": "TC-7", "ticket": "PROJ-1", "ac": "AC-1", "title": "Save 0", "route": "/form"}
+        plan = {**PLAN1, "questions": [], "cases": [*PLAN1["cases"], old]}
+        kept = {"id": "TC-7", "status": "PASS", "build": "1.40"}  # carry_prior kept it from build 1.40
+        d, _ = self.render_run([("form", {**RUN1, "cases": [*RUN1["cases"], kept]})], plan=plan)
         self.assertIn(
             "\n- **TC-02** `[PASS]` — Reject 131. Error shown.\n"
             "- **TC-07** `[PASS]` — Save 0. (verified on build 1.40, not re-run on 1.42)\n",

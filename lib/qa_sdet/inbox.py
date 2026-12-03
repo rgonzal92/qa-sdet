@@ -207,7 +207,7 @@ def _with_drift(state, tickets, ac_field=""):
     lr = state.get("latest_run")
     if drift and lr:
         moved = [c for c in lr["passed_cases"] if str(c.get("ticket")).strip().upper() in {k.upper() for k in drift}]
-        whole = lambda c: {"case": x} if (x := _case_in_chain(lr["run_dir"], c["id"])) else {}
+        whole = lambda c: {"case": x} if (x := _case_in_plan(lr["run_dir"], c["id"])) else {}
         lr = {
             **lr,
             "passed_cases": [c for c in lr["passed_cases"] if c not in moved],
@@ -216,19 +216,11 @@ def _with_drift(state, tickets, ac_field=""):
     return {**state, "latest_run": lr, "drift": drift}
 
 
-def _case_in_chain(run_dir, cid, hops=10):
-    """The whole case object of TC id `cid` (steps, expected): from the plan that last had it in its cases, following
-    retest_of back (a pass an earlier partial retest carried is only a summary in prior_passed)."""
-    d = Path(run_dir)
-    for _ in range(hops):
-        plan = results.load_json(d / ".data" / "plan.json", [])
-        plan = plan if isinstance(plan, dict) else {}
-        hit = next((c for c in results.entries(plan, "cases") if str(c.get("id")) == str(cid)), None)
-        prev = str(plan.get("retest_of") or "")
-        if hit or not prev or Path(prev).name != prev or prev in (".", ".."):  # a sibling run folder only
-            return hit
-        d = d.parent / prev
-    return None
+def _case_in_plan(run_dir, cid):
+    """The whole case object of TC id `cid` (steps, expected) from the run folder's plan.json, or None."""
+    plan = results.load_json(Path(run_dir) / ".data" / "plan.json", [])
+    plan = plan if isinstance(plan, dict) else {}
+    return next((c for c in results.entries(plan, "cases") if str(c.get("id")) == str(cid)), None)
 
 
 # what a ticket run needs from the config (references/run-setup.md, Config)

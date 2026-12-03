@@ -96,9 +96,8 @@ def _route_progress(cases, runs, shell):
     return incomplete, completed
 
 
-def _retest_lists(cases, trusted, case_build, builds, plan, tickets):
-    """(the cases a retest runs again, the passes it carries on as prior passes: this run's trusted ones, then those an
-    earlier retest already carried)."""
+def _retest_lists(cases, trusted, case_build, builds):
+    """(the cases a retest runs again, the passes it carries on as prior passes: this run's trusted ones)."""
     retest = [
         {
             "id": c["id"],
@@ -122,23 +121,6 @@ def _retest_lists(cases, trusted, case_build, builds, plan, tickets):
         }
         for c in cases
         if trusted(c)
-    ]
-    # an earlier retest's prior passes, not re-run here: carried on, or a chained retest would drop them
-    ids = {c["id"] for c in cases}
-    passed += [
-        {
-            "id": str(c["id"]),
-            "ticket": c.get("ticket") or "",
-            "ac": c.get("ac") or "",
-            "route": core.norm_route(c.get("route")) or "",
-            "title": core.as_text(c.get("title")),
-            "build": core.as_text(c.get("build")) or core.UNKNOWN,
-        }
-        for c in results.prior_passed(plan, tickets)
-        if isinstance(c.get("id"), (str, int))
-        and not isinstance(c["id"], bool)
-        and str(c["id"])
-        and str(c["id"]) not in ids
     ]
     return retest, passed
 
@@ -194,7 +176,7 @@ def _run_state(run_dir):
             )
         )
 
-    retest, passed = _retest_lists(cases, trusted, case_build, builds, plan, tickets)
+    retest, passed = _retest_lists(cases, trusted, case_build, builds)
     zero_exec = (
         bool(runs)
         and all(c["status"] in ("BLOCKED", "NOT_RUN") for c in cases)
@@ -282,10 +264,10 @@ def plan_find(project, keys=None, run_dir=None):
         have = {k.strip().upper() for k in other["tickets"]}
         if reusable is None and have == want and reusable_kind(other):
             reusable = other
-        # the newest run that tested them, alone or with other tickets (PROJ-101 of PROJ-100+101: its slice, TC ids
-        # kept): an older run of the ticket alone must not hide what a newer multi-ticket run found
-        if latest is None and other["kind"] == "ticket" and other["has_runs"] and want <= have:
-            latest = other if have == want else _slice(other, want)
+        # the newest older folder that tested exactly these tickets (0.37: a combined run is no ticket's latest run,
+        # and no run is retested from another folder)
+        if latest is None and other["kind"] == "ticket" and other["has_runs"] and want == have:
+            latest = other
         if reusable and latest:
             break
     return {"reusable_plan": reusable, "latest_run": latest or st}  # st: the ticket's own folder, if it has one
@@ -388,20 +370,3 @@ def next_action(run_dir, slug):
             0,
         )
     return answer({"action": "continue", "block_scope": scope, "reason": why}, streak + 1)
-
-
-def _slice(st, want):
-    """A run state cut to the tickets in `want`: its cases, routes and counts; `subset_of` names the run's tickets."""
-    mine = lambda c: str(c.get("ticket") or "").strip().upper() in want
-    retest, passed = [c for c in st["retest_cases"] if mine(c)], [c for c in st["passed_cases"] if mine(c)]
-    routes = {c["route"] for c in retest + passed if c.get("route")}
-    return {
-        **st,
-        "subset_of": st["tickets"],
-        "tickets": [k for k in st["tickets"] if k.strip().upper() in want],
-        "retest_cases": retest,
-        "passed_cases": passed,
-        "total_cases": len(retest) + len(passed),
-        "incomplete_routes": [r for r in st["incomplete_routes"] if _spell(r) in {c["route"] for c in retest}],
-        "completed_routes": [r for r in st["completed_routes"] if core.norm_route(r) in routes],
-    }

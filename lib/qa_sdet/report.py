@@ -208,7 +208,7 @@ def _todo(rep: Report, open_qs):
         report_blocks.post_item(
             t["key"],
             rep.info[t["key"]].name,
-            report_blocks.post_checks(t, rep.info[t["key"]], rep.folder.run_dir, rep.retest_of),
+            report_blocks.post_checks(t, rep.info[t["key"]], rep.folder.run_dir),
             rep.multi,
         )
         for t in _to_post(rep)
@@ -241,7 +241,6 @@ def _status_line(rep: Report, t, whole):
             f"{passed} of {report_blocks.plural(total, 'case')} passed"
             + (f" ({len(i.prior)} on an earlier build)" if i.prior else ""),
             report_blocks.plural(n, "bug") if n else "no bugs",
-            f"retest of {rep.retest_of}" if rep.retest_of and whole else "",
             report_blocks.ran_as(rep.runs) if whole else "",
         ]
     )
@@ -284,7 +283,7 @@ def _run_head(rep: Report):
             f"- {md.one_line(k)}: {results.VERDICT_ICON[rep.info[k].v]} — {md.one_line(rep.info[k].why)}"
             for k in rep.folder.keys
         ]
-        head = [rep.kind, rep.folder.date, build, f"retest of {rep.retest_of}" if rep.retest_of else ""]
+        head = [rep.kind, rep.folder.date, build]
         return [report_blocks.dot_line([*head, report_blocks.ran_as(rep.runs)]), report_blocks.bullets(verdicts)]
     if not (rep.folder.plan or rep.runs):
         return []
@@ -469,14 +468,14 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any]) -> Report:
     tickets = results.plan_tickets(plan)
     keys = [t["key"] for t in tickets]
     cases, bugs = results.merged_cases(plan, runs, d["warnings"]), results.run_bugs(runs, d["warnings"])
-    prior_all = results.prior_passed(plan, keys, cases)
+    prior_all = results.prior_passed(cases)
     _warn_unknown_acs(tickets, cases, d)
     with_status = kind not in ("analysis", "plan")
     vmap = results.verdicts(plan, runs, cases, bugs, d["unread"]) if tickets and with_status else {}
     testing = results.testing_of(plan, runs, cases, d["unread"])  # as verdicts() reads them
     blocked = {k: results.blocked_reasons(k, cases, testing, jira=True) for k, (v, _) in vmap.items() if v == "BLOCKED"}
     owners = results.bug_owners(bugs, cases, keys)  # as the verdicts count them: a kept pass keeps its page's bugs
-    cases = [c for c in cases if not c.get("prior")]  # from here on in prior_all, as a plan's prior_passed
+    cases = [c for c in cases if not c.get("prior")]  # from here on in prior_all
     prior_all = [{**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True} for c in prior_all]
     routes = sorted({core.norm_route(r.get("target")) for _, r in runs if str(r.get("target") or "").startswith("/")})
     states, shared, baseline = _db_report_context(routes)
@@ -494,7 +493,6 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any]) -> Report:
         owners=owners,
         triaged=triaged,
         changed=changed,
-        retest_of=" ".join(plan["retest_of"].split()) if isinstance(plan.get("retest_of"), str) else "",
         run_abs=run_dir.resolve(),
         warnings=d["warnings"],
         unread=list(d["unread"]),

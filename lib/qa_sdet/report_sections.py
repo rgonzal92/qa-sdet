@@ -96,7 +96,6 @@ class Report:
     owners: list[list[str]]  # per bug of the folder, in order: the tickets it counts for
     triaged: list[tuple[Any, Any]]  # per run file: (its target, what signals.run_signals found)
     changed: list[tuple[Any, Any]]  # per run file: (its target, what signals.run_changes says it changed in the app)
-    retest_of: str  # what the plan says it retests; "" when it retests nothing
     run_abs: Path  # the folder's absolute path, for the commands the handoff prints
     warnings: list[str]  # what could not be read or made sense of in the folder
     unread: list[str]  # the run files that could not be read
@@ -396,7 +395,7 @@ def activity(rep: Report):
     if rep.kind == "plan":
         return "Test Planning (Not Executed)"
     if rep.tickets:
-        return f"Ticket Retest (of {rep.retest_of})" if rep.retest_of else "Ticket Verification"
+        return "Ticket Verification"
     return "Exploratory Testing"
 
 
@@ -470,8 +469,7 @@ def _lead(rep: Report, outcome):
     if rep.single:
         t = rep.tickets[0]
         what = md.one_line(t["key"]) + (f" ({md.one_line(t['summary'])})" if t.get("summary") else "")
-        verb = f"Retest (of {md.one_line(rep.retest_of)}) of" if rep.retest_of else "Verification of"
-        return f"{verb} {what} on build {md.one_line(build_text(rep))}. Outcome: {ticket_summary(rep, rep.tickets[0])}"
+        return f"Verification of {what} on build {md.one_line(build_text(rep))}. Outcome: {ticket_summary(rep, rep.tickets[0])}"
     if rep.multi:
         return f"Verification of {plural(len(rep.tickets), 'ticket')} ({keys}) on build {md.one_line(build_text(rep))}. Outcome: **{outcome}**."
     pages = ", ".join(dict.fromkeys(md.one_line(r.get("target") or name) for name, r in rep.runs)) or "no page yet"
@@ -532,9 +530,8 @@ def _objective(rep: Report):
         return f"Define the test cases that will verify {keys}{acs}."
     if rep.tickets:
         what = keys + (f" ({rep.tickets[0]['summary']})" if rep.single and rep.tickets[0].get("summary") else "")
-        again = f", retesting {rep.retest_of}" if rep.retest_of else ""
         verb = "behaves" if rep.single else "behave"
-        return f"Verify that {what.replace(', ', ' and ') if len(rep.tickets) == 2 else what} {verb} as specified{acs} on the build under test{again}."
+        return f"Verify that {what.replace(', ', ' and ') if len(rep.tickets) == 2 else what} {verb} as specified{acs} on the build under test."
     pages = ", ".join(dict.fromkeys(str(r.get("target") or name) for name, r in rep.runs))
     return f"Explore {pages or 'the app'} for defects a user would meet, with the risk-based heuristics."
 

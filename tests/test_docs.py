@@ -596,9 +596,9 @@ class Docs(unittest.TestCase):
             self.assertIn(want, js)
         self.assertIn("zero count", js)
 
-    def test_retest_cases_come_from_the_prior_plan_with_their_steps(self):
-        """plan-find's retest_cases name the cases (no steps or expected result): the planning reference the skill
-        follows must say to copy the prior plan's case objects, or the explorer gets cases it can't run."""
+    def test_no_run_retests_from_another_folder(self):
+        """0.37 retired the cross-folder retest (retest_of, prior_passed, subset_of): a retest runs in the ticket's own
+        folder, whose plan.json holds the whole cases; plan-find's retest_cases only name them."""
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"QA_SDET_CONFIG": f"{d}/c.json"}):
             run = Path(d) / "qa-out/2026-11-24-PROJ-1"
             (run / ".data").mkdir(parents=True)
@@ -611,7 +611,10 @@ class Docs(unittest.TestCase):
             )
             entry = runstate._run_state(run)["retest_cases"][0]
         self.assertFalse({"steps", "expected"} & set(entry))
-        self.assertIn("`retest_cases`", text("references/planning.md").split("## Retest from an older folder")[1])
+        self.assertNotIn("## Retest from an older folder", text("references/planning.md"))
+        for f in ("references/planning.md", "references/ticket-stages.md", "skills/qa-run/SKILL.md", "docs/GUIDE.md"):
+            for word in ("retest_of", "prior_passed", "subset_of"):
+                self.assertNotIn(word, text(f), f)
 
     def test_the_ticket_stages_read_only_what_the_cli_gives(self):
         """The rundir and dispatch flags the ticket stages and skills use, and the plan_state fields they read, exist."""
