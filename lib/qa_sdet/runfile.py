@@ -156,8 +156,9 @@ def _case_image(run: Path, cid: str, path: str) -> None:
 
 
 def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
-    """`qa-mem case <run> --slug S <id> <STATUS> --note '<line>' [--evidence <png> [--unannotated]] [--bug <id>]`: the case's entry in
-    run-<slug>.json, put in place of any earlier one; the file starts from the brief when this attempt has none."""
+    """`qa-mem case <run> --slug S <id> <STATUS> --note '<line>' [--evidence <png> [--unannotated]] [--bug <id>]`:
+    the case's entry in run-<slug>.json, put in place of any earlier one; the file starts from the brief when this
+    attempt has none."""
     run = _run_dir(run_dir, "case")
     cid, status, note, bug = (
         result.case_id.strip(),
