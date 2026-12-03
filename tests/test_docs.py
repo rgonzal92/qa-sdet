@@ -1026,6 +1026,67 @@ class Docs(unittest.TestCase):
         for skill in ("qa-verify", "qa-run", "qa-explore"):  # they ask the user at every run, or take the flag
             self.assertIn("--may-change", text(f"skills/{skill}/SKILL.md").split("---\n")[1], skill)
 
+    def test_duplicate_detection_docs_and_commands_match_code_and_guard(self):
+        """references/jira.md holds the consolidated 4-way duplicate rubric; qa-bug reads it; every documented
+        dup-check and bug-context command uses real options and is allowed in the main session (denied to explorer)."""
+        import shlex
+
+        from qa_sdet import jira_dups
+
+        jira_doc = text("references/jira.md")
+        qa_bug = text("skills/qa-bug/SKILL.md")
+        self.assertIn("references/jira.md", qa_bug)
+        for verdict in jira_dups.ASSESSMENT_VERDICTS:
+            self.assertIn(verdict, jira_doc, verdict)
+        for doc_rel in ("references/jira.md", "references/jira-bug-ticket.md", "references/ticket-stages.md"):
+            self.assertIn("duplicate", text(doc_rel).lower(), doc_rel)
+
+        # Every dup-check and bug-context example in skills/references uses valid options and passes guard
+        check_docs = (
+            "references/jira.md",
+            "references/ticket-stages.md",
+            "references/run-setup.md",
+            "skills/qa-bug/SKILL.md",
+            "skills/qa-run/SKILL.md",
+            "skills/qa-verify/SKILL.md",
+        )
+        with tempfile.TemporaryDirectory() as d:
+            g, env = load_guard(os.path.realpath(d))
+            proj = Path(os.path.realpath(d)) / "my project"
+            run = proj / "qa-out/tickets/PROJ-1-speed"
+            (run / ".data").mkdir(parents=True)
+            ev = lambda cmd, role="": g.evaluate(
+                {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(proj), "agent_type": role}
+            )
+            found = 0
+            with mock.patch.dict(os.environ, env):
+                os.environ.pop("CLAUDE_PROJECT_DIR", None)
+                for rel in check_docs:
+                    for span in re.findall(r"`(qa-mem (?:dup-check|bug-context)[^`\n]*)`", text(rel)):
+                        found += 1
+                        cmd = (
+                            span.replace("${CLAUDE_PROJECT_DIR}", str(proj))
+                            .replace("<project>", str(proj))
+                            .replace("<run>", str(run))
+                            .replace("<run dir>", str(run))
+                            .replace("<run folder>", str(run))
+                            .replace("BUG-<n>", "BUG-1")
+                            .replace("BUG-n", "BUG-1")
+                        )
+                        # Drop optional [...] markers while keeping the option inside for option-name checks
+                        plain = re.sub(r"\[([^\]]+)\]", r"\1", cmd)
+                        plain = re.sub(r"<[^<>]+>", "PROJ-1", plain)
+                        words = shlex.split(plain)
+                        cmd_name = words[1]
+                        known = set(re.findall(r"--[a-z][a-z-]*[a-z]", usage.COMMANDS[cmd_name]))
+                        used = {w.split("=")[0] for w in words[2:] if w.startswith("--")}
+                        self.assertLessEqual(used, known, f"{rel}: {span}")
+                        self.assertEqual(ev(plain), (None, True), f"{rel}: {plain}")
+                        self.assertIsNotNone(
+                            ev(plain, "qa-sdet:qa-explorer")[0], f"{rel}: explorer must be denied: {plain}"
+                        )
+            self.assertGreaterEqual(found, 5)
+
     def test_every_qa_mem_command_the_docs_name_exists(self):
         """A removed command (crawl, impact, explore-next, …) left in a doc sends an agent to a usage error."""
         for f in ALL:

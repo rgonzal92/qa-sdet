@@ -461,5 +461,210 @@ class ReviewFixes(Submit):
         self.assertNotIn(token, json.dumps(ctx))
 
 
+class DuplicateDetection(Base):
+    """Unified context-aware duplicate search in `qa-mem bug-context`."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(app="x", jiraProject="PROJ", jiraBaseUrl="https://jira.example", jiraBugLinkType="Blocks")
+
+    def _mock_acli(self, calls, *, open_hits=(), resolved_hits=(), views=None):
+        views = views or {}
+
+        def run(argv, **kw):
+            calls.append(list(argv))
+            if argv[1:4] == ["jira", "workitem", "search"]:
+                jql = argv[argv.index("--jql") + 1]
+                items = list(resolved_hits) if "statusCategory = Done" in jql else list(open_hits)
+                return subprocess.CompletedProcess(argv, 0, json.dumps(items), "")
+            if argv[1:4] == ["jira", "workitem", "view"]:
+                key = argv[4]
+                payload = views.get(
+                    key,
+                    {
+                        "key": key,
+                        "fields": {
+                            "summary": f"Summary {key}",
+                            "description": "Full defect description",
+                            "status": {"name": "Open", "statusCategory": {"key": "new"}},
+                            "resolution": None,
+                            "issuetype": {"name": "Bug"},
+                            "priority": {"name": "High"},
+                            "labels": ["zones"],
+                            "components": [{"name": "api"}],
+                            "issuelinks": [],
+                            "updated": "2026-11-28T10:00:00Z",
+                        },
+                    },
+                )
+                return subprocess.CompletedProcess(argv, 0, json.dumps(payload), "")
+            raise AssertionError(f"unexpected acli call: {argv}")
+
+        return run
+
+    def test_uses_full_body_context_excludes_own_tickets_and_honors_jira_project_override(self):
+        self.config(app="x")  # no jiraProject in config
+        bug = {
+            "route": "/zones",
+            "title": "Zone max value saves 131",
+            "endpoint": "POST /api/zones",
+            "symptom": "payload persists 131",
+            "severity": "HIGH",
+            "classification": "CONFIRMED",
+        }
+        run = {**RUN1, "cases": [{"id": "TC-2", "status": "FAIL", "bug": "BUG-1"}], "bugs": [bug]}
+        d = self.rundir("PROJ-1", plan=PLAN1, runs=[("zones", run)])
+        (d / "bugs/BUG-1.md").write_text(
+            "# Zone max value saves 131\n\n**Route:** /zones\n\n## Actual Behavior\n"
+            "Payload persists 131.\n\n## Evidence\n- Network: POST /api/zones → 500\n- Console: TypeError: bad limit\n"
+        )
+        calls = []
+        open_hits = [
+            {
+                "key": "PROJ-1",
+                "fields": {"summary": "Self bug", "status": {"name": "Open", "statusCategory": {"key": "new"}}},
+            },
+            {
+                "key": "OPS-88",
+                "fields": {
+                    "summary": "Velocity ceiling ignored",
+                    "status": {"name": "Open", "statusCategory": {"key": "new"}},
+                },
+            },
+        ]
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch("subprocess.run", side_effect=self._mock_acli(calls, open_hits=open_hits)),
+        ):
+            code, out, err = cli(
+                "bug-context",
+                str(self.proj),
+                "--run",
+                str(d),
+                "--bug",
+                "BUG-1",
+                "--jira-project",
+                "OPS",
+                "--search",
+                "velocity ceiling",
+            )
+        self.assertEqual(code, 0, err)
+        ctx = json.loads(out)
+        dups = ctx["jira_duplicates"]
+        self.assertTrue(dups["searched"])
+        self.assertEqual(dups["status"], "complete")
+        self.assertFalse(dups["cached"])
+        self.assertEqual(dups["project"], "OPS")
+        self.assertIn("PROJ-1", dups["excluded_keys"])
+        self.assertEqual([x["key"] for x in dups["items"]], ["OPS-88"])
+        self.assertTrue(dups["items"][0]["enriched"])
+        self.assertEqual(dups["items"][0]["lifecycle"], "open")
+        self.assertIn("Full defect description", dups["items"][0]["description"])
+        jqls = [c[c.index("--jql") + 1] for c in calls if c[1:4] == ["jira", "workitem", "search"]]
+        self.assertTrue(any("project = OPS" in j for j in jqls), jqls)
+        self.assertTrue(all("AND key != PROJ-1" in j for j in jqls), jqls)
+        self.assertTrue(any("TypeError" in j for j in jqls), jqls)
+        self.assertTrue(any('text ~ "velocity ceiling"' in j for j in jqls), jqls)
+
+    def test_no_dup_check_bypasses_existing_cache(self):
+        d = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
+        (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")
+        v2_cache = {
+            "version": 2,
+            "bugs": {
+                "BUG-1": {
+                    "version": 2,
+                    "status": "complete",
+                    "checked_at": "2026-12-02T22:00:00Z",
+                    "project": "PROJ",
+                    "excluded_keys": ["PROJ-1"],
+                    "truncated": False,
+                    "errors": [],
+                    "skip_reason": "",
+                    "queries": [],
+                    "items": [{"key": "PROJ-77", "summary": "Cached hit", "lifecycle": "open", "enriched": True}],
+                    "assessment": None,
+                }
+            },
+        }
+        (d / ".data/jira-dups.json").write_text(json.dumps(v2_cache))
+        ctx = bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(run=str(d), bug="BUG-1", dup_check=False))
+        dups = ctx["jira_duplicates"]
+        self.assertFalse(dups["searched"])
+        self.assertEqual(dups["status"], "skipped")
+        self.assertEqual(dups["why"], "disabled")
+        self.assertEqual(dups["items"], [])
+
+    def test_reuses_valid_v2_cache_and_refreshes_legacy_failed_or_search_override(self):
+        d = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
+        (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")
+        v2_ok = {
+            "version": 2,
+            "bugs": {
+                "BUG-1": {
+                    "version": 2,
+                    "status": "complete",
+                    "checked_at": "2026-12-02T22:00:00Z",
+                    "project": "PROJ",
+                    "excluded_keys": ["PROJ-1"],
+                    "truncated": False,
+                    "errors": [],
+                    "skip_reason": "",
+                    "queries": [
+                        {"purpose": "open_core", "jql": "q", "count": 1, "limit": 20, "truncated": False, "error": ""}
+                    ],
+                    "items": [{"key": "PROJ-77", "summary": "Cached hit", "lifecycle": "open", "enriched": True}],
+                    "assessment": None,
+                }
+            },
+        }
+        (d / ".data/jira-dups.json").write_text(json.dumps(v2_ok))
+        calls = []
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch("subprocess.run", side_effect=self._mock_acli(calls)),
+        ):
+            ctx = bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(run=str(d), bug="BUG-1"))
+        self.assertTrue(ctx["jira_duplicates"]["cached"])
+        self.assertEqual(calls, [])  # valid v2 cache reused without hitting acli
+
+        # Passing --search bypasses cache and searches live
+        open_hit = [
+            {
+                "key": "PROJ-90",
+                "fields": {"summary": "New synonym hit", "status": {"name": "Open", "statusCategory": {"key": "new"}}},
+            }
+        ]
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch("subprocess.run", side_effect=self._mock_acli(calls, open_hits=open_hit)),
+        ):
+            ctx2 = bug_ticket.bug_context(
+                self.proj, bug_ticket.ContextRequest(run=str(d), bug="BUG-1", searches=("velocity",))
+            )
+        self.assertFalse(ctx2["jira_duplicates"]["cached"])
+        self.assertTrue(calls)
+
+        # Legacy v1 or failed cache triggers fresh live search when acli is present
+        for bad_cache in (
+            {"BUG-1": [{"key": "PROJ-3", "summary": "Old shallow"}]},
+            {
+                "version": 2,
+                "bugs": {
+                    "BUG-1": {"version": 2, "status": "failed", "project": "PROJ", "errors": ["err"], "items": []}
+                },
+            },
+        ):
+            (d / ".data/jira-dups.json").write_text(json.dumps(bad_cache))
+            calls.clear()
+            with (
+                mock.patch("shutil.which", return_value="/usr/bin/acli"),
+                mock.patch("subprocess.run", side_effect=self._mock_acli(calls, open_hits=open_hit)),
+            ):
+                ctx3 = bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(run=str(d), bug="BUG-1"))
+            self.assertFalse(ctx3["jira_duplicates"]["cached"])
+            self.assertEqual(ctx3["jira_duplicates"]["items"][0]["key"], "PROJ-90")
+
+
 if __name__ == "__main__":
     unittest.main()

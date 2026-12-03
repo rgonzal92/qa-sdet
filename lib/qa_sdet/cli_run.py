@@ -264,29 +264,85 @@ def cmd_run_cases(args: list[str]) -> int | None:
 
 
 def cmd_dup_check(args: list[str]) -> int | None:
-    from . import inbox
+    from . import inbox, jira_dups
 
-    o = usage.opts(args, flags=("--all",))
+    o = usage.opts(
+        args,
+        flags=("--all", "--json", "--no-report", "--no-enrich"),
+        valued=("--assess", "--match", "--reason", "--query", "--jira-project", "--exclude"),
+        multi=("--search",),
+    )
+    pos, bad = o["_"], f"usage: qa-mem dup-check {usage.COMMANDS['dup-check']}"
+    if o.get("--no-report") and not o.get("--all"):
+        raise core.BadInput("dup-check: --no-report is only valid with --all")
+    modes = sum(bool(x) for x in ("--query" in o, o.get("--all"), "--assess" in o))
+    if modes > 1:
+        raise core.BadInput(bad)
+    if "--query" in o:
+        if pos or any(k in o for k in ("--match", "--reason")):
+            raise core.BadInput(bad)
+        excl = [o["--exclude"]] if "--exclude" in o else []
+        print(
+            inbox.dup_query(
+                o["--query"],
+                jira_project=o.get("--jira-project", ""),
+                exclude=excl,
+                searches=o.get("--search", ()),
+                enrich=not o.get("--no-enrich"),
+                as_json=bool(o.get("--json")),
+            )
+        )
+        return 0
     if o.get("--all"):
-        if len(o["_"]) != 1 or not (Path(o["_"][0]) / ".data").is_dir():
-            raise core.BadInput(f"usage: qa-mem dup-check {usage.COMMANDS['dup-check']}")
-        said, searched = inbox.dup_check_all(o["_"][0])
-        if searched:  # the hits are saved: the report shows them (inbox sits below report)
+        if (
+            len(pos) != 1
+            or not (Path(pos[0]) / ".data").is_dir()
+            or any(k in o for k in ("--match", "--reason", "--search", "--jira-project", "--exclude", "--no-enrich"))
+        ):
+            raise core.BadInput(bad)
+        said, wrote = inbox.dup_check_all(pos[0], as_json=bool(o.get("--json")))
+        if wrote and not o.get("--no-report"):  # hits saved: render report unless caller passes --no-report
             from . import report
 
-            report.write_report(Path(o["_"][0]).resolve())
+            report.write_report(Path(pos[0]).resolve())
         print(said)
         return 0
-    if len(args) != 2 or not (Path(args[0]) / ".data").is_dir() or not re.fullmatch(r"BUG-\d+", args[1]):
-        raise core.BadInput("usage: <acli jira workitem search ... --json> | qa-mem dup-check <run dir> <BUG-n>")
+    if "--assess" in o:
+        if (
+            len(pos) != 2
+            or not (Path(pos[0]) / ".data").is_dir()
+            or any(k in o for k in ("--search", "--json", "--jira-project", "--exclude", "--no-enrich"))
+        ):
+            raise core.BadInput(bad)
+        print(
+            inbox.dup_assess(
+                pos[0],
+                pos[1],
+                o["--assess"],
+                match=o.get("--match", ""),
+                reason=o.get("--reason", ""),
+            )
+        )
+        return 0
+    if "--search" in o:
+        if (
+            len(pos) != 2
+            or not (Path(pos[0]) / ".data").is_dir()
+            or not re.fullmatch(r"BUG-\d+", pos[1])
+            or any(k in o for k in ("--match", "--reason", "--jira-project", "--exclude", "--no-enrich"))
+        ):
+            raise core.BadInput(bad)
+        print(inbox.dup_check_bug(pos[0], pos[1], o["--search"], as_json=bool(o.get("--json"))))
+        return 0
+    # Legacy stdin pipe mode: <acli search JSON> | qa-mem dup-check <run dir> <BUG-n>
+    if len(o) > 1 or len(pos) != 2 or not (Path(pos[0]) / ".data").is_dir() or not re.fullmatch(r"BUG-\d+", pos[1]):
+        raise core.BadInput(bad)
     try:
         data = json.loads(sys.stdin.read() or "[]")
     except ValueError as e:
         raise core.BadInput(f"dup-check: stdin is not the acli search JSON ({e})") from e
-    hits = inbox.save_dups(args[0], {args[1]: data})[args[1]]
-    print(
-        f"{args[1]}: {len(hits)} possible duplicate(s) saved; qa-mem report --handoff shows them above its filing command"
-    )
+    entry = inbox.save_dups(pos[0], {pos[1]: data})[pos[1]]
+    print(jira_dups.format_summary(pos[1], entry))
     return 0
 
 
@@ -346,7 +402,12 @@ def cmd_trace_out(args: list[str]) -> int | None:
 def cmd_bug_context(args: list[str]) -> int | None:
     from . import bug_ticket
 
-    o = usage.opts(args, flags=("--no-dup-check",), valued=("--run", "--ticket", "--bug", "--query", "--route"))
+    o = usage.opts(
+        args,
+        flags=("--no-dup-check",),
+        valued=("--run", "--ticket", "--bug", "--query", "--route", "--jira-project"),
+        multi=("--search",),
+    )
     pos = o["_"]
     picked = [bool(pos[1:]), "--run" in o, "--ticket" in o, "--query" in o]
     if not pos or len(pos) > 2 or sum(picked) != 1 or (("--run" in o or "--ticket" in o) != ("--bug" in o)):
@@ -359,6 +420,8 @@ def cmd_bug_context(args: list[str]) -> int | None:
         query=o.get("--query", ""),
         route=o.get("--route", ""),
         dup_check=not o.get("--no-dup-check"),
+        jira_project=o.get("--jira-project", ""),
+        searches=tuple(o.get("--search", ())),
     )
     print(json.dumps(bug_ticket.bug_context(pos[0], req), indent=1, ensure_ascii=False))
     return 0

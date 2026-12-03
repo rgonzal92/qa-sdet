@@ -100,7 +100,9 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "console-card": "<png> [--match <text>]",
     "report": "<run dir> [--handoff]",
     "audit-bugs": "<run dir>",
-    "dup-check": "<run dir> <BUG-n>   (acli search JSON on stdin) | dup-check <run dir> --all",
+    "dup-check": "<run dir> --all [--json] [--no-report] | dup-check <run dir> <BUG-n> [--search <text>]... [--json] "
+    "| dup-check <run dir> <BUG-n> --assess <verdict> [--match <KEY>] [--reason <text>] "
+    "| dup-check --query <text> [--jira-project <KEY>] [--exclude <K1,K2>] [--search <text>]... [--no-enrich] [--json]",
     "body-check": "<run dir> --slug <slug> <#> | --all   (the response body of request <#> on stdin; --all reads "
     "every unchecked one from the open browser)",
     "case": "<run dir> --slug <slug> <TC-id> PASS|FAIL|BLOCKED|QUESTION|NOT_RUN --note '<line>' [--evidence <png> "
@@ -113,7 +115,8 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "trace-context": "<project> [--tickets K1,K2] [--query <text>] [--repo <dir>]...",
     "trace-out": "<project> (--keys K1,K2 [--title <text>] | --label <text>)",
     "bug-context": "<project> (<file> | --run <dir> --bug <BUG-n> | --ticket <KEY> --bug <BUG-n> | --query <text>) "
-    "[--route <route>] [--no-dup-check]   (read-only: what a Jira bug ticket rests on)",
+    "[--route <route>] [--jira-project <KEY>] [--search <text>]... [--no-dup-check]   "
+    "(read-only: what a Jira bug ticket rests on)",
     "bug-stage": "<project> <ticket.md> [--jira-project <KEY>] [--parent <KEY>] [--link <KEY>] [--label <label>]... "
     "[--priority <name>] [--bug-hash <hash>] | bug-stage <project> --discard <staged.json>",
     "bug-submit": "<project> <staged.json> --confirm-hash <hash>   (creates the Jira ticket; the guard asks you first)",

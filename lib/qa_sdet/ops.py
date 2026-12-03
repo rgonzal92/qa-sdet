@@ -597,7 +597,11 @@ def _brief_cases(job: Job):
     # the Known bugs search, given here or stored once in plan.json for every dispatch of the run
     known = job.order.known_bugs or (kb if isinstance(kb := job.plan.get("known_bugs"), str) else "")
     if known.strip():
-        out += ["", "## Known Jira bugs (no hash: name the key, never list them in bugs)", known.strip()[:4000]]
+        out += [
+            "",
+            "## Known Jira bugs (open: name the key, never file a duplicate in bugs; resolved/closed: if it still reproduces, report it as a new regression naming the old key)",
+            known.strip()[:4000],
+        ]
     return out
 
 

@@ -13,7 +13,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import audit, core, jira, memory, report_blocks, results, scan, scrub, trace, workspace
+from . import audit, core, jira_dups, memory, report_blocks, results, scan, scrub, trace, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:
@@ -45,6 +45,8 @@ class ContextRequest:
     query: str = ""  # a description in the user's words
     route: str = ""  # the page it happens on, when known
     dup_check: bool = True  # search Jira for possible duplicates (read-only acli)
+    jira_project: str = ""  # explicit Jira project key (overrides config jiraProject)
+    searches: tuple[str, ...] = ()  # optional agent-supplied alternative search phrases (--search)
 
 
 @core.record
@@ -130,10 +132,7 @@ def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str]]
         (b for b in bugs if " ".join(str(b.get("title") or "").split()).lower() == said), {}
     )
     failed = [c for c in results.merged_cases(d["plan"], d["runs"]) if bid in results.case_bugs(c)]
-    try:
-        dups = json.loads((run / ".data" / "jira-dups.json").read_text(encoding="utf-8")).get(bid)
-    except (OSError, ValueError, AttributeError):
-        dups = None
+    dups = jira_dups.load_dups(run).get(bid)
     warnings = [p for _, p in audit.draft_issues(text) + audit.oracle_issues(text, d["plan"])]
     named = Path(core.as_text(entry.get("evidence"))).name
     files = [run / "evidence" / f"{bid}{ext}" for ext in (".png", "-console.png", ".webm", "-network.txt")]
@@ -166,22 +165,86 @@ def _memory(route: str, symptom: str) -> JsonObj:
     return {"db": True, "matches": [{k: row[k] for k in keep} for _, row in hits]}
 
 
-def _duplicates(cfg: JsonObj, title: str, req: ContextRequest, cached) -> JsonObj:
-    """Open Jira bugs sharing the title's words: the run's cached search, else a read-only acli search."""
-    if cached is not None:
-        return {"searched": True, "cached": True, "items": cached}
-    project, acli = str(cfg.get("jiraProject") or "").strip(), shutil.which("acli")
-    terms = " ".join(trace.extract_terms(title)[:3])
-    if not (req.dup_check and acli and project and terms and KEY_RE.fullmatch(project.upper())):
-        why = "no acli" if not acli else "no jiraProject" if not project else "no search words" if not terms else "off"
-        return {"searched": False, "why": why, "items": []}
-    jql = f'project = {project.upper()} AND type = Bug AND statusCategory != Done AND text ~ "{terms}"'
-    data, err = jira.acli_json(acli, ["jira", "workitem", "search", "--jql", jql, "--limit", "10", "--json"], 60)
-    if err:
-        return {"searched": False, "why": scrub.redact(err), "items": []}
-    items = [x for x in jira.items(data) if isinstance(x, dict) and x.get("key")]
-    summary = lambda x: str((x.get("fields") if isinstance(x.get("fields"), dict) else x).get("summary") or "")
-    return {"searched": True, "items": [{"key": x["key"], "summary": scrub.redact(summary(x))[:200]} for x in items]}
+def _dup_projects(cfg: JsonObj, req: ContextRequest, tickets: list[str]) -> tuple[str, ...]:
+    if req.jira_project.strip():
+        key = req.jira_project.strip().upper()
+        if not KEY_RE.fullmatch(key):
+            raise core.BadInput(f"bug-context: --jira-project is not a Jira project key: {req.jira_project!r}")
+        return (key,)
+    from_tickets = list(
+        dict.fromkeys(k.rsplit("-", 1)[0].upper() for k in tickets if workspace.KEY_RE.fullmatch(k.strip().upper()))
+    )
+    if from_tickets:
+        return tuple(from_tickets)
+    cfg_proj = str(cfg.get("jiraProject") or "").strip().upper()
+    return (cfg_proj,) if KEY_RE.fullmatch(cfg_proj) else ()
+
+
+def _duplicates(cfg: JsonObj, signals: jira_dups.DefectSignals, req: ContextRequest, run: JsonObj | None) -> JsonObj:
+    """Context-aware Jira duplicate search: honors --no-dup-check first, reuses valid v2 cache, else runs live
+    multi-angle search + bounded enrichment via jira_dups."""
+    tickets = [str(k).strip().upper() for k in (run["tickets"] if run else []) if k]
+    projects = _dup_projects(cfg, req, tickets)
+    proj_str = ",".join(projects)
+    if not req.dup_check:
+        return {
+            "searched": False,
+            "status": "skipped",
+            "cached": False,
+            "project": proj_str,
+            "excluded_keys": tickets,
+            "truncated": False,
+            "errors": [],
+            "why": "disabled",
+            "queries": [],
+            "items": [],
+            "assessment": None,
+        }
+    cached = run.get("cached_duplicates") if run else None
+    if not req.searches and projects and isinstance(cached, dict) and jira_dups.is_usable_cache(cached, projects[0]):
+        return scrub.redact_json(
+            {
+                **cached,
+                "searched": True,
+                "cached": True,
+                "why": "; ".join(cached.get("errors") or []) if cached.get("status") == "partial" else "",
+            }
+        )
+    res = jira_dups.search_duplicates(
+        signals,
+        jira_dups.SearchOptions(
+            projects=projects,
+            exclude_keys=tuple(tickets),
+            extra_searches=req.searches,
+            enrich=True,
+        ),
+    )
+    if (
+        res["status"] == "skipped"
+        and res["skip_reason"] == "no_acli"
+        and isinstance(cached, dict)
+        and cached.get("items")
+    ):
+        return scrub.redact_json(
+            {
+                **cached,
+                "searched": False,
+                "status": "partial",
+                "cached": True,
+                "why": "no acli (showing cached hits)",
+            }
+        )
+    if isinstance(cached, dict) and isinstance(cached.get("assessment"), dict) and res.get("assessment") is None:
+        res["assessment"] = cached["assessment"]
+    st = res["status"]
+    why = (
+        res.get("skip_reason") or ""
+        if st == "skipped"
+        else "; ".join(res.get("errors") or [])
+        if st in ("failed", "partial")
+        else ""
+    )
+    return scrub.redact_json({**res, "searched": st in ("complete", "partial"), "cached": False, "why": why})
 
 
 def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
@@ -206,6 +269,14 @@ def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
     if run and run["entry"].get("route"):
         routes.insert(0, str(run["entry"]["route"]))
     tickets = run["tickets"] if run else []
+    signals = jira_dups.extract_signals(
+        text,
+        title=title,
+        route=routes[0] if routes else "",
+        entry=run["entry"] if run else None,
+        failed_cases=run["failed_cases"] if run else (),
+        extra_searches=req.searches,
+    )
     return {
         "source": {
             "kind": "draft" if is_draft else "markdown" if path else "text",
@@ -224,7 +295,7 @@ def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
             "ac_field": str(cfg.get("jiraBugAcField") or ""),
         },
         "link_ticket": tickets[0] if len(tickets) == 1 else "",
-        "jira_duplicates": _duplicates(cfg, title, req, run["cached_duplicates"] if run else None),
+        "jira_duplicates": _duplicates(cfg, signals, req, run),
         "manual_attachments": files,
         "rules": scrub.redact(workspace.read_rules(proj)),
     }

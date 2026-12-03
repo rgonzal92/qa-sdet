@@ -145,6 +145,151 @@ def ticket_fingerprint(fields, ac_field="", legacy=False):
 
 # an acli error that says it is not signed in, not that the ticket is wrong
 ACLI_AUTH_RE = re.compile(r"not (logged|signed) in|log ?in|sign ?in|auth|unauthori[sz]ed|\b401\b|credential", re.I)
+ACLI_PERM_RE = re.compile(r"\b403\b|forbidden|permission|access denied|not permitted", re.I)
+ACLI_RATE_RE = re.compile(r"\b429\b|rate.?limit|too many requests|throttl", re.I)
+ACLI_QUERY_RE = re.compile(
+    r"\b400\b|error in the jql|\bjql\b|issue ?type|field ['\"]?[^'\"]+['\"]? (?:does not|cannot|not)|"
+    r"does not exist|unreadable json",
+    re.I,
+)
+ACLI_NET_RE = re.compile(
+    r"timed? ?out|timeout|connection|econn|enotfound|dns|network|unreachable|tls|ssl|\b50[0234]\b|"
+    r"bad gateway|service unavailable|gateway timeout",
+    re.I,
+)
+
+DONE_STATUSES = {"done", "closed", "resolved", "verified", "released"}
+REJECTED_RESOLUTIONS = {
+    "won't do",
+    "wont do",
+    "won't fix",
+    "wont fix",
+    "duplicate",
+    "cannot reproduce",
+    "declined",
+    "invalid",
+    "not a bug",
+    "rejected",
+    "obsolete",
+    "incomplete",  # Jira's own resolution for work that was not done
+    "cancelled",
+    "canceled",
+}  # a team's closing status can say it too, with no resolution (found live: "Obsolete")
+FIXED_RESOLUTIONS = {
+    "fixed",  # Jira Server and Data Center's own
+    "done",  # Jira Cloud's own, and what a team-managed project sets on every done status
+    "resolved",
+    "complete",
+    "completed",
+}  # the only resolutions read as a fix: any other (Can't Reproduce, Works as Designed, a translated name) is the user's
+
+
+def spelled(name):
+    """A resolution or status name as lifecycle checks compare it: letters and digits only, so Won\u2019t Do (an editor's
+    apostrophe), Won't  Do and WONTFIX (another tracker's) are the names they spell."""
+    return re.sub(r"[\W_]+", "", str(name or "").lower())
+
+
+REJECTED = {spelled(x) for x in REJECTED_RESOLUTIONS}
+# a name that only holds one of these says rejected too ("Closed as Duplicate"), in the same letters-only spelling
+REJECTION_WORDS = ("duplicate", "wont", "invalid", "cancel", "obsolete", "rejected", "notabug", "cannotreproduce")
+
+
+def says_rejected(name):
+    s = spelled(name)
+    return s in REJECTED or any(w in s for w in REJECTION_WORDS)
+
+
+FIXED = {spelled(x) for x in FIXED_RESOLUTIONS}
+
+
+def classify_jira_state(status_obj, resolution_obj=None):
+    """(lifecycle, status_name, status_category, resolution_name) of a Jira work item.
+    lifecycle is one of 'open', 'resolved_fixed', 'resolved_rejected', 'resolved_other'."""
+    st_name = field_name(status_obj).strip()
+    cat = status_obj.get("statusCategory") if isinstance(status_obj, dict) else None
+    cat_key = str((cat.get("key") or cat.get("name") or "") if isinstance(cat, dict) else "").strip().lower()
+    res_name = field_name(resolution_obj).strip()
+    is_done = cat_key == "done" or st_name.lower() in DONE_STATUSES or (not cat_key and says_rejected(st_name))
+    if not is_done:
+        return "open", st_name, cat_key, res_name
+    if says_rejected(st_name) or (res_name and says_rejected(res_name)):
+        return "resolved_rejected", st_name, cat_key, res_name
+    if (spelled(res_name) in FIXED) if res_name else (st_name.lower() in DONE_STATUSES):
+        return "resolved_fixed", st_name, cat_key, res_name
+    return "resolved_other", st_name, cat_key, res_name
+
+
+def search_error(data):
+    """Detect a soft Jira error envelope in parsed JSON (even on exit 0), or '' when none is present."""
+    if not isinstance(data, dict):
+        return ""
+    parts = []
+    msgs = data.get("errorMessages")
+    if isinstance(msgs, list):
+        parts += [str(m).strip() for m in msgs if isinstance(m, str) and m.strip()]
+    errs = data.get("errors")
+    if isinstance(errs, dict) and errs:
+        parts += [f"{k}: {v}" for k, v in errs.items() if str(v).strip()]
+    elif isinstance(errs, list):
+        parts += [str(e).strip() for e in errs if str(e).strip()]
+    err = data.get("error")
+    if isinstance(err, str) and err.strip():
+        parts.append(err.strip())
+    elif isinstance(err, dict):
+        msg = str(err.get("message") or err.get("error") or "").strip()
+        if msg:
+            parts.append(msg)
+    return core.short("; ".join(parts), 200) if parts else ""
+
+
+def search_truncated(data, raw_count, limit):
+    """True when an acli search payload indicates results were capped or more pages exist."""
+    if isinstance(data, dict):
+        if data.get("isLast") is False:
+            return True
+        tok = data.get("nextPageToken")
+        if isinstance(tok, str) and tok.strip():
+            return True
+        total = data.get("total")
+        if isinstance(total, int) and not isinstance(total, bool) and total > raw_count:
+            return True
+    return limit > 0 and raw_count >= limit
+
+
+def classify_acli_error(err):
+    """Classify an acli error string into 'auth', 'permission', 'rate_limit', 'network', or 'query'."""
+    text = str(err or "")
+    if ACLI_AUTH_RE.search(text):
+        return "auth"
+    if ACLI_PERM_RE.search(text):
+        return "permission"
+    if ACLI_RATE_RE.search(text):
+        return "rate_limit"
+    if ACLI_QUERY_RE.search(text):
+        return "query"
+    if ACLI_NET_RE.search(text):
+        return "network"
+    return "query"
+
+
+def view_workitem(acli, key, fields, fallback_fields="", timeout=30):
+    """Read-only `acli jira workitem view <key> --fields <fields> --json`, falling back to `fallback_fields` on a
+    query/field-rejection error (never on auth, permission, rate-limit, or network failures)."""
+    data, err = acli_json(acli, ["jira", "workitem", "view", key, "--fields", fields, "--json"], timeout=timeout)
+    if err is None and (soft := search_error(data)):
+        data, err = None, soft
+    if err and fallback_fields and fallback_fields != fields and classify_acli_error(err) == "query":
+        data, err = acli_json(
+            acli, ["jira", "workitem", "view", key, "--fields", fallback_fields, "--json"], timeout=timeout
+        )
+        if err is None and (soft := search_error(data)):
+            data, err = None, soft
+    if err:
+        return None, err
+    if not isinstance(data, dict):
+        return None, "unexpected workitem view response"
+    return data, None
 
 
 def _ticket_calls(acli, key, ac_field):

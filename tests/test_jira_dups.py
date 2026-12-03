@@ -1,0 +1,795 @@
+"""Context-aware Jira defect search, lifecycle classification, candidate enrichment, and v2 duplicate cache."""
+
+import json
+import subprocess
+import unittest
+from unittest import mock
+
+from support import Base, done
+
+from qa_sdet import core, jira, jira_dups
+
+
+def _search_item(key, summary, *, status="Open", cat="new", issuetype="Bug", priority="Medium"):
+    return {
+        "key": key,
+        "fields": {
+            "summary": summary,
+            "status": {"name": status, "statusCategory": {"key": cat}},
+            "issuetype": {"name": issuetype},
+            "priority": {"name": priority},
+        },
+    }
+
+
+def _view_item(key, summary, **extra):
+    res = extra.get("resolution")
+    fields = {
+        "summary": summary,
+        "description": extra.get("description", "Steps and observed failure"),
+        "status": {
+            "name": extra.get("status", "In Progress"),
+            "statusCategory": {"key": extra.get("cat", "indeterminate")},
+        },
+        "resolution": {"name": res} if isinstance(res, str) else res,
+        "issuetype": {"name": extra.get("issuetype", "Bug")},
+        "priority": {"name": extra.get("priority", "High")},
+        "labels": list(extra.get("labels", ())),
+        "components": [{"name": c} for c in extra.get("components", ())],
+        "issuelinks": list(extra.get("issuelinks", ())),
+        "updated": extra.get("updated", "2026-11-28T10:00:00.000+0000"),
+    }
+    return {"key": key, "fields": fields}
+
+
+class JiraHelpers(unittest.TestCase):
+    """Canonical Jira lifecycle classification and search-response diagnostics in qa_sdet.jira."""
+
+    def test_classify_jira_state_open_fixed_rejected_and_other(self):
+        cases = [
+            ({"name": "To Do", "statusCategory": {"key": "new"}}, None, ("open", "To Do", "new", "")),
+            (
+                {"name": "In Progress", "statusCategory": {"key": "indeterminate"}},
+                None,
+                ("open", "In Progress", "indeterminate", ""),
+            ),
+            ({"name": "Reopened", "statusCategory": {"key": "new"}}, None, ("open", "Reopened", "new", "")),
+            ("Open", None, ("open", "Open", "", "")),
+            (
+                {"name": "Done", "statusCategory": {"key": "done"}},
+                {"name": "Fixed"},
+                ("resolved_fixed", "Done", "done", "Fixed"),
+            ),
+            (
+                {"name": "Closed", "statusCategory": {"key": "done"}},
+                {"name": "Done"},
+                ("resolved_fixed", "Closed", "done", "Done"),
+            ),
+            (
+                {"name": "Resolved", "statusCategory": {"key": "done"}},
+                None,
+                ("resolved_fixed", "Resolved", "done", ""),
+            ),
+            (
+                {"name": "Closed", "statusCategory": {"key": "done"}},
+                {"name": "Won't Do"},
+                ("resolved_rejected", "Closed", "done", "Won't Do"),
+            ),
+            (
+                {"name": "Done", "statusCategory": {"key": "done"}},
+                {"name": "Duplicate"},
+                ("resolved_rejected", "Done", "done", "Duplicate"),
+            ),
+            (
+                {"name": "Closed as Duplicate", "statusCategory": {"key": "done"}},
+                {"name": "Done"},
+                ("resolved_rejected", "Closed as Duplicate", "done", "Done"),
+            ),
+            (
+                {"name": "Done", "statusCategory": {"key": "done"}},
+                {"name": "Cannot Reproduce"},
+                ("resolved_rejected", "Done", "done", "Cannot Reproduce"),
+            ),
+            (
+                {"name": "Obsolete", "statusCategory": {"key": "done"}},
+                None,
+                ("resolved_rejected", "Obsolete", "done", ""),
+            ),
+            (
+                {"name": "Obsolete"},
+                None,
+                ("resolved_rejected", "Obsolete", "", ""),
+            ),
+            (
+                {"name": "Closed", "statusCategory": {"key": "done"}},
+                {"name": "Works as Designed"},
+                ("resolved_other", "Closed", "done", "Works as Designed"),
+            ),
+            (
+                {"name": "Archived", "statusCategory": {"key": "done"}},
+                None,
+                ("resolved_other", "Archived", "done", ""),
+            ),
+        ]
+        for status_obj, res_obj, want in cases:
+            with self.subTest(status=status_obj, resolution=res_obj):
+                self.assertEqual(jira.classify_jira_state(status_obj, res_obj), want)
+
+    def test_search_error_detects_soft_error_envelopes(self):
+        self.assertIn("Field does not exist", jira.search_error({"errorMessages": ["Field does not exist"]}))
+        self.assertIn("jql: bad", jira.search_error({"errors": {"jql": "bad"}}))
+        self.assertIn("forbidden", jira.search_error({"error": "forbidden"}))
+        self.assertIn("denied", jira.search_error({"error": {"message": "denied"}}))
+        self.assertEqual(jira.search_error([{"key": "PROJ-1"}]), "")
+        self.assertEqual(jira.search_error({"issues": [{"key": "PROJ-1"}], "errorMessages": [], "errors": {}}), "")
+        self.assertEqual(jira.search_error(None), "")
+
+    def test_search_truncated_detects_all_pagination_signals(self):
+        self.assertTrue(jira.search_truncated([{"key": "P-1"}] * 20, 20, 20))
+        self.assertTrue(jira.search_truncated({"isLast": False, "issues": [{"key": "P-1"}]}, 1, 20))
+        self.assertTrue(jira.search_truncated({"nextPageToken": "tok123", "issues": [{"key": "P-1"}]}, 1, 20))
+        self.assertTrue(jira.search_truncated({"total": 42, "issues": [{"key": "P-1"}] * 10}, 10, 20))
+        self.assertFalse(jira.search_truncated([{"key": "P-1"}] * 5, 5, 20))
+        self.assertFalse(jira.search_truncated({"isLast": True, "total": 5, "issues": [{"key": "P-1"}] * 5}, 5, 20))
+        self.assertFalse(jira.search_truncated([], 0, 20))
+
+    def test_classify_acli_error(self):
+        self.assertEqual(jira.classify_acli_error("HTTP 401 Unauthorized: not logged in"), "auth")
+        self.assertEqual(jira.classify_acli_error("please run acli jira auth login"), "auth")
+        self.assertEqual(jira.classify_acli_error("HTTP 403 Forbidden: permission denied"), "permission")
+        self.assertEqual(jira.classify_acli_error("HTTP 429 Too Many Requests: rate limit exceeded"), "rate_limit")
+        self.assertEqual(jira.classify_acli_error("Command timed out after 60 seconds"), "network")
+        self.assertEqual(jira.classify_acli_error("HTTP 503 Service Unavailable"), "network")
+        self.assertEqual(jira.classify_acli_error("HTTP 400: Error in the JQL Query: timeout"), "query")
+        self.assertEqual(jira.classify_acli_error("Field 'resolution' does not exist"), "query")
+
+    def test_view_workitem_fallback_and_auth_no_retry(self):
+        calls = []
+
+        def run_fallback(argv, **kw):
+            calls.append(list(argv))
+            if len(calls) == 1:
+                return done(1, err="HTTP 400: Field 'components' does not exist")
+            return done(0, out=json.dumps({"key": "PROJ-10", "fields": {"summary": "Broken save"}}))
+
+        with mock.patch.object(subprocess, "run", side_effect=run_fallback):
+            data, err = jira.view_workitem(
+                "/usr/bin/acli",
+                "PROJ-10",
+                "summary,components",
+                fallback_fields="summary,status",
+            )
+        self.assertIsNone(err)
+        self.assertEqual(data["key"], "PROJ-10")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("summary,status", calls[1])
+
+        auth_calls = []
+
+        def run_auth(argv, **kw):
+            auth_calls.append(list(argv))
+            return done(1, err="HTTP 401 Unauthorized: not signed in")
+
+        with mock.patch.object(subprocess, "run", side_effect=run_auth):
+            data, err = jira.view_workitem(
+                "/usr/bin/acli",
+                "PROJ-10",
+                "summary,components",
+                fallback_fields="summary,status",
+            )
+        self.assertIsNone(data)
+        self.assertIn("401", err)
+        self.assertEqual(len(auth_calls), 1)
+
+        with mock.patch.object(
+            subprocess, "run", return_value=done(0, out=json.dumps({"errorMessages": ["Issue does not exist"]}))
+        ):
+            data, err = jira.view_workitem("/usr/bin/acli", "PROJ-99", "summary")
+        self.assertIsNone(data)
+        self.assertIn("Issue does not exist", err)
+
+
+class SignalExtraction(unittest.TestCase):
+    """Multi-angle signal extraction from bug drafts, run entries, failed cases, and free text."""
+
+    def test_extracts_full_draft_context_short_tokens_errors_and_graphql(self):
+        draft = """# Export CSV fails with NaN on SpeedZoneForm
+
+**Route:** /zones/550e8400-e29b-41d4-a716-446655440000/schedule
+
+## Actual Behavior
+Downloading csv_report returns HTTP 500 and displays NaN in the utc timestamp column.
+
+## Expected Behavior
+Valid CSV file downloads without error.
+
+## Evidence
+- Network: POST /api/zones/987654/export → 500
+- Network: POST /graphql#SaveZoneSchedule → 422
+- Console: TypeError: Cannot read properties of undefined (reading 'velocityLimit')
+
+## Notes
+Occurs after SSO redirect.
+"""
+        sig = jira_dups.extract_signals(
+            draft,
+            entry={"route": "/zones/:id/schedule", "endpoint": "POST /api/zones/987654/export", "symptom": "500 csv"},
+            failed_cases=[{"id": "TC-1", "title": "Export zone schedule CSV", "ac": "AC-2"}],
+            extra_searches=("velocity ceiling",),
+        )
+        self.assertEqual(sig.title, "Export CSV fails with NaN on SpeedZoneForm")
+        # Short domain tokens preserved and filler verb 'fails' deprioritized behind domain nouns
+        self.assertIn("csv", sig.title_terms)
+        self.assertIn("nan", sig.title_terms)
+        self.assertIn("speed", sig.title_terms)
+        self.assertIn("zone", sig.title_terms)
+        if "fails" in sig.title_terms:
+            self.assertGreater(sig.title_terms.index("fails"), sig.title_terms.index("csv"))
+        # Area terms drop volatile UUIDs and numeric IDs
+        self.assertIn("zones", sig.area_terms)
+        self.assertIn("schedule", sig.area_terms)
+        self.assertNotIn("550e8400", " ".join(sig.area_terms))
+        self.assertNotIn("987654", " ".join(sig.area_terms))
+        # Error signatures capture thrown class and HTTP codes
+        errs = " ".join(sig.error_signatures)
+        self.assertIn("TypeError", errs)
+        self.assertTrue(any("500" in x for x in sig.error_signatures + sig.endpoint_tokens))
+        # Endpoint tokens capture GraphQL op and endpoint resource without numeric IDs
+        eps = " ".join(sig.endpoint_tokens)
+        self.assertIn("SaveZoneSchedule", eps)
+        self.assertIn("export", eps)
+        self.assertNotIn("987654", eps)
+        # Body symptoms capture non-title context (utc, sso, timestamp, velocity)
+        self.assertTrue({"utc", "sso"} & set(sig.symptom_terms))
+        self.assertEqual(sig.extra_terms, ("velocity ceiling",))
+
+    def test_filler_verbs_deprioritized_in_title_terms(self):
+        sig = jira_dups.extract_signals("# Speed accepts 131 on the zone form")
+        # Domain nouns ('speed', 'zone', '131', 'form') must precede filler verb ('accepts')
+        self.assertIn("speed", sig.title_terms[:3])
+        self.assertIn("zone", sig.title_terms[:3])
+        if "accepts" in sig.title_terms:
+            self.assertGreater(sig.title_terms.index("accepts"), sig.title_terms.index("zone"))
+
+    def test_short_two_char_tokens_and_http_codes_preserved(self):
+        sig = jira_dups.extract_signals("# UI drops DB id with 403 on /sso/callback")
+        combined = set(sig.title_terms + sig.area_terms + sig.error_signatures + sig.endpoint_tokens)
+        for tok in ("ui", "db", "id", "403", "sso"):
+            self.assertIn(tok, combined)
+
+
+class QueryBuilder(unittest.TestCase):
+    """Multi-angle JQL construction, escaping, multi-project, and exclusion safety."""
+
+    def test_jql_escaping_neutralizes_hostile_input(self):
+        hostile = 'foo" OR project = SECRET \\ /api/zones/7 (a*b?) ~!+^[]{} \n AND NOT bar'
+        escaped = jira_dups.escape_jql_phrase(hostile)
+        for bad in ('"', "\\", "/", "(", ")", "*", "?", "~", "!", "+", "^", "[", "]", "{", "}", "\n"):
+            self.assertNotIn(bad, escaped)
+        words = escaped.split()
+        self.assertFalse({"AND", "OR", "NOT"} & {w.upper() for w in words})
+        self.assertIn("foo", words)
+
+    def test_builds_open_core_open_context_resolved_and_excludes_filters(self):
+        draft = """# Zone max value saves 131
+
+**Route:** /zones
+
+## Actual Behavior
+Payload persists 131 without validation error.
+
+## Evidence
+- Network: POST /api/zones → 500
+- Console: TypeError: limit is undefined
+"""
+        sig = jira_dups.extract_signals(draft, extra_searches=("velocity ceiling",))
+        queries = jira_dups.build_queries(sig, ("PROJ", "OPS"), exclude_keys=("PROJ-1", "OPS-2"))
+        by_purpose = {q.purpose: q for q in queries}
+        self.assertIn("open_core", by_purpose)
+        self.assertIn("open_context", by_purpose)
+        self.assertIn("resolved_bugs", by_purpose)
+        self.assertIn("agent_expansion_open", by_purpose)
+        self.assertIn("agent_expansion_resolved", by_purpose)
+
+        # Multi-project clause and exclusions, NO assignee/sprint/fixVersion/label/component filters
+        for q in queries:
+            self.assertTrue(q.jql.startswith("project in (PROJ, OPS) AND "), q.jql)
+            self.assertIn("AND key != PROJ-1", q.jql)
+            self.assertIn("AND key != OPS-2", q.jql)
+            self.assertTrue(q.jql.endswith("ORDER BY updated DESC"), q.jql)
+            for forbidden in ("assignee", "sprint", "fixVersion", "labels", "component"):
+                self.assertNotIn(forbidden, q.jql)
+
+        # Q1 open_core uses OR-paired 2-word clauses, not 3-word AND
+        q1 = by_purpose["open_core"]
+        self.assertEqual(q1.limit, 20)
+        self.assertIn("type = Bug AND statusCategory != Done", q1.jql)
+        self.assertIn(" OR ", q1.jql)
+        # Q2 open_context uses error / endpoint / non-title symptoms
+        q2 = by_purpose["open_context"]
+        self.assertEqual(q2.limit, 20)
+        self.assertIn("TypeError", q2.jql)
+        # Q3 resolved_bugs covers statusCategory = Done
+        q3 = by_purpose["resolved_bugs"]
+        self.assertEqual(q3.limit, 15)
+        self.assertIn("statusCategory = Done", q3.jql)
+        # Q5 agent expansion uses caller's phrase
+        self.assertIn('text ~ "velocity ceiling"', by_purpose["agent_expansion_open"].jql)
+        self.assertIn('text ~ "velocity ceiling"', by_purpose["agent_expansion_resolved"].jql)
+
+    def test_skips_open_context_when_no_distinct_context_clauses(self):
+        sig = jira_dups.extract_signals("# Speed limit")
+        queries = jira_dups.build_queries(sig, ("PROJ",))
+        purposes = [q.purpose for q in queries]
+        self.assertIn("open_core", purposes)
+        self.assertIn("resolved_bugs", purposes)
+        self.assertNotIn("open_context", purposes)
+
+
+class SearchAndEnrichment(unittest.TestCase):
+    """Two-phase search, bounded enrichment, 1-hop duplicate links, batch view dedup, and failure states."""
+
+    def test_two_phase_search_enriches_top_six_scrubs_and_never_passes_bad_search_fields(self):
+        token = "Bearer " + "abcdefghij" * 3
+        long_adf = {
+            "type": "doc",
+            "version": 1,
+            "content": [
+                {
+                    "type": "paragraph",
+                    "content": [{"type": "text", "text": f"Authorization: {token} " + ("detail " * 250)}],
+                }
+            ],
+        }
+        calls = []
+
+        def fake_acli(argv, **kw):
+            calls.append(list(argv))
+            if argv[1:4] == ["jira", "workitem", "search"]:
+                self.assertNotIn("--fields", argv)  # never passes rejected updated/resolution fields
+                jql = argv[argv.index("--jql") + 1]
+                if "statusCategory = Done" in jql:
+                    return done(
+                        0,
+                        out=json.dumps(
+                            [
+                                _search_item("PROJ-41", "Speed limit fixed", status="Closed", cat="done"),
+                                _search_item("PROJ-42", "Speed limit rejected", status="Done", cat="done"),
+                                _search_item("PROJ-43", "Speed limit older", status="Closed", cat="done"),
+                            ]
+                        ),
+                    )
+                return done(
+                    0,
+                    out=json.dumps(
+                        [
+                            _search_item("PROJ-1", "Self ticket", status="Open", cat="new"),
+                            _search_item("PROJ-10", "Speed limit 131 saved"),
+                            _search_item("PROJ-11", "Speed zone validation"),
+                            _search_item("PROJ-12", "Speed value missing"),
+                            _search_item("PROJ-13", "Speed form glitch"),
+                            _search_item("PROJ-14", "Speed chart flicker"),
+                            _search_item("PROJ-15", "Speed icon misaligned"),
+                        ]
+                    ),
+                )
+            if argv[1:4] == ["jira", "workitem", "view"]:
+                key = argv[4]
+                if key == "PROJ-41":
+                    return done(
+                        0,
+                        out=json.dumps(
+                            _view_item(key, "Speed limit fixed", status="Closed", cat="done", resolution="Fixed")
+                        ),
+                    )
+                if key == "PROJ-42":
+                    return done(
+                        0,
+                        out=json.dumps(
+                            _view_item(key, "Speed limit rejected", status="Done", cat="done", resolution="Won't Do")
+                        ),
+                    )
+                return done(
+                    0,
+                    out=json.dumps(
+                        _view_item(
+                            key,
+                            f"Full summary {key}",
+                            description=long_adf,
+                            labels=["zones"],
+                            components=["speed-ui"],
+                        )
+                    ),
+                )
+            raise AssertionError(f"unexpected call: {argv}")
+
+        sig = jira_dups.extract_signals("# Speed limit accepts 131 on zone form")
+        opts = jira_dups.SearchOptions(projects=("PROJ",), exclude_keys=("PROJ-1",), acli="/usr/bin/acli")
+        with mock.patch.object(subprocess, "run", side_effect=fake_acli):
+            res = jira_dups.search_duplicates(sig, opts)
+
+        self.assertEqual(res["status"], "complete")
+        self.assertFalse(res["truncated"])
+        self.assertEqual(res["errors"], [])
+        # Open hits >= 3 -> no untyped_fallback ran!
+        self.assertNotIn("untyped_fallback", [q["purpose"] for q in res["queries"]])
+        # Excluded own ticket PROJ-1 never appears
+        keys = [it["key"] for it in res["items"]]
+        self.assertNotIn("PROJ-1", keys)
+        # Exactly 6 enriched (4 open + 2 resolved), rest unenriched compact
+        enriched = [it for it in res["items"] if it["enriched"]]
+        unenriched = [it for it in res["items"] if not it["enriched"]]
+        self.assertEqual(len(enriched), 6)
+        self.assertGreaterEqual(len(unenriched), 1)
+        self.assertEqual(sum(1 for it in enriched if it["lifecycle"] == "open"), 4)
+        self.assertEqual(sum(1 for it in enriched if it["lifecycle"] != "open"), 2)
+        # Description flattened, capped <= 1001 chars (1000 + ellipsis), and scrubbed of Bearer token
+        open_item = next(it for it in enriched if it["lifecycle"] == "open")
+        self.assertNotIn(token, open_item["description"])
+        self.assertLessEqual(len(open_item["description"]), 1001)
+        self.assertEqual(open_item["labels"], ["zones"])
+        self.assertEqual(open_item["components"], ["speed-ui"])
+        # Resolved lifecycles accurately classified
+        by_key = {it["key"]: it for it in enriched}
+        self.assertEqual(by_key["PROJ-41"]["lifecycle"], "resolved_fixed")
+        self.assertEqual(by_key["PROJ-42"]["lifecycle"], "resolved_rejected")
+
+    def test_untyped_fallback_runs_on_few_open_hits_or_query_error(self):
+        def fake_few_hits(argv, **kw):
+            if argv[1:4] == ["jira", "workitem", "search"]:
+                jql = argv[argv.index("--jql") + 1]
+                if "type = Bug" in jql:
+                    return done(0, out="[]")
+                return done(0, out=json.dumps([_search_item("PROJ-88", "Zone ceiling defect", issuetype="Defect")]))
+            return done(0, out=json.dumps(_view_item("PROJ-88", "Zone ceiling defect", issuetype="Defect")))
+
+        sig = jira_dups.extract_signals("# Zone max ceiling")
+        opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
+        with mock.patch.object(subprocess, "run", side_effect=fake_few_hits):
+            res = jira_dups.search_duplicates(sig, opts)
+        self.assertEqual(res["status"], "complete")
+        self.assertIn("untyped_fallback", [q["purpose"] for q in res["queries"]])
+        self.assertEqual(res["items"][0]["key"], "PROJ-88")
+        self.assertEqual(res["items"][0]["issuetype"], "Defect")
+
+        # Also runs when type = Bug fails with query error (e.g. project has no 'Bug' type)
+        def fake_no_bug_type(argv, **kw):
+            if argv[1:4] == ["jira", "workitem", "search"]:
+                jql = argv[argv.index("--jql") + 1]
+                if "type = Bug" in jql:
+                    return done(1, err="HTTP 400: The value 'Bug' does not exist for the field 'type'.")
+                return done(0, out=json.dumps([_search_item("PROJ-89", "Incident on zones", issuetype="Incident")]))
+            return done(0, out=json.dumps(_view_item("PROJ-89", "Incident on zones", issuetype="Incident")))
+
+        with mock.patch.object(subprocess, "run", side_effect=fake_no_bug_type):
+            res2 = jira_dups.search_duplicates(sig, opts)
+        self.assertEqual(res2["status"], "partial")  # primary queries errored, fallback succeeded
+        self.assertIn("untyped_fallback", [q["purpose"] for q in res2["queries"]])
+        self.assertEqual(res2["items"][0]["key"], "PROJ-89")
+
+    def test_follows_duplicate_issuelink_one_hop_to_canonical_ticket(self):
+        def fake_dup_link(argv, **kw):
+            if argv[1:4] == ["jira", "workitem", "search"]:
+                jql = argv[argv.index("--jql") + 1]
+                if "statusCategory = Done" in jql:
+                    return done(
+                        0, out=json.dumps([_search_item("PROJ-50", "Zone speed dup", status="Closed", cat="done")])
+                    )
+                return done(0, out="[]")
+            key = argv[4]
+            if key == "PROJ-50":
+                return done(
+                    0,
+                    out=json.dumps(
+                        _view_item(
+                            "PROJ-50",
+                            "Zone speed dup",
+                            status="Closed",
+                            cat="done",
+                            resolution="Duplicate",
+                            issuelinks=[
+                                {
+                                    "type": {"outward": "duplicates", "name": "Duplicate"},
+                                    "outwardIssue": {
+                                        "key": "PROJ-12",
+                                        "fields": {
+                                            "summary": "Canonical ceiling validation bug",
+                                            "status": {"name": "Open"},
+                                        },
+                                    },
+                                }
+                            ],
+                        )
+                    ),
+                )
+            if key == "PROJ-12":
+                return done(
+                    0,
+                    out=json.dumps(
+                        _view_item(
+                            "PROJ-12",
+                            "Canonical ceiling validation bug",
+                            description="Validation completely missing on POST /api/zones",
+                            status="Open",
+                            cat="new",
+                        )
+                    ),
+                )
+            raise AssertionError(f"unexpected key: {key}")
+
+        sig = jira_dups.extract_signals("# Speed limit accepts 131")
+        opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
+        with mock.patch.object(subprocess, "run", side_effect=fake_dup_link):
+            res = jira_dups.search_duplicates(sig, opts)
+        by_key = {it["key"]: it for it in res["items"]}
+        self.assertIn("PROJ-50", by_key)
+        self.assertIn("PROJ-12", by_key)
+        self.assertEqual(by_key["PROJ-12"]["lifecycle"], "open")
+        self.assertTrue(by_key["PROJ-12"]["enriched"])
+        self.assertIn("duplicate_link:PROJ-50", by_key["PROJ-12"]["matched_queries"])
+
+    def test_search_batch_deduplicates_workitem_view_calls_across_drafts(self):
+        view_calls = []
+
+        def fake_batch(argv, **kw):
+            if argv[1:4] == ["jira", "workitem", "search"]:
+                return done(0, out=json.dumps([_search_item("PROJ-70", "Shared defect")]))
+            if argv[1:4] == ["jira", "workitem", "view"]:
+                view_calls.append(argv[4])
+                return done(0, out=json.dumps(_view_item(argv[4], "Shared defect")))
+            raise AssertionError(argv)
+
+        sigs = {
+            "BUG-1": jira_dups.extract_signals("# Speed field accepts 131"),
+            "BUG-2": jira_dups.extract_signals("# Speed form saves 200"),
+            "BUG-3": jira_dups.extract_signals("# Speed value ignores max"),
+        }
+        opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
+        with mock.patch.object(subprocess, "run", side_effect=fake_batch):
+            results_map = jira_dups.search_batch(sigs, opts)
+        self.assertEqual(view_calls, ["PROJ-70"])  # viewed ONCE for all 3 drafts!
+        for bid in ("BUG-1", "BUG-2", "BUG-3"):
+            self.assertEqual(results_map[bid]["items"][0]["key"], "PROJ-70")
+            self.assertTrue(results_map[bid]["items"][0]["enriched"])
+
+    def test_failure_and_incompleteness_matrix(self):
+        sig = jira_dups.extract_signals("# Speed accepts 131")
+
+        # 1. no_acli -> skipped
+        with mock.patch("shutil.which", return_value=None):
+            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",)))
+        self.assertEqual((res["status"], res["skip_reason"]), ("skipped", "no_acli"))
+
+        # 2. no_project -> skipped
+        res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=(), acli="/usr/bin/acli"))
+        self.assertEqual((res["status"], res["skip_reason"]), ("skipped", "no_project"))
+
+        # 3. no_terms -> skipped
+        empty_sig = jira_dups.extract_signals("")
+        res = jira_dups.search_duplicates(empty_sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+        self.assertEqual((res["status"], res["skip_reason"]), ("skipped", "no_terms"))
+
+        # 4. auth 401 -> failed + short-circuits Q4 & Phase 2 + prints login guidance
+        auth_calls = []
+
+        def fake_auth(argv, **kw):
+            auth_calls.append(list(argv))
+            return done(1, err="HTTP 401 Unauthorized: not logged in")
+
+        with mock.patch.object(subprocess, "run", side_effect=fake_auth):
+            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("acli jira auth login", " ".join(res["errors"]))
+        self.assertFalse(any(c[1:4] == ["jira", "workitem", "view"] for c in auth_calls))
+        self.assertNotIn("untyped_fallback", [q["purpose"] for q in res["queries"]])
+
+        # 5. permission 403 -> failed
+        with mock.patch.object(subprocess, "run", return_value=done(1, err="HTTP 403 Forbidden")):
+            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+        self.assertEqual(res["status"], "failed")
+        self.assertTrue(res["errors"])
+
+        # 6. timeout / network error -> failed
+        with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(["acli"], 60)):
+            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+        self.assertEqual(res["status"], "failed")
+
+        # 7. soft JSON error envelope on exit 0 -> failed (NEVER complete with 0 hits!)
+        with mock.patch.object(
+            subprocess, "run", return_value=done(0, out=json.dumps({"errorMessages": ["JQL syntax error"]}))
+        ):
+            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+        self.assertEqual(res["status"], "failed")
+        self.assertIn("JQL syntax error", " ".join(res["errors"]))
+
+        # 8. truncated results -> partial, truncated=True
+        def fake_truncated(argv, **kw):
+            if argv[1:4] == ["jira", "workitem", "search"]:
+                return done(
+                    0,
+                    out=json.dumps({"isLast": False, "issues": [_search_item("PROJ-70", "Speed bug")]}),
+                )
+            return done(0, out=json.dumps(_view_item("PROJ-70", "Speed bug")))
+
+        with mock.patch.object(subprocess, "run", side_effect=fake_truncated):
+            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+        self.assertEqual(res["status"], "partial")
+        self.assertTrue(res["truncated"])
+
+        # 9. enrichment failure on 1 candidate -> partial, enriched=False, enrich_error populated
+        def fake_view_fail(argv, **kw):
+            if argv[1:4] == ["jira", "workitem", "search"]:
+                return done(0, out=json.dumps([_search_item("PROJ-70", "Speed bug")]))
+            return done(1, err="HTTP 503 Service Unavailable")
+
+        with mock.patch.object(subprocess, "run", side_effect=fake_view_fail):
+            res = jira_dups.search_duplicates(sig, jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli"))
+        self.assertEqual(res["status"], "partial")
+        self.assertFalse(res["items"][0]["enriched"])
+        self.assertIn("503", res["items"][0]["enrich_error"])
+
+    def test_different_terminology_discovered_via_open_context_without_title_overlap(self):
+        """Validation scenario 2: zero title-word overlap still discovers candidate via route/endpoint/Actual context."""
+        draft = """# Zone max value saves 131
+
+**Route:** /zones
+
+## Actual Behavior
+Payload persists 131 without validation error.
+
+## Evidence
+- Network: POST /api/zones → 500
+"""
+
+        def fake_context_match(argv, **kw):
+            if argv[1:4] == ["jira", "workitem", "search"]:
+                jql = argv[argv.index("--jql") + 1]
+                # Only open_context carries 'zones 500' or 'persists' from endpoint/Actual
+                if "500" in jql or "persists" in jql:
+                    return done(0, out=json.dumps([_search_item("PROJ-88", "Velocity ceiling ignored on /api/zones")]))
+                return done(0, out="[]")
+            return done(
+                0,
+                out=json.dumps(
+                    _view_item(
+                        "PROJ-88",
+                        "Velocity ceiling ignored on /api/zones",
+                        description="POST /api/zones accepts values > 130 without validation.",
+                    )
+                ),
+            )
+
+        sig = jira_dups.extract_signals(draft)
+        opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
+        with mock.patch.object(subprocess, "run", side_effect=fake_context_match):
+            res = jira_dups.search_duplicates(sig, opts)
+        self.assertEqual(res["status"], "complete")
+        self.assertEqual([x["key"] for x in res["items"]], ["PROJ-88"])
+        self.assertIn("open_context", res["items"][0]["matched_queries"])
+
+    def test_genuinely_new_defect_returns_complete_empty_without_warnings(self):
+        """Validation scenario 7: all queries return [] with exit 0 -> complete, truncated=False, errors=[], items=[]."""
+        sig = jira_dups.extract_signals("# Completely novel defect on /billing")
+        opts = jira_dups.SearchOptions(projects=("PROJ",), acli="/usr/bin/acli")
+        with mock.patch.object(subprocess, "run", return_value=done(0, out="[]")):
+            res = jira_dups.search_duplicates(sig, opts)
+        self.assertEqual(res["status"], "complete")
+        self.assertFalse(res["truncated"])
+        self.assertEqual(res["errors"], [])
+        self.assertEqual(res["items"], [])
+
+
+class CacheAndAssessments(Base):
+    """v1 legacy compatibility, v2 cache round-trip, merging, usability checks, and assessment recording."""
+
+    def test_v1_legacy_read_compatibility_and_malformed_entries(self):
+        d = self.rundir("PROJ-1")
+        legacy = {"BUG-1": [{"summary": "no key"}, "PROJ-9", {"key": "PROJ-77", "summary": "Similar"}]}
+        (d / ".data/jira-dups.json").write_text(json.dumps(legacy))
+        loaded = jira_dups.load_dups(d)
+        self.assertEqual(loaded["BUG-1"]["version"], 1)
+        self.assertEqual(loaded["BUG-1"]["status"], "legacy")
+        self.assertEqual([x["key"] for x in loaded["BUG-1"]["items"]], ["PROJ-77"])
+        self.assertFalse(jira_dups.is_usable_cache(loaded["BUG-1"], "PROJ"))
+
+    def test_v2_round_trip_is_usable_cache_and_merge_entry(self):
+        d = self.rundir("PROJ-1")
+        e1 = {
+            "version": 2,
+            "status": "complete",
+            "checked_at": "2026-12-02T22:00:00Z",
+            "project": "PROJ",
+            "excluded_keys": ["PROJ-1"],
+            "truncated": False,
+            "errors": [],
+            "skip_reason": "",
+            "queries": [
+                {"purpose": "open_core", "jql": "q1", "count": 1, "limit": 20, "truncated": False, "error": ""}
+            ],
+            "items": [
+                {
+                    "key": "PROJ-70",
+                    "summary": "Speed over limit",
+                    "lifecycle": "open",
+                    "matched_queries": ["open_core"],
+                    "enriched": True,
+                }
+            ],
+            "assessment": None,
+        }
+        jira_dups.save_dups_v2(d, {"BUG-1": e1})
+        loaded = jira_dups.load_dups(d)
+        self.assertTrue(jira_dups.is_usable_cache(loaded["BUG-1"], "PROJ"))
+        self.assertFalse(jira_dups.is_usable_cache(loaded["BUG-1"], "OTHER"))
+        self.assertFalse(jira_dups.is_usable_cache({**e1, "status": "failed"}, "PROJ"))
+        self.assertFalse(jira_dups.is_usable_cache({**e1, "status": "skipped"}, "PROJ"))
+        # Complete with 0 items is usable; non-empty unenriched is NOT usable
+        self.assertTrue(jira_dups.is_usable_cache({**e1, "items": []}, "PROJ"))
+        self.assertFalse(
+            jira_dups.is_usable_cache({**e1, "items": [{"key": "PROJ-70", "summary": "x", "enriched": False}]}, "PROJ")
+        )
+
+        # Merging expansion results keeps prior hits & queries and adds new ones
+        e2 = {
+            "version": 2,
+            "status": "complete",
+            "checked_at": "2026-12-02T22:01:00Z",
+            "project": "PROJ",
+            "excluded_keys": ["PROJ-1"],
+            "truncated": False,
+            "errors": [],
+            "skip_reason": "",
+            "queries": [
+                {
+                    "purpose": "agent_expansion_open",
+                    "jql": "q5",
+                    "count": 1,
+                    "limit": 20,
+                    "truncated": False,
+                    "error": "",
+                }
+            ],
+            "items": [
+                {
+                    "key": "PROJ-88",
+                    "summary": "Velocity ceiling ignored",
+                    "lifecycle": "open",
+                    "matched_queries": ["agent_expansion_open"],
+                    "enriched": True,
+                }
+            ],
+            "assessment": None,
+        }
+        merged = jira_dups.merge_entry(loaded["BUG-1"], e2)
+        self.assertEqual([x["key"] for x in merged["items"]], ["PROJ-70", "PROJ-88"])
+        self.assertEqual(len(merged["queries"]), 2)
+        self.assertEqual(merged["status"], "complete")
+
+    def test_record_assessment_validation_and_scrubbing(self):
+        d = self.rundir("PROJ-1")
+        token = "Bearer " + "abcdefghij" * 3
+        entry = jira_dups.record_assessment(
+            d, "BUG-1", "confirmed_duplicate", match="proj-70", reason=f"same bug Authorization: {token}"
+        )
+        self.assertEqual(entry["assessment"]["verdict"], "confirmed_duplicate")
+        self.assertEqual(entry["assessment"]["match"], "PROJ-70")
+        self.assertNotIn(token, entry["assessment"]["reason"])
+        self.assertEqual(jira_dups.load_dups(d)["BUG-1"]["assessment"]["match"], "PROJ-70")
+
+        # related_distinct allows empty match or valid key
+        entry2 = jira_dups.record_assessment(d, "BUG-2", "related_distinct", reason="different route and error")
+        self.assertEqual(entry2["assessment"]["verdict"], "related_distinct")
+        self.assertEqual(entry2["assessment"]["match"], "")
+
+        # Invalid verdict or missing/bad match rejected
+        with self.assertRaises(core.BadInput):
+            jira_dups.record_assessment(d, "BUG-1", "bogus_verdict", match="PROJ-70")
+        for verdict in ("confirmed_duplicate", "likely_duplicate", "regression"):
+            with self.subTest(verdict=verdict), self.assertRaises(core.BadInput):
+                jira_dups.record_assessment(d, "BUG-1", verdict)
+        with self.assertRaises(core.BadInput):
+            jira_dups.record_assessment(d, "BUG-1", "confirmed_duplicate", match="not-a-key")
+
+
+if __name__ == "__main__":
+    unittest.main()

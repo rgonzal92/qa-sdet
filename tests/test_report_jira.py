@@ -808,24 +808,41 @@ class JiraBundles(Rendering):
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", RUN1)])
         hits = json.dumps([{"key": "PROJ-77", "fields": {"summary": "Name too long saved"}}])
         self.assertEqual(cli("dup-check", str(d), "BUG-2", stdin=hits)[0], 0)
+        saved = json.loads((d / ".data/jira-dups.json").read_text())
+        self.assertEqual(saved["version"], 2)
+        self.assertEqual(saved["bugs"]["BUG-2"]["status"], "complete")
         self.assertEqual(
-            json.loads((d / ".data/jira-dups.json").read_text()),
-            {"BUG-2": [{"key": "PROJ-77", "summary": "Name too long saved"}]},
+            [(x["key"], x["summary"]) for x in saved["bugs"]["BUG-2"]["items"]],
+            [("PROJ-77", "Name too long saved")],
         )
         # found live: the ticket under test is a Bug itself, and its own search hit was the possible duplicate
         own = [{"key": "proj-1", "fields": {"summary": "Speed limit form"}}, *json.loads(hits)]
         code, out, _ = cli("dup-check", str(d), "BUG-3", stdin=json.dumps(own))
-        self.assertEqual(
-            (code, out),
-            (0, "BUG-3: 1 possible duplicate(s) saved; qa-mem report --handoff shows them above its filing command\n"),
-        )
+        self.assertEqual(code, 0)
+        self.assertIn("BUG-3: 1 possible duplicate(s) saved", out)
+        self.assertIn("qa-mem report --handoff shows them above its filing command", out)
         saved = json.loads((d / ".data/jira-dups.json").read_text())
-        self.assertEqual(saved["BUG-3"], [{"key": "PROJ-77", "summary": "Name too long saved"}])
+        self.assertEqual([x["key"] for x in saved["bugs"]["BUG-3"]["items"]], ["PROJ-77"])
+
+        # Soft JSON error envelope on stdin is saved as failed, never clean 0 hits
+        soft_err = json.dumps({"errorMessages": ["Field does not exist"]})
+        code, out, _ = cli("dup-check", str(d), "BUG-4", stdin=soft_err)
+        self.assertEqual(code, 0)
+        saved = json.loads((d / ".data/jira-dups.json").read_text())
+        self.assertEqual(saved["bugs"]["BUG-4"]["status"], "failed")
+
+        # Truncated stdin payload is saved as partial with truncated=True
+        trunc = json.dumps({"isLast": False, "issues": [{"key": "PROJ-80", "fields": {"summary": "Truncated hit"}}]})
+        code, out, _ = cli("dup-check", str(d), "BUG-5", stdin=trunc)
+        self.assertEqual(code, 0)
+        saved = json.loads((d / ".data/jira-dups.json").read_text())
+        self.assertEqual(saved["bugs"]["BUG-5"]["status"], "partial")
+        self.assertTrue(saved["bugs"]["BUG-5"]["truncated"])
 
 
 class DupCheckAll(Rendering):
-    """`qa-mem dup-check <run> --all`: run-setup's duplicate check for every CONFIRMED draft in one call: the Known
-    bugs searches (read-only acli, at once), their hits saved, then one report."""
+    """`qa-mem dup-check`: batch `--all` (with `--json`, `--no-report`), single-bug `--search`, `--assess`, and
+    standalone `--query`."""
 
     def setUp(self):
         super().setUp()
@@ -833,6 +850,7 @@ class DupCheckAll(Rendering):
         bug = lambda n, cls, title: {
             "route": "/form",
             "title": title,
+            "symptom": title,
             "severity": "HIGH",
             "classification": cls,
             "draft_path": f"bugs/BUG-{n}.md",
@@ -842,70 +860,415 @@ class DupCheckAll(Rendering):
             bug(2, "SUSPECTED", "Maybe slow"),
             bug(3, "CONFIRMED", "Zone name over 60 characters saved"),
         ]
-        self.d = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", {**RUN1, "bugs": bugs})])
+        self.d = self.rundir(
+            "PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", {**RUN1, "run_id": "ticket-form-1", "bugs": bugs})]
+        )
         for b in bugs:
-            (self.d / b["draft_path"]).write_text(f"# {b['title']}\n\nbody\n")
+            (self.d / b["draft_path"]).write_text(f"# {b['title']}\n\n**Route:** /form\n\n## Actual\nValue persists.\n")
 
-    def fake(self, calls, barrier=None):
+    def fake(self, calls, *, resolved=None, extra_open=None):
         from support import done
 
         def run(argv, **kw):
             calls.append(list(argv))
-            if barrier is not None:
-                barrier.wait()
-            if argv[1:4] != ["jira", "workitem", "search"]:
-                raise AssertionError(f"not a search: {argv}")
-            jql = argv[argv.index("--jql") + 1]
-            hit = "Speed over limit saved" if "speed" in jql.lower() else "Long names saved"
-            return done(
-                0,
-                out=json.dumps(
-                    [{"key": "PROJ-1", "fields": {"summary": "self"}}, {"key": "PROJ-70", "fields": {"summary": hit}}]
-                ),
-            )
+            if argv[1:4] == ["jira", "workitem", "search"]:
+                jql = argv[argv.index("--jql") + 1]
+                if "statusCategory = Done" in jql:
+                    return done(0, out=json.dumps(resolved or []))
+                if extra_open and any(k in jql.lower() for k in extra_open):
+                    for k, payload in extra_open.items():
+                        if k in jql.lower():
+                            return done(0, out=json.dumps(payload))
+                if "speed" in jql.lower():
+                    hit, key = "Speed over limit saved", "PROJ-70"
+                elif "characters" in jql.lower() or "name" in jql.lower():
+                    hit, key = "Long names saved", "PROJ-71"
+                else:
+                    return done(0, out="[]")
+                return done(
+                    0,
+                    out=json.dumps(
+                        [
+                            {
+                                "key": "PROJ-1",
+                                "fields": {
+                                    "summary": "self",
+                                    "status": {"name": "Open", "statusCategory": {"key": "new"}},
+                                },
+                            },
+                            {
+                                "key": key,
+                                "fields": {
+                                    "summary": hit,
+                                    "status": {"name": "In Progress", "statusCategory": {"key": "indeterminate"}},
+                                },
+                            },
+                        ]
+                    ),
+                )
+            if argv[1:4] == ["jira", "workitem", "view"]:
+                key = argv[4]
+                if key == "PROJ-42":
+                    return done(
+                        0,
+                        out=json.dumps(
+                            {
+                                "key": key,
+                                "fields": {
+                                    "summary": "Previously fixed speed bug",
+                                    "description": "Fixed in 1.41",
+                                    "status": {"name": "Closed", "statusCategory": {"key": "done"}},
+                                    "resolution": {"name": "Fixed"},
+                                    "issuetype": {"name": "Bug"},
+                                    "priority": {"name": "High"},
+                                    "labels": [],
+                                    "components": [],
+                                    "issuelinks": [],
+                                    "updated": "2026-11-20T00:00:00Z",
+                                },
+                            }
+                        ),
+                    )
+                summary = {
+                    "PROJ-70": "Speed over limit saved",
+                    "PROJ-71": "Long names saved",
+                    "PROJ-88": "Velocity ceiling ignored",
+                }.get(key, f"Summary {key}")
+                return done(
+                    0,
+                    out=json.dumps(
+                        {
+                            "key": key,
+                            "fields": {
+                                "summary": summary,
+                                "description": f"Detailed behavior of {key}",
+                                "status": {"name": "In Progress", "statusCategory": {"key": "indeterminate"}},
+                                "resolution": None,
+                                "issuetype": {"name": "Bug"},
+                                "priority": {"name": "High"},
+                                "labels": ["zones"],
+                                "components": [{"name": "forms"}],
+                                "issuelinks": [],
+                                "updated": "2026-11-28T00:00:00Z",
+                            },
+                        }
+                    ),
+                )
+            raise AssertionError(f"unexpected call: {argv}")
 
         return run
 
-    def test_every_confirmed_draft_is_searched_at_once_and_reported_once(self):
+    def test_every_confirmed_draft_is_searched_enriched_and_reported_once(self):
         import subprocess
-        import threading
 
         calls = []
+        resolved = [
+            {
+                "key": "PROJ-42",
+                "fields": {
+                    "summary": "Previously fixed speed bug",
+                    "status": {"name": "Closed", "statusCategory": {"key": "done"}},
+                },
+            }
+        ]
         with (
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
-            mock.patch.object(subprocess, "run", side_effect=self.fake(calls, threading.Barrier(2, timeout=10))),
+            mock.patch.object(subprocess, "run", side_effect=self.fake(calls, resolved=resolved)),
             mock.patch.object(report, "write_report", wraps=report.write_report) as written,
         ):
             code, out, err = cli("dup-check", str(self.d), "--all")
         self.assertEqual(code, 0, err)
-        self.assertEqual((len(calls), written.call_count), (2, 1))  # BUG-1 and BUG-3; the SUSPECTED one is no filing
-        jqls = sorted(c[c.index("--jql") + 1] for c in calls)
-        for jql in jqls:
-            self.assertTrue(
-                jql.startswith('project = PROJ AND type = Bug AND statusCategory != Done AND text ~ "'), jql
-            )
-            self.assertIn("AND key != PROJ-1", jql)
-            self.assertRegex(jql.split('text ~ "')[1].split('"')[0], r"^[A-Za-z0-9 ]+$")  # plain words
-        self.assertIn('text ~ "speed accepts zone"', jqls[0])
+        self.assertEqual(written.call_count, 1)
+        search_jqls = [c[c.index("--jql") + 1] for c in calls if c[1:4] == ["jira", "workitem", "search"]]
+        self.assertTrue(all("AND key != PROJ-1" in j for j in search_jqls))
+        self.assertTrue(any("statusCategory = Done" in j for j in search_jqls))
         saved = json.loads((self.d / ".data/jira-dups.json").read_text())
-        self.assertEqual(saved["BUG-1"], [{"key": "PROJ-70", "summary": "Speed over limit saved"}])  # never itself
-        self.assertEqual(saved["BUG-3"], [{"key": "PROJ-70", "summary": "Long names saved"}])
-        self.assertNotIn("BUG-2", saved)
-        self.assertIn("BUG-1: 1 possible duplicate(s)", out)
-        self.assertIn("possible duplicate: PROJ-70 Speed over limit saved", out)
-        self.assertIn("possible duplicate: PROJ-70", self.handoff(self.d))
-        self.assertIn("qa-mem report --handoff shows them above its filing command", out)
-        self.assertNotIn("PROJ-70", (self.d / "REPORT.md").read_text())  # a triage prompt is no stakeholder's
+        self.assertEqual(saved["version"], 2)
+        self.assertIn("BUG-1", saved["bugs"])
+        self.assertIn("BUG-3", saved["bugs"])
+        self.assertNotIn("BUG-2", saved["bugs"])  # SUSPECTED is skipped
+        bug1_keys = [x["key"] for x in saved["bugs"]["BUG-1"]["items"]]
+        self.assertIn("PROJ-70", bug1_keys)
+        self.assertIn("PROJ-42", bug1_keys)
+        self.assertNotIn("PROJ-1", bug1_keys)
+        self.assertIn("BUG-1:", out)
+        self.assertIn("PROJ-70", out)
+        self.assertNotIn("PROJ-70", (self.d / "REPORT.md").read_text())  # stakeholder report stays clean
 
-    def test_without_acli_nothing_is_searched_and_it_says_so(self):
+    def test_all_with_no_report_saves_dups_without_rendering_report_and_supports_json(self):
+        import subprocess
+
+        calls = []
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=self.fake(calls)),
+            mock.patch.object(report, "write_report", wraps=report.write_report) as written,
+        ):
+            code, out, err = cli("dup-check", str(self.d), "--all", "--json", "--no-report")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(written.call_count, 0)
+        self.assertFalse((self.d / "REPORT.md").exists())
+        parsed = json.loads(out)
+        self.assertEqual(parsed["version"], 2)
+        self.assertEqual(parsed["bugs"]["BUG-1"]["status"], "complete")
+        self.assertTrue(parsed["bugs"]["BUG-1"]["items"][0]["enriched"])
+        self.assertTrue((self.d / ".data/jira-dups.json").is_file())
+
+    def test_skips_confirmed_draft_already_linked_in_memory(self):
+        import subprocess
+
+        # Link BUG-1 in memory DB as already FILED under PROJ-55
+        self.assertEqual(cli("ingest", str(self.d / ".data/run-form.json"))[0], 0)
+        h1 = core.bug_hash("/form", "Speed accepts 131 on the zone form")
+        self.assertEqual(cli("bug-status", h1, "FILED", "PROJ-55")[0], 0)
+        calls = []
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=self.fake(calls)),
+        ):
+            code, out, err = cli("dup-check", str(self.d), "--all", "--no-report")
+        self.assertEqual(code, 0, err)
+        saved = json.loads((self.d / ".data/jira-dups.json").read_text())
+        self.assertNotIn("BUG-1", saved["bugs"])  # already linked in memory
+        self.assertIn("BUG-3", saved["bugs"])
+
+    def test_without_acli_persists_skipped_records_and_warns(self):
         with mock.patch("shutil.which", return_value=None):
-            code, out, _ = cli("dup-check", str(self.d), "--all")
-        self.assertEqual((code, out.strip()), (0, "not checked against Jira: acli is not installed"))
-        self.assertFalse((self.d / ".data/jira-dups.json").exists())
+            code, out, err = cli("dup-check", str(self.d), "--all", "--no-report")
+        self.assertEqual(code, 0, err)
+        self.assertIn("not checked against Jira", out)
+        saved = json.loads((self.d / ".data/jira-dups.json").read_text())
+        self.assertEqual(saved["version"], 2)
+        self.assertEqual(saved["bugs"]["BUG-1"]["status"], "skipped")
+        self.assertEqual(saved["bugs"]["BUG-1"]["skip_reason"], "no_acli")
+
+    def test_single_bug_search_expansion_and_assess_persist(self):
+        import subprocess
+
+        calls = []
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=self.fake(calls)),
+        ):
+            self.assertEqual(cli("dup-check", str(self.d), "--all", "--no-report")[0], 0)
+
+        extra = {
+            "velocity": [
+                {
+                    "key": "PROJ-88",
+                    "fields": {
+                        "summary": "Velocity ceiling ignored",
+                        "status": {"name": "Open", "statusCategory": {"key": "new"}},
+                    },
+                }
+            ]
+        }
+        calls.clear()
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=self.fake(calls, extra_open=extra)),
+        ):
+            code, out, err = cli("dup-check", str(self.d), "BUG-1", "--search", "velocity ceiling", "--json")
+        self.assertEqual(code, 0, err)
+        merged = json.loads(out)
+        self.assertEqual({x["key"] for x in merged["items"]}, {"PROJ-70", "PROJ-88"})
+
+        # Persist assessment
+        code, out, err = cli(
+            "dup-check",
+            str(self.d),
+            "BUG-1",
+            "--assess",
+            "confirmed_duplicate",
+            "--match",
+            "PROJ-88",
+            "--reason",
+            "same POST /api/zones ceiling bypass",
+        )
+        self.assertEqual(code, 0, err)
+        saved = json.loads((self.d / ".data/jira-dups.json").read_text())
+        self.assertEqual(saved["bugs"]["BUG-1"]["assessment"]["verdict"], "confirmed_duplicate")
+        self.assertEqual(saved["bugs"]["BUG-1"]["assessment"]["match"], "PROJ-88")
+
+    def test_standalone_query_mode_with_no_enrich(self):
+        import subprocess
+
+        calls = []
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=self.fake(calls)),
+        ):
+            code, out, err = cli(
+                "dup-check",
+                "--query",
+                "Speed accepts 131 on zone form",
+                "--jira-project",
+                "PROJ",
+                "--exclude",
+                "PROJ-1",
+                "--no-enrich",
+                "--json",
+            )
+        self.assertEqual(code, 0, err)
+        parsed = json.loads(out)
+        self.assertEqual(parsed["status"], "complete")
+        self.assertFalse(any(c[1:4] == ["jira", "workitem", "view"] for c in calls))
+        self.assertEqual([x["key"] for x in parsed["items"]], ["PROJ-70"])
 
     def test_usage(self):
-        for args in (("--all", "BUG-1"), ("--all", "--nope"), ()):
+        for args in (
+            ("--all", "BUG-1"),
+            ("--all", "--nope"),
+            (),
+            ("BUG-1", "--no-report"),  # --no-report without --all
+            ("--all", "--assess", "confirmed_duplicate", "--match", "PROJ-1"),
+            ("--query", "speed", "--all"),
+            ("BUG-1", "--assess", "bogus", "--match", "PROJ-1"),
+            ("BUG-1", "--assess", "confirmed_duplicate"),  # missing --match
+        ):
             self.assertEqual(cli("dup-check", str(self.d), *args)[0], 2, args)
+        self.assertEqual(cli("dup-check", "--query", "speed", "--no-report")[0], 2)
+
+    def test_handoff_renders_all_four_assessments_and_suppresses_create_only_on_confirmed_duplicate(self):
+        self.config(jiraProject="PROJ", jiraBugLinkType="Blocks")
+        d = self.d
+
+        def assess_and_handoff(verdict, match="", reason="same POST /api/zones bug"):
+            args = ["dup-check", str(d), "BUG-1", "--assess", verdict, "--reason", reason]
+            if match:
+                args += ["--match", match]
+            code, _, err = cli(*args)
+            self.assertEqual(code, 0, err)
+            report.write_report(d)
+            return self.handoff(d), (d / "REPORT.md").read_text()
+
+        # 1. confirmed_duplicate: suppresses workitem create, prints comment create, updates What to do
+        h, rep = assess_and_handoff("confirmed_duplicate", "PROJ-70")
+        bug1 = h.split("\n## Bugs\n")[1].split("### BUG-2")[0]
+        self.assertIn("Duplicate of PROJ-70 (comment if new evidence applies):", h)
+        self.assertIn("- confirmed duplicate of PROJ-70", bug1)
+        self.assertIn("acli jira workitem comment create --key PROJ-70 --body-file", bug1)
+        self.assertNotIn("workitem create --project", bug1)
+        self.assertNotIn("PROJ-70", rep)
+        self.assertNotIn("acli", rep)
+
+        # 2. regression: offers BOTH comment/reopen on PROJ-42 AND linked regression create
+        h, rep = assess_and_handoff("regression", "PROJ-42", "fixed in 1.41, reproduces on 1.42")
+        bug1 = h.split("\n## Bugs\n")[1].split("### BUG-2")[0]
+        self.assertIn("Regression of PROJ-42 (reopen/comment or file linked):", h)
+        self.assertIn("- regression of previously resolved PROJ-42", bug1)
+        self.assertIn("acli jira workitem comment create --key PROJ-42 --body-file", bug1)
+        self.assertIn("acli jira workitem create --project PROJ", bug1)
+        self.assertIn("--in PROJ-42", bug1)
+        self.assertNotIn("PROJ-42", rep)
+
+        # 3. likely_duplicate: keeps create command behind Check before filing warning
+        h, rep = assess_and_handoff("likely_duplicate", "PROJ-71", "overlapping form validation")
+        bug1 = h.split("\n## Bugs\n")[1].split("### BUG-2")[0]
+        self.assertIn(
+            "Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 on the zone form (HIGH): likely duplicate of PROJ-71",
+            h,
+        )
+        self.assertIn("- Check before filing: likely duplicate of PROJ-71", bug1)
+        self.assertIn("acli jira workitem create --project PROJ", bug1)
+        self.assertNotIn("PROJ-71", rep)
+
+        # 4. related_distinct: notes verified distinction and keeps normal filing command
+        h, rep = assess_and_handoff("related_distinct", "PROJ-91", "different route and root cause")
+        bug1 = h.split("\n## Bugs\n")[1].split("### BUG-2")[0]
+        self.assertIn("File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 on the zone form (HIGH)", h)
+        self.assertIn("- duplicate check: distinct from PROJ-91 (different route and root cause)", bug1)
+        self.assertIn("acli jira workitem create --project PROJ", bug1)
+        self.assertNotIn("PROJ-91", rep)
+
+    def test_genuinely_new_defect_and_distinct_500_symptom_end_to_end(self):
+        """Validation scenarios 4 & 7: clean 0-hit search produces no false warnings in handoff; similar 500 symptom
+        exposes components/description for related_distinct assessment while keeping normal filing."""
+        import subprocess
+
+        from support import done
+
+        # Scenario 7: clean 0-hit dup-check --all -> handoff has normal File the bug with no warnings
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", return_value=done(0, out="[]")),
+        ):
+            code, out, err = cli("dup-check", str(self.d), "--all", "--json", "--no-report")
+        self.assertEqual(code, 0, err)
+        parsed = json.loads(out)
+        self.assertEqual(parsed["bugs"]["BUG-1"]["status"], "complete")
+        self.assertEqual(parsed["bugs"]["BUG-1"]["items"], [])
+        report.write_report(self.d)
+        h = self.handoff(self.d)
+        self.assertIn("File the bug: [BUG-1](bugs/BUG-1.md)", h)
+        self.assertNotIn("duplicate check not completed", h)
+        self.assertNotIn("duplicate check partial", h)
+
+        # Scenario 4: similar HTTP 500 symptom, distinct root cause exposed by components/labels/description
+        def fake_500(argv, **kw):
+            if argv[1:4] == ["jira", "workitem", "search"]:
+                return done(
+                    0,
+                    out=json.dumps(
+                        [
+                            {
+                                "key": "PROJ-91",
+                                "fields": {
+                                    "summary": "500 error exporting incident CSV",
+                                    "status": {"name": "Open", "statusCategory": {"key": "new"}},
+                                },
+                            }
+                        ]
+                    ),
+                )
+            return done(
+                0,
+                out=json.dumps(
+                    {
+                        "key": "PROJ-91",
+                        "fields": {
+                            "summary": "500 error exporting incident CSV",
+                            "description": "GET /api/incidents/export fails with 500 on CSV serializer.",
+                            "status": {"name": "Open", "statusCategory": {"key": "new"}},
+                            "resolution": None,
+                            "issuetype": {"name": "Bug"},
+                            "priority": {"name": "Medium"},
+                            "labels": ["incidents", "csv"],
+                            "components": [{"name": "export-service"}],
+                            "issuelinks": [],
+                            "updated": "2026-11-29T00:00:00Z",
+                        },
+                    }
+                ),
+            )
+
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=fake_500),
+        ):
+            code, out, err = cli("dup-check", str(self.d), "--all", "--json", "--no-report")
+        self.assertEqual(code, 0, err)
+        cand = json.loads(out)["bugs"]["BUG-1"]["items"][0]
+        self.assertEqual(cand["components"], ["export-service"])
+        self.assertIn("CSV serializer", cand["description"])
+        self.assertEqual(
+            cli(
+                "dup-check",
+                str(self.d),
+                "BUG-1",
+                "--assess",
+                "related_distinct",
+                "--match",
+                "PROJ-91",
+                "--reason",
+                "zone schedule vs incident CSV export",
+            )[0],
+            0,
+        )
+        report.write_report(self.d)
+        h2 = self.handoff(self.d)
+        self.assertIn("- duplicate check: distinct from PROJ-91 (zone schedule vs incident CSV export)", h2)
+        self.assertIn("acli jira workitem create --project PROJ", h2)
 
 
 class FilingBundle(Rendering):

@@ -11,7 +11,20 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from . import audit, codemap, core, md, report_blocks, report_jira, report_sections, results, scrub, signals, workspace
+from . import (
+    audit,
+    codemap,
+    core,
+    jira_dups,
+    md,
+    report_blocks,
+    report_jira,
+    report_sections,
+    results,
+    scrub,
+    signals,
+    workspace,
+)
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -170,11 +183,7 @@ def _todo(rep: Report, open_qs):
     todo += [
         todo
         for b in sorted(rep.folder.bugs, key=lambda b: results.first_word(b.get("classification")) != "confirmed")
-        if (
-            todo := report_blocks.bug_todo(
-                b, rep.folder.run_dir, rep.folder.states, report_blocks.filing_doubt(b, rep.folder)
-            )
-        )
+        if (todo := report_blocks.bug_todo(b, rep.folder, report_blocks.filing_doubt(b, rep.folder)))
     ]  # a draft filed from this folder and seen by no other run needs nothing more
     todo += [f"Answer: {report_blocks.question_text(q)}" for q in open_qs]
     # a call is no proof of a change (a POST may only read): after the bugs and the questions
@@ -400,7 +409,7 @@ def _folder(run_dir, cfg, cases, bugs, d, triaged, states):
     """The folder as the report's blocks read it: its plan, cases and bugs, and beside the run files each bug's state in
     memory, the saved Jira duplicate hits, and the audit of its draft and spec (from the report's own load and
     triage)."""
-    dups = results.load_json(run_dir / ".data" / "jira-dups.json", [])
+    dups = jira_dups.load_dups(run_dir)
     return report_blocks.Folder(
         run_dir=run_dir,
         date=_run_date(run_dir, d["plan"]),
@@ -410,7 +419,7 @@ def _folder(run_dir, cfg, cases, bugs, d, triaged, states):
         bugs=bugs,
         cfg=cfg,
         states=states,
-        dups=dups if isinstance(dups, dict) else {},
+        dups=dups,
         audit=audit.audit_bugs(run_dir, d, triaged) if bugs else {},
     )
 

@@ -12,7 +12,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import cards, codemap, core, scrub, workspace
+from . import cards, codemap, core, jira, scrub, workspace
 
 
 def pattern_tag(raw):
@@ -506,49 +506,14 @@ def bugs(con, status="OPEN"):
     return "\n".join(lines) or f"no {status} bugs"
 
 
-DONE_STATUSES = {"done", "closed", "resolved", "verified", "released"}
-REJECTED_RESOLUTIONS = {
-    "won't do",
-    "wont do",
-    "won't fix",
-    "wont fix",
-    "duplicate",
-    "cannot reproduce",
-    "declined",
-    "invalid",
-    "not a bug",
-    "rejected",
-    "obsolete",
-    "incomplete",  # Jira's own resolution for work that was not done
-    "cancelled",
-    "canceled",
-}  # a team's closing status can say it too, with no resolution (found live: "Obsolete")
-FIXED_RESOLUTIONS = {
-    "fixed",  # Jira Server and Data Center's own
-    "done",  # Jira Cloud's own, and what a team-managed project sets on every done status
-    "resolved",
-    "complete",
-    "completed",
-}  # the only resolutions read as a fix: any other (Can't Reproduce, Works as Designed, a translated name) is the user's
-
-
-def _spelled(name):
-    """A resolution or status name as bug_sync compares it: its letters and digits only, so Won\u2019t Do (an editor's
-    apostrophe), Won't  Do and WONTFIX (another tracker's) are the names they spell."""
-    return re.sub(r"[\W_]+", "", name.lower())
-
-
-REJECTED = {_spelled(x) for x in REJECTED_RESOLUTIONS}
-# a name that only holds one of these says rejected too ("Closed as Duplicate"), in the same letters-only spelling
-REJECTION_WORDS = ("duplicate", "wont", "invalid", "cancel", "obsolete", "rejected", "notabug", "cannotreproduce")
-
-
-def _says_rejected(name):
-    spelled = _spelled(name)
-    return spelled in REJECTED or any(w in spelled for w in REJECTION_WORDS)
-
-
-FIXED = {_spelled(x) for x in FIXED_RESOLUTIONS}
+DONE_STATUSES = jira.DONE_STATUSES
+REJECTED_RESOLUTIONS = jira.REJECTED_RESOLUTIONS
+FIXED_RESOLUTIONS = jira.FIXED_RESOLUTIONS
+_spelled = jira.spelled
+REJECTED = jira.REJECTED
+REJECTION_WORDS = jira.REJECTION_WORDS
+_says_rejected = jira.says_rejected
+FIXED = jira.FIXED
 
 
 def bug_sync_jql(con):

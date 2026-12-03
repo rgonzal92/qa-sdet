@@ -1396,6 +1396,96 @@ class Details(Rendering):
         )
         self.assertIn("[E-002](evidence/BUG-1.png) (not highlighted)", r)
 
+    def test_v2_unassessed_lifecycles_and_incomplete_warnings_stay_in_handoff_only(self):
+        bug = {
+            "route": "/form",
+            "title": "Speed saves 131",
+            "severity": "HIGH",
+            "classification": "CONFIRMED",
+            "draft_path": "bugs/BUG-1.md",
+        }
+        v2 = {
+            "version": 2,
+            "bugs": {
+                "BUG-1": {
+                    "version": 2,
+                    "status": "partial",
+                    "truncated": True,
+                    "errors": [],
+                    "items": [
+                        {
+                            "key": "PROJ-70",
+                            "summary": "Open speed bug",
+                            "status": "In Progress",
+                            "lifecycle": "open",
+                            "enriched": True,
+                        },
+                        {
+                            "key": "PROJ-42",
+                            "summary": "Fixed speed bug",
+                            "status": "Closed",
+                            "resolution": "Fixed",
+                            "lifecycle": "resolved_fixed",
+                            "updated": "2026-11-20",
+                            "enriched": True,
+                        },
+                        {
+                            "key": "PROJ-50",
+                            "summary": "Rejected speed bug",
+                            "status": "Done",
+                            "resolution": "Won't Do",
+                            "lifecycle": "resolved_rejected",
+                            "updated": "2026-11-10",
+                            "enriched": True,
+                        },
+                        {
+                            "key": "PROJ-60",
+                            "summary": "Custom closed bug",
+                            "status": "Archived",
+                            "resolution": "Works as Designed",
+                            "lifecycle": "resolved_other",
+                            "updated": "2026-11-05",
+                            "enriched": True,
+                        },
+                    ],
+                    "assessment": None,
+                }
+            },
+        }
+        d, h = self.folder(
+            "2026-11-25-PROJ-1",
+            PLAN1_ANSWERED,
+            [("form", {**RUN1, "bugs": [bug]})],
+            {"bugs/BUG-1.md": "# Speed saves 131\n\nbody\n", ".data/jira-dups.json": json.dumps(v2)},
+        )
+        self.assertIn("- duplicate check partial", h)
+        self.assertIn("- possible duplicate (open, In Progress): PROJ-70 Open speed bug", h)
+        self.assertIn("- possible regression (resolved/Fixed, 2026-11-20): PROJ-42 Fixed speed bug", h)
+        self.assertIn("- prior closed bug (resolved/Won't Do, 2026-11-10): PROJ-50 Rejected speed bug", h)
+        self.assertIn("- closed candidate (Works as Designed, 2026-11-05): PROJ-60 Custom closed bug", h)
+        rep = (d / "REPORT.md").read_text()
+        for forbidden in ("duplicate", "regression", "PROJ-70", "PROJ-42", "acli"):
+            self.assertNotIn(forbidden, rep)
+
+        # Failed and skipped searches also warn explicitly in handoff
+        for st, extra in (
+            ("failed", {"errors": ["Jira authentication failed: run `acli jira auth login`"], "skip_reason": ""}),
+            ("skipped", {"errors": [], "skip_reason": "no_acli"}),
+        ):
+            with self.subTest(status=st):
+                v2["bugs"]["BUG-1"] = {
+                    "version": 2,
+                    "status": st,
+                    "truncated": False,
+                    "items": [],
+                    "assessment": None,
+                    **extra,
+                }
+                (d / ".data/jira-dups.json").write_text(json.dumps(v2))
+                h2 = self.handoff(d)
+                self.assertIn("- duplicate check not completed", h2)
+                self.assertNotIn("duplicate check", (d / "REPORT.md").read_text())
+
     def test_a_bug_no_ticket_counts_is_said_so_and_filed_to_the_configured_project(self):
         bug = {"route": "/other", "severity": "LOW", "classification": "CONFIRMED", "draft_path": "bugs/BUG-1.md"}
         files = {"bugs/BUG-1.md": "no heading line\n", "evidence/BUG-1.png": b"png"}

@@ -202,6 +202,8 @@ class Dispatch(Base):
         (self.run_dir / ".data/plan.json").write_text(json.dumps({**plan, "known_bugs": "PROJ-77 Sort breaks on ties"}))
         brief = Path(self.dispatch("/list?a=1")[1]["brief"]).read_text()
         self.assertIn("## Known Jira bugs", brief)
+        self.assertIn("resolved", brief.lower())
+        self.assertIn("regression", brief.lower())
         self.assertIn("PROJ-77 Sort breaks on ties", brief)
         brief = Path(self.dispatch("/list?a=1", "--known-bugs", "PROJ-88 Other")[1]["brief"]).read_text()
         self.assertIn("PROJ-88 Other", brief)

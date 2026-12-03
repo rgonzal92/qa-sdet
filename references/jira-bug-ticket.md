@@ -6,7 +6,7 @@ Read by `/qa-sdet:qa-bug`. The ticket is for the developer who fixes the bug and
 
 - Keep the source's facts and meaning. Never make up steps, builds, environments, logs, error text or requirements.
 - Keep what was seen apart from what is suspected. A cause nobody confirmed is `Suspected:`, in Additional Findings.
-- Say every gap and contradiction to the user before the review: `audit_warnings`, a missing build, steps that don't reach the bug, `jira_duplicates` and memory `matches` that may be the same bug. Ask once; don't guess.
+- Evaluate `jira_duplicates` and memory `matches` against `references/jira.md`'s 4-way behavioral rubric **before** staging: stop before `bug-stage` on a confirmed open duplicate (unless the user explicitly overrides), pause for the user's choice on a regression of a resolved bug or a prior rejected closure, show a side-by-side comparison for an ambiguous likely duplicate, and never treat a `failed`, `partial`, `truncated` or `skipped` search as proof that no duplicate exists. Say every gap and contradiction (`audit_warnings`, a missing build, steps that don't reach the bug) before the review; ask once, don't guess.
 - Leave out a section with nothing true to put in it. Say each detail once: not again across Summary, Steps, Actual and Expected.
 
 ## The ticket
@@ -32,7 +32,7 @@ Nothing is uploaded. A local path or a relative link never goes in the ticket: J
 
 ## Review and approval
 
-1. Show the complete proposed ticket, word for word as `bug-stage` returns it (`summary`, the Jira project and fields, `description_md`), then any gaps, contradictions and possible duplicates, then **Manual attachments**. Never a shortened preview.
+1. Show the complete proposed ticket, word for word as `bug-stage` returns it (`summary`, the Jira project and fields, `description_md`), then **Duplicate check** verbatim (its status, evaluated candidates/verdict, or incomplete/failed/skipped warning — never omitting a degraded check), then any gaps and contradictions, then **Manual attachments**. Never a shortened preview.
 2. Ask: **approve** this exact ticket, **revise** it, or **decline**.
 3. Revise: change the Markdown file, run `bug-stage` again (a new `approval_hash`), and show the complete revised ticket again before asking again.
 4. Decline: `qa-mem bug-stage '<project>' --discard '<staged.json>'` (unless the user wants it kept) and say nothing was sent to Jira.

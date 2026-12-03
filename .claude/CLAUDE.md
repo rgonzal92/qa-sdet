@@ -19,7 +19,8 @@ Shared
 - `contracts`: `JsonObj`, `Verdict` and the run marker's `Marker` (type checker only)
 - `subagents`: each subagent's model and effort from config `subagents`, per platform (Claude Code, Pi): `agents`, the payload dispatch and codemap-scan print
 - `workspace`: the run folder's ground floor: ticket keys and folder names, the project, the `qa-out` lock (`qa_out_lock`), the live run (`live_in`) and its call trace, a brief's fields and MAY CHANGE lines, the plan's `may_change`
-- `jira`: read-only acli: a ticket's view and comments, a search's items, ADF as text, a ticket's fingerprint
+- `jira`: read-only acli: a ticket's view and comments, a search's items, ADF as text, a ticket's fingerprint, canonical lifecycle classification and search diagnostics
+- `jira_dups`: context-aware Jira defect search, bounded candidate enrichment, 1-hop duplicate-link following, and the v2 `.data/jira-dups.json` cache & assessments
 - `plugin_log`: the per-project event log: its writer, `plugin-log` note, show and clear
 - `diagnostics`: `plugin-log analyze`, the log read as runs and tiered findings (confirmed, suspected, opportunity)
 - `digest`: `plugin-log export`, the anonymizer

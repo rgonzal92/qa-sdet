@@ -9,7 +9,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from . import core, jira, md, results, runstate, scrub, workspace
+from . import core, jira, jira_dups, md, results, runstate, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -594,96 +594,250 @@ DEFAULT_INBOX_JQL = "assignee = currentUser() AND statusCategory != Done ORDER B
 DUP_TERMS = 3  # plain words of a draft's title in its Known bugs search (references/jira.md)
 
 
-def save_dups(run_dir, found):
-    """found {BUG-n: acli search answer} saved in <run>/.data/jira-dups.json as {BUG-n: [{key, summary}]} (at most 10,
-    summaries scrubbed, the plan's own tickets left out: a ticket of type Bug finds itself); returns what it saved."""
-    plan = results.load_json(Path(run_dir) / ".data" / "plan.json", [])
-    own = {t["key"].strip().upper() for t in results.plan_tickets(plan if isinstance(plan, dict) else {})}
-    f = Path(run_dir) / ".data" / "jira-dups.json"
+def _linked_bug_hashes():
+    """Hashes of bugs already linked to a Jira key in memory (read-only; never creates the DB)."""
     try:
-        saved = json.loads(f.read_text(encoding="utf-8"))
-        saved = saved if isinstance(saved, dict) else {}
-    except (OSError, ValueError):
-        saved = {}
-    out = {}
+        con = core.connect_ro()
+    except (OSError, core.sqlite3.Error):
+        return set()
+    if con is None:
+        return set()
+    try:
+        return {str(r[0]) for r in con.execute("SELECT hash FROM bugs WHERE jira_key IS NOT NULL AND jira_key != ''")}
+    except core.sqlite3.Error:
+        return set()
+    finally:
+        con.close()
+
+
+def _is_linked_in_memory(bug, linked_hashes):
+    if not linked_hashes:
+        return False
+    h = results.stored_hash(bug)
+    return bool(h) and any(full.startswith(h) for full in linked_hashes)
+
+
+def _run_projects(tickets, cfg, explicit=""):
+    if explicit.strip():
+        key = explicit.strip().upper()
+        if not jira_dups.PROJECT_RE.fullmatch(key):
+            raise core.BadInput(f"dup-check: --jira-project is not a Jira project key: {explicit!r}")
+        return (key,)
+    from_tickets = list(
+        dict.fromkeys(k.rsplit("-", 1)[0].upper() for k in tickets if workspace.KEY_RE.fullmatch(k.strip().upper()))
+    )
+    if from_tickets:
+        return tuple(from_tickets)
+    cfg_proj = str(cfg.get("jiraProject") or "").strip().upper()
+    return (cfg_proj,) if jira_dups.PROJECT_RE.fullmatch(cfg_proj) else ()
+
+
+def save_dups(run_dir, found):
+    """Legacy stdin pipe: `found` `{BUG-n: acli search answer}` saved in `<run>/.data/jira-dups.json` as v2 entries,
+    dropping the plan's own tickets and detecting soft errors or truncation; returns `{BUG-n: v2_entry}`."""
+    plan = results.load_json(Path(run_dir) / ".data" / "plan.json", [])
+    own = sorted({t["key"].strip().upper() for t in results.plan_tickets(plan if isinstance(plan, dict) else {})})
+    own_set = set(own)
+    entries = {}
     for bid, data in found.items():
-        items = [
-            x
-            for x in jira.items(data)
-            if isinstance(x, dict) and x.get("key") and str(x.get("key")).strip().upper() not in own
-        ]
-        out[bid] = saved[bid] = [
-            {
-                "key": str(x.get("key")),
-                "summary": scrub.redact(
-                    " ".join(str((fd if isinstance(fd := x.get("fields"), dict) else x).get("summary") or "").split())
-                )[:200],
+        soft_err = jira.search_error(data)
+        if soft_err:
+            entries[bid] = {
+                "version": 2,
+                "status": "failed",
+                "checked_at": core.now(),
+                "project": "",
+                "excluded_keys": own,
+                "truncated": False,
+                "errors": [scrub.redact(soft_err)],
+                "skip_reason": "",
+                "queries": [],
+                "items": [],
+                "assessment": None,
             }
-            for x in items[:10]
-        ]
-    core.write(f, json.dumps(saved, indent=1) + "\n")
-    return out
+            continue
+        raw_items = jira.items(data)
+        truncated = jira.search_truncated(data, len(raw_items), 0)
+        kept = []
+        for x in raw_items:
+            if not isinstance(x, dict) or not x.get("key"):
+                continue
+            key = str(x.get("key")).strip().upper()
+            if not key or key in own_set:
+                continue
+            f = fd if isinstance(fd := x.get("fields"), dict) else x
+            lifecycle, st_name, st_cat, res_name = jira.classify_jira_state(f.get("status"), f.get("resolution"))
+            kept.append(
+                {
+                    "key": key,
+                    "summary": scrub.redact(" ".join(str(f.get("summary") or "").split()))[:200],
+                    "status": st_name,
+                    "status_category": st_cat,
+                    "resolution": res_name,
+                    "lifecycle": lifecycle,
+                    "issuetype": jira.field_name(f.get("issuetype")),
+                    "priority": jira.field_name(f.get("priority")),
+                    "labels": [],
+                    "components": [],
+                    "updated": str(f.get("updated") or "")[:10],
+                    "description": "",
+                    "issuelinks": [],
+                    "matched_queries": ["stdin"],
+                    "enriched": False,
+                }
+            )
+            if len(kept) >= 10:
+                break
+        entries[bid] = {
+            "version": 2,
+            "status": "partial" if truncated else "complete",
+            "checked_at": core.now(),
+            "project": "",
+            "excluded_keys": own,
+            "truncated": truncated,
+            "errors": [],
+            "skip_reason": "",
+            "queries": [],
+            "items": kept,
+            "assessment": None,
+        }
+    jira_dups.save_dups_v2(run_dir, entries)
+    return entries
 
 
 def dup_terms(title):
-    """2-3 plain words of a draft's title for its Known bugs search: letters first, no stop words."""
-    from . import memory
-
-    words = [w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", str(title))]
-    return " ".join([w for w in words if w not in memory.STOP_WORDS][:DUP_TERMS])
+    """2-3 plain domain words of a draft's title for its Known bugs search."""
+    return " ".join(jira_dups.extract_signals(title=str(title)).title_terms[:DUP_TERMS])
 
 
-def dup_check_all(run_dir):
-    """`qa-mem dup-check <run> --all`: run-setup's duplicate check for each CONFIRMED draft of the run at once: its
-    Known bugs search (references/jira.md, read-only acli, all in parallel) and the hits saved (save_dups). (The lines
-    to print: each draft's count and possible duplicates; whether anything was searched, so the caller renders the
-    report again.)"""
-    from concurrent.futures import ThreadPoolExecutor
-
-    run = Path(run_dir).resolve()
-    acli = shutil.which("acli")
-    if not acli:
-        return "not checked against Jira: acli is not installed", False
-    cfg, d = core.config(), results.load_run(run)
-    tickets = [t["key"].strip().upper() for t in results.plan_tickets(d["plan"])]
-    project = next((k.rsplit("-", 1)[0] for k in tickets), "") or str(cfg.get("jiraProject") or "")
-    if not re.fullmatch(r"[A-Z][A-Z0-9_]*", project.upper()):
-        return "not checked against Jira: no project key (the plan's ticket, or jiraProject in the config)", False
-    drafts = {}
+def _draft_signals_map(run, d, *, skip_linked=True):
+    """Collect `{BUG-n: DefectSignals}` for unfiled CONFIRMED drafts in `run`."""
+    linked = _linked_bug_hashes() if skip_linked else set()
+    merged_cases = results.merged_cases(d["plan"], d["runs"])
+    signals_map = {}
     for b in results.run_bugs(d["runs"]):
         bid = str(b.get("id") or "")
         draft = run / "bugs" / f"{bid}.md"
         if (
-            results.first_word(b.get("classification")) == "confirmed"
-            and re.fullmatch(r"BUG-\d+", bid)
-            and draft.is_file()
+            results.first_word(b.get("classification")) != "confirmed"
+            or not re.fullmatch(r"BUG-\d+", bid)
+            or not draft.is_file()
+            or _is_linked_in_memory(b, linked)
         ):
-            head = next((x for x in results.read_text(draft).splitlines() if x.startswith("# ")), b.get("title") or "")
-            if terms := dup_terms(head):
-                drafts[bid] = terms
-    if not drafts:
-        return "no CONFIRMED draft to check against Jira", False
-    own = "".join(f" AND key != {k}" for k in tickets if re.fullmatch(r"[A-Z][A-Z0-9_]*-\d+", k))
-
-    def search(terms):
-        jql = f'project = {project.upper()} AND type = Bug AND statusCategory != Done AND text ~ "{terms}"{own}'
-        return jira.acli_json(acli, ["jira", "workitem", "search", "--jql", jql, "--limit", "10", "--json"], timeout=60)
-
-    with ThreadPoolExecutor(max_workers=min(6, len(drafts))) as pool:
-        answers = dict(zip(drafts, pool.map(search, drafts.values()), strict=True))
-    failed = {bid: err for bid, (_, err) in answers.items() if err}
-    saved = save_dups(run, {bid: data for bid, (data, err) in answers.items() if not err})
-    lines = []
-    for bid in drafts:
-        if bid in failed:
-            lines.append(f"{bid}: not checked against Jira ({failed[bid]})")
             continue
-        lines.append(
-            f"{bid}: {len(saved[bid])} possible duplicate(s) saved; qa-mem report --handoff shows them above its filing "
-            "command"
+        failed = [c for c in merged_cases if bid in results.case_bugs(c)]
+        signals_map[bid] = jira_dups.extract_signals(
+            results.read_text(draft),
+            entry=b,
+            failed_cases=failed,
         )
-        lines += [f"  possible duplicate: {x['key']} {x['summary']} (check it before filing)" for x in saved[bid]]
+    return signals_map
+
+
+def dup_check_all(run_dir, *, as_json=False):
+    """`qa-mem dup-check <run> --all [--json] [--no-report]`: context-aware Jira duplicate search and selective
+    enrichment for every unfiled CONFIRMED draft at once, persisting v2 records (including skipped/failed) into
+    `.data/jira-dups.json`."""
+    run = Path(run_dir).resolve()
+    cfg, d = core.config(), results.load_run(run)
+    tickets = [t["key"].strip().upper() for t in results.plan_tickets(d["plan"])]
+    projects = _run_projects(tickets, cfg)
+    signals_map = _draft_signals_map(run, d, skip_linked=True)
+    if not signals_map:
+        if as_json:
+            return json.dumps({"version": 2, "bugs": {}}, indent=1), False
+        return "no CONFIRMED draft to check against Jira", False
+    entries = jira_dups.search_batch(
+        signals_map,
+        jira_dups.SearchOptions(projects=projects, exclude_keys=tuple(tickets), enrich=True),
+    )
+    jira_dups.save_dups_v2(run, entries)
+    if as_json:
+        return json.dumps({"version": 2, "bugs": entries}, indent=1, ensure_ascii=False), True
+    lines = [jira_dups.format_summary(bid, entries[bid]) for bid in signals_map]
     return "\n".join(lines), True
+
+
+def dup_check_bug(run_dir, bug_id, searches, *, as_json=False):
+    """`qa-mem dup-check <run> <BUG-n> --search '<alt>' [--json]`: follow-up expansion for one draft, merged into
+    `.data/jira-dups.json`."""
+    run = Path(run_dir).resolve()
+    bid = str(bug_id or "").strip().upper()
+    if not re.fullmatch(r"BUG-\d+", bid):
+        raise core.BadInput(f"dup-check: not a bug id: {bug_id!r} (expected BUG-n)")
+    draft = run / "bugs" / f"{bid}.md"
+    if not draft.is_file():
+        raise core.BadInput(f"dup-check: no bug draft at {draft}")
+    cfg, d = core.config(), results.load_run(run)
+    tickets = [t["key"].strip().upper() for t in results.plan_tickets(d["plan"])]
+    projects = _run_projects(tickets, cfg)
+    bugs = results.run_bugs(d["runs"])
+    entry_bug = next((b for b in bugs if str(b.get("id") or "") == bid), None)
+    failed = [c for c in results.merged_cases(d["plan"], d["runs"]) if bid in results.case_bugs(c)]
+    sig = jira_dups.extract_signals(
+        results.read_text(draft),
+        entry=entry_bug,
+        failed_cases=failed,
+        extra_searches=searches,
+    )
+    existing = jira_dups.load_dups(run).get(bid)
+    extra_only = bool(
+        searches and existing and existing.get("version") == 2 and existing.get("status") in ("complete", "partial")
+    )
+    res = jira_dups.search_duplicates(
+        sig,
+        jira_dups.SearchOptions(
+            projects=projects,
+            exclude_keys=tuple(tickets),
+            extra_searches=tuple(searches),
+            enrich=True,
+            extra_only=extra_only,
+        ),
+    )
+    merged = jira_dups.merge_entry(existing, res)
+    jira_dups.save_dups_v2(run, {bid: merged})
+    if as_json:
+        return json.dumps(merged, indent=1, ensure_ascii=False)
+    return jira_dups.format_summary(bid, merged)
+
+
+def dup_assess(run_dir, bug_id, verdict, *, match="", reason=""):
+    """`qa-mem dup-check <run> <BUG-n> --assess <verdict> [--match <KEY>] [--reason '<why>']`: persist assessment."""
+    entry = jira_dups.record_assessment(run_dir, bug_id, verdict, match=match, reason=reason)
+    a = entry["assessment"]
+    ref = f" ({a['match']})" if a["match"] else ""
+    why = f" — {a['reason']}" if a["reason"] else ""
+    return f"{bug_id.upper()}: recorded {a['verdict']}{ref}{why}"
+
+
+def dup_query(query, *, jira_project="", exclude=(), searches=(), enrich=True, as_json=False):
+    """`qa-mem dup-check --query '<text>' [--jira-project <KEY>] [--exclude K1,K2] [--search '<alt>'] [--no-enrich]
+    [--json]`: standalone read-only Stage 1 / ad-hoc Jira defect search without a run folder."""
+    cfg = core.config()
+    excl_keys = []
+    for raw in exclude:
+        for tok in re.split(r"[,\s]+", str(raw or "")):
+            if not tok:
+                continue
+            k = tok.strip().upper()
+            if not workspace.KEY_RE.fullmatch(k):
+                raise core.BadInput(f"dup-check: --exclude is not a Jira key: {tok!r}")
+            if k not in excl_keys:
+                excl_keys.append(k)
+    projects = _run_projects(excl_keys, cfg, explicit=jira_project)
+    sig = jira_dups.extract_signals(str(query or ""), extra_searches=searches)
+    res = jira_dups.search_duplicates(
+        sig,
+        jira_dups.SearchOptions(
+            projects=projects,
+            exclude_keys=tuple(excl_keys),
+            extra_searches=tuple(searches),
+            enrich=enrich,
+        ),
+    )
+    if as_json:
+        return json.dumps(res, indent=1, ensure_ascii=False)
+    return jira_dups.format_summary("query", res, handoff_hint=False)
 
 
 def inbox_sync(con, project):
