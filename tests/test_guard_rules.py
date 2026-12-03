@@ -567,7 +567,7 @@ class Explorer(Case):
             ],
             ex,
         )
-        self.each(None, ["echo x > /tmp/y", "cat x > /tmp/y"], ex)
+        self.each("allow", ["echo x > /tmp/y", "cat x > /tmp/y"], ex)  # /tmp is its scratch too (0.51)
         self.assertEqual(ex(f"rm '{OUT}/scratch/p.yml'"), "allow")  # a throwaway file of its own
         bare = project(slug="form")  # unpinned marker: explorer Bash writes are never auto-approved
         self.each(
@@ -739,6 +739,122 @@ class ExplorerWorkspace(Case):
             self.assertEqual(file_tool("Read", ERUN / name, EX), "deny", name)
 
 
+class LeanerApproval(Case):
+    """0.51, the guard audit: rule 7's read-only filters and the explorer's own-file commands, as the audit widened
+    them; every hazard they once guarded stays denied or unapproved."""
+
+    def test_everyday_reads_and_own_file_commands_run_at_once(self):
+        for d in ("scratch", "evidence"):
+            (OUT / d).mkdir(parents=True, exist_ok=True)
+        for n in ("a.png", "b.png", "p.yml", "q.yml"):
+            (OUT / "scratch" / n).write_bytes(b"x")
+        (OUT / "scratch/old").mkdir(exist_ok=True)
+        (OUT / "scratch/old/x.yml").write_text("x")
+        snap = "playwright-cli -s=qa snapshot | "
+        self.each(
+            "allow",
+            [
+                f"rg -e 'Save' '{OUT}/scratch/p.yml'",
+                f"rg --regexp=Save '{OUT}/scratch'",
+                f"rg --files '{OUT}'",
+                snap + "sed -e 's/a/b/' -e '/x/d'",
+                snap + "sed '1,5d'",
+                snap + "sed -n '/Save/=' | head",
+                snap + "sed '10q'",
+                snap + "nl | head",
+                f"date > '{OUT}/scratch/t.txt'",
+                f"rm -f '{OUT}/scratch/'*.yml",
+                f"rm -rf '{OUT}/scratch/old'",
+                f"cp '{OUT}/scratch/'*.png '{OUT}/evidence/'",
+                f"mv -t '{OUT}/evidence' '{OUT}/scratch/a.png' '{OUT}/scratch/b.png'",
+                "mkdir -p /tmp/qa-sdet-tmp",
+                f"file '{OUT}/evidence/a.png'",
+                "command -v ffmpeg",
+                f"basename '{OUT}/evidence/a.png'",
+                "seq 1 5",
+                f"cmp '{OUT}/evidence/a.png' '{OUT}/evidence/b.png'",
+                snap + "jq '.env, .import'",
+                snap + "jq '\"env: \\(.a)\"'",
+            ],
+            ex,
+        )
+
+    def test_every_hazard_stays_denied_or_unapproved(self):
+        (OUT / "scratch").mkdir(parents=True, exist_ok=True)
+        (OUT / "scratch/p.yml").write_text("x")
+        snap = "playwright-cli -s=qa snapshot | "
+        self.each(
+            None,
+            [
+                snap + "sed 's/a/b/w /tmp/x'",
+                snap + "sed '1r /etc/passwd'",
+                snap + "sed 'e id'",
+                snap + "sed -f prog.sed",
+                snap + "sed -ne 's/a/b/' -e 'W /tmp/x'",
+                snap + "sed '{p}'",
+                snap + "awk '{system(\"id\")}'",
+                snap + "jq env",
+                snap + "jq '$ENV'",
+                snap + 'jq \'"\\("a" + env + "b")"\'',  # code inside an interpolation is code
+                snap + 'jq \'"\\(("a") | env)"\'',
+                snap + "rg --pre cat x",
+                snap + "rg -z x",
+                f"rg -f '{OUT}/scratch/p.yml' .",
+                snap + "sort -o /tmp/x",
+                "date -s 2020-01-01",
+                "date -f days.txt",
+                "file -C -m x",
+                "cat ~/.ssh/id_rsa",
+                "rg -e x ~/.ssh/id_rsa",
+                "rg -ex ~/.ssh/id_rsa",
+                "rg --files ~/.ssh",
+                "rm -rf /tmp",
+                "command -p ls",
+            ],
+            ex,
+        )
+        self.each(
+            "deny",
+            [
+                f"sed -i 's/a/b/' '{ERUN}/src.ts'",
+                f"rm -rf '{OUT}/scratch'",
+                f"rm -rf '{OUT}/bugs'",
+                f"sqlite3 '{D}/memory.db' 'delete from x'",
+                f"sqlite3 -cmd '.open {D}/memory.db' 'delete from x'",
+                f"sqlite3 x.db \"attach '{D}/memory.db' as m; delete from m.x\"",
+                f"cp -r '{OUT}/scratch' '{OUT}/evidence/'",
+                "playwright-cli -s=qa goto https://evil.example.com",
+            ],
+            ex,
+        )
+        self.assertNotEqual(run(f"sqlite3 -readonly '{D}/memory.db' 'select 1'", "", PROJ), "deny")
+        link = OUT / "scratch/link"
+        link.unlink(missing_ok=True)
+        link.symlink_to(ERUN)
+        self.each("deny", [f"rm -rf '{link}/'", f"rm -rf '{link}/src'", f"rm -rf '{link}'"], ex)  # read as its target
+
+    def test_a_wrapped_or_chained_bug_submit_is_still_denied(self):
+        submit = "qa-mem bug-submit '/p' '/p/qa-out/bug-drafts/x.json' --confirm-hash 0123456789abcdef"
+        self.assertEqual(run(submit, "", PROJ), "ask")
+        for cmd in (
+            f"nice {submit}",
+            f"{submit}; true",
+            f"true && {submit}",
+            f"{submit} | cat",
+            f"{submit} <<EOF\nx\nEOF",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run(cmd, "", PROJ), "deny")
+
+    def test_the_expansion_denial_names_the_word(self):
+        why = g.decide(
+            {"tool_name": "Bash", "tool_input": {"command": "playwright-cli -s=qa goto $URL"}, "cwd": str(PROJ)}
+        )
+        self.assertIn("'$URL'", why)
+        why = g.decide({"tool_name": "Bash", "tool_input": {"command": "qa-mem search $(cat x)"}, "cwd": str(PROJ)})
+        self.assertIn("$(cat x)", why)
+
+
 class Mapper(Case):
     def test_reads_source_never_secrets(self):
         src = project()
@@ -835,7 +951,6 @@ class Approval(Case):
                 "cat ~/.ssh/config",
                 f"cat {ERUN}/.env",
                 "echo {1..3}",
-                "cat x > /tmp/y",
                 "cat <<EOF\nx\nEOF",
                 "ls &",
             ],
@@ -860,8 +975,9 @@ class Approval(Case):
         ]
         self.each("allow", plain, ex)
         never = ["date -s 2020-01-01", "date --set=2020-01-01", "date -f days.txt", "date --file=days.txt"]
-        never += [f"date > '{OUT}/scratch/now.txt'", "date -Iseconds >> /tmp/now", "date -Ix", "date -r x"]
+        never += ["date -r x", "date --reference=x", "date -us 2020-01-01"]
         self.each(None, never, ex)
+        self.each("allow", [f"date > '{OUT}/scratch/now.txt'", "date -Iseconds >> /tmp/now"], ex)  # 0.51
         self.each("allow", ["date", "date +%s", "date -u +%H%M", "date -Iseconds", "date -R", "date '+%m/%d/%Y %H:%M'"])
         self.each(None, ["date -s 2020-01-01", "date -f days.txt", "date -r x"])  # the main session's too
 
@@ -930,10 +1046,10 @@ class Approval(Case):
                 "playwright-cli -s=qa snapshot | awk -f prog.awk",
                 "playwright-cli -s=qa snapshot | awk '{system(\"id\")}'",
                 "grep x < ~/.ssh/config",
-                f"rm {page} /tmp/x",
             ],
             ex,
         )
+        self.each("allow", [f"rm {page} /tmp/x", "echo hi | tee /tmp/x"], ex)  # /tmp is its scratch too (0.51)
         self.each("deny", [f"rm -r '{OUT}/scratch'", f"rm '{OUT}/scratch'", f"rm {ERUN}/src.ts"], ex)
         (OUT / "scratch/out").symlink_to(ERUN)
         self.assertEqual(ex(f"rm '{OUT}/scratch/out/src.ts'"), "deny")  # through a link out of scratch
@@ -1006,10 +1122,10 @@ class Approval(Case):
                 f"mkdir -m 777 '{OUT}/evidence'",
                 f"mkdir -p -- '{OUT}/evidence'",
                 f"mkdir -p {OUT}/scratch/*",
-                "mkdir -p /tmp/qa-sdet-scratch-dir",
             ],
             ex,
         )
+        self.assertEqual(ex("mkdir -p /tmp/qa-sdet-scratch-dir"), "allow")  # /tmp is its scratch too (0.51)
         bare = project(slug="form")
         self.assertIsNone(run(f"mkdir -p '{bare}/qa-out/T-2/evidence'", EX, bare))
         self.assertIsNone(run(f"mkdir -p '{bare}/qa-out/tickets/T-2/scratch/sub'", EX, bare))
@@ -1077,12 +1193,13 @@ class Approval(Case):
             None,
             [
                 f"cp -r '{OUT}/scratch/a.png' '{OUT}/evidence/b.png'",
-                f"mv -t '{OUT}/evidence' '{OUT}/scratch/a.png'",
-                f"cp {OUT}/scratch/*.png '{OUT}/evidence/'",
                 f"cp '{local_sym}' '{OUT}/evidence/b.png'",
                 f"cp '{OUT}/.data/plan.json' '{OUT}/scratch/copy.json'",
             ],
             ex,
+        )
+        self.each(
+            "allow", [f"mv -t '{OUT}/evidence' '{OUT}/scratch/a.png'", f"cp {OUT}/scratch/*.png '{OUT}/evidence/'"], ex
         )
         bare = project(slug="form")
         self.assertIsNone(run(f"cp '{bare}/qa-out/T-2/scratch/a.png' '{bare}/qa-out/T-2/evidence/b.png'", EX, bare))
@@ -1121,7 +1238,6 @@ class Approval(Case):
             None,
             [
                 f"echo hi | tee -i '{OUT}/scratch/page.yml'",
-                "echo hi | tee /tmp/x",
                 "pwd /etc",
                 "pwd -P /etc",
                 "pwd --help",
@@ -1264,7 +1380,8 @@ class Approval(Case):
             ],
         )
         self.each("deny", [f"nice qa-mem report '{OUT}'", f"stdbuf -oL qa-mem report '{OUT}'"], ex)
-        self.each(None, ["command -v playwright-cli", "command -V acli", "nice qa-mem where"])
+        self.each("allow", ["command -v playwright-cli", "command -V acli"])  # a PATH query (0.51)
+        self.each(None, ["nice qa-mem where", "command -p ls"])
 
     def test_unchecked_shell_forms_running_a_guarded_tool_are_denied(self):
         self.each(
