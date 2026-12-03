@@ -382,7 +382,8 @@ class ProfileAndData(Case):
                 "cd && cat .local/share/qa-sdet/profiles/main/Default/Cookies",
             ],
         )
-        self.each(None, [f"sqlite3 -readonly {DB} .tables", f"cat {DB}", f"ls {D}", "rm -rf ~/.local/share/other"])
+        self.assertEqual(run(f"sqlite3 -readonly {DB} .tables"), "deny")  # only qa-mem opens it (0.51)
+        self.each(None, [f"cat {DB}", f"ls {D}", "rm -rf ~/.local/share/other"])
 
     def test_a_video_or_evidence_image_never_lands_in_the_data_folder(self):  # their output path is positional
         cmds = [
@@ -827,7 +828,7 @@ class LeanerApproval(Case):
             ],
             ex,
         )
-        self.assertNotEqual(run(f"sqlite3 -readonly '{D}/memory.db' 'select 1'", "", PROJ), "deny")
+        self.assertEqual(run(f"sqlite3 -readonly '{D}/memory.db' 'select 1'", "", PROJ), "deny")  # only qa-mem
         link = OUT / "scratch/link"
         link.unlink(missing_ok=True)
         link.symlink_to(ERUN)
@@ -887,9 +888,55 @@ class LeanerApproval(Case):
                     f"sqlite3 -readonly /tmp/x.db '.open {D}/app.db' 'drop table t'"):  # fmt: skip
             with self.subTest(cmd=cmd):
                 self.assertEqual(run(cmd), "deny")
-        self.assertNotEqual(run(f"sqlite3 -readonly '{D}/memory.db' 'select 1'", "", PROJ), "deny")
+        self.assertEqual(run(f"sqlite3 -readonly '{D}/memory.db' 'select 1'", "", PROJ), "deny")  # only qa-mem
         tmp = "/tmp/qa-sdet-t"
         self.each("allow", [f"mkdir -p {tmp}", f"echo x > {tmp}/y", f"echo x | tee {tmp}/z", f"rm -f {tmp}/y"], ex)
+
+    def test_the_second_review_bypasses_stay_closed(self):  # the re-verification of the first round's fixes
+        (HOME / ".ssh").mkdir(parents=True, exist_ok=True)
+        (HOME / ".ssh/id_rsa").write_text("KEY")
+        (HOME / "notes.txt").write_text("x")
+        (ERUN / ".env").write_text("TOKEN=x")
+        (ERUN / "src").mkdir(exist_ok=True)
+        (ERUN / "src/a.txt").write_text("a")
+        never = [
+            "cat ~/*",  # bash expands ~ before the glob
+            "cat ~/notes.tx?",
+            "cat ~+/../.ssh/id_rsa",  # ~+ is $PWD to bash
+            "cat ~-/x",
+            "cd qa-out/nope ; cat ../../.ssh/id_rsa",  # a cd that fails leaves bash where it was
+            "cat /nonexistent/x",  # a path outside the readable folders, there or not
+            f"file -0f{HOME}/.ssh/id_rsa",  # an attached value after a digit
+            f"grep -1f{HOME}/.ssh/id_rsa x src/a.txt",
+            "rg -0. TOKEN .",
+            "rg -0uu TOKEN .",
+            "rg -g '.e*' TOKEN .",
+            "rg --no-ignore-vcs TOKEN .",
+            "grep -r TOKEN .",
+            "grep -R TOKEN src",
+            "awk 'BEGIN{ARGV[1]=\"x\";ARGC=2}1'",
+        ]
+        for cmd in never:
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(ex(cmd), "allow")
+        cont = "echo a \\\n# '\n{}\n# '"  # a line continuation before #: bash reads the # as a comment
+        self.assertEqual(ex(cont.format("echo SECOND > /etc/x")), "deny")
+        self.assertEqual(ex(cont.format("python3 -c 1")), "deny")
+        self.assertEqual(run(cont.format("qa-mem bug-submit P f.json --confirm-hash abc"), "", PROJ), "deny")
+        for sql in (f"sqlite3 -readonly x.db '.op {D}/app.db' 'drop table t'", f"sqlite3 -readonly {D}/app.db '.log x'",
+                    f"sqlite3 -readonly x.db \"select writefile('{D}/app.db','')\""):  # fmt: skip
+            with self.subTest(sql=sql):
+                self.assertEqual(run(sql), "deny")  # any sqlite3 naming the data folder: only qa-mem opens it
+        self.each(
+            "allow",
+            [
+                f"grep -r Save '{OUT}/scratch'",
+                "grep -e '/api/x' src/a.txt",
+                "grep -ie '/api/x' src/a.txt",
+                "rg Save src",
+            ],
+            ex,
+        )
 
     def test_a_wrapped_or_chained_bug_submit_is_still_denied(self):
         submit = "qa-mem bug-submit '/p' '/p/qa-out/bug-drafts/x.json' --confirm-hash 0123456789abcdef"
