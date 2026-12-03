@@ -793,6 +793,7 @@ _MOMENT_RES = (
 )
 _WIDGET_ROLES = "combobox|listbox|option|select|gridcell|treeitem|row|cell"
 # a role whose name is a setting of the page, not its data, as a run that saw it once may save it
+_ROLE_NAME = r"(?:'(?:[^'\\]|\\.)+'|/(?:[^/\\]|\\.)+/[a-z]*)"  # a role's name as canonical_locator spells it: not empty
 _STABLE_ROLES = "button|link|tab|checkbox|radio|switch|textbox|searchbox|heading|menuitem|dialog|navigation|spinbutton"
 
 
@@ -817,6 +818,9 @@ def locator_issue(locator: str, *, strict_auto: bool = False) -> str | None:
         return None
     if re.search(r"\.nth\(|:nth-|\.first\(\)|\.last\(\)", b):
         return "found by its position"
+    for m in re.finditer(r"getByRole\('[^']*'(?:, \{ ([^}]*) \})?\)", b):  # found live: getByRole('dialog') saved
+        if not re.search(rf"(?:^|, )name: {_ROLE_NAME}", m.group(1) or ""):  # matched any dialog on the next visit
+            return "a role without a name"
     if b.startswith("getBy") and not re.match(
         rf"getBy(?:TestId|Label|Placeholder|Title|AltText)\(|getByRole\('(?:{_STABLE_ROLES})'", b
     ):

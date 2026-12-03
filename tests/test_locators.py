@@ -398,6 +398,19 @@ class OnlyLocatorsThatLast(MemBase):
         for loc in ("getByTestId('save')", "getByLabel('Speed limit')", "getByRole('tab', { name: 'Zones' })", "#msg"):
             self.assertIsNone(core.locator_issue(loc, strict_auto=True), loc)
 
+    def test_a_role_seen_once_needs_its_name(self):
+        """Found live: an unmapped getByRole('dialog') was saved, and on the next visit matched any dialog or none."""
+        for loc in ("locator('#f').contentFrame().getByRole('dialog')", "getByRole('button')",
+                    "getByRole('button', { exact: true })", "getByRole('dialog', { name: '' })",
+                    "locator('#p').getByRole('dialog')", "getByRole('dialog', { name: 'Edit' }).getByRole('button')",
+                    "getByRole('dialog', { exact: true }).getByRole('button', { name: 'x' })"):  # fmt: skip
+            self.assertEqual(core.locator_issue(loc, strict_auto=True), "a role without a name", loc)
+        for loc in ("getByRole('dialog', { name: 'Create Item' })", "getByRole('button', { exact: true, name: /Save/i })",
+                    'getByRole("button", { name: "Can\'t save" })',
+                    "locator('#f').contentFrame().getByRole('dialog', { name: 'Create' })"):  # fmt: skip
+            self.assertIsNone(core.locator_issue(loc, strict_auto=True), loc)
+        self.assertIsNone(core.locator_issue("getByRole('dialog')"))  # a recorded or mapped one is the run's word
+
     def test_ingest_skips_them_and_the_card_hides_older_ones(self):
         _save(
             self.con,
@@ -485,6 +498,14 @@ class AutoLocators(MemBase):
             {("/rules", "Rule name", "getByTestId('RuleDialog-name')"), ("/zones", "Speed", "getByLabel('Speed limit')"),
              ("/zones", "unmapped", "getByTestId('unmapped')")},
         )  # fmt: skip
+
+    def test_an_unnamed_role_is_saved_only_when_the_code_map_names_it(self):
+        _code(self.con, "/rules", ("Rule dialog", "getByRole('dialog')"))
+        self.side(
+            {"route": "/zones", "locator": "locator('#app').contentFrame().getByRole('dialog')", "source": "pw", "exact": True},
+            {"route": "/rules", "locator": "getByRole('dialog')", "source": "run-cases", "exact": True},
+        )  # fmt: skip
+        self.assertEqual(self.ingest(), {("/rules", "Rule dialog", "getByRole('dialog')")})
 
     def test_after_the_run_went_elsewhere_an_unmapped_guess_is_dropped(self):
         self.side(
