@@ -260,6 +260,8 @@ def bug_matches(con, route, symptom, endpoint=None):
     page, words = core.norm_route(route), _stems(symptom)
     thrown = bool(THROWN_RE.search(str(symptom)))
     ep = codemap.api_ref(endpoint) if endpoint else ("", "")
+    if codemap.is_multiplex_endpoint(ep[1]):  # `POST /graphql` is every call of a GraphQL app: only `#SaveNote` is one
+        ep = ("", "")
     group = sorted(codemap.page_group(con, page))  # a shell route and its module page are one page
     near, on_page = set(group) | set(codemap.sharing_pages(con, page)), f"page IN ({','.join('?' * len(group))})"
     sighted = {h for (h,) in con.execute(f"SELECT hash FROM sightings WHERE {on_page}", group)}

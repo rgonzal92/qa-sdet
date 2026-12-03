@@ -30,6 +30,37 @@ class Card(MemBase):
         self.assertNotIn("boundary", untried)
         self.assertIn("happy-path", untried)
 
+    def test_a_long_focus_keeps_sixteen_words_past_its_filler(self):
+        """Found by the memory audit: the card kept a focus's first 8 words, filler words included, so a ticket's later
+        case titles ranked nothing. It keeps 16, leaving out the filler."""
+        with self.con:
+            self.con.execute("INSERT INTO pages(route) VALUES('/tasks')")
+            for i, label in enumerate(("Add item", "Archive button", "ZoneDialog-picker")):
+                self.con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    ("/tasks", "locator", label, f"#l{i}", f"src/T.jsx:{i}", "/repo", "frontend", core.now(), "T.jsx"),
+                )
+        filler = "the user should click the button to verify that this page shows open check case test field value"
+        words = "alpha beta gamma delta epsilon zeta theta iota kappa lambda mu zone"
+        tried = lambda c: next(x for x in c.splitlines() if x.startswith("- locators to try: "))
+        self.assertTrue(tried(cards.card(self.con, "/tasks")).startswith("- locators to try: Add item=#l0"))
+        c = cards.card(self.con, "/tasks", focus=f"{filler} {words}")
+        self.assertTrue(tried(c).startswith("- locators to try: ZoneDialog-picker=#l2"), tried(c))
+
+    def test_a_brief_leaves_out_the_decisions_it_prints_itself(self):
+        """Found by the memory audit: a ticket brief printed each answered plan question twice, in the card's DECISIONS
+        and under its own `## Answered plan questions`. The brief names the ones it prints; the card leaves them out."""
+        qs = [{"text": t, "status": "resolved", "answer": "No"} for t in ("Is 0 valid?", "Is 131 valid?")]
+        ingest.ingest(self.con, {**run(), "questions": qs})
+        c = cards.card(self.con, "/form")
+        self.assertIn("- Is 0 valid? → No", c.split("DECISIONS")[1])
+        self.assertIn("- Is 131 valid? → No", c.split("DECISIONS")[1])
+        c = cards.card(self.con, "/form", opts=cards.CardOpts(exclude_decisions=(core.norm("Is  0 valid?"),)))
+        self.assertNotIn("Is 0 valid?", c)
+        self.assertIn("- Is 131 valid? → No", c.split("DECISIONS")[1])
+        every = cards.CardOpts(exclude_decisions=(core.norm("Is 0 valid?"), core.norm("Is 131 valid?")))
+        self.assertNotIn("DECISIONS", cards.card(self.con, "/form", opts=every))
+
     def rules(self, page, *labels):
         with self.con:
             for i, label in enumerate(labels):

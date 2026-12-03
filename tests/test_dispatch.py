@@ -208,35 +208,90 @@ class Dispatch(Base):
             self.assertNotIn(label, brief)
 
     def test_a_ticket_brief_drops_the_cards_open_ended_lists(self):  # 20 of 63 post-case minutes went to them
+        """Found by the memory audit too: COVERED, UNTRIED, NOT APPLICABLE and UNTESTED TARGETS (about 1.2 KB) steer an
+        explore run's heuristics; a ticket run checks its cases, so its brief leaves them out, and a first visit's
+        `Untried heuristics` with them. An explore brief keeps every one."""
         from qa_sdet import cards
 
         card = (
             "PAGE /list\nUNVISITED STATES (on this page: …): tab: Active\nUNEXERCISED ENDPOINTS (…): GET /api/x\n"
-            "TRY FIRST (most bugs in this app): boundary 4 bugs\nNOTE: kept"
+            "TRY FIRST (most bugs in this app): boundary 4 bugs\nCOVERED on build 1 (…): boundary(speed)\n"
+            "COVERED EARLIER (builds 0.9; …): happy-path(save)\nUNTRIED: duplicate, boundary\n"
+            "NOT APPLICABLE (skip it; nothing to record): duplicate (x)\nUNTESTED TARGETS (…): speed\nNOTE: kept"
         )  # TRY FIRST: a ticket run tries its cases' fields, not the app's best heuristics
-        with mock.patch.object(cards, "card", return_value=card):
-            briefs = {
-                m: Path(self.dispatch("/list?a=1", "--mode", m)[1]["brief"]).read_text() for m in ("ticket", "explore")
-            }
-        for line in ("UNVISITED STATES (", "UNEXERCISED ENDPOINTS (", "TRY FIRST ("):
-            self.assertNotIn(line, briefs["ticket"])
-            self.assertIn(line, briefs["explore"])
-        self.assertIn("NOTE: kept", briefs["ticket"])
+        first = "NO CARD for '/list': first visit. Untried heuristics: happy-path, boundary\nNOTE: kept"
+        briefs = {}
+        for name, text in (("card", card), ("first", first)):
+            with mock.patch.object(cards, "card", return_value=text):
+                for m in ("ticket", "explore"):
+                    briefs[name, m] = Path(self.dispatch("/list?a=1", "--mode", m)[1]["brief"]).read_text()
+        for line in (
+            "UNVISITED STATES (",
+            "UNEXERCISED ENDPOINTS (",
+            "TRY FIRST (",
+            "COVERED on",
+            "COVERED EARLIER (",
+            "UNTRIED:",
+            "NOT APPLICABLE (",
+            "UNTESTED TARGETS (",
+        ):
+            self.assertNotIn(line, briefs["card", "ticket"])
+            self.assertIn(line, briefs["card", "explore"])
+        self.assertIn("NOTE: kept", briefs["card", "ticket"])
+        self.assertIn("\nNO CARD for '/list': first visit\nNOTE: kept\n", briefs["first", "ticket"])
+        self.assertIn(f"\n{first}\n", briefs["first", "explore"])
 
-    def test_a_brief_card_is_focused_on_the_given_cases_and_prints_every_rule_and_endpoint(self):
-        """Found by the perf plan: a ticket brief's card ordered its facts and untested fields by the charter only, and
-        cut its rules at 6: the explorer ran `qa-mem code` for the rest. A ticket brief focuses the card on its given
-        cases too; every brief prints all rules and endpoints."""
+    def test_a_brief_card_is_focused_on_the_given_cases_and_capped_by_mode(self):
+        """Found by the perf plan: a ticket brief's card ordered its facts and untested fields by the charter only.
+        A ticket brief focuses the card on its given cases (titles, steps, expected). Found by the memory audit: every
+        rule and endpoint swelled ticket briefs to 14-25 KB, so a ticket brief prints the 25 locators, 10 rules and
+        6 endpoints its focus ranks first; an explore brief prints every rule and endpoint."""
         from qa_sdet import cards
 
         with mock.patch.object(cards, "card", return_value="PAGE /list") as card:
             self.dispatch("/list?a=1", "--focus", "rounding")
             self.dispatch("/list?a=1", "--mode", "explore", "--focus", "rounding")
         (ticket, explore) = [c.kwargs for c in card.call_args_list]
-        self.assertEqual((ticket["full_rules"], explore["full_rules"]), (True, True))
+        self.assertEqual((ticket["full_rules"], explore["full_rules"]), (False, True))
+        caps = ticket["opts"].caps
+        self.assertEqual((caps.locators, caps.rules, caps.apis), (25, 10, 6))
+        self.assertIsNone(explore["opts"].caps)  # a plain card's caps; full_rules prints every rule and endpoint
         self.assertIn("rounding", ticket["focus"])
         self.assertIn("Save 130", ticket["focus"])  # TC-1's title
+        self.assertIn("Saved", ticket["focus"])  # its expected result
+        self.assertIn("Open", ticket["focus"])  # its steps
         self.assertEqual(explore["focus"], "rounding")
+        self.assertEqual(ticket["opts"].tickets, explore["opts"].tickets)
+        self.assertEqual(list(ticket["opts"].tickets), ["PROJ-1", "PROJ-2"])
+
+    def test_a_ticket_brief_prints_an_answered_plan_question_once(self):
+        """Found by the memory audit: the hook stores the plan's answered questions, so the card's DECISIONS repeated
+        every line of the brief's `## Answered plan questions`. The card leaves those out; other decisions stay."""
+        from qa_sdet import ingest
+
+        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
+        plan["questions"] = [{"text": "Is 0 valid?", "status": "resolved", "answer": "No", "ticket": "PROJ-1"}]
+        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        con = core.connect()
+        ingest.ingest(con, {"run_id": "r0", "build": "1", "target": "/list", "pages": [{"route": "/list"}]})
+        ingest.ingest(
+            con,
+            {
+                "run_id": "r1",
+                "build": "1",
+                "target": "/list",
+                "pages": [{"route": "/list"}],
+                "questions": [{"text": "Units?", "status": "resolved", "answer": "km/h"}],
+            },
+        )
+        ingest.ingest_plan(con, plan, core.now())
+        con.close()
+        ticket = Path(self.dispatch("/list?a=1")[1]["brief"]).read_text()
+        self.assertEqual(ticket.count("Is 0 valid?"), 1)
+        self.assertIn("## Answered plan questions", ticket.split("Is 0 valid?")[0])
+        self.assertIn("- Units? → km/h", ticket.split("DECISIONS")[1])
+        explore = Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text()
+        self.assertIn("- Is 0 valid? → No", explore.split("DECISIONS")[1])  # its only copy there
 
     def test_the_plans_known_bugs_reach_every_brief_without_the_flag(self):
         """The Known bugs search runs once per ticket and is stored as the plan's `known_bugs`: each dispatch reads it,
@@ -424,10 +479,12 @@ class Dispatch(Base):
         data = json.loads(plan.read_text())
         na = "NOT APPLICABLE (skip it; nothing to record): duplicate"
         untried = lambda text: re.search(r"(?:UNTRIED|Untried heuristics): ([^\n]*)", text).group(1).split(", ")
-        for mode in ("ticket", "explore"):
-            text = Path(self.dispatch("/list?a=1", "--mode", mode)[1]["brief"]).read_text()
-            self.assertIn(f"\n{na} (nothing may change: a duplicate save is a change)\n", text, mode)
-            self.assertNotIn("duplicate", untried(text), mode)
+        text = Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text()
+        self.assertIn(f"\n{na} (nothing may change: a duplicate save is a change)\n", text)
+        self.assertNotIn("duplicate", untried(text))
+        text = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
+        self.assertNotIn("NOT APPLICABLE", text)  # a ticket run tries no heuristic: neither list is in its brief
+        self.assertIsNone(re.search(r"UNTRIED|Untried heuristics", text))
         plan.write_text(json.dumps({**data, "may_change": ["create zones named qa-sdet-…"]}))
         text = Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text()
         self.assertNotIn(na, text)

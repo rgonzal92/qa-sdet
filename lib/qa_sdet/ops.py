@@ -480,33 +480,71 @@ def _brief_head(job: Job):
     return out
 
 
+# the card's lines that steer an explore run's heuristics: a ticket run stops after its cases (the open-ended lists kept
+# one going for an hour), and the rest swelled every ticket brief by about 1.2 KB (the memory audit)
+EXPLORE_ONLY = (
+    "UNVISITED STATES (",
+    "UNEXERCISED ENDPOINTS (",
+    "TRY FIRST (",
+    "COVERED ",
+    "UNTRIED:",
+    "NOT APPLICABLE (",
+    "UNTESTED TARGETS (",
+)
+TICKET_CAPS = (25, 10, 6)  # a ticket brief's FROM CODE: locators, rules and endpoints its cases rank first
+
+
+def _ticket_focus(job: Job):
+    """A ticket run's focus: the order's, then its given cases' titles, expected results and steps (the card ranks by
+    their first words but filler)."""
+    parts = [job.order.focus or ""]
+    parts += [_flat(c.get("title")) for c in job.given]
+    parts += [_flat(c.get("expected")) for c in job.given]
+    for c in job.given:
+        steps = c.get("steps")
+        parts += [_flat(x) for x in steps] if isinstance(steps, list) else [_flat(steps)]
+    return " ".join(x for x in parts if x) or None
+
+
+def _ticket_card(card):
+    """A card without its EXPLORE_ONLY lines, and a first visit's NO CARD line without its untried heuristics."""
+    out = []
+    for x in card.splitlines():
+        head, cut, _ = x.rpartition(". Untried heuristics: ")
+        if not x.startswith(EXPLORE_ONLY):
+            out.append(head if cut and x.startswith("NO CARD for ") else x)
+    return "\n".join(out)
+
+
 def _brief_card(job: Job):
-    """The page card (a ticket run's without its open-ended lists), and what a resumed run keeps."""
-    from . import cards
+    """The page card (a ticket run's without its explore-only lines, focused on its cases), and what a resumed run
+    keeps."""
+    from . import cards, codemap
 
     out = []
     keys = t if isinstance(t := job.plan.get("tickets"), list) else []
-    focus = job.order.focus
-    if job.mode == "ticket":  # its cases are its charter: their facts and untested fields first
-        focus = " ".join(x for x in [focus or "", *(_flat(c.get("title")) for c in job.given)] if x) or None
-    card = cards.card(  # a plan's answers (an approval among them) go to its own ticket's runs
+    ticket = job.mode == "ticket"
+    # a plan's answers (an approval among them) go to its own ticket's runs; a ticket run's cases are its charter:
+    # the facts, fields and code they name first, and the answers its brief prints (_brief_cases) only there
+    opts = cards.CardOpts(
+        tickets=[t.get("key") for t in keys if isinstance(t, dict)],
+        exclude_decisions=tuple(
+            core.norm(core.cap(q["text"]))
+            for q in (_plan_questions(job) if ticket and job.given else [])
+            if q["resolved"]
+        ),
+        caps=codemap.Caps(*TICKET_CAPS) if ticket else None,
+    )
+    card = cards.card(
         job.con,
         job.page,
-        focus=focus,
-        tickets=[t.get("key") for t in keys if isinstance(t, dict)],
-        full_rules=True,  # every rule and endpoint: no `qa-mem code` turn for the ones a cap left out
+        focus=_ticket_focus(job) if ticket else job.order.focus,
+        full_rules=not ticket,  # an explore run's every rule and endpoint: no `qa-mem code` turn for the ones cut
         # a duplicate save is a change: with none approved, `finish` records it as not tested (runfile)
         skip=None if may_change(job.plan)[0] else {"duplicate": "nothing may change: a duplicate save is a change"},
+        opts=opts,
     )
-    if (
-        job.mode == "ticket"
-    ):  # a ticket run stops after its cases: the card's open-ended lists kept it going for an hour
-        card = "\n".join(
-            x
-            for x in card.splitlines()
-            if not x.startswith(("UNVISITED STATES (", "UNEXERCISED ENDPOINTS (", "TRY FIRST ("))
-        )
-    out += ["", "## Card", card]
+    out += ["", "## Card", _ticket_card(card) if ticket else card]
     if job.held and job.earlier:  # what an explorer doesn't run it must not rewrite: carry_prior puts it back
         out += [
             "",
@@ -545,6 +583,16 @@ def _brief_impact(job: Job):
 def _flat_list(v):
     """One line from a string or a list of scalars ('; '-joined); '' for empty, None or a dict."""
     return "; ".join(x for x in (_flat(i) for i in v) if x) if isinstance(v, list) else _flat(v)
+
+
+def _plan_questions(job: Job):
+    """The plan's questions a ticket brief prints: those of its given cases' tickets, and those of no ticket."""
+    from . import results  # results sits below this module
+
+    keys = {_flat(c.get("ticket")).upper() for c in job.given}
+    return [
+        q for q in results.question_items(job.plan, "plan") if not q["ticket"] or _flat(q["ticket"]).upper() in keys
+    ]
 
 
 def _brief_cases(job: Job):
@@ -589,11 +637,7 @@ def _brief_cases(job: Job):
                 head = "Other acceptance criteria of their tickets (context: other cases check them, you don't)"
                 out += ["", f"## {head}" if mine else "## Acceptance criteria of their tickets", *rest]
             # a case's "See Q1" needs Q1: found live, its behaviour was filed as a CONFIRMED bug
-            qs = [
-                q
-                for q in results.question_items(job.plan, "plan")
-                if not q["ticket"] or _flat(q["ticket"]).upper() in keys
-            ]
+            qs = _plan_questions(job)
             open_qs = [q["text"] for q in qs if not q["resolved"]]
             if open_qs:
                 out += ["", "## Open plan questions (a behaviour one asks about is a QUESTION naming it, never a bug)"]

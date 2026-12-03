@@ -21,6 +21,20 @@ class Sources:
     since: str | None = None  # the card's carry_since: when its checks carried over from earlier builds start
 
 
+@core.record
+class CardOpts:
+    """What a brief asks of a page card that `qa-mem card` doesn't: its run's tickets, the answers it prints itself,
+    and its FROM CODE caps."""
+
+    tickets: list[object] | None = None  # the run's: other tickets' plan answers are left out; None: every answer
+    exclude_decisions: tuple[str, ...] = ()  # core.norm of the answered questions the brief prints: not in DECISIONS
+    caps: codemap.Caps | None = None  # FROM CODE's caps; None: a plain card's (15 locators, 6 rules, 4 endpoints)
+
+
+FOCUS_WORDS = 16  # a focus's words a card ranks by (the first FOCUS_FTS_WORDS of them also search facts and traces)
+FOCUS_FTS_WORDS = 10
+
+
 def endpoint(raw):
     """'POST api/zones' (method and the call shape the code map uses) from 'POST /api/zones/42', or None."""
     method, path = codemap.api_ref(raw) if raw else ("", "")
@@ -141,9 +155,10 @@ def _card_facts(con, r, focus_words, ids, current):
     return out
 
 
-def _card_questions(con, r, ids, tickets):
+def _card_questions(con, r, ids, tickets, exclude=()):
     """DECISIONS and OPEN QUESTIONS. `tickets` are a run's: an answer given in another ticket's plan (page '*') is left
-    out (found live: approvals of earlier tickets showed on every page in every later run); None shows every answer."""
+    out (found live: approvals of earlier tickets showed on every page in every later run); None shows every answer.
+    `exclude`: core.norm of the answers a brief prints itself (found by the memory audit: each was printed twice)."""
     out = []
     mine = None if tickets is None else {str(t).strip().upper() for t in tickets}
     decided = [
@@ -153,7 +168,8 @@ def _card_questions(con, r, ids, tickets):
             "ORDER BY page='*', last_seen DESC",
             (r,),
         )
-        if mine is None or x["page"] != "*" or not x["ticket"] or x["ticket"].strip().upper() in mine
+        if (mine is None or x["page"] != "*" or not x["ticket"] or x["ticket"].strip().upper() in mine)
+        and core.norm(x["text"]) not in exclude
     ][:5]
     if decided:
         # an answer that allowed an action reads as a standing order beside the rules: say that it is none
@@ -435,8 +451,8 @@ def _current_build(con, pg):
     return core.meta(con, "build") or pg["build"]
 
 
-def _card_code(con, pg, src: Sources, shown, focus_words, full_rules=False, skip=None):
-    """FROM CODE (every rule and endpoint with `full_rules`), CHANGED SINCE LAST VISIT, COVERED, COVERED EARLIER (the
+def _card_code(con, pg, src: Sources, shown, focus_words, caps: codemap.Caps, skip=None):
+    """FROM CODE (ranked by `focus_words`, capped by `caps`), CHANGED SINCE LAST VISIT, COVERED, COVERED EARLIER (the
     checks carried over since `src.since`: carried_since), UNTRIED (less the heuristics `skip` rules out: NOT
     APPLICABLE) and UNTESTED TARGETS."""
     r, b, out, since = pg["route"], _current_build(con, pg), [], src.since
@@ -448,7 +464,8 @@ def _card_code(con, pg, src: Sources, shown, focus_words, full_rules=False, skip
         r,
         shown,
         first=set(untested) | {x.removeprefix("[server] ") for x in untested} | in_changed,
-        full_rules=full_rules,
+        focus_words=focus_words,
+        caps=caps,
     )
     if changed:
         out.append(
@@ -560,10 +577,14 @@ def _card_routes(con, r):
     return out
 
 
-def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=None):
-    """`qa-mem card <route|name>`: what memory knows about one page. `focus` (a charter, a ticket run's case titles)
-    puts its facts and untested fields first; `full_rules` (a brief's card) prints every code rule and endpoint; `skip`
-    ({heuristic: why}, a brief's) takes heuristics that can't apply out of UNTRIED: `finish` records them."""
+def card(con, q, focus=None, ids=False, full_rules=False, skip=None, opts: CardOpts | None = None):
+    """`qa-mem card <route|name>`: what memory knows about one page. `focus` (a charter, a ticket run's cases) puts its
+    facts, untested fields and the code-map rows it names first (its first FOCUS_WORDS words but filler);
+    `full_rules` (an explore brief's card) prints every code rule and endpoint; `skip` ({heuristic: why}, a brief's)
+    takes heuristics that can't apply out of UNTRIED: `finish` records them. `opts`: a brief's CardOpts."""
+    opts = opts or CardOpts()
+    caps = opts.caps or codemap.Caps()
+    caps = codemap.Caps(caps.locators, None, None) if full_rules else caps
     pg = codemap.find_page(con, q)
     if (
         not pg
@@ -573,7 +594,12 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=Non
         # a tab of a mapped screen that no run opened yet: a page known from code, like its route pattern (found
         # live: NO CARD, while the pattern held the screen's code rows, locators and facts)
         pg = {"route": core.norm_route(q), "name": None, "build": None, "last_verified": None}
-    focus_words = list(dict.fromkeys(w.lower() for w in re.findall(r"\w+", str(focus or ""))))[:8]
+    focus_words = [
+        w
+        for w in dict.fromkeys(w.lower() for w in re.findall(r"\w+", str(focus or "")))
+        if (len(w) >= 3 or w.isdigit()) and w not in codemap.FOCUS_STOP
+    ][:FOCUS_WORDS]
+    fts_words = focus_words[:FOCUS_FTS_WORDS]
     if not pg:
         tip = (
             ""
@@ -583,7 +609,7 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=Non
         ranked = heuristic_yield(con)
         untried = untried_order([h for h in core.HEURISTICS if h not in (skip or {})], ranked)
         trace_lines = (
-            trace_memory.card_trace_block(con, core.norm_route(q), focus_words=focus_words, ids=ids)
+            trace_memory.card_trace_block(con, core.norm_route(q), focus_words=fts_words, ids=ids)
             if (q.strip().startswith(("/", "#/", "#!/")) or "://" in q)
             else []
         )
@@ -623,17 +649,17 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=Non
     module = codemap.module_bindings(con).get(r)
     if module:  # an app-shell route: its module page's rows (code, rules, endpoints, changes) are read as this page's
         out.append(f"MODULE: {module[0] or '?'} at {module[1]} (its code-map rows below are this page's)")
-    fact_lines = _card_facts(con, r, focus_words, ids, current)
+    fact_lines = _card_facts(con, r, fts_words, ids, current)
     route_lines = _card_routes(con, r)
     out += fact_lines
-    out += _card_questions(con, r, ids, tickets)
+    out += _card_questions(con, r, ids, opts.tickets, opts.exclude_decisions)
     lines, shown, own = _card_locators(con, current, r, b)
     out += lines
     out += _frame_line(con, r, own)
     out += _card_screen(con, r, b, shown, ids)
-    out += _card_code(con, pg, src, shown, focus_words, full_rules, skip)
+    out += _card_code(con, pg, src, shown, focus_words, caps, skip)
     out += trace_memory.card_trace_block(
-        con, r, focus_words=focus_words, existing_texts=[*fact_lines, *route_lines], ids=ids
+        con, r, focus_words=fts_words, existing_texts=[*fact_lines, *route_lines], ids=ids
     )
     out += _card_bugs(con, r, b, src)
     out += _card_unvisited(con, r, b, code_only)
@@ -851,8 +877,11 @@ def settled_pages(con, src: Sources | None = None, route=None):
 
 def _shared_bugs(con, route, limit=3):
     """Bugs on other pages that this page may show too: bugs recorded with an endpoint this page calls (any number of
-    callers: only bugs of that endpoint match), and for bugs without one the pages sharing a call (sharing_pages)."""
-    mine = codemap.group_calls(con, codemap.code_group(con, route)) if route != "*" else set()
+    callers: only bugs of that endpoint match), and for bugs without one the pages sharing a call (sharing_pages). An
+    endpoint every call of a GraphQL or RPC API goes through (`POST graphql`, no operation) links no more pages than
+    sharing_pages does (found by the memory audit: one bug on it showed on every page of the app)."""
+    code = codemap.code_group(con, route) if route != "*" else set()
+    mine = codemap.group_calls(con, code) if code else set()
     found = {}
     cols = f"{BUG_COLS},endpoint,last_seen"
     if mine:
@@ -866,7 +895,9 @@ def _shared_bugs(con, route, limit=3):
             (*group, *core.VISIBLE),
         ):
             ref = endpoint_ref(x["endpoint"])
-            if any(codemap.same_call(ref, c) for c in by_tail.get(codemap._endpoint_tail(ref[1]), ())):
+            if any(codemap.same_call(ref, c) for c in by_tail.get(codemap._endpoint_tail(ref[1]), ())) and not (
+                codemap.is_multiplex_endpoint(ref[1]) and _app_wide(con, ref, code)
+            ):
                 found[x["hash"]] = x
     sharing = codemap.sharing_pages(con, route)
     if sharing:
@@ -877,6 +908,13 @@ def _shared_bugs(con, route, limit=3):
         ):
             found[x["hash"]] = x
     return sorted(found.values(), key=lambda x: x["last_seen"] or "", reverse=True)[:limit]
+
+
+def _app_wide(con, ref, group):
+    """More than codemap.APP_WIDE_CALLERS pages outside `group` call `ref`."""
+    tail = codemap._endpoint_tail(ref[1])
+    callers = {p for p, c in codemap._calls_by_tail(con).get(tail, ()) if p not in group and codemap.same_call(ref, c)}
+    return len(callers) > codemap.APP_WIDE_CALLERS
 
 
 def bug_patterns(con, min_pages=2):

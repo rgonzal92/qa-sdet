@@ -698,11 +698,14 @@ class ObservedEndpoints(MemBase):
                     (page, "api", v, v, f"a{page}.js:1", "/repo", "frontend", core.now(), f"a{page}.js"),
                 )
 
-    def explore(self, lines, target="/map", build="1.0", ts=None, **extra):
-        """A run of `target` whose browser made these requests ("GET /api/x => [200]" lines), ingested as the hook does."""
+    def explore(self, lines, target="/map", build="1.0", ts=None, bodies=None, **extra):
+        """A run of `target` whose browser made these requests ("GET /api/x => [200]" lines), ingested as the hook does;
+        `bodies`: its .data/bodies-x.json (what `qa-mem body-check` wrote)."""
         self.n += 1
         d = Path(self.tmp.name) / "proj/qa-out" / f"r{self.n}" / ".data"
         d.mkdir(parents=True)
+        if bodies is not None:
+            (d / "bodies-x.json").write_text(json.dumps(bodies))
         (d / "plan.json").write_text(json.dumps({"kind": "explore", "title": target, "tickets": [], "cases": []}))
         (d / "requests-x.log").write_text(
             "".join(
@@ -777,6 +780,27 @@ class ObservedEndpoints(MemBase):
             ["GET /api/crawl => [200]"], target="/c", mode="map"
         )  # the read-only crawl: one log for many pages
         self.assertEqual(self.seen("/c"), [])
+
+    def test_a_graphql_call_is_kept_with_its_operation_too(self):
+        """A GraphQL app's calls are all `POST /graphql`: the operation body-check read (the bodies file's `ops`) names
+        each one, so a code map that names its operations (`POST /graphql#SaveNote`) sees which ones a run made."""
+        self.calls("/map", "POST /graphql#SaveNote", "POST /graphql#DeleteNote", "POST /api/graphql")
+        self.explore(
+            ["POST /graphql => [200]", "POST /graphql => [200]", "GET /api/x => [200]"],
+            bodies={"ops": {"1": "SaveNote", "3": "Nope"}, "2": []},
+        )  # 3: not a GraphQL call, whatever the file says
+        self.assertEqual(
+            self.seen(),
+            [
+                ("GET", "/api/x", "2xx", "1.0"),
+                ("POST", "/graphql", "2xx", "1.0"),
+                ("POST", "/graphql#savenote", "2xx", "1.0"),
+            ],
+        )
+        line = next(x for x in cards.card(self.con, "/map").splitlines() if x.startswith("UNEXERCISED"))
+        self.assertIn("POST /graphql#deletenote", line)
+        self.assertNotIn("savenote", line)
+        self.assertNotIn("POST /api/graphql", line)  # the bare call was made
 
     def test_a_rewritten_run_does_not_duplicate_and_each_build_has_its_own_rows(self):
         self.explore(["GET /api/x => [200]"])

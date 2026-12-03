@@ -758,6 +758,20 @@ class BugMatch(MemBase):
         self.con.execute("UPDATE bugs SET status=? WHERE hash=?", (status, h))
         return h
 
+    def test_an_unscoped_graphql_endpoint_links_nothing_but_an_operation_does(self):
+        """Found by the memory audit: every call of a GraphQL app is `POST /graphql`, so the endpoint linked any two
+        pages' bugs. Only the operation (`POST /graphql#SaveNote`) names one call."""
+        bare = self.bug("/far", "Note save fails", "note save fails with 500", endpoint="POST /graphql")
+        op = self.bug(
+            "/other", "Note save drops text", "note save drops text with 500", endpoint="POST /graphql#SaveNote"
+        )
+        got = lambda ep: [x["hash"] for _, x in memory.bug_matches(self.con, "/here", "note save fails with 500", ep)]
+        self.assertNotIn(bare, got("POST /graphql"))
+        self.assertIn(op, got("POST /graphql#SaveNote"))
+        self.assertIn(op, got("POST /api/graphql#SaveNote"))
+        self.assertNotIn(op, got("POST /graphql#GetUsers"))
+        self.assertNotIn(op, got("POST /graphql"))
+
     def test_a_reworded_bug_seen_from_another_page_is_found(self):
         h = self.bug("/zones/new", "Speed 131 saved", "speed 131 saved without error", endpoint="POST /api/zones")
         self.bug("/zones/new", "Header misaligned", "header misaligned on narrow screens")

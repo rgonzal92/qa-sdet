@@ -349,6 +349,83 @@ class Card(CodeMapCase):
         self.assertNotIn("no run has visited", cards.card(self.con, "/map"))
 
 
+class FocusRanked(CodeMapCase):
+    """Found by the memory audit: FROM CODE cut its locators at 15 in alphabetical order, so a page with 100+ `Add …`
+    modal fields never showed the dialog a ticket was about. A focus (a charter, a ticket's cases) ranks the locators,
+    rules and endpoints it names first, camelCase test ids included; a plain card keeps its alphabetical order."""
+
+    def rows(self, page, kind, *pairs):
+        with self.con:
+            self.con.execute("INSERT OR IGNORE INTO pages(route) VALUES(?)", (page,))
+            for i, (label, value) in enumerate(pairs):
+                self.con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (page, kind, label, value, f"src/T.jsx:{i}", "/repo", "frontend", core.now(), "src/T.jsx"),
+                )
+
+    @staticmethod
+    def line(card, head):
+        return next(x for x in card.splitlines() if x.startswith(head))[len(head) :].split("; ")
+
+    def tasks_page(self):
+        adds = [(f"Add item {i:03}", f"getByTestId('AddItemDialog-field{i:03}')") for i in range(120)]
+        mine = [
+            ("Status dropdown", "getByTestId('ActionDialog-dropdown')"),
+            ("Name input", "getByTestId('TaskDialog-nameInput')"),
+            ("Create", "getByTestId('TasksPage-createBtn')"),
+        ]  # labels after `Add` in the alphabet: the test ids name the dialog
+        self.rows("/tasks", "locator", *adds, *mine)
+
+    def test_a_focus_puts_its_camel_case_locators_above_a_hundred_add_ones(self):
+        self.tasks_page()
+        tried = lambda card: self.line(card, "- locators to try: ")
+        plain = cards.card(self.con, "/tasks")
+        self.assertEqual(tried(plain), [f"Add item {i:03}=getByTestId('AddItemDialog-field{i:03}')" for i in range(15)])
+        self.assertIn("- (+108 more locators: qa-mem code '/tasks')", plain)
+        for focus in ("Action dialog dropdown", "action dropdown"):
+            focused = tried(cards.card(self.con, "/tasks", focus=focus))
+            self.assertEqual(focused[0], "Status dropdown=getByTestId('ActionDialog-dropdown')", focus)
+            self.assertEqual(len(focused), 15)
+        self.assertEqual(
+            tried(cards.card(self.con, "/tasks", focus="task dialog"))[0],
+            "Name input=getByTestId('TaskDialog-nameInput')",
+        )
+        self.assertEqual(
+            tried(cards.card(self.con, "/tasks", focus="create tasks"))[0],
+            "Create=getByTestId('TasksPage-createBtn')",
+        )
+
+    def test_a_brief_sets_the_caps(self):
+        self.tasks_page()
+        c = cards.card(self.con, "/tasks", focus="action dropdown", opts=cards.CardOpts(caps=codemap.Caps(locators=25)))
+        self.assertEqual(len(self.line(c, "- locators to try: ")), 25)
+        self.assertIn("- (+98 more locators: qa-mem code '/tasks')", c)
+
+    def test_a_focus_ranks_rules_and_endpoints_too(self):
+        self.rows("/tasks", "rule", *[(f"amount {i:02}", "max 9") for i in range(8)], ("dropdownChoice", "required"))
+        self.rows("/tasks", "api", *[(f"GET api/a{i}", "load") for i in range(5)], ("POST api/actions", "save one"))
+        plain = cards.card(self.con, "/tasks")
+        self.assertNotIn("dropdownChoice", "; ".join(self.line(plain, "- rules in code: ")))
+        self.assertNotIn("POST api/actions", "; ".join(self.line(plain, "- endpoints called: ")))
+        focused = cards.card(self.con, "/tasks", focus="the dropdown choice of actions")
+        self.assertEqual(self.line(focused, "- rules in code: ")[0], "dropdownChoice: required")
+        self.assertEqual(self.line(focused, "- endpoints called: ")[0], "POST api/actions: save one")
+        self.assertEqual(len(self.line(focused, "- rules in code: ")), 6)
+        self.assertIn("- (+5 more rules and endpoints: qa-mem code '/tasks' --kind rule,api)", focused)
+        caps = codemap.Caps(locators=25, rules=10, apis=6)
+        brief = cards.card(self.con, "/tasks", focus="dropdown actions", opts=cards.CardOpts(caps=caps))
+        self.assertEqual(
+            (len(self.line(brief, "- rules in code: ")), len(self.line(brief, "- endpoints called: "))), (9, 6)
+        )
+        self.assertNotIn("more rules and endpoints", brief)
+
+    def test_code_tokens_split_camel_kebab_and_snake_case(self):
+        self.assertLessEqual({"task", "dialog", "name", "input"}, codemap._code_tokens("TaskDialog-nameInput"))
+        self.assertLessEqual({"html", "editor", "save"}, codemap._code_tokens("HTMLEditor_save"))
+        self.assertLessEqual({"action", "dialog", "dropdown"}, codemap._code_tokens("ActionDialog-dropdown"))
+        self.assertEqual(codemap._focus_stems(["the", "Tasks", "should", "show", "Dialogs", "of"]), {"task", "dialog"})
+
+
 class SharedEndpoints(CodeMapCase):
     """Bugs on other pages that call the same endpoint: one backend bug stays one record, re-checked on each page."""
 
@@ -460,6 +537,49 @@ class SharedEndpoints(CodeMapCase):
         h = self.endpoint_bug("/p0", "corridors list empty on 500", "GET /api/corridors")
         self.assertIn(h, self.shared("/detours"))
         self.assertIn("GET api/corridors", self.shared("/detours"))
+
+    def test_an_unscoped_graphql_bug_does_not_reach_every_graphql_page(self):
+        """Found by the memory audit: every call of a GraphQL app is `POST /graphql`, so one bug recorded on it showed on
+        every page. An endpoint that carries many operations links no more pages than sharing_pages does."""
+        for i in range(8):
+            self.calls(f"/p{i}", "POST /graphql")
+        h = self.endpoint_bug("/p0", "notes list empty on 500", "POST /graphql")
+        for i in range(1, 8):
+            self.assertNotIn(h, self.shared(f"/p{i}"), i)
+        for i in range(3):  # a small app's few callers still share it
+            self.calls(f"/s{i}", "POST /api/gql")
+        h = self.endpoint_bug("/s0", "shift list empty on 500", "POST /api/gql")
+        self.assertIn(h, self.shared("/s1"))
+
+    def test_a_graphql_bug_named_by_its_operation_reaches_only_that_operations_callers(self):
+        self.calls("/notes", "POST /graphql#SaveNote")
+        self.calls("/notes/:id", "POST /api/graphql#SaveNote", "POST /graphql#GetNote")
+        for i in range(7):
+            self.calls(f"/p{i}", "POST /graphql#GetUsers", "POST /graphql")
+        h = self.endpoint_bug("/notes", "note text lost on save", "POST /graphql#SaveNote")
+        self.assertEqual(
+            self.con.execute("SELECT endpoint FROM bugs WHERE hash=?", (h,)).fetchone()[0], "POST graphql#savenote"
+        )
+        self.assertIn(h, self.shared("/notes/:id"))
+        self.assertIn("endpoint POST graphql#savenote", self.shared("/notes/:id"))
+        for i in range(7):
+            self.assertNotIn(h, self.shared(f"/p{i}"), i)
+
+    def test_a_graphql_operation_is_part_of_the_endpoint(self):
+        self.assertEqual(codemap.api_ref("POST /graphql#SaveNote"), ("POST", "graphql#savenote"))
+        self.assertEqual(codemap.api_ref("POST /api/graphql#SaveNote"), ("POST", "api/graphql#savenote"))
+        self.assertEqual(codemap.api_ref("POST https://qa.example.com/gql#GetUsers"), ("POST", "gql#getusers"))
+        self.assertEqual(codemap.api_ref("GET /app#/zones"), ("GET", "app"))  # an SPA route, not an operation
+        self.assertEqual(codemap.api_ref("POST /rpc#!/x"), ("POST", "rpc"))
+        self.assertEqual(codemap.api_ref("GET /api/docs#intro"), ("GET", "api/docs"))  # an anchor the server never sees
+        self.assertEqual(codemap._endpoint_tail("api/graphql#savenote"), "graphql#savenote")
+        self.assertTrue(codemap.same_call(("POST", "api/graphql#savenote"), ("POST", "graphql#savenote")))
+        self.assertFalse(codemap.same_call(("POST", "graphql#savenote"), ("POST", "graphql#getusers")))
+        self.assertFalse(codemap.same_call(("POST", "graphql#savenote"), ("POST", "graphql")))
+        for path in ("graphql", "api/graphql", "gql", "api/v1/rpc"):
+            self.assertTrue(codemap.is_multiplex_endpoint(path), path)
+        for path in ("graphql#savenote", "api/zones", "graphqlx", "api/rpc/:id", ""):
+            self.assertFalse(codemap.is_multiplex_endpoint(path), path)
 
     def test_an_endpoint_bug_does_not_leak_to_pages_that_share_another_call(self):  # a CSS bug rode on a shared GET
         self.calls("/zones/new", "POST /api/zones", "GET /api/units")

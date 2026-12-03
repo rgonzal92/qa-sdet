@@ -831,8 +831,9 @@ STATIC_FILE = re.compile(r"\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|t
 
 def _store_observed(con, run, f, ts):
     """The calls the run's browser made (.data/requests-<slug>.log), kept per page and build as (method, path shape,
-    status class): never a query string, a body or a host outside allowedHosts. The read-only crawl is skipped (one log
-    for many pages)."""
+    status class): never a query string, a body or a host outside allowedHosts. A GraphQL or RPC call whose operation
+    `qa-mem body-check` read (.data/bodies-<slug>.json) is kept as `/graphql#savenote` too, so a code map that names
+    its operations sees which ones ran. The read-only crawl is skipped (one log for many pages)."""
     from . import results, signals
 
     slug = f.name[len("run-") : -len(".json")]
@@ -842,11 +843,12 @@ def _store_observed(con, run, f, ts):
         return
     page, build = core.norm_route(target), core.norm_build(core.txt(run.get("build"), "build"))
     hosts, rows = core.allowed_hosts(core.config()), set()
+    ops = signals._body_ops(signals._bodies_file(f.parent, slug))
     for line in scrub.redact(results.read_text(log)).splitlines():
         m = signals.REQUEST_LINE.fullmatch(line)
         if not m:
             continue
-        _, method, url, code, _ = m.groups()
+        n, method, url, code, _ = m.groups()
         try:
             path = urlsplit(url).path or url
         except ValueError:
@@ -862,6 +864,8 @@ def _store_observed(con, run, f, ts):
         ):
             continue
         rows.add((method, shape, klass))
+        if (op := ops.get(n)) and codemap.is_multiplex_endpoint(shape.strip("/").lower()):
+            rows.add((method, f"{shape}#{op.lower()}", klass))
     with con:
         for method, shape, klass in rows:
             con.execute(

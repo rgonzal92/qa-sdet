@@ -280,8 +280,10 @@ class Curation(MemBase):
         )
         ingest.ingest(self.con, run())
         shown = lambda **kw: [
-            q for q in ("May this run", "Is 0 valid?", "Which unit?") if q in cards.card(self.con, "/form", **kw)
-        ]
+            q
+            for q in ("May this run", "Is 0 valid?", "Which unit?")
+            if q in cards.card(self.con, "/form", opts=cards.CardOpts(**kw))
+        ]  # a brief's tickets travel in its CardOpts
         self.assertEqual(shown(tickets=["t-1 "]), ["May this run", "Which unit?"])
         self.assertEqual(shown(tickets=[]), ["Which unit?"])  # an explore run has no ticket
         self.assertEqual(shown(), ["May this run", "Is 0 valid?", "Which unit?"])

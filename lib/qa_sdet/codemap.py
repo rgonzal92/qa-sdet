@@ -1,5 +1,7 @@
 """The stored code map: apply, card block, `code`, forget."""
 
+from __future__ import annotations
+
 import functools
 import json
 import os
@@ -453,8 +455,9 @@ FETCH_CALL_RE = re.compile(r"\bfetch\(\s*(['\"`])[^'\"`]*\1\s*(,\s*\{(?:[^{}]|\{
 def api_ref(text):
     """(METHOD or '', 'api/zones/:id') from 'POST /api/zones/{id:int}', "fetch(`${BASE}/zones/${encodeURIComponent(id)}`)",
     "'/api/zones/' + id", 'https://h/api/x', "api.get('zones')": the lowercase shape a frontend call and a backend route
-    share. ('', '') when there is no path. The method is '' (any) when the text doesn't show it. Any value is read as
-    its text (a code-map value may be JSON); each text is parsed once a process (_api_ref)."""
+    share. ('', '') when there is no path. The method is '' (any) when the text doesn't show it. A GraphQL or RPC call
+    keeps its operation: 'POST /graphql#SaveNote' is ('POST', 'graphql#savenote'). Any value is read as its text (a
+    code-map value may be JSON); each text is parsed once a process (_api_ref)."""
     return _api_ref(str(text or "").strip()[:500])
 
 
@@ -480,6 +483,7 @@ def _api_ref(t):
     )  # api.get('zones')
     if not m:
         return method, ""
+    op = OPERATION_RE.match(t, m.end(1))
     path = re.sub(r"\.(json|xml)$", "", m.group(1).split("?")[0].strip("/"))
     segs = [
         seg
@@ -490,7 +494,20 @@ def _api_ref(t):
         for seg in path.replace(":id:id", ":id").split("/")
         if seg
     ]
-    return method, "/".join(segs).lower()
+    path = "/".join(segs).lower()
+    return method, path + (f"#{op.group(1).lower()}" if op and is_multiplex_endpoint(path) else "")
+
+
+# a GraphQL or RPC operation named after the path (`POST /graphql#SaveNote`: references/code-map.md); `#/zones` and
+# `#!/zones` are SPA routes, and an anchor on any other path never reaches the server
+OPERATION_RE = re.compile(r"#([A-Za-z_][A-Za-z0-9_]{0,59})(?![A-Za-z0-9_])")
+MULTIPLEX_RE = re.compile(r"(?:.+/)?(?:graphql|gql|rpc)")
+
+
+def is_multiplex_endpoint(path):
+    """An endpoint every operation of a GraphQL or RPC API goes through, named without its operation ('graphql',
+    'api/gql'; not 'graphql#savenote'): a bug on it says nothing about which pages share it."""
+    return "#" not in path and bool(MULTIPLEX_RE.fullmatch(path))
 
 
 API_BASE_SEG_RE = re.compile(r"api|rest|v\d+(\.\d+)?|[\w-]+-api|api-[\w-]+")
@@ -800,24 +817,98 @@ def sharing_pages(con, route):
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")  # an unexercised write is listed before the reads
 
 
-def codemap_block(con, route, shown, first=(), full_rules=False):
+@core.record
+class Caps:
+    """How many code-map rows of each kind a card's FROM CODE prints; its `+N more` lines count the rest."""
+
+    locators: int = 15  # locators to try (a ticket brief's: 25)
+    rules: int | None = 6  # rules in code; None: every one (an explore brief's card)
+    apis: int | None = 4  # endpoints called; None: every one
+
+
+# words of a charter or a case that name no control, rule or endpoint: they would rank every row alike
+FOCUS_STOP = frozenset(
+    "the and for with from that this page user click open verify check should show shows field value button case "
+    "test".split()
+)
+# a page's own controls: among locators a focus ranks alike, they come before a dialog's fields
+TOP_LEVEL = frozenset("page create add new search filter tab toolbar table grid menu action save submit edit".split())
+CODE_WORD_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|\d+")  # TaskDialog-nameInput: Task Dialog …
+QUOTED_RE = re.compile(r"""(['"`])(.*?)\1""")
+
+
+@functools.lru_cache(maxsize=4096)  # a card ranks the same labels again for each focus
+def _words(text):
+    """The lowercase words of `text`, camelCase, kebab-case and snake_case split ('TaskDialog-nameInput': task, dialog,
+    name, input), its plain words (core.norm) too."""
+    return frozenset(x.lower() for x in CODE_WORD_RE.findall(text)) | frozenset(core.norm(text).split())
+
+
+def _code_tokens(*texts):
+    """The stems (a trailing 's' off) of the words of `texts`: what a focus word is matched against."""
+    return {x.rstrip("s") for t in texts for x in _words(str(t or ""))} - {""}
+
+
+def _focus_stems(words):
+    """The stems of a focus's words that can name a row: no filler (FOCUS_STOP), no word under 3 letters but numbers."""
+    return {
+        x.rstrip("s")
+        for w in words
+        for x in _words(str(w or ""))
+        if (len(x) >= 3 or x.isdigit()) and x not in FOCUS_STOP and x.rstrip("s") not in FOCUS_STOP
+    }
+
+
+def _locator_text(value):
+    """What a locator names: its quoted strings ('ActionDialog-dropdown' of getByTestId('ActionDialog-dropdown'), the
+    role and name of getByRole), never its method names (a focus on a 'role' would rank every getByRole first)."""
+    quoted = [x for _, x in QUOTED_RE.findall(str(value or ""))]
+    return " ".join(quoted) if quoted else str(value or "")
+
+
+def _rank(by, stems, later):
+    """Sort the locators, rules and endpoints of `by` with the most focus words first: a locator of the page's own
+    controls (TOP_LEVEL) before a dialog's field, a rule `later` is false for before the others, then alphabetical."""
+    hits = lambda *texts: -len(stems & _code_tokens(*texts))
+    by["locator"].sort(
+        key=lambda x: (
+            hits(x["label"], _locator_text(x["value"])),
+            not (_code_tokens(x["label"], _locator_text(x["value"])) & TOP_LEVEL),
+            x["label"].lower(),
+        )
+    )
+    by["rule"].sort(key=lambda x: (hits(x["label"], x["value"]), later(x), x["label"].lower()))
+    by["api"].sort(key=lambda x: (hits(x["label"], x["value"]), x["label"].lower()))
+
+
+def codemap_block(con, route, shown, first=(), focus_words=(), caps: Caps | None = None):
     """Card lines for the code map: compact (about 12 lines); `qa-mem code <route>` has everything. `shown`: the
     locators runs confirmed, which are left out. Rules whose label is in `first` (untested, or in a file changed since
-    the last visit) come before the others within the cap; `full_rules` (a brief's card) prints every rule and endpoint.
-    The locators left out and the rules and endpoints left out each say so on a line of their own."""
+    the last visit) come before the others within the cap. With `focus_words` (a charter, a ticket's cases) the
+    locators, rules and endpoints they name come first; without, the order is alphabetical. `caps`: how many of each
+    are printed (Caps). The locators left out and the rules and endpoints left out each say so on a line of their
+    own."""
+    caps = caps or Caps()
     all_rows = codemap_rows(con, route)
     rows = [x for x in all_rows if x["kind"] != "route"]
     if not rows:
         return []
     by = {k: [x for x in rows if x["kind"] == k] for k in ("locator", "rule", "api")}
     # stable: alphabetical within each group; 'speed (2)' is the field 'speed' untested_rules names
-    by["rule"].sort(key=lambda x: x["label"] not in first and re.sub(r"\s\(\d+\)$", "", x["label"]) not in first)
+    later = lambda x: x["label"] not in first and re.sub(r"\s\(\d+\)$", "", x["label"]) not in first
+    by["rule"].sort(key=later)
     uniq = {}
     for x in by["locator"]:  # confirmed by a run: shown above already; the same locator from two files: once
         if x["value"] not in shown and core.bare_locator(x["value"]) not in shown:
             uniq.setdefault(x["value"], x)
     by["locator"] = list(uniq.values())
-    limits = {"locator": 15, "rule": len(by["rule"]) if full_rules else 6, "api": len(by["api"]) if full_rules else 4}
+    if stems := _focus_stems(focus_words):
+        _rank(by, stems, later)
+    limits = {
+        "locator": caps.locators,
+        "rule": len(by["rule"]) if caps.rules is None else caps.rules,
+        "api": len(by["api"]) if caps.apis is None else caps.apis,
+    }
     out = []
     out.append(f"FROM CODE (hints from source, not requirements; unverified; {_codemap_behind(con, all_rows)}):")
     if by["locator"]:
