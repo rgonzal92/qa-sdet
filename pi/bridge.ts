@@ -94,7 +94,6 @@ export type ResolvedSubagentModel =
   | { ok: false; error: string }; // the config can't run the agent: it is not started (no silent fallback)
 
 const LONG_PROMPT_TOKENS = 100_000;
-const QA_TOOL_HINT_RE = /playwright-cli|@playwright\/cli|(?<![\w.-])qa-mem(?![\w-])|qa-sdet\/profiles|\bacli\b/;
 
 function expandTilde(p: string, homeDir: string): string {
   if (p === "~") return homeDir;
@@ -197,10 +196,6 @@ export function findQaOut(cwd: string): string | null {
   }
 }
 
-const QA_ROLE_NAMES = new Set(["qa-explorer", "qa-mapper"]);
-const FILE_TOOL_NAMES = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob", "LS"]);
-const PATH_FIELDS = ["file_path", "notebook_path", "path"];
-
 /** p's real path as Python's os.path.realpath gives it: links resolved in the part that exists, the rest kept. */
 function realish(p: string): string {
   let head = path.resolve(p);
@@ -216,95 +211,69 @@ function realish(p: string): string {
   }
 }
 
-function strings(v: unknown, out: string[] = []): string[] {
-  if (typeof v === "string") out.push(v);
-  else if (Array.isArray(v)) for (const x of v) strings(x, out);
-  else if (v && typeof v === "object") for (const x of Object.values(v)) strings(x, out);
-  return out;
-}
+const FILE_TOOL_NAMES = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Grep", "Glob", "LS"]);
+const QA_TOOL_HINT_RE = /playwright-cli|@playwright\/cli|(?<![\w.-])qa-mem(?![\w-])|qa-sdet\/profiles/;
+const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+const clean = (s: string) => s.replace(/\0/g, "").replace(LONE_SURROGATE_RE, "?"); // guard_paths.clean
+const under = (p: string, r: string) => p === r || p.startsWith(r.replace(/\/+$/, "") + "/");
 
-/** os.path.realpath: each part in turn, a link followed before a later `..` (`l/../x` is the link's parent's x). */
-function realpathLikePython(p: string): string {
-  let cur = "/";
-  for (const part of p.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") {
-      cur = path.dirname(cur);
-      continue;
-    }
-    const next = path.join(cur, part);
-    try {
-      cur = fs.lstatSync(next).isSymbolicLink() ? realish(next) : next;
-    } catch {
-      cur = next;
-    }
-  }
-  return cur;
-}
-
-/** A path as hooks/guard_paths.py real() reads it: $VAR and ~ expanded, from cwd; as written, resolved, and resolved
- * as Python does (links before `..`). */
-function pathForms(p: string, cwd: string, env: NodeJS.ProcessEnv, homeDir: string): string[] {
-  const cleanP = p.replace(/\0/g, "");
-  const vars = cleanP.replace(/\$\{(\w+)\}|\$(\w+)/g, (m, a, b) => env[a || b] ?? m);
-  const joined = path.isAbsolute(expandTilde(vars, homeDir)) ? expandTilde(vars, homeDir) : `${cwd}/${expandTilde(vars, homeDir)}`;
-  const abs = path.resolve(joined);
-  return [...new Set([path.normalize(abs), realish(abs), realpathLikePython(joined)])];
-}
-
-/** Whether a call may be QA work, a strict superset of hooks/guard_paths.py in_scope (fail closed): a QA subagent's
- * call, any call while a run marker exists, a call naming a QA tool, the data folder, a folder above it below HOME or
- * a browser profile (as written, or with quotes and backslashes taken out as bash reads it), a file tool on or above
- * one of those folders, and anything malformed. Outside it Pi starts no Python for the guard (in_scope says no QA
- * work: pretooluse.py would decide nothing). */
+/** Whether a call may be QA work: a cheap superset of hooks/guard_paths.py in_scope, which alone resolves paths. Any
+ * doubt is QA work: a QA subagent, a run marker, malformed input, a cwd in (or, for a file tool, above) the data or a
+ * profile folder, a QA tool or such a folder in a string (its path below HOME if in it, as `~/`, `$HOME/` spell it;
+ * the data folder's first folder there), and a path field with `..`, `~` or `$`, outside cwd, or through a link (lstat
+ * of each part that exists). Outside it Pi starts no Python for the guard (pretooluse.py would decide nothing). */
 export function isQaWorkLikely(payload: NormalizedHookInput, baseEnv: NodeJS.ProcessEnv = process.env): boolean {
   try {
     const env = { ...baseEnv, CLAUDE_PROJECT_DIR: baseEnv.CLAUDE_PROJECT_DIR || payload.cwd }; // as buildHookEnv gives it
     const role = String(payload.agent_type ?? "").toLowerCase();
-    if ([...QA_ROLE_NAMES].some((r) => role.includes(r))) return true; // Python's strip() removes more than trim()
+    if (["qa-explorer", "qa-mapper"].some((r) => role.includes(r))) return true; // Python's strip() removes more
     for (const base of [payload.cwd, env.CLAUDE_PROJECT_DIR]) {
       const qaOut = base ? findQaOut(base) : null;
       if (qaOut && fs.existsSync(path.join(qaOut, ".active"))) return true;
     }
-    const tin = payload.tool_input as unknown;
+    const tin = payload.tool_input as unknown as Record<string, unknown>;
     if (!tin || typeof tin !== "object" || Array.isArray(tin)) return true;
-    const rawHome = (env.HOME || os.homedir()).replace(/\/+$/, "");
-    const homeDir = realish(rawHome);
-    const dataRaw = path.resolve(expandTilde(env.QA_SDET_DATA || "~/.local/share/qa-sdet", env.HOME || os.homedir()));
-    const datas = [...new Set([dataRaw, realish(dataRaw)])];
-    const xdg = env.XDG_DATA_HOME ? path.resolve(expandTilde(env.XDG_DATA_HOME, homeDir)) : "";
-    const profiles = [...datas.map((d) => path.join(d, "profiles")), ...(xdg ? [path.join(xdg, "qa-sdet", "profiles")] : [])];
-    const roots = [...new Set([...datas, ...profiles, ...profiles.map(realish)])];
-    const under = (p: string, r: string) => p === r || p.startsWith(r.replace(/\/+$/, "") + path.sep);
-    const cwdReal = realish(payload.cwd);
-    if (roots.some((r) => under(cwdReal, r))) return true;
-    const ups: string[] = [];
-    for (const d of datas) {
-      for (let p = path.dirname(d); p.startsWith(homeDir + path.sep); p = path.dirname(p)) ups.push(p);
+    const fileTool = FILE_TOOL_NAMES.has(payload.tool_name);
+    if (payload.tool_name !== "Bash" && !fileTool) return false;
+    const [cwd, home] = [String(payload.cwd ?? ""), env.HOME ?? ""];
+    const data = expandTilde(env.QA_SDET_DATA || "~/.local/share/qa-sdet", home);
+    const xdg = env.XDG_DATA_HOME ? path.join(expandTilde(env.XDG_DATA_HOME, home), "qa-sdet", "profiles") : data;
+    const given = [data, path.join(data, "profiles"), xdg];
+    const odd = (p: string) => !path.isAbsolute(p) || p !== clean(p) || /\/\.\.(\/|$)|\$/.test(p); // read otherwise
+    if ([cwd, home, env.CLAUDE_PROJECT_DIR ?? "", ...given].some(odd)) return true;
+    const roots = given.map(realish);
+    const cwdReal = fs.realpathSync(cwd);
+    if (roots.some((r) => under(cwdReal, r) || (fileTool && under(r, cwdReal)))) return true;
+    const homeReal = realish(home);
+    const names = roots.map((r) => (r.startsWith(`${homeReal}/`) ? r.slice(homeReal.length) : r)); // in every spelling
+    if (names[0] !== roots[0]) names.push(`/${names[0].split("/")[1]}`); // the folders above the data folder in HOME
+    const values = Object.values(tin).filter((v): v is string => typeof v === "string");
+    const texts = [...values, values.join(" ")] // Python joins a file tool's strings with a space
+      .map(clean)
+      .flatMap((t) => [t, t.replace(/\\\n/g, "").replace(/[\\'"]/g, "")]); // as bash reads it
+    if (texts.some((t) => QA_TOOL_HINT_RE.test(t) || names.some((n) => t.includes(n)))) return true;
+    const fields = (fileTool ? ["file_path", "notebook_path", "path"] : ["command"]).map((k) => tin[k]);
+    const glob = payload.tool_name === "Glob" && tin.pattern ? [tin.pattern] : [];
+    if ([...fields, ...glob].some((v) => v && typeof v !== "string")) return true; // Python str()s it
+    if (!fileTool) return false;
+    const qs = fields.filter((v): v is string => Boolean(v)).map(clean);
+    if (!qs.length) qs.push(".");
+    const globs = (glob as string[]).map(clean).flatMap((g) => (g.startsWith("/") ? [g] : qs.map((d) => `${d}/${g}`)));
+    for (const q of [...qs, ...globs]) {
+      const base = [cwd, cwdReal].find((b) => under(q, b));
+      if (/\.\.|~|\$/.test(q) || (path.isAbsolute(q) && !base)) return true;
+      let p = cwdReal;
+      for (const part of (base ? q.slice(base.length) : q).split("/").filter((x) => x && x !== ".")) {
+        p = path.join(p, part);
+        try {
+          if (fs.lstatSync(p).isSymbolicLink()) return true;
+        } catch (e) {
+          if (["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "")) break;
+          return true;
+        }
+      }
     }
-    const spelled = (p: string) => {
-      const rel = p.startsWith(homeDir + path.sep) ? p.slice(homeDir.length) : "";
-      const extra = rel && rawHome && rawHome !== homeDir ? [rawHome + rel] : [];
-      return [p, ...extra, ...(rel ? ["~", "$HOME", "${HOME}"].map((h) => h + rel) : [])];
-    };
-    const named = [...roots, ...ups].flatMap(spelled);
-    const texts = strings(tin)
-      .map((t) => t.replace(/\0/g, ""))
-      .flatMap((t) => [t, t.replace(/\\\n/g, "").replace(/[\\'"]/g, "")]);
-    if (texts.some((t) => QA_TOOL_HINT_RE.test(t) || t.includes("qa-sdet/profiles") || named.some((n) => t.includes(n)))) {
-      return true;
-    }
-    if (!FILE_TOOL_NAMES.has(payload.tool_name)) return false;
-    const fields = PATH_FIELDS.filter((k) => (tin as Record<string, unknown>)[k] !== undefined && (tin as Record<string, unknown>)[k] !== "");
-    if (fields.some((k) => typeof (tin as Record<string, unknown>)[k] !== "string")) return true;
-    const raw = fields.length ? fields.map((k) => (tin as Record<string, string>)[k]) : ["."];
-    const pattern = (tin as Record<string, unknown>).pattern;
-    const extraGlob =
-      payload.tool_name === "Glob" && typeof pattern === "string" && pattern
-        ? raw.map((p) => path.join(p || ".", pattern))
-        : [];
-    const paths = [...raw, ...extraGlob].flatMap((p) => pathForms(p || ".", payload.cwd, env, homeDir));
-    return paths.some((p) => roots.some((r) => under(p, r) || under(r, p)));
+    return false;
   } catch {
     return true;
   }

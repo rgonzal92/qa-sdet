@@ -32,6 +32,7 @@ import {
   runPython,
   shouldRunPostToolUse,
   shouldSetCopilotAgentInitiator,
+  type NormalizedHookInput,
   type PiModelRef,
 } from "../../pi/bridge.ts";
 
@@ -965,6 +966,117 @@ describe("Pi's fast path past the guard", () => {
       assert.equal(isQaWorkLikely(plain[0], e), true); // a live run: every call
       assert.equal(isQaWorkLikely(call("bash", { command: "ls" }, "", path.join(proj, "src")), e), false);
       assert.equal(isQaWorkLikely(call("bash", { command: "ls" }, "", path.join(dir)), { ...e, CLAUDE_PROJECT_DIR: proj }), true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("leaves path resolution to the guard: a link, `..`, `~` or `$` in a path, or a folder above the data, starts it", () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      const data = path.join(dir, "data");
+      fs.mkdirSync(path.join(proj, "src", "deep"), { recursive: true });
+      fs.writeFileSync(path.join(proj, "src", "a.ts"), "x");
+      fs.mkdirSync(path.join(data, "profiles", "main"), { recursive: true });
+      fs.symlinkSync(path.join(data, "profiles"), path.join(proj, "src", "deep", "p"));
+      fs.symlinkSync(path.join(data, "app.db"), path.join(proj, "db")); // a link to a file not made yet
+      fs.symlinkSync(data, path.join(proj, "x?")); // Python reads a lone surrogate as "?"
+      fs.symlinkSync(data, path.join(proj, "dl"));
+      fs.symlinkSync(proj, path.join(dir, "proj-link")); // a link above cwd: no link in the call's own path
+      const call = (toolName: string, input: Record<string, unknown>, cwd = proj) =>
+        normalizeToolCall({ toolName, input, cwd });
+      const qa = [
+        call("read", { path: "src/deep/p/main/Cookies" }), // a link part way down
+        call("read", { path: "db" }), // the link itself is the file
+        call("write", { path: path.join(proj, "dl", "x.txt"), content: "x" }), // absolute in cwd, through a link
+        call("read", { path: "x\ud800/app.db" }),
+        call("read", { path: "d\0l/app.db" }),
+        call("find", { pattern: "dl/**", path: "." }),
+        call("find", { pattern: "**", path: "src/deep/p" }),
+        call("find", { pattern: dir, path: "." }), // an absolute pattern: HOME, above the data folder
+        call("ls", { path: "../.." }, path.join(proj, "src")), // HOME again, each one named by no data folder name
+        call("read", { path: "~" }),
+        call("ls", { path: "$HOME" }),
+        { ...call("bash", { command: "ls" }), tool_input: { command: ["qa-mem", "forget"] } }, // Python's str() of it
+        call("grep", { pattern: "x", path: "src/../../data" }),
+        call("read", { path: "~/data/app.db" }),
+        call("read", { path: "${HOME}/data/app.db" }),
+        call("read", { path: "." }, dir), // HOME: a folder above the data folder
+        call("grep", { pattern: "x" }, dir),
+        call("read", { path: "main/Cookies" }, path.join(data, "profiles")),
+        call("bash", { command: "ls" }, path.join(data, "profiles", "main")),
+        call("bash", { command: `ls ${data}` }, "/"),
+      ];
+      const want = inScope(qa, env);
+      assert.deepEqual(qa.filter((_, i) => !want[i]), [], "each qa case is the guard's QA work");
+      assert.deepEqual(qa.filter((p) => !isQaWorkLikely(p, env)), [], "each one starts the guard");
+      const plain = [
+        call("read", { path: path.join(proj, "src", "a.ts") }), // absolute, inside cwd
+        call("read", { path: "src/a.ts" }, path.join(dir, "proj-link")), // cwd itself through a link
+        call("read", { path: path.join(dir, "proj-link", "src", "a.ts") }, path.join(dir, "proj-link")),
+        call("write", { path: "src/new/b.ts", content: "data" }), // a folder not made yet
+        call("find", { pattern: "**/*.ts", path: "src" }),
+        call("grep", { pattern: "end$", path: "src", glob: "*.ts" }), // `$` outside a path field
+        call("bash", { command: "ls" }, dir), // Bash in HOME: only a cwd in the data counts
+        call("bash", { command: "npm run build" }, path.join(dir, "proj-link")),
+      ];
+      assert.deepEqual(inScope(plain, env), plain.map(() => false));
+      assert.deepEqual(plain.filter((p) => isQaWorkLikely(p, env)), [], "a plain call starts no Python");
+      // a folder Python may read otherwise (a relative one, `~user`, a link before `..`, `$VAR` in cwd): the guard reads it
+      const ls = call("bash", { command: "ls" });
+      const odds: NodeJS.ProcessEnv[] = [
+        { HOME: "" },
+        { QA_SDET_DATA: "data" },
+        { XDG_DATA_HOME: "~you/x" },
+        { QA_SDET_DATA: `${dir}/dl/../d` },
+      ];
+      for (const odd of odds) {
+        assert.equal(isQaWorkLikely(ls, { ...env, ...odd }), true, JSON.stringify(odd));
+      }
+      fs.mkdirSync(path.join(proj, "$HOME"));
+      assert.equal(isQaWorkLikely(call("bash", { command: "ls" }, path.join(proj, "$HOME")), env), true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("finds a custom data folder as the guard reads it: its real path, the folders above it under HOME", () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      fs.mkdirSync(path.join(proj, "src"), { recursive: true });
+      fs.mkdirSync(path.join(dir, "home"));
+      fs.mkdirSync(path.join(dir, "store", "profiles"), { recursive: true });
+      fs.symlinkSync(path.join(dir, "store"), path.join(dir, "home", "qd")); // QA_SDET_DATA: a link out of HOME
+      fs.mkdirSync(path.join(dir, ".local", "share", "qa-sdet"), { recursive: true });
+      fs.mkdirSync(path.join(dir, "my data"));
+      const call = (toolName: string, input: Record<string, unknown>) =>
+        normalizeToolCall({ toolName, input, cwd: proj });
+      const cases: [NodeJS.ProcessEnv, NormalizedHookInput[]][] = [
+        [
+          { ...env, HOME: path.join(dir, "home"), QA_SDET_DATA: path.join(dir, "home", "qd") },
+          [
+            call("bash", { command: `rm -rf ${path.join(dir, "store")}` }),
+            call("bash", { command: `du -sh ${path.join(dir, "store", "profiles")}` }),
+            call("read", { path: "src/a.ts", note: path.join(dir, "store") }),
+          ],
+        ],
+        [
+          { ...env, QA_SDET_DATA: path.join(dir, ".local", "share", "qa-sdet") },
+          [call("bash", { command: "rm -rf ~/.local" }), call("bash", { command: "du -sh $HOME/.local/share" })],
+        ],
+        [
+          { ...env, QA_SDET_DATA: path.join(dir, "my data") },
+          [call("read", { path: "src/a.ts", a: "~/my", b: "data" })], // Python joins the strings with a space
+        ],
+      ];
+      for (const [e, qa] of cases) {
+        assert.deepEqual(inScope(qa, e), qa.map(() => true), JSON.stringify(qa));
+        assert.deepEqual(qa.filter((p) => !isQaWorkLikely(p, e)), [], "each one starts the guard");
+        const plain = [call("bash", { command: "git status" }), call("read", { path: "src/a.ts" })];
+        assert.deepEqual(plain.filter((p) => isQaWorkLikely(p, e)), [], "a plain call starts no Python");
+      }
     } finally {
       cleanup();
     }
