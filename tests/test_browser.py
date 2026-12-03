@@ -10,7 +10,9 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -1226,6 +1228,108 @@ class Recipes(BrowserBase):
         )
         self.assertIn("- 0: (current) [Reports]", self.recipe("Second tab or popup", 1))
         self.assertNotIn("- 1:", self.pw("tab-list"))
+
+
+class ExplorerArtifacts(BrowserBase):
+    """End-to-end explorer permissions and media persistence: every command passes hooks/pretooluse.py as
+    qa-sdet:qa-explorer with permissionDecision == 'allow' before running against the live fixture app."""
+
+    PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+    def test_explorer_creates_evidence_dir_captures_media_and_blocks_violations(self):
+        proj_path = self.proj.resolve()
+        proj = str(proj_path)
+        fresh = proj_path / "qa-out" / "runs" / "explorer-artifacts"
+        fresh.mkdir(parents=True, exist_ok=True)
+        self.assertFalse((fresh / "evidence").exists())
+        (proj_path / "qa-out" / ".active").write_text(
+            json.dumps({"expires": time.time() + 3600, "run_dir": str(fresh), "slug": "form", "mode": "explore"}),
+            encoding="utf-8",
+        )
+        hook_env = {
+            **os.environ,
+            "QA_SDET_CONFIG": str(core.CONFIG),
+            "QA_SDET_DATA": str(core.DATA_DIR),
+            "CLAUDE_PROJECT_DIR": proj,
+        }
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = PW_CACHE  # read by the browser daemon when self.open starts it
+        self.open("/form.html")
+        exec_env = {
+            **session.pw_env(),
+            "QA_SDET_CONFIG": str(core.CONFIG),
+            "QA_SDET_DATA": str(core.DATA_DIR),
+            "CLAUDE_PROJECT_DIR": proj,
+            "PLAYWRIGHT_BROWSERS_PATH": PW_CACHE,
+            "PATH": f"{ROOT / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}",
+        }
+
+        def pretool(cmd):
+            payload = {
+                "tool_name": "Bash",
+                "tool_input": {"command": cmd},
+                "cwd": proj,
+                "agent_type": "qa-sdet:qa-explorer",
+            }
+            r = subprocess.run(
+                [sys.executable, str(ROOT / "hooks/pretooluse.py")],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                env=hook_env,
+                timeout=15,
+                check=True,
+            )
+            return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] if r.stdout.strip() else None
+
+        def run_allowed(cmd):
+            self.assertEqual(pretool(cmd), "allow", cmd)
+            r = subprocess.run(["bash", "-c", cmd], cwd=proj, env=exec_env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, f"{cmd}\nstdout: {r.stdout}\nstderr: {r.stderr}")
+            return r.stdout
+
+        run_allowed(f"mkdir -p '{fresh}/evidence'")
+        self.assertTrue((fresh / "evidence").is_dir())
+
+        bug1 = fresh / "evidence" / "BUG-1.png"
+        run_allowed(f"qa-mem evidence '{bug1}' --selector 'h1' --label 'test'")
+        self.assertTrue(bug1.is_file() and bug1.read_bytes().startswith(self.PNG_MAGIC))
+
+        tc1 = fresh / "evidence" / "TC-1.png"
+        run_allowed(f"playwright-cli -s=qa screenshot --filename='{tc1}'")
+        self.assertTrue(tc1.is_file() and tc1.read_bytes().startswith(self.PNG_MAGIC))
+
+        vid = fresh / "evidence" / "BUG-1.webm"
+        start_vid, stop_vid = f"playwright-cli -s=qa video-start '{vid}'", "playwright-cli -s=qa video-stop"
+        if glob.glob(os.path.join(PW_CACHE, "ffmpeg-*")):
+            run_allowed(start_vid)
+            self.type_in("getByLabel('Speed limit (km/h)')", "131")
+            run_allowed(stop_vid)
+            self.assertTrue(vid.is_file() and vid.stat().st_size > 0)
+        else:
+            self.assertEqual(pretool(start_vid), "allow")
+            self.assertEqual(pretool(stop_vid), "allow")
+
+        pw_dir = proj_path / ".playwright-cli"
+        before = set(pw_dir.glob("*.png")) if pw_dir.is_dir() else set()
+        shot_out = run_allowed("playwright-cli -s=qa screenshot")
+        after = set(pw_dir.glob("*.png")) if pw_dir.is_dir() else set()
+        created = sorted(after - before, key=lambda p: p.stat().st_mtime)
+        if not created:
+            found = re.search(r"(\.playwright-cli/[^\s)'\"]+\.png)", shot_out)
+            self.assertTrue(found, shot_out)
+            created = [proj_path / found.group(1)]
+        captured = created[-1]
+        bug2 = fresh / "evidence" / "BUG-2.png"
+        run_allowed(f"mv '{captured.relative_to(proj_path).as_posix()}' '{bug2}'")
+        self.assertTrue(bug2.is_file() and bug2.read_bytes().startswith(self.PNG_MAGIC))
+        self.assertFalse(captured.exists())
+
+        for forbidden in (
+            f"playwright-cli -s=qa video-start '{fresh}/.data/plan.json'",
+            "playwright-cli -s=qa upload ~/.ssh/id_rsa",
+            f"echo '{{}}' > '{fresh}/.data/run-form.json'",
+        ):
+            self.assertEqual(pretool(forbidden), "deny", forbidden)
 
 
 if __name__ == "__main__":
