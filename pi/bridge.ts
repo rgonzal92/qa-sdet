@@ -432,11 +432,17 @@ export async function runDenied(
   await runPython([script], JSON.stringify(denial), payload.cwd, buildHookEnv(pluginRoot, payload.cwd, env), 10_000);
 }
 
+/** Claude Code's SubagentStop: a QA subagent that settles runs it; the main session has no Stop hook (its runs are saved
+ * by teardown, a plan.json as it is written), so a main-session turn starts no Python. */
+export function runsStopHook(isSubagent: boolean, outcome: string): boolean {
+  return isSubagent && outcome !== "aborted";
+}
+
 export async function runIngestPending(
   pluginRoot: string,
   params: {
     cwd: string;
-    hookEventName: "Stop" | "SubagentStop";
+    hookEventName: "SubagentStop";
     agentType?: string;
     agentId?: string;
     stopHookActive?: boolean;

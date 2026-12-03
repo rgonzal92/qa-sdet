@@ -5,7 +5,14 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { handleRpcUiRequest, patchSkillRead, stopBounce, subagentFailureNotice, type UiContext } from "../../pi/bridge.ts";
+import {
+  handleRpcUiRequest,
+  patchSkillRead,
+  runsStopHook,
+  stopBounce,
+  subagentFailureNotice,
+  type UiContext,
+} from "../../pi/bridge.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -118,5 +125,14 @@ describe("a subagent that did not complete", () => {
     const quiet = subagentFailureNotice({ ...base, status: "aborted", stderr: `${"x".repeat(300)}` });
     assert.equal(quiet?.detail, "x".repeat(200)); // no message of its own: the start of what it printed
     assert.equal(subagentFailureNotice({ ...base, status: "completed", errorMessage: "" }), null);
+  });
+});
+
+describe("the stop hook in Pi", () => {
+  it("runs for a QA subagent that settles, never for the main session (no Stop hook: teardown ingests)", () => {
+    assert.equal(runsStopHook(true, "completed"), true);
+    assert.equal(runsStopHook(true, "aborted"), false);
+    assert.equal(runsStopHook(false, "completed"), false);
+    assert.equal(runsStopHook(false, "aborted"), false);
   });
 });

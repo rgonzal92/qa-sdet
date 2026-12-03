@@ -646,17 +646,28 @@ class Teardown(Base):
         self.assertEqual(json.loads((self.run / ".data/run-form.json").read_text())["status"], "INCOMPLETE")
 
     def test_the_report_reads_the_run_once(self):
-        from qa_sdet import report, results, signals
+        from qa_sdet import ingest, report, results, signals
 
         for call in (report.write_report, report.write_report_with_handoff, lambda run: self.teardown()):
             with (
                 mock.patch.object(results, "load_run", wraps=results.load_run) as loads,
                 mock.patch.object(signals, "triage_signals", wraps=signals.triage_signals) as triage,
                 mock.patch.object(core, "connect_ro", wraps=core.connect_ro) as opened,
+                mock.patch.object(ingest, "ingest_pending", return_value=0),  # teardown's own read, after the report
             ):
                 call(self.run)
             self.assertEqual((loads.call_count, triage.call_count), (1, 1), call)  # one run file
             self.assertLessEqual(opened.call_count, 1, call)  # the memory DB, read-only, at most once
+
+    def test_teardown_saves_a_run_no_stop_hook_saved_to_memory(self):  # an explorer that ended without its stop
+        from qa_sdet import ingest
+
+        with mock.patch.object(ingest, "ingest_pending", wraps=ingest.ingest_pending) as saved:
+            self.teardown()
+        saved.assert_called_once()
+        self.assertEqual(Path(saved.call_args.args[0]).resolve(), self.run.resolve())
+        f = self.run / ".data" / "run-form.json"
+        self.assertTrue(f.with_name(f.name + ".ingested").exists())
 
     def test_the_digest_is_the_reports_overview_and_executive_summary(self):
         text = (

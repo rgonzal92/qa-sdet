@@ -169,7 +169,7 @@ class Layout(Base):
             env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.proj)},
         )
         self.assertIn('"deny"', denied.stdout)
-        for cwd in (self.proj, ticket):  # the Stop hook, from the project and from inside a run folder
+        for cwd in (self.proj, ticket):  # the SubagentStop hook, from the project and from inside a run folder
             hook = subprocess.run(
                 ["sh", str(ROOT / "hooks/when-qa.sh"), sys.executable, str(ROOT / "bin/qa-mem"), "ingest-pending"],
                 cwd=cwd,

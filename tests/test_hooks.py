@@ -30,9 +30,9 @@ class Hooks(Base):
         self.assertIn(
             "/hooks/pretooluse.py", hooks["PreToolUse"][0]["hooks"][0]["command"]
         )  # guard.py, bytecode cached
-        for event in ("SubagentStop", "Stop"):
-            self.assertIn('"$CLAUDE_PROJECT_DIR/qa-out"', hooks[event][0]["hooks"][0]["command"])
-            self.assertTrue(hooks[event][0]["hooks"][0]["command"].startswith(GATE), event)
+        self.assertIn('"$CLAUDE_PROJECT_DIR/qa-out"', hooks["SubagentStop"][0]["hooks"][0]["command"])
+        self.assertTrue(hooks["SubagentStop"][0]["hooks"][0]["command"].startswith(GATE))
+        self.assertNotIn("Stop", hooks)  # no main-session turn pays for it: teardown and the plan's own write ingest
 
     def test_the_gate_runs_its_command_only_in_a_qa_project(self):
         """hooks/when-qa.sh: the command runs when qa-out is in the cwd or the project, or the cwd is inside a qa-out
@@ -71,8 +71,7 @@ class Hooks(Base):
 
     def test_stop_hook_command_skips_python_without_qa_out(self):  # no Python start in unrelated projects
         hooks = json.loads((ROOT / "hooks/hooks.json").read_text())["hooks"]
-        cmd = hooks["Stop"][0]["hooks"][0]["command"]
-        self.assertEqual(cmd, hooks["SubagentStop"][0]["hooks"][0]["command"])
+        cmd = hooks["SubagentStop"][0]["hooks"][0]["command"]
         base = Path(self.tmp.name)
         proj, other = self.proj, base / "other"
         other.mkdir()
@@ -150,9 +149,9 @@ class Hooks(Base):
         )
         self.assertEqual(r.returncode, 0)
 
-    def test_stop_hook_ignores_unset_project_dir(self):
+    def test_the_stop_hook_ignores_unset_project_dir(self):
         hooks = json.loads((ROOT / "hooks/hooks.json").read_text())["hooks"]
-        cmd = hooks["Stop"][0]["hooks"][0]["command"]
+        cmd = hooks["SubagentStop"][0]["hooks"][0]["command"]
         other = Path(self.tmp.name) / "empty-cwd"
         other.mkdir()
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}

@@ -1378,12 +1378,14 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     """`qa-mem teardown <project> <run> <slug> [--no-index]`: the coordinator's one call after each explorer. An
     explorer that ended without `qa-mem finish` (its run file missing or INCOMPLETE) gets its browser signals saved
     and its browser closed (its run file is left as it is); then the run marker stops, the report is written in one
-    pass, the run's snapshots and temp files are pruned, and next-action says what comes next. A finished explorer's
+    pass, the run's files not yet in memory are saved there (no main-session Stop hook does it: an explorer that ended
+    without its own stop, and the signals saved here), the run's snapshots and temp files are pruned, and next-action
+    says what comes next. A finished explorer's
     browser stays open for the next page's page-start only when another page of this run follows (`--no-index`, index
     False) and next-action says `continue`: else it is closed here. Prints REPORT.md's digest (report_digest), the
     handoff's (handoff_digest: the changes made in the app, What to do, validation warnings), the path, the prune count
     and a last line `next-action: <json>`."""
-    from . import report, runfile, runstate  # they sit below this module
+    from . import ingest, report, runfile, runstate  # report, runfile and runstate sit below this module
 
     run = Path(run_dir).resolve()
     if not run.is_dir() or not core.is_run_dir(run) or not (run / ".data").is_dir():
@@ -1401,6 +1403,7 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
         closed = runfile._close_browser()
     marker_stop(project)
     path, handoff = report.write_report_with_handoff(run, index=index)
+    ingest.ingest_pending(run)  # after the report, which reads the run once; never raises
     pruned = prune(project, run=run)
     nxt = runstate.next_action(run, slug)
     if not closed and (index or nxt.get("action") != "continue"):  # no page of this run follows: nothing to keep it for

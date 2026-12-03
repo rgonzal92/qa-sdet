@@ -20,6 +20,7 @@ import {
   runIngestPending,
   runPostToolUse,
   runPreToolUse,
+  runsStopHook,
   shouldSetCopilotAgentInitiator,
   stopBounce,
   stripFrontmatterText,
@@ -165,18 +166,17 @@ export default function qaSdetExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("agent_before_settle", async (event, ctx) => {
-    if (event.outcome === "aborted") return undefined;
-    if (!isSubagent && !findQaOut(ctx.cwd)) return undefined;
+    if (!runsStopHook(isSubagent, event.outcome)) return undefined;
 
     const res = await runIngestPending(PLUGIN_ROOT, {
       cwd: ctx.cwd,
-      hookEventName: isSubagent ? "SubagentStop" : "Stop",
-      agentType: isSubagent ? agentType : undefined,
-      agentId: isSubagent ? agentId : undefined,
+      hookEventName: "SubagentStop",
+      agentType,
+      agentId,
       stopHookActive: bouncedThisRun,
       brief: subagentBrief || undefined,
       out: subagentOut || undefined,
-      usage: isSubagent ? usageAcc.summary() : undefined,
+      usage: usageAcc.summary(),
     });
 
     const bounce = stopBounce(res, bouncedThisRun, event.entries);
