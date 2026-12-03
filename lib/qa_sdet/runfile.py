@@ -408,7 +408,23 @@ def merge(run_dir: str | Path, slug: str, text: str) -> str:
         except ValueError as e:
             raise core.BadInput(f"record: {e}; nothing was saved") from None
         f = _save(run, slug, doc)
-    return f"record: {', '.join(frag) or 'nothing'} saved in {f.name}"
+    route = fields.get("route") or "/"
+    return "\n".join([f"record: {', '.join(frag) or 'nothing'} saved in {f.name}", *_locator_notes(frag, doc, route)])
+
+
+def _locator_notes(frag: JsonObj, doc: JsonObj, route: str) -> list[str]:
+    """What `record` says of the fragment's locators: the ones ingest won't save, and top-level ones sent once the run
+    holds another page (they all land on the brief's page)."""
+    locs = [*core.dicts(frag, "locators"), *(x for pg in core.dicts(frag, "pages") for x in core.dicts(pg, "locators"))]
+    out = [
+        f"- not saved to memory: {core.as_text(x.get('name'))} ({why}): name it by a test id, label or role"
+        for x in locs
+        if (why := core.locator_issue(core.as_text(x.get("locator"))))
+    ]
+    others = {core.as_text(pg.get("route")) for pg in core.dicts(doc, "pages")} - {route, core.norm_route(route)}
+    if frag.get("locators") and others:
+        out.append(f'- top-level locators go on {route}; one found on another page goes in "pages": [{{"route": …}}]')
+    return out
 
 
 # ---------- qa-mem finish ----------

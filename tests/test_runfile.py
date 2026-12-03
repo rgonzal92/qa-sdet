@@ -879,3 +879,18 @@ class Finish(RunFileBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecordWarnings(RunFileBase):
+    def test_record_warns_of_a_locator_ingest_skips_and_of_one_after_another_page(self):
+        code, out = self.qa(
+            "record", json.dumps({"locators": [{"name": "Row", "locator": "getByText('qa-sdet-note-1')"}]})
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("not saved to memory: Row (a test fixture's name)", out)
+        self.qa("record", json.dumps({"pages": [{"route": "/other", "facts": []}]}))
+        code, out = self.qa("record", json.dumps({"locators": [{"name": "Save", "locator": "getByTestId('save')"}]}))
+        self.assertEqual(code, 0, out)
+        self.assertIn('go on /form; one found on another page goes in "pages"', out)
+        code, out = self.qa("record", json.dumps({"locators": [{"name": "Save", "locator": "getByTestId('save')"}]}))
+        self.assertIn('"pages"', out)  # each time

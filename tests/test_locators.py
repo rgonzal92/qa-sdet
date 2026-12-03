@@ -340,3 +340,74 @@ class OneSpellingPerLocator(MemBase):
         line = next(x for x in cards.card(self.con, "/form").splitlines() if x.startswith("LOCATORS (fresh)"))
         self.assertEqual(line.count("getByTestId("), 1)  # the framed one stands for both
         self.assertIn("; unframed (add FRAME if inside iframe): Name=getByLabel('Name')", line)
+
+
+class OnlyLocatorsThatLast(MemBase):
+    """Found live: a card listed a gridcell named by today's date, a fixture note's text and a combobox filtered by the
+    value it showed: none matched on the next visit, and the explorer ran them as written."""
+
+    PASSING = (
+        "getByRole('gridcell', { name: 'Report 2026-12-03' }).first()",
+        "getByRole('combobox').filter({ hasText: 'Current' })",
+        "getByText('qa-sdet-note-1')",
+        "e12",
+        "f2e7",
+        ":root",
+        "locator('body')",
+        "getByText('Due 12/03/2026')",
+        "getByTestId('row-0b5e7f0c-1a2b-4c3d-8e9f-0123456789ab')",
+        "getByRole('option', { name: 'Order 40412' })",
+    )
+    LASTING = (
+        "getByTestId('save')",
+        "getByLabel('Speed limit')",
+        "getByRole('button', { name: 'Save' })",
+        "#msg",
+        "getByRole('combobox', { name: 'Status' })",
+        "locator('#app').contentFrame().getByTestId('save')",
+    )
+
+    def test_what_names_one_moment_is_an_issue(self):
+        for loc in self.PASSING:
+            self.assertTrue(core.locator_issue(loc), loc)
+        for loc in self.LASTING:
+            self.assertIsNone(core.locator_issue(loc), loc)
+
+    def test_a_locator_seen_once_in_a_run_must_be_a_stable_form(self):
+        for loc in ("getByRole('combobox', { name: 'Status' })", "getByText('Saved')", "getByRole('gridcell', { name: 'A' })",
+                    "getByRole('button').nth(2)", "div:nth-child(3) > a"):  # fmt: skip
+            self.assertTrue(core.locator_issue(loc, strict_auto=True), loc)
+        for loc in ("getByTestId('save')", "getByLabel('Speed limit')", "getByRole('tab', { name: 'Zones' })", "#msg"):
+            self.assertIsNone(core.locator_issue(loc, strict_auto=True), loc)
+
+    def test_ingest_skips_them_and_the_card_hides_older_ones(self):
+        _save(
+            self.con,
+            "2026-11-20T10:00:00Z",
+            "/form",
+            *((f"n{i}", x) for i, x in enumerate(self.PASSING + self.LASTING)),
+        )
+        stored = {x[0] for x in self.con.execute("SELECT locator FROM locators")}
+        self.assertEqual(stored, set(self.LASTING) - {"getByTestId('save')"})  # the framed one stands for its twin
+        with self.con:  # an older version saved one
+            self.con.execute(
+                "INSERT INTO locators VALUES(?,?,?,?,?,0)",
+                ("/form", "Row", self.PASSING[0], "1.0", "2026-11-20T10:00:00Z"),
+            )
+        card = cards.card(self.con, "/form")
+        self.assertNotIn("Report 2026-12-03", card)
+        self.assertIn("getByLabel('Speed limit')", card)
+        self.assertNotIn(self.PASSING[0], cards.confirmed_locators(self.con, "/form")[0].values())
+
+    def test_a_locator_of_another_page_the_run_visited_goes_to_that_page(self):
+        """Top-level `locators` land on the brief's page: one the code map places only on another page the run went
+        to is that page's."""
+        _code(self.con, "/notes", ("New", "getByRole('button', { name: 'New note' })"))
+        _code(self.con, "/notes/:id", ("Body", "getByTestId('NoteEditor-body')"))
+        page = lambda route, *locs: {"route": route, "locators": [{"name": n, "locator": v} for n, v in locs]}
+        ingest.ingest(self.con, {"run_id": "r1", "build": "1.0", "target": "/notes", "pages": [
+            page("/notes", ("New", "getByRole('button', { name: 'New note' })"), ("Body", "getByTestId('NoteEditor-body')")),
+            page("/notes/:id"),
+        ]}, "2026-11-20T10:00:00Z")  # fmt: skip
+        where = dict(self.con.execute("SELECT name, page FROM locators").fetchall())
+        self.assertEqual(where, {"New": "/notes", "Body": "/notes/:id"})

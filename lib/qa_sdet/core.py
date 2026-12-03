@@ -785,6 +785,45 @@ def canonical_frame(prefix: str) -> str:
     return canonical_locator(prefix)
 
 
+# what names one moment's data, not the page: it matches nothing on the next visit
+_MOMENT_RES = (
+    (re.compile(r"\b(?:19|20)\d{2}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}/\d{4}\b"), "a date"),
+    (re.compile(r"qa-sdet-", re.I), "a test fixture's name"),
+    (re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I), "an id made for one record"),
+)
+_WIDGET_ROLES = "combobox|listbox|option|select|gridcell|treeitem|row|cell"
+# a role whose name is a setting of the page, not its data, as a run that saw it once may save it
+_STABLE_ROLES = "button|link|tab|checkbox|radio|switch|textbox|searchbox|heading|menuitem|dialog|navigation|spinbutton"
+
+
+def locator_issue(locator: str, *, strict_auto: bool = False) -> str | None:
+    """Why a locator would match nothing on the next visit (None: it lasts): a snapshot ref, the whole document, a
+    date, a fixture's name, a record's id, a widget found by the value it shows or a data row's number. strict_auto,
+    for one a run used once and the code map doesn't name: only a stable form (a test id, label, placeholder, title,
+    a fixed role's name, CSS by no position)."""
+    b = bare_locator(locator)
+    if re.fullmatch(r"(?:f\d+)?e\d+", b):
+        return "a snapshot ref"
+    if b.strip(":").lower() in ("root", "html", "body"):
+        return "the whole document"
+    for rx, why in _MOMENT_RES:
+        if rx.search(b):
+            return why
+    if re.search(rf"^(?:getByRole\('(?:{_WIDGET_ROLES})'|locator\('select)[^)]*\)\.filter\(\{{ hasText", b):
+        return "a widget found by the value it shows"
+    if re.match(r"getByRole\('(?:gridcell|option|treeitem|row|cell)', \{ name: '[^']*\d{3}", b):
+        return "a data row's name"
+    if not strict_auto:
+        return None
+    if re.search(r"\.nth\(|:nth-|\.first\(\)|\.last\(\)", b):
+        return "found by its position"
+    if b.startswith("getBy") and not re.match(
+        rf"getBy(?:TestId|Label|Placeholder|Title|AltText)\(|getByRole\('(?:{_STABLE_ROLES})'", b
+    ):
+        return "a form whose name may be the page's data"
+    return None
+
+
 class BadInput(ValueError):
     """Bad command-line input: printed to stderr, exit 2."""
 

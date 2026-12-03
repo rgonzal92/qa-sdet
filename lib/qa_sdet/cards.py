@@ -188,7 +188,7 @@ def _newest_first(rows):
     live: the explorer ran a frameless twin "as written" and it matched nothing. The ones that carry their frame come
     first: in an app shell a page sits in an iframe, and a locator without it fails as given."""
     best = {}
-    for x in rows:  # newest first
+    for x in (x for x in rows if not core.locator_issue(x["locator"])):  # newest first; none an older version saved
         k = core.bare_locator(x["locator"])
         if k not in best or _frame_rank(x["locator"]) < _frame_rank(best[k]["locator"]):
             best[k] = x
@@ -297,7 +297,7 @@ def _card_screen(con, r, b, shown, ids):
     locs, size, left = [], 0, 0
     for x in rows:
         forms = _forms(x["locator"])
-        if forms & shown:
+        if forms & shown or core.locator_issue(x["locator"]):
             continue
         entry = f"{core.short(x['name'], 40)}={x['locator']}"
         if len(locs) >= 12 or size + len(entry) > 1200:
@@ -352,7 +352,7 @@ def confirmed_locators(con, route, deployed=None):
         if current
         else []
     )
-    return _have(x["locator"] for x in rows), build
+    return _have(x["locator"] for x in rows if not core.locator_issue(x["locator"])), build
 
 
 def _have(locators):

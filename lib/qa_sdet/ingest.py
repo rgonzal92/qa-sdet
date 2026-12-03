@@ -228,7 +228,13 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True):
             core.cap(loc.get("name")),
             core.canonical_locator(core.txt(loc.get("locator"), "locators.locator") or ""),
         )
-        if (not late or same_build) and loc_name and loc_val and len(loc_val) <= core.MAX_TEXT:
+        if (
+            (not late or same_build)
+            and loc_name
+            and loc_val
+            and len(loc_val) <= core.MAX_TEXT
+            and not core.locator_issue(loc_val)  # one moment's data: it matches nothing next time
+        ):
             # late + same build, or unknown-build plan on a verified page: add, never overwrite/un-stale verified
             keep_old = late or (not stamp.known and bool(old and old["build"] not in (core.UNKNOWN, None)))
             con.execute(
@@ -263,6 +269,37 @@ def _store_way_in(con, pages, target, stamp: Stamp):
             ).rowcount
     if added:  # found by audit: these went past the cap _store_states keeps
         _cap_transitions(con, target)
+
+
+def _code_pages(con):
+    """{bare locator: the pages whose code-map rows name it}."""
+    out: dict[str, set[str]] = {}
+    for x in con.execute("SELECT page, value FROM codemap WHERE kind='locator'"):
+        out.setdefault(core.bare_locator(x["value"]), set()).add(x["page"])
+    return out
+
+
+def _owned_locators(con, pages, target):
+    """`pages` with each locator saved on the brief's page that the code map places only on one other page the run
+    visited moved there: a run's top-level `locators` land on the brief's page, wherever it found them (found live:
+    a dialog's fields from a detail page listed on the list page)."""
+    route = core.norm_route(core.as_text(target)) if target else ""
+    visited = {pg["route"] for pg in pages} | {
+        core.norm_route(core.as_text(t.get("to"))) for pg in pages for t in core.dicts(pg, "transitions")
+    }
+    out = {pg["route"]: dict(pg) for pg in pages}
+    home = out.get(route)
+    if home is None or visited <= {route}:
+        return pages
+    code, own = _code_pages(con), codemap.page_group(con, route)
+    for loc in core.dicts(home, "locators"):
+        at = code.get(core.bare_locator(core.as_text(loc.get("locator"))), set())
+        there = {r for r in visited - {route} if at & codemap.page_group(con, r)}
+        if at and not at & own and len(there) == 1:
+            to = out.setdefault(next(iter(there)), {"route": next(iter(there))})
+            to["locators"] = [*core.dicts(to, "locators"), loc]
+            home["locators"] = [x for x in core.dicts(home, "locators") if x is not loc]
+    return list(out.values())
 
 
 def _drop_frameless_twins(con, route):
@@ -501,7 +538,7 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
 
         tested = core.norm(run.get("mode")) != "map"
         explored = tested and results.first_word(run.get("status")) != "blocked"
-        for pg in pages:
+        for pg in _owned_locators(con, pages, run.get("target")):
             _store_page(con, pg, explored, stamp, tested)
         _cap_pages(con, pages)
         _store_bugs(con, bug_list, stamp)
