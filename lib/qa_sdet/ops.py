@@ -258,7 +258,7 @@ def marker_start(
 REFS = Path(__file__).resolve().parents[2] / "references"
 BRIEF_CONFIG = ("qaBaseUrl", "ssoHost", "mapRoute", "browser")  # what the explorer reads from the config
 # one explorer's browser session: its request numbers, body verdicts and api-probe calls name no call of the next one
-BROWSER_FILES = ("requests-{}.log", "console-{}.log", "bodies-{}.json", "probes-{}.jsonl")
+BROWSER_FILES = ("requests-{}.log", "console-{}.log", "bodies-{}.json", "probes-{}.jsonl", "auto-locators-{}.jsonl")
 
 
 def _brief_slug(data, route, tag=""):

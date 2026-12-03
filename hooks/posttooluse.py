@@ -314,6 +314,68 @@ def _after_options(args, value_opts):
     return opts, pos
 
 
+TARGETED = {"click": 1, "dblclick": 1, "hover": 1, "select": 1, "check": 1, "uncheck": 1, "drag": 2}
+LEAVES = {"go-back", "go-forward"}  # to a page the hook can't name
+LOCATOR_FORM = re.compile(r"(?:[A-Za-z_$][\w$]*\.)*(?:getBy\w+|locator)\(")
+
+
+def _pw_targets(raw):
+    """[(verb, [its locator words], url)] of each playwright-cli call in the command: a targeted act's locator(s), an
+    eval's element; a goto's URL. Never a ref."""
+    words, out = _shell_words(raw), []
+    for i, w in enumerate(words):
+        if os.path.basename(w) != "playwright-cli":
+            continue
+        args = _pw_args(words[i + 1 :])[0]
+        pos = _after_options(args, PW_VALUE_OPTS)[1]
+        if not pos:
+            continue
+        verb, rest = args[pos[0]], [args[pos[0] + 1 + n] for n in _after_options(args[pos[0] + 1 :], set())[1]]
+        locs = rest[: TARGETED[verb]] if verb in TARGETED else rest[1:2] if verb == "eval" else []
+        url = rest[0] if verb == "goto" and rest else ""
+        out.append((verb, [x for x in locs if LOCATOR_FORM.match(x)], url))
+    return out
+
+
+def _response_text(data):
+    r = data.get("tool_response")
+    if isinstance(r, dict):
+        return " ".join(str(r.get(k) or "") for k in ("stdout", "stderr"))
+    return r if isinstance(r, str) else ""
+
+
+def capture_locators(data):
+    """The locators the explorer's own playwright-cli calls used, when the call worked, into the run's auto-locators
+    sidecar (ingest saves them: the code map corroborates the page each was on), with the page it went to by goto."""
+    if data.get("hook_event_name") == "PostToolUseFailure" or "### Error" in _response_text(data):
+        return
+    tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    calls = _pw_targets(str(tin.get("command") or "")) if "playwright-cli" in str(tin.get("command") or "") else []
+    if not any(locs or verb == "goto" or verb in LEAVES for verb, locs, _ in calls):
+        return
+    sys.path.insert(0, HERE)
+    import guard_paths
+
+    _, m = guard_paths.read_marker(guard_paths.cwd_of(data))
+    if not (m and m.get("run_dir") and m.get("slug")):
+        return
+    _lib()
+    from qa_sdet import workspace
+
+    run, slug = str(m["run_dir"]), str(m["slug"])
+    home = workspace.brief_fields(run, slug).get("route", "")
+    hints = [r["route_hint"] for r in workspace.read_auto_locators(run, slug) if "route_hint" in r]
+    route = hints[-1] if hints else home
+    for verb, locs, url in calls:
+        if verb == "goto" or verb in LEAVES:
+            went = workspace.page_route(url) if verb == "goto" else ""
+            if went != route:  # the next call starts there
+                workspace.append_auto_locator(run, slug, {"route_hint": went})
+            route = went
+        for loc in locs:
+            workspace.append_auto_locator(run, slug, {"route": route, "locator": loc, "source": "pw", "exact": False})
+
+
 def snapshot_modes(raw):
     """{inline, file, depth, scoped, boxes}: how this call's playwright-cli snapshots were taken, one count each
     (file: --filename or its output redirected; depth: --depth; scoped: a target; inline: the whole page into the
@@ -465,6 +527,8 @@ def main():
                 return 0
         if who in AGENTS:
             record_call(data)
+        if who == "qa-explorer" and tool == "Bash":
+            capture_locators(data)
         if tool in ("Write", "Edit") and who == "qa-mapper":  # Edit: its fix of a rejected map
             note = code_map_feedback(data)
         elif tool in ("Write", "Edit"):

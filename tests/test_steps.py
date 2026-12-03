@@ -888,6 +888,39 @@ class Batched(RunCasesBase):
     BATCH = True
     URL = f"{BASE}/form"
 
+    def test_the_locators_a_batch_saw_work_go_to_the_sidecar_under_the_page_each_step_began_on(self):
+        """Found live: 7 of 2,618 mapped locators were ever confirmed, as only a hand-sent record saved any."""
+        answer = {
+            "out": [{"k": 1}, {"k": 2, "v": "Saved"}, {"k": 3, "v": "0"}, {"k": 4, "v": "1"}, {"k": 5}],
+            "urls": {"1": self.URL, "5": f"{BASE}/next?x=1"},
+            "href": f"{BASE}/next",
+            "shot": True,
+        }
+        script = {
+            "TC-1": [["click", "locator('#app').contentFrame().getByTestId('save')"],
+                     {"check": "getByRole('status')", "read": "text"},
+                     {"check": "getByTestId('gone')", "read": "count", "expect": "0"},
+                     {"check": "getByTestId('one')", "read": "count", "expect": "1"},
+                     ["click", "getByRole('link', { name: 'Back' })"]],
+        }  # fmt: skip
+        code, out, _ = self.run_cases(script, BatchPage(self.clock, [answer]))
+        self.assertEqual(code, 0, out)
+        recs = [json.loads(x) for x in (self.d / ".data/auto-locators-form.jsonl").read_text().splitlines()]
+        self.assertEqual(
+            [(r["route"], r["locator"], r["exact"]) for r in recs],
+            [
+                ("/form", "locator('#app').contentFrame().getByTestId('save')", True),
+                ("/form", "getByRole('status')", True),
+                ("/form", "getByTestId('one')", True),  # a count of 0 found nothing
+                ("/next", "getByRole('link', { name: 'Back' })", True),
+            ],
+        )
+
+    def test_a_failed_step_saves_no_locator(self):
+        answer = {"out": [{"k": 1, "error": "x", "kind": "missing"}], "urls": {"1": self.URL}, "href": self.URL}
+        self.run_cases({"TC-1": [["click", "getByTestId('save')"]]}, BatchPage(self.clock, [answer]))
+        self.assertFalse((self.d / ".data/auto-locators-form.jsonl").exists())
+
     def test_contiguous_steps_and_checks_are_one_call_with_their_values_as_data(self):
         evil = "'); process.exit(1); //${x}` "
         answer = {

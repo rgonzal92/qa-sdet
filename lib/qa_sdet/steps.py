@@ -175,8 +175,9 @@ parse_locator_chain = evidence.parse_locator_chain
 # command: no page snapshot is written, and no settle is waited after a check. The case's last batch reads
 # the end URL and the first mismatched element's box (scrolled into view) in the same call. Every step, locator and value
 # is JSON data (__DATA__), never code; the batch stops at the first step that fails. Its answer: {out: [{k} | {k, v} |
-# {k, error, kind: missing|strict|invalid|other}], href, box?, stopped? (the step the time cap kept from starting)}. A
-# read that found the element but could not finish (it left the page mid-read) keeps the value read before it.
+# {k, error, kind: missing|strict|invalid|other}], href, urls ({k: the URL its step began on, when it changed}), box?,
+# stopped? (the step the time cap kept from starting)}. A read that found the element but could not finish (it left
+# the page mid-read) keeps the value read before it.
 BATCH_JS = r"""async page => { const D = __DATA__;
   const END = Date.now() + D.budget, sleep = ms => new Promise(r => setTimeout(r, ms));
   const said = e => String((e && e.message) || e).split('\n').map(x => x.trim()).filter(Boolean).slice(0, 3).join(' ').slice(0, 400);
@@ -297,15 +298,17 @@ BATCH_JS = r"""async page => { const D = __DATA__;
     if (prep.status) return prep;
     await prep.dispose();
     return {ok: true, box: [...prep.box, ...prep.vp].join(','), vp: prep.vp}; };
-  const out = [];
+  const out = [], urls = {}; let at = null;
   for (let i = 0; i < D.steps.length; i++) { const s = D.steps[i];
-    if (Date.now() >= END) return {out, stopped: s.k, href: page.url()};
+    if (Date.now() >= END) return {out, stopped: s.k, href: page.url(), urls};
+    const u = page.url();
+    if (u !== at) { urls[s.k] = u; at = u; }
     const r = s.capture !== undefined ? await captureStep(s)
       : await built(s, L => (s.read ? check(s, L) : act(s, L, D.steps[i + 1] || null)));
     out.push(r);
-    if (r.error) return {out, href: page.url()};
+    if (r.error) return {out, href: page.url(), urls};
   }
-  const res = {out, href: page.url()};
+  const res = {out, href: page.url(), urls};
   const first = D.steps.find((s, i) => s.read && s.want !== null && !matches(s.read, out[i].v, s.want));
   const hasCap = Boolean(D.hasCapture) || D.steps.some(s => s.capture !== undefined);
   let lastPass = null;
@@ -905,6 +908,8 @@ def _capture_standalone(cr: CaseRun, st: CaseState, step: dict) -> None:
 
 def _run_step(cr: CaseRun, st: CaseState, k: int, step: list | dict) -> None:
     """Step k as its own playwright-cli command (a check: polled, check; a capture: inline screenshot)."""
+    # shortcut: saves no locator (_learned): a step runs alone for a ref or a locator the batch can't read, neither worth
+    # saving; capture here too if a stable form ever lands on this path
     st.href, st.boxed, st.box, st.shot, st.shot_vw, st.shot_vh, st.shot_error = (
         None,
         False,
@@ -1042,8 +1047,10 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
     if isinstance(res.get("shotError"), dict):
         st.shot_error = evidence._status_error(res["shotError"]) or "screenshot failed"
     got = {r.get("k"): r for r in res.get("out") or [] if isinstance(r, dict)}
-    for k, step, _ in seg:
+    urls, url = res.get("urls") if isinstance(res.get("urls"), dict) else {}, ""
+    for k, step, item in seg:
         r = got.get(k)
+        url = str(urls.get(str(k)) or url)  # the page the step began on
         if r is None:
             if res.get("stopped") == k:
                 st.failed, st.where = f"step {k}: not started: time cap ({BUDGET} s a call)", f"step {k}"
@@ -1068,6 +1075,31 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
                 _checked(cr, st, k, step, str(r.get("v")))
         else:
             st.last_action = core.short(_clean(" ".join(step)), 60)
+        _learned(cr, url, _worked(item, r))
+
+
+def _worked(item: dict, r: dict) -> list[str]:
+    """The locators a passing batch step showed work: an act's target(s), a check that found its one element, a
+    capture's targets once it boxed them."""
+    if "capture" in item:
+        cap = r.get("capture")
+        ok = isinstance(cap, dict) and not evidence._status_error(cap)
+        return [t["raw"] for t in item.get("targets") or []] if ok else []
+    if item.get("read"):
+        v, read = r.get("v"), item["read"]
+        found = v is not None and (read in ("text", "value") or v == {"visible": "true", "count": "1"}[read])
+        return [item["target"]] if found else []
+    return [t for t in (item.get("target"), item.get("target2")) if t]
+
+
+def _learned(cr: CaseRun, url: str, locs: list[str]) -> None:
+    """Each locator a step saw work, for ingest to save under the page its step began on (never a ref)."""
+    route = workspace.page_route(url) if url else ""
+    for loc in locs:
+        if route and not REF_RE.fullmatch(loc.strip()):
+            workspace.append_auto_locator(
+                cr.run, cr.slug, {"route": route, "locator": loc, "source": "run-cases", "exact": True}
+            )
 
 
 def _case_end(cr: CaseRun, st: CaseState) -> list[str]:

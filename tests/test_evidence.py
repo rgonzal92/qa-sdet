@@ -508,6 +508,26 @@ class Evidence(Base):
                     self.assertEqual((code, out), (1, ""))
                     self.assertTrue(err.startswith("evidence: "), err)
 
+    def test_a_locator_the_live_runs_evidence_found_goes_to_its_sidecar(self):
+        """Found live: a run proved its framed locators through evidence alone, and none reached memory."""
+        import time
+
+        self.config(qaBaseUrl="https://qa.example.com/app")
+        run = self.rundir("2026-11-30-PROJ-1")
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        (self.home / ".active").write_text(
+            json.dumps({"expires": time.time() + 3600, "run_dir": str(run), "slug": "zones"})
+        )
+        loc = "locator('#app').contentFrame().getByTestId('save')"
+        for png in (run / "evidence/TC-1.png", self.png):  # another run's folder: nothing saved
+            res = rc_res(boxes=[[10, 20, 30, 40]], shot=True, href="https://qa.example.com/app/zones?tab=1")
+            code, *_ = self.run_evidence("--locator", loc, "--label", LABEL, png=png, outputs=[res])
+            self.assertEqual(code, 0)
+        lines = (run / ".data/auto-locators-zones.jsonl").read_text().splitlines()
+        self.assertEqual(
+            [json.loads(x) for x in lines], [{"route": "/zones", "locator": loc, "source": "evidence", "exact": True}]
+        )
+
     def test_selector_box_and_screenshot_are_one_call_drawn_with_pillow(self):
         """Scroll, box and screenshot in one fixed run-code: one settle wait, and nothing moves between the box and the
         image. The selector and the image's path enter as JSON data only."""

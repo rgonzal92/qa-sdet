@@ -75,6 +75,7 @@ def ingest(
     """Upsert one run.json dict. ts = when the run finished (file mtime); run_dir = folder of the run.json;
     src = the file it came from (a rewrite of that file replaces its bugs).
     Raises ValueError on bad shape."""
+    run = _with_auto_locators(con, run, src)
     rid, build, known, pages, bug_list = check_run(run)
     ts = ts or core.now()
     _store(con, run, pages, bug_list, Stamp(rid=rid, build=build, known=known, ts=ts, run_dir=run_dir, src=src))
@@ -272,10 +273,10 @@ def _store_way_in(con, pages, target, stamp: Stamp):
 
 
 def _code_pages(con):
-    """{bare locator: the pages whose code-map rows name it}."""
-    out: dict[str, set[str]] = {}
-    for x in con.execute("SELECT page, value FROM codemap WHERE kind='locator'"):
-        out.setdefault(core.bare_locator(x["value"]), set()).add(x["page"])
+    """{bare locator: {page whose code-map rows name it: its label there}}."""
+    out: dict[str, dict[str, str]] = {}
+    for x in con.execute("SELECT page, label, value FROM codemap WHERE kind='locator' ORDER BY page, label"):
+        out.setdefault(core.bare_locator(x["value"]), {}).setdefault(x["page"], x["label"])
     return out
 
 
@@ -293,13 +294,82 @@ def _owned_locators(con, pages, target):
         return pages
     code, own = _code_pages(con), codemap.page_group(con, route)
     for loc in core.dicts(home, "locators"):
-        at = code.get(core.bare_locator(core.as_text(loc.get("locator"))), set())
+        at = set(code.get(core.bare_locator(core.as_text(loc.get("locator"))), ()))
         there = {r for r in visited - {route} if at & codemap.page_group(con, r)}
         if at and not at & own and len(there) == 1:
             to = out.setdefault(next(iter(there)), {"route": next(iter(there))})
             to["locators"] = [*core.dicts(to, "locators"), loc]
             home["locators"] = [x for x in core.dicts(home, "locators") if x is not loc]
     return list(out.values())
+
+
+def _synth_name(loc):
+    """A name for a locator the code map doesn't name: its test id, its role's name and role, its label, or itself."""
+    b = core.bare_locator(loc)
+    if m := re.match(r"getByRole\('(\w+)', \{ name: '((?:[^'\\]|\\.)+)'", b):
+        return f"{m.group(2)} {m.group(1)}"
+    if m := re.match(r"getBy(?:TestId|Label|Placeholder|Title|AltText)\('((?:[^'\\]|\\.)+)'\)", b):
+        return m.group(1)
+    return core.short(b, 60)
+
+
+def _auto_route(con, rec, code, moved):
+    """(the page to save a sidecar locator on, its code-map label) or None. Exact: the page a tool read the URL of.
+    One a direct playwright-cli call used (the hook only guesses its page): the code map's page when it names the
+    locator on one page group, the guessed one when its own group's code names it; one no code names only on a known
+    page in a stable form, and none after the run went somewhere it couldn't follow (moved)."""
+    route, loc = core.norm_route(core.as_text(rec.get("route"))), core.as_text(rec.get("locator"))
+    at = code.get(core.bare_locator(loc), {})
+    own = [p for p in sorted(codemap.page_group(con, route)) if p in at] if route else []
+    if own:
+        return route, at[own[0]]
+    if rec.get("exact") is not True and at:
+        groups = {frozenset(codemap.page_group(con, p)) for p in at}
+        if len(groups) == 1:
+            page = sorted(at)[0]
+            return page, at[page]
+        return None if moved or not route else (route, "")
+    if not route or (moved and rec.get("exact") is not True) or core.locator_issue(loc, strict_auto=True):
+        return None
+    return route, ""
+
+
+def _with_auto_locators(con, run, src):
+    """`run` with the locators its tools saw work (the run folder's auto-locators sidecar: run-cases, evidence, the
+    hook's playwright-cli calls) added to its pages: found live, 7 of 2,618 mapped locators were ever confirmed, as
+    only a hand-sent `record` saved any. One the run sent itself wins, but a framed one replaces a frameless twin."""
+    name = Path(src).name if src else ""
+    if not (name.startswith("run-") and name.endswith(".json")) or not isinstance(run, dict):
+        return run
+    recs = scrub.redact_json(workspace.read_auto_locators(Path(src).parent.parent, name[4:-5]))
+    if not any(isinstance(r, dict) and r.get("locator") for r in recs):
+        return run
+    code, moved = _code_pages(con), any(isinstance(r, dict) and "route_hint" in r for r in recs)
+    out = json.loads(json.dumps(run))
+    pages = {core.norm_route(core.as_text(pg.get("route"))): pg for pg in core.dicts(out, "pages")}
+    for rec in recs:
+        loc = core.canonical_locator(core.as_text(rec.get("locator")) if isinstance(rec, dict) else "")
+        where = _auto_route(con, {**rec, "locator": loc}, code, moved) if loc else None
+        if not where or core.locator_issue(loc):
+            continue
+        page = pages.get(where[0])
+        if page is None:
+            page = pages[where[0]] = {"route": where[0]}
+            out.setdefault("pages", []).append(page)
+        have = page.setdefault("locators", [])
+        twin = next(
+            (
+                x
+                for x in core.dicts(page, "locators")
+                if core.bare_locator(core.as_text(x.get("locator"))) == core.bare_locator(loc)
+            ),
+            None,
+        )
+        if twin is None:
+            have.append({"name": where[1] or _synth_name(loc), "locator": loc})
+        elif core.FRAME_MARK in loc and core.FRAME_MARK not in core.as_text(twin.get("locator")):
+            twin["locator"] = loc
+    return out
 
 
 def _drop_frameless_twins(con, route):
@@ -1004,13 +1074,15 @@ def _logs_stamp(f):
     if not f.name.startswith("run-"):
         return ""
     slug, parts = f.name[len("run-") : -len(".json")], []
-    for kind in ("requests", "console"):
+    for kind in ("requests-{}.log", "console-{}.log", "auto-locators-{}.jsonl"):
         try:
-            st = (f.parent / f"{kind}-{slug}.log").stat()
+            st = (f.parent / kind.format(slug)).stat()
             parts.append(f"{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_size}")
         except OSError:
             parts.append("-")
-    return "" if parts == ["-", "-"] else f"logs: {' '.join(parts)}"
+    if parts[2] == "-":  # no sidecar: the stamp an older version wrote, so its runs aren't ingested again
+        parts.pop()
+    return "" if set(parts) == {"-"} else f"logs: {' '.join(parts)}"
 
 
 SETTLE_NS = 2_000_000_000  # a file this long untouched keeps a stat no later write can repeat

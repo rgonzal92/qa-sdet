@@ -411,3 +411,80 @@ class OnlyLocatorsThatLast(MemBase):
         ]}, "2026-11-20T10:00:00Z")  # fmt: skip
         where = dict(self.con.execute("SELECT name, page FROM locators").fetchall())
         self.assertEqual(where, {"New": "/notes", "Body": "/notes/:id"})
+
+
+class AutoLocators(MemBase):
+    """The locators a run's tools saw work reach memory with no `record`: Visit 1 confirms them, Visit 2 lists them."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(**CFG)
+        self.d = self.rundir("2026-11-30-zones", plan=PLAN)
+        self.f = self.d / ".data/run-zones.json"
+        self.f.write_text(json.dumps({"run_id": "r1", "build": "1.0", "target": "/zones", "pages": []}))
+        _code(
+            self.con,
+            "/zones",
+            ("Add zone", "getByRole('button', { name: 'Add zone' })"),
+            ("Speed", "getByLabel('Speed limit')"),
+        )
+        _code(self.con, "/rules", ("Rule name", "getByTestId('RuleDialog-name')"))
+
+    def side(self, *recs):
+        with (self.d / ".data/auto-locators-zones.jsonl").open("a") as f:
+            f.writelines(json.dumps(r) + "\n" for r in recs)
+
+    def ingest(self):
+        ingest.ingest(self.con, json.loads(self.f.read_text()), "2026-11-30T10:00:00Z", self.f.parent, self.f)
+        return {
+            (x["page"], x["name"], x["locator"]) for x in self.con.execute("SELECT page, name, locator FROM locators")
+        }
+
+    def test_exact_ones_are_saved_under_their_page_with_the_code_maps_name(self):
+        frame = "locator('#app').contentFrame()."
+        self.side(
+            {"route": "/zones", "locator": f'{frame}getByRole("button", {{name: "Add zone"}})', "source": "run-cases", "exact": True},
+            {"route": "/zones", "locator": "getByTestId('zone-filter')", "source": "evidence", "exact": True},
+            {"route": "/zones", "locator": "getByText('qa-sdet-zone-1')", "source": "run-cases", "exact": True},
+        )  # fmt: skip
+        self.assertEqual(
+            self.ingest(),
+            {("/zones", "Add zone", f"{frame}getByRole('button', {{ name: 'Add zone' }})"),
+             ("/zones", "zone-filter", "getByTestId('zone-filter')")},
+        )  # fmt: skip
+        have, _ = cards.confirmed_locators(self.con, "/zones")
+        self.assertIn("getByRole('button', { name: 'Add zone' })", have)  # 1 of 2 confirmed now
+
+    def test_a_hooks_guess_is_corrected_by_the_code_map_or_dropped(self):
+        self.side(
+            {"route": "/zones", "locator": "getByTestId('RuleDialog-name')", "source": "pw", "exact": False},
+            {"route": "/zones", "locator": "getByLabel('Speed limit')", "source": "pw", "exact": False},
+            {"route": "/zones", "locator": "getByTestId('unmapped')", "source": "pw", "exact": False},
+            {"route": "/zones", "locator": "getByText('Saved')", "source": "pw", "exact": False},  # unmapped, unstable
+        )
+        self.assertEqual(
+            self.ingest(),
+            {("/rules", "Rule name", "getByTestId('RuleDialog-name')"), ("/zones", "Speed", "getByLabel('Speed limit')"),
+             ("/zones", "unmapped", "getByTestId('unmapped')")},
+        )  # fmt: skip
+
+    def test_after_the_run_went_elsewhere_an_unmapped_guess_is_dropped(self):
+        self.side(
+            {"route_hint": "/other"},
+            {"route": "/other", "locator": "getByTestId('unmapped')", "source": "pw", "exact": False},
+            {"route": "/other", "locator": "getByLabel('Speed limit')", "source": "pw", "exact": False},
+        )
+        self.assertEqual(self.ingest(), {("/zones", "Speed", "getByLabel('Speed limit')")})
+
+    def test_the_runs_own_record_wins_but_a_framed_one_replaces_its_frameless_twin(self):
+        doc = json.loads(self.f.read_text())
+        doc["pages"] = [{"route": "/zones", "locators": [{"name": "Mine", "locator": "getByLabel('Speed limit')"}]}]
+        self.f.write_text(json.dumps(doc))
+        framed = "locator('#app').contentFrame().getByLabel('Speed limit')"
+        self.side({"route": "/zones", "locator": framed, "source": "run-cases", "exact": True})
+        self.assertEqual(self.ingest(), {("/zones", "Mine", framed)})
+
+    def test_a_new_sidecar_line_makes_the_hook_ingest_the_run_again(self):
+        stamp = ingest._logs_stamp(self.f)
+        self.side({"route": "/zones", "locator": "getByTestId('x')", "source": "evidence", "exact": True})
+        self.assertNotEqual(ingest._logs_stamp(self.f), stamp)

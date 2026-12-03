@@ -663,6 +663,33 @@ class Hooks(Base):
         self.assertNotIn(("nudge", "slow_call"), kinds)
         self.assertNotIn("hook_error", [t for t, _ in kinds])
 
+    def test_the_explorers_own_playwright_cli_locators_go_to_the_sidecar(self):
+        """Visit 1 found live: no run-cases call, only playwright-cli and evidence, so nothing was confirmed."""
+        self.config(qaBaseUrl="https://qa.example.com/app", allowedHosts=["qa.example.com"])
+        os.environ["QA_SDET_CONFIG"] = str(core.CONFIG)  # the hook's process reads the sandbox's config
+        run = self.proj / "qa-out/tickets/PROJ-1"
+        (run / ".data").mkdir(parents=True)
+        (run / ".data/brief-zones.md").write_text("# Explorer brief: /zones\n\nroute: /zones\nslug: zones\n")
+        self.default_run(run_dir=str(run), slug="zones")
+        self.pw("playwright-cli -s=qa click \"locator('#app').contentFrame().getByTestId('save')\" && "
+                "playwright-cli -s=qa click e12")  # fmt: skip
+        self.pw("playwright-cli -s=qa goto https://qa.example.com/app/rules?x=1 && "
+                "playwright-cli -s=qa eval 'el => el.value' \"getByLabel('Name')\"")  # fmt: skip
+        self.pw("playwright-cli -s=qa hover \"getByTestId('later')\"")  # the next call starts where goto went
+        self.pw("playwright-cli -s=qa click \"getByTestId('failed')\"", failed=True)
+        lines = [json.loads(x) for x in (run / ".data/auto-locators-zones.jsonl").read_text().splitlines()]
+        self.assertEqual(
+            lines,
+            [
+                {"route": "/zones", "locator": "locator('#app').contentFrame().getByTestId('save')", "source": "pw",
+                 "exact": False},
+                {"route_hint": "/rules"},
+                {"route": "/rules", "locator": "getByLabel('Name')", "source": "pw", "exact": False},
+                {"route": "/rules", "locator": "getByTestId('later')", "source": "pw", "exact": False},
+            ],
+        )  # fmt: skip
+        self.assertNotIn("hook_error", [r.get("type") for r in self._read_plugin_log()])
+
     def progress(self):
         """The result lines of the trace (the guard's request lines, t q, aside)."""
         lines = [json.loads(x) for x in (self.home / ".active.progress").read_text().splitlines()]

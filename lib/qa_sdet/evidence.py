@@ -543,11 +543,12 @@ EVIDENCE_RC = r"""async page => { const D = __DATA__;
         [vw, vh] = r.vp;
       }
     }
-    if (!D.png) return {boxes, vw, vh};
+    const href = page.url();
+    if (!D.png) return {boxes, vw, vh, href};
     await _hideOverlays();
     try { await page.screenshot({path: D.png, type: 'png', scale: 'css', animations: 'disabled'}); }
-    catch (e) { return {boxes, vw, vh, error: String((e && e.message) || e).slice(0, 300)}; }
-    return {boxes, vw, vh, shot: true};
+    catch (e) { return {boxes, vw, vh, href, error: String((e && e.message) || e).slice(0, 300)}; }
+    return {boxes, vw, vh, href, shot: true};
   } finally { await cleanup(); } }""".replace("__BUILD__", LOCATOR_BUILD_JS).replace("__HELPERS__", TARGET_HELPERS_JS)
 
 
@@ -690,6 +691,20 @@ def _boxes_of(res: dict[str, Any]) -> list[tuple[int, int, int, int]]:
     return out
 
 
+def _learned(png: Path, href: object, locs: list[str]) -> None:
+    """The --locator targets the page found, for ingest to save under the page they were on: only in the live run's
+    own folder (the explorer's evidence/), never another run's."""
+    from . import workspace
+
+    live = workspace.live_run() if locs and isinstance(href, str) else None
+    if not live or live[1].resolve() != png.parent.parent.resolve() or not (route := workspace.page_route(href)):
+        return
+    for loc in locs:
+        workspace.append_auto_locator(
+            live[1], live[2], {"route": route, "locator": loc, "source": "evidence", "exact": True}
+        )
+
+
 def evidence(path, label, req: CaptureRequest | None = None):
     """The evidence image in one call (references/playwright-cli-tips.md, "Evidence image"): resolve targets (--selector,
     --locator, --ref, repeatable, or --no-box), verify visibility/clip/occlusion, capture in CSS pixels, verify capture
@@ -750,6 +765,7 @@ def evidence(path, label, req: CaptureRequest | None = None):
     if res is not None:
         if err_msg := _status_error(res):
             return fail(err_msg)
+        _learned(png, res.get("href"), [t["raw"] for t in targets if t["kind"] == "locator"])
         boxes = _boxes_of(res)
         if res.get("shot") is True:
             raw_path = None
