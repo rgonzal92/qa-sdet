@@ -326,7 +326,10 @@ def _pw_writes(args):
 
 def _qamem_writes(args):
     """The image qa-mem evidence and console-card write: their first positional word."""
-    opts = {"evidence": {"--selector", "--ref", "--label"}, "console-card": {"--match"}}.get(args[0] if args else "")
+    opts = {
+        "evidence": {"--selector", "--locator", "--ref", "--label"},
+        "console-card": {"--match"},
+    }.get(args[0] if args else "")
     return _pos_skipping(args[1:], opts)[:1] if opts is not None else []
 
 

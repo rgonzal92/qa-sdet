@@ -778,9 +778,13 @@ def check_report_fields(run):
             raise ValueError("every case needs an 'id' (TC-n from the plan)")
         for f in ("status", "actual", "notes", "bug"):
             core.txt(c.get(f), f"cases.{f}")
-        for f in ("build", "ran"):  # on a result results.carry_prior kept: its own text, compared with the run's build
+        for f in ("build", "ran", "evidence_error"):  # on a result results.carry_prior kept, or capture failure reason
             if c.get(f) is not None and not isinstance(c[f], str):
                 raise ValueError(f"'cases.{f}' must be a string")
+        if c.get("evidence") is not None and (
+            not isinstance(c["evidence"], list) or not all(isinstance(x, str) for x in c["evidence"])
+        ):
+            raise ValueError("'cases.evidence' must be a list of strings")
         for f in ("annotated", "prior"):
             if c.get(f) is not None and not isinstance(c[f], bool):
                 raise ValueError(f"'cases.{f}' must be true or false")

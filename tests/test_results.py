@@ -1140,6 +1140,24 @@ class QuestionsAndStatuses(unittest.TestCase):
         merged = results.merged_cases(plan, [("run-form.json", {"cases": [{"id": "TC-1", "status": "INCONCLUSIVE"}]})])
         self.assertEqual(merged[0]["status"], "QUESTION")
 
+    def test_merged_cases_preserves_evidence_list_and_evidence_error(self):
+        run = {
+            "cases": [
+                {
+                    "id": "TC-1",
+                    "status": "PASS",
+                    "actual": "Saved",
+                    "evidence": ["evidence/TC-1-open.png", "evidence/TC-1-saved.png"],
+                },
+                {"id": "TC-2", "status": "PASS", "actual": "Shown", "evidence_error": "dropdown closed before capture"},
+            ]
+        }
+        merged = {c["id"]: c for c in results.merged_cases(PLAN1, [("run-form.json", run)])}
+        self.assertEqual(merged["TC-1"]["evidence"], ["evidence/TC-1-open.png", "evidence/TC-1-saved.png"])
+        self.assertNotIn("evidence_error", merged["TC-1"])
+        self.assertEqual(merged["TC-2"]["evidence_error"], "dropdown closed before capture")
+        self.assertNotIn("evidence", merged["TC-2"])
+
     def test_a_questions_assumption_and_resolution_impact_are_kept_through_the_merge(self):
         plan = {
             "questions": [

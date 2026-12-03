@@ -19,6 +19,7 @@ from .report_blocks import (
     bug_title,
     bullets,
     evidence_gaps,
+    extra_bug_pngs,
     filing_doubt,
     fold,
     has_image,
@@ -209,14 +210,36 @@ def parse_bug_draft(path):
     )
 
 
-def _bug_files(b):
-    """(path in the run folder, what it is) of every file a bug may have: its draft, image, console image, video,
-    network capture and repro spec, then the image its `evidence` names."""
+def _case_files(run_dir, c):
+    """Ordered deduplicated non-empty screenshot relative paths for a case (never `.data/raw/*`)."""
+    return results.case_evidence_paths(run_dir, c)
+
+
+def _case_desc(cid, status, rel):
+    base = f"Failure screenshot for {disp_id(cid)}" if status == "FAIL" else f"Screenshot for {disp_id(cid)}"
+    stem = Path(rel).stem
+    prefix = f"{cid}-"
+    slug = stem[len(prefix) :] if stem.startswith(prefix) else ""
+    return f"{base} ({slug})" if slug else base
+
+
+def _bug_files(b, run_dir=None):
+    """(path in the run folder, what it is) of every file a bug may have: its draft, image, extra screenshots, console
+    image, video, network capture and repro spec, then the image its `evidence` names (never `.data/raw/*`)."""
     bid = b.get("id") or ""  # BUG-n from results.bug_id: a safe name
+    extras = (
+        [
+            (f"evidence/{p.name}", f"Additional screenshot ({p.stem[len(bid) + 1 :]})")
+            for p in extra_bug_pngs(Path(run_dir), bid)
+        ]
+        if run_dir and bid
+        else []
+    )
     files = (
         [
             (f"bugs/{bid}.md", "Bug draft"),
             (f"evidence/{bid}.png", "Screenshot"),
+            *extras,
             (f"evidence/{bid}-console.png", "Console image"),
             (f"evidence/{bid}.webm", "Video"),
             (f"evidence/{bid}-network.txt", "Network capture"),
@@ -230,8 +253,8 @@ def _bug_files(b):
 
 
 def build_evidence(run_dir, cases, bugs):
-    """The evidence registry: each non-empty file a failed case or a bug has (a passing case takes no image), once,
-    numbered E-001.. in the order Results and Findings cite them."""
+    """The evidence registry: each non-empty file an executed case (PASS/FAIL/QUESTION/BLOCKED) or a bug has, once,
+    numbered E-001.. in the order Results and Findings cite them. Never registers `.data/raw/*`."""
     run_dir, out, seen = Path(run_dir), [], set()
 
     def add(rel, desc):
@@ -240,10 +263,11 @@ def build_evidence(run_dir, cases, bugs):
             out.append(EvidenceItem(ref=fmt_evidence_id(len(out) + 1), desc=desc, rel=rel))
 
     for c in sorted(cases, key=case_sort_key):
-        if c.get("status") == "FAIL" and _ID_RE.fullmatch(str(c.get("id"))):
-            add(f"evidence/{c['id']}.png", f"Failure screenshot for {disp_id(c['id'])}")
+        if c.get("status") in ("PASS", "FAIL", "QUESTION", "BLOCKED") and _ID_RE.fullmatch(str(c.get("id"))):
+            for rel in _case_files(run_dir, c):
+                add(rel, _case_desc(c["id"], c.get("status"), rel))
     for n, b in enumerate(bugs, 1):
-        for rel, what in _bug_files(b):
+        for rel, what in _bug_files(b, run_dir):
             add(rel, f"{what} for {fmt_finding_id(n)}")
     return out
 
@@ -836,8 +860,12 @@ def _actual(rep: Report, c):
 
 
 def _case_evidence(rep: Report, c):
-    shown = ev_refs(rep, {f"evidence/{c['id']}.png"}) if c["status"] == "FAIL" else []
+    rels = set(_case_files(rep.folder.run_dir, c)) if c["status"] in ("PASS", "FAIL", "QUESTION", "BLOCKED") else set()
+    shown = ev_refs(rep, rels) if rels else []
     shown = [x + (" (not highlighted)" if c.get("annotated") is False else "") for x in shown]
+    err = core.as_text(c.get("evidence_error")).strip()
+    if err and not shown:
+        shown = [md.cell(f"evidence capture failed: {err}")]
     found = _finding_ids(rep, c)
     said = core.as_text(c.get("bug")).strip()
     keys = [k for k in dict.fromkeys(workspace.KEY_RE.findall(said.upper())) if not re.fullmatch(r"BUG-\d+", k)]
@@ -1026,7 +1054,7 @@ def finding_blocks(rep: Report, n, b, owners):
         )
     else:
         lines.append("- **Reproduction Steps:** Not recorded")
-    rels = {rel for rel, _ in _bug_files(b)}
+    rels = {rel for rel, _ in _bug_files(b, rep.folder.run_dir)}
     plain = lambda rel: (
         b.get("annotated") is False and rel.lower().endswith(".png") and not rel.lower().endswith("-console.png")
     )  # a screenshot taken without its box; a console card is no screenshot
@@ -1140,10 +1168,7 @@ def _limitations(rep: Report):
         elif word != "completed":
             out.append(f"The run on {where} did not finish ({r.get('status') or 'no status'}).")
     out += [f"{x} unreadable: its results are not counted." for x in rep.unread]
-    out += [
-        f"{disp_id(cid)} failed without an evidence image."
-        for cid in evidence_gaps(rep.folder.cases, rep.folder.run_dir)
-    ]
+    out += [f"{disp_id(cid)} has no evidence image." for cid in evidence_gaps(rep.folder.cases, rep.folder.run_dir)]
     out += [
         f"{disp_id(c['id'])} was {'blocked' if c['status'] == 'BLOCKED' else 'not executed'}."
         for c in rep.folder.cases
@@ -1607,7 +1632,11 @@ def _plan_recs(rep: Report):
             )
         )
     out += [
-        ("Low", f"Capture the evidence image of {disp_id(cid)}.", "A failure needs its evidence.")
+        (
+            "Low",
+            f"Capture the evidence image of {disp_id(cid)}.",
+            "Every executed case needs screenshot evidence (or an evidence error note).",
+        )
         for cid in evidence_gaps(rep.folder.cases, rep.folder.run_dir)
     ]
     if rep.kind == "analysis":

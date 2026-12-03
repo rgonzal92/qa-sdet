@@ -282,7 +282,7 @@ qa-out/                in your project: everything qa-sdet writes for it
     REPORT.md          ← open this
     jira-comment.txt   ready-to-post Jira comment
     bugs/BUG-1.md      bug drafts, ready for Jira
-    evidence/          screenshots (bug boxed in red) and videos
+    evidence/          screenshots (case & bug, boxed in red) and bug videos
     repro/             Playwright specs that fail while the bug exists
   archive/             departed ticket folders archived by qa-inbox (restored on return)
   2026-11-24-plan-x/   a plan from text (fresh folder each time)
@@ -591,11 +591,11 @@ These are the building blocks the skills and explorer agents use during a run.
 | `qa-mem api-probe <GET\|HEAD\|OPTIONS> <url> [--header 'Name: value' ...]` | Sends one API read from the signed-in browser |
 | `qa-mem probe broken\|map\|narrow\|dark\|keyboard \| probe canary <typed text> \| probe rows <css of a row>` | The explorer's read-only page checks, in the page and each shown iframe: broken output (`NaN`, leaked keys, `0 … shown`, raw timestamps, over 100%, unnamed controls, covered controls), the page's links and in-page states, the same at a phone's width (the window size put back), text that is hard to read in light and dark mode (the scheme put back), the page walked with real Tab and Shift+Tab presses (the focus order, a control that shows no change when focused, a clickable control Tab never reaches, a keyboard trap, focus leaving an open dialog, Shift+Tab not retracing the order; never Enter, Space or a click), where typed text shows and whether its markup became elements, and rows in the order shown. One browser call each, every frame read at once. One JSON line |
 | `qa-mem body-check <run dir> --slug <slug> <#> \| --all` | Reads response bodies for hidden errors or leaks |
-| `qa-mem case <run dir> --slug <slug> <TC-id> PASS\|FAIL\|BLOCKED\|QUESTION\|NOT_RUN --note '<line>' [--evidence <png> [--unannotated]] [--bug <id>]` | Records one test case's result in the run file as the case ends (`--evidence`: a FAIL's image; a passing case takes none; `--unannotated`: that image is a plain screenshot, which REPORT.md marks "(not highlighted)") |
+| `qa-mem case <run dir> --slug <slug> <TC-id> PASS\|FAIL\|BLOCKED\|QUESTION\|NOT_RUN --note '<line>' [--evidence <png>...] [--unannotated] [--evidence-error '<why>'] [--bug <id>]` | Records one test case's result in the run file as the case ends (`--evidence`: repeatable screenshot paths for PASS/FAIL/BLOCKED/QUESTION, matching `TC-<n>.png` or `TC-<n>-<slug>.png`; `--unannotated`: plain screenshot marked "(not highlighted)"; `--evidence-error`: why capture failed, without flipping PASS) |
 | `qa-mem record <run dir> --slug <slug> '<json fragment>'` | Adds bugs, questions, notes, coverage and the rest to the run file (refuses a bad one, file unchanged) |
-| `qa-mem run-cases <run dir> --slug <slug> --steps '<json>'` | A ticket run: runs the given cases from one step script (with approved MAY CHANGE lines, one case a call and no click or drag by ref), reads the call bodies before each navigation, and prints each check's value, the end page and, when a step failed or a check got NO MATCH, the case image; the explorer judges and records. A step acts as a person does: `["type", "<locator>", "<text>"]` clicks the field, clears it with Control+a and Backspace only when it holds text (not with `--append`) and types each key, with no delay; `fill`, which sets a value without a key, is refused. The steps between navigations run as one browser call (a click, a drag, a wheel turn, a submit or an Enter waits for the requests it starts, and those their answers start, or for the page it loads; it also waits `playwright-cli`'s settle, for a debounced update, when the next step's target is already shown, the next check has no `expect` or already reads its `expect`, or the case ends with it; each check is read every 100 ms; no page snapshot is written between them); a `find`, `tab-select`, `dialog-dismiss`, a ref or a locator form it doesn't read runs on its own. A failed step says why, with a hint for a locator that matched nothing or several elements |
+| `qa-mem run-cases <run dir> --slug <slug> --steps '<json>'` | A ticket run: runs given cases from one step script (with approved MAY CHANGE lines, one case a call and no click/drag by ref), sweeps call bodies before navigations, runs inline `{"capture": "<slug>", "target"?: ..., "label": "<text>"}` steps, and prints check values, end page, and case screenshot(s) (auto-capturing passing cases without explicit `capture` steps; capture failures print `image_error:` without failing a case). A step acts as a person: `["type", "<locator>", "<text>"]` clicks, clears with Control+a/Backspace only when filled (not with `--append`), and types key by key; `fill` is refused. Steps between navigations run as one browser call (actions wait for started requests and debounced updates; checks poll every 100 ms; no snapshots between steps). Failed steps say why with a locator hint |
 | `qa-mem finish <run dir> --slug <slug> [--close]` | Saves the browser's errors and requests, lists only what still needs a look, then closes the run (the browser stays open, warm, for the next page or run; it closes itself after `sessionIdleMinutes`, default 8 hours) |
-| `qa-mem evidence <png> (--selector <css> \| --ref <ref>) --label <text>` | Screenshot with the problem boxed in red and labelled |
+| `qa-mem evidence <png> ([--selector <css>]... [--locator <pw-locator>]... [--ref <ref>]... \| --no-box) [--keep-raw] --label <text>` | Screenshot with target region(s) boxed in red (or `--no-box` label-only) and descriptive top strip; handles nested scroll, iframes, open dropdowns, clipping, occlusion, and blank-frame checks; saves unmodified copies to `.data/raw/` for `BUG-*.png` or `--keep-raw` |
 | `qa-mem console-card <png> [--match <text>]` | A bug's console errors (redacted) as an image: each message with its source and count |
 | `qa-mem audit-bugs <run dir>` | Checks bug drafts and repro specs are complete |
 | `qa-mem ingest <run.json> \| ingest <qa-out or run dir>...` | Loads one run file into memory; given folders, every changed run file and code map (the SubagentStop hook runs this) |
@@ -770,7 +770,7 @@ To update: `pi update --extensions` (or `/reload` inside Pi after pulling a loca
 2. **Plan** per ticket: scope, approach, risks, out of scope, and test data.
 3. **Test cases** `TC-1..n`, each tied to an AC and the impacted areas it covers (an area with no case says why), with steps and expected results. The initial report is written now (all cases "not run"). `--review` stops here so you can inspect or edit `<run>/.data/plan.json`; reply `go`, or run `/qa-sdet:qa-run` (or `/qa-sdet:qa-verify` without `--review`) to reuse your edited plan.
 4. **Test** with `playwright-cli`: one explorer per page, sequentially.
-5. **Track** one status per case (`PASS`, `FAIL`, `BLOCKED`, `NOT_RUN`, or `QUESTION`), recording observed behavior, an evidence image for a failed case, and any bug found.
+5. **Track** one status per case (`PASS`, `FAIL`, `BLOCKED`, `NOT_RUN`, or `QUESTION`), recording observed behavior, screenshot evidence for every executed case (PASS or FAIL, or `--evidence-error`), and any bug found.
 6. **Review** what the explorers found beyond their cases: an in-scope gap gets one short follow-up run, anything else a gap and a question in the report.
 7. **Report:** `REPORT.md`, re-rendered after every page, with an Outcome per ticket from its verdict: ✅ PASS · ⚠️ PASS WITH NOTES · ❌ FAIL · ⛔ BLOCKED · ⏳ NOT STARTED (rules below).
 
@@ -782,15 +782,15 @@ qa-out/                           in the project (git-excluded, owner-only): eve
   tickets/PROJ-1234-speed-limit-form/   one folder per ticket (its key and title), reused and updated by every re-run
     REPORT.md                     open this: the stakeholder report: outcome, results, findings, coverage, risks, questions
     bugs/BUG-1.md                 Jira-ready bug drafts (the run reply prints the acli command to file each)
-    evidence/BUG-1.png            bug screenshots, problem boxed in red (labelled when Pillow is installed)
-    evidence/BUG-1.webm           video of the bug's clean-state repro
+    evidence/BUG-1.png            bug screenshots, problem boxed in red (labelled when Pillow is installed; extra BUG-1-<slug>.png supported)
+    evidence/BUG-1.webm           60 fps visible-cursor video of the bug's clean-state repro
     evidence/BUG-1-console.png    the bug's console errors drawn as an image (qa-mem console-card; needs Pillow)
     evidence/BUG-1-network.txt    the request and response bodies of the bug's API call (redacted)
-    evidence/TC-1.png             screenshot of a failed case (a passing case gets none)
+    evidence/TC-1.png             case screenshot(s) for PASS/FAIL/BLOCKED/QUESTION (also TC-1-<slug>.png for multi-step states)
     jira-comment.txt              the Jira comment for any verdict: `qa-mem report --handoff` prints the command to post it
     repro/BUG-1.spec.ts           Playwright spec that fails while the bug exists
     scratch/                      the explorer's throwaway snapshots and screenshots (removed on teardown)
-    .data/                        machine files: plan.json, run-<page>.json, requests-/console-<page>.log, probes-<page>.jsonl, trace-<page>.jsonl, history.jsonl (temp snapshots pruned on teardown)
+    .data/                        machine files: plan.json, run-<page>.json, requests-/console-<page>.log, probes-<page>.jsonl, trace-<page>.jsonl, history.jsonl, raw/ (unmodified BUG-* originals, excluded from reports & Jira; temp snapshots pruned on teardown)
   tickets/PROJ-1250-incident-list/
   archive/PROJ-1100-old-ticket/   departed ticket folders archived by qa-inbox (created on demand; restored on return)
   2026-11-24-plan-speed-limits/   a plan from text (qa-plan): a fresh dated folder each time

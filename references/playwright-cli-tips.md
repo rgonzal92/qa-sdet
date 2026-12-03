@@ -22,10 +22,10 @@ Setup is not the check: a step that only reaches the behaviour under test may ta
 
 ## Bug video (the clean-state repro)
 ```
-playwright-cli -s=qa recording-start && playwright-cli -s=qa video-start '<out>/evidence/BUG-<n>.webm' --fps 10 && playwright-cli -s=qa video-show-actions --duration 200 --highlight-style 'outline: 3px solid red' --position top-right && playwright-cli -s=qa reload
+playwright-cli -s=qa reload && playwright-cli -s=qa recording-start && playwright-cli -s=qa video-start '<out>/evidence/BUG-<n>.webm' --size 1280x800 --fps 60 && playwright-cli -s=qa video-show-actions --duration 800 --position top-right --highlight-style 'outline: 3px solid red' --point-style 'width: 18px; height: 18px; border-radius: 50%; background: rgba(224,0,0,0.45); border: 2px solid #e00000'
 playwright-cli -s=qa video-hide-actions; playwright-cli -s=qa video-stop && playwright-cli -s=qa recording-stop
 ```
-First line, the repro steps as a person (short: each adds about 800 ms), second line. Labels fail on an older playwright-cli: drop `video-show-actions`. Not shown again (SUSPECTED): keep the video, say so in the draft. No videos for cases.
+Reload/open preconditions first. Run line 1, chain repro steps in one Bash call (`&&`) ending `&& sleep 1.5` (smooth 60 fps cursor, click pulse, 1.5 s defect hold), then line 2; take `qa-mem evidence` after `recording-stop`. Older playwright-cli: drop `video-show-actions`, add `--cursor` on `video-start`. SUSPECTED: keep video, note in draft. Bugs only; never passing cases.
 
 ## Network evidence (a bug in an API call)
 A call that failed, or that the server wrongly accepted (`<#>`: its number in `requests`), before step 9:
@@ -129,13 +129,12 @@ playwright-cli -s=qa --raw eval "(() => { const el = document.querySelector('[na
 
 **HTML-encoding canary** (a change): save `qa-sdet-canary <b>b</b> & &amp; "q"` in a text field, then run `qa-mem probe canary 'qa-sdet-canary'` where it shows. `injected` above 0: unescaped output; `&amp;amp;` or `&lt;b&gt;` shown: double-encoding. Never a `<script>` tag or an event handler.
 
-## Evidence image (bug or failed case)
-A bug: after `recording-stop`. A failed case: before you cancel a dialog.
+## Evidence image (bug or case)
+Bug: after `recording-stop`. Case: while the checked state shows (before closing dialogs/menus).
 ```
 qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label '<the label>'
 ```
-- Label: a bug's actual vs expected (`Saved at 131 km/h; max is 130`); a case's `TC-<n> FAIL: <value you read>`.
-- In a frame, or `no element matches`: `--ref <its find ref>` for `--selector`. Never `--hires` or `--full-page`.
-- `method` `highlight` (no Pillow) draws no label: write it in the draft's Actual or the case's `actual`.
-- Exit 1: `playwright-cli -s=qa screenshot --filename='<png>'`, marked unannotated (a bug's `"annotated": false`, a case's `--unannotated`); name the element in Actual or `actual`.
-- A console error: after the screenshot, `qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'` (`made` false: say so on the draft's Console line; exit 1: no such error).
+- Targets: repeatable `--selector`/`--locator` (incl. `.contentFrame()`)/`--ref`, or `--no-box` (label-only). Never `--hires`/`--full-page`.
+- Label: specific (`Saved at 131 km/h; max is 130`; `TC-<n> PASS: 130 saved`); generic ones (`Test result`, `ok`) fail. `BUG-*.png`/`--keep-raw` keeps a raw copy in `.data/raw/`.
+- Exit 1: fix target or `playwright-cli -s=qa screenshot --filename='<png>'` (`"annotated": false`/`--unannotated`); if capture fails, pass `--evidence-error '<why>'` on `qa-mem case`. `highlight` draws no label: note in `actual`.
+- Console error: `qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'` (`made` false: note on Console; exit 1: none).

@@ -16,16 +16,15 @@ playwright-cli -s=qa click "<locator>"; playwright-cli -s=qa --raw eval "(async 
 ```
 `timeout` is a result: don't wait again. Compare values read in one eval. In a frame: the `el => (<the script>)` wrap.
 
-## Evidence image (bug or failed case)
-A bug: after `recording-stop`. A failed case: before you cancel a dialog.
+## Evidence image (bug or case)
+Bug: after `recording-stop`. Case: while the checked state shows (before closing dialogs/menus).
 ```
 qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label '<the label>'
 ```
-- Label: a bug's actual vs expected (`Saved at 131 km/h; max is 130`); a case's `TC-<n> FAIL: <value you read>`.
-- In a frame, or `no element matches`: `--ref <its find ref>` for `--selector`. Never `--hires` or `--full-page`.
-- `method` `highlight` (no Pillow) draws no label: write it in the draft's Actual or the case's `actual`.
-- Exit 1: `playwright-cli -s=qa screenshot --filename='<png>'`, marked unannotated (a bug's `"annotated": false`, a case's `--unannotated`); name the element in Actual or `actual`.
-- A console error: after the screenshot, `qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'` (`made` false: say so on the draft's Console line; exit 1: no such error).
+- Targets: repeatable `--selector`/`--locator` (incl. `.contentFrame()`)/`--ref`, or `--no-box` (label-only). Never `--hires`/`--full-page`.
+- Label: specific (`Saved at 131 km/h; max is 130`; `TC-<n> PASS: 130 saved`); generic ones (`Test result`, `ok`) fail. `BUG-*.png`/`--keep-raw` keeps a raw copy in `.data/raw/`.
+- Exit 1: fix target or `playwright-cli -s=qa screenshot --filename='<png>'` (`"annotated": false`/`--unannotated`); if capture fails, pass `--evidence-error '<why>'` on `qa-mem case`. `highlight` draws no label: note in `actual`.
+- Console error: `qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'` (`made` false: note on Console; exit 1: none).
 
 ## Error bodies: disguised failures and leaks (step 9, or when a call looks wrong)
 `qa-mem body-check '<out>' --slug <slug> --all` reads the bodies of GraphQL, RPC, write and failed calls (`left` above 0: run it again); a navigation drops them, so run it right after a write (`no body left` is never clean). Triage lists a bad body until a draft or `notes` names the call (GraphQL by its operation, `POST /graphql#SaveNote`, also in `endpoint`). Bugs, even under a 200:
@@ -35,14 +34,14 @@ qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label 
 - a 5xx on bad input (it needs a 4xx with a message).
 
 ## Cases from one script
-- A step: a `playwright-cli` argument list (no file option), or a check (`read` text, value, visible or count; `timeout` up to 8 s) waiting for its `expect` (text: contains), also before a late element. Up to 10 cases of 25 steps a call.
-- `["type", "<locator>", "<text>"]` clicks, clears and types each key (`--append` keeps the text, `--submit` presses Enter); `fill` is refused. Also `drag` (two locators), `mousewheel` (after `hover`), `keydown`, `keyup`, `go-forward`.
-- Quoting: a locator's `'` is `\"`, page text's `'` is `'\''`, a `$` stays.
-- Judge each case by its printed values; record all in one call joined by `;`. A failed step saves `<out>/scratch/TC-<n>-fail.yml` (rerun the case or do it by hand) and, as NO MATCH does, `TC-<n>.png`. Take another FAIL's image while the wrong value shows, never pressing Confirm or Enter.
-- With `MAY CHANGE:` lines: their change only, one case a call, by locator, never by ref.
+- Step: `playwright-cli` args (no file opt), check (`read` text/value/visible/count; `timeout` ≤ 8 s, `expect`), or capture `{"capture": "<slug>", "target"?: "<locator>"|[...], "label": "<text>"}` (saves `TC-<n>-<slug>.png` inline before modals/menus close). ≤ 10 cases × 25 steps.
+- `["type", "<locator>", "<text>"]` clicks, clears, types keys (`--append`, `--submit`); `fill` refused. Also `drag`, `mousewheel`, `keydown`, `keyup`, `go-forward`.
+- Quoting: locator `'`→`\"`, text `'`→`'\''`, `$` stays.
+- Judge by printed values; record joined by `;`. Failed steps save `scratch/TC-<n>-fail.yml` and `TC-<n>.png`; NO MATCH and passing cases without `capture` auto-save `TC-<n>.png` (`image_error:` doesn't fail the case).
+- `MAY CHANGE:`: one case/call, locator only, never ref.
 
 ## Case, record, finish
-PASS: no `--evidence`. BLOCKED or QUESTION: `--note` names the step and why.
+PASS/FAIL: repeatable `--evidence '<out>/evidence/TC-<n>*.png'` (or `--evidence-error '<why>'`); `finish` checks coverage without flipping PASS. BLOCKED/QUESTION: `--note` says why (`--evidence` optional).
 
 ## In playwright-cli-tips.md, when you need it
 Grep it for `^## `; Read one section by offset and limit. A new bug: "Bug video", "Network evidence". A lead or an AC's limit: "Look for broken output", "Server-boundary probes". Others: "A control that moved", "Human-like interaction and exceptions", "Keyboard-only accessibility", "Browser conditions", "Second tab or popup", "Type key by key", "A grid that draws only the rows in view".

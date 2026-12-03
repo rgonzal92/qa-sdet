@@ -509,8 +509,31 @@ class RunCases(ScriptBase):
         self.assertIn("does not match any elements", out)
         self.assertIn("Preferences", (self.run_dir / "scratch/TC-2-fail.yml").read_text())
         self.assertEqual(out.count("/console/preferences\n"), 2, out)  # each case's end URL
-        self.assertFalse((self.run_dir / "evidence/TC-1.png").exists())  # every check matched: no image
+        self.assertTrue((self.run_dir / "evidence/TC-1.png").stat().st_size)  # passing case auto-captured
         self.assertTrue((self.run_dir / "evidence/TC-2.png").stat().st_size)  # the screen as step 5 failed
+        self.assertIn("image: ", out)
+
+    def test_mid_workflow_capture_and_auto_passing_screenshot(self):
+        """A passing case with an inline capture step saves TC-1-dropdown.png before the next step (and skips a
+        redundant TC-1.png); a passing case without capture steps auto-saves TC-2.png."""
+        slug = self.dispatch("/evidence.html")
+        self.open("/evidence.html")
+        script = {
+            "TC-1": [
+                ["click", 'locator("#menu-btn")'],
+                {"capture": "dropdown", "target": 'locator("#menu-pop")', "label": "Dropdown options visible"},
+                {"check": 'locator("#menu-pop")', "read": "visible", "expect": "true"},
+            ],
+            "TC-2": [{"check": 'locator("h1")', "read": "text", "expect": "Evidence"}],
+        }
+        out = self.run_script(slug, script)
+        self.assertNotIn("FAILED", out)
+        self.assertNotIn("image_error:", out)
+        self.assertTrue((self.run_dir / "evidence/TC-1-dropdown.png").stat().st_size > 0)
+        self.assertFalse((self.run_dir / "evidence/TC-1.png").exists())
+        self.assertTrue((self.run_dir / "evidence/TC-2.png").stat().st_size > 0)
+        self.assertIn("evidence/TC-1-dropdown.png", out)
+        self.assertIn("evidence/TC-2.png", out)
 
     def test_a_count_reads_texts_titles_placeholders_and_test_id_patterns(self):
         """A count builds the locator again with Playwright's own calls (moved from the crawl's DOM check, 2026-12-01):
@@ -1168,14 +1191,17 @@ class Evidence(BrowserBase):
         ref = re.search(r'button "Save sign" \[ref=(f\d+e\d+)\]', saved.read_text()).group(1)
         code, out, err, png = self.shot("TC-1", "--ref", ref)
         self.assertEqual((code, out["method"]), (0, "pillow"), err)
-        img = Image.open(png).convert("RGB")
+        with Image.open(png) as raw_im:
+            img = raw_im.convert("RGB")
+        vh = json.loads(self.js("JSON.stringify(innerHeight)"))
+        strip = img.height - vh  # top label strip shifts the viewport down
         # the button's place in the page: its frame's corner, from the shell, plus its box inside the frame
         fx, fy = json.loads(self.js(
             "(f => JSON.stringify([f.getBoundingClientRect().x + f.clientLeft, f.getBoundingClientRect().y + "
             "f.clientTop]))(document.getElementById('remote-signs'))"
         ))  # fmt: skip
         x, y, w, h = json.loads(self.js("el => JSON.stringify((r => [r.x, r.y, r.width, r.height])(el.getBoundingClientRect()))", ref))  # fmt: skip
-        box = (round(fx + x), round(fy + y), round(fx + x + w) - 1, round(fy + y + h) - 1)
+        box = (round(fx + x), round(fy + y) + strip, round(fx + x + w) - 1, round(fy + y + h) - 1 + strip)
         self.assertTrue(self.boxed(img, box), box)
         browser_red = sum(
             img.getpixel((px, py)) == (255, 0, 0) for px in range(0, img.width, 2) for py in range(0, img.height, 2)
@@ -1183,9 +1209,115 @@ class Evidence(BrowserBase):
         self.assertEqual(browser_red, 0)  # no outline of the browser's own highlight, so no tooltip under the element
         after = self.run_dir / "evidence" / "after.png"
         self.pw("screenshot", f"--filename={after}")
-        self.assertFalse(
-            any(Image.open(after).convert("RGB").getpixel((px, box[1])) == self.RED for px in range(0, 400))
+        with Image.open(after) as after_im:
+            after_rgb = after_im.convert("RGB")
+        self.assertFalse(any(after_rgb.getpixel((px, round(fy + y))) == self.RED for px in range(0, 400)))
+
+    def test_nested_vertical_and_horizontal_scroll_boxes_target(self):
+        from PIL import Image
+
+        self.open("/evidence.html")
+        code, out, err, png = self.shot("TC-10", "--selector", "#nested-cell")
+        self.assertEqual((code, out["method"], out["boxes"]), (0, "pillow", 1), err)
+        with Image.open(png) as im:
+            img = im.convert("RGB")
+        self.assertTrue(self.boxed(img, self.block(img, (255, 128, 0))))
+
+    def test_open_dropdown_is_preserved_without_scroll_dismiss(self):
+        from PIL import Image
+
+        self.open("/evidence.html")
+        self.pw("click", "#menu-btn")
+        code, out, err, png = self.shot("TC-11", "--selector", "#menu-pop")
+        self.assertEqual((code, out["method"], out["boxes"]), (0, "pillow", 1), err)
+        with Image.open(png) as im:
+            img = im.convert("RGB")
+        self.assertTrue(self.boxed(img, self.block(img, (128, 0, 255))))
+
+    def test_sticky_header_occlusion_auto_adjusts_and_permanent_occlusion_fails(self):
+        from PIL import Image
+
+        self.open("/evidence.html")
+        self.js(
+            "(() => { const b = document.getElementById('sticky-box'); "
+            "b.scrollIntoView({block:'center', behavior:'instant'}); b.scrollTop = 305; })()"
         )
+        code, out, err, png = self.shot("TC-12", "--selector", "#under-sticky")
+        self.assertEqual((code, out["method"], out["boxes"]), (0, "pillow", 1), err)
+        with Image.open(png) as im:
+            img = im.convert("RGB")
+        self.assertTrue(self.boxed(img, self.block(img, (200, 160, 0))))
+        # Permanently covered by an absolute overlay: must fail exit 1 and save nothing
+        code, out, err, png = self.shot("TC-13", "--selector", "#trapped")
+        self.assertEqual((code, out, png.exists()), (1, None, False), err)
+        self.assertIn("occluded", err)
+
+    def test_cross_origin_iframe_below_the_fold_scrolls_and_boxes_accurately(self):
+        from PIL import Image
+
+        self.open("/remote.html")
+        self.js("document.getElementById('remote-signs').style.marginTop = '1400px'")
+        loc = "locator('#remote-signs').contentFrame().getByRole('button', { name: 'Save sign' })"
+        code, out, err, png = self.shot("TC-14", "--locator", loc)
+        self.assertEqual((code, out["method"], out["boxes"]), (0, "pillow", 1), err)
+        fx, fy, fw, fh, vh = json.loads(
+            self.js(
+                "(f => { const r = f.getBoundingClientRect(); "
+                "return JSON.stringify([r.left, r.top, r.width, r.height, innerHeight]); })"
+                "(document.getElementById('remote-signs'))"
+            )
+        )
+        self.assertTrue(0 <= fy < vh, (fy, vh))  # outer page scrolled the cross-origin iframe into view
+        with Image.open(png) as im:
+            img = im.convert("RGB")
+        strip = img.height - round(vh)
+        reds = [
+            (px, py)
+            for px in range(0, img.width, 2)
+            for py in range(strip + 2, img.height, 2)
+            if img.getpixel((px, py)) == self.RED
+        ]
+        self.assertTrue(reds, "expected red box pixels inside scrolled cross-origin iframe")
+        rx0, ry0 = min(x for x, _ in reds), min(y for _, y in reds)
+        rx1, ry1 = max(x for x, _ in reds), max(y for _, y in reds)
+        self.assertGreaterEqual(rx0, round(fx) - 8)
+        self.assertLessEqual(rx1, round(fx + fw) + 8)
+        self.assertGreaterEqual(ry0, round(fy) + strip - 8)
+        self.assertLessEqual(ry1, round(fy + fh) + strip + 8)
+
+    def test_multi_box_no_box_and_raw_defect_originals(self):
+        from PIL import Image
+
+        self.open("/evidence.html")
+        # Multi-region: two exterior red boxes
+        code, out, err, png = self.shot("TC-15", "--selector", "#pair-a", "--selector", "#pair-b")
+        self.assertEqual((code, out["method"], out["boxes"]), (0, "pillow", 2), err)
+        self.assertFalse((self.run_dir / ".data/raw/TC-15.png").exists())  # TC-* does not auto-save raw
+        with Image.open(png) as im:
+            img = im.convert("RGB")
+        self.assertTrue(self.boxed(img, self.block(img, (0, 170, 170))))
+        self.assertTrue(self.boxed(img, self.block(img, (170, 0, 170))))
+
+        # --no-box + --keep-raw: top label strip only, raw original saved without strip/boxes
+        code, out, err, png = self.shot("TC-16", "--no-box", "--keep-raw")
+        self.assertEqual((code, out["method"], out["boxes"]), (0, "pillow", 0), err)
+        raw_tc = self.run_dir / ".data/raw/TC-16.png"
+        self.assertTrue(raw_tc.is_file())
+        with Image.open(png) as ann_im, Image.open(raw_tc) as raw_im:
+            self.assertGreater(ann_im.height, raw_im.height)
+            self.assertNotEqual(raw_im.convert("RGB").getpixel((5, 5)), self.RED)
+
+        # BUG-*.png auto-saves unmodified raw copy before annotation
+        code, out, err, png = self.shot("BUG-9", "--selector", "#pair-a")
+        self.assertEqual((code, out["method"], out["boxes"]), (0, "pillow", 1), err)
+        raw_bug = self.run_dir / ".data/raw/BUG-9.png"
+        self.assertTrue(raw_bug.is_file())
+        self.assertEqual(out.get("raw_path"), str(raw_bug))
+        with Image.open(png) as ann_im, Image.open(raw_bug) as raw_im:
+            self.assertGreater(ann_im.height, raw_im.height)
+            raw_rgb = raw_im.convert("RGB")
+            self.assertNotEqual(raw_rgb.getpixel((5, 5)), self.RED)
+            self.assertFalse(self.boxed(raw_rgb, self.block(raw_rgb, (0, 170, 170))))
 
 
 class Recipes(BrowserBase):
@@ -1211,14 +1343,22 @@ class Recipes(BrowserBase):
 
     @unittest.skipUnless(glob.glob(os.path.join(PW_CACHE, "ffmpeg-*")), "a video needs Playwright's ffmpeg")
     def test_the_bug_video_recipe_films_in_one_call(self):
-        """Its first call starts the recording, the video at 10 frames a second and 200 ms action labels, and reloads:
-        every option exists in this playwright-cli; the last call stops both and prints the recorded code."""
+        """Runs the 60 fps visible-cursor Bug Video recipe (reload, recording-start, video-start --size 1280x800
+        --fps 60, video-show-actions --duration 800 --point-style ..., repro steps + 1.5 s defect hold, stop line)
+        and verifies overlays are hidden cleanly before a subsequent static evidence screenshot."""
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = PW_CACHE  # read only: its ffmpeg (the sandbox restores the env)
         self.open("/form.html")
         self.recipe("Bug video", 0, out=str(self.run_dir), n="1")
+        self.type_in("getByLabel('Zone name')", "qa-sdet-zone")
         self.type_in("getByLabel('Speed limit (km/h)')", "131")
+        self.pw("click", "getByRole('button', { name: 'Save' })")
+        time.sleep(1.5)
         self.assertIn("Recorded actions", self.recipe("Bug video", 1))
         self.assertGreater((self.run_dir / "evidence/BUG-1.webm").stat().st_size, 0)
+        png = self.run_dir / "evidence/BUG-1.png"
+        code, _, err = cli("evidence", str(png), "--selector", "#msg", "--label", "Saved at 131; max is 130")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(png.is_file() and png.stat().st_size > 0)
 
     def test_typing_key_by_key_shows_what_fill_hides(self):
         self.open("/timefield.html")
@@ -1327,7 +1467,7 @@ class ExplorerArtifacts(BrowserBase):
         self.assertTrue((fresh / "evidence").is_dir())
 
         bug1 = fresh / "evidence" / "BUG-1.png"
-        run_allowed(f"qa-mem evidence '{bug1}' --selector 'h1' --label 'test'")
+        run_allowed(f"qa-mem evidence '{bug1}' --selector 'h1' --label 'Speed zone form heading shown'")
         self.assertTrue(bug1.is_file() and bug1.read_bytes().startswith(self.PNG_MAGIC))
 
         tc1 = fresh / "evidence" / "TC-1.png"

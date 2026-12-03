@@ -606,9 +606,27 @@ class Facts(MemBase):
             {"run_id": "x", "bugs": [{"route": "/a", "title": "   "}]},
             {"run_id": "x", "cases": [{"id": "TC-1", "status": "PASS", "annotated": "false"}]},
             {"run_id": "x", "cases": [{"id": "TC-1", "status": "PASS", "prior": "true"}]},
+            {"run_id": "x", "cases": [{"id": "TC-1", "status": "PASS", "evidence": "evidence/TC-1.png"}]},
+            {"run_id": "x", "cases": [{"id": "TC-1", "status": "PASS", "evidence": [123]}]},
+            {"run_id": "x", "cases": [{"id": "TC-1", "status": "PASS", "evidence_error": ["bad"]}]},
         ):
             with self.assertRaises(ValueError, msg=str(bad)):
                 ingest.ingest(self.con, bad)
+        # Valid list[str] evidence and str evidence_error pass check_run
+        ingest.check_run(
+            {
+                "run_id": "ev-ok",
+                "cases": [
+                    {
+                        "id": "TC-1",
+                        "status": "PASS",
+                        "actual": "Saved",
+                        "evidence": ["evidence/TC-1-open.png", "evidence/TC-1-saved.png"],
+                    },
+                    {"id": "TC-2", "status": "PASS", "actual": "Shown", "evidence_error": "occluded by banner"},
+                ],
+            }
+        )
 
     def test_round1_memory_and_core_fixes(self):
         # 1. cap/norm/short preserve numeric 0; norm preserves non-ASCII

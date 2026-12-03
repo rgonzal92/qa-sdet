@@ -532,6 +532,8 @@ class Explorer(Case):
                 f"playwright-cli -s=qa video-start --cursor true '{ERUN}/src.webm'",  # a stray word first
                 f"qa-mem evidence '{other}/BUG-1.png' --selector '#save'",
                 f"qa-mem evidence --selector '#save' --label '-1 row' '{other}/BUG-1.png'",
+                f"qa-mem evidence --locator \"getByRole('button', {{ name: 'Save' }})\" '{other}/BUG-1.png' --label 'Save button stays enabled'",
+                f"qa-mem evidence --no-box --keep-raw '{other}/TC-1.png' --label 'Dropdown menu expanded'",
                 f"qa-mem console-card '{other}/BUG-1-console.png'",
                 f"qa-mem console-card --match Error '{other}/BUG-1-console.png'",
             ],
@@ -542,9 +544,17 @@ class Explorer(Case):
             [
                 f"playwright-cli -s=qa video-start '{OUT}/evidence/BUG-1.webm'",
                 f"playwright-cli -s=qa video-start --fps 10 '{OUT}/evidence/BUG-1.webm'",
+                f"playwright-cli -s=qa video-start '{OUT}/evidence/BUG-1.webm' --size 1280x800 --fps 60",
+                "playwright-cli -s=qa video-show-actions --duration 800 --position top-right "
+                "--highlight-style 'outline: 3px solid red' "
+                "--point-style 'width: 18px; height: 18px; border-radius: 50%; background: rgba(224,0,0,0.45); border: 2px solid #e00000'",
                 "playwright-cli -s=qa video-start --fps 10",
                 f"qa-mem evidence '{OUT}/evidence/BUG-1.png' --selector '#save' --label 'Save stays enabled'",
                 f"qa-mem evidence --label '-1 row' '{OUT}/evidence/TC-1.png' --ref e12",
+                f"qa-mem evidence '{OUT}/evidence/TC-1.png' --locator \"getByRole('button', {{ name: 'Save' }})\" "
+                f"--locator \"getByRole('alert')\" --keep-raw --label 'Validation error beside Save'",
+                f"qa-mem evidence --locator \"getByRole('button')\" '{OUT}/evidence/TC-2.png' --label 'Button visible'",
+                f"qa-mem evidence '{OUT}/evidence/TC-3.png' --no-box --label 'Full modal state shown'",
                 f"qa-mem console-card --match Error '{OUT}/evidence/BUG-1-console.png'",
             ],
             ex,

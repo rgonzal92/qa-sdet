@@ -697,7 +697,11 @@ class Layout(Rendering):
     """What the report and the handoff say: the outcome, what needs action, questions, not-tested groups, case images."""
 
     def test_verdict_block_action_and_draft_for_a_pass(self):
-        d, r = self.render_run([("form", RUN1)], plan=PLAN1_ANSWERED)
+        d, _ = self.render_run([("form", RUN1)], plan=PLAN1_ANSWERED)
+        (d / "evidence/TC-1.png").write_bytes(b"png")
+        (d / "evidence/TC-2.png").write_bytes(b"png")
+        report.write_report(d)
+        r = (d / "REPORT.md").read_text()
         self.assertEqual(row(r, "Outcome"), ["Outcome", "Passed"])
         self.assertIn("| Outcome | Passed |\n| Confidence | High |\n| Recommended Disposition | Close |\n", r)
         self.assertIn("Outcome: **Passed** (2/2 test cases passed) — all 2 cases passed.", r)
@@ -706,9 +710,7 @@ class Layout(Rendering):
         self.assertIn(
             "\n\n✅ PASS · build 1.42 · 2026-11-23 · 2 of 2 cases passed · no bugs\n\nall 2 cases passed\n\n", h
         )
-        self.assertIn(  # nothing to check first: a pass needs no image (changed 2026-12-02)
-            "1. Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below.\n", h
-        )
+        self.assertIn("1. Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below.\n", h)
         self.assertNotIn("| Ticket", h)  # one ticket: no table
         self.assertEqual(
             (d / "jira-comment.txt").read_text(),
@@ -886,31 +888,93 @@ class Layout(Rendering):
         self.assertNotIn("| Inconclusive |", res)  # only when a case is
         self.assertEqual(row(r, "AC-001")[2:4], ["TC-001, TC-002, TC-003, TC-004, TC-010", "Not Met"])
 
-    def test_a_failed_cases_image_is_linked_only_when_the_file_exists(self):
-        """Only a FAIL links its image (changed 2026-12-02: every checked case did). A passing case's image left on
-        disk, from an earlier failed run in a reused ticket folder, is never linked."""
+    def test_case_images_link_for_pass_and_fail_multi_screenshot_and_evidence_error(self):
+        """PASS and FAIL cases link every non-empty screenshot (single or multi-slug), render evidence_error clearly,
+        and keep .data/raw/* hidden from REPORT.md and handoff while surfacing secondary BUG-<n>-*.png images."""
+        import report_invariants
+
+        from qa_sdet import results
+
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", RUN1_FAIL)])
         r = report.render_report(d)
+        self.assertEqual(row(r, "TC-001")[-1], "—")
         self.assertEqual(row(r, "TC-002")[-1], "—")
-        self.assertIn("- TC-002 failed without an evidence image.\n", section(r, "Coverage and Limitations"))
-        self.assertIn("   - TC-2 has no evidence image: take it or say why.\n", report.render_handoff(d))
-        (d / "evidence" / "TC-1.png").write_bytes(b"png")
+        self.assertIn("- TC-001 has no evidence image.\n", section(r, "Coverage and Limitations"))
+        self.assertIn("- TC-002 has no evidence image.\n", section(r, "Coverage and Limitations"))
+        h = report.render_handoff(d)
+        self.assertIn("   - TC-1 has no evidence image: take it or say why.\n", h)
+        self.assertIn("   - TC-2 has no evidence image: take it or say why.\n", h)
+
+        # Multi-screenshot PASS case + single-screenshot FAIL case + secondary BUG screenshot + private .data/raw/
+        (d / "evidence" / "TC-1-open.png").write_bytes(b"png")
+        (d / "evidence" / "TC-1-saved.png").write_bytes(b"png")
         (d / "evidence" / "TC-2.png").write_bytes(b"png")
-        r = report.render_report(d)
-        self.assertEqual(row(r, "TC-002")[-1], "[E-001](evidence/TC-2.png)")
+        (d / "evidence" / "BUG-1.png").write_bytes(b"png")
+        (d / "evidence" / "BUG-1-after.png").write_bytes(b"png")
+        (d / "evidence" / "BUG-1-console.png").write_bytes(b"png")
+        (d / ".data" / "raw").mkdir(parents=True, exist_ok=True)
+        (d / ".data" / "raw" / "BUG-1.png").write_bytes(b"raw")
+        (d / ".data" / "raw" / "TC-1-open.png").write_bytes(b"raw")
+        (d / "bugs" / "BUG-1.md").write_text(NOTES_DRAFT)
+        run_multi = {
+            **RUN1_FAIL,
+            "cases": [
+                {**RUN1_FAIL["cases"][0], "evidence": ["evidence/TC-1-open.png", "evidence/TC-1-saved.png"]},
+                {**RUN1_FAIL["cases"][1], "evidence": ["evidence/TC-2.png"], "bug": "BUG-1"},
+            ],
+            "bugs": [
+                {
+                    "draft_path": "bugs/BUG-1.md",
+                    "route": "/form",
+                    "title": "Speed accepts 131",
+                    "severity": "HIGH",
+                    "classification": "CONFIRMED",
+                    "ticket": "PROJ-1",
+                }
+            ],
+        }
+        (d / ".data" / "run-form.json").write_text(json.dumps(run_multi))
+        report.write_report(d)
+        r = (d / "REPORT.md").read_text()
+        h = report.render_handoff(d)
+        self.assertEqual(row(r, "TC-001")[-1], "[E-001](evidence/TC-1-open.png), [E-002](evidence/TC-1-saved.png)")
+        self.assertEqual(row(r, "TC-002")[-1], "[E-003](evidence/TC-2.png), F-001")
+        ev = section(r, "Supporting Evidence")
         self.assertEqual(
-            row(section(r, "Supporting Evidence"), "E-001"),
-            ["E-001", "Failure screenshot for TC-002", "[evidence/TC-2.png](evidence/TC-2.png)"],
+            row(ev, "E-001"),
+            ["E-001", "Screenshot for TC-001 (open)", "[evidence/TC-1-open.png](evidence/TC-1-open.png)"],
         )
-        self.assertNotIn("![", r)  # linked, never embedded
-        self.assertNotIn("failed without an evidence image", r)
-        self.assertNotIn("has no evidence image", report.render_handoff(d))
-        self.assertNotIn("evidence/TC-1.png", r)
-        # annotated=False on a failed case result must surface as "(not highlighted)"
-        nohl = {**RUN1_FAIL, "cases": [RUN1_FAIL["cases"][0], {**RUN1_FAIL["cases"][1], "annotated": False}]}
+        self.assertEqual(
+            row(ev, "E-002"),
+            ["E-002", "Screenshot for TC-001 (saved)", "[evidence/TC-1-saved.png](evidence/TC-1-saved.png)"],
+        )
+        self.assertEqual(
+            row(ev, "E-003"), ["E-003", "Failure screenshot for TC-002", "[evidence/TC-2.png](evidence/TC-2.png)"]
+        )
+        self.assertIn("Additional screenshot (after) for F-001", ev)
+        self.assertIn("evidence/BUG-1-after.png", section(r, "Findings"))
+        self.assertIn("[image (after)](evidence/BUG-1-after.png)", h)
+        self.assertIn("evidence/BUG-1-after.png", h.split("- File it:")[1])
+        self.assertNotIn(".data/raw", r + h)
+        self.assertNotIn("![", r)
+        self.assertNotIn("has no evidence image", r + h)
+        rep = report._gather(d, core.config(), results.load_run(d))
+        self.assertEqual(report_invariants.issues(rep, r, rep.drafts), [])
+
+        # annotated=False surfaces as "(not highlighted)"; evidence_error renders cleanly without triggering gaps
+        nohl = {
+            **RUN1_FAIL,
+            "cases": [
+                {**RUN1_FAIL["cases"][0], "evidence_error": "canvas blank in headless mode"},
+                {**RUN1_FAIL["cases"][1], "annotated": False},
+            ],
+        }
         d2 = self.rundir("2026-11-23-PROJ-1-nohl", plan=PLAN1, runs=[("form", nohl)])
         (d2 / "evidence" / "TC-2.png").write_bytes(b"png")
-        self.assertIn("| [E-001](evidence/TC-2.png) (not highlighted) |", report.render_report(d2))
+        r2, h2 = report.render_report(d2), report.render_handoff(d2)
+        self.assertEqual(row(r2, "TC-001")[-1], "evidence capture failed: canvas blank in headless mode")
+        self.assertIn("| [E-001](evidence/TC-2.png) (not highlighted) |", r2)
+        self.assertNotIn("has no evidence image", r2 + h2)
 
     def test_mistagged_bug_table_matches_verdict_ticket(self):
         runs = [
@@ -954,9 +1018,10 @@ class Layout(Rendering):
         (d / "evidence" / "TC-1.png").write_bytes(b"")
         (d / "evidence" / "TC-2.png").write_bytes(b"")
         r, h = report.render_report(d), report.render_handoff(d)
+        self.assertIn("   - TC-1 has no evidence image: take it or say why.\n", h)
         self.assertIn("   - TC-2 has no evidence image: take it or say why.\n", h)
+        self.assertNotIn("evidence/TC-1.png", r)
         self.assertNotIn("evidence/TC-2.png", r)
-        self.assertNotIn("TC-1 has no evidence image", h)  # it passed: it needs none
         self.assertNotIn("No screenshot", r + h)
 
     def test_the_steps_fold_is_closed_except_in_an_analysis(self):  # it lists every case: the table is what's read
@@ -1904,13 +1969,21 @@ class Sections(Rendering):
     def test_a_clean_bug_fix_is_the_mandatory_sections(self):
         self.config(app="x", qaBaseUrl="https://qa.example", allowedHosts=["qa.example"])
         d = self.rundir("PROJ-5", plan=BUG_FIX_PLAN, runs=[("form", BUG_FIX_RUN)])
+        for n in (1, 2, 3):
+            (d / "evidence" / f"TC-{n}.png").write_bytes(b"png")
         path, handoff = report.write_report_with_handoff(d)
         r = path.read_text()
-        self.assertEqual(sections(r), list(enumerate(MANDATORY, 1)))
+        self.assertEqual(sections(r), list(enumerate([*MANDATORY, "Supporting Evidence"], 1)))
         self.assertEqual(row(r, "Outcome"), ["Outcome", "Passed"])
         self.assertIn("| Outcome | Passed |\n| Confidence | High |\n| Recommended Disposition | Close |\n", r)
         self.assertIn("No further action is required.", r)
         self.assertNotIn("Report validation warnings", handoff)
+        # With evidence_error (no files on disk), only the four mandatory sections render
+        err_run = {**BUG_FIX_RUN, "cases": [{**c, "evidence_error": "no renderer"} for c in BUG_FIX_RUN["cases"]]}
+        d2 = self.rundir("PROJ-5-err", plan=BUG_FIX_PLAN, runs=[("form", err_run)])
+        path2, handoff2 = report.write_report_with_handoff(d2)
+        self.assertEqual(sections(path2.read_text()), list(enumerate(MANDATORY, 1)))
+        self.assertNotIn("Report validation warnings", handoff2)
 
     def test_a_complex_feature_has_all_nine_sections(self):
         from qa_sdet import codemap

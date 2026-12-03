@@ -296,7 +296,10 @@ class Context(Base):
         d = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", run)])
         (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")
         (d / "evidence/BUG-1.png").write_bytes(b"png")
+        (d / "evidence/BUG-1-after.png").write_bytes(b"png2")
         (d / "evidence/BUG-1.webm").write_bytes(b"")  # an interrupted video: nothing to attach
+        (d / ".data/raw").mkdir(parents=True, exist_ok=True)
+        (d / ".data/raw/BUG-1.png").write_bytes(b"raw")  # unmodified original: never attached to Jira
         (d / ".data/jira-dups.json").write_text(json.dumps({"BUG-1": [{"key": "PROJ-3", "summary": "Speed 131"}]}))
         for kw in ({"file": d / "bugs/BUG-1.md"}, {"run": str(d), "bug": "BUG-1"}, {"ticket": "PROJ-1", "bug": "1"}):
             with self.subTest(kw=kw):
@@ -305,7 +308,11 @@ class Context(Base):
                 self.assertEqual(ctx["run"]["bug"], "BUG-1")
                 self.assertEqual(ctx["run"]["entry"]["title"], "Speed accepts 131")
                 self.assertEqual([c["id"] for c in ctx["run"]["failed_cases"]], ["TC-2"])
-                self.assertEqual(ctx["manual_attachments"], [str((d / "evidence/BUG-1.png").resolve())])
+                self.assertEqual(
+                    ctx["manual_attachments"],
+                    [str((d / "evidence/BUG-1.png").resolve()), str((d / "evidence/BUG-1-after.png").resolve())],
+                )
+                self.assertFalse(any(".data/raw" in p for p in ctx["manual_attachments"]))
                 self.assertEqual(ctx["jira_duplicates"]["items"][0]["key"], "PROJ-3")
                 self.assertTrue(ctx["audit_warnings"])  # the draft lacks bug-draft.md's sections
                 self.assertEqual(ctx["jira_config"]["link_type"], "Blocks")

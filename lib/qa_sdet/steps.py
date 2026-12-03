@@ -1,12 +1,12 @@
 """`qa-mem run-cases`: a ticket run's given cases from one step script, in one Bash call (found live: about 55 model
 turns of 6.5 s a page, most of them one browser command each). The explorer writes the script with the card's locators;
 the tool starts each case at the brief's target, runs its steps through playwright-cli, polls each check until its value
-comes (no fixed sleep), saves a snapshot where a step failed, takes the case's image when a step failed or a check got
-NO MATCH (a passing case takes none), and prints what it read. It judges nothing: the explorer reads the checks (and
-any image) and records each case with `qa-mem case`. Only for a ticket run whose brief has a MAY CHANGE block; with
-approved lines in it, one case a call and no click by ref. Before each navigation it reads the answers the browser holds
-(body-check --all): the page leaving drops them. This module checks each step itself: which verbs and options a step
-may use (STEP_VERBS, STEP_OPTS) and where a goto goes (allowedHosts)."""
+comes (no fixed sleep), runs inline capture steps, saves a snapshot where a step failed, takes the case's image (auto-
+capturing passing cases too when no explicit capture step ran), and prints what it read. It judges nothing: the explorer
+reads the checks (and images) and records each case with `qa-mem case`. Only for a ticket run whose brief has a
+MAY CHANGE block; with approved lines in it, one case a call and no click by ref. Before each navigation it reads the
+answers the browser holds (body-check --all): the page leaving drops them. This module checks each step itself: which
+verbs and options a step may use (STEP_VERBS, STEP_OPTS) and where a goto goes (allowedHosts)."""
 
 from __future__ import annotations
 
@@ -86,6 +86,8 @@ OPTION_RE = re.compile(r"--.|-[A-Za-z]|--$")  # a word playwright-cli reads as a
 REF_RE = re.compile(r"(?:f\d+)?e\d+")  # a snapshot ref: every action numbers the elements again
 READS = ("text", "value", "visible", "count")
 CHECK_KEYS = {"check", "read", "expect", "timeout"}
+CAPTURE_KEYS = {"capture", "target", "label"}
+CAPTURE_SLUG_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 MAX_CASES, MAX_STEPS = 10, 25
 POLL, WAIT, MAX_WAIT = 0.3, 5, 8  # seconds between a check's reads; how long it waits by default, and at most
 BUDGET = 90  # seconds of steps a call: the explorer's Bash call stops at 120, and closing each case takes a few
@@ -151,130 +153,9 @@ class CaseRun:
     goto: bool  # False: the page is at the target already (the first case, right after page-start)
 
 
-# ---------- a count's locator: the documented forms (references/code-map.md), and the ones tests commonly write ----------
-_STR = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*\""""
-_BY = "getByTestId|getByRole|getByLabel|getByText|getByTitle|getByPlaceholder|getByAltText|locator"
-_CALL_RE = re.compile(rf"(?:[A-Za-z_$][\w$]*\.)*({_BY})\(\s*({_STR})\s*(?:,\s*\{{(.*)\}}\s*)?\)", re.S)
-# a test id by a pattern: getByTestId(/^row-\d+$/i)
-_TESTID_RE = re.compile(r"(?:[A-Za-z_$][\w$]*\.)*getByTestId\(\s*/((?:[^/\\\n]|\\.)+)/([dgimsuy]*)\s*\)")
-_ATTR = {"getByTitle": "title", "getByPlaceholder": "placeholder", "getByAltText": "alt"}
-_OPT_RE = re.compile(rf"\s*(name|exact)\s*:\s*({_STR}|true|false)\s*,?\s*", re.S)
-
-
-def _js_str(token):
-    """The value of a quoted JS string token."""
-    return re.sub(
-        r"\\(u[0-9a-fA-F]{4}|.)",
-        lambda m: (
-            chr(int(m.group(1)[1:], 16)) if len(m.group(1)) == 5 else {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1))
-        ),
-        token[1:-1],
-        flags=re.S,
-    )
-
-
-def _options(body):
-    """{name|exact: token} of a locator's options object, or None when it holds anything else (a regex, `checked`, …)."""
-    opts, pos, body = {}, 0, (body or "").strip()
-    while pos < len(body):
-        m = _OPT_RE.match(body, pos)
-        if not m or m.group(1) in opts:
-            return None
-        opts[m.group(1)] = m.group(2)
-        pos = m.end()
-    return opts
-
-
-def parse_locator(text):
-    """The spec of a locator COUNT_JS builds again with Playwright's own calls, or None for a form a count can't read
-    (a chain, a filter, a regex name): ["testid", id] | ["testidre", pattern, flags] | ["role", role, name or None,
-    exact] | ["label", text, exact] | ["text", text, exact] | ["attr", title|placeholder|alt, text, exact] |
-    ["css", selector] (bare, or in `locator('…')`)."""
-    t = str(text or "").strip()
-    by_pattern = _TESTID_RE.fullmatch(t)
-    if by_pattern:
-        return ["testidre", by_pattern.group(1), by_pattern.group(2)]
-    m = _CALL_RE.fullmatch(t)
-    if m:
-        kind, arg, opts = m.group(1), _js_str(m.group(2)), _options(m.group(3))
-        if (
-            opts is None
-            or opts.get("exact", "false") not in ("true", "false")
-            or ("name" in opts and opts["name"] in ("true", "false"))
-        ):
-            return None
-        exact = opts.get("exact") == "true"
-        if kind in ("getByTestId", "locator"):
-            return [("testid" if kind == "getByTestId" else "css"), arg] if not opts else None
-        if kind == "getByText":
-            return ["text", arg, exact] if "name" not in opts else None
-        if kind in _ATTR:
-            return ["attr", _ATTR[kind], arg, exact] if "name" not in opts else None
-        if kind == "getByLabel":
-            return ["label", arg, exact] if "name" not in opts else None
-        name = _js_str(opts["name"]) if "name" in opts else None
-        return ["role", arg, name, exact] if re.fullmatch(r"[a-z]+", arg) else None  # the role goes into a selector
-    if not t or "getBy" in t or "`" in t or re.match(r"[\w$.]+\s*\(", t):  # another method, a chain, a template
-        return None
-    return ["css", t]
-
-
-def _chain_parts(text: str) -> list[str] | None:
-    """text cut at each `.name(` outside quotes, regex literals and brackets (`a.b('x').c()` -> a, b('x'), c()), or None
-    when a quote or bracket is left open."""
-    parts, start, depth, quote, regex, i = [], 0, 0, "", False, 0
-    while i < len(text):
-        c = text[i]
-        if quote or regex:
-            if c == "\\":
-                i += 1
-            elif (quote and c == quote) or (regex and c == "/"):
-                quote, regex = "", False
-        elif c in "'\"`":
-            quote = c
-        elif c == "/" and depth and text[:i].rstrip()[-1:] in ("(", ","):
-            regex = True
-        elif c in "([{":
-            depth += 1
-        elif c in ")]}":
-            depth -= 1
-        elif c == "." and not depth and re.match(r"[A-Za-z_$][\w$]*\(", text[i + 1 :]):
-            parts.append(text[start:i])
-            start = i + 1
-        i += 1
-    return None if quote or regex or depth else [*parts, text[start:]]
-
-
-_LINK_RE = re.compile(
-    rf"(contentFrame|first|last)\(\)|nth\((\d{{1,3}})\)|filter\(\{{\s*hasText\s*:\s*({_STR})\s*,?\s*\}}\)", re.S
-)
-
-
-def parse_locator_chain(text: str) -> list | None:
-    """A step's or a check's locator as the JSON data BATCH_JS builds it again from with Playwright's own calls: a list
-    of links, each a parse_locator spec, ["frame"] (.contentFrame()), ["nth", n], ["first"], ["last"] or ["filter", text]
-    (.filter({ hasText: '…' })). A bare CSS selector only leads (alone, or before its frame). None for anything else:
-    a ref (only a snapshot names it), another method or option, a value that is no plain string (the step runs on its
-    own then, as playwright-cli reads it)."""
-    t = re.sub(r"^(?:this\.)?page\.", "", str(text or "").strip())
-    parts = _chain_parts(t) if t and not REF_RE.fullmatch(t) else None
-    if not parts:
-        return None
-    out: list = []
-    for i, part in enumerate(parts):
-        m = _LINK_RE.fullmatch(part) if i else None
-        if m:
-            name, n, has = m.groups()
-            out.append(
-                [name.replace("contentFrame", "frame")] if name else ["nth", int(n)] if n else ["filter", _js_str(has)]
-            )
-            continue
-        call = re.fullmatch(rf"(?:{_BY})\(.*", part, re.S)
-        spec = parse_locator(part) if call or (i == 0 and (len(parts) == 1 or parts[1] == "contentFrame()")) else None
-        if spec is None:
-            return None
-        out.append(spec)
-    return out or None
+# Locator parsing lives in evidence.py alongside LOCATOR_BUILD_JS (re-exported here for callers and tests).
+parse_locator = evidence.parse_locator
+parse_locator_chain = evidence.parse_locator_chain
 
 
 # The steps a batch carries and the checks between them, in one fixed run-code (Node, with Playwright's page). Each
@@ -300,16 +181,9 @@ BATCH_JS = r"""async page => { const D = __DATA__;
   const END = Date.now() + D.budget, sleep = ms => new Promise(r => setTimeout(r, ms));
   const said = e => String((e && e.message) || e).split('\n').map(x => x.trim()).filter(Boolean).slice(0, 3).join(' ').slice(0, 400);
   const strict = e => /strict mode violation/.test(String(e)), missing = t => '"' + t + '" does not match any elements.';
-  const by = (r, s) => s[0] === 'testid' ? r.getByTestId(s[1])
-    : s[0] === 'testidre' ? r.getByTestId(new RegExp(s[1], s[2].replace(/[gy]/g, '')))
-    : s[0] === 'role' ? r.getByRole(s[1], s[2] === null ? {} : {name: s[2], exact: s[3]})
-    : s[0] === 'label' ? r.getByLabel(s[1], {exact: s[2]}) : s[0] === 'text' ? r.getByText(s[1], {exact: s[2]})
-    : s[0] === 'attr' ? (s[1] === 'title' ? r.getByTitle(s[2], {exact: s[3]})
-      : s[1] === 'placeholder' ? r.getByPlaceholder(s[2], {exact: s[3]}) : r.getByAltText(s[2], {exact: s[3]}))
-    : s[0] === 'css' ? r.locator(s[1]) : s[0] === 'frame' ? r.contentFrame() : s[0] === 'nth' ? r.nth(s[1])
-    : s[0] === 'first' ? r.first() : s[0] === 'last' ? r.last() : s[0] === 'filter' ? r.filter({hasText: s[1]})
-    : (() => { throw new Error('no such locator link'); })();
-  const build = chain => chain.reduce(by, page);
+  __BUILD__
+  __HELPERS__
+  const build = _build;
   const built = (s, run) => { let L = null;
     try { L = s.loc ? build(s.loc) : null; if (s.loc2) build(s.loc2); } catch (e) { return {k: s.k, error: said(e), kind: 'invalid'}; }
     return run(L); };
@@ -331,6 +205,7 @@ BATCH_JS = r"""async page => { const D = __DATA__;
       await sleep(100); } };
   const needDebounce = async next => {
     if (!next) return D.box !== false;
+    if (next.capture !== undefined) return true;
     if (next.read) {
       if (next.want === null) return true;
       try { const v = await value(build(next.loc), next.read, 250); return v !== null && v !== undefined && matches(next.read, v, next.want); }
@@ -377,23 +252,94 @@ BATCH_JS = r"""async page => { const D = __DATA__;
       if (L && !strict(e)) { try { if (await L.count() === 0) return {k: s.k, error: missing(s.target), kind: 'missing'};
         if (s.loc2 && await build(s.loc2).count() === 0) return {k: s.k, error: missing(s.target2), kind: 'missing'}; } catch (x) {} }
       return {k: s.k, error: said(e), kind: strict(e) ? 'strict' : 'other'}; } };
-  const boxOf = async L => { try { await L.evaluate(el => __SCROLL__, undefined, {timeout: 2000});
-      const r = await L.boundingBox({timeout: 2000}); if (!r) return null;
+  const _findLoc = async t => { let L, n;
+    try { L = build(t.value); n = await L.count(); } catch (e) { return {status: 'invalid', target: t.raw, detail: said(e)}; }
+    if (n === 0) return {status: 'missing', target: t.raw};
+    if (n > 1) return {status: 'strict', target: t.raw, count: n};
+    return {L}; };
+  const _prepBox = async (L, raw) => {
+    if (typeof L.elementHandle === 'function') return _prepareLocator(L, raw);
+    try {
+      await L.evaluate(el => { if (el.scrollIntoView) __SCROLL__; }, undefined, {timeout: 2000});
+      const r = await L.boundingBox({timeout: 2000});
+      if (!r) return {status: 'offscreen', target: raw};
       const [w, h] = await page.evaluate(() => [innerWidth, innerHeight]);
-      return [r.x, r.y, Math.max(1, r.width), Math.max(1, r.height), w, h].map(Math.round).join(','); } catch (e) { return null; } };
+      return {ok: true, box: [Math.round(r.x), Math.round(r.y), Math.max(1, Math.round(r.width)), Math.max(1, Math.round(r.height))], vp: [w, h], dispose: async () => {}};
+    } catch (e) { return {status: 'missing', target: raw}; } };
+  const captureStep = async s => {
+    const resolved = [], cleanup = async () => { for (const r of resolved) await r.dispose(); };
+    try {
+      for (const t of (s.targets || [])) {
+        const found = await _findLoc(t); if (found.status) return {k: s.k, capture: found};
+        const prep = await _prepBox(found.L, t.raw); if (prep.status) return {k: s.k, capture: prep};
+        resolved.push(prep);
+      }
+      const boxes = [];
+      let [vw, vh] = typeof page.evaluate === 'function' ? await page.evaluate(() => [innerWidth, innerHeight]).catch(() => [0, 0]) : [0, 0];
+      for (const r of resolved) {
+        if (resolved.length > 1 && r.handle) {
+          const m = await _measure(r.handle, r.ownerFrame, r.chain);
+          if (m.hidden) return {k: s.k, capture: {status: 'hidden', target: r.raw}};
+          if (!m.box) return {k: s.k, capture: {status: 'offscreen', target: r.raw}};
+          const occ = await _checkOcc(m);
+          if (!occ.ok) return {k: s.k, capture: {status: 'occluded', target: r.raw, occluded: occ.occluded || 'another element'}};
+          boxes.push(m.box); [vw, vh] = m.vp;
+        } else { boxes.push(r.box); [vw, vh] = r.vp; }
+      }
+      if (!s.png) return {k: s.k, capture: {boxes, vw, vh, shot: false}};
+      await _hideOverlays();
+      try { await page.screenshot({path: s.png, type: 'png', scale: 'css', animations: 'disabled'}); }
+      catch (e) { return {k: s.k, capture: {boxes, vw, vh, error: said(e)}}; }
+      return {k: s.k, capture: {boxes, vw, vh, shot: true}};
+    } finally { await cleanup(); } };
+  const boxOf = async (L, raw) => {
+    const prep = await _prepBox(L, raw);
+    if (prep.status) return prep;
+    await prep.dispose();
+    return {ok: true, box: [...prep.box, ...prep.vp].join(','), vp: prep.vp}; };
   const out = [];
   for (let i = 0; i < D.steps.length; i++) { const s = D.steps[i];
     if (Date.now() >= END) return {out, stopped: s.k, href: page.url()};
-    const r = await built(s, L => (s.read ? check(s, L) : act(s, L, D.steps[i + 1] || null)));
+    const r = s.capture !== undefined ? await captureStep(s)
+      : await built(s, L => (s.read ? check(s, L) : act(s, L, D.steps[i + 1] || null)));
     out.push(r);
     if (r.error) return {out, href: page.url()};
   }
-  const res = {out, href: page.url()}, first = D.steps.find((s, i) => s.read && s.want !== null && !matches(s.read, out[i].v, s.want));
-  const boxed = D.box === false ? null : D.box || (first && first.loc);
-  if (boxed) res.box = await boxOf(build(boxed));
+  const res = {out, href: page.url()};
+  const first = D.steps.find((s, i) => s.read && s.want !== null && !matches(s.read, out[i].v, s.want));
+  const hasCap = Boolean(D.hasCapture) || D.steps.some(s => s.capture !== undefined);
+  let lastPass = null;
+  if (!D.box && !first && !hasCap) {
+    for (let i = D.steps.length - 1; i >= 0; i--) {
+      const s = D.steps[i];
+      if (!s.read) continue;
+      const v = out[i] && out[i].v;
+      if ((s.read === 'visible' && v === 'false') || (s.read === 'count' && v !== '1')) { lastPass = null; break; }
+      lastPass = s; break;
+    }
+  }
+  const boxed = D.box === false ? null : D.box || (first && first.loc) || (lastPass && lastPass.loc) || (!D.box && !first && !hasCap && D.lastLoc) || null;
+  const boxedRaw = first ? first.target : lastPass ? lastPass.target : (D.boxRaw || '');
+  const wantEndShot = D.box !== false && Boolean(D.endPng) && (Boolean(D.box || first) || !hasCap);
+  let endStatus = null;
+  if (boxed) {
+    const b = await boxOf(build(boxed), boxedRaw);
+    if (b.ok) { res.box = b.box; res.vw = b.vp[0]; res.vh = b.vp[1]; }
+    else { res.box = null; if (!D.box && !first) endStatus = b; }
+  }
+  if (wantEndShot) {
+    if (endStatus && endStatus.status === 'occluded') res.shotError = endStatus;
+    else {
+      await _hideOverlays();
+      try { await page.screenshot({path: D.endPng, type: 'png', scale: 'css', animations: 'disabled'}); res.shot = true; }
+      catch (e) { res.shotError = {error: said(e)}; }
+    }
+  }
   return res; }"""
 BATCH_JS = (
-    BATCH_JS.replace("__TEXT__", READ_JS["text"])
+    BATCH_JS.replace("__BUILD__", evidence.LOCATOR_BUILD_JS)
+    .replace("__HELPERS__", evidence.TARGET_HELPERS_JS)
+    .replace("__TEXT__", READ_JS["text"])
     .replace("__VALUE__", READ_JS["value"])
     .replace("__VISIBLE__", READ_JS["visible"])
     .replace("__SCROLL__", evidence.SCROLL)
@@ -430,6 +376,11 @@ def batch_item(k: int, step: list | dict) -> dict | None:
     """Step k as a batch carries it (BATCH_JS's data), or None: a navigation, find, tab-select, dialog-dismiss, an option
     but a type's --submit and --append, a ref or a locator parse_locator_chain doesn't read runs on its own."""
     if isinstance(step, dict):
+        if "capture" in step:
+            raw_t = step.get("target")
+            raw_list = [] if raw_t is None else ([raw_t] if isinstance(raw_t, str) else list(raw_t))
+            targets = [{"kind": "locator", "value": parse_locator_chain(t), "raw": t} for t in raw_list]
+            return {"k": k, "capture": step["capture"], "targets": targets, "label": step["label"]}
         loc = parse_locator_chain(step["check"])
         ms = round(float(step.get("timeout", WAIT)) * 1000)
         want = step.get("expect")
@@ -549,10 +500,47 @@ def _check_step(step: dict, where: str) -> None:
         )
 
 
+def _capture_targets(raw: object, where: str) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        items = [raw]
+    elif isinstance(raw, list) and raw and all(isinstance(x, str) for x in raw):
+        items = list(raw)
+    else:
+        raise core.BadInput(f"{where}: `target` is a locator string or non-empty list of locator strings")
+    for t in items:
+        if not t.strip() or t.startswith("-"):
+            raise core.BadInput(f"{where}: `target` locator can't be blank or start with '-'")
+        if _unsendable(t):
+            raise core.BadInput(
+                f"{where}: a locator can't hold a NUL or a lone surrogate (a command line can't carry it)"
+            )
+        if parse_locator_chain(t) is None:
+            raise core.BadInput(f"{where}: can't parse capture target {t!r}")
+    return items
+
+
+def _capture_step(step: dict, where: str) -> None:
+    if extra := set(step) - CAPTURE_KEYS:
+        raise core.BadInput(f"{where}: a capture takes capture, target and label only, not {', '.join(sorted(extra))}")
+    slug = step.get("capture")
+    if not isinstance(slug, str) or _unsendable(slug) or (slug and not CAPTURE_SLUG_RE.fullmatch(slug)):
+        raise core.BadInput(f"{where}: `capture` is '' or a filename slug like 'dropdown' (letters, digits, ., _, -)")
+    _capture_targets(step.get("target"), where)
+    label = step.get("label")
+    if not isinstance(label, str) or _unsendable(label):
+        raise core.BadInput(f"{where}: `label` is a descriptive string describing what the screenshot proves")
+    try:
+        evidence.validate_label(label)
+    except core.BadInput as e:
+        raise core.BadInput(f"{where}: {e}") from None
+
+
 def parse(text: str, given: list[str], hosts: Collection[str]) -> dict[str, list]:
     """The step script, {"TC-1": [step, ...], ...}, or BadInput naming the first thing wrong with it. A step is a
-    playwright-cli argument list (a verb of STEP_VERBS, options of STEP_OPTS only, a goto on allowedHosts) or a check,
-    {"check": "<locator>", "read": "text|value|visible|count", "expect"?: "<string>", "timeout"?: <seconds, at most 8>}."""
+    playwright-cli argument list (a verb of STEP_VERBS, options of STEP_OPTS only, a goto on allowedHosts), a check
+    object, or a capture object {"capture": "<slug>", "target"?: "<locator>"|[...], "label": "<text>"}."""
     try:
         script = json.loads(text)
     except (ValueError, RecursionError) as e:
@@ -571,11 +559,13 @@ def parse(text: str, given: list[str], hosts: Collection[str]) -> dict[str, list
         for k, step in enumerate(case, 1):
             where = f"run-cases: {cid} step {k}"
             if isinstance(step, dict):
-                _check_step(step, where)
+                _capture_step(step, where) if "capture" in step else _check_step(step, where)
             elif isinstance(step, list):
                 _list_step(step, where, hosts)
             else:
-                raise core.BadInput(f"{where}: a step is a playwright-cli argument list or a check object")
+                raise core.BadInput(
+                    f"{where}: a step is a playwright-cli argument list, a check object, or a capture object"
+                )
     return script
 
 
@@ -710,27 +700,68 @@ def _href() -> str | None:
     return v if isinstance(v, str) else None
 
 
-def _image(run: Path, cid: str, found: tuple[int, int, int, int] | None, label: str) -> str:
-    """A failed or mismatched case's image, evidence/<id>.png: the screen with the mismatched element's box (found)
-    drawn and the label in a strip above it, or the label's strip alone when there is no box. Its path, or why there is
-    none."""
+def _capture_png(run: Path, cid: str, slug: str) -> Path:
     (run / "evidence").mkdir(exist_ok=True)
+    name = f"{cid}-{slug}.png" if slug else f"{cid}.png"
+    return evidence.evidence_png(run / "evidence" / name, must_exist=False)
+
+
+def _annotate_png(
+    png: Path,
+    boxes: list[tuple[int, int, int, int]],
+    label: str,
+    vw: int | None = None,
+    vh: int | None = None,
+    fallback_plain: bool = False,
+) -> tuple[bool, str]:
+    """Verify and annotate `png`. Returns (True, path_note) or (False, why) after unlinking bad files."""
     try:
-        png = evidence.evidence_png(run / "evidence" / f"{cid}.png", must_exist=False)
+        evidence.verify_capture(png, boxes, vw, vh)
     except core.BadInput as e:
-        return f"none ({e})"
-    ok, said = session.pw(["screenshot", f"--filename={png}"], CLOSE_SECONDS)
-    if not ok:
-        return f"none (screenshot failed: {_error(said)})"
-    try:
-        drawn = evidence.annotate(png, [found] if found else [], label)
-    except core.BadInput:  # the box lies outside the image: the label alone
-        try:
-            drawn = evidence.annotate(png, [], label)
-        except core.BadInput as e:  # the image itself is unreadable (empty, cut short): no image, the next case runs
+        if fallback_plain and boxes:
+            boxes = []
+            try:
+                evidence.verify_capture(png, [], vw, vh)
+            except core.BadInput as e2:
+                png.unlink(missing_ok=True)
+                return False, _error(str(e2).removeprefix("evidence: "))
+        else:
             png.unlink(missing_ok=True)
-            return f"none (unreadable screenshot: {_error(str(e))})"
-    return str(png) + ("" if drawn else " (no label: Pillow is missing)")
+            return False, _error(str(e).removeprefix("evidence: "))
+    try:
+        drawn = evidence.annotate(png, boxes, label)
+    except core.BadInput as e:
+        if fallback_plain and boxes:
+            try:
+                drawn = evidence.annotate(png, [], label)
+            except core.BadInput as e2:
+                png.unlink(missing_ok=True)
+                return False, _error(str(e2).removeprefix("evidence: "))
+        else:
+            png.unlink(missing_ok=True)
+            return False, _error(str(e).removeprefix("evidence: "))
+    return True, str(png) + ("" if drawn else " (no label: Pillow is missing)")
+
+
+def _emit_image(st: CaseState, ok: bool, msg: str) -> None:
+    st.lines.append(f"  image: {msg}" if ok else f"  image_error: {msg}")
+
+
+def _finish_image(
+    cr: CaseRun, st: CaseState, found: tuple[int, int, int, int] | None, label: str, fallback_plain: bool
+) -> tuple[bool, str]:
+    """Ensure evidence/<cid>.png exists (taking screenshot if batch didn't already), then verify & annotate."""
+    try:
+        png = _capture_png(cr.run, cr.case_id, "")
+    except core.BadInput as e:
+        return False, str(e).removeprefix("evidence: ")
+    if not st.shot:
+        ok, said = session.pw(["screenshot", f"--filename={png}"], CLOSE_SECONDS)
+        if not ok:
+            return False, f"screenshot failed: {_error(said)}"
+    if not (png.is_file() and png.stat().st_size > 0):
+        return False, "screenshot failed: no image was written"
+    return _annotate_png(png, [found] if found else [], label, st.shot_vw, st.shot_vh, fallback_plain=fallback_plain)
 
 
 def _read_bodies(cr: CaseRun, before: str) -> list[str]:
@@ -766,9 +797,17 @@ class CaseState:
     where: str = "start"  # the step that stopped it, whole, as the label names it (its locator may hold a colon)
     hint: str = ""  # what to try, when the batch said why its step failed
     loc: str = ""  # the first mismatched check's locator: the image boxes it
+    last_loc: str = ""  # the last boxable passing check's locator (auto passing-case end capture)
+    pass_label: str = ""  # descriptive label from the last passing check (TC-<n> PASS: ...)
+    last_action: str = ""  # fallback action summary when a passing case has no checks
+    has_capture: bool = False  # True once an explicit {"capture": ...} step ran in this case
     href: str | None = None  # the page's URL as the last batch left it (None: a command of its own ran after it)
-    boxed: bool = False  # the last batch read the mismatched element's box (box), the case's end
+    boxed: bool = False  # the last batch read the end element's box (box), at the case's end
     box: str | None = None  # that box, "x,y,w,h,viewport width,viewport height", or None (none on the page)
+    shot: bool = False  # the last batch already wrote evidence/<cid>.png inside run-code
+    shot_vw: int | None = None  # viewport width reported with shot/box
+    shot_vh: int | None = None  # viewport height reported with shot/box
+    shot_error: str = ""  # non-empty when the last batch's end capture failed (e.g. occluded)
 
 
 def run_case(cr: CaseRun) -> list[str] | None:
@@ -803,16 +842,25 @@ def _clean(text: str) -> str:
 
 
 def _checked(cr: CaseRun, st: CaseState, k: int, step: dict, value: str) -> None:
-    """A check's value, read: its line, and the first mismatch's locator and label for the image."""
+    """A check's value, read: its line, first mismatch's locator/label, and last passing check for auto capture."""
     want = step.get("expect")
     matched = want is None or _matches(step["read"], value, want)
     st.lines.append(
         f"  step {k} check {step['read']} {core.short(step['check'], 100)}: {core.short(value, 200)!r}"
         + ("" if want is None else " match" if matched else f" NO MATCH ({want!r})")
     )
+    shown = " ".join(_clean(value).split())  # redacted before the cut: a cut token no longer matches a pattern
     if not matched and not st.loc:
-        shown = " ".join(_clean(value).split())  # redacted before the cut: a cut token no longer matches a pattern
-        st.loc, st.label = step["check"], f"{cr.case_id}: {core.short(shown, 60)}"
+        st.loc, st.label = step["check"], f"{cr.case_id}: {core.short(shown, 60) or 'empty'}"
+    elif matched:
+        read = step["read"]
+        if read in ("visible", "count"):
+            st.pass_label = f"{cr.case_id} PASS: {core.short(_clean(step['check']), 40)} {read}={shown}"
+        else:
+            st.pass_label = f"{cr.case_id} PASS: {core.short(shown, 60) or f'{read} empty'}"
+        st.last_loc = (
+            "" if (read == "visible" and value == "false") or (read == "count" and value != "1") else step["check"]
+        )
 
 
 def _stop(st: CaseState, k: int, step: list | dict, error: str) -> None:
@@ -825,13 +873,49 @@ def _stop(st: CaseState, k: int, step: list | dict, error: str) -> None:
     st.failed = f"{st.where}: {error}"
 
 
+def _capture_standalone(cr: CaseRun, st: CaseState, step: dict) -> None:
+    """Run an inline {"capture": ...} step without batching: prints image: or image_error:, never fails the case."""
+    st.has_capture = True
+    try:
+        png = _capture_png(cr.run, cr.case_id, step["capture"])
+    except core.BadInput as e:
+        st.lines.append(f"  image_error: {str(e).removeprefix('evidence: ')}")
+        return
+    raw_t = step.get("target")
+    targets = [] if raw_t is None else ([raw_t] if isinstance(raw_t, str) else list(raw_t))
+    boxes: list[tuple[int, int, int, int]] = []
+    for t in targets:
+        found, _ = box(t)
+        if found is None:
+            st.lines.append(f"  image_error: the element {t!r} is missing or offscreen: nothing saved")
+            return
+        boxes.append(found)
+    ok, said = session.pw(["screenshot", f"--filename={png}"], CLOSE_SECONDS)
+    if not ok:
+        st.lines.append(f"  image_error: screenshot failed: {_error(said)}")
+        return
+    ok, msg = _annotate_png(png, boxes, _clean(step["label"]))
+    _emit_image(st, ok, msg)
+
+
 def _run_step(cr: CaseRun, st: CaseState, k: int, step: list | dict) -> None:
-    """Step k as its own playwright-cli command (a check: polled, check)."""
-    st.href, st.boxed = None, False
+    """Step k as its own playwright-cli command (a check: polled, check; a capture: inline screenshot)."""
+    st.href, st.boxed, st.box, st.shot, st.shot_vw, st.shot_vh, st.shot_error = (
+        None,
+        False,
+        None,
+        False,
+        None,
+        None,
+        "",
+    )
     if time.monotonic() >= cr.deadline:
         st.failed, st.where = f"step {k}: not started: time cap ({BUDGET} s a call)", f"step {k}"
         return
     if isinstance(step, dict):
+        if "capture" in step:
+            _capture_standalone(cr, st, step)
+            return
         value, err = check(step, cr.deadline)
         if value is None:
             _stop(st, k, step, err)
@@ -840,12 +924,15 @@ def _run_step(cr: CaseRun, st: CaseState, k: int, step: list | dict) -> None:
         return
     if step[0] in NAVIGATIONS:
         st.lines += _read_bodies(cr, f"step {k} {step[0]}")
+        st.last_loc = ""
     targeted = step[0] == "type" and len(_type_words(step)[0]) == 2
     ok, said = _type_into(step, cr.deadline) if targeted else session.pw(step, _left(cr.deadline))
     if not ok:
         _stop(st, k, step, _error(said))
-    elif step[0] == "find":
-        st.lines.append(f"  step {k} find: {next((x for x in said.splitlines() if x and x[0] != '#'), '')[:200]}")
+    else:
+        st.last_action = core.short(_clean(" ".join(step)), 60)
+        if step[0] == "find":
+            st.lines.append(f"  step {k} find: {next((x for x in said.splitlines() if x and x[0] != '#'), '')[:200]}")
 
 
 def _type_into(step: list, deadline: float) -> tuple[bool, str]:
@@ -869,14 +956,72 @@ def _type_into(step: list, deadline: float) -> tuple[bool, str]:
     return True, ""
 
 
+def _capture_result(cr: CaseRun, st: CaseState, step: dict, png: Path | None, cap: dict) -> None:
+    """Handle one inline capture step result returned by BATCH_JS without failing the case."""
+    st.has_capture = True
+    if png is None:
+        st.lines.append("  image_error: invalid capture path")
+        return
+    if err := evidence._status_error(cap):
+        png.unlink(missing_ok=True)
+        st.lines.append(f"  image_error: {err}")
+        return
+    boxes = evidence._boxes_of(cap)
+    if not cap.get("shot"):
+        ok, said = session.pw(["screenshot", f"--filename={png}"], CLOSE_SECONDS)
+        if not ok:
+            st.lines.append(f"  image_error: screenshot failed: {_error(said)}")
+            return
+    if not (png.is_file() and png.stat().st_size > 0):
+        st.lines.append("  image_error: screenshot failed: no image was written")
+        return
+    vw = cap.get("vw") if isinstance(cap.get("vw"), int) else None
+    vh = cap.get("vh") if isinstance(cap.get("vh"), int) else None
+    ok, msg = _annotate_png(png, boxes, _clean(step["label"]), vw, vh)
+    _emit_image(st, ok, msg)
+
+
 def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
     """The steps of seg ((k, step, batch_item)) in one run-code (BATCH_JS), read back as _run_step reads its own. The
-    case's last batch boxes the first mismatched element: one found before it (when the batch can build its locator),
-    else its own first."""
+    case's last batch resolves the end box (first mismatch, or last passing check) and captures evidence/<cid>.png."""
+    st.href, st.boxed, st.box, st.shot, st.shot_vw, st.shot_vh, st.shot_error = (
+        None,
+        False,
+        None,
+        False,
+        None,
+        None,
+        "",
+    )
     before = (parse_locator_chain(st.loc) or False) if st.loc else None
     budget = max(0, round((cr.deadline - time.monotonic()) * 1000))
-    data = {"steps": [item for _, _, item in seg], "budget": budget, "box": before if last else False}
+    items, cap_pngs = [], {}
+    for k, _, item in seg:
+        entry = dict(item)
+        if "capture" in entry:
+            try:
+                p = _capture_png(cr.run, cr.case_id, entry["capture"])
+            except core.BadInput:
+                p = None
+            cap_pngs[k] = p
+            if p is not None:
+                entry["png"] = str(p)
+        items.append(entry)
+    data: dict = {"steps": items, "budget": budget, "box": before if last else False}
     data["settle"], data["flush"] = SETTLE_MS, FLUSH_MS
+    if last:
+        try:
+            data["endPng"] = str(_capture_png(cr.run, cr.case_id, ""))
+        except core.BadInput:
+            pass
+        if st.has_capture:
+            data["hasCapture"] = True
+        if not st.loc and not st.has_capture and st.last_loc:
+            if parsed := parse_locator_chain(st.last_loc):
+                data["lastLoc"] = parsed
+                data["boxRaw"] = st.last_loc
+        elif st.loc:
+            data["boxRaw"] = st.loc
     ok, said = session.pw(
         ["--raw", "run-code", BATCH_JS.replace("__DATA__", json.dumps(data))], budget / 1000 + CLOSE_SECONDS
     )
@@ -886,6 +1031,11 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
         return
     st.href = res["href"] if isinstance(res.get("href"), str) else None
     st.boxed, st.box = "box" in res, res.get("box") if isinstance(res.get("box"), str) else None
+    st.shot = res.get("shot") is True
+    st.shot_vw = res.get("vw") if isinstance(res.get("vw"), int) else None
+    st.shot_vh = res.get("vh") if isinstance(res.get("vh"), int) else None
+    if isinstance(res.get("shotError"), dict):
+        st.shot_error = evidence._status_error(res["shotError"]) or "screenshot failed"
     got = {r.get("k"): r for r in res.get("out") or [] if isinstance(r, dict)}
     for k, step, _ in seg:
         r = got.get(k)
@@ -906,22 +1056,42 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
             st.hint = HINTS.get(str(r.get("kind")), "")
             return
         if isinstance(step, dict):
-            _checked(cr, st, k, step, str(r.get("v")))
+            if "capture" in step:
+                cap = r.get("capture")
+                _capture_result(cr, st, step, cap_pngs.get(k), cap if isinstance(cap, dict) else {})
+            else:
+                _checked(cr, st, k, step, str(r.get("v")))
+        else:
+            st.last_action = core.short(_clean(" ".join(step)), 60)
 
 
 def _case_end(cr: CaseRun, st: CaseState) -> list[str]:
-    """The case's last lines: a failed step with the snapshot saved there, its end URL (read with the last batch when
-    one came last), and the image of a case with a failed step or a NO MATCH (a passing case takes none)."""
+    """The case's last lines: a failed step with the snapshot saved there, its end URL, and the case's image (auto-
+    captured on passing cases too unless explicit capture step(s) ran)."""
     lines = st.lines
     if st.failed:
         hint = [f"  hint: {st.hint}"] if st.hint else []
         lines += [f"  FAILED {st.failed}", *hint, f"  snapshot: {_snapshot(cr.run, cr.case_id)}"]
         st.label = f"{cr.case_id}: stopped, {st.where}"
-    elif not st.loc:  # it passed: its end URL alone, no image
+    elif not st.loc and st.has_capture:
         return [*lines, f"  end: {st.href or _href() or '?'}"]
-    found, href = (None, st.href) if st.failed else (evidence.on_screen(st.box), st.href) if st.boxed else box(st.loc)
+    passing = not st.failed and not st.loc
+    target_loc = st.last_loc if passing else st.loc
+    label = (st.pass_label or f"{cr.case_id} PASS: {st.last_action or 'completed'}") if passing else st.label
+    if st.failed:
+        found, href = None, st.href
+    elif st.boxed:
+        found, href = evidence.on_screen(st.box), st.href
+    elif target_loc:
+        found, href = box(target_loc)
+    else:
+        found, href = None, st.href
     lines.append(f"  end: {href or _href() or '?'}")
-    lines.append(f"  image: {_image(cr.run, cr.case_id, found, st.label)}")
+    if st.shot_error and passing:
+        lines.append(f"  image_error: {st.shot_error}")
+        return lines
+    ok, msg = _finish_image(cr, st, found, label, fallback_plain=not passing)
+    _emit_image(st, ok, msg)
     return lines
 
 
@@ -1023,6 +1193,6 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
         plugin_log.notice(run, "run_cases_budget", {**cut, "left": len(left)})
     print(
         f"run-cases: {len(script) - len(left)} case(s) in {round(time.monotonic() - start)} s. Judge each from its "
-        "checks (and the image a failed or mismatched case saved), then record it with `qa-mem case`"
+        "checks (and the evidence image(s) saved), then record it with `qa-mem case`"
     )
     return 0

@@ -277,7 +277,7 @@ class Docs(unittest.TestCase):
         shared = small.keys() & large.keys()
         for title in (
             "Settled, not just loaded",
-            "Evidence image (bug or failed case)",
+            "Evidence image (bug or case)",
             "Error bodies: disguised failures and leaks (step 9, or when a call looks wrong)",
         ):
             self.assertIn(title, shared)
@@ -286,7 +286,8 @@ class Docs(unittest.TestCase):
         frame = next(x for x in big.splitlines() if x.startswith("**A page inside a frame**"))
         self.assertIn(frame, small["A page inside a frame"])
         self.assertLess(len(tips), len(big) // 3)
-        self.assertIn("PASS: no `--evidence`", small["Case, record, finish"])  # runfile.set_case refuses it
+        self.assertIn("--evidence", small["Case, record, finish"])
+        self.assertIn("--evidence-error", small["Case, record, finish"])
         pointers = small["In playwright-cli-tips.md, when you need it"]
         self.assertIn("offset", pointers)
         named = re.findall(r'"([^"]+)"', pointers)
@@ -855,11 +856,13 @@ class Docs(unittest.TestCase):
                     self.assertIsNotNone(ev(note, ex)[0])  # the user's, not the explorer's
                     self.assertEqual(re.findall(r"--limit (\d+)", line), [str(inbox.SEARCH_LIMIT)], line)
 
-                with self.subTest("the explorer's run-file calls, step script and ticket tips, under its marker"):
+                with self.subTest(
+                    "the explorer's run-file calls, step script, bug video and ticket tips, under its marker"
+                ):
                     marker(run_dir=str(run), slug="form", mode="ticket")
                     calls = re.findall(r"`(qa-mem (?:case|record|finish|run-cases) '<out>'[^`]*)`", explorer)
                     self.assertTrue(any(c.startswith("qa-mem run-cases ") for c in calls), calls)
-                    for call in calls + blocks(text("references/ticket-tips.md")):
+                    for call in calls + blocks(text("references/ticket-tips.md")) + blocks(section("Bug video")):
                         cmd = re.sub(r"<[^<>]*>", "x", filled(call, str(run)))
                         self.assertEqual(ev(cmd, ex), (None, True), cmd[:160])
                     script = next(c for c in calls if c.startswith("qa-mem run-cases "))

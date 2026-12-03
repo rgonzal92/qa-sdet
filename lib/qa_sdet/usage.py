@@ -95,7 +95,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "dispatch": "<run dir> --route <route> [--mode ticket|explore] [--focus <charter>] "
     "[--faults] [--known-bugs <text>] [--open-record [--target-route <detail route>]] "
     "[--cases TC-2,TC-5 | --all]",
-    "evidence": "<png> (--selector <css> | --ref <ref>) --label <text>",
+    "evidence": "<png> ([--selector <css>]... [--locator <pw-locator>]... [--ref <ref>]... | --no-box) [--keep-raw] --label <text>",
     "teardown": "<project> <run dir> <slug> [--no-index]",
     "console-card": "<png> [--match <text>]",
     "report": "<run dir> [--handoff]",
@@ -105,8 +105,8 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "| dup-check --query <text> [--jira-project <KEY>] [--exclude <K1,K2>] [--search <text>]... [--no-enrich] [--json]",
     "body-check": "<run dir> --slug <slug> <#> | --all   (the response body of request <#> on stdin; --all reads "
     "every unchecked one from the open browser)",
-    "case": "<run dir> --slug <slug> <TC-id> PASS|FAIL|BLOCKED|QUESTION|NOT_RUN --note '<line>' [--evidence <png> "
-    "[--unannotated]] [--bug <id>]",
+    "case": "<run dir> --slug <slug> <TC-id> PASS|FAIL|BLOCKED|QUESTION|NOT_RUN --note '<line>' [--evidence <png>]... "
+    "[--unannotated] [--evidence-error '<why>'] [--bug <id>]",
     "record": "<run dir> --slug <slug> '<json fragment>'",
     "finish": "<run dir> --slug <slug> [--close]",
     "run-cases": "<run dir> --slug <slug> --steps '<json: {\"TC-1\": [step, ...], ...}>'",

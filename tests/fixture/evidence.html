@@ -2,10 +2,36 @@
 <style>html{scroll-behavior:smooth} .box{width:200px;height:50px;margin-left:40px} .err{margin:4px 0 0 40px;width:260px}</style></head>
 <body style="margin:0"><h1>Evidence</h1>
 <p class="err" hidden>An earlier error</p>
-<div style="height:560px"></div>
+<button id="menu-btn" type="button" style="margin:8px 0 0 40px">Options</button>
+<div id="menu-pop" role="listbox" hidden style="position:relative;margin:8px 0 0 40px;width:180px;height:60px;background:#8000ff;color:#8000ff">Dropdown open</div>
+<div style="height:520px"></div>
 <div id="late" class="box" style="background:#00f"></div>
 <p class="err" style="background:#0c0">Error: at most 130</p>
 <span id="empty"></span>
-<div style="height:3000px"></div>
+<div id="pair-wrap" style="display:flex;gap:30px;margin:24px 0 0 40px">
+  <div id="pair-a" style="width:120px;height:40px;background:#00aaaa"></div>
+  <div id="pair-b" style="width:120px;height:40px;background:#aa00aa"></div>
+</div>
+<div id="nested-scroll" style="margin:24px 0 0 40px;width:260px;height:140px;overflow:auto;border:2px solid #444">
+  <div style="width:900px;height:520px;position:relative">
+    <div id="nested-cell" style="position:absolute;left:520px;top:300px;width:120px;height:44px;background:#ff8000"></div>
+  </div>
+</div>
+<div id="sticky-box" style="margin:24px 0 0 40px;width:260px;height:220px;overflow-y:auto;position:relative;border:2px solid #444">
+  <div id="sticky-hdr" style="position:sticky;top:0;height:50px;background:#222;color:#fff;z-index:10">Sticky Header</div>
+  <div style="height:260px"></div>
+  <div id="under-sticky" style="width:160px;height:40px;background:#c8a000"></div>
+  <div style="height:260px"></div>
+</div>
+<div id="occluded-wrap" style="position:relative;margin:24px 0 0 40px;width:180px;height:60px">
+  <div id="trapped" style="width:180px;height:60px;background:#55aa55"></div>
+  <div id="blocker" role="dialog" style="position:absolute;inset:0;background:#333;color:#fff">Blocking overlay</div>
+</div>
+<div style="height:2400px"></div>
 <footer>Build <span id="build">1.0.0</span></footer>
+<script>
+const btn = document.getElementById('menu-btn'), pop = document.getElementById('menu-pop');
+btn.addEventListener('click', () => { pop.hidden = false; });
+window.addEventListener('scroll', () => { pop.hidden = true; });
+</script>
 </body></html>

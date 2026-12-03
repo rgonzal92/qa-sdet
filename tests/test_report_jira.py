@@ -210,9 +210,18 @@ class JiraDraft(Rendering):
                     (d / "evidence" / f"{cid}.png").write_bytes(b"png" if images else b"")
                 report.write_report(d)
                 r = self.handoff(d)
-                self.assertIn("Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below.\n", r)
-                for asked in ("'s image (", "No screenshot", "has no evidence image", "evidence/TC-", "evidence image"):
-                    self.assertNotIn(asked, r + (d / "REPORT.md").read_text())
+                rep = (d / "REPORT.md").read_text()
+                if images:
+                    self.assertIn(
+                        "Post the Jira comment: [jira-comment.txt](jira-comment.txt) — run the block below.\n", r
+                    )
+                    self.assertNotIn("has no evidence image", r + rep)
+                    for cid in ("TC-1", "TC-2", "TC-3"):
+                        self.assertIn(f"evidence/{cid}.png", rep)
+                else:
+                    self.assertIn("TC-2 has no evidence image", r)
+                    self.assertIn("TC-3 has no evidence image", r)
+                    self.assertNotIn("TC-1 has no evidence image", r)  # QUESTION does not trigger a gap
 
     def test_draft_lines_stay_single_and_true_is_no_text(self):
         plan = {

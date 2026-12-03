@@ -272,10 +272,23 @@ def verify_run(run_dir, slug, since=0, closing=False):
         cid for cid, status, c in done if status in ("PASS", "FAIL") and not str(c.get("actual") or "").strip()
     ]:
         todo.append(f"say in `actual` what you saw for each PASS and FAIL case: {', '.join(blank)} need `actual`")
-    if no_bug := [cid for cid, status, c in done if status == "FAIL" and not results.names_bug(c.get("bug"))]:
+    if no_bug := [cid for cid, st, c in done if st == "FAIL" and not results.names_bug(c.get("bug"))]:
         todo.append(
             f"a FAIL names its bug in `bug` (BUG-<n>, a known bug's hash or a Jira key): {', '.join(no_bug)} failed without a `bug`"
         )
+    if mode == "ticket" and status != "blocked":
+        no_ev = [
+            cid
+            for cid, st, c in done
+            if st in ("PASS", "FAIL")
+            and not str(c.get("evidence_error") or "").strip()
+            and not results.case_evidence_paths(run_dir, c)
+        ]
+        if no_ev:
+            todo.append(
+                f"capture a meaningful screenshot with `qa-mem evidence` for {', '.join(no_ev)} (or record "
+                "`--evidence-error '<why>'` if capture is not possible) and re-record with `qa-mem case`"
+            )
     brief = results.read_text(data / f"brief-{slug}.md")
     open_items = [
         k

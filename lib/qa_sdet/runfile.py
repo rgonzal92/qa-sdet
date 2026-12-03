@@ -77,9 +77,10 @@ class CaseResult:
     case_id: str  # the id the brief gives it (TC-n)
     status: str  # PASS, FAIL, BLOCKED, QUESTION or NOT_RUN
     note: str  # PASS and FAIL: what was seen (`actual`); the others: which step and why (`notes`)
-    evidence: str = ""  # a FAIL's case image, <run>/evidence/<id>.png; "" for none (a passing case takes none)
+    evidence: tuple[str, ...] | str = ()  # one or more <run>/evidence/<id>[-<slug>].png paths; () for none
     bug: str = ""  # BUG-n of a draft, a known bug's hash or a Jira key; a FAIL needs one
     unannotated: bool = False  # the image is a plain screenshot (qa-mem evidence failed): REPORT.md says so
+    evidence_error: str = ""  # why screenshot capture failed (kept separate from app FAIL)
 
 
 # ---------- the file ----------
@@ -146,18 +147,26 @@ def _reopen(doc: JsonObj) -> None:
 
 
 # ---------- qa-mem case ----------
-def _case_image(run: Path, cid: str, path: str) -> None:
-    want = run / "evidence" / f"{cid}.png"
-    if Path(path).resolve() != want.resolve():
-        raise core.BadInput(f"case: --evidence is the case's image, {want} (the report finds it by the case's id)")
-    if not want.is_file() or want.is_symlink() or not want.stat().st_size:
-        raise core.BadInput(f"case: no image at {want} yet: take it first (references/playwright-cli-tips.md)")
+def _case_image(run: Path, cid: str, path: str) -> str:
+    ev_dir = (run / "evidence").resolve()
+    given = Path(path)
+    p = given.resolve()
+    pat = results.case_image_re(cid)
+    if p.parent != ev_dir or not pat.fullmatch(p.name):
+        want = run / "evidence" / f"{cid}.png"
+        raise core.BadInput(
+            f"case: --evidence must be {want} or {run / 'evidence' / f'{cid}-<slug>.png'} "
+            "(the report finds case screenshots by the case's id)"
+        )
+    if given.is_symlink() or p.is_symlink() or not p.is_file() or not p.stat().st_size:
+        raise core.BadInput(f"case: no image at {p} yet: take it first (references/playwright-cli-tips.md)")
+    return f"evidence/{p.name}"
 
 
 def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
-    """`qa-mem case <run> --slug S <id> <STATUS> --note '<line>' [--evidence <png> [--unannotated]] [--bug <id>]`:
-    the case's entry in run-<slug>.json, put in place of any earlier one; the file starts from the brief when this
-    attempt has none."""
+    """`qa-mem case <run> --slug S <id> <STATUS> --note '<line>' [--evidence <png>]... [--unannotated]
+    [--evidence-error '<why>'] [--bug <id>]`: the case's entry in run-<slug>.json, put in place of any earlier one;
+    the file starts from the brief when this attempt has none."""
     run = _run_dir(run_dir, "case")
     cid, status, note, bug = (
         result.case_id.strip(),
@@ -165,6 +174,9 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
         " ".join(result.note.split()),
         result.bug.strip(),
     )
+    ev_raw = (result.evidence,) if isinstance(result.evidence, str) else tuple(result.evidence)
+    ev_given = [x for x in ev_raw if str(x).strip()]
+    ev_err = " ".join(str(result.evidence_error or "").split())
     if not re.fullmatch(r"[\w.-]{1,40}", cid):
         raise core.BadInput("case: give the case's id as the brief does (TC-1)")
     if status is None:
@@ -173,12 +185,15 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
         raise core.BadInput("case: --note says what you saw (PASS, FAIL) or which step stopped it and why")
     if status == "FAIL" and not results.names_bug(bug):
         raise core.BadInput("case: a FAIL names its bug: --bug BUG-<n>, a known bug's hash or a Jira key")
-    if result.unannotated and not result.evidence:
+    if result.unannotated and not ev_given:
         raise core.BadInput("case: --unannotated says the --evidence image is a plain screenshot; give its --evidence")
-    if result.evidence:
-        if status != "FAIL":
-            raise core.BadInput("case: --evidence is a FAIL's image only; a passing case needs no screenshot")
-        _case_image(run, cid, result.evidence)
+    ev_list: list[str] = []
+    if ev_given:
+        if status == "NOT_RUN":
+            raise core.BadInput(
+                "case: --evidence is only for executed cases (PASS, FAIL, QUESTION, BLOCKED), not NOT_RUN"
+            )
+        ev_list = list(dict.fromkeys(_case_image(run, cid, p) for p in ev_given))
     fields = _brief(run, slug, "case")
     given = results.given_cases(run, slug)
     if given and cid not in given:  # found in review: any id was taken, another page's case too
@@ -191,6 +206,8 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
         "status": status,
         ("actual" if status in SEEN else "notes"): note,
         **({"bug": bug} if bug else {}),
+        **({"evidence": ev_list} if ev_list else {}),
+        **({"evidence_error": ev_err} if ev_err else {}),
         **({"annotated": False} if result.unannotated else {}),
     }
     with _locked(run, slug):

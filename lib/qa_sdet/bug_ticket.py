@@ -135,8 +135,9 @@ def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str]]
     dups = jira_dups.load_dups(run).get(bid)
     warnings = [p for _, p in audit.draft_issues(text) + audit.oracle_issues(text, d["plan"])]
     named = Path(core.as_text(entry.get("evidence"))).name
-    files = [run / "evidence" / f"{bid}{ext}" for ext in (".png", "-console.png", ".webm", "-network.txt")]
+    files = [run / "evidence" / f"{bid}.png", *report_blocks.extra_bug_pngs(run, bid)]
     files += [run / "evidence" / named] if named not in ("", ".", "..") else []
+    files += [run / "evidence" / f"{bid}{ext}" for ext in ("-console.png", ".webm", "-network.txt")]
     files.append(run / "repro" / f"{bid}.spec.ts")
     out = {
         "run_dir": str(run.resolve()),

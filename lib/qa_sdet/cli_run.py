@@ -124,10 +124,27 @@ def cmd_probe(args: list[str]) -> int | None:
 def cmd_evidence(args: list[str]) -> int | None:
     from . import evidence
 
-    o = usage.opts(args, valued=("--selector", "--ref", "--label"))
-    if len(o["_"]) != 1 or ("--selector" in o) == ("--ref" in o) or not o.get("--label"):
-        raise core.BadInput("usage: qa-mem evidence <png> (--selector <css> | --ref <ref>) --label <text>")
-    return evidence.evidence(o["_"][0], o["--label"], selector=o.get("--selector"), ref=o.get("--ref"))
+    o = usage.opts(
+        args,
+        flags=("--no-box", "--keep-raw"),
+        valued=("--label",),
+        multi=("--selector", "--locator", "--ref"),
+    )
+    selectors = tuple(o.get("--selector") or ())
+    locators = tuple(o.get("--locator") or ())
+    refs = tuple(o.get("--ref") or ())
+    no_box = bool(o.get("--no-box"))
+    has_targets = bool(selectors or locators or refs)
+    if len(o["_"]) != 1 or "--label" not in o or (no_box == has_targets):
+        raise core.BadInput(f"usage: qa-mem evidence {usage.COMMANDS['evidence']}")
+    req = evidence.CaptureRequest(
+        selectors=selectors,
+        locators=locators,
+        refs=refs,
+        no_box=no_box,
+        keep_raw=bool(o.get("--keep-raw")),
+    )
+    return evidence.evidence(o["_"][0], o["--label"], req)
 
 
 def cmd_teardown(args: list[str]) -> int | None:
@@ -218,18 +235,26 @@ def cmd_body_check(args: list[str]) -> int | None:
 
 
 def cmd_case(args: list[str]) -> int | None:
-    o = usage.opts(args, valued=("--slug", "--note", "--evidence", "--bug"), flags=("--unannotated",))
+    o = usage.opts(
+        args,
+        valued=("--slug", "--note", "--evidence-error", "--bug"),
+        multi=("--evidence",),
+        flags=("--unannotated",),
+    )
     if len(o["_"]) != 3 or not o.get("--slug") or "--note" not in o:
         raise core.BadInput(f"usage: qa-mem case {usage.COMMANDS['case']}")
+    if "--evidence-error" in o and not o["--evidence-error"].strip():
+        raise core.BadInput("case: --evidence-error needs a short reason why screenshot capture failed")
     from . import runfile
 
     said = runfile.CaseResult(
         o["_"][1],
         o["_"][2],
         o["--note"],
-        o.get("--evidence") or "",
+        tuple(o.get("--evidence") or ()),
         o.get("--bug") or "",
         o.get("--unannotated", False),
+        o.get("--evidence-error") or "",
     )
     print(runfile.set_case(o["_"][0], o["--slug"], said))
     return 0

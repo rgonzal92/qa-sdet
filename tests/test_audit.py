@@ -84,8 +84,9 @@ class ExploreStopCheck(Base):
             "route: /form\ntarget: https://qa.example.com/form\nrun_id: t-1\nmode: ticket\n"
         )
         q = lambda *a: cli(a[0], str(d), "--slug", "form", *a[1:])
+        (d / "evidence/TC-1.png").write_bytes(b"png")
         with mock.patch.object(session, "pw", return_value=(True, "")):
-            q("case", "TC-1", "PASS", "--note", "Saved")
+            q("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(d / "evidence/TC-1.png"))
             self.assertIn("TC-2", " ".join(audit.verify_run(d, "form")))
             q("case", "TC-2", "QUESTION", "--note", "see Q1")
             q("record", '{"summary": "s", "stop_reason": "saturated"}')
@@ -94,6 +95,32 @@ class ExploreStopCheck(Base):
             (code, json.loads((d / ".data/run-form.json").read_text())["status"]), (0, "COMPLETED"), out + err
         )
         self.assertEqual(audit.verify_run(d, "form"), [])
+
+    def test_ticket_mode_verify_run_soft_enforces_evidence_on_pass_and_fail(self):
+        d = self.proj / "qa-out/2026-11-25-explore"
+        (d / "evidence").mkdir(parents=True, exist_ok=True)
+        # Missing evidence on PASS & FAIL bounces with actionable instruction
+        cases = [
+            {"id": "TC-1", "status": "PASS", "actual": "Saved"},
+            {"id": "TC-2", "status": "FAIL", "actual": "131 saved", "bug": "BUG-1"},
+            {"id": "TC-3", "status": "BLOCKED", "notes": "no data"},
+            {"id": "TC-4", "status": "QUESTION", "notes": "see Q1"},
+        ]
+        todo = self.stop(mode="ticket", cases=cases)
+        self.assertEqual(len(todo), 1, todo)
+        self.assertIn("TC-1, TC-2", todo[0])
+        self.assertIn("--evidence-error", todo[0])
+        # TC-10.png on disk does NOT satisfy TC-1
+        (d / "evidence/TC-10.png").write_bytes(b"png")
+        self.assertIn("TC-1", " ".join(self.stop(mode="ticket", cases=cases)))
+        # Multi-shot TC-1-dropdown.png satisfies TC-1; evidence_error satisfies TC-2
+        (d / "evidence/TC-1-dropdown.png").write_bytes(b"png")
+        cases[1]["evidence_error"] = "banner occluded target"
+        self.assertEqual(self.stop(mode="ticket", cases=cases), [])
+        # Explore mode does not enforce ticket-case screenshot check
+        (d / "evidence/TC-1-dropdown.png").unlink()
+        cases[1].pop("evidence_error")
+        self.assertEqual(self.stop(mode="explore", cases=cases), [])
 
     NOTHING = "\nMAY CHANGE: nothing (the user approved no change to the app's data)\n"
     APPROVED = "\nMAY CHANGE (the user approved exactly these):\n- create zones named qa-sdet-…\n"
@@ -428,23 +455,34 @@ class AuditBugs(Rendering):
         for rel in ("bugs/BUG-1.md", "evidence/BUG-1-network.txt", "repro/BUG-1.spec.ts"):
             self.assertIn(f"]({rel}) |", supporting)  # each in the evidence registry
 
-    def test_a_failed_case_without_its_image_is_an_evidence_gap(self):
-        """Only a FAIL needs its image (changed 2026-12-02: a PASS did too)."""
-        plan = {**PLAN1_ANSWERED, "cases": [*PLAN1["cases"], {**PLAN1["cases"][1], "id": "TC-3"}]}
+    def test_executed_cases_without_evidence_or_error_are_evidence_gaps(self):
+        """PASS and FAIL cases need a non-empty screenshot or an evidence_error note."""
+        plan = {
+            **PLAN1_ANSWERED,
+            "cases": [
+                *PLAN1["cases"],
+                {**PLAN1["cases"][1], "id": "TC-3"},
+                {**PLAN1["cases"][1], "id": "TC-4"},
+            ],
+        }
         cases = [
-            {"id": "TC-1", "status": "PASS", "actual": "Saved"},  # no image: none needed
-            {"id": "TC-2", "status": "FAIL", "actual": "131 saved"},
-            {"id": "TC-3", "status": "FAIL", "actual": "132 saved"},
+            {"id": "TC-1", "status": "PASS", "actual": "Saved"},  # TC-1.png present -> no gap
+            {"id": "TC-2", "status": "FAIL", "actual": "131 saved"},  # 0-byte png -> gap
+            {"id": "TC-3", "status": "PASS", "actual": "Shown"},  # no png, no error -> gap
+            {"id": "TC-4", "status": "PASS", "actual": "Shown", "evidence_error": "canvas blank"},  # error -> no gap
         ]
         d = self.rundir("2026-11-25-gap", plan=plan, runs=[("form", {**RUN1, "cases": cases})])
+        (d / "evidence/TC-1.png").write_bytes(b"png")
         (d / "evidence/TC-2.png").write_bytes(b"")  # 0 bytes: no image
-        (d / "evidence/TC-3.png").write_bytes(b"png")
         report.write_report(d)
         r = report.render_handoff(d)
-        self.assertIn(" after these checks:\n   - TC-2 has no evidence image: take it or say why.\n", r)
-        self.assertIn("- TC-002 failed without an evidence image.\n", (d / "REPORT.md").read_text())
+        rep = (d / "REPORT.md").read_text()
+        self.assertIn("- TC-2 has no evidence image: take it or say why.\n", r)
+        self.assertIn("- TC-3 has no evidence image: take it or say why.\n", r)
+        self.assertIn("- TC-002 has no evidence image.\n", rep)
+        self.assertIn("- TC-003 has no evidence image.\n", rep)
         self.assertNotIn("TC-1 has no evidence image", r)
-        self.assertNotIn("TC-3 has no evidence image", r)
+        self.assertNotIn("TC-4 has no evidence image", r)
 
     def test_contract_warnings(self):
         spec = (

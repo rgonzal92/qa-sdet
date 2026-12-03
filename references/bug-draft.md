@@ -29,8 +29,8 @@ Per CONFIRMED or SUSPECTED bug write `<out>/bugs/BUG-<n>.md`, `<out>/repro/BUG-<
 <who is hurt and how>. <SEVERITY>: <the severity line above that matches>.
 
 ## Evidence (attach these files to the Jira item: the local links below don't open from Jira)
-- Screenshot: BUG-<n>.png ![BUG-<n>](../evidence/BUG-<n>.png) (red box marks the problem)
-- Video: BUG-<n>.webm (../evidence/BUG-<n>.webm), the clean-state repro (SUSPECTED: the attempt that didn't show it)
+- Screenshot: BUG-<n>.png ![BUG-<n>](../evidence/BUG-<n>.png) (red box marks the problem; list any additional BUG-<n>-<slug>.png)
+- Video: BUG-<n>.webm (../evidence/BUG-<n>.webm), the 60 fps clean-state repro with visible cursor (SUSPECTED: the attempt that didn't show it)
 - Network: `<METHOD> <path>` → <status> (redacted); the request and response bodies: BUG-<n>-network.txt (../evidence/BUG-<n>-network.txt), when it was an API call (tips file, "Network evidence")
 - Console: <message>
 - Console image (a bug that is a console error: tips file, "Evidence image"): BUG-<n>-console.png ![BUG-<n> console](../evidence/BUG-<n>-console.png); when `qa-mem console-card` made none (`made` false), end the Console line with `(no console image: Pillow is not installed)` instead

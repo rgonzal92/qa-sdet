@@ -204,18 +204,66 @@ class Case(RunFileBase):
         self.assertEqual(self.qa(*failed, "--evidence", str(png))[0], 0)  # boxed after all: the flag goes
         self.assertNotIn("annotated", self.doc()["cases"][0])
 
-    def test_only_a_failed_case_takes_an_image(self):
-        """A passing case needs no screenshot (changed 2026-12-02): --evidence on any other status is refused, so an
-        explorer still taking one hears so at once."""
-        (self.d / "evidence/TC-1.png").write_bytes(b"png")
-        for status in ("PASS", "BLOCKED", "QUESTION", "NOT_RUN"):
+    def test_executed_cases_take_repeatable_evidence_and_evidence_error(self):
+        """PASS, FAIL, QUESTION and BLOCKED accept one or more case screenshots (TC-1.png or TC-1-<slug>.png) and/or
+        --evidence-error; NOT_RUN rejects --evidence; TC-10.png never matches TC-1."""
+        ev = self.d / "evidence"
+        for name in ("TC-1.png", "TC-1-open.png", "TC-1-saved.png", "TC-10.png"):
+            (ev / name).write_bytes(b"png")
+        # Multi-screenshot PASS (deduplicated in order)
+        code, out = self.qa(
+            "case",
+            "TC-1",
+            "PASS",
+            "--note",
+            "Dropdown updated and saved",
+            "--evidence",
+            str(ev / "TC-1-open.png"),
+            "--evidence",
+            str(ev / "TC-1-saved.png"),
+            "--evidence",
+            str(ev / "TC-1-open.png"),
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(
+            self.doc()["cases"][0],
+            {
+                "id": "TC-1",
+                "status": "PASS",
+                "actual": "Dropdown updated and saved",
+                "evidence": ["evidence/TC-1-open.png", "evidence/TC-1-saved.png"],
+            },
+        )
+        # QUESTION and BLOCKED accept --evidence too
+        for status in ("QUESTION", "BLOCKED"):
             with self.subTest(status=status):
-                code, out = self.qa(
-                    "case", "TC-1", status, "--note", "Saved", "--evidence", str(self.d / "evidence/TC-1.png")
-                )
-                self.assertEqual(code, 2, out)
-                self.assertIn("FAIL", out)
-        self.assertFalse(self.f.exists())
+                code, out = self.qa("case", "TC-1", status, "--note", "needs check", "--evidence", str(ev / "TC-1.png"))
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.doc()["cases"][0]["evidence"], ["evidence/TC-1.png"])
+        # NOT_RUN rejects --evidence
+        code, out = self.qa("case", "TC-1", "NOT_RUN", "--note", "ended", "--evidence", str(ev / "TC-1.png"))
+        self.assertEqual(code, 2, out)
+        self.assertIn("NOT_RUN", out)
+        # TC-10.png must NOT match TC-1
+        code, out = self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(ev / "TC-10.png"))
+        self.assertEqual(code, 2, out)
+        # --evidence-error persisted on PASS without flipping status
+        code, out = self.qa(
+            "case", "TC-1", "PASS", "--note", "Saved", "--evidence-error", "element occluded by cookie banner"
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(
+            self.doc()["cases"][0],
+            {
+                "id": "TC-1",
+                "status": "PASS",
+                "actual": "Saved",
+                "evidence_error": "element occluded by cookie banner",
+            },
+        )
+        # Blank --evidence-error is refused
+        code, out = self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence-error", "   ")
+        self.assertEqual(code, 2, out)
 
     def test_an_earlier_attempts_file_is_started_over(self):
         """A route dispatched again keeps its earlier run file (dispatch saved a copy for carry_prior): the first case
@@ -478,8 +526,29 @@ class Finish(RunFileBase):
 
     def ready(self, **fields):
         for n, said in ((1, "Saved"), (2, "Error shown")):
-            self.qa("case", f"TC-{n}", "PASS", "--note", said)
+            png = self.d / f"evidence/TC-{n}.png"
+            png.write_bytes(b"png")
+            self.qa("case", f"TC-{n}", "PASS", "--note", said, "--evidence", str(png))
         self.qa("record", json.dumps({"stop_reason": "saturated", "summary": "2 cases pass", **fields}))
+
+    def test_ticket_finish_soft_enforces_screenshot_or_evidence_error_without_flipping_pass(self):
+        for n, said in ((1, "Saved"), (2, "Error shown")):
+            self.qa("case", f"TC-{n}", "PASS", "--note", said)
+        self.qa("record", json.dumps({"stop_reason": "saturated", "summary": "2 cases pass"}))
+        code, out = self.qa("finish", browser=Browser())
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.doc()["status"], "INCOMPLETE")
+        self.assertIn("TC-1, TC-2", out)
+        self.assertIn("--evidence-error", out)
+        # Status stays PASS (never flipped to FAIL)
+        self.assertEqual([c["status"] for c in self.doc()["cases"]], ["PASS", "PASS"])
+        # Satisfy TC-1 with a screenshot and TC-2 with --evidence-error -> closes cleanly
+        (self.d / "evidence/TC-1-saved.png").write_bytes(b"png")
+        self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(self.d / "evidence/TC-1-saved.png"))
+        self.qa("case", "TC-2", "PASS", "--note", "Error shown", "--evidence-error", "toast dismissed before capture")
+        code, out = self.qa("finish", "--close", browser=Browser())
+        self.assertEqual((code, self.doc()["status"]), (0, "COMPLETED"), out)
+        self.assertEqual([c["status"] for c in self.doc()["cases"]], ["PASS", "PASS"])
 
     def test_nothing_to_judge_closes_the_run_in_one_call_and_keeps_the_browser(self):
         self.ready()

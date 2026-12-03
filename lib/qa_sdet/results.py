@@ -141,6 +141,48 @@ def not_tested(obj):
     return [(c, t) for c, t in out if t]
 
 
+def case_image_re(cid: str) -> re.Pattern[str]:
+    """Matches `<cid>.png` or `<cid>-<slug>.png` (never matching TC-10.png for TC-1)."""
+    return re.compile(rf"^{re.escape(cid)}(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?\.png$")
+
+
+def case_evidence_paths(run_dir: str | Path, c: JsonObj) -> list[str]:
+    """Ordered deduplicated relative `evidence/<name>` paths of non-empty regular PNGs for case `c`: explicit
+    `c['evidence']` entries first (confined to `<run>/evidence/`), then disk discovery of `<cid>.png` and
+    `<cid>-<slug>.png` (`<cid>.png` before `<cid>-*.png`)."""
+    cid = str(c.get("id") or "").strip()
+    ev_dir = Path(run_dir) / "evidence"
+    if not ev_dir.is_dir() or ev_dir.is_symlink():
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add_name(name: str) -> None:
+        if not name or name in (".", "..") or "/" in name or "\\" in name or not name.lower().endswith(".png"):
+            return
+        rel = f"evidence/{name}"
+        if rel in seen:
+            return
+        p = ev_dir / name
+        if p.is_file() and not p.is_symlink() and p.stat().st_size > 0:
+            seen.add(rel)
+            out.append(rel)
+
+    explicit = c.get("evidence")
+    if isinstance(explicit, list):
+        for item in explicit:
+            if isinstance(item, str) and item.strip():
+                add_name(Path(item).name)
+    if cid and re.fullmatch(r"[\w.-]{1,40}", cid):
+        pat = case_image_re(cid)
+        disk = [p.name for p in ev_dir.iterdir() if pat.fullmatch(p.name)]
+        nat = lambda s: [int(x) if x.isdigit() else x.lower() for x in re.split(r"(\d+)", s)]
+        disk.sort(key=lambda name: (0 if name == f"{cid}.png" else 1, nat(name)))
+        for name in disk:
+            add_name(name)
+    return out
+
+
 def bug_id(b):
     for f in ("draft_path", "evidence"):
         m = re.search(r"(BUG-\d+)\.\w+$", str(b.get(f) or ""))
@@ -313,6 +355,10 @@ def merged_cases(
         }
         if "annotated" in res:
             merged["annotated"] = res["annotated"]
+        if isinstance(res.get("evidence"), list):
+            merged["evidence"] = [str(x) for x in res["evidence"] if isinstance(x, str) and x.strip()]
+        if isinstance(res.get("evidence_error"), str) and res["evidence_error"].strip():
+            merged["evidence_error"] = res["evidence_error"].strip()
         ran_on = core.norm_build(res["build"] if isinstance(res.get("build"), str) else run_build.get(cid))
         if (
             tk in keys

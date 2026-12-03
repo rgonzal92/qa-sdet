@@ -80,6 +80,24 @@ def has_image(p):
     return p.is_file() and p.stat().st_size > 0
 
 
+def extra_bug_pngs(run_dir: Path, bid: str) -> list[Path]:
+    """Additional non-empty BUG-<n>-*.png screenshots in `<run>/evidence/` (excluding `<bid>-console.png` and never
+    `.data/raw/*`), sorted naturally so `BUG-1-2.png` precedes `BUG-1-10.png`."""
+    if not bid or not re.fullmatch(r"BUG-\d+", bid):
+        return []
+    ev_dir = Path(run_dir) / "evidence"
+    if ev_dir.is_symlink() or not ev_dir.is_dir():
+        return []
+    pat = re.compile(rf"^{re.escape(bid)}-[A-Za-z0-9][A-Za-z0-9._-]*\.png$", re.I)
+    console = f"{bid}-console.png".lower()
+    found = [
+        p
+        for p in ev_dir.iterdir()
+        if pat.fullmatch(p.name) and p.name.lower() != console and not p.is_symlink() and has_image(p)
+    ]
+    return sorted(found, key=lambda p: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", p.name.lower())])
+
+
 def draft_title(draft_path, fallback):
     for line in results.read_text(draft_path).splitlines():
         if line.startswith("# "):
@@ -440,6 +458,7 @@ def _filing(b, owners, folder: Folder, doubt):
         for p in dict.fromkeys(
             (
                 run_abs / "evidence" / f"{bid}.png",
+                *extra_bug_pngs(run_abs, bid),
                 *([run_abs / "evidence" / named] if named not in ("", ".", "..") else []),
                 run_abs / "evidence" / f"{bid}-console.png",  # qa-mem console-card: its console errors
                 run_abs / "evidence" / f"{bid}.webm",
@@ -483,9 +502,15 @@ def bug_entry(b, owners, here, level, folder: Folder):
         if b.get("evidence") and has_image(run_dir / "evidence" / ev.name)
         else ""
     )
+    extras = [
+        f"[image ({md.one_line(p.stem[len(bid) + 1 :])})](evidence/{quote(p.name)})"
+        for p in extra_bug_pngs(run_dir, bid)
+        if f"evidence/{quote(p.name)}" != img
+    ]
     files = [
         f"[draft](bugs/{bid}.md)" if bid and (run_dir / "bugs" / f"{bid}.md").is_file() else "",
         f"[image]({img})" + (" (not highlighted)" if b.get("annotated") is False else "") if img else "",
+        *extras,
         f"[console](evidence/{bid}-console.png)"
         if bid and has_image(run_dir / "evidence" / f"{bid}-console.png")
         else "",
@@ -505,12 +530,16 @@ def bug_entry(b, owners, here, level, folder: Folder):
 
 
 def evidence_gaps(cases, run_dir):
-    """Ids of the FAIL cases without a non-empty evidence/<id>.png (a passing case needs no image)."""
+    """Ids of executed PASS/FAIL cases lacking both a non-empty screenshot and an evidence_error note."""
     out = []
     for c in cases:
-        p = Path(run_dir) / "evidence" / f"{c['id']}.png"
-        if c["status"] == "FAIL" and re.fullmatch(r"[A-Za-z]+-\d+", str(c["id"])) and not has_image(p):
-            out.append(c["id"])
+        cid = str(c.get("id") or "")
+        if c.get("status") not in ("PASS", "FAIL") or not re.fullmatch(r"[A-Za-z]+-\d+", cid):
+            continue
+        if core.as_text(c.get("evidence_error")).strip():
+            continue
+        if not results.case_evidence_paths(run_dir, c):
+            out.append(cid)
     return out
 
 
