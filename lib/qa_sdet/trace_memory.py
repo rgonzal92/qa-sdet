@@ -246,7 +246,9 @@ def _anchor_files(
         root = (core.git(repo, "rev-parse", "--show-toplevel") or "").strip()
         if root:
             status = core.git(repo, "--no-optional-locks", "status", "--porcelain", "--", ".")
-            if status is not None and bool(status.strip()):
+            if status is None:
+                return [], {}, f"git status unreadable: {repo}"
+            if status.strip():
                 return [], {}, f"dirty repo: {repo}"
             branch = (core.git(repo, "rev-parse", "--abbrev-ref", "HEAD") or "").strip() or None
             head = (core.git(repo, "rev-parse", "--short", "HEAD") or "").strip() or None
@@ -266,12 +268,12 @@ def _topic_key(routes: Sequence[str], title: str) -> str:
 
 def _norm_route_safe(raw: object) -> str:
     """Normalize a route even if scrub.redact() already turned `user:pass@` into `[REDACTED]@` (which urlsplit
-    otherwise rejects as an invalid IPv6 URL)."""
+    otherwise rejects as an invalid IPv6 URL), and mask any email PII segments to `:id`."""
     s = core.as_text(raw).strip()
     if not s:
         return ""
     s = _URL_AUTH_RE.sub(r"\1", s)
-    return scrub.redact(core.norm_route(s))
+    return scrub.redact(_EMAIL_RE.sub(":id", core.norm_route(s)))
 
 
 def _norm_routes(raw: object) -> list[str]:
@@ -564,8 +566,8 @@ def ingest_plan_trace(
     )
     title = (
         core.as_text(sa.get("title")).strip()
-        or core.as_text(plan.get("title")).strip()
         or first_summary
+        or core.as_text(plan.get("title")).strip()
         or summary[:MAX_TITLE]
     )
     hints, consumers, routes = _plan_hints_and_consumers(sa, plan)
@@ -837,7 +839,7 @@ def card_trace_block(
         ).fetchall()
         raw_rows.extend((False, x) for x in rows if x["kind"] in CARD_HINT_KINDS)
 
-    focus_stems = {w.lower().rstrip("s") for w in focus_words if len(w) >= 3}
+    focus_stems = {stem for w in focus_words if len(w) >= 3 and (stem := w.lower().rstrip("s"))}
     if focus_stems and "*" not in group:
         grows = con.execute(
             "SELECT id, trace_id, page, kind, text, role, ts FROM trace_hints WHERE page='*' ORDER BY ts DESC LIMIT ?",
@@ -845,7 +847,7 @@ def card_trace_block(
         ).fetchall()
         for x in grows:
             if x["kind"] == "precondition":
-                hwords = {w.rstrip("s") for w in core.norm(x["text"]).split()}
+                hwords = {stem for w in core.norm(x["text"]).split() if (stem := w.rstrip("s"))}
                 if hwords & focus_stems:
                     raw_rows.append((True, x))
     if not raw_rows:
@@ -854,7 +856,8 @@ def card_trace_block(
     # Focus matches first, then page-specific before '*', then newest ts
     def rank(item: tuple[bool, sqlite3.Row]) -> tuple[int, int, str, int]:
         is_global, x = item
-        focus_hit = bool(focus_stems and ({w.rstrip("s") for w in core.norm(x["text"]).split()} & focus_stems))
+        hwords = {stem for w in core.norm(x["text"]).split() if (stem := w.rstrip("s"))}
+        focus_hit = bool(focus_stems and (hwords & focus_stems))
         return (0 if focus_hit else 1, 1 if is_global else 0, "", 0)
 
     raw_rows.sort(key=lambda it: int(it[1]["id"]))  # same ts (one trace): keep author order

@@ -8,6 +8,7 @@ import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 from support import FIX, MemBase, cli, core, git, git_repo, load_hook, run
 
@@ -842,6 +843,80 @@ class TraceCLIAndRetrieval(MemBase):
         _ = trace_memory.prior_traces(self.con, ["speed", "zone", "feature"], ["/form"])
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         self.assertLess(elapsed_ms, 500.0)  # generous CI ceiling; local is ~1-3 ms
+
+    def test_audit_hardening_route_email_plan_title_empty_stem_and_git_status_fail_closed(self):
+        repo = self.make_repo("auditapp")
+        # 1. Email PII in routes is masked before SQLite persistence
+        res = trace_memory.save_trace(
+            self.con,
+            {
+                "title": "User profile",
+                "summary": "Displays user details.",
+                "routes": [
+                    "/users/alice@example.com/profile",
+                    "https://qa.example.com/users/bob@example.org?token=secret123456",
+                ],
+                "files": [{"repo": str(repo), "src": "src/Form.jsx"}],
+                "hints": [
+                    {"page": "/users/carol@example.com/settings", "kind": "navigation", "text": "Open User Settings"},
+                    {"page": "*", "kind": "precondition", "text": "Requires user's admin role", "role": "admin"},
+                ],
+                "consumers": [
+                    {"area": "Profile card", "route": "/users/dave@example.net", "layer": "ui", "relationship": "Shows"}
+                ],
+            },
+        )
+        self.assertTrue(res["stored"])
+        row = self.con.execute(
+            "SELECT topic_key, routes, consumers FROM trace_knowledge WHERE id=?", (res["id"],)
+        ).fetchone()
+        hint_pages = [r[0] for r in self.con.execute("SELECT page FROM trace_hints WHERE trace_id=?", (res["id"],))]
+        blob = f"{row['topic_key']} {row['routes']} {row['consumers']} {hint_pages}"
+        for addr in ("alice@example.com", "bob@example.org", "carol@example.com", "dave@example.net"):
+            self.assertNotIn(addr, blob)
+        self.assertIn("/users/:id/profile", row["routes"])
+        self.assertIn("/users/:id/settings", hint_pages)
+
+        # 2. Empty stem ('sss' -> '') must not spuriously match global '*' possessive preconditions
+        self.assertEqual(trace_memory.card_trace_block(self.con, "/unrelated", focus_words=["sss"]), [])
+
+        # 3. Standard ticket plan.json uses tickets[0].summary instead of bare key plan.title
+        plan = {
+            "kind": "ticket",
+            "title": "PROJ-1234, PROJ-1250",
+            "tickets": [{"key": "PROJ-1234", "summary": "Speed zone limit validation"}],
+            "source_analysis": {
+                "summary": "Validates speed limits on /zones.",
+                "files": [{"repo": str(repo), "src": "src/Form.jsx"}],
+                "navigation": [{"route": "/zones", "text": "Settings -> Zones"}],
+            },
+        }
+        p_res = trace_memory.ingest_plan_trace(self.con, plan, "2026-12-03T00:00:00Z")
+        self.assertTrue(p_res["stored"])
+        prow = self.con.execute("SELECT title, topic_key FROM trace_knowledge WHERE id=?", (p_res["id"],)).fetchone()
+        self.assertEqual(prow["title"], "Speed zone limit validation")
+        self.assertIn("speed-zone-limit-validation", prow["topic_key"])
+
+        # 4. Confirmed git repo where `git status` fails (returns None) fails closed instead of storing
+        orig_git = core.git
+
+        def flaky_git(path, *args, **kw):
+            if "status" in args:
+                return None
+            return orig_git(path, *args, **kw)
+
+        with mock.patch.object(core, "git", side_effect=flaky_git):
+            g_res = trace_memory.save_trace(
+                self.con,
+                {
+                    "title": "Unreadable status trace",
+                    "summary": "Should not store when git status fails.",
+                    "routes": ["/zones"],
+                    "files": [{"repo": str(repo), "src": "src/Form.jsx"}],
+                },
+            )
+        self.assertFalse(g_res["stored"])
+        self.assertIn("git status", g_res["reason"])
 
 
 if __name__ == "__main__":
