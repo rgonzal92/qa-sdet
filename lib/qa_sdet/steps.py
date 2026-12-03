@@ -1107,6 +1107,8 @@ def _case_end(cr: CaseRun, st: CaseState) -> list[str]:
     captured on passing cases too unless explicit capture step(s) ran)."""
     lines = st.lines
     if st.failed:
+        if cr.goto and st.where.startswith("step 1 ") and st.hint == HINTS["missing"]:  # a dialog opened by hand went
+            st.hint += " (run-cases navigated to target first; include steps to open any dialog or menu)"
         hint = [f"  hint: {st.hint}"] if st.hint else []
         lines += [f"  FAILED {st.failed}", *hint, f"  snapshot: {_snapshot(cr.run, cr.case_id)}"]
         st.label = f"{cr.case_id}: stopped, {st.where}"

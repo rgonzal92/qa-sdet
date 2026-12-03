@@ -39,6 +39,8 @@ VERSION_RUNS, VERSION_RATE_JUMP, VERSION_FRICTION_X, VERSION_FRICTION_MIN = 3, 0
 SLOW_WAIT_S, SLOW_WAIT_SHARE, SLOW_CALLS = 15.0, 0.15, 3  # one run's wait for Claude Code's own check
 SLOW_VERB_S, SLOW_VERB_SHARE, SLOW_VERB_MEAN = 20.0, 0.30, 2.0  # a verb's seconds, share of all, seconds a call
 FLAKY_N, FLAKY_SHARE = 4, 0.30
+# qa-mem commands that run many browser actions in one call: never slow by a single action's latency, still flaky
+COMPOSITE_VERBS = frozenset({"qa-mem:run-cases", "qa-mem:page-start", "qa-mem:body-check", "qa-mem:finish"})
 CACHE_SHARE, CACHE_REQUESTS = 0.50, 5  # prompt tokens read from the cache, over this many requests
 BLOAT_INLINE, BLOAT_BYTES, BLOAT_IMAGES = 3, 32_768, 8  # one run's whole-page snapshots, largest output, images read
 DEDUP_SECONDS = 2  # a tool_fail this close to its cli_error is the same failed call
@@ -811,7 +813,10 @@ def _slow_or_flaky_verbs(w: Window) -> Finding | None:
     slow = [
         k
         for k, v in w.verbs.items()
-        if v["s"] >= SLOW_VERB_S and v["s"] >= SLOW_VERB_SHARE * total and v["s"] >= SLOW_VERB_MEAN * max(1, v["n"])
+        if k not in COMPOSITE_VERBS
+        and v["s"] >= SLOW_VERB_S
+        and v["s"] >= SLOW_VERB_SHARE * total
+        and v["s"] >= SLOW_VERB_MEAN * max(1, v["n"])
     ]
     flaky = [k for k, v in w.verbs.items() if v["n"] >= FLAKY_N and v["fail"] >= FLAKY_SHARE * v["n"]]
     if not (slow or flaky):

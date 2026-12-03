@@ -10,9 +10,11 @@ import time
 import unittest
 from unittest import mock
 
+import report_invariants
+
 from support import PLAN, Base, cli, triage
 
-from qa_sdet import audit, results, session, workspace
+from qa_sdet import audit, core, report, results, session, workspace
 
 BASE = "https://qa.example.com"
 CFG = {"qaBaseUrl": BASE, "allowedHosts": ["qa.example.com"], "browser": "chrome"}
@@ -189,6 +191,57 @@ class Case(RunFileBase):
         self.assertFalse(self.f.exists())
         (ev / "TC-1.png").write_bytes(b"png")
         self.assertEqual(self.qa("case", *failed, str(ev / "TC-1.png"))[0], 0)
+
+    def test_a_fail_may_cite_its_bugs_image(self):
+        """Found live: a FAIL with --bug BUG-1 gave the BUG-1.png it had just taken and case refused it (exit 2). The
+        FAIL's own bug's image (BUG-<m>.png, BUG-<m>-<slug>.png) is its evidence too; another bug's, an image outside
+        evidence/, or the bug's image on a case that doesn't FAIL with that bug stays refused."""
+        ev = self.d / "evidence"
+        for name in ("BUG-1.png", "BUG-1-after.png", "BUG-2.png", "BUG-10.png", "TC-2.png"):
+            (ev / name).write_bytes(b"png")
+        (self.t / "BUG-1.png").write_bytes(b"png")
+        failed = ("case", "TC-1", "FAIL", "--note", "131 saved", "--bug", "BUG-1", "--evidence")
+        for name in ("BUG-1.png", "BUG-1-after.png"):
+            with self.subTest(name=name):
+                code, out = self.qa(*failed, str(ev / name))
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.doc()["cases"][0]["evidence"], [f"evidence/{name}"])
+        for path in (ev / "BUG-2.png", ev / "BUG-10.png", ev / "TC-2.png", self.t / "BUG-1.png"):
+            with self.subTest(path=path):
+                code, out = self.qa(*failed, str(path))
+                self.assertEqual(code, 2, out)
+                self.assertIn("evidence/TC-1.png", out)
+                self.assertIn("evidence/BUG-1.png", out)  # the error names the bug's image this FAIL may give
+        for args in (
+            ("PASS", "--note", "Saved"),
+            ("QUESTION", "--note", "see Q1", "--bug", "BUG-1"),
+            ("FAIL", "--note", "131 saved", "--bug", "PROJ-9"),
+        ):
+            with self.subTest(args=args):
+                code, out = self.qa("case", "TC-1", *args, "--evidence", str(ev / "BUG-1.png"))
+                self.assertEqual(code, 2, out)
+                self.assertIn("evidence/TC-1.png", out)
+                self.assertNotIn("BUG-1.png", out)  # no bug image is this case's to give
+
+    def test_a_fail_citing_its_bugs_image_renders_one_evidence_entry(self):
+        """The case and its bug share evidence/BUG-1.png: REPORT.md lists it once (E-001) and keeps its structure."""
+        self.given("TC-1")
+        (self.d / "evidence/BUG-1.png").write_bytes(b"png")
+        (self.d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n")
+        bug = {"route": "/form", "title": "Speed accepts 131", "severity": "HIGH", "classification": "CONFIRMED",
+               "ticket": "PROJ-1", "draft_path": "bugs/BUG-1.md", "evidence": "evidence/BUG-1.png"}  # fmt: skip
+        self.assertEqual(self.qa("record", json.dumps({"bugs": [bug]}))[0], 0)
+        png = str(self.d / "evidence/BUG-1.png")
+        code, out = self.qa("case", "TC-1", "FAIL", "--note", "131 saved", "--bug", "BUG-1", "--evidence", png)
+        self.assertEqual(code, 0, out)
+        report.write_report(self.d)
+        text = (self.d / "REPORT.md").read_text()
+        rep = report._gather(self.d, core.config(), results.load_run(self.d))
+        self.assertEqual(report_invariants.issues(rep, text, rep.drafts), [])
+        self.assertEqual(text.count("[evidence/BUG-1.png](evidence/BUG-1.png)"), 1, text)
+        self.assertIn("| TC-001 |", text)
+        self.assertIn("| [E-001](evidence/BUG-1.png), F-001 |", text)  # the case's row
+        self.assertIn("- **Evidence:** [E-001](evidence/BUG-1.png), ", text)  # its finding cites the same entry
 
     def test_a_plain_screenshot_is_said_unannotated(self):
         """references/*-tips.md "Evidence image": when qa-mem evidence exits 1 the explorer takes a plain screenshot and

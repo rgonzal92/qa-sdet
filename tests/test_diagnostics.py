@@ -288,6 +288,26 @@ class Findings(unittest.TestCase):
         missing = [summary(slug=f"m{i}", status="UNKNOWN", missing_run_file=True, build_known=False) for i in range(2)]
         self.assertNotIn("build_detection_broken", codes(missing))  # missing run files never read a build
 
+    def test_a_composite_qa_mem_verb_is_never_slow_but_may_be_flaky(self):
+        """Found in a digest: `slow: 3 calls, 34s, 0 failed: qa-mem:run-cases`. run-cases, page-start, body-check and
+        finish each run many browser actions in one call: their time is no single action's latency. A failing one still
+        counts."""
+        for verb in sorted(dg.COMPOSITE_VERBS):
+            with self.subTest(verb=verb):
+                slow = summary(verbs={verb: {"n": 3, "s": 34.0, "fail": 0}, "click": {"n": 10, "s": 5.0, "fail": 0}})
+                self.assertNotIn("slow_or_flaky_verbs", codes([slow]))
+                flaky = summary(verbs={verb: {"n": 4, "s": 40.0, "fail": 2}})
+                (f,) = [f for f in dg.analyze([flaky]).findings if f.code == "slow_or_flaky_verbs"]
+                self.assertEqual([e["label"] for e in f.evidence], ["flaky: 4 calls, 40s, 2 failed"])
+        self.assertEqual(
+            dg.COMPOSITE_VERBS, {"qa-mem:run-cases", "qa-mem:page-start", "qa-mem:body-check", "qa-mem:finish"}
+        )
+        slow = summary(
+            verbs={"qa-mem:run-cases": {"n": 3, "s": 34.0, "fail": 0}, "click": {"n": 10, "s": 30.0, "fail": 0}}
+        )
+        (f,) = [f for f in dg.analyze([slow]).findings if f.code == "slow_or_flaky_verbs"]
+        self.assertEqual([e["value"] for e in f.evidence], ["click"])  # a browser verb as slow is still named
+
     def test_browser_output_that_fills_the_prompt_is_named_with_its_counts(self):
         """A run's inline snapshots, its largest browser output or its image reads, each past its threshold: the counts
         and where the cheaper ways are; numbers and the run only, so the digest can anonymize it."""

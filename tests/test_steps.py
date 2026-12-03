@@ -1103,6 +1103,30 @@ class Batched(RunCasesBase):
         self.assertEqual(out.count(f"end: {self.URL}"), 2)
         self.assertEqual(len(page.batches[0]["steps"]), 3)  # the batch stops at the failure itself
 
+    def test_a_first_step_missing_after_the_cases_own_load_says_the_page_was_reloaded(self):
+        """Found live: a case's first step looked for a dialog the explorer had opened by hand; run-cases loaded the
+        target first, so the dialog was gone. The hint says so, only when this case's load ran and step 1 found nothing."""
+        ghost = "getByRole('dialog').getByRole('button', { name: 'Save' })"
+        missing = lambda k: {"k": k, "error": f'"{ghost}" does not match any elements.', "kind": "missing"}
+        reloaded = "(run-cases navigated to target first; include steps to open any dialog or menu)"
+        answers = [{"out": [missing(1)], "href": self.URL}, {"out": [{"k": 1}, missing(2)], "href": self.URL}]
+        script = {"TC-1": [["click", ghost]], "TC-2": [["press", "Tab"], ["click", ghost]]}
+        code, out, page = self.run_cases(script, BatchPage(self.clock, answers))
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c for c in page.calls if c[0] == "goto"], [["goto", self.URL]] * 2)
+        hints = [x.strip() for x in out.splitlines() if x.strip().startswith("hint:")]
+        self.assertEqual(hints, [f"hint: {steps.HINTS['missing']} {reloaded}", f"hint: {steps.HINTS['missing']}"])
+        # the page as page-start left it (no load of the case's own): the plain hint
+        trace = [{"t": "o", "v": "qa-mem:page-start"}]
+        (self.d / ".data/trace-form.jsonl").write_text("".join(json.dumps(r) + "\n" for r in trace))
+        page = BatchPage(self.clock, [{"out": [missing(1)], "href": self.URL}])
+        page.url = self.URL
+        code, out, page = self.run_cases({"TC-1": [["click", ghost]]}, page)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("goto", page.verbs())
+        self.assertIn(f"hint: {steps.HINTS['missing']}\n", out)
+        self.assertNotIn(reloaded, out)
+
     def test_a_batch_cut_by_the_time_cap_names_the_step_not_started(self):
         page = BatchPage(self.clock, [{"out": [{"k": 1}], "stopped": 2, "href": self.URL}])
         code, out, page = self.run_cases({"TC-1": [["press", "Tab"], ["press", "Tab"]]}, page)

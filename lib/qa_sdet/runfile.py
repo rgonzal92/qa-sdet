@@ -147,15 +147,18 @@ def _reopen(doc: JsonObj) -> None:
 
 
 # ---------- qa-mem case ----------
-def _case_image(run: Path, cid: str, path: str) -> str:
+def _case_image(run: Path, cid: str, path: str, bug_id: str = "") -> str:
+    """`evidence/<name>` of a case's image: <cid>[-<slug>].png in <run>/evidence/, or, for a FAIL with its BUG-<m>
+    (bug_id), that bug's BUG-<m>[-<slug>].png (found live: the explorer gave the bug's image it had just taken)."""
     ev_dir = (run / "evidence").resolve()
     given = Path(path)
     p = given.resolve()
-    pat = results.case_image_re(cid)
-    if p.parent != ev_dir or not pat.fullmatch(p.name):
-        want = run / "evidence" / f"{cid}.png"
+    ids = [cid, bug_id] if bug_id else [cid]
+    if p.parent != ev_dir or not any(results.case_image_re(i).fullmatch(p.name) for i in ids):
+        ev = run / "evidence"
+        bug_too = f", or its bug's {ev / f'{bug_id}.png'} or {ev / f'{bug_id}-<slug>.png'}" if bug_id else ""
         raise core.BadInput(
-            f"case: --evidence must be {want} or {run / 'evidence' / f'{cid}-<slug>.png'} "
+            f"case: --evidence must be {ev / f'{cid}.png'} or {ev / f'{cid}-<slug>.png'}{bug_too} "
             "(the report finds case screenshots by the case's id)"
         )
     if given.is_symlink() or p.is_symlink() or not p.is_file() or not p.stat().st_size:
@@ -193,7 +196,8 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
             raise core.BadInput(
                 "case: --evidence is only for executed cases (PASS, FAIL, QUESTION, BLOCKED), not NOT_RUN"
             )
-        ev_list = list(dict.fromkeys(_case_image(run, cid, p) for p in ev_given))
+        m = re.search(r"\b(BUG-\d+)\b", bug) if status == "FAIL" else None
+        ev_list = list(dict.fromkeys(_case_image(run, cid, p, m.group(1) if m else "") for p in ev_given))
     fields = _brief(run, slug, "case")
     given = results.given_cases(run, slug)
     if given and cid not in given:  # found in review: any id was taken, another page's case too

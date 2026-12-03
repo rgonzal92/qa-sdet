@@ -495,6 +495,17 @@ def bare_qa_mem(raw):
     return os.path.basename(prog) == "qa-mem"
 
 
+def _error_excerpt(err, keep=400):
+    """The part of a failed call's output the log's 400 characters keep: from its last `### Error` on, else a long
+    `### Page` output's end (found in a digest: a chained playwright-cli call's first commands filled them)."""
+    at = err.rfind("### Error")
+    if at >= 0:
+        return err[at : at + keep]
+    if len(err) > keep and err.lstrip().startswith("### Page"):
+        return err[-keep:]
+    return err
+
+
 def _log_tool_failure(data, who):
     """A failed call worth a `tool_fail`: a QA agent's, or a Bash call of a QA tool; a Write or Edit with its file."""
     tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
@@ -511,7 +522,7 @@ def _log_tool_failure(data, who):
     what = (
         {"cmd": cmd} if tool == "Bash" else {"tool": tool, "file": str(tin.get("file_path") or tin.get("path") or "")}
     )
-    _log_event(_qa_out(data), "tool_fail", {"agent": who or "main", **what, "error": str(err)})
+    _log_event(_qa_out(data), "tool_fail", {"agent": who or "main", **what, "error": _error_excerpt(str(err))})
 
 
 def main():

@@ -879,6 +879,31 @@ class Hooks(Base):
         for c in logged:
             self.assertIn(" ".join((c if isinstance(c, tuple) else (c,))[0].split()), cmds)
 
+    def test_a_chained_browser_failure_logs_its_error_not_the_output_before_it(self):
+        """Found in a digest: `reload && recording-start && video-start` failed on its last command; the log keeps 400
+        characters, and the first commands' ### Page / ### Snapshot / ### Result output filled them, so the ### Error
+        was lost. The log keeps the last ### Error on; without one, a long ### Page output's end."""
+        self.home.mkdir(parents=True, exist_ok=True)
+        chained = (
+            "playwright-cli -s=qa reload && playwright-cli -s=qa recording-start && playwright-cli -s=qa video-start"
+        )
+        page = "### Page\n- Page URL: https://qa.example.com/form\n### Snapshot\n" + "- row [ref=e1]\n" * 60
+        page += "### Result\nRecording started.\n"
+        errors = [
+            page + "### Error\nError: a stale one\n### Result\nok\n### Error\nError: video-start: no such command\n",
+            page + "### Result\nVideo recording stopped at the cap: the-very-end",
+            "Exit code 1\nError: the browser is closed",
+        ]
+        for err in errors:
+            self.post({"tool_name": "Bash", "agent_type": "qa-sdet:qa-explorer", "cwd": str(self.proj),
+                       "hook_event_name": "PostToolUseFailure", "tool_input": {"command": chained}, "error": err})  # fmt: skip
+        got = [r["error"] for r in self._read_plugin_log() if r["type"] == "tool_fail"]
+        self.assertEqual(len(got), 3, got)
+        self.assertEqual(got[0], "### Error Error: video-start: no such command")
+        self.assertTrue(got[1].endswith("the-very-end"), got[1])
+        self.assertNotIn("Page URL", got[1])
+        self.assertEqual(got[2], "Exit code 1 Error: the browser is closed")  # a short one stays whole
+
     def explorer_stop(
         self, run_dir, event="SubagentStop", agent="qa-sdet:qa-explorer", active=False, transcript=None, agent_id=None
     ):
