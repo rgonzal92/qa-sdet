@@ -683,12 +683,13 @@ class KnownLimits(unittest.TestCase):
         for cmd in (
             "$'\\x70laywright-cli' -s=qa goto https://evil.com",
             'p=play; $p"wright-cli" goto https://evil.com',
-            "python3 -c \"import os; os.system('acli jira workitem create')\"",
             "echo 'acli jira workitem create' | bash",
             f"find {D} -name app.db -delete",
         ):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(decision(cmd))
+        # a guarded tool named in a program's own words is caught, though: the program may run it (review round 2)
+        self.assertEqual(decision("python3 -c \"import os; os.system('acli jira workitem create')\""), "deny")
         # page JS that builds a name at run time is read as written
         self.assertEqual(decision("playwright-cli -s=qa eval \"Object.values(window['local' + 'Storage'])\""), "allow")
         self.assertIsNone(tool("mcp__playwright__browser_navigate", url="https://evil.com"))  # another browser tool

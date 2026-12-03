@@ -1256,6 +1256,59 @@ class ReviewRoundOne(Case):
         self.assertEqual(run("echo x > qa-out/r/evidence/n.txt"), "allow")
 
 
+class ReviewRoundTwo(Case):
+    """Guard redesign, security review round 2: the same class as round 1 (the guard read a word bash reads another
+    way), so the guard was narrowed, not patched: it denies what it can't read exactly."""
+
+    def test_a_control_character_in_a_call_is_denied(self):
+        for cmd in (f"mkdir -p '{OUT}/scratch/x\r'", f"echo hi > {OUT}/scratch/x\r/../../plan.json",
+                    "playwright-cli -s=qa goto https://qa.example.com\rqa.example.com/", "echo a\x0bb", "ls\x1b"):  # fmt: skip
+            with self.subTest(cmd=cmd):
+                self.assertEqual(ex(cmd), "deny")
+                self.assertEqual(run(cmd), "deny")
+
+    def test_a_dollar_form_it_cant_read_exactly_is_unread(self):
+        for cmd in ("echo $$'a\\' ; playwright-cli -s=qa cookie-list #'",
+                    "echo ${x:-'}'} ; playwright-cli -s=qa cookie-list #'",
+                    "echo ${x:-'}'} ; qa-mem forget findings #'",
+                    "echo ${x:- #} ; playwright-cli -s=qa cookie-\\\nlist"):  # fmt: skip
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run(cmd), "deny")
+        for cmd in ("echo ${x:-'}'} ; python3 x.py #'", "echo ${x:-$(date)}"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(ex(cmd), "deny")
+        self.assertIsNone(ex("echo ${HOME}"))  # a plain name reads exactly: read, never approved
+        self.assertNotEqual(run("echo $$"), "allow")
+
+    def test_a_guarded_tool_behind_a_program_the_guard_doesnt_read_is_denied(self):
+        for cmd in ("time -p playwright-cli -s=qa cookie-list", "X+=1 playwright-cli -s=qa cookie-list",
+                    "env -S 'playwright-cli -s=qa cookie-list'", "env -S'qa-mem forget findings'",
+                    "sudo -R / playwright-cli -s=qa cookie-list",
+                    "npx --registry https://r.example @playwright/cli -s=qa cookie-list",
+                    "bunx playwright-cli -s=qa cookie-list", "setsid qa-mem forget findings",
+                    "xargs qa-mem forget", "git -c alias.x='!qa-mem forget findings' x"):  # fmt: skip
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run(cmd), "deny")
+        for cmd in ("time -p python3 x.py", "X+=1 python3 x.py", "env -S 'python3 x.py'", "xargs python3",
+                    "/usr/bin/python3 x.py"):  # fmt: skip
+            with self.subTest(cmd=cmd):
+                self.assertEqual(ex(cmd), "deny")
+        self.assertIsNone(run("grep qa-mem README.md"))  # a text tool reads the name as data: the host decides
+        self.assertEqual(ex("echo python3"), "allow")
+
+    def test_only_a_bare_name_is_approved(self):
+        for cmd in (f"{OUT}/scratch/echo hi", "/tmp/x/sleep 1", "./tools/date"):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(ex(cmd), "allow")
+                self.assertNotEqual(run(cmd), "allow")
+
+    def test_a_glob_or_tilde_plus_in_a_redirection_is_not_approved(self):
+        for cmd in (f"playwright-cli -s=qa snapshot > {OUT}/scratch/*.yml", f"cat -n < {OUT}/scratch/*.yml",
+                    "echo hi > ~+/../qa-out/T-1/scratch/f", "rm ~-/../qa-out/T-1/scratch/f"):  # fmt: skip
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(ex(cmd), "allow")
+
+
 class Mapper(Case):
     def test_reads_source_never_secrets(self):
         src = project()
@@ -1710,44 +1763,41 @@ class Approval(Case):
 
     def test_the_text_tools_never_write_run_or_read_the_environment(self):
         snap = "playwright-cli -s=qa snapshot | "
-        self.each(
-            None,
-            [
-                snap + "awk '{print > \"/tmp/x\"}'",
-                snap + "awk '{print $1 >> \"out\"}'",
-                snap + 'awk \'{printf("%s", $1) > "out"}\'',
-                snap + "awk '{print | \"sh\"}'",
-                snap + "awk 'BEGIN { while ((getline l < \"/etc/passwd\") > 0) print l }'",
-                snap + "awk '{system(\"id\")}'",
-                snap + "awk -f prog.awk",
-                snap + "sed 's/a/b/e'",
-                snap + "sed 's/a/b/w out'",
-                snap + "sed 'w out'",
-                snap + "sed '1e id'",
-                snap + "sed 'r /etc/passwd'",
-                snap + "sed -f prog.sed",
-                snap + "sed -s 's/a/b/'",
-                snap + "sed --sandbox 's/a/b/'",
-                snap + "sed 's/a/b/; w out'",
-                snap + "uniq a b",
-                snap + "uniq -w 5 a b",
-                snap + "jq env",
-                snap + "jq '$ENV'",
-                snap + "jq '\"\\($ENV)\"'",
-                snap + "jq 'import \"x\" as x; .'",
-                "date -s 2020-01-01",
-                "date -f /etc/passwd",
-                "date --set=2020-01-01",
-                snap + "rg --pre sh x",
-                snap + "rg --pre=sh x",
-                snap + "rg --pre-glob '*' x",
-                snap + "rg -z x",
-                snap + "rg --search-zip x",
-                snap + "rg --hostname-bin id x",
-                "rg x ~/.ssh",
-            ],
-            ex,
-        )
+        for cmd in (  # never approved: the host decides, or a word naming a shell is denied (review round 2)
+            snap + "awk '{print > \"/tmp/x\"}'",
+            snap + "awk '{print $1 >> \"out\"}'",
+            snap + 'awk \'{printf("%s", $1) > "out"}\'',
+            snap + "awk '{print | \"sh\"}'",
+            snap + "awk 'BEGIN { while ((getline l < \"/etc/passwd\") > 0) print l }'",
+            snap + "awk '{system(\"id\")}'",
+            snap + "awk -f prog.awk",
+            snap + "sed 's/a/b/e'",
+            snap + "sed 's/a/b/w out'",
+            snap + "sed 'w out'",
+            snap + "sed '1e id'",
+            snap + "sed 'r /etc/passwd'",
+            snap + "sed -f prog.sed",
+            snap + "sed -s 's/a/b/'",
+            snap + "sed --sandbox 's/a/b/'",
+            snap + "sed 's/a/b/; w out'",
+            snap + "uniq a b",
+            snap + "uniq -w 5 a b",
+            snap + "jq env",
+            snap + "jq '$ENV'",
+            snap + "jq '\"\\($ENV)\"'",
+            snap + "jq 'import \"x\" as x; .'",
+            "date -s 2020-01-01",
+            "date -f /etc/passwd",
+            "date --set=2020-01-01",
+            snap + "rg --pre sh x",
+            snap + "rg --pre=sh x",
+            snap + "rg --pre-glob '*' x",
+            snap + "rg -z x",
+            snap + "rg --search-zip x",
+            snap + "rg --hostname-bin id x",
+            "rg x ~/.ssh",
+        ):
+            self.assertIn(ex(cmd), (None, "deny"), cmd)
         self.assertEqual(ex("sed -i s/a/b/ x"), "deny")  # an explorer's write outside its run
 
     def test_the_relaxed_filters_hide_no_write_or_command_in_a_later_word_or_a_string(self):  # found in review

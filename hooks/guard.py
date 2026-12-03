@@ -241,14 +241,21 @@ def check_qamem(call, args):
     return None
 
 
+RUNS_CODE = (
+    "the explorer runs no interpreter, shell or script (python, node, bash, eval, sqlite3, a pipe into one): a page it "
+    "read could have steered it; use qa-mem, playwright-cli and jq"
+)
+
+
+def runs_code(name):
+    return name in ("eval", "source", ".", "sqlite3") or name in SHELLS or bool(INTERP_RE.fullmatch(name))
+
+
 def check_explorer(seg):
     """Rule 5 for one of the explorer's commands: no inline code, other agent, or fetch from another host."""
     name, args = seg.name, seg.plain
-    if name in ("eval", "source", ".", "sqlite3") or name in SHELLS or INTERP_RE.fullmatch(name):  # no code at all
-        return (
-            "the explorer runs no interpreter, shell or script (python, node, bash, eval, sqlite3, a pipe into one): "
-            "a page it read could have steered it; use qa-mem, playwright-cli and jq"
-        )
+    if runs_code(name):  # no code at all
+        return RUNS_CODE
     if AGENT_RE.fullmatch(name):
         return "the explorer starts no other agent session (claude, codex, gemini, aider)"
     if name in NET_TOOLS:
@@ -378,7 +385,7 @@ def _lexical(call, w):
 
 
 def _has_glob(seg):
-    return any(c in w for w in seg.words[seg.i + 1 :] for c in GLOBS.values())
+    return seg.redir_glob or any(c in w for w in seg.words[seg.i + 1 :] for c in GLOBS.values())
 
 
 def _dir_for_run(p, run):
@@ -508,7 +515,7 @@ PLAIN = str.maketrans({DOLLAR: "$", **{v: k for k, v in GLOBS.items()}})
 REDIRECT_RE = re.compile(r"&>>|&>|>>|>\||>&|<&|<>|<<|<\(|>\(|>|<")
 KEYWORDS = set("if then elif else do while until ! { } fi done esac time coproc".split())
 WRAPPERS = {
-    "env": ("-u", "--unset", "-C", "--chdir", "-a", "--argv0", "-S", "--split-string"),
+    "env": ("-u", "--unset", "-C", "--chdir", "-a", "--argv0"),
     "timeout": ("-s", "--signal", "-k", "--kill-after"),
     "sudo": tuple(
         "-u --user -g --group -C --close-from -D --chdir -p --prompt -r --role -t --type -U --other-user "
@@ -528,12 +535,13 @@ class Segment:
     mark), the files it redirects to and from, the operator before it, and its program past VAR=x, env, timeout, npx."""
 
     def __init__(self, text, after):
-        words, self.outs, self.ins, self.after, self.redir_dollar = [], [], [], after, False
+        words, self.outs, self.ins, self.after, self.redir_dollar, self.redir_glob = [], [], [], after, False, False
         tokens = iter(shlex.split(text))
         for w in tokens:
             if w in (OUT, IN):
                 raw = next(tokens)
                 self.redir_dollar = self.redir_dollar or DOLLAR in raw
+                self.redir_glob = self.redir_glob or any(g in raw for g in GLOBS.values())
                 (self.outs if w == OUT else self.ins).append(raw.translate(PLAIN))
             else:
                 words.append(w)
@@ -544,7 +552,7 @@ class Segment:
 
 def program(words):
     """The index of the program in words, past VAR=x assignments, keywords and the WRAPPERS, or None."""
-    i, assigns = 0, re.compile(r"[A-Za-z_]\w*=")
+    i, assigns = 0, re.compile(r"[A-Za-z_]\w*\+?=")
     while i < len(words):
         plain = words[i].translate(PLAIN)  # a mark never hides a keyword or a wrapper
         w = prog_name(plain)
@@ -556,6 +564,8 @@ def program(words):
             while i < len(words) and (words[i].startswith("-") or assigns.match(words[i].translate(PLAIN))):
                 if w == "command" and re.fullmatch(r"-[a-zA-Z]*[vV][a-zA-Z]*", words[i]):
                     return start  # `command -v`/`-V` only queries PATH
+                if w == "env" and words[i].startswith(("-S", "--split-string")):
+                    raise ValueError("env -S: its string is a command line")  # read_bash: a form it can't read
                 if words[i] == "--":
                     i += 1
                     break
@@ -641,8 +651,13 @@ def read_bash(cmd):
         elif c == "$" and nxt == "'" and not q:  # $'…' is an expansion (an escape) to the guard, read whole
             buf.append(DOLLAR)
             step = _ansi_end(cmd, i + 2) - i
+        elif c == "$" and nxt == "$":  # the shell's pid: a second $ that would open $'…' to a reader
+            odd = True
+            buf.append(DOLLAR)
+            step = 2
         elif c == "$" and nxt == "{":
             end = cmd.find("}", i)
+            odd = odd or not re.match(r"\$\{[A-Za-z_]\w*\}", cmd[i:])  # ${x:-…} holds words of its own
             buf.append(DOLLAR)
             step = (end if end >= 0 else len(cmd)) - i + 1
         elif c == "$" and re.match(r"[\w@*#?$!-]" if q else r"[\w@*#?$!'\"-]", nxt):
@@ -733,7 +748,20 @@ FILTERS = {
 }
 JQ_BAD = re.compile(r"(?<!\.)\b(env|import|include|modulemeta|ENV)\b|[#\n]")  # the environment, a module, a comment
 TEXT_TOOLS = {"true", ":", "pwd", "echo", "printf", "date", "command", "basename", "dirname", "seq"}  # read no file
-READ_ONLY = TEXT_TOOLS | set(FILTERS) | {"ls"}  # submit_ok: what may stand beside a qa-mem call naming bug-submit
+READ_ONLY = TEXT_TOOLS | set(FILTERS) | {"ls"}
+# programs that take each word after them as data, never as a command: only these may name a guarded tool or, for the
+# explorer, an interpreter (`echo qa-mem`); any other (time -p, X+=1, env -S, xargs, git -c alias) may run what it names
+DATA_ONLY = TEXT_TOOLS | set(FILTERS) | {"ls", "sleep", "test", "[", "which", "type", "diff", "cmp"}
+UNREAD_RUNNER = "`{0}` may run the {1} it names, past what the guard reads: call {1} directly, as its own command"
+GUARDED_TOOLS = ("playwright-cli", "acli", "qa-mem")
+
+
+def _tool_in(word):
+    """The guarded tool a word names (in it, or as the program it is), or ''."""
+    m = gp.GUARDED_TOOL_RE.search(word)
+    return (
+        m.group(0) if m else prog_name(word) if prog_name(word) in GUARDED_TOOLS else ""
+    )  # submit_ok: what may stand beside a qa-mem call naming bug-submit
 
 
 def parse_args(spec, args):
@@ -912,6 +940,11 @@ def approvable(call, seg):
     )
     if seg.i != 0 or seg.redir_dollar or DOLLAR in "".join(seg.words) or _has_glob(seg) or not outs_ok:
         return False
+    first = seg.words[0].translate(PLAIN)
+    if "/" in first and not (seg.name == "qa-mem" and call.real(first) == gp.PLUGIN_QA_MEM):
+        return False  # a program by its path may be any file of that name: only a bare name is approved
+    if any(w.startswith(("~+", "~-")) for w in [*seg.plain, *seg.outs, *seg.ins]):
+        return False  # bash's $PWD and $OLDPWD, not folders named so
     if not all(run_read(call, i) for i in seg.ins):
         return False
     name, words = seg.name, seg.plain
@@ -1025,18 +1058,20 @@ def expands(word):
 def check_bash(call, cmd):
     if re.search("[\ue000-\ue005]", cmd):  # the reader's own marks: a word holding one would be misread
         return "a private-use character (U+E000-U+E005) in a call: spell it in plain text"
-    cmd = strip_continuations(cmd)
+    if re.search("[\x00-\x08\x0b-\x1f\x7f]", cmd):  # Python's shlex splits a word at \r, bash doesn't
+        return "a control character (a carriage return, an escape) in a call: the guard and bash would read it apart"
+    raw, cmd = cmd.replace("\\\n", ""), strip_continuations(cmd)
     segs, kind = read_bash(cmd)
     if "bug-submit" in gp.as_read(cmd) and not submit_ok(call, cmd, segs):
         return SUBMIT_ALONE
     if segs is None:  # a form read only roughly: denied when it names what the rules keep
         call.block("$(…)" if kind == "subst" else "a form the guard doesn't read")
-        texts = (cmd, gp.as_read(cmd))
+        texts = (cmd, gp.as_read(cmd), raw, gp.as_read(raw))  # raw: every continuation gone, wherever it stood
         if any(map(gp.mentions_profile, texts)):
             return PROFILE_REASON
         if any(map(gp.mentions_data_dir, texts)):
             return DB_REASON.format("a command the guard can't read")
-        if runs_guarded(cmd):
+        if runs_guarded(cmd) or runs_guarded(raw):
             return (
                 expands(cmd[cmd.find("$(") if "$(" in cmd else cmd.find("`") :]) if kind == "subst" else UNCHECKED_FORM
             )
@@ -1052,6 +1087,13 @@ def check_bash(call, cmd):
             seg.redir_dollar or any(DOLLAR in w for w in seg.words[seg.i :])
         ):
             return expands(next((w.translate(PLAIN) for w in seg.words[seg.i :] if DOLLAR in w), "a redirection"))
+        if name not in GUARDED_TOOLS and name not in DATA_ONLY:
+            plain = [w.translate(PLAIN) for w in seg.words]
+            tool = next((t for w in plain if (t := _tool_in(w))), "")
+            if tool:
+                return UNREAD_RUNNER.format(plain[0], tool)
+            if call.explorer and any(runs_code(prog_name(w)) for w in plain if w != "."):  # `.`: a folder here
+                return RUNS_CODE
         chdir, saved = wrapper_chdir(seg), call.cwd
         call.cwd = call.real(chdir) if chdir else call.cwd  # its paths are read from where it runs
         r = (
