@@ -553,7 +553,7 @@ These are the building blocks the skills and explorer agents use during a run.
 
 | Command | What it does |
 |---|---|
-| `qa-mem rundir <project> (--keys KEY [--title <text>] [--rename] \| --route <route> \| --label <text>) [--init-explore [--title <text>]]` | Makes or finds the run folder; a ticket's is `qa-out/tickets/<KEY>-<slug>/`, its slug from `--title` (bare `qa-out/tickets/<KEY>/` without one), kept when the title changes unless `--rename`; a legacy `qa-out/<KEY>/` takes its slug once a title is given, and a legacy `qa-out/<KEY>-<slug>/` at qa-out's top moves into `tickets/` on its next call (said on stderr; refused while a run works in it); `--init-explore` also writes an explore run's `plan.json` |
+| `qa-mem rundir <project> (--keys KEY [--title <text>] [--rename] \| --route <route> \| --label <text>) [--init-explore [--title <text>]]` | Makes or finds the run folder; a ticket's is `qa-out/tickets/<KEY>-<slug>/`, its slug from `--title` (bare `qa-out/tickets/<KEY>/` without one), kept when the title changes unless `--rename`; a legacy `qa-out/<KEY>/` takes its slug once a title is given, and a legacy `qa-out/<KEY>-<slug>/` at qa-out's top moves into `tickets/` on its next call (said on stderr; while a run works in it, it is used where it is and moves on a later call); `--init-explore` also writes an explore run's `plan.json` |
 | `qa-mem marker start <project> [--faults]` / `marker stop <project>` | Marks a run as active (and whether fault tests are allowed) |
 | `qa-mem dispatch <run dir> --route <route> [...]` | Prepares one explorer: its brief with cases, rules and page card; refuses while another run's marker is live |
 | `qa-mem browser-open [--session qa\|qa-login] [--headed] [<url>]` | Opens qa-sdet's signed-in browser |
