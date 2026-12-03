@@ -776,9 +776,14 @@ def _case_acs_shown(rep: Report, c):
     return [(f"{c['ticket']} / " if rep.multi and isinstance(c.get("ticket"), str) else "") + disp_id(a) for a in acs]
 
 
+_DEFENSIVE_TAGS = frozenset({"negative", "fuzz", "randomized", "edge-case", "edge case"})
+_REGRESSION_TAGS = frozenset({"regression", "targeted-regression", "targeted regression"})
+
+
 def expected_behavior_source(rep: Report, c):
     """Where a case's expected result comes from, never the app's own behaviour: what the plan says, else its ACs, an
-    open question, the source code, a defensive invariant, or the test plan's own heuristic."""
+    open question, the source code, an impact trace, a defensive invariant, targeted regression, or the test plan's own
+    heuristic."""
     said = " ".join(core.as_text(c.get("expected_source")).split())
     if said:
         return said
@@ -789,8 +794,14 @@ def expected_behavior_source(rep: Report, c):
         return "Unconfirmed assumption (open question)"
     if "(from code)" in text:
         return "Source code (unconfirmed as requirement)"
-    if str(c.get("technique") or "").strip().lower() == "negative":
+    ids = [i for i in dict.fromkeys(str(x).strip() for x in _list(c.get("impact_ids"))) if results.IMP_ID.fullmatch(i)]
+    if ids:
+        return "Impact trace (" + ", ".join(disp_id(i) for i in ids) + ")"
+    tags = {" ".join(core.as_text(c.get(k)).lower().split()) for k in ("technique", "category")}
+    if tags & _DEFENSIVE_TAGS:
         return "Defensive invariant / past defect history"
+    if tags & _REGRESSION_TAGS:
+        return "Targeted regression (existing behavior)"
     return "Test plan / general QA heuristic"
 
 
@@ -890,6 +901,10 @@ def _steps_parts(rep: Report):
             f"Priority: {md.one_line(c['priority'])}" if c.get("priority") else "",
         ]
         parts.append(" · ".join(x for x in (head, *where) if x))
+        if prereq := _flat_value(c.get("prerequisites")):
+            parts.append(f"Prerequisites: {md.cell(prereq)}")
+        if why := _flat_value(c.get("rationale")):
+            parts.append(f"Rationale: {md.cell(why)}")
         steps = c.get("steps")
         if isinstance(steps, list) and steps:
             parts.append("\n".join(f"{i}. {md.paragraph(x)}" for i, x in enumerate(steps, 1)))
@@ -1043,6 +1058,7 @@ DEPENDENCY_NOTES = {
     "inaccessible_areas": "Not traced (inaccessible)",
     "uncertain_areas": "Uncertain",
     "memory_verified": "Memory and code map against the source",
+    "out_of_scope_findings": "Out-of-scope observation (not part of this ticket's scope)",
 }
 
 

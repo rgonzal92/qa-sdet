@@ -164,6 +164,49 @@ class Dispatch(Base):
         (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
         self.assertNotIn("Impact focus", Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text())
 
+    def test_a_brief_emits_optional_case_prerequisites_and_rationale(self):
+        from qa_sdet import ops
+
+        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
+        plain_brief = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
+        self.assertNotIn("  Prerequisites:", plain_brief)
+        self.assertNotIn("  Why:", plain_brief)
+
+        plan["cases"] = [
+            {
+                **plan["cases"][0],
+                "prerequisites": "Admin role",
+                "rationale": "Shared dropdown labels feed /reports filter",
+            },
+            {
+                **plan["cases"][0],
+                "id": "TC-2",
+                "title": "List prereqs and long rationale",
+                "prerequisites": ["Role: editor", "Zone qa-sdet-1 exists"],
+                "rationale": "r" * 400,
+            },
+            {
+                **plan["cases"][0],
+                "id": "TC-3",
+                "title": "Empty optional fields",
+                "prerequisites": [],
+                "rationale": "",
+            },
+        ]
+        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        brief = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
+        self.assertIn("  Prerequisites: Admin role\n  Why: Shared dropdown labels feed /reports filter\n  1. ", brief)
+        self.assertIn("  Prerequisites: Role: editor; Zone qa-sdet-1 exists\n", brief)
+        why_lines = [line for line in brief.splitlines() if line.startswith("  Why: ")]
+        self.assertEqual(len(why_lines), 2)
+        self.assertLessEqual(len(why_lines[1]), ops.LINE_CHARS)
+        self.assertTrue(why_lines[1].endswith("…"), why_lines[1])
+        tc3_block = brief.split("- TC-3 ", 1)[1].split("\n\n", 1)[0]
+        self.assertNotIn("Prerequisites:", tc3_block)
+        self.assertNotIn("Why:", tc3_block)
+        for label in ("RELATED PAGES", "CLIENT/SERVER", "CROSS-PAGE", "impacted_routes"):
+            self.assertNotIn(label, brief)
+
     def test_a_ticket_brief_drops_the_cards_open_ended_lists(self):  # 20 of 63 post-case minutes went to them
         from qa_sdet import cards
 

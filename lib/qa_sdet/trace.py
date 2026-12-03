@@ -227,14 +227,22 @@ def source_bundle(
     text: str,
     query: str = "",
     extra_repos: Sequence[str] = (),
+    extra_routes: Sequence[str] = (),
 ) -> JsonObj:
     """The source part of a plan's bundle (`qa-mem prep`): the source folders with their git state (discover_repos),
-    their warnings, the lookup's words, the code-map rows the text names, and for each frontend page among them the
-    pages sharing its endpoints. Reads only (con read-only or None: no memory yet)."""
+    their warnings, the lookup's words, the code-map rows the text names, and for each candidate page (named in text,
+    from `extra_routes`, or frontend code-map hits) the pages sharing its endpoints. Reads only (con read-only or None:
+    no memory yet)."""
     terms = plan_terms(query, text)
     repos, warnings = discover_repos(proj, cfg, codemap.codemap_repos(con) if con is not None else [], extra_repos)
-    hits = codemap_hits(con, terms, named_routes(text)) if con is not None else []
-    pages = list(dict.fromkeys(h["page"] for h in hits if h["area"] == "frontend" and h["page"] != "*"))
+    named = named_routes(text)
+    hits = codemap_hits(con, terms, named) if con is not None else []
+    extra = [core.norm_route(r) for r in extra_routes if str(r or "").strip() not in ("", "*")]
+    pages = list(
+        dict.fromkeys(
+            r for r in (*named, *extra, *(h["page"] for h in hits if h["area"] == "frontend")) if r and r != "*"
+        )
+    )
     sharing = {p: codemap.sharing_pages(con, p) for p in pages[:MAX_ROUTES]} if con is not None else {}
     return {"repos": repos, "warnings": warnings, "terms": terms, "codemap_hits": hits, "sharing_pages": sharing}
 

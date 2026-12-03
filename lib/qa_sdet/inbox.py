@@ -575,7 +575,15 @@ def prep(con, project, key_args, *, query="", repos=()):
         else None,
         "rules": rules,
         "context": context,
-        "source": trace.source_bundle(con, proj, cfg, "\n".join(said), query, extra),
+        "source": trace.source_bundle(
+            con,
+            proj,
+            cfg,
+            "\n".join(said),
+            query,
+            extra,
+            [x["route"] for x in context.get("candidate_routes") or []],
+        ),
     }
     if not (
         state and (state.get("latest_run") or {}).get("has_runs") and not state.get("drift")

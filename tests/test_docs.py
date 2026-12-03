@@ -172,8 +172,18 @@ class Docs(unittest.TestCase):
         self.assertEqual((plan["cases"][0]["id"], plan["tickets"][0]["acs"][0]["id"]), ("TC-1", "AC-1"))
         self.assertIn("| TC-001 |", out)  # REPORT.md shows its ids zero-padded; plan.json keeps TC-1
         self.assertIn("| AC-001 |", out)
+        self.assertIn("Prerequisites: ", out)
+        self.assertIn("Rationale: ", out)
         self.assertEqual({c["priority"] for c in plan["cases"]} - {"P1", "P2", "P3"}, set())
-        for field in ("expected_source", "assumption", "resolution_impact", "objective", "source_analysis"):
+        for field in (
+            "expected_source",
+            "assumption",
+            "resolution_impact",
+            "objective",
+            "source_analysis",
+            "rationale",
+            "out_of_scope_findings",
+        ):
             self.assertIn(f"`{field}`", text("references/planning.md"), field)  # the optional report fields
 
     def test_the_handoff_runs_at_once_for_the_main_session_only(self):
@@ -982,9 +992,19 @@ class Docs(unittest.TestCase):
         self.assertIn("feature-trace.md", skill)
         self.assertIn("qa-out/traces/", skill)
         trace = ref[ref.index("## Transitive dependency and impact tracing") :]
-        for said in ("upstream", "downstream", "Visited set", "circular", "memory_verified", "inaccessible_areas"):
+        for said in (
+            "upstream",
+            "downstream",
+            "Visited set",
+            "circular",
+            "memory_verified",
+            "inaccessible_areas",
+            "out_of_scope_findings",
+            "Scope Relevance Filter",
+        ):
             self.assertIn(said, trace, said)
-        impact = text("references/planning.md").split("## Impact map", 1)[1]
+        planning = text("references/planning.md")
+        impact = planning.split("## Impact map", 1)[1]
         for field in (
             "covering_cases",
             "exclusion_reason",
@@ -992,8 +1012,30 @@ class Docs(unittest.TestCase):
             "impact_ids",
             "category",
             "prerequisites",
+            "rationale",
+            "out_of_scope_findings",
         ):
             self.assertIn(f"`{field}`", impact, field)
+        cases_doc = planning.split("## Cases", 1)[1].split("\n## ", 1)[0]
+        for tech in (
+            "positive",
+            "negative",
+            "BVA",
+            "EP",
+            "randomized",
+            "fuzz",
+            "edge-case",
+            "state-transition",
+            "decision-table",
+            "integration",
+            "targeted-regression",
+            "exploratory",
+        ):
+            self.assertIn(f"`{tech}`", cases_doc, tech)
+        explorer = text("agents/qa-explorer.md")
+        self.assertIn("Impact focus", explorer)
+        self.assertIn("`Prerequisites:`", explorer)
+        self.assertIn("`Why:`", explorer)
 
     def test_the_explorer_carries_its_safety_rules(self):
         """The few lines that keep a run from changing or exposing what it must not: a later trim of the explorer's

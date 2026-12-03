@@ -542,6 +542,11 @@ def _brief_impact(job: Job):
     return ["", "## Impact focus (route dependencies to watch)", *lines[:IMPACT_LINES]] if lines else []
 
 
+def _flat_list(v):
+    """One line from a string or a list of scalars ('; '-joined); '' for empty, None or a dict."""
+    return "; ".join(x for x in (_flat(i) for i in v) if x) if isinstance(v, list) else _flat(v)
+
+
 def _brief_cases(job: Job):
     """The given cases with their steps, their tickets' acceptance criteria, and the known Jira bugs."""
     out = []
@@ -556,6 +561,10 @@ def _brief_cases(job: Job):
                 + (f" [{_flat(c['priority'])}]" if c.get("priority") else "")
                 + f" ({', '.join(x for x in (_flat(c.get('ticket')), _flat(c.get('ac'))) if x)}) {_flat(c.get('title'))}"
             ]
+            if prereq := _flat_list(c.get("prerequisites")):
+                out.append(core.short(f"  Prerequisites: {prereq}", LINE_CHARS))
+            if why := _flat(c.get("rationale")):
+                out.append(core.short(f"  Why: {why}", LINE_CHARS))
             out += [f"  {i}. {x}" for i, x in enumerate(steps, 1)] + (
                 [f"  Expected: {_flat(c.get('expected'))}"] if c.get("expected") else []
             )

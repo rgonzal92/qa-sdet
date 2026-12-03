@@ -1531,6 +1531,52 @@ class Prep(Base):
         self.assertEqual(cli("prep", str(self.proj))[0], 2)  # neither a ticket nor a query
         self.assertEqual(cli("prep", str(self.proj), "--query", " ")[0], 2)
 
+    def test_prep_seeds_sharing_pages_from_candidate_routes(self):
+        from support import run
+
+        from qa_sdet import core, ingest
+
+        repo = self.proj / "app"
+        repo.mkdir(exist_ok=True)
+        con = core.connect()
+        ingest.ingest(
+            con,
+            {
+                **run(),
+                "target": "/settings",
+                "pages": [
+                    {
+                        "route": "/settings",
+                        "name": "Settings",
+                        "facts": [{"kind": "ui", "text": "dropdown options use catalog labels", "source": "observed"}],
+                    }
+                ],
+            },
+        )
+        with con:
+            for page in ("/settings", "/audit"):
+                con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (
+                        page,
+                        "api",
+                        "GET /api/prefs",
+                        "list",
+                        "src/P.jsx:1",
+                        str(repo),
+                        "frontend",
+                        core.now(),
+                        "src/P.jsx",
+                    ),
+                )
+        con.close()
+        code, out, err = cli("prep", str(self.proj), "--query", "catalog labels")
+        self.assertEqual((code, err), (0, ""))
+        data = json.loads(out)
+        self.assertTrue(any(c["route"] == "/settings" for c in data["context"]["candidate_routes"]))
+        self.assertEqual(data["source"]["codemap_hits"], [])  # matched via memory candidate_routes, not codemap_hits
+        self.assertIn("/audit", data["source"]["sharing_pages"]["/settings"])
+
     def test_a_ticket_tested_before_with_no_drift_gets_no_global_route_and_bug_lists(self):
         import subprocess
 

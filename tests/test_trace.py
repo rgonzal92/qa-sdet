@@ -383,6 +383,45 @@ class TraceContext(Base):
         self.assertEqual(trace.extract_terms("rows rows zone rows")[:2], ["rows", "zone"])  # the most said first
         self.assertEqual(trace.named_routes("open /form.html, then #/zones. Or https://x"), ["/form.html", "/#/zones"])
 
+    def test_source_bundle_seeds_sharing_pages_from_named_and_extra_routes(self):
+        con = core.connect()
+        try:
+            with con:
+                for page, kind, label, value in (
+                    ("/alpha", "api", "GET /api/shared", "fetch"),
+                    ("/beta", "api", "GET /api/shared", "fetch"),
+                    ("/gamma", "api", "GET /api/gamma", "fetch"),
+                    ("/delta", "api", "GET /api/gamma", "fetch"),
+                    ("/eps", "api", "GET /api/eps", "fetch"),
+                    ("/zeta", "api", "GET /api/eps", "fetch"),
+                    ("/hit1", "rule", "widget", "first"),
+                    ("/hit2", "rule", "widget", "second"),
+                    ("/solo", "route", "Solo", "SoloPage"),
+                ):
+                    con.execute(
+                        "INSERT INTO codemap(page,kind,label,value,file,repo,area,src) VALUES(?,?,?,?,?,?,?,?)",
+                        (page, kind, label, value, "src/A.jsx:1", FE, "frontend", "src/A.jsx"),
+                    )
+            bundle = trace.source_bundle(
+                con,
+                self.proj,
+                {},
+                "Change widget on /alpha",
+                extra_routes=["*", "/gamma/", "/alpha", "/solo"],
+            )
+            self.assertEqual(
+                list(bundle["sharing_pages"]),
+                ["/alpha", "/gamma", "/solo", "/hit1"],  # priority: named -> extra -> hits, deduped, capped at 4
+            )
+            self.assertEqual(bundle["sharing_pages"]["/alpha"], ["/beta"])
+            self.assertEqual(bundle["sharing_pages"]["/gamma"], ["/delta"])
+            self.assertEqual(bundle["sharing_pages"]["/solo"], [])  # empty-list shape preserved
+            self.assertNotIn("*", bundle["sharing_pages"])
+            empty = trace.source_bundle(None, self.proj, {}, "on /alpha", extra_routes=["/gamma"])
+            self.assertEqual(empty["sharing_pages"], {})
+        finally:
+            con.close()
+
 
 class TraceOut(Base):
     """`qa-mem trace-out`: a fresh path in qa-out/traces/ for --save, made only there and never one that exists."""

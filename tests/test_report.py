@@ -568,6 +568,48 @@ class Report(Base):
         self.assertIn("\n**TC-002** — Reject 131 · Page: /b\n", res)
         self.assertIn("<details><summary>Acceptance Criteria and Test Steps</summary>", res)  # closed after a run
 
+    def test_the_steps_fold_renders_optional_prerequisites_and_rationale(self):
+        plan = {
+            **PLAN1,
+            "cases": [
+                {
+                    **PLAN1["cases"][0],
+                    "route": "/a",
+                    "prerequisites": "Admin role",
+                    "rationale": "Shared dropdown labels feed /reports filter",
+                },
+                {
+                    **PLAN1["cases"][1],
+                    "route": "/b",
+                    "prerequisites": ["Role: editor", "Zone qa-sdet-1 exists"],
+                },
+                {
+                    "id": "TC-3",
+                    "ticket": "PROJ-1",
+                    "title": "Plain check",
+                    "route": "/c",
+                    "steps": ["Open"],
+                    "expected": "OK",
+                },
+            ],
+        }
+        r = report.render_report(self.rundir("2026-11-23-PROJ-1", plan=plan, runs=[("form", RUN1)]))
+        res = section(r, "Results")
+        self.assertIn(
+            "\n**TC-001** — Save 130 · Page: /a · Priority: P1\n\n"
+            "Prerequisites: Admin role\n\n"
+            "Rationale: Shared dropdown labels feed /reports filter\n\n"
+            "1. Open form\n2. Type 130\n\nExpected: Saved\n",
+            res,
+        )
+        self.assertIn(
+            "\n**TC-002** — Reject 131 · Page: /b · Priority: P1\n\n"
+            "Prerequisites: Role: editor; Zone qa-sdet-1 exists\n\n"
+            "1. Type 131\n\nExpected: Error shown\n",
+            res,
+        )
+        self.assertIn("\n**TC-003** — Plain check · Page: /c\n\n1. Open\n\nExpected: OK\n", res)
+
     def test_the_environment_comes_from_the_runs(self):
         plan = {"kind": "ticket", "env": {"url": "https://qa", "browser": "chrome"}}
         runs = [("run-form.json", {"env": {"url": "https://qa/form", "browser": "firefox"}})]
@@ -2074,6 +2116,38 @@ class ResultsColumns(Rendering):
         self.assertIn("inferred (from code or an unconfirmed assumption)", r)
         self.assertIn("TC-003, TC-004", section(r, "Acceptance Criteria Traceability"))
 
+    def test_expected_behavior_source_covers_impact_ids_and_expanded_techniques(self):
+        base = {"ticket": "PROJ-1", "route": "/form", "steps": ["s"]}
+        cases = [
+            {**base, "id": "TC-1", "title": "impact wins", "impact_ids": ["IMP-1", "IMP-2"], "technique": "fuzz"},
+            {**base, "id": "TC-2", "title": "filters bad id", "impact_ids": ["nope", "IMP-3"]},
+            {**base, "id": "TC-3", "title": "fuzz", "technique": "fuzz"},
+            {**base, "id": "TC-4", "title": "rand", "technique": "randomized"},
+            {**base, "id": "TC-5", "title": "edge cat", "category": "edge-case"},
+            {**base, "id": "TC-6", "title": "edge tech", "technique": "Edge Case"},
+            {**base, "id": "TC-7", "title": "reg tech", "technique": "targeted-regression"},
+            {**base, "id": "TC-8", "title": "reg cat", "category": "regression"},
+            {**base, "id": "TC-9", "title": "reg space", "technique": "Targeted Regression"},
+            {**base, "id": "TC-10", "title": "fallback", "impact_ids": ["bad"], "technique": "exploratory"},
+        ]
+        _, r = self.render_run([("form", {**RUN1, "cases": []})], plan={**PLAN1, "cases": cases})
+        res = section(r, "Results")
+        self.assertEqual(
+            [row(res, f"TC-{n:03d}")[2] for n in range(1, 11)],
+            [
+                "Impact trace (IMP-001, IMP-002)",
+                "Impact trace (IMP-003)",
+                "Defensive invariant / past defect history",
+                "Defensive invariant / past defect history",
+                "Defensive invariant / past defect history",
+                "Defensive invariant / past defect history",
+                "Targeted regression (existing behavior)",
+                "Targeted regression (existing behavior)",
+                "Targeted regression (existing behavior)",
+                "Test plan / general QA heuristic",
+            ],
+        )
+
     def test_the_five_statuses_and_their_aliases_read_alike_in_the_report_and_the_comment(self):
         cases = [{"id": f"TC-{n}", "ticket": "PROJ-1", "title": f"t{n}", "route": "/form"} for n in range(1, 8)]
         said = ["PASS", "FAIL", "BLOCKED", "NOT_RUN", "QUESTION", "INCONCLUSIVE", "not executed"]
@@ -2498,3 +2572,15 @@ class ImpactMap(Rendering):
         rows = section(r, "Regression Impact Assessment").splitlines()
         self.assertEqual(len([x for x in rows if "/reports" in x]), 1)  # its impact row, not the code map's again
         self.assertTrue(any(x.startswith("| /list |") for x in rows))
+
+    def test_out_of_scope_findings_render_in_source_analysis_without_affecting_limitations_or_verdict(self):
+        note = "Pre-existing rounding bug in /billing widget (outside this ticket)"
+        plan = {**PLAN1_ANSWERED, "source_analysis": {"out_of_scope_findings": [note]}}
+        _, r = self.render_run([("form", RUN1)], plan=plan)
+        self.assertEqual(row(r, "Outcome"), ["Outcome", "Passed"])
+        source = section(r, "Source Code Analysis")
+        self.assertIn("### Dependency Notes", source)
+        self.assertIn(f"- Out-of-scope observation (not part of this ticket's scope): {note}", source)
+        limits = section(r, "Coverage and Limitations")
+        self.assertNotIn(note, limits)
+        self.assertNotIn("Out-of-scope observation", limits)
