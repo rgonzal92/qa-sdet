@@ -270,7 +270,7 @@ class QaScope(unittest.TestCase):
         decision, counts = r.stdout.splitlines()
         self.assertIn('"allow"', decision)
         self.assertEqual(counts, "1 False 0")
-        self.assertEqual(g.guard_log.mask("Authorization: Bearer abc"), "Authorization: [masked]")
+        self.assertEqual(gl.mask("Authorization: Bearer abc"), "Authorization: [masked]")
 
 
 class LibMirrorsGuard(unittest.TestCase):
@@ -361,67 +361,48 @@ class LibMirrorsGuard(unittest.TestCase):
     def test_lib_plugin_log_writes_and_mutes_like_the_guard(self):
         from qa_sdet import plugin_log as pl
 
-        self.assertEqual((gl.PLUGIN_LOG_NAME, gl.DENIAL_LOG_LINES), (pl.LOG_NAME, pl.MAX_EVENTS))
-        names = ("TRIM_HIGH", "TRIM_BYTES", "MAX_BYTES", "READ_CAP", "MAX_PINNED_NOTES")
-        self.assertEqual([getattr(gl, n) for n in names], [getattr(pl, n) for n in names])
+        self.assertEqual(gl.PLUGIN_LOG_NAME, pl.LOG_NAME)
+        self.assertGreater(gl.HARD_CAP, pl.MAX_BYTES)  # lib trims the log; the guard's cap is a runaway's only
         cfg = TMP / "mirror-plugin-log.json"
         for body in ("{}", '{"pluginLog": false}', '{"pluginLog": 0}', '{"pluginLog": "false"}', "[]", "not json"):
             cfg.write_text(body)
             with self.subTest(config=body), mock.patch.object(gp, "CONFIG", cfg):
                 self.assertEqual(gl._plugin_log_enabled(), pl.enabled(cfg))
 
-    def test_the_guards_trim_cuts_lib_events_at_newlines_only(self):  # lib keeps U+2028 raw in an event's text
+    def test_the_guard_appends_and_leaves_the_trim_to_lib(self):
+        """One trimmer (lib's plugin_log, on its own writes): the guard appends one line under the log's lock and
+        writes nothing to a log past HARD_CAP (a runaway), through a link or into a FIFO."""
         from qa_sdet import plugin_log as pl
 
-        proj = TMP / "trim-sep"
+        proj = TMP / "append-only"
         proj.mkdir(exist_ok=True)
         home(proj).mkdir(parents=True, exist_ok=True)
         log = home(proj) / gl.PLUGIN_LOG_NAME
-        seed = [json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "tool_fail", "error": "x " * 60, "n": i},
-                           ensure_ascii=False) for i in range(gl.TRIM_HIGH + 5)]  # fmt: skip
+        seed = [json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "tool_fail", "error": "x " * 60, "n": i})
+                for i in range(pl.TRIM_HIGH + 5)]  # fmt: skip
         log.write_text("\n".join(seed) + "\n", encoding="utf-8")
         with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(proj)}):
-            gl.log_event({}, "denial", {"reason": "newest"})
-        items, bad = pl.read_events(home(proj))
-        self.assertEqual((len(items), bad), (gl.DENIAL_LOG_LINES, 0))
-        self.assertEqual((items[0][1]["n"], items[-1][1]["reason"]), (gl.TRIM_HIGH + 6 - gl.DENIAL_LOG_LINES, "newest"))
+            gl.log_event({}, "denial", {"reason": "token=abc123 newest"})
+            items, bad = pl.read_events(home(proj))
+            self.assertEqual((len(items), bad), (pl.TRIM_HIGH + 6, 0))  # nothing cut
+            self.assertEqual(items[-1][1]["reason"], "token=[masked] newest")
+            pl.append_event(home(proj), "nudge", {"detail": "lib"})  # lib's write trims
+            self.assertEqual(len(pl.read_events(home(proj))[0]), pl.MAX_EVENTS)
+            size = log.stat().st_size
+            with mock.patch.object(gl, "HARD_CAP", size - 1):
+                gl.log_event({}, "denial", {"reason": "over the cap"})
+            self.assertEqual(log.stat().st_size, size)
 
-    def test_the_guards_trim_keeps_what_libs_keeps(self):
-        """Both writers trim one log: past TRIM_HIGH lines or MAX_BYTES, the newest events and user notes stay, and a
-        log over READ_CAP keeps its newest lines (tests/test_plugin_log.py pins each rule on lib's writer)."""
-        from qa_sdet import plugin_log as pl
-
-        proj = TMP / "trim-alike"
-        proj.mkdir(exist_ok=True)
-        home(proj).mkdir(parents=True, exist_ok=True)
-        log = home(proj) / gl.PLUGIN_LOG_NAME
-        row = lambda i, notes, size: json.dumps({"ts": "2026-11-20T00:00:00Z", "type": "user_note" if i in notes else
-                                                 "nudge", "detail": "x" * size, "n": i}, separators=(",", ":"))  # fmt: skip
-        cases = {
-            "under the high mark": (gl.DENIAL_LOG_LINES + 50, (), 120, {}),
-            "a flood after notes": (2300, range(3), 120, {}),
-            "more notes than kept": (gl.TRIM_HIGH + 100, range(gl.MAX_PINNED_NOTES + 50), 120, {}),
-            "over the byte cap": (40, (), 100_000, {}),
-            "over the read cap": (3000, (), 120, {"READ_CAP": 50_000, "MAX_BYTES": 100_000}),
-        }
-        for name, (n, notes, size, caps) in cases.items():
-            kept = []
-            for write in (
-                lambda: gl.log_event({}, "nudge", {"detail": "newest"}),
-                lambda: pl.append_event(home(proj), "nudge", {"detail": "newest"}),
-            ):
-                log.write_text("".join(row(i, notes, size) + "\n" for i in range(n)))
-                with (
-                    mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(proj)}),
-                    mock.patch.multiple(gl, **caps) if caps else contextlib.nullcontext(),
-                    mock.patch.multiple(pl, **caps) if caps else contextlib.nullcontext(),
-                ):
-                    write()
-                items, bad = pl.read_events(home(proj))
-                kept.append(([d.get("n") for _, d in items], bad, log.stat().st_size <= pl.MAX_BYTES))
-            with self.subTest(case=name):
-                self.assertEqual(kept[0], kept[1])
-                self.assertEqual(kept[0][0][-1], None)  # the new event, last
+    def test_an_allowed_call_loads_no_hashlib(self):  # ~1.2 ms of every QA call: only a live run's trace hashes
+        script = (
+            "import json, sys; sys.path.insert(0, sys.argv[1]); import guard; "
+            "guard.main({'tool_name': 'Bash', 'tool_input': {'command': 'qa-mem where'}, 'cwd': sys.argv[2]}); "
+            "print(json.dumps('hashlib' in sys.modules))"
+        )
+        r = subprocess.run(
+            [sys.executable, "-c", script, str(ROOT / "hooks"), str(TMP)], capture_output=True, text=True, check=True
+        )
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "false", r.stdout)
 
     def test_both_writers_mark_an_event_of_pi_and_no_other(self):
         from qa_sdet import plugin_log as pl

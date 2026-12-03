@@ -2,7 +2,6 @@
 trace."""
 
 import functools
-import hashlib
 import json
 import os
 import re
@@ -67,14 +66,8 @@ def _masks():
     ]
 
 
-DENIAL_LOG_LINES = 2000
-PLUGIN_LOG_NAME = "plugin-log.jsonl"
-# lib's plugin_log writes the same log by the same caps (tests/test_guard.py LibMirrorsGuard pins the two)
-TRIM_HIGH = DENIAL_LOG_LINES + 200  # lines before a trim cuts back to DENIAL_LOG_LINES
-TRIM_BYTES = 150_000  # under this size an append never reads the log back
-MAX_BYTES = 2 << 20  # a trim also holds the log under this many bytes
-READ_CAP = 8 << 20  # bytes read of a log, its newest
-MAX_PINNED_NOTES = 200  # the newest user notes a trim keeps however many automatic events came after them
+PLUGIN_LOG_NAME = "plugin-log.jsonl"  # lib's plugin_log writes and trims the same log (tests/test_guard.py)
+HARD_CAP = 8 << 20  # past this size the guard writes nothing: only a runaway (lib trims to its MAX_BYTES on its writes)
 
 
 def mask(text):
@@ -135,7 +128,7 @@ def run_fields(data):
 
 
 def log_event(data, event_type, fields):
-    """Append one masked JSONL record to qa-out/plugin-log.jsonl (newest DENIAL_LOG_LINES kept). Best effort."""
+    """Append one masked JSONL record to qa-out/plugin-log.jsonl (lib's plugin_log trims it). Best effort."""
     try:
         if not _plugin_log_enabled():
             return
@@ -151,8 +144,9 @@ def log_event(data, event_type, fields):
         }
         line = json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n"
         dfd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)  # no home, or a link in its place: no log
-        try:  # the flock lib's writer takes too (plugin_log._locked): a trim must not drop another hook's line
-            _append_line(Path(home), line, trim=lock_for(dfd))
+        try:  # the flock lib's writer takes too (plugin_log._locked): its trim must not drop this line
+            lock_for(dfd)
+            _append_line(Path(home), line)
         finally:
             os.close(dfd)
     except Exception:  # noqa: BLE001, S110 - logging is best effort
@@ -164,7 +158,7 @@ LOCK_WAIT = 1.0  # seconds: a holder that sleeps (`flock qa-out sleep 600`, a st
 
 def lock_for(fd, wait=LOCK_WAIT):
     """Whether the exclusive flock on `fd` was taken within `wait` seconds. Without it the line is still appended (an
-    O_APPEND write of one line) and only the trim, which rewrites the log, is skipped."""
+    O_APPEND write of one line)."""
     import fcntl  # here: only a log write takes the lock (an approved call writes none)
 
     end = time.monotonic() + wait
@@ -180,81 +174,19 @@ def lock_for(fd, wait=LOCK_WAIT):
             return False
 
 
-def _append_line(folder, line, trim=True):
-    log = folder / PLUGIN_LOG_NAME
-    fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-    size = 0
+def _append_line(folder, line):
+    """One O_APPEND write of `line`, never through a link or into a FIFO, and none to a log past HARD_CAP."""
+    fd = os.open(
+        folder / PLUGIN_LOG_NAME, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600
+    )
     with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as f:
-        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            return
-        f.write(line)
-        f.flush()
-        size = os.fstat(f.fileno()).st_size
-    if trim and size > TRIM_BYTES:
-        rfd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(rfd, "rb") as rf:
-            if not stat.S_ISREG(os.fstat(rf.fileno()).st_mode):
-                return
-            raw = _read_tail(rf)
-        if size > MAX_BYTES or raw.count(b"\n") > TRIM_HIGH:  # below both: nothing decoded or rewritten
-            # "\n" alone ends an event: splitlines() also cuts at U+2028, U+2029 and U+0085, which JSON keeps raw
-            lines = [x + "\n" for x in raw.decode("utf-8", "replace").split("\n") if x]
-            import tempfile  # here: ~4 ms to load, and only a trim needs it
-
-            tfd, tmp = tempfile.mkstemp(dir=folder, prefix=".plugin-log.", suffix=".tmp")
-            try:
-                with os.fdopen(tfd, "w", encoding="utf-8", errors="replace") as tf:
-                    tf.writelines(_trim_lines(lines) or lines)  # a log over READ_CAP: what was read
-                os.chmod(tmp, 0o600)
-                os.replace(tmp, log)
-            except BaseException:
-                Path(tmp).unlink(missing_ok=True)
-                raise
-
-
-def _read_tail(fh):
-    """lib's plugin_log._read_tail: the newest READ_CAP bytes of an open log, from its first whole line."""
-    size = os.fstat(fh.fileno()).st_size
-    if size <= READ_CAP:
-        return fh.read(READ_CAP)
-    fh.seek(size - READ_CAP)
-    raw = fh.read(READ_CAP)
-    return raw.split(b"\n", 1)[1] if b"\n" in raw else b""
-
-
-def _is_note(line):
-    if '"user_note"' not in line:
-        return False
-    try:
-        return json.loads(line).get("type") == "user_note"
-    except (ValueError, AttributeError):
-        return False
-
-
-def _trim_lines(lines):
-    """lib's plugin_log._trim_lines: the newest lines, up to MAX_PINNED_NOTES older user notes in place of as many
-    automatic events, the oldest automatic events dropped first to fit MAX_BYTES; None when within both caps."""
-    sizes = [len(x.encode("utf-8", "replace")) for x in lines]
-    over_bytes = sum(sizes) - MAX_BYTES
-    if len(lines) <= DENIAL_LOG_LINES and over_bytes <= 0:
-        return None
-    cut = max(0, len(lines) - DENIAL_LOG_LINES)
-    pinned = [i for i in range(cut) if _is_note(lines[i])][-MAX_PINNED_NOTES:]
-    keep = pinned + list(range(cut, len(lines)))
-    over_bytes -= sum(sizes[:cut]) - sum(sizes[i] for i in pinned)
-    over_count, drop = len(pinned), set()
-    for notes_too in (False, True):
-        for i in keep[:-1]:
-            if over_count <= 0 and over_bytes <= 0:
-                break
-            if i not in drop and (notes_too or not _is_note(lines[i])):
-                drop.add(i)
-                over_count, over_bytes = over_count - 1, over_bytes - sizes[i]
-    return [lines[i] for i in keep if i not in drop]
+        st = os.fstat(f.fileno())
+        if stat.S_ISREG(st.st_mode) and st.st_size <= HARD_CAP:
+            f.write(line)
 
 
 def log_denial(data, reason, layer="guard"):
-    """One JSONL denial record in qa-out/plugin-log.jsonl, secrets masked, newest DENIAL_LOG_LINES kept."""
+    """One JSONL denial record in qa-out/plugin-log.jsonl, secrets masked."""
     try:
         tin = data.get("tool_input")
         what = (
@@ -286,6 +218,8 @@ def blocker_word(what):
 def call_key(cmd):
     """The 12-hex key of a Bash command (posttooluse.classify puts the same one on the result line): never the text,
     which can hold a typed value."""
+    import hashlib  # here: ~1.2 ms to load, and only a live run's trace hashes a command
+
     return hashlib.sha1(" ".join(str(cmd).split()).encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:12]
 
 
