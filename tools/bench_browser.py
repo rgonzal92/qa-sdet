@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`python3 tools/bench_browser.py [--json] [--repeat N] [--modes node,default]`: how long qa-sdet's browser work takes
+"""`python3 tools/bench_browser.py [--json] [--repeat N] [--modes wrapper,default]`: how long qa-sdet's browser work takes
 against tests/fixture in a real browser (playwright-cli and Chrome or Edge), and the guard hook's latency.
 
 Developer tooling only (the plugin never runs it). Everything runs in a temporary folder: HOME, the XDG folders, the
@@ -32,7 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SANDBOX_VARS = ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR")
 CLIENT_ENV = "QA_SDET_PW_CLIENT"
-MODES = {"wrapper": "0", "node": "node", "default": None}
+MODES = {"wrapper": "0", "default": None}  # playwright-cli itself; its client started with node
 TWO_SOURCES = [{"type": "selector", "value": "#build"}, {"type": "url", "value": "/modules/version.txt"}]
 HOOK_SAMPLES = 10
 
@@ -105,7 +105,6 @@ class Bench:
 
     def fresh(self) -> None:
         self.session._client_found.clear()
-        getattr(self.session, "_close_sockets", lambda: None)()
 
     def open(self, path: str) -> dict:
         cfg, hosts = self.session.qa_config("bench")
@@ -298,9 +297,13 @@ def browser_scenarios() -> list:
     json_ok = probe_json
     return [
         ("open /gql.html", lambda b, _r: (bool(b.timed(lambda: b.open("/gql.html")).get("build")), ""), ("default",)),
-        ("cmd requests --all", pw_command("requests", "--all", want="/graphql"), ("wrapper", "node", "default")),
-        ("cmd eval document.title", pw_command("--raw", "eval", "document.title", want="Notes"), ("node", "default")),
-        ("cmd snapshot", pw_command("snapshot", want="- "), ("node", "default")),
+        ("cmd requests --all", pw_command("requests", "--all", want="/graphql"), ("wrapper", "default")),
+        (
+            "cmd eval document.title",
+            pw_command("--raw", "eval", "document.title", want="Notes"),
+            ("wrapper", "default"),
+        ),
+        ("cmd snapshot", pw_command("snapshot", want="- "), ("wrapper", "default")),
         ("page-start cold /console/schedules", page_start(False), None),
         ("page-start warm /console/schedules", page_start(True), None),
         ("probe broken /leaks.html", qa_mem_on("/leaks.html", ("probe", "broken"), json_ok("hits", bool)), None),
@@ -401,7 +404,9 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--json", action="store_true", help="print the results as JSON")
     ap.add_argument("--repeat", type=int, default=3, help="runs of each browser scenario (default 3)")
-    ap.add_argument("--modes", default="node,default", help="the client modes of the workflows (default node,default)")
+    ap.add_argument(
+        "--modes", default="wrapper,default", help="the client modes of the workflows (default wrapper,default)"
+    )
     ap.add_argument("--no-browser", action="store_true", help="the guard hook only")
     ap.add_argument("--only", default="", help="comma-separated words: only the browser scenarios naming one")
     args = ap.parse_args(argv)

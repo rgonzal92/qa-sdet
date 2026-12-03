@@ -13,7 +13,6 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import time
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -47,7 +46,7 @@ CLIENT_ENV = "QA_SDET_PW_CLIENT"  # "0": start playwright-cli itself (the tests'
 CLIENT = ("playwright-core", "lib", "tools", "cli-client", "cli.js")
 # what Node prints when the client can't load (a module moved in an update, a syntax this Node can't read)
 STARTUP_FAILED = re.compile(r"Cannot find module|ERR_MODULE_NOT_FOUND|ERR_REQUIRE_ESM|internal/modules/")
-_client_found: dict[str, list[str] | dict | None] = {}  # {"argv": [node, client] or None, "info": _client_info()}
+_client_found: dict[str, list[str] | None] = {}  # {"argv": [node, client] or None}
 
 
 def _client():
@@ -76,13 +75,9 @@ def pw_argv(args):
 
 
 def pw_run(args, env, timeout=None):
-    """One playwright-cli command (pw_argv), as subprocess.run gives it with its output as text: over the daemon's
-    socket when the browser is open (_socket_run), else through the client. A client that fails to start runs it again
-    through playwright-cli, as every later call of this process does. OSError and TimeoutExpired from playwright-cli
-    itself reach the caller (TimeoutExpired from the socket too)."""
-    r = _socket_run(args, env, timeout)
-    if r is not None:
-        return r
+    """One playwright-cli command (pw_argv), as subprocess.run gives it with its output as text: through the client. A
+    client that fails to start runs it again through playwright-cli, as every later call of this process does. OSError
+    and TimeoutExpired from playwright-cli itself reach the caller."""
     argv = pw_argv(args)
     run = lambda cmd: subprocess.run(cmd, env=env, capture_output=True, text=True, errors="replace", timeout=timeout)
     if argv[0] == "playwright-cli":
@@ -103,237 +98,7 @@ def pw_client_way():
     c = _client()
     if not c:
         return "through playwright-cli"
-    return f"started directly ({c[1]})" + ("; an open browser's commands over its socket" if _socket_on() else "")
-
-
-# ---------- the daemon's socket ----------
-# playwright-cli's client does little for a command of an open browser: it finds the session's file (<daemon
-# folder>/<workspace hash>/<session>.session), connects to the socket the file names, sends the command as one JSON
-# line and prints the line the daemon answers. qa-mem sends it there itself: ~1 ms a command instead of a ~35 ms Node
-# start, on one connection a process (the daemon reads each line on it as it reads the client's). Read from the
-# cli-client of playwright-cli 0.1.24 (registry.js, session.js, program.js, minimist.js, output.js). What this can't
-# send exactly as the client would (a verb the client runs itself, an option it doesn't know, a daemon of another
-# version, no daemon) goes through the client; so does all of it with CLIENT_ENV "node" (or "0").
-CLIENT_VERBS = set("open attach close close-all delete-data kill-all list install install-browser show detach".split())
-CLIENT_BOOLEANS = ("all", "g", "help", "json", "raw", "version")  # booleans the client adds to help.json's
-_SOCKETS: dict[str, _DaemonLink] = {}  # {socket path: the open connection}: this process's
-
-
-class _DaemonLink:
-    """An open connection to a session's daemon: the socket, the id of the next message, what came after a reply."""
-
-    def __init__(self, sock):
-        self.sock, self.next_id, self.buf = sock, 1, b""
-
-
-def _socket_on():
-    return os.environ.get(CLIENT_ENV) not in ("0", "node") and os.name != "nt" and _client_info() is not None
-
-
-def _client_info():
-    """{root, version, booleans, commands} of the client _client() found (its package's root and version, help.json's
-    boolean options and commands), or None: looked up once a process."""
-    if "info" not in _client_found:
-        c, info = _client(), None
-        if c:
-            root = Path(os.path.realpath(c[1])).parents[3]  # <playwright-core>/lib/tools/cli-client/cli.js
-            try:
-                version = json.loads((root / "package.json").read_text(encoding="utf-8"))["version"]
-                book = json.loads((Path(c[1]).parent / "help.json").read_text(encoding="utf-8"))
-                booleans = {*book["booleanOptions"], *CLIENT_BOOLEANS}
-                info = {"root": str(root), "version": str(version), "booleans": booleans, "commands": book["commands"]}
-            except (OSError, ValueError, KeyError, TypeError):
-                info = None
-        _client_found["info"] = info
-    return _client_found["info"]
-
-
-def _minimist(args, booleans):
-    """(session, the parsed words) of a command line as the client's minimist reads it, or None for a form this reads
-    only roughly: a short option but -s=<name>, --, --no-x, a boolean given a value, a string option with none, an
-    option given twice."""
-    parsed: dict = {"_": []}
-    name, i = None, 0
-    while i < len(args):
-        a, nxt = args[i], args[i + 1] if i + 1 < len(args) else None
-        if a.startswith("-s=") and len(a) > 3:
-            name = a[3:]
-        elif a == "--" or a.startswith(("--no-", "---", "--session")) or re.match(r"-[A-Za-z]", a):
-            return None
-        elif a.startswith("--"):
-            key, eq, value = a[2:].partition("=")
-            if key in parsed or (eq and key in booleans) or (not eq and key in booleans and nxt in ("true", "false")):
-                return None
-            if not eq and key not in booleans:
-                if nxt is None or re.match(r"-[^-]|--", nxt):
-                    return None
-                value, i = nxt, i + 1
-            parsed[key] = value if eq or key not in booleans else True
-        else:
-            parsed["_"].append(a)
-        i += 1
-    return name, parsed
-
-
-def _socket_args(args, env, info):
-    """(session, raw, the arguments the client would send) of a command for the daemon, or None: a verb the client
-    runs itself, an option or argument the command doesn't take (the client says which), --json, help."""
-    read = _minimist(args, info["booleans"])
-    if read is None:
-        return None
-    name, parsed = read
-    cmd = parsed["_"][0] if parsed["_"] else ""
-    command = info["commands"].get(cmd) if cmd not in CLIENT_VERBS else None
-    if not isinstance(command, dict) or {"json", "help", "version"} & parsed.keys():
-        return None
-    flags, takes = command.get("flags") or {}, command.get("args") or []
-    if any(k not in ("_", "raw") and k not in flags for k in parsed) or (
-        len(parsed["_"]) - 1 > len(takes) and not command.get("variadicArg")
-    ):
-        return None
-    raw = bool(parsed.pop("raw", False) or command.get("raw"))
-    return name or env.get("PLAYWRIGHT_CLI_SESSION") or "default", raw, parsed
-
-
-def _daemon_dir(env):
-    """Where the client looks for session files (registry.js baseDaemonDir), or None on a system it isn't read for."""
-    if env.get("PWTEST_DAEMON_SESSION_DIR"):
-        return Path(env["PWTEST_DAEMON_SESSION_DIR"])
-    home = env.get("HOME") or os.path.expanduser("~")
-    if sys.platform.startswith("linux"):
-        return Path(env.get("XDG_CACHE_HOME") or os.path.join(home, ".cache"), "ms-playwright", "daemon")
-    if sys.platform == "darwin":
-        return Path(home, "Library", "Caches", "ms-playwright", "daemon")
-    return None
-
-
-def _workspace(root):
-    """(the workspace folder, its hash) as the client reads them: the nearest folder with a .playwright in it, at most
-    10 up from here; with none, the hash is of the client's own package."""
-    d, found = os.getcwd(), None
-    for _ in range(10):
-        if os.path.exists(os.path.join(d, ".playwright")):
-            found = d
-            break
-        if os.path.dirname(d) == d:
-            break
-        d = os.path.dirname(d)
-    return found, hashlib.sha1((found or root).encode(), usedforsecurity=False).hexdigest()[:16]
-
-
-def _session_socket(name, env, info):
-    """The socket of session `name` as the client finds it: the path its session file names, when that file is of this
-    client's own version (another one: the client says what to do) and of this workspace. None otherwise."""
-    base = _daemon_dir(env)
-    try:
-        found, key = _workspace(info["root"])
-        cfg = json.loads((base / key / f"{name}.session").read_text(encoding="utf-8")) if base else None
-    except (OSError, ValueError, UnicodeError):
-        return None
-    version = env.get("PLAYWRIGHT_CLI_VERSION_FOR_TEST") or info["version"]
-    if not isinstance(cfg, dict) or cfg.get("version") != version or cfg.get("workspaceDir") != found:
-        return None
-    return cfg["socketPath"] if isinstance(cfg.get("socketPath"), str) else None
-
-
-def _link(path):
-    """This process's connection to the daemon at path, opened when there is none or the daemon left it; None when
-    nothing answers there."""
-    import socket  # here: only a command for an open browser needs it
-
-    link = _SOCKETS.get(path)
-    if link is not None:
-        try:  # readable with no reply owed: the daemon closed its end (the browser was closed), or it is out of step
-            link.sock.settimeout(0)  # (with a timeout, recv would first wait for it)
-            link.sock.recv(1, socket.MSG_PEEK)
-            _drop(path)
-            link = None
-        except BlockingIOError:  # nothing to read: open, and quiet
-            pass
-        except OSError:
-            _drop(path)
-            link = None
-    if link is None:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            sock.settimeout(5)
-            sock.connect(path)
-        except OSError:
-            sock.close()
-            return None
-        if not _SOCKETS:
-            import atexit
-
-            atexit.register(_close_sockets)
-        link = _SOCKETS[path] = _DaemonLink(sock)
-    return link
-
-
-def _drop(path):
-    link = _SOCKETS.pop(path, None)
-    if link is not None:
-        link.sock.close()
-
-
-def _close_sockets():
-    for path in list(_SOCKETS):
-        _drop(path)
-
-
-def _socket_run(args, env, timeout):
-    """The command over its session's socket, as the client's run gives it (_reply), or None where it doesn't go there
-    (_socket_on, _socket_args, _session_socket, no connection): pw_run starts the client then. A command sent is never
-    sent again: a daemon that hangs up before its reply gives the client's own error, and one that outlasts `timeout`
-    raises TimeoutExpired."""
-    info = _client_info() if _socket_on() else None
-    read = _socket_args(args, env, info) if info else None
-    path = _session_socket(read[0], env, info) if read else None
-    link = _link(path) if path and read else None
-    if link is None or read is None:
-        return None
-    msg_id, line = link.next_id, {"args": read[2], "cwd": os.getcwd(), "raw": read[1], "json": False}
-    link.next_id += 1
-    try:
-        link.sock.settimeout(timeout)
-        link.sock.sendall(json.dumps({"id": msg_id, "method": "run", "params": line}).encode() + b"\n")
-    except OSError:  # its last byte, the newline, never went: the daemon ran nothing
-        _drop(path)
-        return None
-    return _reply(link, path, msg_id, pw_argv(args), timeout)
-
-
-def _reply(link, path, msg_id, argv, timeout):
-    """The daemon's answer to message msg_id, printed as the client prints it: the text with a newline (console.log),
-    exit 1 when it is an error; an error the daemon threw goes to stderr."""
-    import socket
-
-    end = None if timeout is None else time.monotonic() + timeout
-    try:
-        while b"\n" not in link.buf:
-            if end is not None:
-                link.sock.settimeout(max(0.001, end - time.monotonic()))
-            chunk = link.sock.recv(1 << 16)
-            if not chunk:
-                raise ConnectionResetError
-            link.buf += chunk
-        line, link.buf = link.buf.split(b"\n", 1)
-        msg = json.loads(line)
-    except socket.timeout:
-        _drop(path)
-        raise subprocess.TimeoutExpired(argv, timeout) from None
-    except (OSError, ValueError):
-        msg = None
-    if not isinstance(msg, dict) or msg.get("id") != msg_id:
-        _drop(path)
-        return subprocess.CompletedProcess(argv, 1, "", "Session closed\n")  # the client's words for it
-    if "error" in msg:
-        return subprocess.CompletedProcess(argv, 1, "", f"{msg['error']}\n")
-    res = msg.get("result")
-    res = res if isinstance(res, dict) else {}
-    text = res.get("text")
-    return subprocess.CompletedProcess(
-        argv, 1 if res.get("isError") else 0, f"{text if isinstance(text, str) else 'undefined'}\n", ""
-    )
+    return f"started directly ({c[1]})"
 
 
 IDLE_MS = 600_000  # a run's headless browser shuts itself after 10 minutes with no command (page-start keeps it open)
