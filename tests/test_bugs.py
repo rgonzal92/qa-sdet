@@ -644,6 +644,69 @@ class BugSync(MemBase):
         self.assertEqual(statuses[h_ok], "FIXED")  # Done with an empty resolution, read fine: fixed, as before
         self.assertIsNotNone(self.con.execute("SELECT fixed_ts FROM bugs WHERE hash=?", (h_ok,)).fetchone()[0])
 
+    def test_bug_sync_reads_missing_resolutions_concurrently_deduped_and_in_input_order(self):
+        import threading
+
+        done_st = {"name": "Done", "statusCategory": {"key": "done"}}
+        h1 = self.add_bug("/p1", "bug 101", "FILED", "PROJ-101")
+        h2 = self.add_bug("/p2", "bug 102", "FILED", "PROJ-102")
+        h3 = self.add_bug("/p3", "bug 103", "FILED", "PROJ-103")
+        h4 = self.add_bug("/p4", "bug 104", "FILED", "PROJ-104")
+        h5 = self.add_bug("/p5", "bug 105", "FILED", "PROJ-105")
+        h6 = self.add_bug("/p6", "bug 106", "FILED", "PROJ-106")
+        barrier = threading.Barrier(5, timeout=3)
+        lock = threading.Lock()
+        seen_calls = []
+        answers = {
+            "PROJ-101": "Fixed",
+            "PROJ-102": None,
+            "PROJ-103": "Won't Do",
+            "PROJ-104": "Done",
+            "PROJ-106": None,
+        }
+
+        def fake_view(key):
+            with lock:
+                seen_calls.append(key)
+            barrier.wait()
+            return answers[key]
+
+        items = [
+            {"key": "PROJ-101", "fields": {"status": done_st}},
+            {"key": "PROJ-102", "fields": {"status": done_st}},
+            {"key": "PROJ-105", "fields": {"status": done_st, "resolution": {"name": "Fixed"}}},
+            {"key": "PROJ-103", "fields": {"status": done_st}},
+            {"key": "PROJ-104", "fields": {"status": done_st}},
+            {"key": "PROJ-106", "fields": {"status": done_st}},
+            {"key": "PROJ-101", "fields": {"status": done_st}},  # duplicate key in payload: view called once
+        ]
+        with mock.patch.object(memory, "_view_resolution", side_effect=fake_view):
+            out = memory.bug_sync(self.con, items)
+        self.assertEqual(sorted(seen_calls), ["PROJ-101", "PROJ-102", "PROJ-103", "PROJ-104", "PROJ-106"])
+        self.assertEqual(seen_calls.count("PROJ-101"), 1)
+        statuses = dict(self.con.execute("SELECT hash, status FROM bugs").fetchall())
+        self.assertEqual(
+            [statuses[h] for h in (h1, h2, h3, h4, h5, h6)],
+            ["FIXED", "FILED", "FILED", "FIXED", "FIXED", "FILED"],
+        )
+        # Deterministic output order matches input order
+        fixed_lines = [ln for ln in out.splitlines() if "-> FIXED" in ln]
+        self.assertEqual([ln.split()[2] for ln in fixed_lines[:3]], ["PROJ-101", "PROJ-105", "PROJ-104"])
+        self.assertIn("couldn't read the resolution of PROJ-102, PROJ-106", out)
+        self.assertIn(f"- {h3} PROJ-103 (/p3) closed as Won't Do", out)
+
+    def test_bug_sync_single_missing_resolution_runs_inline_without_pool(self):
+        done_st = {"name": "Done", "statusCategory": {"key": "done"}}
+        h = self.add_bug("/p1", "single bug", "FILED", "PROJ-201")
+        with (
+            mock.patch.object(memory, "_view_resolution", return_value="Fixed") as viewed,
+            mock.patch("concurrent.futures.ThreadPoolExecutor", side_effect=AssertionError("pool not needed")),
+        ):
+            out = memory.bug_sync(self.con, [{"key": "PROJ-201", "fields": {"status": done_st}}])
+        self.assertEqual(viewed.call_count, 1)
+        self.assertIn("PROJ-201 -> FIXED", out)
+        self.assertEqual(self.con.execute("SELECT status FROM bugs WHERE hash=?", (h,)).fetchone()[0], "FIXED")
+
 
 class BugMatch(MemBase):
     """`qa-mem bug-match <route> <symptom> [--endpoint]`: a likely duplicate before a new draft is written."""

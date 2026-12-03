@@ -531,6 +531,9 @@ def _jira_str(v):
     return str(v.get("name") or v.get("value") or "") if isinstance(v, dict) else str(v or "")
 
 
+BUG_SYNC_WORKERS = 6
+
+
 def _view_resolution(key):
     """A single Done item's resolution via read-only `acli jira workitem view` (acli rejects `resolution` on `search`):
     '' when it has none, None when it couldn't be read (no acli, auth, timeout, odd output)."""
@@ -639,7 +642,9 @@ def bug_sync(con, data):
     if not filed:
         return "no FILED bugs with a Jira key to sync"
     fixed, triage, unread, unchanged = [], [], [], 0
-    closed = []  # (key, status, resolution) of each done item, read before the write lock (acli takes up to 20 s)
+    done_items = []  # (key, st_name, has_res, inline_res) in input order, before the write lock
+    keys_needing_view = []
+    seen_view = set()
     for it in data:
         if not isinstance(it, dict):
             continue
@@ -657,7 +662,23 @@ def bug_sync(con, data):
             continue
         has_res = "resolution" in fields or "resolution" in it
         res_obj = fields.get("resolution") if "resolution" in fields else it.get("resolution")
-        res_name = _jira_str(res_obj).strip() if has_res else _view_resolution(key)
+        inline_res = _jira_str(res_obj).strip() if has_res else None
+        if not has_res and key not in seen_view:
+            seen_view.add(key)
+            keys_needing_view.append(key)
+        done_items.append((key, st_name, has_res, inline_res))
+    if len(keys_needing_view) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(BUG_SYNC_WORKERS, len(keys_needing_view))) as pool:
+            viewed = dict(zip(keys_needing_view, pool.map(_view_resolution, keys_needing_view), strict=True))
+    elif len(keys_needing_view) == 1:
+        viewed = {keys_needing_view[0]: _view_resolution(keys_needing_view[0])}
+    else:
+        viewed = {}
+    closed = []  # (key, status, resolution) of each done item, read before the write lock (acli takes up to 20 s)
+    for key, st_name, has_res, inline_res in done_items:
+        res_name = inline_res if has_res else viewed[key]
         if res_name is None:  # unknown is not 'Fixed': a Won't Do must not become FIXED because acli failed
             unread.append(key)
             continue
