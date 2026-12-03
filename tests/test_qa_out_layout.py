@@ -61,13 +61,6 @@ class QaOut(Base):
             core.ensure_qa_out(core.DATA_DIR)
         self.assertFalse((core.DATA_DIR / "qa-out").exists())
 
-    def test_the_tickets_folder_is_found_without_being_made(self):
-        out = Path(os.path.realpath(self.proj)) / "qa-out"
-        for p in (self.proj, out, out / "tickets/PROJ-1/evidence", out / "runs/r"):
-            with self.subTest(p=p):
-                self.assertEqual(core.tickets_dir_of(p), out / "tickets")
-        self.assertFalse(out.exists())
-
     def test_ensure_tickets_makes_it_once_owner_only_in_a_git_excluded_qa_out(self):
         subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
         tdir = core.ensure_tickets_dir(self.proj)

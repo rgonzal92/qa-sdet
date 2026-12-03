@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import cards, codemap, core, memory, scrub
+from . import cards, codemap, core, memory, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -26,15 +26,18 @@ if TYPE_CHECKING:  # NOSONAR
 
 def resolve_draft(path, run_dir):
     """Absolute draft path: the DB is per app and shared by projects, so relative paths would be ambiguous.
-    Relative paths are tried against the project (parent of qa-out/) and then the run folder."""
+    Relative paths are tried against the project (parent of qa-out/) and then the run folder. An absolute path that is
+    gone (its folder moved into qa-out/tickets/ since the run file was written) is the run's own bugs/<name> when that
+    exists."""
     if not path:
         return None  # "" from a re-sighting must not wipe the draft path the DB already has
     if run_dir is None:
         return str(path)
     p = Path(os.path.expanduser(str(path)))
-    if p.is_absolute():
-        return str(p)
     run_dir = Path(run_dir).resolve()
+    if p.is_absolute():
+        own = (run_dir.parent if run_dir.name == ".data" else run_dir) / "bugs" / p.name
+        return str(own) if not p.exists() and p.parent.name == "bugs" and own.is_file() else str(p)
     tries = [run_dir / p]
     if run_dir.name == ".data":  # <run>/.data/run-<slug>.json: drafts sit in <run>/bugs/
         tries.insert(0, run_dir.parent / p)
@@ -864,6 +867,17 @@ def _first_line(p):
         return None
 
 
+def _run_dirs(root):
+    """qa-out's run folders: in tickets/ and at its top (workspace.ticket_and_plan_dirs), and in runs/; never through a
+    link, a folder's or its .data's (a planted one must not pull another project's runs into this memory)."""
+    runs = Path(root) / "runs"
+    try:
+        explore = [] if runs.is_symlink() else [d for d in runs.iterdir() if d.is_dir() and not d.is_symlink()]
+    except OSError:
+        explore = []
+    return [d for d in (*workspace.ticket_and_plan_dirs(root), *explore) if not (d / ".data").is_symlink()]
+
+
 def _pending(root, only=None):
     """[(file, bytes, mtime, sha1, its stat line or None, its logs line)] for .data/run-*.json and code-map-*.json
     whose content changed since its last ingest, or a run file whose logs did (_logs_stamp), oldest first. Sentinels
@@ -874,13 +888,7 @@ def _pending(root, only=None):
         [Path(only)]
         if only is not None
         else [
-            *(
-                f
-                for runs in (root, root / core.TICKETS_DIR, root / "runs")
-                if runs == root or not runs.is_symlink()
-                for g in ("run-*.json", "plan.json")
-                for f in runs.glob(f"*/.data/{g}")
-            ),
+            *(f for d in _run_dirs(root) for g in ("run-*.json", "plan.json") for f in d.glob(f".data/{g}")),
             *(root / "init").glob("code-map-*.json"),
         ]
     ):  # run folders: tickets in qa-out/tickets (older ones and plans in qa-out), every other run in qa-out/runs;

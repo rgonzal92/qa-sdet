@@ -138,9 +138,8 @@ def ticket_rundir(project: str | Path, key: str, title: object = None, rename: b
     key = _ticket_key(key)
     name = ticket_folder_name(key, title)
     run = _own_folder(root, key)  # before tickets/ is made: a refused call leaves nothing behind
-    tdir = core.ensure_tickets_dir(project)
     if run is None:
-        run = tdir / name
+        run = core.ensure_tickets_dir(project) / name
         try:
             run.mkdir(mode=0o700)
         except FileExistsError:  # made by another call since
@@ -148,10 +147,11 @@ def ticket_rundir(project: str | Path, key: str, title: object = None, rename: b
                 raise core.BadInput(f"not a folder: {run} (move it away to test {key} here)") from None
     else:
         new = name if name != key and (run.name == key or rename) else run.name
-        moves = run.parent != tdir and not (new == run.name and _live_in(root, run))  # not under a live explorer
+        moves = run.parent == root and not (new == run.name and _live_in(root, run))  # not under a live explorer
         if moves or new != run.name:
+            _refuse_live(root, run)  # before tickets/ is made
             old, was = run.relative_to(root).as_posix(), run.name
-            run = _rename_ticket_dir(root, run, tdir / new)
+            run = _rename_ticket_dir(root, run, core.ensure_tickets_dir(project) / new)
             said = f"moved {old} -> {run.relative_to(root).as_posix()}" if moves else f"renamed {was} -> {new}"
             print(f"qa-mem rundir: {said}", file=sys.stderr)
     (run / ".data").mkdir(exist_ok=True)  # one the user removed comes back
@@ -185,17 +185,22 @@ def _live_in(root: Path, run: Path) -> bool:
     return live and found[1].resolve() == run.resolve()
 
 
+def _refuse_live(root: Path, run: Path) -> None:
+    """BadInput when a live run works in ticket folder `run`: it may not be renamed or moved now."""
+    if _live_in(root, run):
+        raise core.BadInput(
+            f"cannot rename {run.name}: a run is active in it (let it finish, or stop it with "
+            f"`qa-mem marker stop '{root.parent}'`)"
+        )
+
+
 def _rename_ticket_dir(root: Path, old: Path, new: Path, index: bool = True) -> Path:
     """Ticket folder `old` moved to `new` in qa-out (root; a folder at its top into tickets/ too), its references with
     it: REPORT.md (its filing commands name the folder's path) and, with `index`, qa-out/README.md, and the memory DB's
     paths. The
     brief and run files are never written: their mtimes decide what a re-dispatch runs. Refused while a run works in
     it, when it holds a link where a folder goes, or when `new` exists."""
-    if _live_in(root, old):
-        raise core.BadInput(
-            f"cannot rename {old.name}: a run is active in it (let it finish, or stop it with "
-            f"`qa-mem marker stop '{root.parent}'`)"
-        )
+    _refuse_live(root, old)
     if bad := _unsafe_subdir(old):
         raise core.BadInput(f"not a folder: {bad} (move it away, then run again)")
     with _locked(root):

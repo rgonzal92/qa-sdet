@@ -678,7 +678,7 @@ def _scrub_run(run_dir):
                     pass  # a file it can't read or parse stays as it is; the hook's pass will try again
 
 
-def _write_history(run_dir, d):
+def _write_history(run_dir, d, notices):
     """.data/history.jsonl of a ticket run (d: results.load_run's read of it): one line per ticket verdict, date (of the
     newest run file) and build. A report is rendered several times per run (each page's stop, the skill): a line for
     the same date, build and ticket replaces that ticket's last line, another date or build adds one. Best effort:
@@ -724,23 +724,22 @@ def _write_history(run_dir, d):
                 lines.append(json.dumps(entry, ensure_ascii=False))
         core.write(f, "".join(x + "\n" for x in lines))
     except Exception as e:  # noqa: BLE001 - the history is a side record: REPORT.md and the index must still be written
-        _error_notice(run_dir, "history_error", e)
+        notices.append(_error_notice(run_dir, "history_error", e))
 
 
 def _error_notice(run_dir, kind, e):
-    """A notice in the plugin log: what of the report failed (its run, the error), which the reader may never see."""
-    from . import plugin_log
+    """A notice for the plugin log, (kind, fields): what of the report failed (its run, the error), which the reader
+    may never see. Logged once qa-out's lock is released (the log's writer takes it too)."""
+    return kind, {"run": run_dir.name, "error_type": type(e).__name__, "detail": str(e)}
 
-    plugin_log.notice(run_dir, kind, {"run": run_dir.name, "error_type": type(e).__name__, "detail": str(e)})
 
-
-def _render_or_notice(run_dir, loaded):
+def _render_or_notice(run_dir, loaded, notices):
     """render_report_bundle's three texts; on a crash, a REPORT.md and a handoff that say what went wrong, and no Jira
-    comment (no verdict stands behind one)."""
+    comment (no verdict stands behind one), its notice added to `notices`."""
     try:
         return render_report_bundle(run_dir, loaded=loaded)
     except Exception as e:  # never fail: say what went wrong in the report itself  # noqa: BLE001 - the error is shown, not swallowed
-        _error_notice(run_dir, "report_error", e)
+        notices.append(_error_notice(run_dir, "report_error", e))
         said = (
             f"_Could not render this report: {type(e).__name__}: {md.one_line(core.short(e, 200))}. Check the files in "
             ".data/. Jira comment drafts from an earlier render were removed: no verdict stands behind them._\n"
@@ -773,7 +772,7 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[
     # Two reports at once (two sessions, or report + hook): without the lock the later index write could be one
     # rendered before the other run's REPORT.md existed, and that run would vanish from the index; and two renders
     # must not both read the old history file. The history line goes first: the handoff's History shows this run too.
-    qa_out = core.qa_out_of(run_dir)
+    qa_out, notices = core.qa_out_of(run_dir), []
     fd = os.open(qa_out, os.O_RDONLY)  # qa-out itself, as a ticket folder's move takes it (ops._locked): no lock file
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -782,8 +781,8 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[
         except Exception:  # noqa: BLE001 - the render below names it in the report itself
             loaded = None
         if loaded is not None:
-            _write_history(run_dir, loaded)
-        text, drafts, handoff = _render_or_notice(run_dir, loaded)
+            _write_history(run_dir, loaded, notices)
+        text, drafts, handoff = _render_or_notice(run_dir, loaded, notices)
         core.write(run_dir / "REPORT.md", text)
         # Jira comments: written with the report; one no longer due is removed. A failed render removes them all: an
         # earlier pass would stay postable after the run turned FAIL. A .md twin is from before the plain-text comment.
@@ -796,13 +795,13 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[
             core.write(qa_out / "README.md", render_index(qa_out, {run_dir: loaded}))
     finally:
         os.close(fd)
-    if "\n## Report validation warnings\n" in handoff:  # after the lock: the log's writer takes qa-out's too
+    if "\n## Report validation warnings\n" in handoff:
         issues = handoff.split("\n## Report validation warnings\n", 1)[1].strip().splitlines()
-        from . import plugin_log
+        notices.append(("report_validation", {"run": run_dir.name, "issues": len(issues), "detail": "; ".join(issues)}))
+    from . import plugin_log
 
-        plugin_log.notice(
-            run_dir, "report_validation", {"run": run_dir.name, "issues": len(issues), "detail": "; ".join(issues)}
-        )
+    for kind, fields in notices:  # after the lock: the log's writer takes qa-out's too
+        plugin_log.notice(run_dir, kind, fields)
     return run_dir / "REPORT.md", handoff
 
 

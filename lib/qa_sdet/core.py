@@ -756,13 +756,8 @@ TICKETS_DIR = "tickets"  # qa-out/tickets/<KEY>-<slug>/: one folder per Jira tic
 RUN_DIR_HINT = "qa-out/tickets/<run>/, qa-out/runs/<run>/ or qa-out/<run>/"  # where a run folder sits, for errors
 
 
-def tickets_dir_of(path: str | Path) -> Path:
-    """qa-out/tickets for the qa-out a path belongs to; found, not made."""
-    return qa_out_of(path) / TICKETS_DIR
-
-
 def ensure_tickets_dir(path: str | Path) -> Path:
-    """tickets_dir_of(path), made owner-only (with its qa-out) if missing. Refused when it is a link or no folder: a
+    """qa-out/tickets of the qa-out `path` belongs to, made owner-only (with its qa-out) if missing. Refused when it is a link or no folder: a
     planted link must not take the ticket folders elsewhere."""
     tdir = ensure_qa_out(path) / TICKETS_DIR
     try:

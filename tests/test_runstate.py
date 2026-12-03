@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import time
 import unittest
 
@@ -676,11 +677,14 @@ class NextAction(Rendering):
         for first, then in (("", "tickets/"), ("tickets/", ""), ("tickets/", "tickets/")):
             with self.subTest(first=first, then=then):
                 a, b = self.folder(("a", blocked), top=first), self.folder(("b", blocked), top=then)
-                os.utime(a / ".data/run-a.json", (time.time() + 1000 * self.n,) * 2)
-                self.assertEqual(runstate.next_action(a, "a")["action"], "continue")
-                (b / ".data/brief-b.md").write_text("route: /b\n")
-                os.utime(b / ".data/run-b.json", (time.time() + 1000 * self.n + 60,) * 2)
-                self.assertEqual(runstate.next_action(b, "b")["action"], "abort")
+                try:
+                    self.assertEqual(runstate.next_action(a, "a")["action"], "continue")
+                    (b / ".data/brief-b.md").write_text("route: /b\n")
+                    os.utime(b / ".data/run-b.json", (time.time() + 60,) * 2)
+                    self.assertEqual(runstate.next_action(b, "b")["action"], "abort")
+                finally:  # a fresh qa-out for the next pair: no folder of this one counts there
+                    shutil.rmtree(a)
+                    shutil.rmtree(b)
 
     def test_a_route_that_ran_since_the_ticket_before_breaks_the_row(self):
         """Ticket A ends on a page blocker; ticket B's first route completes, its second is blocked: not in a row."""

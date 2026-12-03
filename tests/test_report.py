@@ -2268,14 +2268,35 @@ class Validation(Rendering):
         issues = report_invariants.issues(rep, text, {})
         self.assertIn("the outcome is Passed (Reopen) despite an open blocking question", issues)
 
-    def test_issues_go_in_the_handoff_and_the_plugin_log(self):
-        import time
+    def lock_free_at_each_notice(self, run_dir):
+        """write_report_with_handoff on run_dir, noting at each plugin-log notice whether qa-out's lock was free (the
+        log's writer takes it too: held by the report, each notice would wait a second on it)."""
+        import fcntl
 
+        from qa_sdet import plugin_log
+
+        free, notice = [], plugin_log.notice
+
+        def check(*a, **kw):
+            fd = os.open(core.qa_out_of(run_dir), os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                free.append(True)
+            except BlockingIOError:
+                free.append(False)
+            finally:
+                os.close(fd)
+            return notice(*a, **kw)
+
+        with mock.patch.object(plugin_log, "notice", check):
+            out = report.write_report_with_handoff(run_dir)
+        return out, free
+
+    def test_issues_go_in_the_handoff_and_the_plugin_log(self):
         plan = {**PLAN1_ANSWERED, "cases": [{**PLAN1["cases"][0], "title": "[Scenario]"}, PLAN1["cases"][1]]}
         d = self.rundir("tickets/PROJ-1", plan=plan, runs=[("form", RUN1)])  # a template placeholder left in a case
-        began = time.monotonic()
-        path, handoff = report.write_report_with_handoff(d)
-        self.assertLess(time.monotonic() - began, 0.9)  # its notice never waits on the report's own qa-out lock
+        (path, handoff), free = self.lock_free_at_each_notice(d)
+        self.assertEqual(free, [True])  # its notice never waits on the report's own qa-out lock
         self.assertIn(
             "## Report validation warnings\n\n- REPORT.md holds an unfilled placeholder: [Scenario]\n"
             "- jira-comment.txt holds an unfilled placeholder: [Scenario]\n",
@@ -2289,6 +2310,15 @@ class Validation(Rendering):
         from qa_sdet import ops
 
         self.assertIn("## Report validation warnings", ops.handoff_digest(handoff))  # teardown prints them too
+
+    def test_a_failed_render_or_history_is_noticed_outside_the_lock(self):
+        d = self.rundir("runs/2026-12-01-form", plan=PLAN1, runs=[("form", RUN1)])
+        with (
+            mock.patch.object(report, "render_report_bundle", side_effect=ValueError("boom")),
+            mock.patch.object(report.results, "verdicts", side_effect=KeyError("history")),
+        ):
+            _, free = self.lock_free_at_each_notice(d)
+        self.assertEqual(free, [True, True])  # history_error and report_error
 
 
 if __name__ == "__main__":

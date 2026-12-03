@@ -300,6 +300,36 @@ class IngestPending(MemBase):
         paths = {r[0] for r in self.con.execute("SELECT draft_path FROM bugs")}
         self.assertEqual(paths, {str((out / "bugs/BUG-1.md").resolve())})
 
+    def test_a_moved_folders_old_absolute_draft_path_reads_as_its_own(self):
+        """A run file keeps the absolute draft path it was written with; once rundir moves the folder into tickets/,
+        that path is gone and the draft is the folder's own bugs/<name>: memory must not get the dead path back."""
+        out = Path(self.tmp.name) / "proj/qa-out"
+        new = out / "tickets/PROJ-1-speed"
+        (new / "bugs").mkdir(parents=True)
+        (new / "bugs/BUG-1.md").write_text("x")
+        gone = str(out / "PROJ-1-speed/bugs/BUG-1.md")  # where it was before the move
+        elsewhere = str(Path(self.tmp.name) / "other/bugs/BUG-2.md")  # missing, and no draft of that name here
+        bugs = [
+            {"route": "/form", "title": "a", "draft_path": gone},
+            {"route": "/form", "title": "b", "draft_path": elsewhere},
+        ]
+        runfile(new).write_text(json.dumps(run(bugs=bugs)))
+        ingest.ingest_pending(out)
+        paths = {r[0] for r in self.con.execute("SELECT draft_path FROM bugs")}
+        self.assertEqual(paths, {str((new / "bugs/BUG-1.md").resolve()), elsewhere})
+
+    def test_a_linked_folder_in_qa_out_is_never_read(self):  # a planted link must not pull another project's runs in
+        out = Path(self.tmp.name) / "proj/qa-out"
+        other = Path(self.tmp.name) / "other/qa-out/RUN"
+        runfile(other).write_text(json.dumps(run()))
+        runfile(out / "tickets/PROJ-1").write_text(json.dumps(run()))
+        for link in ("tickets-old", "PROJ-9"):
+            (out / link).symlink_to(other.parent)
+        (out / "x").mkdir()
+        (out / "x/.data").symlink_to(other / ".data")
+        self.assertEqual(ingest.ingest_pending(out), 1)
+        self.assertFalse(list((other / ".data").glob("*.ingested")))
+
     def test_a_run_file_with_an_old_mtime_is_still_redacted(self):
         out = Path(self.tmp.name) / "qa-out" / "a"
         out.mkdir(parents=True)

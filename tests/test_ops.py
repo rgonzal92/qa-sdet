@@ -445,7 +445,16 @@ class TicketFolderLife(Base):
             self.assertEqual(self.rundir("PROJ-5")[0], run)  # reused where it is: no rename asked, no move mid-run
             ops.marker_start(self.proj, t=time.time() - 9 * 3600, run_dir=run, slug="form")  # expired
             self.assertEqual(self.rundir("PROJ-5", "Speed form")[0], self.tix / "PROJ-5-speed-form")
-            shutil.rmtree(self.tix / "PROJ-5-speed-form")
+            shutil.rmtree(self.tix)
+
+    def test_a_refused_or_postponed_move_makes_no_tickets_folder(self):
+        run = self.out / "PROJ-6"
+        (run / ".data").mkdir(parents=True)
+        ops.marker_start(self.proj, run_dir=run, slug="form")
+        with self.assertRaisesRegex(core.BadInput, "run is active in it"):
+            self.rundir("PROJ-6", "Speed form")
+        self.assertEqual(self.rundir("PROJ-6"), (run, ""))  # a run works in it: used where it is, moved later
+        self.assertFalse((self.out / "tickets").exists())
 
 
 class TicketFolderRename(Base):
