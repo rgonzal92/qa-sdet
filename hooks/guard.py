@@ -190,6 +190,7 @@ COORDINATOR_CMDS = {
     "teardown",
     "rundir",  # makes and renames run folders
     "trace-out",  # a saved /qa-sdet:qa-plan --trace report's path in qa-out/traces/
+    "trace-save",  # /qa-sdet:qa-plan --trace --save persisting trace knowledge to memory
     "login-finish",  # qa-login's hand-off of the sign-in to the warm browser
     "session-close",
 }

@@ -69,7 +69,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "questions": "[open|resolved|all]",
     "answer": "<question id> <answer>",
     "remember": "<route|*> <rule|flow|api|validation|note> <text> [--build-scoped] [--source <src>]",
-    "forget": "fact <id> | forget question <id> | forget page <route> [--force] | forget findings",
+    "forget": "fact <id> | forget question <id> | forget trace <id> | forget page <route> [--force] | forget findings",
     "gaps": "[--changed] [--top N] [--json]",
     "blindspots": "[route] [--json]",
     "search": "<words> [-word to exclude]",
@@ -114,6 +114,8 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "prep": "<project> [<number|KEY>...] [--query <text>] [--repo <dir>]...",
     "trace-context": "<project> [--tickets K1,K2] [--query <text>] [--repo <dir>]...",
     "trace-out": "<project> (--keys K1,K2 [--title <text>] | --label <text>)",
+    "trace-save": "<project> (--stdin | '<json>')",
+    "traces": "[route] [--json]",
     "bug-context": "<project> (<file> | --run <dir> --bug <BUG-n> | --ticket <KEY> --bug <BUG-n> | --query <text>) "
     "[--route <route>] [--jira-project <KEY>] [--search <text>]... [--no-dup-check]   "
     "(read-only: what a Jira bug ticket rests on)",

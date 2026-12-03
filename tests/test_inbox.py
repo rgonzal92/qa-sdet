@@ -1501,7 +1501,8 @@ class Prep(Base):
         self.assertEqual(data["keys"], ["PROJ-1"])  # every key prep gave before is still there
         self.assertIn("plan_skeleton", data)
         src = data["source"]
-        self.assertEqual(sorted(src), ["codemap_hits", "repos", "sharing_pages", "terms", "warnings"])
+        self.assertEqual(sorted(src), ["codemap_hits", "prior_traces", "repos", "sharing_pages", "terms", "warnings"])
+        self.assertEqual(src["prior_traces"], [])
         paths = {r["path"]: r["sources"] for r in src["repos"]}
         self.assertIn("arg", paths[str(other.resolve())])
         self.assertIn("codemap", paths[str(repo.resolve())])

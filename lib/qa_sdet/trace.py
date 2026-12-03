@@ -11,7 +11,7 @@ import shutil
 import sqlite3
 from datetime import datetime
 
-from . import cards, codemap, core, gaps, jira, memory, scrub, workspace
+from . import cards, codemap, core, gaps, jira, memory, scrub, trace_memory, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -134,6 +134,7 @@ def _empty_memory(terms: list[str], exists: bool) -> JsonObj:
         "patterns": [],
         "codemap_hits": [],
         "routes": [],
+        "prior_traces": [],
     }
 
 
@@ -204,12 +205,19 @@ def route_bundle(con: sqlite3.Connection, routes: Sequence[str], focus: str) -> 
     ]
 
 
-def _memory(con: sqlite3.Connection, text: str, terms: list[str], query: str) -> JsonObj:
+def _memory(
+    con: sqlite3.Connection,
+    text: str,
+    terms: list[str],
+    query: str,
+    live_repos: Mapping[str, JsonObj] | None = None,
+) -> JsonObj:
     """What memory and the code map hold for the text (terms: its words): the memory part of the bundle."""
     context = memory.ticket_context(con, text + "\n" + " ".join(terms)) if text.strip() or terms else {}
     named = named_routes(text)
     hits = codemap_hits(con, terms, named)
     routes = candidate_routes(con, named, context, query, hits)
+    prior = trace_memory.prior_traces(con, terms, [*named, *routes], live_repos=live_repos)
     return {
         **_empty_memory(terms, True),
         "deployed_build": core.meta(con, "build"),
@@ -220,6 +228,7 @@ def _memory(con: sqlite3.Connection, text: str, terms: list[str], query: str) ->
         "patterns": context.get("patterns") or [],
         "codemap_hits": hits,
         "routes": route_bundle(con, routes, query or " ".join(terms)),
+        "prior_traces": prior,
     }
 
 
@@ -247,7 +256,16 @@ def source_bundle_from_repos(
         )
     )
     sharing = {p: codemap.sharing_pages(con, p) for p in pages[:MAX_ROUTES]} if con is not None else {}
-    return {"repos": repos, "warnings": warnings, "terms": terms, "codemap_hits": hits, "sharing_pages": sharing}
+    live = {str(r["path"]): r for r in repos if isinstance(r, dict) and r.get("path")}
+    prior = trace_memory.prior_traces(con, terms, pages, live_repos=live) if con is not None else []
+    return {
+        "repos": repos,
+        "warnings": warnings,
+        "terms": terms,
+        "codemap_hits": hits,
+        "sharing_pages": sharing,
+        "prior_traces": prior,
+    }
 
 
 def source_bundle(
@@ -333,7 +351,8 @@ def trace_context(
         mem = _empty_memory(terms, db_exists)
         if con is not None:
             try:
-                mem = _memory(con, text, terms, query)
+                live = {str(r["path"]): r for r in found if isinstance(r, dict) and r.get("path")}
+                mem = _memory(con, text, terms, query, live_repos=live)
             except (sqlite3.Error, OSError, ValueError) as e:
                 db_warnings.append(
                     f"memory DB not readable ({type(e).__name__}: {core.short(str(e), 120)}): memory left out"

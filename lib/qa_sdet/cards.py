@@ -8,7 +8,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import codemap, core, scrub
+from . import codemap, core, scrub, trace_memory
 
 
 @core.record
@@ -562,6 +562,7 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=Non
         # a tab of a mapped screen that no run opened yet: a page known from code, like its route pattern (found
         # live: NO CARD, while the pattern held the screen's code rows, locators and facts)
         pg = {"route": core.norm_route(q), "name": None, "build": None, "last_verified": None}
+    focus_words = list(dict.fromkeys(w.lower() for w in re.findall(r"\w+", str(focus or ""))))[:8]
     if not pg:
         tip = (
             ""
@@ -570,9 +571,18 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=Non
         )
         ranked = heuristic_yield(con)
         untried = untried_order([h for h in core.HEURISTICS if h not in (skip or {})], ranked)
+        trace_lines = (
+            trace_memory.card_trace_block(con, core.norm_route(q), focus_words=focus_words, ids=ids)
+            if (q.strip().startswith(("/", "#/", "#!/")) or "://" in q)
+            else []
+        )
         return (
             f"NO CARD for '{q}': first visit. Untried heuristics: {', '.join(untried)}\n"
-            + "".join(f"{x}\n" for x in [try_first(untried, ranked), not_applicable(skip), *_frame_line(con, "")] if x)
+            + "".join(
+                f"{x}\n"
+                for x in [try_first(untried, ranked), not_applicable(skip), *_frame_line(con, ""), *trace_lines]
+                if x
+            )
             + tip
             + bug_lines(con, None)
         )
@@ -602,17 +612,21 @@ def card(con, q, focus=None, ids=False, tickets=None, full_rules=False, skip=Non
     module = codemap.module_bindings(con).get(r)
     if module:  # an app-shell route: its module page's rows (code, rules, endpoints, changes) are read as this page's
         out.append(f"MODULE: {module[0] or '?'} at {module[1]} (its code-map rows below are this page's)")
-    focus_words = list(dict.fromkeys(w.lower() for w in re.findall(r"\w+", str(focus or ""))))[:8]
-    out += _card_facts(con, r, focus_words, ids, current)
+    fact_lines = _card_facts(con, r, focus_words, ids, current)
+    route_lines = _card_routes(con, r)
+    out += fact_lines
     out += _card_questions(con, r, ids, tickets)
     lines, shown, own = _card_locators(con, current, r, b)
     out += lines
     out += _frame_line(con, r, own)
     out += _card_screen(con, r, b, shown, ids)
     out += _card_code(con, pg, src, shown, focus_words, full_rules, skip)
+    out += trace_memory.card_trace_block(
+        con, r, focus_words=focus_words, existing_texts=[*fact_lines, *route_lines], ids=ids
+    )
     out += _card_bugs(con, r, b, src)
     out += _card_unvisited(con, r, b, code_only)
-    out += _card_routes(con, r)
+    out += route_lines
     recurring = bug_patterns(con)[:3]
     if recurring:
         out += ["RECURRING APP PATTERNS (this app broke this way on 2+ pages: try it here too):"] + [

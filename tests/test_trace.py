@@ -373,7 +373,45 @@ class TraceContext(Base):
         self.assertEqual(changed(before, files(self.t)), [])
         self.assertTrue(any("memory DB" in w for w in data["warnings"]), data["warnings"])
         self.assertEqual(data["memory"]["codemap_hits"], [])
+        self.assertEqual(data["memory"]["prior_traces"], [])
         self.assertEqual((data["rules"], len(data["repos"])), ("read only", 1))
+
+    def test_prior_traces_surface_read_only_and_pre_upgrade_db_still_works(self):
+        from qa_sdet import trace_memory
+
+        repo = git_repo(self.t / "tr_repo", {"src/SpeedZoneForm.jsx": "export const x = 1;\n"})
+        con = core.connect()
+        try:
+            trace_memory.save_trace(
+                con,
+                {
+                    "title": "Speed zone form",
+                    "summary": "Validates speed limit on /form.html",
+                    "routes": ["/form.html"],
+                    "files": [{"repo": str(repo), "src": "src/SpeedZoneForm.jsx"}],
+                    "hints": [{"page": "/form.html", "kind": "navigation", "text": "Traffic -> Speed Zones"}],
+                },
+            )
+        finally:
+            con.close()
+        before = files(self.t)
+        data = self.context("--query", "speed zone /form.html", "--repo", str(repo))
+        self.assertEqual(changed(before, files(self.t)), [])
+        self.assertEqual(len(data["memory"]["prior_traces"]), 1)
+        self.assertEqual(data["memory"]["prior_traces"][0]["freshness"], "fresh")
+
+        # Pre-upgrade DB (without trace_knowledge/trace_hints/trace_fts): still succeeds read-only
+        con = core.connect()
+        con.executescript(
+            "DROP TRIGGER IF EXISTS trace_ai; DROP TRIGGER IF EXISTS trace_ad; DROP TRIGGER IF EXISTS trace_au; "
+            "DROP TABLE IF EXISTS trace_fts; DROP TABLE IF EXISTS trace_hints; DROP TABLE IF EXISTS trace_knowledge;"
+        )
+        con.close()
+        before2 = files(self.t)
+        data2 = self.context("--query", "speed zone /form.html", "--repo", str(repo))
+        self.assertEqual(changed(before2, files(self.t)), [])
+        self.assertEqual(data2["warnings"], [])
+        self.assertEqual(data2["memory"]["prior_traces"], [])
 
     def test_terms_split_names_and_paths_into_words(self):
         self.assertEqual(

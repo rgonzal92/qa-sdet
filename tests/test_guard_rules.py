@@ -395,6 +395,12 @@ class Explorer(Case):
         self.assertIn("teardown", g.COORDINATOR_CMDS & g.MARKER_WRITES)
         self.assertIn("inbox", g.MANUAL_WRITES)  # it runs bug-sync, the user's
         self.assertIn("dup-check", g.COORDINATOR_CMDS)  # --all too
+        self.assertIn("trace-save", g.COORDINATOR_CMDS)
+        self.assertEqual(ex(f"qa-mem trace-save '{ERUN}' '{{}}'"), "deny")
+        self.assertEqual(run(f"qa-mem trace-save '{ERUN}' '{{}}'"), "allow")
+        self.assertEqual(run("qa-mem traces /form --json"), "allow")
+        self.assertEqual(run("qa-mem forget trace 1"), "allow")
+        self.assertEqual(ex("qa-mem forget trace 1"), "deny")
 
     def test_a_jira_bug_is_created_only_by_the_user_in_the_main_session(self):  # qa-bug, 0.38
         submit = "qa-mem bug-submit '/p' '/p/qa-out/bug-drafts/x.json' --confirm-hash 0123456789abcdef"

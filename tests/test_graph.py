@@ -441,6 +441,12 @@ class Lookups(MemBase):
                 "locators_framed",
             ),
             ("SELECT hash FROM bugs WHERE hash >= ? AND hash < ?", "sqlite_autoindex_bugs_1"),
+            (
+                "SELECT id, trace_id, page, kind, text, role, ts FROM trace_hints WHERE page=? ORDER BY ts DESC",
+                "trace_hints_page",
+            ),
+            ("SELECT id FROM trace_knowledge ORDER BY ts DESC", "trace_knowledge_ts"),
+            ("SELECT id FROM trace_hints WHERE trace_id=?", "trace_hints_trace"),
         ):
             plan = " ".join(str(r[-1]) for r in self.con.execute(f"EXPLAIN QUERY PLAN {sql}", ("x",) * sql.count("?")))
             self.assertIn(f"INDEX {index}", plan, sql)

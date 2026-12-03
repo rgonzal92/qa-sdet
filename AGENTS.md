@@ -30,7 +30,7 @@ What a run writes on the user's machine (`qa-out/`, the memory DB, the config): 
 | `/qa-sdet:qa-login` | the user signs in once in qa-sdet's own browser profile | |
 | `/qa-sdet:qa-inbox` | the user's open Jira tickets into `INBOX.md`, archiving departed folders from `qa-out/tickets/` into `qa-out/archive/` and restoring returning ones (local-only) | |
 | `/qa-sdet:qa-verify` | a ticket's two workflows end to end: the plan (analysis, dependency trace, impact map, cases), one explorer per page, the discovery review, `REPORT.md` with a verdict per ticket | `qa-explorer` |
-| `/qa-sdet:qa-plan` | the Plan workflow, no browser: ACs, the dependency trace into an impact map, the cases and the report (`--analyze-only`: no cases; `--trace`: a read-only plain-English Feature Guide, `--technical` appends `file:line`, `qa-out/traces/` only with `--save`) | |
+| `/qa-sdet:qa-plan` | the Plan workflow, no browser: ACs, the dependency trace into an impact map, the cases and the report (`--analyze-only`: no cases; `--trace`: a read-only plain-English Feature Guide, `--technical` appends `file:line`, `--save` writes `qa-out/traces/` and persists clean-repo trace knowledge via `qa-mem trace-save`) | |
 | `/qa-sdet:qa-run` | the Execute and report workflow: runs a plan's cases (`--resume`, `--retest`, `--all`, `--cases`), the discovery review, the duplicate check, bug audit, `REPORT.md` and the Jira commands (`--report-only`: no browser) | `qa-explorer` |
 | `/qa-sdet:qa-explore` | bug hunt on one or more pages | `qa-explorer` |
 | `/qa-sdet:qa-init` | the code map from source | `qa-mapper` |
@@ -61,7 +61,7 @@ What a run writes on the user's machine (`qa-out/`, the memory DB, the config): 
 - Jira is read-only for the plugin. Agents read tickets with `acli` reads or pasted text; a reply prints the `acli` command that files a bug or posts a comment, and the user runs it. The one exception is `qa-mem bug-submit` (`/qa-sdet:qa-bug`): it creates the bug ticket the user approved word for word, in the main session only, and the guard asks the user before it runs (denied to every agent and while a run is live).
 - The browser is `playwright-cli`, kept on `allowedHosts` by the guard. Skills and agents write each call in the plain, single-quoted form the guard reads (`run-setup.md`, Quoting).
 - `qa-mem report` renders `REPORT.md` and `jira-comment.txt` (`jira-comment-<KEY>.txt` per ticket in an older folder with several) from `.data/plan.json` and `.data/run-*.json`; the renderer decides each verdict.
-- An explorer's run file is written only by `qa-mem case`, `qa-mem record` and `qa-mem finish`. The hooks ingest run files and code maps; `qa-mem` is the only way into the memory DB.
+- An explorer's run file is written only by `qa-mem case`, `qa-mem record` and `qa-mem finish`. The hooks ingest run files, clean-repo plan trace knowledge and code maps; `qa-mem` is the only way into the memory DB.
 - A run changes the app's data only under a `MAY CHANGE:` line the user approved (the plan's `may_change`).
 - A run goes until the agent reaches its verdict: docs give it a stop condition, never a budget of turns, minutes or calls.
 - Examples use placeholders: `PROJ` keys, `qa.example.com` hosts, the `traffic-ui` app, `/home/you/` paths. The repo is public.

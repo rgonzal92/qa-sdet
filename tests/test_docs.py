@@ -464,13 +464,20 @@ class Docs(unittest.TestCase):
         self.assertIn("Old test data in the app", text("lib/qa_sdet/report.py"))
 
     def test_the_documents_state_the_caps_and_the_forget_forms_of_the_code(self):
+        guide = text("docs/GUIDE.md")
         self.assertIn(
             f"freshest {core.MAX_FACTS} facts, {core.MAX_LOCATORS} locators, {core.MAX_COVERAGE} coverage rows",
-            text("docs/GUIDE.md"),  # its Memory DB section, moved from README
+            guide,  # its Memory DB section, moved from README
+        )
+        self.assertIn(
+            f"at most {core.MAX_TRACES} traces app-wide, {core.MAX_TRACE_HINTS} trace hints per page, "
+            f"and {core.MAX_TRACE_FILES} tracked source files per trace",
+            guide,
         )
         hint = text("skills/qa-memory/SKILL.md").split("---\n")[1]
         for form in re.findall(r"forget \w+", "forget " + usage.COMMANDS["forget"]):
             self.assertIn(form, hint)
+        self.assertIn("traces [route] [--json]", hint)
 
     def test_the_user_guide_names_every_command(self):
         guide = text("docs/GUIDE.md")
@@ -941,12 +948,12 @@ class Docs(unittest.TestCase):
                                 self.assertEqual((reason, approve), (None, True), (mode, cmd))
 
     def test_the_trace_skill_reads_and_saves_with_calls_that_run_at_once(self):
-        """qa-plan's qa-mem calls (prep; --trace's trace-context and trace-out): each runs at once in the main session
-        (no permission prompt for a read-only trace) and takes only options its command has."""
+        """qa-plan's qa-mem calls (prep; --trace's trace-context, trace-out and trace-save): each runs at once in the
+        main session (no permission prompt for a read-only trace) and takes only options its command has."""
         import shlex
 
-        calls = re.findall(r"`(qa-mem (?:trace-(?:context|out)|prep) [^`]+)`", text("skills/qa-plan/SKILL.md"))
-        self.assertEqual({c.split()[1] for c in calls}, {"trace-context", "trace-out", "prep"})
+        calls = re.findall(r"`(qa-mem (?:trace-(?:context|out|save)|prep) [^`]+)`", text("skills/qa-plan/SKILL.md"))
+        self.assertEqual({c.split()[1] for c in calls}, {"trace-context", "trace-out", "trace-save", "prep"})
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
             proj = Path(os.path.realpath(d)) / "my project"

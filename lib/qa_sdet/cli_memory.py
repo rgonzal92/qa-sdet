@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import cards, codemap, core, gaps, ingest, memory, scrub, usage, workspace
+from . import cards, codemap, core, gaps, ingest, memory, scrub, trace_memory, usage, workspace
 
 
 def cmd_card(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
@@ -129,11 +129,13 @@ def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
             return 0
         print(f"backup: {backup}")
         print("removed: " + ", ".join(f"{n} {what}" for what, n in removed.items()))
-        print("kept: locators, facts, questions and decisions, pages, states, routes, the code map, ignored signals")
+        print(
+            "kept: locators, facts, questions and decisions, pages, states, routes, the code map, traces, ignored signals"
+        )
         return 0
     if (
         len(o["_"]) != 2
-        or o["_"][0] not in ("fact", "question", "page")
+        or o["_"][0] not in ("fact", "question", "trace", "page")
         or (o["_"][0] != "page" and not o["_"][1].lstrip("#").isdigit())
     ):
         return usage.error(cmd)
@@ -146,6 +148,11 @@ def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
             else "no such question (qa-mem questions all lists them)"
         )
         return 0 if q else 1
+    if o["_"][0] == "trace":
+        tid = int(o["_"][1].lstrip("#"))
+        trow = trace_memory.forget_trace(con, tid)
+        print(f"forgot trace #{tid}: {trow['title']}" if trow else "no such trace (qa-mem traces lists them)")
+        return 0 if trow else 1
     if o["_"][0] == "fact":
         row = memory.forget_fact(con, int(o["_"][1].lstrip("#")))
         print(
@@ -366,6 +373,42 @@ def cmd_ingest(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     return 0
 
 
+def cmd_trace_save(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
+    o = usage.opts(args, flags=("--stdin",))
+    if o.get("--stdin"):
+        if len(o["_"]) != 1:
+            return usage.error(cmd)
+        raw = sys.stdin.read()
+    else:
+        if len(o["_"]) != 2:
+            return usage.error(cmd)
+        raw = o["_"][1]
+    proj = workspace.project_dir(o["_"][0])
+    try:
+        data = json.loads(raw)
+    except (OSError, ValueError, RecursionError) as e:
+        raise core.BadInput(f"trace-save: invalid JSON ({e})") from e
+    if not isinstance(data, dict):
+        raise core.BadInput("trace-save: payload must be a JSON object")
+    clean = scrub.redact_json(data)
+    cfg = core.config()
+    fallbacks = [str(proj), *core.strs(cfg, "sourcePaths"), *(r for r, _, _ in codemap.codemap_repos(con))]
+    try:
+        res = trace_memory.save_trace(con, clean, source_kind="trace", fallback_repos=fallbacks)
+    except ValueError as e:
+        raise core.BadInput(f"trace-save: {e}") from e
+    print(json.dumps(res, ensure_ascii=False))
+    return 0
+
+
+def cmd_traces(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
+    o = usage.opts(args, flags=("--json",))
+    if len(o["_"]) > 1:
+        return usage.error(cmd)
+    print(trace_memory.list_traces(con, o["_"][0] if o["_"] else None, as_json=o.get("--json", False)))
+    return 0
+
+
 def cmd_stale(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if not args:
         return usage.error(cmd)
@@ -401,5 +444,7 @@ HANDLERS = {  # the commands that open the memory DB
     "bug-status": cmd_bug_status,
     "bug-sync": cmd_bug_sync,
     "prep": cmd_prep,
+    "trace-save": cmd_trace_save,
+    "traces": cmd_traces,
     "stale": cmd_stale,
 }

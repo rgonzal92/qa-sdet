@@ -847,9 +847,46 @@ def codemap_repos(con):
     return [(repo, n, os.path.isdir(repo)) for repo, n in sorted(counts.items())]
 
 
+def _delete_repo_traces(con, repo):
+    """Delete trace_knowledge rows (and their trace_hints) referencing `repo` inside the caller's transaction. Safe on
+    pre-upgrade DBs that do not have trace_knowledge yet."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='trace_knowledge'").fetchone():
+        return 0
+    p = os.path.expanduser(str(repo))
+    keys = {str(repo), os.path.realpath(p), os.path.normpath(os.path.abspath(p))}
+    drop = []
+    for row in con.execute("SELECT id, repos, files FROM trace_knowledge").fetchall():
+        try:
+            repos_obj = json.loads(row["repos"] or "{}")
+        except ValueError:
+            repos_obj = {}
+        try:
+            files_obj = json.loads(row["files"] or "[]")
+        except ValueError:
+            files_obj = []
+        refs = set(repos_obj) if isinstance(repos_obj, dict) else set()
+        if isinstance(files_obj, list):
+            refs |= {str(x.get("repo") or "") for x in files_obj if isinstance(x, dict)}
+        if refs & keys:
+            drop.append(row["id"])
+    for tid in drop:
+        con.execute("DELETE FROM trace_hints WHERE trace_id=?", (tid,))
+        con.execute("DELETE FROM trace_knowledge WHERE id=?", (tid,))
+    return len(drop)
+
+
+def forget_repo_traces(con, repo):
+    """Remove persisted trace knowledge and hints referencing `repo` (cycle-free helper shared with trace_memory)."""
+    if con.in_transaction:
+        return _delete_repo_traces(con, repo)
+    with con:
+        return _delete_repo_traces(con, repo)
+
+
 def codemap_forget(con, repo):
-    """Drop one source folder's rows and commits (a moved, re-cloned or retired repo). Returns rows removed, or None
-    when the code map knows no such folder. A folder that is gone matches as typed (~, trailing /, relative)."""
+    """Drop one source folder's rows, commits and persisted traces (a moved, re-cloned or retired repo). Returns rows
+    removed, or None when the code map knows no such folder. A folder that is gone matches as typed (~, trailing /,
+    relative)."""
     p = os.path.expanduser(repo)
     keys = {repo, os.path.realpath(p), os.path.normpath(os.path.abspath(p))}
     known = {r[0] for r in codemap_repos(con)} & keys
@@ -865,6 +902,7 @@ def codemap_forget(con, repo):
                     (f"codemap_commit:{a}:{key}", f"codemap_hashes:{a}:{key}", f"codemap_waiting:{a}:{key}"),
                 )
             con.execute("DELETE FROM meta WHERE key IN (?,?)", (f"codemap_routes:{key}", f"codemap_remap:{key}"))
+            _delete_repo_traces(con, key)
         drop_code_only_pages(con)
     core.reclaim_space(con)
     return n

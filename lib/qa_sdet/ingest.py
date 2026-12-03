@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import cards, codemap, core, memory, scrub, workspace
+from . import cards, codemap, core, memory, scrub, trace_memory, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -760,14 +760,35 @@ def _store_observed(con, run, f, ts):
             )
 
 
-def ingest_plan(con, plan, ts):
-    """A plan.json's questions (plans hold no facts or bugs). App-wide ('*'), tagged with their ticket: the one a
-    question names, else the plan's when it has one ticket (cards show a plan's answer to its own ticket's runs)."""
-    if isinstance(plan, dict):
-        tickets = t if isinstance(t := plan.get("tickets"), list) else []
-        keys = [t["key"] for t in tickets if isinstance(t, dict) and isinstance(t.get("key"), str) and t["key"]]
-        with con:
-            _store_questions(con, plan.get("questions"), "*", ts, keys[0] if len(keys) == 1 else None)
+def ingest_plan(con, plan, ts, project=None, notice_at=None):
+    """A plan.json's questions (app-wide '*', tagged with their ticket) and any reusable source-trace knowledge from
+    clean repos (`source_analysis` + verified `impact_map`). Trace extraction is best effort so missing or partial
+    optional fields never fail question ingestion or park `plan.json`."""
+    if not isinstance(plan, dict):
+        return
+    tickets = t if isinstance(t := plan.get("tickets"), list) else []
+    keys = [t["key"] for t in tickets if isinstance(t, dict) and isinstance(t.get("key"), str) and t["key"]]
+    with con:
+        _store_questions(con, plan.get("questions"), "*", ts, keys[0] if len(keys) == 1 else None)
+    if not isinstance(plan.get("source_analysis"), dict):
+        return
+    fallbacks = [
+        *core.strs(core.config(), "sourcePaths"),
+        *(r for r, _, _ in codemap.codemap_repos(con)),
+        *([str(project)] if project else []),
+    ]
+    try:
+        trace_memory.ingest_plan_trace(con, plan, ts, fallback_repos=fallbacks)
+    except sqlite3.OperationalError:
+        raise
+    except (OSError, ValueError, TypeError, sqlite3.DatabaseError) as e:
+        print(f"qa-mem: trace of plan.json not kept: {e}", file=sys.stderr)
+        if notice_at is not None:
+            _notice(
+                notice_at,
+                "ingest_partial",
+                {"part": "trace", "file": "plan.json", "error_type": type(e).__name__, "detail": str(e)},
+            )
 
 
 def check_report_fields(run):
@@ -1123,7 +1144,13 @@ def _ingest_files(con, pending):
         try:
             note = ""
             if f.name == "plan.json":
-                ingest_plan(con, scrub.redact_json(json.loads(data)), ts)
+                ingest_plan(
+                    con,
+                    scrub.redact_json(json.loads(data)),
+                    ts,
+                    project=core.project_of(f.parent.parent),
+                    notice_at=f,
+                )
             elif f.name.startswith("code-map-"):
                 cm = scrub.redact_json(json.loads(data))
                 dropped = codemap.apply_codemap(con, cm, codemap.load_scan(cm, f), ts)

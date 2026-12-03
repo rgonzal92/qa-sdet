@@ -478,6 +478,35 @@ class Curation(MemBase):
             [tuple(r) for r in self.con.execute("SELECT from_route, to_route FROM transitions")], [("/other", "/third")]
         )
 
+    def test_trace_lifecycle_with_forget_findings_forget_page_and_search(self):
+        from qa_sdet import trace_memory
+
+        src_dir = self.t / "mem_src"
+        src_dir.mkdir()
+        (src_dir / "form.js").write_text("export const speed = 130;\n")
+        ingest.ingest(
+            self.con, {**run(), "bugs": [{"route": "/form", "title": "Bug", "symptom": "bug", "severity": "LOW"}]}
+        )
+        trace_memory.save_trace(
+            self.con,
+            {
+                "title": "Speed limit form",
+                "summary": "Validates speed field",
+                "routes": ["/form"],
+                "files": [{"repo": str(src_dir), "src": "form.js"}],
+                "hints": [{"page": "/form", "kind": "navigation", "text": "Open Speed Drawer via Gear icon"}],
+            },
+        )
+        self.assertIn(
+            "/form [trace:navigation] Open Speed Drawer via Gear icon", memory.search(self.con, "Drawer Gear")
+        )
+        memory.forget_findings(self.con)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM trace_knowledge").fetchone()[0], 1)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM trace_hints").fetchone()[0], 1)
+        self.assertEqual(memory.forget_page(self.con, "/form", force=True)[0], True)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM trace_hints WHERE page='/form'").fetchone()[0], 0)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM trace_knowledge").fetchone()[0], 0)
+
 
 class Patterns(MemBase):
     """`qa-mem patterns`: how this app breaks again and again, from the heuristic and pattern each bug was recorded with."""

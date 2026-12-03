@@ -12,7 +12,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import cards, codemap, core, jira, scrub, workspace
+from . import cards, codemap, core, jira, scrub, trace_memory, workspace
 
 
 def pattern_tag(raw):
@@ -120,6 +120,7 @@ def search(con, q):
                 esc,
             )
         ]
+        lines += trace_memory.search_traces(con, pos, neg, words, nots, limit=5)
     return "\n".join(lines) or f"no facts match '{q}'"
 
 
@@ -401,8 +402,8 @@ FINDINGS = (  # (table, what the reply calls its rows): what runs found and trie
 def forget_findings(con):
     """`qa-mem forget findings`. Removes what runs found and tried (bugs in every status with
     their sightings, coverage, the signal baseline, blind spots, the run history) and keeps what they learned of the
-    app (locators, facts, questions and decisions, pages, states, routes, the code map) and the signals the user
-    ignored. The memory DB is copied to
+    app (locators, facts, questions and decisions, pages, states, routes, the code map, persisted traces) and the
+    signals the user ignored. The memory DB is copied to
     <name>-backup-<UTC time>.db beside it first, never over a file that is there. Returns (the copy's path, {what:
     rows removed}), or (None, {}) when memory holds no finding: then nothing is copied either."""
     left = lambda table: (
@@ -458,6 +459,7 @@ def forget_page(con, route, force=False):
         con.execute("DELETE FROM transitions WHERE from_route=? OR to_route=?", (page, page))
         con.execute("DELETE FROM observed_endpoints WHERE route=?", (page,))
         con.execute("DELETE FROM blind_spots WHERE page=?", (page,))
+        trace_memory.forget_page_traces(con, page)
         con.execute("DELETE FROM pages WHERE route=?", (page,))
     return True, f"forgot {page} (its bugs are kept)"
 

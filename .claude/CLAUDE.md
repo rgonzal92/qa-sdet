@@ -28,6 +28,7 @@ Shared
 Memory DB
 - `codemap`: the stored code map, `code`, `codemap-forget`
 - `scan`: the source classifier, `codemap-scan`
+- `trace_memory`: file-SHA1-anchored trace knowledge (`trace_knowledge`, `trace_hints`, `trace_fts`), `trace-save`, `traces`, `forget trace`, freshness verification, bounded retrieval for `prep`, `trace-context`, `card` and `search`
 - `cards`: `card`, `locators`, and the page-knowledge helpers the other readers share
 - `memory`: `search`, `bugs`, `patterns`, `bug-match`, `bug-status`, `bug-sync`, `stale`, questions, facts, the signal baseline, DB path relocation (`move_db_paths`)
 - `gaps`: `gaps`, `blindspots`, `hotspots`, `history`

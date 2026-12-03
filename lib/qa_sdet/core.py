@@ -54,6 +54,12 @@ DATA_DIR = Path(os.environ.get("QA_SDET_DATA") or "~/.local/share/qa-sdet").expa
 MAX_TEXT = 300
 MAX_FACTS, MAX_COVERAGE, MAX_RUNS = 100, 400, 2000  # per page, per page, total
 MAX_LOCATORS = 200  # confirmed locators kept per page: a crawl confirms every mapped one (about 90 on a busy page)
+MAX_TRACES, MAX_TRACE_HINTS, MAX_TRACE_FILES, TRACE_TTL_DAYS = (
+    100,
+    30,
+    30,
+    30,
+)  # total traces, per page, per trace, days
 UNKNOWN = "unknown"
 # a link or in-page state that ends the session or destroys data: never followed, opened or listed (the in-page
 # harvester of session.HARVESTER_JS has the same pattern)
@@ -148,12 +154,35 @@ CREATE TABLE IF NOT EXISTS blind_spots(page TEXT NOT NULL, category TEXT NOT NUL
   PRIMARY KEY(page, category, text));
 CREATE TABLE IF NOT EXISTS observed_endpoints(method TEXT NOT NULL, path TEXT NOT NULL, status_class TEXT NOT NULL,
   route TEXT NOT NULL, build TEXT NOT NULL, ts TEXT, PRIMARY KEY(route, method, path, status_class, build));
+CREATE TABLE IF NOT EXISTS trace_knowledge(id INTEGER PRIMARY KEY, topic_key TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+  summary TEXT NOT NULL, routes TEXT NOT NULL, flow TEXT, consumers TEXT, repos TEXT NOT NULL, files TEXT NOT NULL,
+  source_kind TEXT NOT NULL, source_ref TEXT, ts TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS trace_knowledge_ts ON trace_knowledge(ts DESC);
+CREATE TABLE IF NOT EXISTS trace_hints(id INTEGER PRIMARY KEY, trace_id INTEGER NOT NULL, page TEXT NOT NULL,
+  kind TEXT NOT NULL, text TEXT NOT NULL, role TEXT NOT NULL DEFAULT '', ts TEXT NOT NULL, UNIQUE(page, kind, text));
+CREATE INDEX IF NOT EXISTS trace_hints_page ON trace_hints(page, ts DESC);
+CREATE INDEX IF NOT EXISTS trace_hints_trace ON trace_hints(trace_id);
+CREATE VIRTUAL TABLE IF NOT EXISTS trace_fts USING fts5(title, summary, flow, routes, content='trace_knowledge',
+  content_rowid='id', tokenize='porter unicode61');
+CREATE TRIGGER IF NOT EXISTS trace_ai AFTER INSERT ON trace_knowledge BEGIN
+  INSERT INTO trace_fts(rowid, title, summary, flow, routes)
+  VALUES (new.id, new.title, new.summary, new.flow, new.routes); END;
+CREATE TRIGGER IF NOT EXISTS trace_ad AFTER DELETE ON trace_knowledge BEGIN
+  INSERT INTO trace_fts(trace_fts, rowid, title, summary, flow, routes)
+  VALUES ('delete', old.id, old.title, old.summary, old.flow, old.routes); END;
+CREATE TRIGGER IF NOT EXISTS trace_au AFTER UPDATE OF title, summary, flow, routes ON trace_knowledge
+WHEN old.title IS NOT new.title OR old.summary IS NOT new.summary
+  OR old.flow IS NOT new.flow OR old.routes IS NOT new.routes BEGIN
+  INSERT INTO trace_fts(trace_fts, rowid, title, summary, flow, routes)
+  VALUES ('delete', old.id, old.title, old.summary, old.flow, old.routes);
+  INSERT INTO trace_fts(rowid, title, summary, flow, routes)
+  VALUES (new.id, new.title, new.summary, new.flow, new.routes); END;
 DROP INDEX IF EXISTS facts_page;
 DROP INDEX IF EXISTS codemap_page;
 """
 
 
-FTS_VERSION = "2"  # porter-stemmed facts_fts, and bugs_fts
+FTS_VERSION = "3"  # porter-stemmed facts_fts, bugs_fts and trace_fts
 # what connect() checks to skip the upgrade: the SCHEMA text's hash, so editing SCHEMA re-runs it; bump the "1" when
 # the column migrations or backfills in connect() change
 SCHEMA_REV = "1." + hashlib.sha1(SCHEMA.encode(), usedforsecurity=False).hexdigest()[:8]
@@ -338,6 +367,7 @@ def connect() -> sqlite3.Connection:
         with con:
             con.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild')")
             con.execute("INSERT INTO bugs_fts(bugs_fts) VALUES('rebuild')")
+            con.execute("INSERT INTO trace_fts(trace_fts) VALUES('rebuild')")
             set_meta(con, "fts", FTS_VERSION)
     # after the search index is rebuilt (an UPDATE of bugs fires its triggers); kept in meta with its column, so an
     # upgrade stopped before it finishes it on the next open
