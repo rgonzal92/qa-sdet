@@ -191,7 +191,7 @@ def check_pw(call, args):
                 not p
                 or is_secret(p, call.secrets())
                 or os.path.isdir(p)
-                or not (gp.under(p, fixtures) or in_run or call.scratch(p))
+                or not (gp.under(p, fixtures) or in_run or call.tmp(p))
             ):
                 return (
                     f"playwright-cli {verb} blocked for the explorer: upload only files in references/upload-fixtures/, "
@@ -315,15 +315,24 @@ def _cp_mv_parts(args):
             pos.append(a)
         elif a == "--":
             after_dd = True
-        elif a in ("-t", "--target-directory") or re.fullmatch(r"-[a-zA-Z]*t", a):
+        elif a == "--target-directory":
             skip = True
         elif a.startswith("--target-directory="):
             tdir.append(a.split("=", 1)[1])
-        elif m := re.match(r"-[a-zA-Z]*t(.+)", a):
-            tdir.append(m.group(1).removeprefix("="))
+        elif m := re.fullmatch(r"-[a-zA-Z]*?t(.*)", a):  # the first t: what follows it is the folder (-ttest)
+            tdir += [m[1]] if m[1] else []
+            skip = not m[1]
         elif not a.startswith("-"):
             pos.append(a)
     return (pos, tdir) if tdir else (pos[:-1], pos[-1:])
+
+
+def sqlite_ro(args):
+    """sqlite3 opens read-only: -readonly first (no option before it can take it as a value), and no dot command that
+    opens, writes or runs (.open, .restore, .shell...) or ATTACH in its words."""
+    text = " ".join(args)
+    dot = r"(^|[\s;])\.(open|restore|load|shell|system|backup|save|output|once|import|clone|connection|cd)\b"
+    return args[:1] in (["-readonly"], ["--readonly"]) and not re.search(dot + r"|attach", text, re.I)
 
 
 def changes(name, args):
@@ -343,9 +352,9 @@ def changes(name, args):
         else (pos, [])
         if name in ("tee", "touch", "truncate")
         else (pos[0 if any(re.match(r"-[a-zA-Z]*[ef]|--(expression|file)", a) for a in args) else 1 :], [])
-        if name == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", a) for a in args)
+        if name == "sed" and any(re.match(r"-[a-zA-Z]*i|--i", a) for a in args)  # --in: GNU's abbreviation
         else (pos, [])
-        if name == "sqlite3" and not {"-readonly", "--readonly"} & set(args)
+        if name == "sqlite3" and not sqlite_ro(args)
         else (_pw_writes(args), [])
         if name == "playwright-cli"
         else (_qamem_writes(args), [])
@@ -450,8 +459,8 @@ def _copy_dst_file(call, src_w, dst_w):
 
 
 def _file_ok(call, p):
-    """p, no folder, is one of the explorer's run files or in /tmp."""
-    return not os.path.isdir(p) and (run_file(call, p) or call.scratch(p))
+    """p, no folder, is one of the explorer's run files or in its /tmp (Call.tmp)."""
+    return not os.path.isdir(p) and (run_file(call, p) or call.tmp(p))
 
 
 def _check_explorer_paths(call, seg, cmd_writes, outs, removes):
@@ -506,7 +515,7 @@ def check_paths(call, seg):
     writes = [call.real(w) for w in raw_cmd_writes + raw_outs]
     removes = [call.real(w) for w in raw_removes]
     above = [p for p in removes if p.startswith(gp.home() + os.sep) and gp.ancestor(p, gp.DATA_DIR)]
-    sql_db = seg.name == "sqlite3" and raw_writes and gp.mentions_data_dir(" ".join(seg.plain))  # -cmd, ATTACH
+    sql_db = seg.name == "sqlite3" and not sqlite_ro(seg.plain) and gp.mentions_data_dir(" ".join(seg.plain))
     if above or sql_db or any(gp.under(p, gp.DATA_DIR) for p in writes + removes):
         return DB_REASON.format(seg.name or "a redirection")
     if call.explorer:
@@ -599,7 +608,7 @@ def read_bash(cmd):
         elif q == '"' or c in "'\"":
             q = None if c == q else q or c
             buf.append(c)
-        elif c == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|"):  # a comment, to the line's end
+        elif c == "#" and (not buf or buf[-1] in (" ", "\t")):  # a comment, to the line's end (`\ #` is none)
             end = cmd.find("\n", i)
             step = (end if end >= 0 else len(cmd)) - i
         elif c in GLOBS:
@@ -642,7 +651,6 @@ FILTERS = set(
     "basename dirname file nl comm cmp seq command".split()  # command: only `command -v`/`-V` gets here (program)
 )
 TEXT_ONLY = set("tr echo printf pwd true : date basename dirname seq command".split())  # words are text, no file read
-PATTERN_FIRST = set("grep egrep fgrep rg sed jq awk".split())  # the first operand is a pattern, script or filter
 FILTER_BAD = {  # a form that writes, runs or reads beyond its operands, matched on the words joined by spaces
     "true": r".",
     ":": r".",
@@ -655,11 +663,29 @@ FILTER_BAD = {  # a form that writes, runs or reads beyond its operands, matched
     # -F and -v (a variable) only; `>` compares, but after print or printf it writes a file
     "awk": r"(^| )-(?![Fv])|system|getline|ENVIRON|close|[|@]|\bprintf?\b[\s\S]*>",  # no > once a print starts
     # --pre and kin run another program; -f/--file read patterns from a file; -z runs decompressors
-    "rg": r"(^| )(-[a-zA-Z]*[fz][a-zA-Z]*|--(pre|pre-glob|hostname-bin|search-zip|file)\b)",
+    "rg": r"(^| )-[a-zA-Z.]*[fzu.]",  # -u and -. search ignored and hidden files (.env); long ones: LONG_BAD
     "uniq": r"(^| )--( |$)",
     "date": r"(^| )(-(?!I)[a-zA-Z]*[sfr]|--(set|file|reference)\b)",  # sets the clock, or reads a file
     "file": r"(^| )(-[a-zA-Z]*[Cmf]|--(compile|magic-file|files-from)\b)",  # writes or reads a magic or list file
 }
+
+
+# a long option that reads or writes a file or runs a program, by tool: GNU takes any unambiguous prefix (--f, --comp)
+LONG_BAD = {
+    **dict.fromkeys(("grep", "egrep", "fgrep"), ("file", "exclude-from")),
+    "rg": ("pre", "pre-glob", "hostname-bin", "search-zip", "file", "no-ignore", "hidden", "unrestricted"),
+    "sort": ("output", "compress-program", "files0-from", "random-source"),
+    "wc": ("files0-from",),
+    "date": ("set", "file", "reference"),
+    "file": ("compile", "magic-file", "files-from"),
+    "jq": ("from-file", "rawfile", "slurpfile"),
+}
+
+
+def long_bad(name, args):
+    """A word of args that is a prefix of one of the tool's LONG_BAD options."""
+    longs = [a[2:].split("=", 1)[0] for a in args if a.startswith("--") and len(a) > 2]
+    return any(o.startswith(w) for w in longs if w for o in LONG_BAD.get(name, ()))
 
 
 STR = -1  # _jq_code: inside a jq string
@@ -771,7 +797,7 @@ def uniq_ok(args):
 def readable(call, p):
     """p is in the project, a run or the references (or /tmp, the explorer's), and no secret: a filter may read it."""
     roots = {*call.roots, call.run, call.project, REFERENCES} - {None}
-    inside = any(gp.under(p, r) for r in roots) or (call.explorer and call.scratch(p))
+    inside = any(gp.under(p, r) for r in roots) or (call.explorer and call.tmp(p))
     return inside and not is_secret(p, call.secrets(config=False))
 
 
@@ -790,19 +816,28 @@ def _rm_file_ok(call, w):
     )
 
 
-def _expanded(call, seg):
+def _expanded(call, seg, keep=False):
     """seg's words with each unquoted glob (glob_ok: in the last part only) expanded to what it matches now, so each
-    match is checked; None for another glob or one that matches nothing."""
+    match is checked; None for another glob or, unless keep, one that matches nothing."""
     import glob
 
     out = []
     for w, a in zip(seg.words[seg.i + 1 :], seg.plain, strict=True):
         if not any(c in w for c in GLOBS.values()):
             out.append(a)
-        elif a.startswith("-") or not glob_ok(w) or not (found := glob.glob(os.path.join(call.cwd, a))):
+        elif (
+            a.startswith("-")
+            or not glob_ok(w)
+            or "[" in a  # bash's [^x] and [[:alpha:]] are no class to Python's glob: it would check other files
+            or sum(map(a.count, "*?")) != sum(map(w.count, (GLOBS["*"], GLOBS["?"])))  # a quoted * or ?
+        ):
             return None
-        else:
+        elif found := glob.glob(os.path.join(call.cwd, a)):
             out += sorted(found)
+        elif keep:
+            out.append(a)  # bash passes a glob that matches nothing as it is: a file that isn't there
+        else:
+            return None
     return out
 
 
@@ -810,7 +845,7 @@ def _rm_ok(call, w, folders):
     """w is a file the explorer may remove (_rm_file_ok, or one in /tmp), or with folders, a folder inside its run's
     scratch/ (never scratch/ itself, never a link)."""
     lex, real = _lexical(call, w), call.real(w)
-    tmp = bool(lex and call.scratch(lex) and call.scratch(real)) and not os.path.isdir(real)
+    tmp = bool(lex and call.tmp(lex) and call.tmp(real)) and not os.path.isdir(real)
     folder = folders and lex == real and os.path.isdir(real) and scratch_of(call, real) is not None
     return tmp or folder or _rm_file_ok(call, w)
 
@@ -832,7 +867,7 @@ def run_mkdir(call, seg):
         return False
     flags = [w for w in seg.plain if w.startswith("-")]
     dirs = [w for w in seg.plain if not w.startswith("-")]
-    ok = lambda w: _explorer_dir_ok(call, w) or (call.scratch(call.real(w)) and call.scratch(_lexical(call, w)))
+    ok = lambda w: _explorer_dir_ok(call, w) or (call.tmp(call.real(w)) and call.tmp(_lexical(call, w)))
     return bool(dirs) and all(f in ("-p", "--parents") for f in flags) and all(map(ok, dirs))
 
 
@@ -869,37 +904,9 @@ def run_tee(call, seg):
 
 
 def _filter_files(name, args):
-    """The words of a filter that may be files it reads: skips the pattern/script of PATTERN_FIRST commands."""
-    if name in TEXT_ONLY:
-        return []
-    if name in ("grep", "egrep", "fgrep", "rg"):
-        out, has_pat, skip, after_dd, dd_idx = [], name == "rg" and "--files" in args, False, False, None
-        for a in args:
-            if skip:
-                skip = False
-                continue
-            if after_dd:
-                out.append(a)
-            elif a == "--":
-                after_dd, dd_idx = True, len(out)
-            elif a in ("-e", "--regexp") or re.fullmatch(r"-[a-zA-Z]*e", a):
-                has_pat = skip = True
-            elif a.startswith("--regexp=") or re.match(r"-[a-zA-Z]*e.", a):
-                has_pat = True
-            else:
-                out.append(a)
-        if not has_pat:
-            pat = next(
-                (i for i, a in enumerate(out) if (dd_idx is not None and i >= dd_idx) or not a.startswith("-")),
-                None,
-            )
-            if pat is not None:
-                out.pop(pat)
-        return out
-    if name in PATTERN_FIRST:
-        pat = next((i for i, a in enumerate(args) if not a.startswith("-")), None)
-        return [a for i, a in enumerate(args) if i != pat]
-    return args
+    """The words of a filter that may be files it reads: every word (a pattern too, and an option's value) but a
+    TEXT_ONLY command's: guessing which word is the pattern let a valued option hide a file (-g -e <file>)."""
+    return [] if name in TEXT_ONLY else args
 
 
 def approvable(call, seg):
@@ -910,7 +917,7 @@ def approvable(call, seg):
     words, outs = seg.words[1:], [call.real(o) for o in seg.outs if o not in STREAMS]
     ins_ok = all(readable(call, call.real(i)) for i in seg.ins)
     outs_ok = (
-        not outs or (call.run is not None and all(run_file(call, o) or call.scratch(o) for o in outs))
+        not outs or (call.run is not None and all(run_file(call, o) or call.tmp(o) for o in outs))
         if call.explorer
         else all(map(call.in_run, outs))
     )
@@ -941,22 +948,21 @@ def approvable(call, seg):
         joined = " ".join(_jq_code(w) for w in seg.plain)
         if "#" in joined:
             return False
-    if seg.name not in FILTERS or re.search(FILTER_BAD.get(seg.name, "(?!)"), joined):
+    if seg.name not in FILTERS or re.search(FILTER_BAD.get(seg.name, "(?!)"), joined) or long_bad(seg.name, seg.plain):
         return False
     sed = sed_parts(seg.plain) if seg.name == "sed" else None
     if (seg.name == "sed" and not (sed and all(map(sed_script_ok, sed[0] or [""])))) or (
         seg.name == "uniq" and not uniq_ok(seg.plain)
     ):
         return False
-    files = sed[1] if sed else _filter_files(seg.name, seg.plain)
-    paths = [call.real(w.split("=", 1)[-1]) for w in files if "/" in w or w[:1] in "~."]
-    secrets = call.secrets(config=False)
+    args = _expanded(call, seg, keep=True) if _has_glob(seg) else seg.plain  # each file a glob matches, checked
+    if args is None:
+        return False
+    files = (sed_parts(args) or ([], args))[1] if sed else _filter_files(seg.name, args)
+    paths = {call.real(v) for w in files for v in (w, w.split("=", 1)[-1])}  # a pattern names no file that exists
+    in_secret = any(gp.under(p, r) for p in paths if p for r in call.secrets(config=False))  # ~/.ssh/<any>
     return (
-        all(map(glob_ok, words))
-        and all(readable(call, p) for p in paths)
-        and not any(
-            is_secret(call.real(v), secrets) for w in files if len(w) < 256 for v in {w, w.split("=", 1)[-1]}
-        )  # a pattern is no file
+        all(map(glob_ok, words)) and not in_secret and all(readable(call, p) for p in paths if p and os.path.lexists(p))
     )
 
 
@@ -1003,6 +1009,11 @@ class Call:
         inside = any(gp.under(p, r) for r in (self.project, gp.home()) if r)
         return any(gp.under(p, d) for d in TMP_DIRS) and not inside
 
+    def tmp(self, p):
+        """p is in a /tmp/qa-sdet* folder or file: the explorer's own /tmp, approved like its run (other /tmp files
+        can be a credential (krb5cc), another tool's output or Claude Code's own)."""
+        return self.scratch(p) and any(re.match(r"qa-sdet", os.path.relpath(p, d)) for d in TMP_DIRS if gp.under(p, d))
+
     def block(self, what):
         """No approval; `what` (a program) is the first that kept it, which PostToolUse names to the explorer."""
         self.blocker, self.approve = self.blocker if not self.approve else what, False
@@ -1027,7 +1038,7 @@ def _uncommented(cmd):
     out, quote, k = [], None, 0
     while k < len(cmd):
         c = cmd[k]
-        if quote is None and c == "#" and (k == 0 or cmd[k - 1] in " \t\n;&|("):
+        if quote is None and c == "#" and (not out or out[-1] in (" ", "\t", "\n", ";", "&", "|", "(")):
             end = cmd.find("\n", k)
             k = len(cmd) if end < 0 else end
             continue
