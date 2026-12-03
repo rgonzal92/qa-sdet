@@ -63,10 +63,11 @@ def acli_action(args):
 def check_acli(args):
     """Rule 1: acli's reads, `auth status|login`, help and its version only."""
     action, words = acli_action(args)
+    help_only = len(args) == len(words) + 1 and args[-1] in ("--help", "-h")
     if (
         all(a in ("--version", "-v", "--help", "-h") for a in args)
-        or args[-1:] in (["--help"], ["-h"])
-        or (action and action not in ACLI_WRITE)
+        or help_only
+        or (action and not (set(words) & ACLI_WRITE))
         or words[-2:] in (["auth", "login"], ["auth", "status"])
     ):
         return None
@@ -85,6 +86,7 @@ def check_jira_mcp(tool):
 
 # ---------- 2 the browser ----------
 PW_VALUE_OPTS = set("-s --session --browser --config --device --profile --user-data-dir --cdp --endpoint".split())
+PW_GLOBAL_FLAGS = {"--raw", "--json", "--headed", "--persistent", "--help", "-h", "--version"}
 PW_SOURCES = ("--config", "--cdp", "--endpoint", "--extension")  # a config file or someone else's browser
 SECRETS = "it prints session secrets; use requests / response-body, or one header with --raw eval and fetch"
 PW_DENY = {
@@ -94,13 +96,13 @@ PW_DENY = {
     "tracing-start": "a trace records every request with its headers and cookies; use requests / response-body",
     "state-save": "it writes the session's cookies to a file; the login lives in the main profile",
     "install": "it writes a workspace config or skills; run it yourself (`! playwright-cli install`)",
-    **dict.fromkeys("cookie-list cookie-get request-headers response-headers".split(), SECRETS),
+    **dict.fromkeys("cookie-list cookie-get request request-headers response-headers".split(), SECRETS),
     **dict.fromkeys("localstorage-list localstorage-get sessionstorage-list sessionstorage-get".split(), SECRETS),
 }
 PW_DENY_EXPLORER = {  # the user's own session may run these; pages steer the explorer
     **dict.fromkeys(
-        "cookie-clear cookie-delete cookie-set localstorage-clear localstorage-delete sessionstorage-clear "
-        "sessionstorage-delete state-load".split(),
+        "cookie-clear cookie-delete cookie-set localstorage-clear localstorage-delete localstorage-set "
+        "sessionstorage-clear sessionstorage-delete sessionstorage-set state-load".split(),
         "it could sign the QA browser out or swap its session (the login lives in the main profile)",
     ),
     "webmcp-call": "it runs a tool the page registered; untrusted page text must not act in the QA session",
@@ -141,22 +143,42 @@ def check_eval(js, hosts):
     return f"playwright-cli eval references non-allowlisted URL: {bad}" if bad else None
 
 
+def _pw_pre_verb_bad(args):
+    """The first option before playwright-cli's verb that isn't a known global option, or None: minimist accepts
+    command options like `--filename /tmp/x` before the verb, whose value would otherwise hide the verb from pw_words."""
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if not a.startswith("-"):
+            return None
+        opt = a.split("=", 1)[0]
+        if opt not in PW_VALUE_OPTS and opt not in PW_GLOBAL_FLAGS:
+            return opt
+        skip = "=" not in a and opt in PW_VALUE_OPTS
+    return None
+
+
 def check_pw(call, args):
     """Rule 2 for one playwright-cli call."""
     (verb, rest), hosts = pw_words(args), call.hosts()
     if opt := next((a.split("=", 1)[0] for a in args if a.split("=", 1)[0] in PW_SOURCES), None):
         return f"playwright-cli {opt} picks another browser or config; open it with qa-mem browser-open"
+    if bad_opt := _pw_pre_verb_bad(args):
+        return f"playwright-cli {bad_opt} goes after the command word, not before it"
     if verb in PW_DENY:
         return f"playwright-cli {verb} blocked: {PW_DENY[verb]}"
-    if call.explorer and verb in PW_DENY_EXPLORER and not (verb == "open" and "--profile" in " ".join(args)):
+    if call.explorer and verb in PW_DENY_EXPLORER:
         return f"playwright-cli {verb} blocked for the explorer: {PW_DENY_EXPLORER[verb]}"
     if bad := next((u for u in rest if verb in ("goto", "open", "tab-new") and not gp.host_ok(u, hosts)), None):
         return f"playwright-cli {verb} to non-allowlisted host: {bad} (allowed: {sorted(hosts)})"
     if verb in ("route", "network-state-set") and call.marker.get("faults") is not True:
         return f"playwright-cli {verb} is fault injection; rerun the skill with --faults to allow it"
-    if call.explorer and verb == "upload":
+    if call.explorer and verb in ("upload", "drop"):
+        files = rest if verb == "upload" else opt_value(args, "--path")
         fixtures = os.path.join(REFERENCES, "upload-fixtures")
-        for w in rest:
+        for w in files:
             p = call.real(w)
             in_run_upload = run_file(call, p) and os.path.basename(os.path.dirname(p)) in ("scratch", "evidence")
             if (
@@ -166,7 +188,7 @@ def check_pw(call, args):
                 or not (gp.under(p, fixtures) or in_run_upload)
             ):
                 return (
-                    "playwright-cli upload blocked for the explorer: upload only files in references/upload-fixtures/ "
+                    f"playwright-cli {verb} blocked for the explorer: upload only files in references/upload-fixtures/ "
                     "or your run's scratch/ or evidence/ folder"
                 )
     if verb == "eval":
@@ -277,28 +299,99 @@ def opt_value(args, opt):
     return [v if eq else (args[k + 1 : k + 2] or [""])[0] for k, (n, eq, v) in enumerate(parts) if n == opt]
 
 
+SQLITE_VALUED_1 = set(
+    "cmd cmdline-edit escape init maxsize mmap newline nonce nullvalue screenwidth separator vfs".split()
+)
+SQLITE_VALUED_2 = {"lookaside", "pagecache"}
+
+
+def _cp_mv_parts(args):
+    """(sources, destinations) of cp or mv, handling -t DIR, -tDIR, -ft DIR, -ftDIR, --target-directory and --."""
+    tdir, pos, skip, after_dd = [], [], False, False
+    for a in args:
+        if skip:
+            tdir.append(a)
+            skip = False
+        elif after_dd:
+            pos.append(a)
+        elif a == "--":
+            after_dd = True
+        elif a in ("-t", "--target-directory") or re.fullmatch(r"-[a-zA-Z]*t", a):
+            skip = True
+        elif a.startswith("--target-directory="):
+            tdir.append(a.split("=", 1)[1])
+        elif m := re.match(r"-[a-zA-Z]*t(.+)", a):
+            tdir.append(m.group(1).removeprefix("="))
+        elif not a.startswith("-"):
+            pos.append(a)
+    return (pos, tdir) if tdir else (pos[:-1], pos[-1:])
+
+
+def _sed_in_place_files(args):
+    """Target files of `sed -i`: every file operand whether the script is positional or given by -e/-f."""
+    files, has_script, skip, after_dd = [], False, False, False
+    for a in args:
+        if skip:
+            skip = False
+        elif after_dd:
+            files.append(a)
+        elif a == "--":
+            after_dd = True
+        elif a in ("--expression", "--file"):
+            has_script = skip = True
+        elif a.startswith(("--expression=", "--file=")):
+            has_script = True
+        elif not a.startswith("--") and (m := re.match(r"-[a-zA-Z]*?([efi])(.*)", a)):
+            if m.group(1) != "i":
+                has_script, skip = True, not m.group(2)
+        elif not a.startswith("-"):
+            files.append(a)
+    return files if has_script else files[1:]
+
+
+def _sqlite_target(args):
+    """Database path(s) of sqlite3 without -readonly, skipping valued options before FILENAME."""
+    if {"-readonly", "--readonly"} & set(args):
+        return []
+    skip, after_dd = 0, False
+    for k, a in enumerate(args):
+        if skip:
+            skip -= 1
+        elif after_dd:
+            return [a]
+        elif a == "--":
+            after_dd = True
+        elif a in ("-A", "--A"):
+            return [x for x in args[k + 1 :] if not x.startswith("-")]
+        elif a.startswith("-"):
+            opt = a.lstrip("-").split("=", 1)[0]
+            if "=" not in a:
+                skip = 2 if opt in SQLITE_VALUED_2 else 1 if opt in SQLITE_VALUED_1 else 0
+        else:
+            return [a]
+    return []
+
+
 def changes(name, args):
     """(the paths a command writes, the ones it removes), as words: rm and kin, mv, cp's destination, mkdir, tee,
     touch, truncate, sed -i, sqlite3 without -readonly, playwright-cli's --filename and video-start file, and the image
     of qa-mem evidence and console-card."""
     pos = [a for a in args if not a.startswith("-")]
-    tdir = opt_value(args, "-t") + opt_value(args, "--target-directory")
-    tpos = _pos_skipping(args, {"-t", "--target-directory"}) if tdir else pos
+    if name in ("cp", "mv"):
+        srcs, dsts = _cp_mv_parts(args)
+        return (dsts, srcs) if name == "mv" else (dsts, [])
     return (
         ([], pos)
         if name in ("rm", "rmdir", "unlink", "shred")
-        else (tdir or tpos[-1:], tpos if tdir else tpos[:-1])
-        if name == "mv"
-        else (tdir or tpos[-1:], [])
-        if name == "cp"
         else (_pos_skipping(args, {"-m", "--mode", "-Z", "--context"}), [])
         if name == "mkdir"
         else (pos, [])
         if name in ("tee", "touch", "truncate")
-        else (pos[1:], [])
-        if name == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", a) for a in args)
-        else (pos[:1], [])
-        if name == "sqlite3" and not {"-readonly", "--readonly"} & set(args)
+        else (_sed_in_place_files(args), [])
+        if name == "sed"
+        and any(re.match(r"-[a-dg-zA-Z]*i|--in-place", a) for a in takewhile(lambda x: x != "--", args))
+        else (_sqlite_target(args), [])
+        if name == "sqlite3"
         else (_pw_writes(args), [])
         if name == "playwright-cli"
         else (_qamem_writes(args), [])
@@ -418,13 +511,7 @@ def _check_explorer_paths(call, seg, cmd_writes, outs, removes):
         if any(not (call.scratch(call.real(w)) or _explorer_dir_ok(call, w)) for w in cmd_writes):
             return RUN_FILES
     elif seg.name in ("cp", "mv"):
-        tdir = opt_value(seg.plain, "-t") + opt_value(seg.plain, "--target-directory")
-        tpos = (
-            _pos_skipping(seg.plain, {"-t", "--target-directory"})
-            if tdir
-            else [a for a in seg.plain if not a.startswith("-")]
-        )
-        srcs = tpos if tdir else tpos[:-1]
+        srcs, _ = _cp_mv_parts(seg.plain)
         if seg.name == "cp" and any(is_secret(call.real(s), call.secrets(config=False)) for s in srcs):
             return "the explorer reads no secret (.env, keys, credentials, qa-sdet data)"
         for w in cmd_writes:
@@ -479,7 +566,16 @@ GLOBS = dict(zip("*?[{", "", strict=True))  # an unquoted glob or br
 PLAIN = str.maketrans({DOLLAR: "$", **{v: k for k, v in GLOBS.items()}})
 REDIRECT_RE = re.compile(r"&>>|&>|>>|>\||>&|<&|<>|<<|<\(|>\(|>|<")
 KEYWORDS = set("if then elif else do while until ! { } fi done esac time".split())
-WRAPPERS = {"env": ("-u", "--unset", "-C", "--chdir"), "timeout": ("-s", "-k"), "npx": ("-p", "--package")}
+WRAPPERS = {
+    "env": ("-u", "--unset", "-C", "--chdir"),
+    "timeout": ("-s", "-k"),
+    "npx": ("-p", "--package"),
+    "nice": ("-n", "--adjustment"),
+    "nohup": (),
+    "command": (),
+    "exec": ("-a",),
+    "stdbuf": ("-i", "-o", "-e", "--input", "--output", "--error"),
+}
 
 
 class Segment:
@@ -487,11 +583,13 @@ class Segment:
     mark), the files it redirects to and from, the operator before it, and its program past VAR=x, env, timeout, npx."""
 
     def __init__(self, text, after):
-        words, self.outs, self.ins, self.after = [], [], [], after
+        words, self.outs, self.ins, self.after, self.redir_dollar = [], [], [], after, False
         tokens = iter(shlex.split(text))
         for w in tokens:
             if w in (OUT, IN):
-                (self.outs if w == OUT else self.ins).append(next(tokens).translate(PLAIN))
+                raw = next(tokens)
+                self.redir_dollar = self.redir_dollar or DOLLAR in raw
+                (self.outs if w == OUT else self.ins).append(raw.translate(PLAIN))
             else:
                 words.append(w)
         self.words, self.i = words, program(words)
@@ -507,8 +605,14 @@ def program(words):
         if assigns.match(words[i]) or words[i] in KEYWORDS:
             i += 1
         elif w in WRAPPERS:
+            start = i
             i += 1
             while i < len(words) and (words[i].startswith("-") or assigns.match(words[i])):
+                if w == "command" and re.fullmatch(r"-[a-zA-Z]*[vV][a-zA-Z]*", words[i]):
+                    return start  # `command -v`/`-V` only queries PATH
+                if words[i] == "--":
+                    i += 1
+                    break
                 i += 2 if words[i] in WRAPPERS[w] else 1
             i += w == "timeout"  # its duration
         else:
@@ -596,7 +700,52 @@ FILTER_BAD = {  # a form that writes, runs or reads beyond its operands, matched
     "rg": r"(^| )(-[a-zA-Z]*[efz][a-zA-Z]*|--(pre|pre-glob|hostname-bin|search-zip|regexp|file|files)\b)",
     "uniq": r"(^| )--( |$)",
 }
-JQ_TEXT = re.compile(r'"(?:[^"\\\n]|\\[^(\n])*"')  # a jq string with no \( … ) in it: text, never a builtin
+
+
+def _jq_strip_strings(word):
+    """Replace plain jq double-quoted strings (no \\( interpolation, no newline) with \"\", scanning left to right so a
+    closing quote of an interpolated string can never open a fake string over real jq code."""
+    out, i, n = [], 0, len(word)
+    while i < n:
+        if word[i] != '"':
+            out.append(word[i])
+            i += 1
+            continue
+        j, interp, closed = i + 1, False, False
+        while j < n:
+            if word[j] == "\\":
+                interp = interp or word[j + 1 : j + 2] == "("
+                j += 2
+                continue
+            if word[j] == "\n":
+                interp = True
+            if word[j] == '"':
+                closed = True
+                j += 1
+                break
+            j += 1
+        out.append('""' if closed and not interp else word[i:j])
+        i = j
+    return "".join(out)
+
+
+def _cd_target(call, args):
+    """(resolved directory or None when unknown/invalid, ok_to_approve) for a `cd` command."""
+    i = 0
+    while i < len(args) and args[i] in ("-L", "-P", "-e", "-@"):
+        i += 1
+    if i < len(args) and args[i] == "--":
+        i += 1
+    rest = args[i:]
+    if len(rest) > 1 or (rest and rest[0].startswith("-") and rest[0] != "-"):
+        return None, False
+    if not rest:
+        return gp.home(), True
+    if rest[0] == "-":
+        return call.oldpwd, call.oldpwd is not None
+    return call.real(rest[0]), True
+
+
 # sed: -n, -E, -r, then one script of `N,Mp` prints or s/…/…/ substitutions (flags g, p, i, I, a count), [files]
 SED_ADDR = r"(\d+|\$|/(?:\\.|[^/\\\n])*/)(,(\d+|\$|/(?:\\.|[^/\\\n])*/))?"
 SED_PRINT = re.compile(rf"{SED_ADDR}p")
@@ -762,7 +911,7 @@ def _filter_files(name, args):
                 after_dd, dd_idx = True, len(out)
             elif a in ("-e", "--regexp") or re.fullmatch(r"-[a-zA-Z]*e", a):
                 has_pat = skip = True
-            elif a.startswith(("-e", "--regexp=")):
+            elif a.startswith("--regexp=") or re.match(r"-[a-zA-Z]*e.", a):
                 has_pat = True
             else:
                 out.append(a)
@@ -792,7 +941,7 @@ def approvable(call, seg):
         if call.explorer
         else all(map(call.in_run, outs))
     )
-    if seg.i != 0 or not ins_ok or DOLLAR in "".join(seg.words) or not outs_ok:
+    if seg.i != 0 or not ins_ok or seg.redir_dollar or DOLLAR in "".join(seg.words) or not outs_ok:
         return False
     if seg.name in ("playwright-cli", "qa-mem"):
         if call.explorer and call.run is None and changes(seg.name, seg.plain)[0]:
@@ -813,9 +962,13 @@ def approvable(call, seg):
         return run_copy_move(call, seg)
     if seg.name == "tee":
         return run_tee(call, seg)
+    if seg.name == "cd":
+        target, ok = _cd_target(call, seg.plain)
+        roots = {*call.roots, call.run, call.project, REFERENCES} - {None}
+        return ok and target is not None and all(map(glob_ok, words)) and any(gp.under(target, r) for r in roots)
     joined = " ".join(seg.plain)
     if seg.name == "jq":  # each word's strings are text; a comment (#) could hide the rest of the program
-        joined = " ".join(JQ_TEXT.sub('""', w) for w in seg.plain)
+        joined = " ".join(_jq_strip_strings(w) for w in seg.plain)
         if "#" in joined:
             return False
     if seg.name not in FILTERS or re.search(FILTER_BAD.get(seg.name, "(?!)"), joined):
@@ -823,12 +976,14 @@ def approvable(call, seg):
     if (seg.name == "sed" and not sed_ok(seg.plain)) or (seg.name == "uniq" and not uniq_ok(seg.plain)):
         return False
     files = _filter_files(seg.name, seg.plain)
-    paths = [call.real(w.split("=", 1)[-1]) for w in files if "/" in w or w[:1] in "~." or seg.name == "cd"]
+    paths = [call.real(w.split("=", 1)[-1]) for w in files if "/" in w or w[:1] in "~."]
     roots, secrets = {*call.roots, call.run, call.project, REFERENCES} - {None}, call.secrets(config=False)
     return (
         all(map(glob_ok, words))
         and all(any(gp.under(p, r) for r in roots) for p in paths)
-        and not any(is_secret(call.real(w), secrets) for w in files if len(w) < 256)  # a pattern is no file
+        and not any(
+            is_secret(call.real(v), secrets) for w in files if len(w) < 256 for v in {w, w.split("=", 1)[-1]}
+        )  # a pattern is no file
     )
 
 
@@ -844,7 +999,7 @@ class Call:
     """One tool call being decided: who makes it, where, its run marker, and what it is held for or kept from."""
 
     def __init__(self, data):
-        self.cwd, self.role = gp.cwd_of(data), gp.agent_role(data)
+        self.cwd, self.oldpwd, self.role = gp.cwd_of(data), None, gp.agent_role(data)
         _, marker = gp.marker_of(data)
         self.explorer, self.marker = self.role in gp.EXPLORERS, marker or {}
         run, project = self.marker.get("run_dir"), os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or self.cwd)
@@ -943,9 +1098,26 @@ def submit_alone(call, cmd, segs):
     )
 
 
+def _submit_text_only(call, segs):
+    """True only when every segment is a plain non-submit `qa-mem` call or an approvable read-only filter that can
+    never invoke `bug-submit` (so notes or searches mentioning 'bug-submit' as text are not falsely denied)."""
+    if not segs:
+        return False
+    for seg in segs:
+        if seg.i != 0 or seg.redir_dollar or DOLLAR in "".join(seg.words):
+            return False
+        word = seg.words[0].translate(PLAIN)
+        if seg.name == "qa-mem":
+            if ("/" in word and call.real(word) != gp.PLUGIN_QA_MEM) or seg.plain[:1] == ["bug-submit"]:
+                return False
+        elif not (seg.name in FILTERS and approvable(call, seg)):
+            return False
+    return True
+
+
 def check_bash(call, cmd):
     segs, subst = read_bash(cmd)
-    if "bug-submit" in gp.as_read(cmd) and not submit_alone(call, cmd, segs):
+    if "bug-submit" in gp.as_read(cmd) and not submit_alone(call, cmd, segs) and not _submit_text_only(call, segs):
         return SUBMIT_ALONE
     if segs is None:
         call.block("$(…)" if subst else "a form the guard doesn't read")
@@ -955,7 +1127,9 @@ def check_bash(call, cmd):
         if seg.name == "qa-mem" and "/" in word and call.real(word) != gp.PLUGIN_QA_MEM:
             seg.name = ""  # a script of that name, not the plugin's
         name = seg.name
-        if name in ("playwright-cli", "acli", "qa-mem") and any(DOLLAR in w for w in seg.words[seg.i :]):
+        if name in ("playwright-cli", "acli", "qa-mem") and (
+            seg.redir_dollar or any(DOLLAR in w for w in seg.words[seg.i :])
+        ):
             return EXPANDS
         r = (
             (call.explorer and check_explorer(seg))
@@ -968,7 +1142,12 @@ def check_bash(call, cmd):
             return r
         if not approvable(call, seg):
             call.block(name or (seg.words[0] if seg.words else "a redirection"))
-        call.cwd = call.real(seg.plain[0]) if name == "cd" and seg.plain else call.cwd
+        if name == "cd":
+            target, _ = _cd_target(call, seg.plain)
+            if target is not None:
+                call.oldpwd, call.cwd = call.cwd, target
+            else:
+                call.block("cd")
     return None
 
 

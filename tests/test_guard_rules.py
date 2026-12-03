@@ -77,6 +77,9 @@ class Jira(Case):
                 "acli jira workitem comment create --key X-1 --body hi",
                 "acli --profile p jira workitem create",  # a flag before the command words hides them
                 "acli jira workitem link create --out X-1 --in X-2",
+                "acli jira workitem create --summary -h",  # -h as a flag value is not --help
+                "acli jira workitem create --summary --help",
+                "acli jira view create --summary x",  # a read word before a write word
             ],
         )
         self.each("allow", ["acli jira workitem view X-1", "acli jira workitem search --jql 'project = X'"])
@@ -106,22 +109,35 @@ class Browser(Case):
     def test_denied_verbs_and_options(self):
         verbs = (
             "cookie-list cookie-get localstorage-get localstorage-list sessionstorage-get sessionstorage-list "
-            "request-headers response-headers state-save tracing-start run-code delete-data attach install"
+            "request request-headers response-headers state-save tracing-start run-code delete-data attach install"
         )
         self.each("deny", [self.PW + v for v in verbs.split()])
         self.each(
             "deny", [self.PW + o for o in ("--config x.json open", "--cdp=http://x open", "--endpoint x snapshot")]
         )
-        self.each("deny", ["playwright-cli --extension snapshot", "npx @playwright/cli -s=qa cookie-list"])
+        self.each(
+            "deny",
+            [
+                "playwright-cli --extension snapshot",
+                "npx @playwright/cli -s=qa cookie-list",
+                f"{self.PW}--filename /tmp/x.png cookie-list",  # command option before verb must not hide verb
+                f"{self.PW}--fps 10 goto https://evil.com",
+                f"{self.PW}--filename /tmp/x.png video-start '{DB}'",
+            ],
+        )
 
     def test_the_explorer_keeps_the_session(self):
         verbs = (
-            "cookie-clear cookie-delete cookie-set localstorage-clear localstorage-delete sessionstorage-clear "
-            "sessionstorage-delete state-load webmcp-call install-browser"
+            "cookie-clear cookie-delete cookie-set localstorage-clear localstorage-delete localstorage-set "
+            "sessionstorage-clear sessionstorage-delete sessionstorage-set state-load webmcp-call install-browser"
         ).split()
-        cmds = [self.PW + v for v in verbs] + [self.PW + "open https://qa.traffic.example/"]
+        cmds = [self.PW + v for v in verbs] + [
+            self.PW + "open https://qa.traffic.example/",
+            f"{self.PW}open 'https://qa.traffic.example/?x=--profile'",  # query string must not bypass open deny
+            f"{self.PW}open --profile '{MAIN}' https://qa.traffic.example/",
+        ]
         self.each("deny", cmds, ex)
-        self.each("allow", cmds)  # the user's own session may
+        self.each("allow", cmds[:-1])  # the user's own session may
         self.assertEqual(run(f"{self.PW}open --profile {MAIN} https://qa.traffic.example/"), "allow")
 
     def test_navigation_stays_on_the_allowed_hosts(self):
@@ -210,6 +226,9 @@ class Browser(Case):
                 f"{self.PW}upload '{fixtures}/sample.png'",
                 f"{self.PW}upload '{OUT}/scratch/gen.csv'",
                 f"{self.PW}upload '{OUT}/evidence/BUG-1.png'",
+                f"{self.PW}drop e5 --path '{fixtures}/sample.png'",
+                f"{self.PW}drop e5 --path '{OUT}/scratch/gen.csv'",
+                f"{self.PW}drop e5 --data 'text/plain=hello'",
                 f"echo a,b > '{OUT}/scratch/in.csv' && {self.PW}upload '{OUT}/scratch/in.csv'",
             ],
             ex,
@@ -221,6 +240,9 @@ class Browser(Case):
             "deny",
             [
                 f"{self.PW}upload ~/.ssh/id_rsa",
+                f"{self.PW}drop e5 --path ~/.ssh/id_rsa",
+                f"{self.PW}drop e5 --path='{ERUN}/.env'",
+                f"{self.PW}drop e5 --path '{ERUN}/README.md'",
                 f"{self.PW}upload .env",
                 f"{self.PW}upload '{ERUN}/.env'",
                 f"{self.PW}upload '{ERUN}/README.md'",
@@ -270,16 +292,20 @@ class Expansions(Case):
                 "playwright-cli -s=qa fill e1 $(cat x)",
                 "acli jira workitem view $KEY",
                 "qa-mem card ${ROUTE}",
+                f"playwright-cli -s=qa snapshot > '{OUT}/scratch/a'$X",
+                f"qa-mem where > '{OUT}/scratch/a'$X",
             ],
         )
 
     def test_single_quotes_and_other_programs(self):
         self.assertEqual(ex("playwright-cli -s=qa fill e5 '$5'"), "allow")
         self.assertEqual(ex('playwright-cli -s=qa fill e5 "5 $"'), "allow")  # a $ the shell leaves as it is
+        self.assertEqual(ex(f"playwright-cli -s=qa snapshot > '{OUT}/scratch/$5.yml'"), "allow")
         # a price in a step script: single-quoted, as the explorer's step 5 teaches (denied before 0.12.0)
         steps = """'{"TC-1": [["type", "getByLabel(\\"Price\\")", "$5"], {"check": "getByRole(\\"status\\")", "read": "text", "expect": "$5.00"}]}'"""
         self.assertEqual(ex(f"qa-mem run-cases '{OUT}' --slug form --steps {steps}"), "allow")
         self.assertIsNone(run("echo $HOME; playwright-cli -s=qa snapshot"))  # the $ is echo's
+        self.each(None, ["cat < $SECRET", f"cd '{OUT}/scratch' && echo hi > $TARGET"], ex)
 
 
 class ProfileAndData(Case):
@@ -332,13 +358,26 @@ class ProfileAndData(Case):
                 f"mv {DB} /tmp/x",
                 f"cp /tmp/x {DB}",
                 f"cp -t {D} /tmp/x",
+                f"cp -t{D} /tmp/x",
+                f"cp -ft{D} /tmp/x",
+                f"mv -t{D} /tmp/x",
                 f"echo x >> {DB}",
                 f"tee {D}/x",
                 f"mkdir -p {D}/x",
                 f"truncate -s0 {DB}",
-                f"sed -i s/a/b/ {D}/x",
+                f"sed -i s/a/b/ {DB}",
+                f"sed -i -es/a/b/ {DB}",
+                f"sed -i --expression=s/a/b/ {DB}",
+                f"sed -i -fscript.sed {DB}",
                 f"sqlite3 {DB} 'DELETE FROM bugs'",
+                f"sqlite3 -cmd '.timeout 1000' {DB} 'DELETE FROM bugs'",
+                f"sqlite3 -separator , {DB} 'DELETE FROM bugs'",
+                f"sqlite3 -lookaside 100 10 {DB} 'DELETE FROM bugs'",
                 "rm -rf ~/.local",
+                "cd && rm -rf .local/share/qa-sdet",
+                f"cd -P '{HOME}' && rm -rf .local/share/qa-sdet",
+                f"cd -- '{HOME}' && rm -rf .local/share/qa-sdet",
+                "cd && cat .local/share/qa-sdet/profiles/main/Default/Cookies",
             ],
         )
         self.each(None, [f"sqlite3 -readonly {DB} .tables", f"cat {DB}", f"ls {D}", "rm -rf ~/.local/share/other"])
@@ -415,9 +454,18 @@ class Explorer(Case):
         for wrapped in (f"nice {submit}", f"nohup {submit}", f"command {submit}", f"exec {submit}",
                         f"stdbuf -oL {submit}", f"{submit} &", f"{submit} |& cat", f"{submit} <<< ''",
                         f"({submit})", f"{{ {submit}; }}", f"python3 bin/qa-mem {submit[7:]}", f"bash -c \"{submit}\"",
-                        f"true && {submit}", f"{submit} > /tmp/out", f"/tmp/qa-mem {submit[7:]}"):  # fmt: skip
+                        f"true && {submit}", f"{submit} > /tmp/out", f"/tmp/qa-mem {submit[7:]}",
+                        f"echo \"{submit}\" | bash", f"awk 'BEGIN {{ system(\"{submit}\") }}'"):  # fmt: skip
             with self.subTest(wrapped):  # Claude Code strips wrappers and splits at & : its allow rule would run it
                 self.assertEqual(run(wrapped, "", PROJ), "deny")
+        # Mentioning 'bug-submit' as plain text in a non-submit command must not falsely trigger SUBMIT_ALONE
+        self.assertEqual(run("qa-mem plugin-log note 'bug-submit failed once'", "", PROJ), "allow")
+        self.assertEqual(run("qa-mem remember /form note 'uses bug-submit workflow'", "", PROJ), "allow")
+        self.assertEqual(run("grep 'bug-submit' README.md", "", ERUN), "allow")
+        self.assertEqual(ex(f"qa-mem case '{OUT}' --slug form TC-1 PASS --note 'checked bug-submit flow'"), "allow")
+        self.assertEqual(
+            ex("qa-mem plugin-log note 'bug-submit failed once'"), "deny"
+        )  # still manual-only for explorer
 
     def test_the_folded_commands_keep_the_explorers_limits(self):  # 0.37: signals ignore, inbox, ingest <folder>
         for cmd in ("qa-mem signals ignore 3", "qa-mem signals unignore 3", f"qa-mem inbox '{ERUN}'",
@@ -500,6 +548,11 @@ class Explorer(Case):
                 f"tee {home(ERUN)}/.active",
                 f"touch {ERUN}/z",
                 "sed -i s/a/b/ x",
+                f"sed -i -es/a/b/ '{ERUN}/README.md'",
+                f"cp -t{ERUN} '{OUT}/scratch/a.png'",
+                f"mv -t{ERUN} '{OUT}/scratch/a.png'",
+                "cd && cat .local/share/qa-sdet/profiles/main/Default/Cookies",
+                f"cd && cp .ssh/config '{OUT}/scratch/c'",
                 "playwright-cli -s=qa snapshot > ~/x.yml",
                 f"echo '{{}}' > '{OUT}/.data/run-form.json'",
                 f"echo '{{}}' > '{OUT}/.data/plan.json'",
@@ -1059,13 +1112,49 @@ class Approval(Case):
             snap + "awk '{print $1 \\\n > \"/tmp/x\"}'",
             snap + "jq --arg a '\"' 'env #\"'",
             snap + "jq '. #\"\n| env #\"'",
+            snap + 'jq \'"\\(1)" | env | "\\(1)"\'',
+            snap + 'jq \'"\\(1)" as $_ | $ENV | . + {"_": "\\(1)"}\'',
             "rg --regexp=. ~/.ssh/id_rsa",
             "rg -e. /etc/passwd",
             "rg --files /etc",
             snap + "rg -zi x",
             snap + "uniq -- -w out",
+            "grep -iebar ~/.ssh/id_rsa",
+            "grep -iebar /etc/passwd",
+            f"grep -iebar '{ERUN}/.env'",
+            "egrep -iebar ~/.ssh/id_rsa",
+            f"diff --from-file=.env '{OUT}/scratch/a.png' '{OUT}/scratch/a.png'",
+            "cd",
+            "cd && cat .ssh/config",
         ]
         self.each(None, cases, ex)
+        self.assertEqual(ex(f"cd -- '{OUT}' && ls scratch"), "allow")
+
+    def test_wrappers_do_not_hide_denied_or_held_commands(self):
+        self.each(
+            "deny",
+            [
+                "nice playwright-cli -s=qa cookie-list",
+                "nice -n 10 playwright-cli -s=qa goto https://evil.com",
+                "nohup playwright-cli -s=qa cookie-list",
+                "command playwright-cli -s=qa cookie-list",
+                "exec playwright-cli -s=qa cookie-list",
+                "stdbuf -oL playwright-cli -s=qa cookie-list",
+                f"nice rm -rf '{D}'",
+            ],
+        )
+        self.each(
+            "ask",
+            [
+                "nice qa-mem forget findings",
+                "command qa-mem forget findings",
+                "nohup qa-mem session-reset",
+                "stdbuf -oL qa-mem codemap-forget frontend",
+                "exec qa-mem setup-permissions --apply",
+            ],
+        )
+        self.each("deny", [f"nice qa-mem report '{OUT}'", f"stdbuf -oL qa-mem report '{OUT}'"], ex)
+        self.each(None, ["command -v playwright-cli", "command -V acli", "nice qa-mem where"])
 
     def test_a_substitution_beside_a_guarded_tool_behind_a_wrapper_or_keyword_is_still_denied(self):
         self.each(

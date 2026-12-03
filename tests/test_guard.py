@@ -217,6 +217,22 @@ class QaScope(unittest.TestCase):
         self.assertEqual(call({"tool_name": "Read", "tool_input": {"file_path": str(CK)}, "cwd": str(cwd)}), "deny")
         write = {"tool_name": "Write", "tool_input": {"file_path": str(D / "app.db"), "content": ""}, "cwd": str(cwd)}
         self.assertEqual(call(write), "deny")
+        # Bash when cwd is already inside the profile or data folder stays in scope and denied
+        self.assertEqual(self.bash("cat Default/Cookies", MAIN), "deny")
+        self.assertEqual(self.bash("rm app.db", D), "deny")
+        # Glob targeting a custom QA_SDET_DATA/profiles via relative pattern stays in scope and denied
+        custom = TMP / "custom-data"
+        (custom / "profiles/main").mkdir(parents=True, exist_ok=True)
+        rel_pat = os.path.relpath(custom / "profiles/**", cwd)
+        with mock.patch.object(gp, "DATA_DIR", str(custom)):
+            glob_custom = {"tool_name": "Glob", "tool_input": {"path": ".", "pattern": rel_pat}, "cwd": str(cwd)}
+            self.assertEqual(call(glob_custom), "deny")
+        # Symlinked HOME path to the data folder stays in scope and denied
+        link_home = TMP / "link-home"
+        if not link_home.is_symlink():
+            link_home.symlink_to(Path(gp.home()))
+        with mock.patch.dict(os.environ, {"HOME": str(link_home)}):
+            self.assertEqual(self.bash(f"rm -rf '{link_home}/.local/share/qa-sdet'", cwd), "deny")
 
     def test_jira_writes_are_denied_during_qa_work(self):
         run = project(run_dir="x")
@@ -310,6 +326,9 @@ class LibMirrorsGuard(unittest.TestCase):
             f"curl -u bob:{cred} https://qa.example",
             f"curl https://bob:{cred}@qa.example/",
             f"curl -H 'Cookie: sid={cred}' https://qa.example",
+            f"headers = {{'Cookie': 'sid={cred}', 'Set-Cookie': 's={cred}'}}",
+            f'{{"Cookie": "sid={cred}", "Set-Cookie": "s={cred}"}}',
+            f'Write {{"content": "{{\\"Cookie\\": \\"sid={cred}\\"}}"}}',
             f"curl -H 'X-Api-Key: {cred}' https://qa.example",
             f"curl 'https://qa.example/api?authorization={cred}'",
             f"curl -d 'authorization=Token {cred}' https://qa.example",

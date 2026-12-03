@@ -244,7 +244,8 @@ function realpathLikePython(p: string): string {
 /** A path as hooks/guard_paths.py real() reads it: $VAR and ~ expanded, from cwd; as written, resolved, and resolved
  * as Python does (links before `..`). */
 function pathForms(p: string, cwd: string, env: NodeJS.ProcessEnv, homeDir: string): string[] {
-  const vars = p.replace(/\$\{(\w+)\}|\$(\w+)/g, (m, a, b) => env[a || b] ?? m);
+  const cleanP = p.replace(/\0/g, "");
+  const vars = cleanP.replace(/\$\{(\w+)\}|\$(\w+)/g, (m, a, b) => env[a || b] ?? m);
   const joined = path.isAbsolute(expandTilde(vars, homeDir)) ? expandTilde(vars, homeDir) : `${cwd}/${expandTilde(vars, homeDir)}`;
   const abs = path.resolve(joined);
   return [...new Set([path.normalize(abs), realish(abs), realpathLikePython(joined)])];
@@ -266,22 +267,29 @@ export function isQaWorkLikely(payload: NormalizedHookInput, baseEnv: NodeJS.Pro
     }
     const tin = payload.tool_input as unknown;
     if (!tin || typeof tin !== "object" || Array.isArray(tin)) return true;
-    const homeDir = realish(env.HOME || os.homedir());
+    const rawHome = (env.HOME || os.homedir()).replace(/\/+$/, "");
+    const homeDir = realish(rawHome);
     const dataRaw = path.resolve(expandTilde(env.QA_SDET_DATA || "~/.local/share/qa-sdet", env.HOME || os.homedir()));
     const datas = [...new Set([dataRaw, realish(dataRaw)])];
     const xdg = env.XDG_DATA_HOME ? path.resolve(expandTilde(env.XDG_DATA_HOME, homeDir)) : "";
     const profiles = [...datas.map((d) => path.join(d, "profiles")), ...(xdg ? [path.join(xdg, "qa-sdet", "profiles")] : [])];
     const roots = [...new Set([...datas, ...profiles, ...profiles.map(realish)])];
+    const under = (p: string, r: string) => p === r || p.startsWith(r.replace(/\/+$/, "") + path.sep);
+    const cwdReal = realish(payload.cwd);
+    if (roots.some((r) => under(cwdReal, r))) return true;
     const ups: string[] = [];
     for (const d of datas) {
       for (let p = path.dirname(d); p.startsWith(homeDir + path.sep); p = path.dirname(p)) ups.push(p);
     }
     const spelled = (p: string) => {
       const rel = p.startsWith(homeDir + path.sep) ? p.slice(homeDir.length) : "";
-      return [p, ...(rel ? ["~", "$HOME", "${HOME}"].map((h) => h + rel) : [])];
+      const extra = rel && rawHome && rawHome !== homeDir ? [rawHome + rel] : [];
+      return [p, ...extra, ...(rel ? ["~", "$HOME", "${HOME}"].map((h) => h + rel) : [])];
     };
     const named = [...roots, ...ups].flatMap(spelled);
-    const texts = strings(tin).flatMap((t) => [t, t.replace(/\\\n/g, "").replace(/[\\'"]/g, "")]);
+    const texts = strings(tin)
+      .map((t) => t.replace(/\0/g, ""))
+      .flatMap((t) => [t, t.replace(/\\\n/g, "").replace(/[\\'"]/g, "")]);
     if (texts.some((t) => QA_TOOL_HINT_RE.test(t) || t.includes("qa-sdet/profiles") || named.some((n) => t.includes(n)))) {
       return true;
     }
@@ -289,8 +297,12 @@ export function isQaWorkLikely(payload: NormalizedHookInput, baseEnv: NodeJS.Pro
     const fields = PATH_FIELDS.filter((k) => (tin as Record<string, unknown>)[k] !== undefined && (tin as Record<string, unknown>)[k] !== "");
     if (fields.some((k) => typeof (tin as Record<string, unknown>)[k] !== "string")) return true;
     const raw = fields.length ? fields.map((k) => (tin as Record<string, string>)[k]) : ["."];
-    const paths = raw.flatMap((p) => pathForms(p || ".", payload.cwd, env, homeDir));
-    const under = (p: string, r: string) => p === r || p.startsWith(r.replace(/\/+$/, "") + path.sep);
+    const pattern = (tin as Record<string, unknown>).pattern;
+    const extraGlob =
+      payload.tool_name === "Glob" && typeof pattern === "string" && pattern
+        ? raw.map((p) => path.join(p || ".", pattern))
+        : [];
+    const paths = [...raw, ...extraGlob].flatMap((p) => pathForms(p || ".", payload.cwd, env, homeDir));
     return paths.some((p) => roots.some((r) => under(p, r) || under(r, p)));
   } catch {
     return true;

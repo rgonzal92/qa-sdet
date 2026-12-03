@@ -74,7 +74,9 @@ LITERAL_REDACTIONS: list[tuple[re.Pattern[str], str | Callable[[re.Match[str]], 
     ),
 ]
 # `Authorization: <anything>`: up to the end of the line or the next quote, the value is the credential
-HEADER_RE = re.compile(rf"(?im)\b((?:{SECRET_HEADERS}))\b([\"']?[ \t]*:[ \t]*[\"']?)(?!\[REDACTED)([^\s\"'][^\n\"']*)")
+HEADER_RE = re.compile(
+    rf"(?im)\b((?:{SECRET_HEADERS}))\b(\\?[\"']?[ \t]*:[ \t]*\\?[\"']?)(?!\[REDACTED)([^\s\"'\\][^\n\"'\\]*)"
+)
 
 
 def redact_literals(text: str) -> str:

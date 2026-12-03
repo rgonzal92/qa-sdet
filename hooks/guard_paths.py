@@ -151,9 +151,11 @@ def in_profile(p):
 
 
 def spelled(p):
-    """The ways a call writes path p: absolute, or under HOME as ~/…, $HOME/…, ${HOME}/…."""
-    rel = p[len(home()) :] if p.startswith(home() + os.sep) else ""
-    return [p, *(f + rel for f in ("~", "$HOME", "${HOME}") if rel)]
+    """The ways a call writes path p: absolute, or under HOME as ~/…, $HOME/…, ${HOME}/… (and symlinked HOME)."""
+    h, raw_h = home(), os.path.expanduser("~").rstrip(os.sep)
+    rel = p[len(h) :] if p.startswith(h + os.sep) else ""
+    extra = [raw_h + rel] if rel and raw_h and raw_h != h else []
+    return [p, *extra, *(f + rel for f in ("~", "$HOME", "${HOME}") if rel)]
 
 
 def mentions_data_dir(text, folder=DATA_DIR):
@@ -266,6 +268,9 @@ def in_scope(data):
             return True  # malformed: the guard denies it
         roots = profiles() | {DATA_DIR}
         if tool == "Bash":
+            cwd_real = real(cwd_of(data), "/")
+            if any(under(cwd_real, r) for r in roots):
+                return True
             text, ups = (
                 clean(tin.get("command") or ""),
                 [p for p in _parents(DATA_DIR) if p.startswith(home() + os.sep)],
@@ -277,6 +282,8 @@ def in_scope(data):
         if tool in FILE_TOOLS:
             text, cwd = " ".join(clean(v) for v in tin.values() if isinstance(v, str)), cwd_of(data)
             paths = [real(q or ".", cwd) for q in tool_paths(tin)]
+            if tool == "Glob" and tin.get("pattern"):
+                paths += [real(os.path.join(q or ".", clean(tin["pattern"])), cwd) for q in tool_paths(tin)]
             return (
                 mentions_data_dir(text)
                 or mentions_profile(text)

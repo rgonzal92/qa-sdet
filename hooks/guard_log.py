@@ -18,9 +18,9 @@ def _masks():
     return [
         (re.compile(r"(?i)(authorization\s*[:=]\s*)(\S+\s+)?[^\s'\"]+"), r"\1[masked]"),
         (
-            re.compile(r"(?i)\b((?:set-)?cookie|x-api-key|x-auth-token)(\s*:\s*)[^'\"\n]+"),
+            re.compile(r"(?i)\b((?:set-)?cookie|x-api-key|x-auth-token)(\\?['\"]?\s*:\s*\\?['\"]?)[^'\"\\\n]+"),
             r"\1\2[masked]",
-        ),  # header values
+        ),  # header values (plain, quoted, or JSON-escaped)
         (re.compile(r"(?i)\b(bearer|basic)\s+[\w.~+/=-]+"), r"\1 [masked]"),
         # anywhere in a name (JIRA_API_TOKEN=, accessToken:), also as a JSON key ("password": "…", escaped in a dumped string)
         (
