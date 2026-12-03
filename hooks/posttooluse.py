@@ -33,9 +33,13 @@ QA_TOOL_RE = re.compile(r"(?<![.\w])playwright-cli|\bacli\b|(?<![\w.-])qa-mem(?!
 
 
 def _qa_out(data):
-    """The project's qa-out, where the plugin log is."""
+    """The project's qa-out, where the plugin log is: the nearest one at or above the project (or the working folder,
+    a run folder too), as lib finds it (guard_paths.qa_out_of)."""
+    sys.path.insert(0, HERE)
+    import guard_paths
+
     proj = os.environ.get("CLAUDE_PROJECT_DIR") or (data.get("cwd") if isinstance(data, dict) else None) or os.getcwd()
-    return os.path.join(str(proj), "qa-out")
+    return guard_paths.qa_out_of(str(proj))
 
 
 def _log_event(qa_out, event_type, fields):

@@ -651,6 +651,50 @@ class Hooks(Base):
             cmds, ["qa-mem doctor && git status", "qa-mem card /x | head -2", "playwright-cli -s=qa click e1"]
         )
 
+    def test_a_failure_in_a_run_folder_is_logged_in_the_projects_qa_out(self):  # not qa-out/<run>/qa-out
+        run = self.proj / "qa-out/PROJ-1/evidence"
+        run.mkdir(parents=True)
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        r = subprocess.run(
+            [sys.executable, str(ROOT / "hooks/posttooluse.py")],
+            input=json.dumps(
+                {
+                    "tool_name": "Bash",
+                    "agent_type": "qa-sdet:qa-explorer",
+                    "cwd": str(run),
+                    "hook_event_name": "PostToolUseFailure",
+                    "error": "Exit code 1",
+                    "tool_input": {"command": "playwright-cli -s=qa click e1"},
+                }
+            ),
+            capture_output=True,
+            text=True,
+            cwd=run,
+            env=env,
+        )
+        self.assertEqual(r.returncode, 0)
+        self.assertTrue((self.proj / "qa-out/plugin-log.jsonl").is_file())
+        self.assertFalse((run / "qa-out").exists())
+
+    def test_an_explorers_bash_call_in_a_live_run_loads_no_qa_sdet_module(self):  # ~20 ms of every call
+        self.default_run()
+        probe = (
+            "import io, json, runpy, sys\n"
+            "sys.stdin, sys.argv = io.StringIO(sys.argv[2]), [sys.argv[1]]\n"
+            "try:\n    runpy.run_path(sys.argv[0], run_name='__main__')\nexcept SystemExit:\n    pass\n"
+            "print(json.dumps(sorted(m for m in sys.modules if m.startswith('qa_sdet'))))"
+        )
+        data = {"tool_name": "Bash", "agent_type": "qa-sdet:qa-explorer", "cwd": str(self.proj),
+                "hook_event_name": "PostToolUse", "tool_input": {"command": "qa-mem case x"}}  # fmt: skip
+        r = subprocess.run(
+            [sys.executable, "-c", probe, str(ROOT / "hooks/posttooluse.py"), json.dumps(data)],
+            capture_output=True,
+            text=True,
+            cwd=self.proj,
+        )
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "[]", r.stderr)
+        self.assertTrue((self.home / ".active.progress").is_file())  # the trace line was still written
+
     def test_an_empty_search_is_not_a_failed_tool_call(self):
         """grep exits 1 when it finds nothing: an answer, not a failure worth a plugin-log line."""
         self.home.mkdir(parents=True, exist_ok=True)  # the plugin log's folder

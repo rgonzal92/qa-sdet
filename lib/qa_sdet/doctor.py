@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import difflib
 import json
 import os
 import re
@@ -478,158 +477,97 @@ def _check_urls(out, ctx):
         )
 
 
-def _check_config_optional(out, ctx):
-    """The optional Jira keys: wrong shapes are named, missing ones are fine."""
-    cfg = ctx.cfg
-    if ctx.cfg_err is not None:
-        return
-    prefix = cfg.get("jiraKeyPrefix")
-    if prefix not in (None, ""):  # optional: lets the user type ticket numbers without the project key
-        out.line(
-            isinstance(prefix, str)
-            and prefix.isascii()
-            and bool(re.fullmatch(r"[A-Z][A-Z0-9]+", prefix.strip().upper().rstrip("-"), re.ASCII)),
-            "jiraKeyPrefix is a Jira project key",
-            'the letters before the ticket number: e.g. "jiraKeyPrefix": "PROJ"',
-        )
-    temps = cfg.get("releaseTemplates")
-    if temps not in (None, []):  # optional: the Jira comment's Release line fills {version} into these
-        ok_t = isinstance(temps, list) and all(isinstance(t, str) and "{version}" in t for t in temps)
-        out.line(
-            ok_t,
-            "releaseTemplates lists release names with {version}",
-            'a list such as ["Release-A-{version}"]: the Release line of the Jira comment fills in the fix version',
-        )
-    ac_field = cfg.get("jiraAcField")
-    if ac_field not in (None, ""):
-        out.line(
-            isinstance(ac_field, str) and bool(re.fullmatch(r"customfield_\d+", ac_field.strip())),
-            "jiraAcField is a Jira custom field id",
-            'e.g. "jiraAcField": "customfield_10042"',
-        )
-    jql = cfg.get("inboxJql")
-    if jql not in (None, ""):
-        out.line(
-            isinstance(jql, str) and bool(jql.strip()) and "\n" not in jql and "\r" not in jql,
-            "inboxJql is a single-line JQL query",
-            'e.g. "inboxJql": "status = \\"Ready for QA\\" ORDER BY updated DESC"',
-        )
-    link = cfg.get("jiraBugLinkType")
-    if link in (None, ""):  # optional, and team-specific: never guessed
-        out.note(
-            "jiraBugLinkType not set: filing commands print no command linking a new bug to its story "
-            '(set your Jira\'s link type, e.g. "jiraBugLinkType": "Blocks"; `acli jira workitem link type` lists them)'
-        )
-    else:
-        out.line(
-            isinstance(link, str) and bool(link.strip()) and "\n" not in link and "'" not in link,
-            "jiraBugLinkType names a Jira link type",
-            'e.g. "jiraBugLinkType": "Blocks" (acli jira workitem link type)',
-        )
-    base = cfg.get("jiraBaseUrl")
-    if base not in (None, ""):  # optional: REPORT.md links each ticket key to <jiraBaseUrl>/browse/<KEY>
-        out.line(
-            bool(core.jira_base_url(base)),
-            "jiraBaseUrl is the Jira site's http(s) address",
-            'e.g. "jiraBaseUrl": "https://your-org.atlassian.net" (no user, password or spaces)',
-        )
-    _check_config_pi(out, cfg)
-    _check_config_more(out, cfg)
-    _note_unknown(out, cfg, KNOWN_CONFIG_KEYS, "config")
+def _upper_key(rx, v, tail=""):
+    """v is a Jira key (or prefix): ASCII, matching rx once trimmed, upper-cased and `tail` cut off its end."""
+    return isinstance(v, str) and v.isascii() and bool(re.fullmatch(rx, v.strip().upper().rstrip(tail)))
 
 
+def _str_list(v):
+    return isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)
+
+
+_UNSET = (None, "")
+JIRA_KEYS = (  # (key, its unset values, test of a set value, what the line checks, the fix): unset is always fine
+    ("jiraKeyPrefix", _UNSET, lambda v: _upper_key(r"[A-Z][A-Z0-9]+", v, "-"), "jiraKeyPrefix is a Jira project key",
+     'the letters before the ticket number: e.g. "jiraKeyPrefix": "PROJ"'),
+    ("releaseTemplates", (None, []), lambda v: isinstance(v, list) and all(isinstance(t, str) and "{version}" in t for t in v),
+     "releaseTemplates lists release names with {version}",
+     'a list such as ["Release-A-{version}"]: the Release line of the Jira comment fills in the fix version'),
+    ("jiraAcField", _UNSET, lambda v: isinstance(v, str) and bool(re.fullmatch(r"customfield_\d+", v.strip())),
+     "jiraAcField is a Jira custom field id", 'e.g. "jiraAcField": "customfield_10042"'),
+    ("inboxJql", _UNSET, lambda v: isinstance(v, str) and bool(v.strip()) and not {"\n", "\r"} & set(v),
+     "inboxJql is a single-line JQL query", 'e.g. "inboxJql": "status = \\"Ready for QA\\" ORDER BY updated DESC"'),
+    ("jiraBugLinkType", _UNSET, lambda v: isinstance(v, str) and bool(v.strip()) and not {"\n", "'"} & set(v),
+     "jiraBugLinkType names a Jira link type", 'e.g. "jiraBugLinkType": "Blocks" (acli jira workitem link type)'),
+    ("jiraBaseUrl", _UNSET, lambda v: bool(core.jira_base_url(v)), "jiraBaseUrl is the Jira site's http(s) address",
+     'e.g. "jiraBaseUrl": "https://your-org.atlassian.net" (no user, password or spaces)'),
+)  # fmt: skip
+_DEV_KEYS = ("segments", "keep")  # codemap.dev_route
+OTHER_KEYS = (
+    # plugin_log.enabled reads `is not False`: the string "false" leaves the log on
+    ("pluginLog", (None,), lambda v: isinstance(v, bool), "pluginLog is true or false",
+     'use true or false, not a string like "false"'),
+    ("mapRoute", _UNSET, lambda v: isinstance(v, str) and v.strip().startswith(("/", "#")), "mapRoute is a route path",
+     'e.g. "mapRoute": "/map"'),
+    ("jiraProject", _UNSET, lambda v: _upper_key(r"[A-Z][A-Z0-9_]+", v), "jiraProject is a Jira project key",
+     'e.g. "jiraProject": "PROJ"'),  # the Known bugs search's `project = <jiraProject>`
+    ("devRoutes", (None,), lambda v: isinstance(v, dict) and all(_str_list(v.get(k, [])) for k in _DEV_KEYS),
+     "devRoutes is an object of segments and keep lists",
+     'e.g. "devRoutes": {"segments": ["internal"], "keep": ["/demo"]}'),  # codemap.dev_route skips anything else
+)  # fmt: skip
+_PI_ROLES = ("explorer", "mapper")
+_PI_THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+PI_KEYS = (
+    ("models", (None,), lambda v: isinstance(v, dict) and all(k in _PI_ROLES and isinstance(m, str) and m.strip() for k, m in v.items()),
+     "pi.models maps explorer/mapper to model strings",
+     'e.g. "pi": {"models": {"explorer": "github-copilot/claude-haiku-4.5"}}'),
+    ("thinking", (None,), lambda v: isinstance(v, dict) and all(k in _PI_ROLES and isinstance(t, str) and t.strip().lower() in _PI_THINKING for k, t in v.items()),
+     "pi.thinking maps explorer/mapper to valid thinking levels",
+     "valid levels: off, minimal, low, medium, high, xhigh, max"),
+    ("copilotAgentInitiator", (None,), lambda v: isinstance(v, bool), "pi.copilotAgentInitiator is a boolean",
+     'set true or false in "pi": {"copilotAgentInitiator": true}'),
+)  # fmt: skip
 KNOWN_CONFIG_KEYS = tuple(  # every key qa-sdet reads (lib, hooks, pi): docs/GUIDE.md, Config
     "app qaBaseUrl allowedHosts ssoHost browser buildSource sourcePaths jiraProject jiraKeyPrefix jiraAcField inboxJql "
     "jiraBaseUrl jiraBugLinkType releaseTemplates mapRoute devRoutes pluginLog pi".split()
 )
-_PI_KEYS = ("models", "thinking", "copilotAgentInitiator")
-_DEV_KEYS = ("segments", "keep")  # codemap.dev_route
+
+
+def _check_keys(out, obj, table):
+    """One line for each key of `table` that `obj` sets: ok when its test passes, else FIX with its fix."""
+    for key, unset, test, what, fix in table:
+        if obj.get(key) not in unset:
+            out.line(test(obj[key]), what, fix)
 
 
 def _note_unknown(out, obj, known, what):
-    """A note for each key qa-sdet never reads (a typo leaves its setting off), naming the closest known key; never a
-    FIX, so a config written for a newer qa-sdet still passes."""
+    """A note for each key qa-sdet never reads (a typo leaves its setting off); never a FIX, so a config written for a
+    newer qa-sdet still passes."""
     for k in sorted(set(obj) - set(known), key=str)[:5]:
-        close = difflib.get_close_matches(str(k), known, n=1, cutoff=0.6)
-        out.note(f"unknown {what} key {k!r}" + (f" (did you mean {close[0]!r}?)" if close else ""))
+        out.note(f"unknown {what} key {k!r}")
 
 
-def _check_config_more(out, cfg):
-    """The other optional keys: the plugin log switch, the map page, the Jira project and the mock or dev routes."""
-    log = cfg.get("pluginLog")
-    if log is not None:  # plugin_log.enabled reads `is not False`: the string "false" leaves the log on
-        out.line(isinstance(log, bool), "pluginLog is true or false", 'use true or false, not a string like "false"')
-    route = cfg.get("mapRoute")
-    if route not in (None, ""):
-        out.line(
-            isinstance(route, str) and route.strip().startswith(("/", "#")),
-            "mapRoute is a route path",
-            'e.g. "mapRoute": "/map"',
-        )
-    project = cfg.get("jiraProject")
-    if project not in (None, ""):  # the Known bugs search's `project = <jiraProject>`
-        out.line(
-            isinstance(project, str)
-            and project.isascii()
-            and bool(re.fullmatch(r"[A-Z][A-Z0-9_]+", project.strip().upper())),
-            "jiraProject is a Jira project key",
-            'e.g. "jiraProject": "PROJ"',
-        )
-    dev = cfg.get("devRoutes")
-    if dev is not None:  # codemap.dev_route skips anything else without a word
-        lists = isinstance(dev, dict) and all(
-            isinstance(dev.get(k, []), list) and all(isinstance(x, str) and x.strip() for x in dev.get(k, []))
-            for k in _DEV_KEYS
-        )
-        out.line(
-            lists,
-            "devRoutes is an object of segments and keep lists",
-            'e.g. "devRoutes": {"segments": ["internal"], "keep": ["/demo"]}',
-        )
-        if isinstance(dev, dict):
-            _note_unknown(out, dev, _DEV_KEYS, "devRoutes")
-
-
-_PI_ROLES = ("explorer", "mapper")
-_PI_THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
-
-
-def _check_config_pi(out, cfg):
-    """Optional `pi` config block: subagent model/thinking overrides and Copilot initiator header toggle."""
-    pi_cfg = cfg.get("pi")
-    if pi_cfg is None:
+def _check_config_optional(out, ctx):
+    """The optional keys: wrong shapes are named, missing ones are fine (jiraBugLinkType's absence is a note)."""
+    cfg = ctx.cfg
+    if ctx.cfg_err is not None:
         return
-    if not isinstance(pi_cfg, dict):
+    if cfg.get("jiraBugLinkType") in _UNSET:  # team-specific: never guessed
+        out.note(
+            "jiraBugLinkType not set: filing commands print no command linking a new bug to its story "
+            '(set your Jira\'s link type, e.g. "jiraBugLinkType": "Blocks"; `acli jira workitem link type` lists them)'
+        )
+    _check_keys(out, cfg, JIRA_KEYS)
+    pi_cfg = cfg.get("pi")  # subagent model and thinking overrides, the Copilot initiator header
+    if pi_cfg is not None and not isinstance(pi_cfg, dict):
         out.line(False, "pi config is an object", 'e.g. "pi": {"models": {"explorer": "inherit"}}')
-        return
-    _note_unknown(out, pi_cfg, _PI_KEYS, "pi config")
-    models = pi_cfg.get("models")
-    if models is not None:
-        ok_m = isinstance(models, dict) and all(
-            k in _PI_ROLES and isinstance(v, str) and bool(v.strip()) for k, v in models.items()
-        )
-        out.line(
-            ok_m,
-            "pi.models maps explorer/mapper to model strings",
-            'e.g. "pi": {"models": {"explorer": "github-copilot/claude-haiku-4.5"}}',
-        )
-    thinking = pi_cfg.get("thinking")
-    if thinking is not None:
-        ok_t = isinstance(thinking, dict) and all(
-            k in _PI_ROLES and isinstance(v, str) and v.strip().lower() in _PI_THINKING for k, v in thinking.items()
-        )
-        out.line(
-            ok_t,
-            "pi.thinking maps explorer/mapper to valid thinking levels",
-            "valid levels: off, minimal, low, medium, high, xhigh, max",
-        )
-    init = pi_cfg.get("copilotAgentInitiator")
-    if init is not None:
-        out.line(
-            isinstance(init, bool),
-            "pi.copilotAgentInitiator is a boolean",
-            'set true or false in "pi": {"copilotAgentInitiator": true}',
-        )
+    elif pi_cfg is not None:
+        _note_unknown(out, pi_cfg, [k for k, *_ in PI_KEYS], "pi config")
+        _check_keys(out, pi_cfg, PI_KEYS)
+    _check_keys(out, cfg, OTHER_KEYS)
+    if isinstance(cfg.get("devRoutes"), dict):
+        _note_unknown(out, cfg["devRoutes"], _DEV_KEYS, "devRoutes")
+    _note_unknown(out, cfg, KNOWN_CONFIG_KEYS, "config")
 
 
 def _check_rules(out, ctx):
@@ -785,39 +723,6 @@ def _check_plugin_log(out, ctx):
             f"plugin log: Claude Code denied {len(denied)} qa-sdet call(s) in the last 7 days",
             "qa-mem setup-permissions --apply (auto mode)",
         )
-
-
-PLUGIN_CODE = (Path(__file__).resolve().parent, Path(__file__).resolve().parents[2] / "hooks")
-
-
-def _check_bytecode(line, folders=PLUGIN_CODE):
-    """Python can cache the plugin's compiled modules: the hooks and qa-mem import them so every tool call reuses the
-    cached bytecode; without it each call compiles them again (about 100 ms). PYTHONPYCACHEPREFIX caches elsewhere."""
-    if sys.pycache_prefix:
-        line(True, f"bytecode cached under {sys.pycache_prefix}")
-        return
-    if sys.dont_write_bytecode:
-        line(
-            False,
-            "bytecode cache off (PYTHONDONTWRITEBYTECODE or python3 -B): every hook and qa-mem call compiles the "
-            "plugin again (about 100 ms each)",
-            "unset PYTHONDONTWRITEBYTECODE where Claude Code starts",
-        )
-        return
-    cant = []
-    for folder in folders:
-        cache = Path(folder) / "__pycache__"
-        where = cache if cache.is_dir() else Path(folder)
-        if not os.access(where, os.W_OK | os.X_OK):
-            cant.append(cache)
-    line(
-        not cant,
-        "bytecode cache writable"
-        if not cant
-        else f"Python can't write {', '.join(map(str, cant))}: every hook and qa-mem call compiles the plugin again "
-        "(about 100 ms each)",
-        "chmod u+w " + " ".join(str(c if c.is_dir() else c.parent) for c in cant),
-    )
 
 
 def _size(n):
@@ -1001,7 +906,6 @@ def run_checks():
             _section("claude_permissions", "tools", _check_claude_permissions, ctx),
             _section("pillow", "runtime", _check_pillow),
             _section("profile", "profile", _check_profile),
-            _section("bytecode", "runtime", lambda out: _check_bytecode(out.line)),
             _section("memory_db", "memory", _check_memory_db, ctx, look),
             _section("plugin_log", "telemetry", _check_plugin_log, ctx),
         ]

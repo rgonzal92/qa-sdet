@@ -344,42 +344,8 @@ class Doctor(Base):
                 cli_mod.main(["browser-open", "--session", "qa-login", "--headed"])  # a new sign-in starts: forget it
                 self.assertFalse(session.signed_in_stamp().exists())
 
-    @unittest.skipIf(os.geteuid() == 0, "root ignores permissions")
-    def test_bytecode_python_cannot_cache_gets_a_fix_line(self):
-        """The hooks and qa-mem import their modules so Python reuses cached bytecode; without it every tool call
-        compiles them again (about 100 ms). Doctor names a plugin folder whose __pycache__ Python can't write, and
-        PYTHONDONTWRITEBYTECODE."""
-        import sys
-
-        lib, hooks = Path(self.tmp.name) / "lib", Path(self.tmp.name) / "hooks"
-        lib.mkdir()
-        (hooks / "__pycache__").mkdir(parents=True)
-
-        def lines(**flags):
-            out = io.StringIO()
-            with mock.patch.multiple(sys, **flags), contextlib.redirect_stdout(out):
-                problems = []
-                doctor._check_bytecode(lambda ok, what, fix="": problems.append((ok, what, fix)), (lib, hooks))
-            return problems
-
-        flags = {"dont_write_bytecode": False, "pycache_prefix": None}
-        self.assertEqual([ok for ok, *_ in lines(**flags)], [True])  # one line for both folders
-        os.chmod(hooks / "__pycache__", 0o500)
-        os.chmod(lib, 0o500)  # no __pycache__ yet, and none can be made
-        try:
-            (ok, what, fix), *more = lines(**flags)
-        finally:
-            os.chmod(hooks / "__pycache__", 0o700)
-            os.chmod(lib, 0o700)
-        self.assertEqual((ok, more), (False, []))
-        self.assertIn(f"{lib / '__pycache__'}", what)
-        self.assertIn(f"{hooks / '__pycache__'}", what)
-        self.assertIn("chmod u+w", fix)
-        (ok, what, fix), *more = lines(**{**flags, "dont_write_bytecode": True})
-        self.assertEqual((ok, more), (False, []))
-        self.assertIn("PYTHONDONTWRITEBYTECODE", what + fix)
-        self.assertEqual([ok for ok, *_ in lines(**{**flags, "pycache_prefix": self.tmp.name})], [True])
-        self.assertIn("bytecode", self.doctor_out())  # doctor runs the check on the plugin's own folders
+    def test_no_bytecode_probe(self):  # 0.37: dropped with the typo matcher (roadmap simplify-architecture TASK-006)
+        self.assertNotIn("bytecode", self.doctor_out())
 
     @unittest.skipIf(os.geteuid() == 0, "root ignores permissions")
     def test_unreadable_folders_never_crash_and_cookie_file_is_never_read(self):
@@ -642,8 +608,7 @@ class DoctorRun(Base):
         self.assertGreaterEqual(problems, 1)
         self.assertIn("FIX  qa_rules check failed (RuntimeError: boom)  -> re-run qa-mem doctor;", out)
         after = out.split("qa_rules check failed")[1]
-        self.assertIn("ok   bytecode", after)  # the checks after it ran
-        self.assertIn(" memory DB ", after)
+        self.assertIn(" memory DB ", after)  # the checks after it ran
         with (
             mock.patch.object(doctor, "_check_rules", side_effect=KeyboardInterrupt),
             self.assertRaises(KeyboardInterrupt),
@@ -756,17 +721,17 @@ class DoctorRun(Base):
             self.assertIn(f"ok   {key} is ", out)
             self.assertNotIn(f"FIX  {key}", out)
 
-    def test_an_unknown_config_key_is_a_note_naming_the_close_one(self):
+    def test_an_unknown_config_key_is_a_note(self):
         self.config(**GOOD)
         clean = self.run_doctor()[0]
         self.config(**GOOD, allowedHost=["qa.example.com"], colour="blue", pi={"model": {"explorer": "inherit"}})
         problems, out = self.run_doctor()
-        self.assertIn("note unknown config key 'allowedHost' (did you mean 'allowedHosts'?)\n", out)
+        self.assertIn("note unknown config key 'allowedHost'\n", out)
         self.assertIn("note unknown config key 'colour'\n", out)
-        self.assertIn("note unknown pi config key 'model' (did you mean 'models'?)\n", out)
+        self.assertIn("note unknown pi config key 'model'\n", out)
         self.assertEqual(problems, clean)  # a note is never a problem: a newer key must not fail an older doctor
         self.config(**GOOD, devRoutes={"segment": ["internal"]})
-        self.assertIn("note unknown devRoutes key 'segment' (did you mean 'segments'?)\n", self.run_doctor()[1])
+        self.assertIn("note unknown devRoutes key 'segment'\n", self.run_doctor()[1])
 
     def test_claude_code_allow_rules_are_checked_but_never_required(self):
         """Auto mode needs PERMISSION_RULES in ~/.claude/settings.json; other modes don't: a note, read only."""
