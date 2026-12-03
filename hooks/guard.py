@@ -451,6 +451,18 @@ DATE_WORD = re.compile(
 )
 
 
+def _sed_s_end(text, k, d):
+    """Where an s command's pattern and replacement end (after its third delimiter d), reading from k; -1: they
+    don't. A backslash takes the next character with it."""
+    parts = 0
+    while k < len(text):
+        c, k = text[k], k + (2 if text[k] == "\\" else 1)
+        parts += c == d
+        if parts == 2:
+            return k
+    return -1
+
+
 def sed_script_ok(script):
     """A sed script that only prints: `N,Mp` lines, or s/…/…/ substitutions joined by `;` whose flags write and run
     nothing (no e or w; no w, r, e, W or R command)."""
@@ -458,16 +470,15 @@ def sed_script_ok(script):
         return True
     rest = script.strip()
     while rest:
-        m = re.match(rf"({SED_ADDR})?s(.)", rest)
-        if not m or m.group(m.lastindex) in "\\\n ":
+        m = re.match(rf"(?:{SED_ADDR})?s(?P<d>.)", rest)
+        if not m or m["d"] in "\\\n ;":
             return False
-        d, k, parts = m.group(m.lastindex), m.end(), 0
-        while k < len(rest) and parts < 2:  # the pattern and the replacement, a \ escaping the next character
-            k += 2 if rest[k] == "\\" else 1
-            parts += rest[k - 1] == d and rest[k - 2 : k - 1] != "\\"
-        flags = re.match(r"[gpiI0-9]*", rest[k:]).group()
-        rest = rest[k + len(flags) :].strip()
-        if parts < 2 or (rest and not rest.startswith(";")):
+        k = _sed_s_end(rest, m.end(), m["d"])
+        if k < 0:
+            return False
+        tail = rest[k:]
+        rest = tail.lstrip("gpiI0123456789").strip()  # the flags that only print
+        if rest and not rest.startswith(";"):
             return False
         rest = rest[1:].strip()
     return bool(script.strip())
