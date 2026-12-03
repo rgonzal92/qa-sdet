@@ -704,7 +704,7 @@ def in_frame(value: str, frame: str, css: bool) -> str:
     return frame + re.sub(r"^(?:[A-Za-z_$][\w$]*\.)+", "", value.strip())
 
 
-_FRAME_CSS_RE = re.compile(r"locator\('((?:[^'\\]|\\.)*)'\)", re.S)
+_FRAME_CSS_RE = re.compile(r"locator\(\s*(['\"])((?:(?!\1)[^\\]|\\.)*)\1\s*\)", re.S)
 _UNESCAPE_RE = re.compile(r"\\(.)", re.S)
 _BARE_PREFIX_RE = re.compile(r"^(?:[A-Za-z_$][\w$]*\.)+(?=getBy|locator\()")
 _BARE_CSS_RE = re.compile(r"locator\(\s*(['\"])((?:(?!\1)[^\\]|\\.)*)\1\s*\)", re.S)
@@ -714,15 +714,75 @@ def frame_tail(locator: str) -> str:
     """A locator without the frame in front of it, as the code map writes the same element."""
     tail = locator.rpartition(FRAME_MARK)[2]
     css = _FRAME_CSS_RE.fullmatch(tail) if tail != locator else None
-    return _UNESCAPE_RE.sub(r"\1", css.group(1)) if css else tail
+    return _UNESCAPE_RE.sub(r"\1", css.group(2)) if css else tail
 
 
 def bare_locator(locator: str) -> str:
     """A locator as the code map and a run both mean it: without the frame a run found it in, and without the `page.`
-    or `this.page.` a page object's code calls it on, and CSS without the `locator('…')` around it."""
+    or `this.page.` a page object's code calls it on, and CSS without the `locator('…')` around it; one spelling
+    (canonical_locator) whichever quotes and spacing it was written with."""
     t = _BARE_PREFIX_RE.sub("", frame_tail(locator.strip()))
     css = _BARE_CSS_RE.fullmatch(t)  # CSS in its call is that CSS
-    return _UNESCAPE_RE.sub(r"\1", css.group(2)) if css else t
+    return _UNESCAPE_RE.sub(r"\1", css.group(2)) if css else canonical_locator(t)
+
+
+# a Playwright call chain, as a locator starts: anything else (CSS, text) is kept as written
+_CALL_RE = re.compile(r"(?:[A-Za-z_$][\w$]*\.)*(?:getBy\w+|locator|frameLocator)\s*\(")
+_TOKEN_RE = re.compile(
+    r"""\s+|(['"`])((?:(?!\1)[^\\]|\\.)*)\1|([A-Za-z_$][\w$]*|-?\d+(?:\.\d+)?)|([().,{}:\[\]])""", re.S
+)
+_REGEX_RE = re.compile(r"/(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[a-z]*")
+
+
+_SPACED = {",": ", ", ":": ": ", "{": "{ ", "}": " }"}
+
+
+def _js_string(body: str) -> str:
+    """A JS string's body (from either quote) as the body of the same string in single quotes."""
+    out = []
+    for m in re.finditer(r"\\.|.", body, re.S):
+        c = m.group()
+        out.append('"' if c == '\\"' else "\\'" if c == "'" else c)
+    return "'" + "".join(out) + "'"
+
+
+def canonical_locator(locator: str) -> str:
+    """One spelling of a Playwright locator however it was typed (found live: a run saved `"…"`, the code map `'…'`, and
+    the two never matched): strings in single quotes, `{ name: 'Save', exact: true }` spacing, none around calls. CSS,
+    text that is no call, and a chain it can't read stay as written."""
+    s = locator.strip()
+    if not _CALL_RE.match(s):
+        return s
+    out: list[str] = []
+    i, prev = 0, ""
+    while i < len(s):
+        regex = s[i] == "/" and prev in ("(", ",", ":", "[")  # a regex literal, read whole
+        m = (_REGEX_RE if regex else _TOKEN_RE).match(s, i)
+        if not m:
+            return s
+        tok, i = m.group(), m.end()
+        if tok.isspace():
+            continue
+        if m.re is _TOKEN_RE and m.group(1):
+            if m.group(1) == "`" and "${" in m.group(2):
+                return s  # a template that builds its text: not one locator
+            tok = _js_string(m.group(2))
+        if tok in ("}", ")", "]") and out and out[-1] == ", ":
+            out.pop()  # a trailing comma
+        if tok == "}" and out and out[-1] == "{ ":
+            out[-1] = "{"  # an empty object: {}
+        elif tok in _SPACED:
+            tok = _SPACED[tok]
+        elif prev[-1:].isalnum() and tok[:1].isalnum():
+            out.append(" ")
+        out.append(tok)
+        prev = tok.strip() or prev
+    return "".join(out)
+
+
+def canonical_frame(prefix: str) -> str:
+    """A frame prefix (it ends in FRAME_MARK) in canonical_locator's spelling."""
+    return canonical_locator(prefix)
 
 
 class BadInput(ValueError):

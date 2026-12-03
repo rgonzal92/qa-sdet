@@ -250,7 +250,7 @@ class Builds(MemBase):
         )
         ingest.ingest(self.con, run("1.0", locators=newer), "2026-11-21T10:00:00Z")
         line = next(x for x in cards.card(self.con, "/form").splitlines() if x.startswith("LOCATORS (fresh)"))
-        self.assertEqual(line.count("getByTestId('save')"), 2)  # once with the frame, once without: not four times
+        self.assertEqual(line.count("getByTestId('save')"), 1)  # the framed one: its frameless twins went at ingest
         self.assertLess(line.index(frame), line.index("Name field"))  # the one that works as given comes first
         card = cards.card(self.con, "/form")
         self.assertIn(f"FRAME: this page loads in a frame: put `{frame}` in front of a locator that lacks it", card)

@@ -221,12 +221,12 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True):
                     *(int(stamp.known and not late),) * 2,
                 ),
             )
-    framed = set()  # what this run found in a frame, as the same element reads without the frame
+    saved = False
     for loc in pg.get("locators") or []:
         # A truncated locator would be broken, so skip oversized ones instead of capping.
         loc_name, loc_val = (
             core.cap(loc.get("name")),
-            (core.txt(loc.get("locator"), "locators.locator") or "").strip(),
+            core.canonical_locator(core.txt(loc.get("locator"), "locators.locator") or ""),
         )
         if (not late or same_build) and loc_name and loc_val and len(loc_val) <= core.MAX_TEXT:
             # late + same build, or unknown-build plan on a verified page: add, never overwrite/un-stale verified
@@ -235,20 +235,9 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True):
                 f"INSERT OR {'IGNORE' if keep_old else 'REPLACE'} INTO locators VALUES(?,?,?,?,?,0)",
                 (route, loc_name, loc_val, stamp.build, stamp.ts),
             )
-            if not keep_old and core.FRAME_MARK in loc_val:
-                framed.add(core.frame_tail(loc_val))
-    # the same element saved earlier without its frame, under another name (a page object's `this.page.` in
-    # front or not): it matches nothing as written, and it takes a card's room
-    for x in (
-        con.execute(
-            "SELECT name, locator FROM locators WHERE page=? AND instr(locator, ?)=0", (route, core.FRAME_MARK)
-        ).fetchall()
-        if framed
-        else ()
-    ):
-        if re.sub(r"^(?:[A-Za-z_$][\w$]*\.)+(?=getBy)", "", x["locator"]) in framed:
-            con.execute("DELETE FROM locators WHERE page=? AND name=?", (route, x["name"]))
-    if framed:
+            saved = True
+    if saved:
+        _drop_frameless_twins(con, route)
         _drop_placed_twins(con, route)
     _store_states(con, route, pg, stamp)
     _store_coverage(con, route, pg, stamp)
@@ -274,6 +263,22 @@ def _store_way_in(con, pages, target, stamp: Stamp):
             ).rowcount
     if added:  # found by audit: these went past the cap _store_states keeps
         _cap_transitions(con, target)
+
+
+def _drop_frameless_twins(con, route):
+    """A locator saved without its frame beside a fresh one of the same element that names it goes, whichever run or
+    route of the page (codemap.page_group) saved either, in whatever quotes: it matches nothing as written (found live:
+    the explorer ran two such "as written" and both failed), and it takes a card's room."""
+    group = sorted(codemap.page_group(con, route))
+    rows = [
+        x
+        for page in group
+        for x in con.execute("SELECT page, name, locator, stale FROM locators WHERE page=?", (page,))
+    ]
+    framed = {core.bare_locator(x["locator"]) for x in rows if core.FRAME_MARK in x["locator"] and not x["stale"]}
+    for x in rows:
+        if core.FRAME_MARK not in x["locator"] and core.bare_locator(x["locator"]) in framed:
+            con.execute("DELETE FROM locators WHERE page=? AND name=?", (x["page"], x["name"]))
 
 
 def _drop_placed_twins(con, route):

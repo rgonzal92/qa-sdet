@@ -247,3 +247,96 @@ class TotalsOfSharedModules(MemBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _code(con, page, *pairs):
+    with con:
+        for label, value in pairs:
+            con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                (page, "locator", label, value, "src/F.jsx:1", "/repo", "frontend", core.now(), "src/F.jsx"),
+            )
+
+
+def _save(con, ts, route, *pairs, build="1.0"):
+    page = {"route": route, "locators": [{"name": n, "locator": v} for n, v in pairs]}
+    ingest.ingest(con, {"run_id": ts, "build": build, "pages": [page]}, ts)
+
+
+class OneSpellingPerLocator(MemBase):
+    """Found live: a run saved `"…"` and the code map `'…'`, so 2,611 of 2,618 mapped locators never counted as
+    confirmed, FROM CODE listed the confirmed ones again, and a frame spelled with `"` was a second frame."""
+
+    def test_quotes_and_option_spacing_make_one_key(self):
+        same = core.bare_locator
+        self.assertEqual(same('locator("#f").contentFrame().getByTestId("Foo")'), same("getByTestId('Foo')"))
+        self.assertEqual(
+            same('getByRole("button", {name:"Save",exact:true})'),
+            same("getByRole('button', { name: 'Save', exact: true })"),
+        )
+        self.assertEqual(same('page.getByRole( "tab" , { name : "A", } )'), "getByRole('tab', { name: 'A' })")
+        self.assertEqual(core.frame_tail('locator("#f").contentFrame().locator("#msg")'), "#msg")
+        self.assertEqual(same('locator("#f").contentFrame().locator("div > a[x=\'1\']")'), "div > a[x='1']")
+        self.assertEqual(same('getByText("it\'s")'), same("getByText('it\\'s')"))
+        self.assertEqual(same("getByText(/Save\\s+all/i)"), "getByText(/Save\\s+all/i)")  # a regex stays whole
+        self.assertEqual(same("#a, #b"), "#a, #b")  # plain CSS is not a call: as written
+        self.assertEqual(same('getByText("a, b: {c}")'), "getByText('a, b: {c}')")  # text in quotes keeps its spacing
+        self.assertEqual(
+            core.canonical_frame('locator("#app-frame").contentFrame().'), "locator('#app-frame').contentFrame()."
+        )
+        self.assertEqual(core.canonical_locator('getByText("unclosed'), 'getByText("unclosed')  # unread: as written
+        for s in ('getByRole("button", {name:"Save",exact:true})', "getByText({})", 'getByText("a\\"b")',
+                  "locator('#a').filter({ has: page.getByText(/x/) }).nth(-1)", "getByText(`plain`)"):  # fmt: skip
+            once = core.canonical_locator(s)
+            self.assertEqual(core.canonical_locator(once), once, s)  # a stored one reads back as itself
+
+    def test_a_double_quoted_run_counts_against_single_quoted_code(self):
+        _code(self.con, "/form", ("Name", "getByTestId('CreateDialog-name-field')"), ("Speed", "getByLabel('Speed')"))
+        _save(
+            self.con,
+            "2026-11-20T10:00:00Z",
+            "/form",
+            ("Name", 'locator("#app").contentFrame().getByTestId("CreateDialog-name-field")'),
+        )
+        have, _ = cards.confirmed_locators(self.con, "/form")
+        self.assertIn("getByTestId('CreateDialog-name-field')", have)
+        card = cards.card(self.con, "/form")
+        self.assertEqual(card.count("CreateDialog-name-field"), 1)  # not again under FROM CODE
+        self.assertIn("locator('#app').contentFrame().getByTestId('CreateDialog-name-field')", card)  # stored canonical
+
+    def test_a_frame_spelled_with_either_quote_is_one_frame(self):
+        _save(self.con, "2026-11-20T10:00:00Z", "/a", ("Save", "locator('#app-frame').contentFrame().getByTestId('a')"))
+        _save(self.con, "2026-11-20T11:00:00Z", "/b", ("Save", 'locator("#app-frame").contentFrame().getByTestId("b")'))
+        _save(self.con, "2026-11-20T12:00:00Z", "/c", ("Name", "getByLabel('Name')"))
+        frame = [x for x in cards.card(self.con, "/c").splitlines() if x.startswith("FRAME:")]
+        self.assertEqual(len(frame), 1)
+        self.assertIn("2 other pages load in one: try `locator('#app-frame').contentFrame().`", frame[0])
+
+    def test_a_frameless_twin_saved_in_another_run_or_on_the_shell_route_goes(self):
+        framed = "locator('#app').contentFrame().getByTestId('save')"
+        _save(
+            self.con, "2026-11-20T10:00:00Z", "/form", ("Save", 'getByTestId("save")'), ("Name", "getByLabel('Name')")
+        )
+        _save(self.con, "2026-11-21T10:00:00Z", "/form", ("Save button", framed))
+        rows = {x[0] for x in self.con.execute("SELECT locator FROM locators WHERE page='/form'")}
+        self.assertEqual(rows, {framed, "getByLabel('Name')"})  # the twin went; another element stays
+        _save(self.con, "2026-11-22T10:00:00Z", "/form", ("Save again", "getByTestId('save')"))  # saved again later
+        rows = {x[0] for x in self.con.execute("SELECT locator FROM locators WHERE page='/form'")}
+        self.assertEqual(rows, {framed, "getByLabel('Name')"})
+
+    def test_an_older_db_heals_on_read(self):
+        """Rows saved by an older version: double quotes, and a frameless twin beside its framed one."""
+        with self.con:
+            for name, loc in (
+                ("Save", 'locator("#app").contentFrame().getByTestId("save")'),
+                ("Save old", "getByTestId('save')"),
+                ("Name", "getByLabel('Name')"),
+            ):
+                self.con.execute(
+                    "INSERT INTO locators VALUES(?,?,?,?,?,0)", ("/form", name, loc, "1.0", "2026-11-20T10:00:00Z")
+                )
+            self.con.execute("INSERT OR REPLACE INTO pages(route, build) VALUES('/form', '1.0')")
+        _code(self.con, "/form", ("Save", "getByTestId('save')"))
+        line = next(x for x in cards.card(self.con, "/form").splitlines() if x.startswith("LOCATORS (fresh)"))
+        self.assertEqual(line.count("getByTestId("), 1)  # the framed one stands for both
+        self.assertIn("; unframed (add FRAME if inside iframe): Name=getByLabel('Name')", line)

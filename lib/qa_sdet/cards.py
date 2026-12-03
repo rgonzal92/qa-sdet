@@ -34,7 +34,7 @@ def endpoint_ref(stored):
 
 def _frame(locator):
     """The frame a locator names, ready to go in front of another one."""
-    return locator[: locator.rindex(core.FRAME_MARK) + len(core.FRAME_MARK)]
+    return core.canonical_frame(locator[: locator.rindex(core.FRAME_MARK) + len(core.FRAME_MARK)])
 
 
 FRAMED = f"instr(locator, '{core.FRAME_MARK}') > 0"  # as written in core.SCHEMA's partial index locators_framed
@@ -177,19 +177,27 @@ def _card_questions(con, r, ids, tickets):
 LOCATORS_SHOWN, LOCATORS_CHARS = 20, 2000  # a LOCATORS line's cap: the rest are named by their count
 
 
+def _frame_rank(locator):
+    """0 framed by the frame's id or name, 1 by its place among the shown frames, 2 no frame: the lower works more."""
+    return 2 if core.FRAME_MARK not in locator else int(core.by_place(locator))
+
+
 def _newest_first(rows):
-    """One locator saved under several names, or behind its frame spelled two ways (a crawl's and `generate-locator`'s),
-    is one locator (its newest); the ones that carry their frame come first: in an app shell a page sits in an iframe,
-    and a locator without it fails as given."""
-    newest = {}
-    for x in rows:
-        newest.setdefault((core.FRAME_MARK in x["locator"], core.frame_tail(x["locator"])), x)
-    return sorted(newest.values(), key=lambda x: core.FRAME_MARK not in x["locator"])  # stable: newest first
+    """One element saved under several names, in either quotes, behind its frame spelled two ways (a crawl's and
+    `generate-locator`'s) or without it, is one locator: the one that names its frame best, the newest on a tie. Found
+    live: the explorer ran a frameless twin "as written" and it matched nothing. The ones that carry their frame come
+    first: in an app shell a page sits in an iframe, and a locator without it fails as given."""
+    best = {}
+    for x in rows:  # newest first
+        k = core.bare_locator(x["locator"])
+        if k not in best or _frame_rank(x["locator"]) < _frame_rank(best[k]["locator"]):
+            best[k] = x
+    return sorted(best.values(), key=lambda x: core.FRAME_MARK not in x["locator"])  # stable: newest first
 
 
 def _forms(locator):
     """A locator as the code map may write it: without the frame, its CSS in locator('…') or called on `page.`."""
-    return {locator, core.frame_tail(locator), core.bare_locator(locator)}
+    return {locator, core.canonical_locator(locator), core.frame_tail(locator), core.bare_locator(locator)}
 
 
 def _locator_entries(rows):
@@ -232,9 +240,12 @@ def _card_locators(con, current, r, b):
             shown |= _forms(x["locator"])
         locs, more = _locator_entries(rows)
         if locs:
-            out.append("LOCATORS (fresh): " + "; ".join(locs) + more)
             # as `generate-locator` prints it: locator('iframe[name="module"]').contentFrame().getByTestId('save')
             own = list(dict.fromkeys(_frame(x["locator"]) for x in rows if core.FRAME_MARK in x["locator"]))
+            n = sum(core.FRAME_MARK in x["locator"] for x in rows[: len(locs)])  # framed ones come first
+            # a frameless one beside framed ones may be older than the frame: not to run as written
+            tail = "; unframed (add FRAME if inside iframe): " if own and 0 < n < len(locs) else "; "
+            out.append("LOCATORS (fresh): " + "; ".join(locs[:n]) + (tail if n else "") + "; ".join(locs[n:]) + more)
     out += _prior_locators(con, r, current, shown)
     return out, shown, own
 
@@ -285,7 +296,7 @@ def _card_screen(con, r, b, shown, ids):
     )
     locs, size, left = [], 0, 0
     for x in rows:
-        forms = {x["locator"], core.frame_tail(x["locator"]), core.bare_locator(x["locator"])}
+        forms = _forms(x["locator"])
         if forms & shown:
             continue
         entry = f"{core.short(x['name'], 40)}={x['locator']}"
