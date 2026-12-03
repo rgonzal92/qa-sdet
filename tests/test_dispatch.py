@@ -113,6 +113,35 @@ class Dispatch(Base):
         self.assertNotIn("OTHER-7", brief)
         self.assertNotIn("## Open plan questions", brief)
 
+    def test_a_ticket_brief_names_the_impacted_areas_of_its_page_and_cases_and_no_others(self):
+        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
+        plan["cases"][0]["impact_ids"] = ["IMP-2"]
+        impact = [
+            {"id": "IMP-1", "area": "Zone list", "route": "/list", "dependency_kind": "direct", "risk": "High",
+             "relationship": "Shows the saved limit"},
+            {"id": "IMP-2", "area": "Limit rule", "dependency_kind": "upstream", "risk": "High",
+             "relationship": "Shared validation"},
+            {"id": "IMP-3", "area": "Reports", "route": "/reports", "dependency_kind": "downstream", "risk": "Low",
+             "relationship": "Sums limits"},
+            *({"id": f"IMP-{n}", "area": f"Area {n}", "route": "/list", "dependency_kind": "indirect", "risk": "Low",
+               "relationship": "x" * 400} for n in range(4, 14)),
+        ]  # fmt: skip
+        (self.run_dir / ".data/plan.json").write_text(json.dumps({**plan, "impact_map": impact}))
+        brief = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
+        part = brief.split("## Impact focus (route dependencies to watch)\n", 1)[1].split("\n\n")[0]
+        lines = part.splitlines()
+        self.assertEqual(len(lines), 8)  # capped
+        self.assertTrue(lines[0].startswith("- IMP-1 [direct, High]: Zone list — Shows the saved limit"), lines[0])
+        self.assertTrue(lines[1].startswith("- IMP-2 [upstream, High]: Limit rule"), lines[1])
+        self.assertNotIn("IMP-3", part)  # another page's, named by no given case
+        self.assertTrue(all(len(x) <= 300 for x in lines))
+        for label in ("RELATED PAGES", "CLIENT/SERVER", "CROSS-PAGE", "impacted_routes"):  # tests/test_graph.py NoGraph
+            self.assertNotIn(label, brief)
+        explore = Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text()
+        self.assertNotIn("Impact focus", explore)
+        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        self.assertNotIn("Impact focus", Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text())
+
     def test_a_ticket_brief_drops_the_cards_open_ended_lists(self):  # 20 of 63 post-case minutes went to them
         from qa_sdet import cards
 

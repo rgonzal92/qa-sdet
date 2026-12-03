@@ -816,6 +816,30 @@ def _brief_card(job: Job):
     return out
 
 
+IMPACT_LINES = 8  # a ticket brief's Impact focus lines at most
+
+
+def _brief_impact(job: Job):
+    """A ticket brief's Impact focus: plan.json's impact_map entries on this page or named by a given case's
+    impact_ids, at most IMPACT_LINES, each one short line (no page graph: tests/test_graph.py NoGraph)."""
+    from . import results  # results sits below this module
+
+    if job.mode != "ticket":
+        return []
+    named = {str(i) for c in job.given for i in (c.get("impact_ids") if isinstance(c.get("impact_ids"), list) else [])}
+    page = core.norm_route(job.page)
+    lines = [
+        core.short(
+            f"- {x['id']} [{', '.join(y for y in (_flat(x.get('dependency_kind')), _flat(x.get('risk'))) if y)}]: "
+            f"{_flat(x.get('area'))} — {_flat(x.get('relationship'))}",
+            LINE_CHARS,
+        )
+        for x in results.impact_items(job.plan)
+        if x["id"] in named or (x.get("route") and core.norm_route(x.get("route")) == page)
+    ]
+    return ["", "## Impact focus (route dependencies to watch)", *lines[:IMPACT_LINES]] if lines else []
+
+
 def _brief_cases(job: Job):
     """The given cases with their steps, their tickets' acceptance criteria, and the known Jira bugs."""
     out = []
@@ -934,6 +958,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     out = _brief_head(job)
     out += _brief_card(job)
     out += _brief_cases(job)
+    out += _brief_impact(job)
     for sub in EXPLORER_SUBDIRS:  # what the explorer writes into; the teardown drops the ones it left empty
         (run / sub).mkdir(exist_ok=True)
     if earlier:  # outside run-*.json, which the loaders glob; the guard keeps the explorer from writing it
