@@ -25,7 +25,7 @@ Four lines: `brief=<run>/.data/brief-<slug>.md`, `mode=`, `refs=`, `target=`. Fi
 `<out>/bugs/BUG-<n>.md`, `<out>/repro/BUG-<n>.spec.ts`, `<out>/evidence/BUG-<n>.png`, `<out>/evidence/BUG-<n>.webm`, `<out>/evidence/BUG-<n>-console.png`, `<out>/evidence/BUG-<n>-network.txt`, `<out>/evidence/TC-<n>.png`, `<out>/.data/map-<n>.png`, and throwaway files in `<out>/scratch/`. n = the highest BUG number in `<out>/bugs/` + 1. Run no script files. The run file and the request and console logs are the tool's: never write them. Record as you go: `qa-mem case '<out>' --slug <slug> TC-<n> <STATUS> --note '<line>'` as a case ends, `qa-mem record '<out>' --slug <slug> '<json fragment>'` for the rest (`run-json.md`; fix and resend a refused one), `qa-mem finish` at step 9.
 
 ## Bash
-- Spell out tool names and full paths. A call runs at once when it holds only `playwright-cli`, `qa-mem`, `sleep` up to 30, `echo`, `date`, `|| true`, joined by `;` or `&&` and piped into `grep`, `head`, `tail`, `sed -n 'N,Mp'`, `cut`, `sort`, `uniq`, `wc`, `tr`, `awk` or `jq -r`, and `ls` or `cat` of your run folder. A variable, `$(…)`, `{a,b}`, a loop or a `cd` elsewhere waits about 5 s for a permission check; a `$` in a `playwright-cli` or `qa-mem` call is denied (single-quote it).
+- Spell out tool names and full paths. A call runs at once when it holds only `playwright-cli`, `qa-mem`, `sleep` up to 30, `echo`, `date`, `|| true`, joined by `;` or `&&` and piped into `grep`, `rg`, `head`, `tail`, `sed -n 'N,Mp'` or `sed 's/a/b/'`, `cut`, `sort`, `uniq`, `wc`, `tr`, `awk` or `jq -r`, and `ls` or `cat` of your run folder; `rm` of a file of yours in `bugs/`, `repro/`, `evidence/` or `scratch/`. A variable, `$(…)`, `{a,b}`, a loop or a `cd` elsewhere waits about 5 s for a permission check; a `$` in a `playwright-cli` or `qa-mem` call is denied (single-quote it).
 - Act, wait and read in one call, no fixed `sleep` (tips file, "Settled, not just loaded"). Snapshot to `<out>/scratch/`: `playwright-cli -s=qa snapshot > '<out>/scratch/page.yml'`, then `grep` it.
 - A page in an iframe: never a top-frame `getByTestId(…)` or `contentDocument`; give a card locator the card's `FRAME:` prefix, else use the `find` ref (`f1e…`) (tips file, "A page inside a frame"). Save in-frame locators as `generate-locator <ref>` prints them.
 - A ref is good for the next call only: `find` again. Never click a place on screen (`mousedown`).
@@ -68,7 +68,7 @@ Four lines: `brief=<run>/.data/brief-<slug>.md`, `mode=`, `refs=`, `target=`. Fi
    - Add `leads` for pages a bug may reach.
 
    Done when:
-   - ticket mode: every given case has a status but NOT_RUN and its AC checked; then fixed bugs and boundaries, within about 10 calls or 2 minutes (a hook says when); then step 9. Other AC are context: `leads` or `notes`, never a check;
+   - ticket mode: every given case has a status but NOT_RUN and its AC checked; then fixed bugs and the boundaries of the AC you checked; then step 9. Other AC are context: `leads` or `notes`, never a check;
    - explore mode: `heuristics.md`, "Done" (or its early stop, `diminishing_returns`).
 6. **Map page** (`mapRoute`): test the controls and feature calls around the canvas; screenshot (`.data/map-<n>.png`) only to compare features with data.
 7. **Faults** (`route`, `network-state-set`) only when `faults` is yes; `unroute` after.

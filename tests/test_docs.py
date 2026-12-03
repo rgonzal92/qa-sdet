@@ -450,6 +450,17 @@ class Docs(unittest.TestCase):
             self.assertIn(f"/qa-sdet:{skill.parent.name}", guide, skill.parent.name)
         self.assertIn("(docs/GUIDE.md)", text("README.md"))
 
+    def test_the_guide_names_the_hooks_hooks_json_runs_and_no_other(self):
+        hooks = json.loads((ROOT / "hooks/hooks.json").read_text())["hooks"]
+        guide = (ROOT / "docs/GUIDE.md").read_text()
+        for event in hooks:
+            self.assertIn(f"`{event}`", guide, event)
+        self.assertNotIn("Stop", hooks)  # a main-session turn starts nothing
+        self.assertIn("(no `Stop` hook)", guide)
+        self.assertNotIn("`Stop`/`SubagentStop`", guide)
+        self.assertEqual([e["matcher"] for e in hooks["PostToolUse"]], ["Write|Edit", "Bash"])
+        self.assertIn("`when-qa.sh --active`", guide)
+
     def test_the_readme_is_one_screen_that_links_the_guide_and_agents_md(self):
         readme = text("README.md")
         self.assertLessEqual(len(readme.splitlines()), README_LINES)

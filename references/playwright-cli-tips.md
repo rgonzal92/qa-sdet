@@ -21,7 +21,7 @@ Use the page as a person does: the app's own handlers run, and a control a perso
 - **Pointer:** act on the element: `click`, `dblclick`, `hover`, `drag <from> <to>`, `check`, `select`; Playwright first checks it is shown, enabled and not covered. To scroll a list, `hover` it, then `mousewheel 0 300`. A control a click can't reach (covered, disabled, off screen) is a finding, never a reason to go round it.
 - **Keys:** `press Enter`, `Escape`, `Tab`, arrow keys; hold one with `keydown Shift` … `keyup Shift`, or `click "<locator>" --modifiers Shift`.
 - **Wait** for the page, not the clock ("Settled, not just loaded").
-- **Never** `{ force: true }`, an `eval` that clicks, submits, sets `.value` or dispatches events, or `mousedown` at a place on screen (a hook names one you use).
+- **Never** `{ force: true }`, an `eval` that clicks, submits, sets `.value` or dispatches events, or `mousedown` at a place on screen.
 
 Setup is not the check: a step that only gets you to the behaviour under test may take the quick way. Justified exceptions, each named in `notes`: a native `<input type="color">`, `date`, `time`, `month`, `week` or `range` no key sets the same way everywhere (`fill` it); a prerequisite the case doesn't check; a server-boundary value the page's script clamps ("Server-boundary probes"); read-only `eval` reads and waits.
 
