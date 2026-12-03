@@ -500,6 +500,67 @@ class Apply(CodeMapCase):
         codemap._row_src("/r", "a" * 200000 + ":" + "1:" * 50000)
         self.assertLess(_t.time() - t0, 1)
 
+    def test_codemap_behind_runs_unique_repo_commits_concurrently_and_respects_git_slow(self):
+        import threading
+        from unittest import mock
+
+        from qa_sdet import core
+
+        api = git_repo(self.dir / "api", {"a.js": "1"})
+        e2e = git_repo(self.dir / "e2e", {"e.ts": "1"})
+        ui = git_repo(self.dir / "ui", {"u.jsx": "1"})
+        sha = lambda repo: (core.git(repo, "rev-parse", "HEAD") or "").strip()
+        sha_api, sha_e2e, sha_ui = sha(api), sha(e2e), sha(ui)
+        for i in range(2):
+            (api / "a.js").write_text(f"// {i}\n")
+            git(api, "commit", "-qam", f"api-{i}")
+        (ui / "u.jsx").write_text("// 1\n")
+        git(ui, "commit", "-qam", "ui-1")
+        with self.con:
+            core.set_meta(self.con, f"codemap_commit:backend:{api}", sha_api)
+            core.set_meta(self.con, f"codemap_commit:frontend:{ui}", sha_ui)
+            core.set_meta(self.con, f"codemap_commit:tests:{ui}", sha_ui)  # same (repo, commit): one git call
+            core.set_meta(self.con, f"codemap_commit:tests:{e2e}", sha_e2e)
+        rows = [
+            {"repo": str(api), "area": "backend"},
+            {"repo": str(ui), "area": "frontend"},
+            {"repo": str(ui), "area": "tests"},
+            {"repo": str(e2e), "area": "tests"},
+        ]
+        real_git, real_meta = core.git, core.meta
+        barrier = threading.Barrier(3, timeout=3)
+        lock = threading.Lock()
+        git_calls, meta_threads = [], []
+
+        def wrapped_meta(con, key):
+            meta_threads.append(threading.current_thread())
+            return real_meta(con, key)
+
+        def synced_git(repo, *args, **kwargs):
+            with lock:
+                git_calls.append(str(repo))
+            barrier.wait()
+            return real_git(repo, *args, **kwargs)
+
+        with (
+            mock.patch.object(core, "meta", side_effect=wrapped_meta),
+            mock.patch.object(core, "git", side_effect=synced_git),
+        ):
+            note = codemap._codemap_behind(self.con, rows)
+        self.assertEqual(set(meta_threads), {threading.main_thread()})
+        self.assertEqual(sorted(git_calls), sorted([str(api), str(e2e), str(ui)]))
+        self.assertEqual(
+            note, f"api {sha_api[:7]}, 2 commits behind; e2e {sha_e2e[:7]}; ui {sha_ui[:7]}, 1 commits behind"
+        )
+
+        # core.GIT_SLOW skips git calls and leaves out behind counts
+        with (
+            mock.patch.object(core, "GIT_SLOW", [str(api)]),
+            mock.patch.object(core, "git", side_effect=AssertionError("git should not be called")),
+        ):
+            slow_note = codemap._codemap_behind(self.con, rows)
+        self.assertEqual(slow_note, f"api {sha_api[:7]}; e2e {sha_e2e[:7]}; ui {sha_ui[:7]}")
+
 
 if __name__ == "__main__":
     unittest.main()

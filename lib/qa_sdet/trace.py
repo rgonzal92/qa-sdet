@@ -25,6 +25,7 @@ MAX_CODEMAP_HITS = 40  # code-map rows a bundle lists: a big repo's bundle stays
 MAX_ROUTES = 4  # candidate pages a bundle gives with their card, blind spots, sharing pages and code rows
 MAX_TERMS = 12  # words of the query and the tickets the lookup uses
 ROUTE_ROWS = 60  # code-map rows per candidate page
+REPO_WORKERS = 6  # bounded git probes across source folders
 TRACES_DIR = "traces"  # qa-out/traces/: saved traces, no run folder (core.RUN_ROOTS_ONLY)
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 _CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
@@ -101,7 +102,14 @@ def discover_repos(
     for repo, n, _ in mapped:
         real = os.path.realpath(os.path.expanduser(repo))
         rows[real] = rows.get(real, 0) + n
-    repos = [repo_info(p, sources, rows.get(p, 0)) for p, sources in named.items()]
+    items = list(named.items())
+    if len(items) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(REPO_WORKERS, len(items))) as pool:
+            repos = list(pool.map(lambda it: repo_info(it[0], it[1], rows.get(it[0], 0)), items))
+    else:
+        repos = [repo_info(p, sources, rows.get(p, 0)) for p, sources in items]
     warnings = []
     for r in repos:
         if r["exists"]:
@@ -220,6 +228,28 @@ def plan_terms(query: str, text: str) -> list[str]:
     return list(dict.fromkeys(extract_terms(query) + extract_terms(text)))[:MAX_TERMS]
 
 
+def source_bundle_from_repos(
+    con: sqlite3.Connection | None,
+    repos: list[JsonObj],
+    warnings: list[str],
+    text: str,
+    query: str = "",
+    extra_routes: Sequence[str] = (),
+) -> JsonObj:
+    """Build `source_bundle`'s dict from already-discovered `(repos, warnings)` and main-thread DB reads."""
+    terms = plan_terms(query, text)
+    named = named_routes(text)
+    hits = codemap_hits(con, terms, named) if con is not None else []
+    extra = [core.norm_route(r) for r in extra_routes if str(r or "").strip() not in ("", "*")]
+    pages = list(
+        dict.fromkeys(
+            r for r in (*named, *extra, *(h["page"] for h in hits if h["area"] == "frontend")) if r and r != "*"
+        )
+    )
+    sharing = {p: codemap.sharing_pages(con, p) for p in pages[:MAX_ROUTES]} if con is not None else {}
+    return {"repos": repos, "warnings": warnings, "terms": terms, "codemap_hits": hits, "sharing_pages": sharing}
+
+
 def source_bundle(
     con: sqlite3.Connection | None,
     proj: Path,
@@ -233,27 +263,16 @@ def source_bundle(
     their warnings, the lookup's words, the code-map rows the text names, and for each candidate page (named in text,
     from `extra_routes`, or frontend code-map hits) the pages sharing its endpoints. Reads only (con read-only or None:
     no memory yet)."""
-    terms = plan_terms(query, text)
     repos, warnings = discover_repos(proj, cfg, codemap.codemap_repos(con) if con is not None else [], extra_repos)
-    named = named_routes(text)
-    hits = codemap_hits(con, terms, named) if con is not None else []
-    extra = [core.norm_route(r) for r in extra_routes if str(r or "").strip() not in ("", "*")]
-    pages = list(
-        dict.fromkeys(
-            r for r in (*named, *extra, *(h["page"] for h in hits if h["area"] == "frontend")) if r and r != "*"
-        )
-    )
-    sharing = {p: codemap.sharing_pages(con, p) for p in pages[:MAX_ROUTES]} if con is not None else {}
-    return {"repos": repos, "warnings": warnings, "terms": terms, "codemap_hits": hits, "sharing_pages": sharing}
+    return source_bundle_from_repos(con, repos, warnings, text, query, extra_routes)
 
 
 # ---------- Jira and the project's rules ----------
-def _tickets(keys: list[str], ac_field: str) -> tuple[bool | None, str, list[JsonObj], list[str]]:
-    """(acli usable, its sign-in problem, the tickets, warnings) for the keys, through inbox's read-only acli calls;
-    acli None when no ticket was asked for."""
+def _tickets_from(
+    acli: str | None, keys: list[str], ac_field: str
+) -> tuple[bool | None, str, list[JsonObj], list[str]]:
     if not keys:
         return None, "", [], []
-    acli = shutil.which("acli")
     if not acli:
         return False, "", [], ["acli not installed: ticket details were not fetched from Jira (paste the ticket text)"]
     tickets, signed_out = jira.tickets(acli, keys, ac_field)
@@ -261,6 +280,12 @@ def _tickets(keys: list[str], ac_field: str) -> tuple[bool | None, str, list[Jso
         why = "acli is not signed in: ticket details were not fetched (run `acli jira auth login`, or paste the text)"
         return False, signed_out, [], [why]
     return True, "", tickets, [f"{t['key']}: {t['error']}" for t in tickets if t.get("error")]
+
+
+def _tickets(keys: list[str], ac_field: str) -> tuple[bool | None, str, list[JsonObj], list[str]]:
+    """(acli usable, its sign-in problem, the tickets, warnings) for the keys, through inbox's read-only acli calls;
+    acli None when no ticket was asked for."""
+    return _tickets_from(shutil.which("acli") if keys else None, keys, ac_field)
 
 
 def trace_context(
@@ -274,22 +299,48 @@ def trace_context(
     extra = explicit_repos(repos)
     ac_field = str(cfg.get("jiraAcField") or "").strip()
     ac_field = ac_field if re.fullmatch(r"customfield_\d+", ac_field) else ""
-    acli, acli_error, tickets, warnings = _tickets(keys, ac_field)
-    text = "\n".join(x for x in (query, jira.ticket_text(tickets, ac_field)) if x.strip())
-    terms = plan_terms(query, text)
-    mem, mapped = _empty_memory(terms, False), []
+    con: sqlite3.Connection | None = None
+    mapped: list[tuple[str, int, bool]] = []
+    db_warnings: list[str] = []
+    db_exists = False
     try:
         con = core.connect_ro()
         if con is not None:
-            try:
-                mem["db_exists"] = True
-                mapped = codemap.codemap_repos(con)
-                mem = _memory(con, text, terms, query)
-            finally:
-                con.close()
+            db_exists = True
+            mapped = codemap.codemap_repos(con)
     except (sqlite3.Error, OSError, ValueError) as e:
-        warnings.append(f"memory DB not readable ({type(e).__name__}: {core.short(str(e), 120)}): memory left out")
-    found, repo_warnings = discover_repos(proj, cfg, mapped, extra)
+        if con is not None:
+            con.close()
+            con = None
+        db_warnings.append(f"memory DB not readable ({type(e).__name__}: {core.short(str(e), 120)}): memory left out")
+    try:
+        acli_bin = shutil.which("acli") if keys else None
+        if acli_bin:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                t_fut = pool.submit(_tickets_from, acli_bin, keys, ac_field)
+                r_fut = pool.submit(discover_repos, proj, cfg, mapped, extra)
+                rules = workspace.read_rules(proj)
+                acli, acli_error, tickets, warnings = t_fut.result()
+                found, repo_warnings = r_fut.result()
+        else:
+            acli, acli_error, tickets, warnings = _tickets_from(acli_bin, keys, ac_field)
+            found, repo_warnings = discover_repos(proj, cfg, mapped, extra)
+            rules = workspace.read_rules(proj)
+        text = "\n".join(x for x in (query, jira.ticket_text(tickets, ac_field)) if x.strip())
+        terms = plan_terms(query, text)
+        mem = _empty_memory(terms, db_exists)
+        if con is not None:
+            try:
+                mem = _memory(con, text, terms, query)
+            except (sqlite3.Error, OSError, ValueError) as e:
+                db_warnings.append(
+                    f"memory DB not readable ({type(e).__name__}: {core.short(str(e), 120)}): memory left out"
+                )
+    finally:
+        if con is not None:
+            con.close()
     bundle = {
         "project": str(proj),
         "query": query,
@@ -298,9 +349,9 @@ def trace_context(
         "acli_error": acli_error,
         "tickets": tickets,
         "repos": found,
-        "warnings": warnings + repo_warnings,
+        "warnings": warnings + db_warnings + repo_warnings,
         "memory": mem,
-        "rules": workspace.read_rules(proj),
+        "rules": rules,
     }
     return scrub.redact_json(bundle)
 

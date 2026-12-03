@@ -188,6 +188,65 @@ class JiraHelpers(unittest.TestCase):
         self.assertIsNone(data)
         self.assertIn("Issue does not exist", err)
 
+    def test_tickets_caps_concurrent_acli_calls_at_eight_and_overlaps_single_key(self):
+        import threading
+        import time
+
+        self.assertEqual(jira.tickets("/usr/bin/acli", [], ""), ([], ""))
+
+        # Single key: view + comments still run concurrently (max_workers=2)
+        one_barrier = threading.Barrier(2, timeout=3)
+
+        def fake_one(argv, **kw):
+            one_barrier.wait()
+            if argv[1:4] == ["jira", "workitem", "view"]:
+                return done(0, out=json.dumps({"key": argv[4], "fields": {"summary": f"Summary {argv[4]}"}}))
+            return done(0, out=json.dumps({"comments": [{"author": {"displayName": "QA"}, "body": "ok"}]}))
+
+        with mock.patch.object(subprocess, "run", side_effect=fake_one):
+            got, err = jira.tickets("/usr/bin/acli", ["PROJ-1"], "")
+        self.assertEqual(err, "")
+        self.assertEqual([t["key"] for t in got], ["PROJ-1"])
+        self.assertEqual(got[0]["comments"][0]["body"], "ok")
+
+        # 6 keys (12 acli calls): flat pool caps simultaneous calls at <= 8 and preserves key order
+        keys = [f"PROJ-{i}" for i in range(1, 7)]
+        lock = threading.Lock()
+        active, peak = 0, 0
+        wave = threading.Barrier(8, timeout=3)
+        wave_done = threading.Event()
+
+        def fake_many(argv, **kw):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+                first_wave = not wave_done.is_set()
+            try:
+                if first_wave:
+                    try:
+                        wave.wait()
+                    except threading.BrokenBarrierError:
+                        pass
+                    time.sleep(0.05)  # give any extra workers from nested pools time to enter
+                    wave_done.set()
+                if argv[1:4] == ["jira", "workitem", "view"]:
+                    return done(0, out=json.dumps({"key": argv[4], "fields": {"summary": f"S-{argv[4]}"}}))
+                key = argv[argv.index("--key") + 1]
+                return done(0, out=json.dumps({"comments": [{"author": {"displayName": "QA"}, "body": f"C-{key}"}]}))
+            finally:
+                with lock:
+                    active -= 1
+
+        with mock.patch.object(subprocess, "run", side_effect=fake_many):
+            got, err = jira.tickets("/usr/bin/acli", keys, "")
+        self.assertEqual(err, "")
+        self.assertEqual([t["key"] for t in got], keys)
+        self.assertEqual([t["fields"]["summary"] for t in got], [f"S-{k}" for k in keys])
+        self.assertEqual([t["comments"][0]["body"] for t in got], [f"C-{k}" for k in keys])
+        self.assertLessEqual(peak, 8, f"expected <= 8 concurrent acli calls, saw {peak}")
+        self.assertEqual(peak, 8)
+
 
 class SignalExtraction(unittest.TestCase):
     """Multi-angle signal extraction from bug drafts, run entries, failed cases, and free text."""

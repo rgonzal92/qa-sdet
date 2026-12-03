@@ -292,23 +292,26 @@ def view_workitem(acli, key, fields, fallback_fields="", timeout=30):
     return data, None
 
 
+TICKET_WORKERS = 8
+
+
+def _view_ticket(acli, key, ac_field):
+    base_fields = "summary,description,labels,components,issuelinks,fixVersions"
+    fields = f"{base_fields},{ac_field}" if ac_field else base_fields
+    data, err = acli_json(acli, ["jira", "workitem", "view", key, "--fields", fields, "--json"])
+    if err and ac_field and not ACLI_AUTH_RE.search(err):
+        data, err = acli_json(acli, ["jira", "workitem", "view", key, "--fields", base_fields, "--json"])
+        return data, err, False
+    return data, err, bool(ac_field)
+
+
 def _ticket_calls(acli, key, ac_field):
     """(view result, view error, ac field used, comments, comments error) of one ticket: its view (without the AC field
     when acli refuses it) beside its comment list."""
     from concurrent.futures import ThreadPoolExecutor
 
-    base_fields = "summary,description,labels,components,issuelinks,fixVersions"
-    fields = f"{base_fields},{ac_field}" if ac_field else base_fields
-
-    def view():
-        data, err = acli_json(acli, ["jira", "workitem", "view", key, "--fields", fields, "--json"])
-        if err and ac_field and not ACLI_AUTH_RE.search(err):
-            data, err = acli_json(acli, ["jira", "workitem", "view", key, "--fields", base_fields, "--json"])
-            return data, err, False
-        return data, err, bool(ac_field)
-
     with ThreadPoolExecutor(max_workers=2) as pool:
-        v = pool.submit(view)
+        v = pool.submit(_view_ticket, acli, key, ac_field)
         c = pool.submit(acli_json, acli, ["jira", "workitem", "comment", "list", "--key", key, "--json"])
         return (*v.result(), *c.result())
 
@@ -316,10 +319,19 @@ def _ticket_calls(acli, key, ac_field):
 def tickets(acli, keys, ac_field):
     """(tickets, the sign-in problem or ""): every ticket's view and comments read at once (no `auth status` call
     before them: a signed-out acli is said by its first failed call)."""
+    if not keys:
+        return [], ""
     from concurrent.futures import ThreadPoolExecutor
 
-    with ThreadPoolExecutor(max_workers=min(8, len(keys)) or 1) as pool:
-        answers = list(pool.map(lambda k: _ticket_calls(acli, k, ac_field), keys))
+    with ThreadPoolExecutor(max_workers=min(TICKET_WORKERS, 2 * len(keys))) as pool:
+        pending = [
+            (
+                pool.submit(_view_ticket, acli, k, ac_field),
+                pool.submit(acli_json, acli, ["jira", "workitem", "comment", "list", "--key", k, "--json"]),
+            )
+            for k in keys
+        ]
+        answers = [(*v.result(), *c.result()) for v, c in pending]
     signed_out = next((e for a in answers for e in (a[1], a[4]) if e and ACLI_AUTH_RE.search(e)), "")
     if signed_out:
         return [], signed_out

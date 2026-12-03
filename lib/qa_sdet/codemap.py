@@ -400,24 +400,42 @@ def apply_codemap(con, cm, scan, ts=None):
     return dropped
 
 
+GIT_WORKERS = 6
+
+
+def _commits_behind(pair):
+    repo, commit = pair
+    if core.GIT_SLOW:
+        return ""
+    # a card is read on every page: a slow or hung git (network share) costs 2 s once, then counts are left out
+    return (
+        core.git(repo, "rev-list", "--count", "--end-of-options", f"{commit}..HEAD", "--", ".", timeout=2) or ""
+    ).strip()
+
+
 def _codemap_behind(con, rows):
     """'<sha>' or '<sha>, 12 commits behind' for the repos these rows came from (a card's backend rows included);
     one note per repo when several. Only commits that touch the mapped folder count."""
-    notes, counted = {}, {}  # counted: areas of one repo mapped at one commit share a single git call
+    commits = []  # [(repo, commit)] read from SQLite on the main thread
+    pairs = []  # unique (repo, commit): areas of one repo mapped at one commit share a single git call
+    seen = set()
     for repo, area in sorted({(x["repo"], x["area"]) for x in rows}):
         commit = core.meta(con, f"codemap_commit:{area}:{repo}")
         if commit is None or not core.COMMIT_RE.fullmatch(commit):
             continue
-        if (repo, commit) not in counted:
-            # a card is read on every page: a slow or hung git (network share) costs 2 s once, then counts are left out
-            counted[repo, commit] = (
-                ""
-                if core.GIT_SLOW
-                else (
-                    core.git(repo, "rev-list", "--count", "--end-of-options", f"{commit}..HEAD", "--", ".", timeout=2)
-                    or ""
-                ).strip()
-            )
+        commits.append((repo, commit))
+        if (repo, commit) not in seen:
+            seen.add((repo, commit))
+            pairs.append((repo, commit))
+    if len(pairs) > 1 and not core.GIT_SLOW:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(GIT_WORKERS, len(pairs))) as pool:
+            counted = dict(zip(pairs, pool.map(_commits_behind, pairs), strict=True))
+    else:
+        counted = {pair: _commits_behind(pair) for pair in pairs}
+    notes = {}
+    for repo, commit in commits:
         behind = counted[repo, commit]
         n = int(behind) if behind.isdigit() else 0
         if repo not in notes or n > notes[repo][0]:  # areas of one repo: the furthest behind

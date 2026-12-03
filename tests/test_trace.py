@@ -422,6 +422,93 @@ class TraceContext(Base):
         finally:
             con.close()
 
+    def test_discover_repos_runs_multi_repo_info_concurrently_preserving_order(self):
+        import threading
+
+        r1 = git_repo(self.t / "r1", {"a.js": "1"})
+        r2 = git_repo(self.t / "r2", {"b.js": "2"})
+        r3 = git_repo(self.t / "r3", {"c.js": "3"})
+        gone = self.t / "gone-repo"
+        real_info = trace.repo_info
+        barrier = threading.Barrier(5, timeout=3)
+
+        def synced_info(path, sources, rows=0):
+            barrier.wait()
+            return real_info(path, sources, rows)
+
+        with mock.patch.object(trace, "repo_info", side_effect=synced_info):
+            repos, warnings = trace.discover_repos(
+                self.proj,
+                {"sourcePaths": [str(r2), str(gone)]},
+                [(str(r3), 7, True)],
+                extra=[str(r1)],
+            )
+        self.assertEqual(
+            [r["path"] for r in repos],
+            [str(r1), str(r2), str(gone), str(r3), str(self.proj.resolve())],
+        )
+        self.assertEqual(repos[3]["codemap_rows"], 7)
+        self.assertTrue(all(repos[i]["head"] for i in (0, 1, 3)))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn(str(gone), warnings[0])
+
+    def test_trace_context_overlaps_jira_and_repo_discovery_preserving_warning_order(self):
+        import threading
+
+        from qa_sdet import codemap
+
+        self.seed()
+        self.config(jiraKeyPrefix="PROJ", sourcePaths=[str(self.t / "missing-cfg")])
+        web = git_repo(self.t / "web", {"src/a.js": "x"})
+        (self.proj / "qa-rules.md").write_text(f"never edit prod\nAuthorization: {BEARER}\n")
+        view = {"key": "PROJ-1234", "fields": {"summary": "Speed zone form", "description": doc("Check /form.html")}}
+        base_acli = fake_acli({"PROJ-1234": done(0, out=json.dumps(view)), "PROJ-9999": done(1, err="not found")})
+        barrier = threading.Barrier(2, timeout=3)
+        codemap_threads = []
+        real_codemap_repos = codemap.codemap_repos
+        real_discover = trace.discover_repos
+
+        def wrapped_codemap_repos(con):
+            codemap_threads.append(threading.current_thread())
+            return real_codemap_repos(con)
+
+        def wrapped_discover(*args, **kwargs):
+            barrier.wait()
+            return real_discover(*args, **kwargs)
+
+        def synced_acli(argv, **kw):
+            if argv[0] == "/usr/bin/acli" and argv[1:5] == ["jira", "workitem", "view", "PROJ-1234"]:
+                barrier.wait()
+            return base_acli(argv, **kw)
+
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=synced_acli),
+            mock.patch.object(codemap, "codemap_repos", side_effect=wrapped_codemap_repos),
+            mock.patch.object(trace, "discover_repos", side_effect=wrapped_discover),
+        ):
+            data = self.context("--tickets", "1234,9999", "--repo", str(web))
+        self.assertEqual(codemap_threads, [threading.main_thread()])
+        self.assertEqual(data["keys"], ["PROJ-1234", "PROJ-9999"])
+        self.assertIn(str(web), [r["path"] for r in data["repos"]])
+        self.assertNotIn("abc123abc123abc123", json.dumps(data))
+        self.assertIn("[REDACTED]", data["rules"])
+        # Ticket error warning precedes repo warning
+        self.assertTrue(data["warnings"][0].startswith("PROJ-9999:"), data["warnings"])
+        self.assertTrue(any("missing-cfg" in w for w in data["warnings"][1:]), data["warnings"])
+
+        # Corrupt DB: warning order stays [ticket warning, memory DB warning, repo warning]
+        core.db_path().write_bytes(b"not sqlite bytes" * 20)
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=base_acli),
+        ):
+            corrupt = self.context("--tickets", "9999", "--repo", str(web))
+        self.assertEqual(len(corrupt["warnings"]), 3, corrupt["warnings"])
+        self.assertTrue(corrupt["warnings"][0].startswith("PROJ-9999:"))
+        self.assertIn("memory DB not readable", corrupt["warnings"][1])
+        self.assertIn("missing-cfg", corrupt["warnings"][2])
+
 
 class TraceOut(Base):
     """`qa-mem trace-out`: a fresh path in qa-out/traces/ for --save, made only there and never one that exists."""

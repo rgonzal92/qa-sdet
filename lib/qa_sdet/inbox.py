@@ -534,11 +534,25 @@ def prep(con, project, key_args, *, query="", repos=()):
     ac_field = str(cfg.get("jiraAcField") or "").strip()
     ac_field = ac_field if re.fullmatch(r"customfield_\d+", ac_field) else ""
     acli = shutil.which("acli") if keys else None
-    tickets, signed_out = jira.tickets(acli, keys, ac_field) if acli else ([], "")
+    mapped = codemap.codemap_repos(con)
+    if acli:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tickets_fut = pool.submit(jira.tickets, acli, keys, ac_field)
+            repos_fut = pool.submit(trace.discover_repos, proj, cfg, mapped, extra)
+            raw_state = runstate.plan_find(proj, keys=keys)
+            rules = workspace.read_rules(proj)
+            tickets, signed_out = tickets_fut.result()
+            found_repos, repo_warnings = repos_fut.result()
+    else:
+        tickets, signed_out = [], ""
+        found_repos, repo_warnings = trace.discover_repos(proj, cfg, mapped, extra)
+        raw_state = runstate.plan_find(proj, keys=keys) if keys else None
+        rules = workspace.read_rules(proj)
     acli_ok = (bool(acli) and not signed_out) if keys else None
-    rules = workspace.read_rules(proj)
     said = [x for x in (jira.ticket_text(tickets, ac_field), query) if x]  # what memory looks up for this plan
-    state = _with_drift(runstate.plan_find(proj, keys=keys), tickets, ac_field) if keys else None
+    state = _with_drift(raw_state, tickets, ac_field) if raw_state is not None else None
     context = memory.ticket_context(con, "\n".join(said)) if said else {}
     if context:
         context["code"] = _route_code(con, [x["route"] for x in context.get("candidate_routes") or []])
@@ -575,13 +589,12 @@ def prep(con, project, key_args, *, query="", repos=()):
         else None,
         "rules": rules,
         "context": context,
-        "source": trace.source_bundle(
+        "source": trace.source_bundle_from_repos(
             con,
-            proj,
-            cfg,
+            found_repos,
+            repo_warnings,
             "\n".join(said),
             query,
-            extra,
             [x["route"] for x in context.get("candidate_routes") or []],
         ),
     }

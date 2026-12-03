@@ -1134,6 +1134,9 @@ def fts_query(groups, nots):
     return (f"({body})" if len(groups) > 1 else body) + "".join(f' NOT "{p}"' for p in nots)
 
 
+GIT_WORKERS = 6
+
+
 def source_changes(con, verified, src: Sources | None = None):
     """({page: [src, ...]}, [repos git couldn't read]): the files of each visited page (its code-map rows and the
     backend rows of the endpoints it calls) that a commit touched after the page was last verified. Source HEAD may be
@@ -1148,9 +1151,35 @@ def source_changes(con, verified, src: Sources | None = None):
         files[page] = (when, {(x["repo"], x["src"]) for x in codemap.codemap_rows(con, page) if x["src"]})
         for repo, _ in files[page][1]:
             by_repo.setdefault(repo, []).append(ts)
+    repo_starts: dict[str, str] = {}
+    uncached: list[tuple[str, str]] = []
+    for repo, stamps in sorted(by_repo.items()):
+        since = min(stamps)
+        if src is not None and repo in src.logs and src.logs[repo][0] <= since:
+            continue
+        start = min(since, src.floor) if src is not None and src.floor else since
+        repo_starts[repo] = start
+        uncached.append((repo, start))
+    fetched: dict[str, dict[str, int] | None] = {}
+    if len(uncached) > 1 and not core.GIT_SLOW:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=min(GIT_WORKERS, len(uncached))) as pool:
+            fetched = dict(
+                zip(
+                    (repo for repo, _ in uncached),
+                    pool.map(lambda item: _file_times(item[0], item[1], None), uncached),
+                    strict=True,
+                )
+            )
     newest, failed = {}, []
     for repo, stamps in sorted(by_repo.items()):
-        times = _file_times(repo, min(stamps), src)
+        if repo in fetched:
+            times = fetched[repo]
+            if src is not None:
+                src.logs[repo] = (repo_starts[repo], times)
+        else:
+            times = _file_times(repo, min(stamps), src)
         if times is None:
             failed.append(repo)
             continue

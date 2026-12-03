@@ -497,6 +497,63 @@ class Card(MemBase):
         self.assertIn("BUGS ON PAGES SHARING AN ENDPOINT", c)
         self.assertLess(len(c), 15000)  # ~3.5k tokens at worst
 
+    def test_source_changes_reads_uncached_repos_concurrently_and_respects_git_slow(self):
+        import threading
+
+        from support import git_repo
+
+        r1 = git_repo(self.t / "repo-a", {"a.js": "1"})
+        r2 = git_repo(self.t / "repo-b", {"b.js": "2"})
+        r3 = git_repo(self.t / "repo-c", {"c.js": "3"})
+        r4 = self.t / "repo-missing"
+        with self.con:
+            for page, repo, fname in (
+                ("/p1", str(r1), "a.js"),
+                ("/p2", str(r2), "b.js"),
+                ("/p3", str(r3), "c.js"),
+                ("/p4", str(r4), "d.js"),
+            ):
+                self.con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (page, "rule", "x", "1", f"{fname}:1", repo, "frontend", core.now(), fname),
+                )
+        verified = dict.fromkeys(("/p1", "/p2", "/p3", "/p4"), "2020-01-01T00:00:00Z")
+        src = cards.Sources("2020-01-01T00:00:00Z", {str(r1): ("2020-01-01T00:00:00Z", {"a.js": 2000000000})})
+        real_times = cards._file_times
+        barrier = threading.Barrier(3, timeout=3)
+        calls = []
+        lock = threading.Lock()
+
+        def synced_times(repo, since, s):
+            with lock:
+                calls.append((repo, s))
+            if s is None:
+                barrier.wait()
+            return real_times(repo, since, s)
+
+        with mock.patch.object(cards, "_file_times", side_effect=synced_times):
+            changed, failed = cards.source_changes(self.con, verified, src)
+        self.assertEqual(changed, {"/p1": ["a.js"], "/p2": ["b.js"], "/p3": ["c.js"]})
+        self.assertEqual(failed, [str(r4)])
+        self.assertEqual(sorted(r for r, s in calls if s is None), sorted([str(r2), str(r3), str(r4)]))
+        self.assertNotIn(str(r1), [r for r, s in calls if s is None])  # cached repo was not re-fetched
+        self.assertEqual(set(src.logs), {str(r1), str(r2), str(r3), str(r4)})
+
+        # Second call hits src.logs for every repo without invoking core.git
+        with mock.patch.object(core, "git", side_effect=AssertionError("git should not be called")):
+            changed2, failed2 = cards.source_changes(self.con, verified, src)
+        self.assertEqual((changed2, failed2), (changed, failed))
+
+        # core.GIT_SLOW skips git calls and marks every repo failed in sorted order
+        fresh = cards.Sources("2020-01-01T00:00:00Z", {})
+        with (
+            mock.patch.object(core, "GIT_SLOW", [str(r2)]),
+            mock.patch.object(core, "git", side_effect=AssertionError("git should not be called")),
+        ):
+            changed_slow, failed_slow = cards.source_changes(self.con, verified, fresh)
+        self.assertEqual(changed_slow, {})
+        self.assertEqual(failed_slow, sorted([str(r1), str(r2), str(r3), str(r4)]))
+
 
 class Yield(MemBase):
     """UNTRIED in the order this app's bugs say pays off (P19 part 1): happy-path first, keyboard-a11y in the first 3."""

@@ -1719,6 +1719,67 @@ class Prep(Base):
         self.assertEqual(list(state["drift"]), ["PROJ-1"])
         self.assertEqual([c["id"] for c in state["latest_run"]["retest_cases"]], ["TC-1", "TC-2"])
 
+    def test_prep_overlaps_jira_repo_discovery_and_plan_find_on_main_thread(self):
+        import subprocess
+        import threading
+
+        from support import done, git_repo
+
+        from qa_sdet import codemap, runstate, trace
+
+        self.config(jiraKeyPrefix="PROJ", sourcePaths=[str(self.t / "gone-src")])
+        repo = self.zones_map()
+        extra_repo = git_repo(self.t / "extra-repo", {"src/x.js": "export const x = 1;\n"})
+        (self.proj / "qa-rules.md").write_text("never mutate prod\n")
+        self.rundir("tickets/PROJ-1-zones", plan=PLAN1, runs=[("form", RUN1)])
+        view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Zones end date", "description": "On /zones"}})
+        base_acli = acli({"PROJ-1": done(0, out=view)})
+        barrier = threading.Barrier(3, timeout=3)
+        main_checks = {}
+        real_codemap_repos = codemap.codemap_repos
+        real_discover = trace.discover_repos
+        real_plan_find = runstate.plan_find
+
+        def wrapped_codemap_repos(con):
+            main_checks["codemap_repos"] = threading.current_thread() is threading.main_thread()
+            return real_codemap_repos(con)
+
+        def wrapped_discover(*args, **kwargs):
+            barrier.wait()
+            return real_discover(*args, **kwargs)
+
+        def wrapped_plan_find(*args, **kwargs):
+            main_checks["plan_find"] = threading.current_thread() is threading.main_thread()
+            barrier.wait()
+            return real_plan_find(*args, **kwargs)
+
+        def synced_acli(argv, **kw):
+            if argv[0] == "/usr/bin/acli" and argv[1:4] == ["jira", "workitem", "view"]:
+                barrier.wait()
+            return base_acli(argv, **kw)
+
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=synced_acli),
+            mock.patch.object(codemap, "codemap_repos", side_effect=wrapped_codemap_repos),
+            mock.patch.object(trace, "discover_repos", side_effect=wrapped_discover),
+            mock.patch.object(runstate, "plan_find", side_effect=wrapped_plan_find),
+        ):
+            code, out, err = cli("prep", str(self.proj), "1", "--repo", str(extra_repo))
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(main_checks, {"codemap_repos": True, "plan_find": True})
+        data = json.loads(out)
+        self.assertEqual(data["keys"], ["PROJ-1"])
+        self.assertEqual(data["rules"], "never mutate prod")
+        self.assertTrue(data["plan_state"]["latest_run"]["has_runs"])
+        paths = [r["path"] for r in data["source"]["repos"]]
+        self.assertEqual(
+            paths,
+            [str(extra_repo), str(self.t / "gone-src"), str(repo.resolve()), str(self.proj.resolve())],
+        )
+        self.assertTrue(any("gone-src" in w for w in data["source"]["warnings"]))
+        self.assertIn("/reports", data["source"]["sharing_pages"]["/zones"])
+
 
 class Traceability(Rendering):
     """AC <-> case <-> evidence <-> bug both ways, requirement drift, one ticket out of a multi-ticket run, and trace."""
