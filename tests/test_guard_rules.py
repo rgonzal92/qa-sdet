@@ -464,7 +464,7 @@ class Explorer(Case):
         # Mentioning 'bug-submit' as plain text in a non-submit command must not falsely trigger SUBMIT_ALONE
         self.assertEqual(run("qa-mem plugin-log note 'bug-submit failed once'", "", PROJ), "allow")
         self.assertEqual(run("qa-mem remember /form note 'uses bug-submit workflow'", "", PROJ), "allow")
-        self.assertEqual(run("grep 'bug-submit' README.md", "", ERUN), "allow")
+        self.assertIsNone(run("grep 'bug-submit' README.md", "", ERUN))  # a project file: no approval, no denial
         self.assertEqual(ex(f"qa-mem case '{OUT}' --slug form TC-1 PASS --note 'checked bug-submit flow'"), "allow")
         self.assertEqual(
             ex("qa-mem plugin-log note 'bug-submit failed once'"), "deny"
@@ -756,29 +756,32 @@ class LeanerApproval(Case):
         self.each(
             "allow",
             [
-                f"rg -e 'Save' '{OUT}/scratch/p.yml'",
-                f"rg --regexp=Save '{OUT}/scratch'",
-                f"rg --files '{OUT}'",
-                snap + "sed -e 's/a/b/' -e '/x/d'",
-                snap + "sed '1,5d'",
-                snap + "sed -n '/Save/=' | head",
-                snap + "sed '10q'",
-                snap + "nl | head",
                 f"date > '{OUT}/scratch/t.txt'",
-                f"rm -f '{OUT}/scratch/'*.yml",
                 f"rm -rf '{OUT}/scratch/old'",
-                f"cp '{OUT}/scratch/'*.png '{OUT}/evidence/'",
-                f"mv -t '{OUT}/evidence' '{OUT}/scratch/a.png' '{OUT}/scratch/b.png'",
-                f"file '{OUT}/evidence/a.png'",
                 "command -v ffmpeg",
                 f"basename '{OUT}/evidence/a.png'",
                 "seq 1 5",
-                f"cmp '{OUT}/evidence/a.png' '{OUT}/evidence/b.png'",
                 snap + "jq '.env, .import'",
-                snap + "jq '\"env: \\(.a)\"'",
             ],
             ex,
         )
+        for cmd in (
+            f"cmp '{OUT}/evidence/a.png' '{OUT}/evidence/b.png'",
+            f"cp '{OUT}/scratch/'*.png '{OUT}/evidence/'",
+            f"file '{OUT}/evidence/a.png'",
+            f"mv -t '{OUT}/evidence' '{OUT}/scratch/a.png' '{OUT}/scratch/b.png'",
+            f"rg --files '{OUT}'",
+            f"rg --regexp=Save '{OUT}/scratch'",
+            f"rg -e 'Save' '{OUT}/scratch/p.yml'",
+            f"rm -f '{OUT}/scratch/'*.yml",
+            snap + "jq '\"env: \\(.a)\"'",
+            snap + "nl | head",
+            snap + "sed '1,5d'",
+            snap + "sed '10q'",
+            snap + "sed -e 's/a/b/' -e '/x/d'",
+            snap + "sed -n '/Save/=' | head",
+        ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
+            self.assertNotEqual(ex(cmd), "allow", cmd)
 
     def test_every_hazard_stays_denied_or_unapproved(self):
         (OUT / "scratch").mkdir(parents=True, exist_ok=True)
@@ -932,14 +935,16 @@ class LeanerApproval(Case):
                 self.assertEqual(run(sql), "deny")  # any sqlite3 naming the data folder: only qa-mem opens it
         self.each(
             "allow",
-            [
-                f"grep -r Save '{OUT}/scratch'",
-                "grep -e '/api/x' src/a.txt",
-                "grep -ie '/api/x' src/a.txt",
-                "rg Save src",
-            ],
+            [],
             ex,
         )
+        for cmd in (
+            "grep -e '/api/x' src/a.txt",
+            "grep -ie '/api/x' src/a.txt",
+            "rg Save src",
+            f"grep -r Save '{OUT}/scratch'",
+        ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
+            self.assertNotEqual(ex(cmd), "allow", cmd)
 
     def test_the_third_review_bypasses_stay_closed(self):
         (ERUN / "src").mkdir(exist_ok=True)
@@ -964,7 +969,11 @@ class LeanerApproval(Case):
         for cmd in never:
             with self.subTest(cmd=cmd):
                 self.assertNotEqual(ex(cmd), "allow")
-        self.each("allow", [f"grep Save '{OUT}/scratch'", "rg Save src/a.txt"], ex)
+        for cmd in (
+            f"grep Save '{OUT}/scratch'",
+            "rg Save src/a.txt",
+        ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
+            self.assertNotEqual(ex(cmd), "allow", cmd)
 
     def test_a_wrapped_or_chained_bug_submit_is_still_denied(self):
         submit = "qa-mem bug-submit '/p' '/p/qa-out/bug-drafts/x.json' --confirm-hash 0123456789abcdef"
@@ -1070,6 +1079,121 @@ class Workspaces(Case):
         self.assertEqual(run(f"sqlite3 -readonly {rel}/memory.db 'select 1'", "", PROJ), "deny")
 
 
+class ClosedGrammar(Case):
+    """Guard redesign TASK-003: rule 7 approves a closed grammar (the QA tools, text-only utilities, pipe filters with
+    allowlisted flags, run-only file commands); any other tool, flag, glob or file falls to the host's own check."""
+
+    def setUp(self):
+        for d in ("scratch", "bugs", "evidence"):
+            (OUT / d).mkdir(parents=True, exist_ok=True)
+        (OUT / "scratch/page.yml").write_text("- button 'Save'\n")
+        (OUT / "bugs/BUG-1.md").write_text("x")
+        (ERUN / ".playwright-cli").mkdir(exist_ok=True)
+        (ERUN / ".playwright-cli/page-1.png").write_bytes(b"x")
+        (ERUN / "src").mkdir(exist_ok=True)
+        (ERUN / "src/a.txt").write_text("a")
+        link = OUT / "scratch/outlink"
+        link.unlink(missing_ok=True)
+        link.symlink_to(ERUN / "src/a.txt")
+
+    def test_the_explorers_everyday_commands_run_at_once(self):
+        page, snap = f"'{OUT}/scratch/page.yml'", "playwright-cli -s=qa snapshot | "
+        self.each(
+            "allow",
+            [
+                f"grep -C 2 '/api/notes' {page}",
+                f"grep -A 3 '/api/notes' {page}",
+                f"grep -B 2 '/api/notes' {page}",
+                f"grep -m 5 '/api/notes' {page}",
+                f"grep -n -e Save -e Cancel {page}",
+                "playwright-cli -s=qa --raw console | tail -40",
+                "playwright-cli -s=qa --raw requests | head -c 4000",
+                snap + "grep -i save | sort -u | uniq -c | wc -l",
+                "playwright-cli -s=qa --raw requests | jq -r '.env, .a[0]'",
+                snap + "cut -d: -f1 | tr -s ' '",
+                "date -u +%Y%m%d-%H%M",
+                "date -Iseconds",
+                "date -d 'next monday' +%F",
+                "command -v playwright-cli",
+                "pwd",
+                "echo done",
+                "seq 1 3",
+                f"cat -n {page}",
+                f"head -n 20 {page}",
+                f"wc -l {page}",
+                f"jq . '{OUT}/scratch/page.yml'",
+                f"ls -la '{OUT}/scratch'",
+                f"ls '{ERUN}/.playwright-cli'",
+                f"rm '{OUT}/bugs/BUG-1.md'",
+                f"mv '.playwright-cli/page-1.png' '{OUT}/evidence/TC-1.png'",
+                f"mkdir -p '{OUT}/scratch/sub'",
+                snap + f"tee '{OUT}/scratch/page.yml' | grep -c Save",
+                "sleep 2",
+            ],
+            ex,
+        )
+
+    def test_any_other_tool_flag_glob_or_file_is_not_approved(self):
+        (ERUN / ".env").write_text("TOKEN=x")
+        page, snap = f"'{OUT}/scratch/page.yml'", "playwright-cli -s=qa snapshot | "
+        for cmd in (
+            f"diff -r . '{OUT}/scratch'",
+            "rg -L SECRET .",
+            "rg --follow SECRET .",
+            "rg -e Save .",
+            f"rg Save {page}",
+            snap + "awk '{print $1}'",
+            snap + "sed -n 1,5p",
+            f"file {page}",
+            f"stat {page}",
+            f"cat '{OUT}/scratch/outlink'",
+            "cat src/a.txt",
+            f"cat '{ERUN}/src/a.txt'",
+            f"cd '{OUT}' && ls",
+            f"rm '{OUT}/scratch/'*.yml",
+            f"ls '{OUT}'/*",
+            f"mv -t '{OUT}/evidence' '.playwright-cli/page-1.png'",
+            snap + "sort --comp=sh",
+            snap + "sort -o x",
+            snap + "uniq - x",
+            f"sort {page}",
+            "date --f .env",
+            "date -f .env",
+            "date -s now",
+            snap + "jq --arg a '\"' 'env #\"'",
+            snap + 'jq \'"\\("a" + env)"\'',
+            snap + "jq 'modulemeta'",
+            snap + "jq '$ ENV'",
+            snap + "jq -f x",
+            snap + "jq -L . 'import \"a\" as a; .'",
+            f"grep -r Save '{OUT}'",
+            f"grep -f {page} {page}",
+            f"grep -1f {page} {page}",
+            f"grep Save '{OUT}/scratch'",
+            f"grep --cont=2 Save {page}",
+            f"grep Save {page} .env",
+            snap + "tail -f",
+            "head -n 5 ~+/x",
+            "test -f x",
+            "[ -f x ]",
+            "egrep x y",
+            "printf -v p x",
+            "command -p ls",
+            "seq 1 2 3 4",
+            "sleep 31",
+            f"wc --files0-from={page}",
+            f"tee /tmp/x < {page}",
+            f"cat < '{ERUN}/.env'",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(ex(cmd), "allow")
+
+    def test_the_main_session_reads_run_files_only(self):
+        page = f"'{OUT}/scratch/page.yml'"
+        self.assertEqual(run(f"grep -C 2 Save {page}", "", ERUN), "allow")
+        self.assertIsNone(run(f"grep Save '{ERUN}/src/a.txt'", "", ERUN))
+
+
 class Mapper(Case):
     def test_reads_source_never_secrets(self):
         src = project()
@@ -1139,17 +1263,20 @@ class Approval(Case):
                 "playwright-cli -s=qa snapshot | jq .",
                 "playwright-cli -s=qa --raw eval 'JSON.stringify(1)' | jq -r '.a[0]'",
                 "playwright-cli -s=qa snapshot | head -5 | tail -2 | cut -c1-80 | sort | uniq -c | wc -l",
-                "playwright-cli -s=qa snapshot | sed -n '1,40p' | tr -s ' '",
                 "date -u +%H%M; echo ---; printf '%s\\n' x; true; :",
-                f"ls '{OUT}/scratch'; cat '{OUT}/scratch/p.yml'; stat '{OUT}/bugs'",
-                f"diff '{OUT}/scratch/a' '{OUT}/scratch/b'; test -f '{OUT}/scratch/a'",
-                "grep -n Save .playwright-cli/page-*.yml",
-                f"cd '{OUT}' && ls scratch",
                 "sleep 2 && playwright-cli -s=qa snapshot",
                 "playwright-cli -s=qa click e3 2>&1 | head -2",
             ],
             ex,
         )
+        for cmd in (
+            "grep -n Save .playwright-cli/page-*.yml",
+            "playwright-cli -s=qa snapshot | sed -n '1,40p' | tr -s ' '",
+            f"cd '{OUT}' && ls scratch",
+            f"diff '{OUT}/scratch/a' '{OUT}/scratch/b'; test -f '{OUT}/scratch/a'",
+            f"ls '{OUT}/scratch'; cat '{OUT}/scratch/p.yml'; stat '{OUT}/bugs'",
+        ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
+            self.assertNotEqual(ex(cmd), "allow", cmd)
 
     def test_what_gets_no_decision(self):
         self.each(
@@ -1244,7 +1371,6 @@ class Approval(Case):
                 f"jq -r '.env.url' '{OUT}/.data/plan.json'",
                 "playwright-cli -s=qa snapshot | jq '.env'",
                 "playwright-cli -s=qa snapshot | jq '.import, .include'",
-                "playwright-cli -s=qa snapshot | awk -v k=1 '{print k}'",
                 f"grep Save < {page}",
                 f"rm {page}",
                 f"rm -f {page} '{OUT}/scratch/b.png'",
@@ -1268,6 +1394,10 @@ class Approval(Case):
         (OUT / "scratch/out").symlink_to(ERUN)
         self.assertEqual(ex(f"rm '{OUT}/scratch/out/src.ts'"), "deny")  # through a link out of scratch
         self.assertIsNone(run(f"rm {page}"))  # the main session's: Claude Code asks
+        for cmd in (
+            "playwright-cli -s=qa snapshot | awk -v k=1 '{print k}'",
+        ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
+            self.assertNotEqual(ex(cmd), "allow", cmd)
 
     def test_the_explorer_removes_its_own_flat_files(
         self,
@@ -1281,7 +1411,6 @@ class Approval(Case):
                 f"rm -f '{OUT}/bugs/BUG-1.md' '{OUT}/repro/BUG-1.spec.ts'",
                 f"rm '{OUT}/evidence/TC-1.png'",
                 f"rm '{OUT}/scratch/x.txt'",
-                f"cd '{OUT}' && rm bugs/BUG-2.md",
             ],
             ex,
         )
@@ -1302,6 +1431,10 @@ class Approval(Case):
         (OUT / "bugs/out").symlink_to(ERUN)
         self.assertEqual(ex(f"rm '{OUT}/bugs/out/src.ts'"), "deny")  # through a link out of the run
         self.assertIsNone(run(f"rm '{OUT}/bugs/BUG-1.md'"))  # the main session's: Claude Code asks
+        for cmd in (
+            f"cd '{OUT}' && rm bugs/BUG-2.md",
+        ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
+            self.assertNotEqual(ex(cmd), "allow", cmd)
 
     def test_the_explorer_creates_its_own_artifact_folders(self):
         link = OUT / "scratch/escape-dir"
@@ -1313,7 +1446,6 @@ class Approval(Case):
                 f"mkdir '{OUT}/evidence'",
                 f"mkdir -p '{OUT}' '{OUT}/bugs' '{OUT}/repro' '{OUT}/evidence' '{OUT}/scratch'",
                 f"mkdir --parents '{OUT}/scratch/sub/dir'",
-                f"cd '{OUT}' && mkdir -p evidence scratch/a/b",
             ],
             ex,
         )
@@ -1350,6 +1482,10 @@ class Approval(Case):
         ):
             self.assertEqual(run(bad_unpinned, EX, bare), "deny", bad_unpinned)
         self.assertIsNone(run(f"mkdir -p '{OUT}/evidence'"))  # main session: Claude Code asks
+        for cmd in (
+            f"cd '{OUT}' && mkdir -p evidence scratch/a/b",
+        ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
+            self.assertNotEqual(ex(cmd), "allow", cmd)
 
     def test_the_explorer_copies_and_moves_single_artifacts(self):
         (ERUN / ".playwright-cli").mkdir(exist_ok=True)
@@ -1379,7 +1515,6 @@ class Approval(Case):
                 f"mv '.playwright-cli/page-1.png' '{OUT}/evidence/'",
                 f"mv '{OUT}/.playwright-cli/clip.webm' '{OUT}/evidence/BUG-1.webm'",
                 f"mv '{OUT}/scratch/a.png' '{OUT}/scratch/renamed.png'",
-                f"cd '{OUT}' && mv '.playwright-cli/clip.webm' 'evidence/'",
             ],
             ex,
         )
@@ -1412,12 +1547,15 @@ class Approval(Case):
             ],
             ex,
         )
-        self.each(
-            "allow", [f"mv -t '{OUT}/evidence' '{OUT}/scratch/a.png'", f"cp {OUT}/scratch/*.png '{OUT}/evidence/'"], ex
-        )
         bare = project(slug="form")
         self.assertIsNone(run(f"cp '{bare}/qa-out/T-2/scratch/a.png' '{bare}/qa-out/T-2/evidence/b.png'", EX, bare))
         self.assertIsNone(run(f"cp '{OUT}/scratch/a.png' '{OUT}/evidence/b.png'"))
+        for cmd in (
+            f"mv -t '{OUT}/evidence' '{OUT}/scratch/a.png'",
+            f"cp {OUT}/scratch/*.png '{OUT}/evidence/'",
+            f"cd '{OUT}' && mv '.playwright-cli/clip.webm' 'evidence/'",
+        ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
+            self.assertNotEqual(ex(cmd), "allow", cmd)
 
     def test_the_explorer_uses_tee_pwd_and_grep_e_and_never_grep_f(self):
         self.each(
@@ -1432,12 +1570,12 @@ class Approval(Case):
                 f"grep -e '/api/zones' '{OUT}/scratch/req.txt'",
                 f"grep -E -e '/api/a' -e '/api/b' '{OUT}/scratch/req.txt'",
                 f"grep --regexp='/api/zones' '{OUT}/scratch/req.txt'",
-                f"egrep -ne '/api/zones' '{OUT}/scratch/req.txt'",
                 f"playwright-cli -s=qa snapshot | tee '{OUT}/scratch/page.yml' | grep -e '/api/notes'",
             ],
             ex,
         )
-        self.each("allow", ["pwd", "pwd -P", f"grep -e '/api/zones' '{RUN}/req.txt'"])
+        self.each("allow", ["pwd", "pwd -P"])
+        self.assertIsNone(run(f"grep -e '/api/zones' '{RUN}/req.txt'"))  # a project file, no run's: the host decides
         (OUT / "scratch/req.txt").write_text("x")
         self.assertIsNone(run(f"grep -e '/api/zones' '{OUT}/scratch/req.txt'"))  # another project's file: not approved
         self.each(
@@ -1472,34 +1610,41 @@ class Approval(Case):
         bare = project(slug="form")
         self.assertIsNone(run(f"echo hi | tee '{bare}/qa-out/T-2/scratch/p.yml'", EX, bare))
         self.assertIsNone(run(f"echo hi | tee '{OUT}/scratch/p.yml'"))
+        for cmd in (
+            f"egrep -ne '/api/zones' '{OUT}/scratch/req.txt'",
+        ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
+            self.assertNotEqual(ex(cmd), "allow", cmd)
 
     def test_read_only_text_tools_in_their_everyday_forms(self):
         snap = "playwright-cli -s=qa snapshot | "
         self.each(
             "allow",
             [
-                snap + "awk 'NR > 1'",
-                snap + "awk '$2 >= 0 {print $1}'",
-                snap + "awk -F, '{ if ($3 > 10) print $1 }'",
-                snap + "sed 's/a/b/g'",
-                snap + "sed -E 's/a+/b/; s|x|y|2'",
-                snap + "sed -n '1,20p'",
-                snap + "sed -n 's/^ *- //p'",
                 snap + "uniq -w 5",
                 snap + "uniq -c -f 1 -s 2",
-                snap + "uniq --skip-fields=1 -d",
-                snap + "jq '. == \"env\"'",
-                snap + "jq '.[] | select(.name == \"import\")'",
                 "date -d tomorrow",
                 "date -d '2026-01-01 +3 days' +%Y-%m-%d",
                 "date --date=tomorrow +%s",
                 "date -u --date 'next monday' -I",
-                "rg -n Save .playwright-cli",
-                f"rg 'Saved|Error' '{OUT}/scratch'",
-                snap + "rg -i save",
             ],
             ex,
         )
+        for cmd in (
+            "rg -n Save .playwright-cli",
+            f"rg 'Saved|Error' '{OUT}/scratch'",
+            snap + "awk '$2 >= 0 {print $1}'",
+            snap + "awk 'NR > 1'",
+            snap + "awk -F, '{ if ($3 > 10) print $1 }'",
+            snap + "jq '. == \"env\"'",
+            snap + "jq '.[] | select(.name == \"import\")'",
+            snap + "rg -i save",
+            snap + "sed 's/a/b/g'",
+            snap + "sed -E 's/a+/b/; s|x|y|2'",
+            snap + "sed -n '1,20p'",
+            snap + "sed -n 's/^ *- //p'",
+            snap + "uniq --skip-fields=1 -d",
+        ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
+            self.assertNotEqual(ex(cmd), "allow", cmd)
 
     def test_the_text_tools_never_write_run_or_read_the_environment(self):
         snap = "playwright-cli -s=qa snapshot | "
@@ -1569,7 +1714,7 @@ class Approval(Case):
             "cd && cat .ssh/config",
         ]
         self.each(None, cases, ex)
-        self.assertEqual(ex(f"cd -- '{OUT}' && ls scratch"), "allow")
+        self.assertNotEqual(ex(f"cd -- '{OUT}' && ls scratch"), "allow")  # cd is no longer approved
 
     def test_wrappers_do_not_hide_denied_or_held_commands(self):
         self.each(
@@ -1659,8 +1804,8 @@ class Approval(Case):
         self.each(
             "allow", ["qa-mem where && playwright-cli -s=qa snapshot", "acli jira workitem view X-1 | qa-mem bug-sync"]
         )
-        self.each("allow", ["playwright-cli -s=qa snapshot | grep x", f"cd {RUN} && qa-mem where"])  # filters: any role
-        self.each(None, ["git status", "cd /tmp && qa-mem where"])
+        self.each("allow", ["playwright-cli -s=qa snapshot | grep x"])  # filters: any role
+        self.each(None, ["git status", "cd /tmp && qa-mem where", f"cd {RUN} && qa-mem where"])  # cd: the host's
 
     def test_the_trace_helpers_run_at_once(self):  # /qa-sdet:qa-plan --trace: one bundle call, and --save's path
         cmds = [

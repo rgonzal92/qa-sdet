@@ -887,16 +887,25 @@ class Docs(unittest.TestCase):
                         f"echo hi | tee '{run}/scratch/t.txt'; "
                         f"cp '{run}/scratch/t.txt' '{run}/evidence/BUG-1-network.txt'; "
                         f"grep -e '/api/x' '{run}/scratch/page.yml'; "
-                        f"rg -e Save '{run}/scratch/page.yml'; mkdir -p '{run}/scratch/sub'; "
+                        f"grep -C 2 '/api/x' '{run}/scratch/page.yml'; mkdir -p '{run}/scratch/sub'; "
                         f"playwright-cli -s=qa snapshot > '{run}/scratch/sub/p.yml'; rm '{run}/scratch/sub/p.yml'; "
-                        "playwright-cli -s=qa snapshot | sed -e 's/a/b/' -e '/x/d' | head; "
                         f"grep -n Save '{run}/scratch/page.yml' | head -5 | tail -2; ls '{run}/scratch'; "
-                        "playwright-cli -s=qa snapshot | sed -n '1,40p' | cut -c1-200 | tr -s ' ' | awk '{print $1}' "
+                        f"cat '{run}/scratch/page.yml' | wc -l; "
+                        "playwright-cli -s=qa snapshot | head -40 | cut -c1-200 | tr -s ' ' | grep -i save "
                         "| sort | uniq -c | wc -l || true; playwright-cli -s=qa --raw eval 'JSON.stringify(1)' | jq -r ."
                     )
                     self.assertEqual(ev(chain, ex), (None, True))
                     for slow in ("X=1; " + chain, chain + " | jq -f x", "cd /tmp && playwright-cli -s=qa find Save"):
                         self.assertEqual(ev(slow, ex), (None, False), slow[:60])
+                    for unapproved in (  # the closed grammar: other tools, a folder walk, a glob or a group
+                        f"rg Save '{run}/scratch/page.yml'",
+                        "playwright-cli -s=qa snapshot | sed -n 1,5p",
+                        "playwright-cli -s=qa snapshot | awk '{print $1}'",
+                        f"diff -r . '{run}/scratch'",
+                        f"ls '{run}/scratch'/*",
+                        "{ playwright-cli -s=qa snapshot; }",
+                    ):
+                        self.assertNotEqual(ev(unapproved, ex), (None, True), unapproved)
 
                 with self.subTest("the explorer's cheap reads (Inspect cheaply), in either mode"):
                     cheap = explorer.split("## Inspect cheaply", 1)[1].split("\n## ", 1)[0]
