@@ -99,8 +99,7 @@ def _draft_of(project: Path, req: ContextRequest) -> Path | None:
             raise core.BadInput(f"bug-context: {len(found)} folders for {req.ticket} in {qa_out}; give --run <folder>")
         run = found[0]
     else:
-        run = Path(str(req.run))
-        run = run if run.is_absolute() or run.exists() else qa_out / run
+        run = workspace.resolve_run_dir(project, str(req.run), "bug-context")
     if not core.is_run_dir(run):
         raise core.BadInput(f"bug-context: not a run folder: {run}")
     return run / "bugs" / f"{bid}.md"

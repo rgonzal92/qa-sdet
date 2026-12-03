@@ -197,7 +197,7 @@ def file_lint(data):
     _lib()
     from qa_sdet import core
 
-    if not core.is_run_dir(p.parent.parent):  # qa-out/<run>/ or qa-out/runs/<run>/
+    if not core.is_run_dir(p.parent.parent):  # qa-out/tickets/<run>/, qa-out/runs/<run>/ or qa-out/<run>/
         return None
     try:
         text = p.read_text(encoding="utf-8-sig", errors="replace")
@@ -206,7 +206,7 @@ def file_lint(data):
     _lib()
     from qa_sdet import audit, ingest, results
 
-    qa_out, run_name = p.parent.parent.parent, p.parent.parent.name
+    qa_out, run_name = core.qa_out_of(p.parent.parent), p.parent.parent.name
     note = None
     if kind in ("draft", "spec"):
         problems = [t for _, t in (audit.draft_issues(text) if kind == "draft" else audit.spec_issues(text))]

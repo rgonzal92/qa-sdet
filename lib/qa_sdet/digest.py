@@ -67,7 +67,7 @@ _PATH_RE = re.compile(
 )
 _SYS_DIRS = {"usr", "dev", "bin", "etc", "proc", "sys"}  # a path of the machine: kept whole (not /tmp/<a record>)
 _KEEP_SEGS = {"qa-out", ".data", "bugs", "evidence", "repro", "scratch", "init", ".playwright-cli", "api", "graphql"}
-_KEEP_SEGS |= {"runs", "traces"}  # qa-out/runs/<run>, qa-out/traces/<date>-<slug>.md
+_KEEP_SEGS |= {"runs", "tickets", "traces"}  # qa-out/runs/<run>, qa-out/tickets/<KEY>-<slug>, qa-out/traces/<date>.md
 _KEEP_SEGS |= {"plan.json", "REPORT.md", "INBOX.md", "jira-comment.txt", "plugin-log.jsonl", "history.jsonl"}
 _KEEP_SEGS |= {"review.json", "config.json", "qa-rules.md", "app.db", "#", "#!", ".active", ".active.progress"}
 _PLUGIN_DIRS = ("hooks/", "agents/", "skills/", "references/", "bin/", "tests/", "lib/qa_sdet/")  # the plugin's own
@@ -108,7 +108,7 @@ _MARKUP_TEXT_RE = re.compile(r"(<[A-Za-z][^<>]*>)[^<>]+(?=</)")
 _PAGE_TITLE_RE = re.compile(r"(Page Title:)[^\n]*?(?=\s+(?:- |### )|$)")
 # a run folder or a CSS selector by id or class named alone (found in an audit): its words are a route's or the app's
 _DATED_BARE_RE = re.compile(r"(?<![A-Za-z0-9_.<-])(\d{4}-\d{2}-\d{2})-([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)")
-# a ticket's folder named alone, or in a path text() leaves whole (`qa-out/<KEY>-<slug>`: one slash, no extension)
+# a ticket's folder named alone, or in a path text() leaves whole (`tickets/<KEY>-<slug>`: one slash, no extension)
 _TICKET_DIR_BARE_RE = re.compile(r"(?<![A-Za-z0-9_.-])(TICKET-\d+)-([a-z0-9][a-z0-9-]*)")
 _CSS_RE = re.compile(r"(?<![\w&#./<)\]-])([#.])([A-Za-z][\w-]*)(?![\w(-])")  # never a call: .nth(1)
 # a file type named alone (`the .json files`) is no class: kept

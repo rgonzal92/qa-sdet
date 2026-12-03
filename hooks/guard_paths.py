@@ -136,8 +136,10 @@ def qa_out_of(path):
 
 
 def run_roots(bases):
-    """The folders run folders sit in, for the folders `bases`: qa-out (tickets, plans) and qa-out/runs."""
-    return {r for b in filter(None, bases) for r in (qa_out_of(b), os.path.join(qa_out_of(b), "runs"))}
+    """The folders run folders sit in, for the folders `bases`: qa-out (plans, older tickets), qa-out/tickets and
+    qa-out/runs."""
+    qa_outs = {qa_out_of(b) for b in filter(None, bases)}
+    return {r for q in qa_outs for r in (q, os.path.join(q, "tickets"), os.path.join(q, "runs"))}
 
 
 def read_marker(cwd):

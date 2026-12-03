@@ -22,14 +22,15 @@ RED, WHITE = (224, 0, 0), (255, 255, 255)
 
 
 def evidence_png(path, must_exist=True):
-    """The real path of a .png inside <run>/evidence/ (a run in qa-out or qa-out/runs), or BadInput. Its owner is the
-    folder holding the run's qa-out as the path names it (the project); the png's real path must stay inside it (a link
-    to another project's evidence, or a run folder linked elsewhere, is refused).
+    """The real path of a .png inside <run>/evidence/ (a run in qa-out/tickets, qa-out/runs or qa-out), or BadInput. Its
+    owner is the folder holding the run's qa-out as the path names it (the project); the png's real path must stay
+    inside it (a link to another project's evidence, or a run folder linked elsewhere, is refused).
     must_exist=False: an image about to be taken."""
     shape = lambda q: q.suffix.lower() == ".png" and q.parent.name == "evidence" and core.is_run_dir(q.parent.parent)
     given = Path(os.path.abspath(os.path.expanduser(str(path))))  # lexical: links not followed yet
     p = Path(os.path.realpath(given))
-    project = Path(os.path.realpath(given.parents[3])) if len(given.parents) > 3 else None
+    qa_out = next((a for a in given.parents if a.name == "qa-out"), None)  # lexical: the qa-out the path names
+    project = Path(os.path.realpath(qa_out.parent)) if qa_out else None
     if not (shape(given) and shape(p) and project and p.is_relative_to(project)):
         raise core.BadInput(f"evidence: only .png files inside <run>/evidence/ of this project ({path})")
     if must_exist and not p.is_file():

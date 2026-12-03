@@ -36,7 +36,7 @@ def resolve_draft(path, run_dir):
         return str(p)
     run_dir = Path(run_dir).resolve()
     tries = [run_dir / p]
-    if run_dir.name == ".data":  # qa-out/<run>/.data/run-<slug>.json: drafts sit in qa-out/<run>/bugs/
+    if run_dir.name == ".data":  # <run>/.data/run-<slug>.json: drafts sit in <run>/bugs/
         tries.insert(0, run_dir.parent / p)
     for anc in (run_dir, *run_dir.parents):
         if anc.name == "qa-out":
@@ -876,13 +876,15 @@ def _pending(root, only=None):
         else [
             *(
                 f
-                for runs in (root, root / "runs")
+                for runs in (root, root / core.TICKETS_DIR, root / "runs")
+                if runs == root or not runs.is_symlink()
                 for g in ("run-*.json", "plan.json")
                 for f in runs.glob(f"*/.data/{g}")
             ),
             *(root / "init").glob("code-map-*.json"),
         ]
-    ):  # run folders: tickets and plans in qa-out, every other run in qa-out/runs; code maps in qa-out/init
+    ):  # run folders: tickets in qa-out/tickets (older ones and plans in qa-out), every other run in qa-out/runs;
+        # code maps in qa-out/init
         done = f.with_name(f.name + ".ingested")
         try:
             st = f.stat()  # before the read: a write after it changes the stat the next pass sees
@@ -1041,7 +1043,7 @@ def _log_feedback(run, f):
         return
     from . import plugin_log
 
-    qa_out, rid = f.parent.parent.parent, str(run.get("run_id"))  # its runs folder: the log is its qa-out's
+    qa_out, rid = core.qa_out_of(f), str(run.get("run_id"))  # the log is its qa-out's
     known = [e.get("text") for _, e in plugin_log.read_events(qa_out)[0] if e.get("type") == "agent_note"
              and e.get("run_id") == rid]  # fmt: skip
     for text in (plugin_log.scrub_text(core.cap(x), 300) for x in lines):

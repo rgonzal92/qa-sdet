@@ -2269,9 +2269,13 @@ class Validation(Rendering):
         self.assertIn("the outcome is Passed (Reopen) despite an open blocking question", issues)
 
     def test_issues_go_in_the_handoff_and_the_plugin_log(self):
+        import time
+
         plan = {**PLAN1_ANSWERED, "cases": [{**PLAN1["cases"][0], "title": "[Scenario]"}, PLAN1["cases"][1]]}
-        d = self.rundir("PROJ-1", plan=plan, runs=[("form", RUN1)])  # a template placeholder left in a case
+        d = self.rundir("tickets/PROJ-1", plan=plan, runs=[("form", RUN1)])  # a template placeholder left in a case
+        began = time.monotonic()
         path, handoff = report.write_report_with_handoff(d)
+        self.assertLess(time.monotonic() - began, 0.9)  # its notice never waits on the report's own qa-out lock
         self.assertIn(
             "## Report validation warnings\n\n- REPORT.md holds an unfilled placeholder: [Scenario]\n"
             "- jira-comment.txt holds an unfilled placeholder: [Scenario]\n",

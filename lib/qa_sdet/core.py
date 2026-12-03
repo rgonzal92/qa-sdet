@@ -726,9 +726,9 @@ def write(path: str | Path, text: str | bytes) -> None:
 # ---------- a project's qa-out ----------
 def qa_out_of(path: str | Path) -> Path:
     """The qa-out folder a path belongs to: the nearest folder named qa-out at or above its real path, else
-    <path>/qa-out. It holds every run of the project (tickets and text plans at its top, every other run in runs/), the
-    code maps (init/), saved traces (traces/), the run marker, INBOX.md and the plugin log. hooks/guard_paths.py keeps a
-    copy (tests/test_guard.py LibMirrorsGuard pins the two)."""
+    <path>/qa-out. It holds every run of the project (Jira tickets in tickets/, text plans at its top, every other run
+    in runs/), the code maps (init/), saved traces (traces/), the run marker, INBOX.md and the plugin log.
+    hooks/guard_paths.py keeps a copy (tests/test_guard.py LibMirrorsGuard pins the two)."""
     real = Path(os.path.realpath(path))
     return next((p for p in (real, *real.parents) if p.name == "qa-out"), real / "qa-out")
 
@@ -750,6 +750,30 @@ def ensure_qa_out(path: str | Path) -> Path:
     if os.path.islink(out) or not os.path.isdir(out):
         raise BadInput(f"not a folder: {out} (move it away)")
     return out
+
+
+TICKETS_DIR = "tickets"  # qa-out/tickets/<KEY>-<slug>/: one folder per Jira ticket
+RUN_DIR_HINT = "qa-out/tickets/<run>/, qa-out/runs/<run>/ or qa-out/<run>/"  # where a run folder sits, for errors
+
+
+def tickets_dir_of(path: str | Path) -> Path:
+    """qa-out/tickets for the qa-out a path belongs to; found, not made."""
+    return qa_out_of(path) / TICKETS_DIR
+
+
+def ensure_tickets_dir(path: str | Path) -> Path:
+    """tickets_dir_of(path), made owner-only (with its qa-out) if missing. Refused when it is a link or no folder: a
+    planted link must not take the ticket folders elsewhere."""
+    tdir = ensure_qa_out(path) / TICKETS_DIR
+    try:
+        os.mkdir(tdir, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as e:
+        raise BadInput(f"can't create {tdir}: {e.strerror}") from e
+    if os.path.islink(tdir) or not os.path.isdir(tdir):
+        raise BadInput(f"not a folder: {tdir} (move it away)")
+    return tdir
 
 
 def git_exclude(project: str | Path, entries: tuple[str, ...] = ("qa-out/", ".playwright-cli/")) -> None:
@@ -774,17 +798,17 @@ def git_exclude(project: str | Path, entries: tuple[str, ...] = ("qa-out/", ".pl
             pass  # an unwritable .git: the run still works, the output just isn't git-ignored
 
 
-# qa-out's folders that hold runs, code maps or saved traces (/qa-sdet:qa-plan --trace --save): no run folder themselves.
-# hooks/guard.py keeps a copy (tests/test_guard.py LibMirrorsGuard pins the two)
-RUN_ROOTS_ONLY = ("runs", "init", "traces", "bug-drafts")
+# qa-out's folders that hold runs, code maps, saved traces (/qa-sdet:qa-plan --trace --save) or bug drafts: no run
+# folder themselves. hooks/guard.py keeps a copy (tests/test_guard.py LibMirrorsGuard pins the two)
+RUN_ROOTS_ONLY = ("runs", TICKETS_DIR, "init", "traces", "bug-drafts")
 
 
 def is_run_dir(run: str | Path) -> bool:
-    """A run folder's place: qa-out/<run> (a ticket's or a text plan's; not runs/, init/ or traces/) or
-    qa-out/runs/<run>."""
+    """A run folder's place: qa-out/tickets/<run> (a ticket's), qa-out/runs/<run> (an explore run's) or qa-out/<run>
+    (a text plan's, or a ticket's from before tickets/; not one of RUN_ROOTS_ONLY)."""
     run = Path(os.path.realpath(run))
     return (run.parent.name == "qa-out" and run.name not in RUN_ROOTS_ONLY) or (
-        run.parent.name == "runs" and run.parent.parent.name == "qa-out"
+        run.parent.name in (TICKETS_DIR, "runs") and run.parent.parent.name == "qa-out"
     )
 
 

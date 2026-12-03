@@ -134,21 +134,72 @@ def ticket_folder_key(name: str) -> str:
 
 
 def ticket_entries(root: Path, key: str) -> list[Path]:
-    """Every entry directly in qa-out (root) named as a folder of ticket `key`, a link or a file too, by name."""
-    try:
-        return sorted((p for p in Path(root).iterdir() if ticket_folder_key(p.name) == key), key=lambda p: p.name)
-    except OSError:  # no qa-out yet
-        return []
+    """Every entry named as a folder of ticket `key` (a link or a file too) in qa-out (root)'s tickets/ and, from before
+    tickets/, at qa-out's top; a tickets/ that is a link is never read. By path in qa-out."""
+    root = Path(root)
+    tdir = root / core.TICKETS_DIR
+    found: list[Path] = []
+    for folder in (root, tdir):
+        if folder == tdir and (tdir.is_symlink() or not tdir.is_dir()):
+            continue
+        try:
+            found += [p for p in folder.iterdir() if ticket_folder_key(p.name) == key]
+        except OSError:  # no qa-out yet
+            continue
+    return sorted(found, key=lambda p: p.relative_to(root).as_posix())
 
 
 def ticket_folders_for(qa_out: str | Path, key: str) -> list[Path]:
-    """The real folders of ticket `key` in qa_out (<KEY>/, <KEY>-<slug>/; never a link or a file), by name: one, or
-    none; two are a conflict the caller names."""
+    """The real folders of ticket `key` in qa_out (tickets/<KEY>-<slug>/, tickets/<KEY>/, or an older one at qa-out's
+    top; never a link or a file), by path: one, or none; two are a conflict the caller names."""
     want = str(key or "").strip()
     want = want.upper() if want.isascii() else want
     if not KEY_RE.fullmatch(want):
         return []
     return [p for p in ticket_entries(Path(qa_out), want) if p.is_dir() and not p.is_symlink()]
+
+
+def ticket_and_plan_dirs(qa_out):
+    """The folders of qa-out/tickets/ (never through a link) and of qa-out's top (text plans, older tickets; not one of
+    RUN_ROOTS_ONLY): where a ticket's or a plan's run folder sits."""
+    qa_out, out = Path(qa_out), []
+    tdir = qa_out / core.TICKETS_DIR
+    for folder, skip in ((tdir, ()), (qa_out, core.RUN_ROOTS_ONLY)):
+        if folder == tdir and (tdir.is_symlink() or not tdir.is_dir()):
+            continue
+        try:
+            out += [p for p in folder.iterdir() if p.is_dir() and not p.is_symlink() and p.name not in skip]
+        except OSError:
+            continue
+    return out
+
+
+def resolve_run_dir(project: str | Path, run_dir: str | Path, what: str) -> Path:
+    """`--run`: a path, or a run folder's name: in qa-out/tickets/ or at qa-out's top (in both: a conflict), else in
+    qa-out/runs/, else a ticket key's one folder (`--run PROJ-1` for qa-out/tickets/PROJ-1-<slug>/); resolved. `what`
+    is the command, for errors."""
+    target = Path(run_dir)
+    if target.is_absolute() or target.exists():
+        return target.resolve()
+    qa_out = core.qa_out_of(project)
+    tdir = qa_out / core.TICKETS_DIR
+    tops = ([] if tdir.is_symlink() else [tdir / target]) + [qa_out / target]
+    found = [p for p in tops if p.exists()]
+    if len(found) > 1:
+        both = ", ".join(p.relative_to(qa_out).as_posix() for p in found)
+        raise core.BadInput(f"{what}: {run_dir} names two folders in {qa_out}: {both} (give --run with one of them)")
+    if found:
+        return found[0].resolve()
+    if (qa_out / "runs" / target).exists():
+        return (qa_out / "runs" / target).resolve()
+    own = ticket_folders_for(qa_out, str(run_dir))
+    if len(own) > 1:
+        names = ", ".join(p.relative_to(qa_out).as_posix() for p in own)
+        raise core.BadInput(
+            f"{what}: several folders for {str(run_dir).strip().upper()} in {qa_out}: {names} (keep one: merge the "
+            "others into it or move them away, or name one with --run <folder>)"
+        )
+    return (own[0] if own else qa_out / "runs" / target).resolve()
 
 
 MARKER_HOURS = 8  # the guard ignores a marker after this (a crashed run)
@@ -419,8 +470,10 @@ def verb_totals(results):
 
 def capture_dirs(project):
     """The .playwright-cli/ folders of a project. playwright-cli writes one under the folder it is called from: the
-    project, qa-out/, a run folder or runs/ (qa-out/runs/<run> too). A link is never followed."""
+    project, qa-out/, a run folder, tickets/ or runs/ (qa-out/tickets/<run> and qa-out/runs/<run> too). A link is never
+    followed."""
     out_dir = Path(project) / "qa-out"
     folders = [Path(project), out_dir, *(d for d in out_dir.glob("*") if not d.is_symlink())]
-    folders += [d for d in (out_dir / "runs").glob("*") if not d.is_symlink() and not (out_dir / "runs").is_symlink()]
+    for sub in (out_dir / core.TICKETS_DIR, out_dir / "runs"):
+        folders += [d for d in sub.glob("*") if not d.is_symlink() and not sub.is_symlink()]
     return [top for top in (h / ".playwright-cli" for h in folders) if top.is_dir() and not top.is_symlink()]

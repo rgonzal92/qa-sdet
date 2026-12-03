@@ -19,14 +19,10 @@ def _clip(s, n):
 
 
 def plan_folders(qa_out):
-    """Run folders with a plan.json, the most recently changed first (plan or a run file; not the folder, which a
-    re-rendered REPORT.md or an editor's swap file touches): plan-find's latest run and the inbox's Last QA come from
-    the same order."""
-    dirs = [
-        p
-        for p in qa_out.iterdir()
-        if p.is_dir() and not p.is_symlink() and p.name not in core.RUN_ROOTS_ONLY and (p / ".data/plan.json").is_file()
-    ]
+    """Run folders with a plan.json (in tickets/ and at qa-out's top), the most recently changed first (plan or a run
+    file; not the folder, which a re-rendered REPORT.md or an editor's swap file touches): plan-find's latest run and
+    the inbox's Last QA come from the same order."""
+    dirs = [p for p in workspace.ticket_and_plan_dirs(qa_out) if (p / ".data/plan.json").is_file()]
     when = lambda p: max(
         (results.mtime(x) for x in [p / ".data" / "plan.json", *(p / ".data").glob("run-*.json")] if x.exists()),
         default=0.0,
@@ -203,24 +199,13 @@ def _run_state(run_dir):
     }
 
 
-def _named_run(proj, run_dir):
-    """`--run`: a path, or a run folder's name: qa-out's, else qa-out/runs/'s, else a ticket key's one folder
-    (`--run PROJ-1` for qa-out/PROJ-1-<slug>/) (resolved)."""
-    target = Path(run_dir)
-    if not target.is_absolute() and not target.exists():
-        mine = proj / "qa-out" / target
-        target = mine if mine.exists() else proj / "qa-out" / "runs" / target
-        if not target.exists() and (own := _own_folder(proj / "qa-out", str(run_dir))):
-            target = own
-    return target.resolve()
-
-
 def _own_folder(qa_out, key):
     """The one folder of ticket `key` in qa_out (workspace.ticket_folders_for), or None; BadInput when it has two."""
     found = workspace.ticket_folders_for(qa_out, key)
     if len(found) > 1:
+        names = ", ".join(p.relative_to(qa_out).as_posix() for p in found)
         raise core.BadInput(
-            f"plan-find: several folders for {key.strip().upper()} in {qa_out}: {', '.join(p.name for p in found)} "
+            f"plan-find: several folders for {key.strip().upper()} in {qa_out}: {names} "
             "(keep one: merge the others into it or move them away, or name one with --run <folder>)"
         )
     return found[0] if found else None
@@ -230,9 +215,9 @@ def plan_find(project, keys=None, run_dir=None):
     """Find the newest reusable plan and/or latest ticket run for `keys`, or inspect a specific `--run` folder."""
     proj = workspace.project_dir(project)
     if run_dir is not None:
-        target = _named_run(proj, run_dir)
+        target = workspace.resolve_run_dir(proj, run_dir, "plan-find")
         if not target.is_dir() or not core.is_run_dir(target):
-            raise core.BadInput(f"plan-find: not a run folder (qa-out/<run>/ or qa-out/runs/<run>/): {run_dir}")
+            raise core.BadInput(f"plan-find: not a run folder ({core.RUN_DIR_HINT}): {run_dir}")
         st = _run_state(target)
         if st is None:
             raise core.BadInput(f"plan-find: missing or unreadable plan.json in {target}")
@@ -245,7 +230,7 @@ def plan_find(project, keys=None, run_dir=None):
     if not qa_out.is_dir():
         return {"reusable_plan": None, "latest_run": None}
     key = next(iter(want)) if len(want) == 1 else ""  # several keys: a combined run, found as before
-    mine = _own_folder(qa_out, key) if key else None  # qa-out/<KEY>-<slug>/ or a legacy qa-out/<KEY>/
+    mine = _own_folder(qa_out, key) if key else None  # qa-out/tickets/<KEY>-<slug>/, or a legacy one at the top
     st = _run_state(mine) if mine else None
     reusable_kind = lambda s: (
         s["kind"] in ("analysis", "plan") or (s["kind"] == "ticket" and (not s["has_runs"] or s["zero_executed"]))
@@ -289,6 +274,18 @@ def block_scope(run):
     return "page"
 
 
+def _sibling_states(run_dir):
+    """The .data/next-action.json of the run folders beside run_dir: a ticket's in tickets/ and at qa-out's top alike (a
+    row of blocked pages runs across both), an explore run's in runs/."""
+    if run_dir.parent.name == "runs":
+        return list(run_dir.parent.glob("*/.data/next-action.json"))
+    return [
+        f
+        for d in workspace.ticket_and_plan_dirs(core.qa_out_of(run_dir))
+        if (f := d / ".data/next-action.json").exists()
+    ]
+
+
 def next_action(run_dir, slug):
     """{action: continue | recover_sso | abort, block_scope, reason} for the coordinator after the explorer of
     run-<slug>.json: a page blocker doesn't stop the other routes (two in a row do: the app may be down), a sign-in
@@ -315,7 +312,7 @@ def next_action(run_dir, slug):
         # only the newest answer before this dispatch counts, and only when no route of this folder was answered since:
         # a page that ran in between breaks the row
         began, last = results.mtime(data / f"brief-{slug}.md"), {}
-        for other in Path(run_dir).parent.glob("*/.data/next-action.json"):
+        for other in _sibling_states(Path(run_dir)):
             o = results.load_json(other, []) if other != state_file else {}
             o = o if isinstance(o, dict) else {}
             if isinstance(o.get("at"), (int, float)) and last.get("at", float("-inf")) < o["at"] <= began:

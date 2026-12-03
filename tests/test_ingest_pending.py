@@ -44,9 +44,9 @@ class IngestPending(MemBase):
         from qa_sdet import digest, plugin_log
 
         out = Path(self.tmp.name) / "qa-out"
-        (out / "a").mkdir(parents=True)
+        (out / "tickets/a").mkdir(parents=True)  # a ticket's folder: its notes go to qa-out's log, not tickets/'s
         said = ["the wait recipe timed out on a disabled button", "token=abcdefghijklmnop1234 in a tip", "third", "4th"]
-        f, one = runfile(out / "a"), run()  # one run, written three times
+        f, one = runfile(out / "tickets/a"), run()  # one run, written three times
         f.write_text(json.dumps({**one, "plugin_feedback": said}))
         self.assertEqual(ingest.ingest_pending(out), 1)
         f.write_text(json.dumps({**one, "summary": "again", "plugin_feedback": [said[0], "one more", 7, ""]}))
@@ -62,10 +62,12 @@ class IngestPending(MemBase):
         f.write_text(json.dumps({**one, "summary": "none", "plugin_feedback": "not a list"}))
         os.utime(f, (time.time() + 9, time.time() + 9))
         self.assertEqual(ingest.ingest_pending(out), 1)  # a wrong shape is no feedback, and parks nothing
+        self.assertFalse((out / "tickets/plugin-log.jsonl").exists())
 
     def test_qa_out_its_runs_and_init_are_read_from_anywhere_in_it(self):
-        """Tickets and plans sit in qa-out, explore runs in qa-out/runs, code maps in qa-out/init: `ingest` reads
-        all three from the project, qa-out, a run folder or init/, under one scrub stamp, qa-out/.scrubbed."""
+        """Tickets sit in qa-out/tickets (older ones and plans in qa-out), explore runs in qa-out/runs, code maps in
+        qa-out/init: `ingest` reads them all from the project, qa-out, a run folder or init/, under one scrub stamp,
+        qa-out/.scrubbed."""
         out = core.ensure_qa_out(self.proj)
         explore = out / "runs/2026-11-30-explore-x"
         runfile(explore).write_text(json.dumps(run(facts=[{"kind": "note", "text": "hi"}])))
@@ -73,15 +75,18 @@ class IngestPending(MemBase):
         (out / "init/code-map-frontend.json").write_text("{not json")
         ticket = out / "PROJ-1"
         runfile(ticket).write_text(json.dumps(run(build="2")))
-        self.assertEqual(ingest.ingest_pending(explore), 2)
+        new = out / "tickets/PROJ-2-speed-form"
+        runfile(new).write_text(json.dumps(run(build="3")))
+        self.assertEqual(ingest.ingest_pending(explore), 3)
         self.assertTrue((explore / ".data/run-x.json.ingested").exists())
         self.assertTrue((ticket / ".data/run-x.json.ingested").exists())
+        self.assertTrue((new / ".data/run-x.json.ingested").exists())
         self.assertTrue((out / "init/code-map-frontend.json.error").exists())
         cmap = str(out / "init/code-map-frontend.json")
-        for where in (self.proj, out, out / "init", explore, ticket):
+        for where in (self.proj, out, out / "init", explore, ticket, new):
             self.assertEqual([x.split(": ")[0] for x in ingest.parked_codemaps(where)], [cmap], where)
         self.assertTrue((out / ".scrubbed").is_file())
-        self.assertEqual({p.name for p in out.iterdir()}, {"PROJ-1", "runs", "init", ".scrubbed"})
+        self.assertEqual({p.name for p in out.iterdir()}, {"PROJ-1", "tickets", "runs", "init", ".scrubbed"})
 
     def test_odd_text_and_paths_are_ingested_not_parked(self):  # a sliced emoji, a BOM, `~user/` in draft_path
         out = Path(self.tmp.name) / "qa-out"

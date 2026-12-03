@@ -484,14 +484,16 @@ class LibMirrorsGuard(unittest.TestCase):
             link.symlink_to(proj)
         out = proj / "qa-out"
         cases = (proj, link, Path("/"), TMP / "a b!é$c", out, out / "PROJ-1", out / "PROJ-1/evidence", out / "runs/r")
+        cases += (out / "tickets/PROJ-1", out / "tickets/PROJ-1/evidence")
         for p in cases + (link / "qa-out", out / "x/qa-out/y", Path("/qa-out"), Path("/qa-out/r")):
             with self.subTest(p=p):
                 self.assertEqual(gp.qa_out_of(str(p)), str(core.qa_out_of(p)))  # a cwd in qa-out is its project's
                 q = core.qa_out_of(p)
-                self.assertEqual(gp.run_roots({str(p), None, ""}), {str(q), str(q / "runs")})
+                self.assertEqual(gp.run_roots({str(p), None, ""}), {str(q), str(q / "tickets"), str(q / "runs")})
         self.assertEqual(g.RUN_ROOTS_ONLY, core.RUN_ROOTS_ONLY)  # run_file keeps the explorer out of these
-        self.assertEqual(core.RUN_ROOTS_ONLY, ("runs", "init", "traces", "bug-drafts"))
+        self.assertEqual(core.RUN_ROOTS_ONLY, ("runs", "tickets", "init", "traces", "bug-drafts"))
         runs = (out / "PROJ-1", out / "runs/r", out / "runs", out / "init", out / "traces", proj / "r", proj / "runs/r")
+        runs += (out / "tickets/PROJ-1", out / "tickets", proj / "tickets/PROJ-1", out / "x/tickets/r")
         for run in runs + (out / "x/runs/r",):
             with self.subTest(run=run):
                 inside = os.path.dirname(run) in gp.run_roots({str(proj)}) and os.path.basename(run) not in (

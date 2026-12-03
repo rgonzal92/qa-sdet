@@ -96,7 +96,7 @@ def init_explore_plan(run, route, title):
     core.write(f, json.dumps(plan, indent=1) + "\n")
 
 
-# ---------- a ticket's folder: qa-out/<KEY>-<slug> ----------
+# ---------- a ticket's folder: qa-out/tickets/<KEY>-<slug> ----------
 
 
 def _unsafe_subdir(run: Path) -> Path | None:
@@ -107,16 +107,20 @@ def _unsafe_subdir(run: Path) -> Path | None:
 
 
 def _own_folder(root: Path, key: str) -> Path | None:
-    """The one folder of ticket `key` in qa-out (root), or None. Refused: an entry of its names that is no real folder
-    (a planted link must not take the run's files), or two folders (which holds the ticket's results is the user's
-    call)."""
+    """The one folder of ticket `key` in qa-out (root): in tickets/, or an older one at qa-out's top; or None. Refused:
+    a tickets/ or an entry of the ticket's names that is no real folder (a planted link must not take the run's
+    files), or two folders (which holds the ticket's results is the user's call)."""
+    tdir = root / core.TICKETS_DIR
+    if os.path.lexists(tdir) and (tdir.is_symlink() or not tdir.is_dir()):
+        raise core.BadInput(f"not a folder: {tdir} (move it away)")
     entries = _ticket_entries(root, key)
     if bad := next((p for p in entries if p.is_symlink() or not p.is_dir()), None):
         raise core.BadInput(f"not a folder: {bad} (move it away to test {key} here)")
     if len(entries) > 1:
+        names = ", ".join(p.relative_to(root).as_posix() for p in entries)
         raise core.BadInput(
-            f"several folders for {key} in {root}: {', '.join(p.name for p in entries)} (keep one: merge the others "
-            "into it or move them away, then run again)"
+            f"several folders for {key} in {root}: {names} (keep one: merge the others into it or move them away, "
+            "then run again)"
         )
     if entries and (bad := _unsafe_subdir(entries[0])):  # an earlier run's are kept; the explorer's come at dispatch
         raise core.BadInput(f"not a folder: {bad} (move it away to test {key} here)")
@@ -124,25 +128,32 @@ def _own_folder(root: Path, key: str) -> Path | None:
 
 
 def ticket_rundir(project: str | Path, key: str, title: object = None, rename: bool = False) -> Path:
-    """<project>/qa-out/<KEY>-<slug>/ (ticket_folder_name; <KEY>/ without a title): one folder per ticket, made once and
-    reused by every re-run (results stay in its run files). Its name stays when the title changes (pasted links and
-    open tabs keep working) unless `rename`; a legacy <KEY>/ folder takes its slug once a title is given. A rename
+    """<project>/qa-out/tickets/<KEY>-<slug>/ (ticket_folder_name; <KEY>/ without a title): one folder per ticket, made
+    once and reused by every re-run (results stay in its run files). Its name stays when the title changes (pasted
+    links and open tabs keep working) unless `rename`; a legacy <KEY>/ folder takes its slug once a title is given,
+    and one at qa-out's top (from before tickets/) moves into tickets/, unless a run works in it now. A rename or move
     carries every reference with it (_rename_ticket_dir) and is said on stderr: stdout is the folder alone."""
     project = project_dir(project)
     root = core.ensure_qa_out(project)
     key = _ticket_key(key)
     name = ticket_folder_name(key, title)
-    run = _own_folder(root, key)
+    run = _own_folder(root, key)  # before tickets/ is made: a refused call leaves nothing behind
+    tdir = core.ensure_tickets_dir(project)
     if run is None:
-        run = root / name
+        run = tdir / name
         try:
             run.mkdir(mode=0o700)
         except FileExistsError:  # made by another call since
             if run.is_symlink() or not run.is_dir():
                 raise core.BadInput(f"not a folder: {run} (move it away to test {key} here)") from None
-    elif run.name != name and name != key and (run.name == key or rename):
-        print(f"qa-mem rundir: renamed {run.name} -> {name}", file=sys.stderr)
-        run = _rename_ticket_dir(root, run, root / name)
+    else:
+        new = name if name != key and (run.name == key or rename) else run.name
+        moves = run.parent != tdir and not (new == run.name and _live_in(root, run))  # not under a live explorer
+        if moves or new != run.name:
+            old, was = run.relative_to(root).as_posix(), run.name
+            run = _rename_ticket_dir(root, run, tdir / new)
+            said = f"moved {old} -> {run.relative_to(root).as_posix()}" if moves else f"renamed {was} -> {new}"
+            print(f"qa-mem rundir: {said}", file=sys.stderr)
     (run / ".data").mkdir(exist_ok=True)  # one the user removed comes back
     core.git_exclude(project)
     return run
@@ -175,8 +186,9 @@ def _live_in(root: Path, run: Path) -> bool:
 
 
 def _rename_ticket_dir(root: Path, old: Path, new: Path, index: bool = True) -> Path:
-    """Ticket folder `old` moved to `new` in qa-out (root), its references with it: REPORT.md
-    (its filing commands name the folder's path) and, with `index`, qa-out/README.md, and the memory DB's paths. The
+    """Ticket folder `old` moved to `new` in qa-out (root; a folder at its top into tickets/ too), its references with
+    it: REPORT.md (its filing commands name the folder's path) and, with `index`, qa-out/README.md, and the memory DB's
+    paths. The
     brief and run files are never written: their mtimes decide what a re-dispatch runs. Refused while a run works in
     it, when it holds a link where a folder goes, or when `new` exists."""
     if _live_in(root, old):
@@ -319,7 +331,7 @@ def _plan_of_run(run: str | Path) -> tuple[Path, Path, dict]:
     run = Path(run).resolve()
     data = run / ".data"
     if not core.is_run_dir(run) or not data.is_dir():
-        raise core.BadInput(f"dispatch: not a run folder (qa-out/<run>/ or qa-out/runs/<run>/): {run}")
+        raise core.BadInput(f"dispatch: not a run folder ({core.RUN_DIR_HINT}): {run}")
     try:
         plan = json.loads((data / "plan.json").read_text(encoding="utf-8-sig"))
         why = type(plan).__name__
@@ -702,7 +714,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     core.write(brief, scrub.redact("\n".join(out)) + "\n")
     if held:
         _held_notice(run, slug, len(given), len(held), job.run_id)
-    marker_start(run.parent.parent, order.faults, run_dir=run, slug=slug, mode=mode, run_id=job.run_id)
+    marker_start(core.qa_out_of(run).parent, order.faults, run_dir=run, slug=slug, mode=mode, run_id=job.run_id)
     return {
         "slug": slug,
         "target": target,
@@ -735,7 +747,7 @@ def _held_notice(run, slug, given, held, run_id):
         from . import plugin_log
 
         fields = {"kind": "cases_held", "run": run.name, "slug": slug, "run_id": run_id, "given": given, "held": held}
-        plugin_log.append_event(run.parent, "notice", fields)
+        plugin_log.append_event(run, "notice", fields)  # the log of the qa-out the run is in
     except Exception:  # noqa: BLE001, S110 - a notice must never break the dispatch
         pass
 
@@ -1071,7 +1083,7 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
 
     run = Path(run_dir).resolve()
     if not run.is_dir() or not core.is_run_dir(run) or not (run / ".data").is_dir():
-        raise core.BadInput(f"teardown: not a run folder (qa-out/<run>/ or qa-out/runs/<run>/): {run_dir}")
+        raise core.BadInput(f"teardown: not a run folder ({core.RUN_DIR_HINT}): {run_dir}")
     if not re.fullmatch(r"[\w.-]+", slug):
         raise core.BadInput(f"teardown: {slug!r} is no slug (dispatch printed it)")
     try:

@@ -341,12 +341,13 @@ def latest_run_context(project):
         except (OSError, ValueError, TypeError):
             pass
         return ctx
-    runs = []
-    for folder in (qa_out / "runs", qa_out):
-        try:
-            runs += [d for d in folder.iterdir() if d.is_dir() and not d.is_symlink() and (d / ".data").is_dir()]
-        except OSError:
-            pass
+    from . import workspace
+
+    runs = [d for d in workspace.ticket_and_plan_dirs(qa_out) if (d / ".data").is_dir()]
+    try:
+        runs += [d for d in (qa_out / "runs").iterdir() if d.is_dir() and not d.is_symlink() and (d / ".data").is_dir()]
+    except OSError:
+        pass
     try:
         runs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
         if runs:

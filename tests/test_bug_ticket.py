@@ -311,6 +311,20 @@ class Context(Base):
                 self.assertEqual(ctx["jira_config"]["link_type"], "Blocks")
                 self.assertEqual(ctx["link_ticket"], "PROJ-1")
 
+    def test_a_run_in_tickets_is_named_by_its_folder_name_alone(self):
+        d = self.rundir("tickets/PROJ-2-speed-form", plan=PLAN1, runs=[("form", RUN1)])
+        (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")
+        for kw in (
+            {"run": d.name, "bug": "BUG-1"},
+            {"run": "tickets/" + d.name, "bug": "1"},
+            {"ticket": "PROJ-2", "bug": "1"},
+        ):
+            with self.subTest(kw=kw):
+                self.assertEqual(Path(self.context(**kw)["source"]["path"]).resolve(), (d / "bugs/BUG-1.md").resolve())
+        self.rundir(d.name)  # the same name at qa-out's top too: the user names which
+        with self.assertRaisesRegex(core.BadInput, "two folders"):
+            self.context(run=d.name, bug="BUG-1")
+
     def test_a_markdown_report_and_a_description(self):
         md = self.proj / "notes/bug.md"
         md.parent.mkdir(parents=True)

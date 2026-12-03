@@ -61,6 +61,35 @@ class QaOut(Base):
             core.ensure_qa_out(core.DATA_DIR)
         self.assertFalse((core.DATA_DIR / "qa-out").exists())
 
+    def test_the_tickets_folder_is_found_without_being_made(self):
+        out = Path(os.path.realpath(self.proj)) / "qa-out"
+        for p in (self.proj, out, out / "tickets/PROJ-1/evidence", out / "runs/r"):
+            with self.subTest(p=p):
+                self.assertEqual(core.tickets_dir_of(p), out / "tickets")
+        self.assertFalse(out.exists())
+
+    def test_ensure_tickets_makes_it_once_owner_only_in_a_git_excluded_qa_out(self):
+        subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
+        tdir = core.ensure_tickets_dir(self.proj)
+        self.assertEqual(tdir, Path(os.path.realpath(self.proj)) / "qa-out/tickets")
+        for p in (tdir, tdir.parent):
+            self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o700, p)
+        self.assertIn("qa-out/", (self.proj / ".git/info/exclude").read_text().splitlines())
+        self.assertEqual(core.ensure_tickets_dir(tdir / "PROJ-1"), tdir)  # made once, found from inside
+
+    def test_ensure_tickets_refuses_a_link_or_a_file_in_its_place(self):
+        out = core.ensure_qa_out(self.proj)
+        elsewhere = self.t / "elsewhere"
+        elsewhere.mkdir()
+        (out / "tickets").symlink_to(elsewhere)
+        with self.assertRaisesRegex(core.BadInput, "not a folder"):
+            core.ensure_tickets_dir(self.proj)
+        (out / "tickets").unlink()
+        (out / "tickets").write_text("x")
+        with self.assertRaisesRegex(core.BadInput, "not a folder"):
+            core.ensure_tickets_dir(self.proj)
+        self.assertEqual(list(elsewhere.iterdir()), [])
+
     def test_ensure_says_why_it_cannot_make_it(self):
         (self.t / "file").write_text("x")
         with self.assertRaisesRegex(core.BadInput, "can't create"):
@@ -68,19 +97,20 @@ class QaOut(Base):
 
     def test_is_run_dir_takes_tickets_plans_and_explore_runs_not_runs_or_init(self):
         out = self.proj / "qa-out"
-        yes = [out / "PROJ-1", out / "2026-11-30-plan-x", out / "runs/2026-12-01-form"]
+        yes = [out / "PROJ-1", out / "2026-11-30-plan-x", out / "runs/2026-12-01-form", out / "tickets/PROJ-1-speed"]
         no = [out, out / "runs", out / "init", out / "traces", self.proj / "PROJ-1", self.proj / "runs/r"]
-        no += [out / "runs/r/evidence"]
+        no += [out / "runs/r/evidence", out / "tickets", out / "tickets/PROJ-1/bugs", self.proj / "tickets/PROJ-1"]
         for p in yes + no:
             with self.subTest(p=p):
                 self.assertEqual(core.is_run_dir(p), p in yes)
 
     def test_project_of_a_run_folder(self):
         proj = Path(os.path.realpath(self.proj))
-        for run in (self.proj / "qa-out/PROJ-1", self.proj / "qa-out/runs/r"):
+        for run in (self.proj / "qa-out/PROJ-1", self.proj / "qa-out/runs/r", self.proj / "qa-out/tickets/PROJ-1"):
             with self.subTest(run=run):
                 self.assertEqual(core.project_of(run), proj)
         for no in (
+            self.proj / "qa-out/tickets",
             self.proj / "qa-out/init",
             self.proj / "qa-out/runs",
             self.proj / "qa-out/traces",
@@ -93,12 +123,18 @@ class QaOut(Base):
         from qa_sdet import report, runstate
 
         out = self.proj / "qa-out"
-        for sub in ("runs/2026-12-01-form/.data", "init/.data", "traces/.data", "PROJ-1/.data"):
+        for sub in ("runs/2026-12-01-form/.data", "init/.data", "traces/.data", "PROJ-1/.data", "tickets/PROJ-2/.data"):
             (out / sub).mkdir(parents=True)
             (out / sub / "plan.json").write_text(json.dumps({"kind": "ticket", "tickets": [{"key": "PROJ-1"}]}))
-        self.assertEqual([p.name for p in runstate.plan_folders(out)], ["PROJ-1"])
+        os.utime(out / "PROJ-1/.data/plan.json", (1, 1))  # older: tickets/'s comes first
+        self.assertEqual([p.name for p in runstate.plan_folders(out)], ["PROJ-2", "PROJ-1"])
         index = report.render_index(out)
-        self.assertIn("PROJ-1", index)
+        self.assertIn("(PROJ-1/REPORT.md)", index)
+        self.assertIn("(tickets/PROJ-2/REPORT.md)", index)
+        (out / "tickets").rename(out / "real-tickets")
+        (out / "tickets").symlink_to(out / "real-tickets")  # a linked tickets/ is never read
+        self.assertEqual([p.name for p in runstate.plan_folders(out)], ["PROJ-1"])
+        self.assertNotIn("PROJ-2", report.render_index(out))
         self.assertNotIn("(runs/", index)  # no row links into qa-out/runs, qa-out/init or qa-out/traces
         self.assertNotIn("(init/", index)
         self.assertNotIn("(traces/", index)
@@ -183,7 +219,7 @@ class Layout(Base):
             self.assertEqual(hook.returncode, 0, hook.stderr)
 
         qa_out = self.proj / "qa-out"
-        self.assertEqual(ticket.parent, qa_out)
+        self.assertEqual(ticket.parent, qa_out / "tickets")
         self.assertEqual(plan.parent, qa_out)
         self.assertRegex(plan.name, r"^\d{4}-\d{2}-\d{2}-plan-x$")
         self.assertEqual(explore.parent, qa_out / "runs")
@@ -193,8 +229,9 @@ class Layout(Base):
         top = {p.name for p in qa_out.iterdir()}
         self.assertEqual(trace.parent, qa_out / "traces")
         self.assertEqual(trace.read_text(), "# Trace: speed zones\n")
+        self.assertNotIn("PROJ-1", top)  # a ticket's folder is in tickets/ only
         for want in (
-            "PROJ-1",
+            "tickets",
             plan.name,
             "README.md",
             "runs",
@@ -210,8 +247,8 @@ class Layout(Base):
         leftovers = [p for p in qa_out.rglob("*") if p.name in ("scratch", ".playwright-cli")]
         self.assertEqual(leftovers, [])
         index = (qa_out / "README.md").read_text()
-        self.assertIn("PROJ-1", index)
-        self.assertIn(plan.name, index)
+        self.assertIn("(tickets/PROJ-1/REPORT.md)", index)
+        self.assertIn(f"({plan.name}/REPORT.md)", index)
         self.assertNotIn("explore", index)
         self.assertNotIn("traces", index)
         log = [json.loads(x) for x in (qa_out / "plugin-log.jsonl").read_text().splitlines()]
@@ -221,6 +258,7 @@ class Layout(Base):
         self.assertIn(".playwright-cli/", excluded)
         status = subprocess.run(["git", "-C", str(self.proj), "status", "--porcelain"], capture_output=True, text=True)
         self.assertEqual(status.stdout, "")
+        self.assertTrue(list((ticket / ".data").glob("run-*.json.ingested")))  # memory read the run in tickets/
         self.assertFalse(hasattr(core, "PROJECTS"))  # no folder outside the project any more
 
     def empty_dirs(self, top):
@@ -253,8 +291,9 @@ class Layout(Base):
         self.assertEqual(self.empty_dirs(self.proj / "qa-out"), [])
 
     def test_a_ticket_folder_named_by_its_title_through_its_runs_and_a_legacy_one_renamed(self):
-        """rundir --title, a run (dispatch, report, prune), plan-find, the inbox and rundir again: one folder, never
-        renamed by a later title; a legacy <KEY> folder takes its slug the first time a title is given."""
+        """rundir --title, a run (dispatch, report, prune), plan-find, the inbox and rundir again: one folder in
+        tickets/, never renamed by a later title; a legacy <KEY> folder takes its slug the first time a title is given,
+        and a folder from before tickets/ moves in with its report, the index and memory's paths."""
         from support import PLAN1
 
         self.config(
@@ -263,7 +302,7 @@ class Layout(Base):
         )  # fmt: skip
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
         run = Path(self.qa("rundir", str(self.proj), "--keys", "1", "--title", "Speed limit form").strip())
-        self.assertEqual(run, self.home / "PROJ-1-speed-limit-form")
+        self.assertEqual(run, self.home / "tickets/PROJ-1-speed-limit-form")
         self.run_page(run, PLAN1)
         self.assertEqual(
             json.loads(self.qa("plan-find", str(self.proj), "--keys", "1"))["latest_run"]["run_dir"], str(run)
@@ -272,7 +311,7 @@ class Layout(Base):
             "inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1", "fields": {"summary": "s"}}])
         )
         self.assertIn("PROJ-1", inbox)
-        self.assertIn("(PROJ-1-speed-limit-form/REPORT.md)", (self.home / "README.md").read_text())
+        self.assertIn("(tickets/PROJ-1-speed-limit-form/REPORT.md)", (self.home / "README.md").read_text())
         for again in (["--title", "Speed limit form"], ["--title", "Speed limit form, reworded"], []):
             self.assertEqual(Path(self.qa("rundir", str(self.proj), "--keys", "PROJ-1", *again).strip()), run, again)
         legacy = Path(self.qa("rundir", str(self.proj), "--keys", "PROJ-2").strip())  # no title: the bare key
@@ -280,15 +319,30 @@ class Layout(Base):
         two = {**PLAN1, "tickets": [{**PLAN1["tickets"][0], "key": "PROJ-2", "summary": "Incident list"}]}
         self.run_page(legacy, {**two, "cases": [{**c, "ticket": "PROJ-2"} for c in PLAN1["cases"]]})
         renamed = Path(self.qa("rundir", str(self.proj), "--keys", "PROJ-2", "--title", "Incident list").strip())
-        moved = self.home / "PROJ-2-incident-list"
+        moved = self.home / "tickets/PROJ-2-incident-list"
         self.assertEqual(renamed, moved)
         self.assertNotIn(f"{legacy}/", (moved / "REPORT.md").read_text())
-        self.assertIn("(PROJ-2-incident-list/REPORT.md)", (self.home / "README.md").read_text())
+        self.assertIn("(tickets/PROJ-2-incident-list/REPORT.md)", (self.home / "README.md").read_text())
         self.assertEqual(
             json.loads(self.qa("plan-find", str(self.proj), "--keys", "2"))["latest_run"]["name"], moved.name
         )
-        tickets = sorted(p.name for p in self.home.iterdir() if p.is_dir() and p.name.startswith("PROJ-"))
-        self.assertEqual(tickets, ["PROJ-1-speed-limit-form", "PROJ-2-incident-list"])
+        old = self.home / "PROJ-3-zones"  # a folder an older version made at qa-out's top, with a run and a report
+        three = {**PLAN1, "tickets": [{**PLAN1["tickets"][0], "key": "PROJ-3", "summary": "Zones"}]}
+        (old / ".data").mkdir(parents=True)
+        self.run_page(old, {**three, "cases": [{**c, "ticket": "PROJ-3"} for c in PLAN1["cases"]]})
+        self.assertIn("(PROJ-3-zones/REPORT.md)", (self.home / "README.md").read_text())
+        self.assertEqual(
+            Path(self.qa("rundir", str(self.proj), "--keys", "PROJ-3").strip()), self.home / "tickets" / old.name
+        )
+        index = (self.home / "README.md").read_text()
+        self.assertIn("(tickets/PROJ-3-zones/REPORT.md)", index)
+        self.assertNotIn("(PROJ-3-zones/REPORT.md)", index)
+        self.assertEqual(
+            json.loads(self.qa("plan-find", str(self.proj), "--keys", "3"))["latest_run"]["name"], old.name
+        )
+        tickets = sorted(p.name for p in (self.home / "tickets").iterdir())
+        self.assertEqual(tickets, ["PROJ-1-speed-limit-form", "PROJ-2-incident-list", "PROJ-3-zones"])
+        self.assertFalse([p for p in self.home.iterdir() if p.name.startswith("PROJ-")])
 
     def test_a_scan_with_nothing_to_map_makes_no_init_folder(self):
         """init/ holds the scan files a mapper reads and the maps it writes: a scan with nothing for a mapper (no

@@ -386,8 +386,8 @@ class Hooks(Base):
         self.assertIn(f2.name, other.stderr)
         self.assertNotIn(f1.name, other.stderr)
 
-    def written(self, rel, body, agent="qa-sdet:qa-explorer", tool="Write"):
-        f = self.proj / "qa-out/r" / rel
+    def written(self, rel, body, agent="qa-sdet:qa-explorer", tool="Write", run="r"):
+        f = self.proj / "qa-out" / run / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(body)
         tin = {"file_path": str(f), "content": body} if tool == "Write" else {"file_path": str(f), "old_string": "x"}
@@ -413,6 +413,17 @@ class Hooks(Base):
                 said = [r[0] for r in con.execute("SELECT text FROM questions")]
                 con.close()
                 self.assertIn(f"Is 130 the maximum ({tool})?", said)
+
+    def test_a_plan_in_a_tickets_folder_is_in_memory_with_nothing_left_in_tickets(self):
+        import sqlite3
+
+        plan = {"tickets": [{"key": "PROJ-1"}], "cases": [], "questions": [{"text": "Is 0 a valid speed?"}]}
+        self.written(".data/plan.json", json.dumps(plan), agent="", run="tickets/PROJ-1-speed")
+        con = sqlite3.connect(Path(self.tmp.name) / "hook.db")
+        said = [r[0] for r in con.execute("SELECT text FROM questions")]
+        con.close()
+        self.assertIn("Is 0 a valid speed?", said)
+        self.assertEqual([p.name for p in (self.proj / "qa-out/tickets").iterdir()], ["PROJ-1-speed"])
 
     def test_an_explorer_hears_no_nudge_and_its_trace_lines_stay_lean(self):
         """No budgets or behaviour nudges (AGENTS.md): only the call trace run-cases and plugin-log analyze read."""

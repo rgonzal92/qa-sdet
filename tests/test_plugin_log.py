@@ -310,6 +310,15 @@ class PluginLogCore(Base):
         with self.assertRaises(core.BadInput):
             pl.add_note(self.proj, "   ")
 
+    def test_a_note_names_the_newest_run_in_tickets_too(self):
+        pl = self._mod()
+        old = self.rundir("2026-11-25-PROJ-42", runs=[("a", {"run_id": "r-1", "mode": "ticket", "target": "/a"})])
+        os.utime(old, (1, 1))
+        self.rundir("tickets/PROJ-43-zones", runs=[("zones", {"run_id": "r-2", "mode": "ticket", "target": "/zones"})])
+        rec = pl.add_note(self.proj, "the zones table loads slowly")
+        self.assertEqual((rec["run"], rec["slug"]), ("PROJ-43-zones", "zones"))
+        self.assertNotEqual(rec["run"], "tickets")  # tickets/ itself is no run
+
 
 class PluginLogAnonymizerAndExport(Base):
     def _mod(self):
@@ -418,15 +427,18 @@ class PluginLogAnonymizerAndExport(Base):
         anon = digest.Anonymizer(self.proj, {})
         txt = anon.text(
             f"wrote {out}/runs/2026-11-30-explore-depots/.data/run-depots.json, {out}/INBOX.md, "
-            f"{out}/init/code-map-frontend.json and {out}/traces/2026-12-02-depot-closures.md"
+            f"{out}/init/code-map-frontend.json, {out}/tickets/PROJ-7-depot-hours/REPORT.md "
+            f"and {out}/traces/2026-12-02-depot-closures.md"
         )
-        for leak in ("zone-planner", "depots", "closures"):
+        for leak in ("zone-planner", "depots", "closures", "hours"):
             self.assertNotIn(leak, txt, f"leaked {leak!r} in: {txt}")
         for keep in (
             "<project>/qa-out/runs/2026-11-30-",
             "/.data/run-",
             "<project>/qa-out/INBOX.md",
             "<project>/qa-out/init/",
+            "<project>/qa-out/tickets/",  # a ticket's folder: its name aliased, the folder it sits in kept
+            "/REPORT.md",
             "<project>/qa-out/traces/2026-12-02-",  # a saved /qa-sdet:qa-plan --trace report
         ):
             self.assertIn(keep, txt)

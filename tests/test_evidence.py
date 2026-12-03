@@ -289,6 +289,20 @@ class Annotate(Base):
         (p.parent / "same.png").symlink_to(p)  # a link within the same project stays allowed
         self.assertEqual(evidence.evidence_png(p.parent / "same.png"), p.resolve())
 
+    def test_a_ticket_run_in_tickets_is_this_projects(self):  # qa-out/tickets/<run>/evidence: one folder deeper
+        p = self.rundir("tickets/PROJ-1-speed") / "evidence" / "TC-1.png"
+        p.write_bytes(white_png(20, 20))
+        self.assertEqual(evidence.evidence_png(p), p.resolve())
+        self.assertEqual(
+            evidence.evidence_png(p.parent / "TC-2.png", must_exist=False), (p.parent / "TC-2.png").resolve()
+        )
+        other = self.t / "other" / "qa-out" / "tickets" / "r" / "evidence"
+        other.mkdir(parents=True)
+        (other / "a.png").write_bytes(p.read_bytes())
+        (p.parent / "a.png").symlink_to(other / "a.png")  # another project's, through a link
+        with self.assertRaisesRegex(core.BadInput, "of this project"):
+            evidence.evidence_png(p.parent / "a.png")
+
     def test_refuses_all_but_a_png_in_a_run_evidence_folder(self):
         p = self.png()
         ev, other, loose = p.parent, self.t / "other", self.proj / "qa-out" / "evidence"

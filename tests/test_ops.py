@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import time
@@ -137,7 +138,7 @@ class RunDir(Base):
     def test_a_ticket_folder_is_its_key_and_reused(self):  # one folder per ticket, updated in place on every re-run
         code, out, err = cli("rundir", str(self.proj), "--keys", "ab-1")
         run = Path(out.strip())
-        self.assertEqual((code, err, run), (0, "", self.proj.resolve() / "qa-out" / "AB-1"))
+        self.assertEqual((code, err, run), (0, "", self.proj.resolve() / "qa-out/tickets/AB-1"))
         # no bugs/ evidence/ repro/ scratch/ until an explorer runs (dispatch makes them, the teardown drops empty ones)
         self.assertEqual(sorted(p.name for p in run.iterdir()), [".data"])
         self.assertEqual(stat.S_IMODE(run.stat().st_mode), 0o700)
@@ -154,6 +155,8 @@ class RunDir(Base):
         self.assertEqual(cli("rundir", str(self.proj), "--keys", "AB-1")[0], 0)
         self.assertTrue((run / ".data").is_dir())
         self.assertEqual(sorted(p.name for p in run.parent.iterdir()), ["AB-1"])
+        self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), ["tickets"])  # none at the top
+        self.assertEqual(stat.S_IMODE(run.parent.stat().st_mode), 0o700)
 
     def test_run_roots_the_name_limit_and_what_git_ignores(self):
         """The runs/ and qa-out/ folders are owner-only; after <date>-<label>-999 a label is refused; every run
@@ -210,6 +213,22 @@ class RunDir(Base):
             code, out, err = cli("rundir", str(self.proj), "--keys", key)
             self.assertEqual((code, out), (2, ""), key)
             self.assertIn("not a folder", err)
+        self.assertFalse((self.proj / "qa-out/tickets").exists())  # a refused call leaves no empty tickets/
+
+    def test_a_tickets_folder_that_is_no_folder_is_refused(self):  # a planted link must not take every ticket's files
+        (self.proj / "qa-out").mkdir()
+        (self.t / "elsewhere").mkdir()
+        (self.proj / "qa-out/tickets").symlink_to(self.t / "elsewhere")
+        (self.proj / "qa-out/AB-9").mkdir()  # a legacy folder: not moved through the link either
+        for key in ("AB-1", "AB-9"):
+            code, out, err = cli("rundir", str(self.proj), "--keys", key, "--title", "Login")
+            self.assertEqual((code, out), (2, ""), key)
+            self.assertIn("not a folder", err)
+        self.assertEqual(list((self.t / "elsewhere").iterdir()), [])
+        self.assertTrue((self.proj / "qa-out/AB-9").is_dir())
+        (self.proj / "qa-out/tickets").unlink()
+        (self.proj / "qa-out/tickets").write_text("x")
+        self.assertEqual(cli("rundir", str(self.proj), "--keys", "AB-1")[0], 2)
 
     def test_non_git_and_bad_input(self):
         code, out, _ = cli("rundir", str(self.proj), "--route", "/form.html", "--prefix", "plan-")
@@ -286,6 +305,12 @@ class TicketFolderName(Base):
         (out / "PROJ-1-link").symlink_to(out / "PROJ-1")
         self.assertEqual([p.name for p in workspace.ticket_folders_for(out, "proj-1")], ["PROJ-1", "PROJ-1-login"])
         self.assertEqual(workspace.ticket_folders_for(out, "PROJ-2"), [])
+        for name in ("PROJ-2-speed", "PROJ-1-moved", "runs"):  # tickets/ holds them now; the top is read too
+            (out / "tickets" / name).mkdir(parents=True)
+        (out / "tickets/PROJ-2-link").symlink_to(out / "PROJ-1")
+        got = lambda key: [p.relative_to(out).as_posix() for p in workspace.ticket_folders_for(out, key)]
+        self.assertEqual(got("PROJ-2"), ["tickets/PROJ-2-speed"])
+        self.assertEqual(got("PROJ-1"), ["PROJ-1", "PROJ-1-login", "tickets/PROJ-1-moved"])  # a conflict to name
         self.assertEqual(workspace.ticket_folders_for(out, "not a key"), [])
         self.assertEqual(workspace.ticket_folders_for(self.t / "nope", "PROJ-1"), [])
 
@@ -296,17 +321,18 @@ class TicketFolderCli(Base):
     def setUp(self):
         super().setUp()
         self.out = workspace.project_dir(self.proj) / "qa-out"
+        self.tix = self.out / "tickets"
 
     def test_rundir_names_a_ticket_folder_by_its_title_and_prints_only_its_path(self):
         self.config(jiraKeyPrefix="PROJ")
         code, out, err = cli("rundir", str(self.proj), "--keys", "123", "--title", "Login validation")
-        self.assertEqual((code, out, err), (0, f"{self.out / 'PROJ-123-login-validation'}\n", ""))
-        (self.out / "PROJ-124").mkdir()  # a legacy folder: upgraded, said on stderr
+        self.assertEqual((code, out, err), (0, f"{self.tix / 'PROJ-123-login-validation'}\n", ""))
+        (self.out / "PROJ-124").mkdir()  # a legacy folder at qa-out's top: moved into tickets/, said on stderr
         code, out, err = cli("rundir", str(self.proj), "--keys", "PROJ-124", "--title=Speed form")
-        self.assertEqual((code, out), (0, f"{self.out / 'PROJ-124-speed-form'}\n"))
-        self.assertIn("renamed PROJ-124 -> PROJ-124-speed-form", err)
+        self.assertEqual((code, out), (0, f"{self.tix / 'PROJ-124-speed-form'}\n"))
+        self.assertIn("moved PROJ-124 -> tickets/PROJ-124-speed-form", err)
         code, out, err = cli("rundir", str(self.proj), "--keys", "123", "--title", "Login form", "--rename")
-        self.assertEqual((code, out), (0, f"{self.out / 'PROJ-123-login-form'}\n"))
+        self.assertEqual((code, out), (0, f"{self.tix / 'PROJ-123-login-form'}\n"))
         self.assertIn("renamed PROJ-123-login-validation -> PROJ-123-login-form", err)
         self.assertEqual(cli("rundir", str(self.proj), "--keys", "123")[1], out)  # no title: the folder there
         for bad in (
@@ -317,17 +343,19 @@ class TicketFolderCli(Base):
         ):
             with self.subTest(bad=bad):
                 self.assertEqual(cli("rundir", str(self.proj), *bad)[:2], (2, ""))
-        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["PROJ-123-login-form", "PROJ-124-speed-form"])
+        self.assertEqual(sorted(p.name for p in self.tix.iterdir()), ["PROJ-123-login-form", "PROJ-124-speed-form"])
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["tickets"])
 
 
 class TicketFolderLife(Base):
-    """ops.ticket_rundir: a ticket's folder is made once as <KEY>-<slug>, kept when the title changes, renamed only
-    on request, and a legacy bare <KEY> folder is upgraded in place; two folders for one key, a link or a live run is
-    refused, and nothing is deleted or overwritten."""
+    """ops.ticket_rundir: a ticket's folder is made once as tickets/<KEY>-<slug>, kept when the title changes, renamed
+    only on request; a legacy bare <KEY> folder is upgraded, and one at qa-out's top moves into tickets/; two folders for
+    one key, a link or a live run is refused, and nothing is deleted or overwritten."""
 
     def setUp(self):
         super().setUp()
         self.out = workspace.project_dir(self.proj) / "qa-out"
+        self.tix = self.out / "tickets"
 
     def rundir(self, key, title=None, rename=False):
         with contextlib.redirect_stderr(io.StringIO()) as err:
@@ -336,31 +364,56 @@ class TicketFolderLife(Base):
 
     def test_made_once_then_kept_whatever_title_comes_later(self):
         run, err = self.rundir("PROJ-1", "Login validation")
-        self.assertEqual((run, err), (self.out / "PROJ-1-login-validation", ""))
+        self.assertEqual((run, err), (self.tix / "PROJ-1-login-validation", ""))
         self.assertEqual(sorted(p.name for p in run.iterdir()), [".data"])
         (run / ".data/plan.json").write_text("{}")
         for title in ("Login validation", None, "Login form validation (reworded in Jira)"):
             with self.subTest(title=title):
                 self.assertEqual(self.rundir("PROJ-1", title), (run, ""))  # no churn: links and tabs keep working
-        self.assertEqual([p.name for p in self.out.iterdir()], [run.name])
+        self.assertEqual([p.name for p in self.tix.iterdir()], [run.name])
         moved, err = self.rundir("PROJ-1", "Login form validation", rename=True)
-        self.assertEqual(moved, self.out / "PROJ-1-login-form-validation")
+        self.assertEqual(moved, self.tix / "PROJ-1-login-form-validation")
         self.assertIn("renamed PROJ-1-login-validation -> PROJ-1-login-form-validation", err)
         self.assertEqual((moved / ".data/plan.json").read_text(), "{}")
-        self.assertEqual([p.name for p in self.out.iterdir()], [moved.name])
+        self.assertEqual([p.name for p in self.tix.iterdir()], [moved.name])
         self.assertEqual(self.rundir("PROJ-1", "!!!", rename=True), (moved, ""))  # no slug: no name to move to
 
     def test_a_new_ticket_with_no_title_is_its_key_and_upgraded_once_a_title_comes(self):
         bare, _ = self.rundir("PROJ-2")
-        self.assertEqual(bare, self.out / "PROJ-2")
+        self.assertEqual(bare, self.tix / "PROJ-2")
         (bare / "bugs").mkdir()
         (bare / "bugs/BUG-1.md").write_text("draft")
         self.assertEqual(self.rundir("PROJ-2", "")[0], bare)
         run, err = self.rundir("PROJ-2", "Incident list")
-        self.assertEqual(run, self.out / "PROJ-2-incident-list")
+        self.assertEqual(run, self.tix / "PROJ-2-incident-list")
         self.assertIn("renamed PROJ-2 -> PROJ-2-incident-list", err)
         self.assertEqual((run / "bugs/BUG-1.md").read_text(), "draft")
-        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["PROJ-2-incident-list"])
+        self.assertEqual(sorted(p.name for p in self.tix.iterdir()), ["PROJ-2-incident-list"])
+
+    def test_a_folder_at_qa_outs_top_moves_into_tickets_on_its_next_rundir(self):
+        for name in ("PROJ-7-speed-form", "PROJ-8"):
+            (self.out / name / "bugs").mkdir(parents=True)
+            (self.out / name / "bugs/BUG-1.md").write_text(name)
+        (self.out / "2026-11-30-plan-x/.data").mkdir(parents=True)  # a text plan stays at the top
+        run, err = self.rundir("PROJ-7")
+        self.assertEqual(run, self.tix / "PROJ-7-speed-form")  # its name kept: no title asked for another
+        self.assertIn("moved PROJ-7-speed-form -> tickets/PROJ-7-speed-form", err)
+        run, err = self.rundir("PROJ-8", "Incident list")  # a bare <KEY> takes its slug as it moves
+        self.assertEqual(run, self.tix / "PROJ-8-incident-list")
+        self.assertIn("moved PROJ-8 -> tickets/PROJ-8-incident-list", err)
+        self.assertEqual((run / "bugs/BUG-1.md").read_text(), "PROJ-8")
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["2026-11-30-plan-x", "tickets"])
+        self.assertEqual(self.rundir("PROJ-8"), (run, ""))  # found in tickets/ from now on
+
+    def test_a_ticket_in_both_tickets_and_the_top_is_a_conflict(self):
+        (self.out / "PROJ-6/.data").mkdir(parents=True)
+        (self.tix / "PROJ-6-login/.data").mkdir(parents=True)
+        with self.assertRaisesRegex(core.BadInput, r"PROJ-6, tickets/PROJ-6-login"):
+            self.rundir("PROJ-6", "Login")
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["PROJ-6", "tickets"])
+        (self.tix / "PROJ-9-x").symlink_to(self.t)  # a planted link in tickets/ too
+        with self.assertRaisesRegex(core.BadInput, "not a folder"):
+            self.rundir("PROJ-9")
 
     def test_two_folders_for_one_key_a_link_or_a_file_is_refused(self):
         for name in ("PROJ-1", "PROJ-1-old-title"):
@@ -377,19 +430,22 @@ class TicketFolderLife(Base):
                 self.rundir(key, "Login")
         self.assertEqual(
             sorted(p.name for p in self.out.iterdir()),
-            ["PROJ-1", "PROJ-1-old-title", "PROJ-3-x", "PROJ-4", "PROJ-4-login"],
+            ["PROJ-1", "PROJ-1-old-title", "PROJ-3-x", "PROJ-4", "PROJ-4-login"],  # and no empty tickets/
         )
         self.assertEqual(list((self.t / "elsewhere").iterdir()), [])
 
     def test_a_folder_a_live_run_works_in_is_not_renamed(self):
-        (self.out / "PROJ-5/.data").mkdir(parents=True)
-        ops.marker_start(self.proj, run_dir=self.out / "PROJ-5", slug="form")
-        with self.assertRaisesRegex(core.BadInput, "run is active in it"):
-            self.rundir("PROJ-5", "Speed form")
-        self.assertTrue((self.out / "PROJ-5").is_dir())
-        self.assertEqual(self.rundir("PROJ-5")[0], self.out / "PROJ-5")  # reused as it is: no rename asked
-        ops.marker_start(self.proj, t=time.time() - 9 * 3600, run_dir=self.out / "PROJ-5", slug="form")  # expired
-        self.assertEqual(self.rundir("PROJ-5", "Speed form")[0], self.out / "PROJ-5-speed-form")
+        for top in (self.tix, self.out):  # a folder in tickets/, and one at qa-out's top that would move
+            run = top / "PROJ-5"
+            (run / ".data").mkdir(parents=True)
+            ops.marker_start(self.proj, run_dir=run, slug="form")
+            with self.subTest(top=top.name), self.assertRaisesRegex(core.BadInput, "run is active in it"):
+                self.rundir("PROJ-5", "Speed form")
+            self.assertTrue(run.is_dir())
+            self.assertEqual(self.rundir("PROJ-5")[0], run)  # reused where it is: no rename asked, no move mid-run
+            ops.marker_start(self.proj, t=time.time() - 9 * 3600, run_dir=run, slug="form")  # expired
+            self.assertEqual(self.rundir("PROJ-5", "Speed form")[0], self.tix / "PROJ-5-speed-form")
+            shutil.rmtree(self.tix / "PROJ-5-speed-form")
 
 
 class TicketFolderRename(Base):
@@ -433,8 +489,8 @@ class TicketFolderRename(Base):
         sib_mtime, sib_text = sib_plan.stat().st_mtime_ns, sib_plan.read_text()
         history = (old / ".data/history.jsonl").read_text()
         with contextlib.redirect_stderr(io.StringIO()):
-            new = ops.ticket_rundir(self.proj, "PROJ-1", "Speed limit form")
-        self.assertEqual(new, self.out / "PROJ-1-speed-limit-form")
+            new = ops.ticket_rundir(self.proj, "PROJ-1", "Speed limit form")  # moved into tickets/ as it is renamed
+        self.assertEqual(new, self.out / "tickets/PROJ-1-speed-limit-form")
         self.assertFalse(old.exists())
         for f, ns in kept.items():
             self.assertEqual((new / f.relative_to(old)).stat().st_mtime_ns, ns, f.name)
@@ -442,7 +498,7 @@ class TicketFolderRename(Base):
         self.assertIn(str(new / "bugs/BUG-1.md"), text)
         self.assertNotIn(f"{old}/", text + (new / "REPORT.md").read_text())
         index = (self.out / "README.md").read_text()
-        self.assertIn("(PROJ-1-speed-limit-form/REPORT.md)", index)
+        self.assertIn("(tickets/PROJ-1-speed-limit-form/REPORT.md)", index)
         self.assertNotIn("(PROJ-1/REPORT.md)", index)
         self.assertEqual(
             (sib_plan.read_text(), sib_plan.stat().st_mtime_ns), (sib_text, sib_mtime)
@@ -1213,19 +1269,22 @@ class Prune(Base):
         """playwright-cli writes .playwright-cli/ under the folder it is called from, so a call made from qa-out/ or a
         run folder leaves raw page captures there (a sign-in page's too) that nothing scrubs."""
         run = self.rundir("2026-11-25-form")
+        ticket = self.rundir("tickets/PROJ-1-speed-form")
         strays = [
             self.proj / "qa-out/.playwright-cli/page-1.yml",
             self.proj / "qa-out/init/.playwright-cli/console-1.log",
             run / ".playwright-cli/page-2.yml",
+            self.proj / "qa-out/tickets/.playwright-cli/page-3.yml",
+            ticket / ".playwright-cli/page-4.yml",
         ]
         week_ago = time.time() - 8 * 86400
         for f in strays:
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text("raw page text")
             os.utime(f, (week_ago, week_ago))
-        self.assertEqual(ops.prune(self.proj), 3)
-        self.assertEqual([f.exists() for f in strays], [False] * 3)
-        self.assertEqual([f.parent.exists() for f in strays], [False] * 3)  # emptied: the folders go too
+        self.assertEqual(ops.prune(self.proj), 5)
+        self.assertEqual([f.exists() for f in strays], [False] * 5)
+        self.assertEqual([f.parent.exists() for f in strays], [False] * 5)  # emptied: the folders go too
         strays[1].parent.mkdir()  # playwright-cli makes it again on its next call there
         strays[1].write_text("raw page text")  # made during the run: its teardown takes it
         self.assertEqual(ops.prune(self.proj, run=run), 1)

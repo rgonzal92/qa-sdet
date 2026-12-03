@@ -255,8 +255,9 @@ class Dispatch(Base):
         self.assertEqual(run.parent, self.proj.resolve() / "qa-out/runs")
 
     def test_resume_and_retest_in_a_ticket_folder(self):
-        """qa-run's and qa-verify's --resume and --retest run in the ticket's own folder, qa-out/<KEY>/: plan-find reads its state
-        there, and dispatch gives the open cases (resume) or the ones it names (retest) with the marker in qa-out."""
+        """qa-run's and qa-verify's --resume and --retest run in the ticket's own folder, qa-out/tickets/<KEY>/: plan-find
+        reads its state there, and dispatch gives the open cases (resume) or the ones it names (retest) with the marker
+        in qa-out."""
         from support import PLAN1
 
         from qa_sdet import ops, runstate
@@ -275,7 +276,8 @@ class Dispatch(Base):
         retest = json.loads(cli("dispatch", str(run), "--route", "/form", "--cases", "TC-2")[1])  # --retest
         self.assertEqual(retest["case_count"], 1)
         self.assertEqual(json.loads((self.home / ".active").read_text())["run_dir"], str(run))
-        self.assertTrue({self.run_dir.name, "PROJ-1"} <= {p.name for p in (self.proj / "qa-out").iterdir()})
+        self.assertEqual(run.parent, self.home / "tickets")
+        self.assertFalse((run.parent / ".active").exists())  # the marker is qa-out's, not tickets/'s
 
     def test_faults_goes_to_the_marker_and_the_brief(self):
         marker = lambda: json.loads((self.home / ".active").read_text())

@@ -37,7 +37,7 @@ def _newest_run_file(run_dir):
 
 def _run_date(run_dir, plan):
     """A folder's date: from its name (a dated run folder), else the local day its newest run file was written (a
-    ticket's folder, qa-out/<KEY>-<slug>/, holds every re-run), else the plan's `created`."""
+    ticket's folder, qa-out/tickets/<KEY>-<slug>/, holds every re-run), else the plan's `created`."""
     m = re.match(r"\d{4}-\d{2}-\d{2}", Path(run_dir).name)
     if m:
         return m.group(0)
@@ -618,17 +618,15 @@ def run_summary(run_dir: str | Path, loaded: dict[str, Any] | None = None) -> tu
 
 
 def render_index(qa_out, loaded=None):
-    """qa-out/README.md: every ticket's and plan's folder with a REPORT.md or a plan, newest first (an explore folder an
-    older version left in qa-out is not listed; a folder that can't be read is, as unreadable). `loaded`: {folder:
-    results.load_run's read of it} the caller has already (write_report's own folder)."""
+    """qa-out/README.md: every ticket's (in tickets/, or an older one at qa-out's top) and plan's folder with a
+    REPORT.md or a plan, newest first, each linked by its path in qa-out (an explore folder an older version left in
+    qa-out is not listed; a folder that can't be read is, as unreadable). `loaded`: {folder: results.load_run's read
+    of it} the caller has already (write_report's own folder)."""
     qa_out = Path(qa_out)
     runs = [
         p
-        for p in qa_out.iterdir()
-        if p.is_dir()
-        and not p.is_symlink()
-        and p.name not in core.RUN_ROOTS_ONLY  # explore runs and code maps: no ticket or plan
-        and ((p / "REPORT.md").exists() or (p / ".data" / "plan.json").exists())
+        for p in workspace.ticket_and_plan_dirs(qa_out)  # explore runs and code maps: no ticket or plan
+        if (p / "REPORT.md").exists() or (p / ".data" / "plan.json").exists()
     ]
     when = lambda p: max(
         (results.mtime(x) for x in (p, p / "REPORT.md", p / ".data" / "plan.json") if x.exists()), default=0.0
@@ -646,9 +644,7 @@ def render_index(qa_out, loaded=None):
         if kind in ("explore", "map", "locators"):  # an exploration's (an older version's): in qa-out/runs now
             continue
         name = md.one_line(label).replace("[", "\\[").replace("]", "\\]")
-        rows.append(
-            ((date, ts), md.row(date, md.Raw(f"[{name}]({quote(p.name, safe='+')}/REPORT.md)"), kind, verdicts, n))
-        )
+        rows.append(((date, ts), md.row(date, md.Raw(f"[{name}]({_index_link(qa_out, p)})"), kind, verdicts, n)))
     rows.sort(key=lambda x: x[0], reverse=True)
     return (
         "\n".join(
@@ -663,6 +659,11 @@ def render_index(qa_out, loaded=None):
         )
         + "\n"
     )
+
+
+def _index_link(qa_out, run):
+    """A run's REPORT.md as qa-out/README.md links it: by its path in qa-out (tickets/<KEY>-<slug>/REPORT.md)."""
+    return quote(run.relative_to(qa_out).as_posix(), safe="/+") + "/REPORT.md"
 
 
 def _scrub_run(run_dir):
@@ -756,7 +757,7 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[
     a file). Validation issues go in the handoff and in the plugin log (`report_validation`)."""
     run_dir = Path(run_dir).resolve()
     if not run_dir.is_dir() or not core.is_run_dir(run_dir):
-        raise core.BadInput(f"report: not a run folder (qa-out/<run>/ or qa-out/runs/<run>/): {run_dir}")
+        raise core.BadInput(f"report: not a run folder ({core.RUN_DIR_HINT}): {run_dir}")
 
     live = workspace.run_of(
         core.qa_out_of(run_dir)
@@ -772,7 +773,8 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[
     # Two reports at once (two sessions, or report + hook): without the lock the later index write could be one
     # rendered before the other run's REPORT.md existed, and that run would vanish from the index; and two renders
     # must not both read the old history file. The history line goes first: the handoff's History shows this run too.
-    fd = os.open(run_dir.parent, os.O_RDONLY)  # the runs' folder itself (qa-out, qa-out/runs): no lock file left
+    qa_out = core.qa_out_of(run_dir)
+    fd = os.open(qa_out, os.O_RDONLY)  # qa-out itself, as a ticket folder's move takes it (ops._locked): no lock file
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:
@@ -782,13 +784,6 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[
         if loaded is not None:
             _write_history(run_dir, loaded)
         text, drafts, handoff = _render_or_notice(run_dir, loaded)
-        if "\n## Report validation warnings\n" in handoff:
-            issues = handoff.split("\n## Report validation warnings\n", 1)[1].strip().splitlines()
-            from . import plugin_log
-
-            plugin_log.notice(
-                run_dir, "report_validation", {"run": run_dir.name, "issues": len(issues), "detail": "; ".join(issues)}
-            )
         core.write(run_dir / "REPORT.md", text)
         # Jira comments: written with the report; one no longer due is removed. A failed render removes them all: an
         # earlier pass would stay postable after the run turned FAIL. A .md twin is from before the plain-text comment.
@@ -797,10 +792,17 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[
         for old in [*run_dir.glob("jira-comment*.md"), *run_dir.glob("jira-comment*.txt")]:
             if old.name not in drafts and (old.is_symlink() or old.is_file()):
                 old.unlink(missing_ok=True)
-        if index and run_dir.parent.name == "qa-out":  # the index of tickets and plans; an explore run has none
-            core.write(run_dir.parent / "README.md", render_index(run_dir.parent, {run_dir: loaded}))
+        if index and run_dir.parent.name in ("qa-out", core.TICKETS_DIR):  # tickets and plans; explore runs have none
+            core.write(qa_out / "README.md", render_index(qa_out, {run_dir: loaded}))
     finally:
         os.close(fd)
+    if "\n## Report validation warnings\n" in handoff:  # after the lock: the log's writer takes qa-out's too
+        issues = handoff.split("\n## Report validation warnings\n", 1)[1].strip().splitlines()
+        from . import plugin_log
+
+        plugin_log.notice(
+            run_dir, "report_validation", {"run": run_dir.name, "issues": len(issues), "detail": "; ".join(issues)}
+        )
     return run_dir / "REPORT.md", handoff
 
 

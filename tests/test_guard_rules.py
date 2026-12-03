@@ -357,10 +357,11 @@ class Explorer(Case):
         self.assertEqual(run(cmd), "allow")
         self.assertIn("trace-out", g.COORDINATOR_CMDS)
         bare = project(slug="form")  # a marker without run_dir: the explorer's files may go in any run of the project
-        for folder in ("traces", "init", "runs"):  # qa-out's folders that are no run themselves
+        for folder in ("traces", "init", "runs", "tickets"):  # qa-out's folders that are no run themselves
             path = bare / f"qa-out/{folder}/bugs/BUG-1.md"
             self.assertEqual(file_tool("Write", path, EX, bare, content="x"), "deny", path)
         self.assertIsNone(file_tool("Write", bare / "qa-out/T-2/bugs/BUG-1.md", EX, bare, content="x"))  # a run's
+        self.assertIsNone(file_tool("Write", bare / "qa-out/tickets/T-2/bugs/BUG-1.md", EX, bare, content="x"))
 
     def test_the_page_probes_are_the_explorers_and_approved_at_once(self):
         for cmd in (

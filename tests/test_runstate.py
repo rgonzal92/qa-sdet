@@ -454,6 +454,22 @@ class TicketFolder(Rendering):
         with self.assertRaisesRegex(core.BadInput, "PROJ-1-old-title, PROJ-1-speed-limit-form"):
             runstate.plan_find(self.proj, run_dir="PROJ-1")
 
+    def test_a_ticket_folder_in_tickets_is_found_by_key_name_and_path(self):
+        mine = self.rundir("tickets/PROJ-1-speed-limit-form", plan=PLAN1, runs=[("form", self.ran(("TC-2", "PASS")))])
+        self.assertEqual(runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]["run_dir"], str(mine.resolve()))
+        for given in ("PROJ-1", mine.name, "tickets/" + mine.name, str(mine)):
+            with self.subTest(given=given):
+                self.assertEqual(runstate.plan_find(self.proj, run_dir=given)["latest_run"]["name"], mine.name)
+        self.rundir("PROJ-1", plan=PLAN1)  # the same ticket at qa-out's top too: a conflict named by path
+        with self.assertRaisesRegex(core.BadInput, "PROJ-1, tickets/PROJ-1-speed-limit-form"):
+            runstate.plan_find(self.proj, keys=["PROJ-1"])
+        self.rundir(mine.name, plan=PLAN1)  # one name in both places: the user names which
+        with self.assertRaisesRegex(core.BadInput, "two folders"):
+            runstate.plan_find(self.proj, run_dir=mine.name)
+        self.assertEqual(
+            runstate.plan_find(self.proj, run_dir="tickets/" + mine.name)["latest_run"]["run_dir"], str(mine.resolve())
+        )
+
     def test_the_newest_ticket_folder_is_the_tickets_latest_qa(self):
         self.age(self.rundir(plan=PLAN, runs=[("form", RUN_FORM)]))
         self.rundir("PROJ-1", plan=PLAN1, runs=[("form", self.ran(("TC-1", "PASS"), ("TC-2", "PASS")))])
@@ -568,11 +584,11 @@ class TicketFolder(Rendering):
 class NextAction(Rendering):
     """runstate.next_action (teardown's last line): after each explorer, continue, recover the sign-in once, or stop."""
 
-    def folder(self, *runs):
+    def folder(self, *runs, top=""):
         import time
 
         self.n = getattr(self, "n", 0) + 1  # a folder of its own each time: an earlier run file would make a streak
-        d = self.rundir(f"2026-11-25-multi-{self.n}", plan={"kind": "ticket", "tickets": [], "cases": []})
+        d = self.rundir(f"{top}2026-11-25-multi-{self.n}", plan={"kind": "ticket", "tickets": [], "cases": []})
         for i, (slug, run) in enumerate(runs):
             f = d / f".data/run-{slug}.json"
             f.write_text(json.dumps(run))
@@ -651,6 +667,20 @@ class NextAction(Rendering):
         os.utime(later / ".data/brief-c.md", (time.time() + 3600,) * 2)
         os.utime(later / ".data/run-c.json", (time.time() + 3660,) * 2)
         self.assertEqual(runstate.next_action(later, "c")["action"], "continue")
+
+    def test_the_ticket_before_counts_from_tickets_and_from_qa_outs_top(self):
+        """Ticket folders sit in qa-out/tickets/ (older ones at qa-out's top): the row runs across both."""
+        import time
+
+        blocked = {"status": "BLOCKED", "block_scope": "page", "summary": "500"}
+        for first, then in (("", "tickets/"), ("tickets/", ""), ("tickets/", "tickets/")):
+            with self.subTest(first=first, then=then):
+                a, b = self.folder(("a", blocked), top=first), self.folder(("b", blocked), top=then)
+                os.utime(a / ".data/run-a.json", (time.time() + 1000 * self.n,) * 2)
+                self.assertEqual(runstate.next_action(a, "a")["action"], "continue")
+                (b / ".data/brief-b.md").write_text("route: /b\n")
+                os.utime(b / ".data/run-b.json", (time.time() + 1000 * self.n + 60,) * 2)
+                self.assertEqual(runstate.next_action(b, "b")["action"], "abort")
 
     def test_a_route_that_ran_since_the_ticket_before_breaks_the_row(self):
         """Ticket A ends on a page blocker; ticket B's first route completes, its second is blocked: not in a row."""
