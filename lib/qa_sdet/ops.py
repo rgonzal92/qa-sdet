@@ -1082,8 +1082,9 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     pass, the run's files not yet in memory are saved there (no main-session Stop hook does it: an explorer that ended
     without its own stop, and the signals saved here), the run's snapshots and temp files are pruned, and next-action
     says what comes next. A finished explorer's
-    browser stays open for the next page's page-start only when another page of this run follows (`--no-index`, index
-    False) and next-action says `continue`: else it is closed here. Prints REPORT.md's digest (report_digest), the
+    browser stays open, warm with its sign-in, for the next page's or the next run's page-start; it is closed only
+    after an explorer that never finished or a dead sign-in (next-action `recover_sso`). `--no-index` skips
+    qa-out/README.md. Prints REPORT.md's digest (report_digest), the
     handoff's (handoff_digest: the changes made in the app, What to do, validation warnings), the path, the prune count
     and a last line `next-action: <json>`."""
     from . import ingest, report, runfile, runstate  # report, runfile and runstate sit below this module
@@ -1099,19 +1100,20 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
         doc = {}
     status = str(doc.get("status") or "") if isinstance(doc, dict) else ""
     closed = ""
-    if status.upper() in ("", "INCOMPLETE"):  # it never reached `finish --close`: its browser may still be open
+    if status.upper() in ("", "INCOMPLETE"):  # it never reached `finish --close`: its browser's state is unknown
         runfile._save_signals(run, slug)
-        closed = runfile._close_browser()
+        closed = runfile._close_browser("crashed")
     marker_stop(project)
     path, handoff = report.write_report_with_handoff(run, index=index)
     ingest.ingest_pending(run)  # after the report, which reads the run once; never raises
     pruned = prune(project, run=run)
     nxt = runstate.next_action(run, slug)
-    if not closed and (index or nxt.get("action") != "continue"):  # no page of this run follows: nothing to keep it for
-        closed = runfile._close_browser()
+    if not closed and nxt.get("action") == "recover_sso":  # a dead sign-in: qa-login starts from a closed browser
+        closed = runfile._close_browser("expired")
     print(report_digest(path.read_text(encoding="utf-8")))
     print("\n" + handoff_digest(handoff))
     print(f"\nREPORT: {path}")
-    print(f"pruned {pruned} snapshot and temp files" + (f"; the explorer's browser: {closed}" if closed else ""))
+    warm = "the browser stays warm for the next page or run (qa-mem session-close closes it)"
+    print(f"pruned {pruned} snapshot and temp files; " + (f"the explorer's browser: {closed}" if closed else warm))
     print("next-action: " + json.dumps(nxt))
     return 0

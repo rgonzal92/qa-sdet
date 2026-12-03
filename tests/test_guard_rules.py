@@ -255,6 +255,32 @@ class ProfileAndData(Case):
         )
         self.assertEqual(run(f"playwright-cli -s=qa open --profile {MAIN} https://qa.traffic.example/"), "allow")
 
+    def test_open_takes_this_configs_profile_and_no_other(self):  # 0.42: one profile per app, environment, browser
+        saved = CFG.read_text()
+        self.addCleanup(CFG.write_text, saved)
+        CFG.write_text(
+            json.dumps(
+                {
+                    **json.loads(saved),
+                    "app": "traffic-ui",
+                    "qaBaseUrl": "https://qa.traffic.example",
+                    "browser": "chrome",
+                }
+            )
+        )
+        mine = PROF / g.guard_paths.profile_key(json.loads(CFG.read_text()))
+        self.assertEqual(run(f"playwright-cli -s=qa open --profile {mine} https://qa.traffic.example/"), "allow")
+        self.assertEqual(run(f"playwright-cli -s=qa open --profile {MAIN} https://qa.traffic.example/"), "allow")
+        self.each("deny", [
+            f"playwright-cli -s=qa open --profile {PROF}/billing-qa-traffic-example-chrome-1234abcd https://qa.traffic.example/",
+            f"cat {PROF}/.{mine.name}.meta.json",
+            f"cat {PROF}/.{mine.name}.open.json",
+            f"ls {PROF}/.tmp",
+            f"cat {mine}/Default/Cookies",
+        ])  # fmt: skip
+        for path in (PROF / f".{mine.name}.signed-in", mine / "Default/Cookies"):
+            self.assertEqual(file_tool("Read", path, cwd=RUN), "deny")
+
     def test_nobody_writes_the_data_folder(self):
         self.each(
             "deny",
@@ -303,6 +329,14 @@ class QaMemAsks(Case):
         )
         self.assertEqual(run("qa-mem forget findings && playwright-cli -s=qa snapshot"), "ask")
         self.each("allow", ["qa-mem setup-permissions", "qa-mem where", "qa-mem card /form"])
+
+    def test_the_session_commands_are_the_main_sessions_and_a_reset_asks(self):  # 0.42
+        self.each("allow", ["qa-mem login-finish", "qa-mem login-finish --build", "qa-mem session-close"])
+        self.assertEqual(run("qa-mem session-reset"), "ask")  # it deletes the signed-in profile
+        self.assertIn("deletes the signed-in", g.HELD[g.PROFILE_RESET_WORD])
+        for cmd in ("qa-mem login-finish", "qa-mem session-close", "qa-mem session-reset"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(ex(cmd), "deny")  # never the explorer's
 
 
 class Explorer(Case):

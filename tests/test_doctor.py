@@ -347,7 +347,6 @@ class Doctor(Base):
             )
             self.assertEqual(cli("login-ok")[0], 2)  # gone: it recorded a sign-in without checking one
             with mock.patch.object(subprocess, "run", return_value=done(0)):
-                self.config(app="x", browser="chrome")
                 cli_mod.main(["browser-open"])  # a test run keeps the sign-in
                 self.assertTrue(session.signed_in_stamp().exists())
                 cli_mod.main(["browser-open", "--session", "qa-login", "--headed"])  # a new sign-in starts: forget it
@@ -821,8 +820,13 @@ class DoctorRun(Base):
         sock.parent.mkdir(parents=True)
         sock.write_text("")
         problems, out = self.run_doctor()
-        self.assertIn("note browser session open (qa): a run or /qa-sdet:qa-login is using the signed-in profile", out)
+        self.assertIn("warm QA browser open (qa): runs reuse it and its sign-in; closes after 480 idle minutes", out)
+        self.assertNotIn("close-all", out)  # 0.42: never told to close the warm sign-in
         self.assertEqual(problems, clean)
+        login = sock.with_name("0123456789abcdef-qa-login.sock")
+        login.write_text("")
+        self.assertIn("note a /qa-sdet:qa-login sign-in window is open and holds the profile", self.run_doctor()[1])
+        login.unlink()
         sock.unlink()
         self.assertFalse(self.home.exists())  # doctor never makes qa-out
         (self.t / "elsewhere").mkdir()

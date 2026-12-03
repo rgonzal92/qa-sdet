@@ -698,25 +698,32 @@ class Finish(RunFileBase):
         self.assertIn("boom", (self.d / ".data/console-form.log").read_text())
         self.assertIn("/api/zones", (self.d / ".data/requests-form.log").read_text())
 
-    def test_a_close_that_hangs_kills_the_browser(self):  # teardown's close (finish keeps the browser since 2026-12-01)
+    def test_a_close_that_hangs_stops_its_own_browser(self):  # teardown's close; 0.42: never kill-all
         from qa_sdet import runfile, session
 
-        with mock.patch.object(session, "pw", side_effect=Browser(hangs=True)), mock.patch("subprocess.run") as run:
-            self.assertEqual(runfile._close_browser(), "browser close hung: killed")
-        self.assertEqual(run.call_args[0][0], ["playwright-cli", "kill-all"])
+        stop = mock.patch.object(session, "_force_stop_profile", return_value=True)
+        with (
+            mock.patch.object(session, "pw", side_effect=Browser(hangs=True)),
+            stop as stopped,
+            mock.patch("subprocess.run") as run,
+        ):
+            self.assertEqual(runfile._close_browser(), "browser close hung: stopped")
+        self.assertEqual(stopped.call_args[0][0], session.profile_dir())
+        self.assertFalse(run.called)
 
     def test_a_close_that_hung_is_logged_with_whether_it_was_killed(self):
-        import subprocess
 
         from qa_sdet import runfile, session
 
         self.home.mkdir(exist_ok=True)
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
-        with mock.patch.object(session, "pw", side_effect=Browser(hangs=True)), mock.patch("subprocess.run"):
-            runfile._close_browser()
-        kill_hangs = mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("kill-all", 60))
-        with mock.patch.object(session, "pw", side_effect=Browser(hangs=True)), kill_hangs:
-            self.assertEqual(runfile._close_browser(), "browser close hung; kill-all failed too")
+        for stopped in (True, False):
+            with (
+                mock.patch.object(session, "pw", side_effect=Browser(hangs=True)),
+                mock.patch.object(session, "_force_stop_profile", return_value=stopped),
+            ):
+                said = runfile._close_browser()
+        self.assertEqual(said, "browser close hung; could not stop it")
         with mock.patch.object(session, "pw", side_effect=Browser()):
             runfile._close_browser()  # a close that went through: nothing to say
         log = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()]

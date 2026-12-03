@@ -135,7 +135,8 @@ class BrowserOpen(Base):
         ):
             code = cli_mod.main(["browser-open", "--session", "qa-login", "--headed", "https://qa.example/"])
         self.assertEqual(code, 3)  # playwright-cli's exit code
-        profile = core.DATA_DIR / "profiles" / "main"
+        profile = session.profile_dir({"browser": "msedge"})  # this config's own profile (0.42: no shared `main`)
+        self.assertEqual(profile.parent, core.DATA_DIR / "profiles")
         argv, kw = run.call_args
         self.assertEqual(
             argv[0],
@@ -161,8 +162,16 @@ class BrowserOpen(Base):
             self.assertEqual(cli_mod.main(["browser-open"]), 0)
         self.assertEqual(
             run.call_args[0][0],
-            ["playwright-cli", "-s=qa", "open", "--browser=msedge", "--profile", str(profile), "--idle-timeout=600000"],
-        )  # a run's browser, kept open between pages, shuts itself after 10 idle minutes (the sign-in window never)
+            [
+                "playwright-cli",
+                "-s=qa",
+                "open",
+                "--browser=msedge",
+                "--profile",
+                str(profile),
+                "--idle-timeout=28800000",
+            ],
+        )  # the warm run browser, kept open between runs, shuts itself after 8 idle hours (the sign-in window never)
         self.assertEqual(run.call_count, 1)  # qa-login isn't open: nothing to close (the test after next)
 
     TUNED = {
@@ -245,8 +254,8 @@ class BrowserOpen(Base):
         with mock.patch.object(subprocess, "run", side_effect=[done(0, out=msg), done(0), done(0, out=msg)]):
             code, out, err = cli("browser-open", "https://qa.example/")  # in use after qa-login's close too
         self.assertEqual(code, 1)  # an error even if playwright-cli exited 0
-        self.assertTrue(err.startswith("browser profile in use: another qa-sdet browser holds the main profile"), err)
-        self.assertIn("Close the other qa-sdet browser", err)
+        self.assertTrue(err.startswith("browser profile in use: another qa-sdet browser holds this app's profile"), err)
+        self.assertIn("qa-mem session-close", err)
         self.assertIn(msg, out)  # the original output is still shown
         self.socket("qa-login")
         with mock.patch.object(subprocess, "run", side_effect=[OSError("gone"), done(0, out="opened")]):
@@ -311,6 +320,170 @@ class BrowserOpen(Base):
             self.assertEqual(cli_mod.main(["browser-open"]), 143)
 
 
+class ScopedProfiles(Base):
+    """One profile per app, qaBaseUrl origin and browser, under DATA_DIR/profiles/<key>; the old shared `main` moves
+    into the config's place once; a profile lock for its open, close and reset; the warm browser's idle time; the sign-in
+    window's User-Agent for the headless browser."""
+
+    def test_each_app_environment_and_browser_signs_in_on_its_own(self):
+        base = {"app": "traffic-ui", "qaBaseUrl": "https://qa.example.com/app", "browser": "chrome"}
+        keys = {
+            session.profile_key(base),
+            session.profile_key({**base, "app": "billing"}),
+            session.profile_key({**base, "qaBaseUrl": "https://staging.example.com"}),
+            session.profile_key({**base, "browser": "msedge"}),
+            session.profile_key({**base, "qaBaseUrl": "http://qa.example.com"}),  # another scheme: another origin
+        }
+        self.assertEqual(len(keys), 5)
+        for same in (
+            "https://QA.example.com:443/other",
+            "https://qa.example.com",
+        ):  # an origin, any path, the default port
+            self.assertEqual(session.profile_key({**base, "qaBaseUrl": same}), session.profile_key(base))
+        for key in keys | {session.profile_key({"app": "x" * 90, "qaBaseUrl": "not a url", "browser": "webkit"})}:
+            self.assertRegex(key, r"^[a-z0-9][a-z0-9_-]{1,79}$")
+        self.assertTrue(session.profile_key(base).startswith("traffic-ui-qa-example-com-chrome-"))
+        self.assertEqual(session.profile_key({}), "main")
+        self.assertEqual(session.profile_key(None), "main")
+
+    def test_the_old_main_profile_becomes_the_configs_once_with_its_sign_in(self):
+        cfg = {"app": "x", "qaBaseUrl": "https://qa.example.com", "browser": "chrome"}
+        root = core.DATA_DIR / "profiles"
+        (root / "main/Default").mkdir(parents=True)
+        (root / "main/Default/Cookies").write_text("c")
+        (root / ".signed-in").write_text("2026-12-01 09:00\n")
+        (root / ".qa-open.json").write_text(json.dumps({"browser": "chrome", "settle": None, "headed": False}))
+        self.assertEqual(session.legacy_profile(cfg), root / "main")  # read only: nothing moved yet
+        self.assertTrue((root / "main").is_dir())
+        p = session.ensure_profile_dir(cfg)
+        self.assertEqual(p, root / session.profile_key(cfg))
+        self.assertEqual((p / "Default/Cookies").read_text(), "c")
+        self.assertFalse((root / "main").exists())
+        self.assertEqual(session.signed_in_stamp(cfg).read_text(), "2026-12-01 09:00\n")
+        self.assertFalse((root / ".qa-open.json").exists())
+        self.assertEqual(session.read_profile_meta(cfg)["migrated_from"], "main")
+        for f in (p, root):
+            self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(session.profile_meta_path(cfg).stat().st_mode), 0o600)
+
+    def test_main_stays_when_it_is_another_engines_or_another_profile_exists(self):
+        root = core.DATA_DIR / "profiles"
+        (root / "main").mkdir(parents=True)
+        (root / "main/prefs.js").write_text("firefox")
+        chrome = {"app": "x", "qaBaseUrl": "https://qa.example.com", "browser": "chrome"}
+        self.assertIsNone(session.legacy_profile(chrome))
+        session.ensure_profile_dir(chrome)
+        self.assertTrue((root / "main/prefs.js").exists())  # a Firefox profile never becomes Chrome's
+        firefox = {**chrome, "browser": "firefox"}
+        self.assertIsNone(session.legacy_profile(firefox))  # Chrome's own profile exists now: main isn't the only one
+
+    def test_the_lock_waits_then_says_the_profile_is_busy_and_nests_in_one_process(self):
+        import fcntl
+
+        cfg = {"app": "x", "browser": "chrome"}
+        with session.profile_lock(cfg), session.profile_lock(cfg):  # login-finish opens a browser inside its own lock
+            pass
+        session.profiles_root().mkdir(parents=True, exist_ok=True)
+        held = os.open(session.profiles_root() / f".{session.profile_key(cfg)}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX)  # another process's open, close or reset
+            with self.assertRaisesRegex(core.BadInput, "browser profile busy"), session.profile_lock(cfg, timeout=0.2):
+                pass
+        finally:
+            os.close(held)
+
+    def test_the_warm_browser_waits_eight_hours_or_as_configured(self):
+        cmd = lambda cfg, **kw: session.browser_cmd(
+            "qa", False, None, "chrome", "/p", session.idle_timeout_ms(cfg), **kw
+        )
+        self.assertIn("--idle-timeout=28800000", cmd({}))
+        self.assertIn("--idle-timeout=3600000", cmd({"sessionIdleMinutes": 60}))
+        self.assertFalse([a for a in cmd({"sessionIdleMinutes": 0}) if a.startswith("--idle")])  # 0: until closed
+        for odd in (True, -5, "60", 1.5):
+            self.assertIn("--idle-timeout=28800000", cmd({"sessionIdleMinutes": odd}))
+        headed = session.browser_cmd("qa-login", True, None, "chrome", "/p", 3_600_000)
+        self.assertFalse([a for a in headed if a.startswith("--idle")])  # the sign-in window: never on its own
+
+    def test_the_headless_browser_runs_with_the_sign_in_windows_user_agent(self):
+        self.config(**{**SESSION_CFG, "sessionIdleMinutes": 30})
+        session.write_profile_meta(core.config(), {"headed_user_agent": "Mozilla/5.0 Chrome/150"})
+        with mock.patch.object(subprocess, "run", return_value=done(0)) as run:
+            self.assertEqual(cli("browser-open")[0], 0)
+        self.assertEqual(run.call_args.kwargs["env"]["PLAYWRIGHT_MCP_USER_AGENT"], "Mozilla/5.0 Chrome/150")
+        self.assertIn("--idle-timeout=1800000", run.call_args[0][0])
+        stamp = json.loads(session.open_stamp().read_text())
+        self.assertEqual(
+            (stamp["has_ua"], stamp["profile_key"], stamp["idle_ms"]),
+            (True, session.profile_key(core.config()), 1_800_000),
+        )
+        with mock.patch.object(subprocess, "run", return_value=done(0)) as run:
+            cli("browser-open", "--session", "qa-login", "--headed")
+        self.assertNotIn("PLAYWRIGHT_MCP_USER_AGENT", run.call_args.kwargs["env"])  # the real window keeps its own
+
+
+class TargetedClose(Base):
+    """A browser that hangs on close is stopped on its own profile (SIGTERM, a grace, then SIGKILL), never with
+    playwright-cli kill-all; a session another workspace opened is closed from there."""
+
+    def fake_proc(self, procs):
+        root = self.t / "proc"
+        for pid, argv in procs.items():
+            (root / str(pid)).mkdir(parents=True)
+            (root / str(pid) / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+        return root
+
+    def test_a_hung_close_stops_only_the_profiles_processes_gently_first(self):
+        self.config(**SESSION_CFG)
+        profile = str(session.profile_dir())
+        root = self.fake_proc(
+            {
+                101: ["chrome", f"--user-data-dir={profile}"],
+                102: ["node", "cli-daemon", "--profile", profile],
+                103: ["chrome", "--user-data-dir=/home/you/.config/google-chrome"],  # the user's own browser
+            }
+        )
+        sent = []
+
+        def kill(pid, sig):
+            sent.append((pid, sig))
+            if pid == 101:  # exits on SIGTERM; 102 ignores it
+                (root / "101" / "cmdline").unlink()
+                (root / "101").rmdir()
+
+        hung = mock.patch.object(session, "pw", return_value=(False, "Command timed out after 60 seconds"))
+        with (
+            hung,
+            mock.patch.object(session, "PROC", root),
+            mock.patch.object(session, "STOP_GRACE", 0.3),
+            mock.patch("os.kill", side_effect=kill),
+            mock.patch("subprocess.run") as run,
+        ):
+            said = session.close_qa_safely()
+        import signal
+
+        self.assertEqual(set(sent[:2]), {(101, signal.SIGTERM), (102, signal.SIGTERM)})  # every one asked first
+        self.assertEqual(sent[2:], [(102, signal.SIGKILL)])  # then only the one that stayed, after the grace
+        self.assertNotIn(103, [p for p, _ in sent])
+        self.assertFalse([c for c in run.call_args_list if "kill-all" in c.args[0]])
+        self.assertIn("browser close hung", said)
+
+    def test_a_session_left_open_by_another_workspace_is_closed_from_it(self):
+        self.config(**SESSION_CFG)
+        ws = self.t / "ws-with-playwright"
+        (ws / ".playwright").mkdir(parents=True)
+        daemon = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ms-playwright/daemon/abc"
+        daemon.mkdir(parents=True)
+        (daemon / "qa.session").write_text(json.dumps({"name": "qa", "workspaceDir": str(ws)}))
+        self.assertIn(str(ws), session._session_workspaces("qa"))
+        still = iter([True, False])
+        with (
+            mock.patch.object(session, "_session_open", side_effect=lambda n: next(still, False)),
+            mock.patch.object(subprocess, "run", return_value=done(0)) as run,
+        ):
+            session._close("qa", session.pw_env())
+        self.assertEqual([c.kwargs.get("cwd") for c in run.call_args_list], [None, str(ws)])
+
+
 class SessionCheck(Base):
     """`qa-mem session-check`: headless SSO check, optional --record and --build."""
 
@@ -334,7 +507,7 @@ class SessionCheck(Base):
         self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
 
     def test_the_sign_in_check_reads_every_build_source_in_its_own_eval(self):
-        """As page-start's: one eval, not one more a source (each waits the session's settle)."""
+        """As page-start's: one run-code, not one more a source (each waits the session's settle)."""
         sources = [{"type": "selector", "value": "footer .version"}, {"type": "url", "value": "/version.txt"}]
         self.config(**{**self.CFG, "buildSource": sources})
         state = {"host": "qa.example.com", "hasPassword": False, "builds": [{"text": "1.43.0"}, {"text": "mod-1.0"}]}
@@ -343,8 +516,14 @@ class SessionCheck(Base):
             code, out, err = cli("session-check", "--build")
         self.assertEqual((code, out, err), (0, "ok  build=1.43.0+mod-1.0\n", ""))
         js = mrun.call_args_list[1][0][0][-1]
-        self.assertEqual(mrun.call_args_list[1][0][0][:4], ["playwright-cli", "-s=qa", "--raw", "eval"])
-        for part in ("footer .version", "/version.txt", 'location.host === "qa.example.com"', "hasPassword"):
+        self.assertEqual(mrun.call_args_list[1][0][0][:4], ["playwright-cli", "-s=qa", "--raw", "run-code"])
+        for part in (
+            "footer .version",
+            "/version.txt",
+            '"host": "qa.example.com"',
+            "checkVisibility",
+            '"settle": 10000',
+        ):
             self.assertIn(part, js)
         failed = {**state, "builds": [{"text": "1.43.0"}, {"error": "TypeError: Failed to fetch"}]}
         with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=json.dumps(failed)), done(0)]):
@@ -377,14 +556,17 @@ class SessionCheck(Base):
             '{"host":"LOGIN.MICROSOFTONLINE.COM:443","hasPassword":false}',
             '{"host":"qa.example.com","hasPassword":true}',
         ):
-            session.signed_in_stamp().unlink(missing_ok=True)
-            seq = [done(0), done(0, out=payload), done(0)]
-            with mock.patch.object(subprocess, "run", side_effect=seq) as mrun:
-                code, out, err = cli("session-check", "--record")
-            self.assertEqual(code, 1, payload)
-            self.assertIn("session expired", err)
-            self.assertFalse(session.signed_in_stamp().exists())
-            self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
+            for stamped, said in ((True, "session expired"), (False, "not signed in yet: run /qa-sdet:qa-login")):
+                session.signed_in_stamp().unlink(missing_ok=True)
+                if stamped:  # signed in before: expired; never: missing_auth
+                    session.ensure_profile_dir()
+                    session.signed_in_stamp().write_text("2026-12-01 09:00\n")
+                seq = [done(0), done(0, out=payload), done(0)]
+                with mock.patch.object(subprocess, "run", side_effect=seq) as mrun:
+                    code, out, err = cli("session-check")
+                self.assertEqual(code, 1, payload)
+                self.assertIn(said, err)
+                self.assertEqual(mrun.call_args_list[-1][0][0], ["playwright-cli", "-s=qa", "close"])
 
     def test_a_page_on_a_host_outside_allowedHosts_is_no_sign_in(self):
         """An expired session that lands on a sign-in page of a host other than ssoHost, with no password field (an
@@ -413,6 +595,8 @@ class SessionCheck(Base):
             ("login.example.com:", "login.example.com"),
         ):
             self.config(**{**self.CFG, "ssoHost": sso})
+            session.ensure_profile_dir()
+            session.signed_in_stamp().write_text("2026-12-01 09:00\n")  # signed in before: an expired session
             seq = [done(0), done(0, out=json.dumps({"host": host, "hasPassword": False})), done(0)]
             with mock.patch.object(subprocess, "run", side_effect=seq):
                 code, _, err = cli("session-check")
@@ -892,24 +1076,35 @@ class PageStart(Base):
 
 
 class WarmStart(Base):
-    """page-start reuses the `qa` browser an earlier page-start left open: a fresh tab at the url (its own requests,
-    console and session storage), the routes and offline mode undone, the other tabs closed. Anything unexpected, a
-    recording or video still running, or a browser opened another way (the crawl's settle, headed): a cold start."""
+    """page-start reuses tab 0 of the warm `qa` browser an earlier page-start or run left open: its sign-in, session
+    cookies and tab 0's session storage stay, while the last page's leftovers go (a video or recording stopped, routes
+    and offline mode undone, other tabs closed, media emulation reset, console and request lists cleared). Anything
+    unexpected, or a browser opened another way (the crawl's settle, headed, another browser or profile): a cold start."""
 
     URL = "https://qa.example.com/app/form"
     SIGNED_IN = [done(0, out='{"host":"qa.example.com","hasPassword":false}'), done(0, out="1.43.0\n"), NO_HITS]
+    LIST = lambda *names: done(
+        0,
+        out="### Result\n" + "".join(f"- {i}: {'(current) ' if i == 0 else ''}[{n}](x)\n" for i, n in enumerate(names)),
+    )
     IDLE = [
         done(0, out="### Result\nNo videos were recorded.\n"),
         done(1, out="### Error\nNo recording in progress, use recording-start to start one.\n"),
         done(0, out="### Result\nRemoved all 1 route(s)\n"),
         done(0, out="### Result\nNetwork is now online\n"),
-        done(
-            0,
-            out=f"### Result\n- 0: [Old](https://qa.example.com/app/old)\n- 1: [Pop](about:blank)\n- 2: (current) [Form]({URL})\n",
-        ),
-        done(0, out=f"### Result\n- 0: [Old](https://qa.example.com/app/old)\n- 1: (current) [Form]({URL})\n"),
-        done(0, out=f"### Result\n- 0: (current) [Form]({URL})\n"),
+        LIST("Old", "Pop", "Form"),  # tab-select 0
+        LIST("Old", "Pop"),  # tab-close 2
+        LIST("Old"),  # tab-close 1
+        done(0, out='{"ok":true}'),  # the reset run-code
+        done(0),  # console --clear
+        done(0),  # requests --clear
+        done(0, out="### Page\n- Page URL: https://qa.example.com/app/form\n"),  # goto
     ]
+    WARM_CALLS = [
+        ["video-stop"], ["recording-stop"], ["unroute"], ["network-state-set", "online"], ["tab-select", "0"],
+        ["tab-close", "2"], ["tab-close", "1"], ["--raw", "run-code"], ["console", "--clear"],
+        ["requests", "--clear"], ["goto", URL],
+    ]  # fmt: skip
 
     def setUp(self):
         super().setUp()
@@ -927,51 +1122,56 @@ class WarmStart(Base):
         return code, json.loads(out), [c.args[0][2:] for c in mrun.call_args_list]
 
     def explorers(self):
-        return {"browser": "chrome", "settle": None, "headed": False}
+        return {"browser": "chrome", "settle": None, "headed": False, "profile_key": session.profile_key(core.config())}
 
-    def test_a_browser_left_open_is_reused_in_a_fresh_tab(self):
+    def cold(self):
+        return [
+            "open",
+            "--browser=chrome",
+            "--profile",
+            str(session.profile_dir()),
+            "--idle-timeout=28800000",
+            self.URL,
+        ]
+
+    def test_a_warm_browser_is_reused_in_tab_0_with_the_last_pages_leftovers_gone(self):
         code, out, calls = self.start([*self.IDLE, *self.SIGNED_IN], self.explorers())
         self.assertEqual((code, out["status"], out["build"]), (0, "ok", "1.43.0"), out)
-        self.assertEqual(
-            calls[:7],
-            [["video-stop"], ["recording-stop"], ["unroute"], ["network-state-set", "online"], ["tab-new", self.URL],
-             ["tab-close", "1"], ["tab-close", "0"]],
-        )  # fmt: skip
+        warm = [c[:2] if c[:2] == ["--raw", "run-code"] else c for c in calls[: len(self.WARM_CALLS)]]
+        self.assertEqual(warm, self.WARM_CALLS)
+        self.assertNotIn("tab-new", [c[0] for c in calls])  # a fresh tab would lose tab 0's session storage
+        self.assertNotIn("open", [c[0] for c in calls])
+        self.assertIn('"url": "https://qa.example.com/app/form"', calls[7][2])  # the reset knows the next page
+
+    def test_a_recording_that_stops_cleanly_keeps_the_browser_warm(self):  # 0.42: no cold start, no lost session
+        stopped = done(0, out="### Result\nRecording stopped. No actions were recorded.\n")
+        filmed = done(0, out="### Result\n- [Video](.playwright-cli/video-1.webm)\n")
+        code, out, calls = self.start([filmed, stopped, *self.IDLE[2:], *self.SIGNED_IN], self.explorers())
+        self.assertEqual((code, out["status"]), (0, "ok"), out)
         self.assertNotIn("open", [c[0] for c in calls])
 
     def test_a_cold_open_records_how_the_browser_was_opened(self):
         opened = done(0, out="### Browser `qa` opened with pid 7.")
         code, out, calls = self.start([opened, *self.SIGNED_IN], is_open=False)
         self.assertEqual((code, calls[0][0]), (0, "open"), calls)
-        self.assertEqual(json.loads(session.open_stamp().read_text()), self.explorers())
+        stamp = json.loads(session.open_stamp().read_text())
+        self.assertEqual({k: stamp[k] for k in self.explorers()}, self.explorers())
+        self.assertEqual((stamp["idle_ms"], stamp["has_ua"]), (28_800_000, False))
 
     def test_anything_unexpected_is_a_cold_start(self):
         opened = done(0, out="### Browser `qa` opened with pid 7.")
-        filming = done(0, out="### Result\n- [Video](.playwright-cli/video-1.webm)\n")
-        recording = done(0, out="### Result\nRecording stopped. No actions were recorded.\n")
         for why, warm in (
-            ("a video still running", [filming]),
-            ("a recording still running", [self.IDLE[0], recording]),
-            ("the tab would not open", [*self.IDLE[:4], done(1, out="### Error\nnet::ERR_FAILED")]),
-            ("a tab would not close", [*self.IDLE[:5], done(1, err="boom")]),
+            ("a video that would not stop", [done(1, out="### Error\nboom")]),
+            ("routes that would not go", [*self.IDLE[:2], done(1, out="### Error\nboom")]),
+            ("a tab that would not close", [*self.IDLE[:5], done(1, err="boom")]),
+            ("a reset that failed", [*self.IDLE[:7], done(1, out="### Error\nboom")]),
+            ("lists that would not clear", [*self.IDLE[:8], done(1, out="### Error\nboom")]),
+            ("a page that would not open", [*self.IDLE[:10], done(1, out="### Error\nnet::ERR_FAILED")]),
         ):
             with self.subTest(why):
                 code, out, calls = self.start([*warm, done(0), opened, *self.SIGNED_IN], self.explorers())
                 self.assertEqual((code, out["status"]), (0, "ok"), out)
-                self.assertEqual(
-                    calls[len(warm) : len(warm) + 2],
-                    [
-                        ["close"],
-                        [
-                            "open",
-                            "--browser=chrome",
-                            "--profile",
-                            str(session.profile_dir()),
-                            "--idle-timeout=600000",
-                            self.URL,
-                        ],
-                    ],
-                )
+                self.assertEqual(calls[len(warm) : len(warm) + 2], [["close"], self.cold()])
 
     def test_a_browser_that_could_not_be_reused_is_logged_with_the_step_and_a_cold_open_is_not(self):
         self.home.mkdir()
@@ -980,31 +1180,23 @@ class WarmStart(Base):
         self.start([opened, *self.SIGNED_IN], is_open=False)  # the first page: nothing to reuse
         self.start([done(0), opened, *self.SIGNED_IN], {**self.explorers(), "headed": True})  # the user's window
         self.assertEqual(notices(self.home), [])
-        filming = done(0, out="### Result\n- [Video](.playwright-cli/video-1.webm)\n")
-        recording = done(0, out="### Result\nRecording stopped. No actions were recorded.\n")
         for warm in (
-            [filming],
-            [self.IDLE[0], recording],
+            [done(1, out="### Error\nboom")],
             [*self.IDLE[:2], done(1, out="### Error\nboom")],
-            [*self.IDLE[:4], done(1, out="### Error\nnet::ERR_FAILED")],
             [*self.IDLE[:5], done(1, err="boom")],
+            [*self.IDLE[:7], done(1, out="### Error\nboom")],
+            [*self.IDLE[:8], done(1, out="### Error\nboom")],
+            [*self.IDLE[:10], done(1, out="### Error\nnet::ERR_FAILED")],
         ):
             self.start([*warm, done(0), opened, *self.SIGNED_IN], self.explorers())
         with (
             mock.patch.object(session, "pw_run", side_effect=subprocess.TimeoutExpired("x", 15)),
-            mock.patch.object(session, "_session_open", return_value=True),
+            mock.patch.object(session, "warm_open", return_value=True),
         ):
-            self.assertFalse(session.warm_start({"browser": "chrome"}, self.URL, {}))
+            self.assertFalse(session.warm_start(core.config(), self.URL, {}))
         self.assertEqual(
-            [(n["kind"], n["step"]) for n in notices(self.home)],
-            [
-                ("warm_start_fallback", "video-stop"),
-                ("warm_start_fallback", "recording-stop"),
-                ("warm_start_fallback", "unroute"),
-                ("warm_start_fallback", "tab-new"),
-                ("warm_start_fallback", "tab-close"),
-                ("warm_start_fallback", "TimeoutExpired"),
-            ],
+            [n["step"] for n in notices(self.home) if n["kind"] == "warm_start_fallback"],
+            ["video-stop", "unroute", "tab-close", "reset", "clear", "goto", "TimeoutExpired"],
         )
 
     def test_a_browser_opened_another_way_or_gone_is_not_reused(self):
@@ -1013,7 +1205,8 @@ class WarmStart(Base):
             ({**self.explorers(), "settle": 0}, True),  # the crawl's: it waits for nothing after a click
             ({**self.explorers(), "headed": True}, True),
             ({**self.explorers(), "browser": "msedge"}, True),
-            (self.explorers(), False),  # closed (finish, the idle timeout): no session socket
+            ({**self.explorers(), "profile_key": "other-app"}, True),  # another app's or environment's sign-in
+            (self.explorers(), False),  # closed (the idle timeout, a crash): no session socket
         ):
             with self.subTest(stamp=stamp, is_open=is_open):
                 seq = [done(0), opened, *self.SIGNED_IN] if is_open else [opened, *self.SIGNED_IN]
@@ -1026,6 +1219,263 @@ class WarmStart(Base):
         with mock.patch.object(subprocess, "run", return_value=done(0)):
             session.close_qa(session.pw_env())
         self.assertFalse(session.open_stamp().exists())
+
+
+class AuthStates(Base):
+    """The sign-in check's seven answers, and what each does to the warm browser: a silent sign-in redirect is no
+    expiry, an outage (HTTP 5xx, the app unreachable) keeps the session and is no expiry, a browser that went away
+    opens again once, a dead sign-in closes the browser."""
+
+    URL = "https://qa.example.com/app/form"
+
+    def setUp(self):
+        super().setUp()
+        self.config(**SESSION_CFG)
+        session.ensure_profile_dir()
+        session.signed_in_stamp().write_text("2026-12-01 09:00\n")
+
+    def state(self, parsed, problem=None):
+        signed_in, status = session.page_signed_in(core.config(), parsed)
+        host = str(parsed.get("host") or "")
+        off = "" if core.url_allowed(f"https://{host}/", core.allowed_hosts(core.config())) else host or "?"
+        return session.auth_state(core.config(), None, (signed_in, problem, status, off, parsed))[0]
+
+    def test_each_state_from_what_the_page_shows(self):
+        for parsed, want in (
+            ({"host": "qa.example.com", "status": 200}, "valid"),
+            ({"host": "qa.example.com", "status": 200, "refreshed": True}, "refreshed"),
+            ({"host": "login.microsoftonline.com", "status": 200}, "expired"),
+            ({"host": "qa.example.com", "login": True, "status": 200}, "expired"),
+            ({"host": "qa.example.com", "hasPassword": True, "login": False, "status": 200}, "valid"),  # change pw
+            ({"host": "qa.example.com", "status": 401}, "expired"),
+            ({"host": "idp.corp.example", "status": 200}, "off_host"),
+            ({"host": "qa.example.com", "status": 503}, "transient_error"),
+            ({"host": "", "netError": True}, "transient_error"),
+            ({"host": "qa.example.com", "status": 404}, "valid"),  # the page's own error: page-start blocks the page
+        ):
+            with self.subTest(parsed=parsed):
+                self.assertEqual(self.state(parsed), want)
+        session.signed_in_stamp().unlink()
+        self.assertEqual(self.state({"host": "login.microsoftonline.com", "status": 200}), "missing_auth")
+        self.assertEqual(
+            self.state({}, "browser tool failed: Target page, context or browser has been closed"),
+            "browser_disconnected",
+        )
+
+    def page_start(self, seq, warm=False):
+        if warm:
+            session.open_stamp().write_text(json.dumps(
+                {"browser": "chrome", "settle": None, "headed": False, "profile_key": session.profile_key(core.config())}
+            ))  # fmt: skip
+        with (
+            mock.patch.object(subprocess, "run", side_effect=seq) as mrun,
+            mock.patch.object(session, "_session_open", side_effect=lambda n: warm and n == "qa"),
+            mock.patch.object(session, "warm_start", return_value=warm),
+        ):
+            code, out, err = cli("page-start", self.URL)
+        return json.loads(out), [c.args[0][2:] for c in mrun.call_args_list]
+
+    def test_an_outage_keeps_the_warm_browser_and_says_no_expiry(self):
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        down = done(0, out=json.dumps({"host": "qa.example.com", "status": 503, "retried": True}))
+        out, calls = self.page_start([down], warm=True)
+        self.assertEqual((out["status"], out["block_scope"]), ("blocked", "page"), out)
+        self.assertIn("HTTP 503", out["reason"])
+        self.assertNotIn("expired", out["reason"])
+        self.assertNotIn(["close"], calls)  # the session stays for the next page
+        gone = done(0, out=json.dumps({"host": "", "netError": True}))
+        out, calls = self.page_start([gone], warm=True)
+        self.assertEqual((out["block_scope"], ["close"] in calls), ("browser", False), out)
+        self.assertEqual([n["kind"] for n in notices(self.home)], ["session_transient_error"] * 2)
+
+    def test_a_silent_sign_in_redirect_is_logged_as_recovered_not_expired(self):
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        landed = done(0, out=json.dumps({"host": "qa.example.com", "status": 200, "refreshed": True}))
+        out, _ = self.page_start([landed, done(0, out="1.43.0\n"), NO_HITS], warm=True)
+        self.assertEqual(out["status"], "ok", out)
+        self.assertEqual(
+            [(n["kind"], n["cause"]) for n in notices(self.home)], [("session_recovered", "silent_sso_redirect")]
+        )
+
+    def test_a_browser_that_went_away_opens_again_once(self):
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        closed = done(1, err="Error: Target page, context or browser has been closed")
+        opened = done(0, out="### Browser `qa` opened with pid 7.")
+        signed_in = done(0, out='{"host":"qa.example.com","status":200}')
+        out, calls = self.page_start([closed, done(0), opened, signed_in, done(0, out="1.43.0\n"), NO_HITS], warm=True)
+        self.assertEqual(out["status"], "ok", out)
+        self.assertEqual([c[0] for c in calls if c and c[0] in ("close", "open")], ["close", "open"])
+        self.assertEqual(
+            [n["cause"] for n in notices(self.home) if n["kind"] == "session_recovered"], ["browser_reopened"]
+        )
+
+    def test_a_dead_sign_in_closes_the_browser(self):
+        expired = done(0, out='{"host":"login.microsoftonline.com","status":200}')
+        out, calls = self.page_start([expired, done(0)], warm=True)
+        self.assertEqual((out["status"], out["block_scope"]), ("blocked", "session"), out)
+        self.assertIn(["close"], calls)
+
+
+class LoginFinish(Base):
+    """`qa-mem login-finish`: the sign-in window, still open, checked; its session cookies, the app's session storage
+    and its User-Agent handed to the warm headless `qa` browser (no secret on a command line, in an output, a log or a
+    file that stays); the sign-in window closed and the headless one left warm. Not signed in yet: the window stays."""
+
+    SECRET = "sid-s3cr3t-value"
+
+    def setUp(self):
+        super().setUp()
+        self.config(**{**SESSION_CFG, "allowedHosts": ["qa.example.com"]})
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        os.environ["XDG_RUNTIME_DIR"] = str(self.t / "run")
+        (self.t / "run").mkdir()
+
+    def finish(self, seq, login_open=True, *args):
+        self.scripts = []
+
+        sockets = {"qa-login"} if login_open else set()
+
+        def run(cmd, **kw):
+            if cmd[-2:] == ["-s=qa-login", "close"]:
+                sockets.discard("qa-login")
+            if "--filename" in cmd:  # the hand-off script: owner-only, in the runtime folder, while it runs
+                f = Path(cmd[cmd.index("--filename") + 1])
+                self.scripts.append((f, stat.S_IMODE(f.stat().st_mode), f.read_text()))
+            r = next(it)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+        it = iter(seq)
+        with (
+            mock.patch.object(subprocess, "run", side_effect=run) as mrun,
+            mock.patch.object(session, "_session_open", side_effect=lambda n: n in sockets),
+        ):
+            code, out, err = cli("login-finish", *args)
+        return (
+            code,
+            out,
+            err,
+            [c.args[0] for c in mrun.call_args_list],
+            [c.kwargs.get("env") or {} for c in mrun.call_args_list],
+        )
+
+    def captured(self):
+        return {
+            "ua": "Mozilla/5.0 (X11; Linux x86_64) Chrome/150.0 Safari/537.36",
+            "cookies": [{"name": "sid", "value": self.SECRET, "domain": "qa.example.com", "path": "/", "expires": -1}],
+            "storage": {"https://qa.example.com": {"msal.token": "tok-" + self.SECRET}},
+        }
+
+    def test_a_full_hand_off_leaves_the_headless_browser_warm_with_the_session(self):
+        signed_in = done(0, out=json.dumps({"host": "qa.example.com", "status": 200}))
+        injected = done(
+            0, out=json.dumps({"cookies_added": 1, "cookies_failed": 0, "storage_origins": 1, "storage_keys": 1})
+        )
+        seq = [signed_in, done(0, out=json.dumps(self.captured())), done(0), done(0, out="opened"), injected, done(0),
+               signed_in, done(0), done(0)]  # fmt: skip
+        code, out, err, calls, envs = self.finish(seq)
+        self.assertEqual((code, out, err), (0, "ok\n", ""))
+        verbs = [c[c.index(next(a for a in c if a.startswith("-s="))) :][:2] for c in calls]
+        self.assertEqual(verbs[:5], [["-s=qa-login", "--raw"], ["-s=qa-login", "--raw"], ["-s=qa-login", "close"],
+                                     ["-s=qa", "open"], ["-s=qa", "--raw"]])  # fmt: skip
+        self.assertIn("about:blank", calls[3])  # opened blank: the cookies are in before the app's first request
+        self.assertEqual(envs[3]["PLAYWRIGHT_MCP_USER_AGENT"], self.captured()["ua"])
+        [(script, mode, text)] = self.scripts
+        self.assertEqual((mode, script.parent), (0o600, self.t / "run/qa-sdet"))
+        self.assertIn(self.SECRET, text)  # it was in the script while it ran...
+        self.assertFalse(script.exists())  # ...and the script is gone
+        for c in calls:
+            self.assertNotIn(self.SECRET, " ".join(c))  # never on a command line
+        self.assertNotIn(self.SECRET, out + err)
+        self.assertNotIn(self.SECRET, (self.home / "plugin-log.jsonl").read_text())
+        meta = session.profile_meta_path().read_text()
+        self.assertIn("Chrome/150.0", meta)
+        self.assertNotIn(self.SECRET, meta)
+        self.assertTrue(session.signed_in_stamp().is_file())
+        self.assertNotIn(["-s=qa", "close"], [c[-2:] for c in calls])  # the headless browser stays open
+        said = [e for e in notices(self.home) if e["kind"] == "session_handoff"]
+        self.assertEqual((said[0]["mode"], said[0]["cookies_added"], said[0]["storage_origins"]), ("full", 1, 1))
+
+    def test_not_signed_in_yet_keeps_the_window_open_for_mfa(self):
+        on_sso = done(0, out=json.dumps({"host": "login.microsoftonline.com", "status": 200, "login": True}))
+        code, out, err, calls, _ = self.finish([on_sso])
+        self.assertEqual(code, 1)
+        self.assertIn("finish signing in", err)
+        self.assertEqual(len(calls), 1)  # no close, no capture: the user finishes and replies done again
+        down = done(0, out=json.dumps({"host": "qa.example.com", "status": 503}))
+        self.assertEqual(self.finish([down])[0], 2)
+
+    def test_the_script_goes_even_when_the_hand_off_fails(self):
+        signed_in = done(0, out=json.dumps({"host": "qa.example.com", "status": 200}))
+        seq = [signed_in, done(0, out=json.dumps(self.captured())), done(0), done(0, out="opened"),
+               subprocess.TimeoutExpired("run-code", 45), done(0)]  # fmt: skip
+        code, out, err, calls, _ = self.finish(seq)
+        self.assertEqual(code, 2)
+        [(script, _, _)] = self.scripts
+        self.assertFalse(script.exists())
+        self.assertNotIn(self.SECRET, out + err)
+
+    def test_a_window_closed_before_done_falls_back_to_the_profile(self):
+        with mock.patch.object(session, "session_check", return_value=0) as check:
+            self.assertEqual(self.finish([], False)[0], 0)
+        check.assert_called_once_with(record=True, read_build=False, keep_open=True)
+
+
+class SessionCloseAndReset(Base):
+    """`qa-mem session-close` closes the warm browser and a sign-in window; `session-reset` also deletes this config's
+    profile and its files (never another app's, never through a link)."""
+
+    def setUp(self):
+        super().setUp()
+        self.config(**SESSION_CFG)
+
+    def test_close_closes_both_and_reset_deletes_only_this_profile(self):
+        mine = session.ensure_profile_dir()
+        (mine / "Default").mkdir()
+        session.signed_in_stamp().write_text("x")
+        session.write_profile_meta(core.config(), {"headed_user_agent": "ua"})
+        other = session.profiles_root() / "other-app-x-chrome-12345678"
+        other.mkdir()
+        (session.profiles_root() / ".other-app-x-chrome-12345678.signed-in").write_text("x")
+        with (
+            mock.patch.object(session, "pw", return_value=(True, "")),
+            mock.patch.object(session, "_session_open", side_effect=lambda n: n == "qa-login"),
+            mock.patch.object(subprocess, "run", return_value=done(0)) as run,
+        ):
+            code, out, _ = cli("session-close")
+        self.assertEqual(code, 0)
+        self.assertIn(["playwright-cli", "-s=qa-login", "close"], [c.args[0] for c in run.call_args_list])
+        self.assertTrue(mine.is_dir())  # close keeps the sign-in
+        with (
+            mock.patch.object(session, "pw", return_value=(True, "")),
+            mock.patch.object(session, "_session_open", return_value=False),
+        ):
+            code, out, _ = cli("session-reset")
+        self.assertEqual(code, 0)
+        self.assertIn("/qa-sdet:qa-login", out)
+        self.assertFalse(mine.exists())
+        self.assertFalse(session.signed_in_stamp().exists())
+        self.assertFalse(session.profile_meta_path().exists())
+        self.assertTrue(other.is_dir())
+        self.assertTrue((session.profiles_root() / ".other-app-x-chrome-12345678.signed-in").exists())
+
+    def test_reset_never_follows_a_link_in_the_profiles_place(self):
+        session.profiles_root().mkdir(parents=True)
+        elsewhere = self.t / "elsewhere"
+        (elsewhere / "keep").mkdir(parents=True)
+        session.profile_dir().symlink_to(elsewhere)
+        with (
+            mock.patch.object(session, "pw", return_value=(True, "")),
+            mock.patch.object(session, "_session_open", return_value=False),
+        ):
+            cli("session-reset")
+        self.assertTrue((elsewhere / "keep").is_dir())
+        self.assertFalse(session.profile_dir().is_symlink())
 
 
 if __name__ == "__main__":

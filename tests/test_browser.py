@@ -245,7 +245,7 @@ class PlaywrightCli(BrowserBase):
 
     def test_a_page_start_reuses_a_browser_an_explorer_left_open(self):
         """An explorer leaves the `qa` browser open (changed 2026-12-01: the next page-start's open stopped it); the
-        next page-start opens its page in a fresh tab of it and closes the others."""
+        next page-start opens its page in its first tab (keeping that tab's session storage) and closes the others."""
         self.open("/index.html")
         self.pw("tab-new", self.base + "/form.html")  # a popup the explorer left
         self.assertEqual(self.open("/spa.html#/list")["status"], "ok")
@@ -276,13 +276,15 @@ class PlaywrightCli(BrowserBase):
             self.assertEqual(self.open("/form.html")["status"], "ok")
         cold.assert_not_called()
 
-    def test_a_recording_left_running_means_a_cold_start(self):
+    def test_a_recording_left_running_is_stopped_and_the_browser_reused(self):  # 0.42: a cold start lost the session
         self.open("/index.html")
+        self.js("sessionStorage.setItem('kept', 'yes')")
         self.pw("recording-start")
         with mock.patch.object(session, "browser_open", wraps=session.browser_open) as cold:
-            self.assertEqual(self.open("/form.html")["status"], "ok")
-        cold.assert_called_once()
-        self.assertEqual(self.js("location.pathname"), "/form.html")
+            self.assertEqual(self.open("/index.html?again=1")["status"], "ok")
+        cold.assert_not_called()
+        self.assertEqual(self.js("location.search"), "?again=1")
+        self.assertEqual(self.js("sessionStorage.getItem('kept')"), "yes")  # tab 0's session storage stayed
 
     def test_a_browser_opened_with_no_settle_is_not_reused(self):
         """session-check opens with no wait after an action (settle 0): the explorer's clicks need the default 500 ms."""
@@ -291,6 +293,90 @@ class PlaywrightCli(BrowserBase):
         with mock.patch.object(session, "browser_open", wraps=session.browser_open) as cold:
             self.open("/form.html")
         self.assertEqual(cold.call_args.kwargs, {"settle": None})
+
+
+class SessionPersistence(BrowserBase):
+    """Sign in once, test all day: qa-login's hand-off keeps the session cookie, the app's session storage and the
+    sign-in window's User-Agent in the warm headless browser; runs reuse it without a new browser; a silent sign-in
+    redirect, a hidden or change-password field and an outage are no expiry; a browser that went away opens again."""
+
+    UA = "QA-Sdet-Test-UA/1.0"
+
+    def setUp(self):
+        super().setUp()
+        self.config(app="fixture", browser=BROWSER, qaBaseUrl=self.base + "/auth/home", allowedHosts=["127.0.0.1"],
+                    ssoHost="login.example.com", buildSource={"type": "selector", "value": "#build"})  # fmt: skip
+        self.home.mkdir(exist_ok=True)
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+
+    def tearDown(self):
+        session._close("qa-login", session.pw_env())
+        super().tearDown()
+
+    def sign_in(self):
+        """The user's sign-in in the qa-login window (headless here, with its own User-Agent), then login-finish."""
+        cfg = core.config()
+        profile = session.ensure_profile_dir(cfg)
+        env = {**session.pw_env(), "PLAYWRIGHT_MCP_USER_AGENT": self.UA}
+        opened = session.pw_run(
+            session.browser_cmd("qa-login", False, self.base + "/auth/do-login", BROWSER, profile), env
+        )
+        self.assertEqual(opened.returncode, 0, opened.stderr)
+        code, out, err = cli("login-finish")
+        self.assertEqual((code, out), (0, "ok\n"), err)
+
+    def state(self):
+        return json.loads(self.js("document.getElementById('state').textContent"))
+
+    def start(self, path):
+        cfg, hosts = session.qa_config("test")
+        return session.start_at(cfg, hosts, self.base + path)
+
+    def test_the_hand_off_keeps_the_session_and_runs_reuse_the_warm_browser(self):
+        self.sign_in()
+        self.assertFalse(session._session_open("qa-login"))
+        with mock.patch.object(session, "browser_open", wraps=session.browser_open) as opens:
+            for _ in range(3):  # three runs: pre-flight, a page, another page
+                self.assertEqual(cli("session-check", "--keep-open")[0], 0)
+                self.assertEqual(self.start("/auth/session-only")["status"], "ok")
+                self.assertEqual(self.state()["sid"], True)  # the session-only cookie survived the hand-off
+                self.assertEqual(self.state()["token"], "tok-1")  # and tab 0's session storage
+                self.js("console.error('left-by-the-page-before')")
+                started = self.start("/auth/page2")
+                self.assertEqual(started["status"], "ok", started)
+                self.assertNotIn("left-by-the-page-before", self.pw("console"))  # no leak into the next page
+        self.assertEqual(opens.call_count, 0)  # no cold start after the hand-off
+        self.assertEqual(self.state()["ua"], self.UA)  # the window's User-Agent, not HeadlessChrome's
+        handoff = session._handoff_dir()
+        self.assertEqual(list(handoff.glob(".handoff-*")), [])
+        log = (self.home / "plugin-log.jsonl").read_text()
+        self.assertNotIn("tok-1", log)
+        self.assertNotIn("qa_sid", log)
+        self.assertIn('"session_handoff"', log)
+
+    def test_redirects_hidden_fields_and_outages_are_no_expiry_and_a_crash_recovers(self):
+        self.sign_in()
+        self.js("document.cookie = 'qa_sid=; Max-Age=0; path=/'")  # the session cookie ran out: SSO signs in again
+        started = self.start("/auth/deep")
+        self.assertEqual(started["status"], "ok", started)
+        self.assertTrue(self.pw("--raw", "eval", "location.pathname").strip().strip('"').endswith("/auth/deep"))
+        self.assertIn('"silent_sso_redirect"', (self.home / "plugin-log.jsonl").read_text())
+        for path in ("/auth/home", "/auth/settings-pw"):  # a hidden password field, a change-password form
+            self.assertEqual(self.start(path)["status"], "ok", path)
+        down = self.start("/auth/outage")
+        self.assertEqual((down["status"], down["block_scope"]), ("blocked", "page"), down)
+        self.assertNotIn("expired", down["reason"])
+        self.assertTrue(session._session_open("qa"))  # the outage kept the session
+        self.assertEqual(self.start("/auth/home")["status"], "ok")
+        import signal
+
+        for pid in session._profile_pids(session.profile_dir()):  # the browser dies under the next run
+            os.kill(pid, signal.SIGKILL)
+        recovered = self.start("/auth/home")
+        self.assertEqual(recovered["status"], "ok", recovered)  # opened again, on the persistent cookie
+        self.assertEqual(self.state()["ua"], self.UA)  # with the saved User-Agent
+        login = self.start("/auth/login")
+        self.assertEqual((login["status"], login["block_scope"]), ("blocked", "session"), login)  # a real sign-in page
 
 
 class FrameNames(BrowserBase):

@@ -12,7 +12,6 @@ import fcntl
 import json
 import os
 import re
-import subprocess
 from pathlib import Path
 
 from . import audit, core, results, workspace
@@ -368,24 +367,11 @@ def _save_signals(run: Path, slug: str) -> list[str]:
     )
 
 
-def _close_browser() -> str:
-    """Close the `qa` browser; one that hangs is killed (playwright-cli kill-all)."""
+def _close_browser(reason: str = "") -> str:
+    """Close the `qa` browser; one that hangs is stopped on its own profile (session.close_qa_safely, never kill-all)."""
     from . import session
 
-    ok, why = session.pw(["close"], CLOSE_SECONDS)
-    if ok:
-        return "browser closed"
-    if "timed out" not in why:
-        return "no browser open"
-    from . import plugin_log
-
-    try:
-        session.pw_run(["kill-all"], session.pw_env(), CLOSE_SECONDS)
-    except (OSError, subprocess.TimeoutExpired):
-        plugin_log.notice(None, "browser_close_hung", {"killed": False})
-        return "browser close hung; kill-all failed too"
-    plugin_log.notice(None, "browser_close_hung", {"killed": True})
-    return "browser close hung: killed"
+    return session.close_qa_safely(reason=reason)
 
 
 def _blocked_close(run: Path, slug: str, doc: JsonObj) -> None:

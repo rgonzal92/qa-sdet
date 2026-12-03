@@ -19,24 +19,198 @@ from urllib.parse import urlsplit
 
 from . import core, workspace
 
-
-def profile_dir():
-    """The persistent `main` browser profile (the QA sign-in lives here; the guard protects it)."""
-    return core.DATA_DIR / "profiles" / "main"
+# ---------- the browser profiles: one per app, qaBaseUrl origin and browser ----------
+LEGACY = "main"  # the one profile of versions before 0.42: moved to its config's own the first time a browser opens
 
 
-def signed_in_stamp():
-    """Written by `qa-mem session-check --record` once qa-login's sign-in is verified; removed when a new qa-login starts."""
-    return core.DATA_DIR / "profiles" / ".signed-in"
+def profiles_root() -> Path:
+    return core.DATA_DIR / "profiles"
 
 
-def ensure_profile_dir():
-    p = profile_dir()
+def _origin(base: str) -> str:
+    """scheme://host[:port] of qaBaseUrl (no default port), or 'default' when it is no http(s) URL."""
+    try:
+        u = urlsplit(base.strip())
+        port = u.port
+    except ValueError:
+        return "default"
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return "default"
+    keep = port and port != {"http": 80, "https": 443}[u.scheme]
+    return f"{u.scheme}://{u.hostname}{f':{port}' if keep else ''}"
+
+
+def profile_key(cfg) -> str:
+    """The profile a config's browser signs in to: one per app, qaBaseUrl origin and browser, so two apps, two QA
+    environments or two browsers never share (or lock) one sign-in. `main` when the config names none of them.
+    hooks/guard_paths.py keeps a copy (tests/test_guard.py LibMirrorsGuard pins the two)."""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    app, browser = (str(cfg.get(k) or "").strip().lower() for k in ("app", "browser"))
+    base = str(cfg.get("qaBaseUrl") or "").strip()
+    if not (app or base or browser):
+        return LEGACY
+    origin = _origin(base)
+    app, browser = app or "default", browser or "default"
+    digest = hashlib.sha1(f"{app}\0{origin}\0{browser}".encode(), usedforsecurity=False).hexdigest()[:8]
+    slug = lambda t: re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")[:20].strip("-") or "x"
+    host = (urlsplit(origin).hostname or "default") if origin != "default" else "default"
+    return f"{slug(app)}-{slug(host)}-{slug(browser)}-{digest}"
+
+
+def _cfg(cfg):
+    return core.config() if cfg is None else cfg
+
+
+def profile_dir(cfg=None) -> Path:
+    """The persistent browser profile of the config (`cfg`, else the config file): the QA sign-in lives here; the guard
+    protects it."""
+    return profiles_root() / profile_key(_cfg(cfg))
+
+
+def _beside(cfg, suffix) -> Path:
+    """A file of the profile's own next to it (.<key>.<suffix>): out of agents' reach, as the profiles folder is."""
+    return profiles_root() / f".{profile_key(_cfg(cfg))}.{suffix}"
+
+
+def signed_in_stamp(cfg=None) -> Path:
+    """Written once qa-login's sign-in is verified (login-finish, session-check --record); removed when a new qa-login
+    starts."""
+    return _beside(cfg, "signed-in")
+
+
+def open_stamp(cfg=None) -> Path:
+    """How the `qa` browser open now was opened, {browser, settle, headed, profile_key, cwd, idle_ms, has_ua}:
+    browser_open writes it, a close removes it. page-start reuses only a browser the explorer's own way opened
+    (warm_start)."""
+    return _beside(cfg, "open.json")
+
+
+def profile_meta_path(cfg=None) -> Path:
+    """The profile's non-secret facts (app, origin, browser, the sign-in window's User-Agent): never a cookie or token."""
+    return _beside(cfg, "meta.json")
+
+
+def read_profile_meta(cfg=None) -> dict:
+    try:
+        meta = json.loads(profile_meta_path(cfg).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def write_profile_meta(cfg, updates) -> None:
+    cfg = _cfg(cfg)
+    meta = {**read_profile_meta(cfg), **updates, "updated_at": core.now()}
+    meta.update(app=cfg.get("app"), origin=_origin(str(cfg.get("qaBaseUrl") or "")), browser=cfg.get("browser"))
+    _private_write(profile_meta_path(cfg), json.dumps(meta, indent=1) + "\n")
+
+
+def _private_write(path: Path, text: str) -> None:
+    """core.write, owner-only: the profiles folder's files say when you signed in and how."""
     core.DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for d in (p.parent, p):
-        d.mkdir(mode=0o700, exist_ok=True)
-        os.chmod(d, 0o700)
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    core.write(path, text)
+    os.chmod(path, 0o600)
+
+
+_ENGINES = {"chrome": "chromium", "msedge": "chromium", "firefox": "firefox", "webkit": "webkit"}
+
+
+def _engine_of(profile: Path, root: Path) -> str:
+    """The engine a profile folder was made by: the old open stamp's browser, else its own files ('' unknown)."""
+    try:
+        said = json.loads((root / ".qa-open.json").read_text(encoding="utf-8")).get("browser")
+        if said in _ENGINES:
+            return _ENGINES[said]
+    except (OSError, ValueError, AttributeError):
+        pass
+    if (profile / "Local State").exists() or (profile / "Default").is_dir():
+        return "chromium"
+    return "firefox" if (profile / "prefs.js").exists() else ""
+
+
+def legacy_profile(cfg=None) -> Path | None:
+    """The old `main` profile when it would become this config's on the next open: this config has none of its own,
+    `main` is the only profile there is, and its engine fits the config's browser. Read only."""
+    cfg = _cfg(cfg)
+    root, key = profiles_root(), profile_key(cfg)
+    legacy = root / LEGACY
+    if key == LEGACY or os.path.lexists(root / key) or legacy.is_symlink() or not legacy.is_dir():
+        return None
+    try:
+        others = [p for p in root.iterdir() if not p.name.startswith(".") and p.name != LEGACY and p.is_dir()]
+    except OSError:
+        return None
+    engine = _engine_of(legacy, root)
+    want = _ENGINES.get(str(cfg.get("browser") or ""), "")
+    return legacy if not others and (not engine or not want or engine == want) else None
+
+
+def ensure_profile_dir(cfg=None) -> Path:
+    """The config's profile folder, owner-only; the old `main` one moved into its place when it fits (legacy_profile),
+    with its sign-in stamp: the sign-in survives the upgrade."""
+    cfg = _cfg(cfg)
+    root, p = profiles_root(), profile_dir(cfg)
+    core.DATA_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(root, 0o700)
+    if (legacy := legacy_profile(cfg)) is not None:
+        with _flocked(root / ".migrate.lock"):
+            if legacy_profile(cfg) is not None:  # still: another process may have moved it meanwhile
+                os.rename(legacy, p)
+                if (root / ".signed-in").is_file():
+                    os.replace(root / ".signed-in", signed_in_stamp(cfg))
+                (root / ".qa-open.json").unlink(missing_ok=True)
+                write_profile_meta(cfg, {"migrated_from": LEGACY})
+    p.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(p, 0o700)
     return p
+
+
+@contextlib.contextmanager
+def _flocked(path: Path, timeout: float = 15.0):
+    """An exclusive flock on `path` (made owner-only), waited for up to `timeout` seconds, else BadInput."""
+    import fcntl
+    import time
+
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise core.BadInput(
+                        f"browser profile busy: another qa-mem call is opening, closing or resetting it ({path.name}); "
+                        "try again in a moment"
+                    ) from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
+_HELD: set[str] = set()  # the profiles this process holds the lock of (profile_lock nests: login-finish opens one)
+
+
+@contextlib.contextmanager
+def profile_lock(cfg=None, timeout: float = 15.0):
+    """The profile's lifecycle lock (open, close, sign-in hand-off, reset), so two terminals never open, close or wipe
+    one profile at once; held by a whole explorer run it is not (the run marker serializes those). Re-entrant within a
+    process."""
+    key = profile_key(_cfg(cfg))
+    if key in _HELD:
+        yield
+        return
+    profiles_root().mkdir(mode=0o700, parents=True, exist_ok=True)
+    with _flocked(profiles_root() / f".{key}.lock", timeout):
+        _HELD.add(key)
+        try:
+            yield
+        finally:
+            _HELD.discard(key)
 
 
 # ---------- the playwright-cli client ----------
@@ -74,12 +248,15 @@ def pw_argv(args):
     return [*(_client() or ["playwright-cli"]), *args]
 
 
-def pw_run(args, env, timeout=None):
+def pw_run(args, env, timeout=None, cwd=None):
     """One playwright-cli command (pw_argv), as subprocess.run gives it with its output as text: through the client. A
     client that fails to start runs it again through playwright-cli, as every later call of this process does. OSError
-    and TimeoutExpired from playwright-cli itself reach the caller."""
+    and TimeoutExpired from playwright-cli itself reach the caller. `cwd`: the folder it runs in (playwright-cli keys
+    its sessions by the nearest folder with a .playwright/ in it)."""
     argv = pw_argv(args)
-    run = lambda cmd: subprocess.run(cmd, env=env, capture_output=True, text=True, errors="replace", timeout=timeout)
+    run = lambda cmd: subprocess.run(
+        cmd, env=env, capture_output=True, text=True, errors="replace", timeout=timeout, cwd=cwd
+    )
     if argv[0] == "playwright-cli":
         return run(argv)
     try:
@@ -101,14 +278,23 @@ def pw_client_way():
     return f"started directly ({c[1]})"
 
 
-IDLE_MS = 600_000  # a run's headless browser shuts itself after 10 minutes with no command (page-start keeps it open)
+DEFAULT_IDLE_MINUTES = 480  # the warm `qa` browser closes itself after 8 hours with no command (sessionIdleMinutes)
 
 
-def browser_cmd(session, headed, url, browser, profile):
+def idle_timeout_ms(cfg) -> int:
+    """How long the warm headless `qa` browser waits unused before it closes itself: config sessionIdleMinutes (a whole
+    number >= 0; 0: never, until qa-mem session-close), else 8 hours. Kept open, its session cookies and session
+    storage last as long as the app's sign-in does."""
+    v = (cfg or {}).get("sessionIdleMinutes")
+    minutes = v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else DEFAULT_IDLE_MINUTES
+    return minutes * 60_000
+
+
+def browser_cmd(session, headed, url, browser, profile, idle_ms=DEFAULT_IDLE_MINUTES * 60_000):
     """The arguments of the `open` of a session on the profile (pw_run adds the program). A run's headless browser gets
-    IDLE_MS: the backstop when no teardown closes it; a headed one (the user's sign-in window) never shuts by itself."""
+    `idle_ms` (none when 0); a headed one (the user's sign-in window) never shuts by itself."""
     cmd = [f"-s={session}", "open", f"--browser={browser}", "--profile", str(profile)]
-    idle = [f"--idle-timeout={IDLE_MS}"] if session == "qa" and not headed else []
+    idle = [f"--idle-timeout={idle_ms}"] if session == "qa" and not headed and idle_ms else []
     return cmd + (["--headed"] if headed else []) + idle + ([url] if url else [])
 
 
@@ -173,25 +359,146 @@ def _session_open(name):
     return bool(glob.glob(os.path.join(glob.escape(base), "cli", "?" * 16 + f"-{name}.sock")))
 
 
-def open_stamp():
-    """How the `qa` browser open now was opened, {browser, settle, headed}: browser_open writes it, a close removes it.
-    page-start reuses only a browser the explorer's own way opened (warm_start). Next to the profile, out of agents'
-    reach (the guard protects the profiles folder)."""
-    return core.DATA_DIR / "profiles" / ".qa-open.json"
+def _session_workspaces(name, recorded=None):
+    """The folders to run a `close` of session `name` in when one in this folder left it open: playwright-cli keys a
+    session by the nearest folder with a .playwright/ in it, so it was opened from another one. The folder its open was
+    run in (`recorded`), then each its daemon files name (a folder with no .playwright/ above it: '/')."""
+    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ms-playwright" / "daemon"
+    found = [recorded] if recorded else []
+    for f in glob.glob(os.path.join(glob.escape(str(base)), "*", f"{glob.escape(name)}.session")):
+        try:
+            cfg = json.loads(Path(f).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        found.append(cfg.get("workspaceDir") or "/" if isinstance(cfg, dict) else "/")
+    return [d for d in dict.fromkeys(found) if isinstance(d, str) and os.path.isdir(d)]
 
 
-def _close(session, env):
+def _close(session, env, cfg=None):
+    """Close session `name`; when it stays open (opened from another workspace), close it from there too."""
+    stamp = {}
     if session == "qa":
-        open_stamp().unlink(missing_ok=True)
+        with contextlib.suppress(OSError, ValueError):
+            stamp = json.loads(open_stamp(cfg).read_text(encoding="utf-8"))
+        open_stamp(cfg).unlink(missing_ok=True)
     try:
         pw_run([f"-s={session}", "close"], env, 60)
     except (OSError, subprocess.TimeoutExpired):
-        pass  # the open reports a missing playwright-cli or a profile still in use
+        return  # the open reports a missing playwright-cli or a profile still in use
+    for cwd in _session_workspaces(session, stamp.get("cwd") if isinstance(stamp, dict) else None):
+        if not _session_open(session):
+            break
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            pw_run([f"-s={session}", "close"], env, 60, cwd=cwd)
 
 
-def browser_open(url=None, session="qa", headed=False, settle=None):
+PROC = Path("/proc")  # where a hung browser's processes are found (tests point it at a fake one)
+STOP_GRACE = 3.0  # seconds a SIGTERM gets to let the browser write its cookies and storage before SIGKILL
+
+
+def _profile_pids(profile: Path) -> list[int]:
+    """Your processes whose command line names `profile` (the daemon and the browser it launched on it)."""
+    want, pids = str(profile), []
+    for d in PROC.glob("[0-9]*"):
+        try:
+            if d.stat().st_uid != os.getuid():
+                continue
+            argv = (d / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if any(a.decode("utf-8", "replace") in (want, f"--user-data-dir={want}", f"--profile={want}") for a in argv):
+            pids.append(int(d.name))
+    return pids
+
+
+def _force_stop_profile(profile: Path) -> bool:
+    """Stop a browser that hangs on close, and only it: SIGTERM to your processes on this profile, STOP_GRACE seconds
+    to exit (a clean exit writes the cookie and storage databases; SIGKILL alone may lose a rotated refresh token),
+    then SIGKILL to the ones left. Never playwright-cli kill-all, which kills every Playwright browser of the machine.
+    True when none is left."""
+    import signal
+    import time
+
+    pids = _profile_pids(profile)
+    for pid in pids:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+    end = time.monotonic() + STOP_GRACE
+    while pids and time.monotonic() < end:
+        time.sleep(0.1)
+        pids = [p for p in pids if (PROC / str(p)).exists()]
+    for pid in pids:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+    return not [p for p in pids if (PROC / str(p)).exists()]
+
+
+CLOSE_SECONDS = 60
+
+
+def close_qa_safely(cfg=None, reason="") -> str:
+    """Close the `qa` browser: `close` (from its own workspace too); one that hangs is stopped on its profile alone
+    (_force_stop_profile). What happened, in a few words; a `session_closed` notice says why when `reason` does."""
+    from . import plugin_log  # ops sits below this module
+
+    cfg = _cfg(cfg)
+    open_stamp(cfg).unlink(missing_ok=True)
+    was_open = _session_open("qa")
+    ok, why = pw(["close"], CLOSE_SECONDS)
+    if not ok and "timed out" in why:
+        killed = _force_stop_profile(profile_dir(cfg))
+        plugin_log.notice(None, "browser_close_hung", {"killed": killed, "targeted": True})
+        said = "browser close hung: stopped" if killed else "browser close hung; could not stop it"
+    else:
+        if _session_open("qa"):  # opened from another workspace
+            _close("qa", pw_env(), cfg)
+        said = "browser closed" if ok or was_open else "no browser open"
+    if reason and said != "no browser open":
+        plugin_log.notice(None, "session_closed", {"reason": reason})
+    return said
+
+
+def _open_locked(cfg, url, session, headed, settle, user_agent):
+    """browser_open's open, under the profile lock: (exit code, playwright-cli's result or None when it could not run)."""
+    browser = cfg["browser"]
+    ua = (user_agent or read_profile_meta(cfg).get("headed_user_agent")) if session == "qa" and not headed else None
+    env = pw_env(settle, ua if isinstance(ua, str) else None)
+    profile = ensure_profile_dir(cfg)
+    if session == "qa-login":  # a new sign-in starts: until it is verified (login-finish), doctor says to sign in
+        signed_in_stamp(cfg).unlink(missing_ok=True)
+    # both sessions use the config's profile, which opens in one browser only: the other one stops first. A sign-in
+    # always stops a run's browser; a run stops qa-login only when it is open, or when the open finds the profile in use
+    other = "qa-login" if session == "qa" else "qa"
+    closed = other == "qa" or _session_open(other)
+    if closed:
+        _close(other, env, cfg)
+    if session == "qa":  # the browser it replaces, if any, was opened some other way
+        open_stamp(cfg).unlink(missing_ok=True)
+    idle = idle_timeout_ms(cfg)
+    for _ in range(2):
+        try:  # captured (the daemon gets its own stdio, so this returns) to translate the profile-in-use error
+            # not a vulnerability (S6350): an argument list (no shell) from the user's own config, which agents can't
+            # write
+            r = pw_run(browser_cmd(session, headed, url, browser, profile, idle), env)  # NOSONAR
+        except OSError as e:
+            print(f"browser tool failed: can't run playwright-cli ({e}); npm i -g @playwright/cli", file=sys.stderr)
+            return 2, None
+        if closed or "browser is already in use" not in f"{r.stderr}\n{r.stdout}".lower():
+            break
+        _close(other, env, cfg)  # its socket wasn't where it was looked for
+        closed = True
+    code_ = r.returncode if r.returncode >= 0 else 128 - r.returncode  # killed by signal N: exit 128+N like a shell
+    if session == "qa" and not code_:
+        stamp = {"browser": browser, "settle": settle, "headed": headed, "profile_key": profile_key(cfg)}
+        stamp |= {"cwd": os.getcwd(), "idle_ms": idle, "has_ua": bool(ua)}
+        _private_write(open_stamp(cfg), json.dumps(stamp))
+    return code_, r
+
+
+def browser_open(url=None, session="qa", headed=False, settle=None, user_agent=None):
     """`qa-mem browser-open [url] [--session qa|qa-login] [--headed]`; `settle` (ms) is how long each action of the
-    session waits for what it set off (pw_env)."""
+    session waits for what it set off (pw_env). The headless `qa` browser runs with the sign-in window's User-Agent
+    (`user_agent`, else the one login-finish kept in the profile's meta)."""
     if session not in ("qa", "qa-login"):
         raise core.BadInput("browser-open: --session must be qa or qa-login")
     browser, where, cfg = None, f'set "browser" in {core.CONFIG}', {}
@@ -207,35 +514,10 @@ def browser_open(url=None, session="qa", headed=False, settle=None):
             f"browser-open: config browser must be one of {', '.join(core.BROWSERS)} (got {browser!r}): "
             f"{where} (`qa-mem browsers` lists what's installed)"
         )
-    env = pw_env(settle)
-    profile = ensure_profile_dir()
-    if (
-        session == "qa-login"
-    ):  # a new sign-in starts: until it is verified (session-check --record), doctor says to sign in
-        signed_in_stamp().unlink(missing_ok=True)
-    # both sessions use profiles/main, which opens in one browser only: the other one stops first. A sign-in always
-    # stops a run's browser; a run stops qa-login only when it is open, or when the open finds the profile in use
-    other = "qa-login" if session == "qa" else "qa"
-    closed = other == "qa" or _session_open(other)
-    if closed:
-        _close(other, env)
-    if session == "qa":  # the browser it replaces, if any, was opened some other way
-        open_stamp().unlink(missing_ok=True)
-    for _ in range(2):
-        try:  # captured (the daemon gets its own stdio, so this returns) to translate the profile-in-use error
-            # not a vulnerability (S6350): an argument list (no shell) from the user's own config, which agents can't
-            # write
-            r = pw_run(browser_cmd(session, headed, url, browser, profile), env)  # NOSONAR
-        except OSError as e:
-            print(f"browser tool failed: can't run playwright-cli ({e}); npm i -g @playwright/cli", file=sys.stderr)
-            return 2
-        if closed or "browser is already in use" not in f"{r.stderr}\n{r.stdout}".lower():
-            break
-        _close(other, env)  # its socket wasn't where it was looked for
-        closed = True
-    code_ = r.returncode if r.returncode >= 0 else 128 - r.returncode  # killed by signal N: exit 128+N like a shell
-    if session == "qa" and not code_:
-        core.write(open_stamp(), json.dumps({"browser": browser, "settle": settle, "headed": headed}))
+    with profile_lock(cfg):
+        code_, r = _open_locked(cfg, url, session, headed, settle, user_agent)
+    if r is None:
+        return code_
     hosts = core.allowed_hosts(cfg)
     sso = core.as_text(cfg.get("ssoHost"))
     r_out, r_err = _own_queries(r.stdout or "", hosts, sso), _own_queries(r.stderr or "", hosts, sso)
@@ -244,9 +526,9 @@ def browser_open(url=None, session="qa", headed=False, settle=None):
     if "browser is already in use" in text.lower():
         # playwright-cli's hint (--isolated) would drop the sign-in; say what actually holds the profile
         print(
-            "browser profile in use: another qa-sdet browser holds the main profile (a /qa-sdet:qa-login window not "
-            "finished, or a run in another project folder). Close the other qa-sdet browser (or run `playwright-cli "
-            "close-all` in that folder) and retry; never use --isolated, it has no login.",
+            "browser profile in use: another qa-sdet browser holds this app's profile (a /qa-sdet:qa-login window not "
+            "finished, or a run in another project folder). Close it with `qa-mem session-close` and retry; never use "
+            "--isolated, it has no login.",
             file=sys.stderr,
         )
         code_ = code_ or 1
@@ -299,7 +581,7 @@ PW_TUNING = {
 }
 
 
-def pw_env(settle=None):
+def pw_env(settle=None, user_agent=None):
     """The environment playwright-cli runs with: no PLAYWRIGHT_MCP_* / PWTEST_* of the user's (storage state, isolated,
     browser, user data dir… would override the profile or break the launch), PW_TUNING, and Node's compile cache (each
     playwright-cli call starts Node; a call of the explorer's own, which this env doesn't reach, compiles as before).
@@ -310,40 +592,60 @@ def pw_env(settle=None):
     env.update(PW_TUNING, NODE_COMPILE_CACHE=str(core.DATA_DIR / "node-cache"))
     if settle is not None:
         env["PLAYWRIGHT_MCP_TIMEOUT_SETTLE"] = str(settle)
+    if user_agent:  # the sign-in window's: an app or IdP that binds a session to it keeps it in the headless browser
+        env["PLAYWRIGHT_MCP_USER_AGENT"] = user_agent
     return env
 
 
-def close_qa(env):
-    _close("qa", env)
+def close_qa(env, cfg=None):
+    _close("qa", env, cfg)
 
 
-PAGE_STATE_JS = (
-    "{host: location.host, hasPassword: Boolean(document.querySelector('input[type=\"password\"]')), "
-    "status: (performance.getEntriesByType('navigation')[0] || {}).responseStatus || 0}"
-)
+# The page as a sign-in check reads it. A password field counts only when it is shown (not hidden, disabled,
+# zero-size, see-through or under aria-hidden/inert), and on the app only when it is no change-password form (two
+# password fields, autocomplete new-password, or a settings/profile/account page that says "new password" and never
+# "sign in"): found live, a hidden one in a modal and a settings page's Change password read as an expired session.
+PAGE_STATE_JS = r"""(() => {
+  const shown = el => { if (el.disabled || el.closest('[aria-hidden="true"],[inert]')) return false;
+    if (el.checkVisibility && !el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return false;
+    const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0'; };
+  const pw = [...document.querySelectorAll('input[type="password"]')].filter(shown);
+  const words = el => ((el.closest('form') || document.body || {}).innerText || '').toLowerCase();
+  const signIn = t => /sign ?in|log ?in|logon/.test(t);
+  const change = el => { const form = el.closest('form') || document;
+    const t = words(el) + ' ' + location.pathname.toLowerCase();
+    return el.autocomplete === 'new-password' || form.querySelectorAll('input[type="password"]').length > 1
+      || (/new password|change password|confirm password/.test(t) && /settings|profile|account|users|password/.test(t) && !signIn(t)); };
+  const nav = performance.getEntriesByType('navigation')[0] || {};
+  return {host: location.host, path: location.pathname, hasPassword: pw.length > 0, login: pw.some(el => !change(el)),
+    code: /[?&](code|state|SAMLResponse)=/.test(location.search), readyState: document.readyState,
+    status: nav.responseStatus || 0, netError: location.protocol === 'chrome-error:' || location.href === 'about:neterror'};
+})()"""
 
 
 def page_signed_in(cfg, parsed):
-    """(signed_in, status) of a PAGE_STATE_JS result: signed_in is False on ssoHost or a page with a password field."""
+    """(signed_in, status) of a PAGE_STATE_JS result: signed_in is False on ssoHost or on a page that shows a sign-in
+    password field (`login`; an older result's `hasPassword`)."""
     sso_netloc, sso_host = _norm_host(cfg.get("ssoHost"))
     cur_netloc, cur_host = _norm_host(parsed.get("host"))
     is_sso = bool(sso_host) and (
         (":" in sso_netloc and cur_netloc == sso_netloc) or (":" not in sso_netloc and cur_host == sso_host)
     )
     status = parsed.get("status") if isinstance(parsed.get("status"), int) else 0
-    return not (is_sso or parsed.get("hasPassword")), status
+    return not (is_sso or parsed.get("login", parsed.get("hasPassword"))), status
 
 
-def _sign_in_state(cfg, hosts, env, js=None, verb="eval"):
+def _sign_in_state(cfg, hosts, env, js=None, verb="eval", session="qa"):
     """(signed_in, problem, status, off, parsed) of the page the `qa` session shows: problem is a 'browser tool failed:
     …' line when the check itself failed; signed_in is False on ssoHost or a page with a password field; status is the
     HTTP status of the page's own document (0 when the browser doesn't expose it); off is the page's host when it is
     outside allowedHosts (a sign-in page of a host other than ssoHost, a redirect away from the app: not a page to test),
-    else ''; parsed is the eval's whole result. `js`: an eval whose result holds PAGE_STATE_JS's (start_js), else that
+    else ''; parsed is the eval's whole result. `js`: a script whose result holds PAGE_STATE_JS's (start_code), else that
     alone; with `verb` run-code, page-start's whole first look (start_code)."""
     js = js or f"JSON.stringify({PAGE_STATE_JS})"
     try:
-        r = pw_run(["-s=qa", "--raw", verb, js], env, 30 if verb == "eval" else 60)
+        r = pw_run([f"-s={session}", "--raw", verb, js], env, 30 if verb == "eval" else 60)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, f"browser tool failed: session-check eval failed ({e})", 0, "", {}
     if r.returncode != 0:
@@ -456,7 +758,7 @@ def _read_build(cfg, hosts, env):
     recorded by `qa-mem stale`; with one, only the live read, so a broken buildSource isn't hidden by an old build.
     A list of sources (an app shell and the modules deployed on their own) is read in order and joined with '+': a
     deploy of any part is a new build, and a part that can't be read leaves the build unknown. An eval per source:
-    page-start reads them all in its sign-in check's eval (start_js).
+    page-start reads them all in its sign-in check's run-code (start_code).
     shortcut: one build for the whole app, so a module's deploy marks every page stale; keep a build per module
     (compared per page in memory) when re-verifying the other modules costs too much."""
     pairs, build = _build_sources(cfg, hosts)
@@ -592,6 +894,17 @@ KEYBOARD_RC = r"""
 # settle doesn't wait for; the page's fetch when that fails) and the looks.
 PAGE_RC = """async page => { const D = __DATA__;
   const said = e => String((e && e.message) || e).slice(0, 300);
+  const settle = async () => { const t0 = Date.now(); let s = null, last = '', since = Date.now(), via = false;
+    for (;;) { try { s = await page.evaluate(D.state); } catch (e) { s = null; }  // a navigation in flight
+      if (s) { const onTarget = s.host === D.host, passing = s.code || /callback|signin-oidc|sso/i.test(s.path);
+        if ((D.sso && s.host.split(':')[0] === D.sso) || passing) via = true;  // a sign-in round trip, on its way back
+        if (onTarget && !s.login && !passing && s.readyState !== 'loading') return {...s, refreshed: via};
+        const key = s.host + s.path + (s.login ? '!' : '');
+        if (key !== last) { last = key; since = Date.now(); }
+        else if (s.readyState === 'complete' && Date.now() - since >= D.stable) return {...s, refreshed: via, stable: true};
+        if (!onTarget) via = true; }
+      if (Date.now() - t0 >= D.settle) return s ? {...s, refreshed: via, unsettled: true} : {error: 'the page never answered'};
+      await page.waitForTimeout(D.poll); } };
   const frame = async (h, i, expr) => { try { const f = await h.contentFrame(); if (!f) return {i, gone: true};
       const [v, ident] = await Promise.all([f.evaluate(expr), h.evaluate(el => [el.id, el.getAttribute('name') || ''])]);
       let host = ''; try { host = new URL(f.url()).host; } catch (e) {}
@@ -610,8 +923,12 @@ __KEYBOARD__
         for (let i = 0; i < 20; i++) { const t = ((document.querySelector(sel) || {}).textContent || '').trim(); if (t) return t;
           await new Promise(r => setTimeout(r, 100)); } return ''; }, b.value) : await fetched(b);
       return {text: String(t ?? '')}; } catch (e) { return {error: said(e)}; } };
-  if (D.kind === 'start') { const s = await page.evaluate(D.state);
-    if (s.host !== D.host || s.hasPassword || s.status >= 400) return s;
+  if (D.kind === 'start') { let s = await settle(), retried = false;
+    if (!s.error && (s.netError || !s.host || (s.host === D.host && s.status >= 500))) {
+      await page.waitForTimeout(1500); await page.goto(D.url).catch(() => {}); s = {...await settle(), retried: true}; }
+    else if (!s.error && s.refreshed && s.host === D.host && D.path && s.path !== D.path) {
+      await page.goto(D.url).catch(() => {}); s = {...await settle(), refreshed: true}; }
+    if (s.error || s.host !== D.host || s.login || s.status >= 400 || s.netError) return s;
     const builds = await Promise.all(D.builds.map(build));
     return {...s, builds, looks: await Promise.all(D.looks.map(l => everywhere(l).catch(e => ({error: said(e)}))))}; }
   if (D.kind === 'narrow') { const size = await page.evaluate('[innerWidth, innerHeight]');
@@ -634,33 +951,26 @@ def page_code(kind, looks, **data):
     return PAGE_RC.replace("__DATA__", json.dumps({"kind": kind, "looks": looks, "max": MAX_FRAMES, **data}))
 
 
-def start_js(url, scripts):
-    """page-start's one eval: the page state (PAGE_STATE_JS) and, on the target's own host with no password field and
-    no HTTP error, every build source's script at once (`builds`: [{text} or {error}] in order; null where they didn't
-    run, so a sign-in page or another host never gets them). Each script fails on its own."""
-    host = _norm_host(urlsplit(url).netloc)[0]
-    reads = ", ".join(f"async () => ({bjs})" for bjs in scripts)
-    return (
-        f"(async () => {{ const s = {PAGE_STATE_JS}; let builds = null; "
-        f"if (location.host === {json.dumps(host)} && !s.hasPassword && !(s.status >= 400)) "
-        f"builds = await Promise.all([{reads}].map(async f => {{ try {{ return {{text: String((await f()) ?? '')}}; }} "
-        "catch (e) { return {error: String((e && e.message) || e)}; } })); "
-        "return JSON.stringify({...s, builds}); })()"
-    )
+AUTH_SETTLE_MS, POLL_MS, STABLE_LOGIN_MS = 10_000, 250, 2_500  # a silent sign-in redirect's time to land back
 
 
-def start_code(url, pairs, looks):
-    """page-start's one run-code (PAGE_RC, kind start): the page state (PAGE_STATE_JS); then, on the target's own
-    host with no password field and no HTTP error, every build source in order (`builds`, as start_js gives them) and
-    the probes' looks (`looks`, in the order given): one call, so playwright-cli's settle is waited once, not once a
-    read. A sign-in page or another host gets neither. Every value enters as JSON data."""
+def start_code(url, pairs, looks, sso=""):
+    """The sign-in check's one run-code (PAGE_RC, kind start), page-start's and session-check's: the page state
+    (PAGE_STATE_JS) once it settles (a silent sign-in redirect lands back within AUTH_SETTLE_MS; a sign-in page that
+    stays STABLE_LOGIN_MS is one; a navigation in flight is waited out, `refreshed` when it went through the sign-in
+    host or a callback); an HTTP 5xx or an app it could not reach tried once more after 1.5 s; a silent sign-in that
+    landed elsewhere sent back to the url once. Then, on the target's own host, signed in with no HTTP error, every build
+    source in order (`builds`: [{text} or {error}]) and the probes' looks (`looks`, in the order given): one call, so
+    playwright-cli's settle is waited once, not once a read. Every value enters as JSON data."""
     sources = [{"type": bs.get("type"), "value": str(bs.get("value") or "").strip()} for bs, _ in pairs]
-    host = _norm_host(urlsplit(url).netloc)[0]
-    return page_code("start", looks, state=f"({PAGE_STATE_JS})", host=host, builds=sources)
+    parts = urlsplit(url)
+    data = {"host": _norm_host(parts.netloc)[0], "url": url, "path": parts.path or "/", "sso": _norm_host(sso)[1]}
+    data |= {"settle": AUTH_SETTLE_MS, "poll": POLL_MS, "stable": STABLE_LOGIN_MS}
+    return page_code("start", looks, state=PAGE_STATE_JS, builds=sources, **data)
 
 
 def _start_build(cfg, hosts, env, pairs, parsed):
-    """The build of a page that opened signed in: from start_js's `builds`; read source by source when they didn't run
+    """The build of a page that opened signed in: from start_code's `builds`; read source by source when they didn't run
     there (the page went on to another allowed host than the target's)."""
     builds = parsed.get("builds")
     if not isinstance(builds, list) or len(builds) != len(pairs):
@@ -683,6 +993,49 @@ def _expired_reason(signed_in, off):
     )
 
 
+SIGNED_IN, EXPIRED = ("valid", "refreshed"), ("expired", "missing_auth", "off_host")  # auth_state's answers
+DISCONNECTED_RE = re.compile(
+    r"is not open|target (page, context or browser )?(has been )?closed|browser has been closed|has been disconnected|"
+    r"broken pipe|econnrefused|econnreset|socket hang up",
+    re.I,
+)
+
+
+def auth_state(cfg, hosts, sign_in):
+    """(state, reason) of a sign-in check (`sign_in`: _sign_in_state's 5 values): valid; refreshed (a silent sign-in
+    redirect landed back); expired (a sign-in page, an HTTP 401); missing_auth (that, with no sign-in on record:
+    /qa-sdet:qa-login never ran for this profile); off_host (another host than allowedHosts and ssoHost);
+    transient_error (HTTP 5xx, the app unreachable: an outage is no sign-in); browser_disconnected (the browser went
+    away under the check). A sign-in is said expired only for the first three."""
+    signed_in, problem, status, off, parsed = sign_in
+    if problem:
+        return ("browser_disconnected" if DISCONNECTED_RE.search(problem) else "browser_error"), problem
+    if parsed.get("error"):
+        return "browser_error", f"browser tool failed: {core.short(str(parsed['error']), 200)}"
+    if parsed.get("netError") or not parsed.get("host"):
+        return "transient_error", "the app could not be reached (a network error, not a sign-in): try again later"
+    if signed_in and not off and 500 <= status < 600:
+        return "transient_error", f"the app answered HTTP {status} (an outage, not a sign-in): try again later"
+    if not signed_in or off or status == 401:
+        if not signed_in and not signed_in_stamp(cfg).is_file():
+            return "missing_auth", "not signed in yet: run /qa-sdet:qa-login"
+        if off and signed_in:
+            return "off_host", _expired_reason(True, off)
+        return "expired", _expired_reason(False, off)
+    return ("refreshed" if parsed.get("refreshed") else "valid"), ""
+
+
+def _said(state, stage, parsed):
+    """The plugin-log notice of a sign-in check's state (never a URL, cookie or token: its kind and numbers)."""
+    if state == "refreshed":
+        notice("session_recovered", {"cause": "silent_sso_redirect", "stage": stage})
+    elif state in EXPIRED:
+        cause = "missing_auth" if state == "missing_auth" else "off_host" if state == "off_host" else "sso_or_form"
+        notice("session_expired", {"stage": stage, "cause": cause})
+    elif state == "transient_error":
+        notice("session_transient_error", {"stage": stage, "status": parsed.get("status") or 0})
+
+
 def qa_config(what):
     try:
         cfg = core.config(strict=True)
@@ -692,43 +1045,51 @@ def qa_config(what):
 
 
 def session_check(record=False, read_build=False, keep_open=False):
-    """Headless check that the `main` browser profile is signed in at qaBaseUrl (not redirected to ssoHost or a login
-    form). Exit 0 = signed in, 1 = session expired, 2 = config/browser/tool error. `record` (qa-login) writes the
-    sign-in stamp and deletes the captures of the sign-in page. `keep_open`: the browser opens the explorer's way (the
-    default settle) and, signed in, stays open for the first page-start to reuse (warm_start); else it opens with no
-    settle (nobody clicks in it) and closes."""
+    """Headless check that the config's browser profile is signed in at qaBaseUrl (not redirected to ssoHost or a login
+    form). Exit 0 = signed in, 1 = session expired (or never signed in), 2 = config/browser/tool error or the app down
+    (HTTP 5xx, unreachable: not a sign-in). A warm `qa` browser (open the explorer's way) is checked in place and kept;
+    else one opens (with the explorer's settle and kept with `keep_open`, else none and closed after). A browser that
+    went away under the check opens again, once. `record` (qa-login) writes the sign-in stamp and deletes the captures
+    of the sign-in page."""
     cfg, hosts = qa_config("session-check")
     base_url = str(cfg.get("qaBaseUrl") or "").strip()
     if not core.url_allowed(base_url, hosts):
         raise core.BadInput(
             f"session-check: qaBaseUrl {base_url!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})"
         )
-    with contextlib.redirect_stdout(io.StringIO()):
-        rc = browser_open(base_url, settle=None if keep_open else 0)
-    if rc:
-        return 2
-    env, ok = pw_env(), False
+    env, ok, opened = pw_env(), False, False
+    state = ""
     try:
-        pairs, build = _build_sources(cfg, hosts) if read_build else ([], None)  # read in the sign-in check's eval
-        js = start_js(base_url, [bjs for _, bjs in pairs]) if pairs else None
-        signed_in, problem, _, off, parsed = _sign_in_state(cfg, hosts, env, js)
-        if problem:
-            print(problem, file=sys.stderr)
-            return 2
-        if not signed_in or off:
-            print(_expired_reason(signed_in, off), file=sys.stderr)
-            return 1
-        build = _start_build(cfg, hosts, env, pairs, parsed) if pairs else build
+        for attempt in range(2):
+            if attempt or not warm_start(cfg, base_url, env):
+                if _session_open("qa"):
+                    close_qa(env, cfg)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = browser_open(base_url, settle=None if keep_open else 0)
+                if rc:
+                    return 2
+                opened = True
+            pairs, build = _build_sources(cfg, hosts) if read_build else ([], None)  # read in the sign-in check
+            sign_in = _sign_in_state(cfg, hosts, env, start_code(base_url, pairs, (), cfg.get("ssoHost")), "run-code")
+            state, reason = auth_state(cfg, hosts, sign_in)
+            if state != "browser_disconnected" or attempt:
+                break
+            notice("session_recovered", {"cause": "browser_reopened", "stage": "session_check"})
+        _said(state, "session_check", sign_in[4])
+        if state not in SIGNED_IN:
+            print(reason, file=sys.stderr)
+            return 1 if state in EXPIRED else 2
+        build = _start_build(cfg, hosts, env, pairs, sign_in[4]) if pairs else build
         if record:
-            ensure_profile_dir()
-            core.write(signed_in_stamp(), datetime.now().strftime("%Y-%m-%d %H:%M") + "\n")  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
+            ensure_profile_dir(cfg)
+            _private_write(signed_in_stamp(cfg), datetime.now().strftime("%Y-%m-%d %H:%M") + "\n")  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
             _drop_sign_in_captures(cfg)
         print(f"ok  build={build}" if read_build else "ok")
         ok = True
         return 0
     finally:
-        if not (ok and keep_open):
-            close_qa(env)
+        if (opened and not (ok and keep_open)) or state in EXPIRED:  # a check's own browser, or a dead sign-in
+            close_qa(env, cfg)
 
 
 WARM_SECONDS = 15  # each command of a warm start; one that takes longer: a cold start
@@ -741,38 +1102,57 @@ def _tabs(out):
     return [(int(m.group(1)), bool(m.group(2))) for m in re.finditer(r"^- (\d+): (\(current\) )?", block, re.M)]
 
 
-def warm_start(cfg, url, env):
-    """Open url in a fresh tab of the `qa` browser an earlier page-start left open, and close its other tabs: the new
-    page has its own requests, console, session storage and window size, while the browser, its sign-in and its
-    cache stay warm. Only for a browser opened the explorer's way (open_stamp: this config's browser, headless, the
-    default settle; session-check's waits for nothing after a click). A recording or video still running is stopped and
-    reported as not reusable, routes and offline mode (browser-wide) are undone first. True when the page is open in
-    the only tab; False on anything unexpected: the caller starts cold."""
+def warm_open(cfg) -> bool:
+    """Whether the `qa` browser open now was opened the explorer's way for this config (open_stamp: its browser and
+    profile, headless, the default settle) and is still open: the one a run reuses."""
     try:
-        stamp = json.loads(open_stamp().read_text(encoding="utf-8"))
+        stamp = json.loads(open_stamp(cfg).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        stamp = None
-    if stamp != {"browser": cfg.get("browser"), "settle": None, "headed": False} or not _session_open("qa"):
+        return False
+    want = {"browser": cfg.get("browser"), "settle": None, "headed": False, "profile_key": profile_key(cfg)}
+    return isinstance(stamp, dict) and all(stamp.get(k) == v for k, v in want.items()) and _session_open("qa")
+
+
+# One call that readies tab 0 for the next page: the media emulation a probe may have left undone, and the page
+# itself left through about:blank when the next url is the one open now (a goto to it would keep its script state).
+RESET_RC = """async page => { const D = __DATA__;
+  await page.emulateMedia({colorScheme: null, reducedMotion: null, forcedColors: null}).catch(() => {});
+  const bare = u => { const x = new URL(u); return x.origin + x.pathname + x.search; };
+  let same = false; try { same = bare(page.url()) === bare(D.url); } catch (e) {}
+  if (same) await page.goto('about:blank').catch(() => {});
+  return {ok: true}; }"""
+
+
+def warm_start(cfg, url, env):
+    """Open url in tab 0 of the warm `qa` browser (warm_open): the browser, its sign-in, its session cookies and tab 0's
+    session storage stay, while the page left by the run before goes: a recording or video stopped, routes and offline
+    mode undone, the other tabs closed, media emulation reset, the console and request lists cleared, and the page left
+    through about:blank when it is the same one. True when the page is open in the only tab; False on anything
+    unexpected: the caller starts cold."""
+    if not warm_open(cfg):
         return False
     ok = lambda r: r.returncode == 0 and not (r.stdout or "").lstrip().startswith("### Error")
+    run = lambda *a, t=WARM_SECONDS: pw_run(["-s=qa", *a], env, t)
     try:
-        r = pw_run(["-s=qa", "video-stop"], env, WARM_SECONDS)
-        if not ok(r) or "No videos were recorded" not in r.stdout:
-            return _cold("video-stop")
-        r = pw_run(["-s=qa", "recording-stop"], env, WARM_SECONDS)
-        if "No recording in progress" not in f"{r.stdout}{r.stderr}":
-            return _cold("recording-stop")
-        if not all(
-            ok(pw_run(["-s=qa", *c], env, WARM_SECONDS)) for c in (["unroute"], ["network-state-set", "online"])
-        ):
+        for cmd, idle in (("video-stop", "No videos were recorded"), ("recording-stop", "No recording in progress")):
+            r = run(cmd)
+            if not ok(r) and idle not in f"{r.stdout}{r.stderr}":  # one that was running and stopped cleanly is fine
+                return _cold(cmd)
+        if not all(ok(run(*c)) for c in (["unroute"], ["network-state-set", "online"])):
             return _cold("unroute")
-        step, r = "tab-new", pw_run(["-s=qa", "tab-new", url], env, 60)
-        for _ in range(20):  # the explorer's popups too
-            others = [i for i, current in _tabs(r.stdout) if not current] if ok(r) else []
+        step, r = "tab-select", run("tab-select", "0")
+        for _ in range(20):  # the explorer's popups and tabs
+            others = [i for i, _ in _tabs(r.stdout) if i] if ok(r) else []
             if not others:
                 break
-            step, r = "tab-close", pw_run(["-s=qa", "tab-close", str(max(others))], env, WARM_SECONDS)
-        return (ok(r) and [current for _, current in _tabs(r.stdout)] == [True]) or _cold(step)
+            step, r = "tab-close", run("tab-close", str(max(others)))
+        if not (ok(r) and [i for i, _ in _tabs(r.stdout)] in ([0], [])):
+            return _cold(step)
+        if not ok(run("--raw", "run-code", RESET_RC.replace("__DATA__", json.dumps({"url": url})))):
+            return _cold("reset")
+        if not all(ok(run(c, "--clear")) for c in ("console", "requests")):
+            return _cold("clear")
+        return ok(run("goto", url, t=60)) or _cold("goto")
     except (OSError, subprocess.TimeoutExpired) as e:
         return _cold(type(e).__name__)
 
@@ -794,36 +1174,242 @@ def start_at(cfg, hosts, url, settle=None):
 
 def start_page(cfg, hosts, url, settle=None, looks=()):
     """(start_at's result, start_code's whole answer: {} when the browser didn't open); `looks` are read in the same
-    call when the page is the app's, signed in."""
+    call when the page is the app's, signed in. A warm browser is reused (warm_start); one that went away under the
+    check opens again, once. A dead sign-in closes the browser; an outage (HTTP 5xx, the app unreachable) or a page's
+    own HTTP error keeps it: the next page, or the next run, still has the session."""
     out = lambda d: (d | {"browser": cfg.get("browser")}, parsed)
     parsed: dict = {}
-    if settle is None and warm_start(cfg, url, pw_env()):
-        rc, err = 0, io.StringIO()
-    else:
-        if _session_open("qa"):
-            close_qa(pw_env())
-        err = io.StringIO()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            rc = browser_open(url, settle=settle)
-    if rc:
-        first = next((x.strip() for x in err.getvalue().splitlines() if x.strip()), f"browser-open exited {rc}")
-        return out({"status": "blocked", "block_scope": "browser", "reason": core.short(first, 300)})
     env = pw_env()
-    pairs, build = _build_sources(cfg, hosts)
-    signed_in, problem, status, off, parsed = _sign_in_state(cfg, hosts, env, start_code(url, pairs, looks), "run-code")
-    if problem or not signed_in or off:
-        close_qa(env)
-        return out(
-            {
-                "status": "blocked",
-                "block_scope": "browser" if problem else "session",
-                "reason": problem or _expired_reason(signed_in, off),
-            }
-        )
-    if status >= 400:  # this page only (a 403, 404 or 500): the coordinator goes on with the other pages
+    for attempt in range(2):
+        if attempt or settle is not None or not warm_start(cfg, url, env):
+            if _session_open("qa"):
+                close_qa(env, cfg)
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = browser_open(url, settle=settle)
+            if rc:
+                first = next((x.strip() for x in err.getvalue().splitlines() if x.strip()), f"browser-open exited {rc}")
+                return out({"status": "blocked", "block_scope": "browser", "reason": core.short(first, 300)})
+        pairs, build = _build_sources(cfg, hosts)
+        sign_in = _sign_in_state(cfg, hosts, env, start_code(url, pairs, looks, cfg.get("ssoHost")), "run-code")
+        parsed = sign_in[4]
+        state, reason = auth_state(cfg, hosts, sign_in)
+        if state != "browser_disconnected" or attempt:
+            break
+        notice("session_recovered", {"cause": "browser_reopened", "stage": "page_start"})
+    _said(state, "page_start", parsed)
+    if state in ("browser_disconnected", "browser_error") or state in EXPIRED:
+        close_qa(env, cfg)
+        return out({"status": "blocked", "block_scope": "session" if state in EXPIRED else "browser", "reason": reason})
+    if state == "transient_error":  # the session stays: an outage is no sign-in
+        scope = "page" if parsed.get("status") else "browser"
+        return out({"status": "blocked", "block_scope": scope, "reason": reason})
+    status = sign_in[2]
+    if status >= 400:  # this page only (a 403, 404): the coordinator goes on with the other pages
         return out({"status": "blocked", "block_scope": "page", "reason": f"the page returned HTTP {status}"})
     build = _start_build(cfg, hosts, env, pairs, parsed) if pairs else build
     return out({"status": "ok", "build": build or core.UNKNOWN, "url": url})
+
+
+# ---------- qa-login's hand-off to the warm headless browser, and the session's close and reset ----------
+STORAGE_CAP = 256 * 1024  # characters of one origin's session storage handed over (a bigger one is left behind)
+HANDOFF_SECONDS = 45
+
+# On the sign-in window, still open: its User-Agent, its session cookies (no expiry: Chromium keeps them in memory
+# only, so they die with the window) and the session storage of each tab on allowedHosts (never ssoHost's). Its answer
+# holds secrets: qa-mem reads it from the pipe and never prints or logs it.
+CAPTURE_RC = """async page => { const D = __DATA__; const ctx = page.context();
+  const ua = await page.evaluate(() => navigator.userAgent);
+  const keep = ({name, value, domain, path, expires, httpOnly, secure, sameSite, partitionKey}) =>
+    ({name, value, domain, path, expires: -1, httpOnly, secure, sameSite, ...(partitionKey ? {partitionKey} : {})});
+  const cookies = (await ctx.cookies()).filter(c => c.expires === -1 || c.expires === 0).map(keep);
+  const ours = h => h !== D.sso && D.hosts.some(a => h === a || h.endsWith('.' + a));
+  const storage = {};
+  for (const p of ctx.pages()) { let u; try { u = new URL(p.url()); } catch (e) { continue; }
+    if (!ours(u.hostname) || storage[u.origin]) continue;
+    try { const e = await p.evaluate(() => Object.entries(sessionStorage));
+      if (e.reduce((n, [k, v]) => n + k.length + v.length, 0) <= D.cap) storage[u.origin] = Object.fromEntries(e);
+    } catch (e) {} }
+  return {ua, cookies, storage}; }"""
+
+# On the headless browser, opened at about:blank: the session cookies in before the app's first request, then each
+# origin's session storage set on that origin from a page qa-mem answers itself (one short route, gone at once), so the
+# app's scripts find it on their first load. Only counts come back.
+INJECT_RC = """async page => { const D = __DATA__; const ctx = page.context(); let added = 0, failed = 0;
+  try { await ctx.addCookies(D.cookies); added = D.cookies.length; }
+  catch (e) { for (const c of D.cookies) { try { await ctx.addCookies([c]); added++; } catch (e2) { failed++; } } }
+  let origins = 0, keys = 0;
+  const fill = e => page.evaluate(e => { for (const [k, v] of Object.entries(e)) sessionStorage.setItem(k, v); }, e);
+  for (const [origin, entries] of Object.entries(D.storage)) {
+    const at = origin + '/__qa_sdet_hydrate__';
+    const answer = route => route.fulfill({status: 200, contentType: 'text/html', body: '<!doctype html>'});
+    try { await page.route(at, answer); await page.goto(at); await fill(entries); origins++; keys += Object.keys(entries).length; }
+    catch (e) { try { await page.goto(origin); await fill(entries); origins++; keys += Object.keys(entries).length; } catch (e2) {} }
+    finally { await page.unroute(at, answer).catch(() => {}); } }
+  return {cookies_added: added, cookies_failed: failed, storage_origins: origins, storage_keys: keys}; }"""
+
+
+def _handoff_dir() -> Path:
+    """An owner-only folder for the hand-off script: $XDG_RUNTIME_DIR/qa-sdet (memory, gone at logout), else
+    profiles/.tmp (which the guard closes to every agent). Refused when it is a link or someone else's."""
+    rt = os.environ.get("XDG_RUNTIME_DIR") or ""
+    d = Path(rt) / "qa-sdet" if os.path.isabs(rt) and os.path.isdir(rt) else profiles_root() / ".tmp"
+    d.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(d, 0o700)
+    st = os.lstat(d)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise core.BadInput(f"login-finish: {d} is no folder of yours (move it away)")
+    os.chmod(d, 0o700)
+    return d
+
+
+@contextlib.contextmanager
+def _secret_script(text: str):
+    """A file holding `text` (secrets) for `run-code --filename`: created new and owner-only (never through a link),
+    removed however the call ends."""
+    import secrets
+
+    path = _handoff_dir() / f".handoff-{secrets.token_hex(8)}.js"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        yield path
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _capture(cfg, hosts, env):
+    """The sign-in window's User-Agent, session cookies and app session storage (CAPTURE_RC), or None."""
+    data = {"hosts": sorted(hosts), "sso": _norm_host(cfg.get("ssoHost"))[1], "cap": STORAGE_CAP}
+    try:
+        r = pw_run(["-s=qa-login", "--raw", "run-code", CAPTURE_RC.replace("__DATA__", json.dumps(data))], env, 45)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    got = raw_json(r.stdout) if r.returncode == 0 else None
+    if got is None or not isinstance(got.get("cookies"), list) or not isinstance(got.get("storage"), dict):
+        return None
+    return got if isinstance(got.get("ua"), str) else None
+
+
+def login_finish(read_build=False) -> int:
+    """`qa-mem login-finish [--build]`, after /qa-sdet:qa-login's `done`: the sign-in window (qa-login), still open, is
+    checked; signed in, its session cookies, the app's session storage and its User-Agent go to a headless `qa` browser
+    on the same profile (CAPTURE_RC, INJECT_RC), which is checked at qaBaseUrl and left open, warm; the window closes.
+    Exit 0 = signed in and handed over (prints `ok`, with --build its build), 1 = not signed in yet (the window stays
+    open: finish signing in and run it again) or the hand-off didn't sign the headless browser in, 2 = config, browser
+    or tool error, or the app is down. A window closed before `done`: the profile alone is checked (session-check
+    --record --keep-open)."""
+    cfg, hosts = qa_config("login-finish")
+    base_url = str(cfg.get("qaBaseUrl") or "").strip()
+    if not core.url_allowed(base_url, hosts):
+        raise core.BadInput(f"login-finish: qaBaseUrl {base_url!r} must be an http(s) URL in allowedHosts")
+    env, sso = pw_env(), cfg.get("ssoHost")
+    with profile_lock(cfg):
+        if not _session_open("qa-login"):
+            notice("session_handoff", {"mode": "profile_only_fallback"})
+            return session_check(record=True, read_build=read_build, keep_open=True)
+        sign_in = _sign_in_state(cfg, hosts, env, start_code(base_url, [], (), sso), "run-code", "qa-login")
+        state, reason = auth_state(cfg, hosts, sign_in)
+        if state in EXPIRED:  # the window stays open: MFA or a consent page may still wait
+            print(
+                "still on the sign-in page: finish signing in (and MFA) in the browser window, then reply done",
+                file=sys.stderr,
+            )
+            return 1
+        if state not in SIGNED_IN:
+            print(reason, file=sys.stderr)
+            return 2
+        got = _capture(cfg, hosts, env)
+        if got is None:
+            print("browser tool failed: the sign-in window's session could not be read", file=sys.stderr)
+            return 2
+        write_profile_meta(cfg, {"headed_user_agent": got["ua"]})
+        _close("qa-login", env, cfg)  # its persistent cookies and storage are on disk once it closes
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = browser_open("about:blank", user_agent=got["ua"])
+        if rc:
+            print("browser tool failed: the headless browser did not open after the sign-in", file=sys.stderr)
+            return 2
+        return _handed_over(cfg, hosts, got, read_build)
+
+
+def _handed_over(cfg, hosts, got, read_build) -> int:
+    """login_finish's second half, on the headless browser at about:blank: the session put in, the app checked."""
+    env, base_url = pw_env(), str(cfg.get("qaBaseUrl")).strip()
+    try:
+        with _secret_script(
+            INJECT_RC.replace("__DATA__", json.dumps({"cookies": got["cookies"], "storage": got["storage"]}))
+        ) as f:
+            r = pw_run(["-s=qa", "--raw", "run-code", "--filename", str(f)], env, HANDOFF_SECONDS)
+        counts = raw_json(r.stdout) if r.returncode == 0 else None
+        pw_run(["-s=qa", "goto", base_url], env, 60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"browser tool failed: the hand-off to the headless browser failed ({type(e).__name__})", file=sys.stderr)
+        close_qa(env, cfg)
+        return 2
+    pairs, build = _build_sources(cfg, hosts) if read_build else ([], None)
+    sign_in = _sign_in_state(cfg, hosts, env, start_code(base_url, pairs, (), cfg.get("ssoHost")), "run-code")
+    state, reason = auth_state(cfg, hosts, sign_in)
+    if state not in SIGNED_IN:
+        notice("session_expired", {"stage": "login_finish", "cause": state})
+        close_qa(env, cfg)
+        print(
+            f"the headless browser was not signed in after the hand-off ({reason}): run /qa-sdet:qa-login again",
+            file=sys.stderr,
+        )
+        return 1 if state in EXPIRED else 2
+    build = _start_build(cfg, hosts, env, pairs, sign_in[4]) if pairs else build
+    _private_write(signed_in_stamp(cfg), datetime.now().strftime("%Y-%m-%d %H:%M") + "\n")  # noqa: DTZ005 - the user's local date
+    _drop_sign_in_captures(cfg)
+    for c in ("console", "requests"):  # the sign-in's noise is no page's
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            pw_run(["-s=qa", c, "--clear"], env, WARM_SECONDS)
+    counts = counts or {}
+    fields = {
+        k: counts.get(k)
+        for k in ("cookies_added", "cookies_failed", "storage_origins")
+        if isinstance(counts.get(k), int)
+    }
+    notice("session_handoff", {"mode": "full", "ua_matched": True, **fields})
+    print(f"ok  build={build}" if read_build else "ok")
+    return 0
+
+
+def session_close() -> int:
+    """`qa-mem session-close`: the warm `qa` browser and a sign-in window left open, closed (the sign-in stays in the
+    profile: the next run opens it again)."""
+    cfg = core.config()
+    with profile_lock(cfg):
+        said = close_qa_safely(cfg, reason="manual")
+        login = _session_open("qa-login")
+        if login:
+            _close("qa-login", pw_env(), cfg)
+    print(said + ("; the sign-in window closed" if login else ""))
+    return 0
+
+
+def session_reset() -> int:
+    """`qa-mem session-reset`: both browsers closed, then this config's profile deleted with its stamps and meta
+    (never another app's or environment's; a link in its place is removed, never followed): the next run signs in
+    anew with /qa-sdet:qa-login."""
+    import shutil
+
+    cfg = core.config()
+    with profile_lock(cfg):
+        close_qa_safely(cfg, reason="reset")
+        if _session_open("qa-login"):
+            _close("qa-login", pw_env(), cfg)
+        p = profile_dir(cfg)
+        if p.is_symlink() or p.is_file():
+            p.unlink()
+        elif p.is_dir():
+            shutil.rmtree(p)
+        for f in (signed_in_stamp(cfg), open_stamp(cfg), profile_meta_path(cfg)):
+            f.unlink(missing_ok=True)
+    print(f"browser profile {p.name} deleted: sign in again with /qa-sdet:qa-login")
+    return 0
 
 
 # ---------- the playwright-cli runner of qa-mem's own browser calls (probe, run-cases, finish, body-check) ----------

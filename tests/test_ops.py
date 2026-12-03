@@ -579,18 +579,25 @@ class Teardown(Base):
         self.assertIn(f"REPORT: {self.run / 'REPORT.md'}", out)
         nxt = json.loads(out.strip().splitlines()[-1].removeprefix("next-action: "))
         self.assertEqual(nxt["action"], "continue")
-        self.assertEqual(closing, 1)  # changed 2026-12-01: finish keeps the browser; the last page's teardown closes it
+        self.assertEqual(
+            closing, 0
+        )  # 0.42: a finished run keeps the browser warm for the next run, its sign-in with it
+        self.assertIn("the browser stays warm", out)
 
-    def test_the_browser_stays_open_while_another_page_of_the_run_follows(self):
-        """`--no-index` says another teardown of this run follows: with next-action `continue` the browser stays for
-        that page's page-start; an `abort` (or a page that never finished) closes it all the same."""
+    def test_the_browser_stays_warm_unless_the_explorer_crashed_or_the_sign_in_died(self):
+        """A healthy browser stays open after every page and every run (the next page-start, or the next run, reuses
+        it with its sign-in); a page that never finished (its browser state is unknown) or a dead sign-in
+        (next-action recover_sso: qa-login starts clean) closes it."""
         from qa_sdet import runstate
 
-        code, out, err, closing = self.teardown("--no-index")
-        self.assertEqual((code, closing), (0, 0), err)
-        self.assertNotIn("browser", out.splitlines()[-2])
-        stop = {"action": "abort", "block_scope": "browser", "reason": "x"}
-        with mock.patch.object(runstate, "next_action", return_value=stop):
+        for extra in ((), ("--no-index",)):
+            code, out, err, closing = self.teardown(*extra)
+            self.assertEqual((code, closing), (0, 0), err)
+        for action in ("abort", "continue"):  # an app that is down: the sign-in is fine
+            with mock.patch.object(runstate, "next_action", return_value={"action": action, "block_scope": "page"}):
+                self.assertEqual(self.teardown()[3], 0)
+        expired = {"action": "recover_sso", "block_scope": "session", "reason": "x"}
+        with mock.patch.object(runstate, "next_action", return_value=expired):
             self.assertEqual(self.teardown("--no-index")[3], 1)
         self.assertEqual(self.teardown("--no-index", status="INCOMPLETE")[3], 2)  # saved and closed
 

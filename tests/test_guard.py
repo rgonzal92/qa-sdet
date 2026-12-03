@@ -486,6 +486,16 @@ class LibMirrorsGuard(unittest.TestCase):
             gl.log_denial({**data, "cwd": str(no_run)}, "no")
         self.assertNotIn("run", pl.read_events(home(no_run))[0][0][1])
 
+    def test_lib_and_the_guard_name_a_configs_profile_alike(self):  # the guard lets `open --profile` take only it
+        from qa_sdet import session
+
+        for cfg in ({}, {"app": "traffic-ui"}, {"browser": "chrome"}, {"qaBaseUrl": "https://qa.example.com:8443/x"},
+                    {"app": "Traffic UI!", "qaBaseUrl": "HTTPS://QA.Example.com:443", "browser": "msedge"},
+                    {"app": "x" * 60, "qaBaseUrl": "not a url", "browser": "webkit"}, {"qaBaseUrl": "http://h:99999"},
+                    {"app": 3, "browser": None}, None):  # fmt: skip
+            with self.subTest(cfg=cfg):
+                self.assertEqual(gp.profile_key(cfg), session.profile_key(cfg))
+
     def test_lib_and_the_guard_resolve_a_subagents_claude_settings_alike(self):
         """The guard checks each Agent call against the model and effort lib's dispatch printed: the two read config
         the same way, or a run would be denied the call it was told to make."""

@@ -372,6 +372,15 @@ RULE_INFO = {  # code: (tier, category, title, what to do); a rule's text holds 
         "Compare the two versions' release notes against the friction it shows; report it with "
         "`/qa-sdet:qa-feedback` and the digest.",
     ),
+    "recurring_session_expiry": (
+        "suspected",
+        "reliability",
+        "The QA sign-in keeps expiring",
+        "Compare the causes with the hand-offs and recoveries: expiries right after a hand-off point at the "
+        "headless browser being refused (an IdP that binds the session to the machine or browser); expiries hours "
+        "apart are the app's own session lifetime (sign in again with /qa-sdet:qa-login). `qa-mem doctor` shows the "
+        "profile and the warm browser.",
+    ),
     "browser_degradation": (
         "suspected",
         "performance",
@@ -514,8 +523,27 @@ def _browser_close_hung(w: Window) -> Finding | None:
         "browser_close_hung",
         len(rows),
         _counted(Counter(str(e.get("kind")) for e in rows), "raw")
-        + ([_ev("still running after kill-all", "raw", unkilled)] if unkilled else [])
+        + ([_ev("still running after the stop", "raw", unkilled)] if unkilled else [])
         + [_ev("said", "excerpt", d) for d in _samples(rows, "detail")],
+    )
+
+
+def _recurring_session_expiry(w: Window) -> Finding | None:
+    """A sign-in that died twice or more (session_expired notices, or runs blocked on their session): with the causes,
+    and the hand-offs, silent recoveries and outages beside them, to tell an IdP's lifetime from a failing hand-off."""
+    expired = _notices(w, "session_expired")
+    blocked = [r for r in w.runs if r.block_scope == "session"]
+    if len(expired) < REPEAT and len(blocked) < REPEAT:
+        return None
+    around = Counter(
+        str(e.get("kind")) for e in _notices(w, "session_handoff", "session_recovered", "session_transient_error")
+    )
+    return _finding(
+        "recurring_session_expiry",
+        max(len(expired), len(blocked)),
+        _counted(Counter(str(e.get("cause") or "?") for e in expired), "raw", "expired, {n} time(s)")
+        + _counted(around, "raw")
+        + ([_ev("runs blocked on the sign-in", "raw", len(blocked))] if blocked else []),
     )
 
 
@@ -838,6 +866,7 @@ RULES: tuple[Callable[[Window], Finding | None], ...] = (
     _bounce_unresolved,
     _ingest_or_report_failures,
     _browser_close_hung,
+    _recurring_session_expiry,
     _build_detection_broken,
     _recurring_cli_errors,
     _log_integrity,

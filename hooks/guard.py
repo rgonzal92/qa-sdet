@@ -24,10 +24,12 @@ import guard_paths
 gp = guard_paths  # the rules below use it on almost every line
 REFERENCES = os.path.realpath(Path(__file__).resolve().parent.parent / "references")
 MAX_TEXT, TOO_LONG = 100_000, "the command is too long to check; split it"
-MEMORY_WORD, JIRA_SUBMIT_WORD = "qa-mem removal or setup", "Jira bug creation"
+MEMORY_WORD, JIRA_SUBMIT_WORD, PROFILE_RESET_WORD = "qa-mem removal or setup", "Jira bug creation", "profile reset"
 HELD = {
     MEMORY_WORD: "this qa-mem command removes what memory holds or changes Claude Code's settings",
     JIRA_SUBMIT_WORD: "this qa-mem command creates a Jira bug ticket from the draft you reviewed",
+    PROFILE_RESET_WORD: "this qa-mem command deletes the signed-in QA browser profile; you sign in again with "
+    "/qa-sdet:qa-login",
 }
 EXPANDS = "a playwright-cli, acli or qa-mem call with a word the shell fills in ($VAR, $(…), a backquote) can't be "
 EXPANDS += "checked, and an allow rule would run it; write the words out, and put text with a $ in single quotes"
@@ -159,7 +161,8 @@ def check_pw(call, args):
 
 # ---------- 4 qa-mem; 5 what the explorer runs ----------
 MANUAL_WRITES = set(
-    "bug-status bug-sync inbox stale answer remember forget codemap-forget plugin-log setup-permissions bug-submit".split()
+    "bug-status bug-sync inbox stale answer remember forget codemap-forget plugin-log setup-permissions bug-submit "
+    "session-reset".split()
 )
 MARKER_WRITES = {"dispatch", "marker", "teardown"}
 COORDINATOR_CMDS = {
@@ -172,6 +175,8 @@ COORDINATOR_CMDS = {
     "teardown",
     "rundir",  # makes and renames run folders
     "trace-out",  # a saved /qa-sdet:qa-plan --trace report's path in qa-out/traces/
+    "login-finish",  # qa-login's hand-off of the sign-in to the warm browser
+    "session-close",
 }
 SHELLS, INTERP_RE = {"bash", "sh", "zsh", "dash", "ksh", "fish"}, re.compile(r"python[\d.]*|node|nodejs|perl|ruby")
 AGENT_RE = re.compile(r"claude(-code)?|codex|gemini(-cli)?|aider(-chat)?")
@@ -191,6 +196,8 @@ def check_qamem(call, args):
     asks = {"forget": words[:1] == ["findings"], "codemap-forget": True, "setup-permissions": "--apply" in args}
     if asks.get(cmd):
         call.hold(MEMORY_WORD)
+    if cmd == "session-reset":
+        call.hold(PROFILE_RESET_WORD)
     return None
 
 
@@ -306,10 +313,12 @@ def _qamem_writes(args):
 
 
 def check_paths(call, seg):
-    """Rules 3 and 5 for one command's paths: no word or redirection in a profile (but `open --profile <main>`), no
-    write into the data folder or removal of it, and the explorer's writes only in its run folder (or /tmp)."""
+    """Rules 3 and 5 for one command's paths: no word or redirection in a profile (but `open --profile` with `main` or
+    the config's own profile), no write into the data folder or removal of it, and the explorer's writes only in its
+    run folder (or /tmp)."""
     is_open = seg.name == "playwright-cli" and pw_words(seg.plain)[0] == "open"
-    main = {os.path.join(r, "main") for r in gp.profiles()} if is_open else set()
+    names = ("main", gp.profile_key(gp.config_json())) if is_open else ()
+    main = {os.path.join(r, n) for r in gp.profiles() for n in names}
     words = [v for a in [w.translate(PLAIN) for w in seg.words] + seg.outs + seg.ins for v in {a, a.split("=", 1)[-1]}]
     if gp.in_profile(call.cwd) or any(gp.in_profile(p) and p not in main for p in map(call.real, words)):
         return PROFILE_REASON

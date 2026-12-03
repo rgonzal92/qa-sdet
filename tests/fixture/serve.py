@@ -39,6 +39,25 @@ NOTE_IDS = itertools.count(1)
 RESERVED = {"error": "The name reserved belongs to the system"}
 
 
+# A sign-in the browser tests can lose and get back (no real secret): a session-only cookie (qa_sid: gone when the
+# browser closes, as an SSO session cookie is), a persistent one (qa_keep), a session-storage token (qa_token, as MSAL
+# keeps it), a silent sign-in round trip, a settings page with a change-password form, and an outage.
+AUTH_PAGE = """<!doctype html><title>{title}</title><span id="build">1.0</span>{body}
+<pre id="state"></pre><script>document.getElementById('state').textContent = JSON.stringify(
+  {{sid: document.cookie.includes('qa_sid='), keep: document.cookie.includes('qa_keep='),
+    token: sessionStorage.getItem('qa_token'), ua: navigator.userAgent}});</script>"""
+AUTH = {
+    "/auth/login": (None, "Sign in", '<form><input name="user" autocomplete="username"><input type="password" '
+                    'name="pw"><button>Sign in</button></form>'),
+    "/auth/home": (("qa_sid", "qa_keep"), "Home", '<input type="password" style="display:none" name="trap">'),
+    "/auth/page2": (("qa_sid", "qa_keep"), "Page 2", "<p>second page</p>"),
+    "/auth/session-only": (("qa_sid",), "Session only", "<p>needs the session cookie</p>"),
+    "/auth/settings-pw": (("qa_sid", "qa_keep"), "Settings", '<h1>Change password</h1><form><input type="password" '
+                          'name="old"><input type="password" autocomplete="new-password" name="new"><input '
+                          'type="password" name="confirm"><button>Save</button></form>'),
+}  # fmt: skip
+
+
 class Handler(SimpleHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
@@ -58,9 +77,44 @@ class Handler(SimpleHTTPRequestHandler):
             time.sleep(min(int(delay), MAX_DELAY_MS) / 1000)
         if url.path == "/api/notes":
             return self._json(200, list(NOTES.values()))
+        if url.path.startswith("/auth/"):
+            return self._auth(url)
         if url.path.startswith("/console/"):  # every shell route is the shell page: it shows the module the path names
             self.path = "/shell.html"
         return super().do_GET()
+
+    def _page(self, status, html, headers=()):
+        data = html.encode()
+        self.send_response(status)
+        for k, v in (("Content-Type", "text/html"), ("Content-Length", str(len(data))), *headers):
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _auth(self, url):
+        """The sign-in simulation (AUTH): a page that needs a cookie sends a browser without one to /auth/login, or
+        /auth/deep to a silent sign-in that sets the session cookie and comes back home."""
+        cookies = {c.split("=", 1)[0].strip() for c in (self.headers.get("Cookie") or "").split(";") if "=" in c}
+        if url.path == "/auth/do-login":  # the user's sign-in: cookies, the token, then home
+            sets = (("Set-Cookie", "qa_sid=s1; Path=/"), ("Set-Cookie", "qa_keep=1; Path=/; Max-Age=3600"))
+            body = "<script>sessionStorage.setItem('qa_token', 'tok-1'); location.replace('/auth/home')</script>"
+            return self._page(200, body, sets)
+        if url.path == "/auth/silent-sso":
+            body = (
+                "<span>signing in…</span><script>setTimeout(() => { document.cookie = 'qa_sid=refreshed; path=/'; "
+                "location.replace(new URLSearchParams(location.search).get('next') || '/auth/home'); }, 600)</script>"
+            )
+            return self._page(200, body)
+        if url.path == "/auth/outage":
+            return self._page(503, "<h1>Service Unavailable</h1><span id='build'>1.0</span>")
+        if url.path == "/auth/deep":
+            if "qa_sid" not in cookies:
+                return self._page(302, "", (("Location", "/auth/silent-sso?next=/auth/home"),))
+            return self._page(200, AUTH_PAGE.format(title="Deep", body="<p>deep route</p>"))
+        need, title, body = AUTH.get(url.path, (None, "Not found", ""))
+        if need and not cookies & set(need):
+            return self._page(302, "", (("Location", "/auth/login"),))
+        return self._page(200 if url.path in AUTH else 404, AUTH_PAGE.format(title=title, body=body))
 
     def _body(self):
         try:

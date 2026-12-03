@@ -164,6 +164,29 @@ describe("live Python hook integration", () => {
     }
   });
 
+  it("asks before qa-mem session-reset deletes the sign-in, runs login-finish and session-close, keeps the explorer from all three", async () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      fs.mkdirSync(proj, { recursive: true });
+      const decide = (command: string, agentType?: string) =>
+        runPreToolUse(ROOT, normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj, ...(agentType ? { agentType } : {}) }), env);
+      assert.equal(guardAction(await decide("qa-mem session-reset"), "bash", false), "confirm");
+      for (const command of ["qa-mem login-finish", "qa-mem session-close"]) {
+        assert.equal(guardAction(await decide(command), "bash", false), "allow", command);
+      }
+      for (const command of ["qa-mem login-finish", "qa-mem session-close", "qa-mem session-reset"]) {
+        assert.equal(guardAction(await decide(command, "qa-explorer"), "bash", true), "block", command);
+      }
+      assert.deepEqual(parseSlashAlias("/qa-sdet:qa-login --reset"), { skill: "qa-login", args: "--reset" });
+      const expanded = expandSkill(ROOT, "qa-login", "--reset", proj);
+      assert.match(expanded, /Sign in: --reset/);
+      assert.match(expanded, /qa-mem login-finish/);
+    } finally {
+      cleanup();
+    }
+  });
+
   it("enforces allowedHosts, Jira read-only, profile protection, and ask confirmations via pretooluse.py", async () => {
     const { dir, env, cleanup } = makeTempEnv();
     try {

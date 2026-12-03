@@ -66,6 +66,34 @@ def config_json():
     return cfg if isinstance(cfg, dict) else {}
 
 
+def profile_key(cfg):
+    """lib's session.profile_key (tests/test_guard.py LibMirrorsGuard pins the two): the profile of a config, one per
+    app, qaBaseUrl origin and browser: <app>-<host>-<browser>-<sha1[:8]>, or `main` when it names none of them."""
+    import hashlib
+    from urllib.parse import urlsplit  # here: only `open --profile` checks need it
+
+    cfg = cfg if isinstance(cfg, dict) else {}
+    app, browser = (str(cfg.get(k) or "").strip().lower() for k in ("app", "browser"))
+    base = str(cfg.get("qaBaseUrl") or "").strip()
+    if not (app or base or browser):
+        return "main"
+    try:
+        u = urlsplit(base)
+        port = u.port
+        ok = u.scheme in ("http", "https") and u.hostname
+    except ValueError:
+        ok = False
+    if ok:
+        keep = port and port != {"http": 80, "https": 443}[u.scheme]
+        origin, host = f"{u.scheme}://{u.hostname}{f':{port}' if keep else ''}", u.hostname
+    else:
+        origin = host = "default"
+    app, browser = app or "default", browser or "default"
+    digest = hashlib.sha1(f"{app}\0{origin}\0{browser}".encode(), usedforsecurity=False).hexdigest()[:8]
+    slug = lambda t: re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")[:20].strip("-") or "x"
+    return f"{slug(app)}-{slug(host)}-{slug(browser)}-{digest}"
+
+
 def subagent_names():
     """The plugin's subagents: the stems of agents/*.md (lib's subagents.discover_agents)."""
     return {p.stem for p in AGENTS_DIR.glob("*.md")}

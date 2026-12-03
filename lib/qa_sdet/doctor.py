@@ -518,6 +518,9 @@ OTHER_KEYS = (
     ("devRoutes", (None,), lambda v: isinstance(v, dict) and all(_str_list(v.get(k, [])) for k in _DEV_KEYS),
      "devRoutes is an object of segments and keep lists",
      'e.g. "devRoutes": {"segments": ["internal"], "keep": ["/demo"]}'),  # codemap.dev_route skips anything else
+    ("sessionIdleMinutes", (None,), lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0,
+     "sessionIdleMinutes is a whole number of minutes",
+     "a whole number of minutes >= 0 (default 480; 0: the warm browser stays open until qa-mem session-close)"),
 )  # fmt: skip
 _PI_ROLES = ("explorer", "mapper")
 _PI_THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -533,7 +536,8 @@ PI_KEYS = (
 )  # fmt: skip
 KNOWN_CONFIG_KEYS = tuple(  # every key qa-sdet reads (lib, hooks, pi): docs/GUIDE.md, Config
     "app qaBaseUrl allowedHosts ssoHost browser buildSource sourcePaths jiraProject jiraKeyPrefix jiraAcField inboxJql "
-    "jiraBaseUrl jiraBugLinkType jiraBugAcField releaseTemplates mapRoute devRoutes pluginLog pi subagents".split()
+    "jiraBaseUrl jiraBugLinkType jiraBugAcField releaseTemplates mapRoute devRoutes pluginLog pi subagents "
+    "sessionIdleMinutes".split()
 )
 
 
@@ -629,24 +633,35 @@ def _check_pillow(out):
         out.line(False, "Pillow (annotated bug images need it)", pillow_fix())
 
 
-def _check_profile(out):
-    """The signed-in browser profile, owner-only and not held by a browser open now; the cookie file of older
-    versions."""
-    profile, stamp = session.profile_dir(), session.signed_in_stamp()
+def _check_profile(out, ctx):
+    """This config's signed-in browser profile (session.profile_key), owner-only; the old shared `main` one that becomes
+    it on the next open; the warm `qa` browser (info: runs reuse it) and a sign-in window left open (a note). Reads only:
+    the old profile moves on the next browser open, never here."""
+    cfg = ctx.cfg or {}
+    profile, stamp = session.profile_dir(cfg), session.signed_in_stamp(cfg)
+    legacy = session.legacy_profile(cfg)
     if os.path.isfile(stamp) and os.path.isdir(profile):
         out.line(
             True,
             "signed-in profile present, from /qa-sdet:qa-login (expires with the app's session)" + _signed_in_at(stamp),
         )
+    elif legacy is not None and (legacy.parent / ".signed-in").is_file():
+        out.line(True, f"signed-in profile present (the old `main` one: it becomes {profile.name} on the next run)")
     else:
         out.line(False, "signed-in browser profile", "run /qa-sdet:qa-login")
-    if any(d.is_dir() and d.stat().st_mode & 0o077 for d in (profile.parent, profile)):  # the sign-in's cookies
-        out.line(False, "browser profile folders readable only by you", f"chmod 700 {profile.parent} {profile}")
-    held = [s for s in ("qa", "qa-login") if os.name != "nt" and session._session_open(s)]  # Windows can't tell
-    if held:  # a profile opens in one browser only
+    folders = [d for d in (profile.parent, profile, legacy) if d is not None and d.is_dir()]
+    if any(d.stat().st_mode & 0o077 for d in folders):  # the sign-in's cookies
+        out.line(False, "browser profile folders readable only by you", f"chmod 700 {' '.join(map(str, folders))}")
+    if os.name == "nt":  # Windows can't tell what is open
+        return
+    if session._session_open("qa"):
+        minutes = session.idle_timeout_ms(cfg) // 60_000
+        until = f"closes after {minutes} idle minutes" if minutes else "stays until closed"
+        out.info(f"warm QA browser open (qa): runs reuse it and its sign-in; {until}, or qa-mem session-close")
+    if session._session_open("qa-login"):
         out.note(
-            f"browser session open ({', '.join(held)}): a run or /qa-sdet:qa-login is using the signed-in profile",
-            "if neither is going on: playwright-cli close-all in the folder that opened it",
+            "a /qa-sdet:qa-login sign-in window is open and holds the profile",
+            "finish /qa-sdet:qa-login (reply done), or qa-mem session-close",
         )
 
 
@@ -740,6 +755,12 @@ def _check_plugin_log(out, ctx):
         out.note(
             f"plugin log: the build read failed {len(builds)} time(s) in the last 7 days (latest: {latest})",
             "check buildSource in the config (qa-mem plugin-log show --type notice)",
+        )
+    expired = of("notice", kind="session_expired")
+    if len(expired) >= 3:  # a sign-in that keeps dying: the IdP's lifetime, or a hand-off that fails
+        out.note(
+            f"plugin log: the QA sign-in expired {len(expired)} time(s) in the last 7 days",
+            "qa-mem plugin-log analyze (recurring_session_expiry says why)",
         )
     if len(denied) >= 3:  # one or two: the user said no
         out.note(
@@ -928,7 +949,7 @@ def run_checks():
             _section("project_state", "project", _check_project_state, ctx),
             _section("claude_permissions", "tools", _check_claude_permissions, ctx),
             _section("pillow", "runtime", _check_pillow),
-            _section("profile", "profile", _check_profile),
+            _section("profile", "profile", _check_profile, ctx),
             _section("memory_db", "memory", _check_memory_db, ctx, look),
             _section("plugin_log", "telemetry", _check_plugin_log, ctx),
         ]

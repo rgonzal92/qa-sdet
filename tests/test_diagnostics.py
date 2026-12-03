@@ -267,6 +267,12 @@ class Findings(unittest.TestCase):
         self.assertEqual(codes(unread).get("build_detection_broken"), "confirmed")
         old = [ev("nudge", agent="qa-explorer", kind=k, detail="x") for k in ("extras", "stuck", "spin", "slow_call")]
         self.assertEqual(codes(old), codes(HEALTHY))  # an older log's nudges (none since 0.35) find nothing
+        expired = [ev("notice", kind="session_expired", stage="page_start", cause="sso_or_form") for _ in range(2)]
+        expired.append(ev("notice", kind="session_handoff", mode="full", cookies_added=3))
+        self.assertEqual(codes(expired).get("recurring_session_expiry"), "suspected")
+        outage = [ev("notice", kind="session_transient_error", stage="page_start", status=503) for _ in range(4)]
+        outage += [ev("notice", kind="session_recovered", cause="silent_sso_redirect") for _ in range(3)]
+        self.assertNotIn("recurring_session_expiry", codes(outage))  # an outage and a silent sign-in are no expiry
         degraded = [ev("notice", kind="warm_start_fallback", step="tab-new"), ev("notice", kind="probe_failed")]
         failed_config = [ev("notice", kind="pi_subagent_config_error", agent="qa-mapper")] * 2
         self.assertEqual(codes(failed_config).get("browser_degradation"), "suspected")  # Pi refused the config

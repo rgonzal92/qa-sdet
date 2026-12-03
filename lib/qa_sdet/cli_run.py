@@ -546,6 +546,31 @@ def cmd_agents(args: list[str]) -> int | None:
     return 1 if bad else 0  # 1: an agent can't run with this config (usage.ANSWER_EXITS)
 
 
+def cmd_login_finish(args: list[str]) -> int | None:
+    from . import session
+
+    o = usage.opts(args, flags=("--build",))
+    if o["_"]:
+        raise core.BadOption(f"unexpected argument {o['_'][0]!r}")
+    return session.login_finish(read_build=bool(o.get("--build")))
+
+
+def cmd_session_close(args: list[str]) -> int | None:
+    from . import session
+
+    if args:
+        raise core.BadOption(f"unexpected argument {args[0]!r}")
+    return session.session_close()
+
+
+def cmd_session_reset(args: list[str]) -> int | None:
+    from . import session
+
+    if args:
+        raise core.BadOption(f"unexpected argument {args[0]!r}")
+    return session.session_reset()
+
+
 def cmd_where(args: list[str]) -> int | None:
     print(core.db_path())
     return 0
@@ -588,6 +613,9 @@ HANDLERS = {
     "browsers": cmd_browsers,
     "hash": cmd_hash,
     "where": cmd_where,
+    "login-finish": cmd_login_finish,
+    "session-close": cmd_session_close,
+    "session-reset": cmd_session_reset,
     "agents": cmd_agents,
     "inbox": cmd_inbox,  # the commands that need no memory DB
     "rundir": cmd_rundir,

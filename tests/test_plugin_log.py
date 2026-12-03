@@ -1309,14 +1309,14 @@ class PluginLogCli(Base):
             with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=expired), done(0)]):
                 code, _, err = cli("session-check")
             self.assertEqual(code, 1)
-            self.assertIn("session expired", err)  # still printed for the caller
+            self.assertIn("run /qa-sdet:qa-login", err)  # still printed for the caller (never signed in here)
             with mock.patch("qa_sdet.session.session_check", side_effect=leak):
                 self.assertEqual(cli("session-check")[0], 1)
             self.assertEqual(cli("signals", "ignore", "99")[0], 1)  # prints to stdout: the generic reason stays
         recs = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()]
         reasons = [r["reason"] for r in recs if r["type"] == "cli_error"]
         self.assertEqual(len(reasons), 3, reasons)
-        self.assertTrue(reasons[0].startswith("session expired"), reasons[0])
+        self.assertTrue(reasons[0].startswith("not signed in yet"), reasons[0])
         self.assertTrue(reasons[1].startswith("Authorization: [REDACTED]"), reasons[1])
         self.assertNotIn("abcdefghijklmnopqrst", reasons[1])  # scrubbed
         self.assertEqual(reasons[2], "signals exited 1")
