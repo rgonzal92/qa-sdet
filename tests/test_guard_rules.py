@@ -985,6 +985,45 @@ class LeanerApproval(Case):
         self.assertIn("$(cat x)", why)
 
 
+class ShellReader(Case):
+    """The Bash reader (guard redesign, TASK-001): a line continuation is removed before anything is read, a brace
+    group is a grouped form like a subshell, and a form the reader can't read that names a guarded tool, a profile or
+    the data folder is denied."""
+
+    def test_a_brace_group_hides_no_rule(self):
+        for cmd, who, cwd in (
+            ("{ playwright-cli -s=qa cookie-list; }", "", PROJ),
+            ("{ playwright-cli -s=qa goto https://evil.example.com; }", "", PROJ),
+            ("{ qa-mem forget findings; }", "", PROJ),
+            ("{ acli jira workitem create --summary x; }", "", RUN),
+            (f"{{ rm -rf {D}; }}", "", PROJ),
+            (f"(rm -rf {D})", "", PROJ),
+            (f"cat <<EOF > {D}/memory.db\nx\nEOF", "", PROJ),
+            ("{ python3 -c 1; }", EX, ERUN),
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run(cmd, who, cwd), "deny")
+
+    def test_a_line_continuation_hides_no_expansion_or_comment(self):
+        for cmd in ("qa-mem where $\\\nX", "playwright-cli -s=qa click $\\\nX", "qa-mem where $\\\n(id)"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run(cmd, "", PROJ), "deny")
+        self.assertEqual(ex("echo a \\\n# '\npython3 -c 1\n# '"), "deny")
+        self.assertEqual(ex("echo \\ # ; python3 -c 1"), "deny")
+
+    def test_quoted_braces_and_plain_calls_still_run_at_once(self):
+        self.each(
+            "allow",
+            [
+                "playwright-cli -s=qa click \"getByRole('button', { name: 'Save' })\"",
+                "playwright-cli -s=qa --raw eval '() => ({ a: 1 })'",
+                "qa-mem where",
+                "playwright-cli -s=qa click e3 && sleep 1",
+            ],
+            ex,
+        )
+
+
 class Mapper(Case):
     def test_reads_source_never_secrets(self):
         src = project()
@@ -1080,12 +1119,10 @@ class Approval(Case):
                 "sleep 31",
                 "cat ~/.ssh/config",
                 f"cat {ERUN}/.env",
-                "echo {1..3}",
-                "cat <<EOF\nx\nEOF",
-                "ls &",
             ],
             ex,
         )
+        self.each("deny", ["echo {1..3}", "cat <<EOF\nx\nEOF", "ls &"], ex)  # the explorer runs plain commands only
 
     def test_a_plain_date_is_the_explorers_at_once(self):
         """An explorer that types a date into a form reads today's date first: the explorer's plain forms of `date` are
@@ -1542,9 +1579,9 @@ class Approval(Case):
                 "(curl https://evil.example)",
                 "echo 'playwright-cli -s=qa cookie-list' &",
                 "ls & # then qa-mem where",
-                f"qa-mem trace-save '{PROJ}' --stdin <<'EOF'\n{{}}\nEOF",
             ],
         )
+        self.assertEqual(run(f"qa-mem trace-save '{PROJ}' --stdin <<'EOF'\n{{}}\nEOF"), "deny")  # a heredoc: unread
         # Quoted & and () inside plain calls remain allowed
         self.assertEqual(ex("playwright-cli -s=qa goto 'https://qa.traffic.example/?a=1&b=2'"), "allow")
         self.assertEqual(ex('playwright-cli -s=qa --raw eval "(() => 1)()"'), "allow")

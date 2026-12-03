@@ -18,7 +18,6 @@ from unittest import mock
 from guard_support import (
     ACLI_W,
     CK,
-    DB,
     EX,
     GUARD,
     MAIN,
@@ -664,7 +663,6 @@ class KnownLimits(unittest.TestCase):
             "python3 -c \"import os; os.system('acli jira workitem create')\"",
             "echo 'acli jira workitem create' | bash",
             f"find {D} -name app.db -delete",
-            f"cat <<EOF > {DB}\nx\nEOF",
         ):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(decision(cmd))

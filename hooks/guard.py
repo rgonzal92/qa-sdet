@@ -36,7 +36,8 @@ HELD = {
 EXPANDS = "a playwright-cli, acli or qa-mem call with a word the shell fills in ($VAR, $(…), a backquote) can't be "
 EXPANDS += "checked, and an allow rule would run it; write the words out, and put text with a $ in single quotes"
 UNCHECKED_FORM = (
-    "a playwright-cli, acli or qa-mem call with &, |&, a subshell (…), or process substitution can't be checked, "
+    "a playwright-cli, acli or qa-mem call with &, |&, a subshell (…), a { group }, a heredoc or process substitution "
+    "can't be checked, "
     "and an allow rule would run it; write plain commands joined with ;, &&, || or |"
 )
 PROFILE_REASON = "the qa-sdet browser profile holds the signed-in QA session; only qa-mem browser-open may use it"
@@ -526,7 +527,7 @@ def check_paths(call, seg):
 
 # ---------- reading a Bash call ----------
 DOLLAR, OUT, IN = "", "", ""  # an expansion, an output and an input redirection, as read_bash marks them
-GLOBS = dict(zip("*?[{", "", strict=True))  # an unquoted glob or brace character
+GLOBS = dict(zip("*?[", "", strict=True))  # an unquoted glob (an unquoted { or } is a group)
 PLAIN = str.maketrans({DOLLAR: "$", **{v: k for k, v in GLOBS.items()}})
 REDIRECT_RE = re.compile(r"&>>|&>|>>|>\||>&|<&|<>|<<|<\(|>\(|>|<")
 KEYWORDS = set("if then elif else do while until ! { } fi done esac time".split())
@@ -565,13 +566,14 @@ def program(words):
     """The index of the program in words, past VAR=x assignments, keywords and the WRAPPERS, or None."""
     i, assigns = 0, re.compile(r"[A-Za-z_]\w*=")
     while i < len(words):
-        w = prog_name(words[i])
-        if assigns.match(words[i]) or words[i] in KEYWORDS:
+        plain = words[i].translate(PLAIN)  # a mark never hides a keyword or a wrapper
+        w = prog_name(plain)
+        if assigns.match(plain) or plain in KEYWORDS:
             i += 1
         elif w in WRAPPERS:
             start = i
             i += 1
-            while i < len(words) and (words[i].startswith("-") or assigns.match(words[i])):
+            while i < len(words) and (words[i].startswith("-") or assigns.match(words[i].translate(PLAIN))):
                 if w == "command" and re.fullmatch(r"-[a-zA-Z]*[vV][a-zA-Z]*", words[i]):
                     return start  # `command -v`/`-V` only queries PATH
                 if words[i] == "--":
@@ -589,31 +591,59 @@ def prog_name(word):
     return "playwright-cli" if word.startswith("@playwright/cli") else re.sub(r"@[^/]*$", "", os.path.basename(word))
 
 
+def strip_continuations(cmd):
+    """cmd without its line continuations (a backslash and a newline, outside single quotes): bash removes them before
+    it reads a word, so `$\\<newline>X` is $X and `\\<newline>#` starts a comment."""
+    out, q, i = [], None, 0
+    while i < len(cmd):
+        c = cmd[i]
+        if c == "\\" and q != "'":
+            out += [] if cmd[i + 1 : i + 2] == "\n" else [cmd[i : i + 2]]
+            i += 2
+            continue
+        q = (None if c == q else q or c) if c in "'\"" and q in (None, c) else q
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def read_bash(cmd):
     """(segments, kind): the call's simple commands cut at its unquoted ;, &&, ||, | and newlines (Segment), or None
-    for a form read here only roughly ($(…), a backquote, a heredoc, a subshell, &, |&, process substitution, an
-    unclosed quote); kind is 'subst' for $(…) / backquote, 'grouped' for &, |&, (…), <(…), >(…), ;;, else ''."""
-    parts, buf, q, i, odd, subst, grouped, after = [], [], None, 0, False, False, False, ""
+    for a form read here only roughly ($(…), a backquote, a heredoc, a subshell or { group }, &, |&, process
+    substitution, an unclosed quote); kind is 'subst' for $(…) / backquote, 'grouped' for &, |&, (…), {…}, <(…), >(…),
+    ;;, else ''. cmd has no line continuation (strip_continuations)."""
+    parts, buf, q, i, odd, subst, grouped, after, start = [], [], None, 0, False, False, False, "", True
     while i < len(cmd):
         c, nxt, step = cmd[i], cmd[i + 1 : i + 2], 1
+        word_start, start = start, False  # a # starts a comment only where a word starts
         if q == "'":
             q = None if c == "'" else q
             buf.append(c)
         elif c == "\\":
-            buf += [] if nxt == "\n" else [cmd[i : i + 2]]  # a line continuation is nothing to bash
+            buf.append(nxt if q == '"' and nxt in "$`" else cmd[i : i + 2])  # "\$" is a plain $ to bash
             step = 2
         elif c == "`" or (c == "$" and nxt == "("):
             odd = subst = True
-        elif c == "$" and re.match(r"[\w{@*#?$!-]" if q else r"[\w{@*#?$!'\"-]", nxt):
+        elif c == "$" and nxt == "{":
+            end = cmd.find("}", i)
+            buf.append(DOLLAR)
+            step = (end if end >= 0 else len(cmd)) - i + 1
+        elif c == "$" and re.match(r"[\w@*#?$!-]" if q else r"[\w@*#?$!'\"-]", nxt):
             buf.append(DOLLAR)
         elif q == '"' or c in "'\"":
             q = None if c == q else q or c
             buf.append(c)
-        elif c == "#" and (not buf or buf[-1] in (" ", "\t")):  # a comment, to the line's end (`\ #` is none)
+        elif c == "#" and word_start:  # a comment, to the line's end
             end = cmd.find("\n", i)
             step = (end if end >= 0 else len(cmd)) - i
+        elif c in " \t":
+            buf.append(c)
+            start = True
         elif c in GLOBS:
             buf.append(GLOBS[c])
+        elif c in "{}":
+            odd = grouped = True  # a brace group, as a subshell: read only roughly
+            buf.append(c)
         elif c in "<>" or cmd[i : i + 2] == "&>":
             m = REDIRECT_RE.match(cmd, i)
             op = m.group(0) if m else c
@@ -632,7 +662,7 @@ def read_bash(cmd):
             if op in ("&", "(", ")") or cmd[i : i + 2] in ("|&", ";;"):
                 odd = grouped = True
             parts.append(("".join(buf), after))
-            buf, after, step = [], op, len(op)
+            buf, after, step, start = [], op, len(op), True
         else:
             buf.append(c)
         i += step
@@ -1021,7 +1051,7 @@ def glob_ok(word):
     """An unquoted glob only in a path's last part, not at its start when that is a dot (`.*` matches `..`); no brace."""
     head, _, tail = word.rpartition("/")
     marks = [c for c in GLOBS.values() if c in tail]
-    return GLOBS["{"] not in word and not any(c in head for c in GLOBS.values()) and not (marks and tail[:1] == ".")
+    return not any(c in head for c in GLOBS.values()) and not (marks and tail[:1] == ".")
 
 
 # ---------- one call ----------
@@ -1094,9 +1124,6 @@ def _uncommented(cmd):
             k = len(cmd) if end < 0 else end
             continue
         step = 2 if c == "\\" and quote != "'" else 1  # a backslash takes the next character, but in single quotes
-        if step == 2 and cmd[k + 1 : k + 2] == "\n":
-            k += 2  # a line continuation is nothing to bash
-            continue
         if quote is None and c in "'\"":
             quote = c
         elif c == quote:
@@ -1145,15 +1172,23 @@ def expands(word):
 
 
 def check_bash(call, cmd):
+    cmd = strip_continuations(cmd)
     segs, kind = read_bash(cmd)
     if "bug-submit" in gp.as_read(cmd) and not submit_ok(call, cmd, segs):
         return SUBMIT_ALONE
-    if segs is None:
+    if segs is None:  # a form read only roughly: denied when it names what the rules keep
         call.block("$(…)" if kind == "subst" else "a form the guard doesn't read")
-        if kind and runs_guarded(cmd):
+        texts = (cmd, gp.as_read(cmd))
+        if any(map(gp.mentions_profile, texts)):
+            return PROFILE_REASON
+        if any(map(gp.mentions_data_dir, texts)):
+            return DB_REASON.format("a command the guard can't read")
+        if runs_guarded(cmd):
             return (
                 expands(cmd[cmd.find("$(") if "$(" in cmd else cmd.find("`") :]) if kind == "subst" else UNCHECKED_FORM
             )
+        if call.explorer:
+            return "the explorer runs plain commands joined with ;, &&, || or |: no group, subshell, heredoc, & or $(…)"
         return None
     for seg in segs:
         word = seg.words[seg.i].translate(PLAIN) if seg.i is not None else ""
