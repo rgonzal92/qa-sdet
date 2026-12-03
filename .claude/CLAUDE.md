@@ -8,6 +8,12 @@
 - Arguments that travel together are a record: a class under `@core.record` with one typed, commented field per line. mypy reads it as a dataclass; importing `dataclasses` costs every call about 6 ms. Its module starts with `from __future__ import annotations`, and a function that takes one annotates it (`stamp: Stamp`), so mypy checks every field it reads. `make lint` fails a function with 8 or more parameters.
 - A test that plants a secret-shaped string needs a reviewed entry in `.gitleaks.toml`.
 
+## Guard changes
+
+- `approvable()` in `hooks/guard.py` approves a closed grammar only: a tool, flag or file is approved because it is named, never because a denylist missed it. A new approval names its flags and arity and gets a case in `tests/test_properties.py`.
+- Review circuit breaker: if a security or bug review of `hooks/` needs a second round of fixes in the same class, or a fix opens a new bypass or regression, stop patching: narrow the allowlist or redesign.
+- After the final edit to the guard or the browser paths: `make check`, `HYPOTHESIS_PROFILE=extended make test`, and `make test-browser` when a browser is available.
+
 ## Module map
 
 `lib/qa_sdet/`, one module per line with the `qa-mem` commands or data it owns. A module's top-level imports come from the lines above it; a module it needs from below is imported inside the function that uses it.
