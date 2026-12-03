@@ -56,8 +56,8 @@ class BrowserBase(Base):
             buildSource={"type": "selector", "value": "#build"},
         )
         self.run_dir = self.rundir("2026-11-25-browser")
-        # the real thing: playwright-cli's client started directly, an open browser's commands over its socket, as a
-        # run does; `QA_SDET_PW_CLIENT=0 make test-browser` (or =node) runs the suite the other way
+        # the real thing: playwright-cli's client started directly with node, as a run does;
+        # `QA_SDET_PW_CLIENT=0 make test-browser` runs the suite through the playwright-cli wrapper instead
         self.forced = self.saved[2].get(session.CLIENT_ENV)
         os.environ.pop(session.CLIENT_ENV)
         if self.forced:
@@ -118,11 +118,12 @@ class PlaywrightCli(BrowserBase):
         wrapped = subprocess.run(["playwright-cli", *gone], env=session.pw_env(), capture_output=True, text=True)
         self.assertEqual((direct.returncode, direct.stderr), (wrapped.returncode, wrapped.stderr))
 
-    def test_an_open_browsers_commands_go_over_its_socket_and_answer_as_playwright_cli_does(self):
-        """No Node is started for them, and each prints what playwright-cli itself prints, errors and exit codes too."""
+    def test_the_direct_client_answers_as_playwright_cli_does(self):
+        """pw_run starts playwright-cli's own client with node (0.37: no socket client of its own): one process per
+        command, printing what playwright-cli itself prints, errors and exit codes too."""
         if self.forced:
             self.skipTest(f"{session.CLIENT_ENV}={self.forced}")
-        self.assertTrue(session.pw_client_way().endswith("over its socket"), session.pw_client_way())
+        self.assertTrue(session.pw_client_way().startswith("started directly"), session.pw_client_way())
         self.open("/gql.html")
         n = next(x for x in self.pw("requests", "--all").splitlines() if "/graphql" in x).split(".")[0].strip()
         lines = [
@@ -145,7 +146,7 @@ class PlaywrightCli(BrowserBase):
                 (wrapped.returncode, wrapped.stdout, wrapped.stderr),
                 line,
             )
-            self.assertEqual(spawned.call_count, line[-1] == "--bogus", line)
+            self.assertEqual(spawned.call_count, 1, line)
 
     def test_a_shell_version_and_a_module_version_make_one_build(self):
         sources = [{"type": "selector", "value": "#build"}, {"type": "url", "value": "/modules/version.txt"}]
