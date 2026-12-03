@@ -1132,3 +1132,45 @@ describe("Pi's fast path past the guard", () => {
     }
   });
 });
+
+describe("the explorer corpus (tests/explorer_corpus.json, Claude Code's side: test_guard_rules.ExplorerCorpus)", () => {
+  it("runs the explorer's everyday calls with no Pi confirmation and never runs the others at once", async () => {
+    const corpus = JSON.parse(fs.readFileSync(path.join(ROOT, "tests", "explorer_corpus.json"), "utf8")) as {
+      allow: [string, Record<string, string>][];
+      never: [string, Record<string, string>][];
+    };
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      const run = path.join(proj, "qa-out", "runs", "T-1");
+      for (const sub of ["bugs", "scratch", "evidence"]) fs.mkdirSync(path.join(run, sub), { recursive: true });
+      fs.writeFileSync(path.join(run, "scratch", "page.yml"), "x");
+      fs.writeFileSync(path.join(run, "bugs", "BUG-1.md"), "# Draft\n");
+      fs.mkdirSync(path.join(proj, ".playwright-cli"), { recursive: true });
+      fs.writeFileSync(path.join(proj, ".playwright-cli", "page-1.png"), "png");
+      fs.mkdirSync(path.join(proj, "src"), { recursive: true });
+      fs.writeFileSync(path.join(proj, "src", "a.txt"), "a");
+      fs.writeFileSync(
+        path.join(proj, "qa-out", ".active"),
+        JSON.stringify({ expires: Date.now() / 1000 + 3600, run_dir: run, slug: "form", mode: "explore" }),
+      );
+      const fill: Record<string, string> = {
+        "{run}": run,
+        "{proj}": proj,
+        "{host}": "qa.example.com",
+        "{config}": String(env.QA_SDET_CONFIG),
+      };
+      const act = async (toolName: string, args: Record<string, string>) => {
+        const input = Object.fromEntries(
+          Object.entries(args).map(([k, v]) => [k, Object.entries(fill).reduce((s, [a, b]) => s.split(a).join(b), v)]),
+        );
+        const res = await runPreToolUse(ROOT, normalizeToolCall({ toolName, input, cwd: proj, agentType: "qa-explorer" }), env);
+        return guardAction(res, toolName, true);
+      };
+      for (const [tool, args] of corpus.allow) assert.equal(await act(tool, args), "allow", JSON.stringify(args));
+      for (const [tool, args] of corpus.never) assert.notEqual(await act(tool, args), "allow", JSON.stringify(args));
+    } finally {
+      cleanup();
+    }
+  });
+});

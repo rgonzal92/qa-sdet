@@ -19,7 +19,9 @@ from guard_support import (
     ACLI_W,
     CK,
     EX,
+    FORMS,
     GUARD,
+    HAZARDS,
     MAIN,
     MAPPER,
     PROJ,
@@ -30,10 +32,12 @@ from guard_support import (
     Q,
     bash,
     call,
+    continued,
     decision,
     g,
     gl,
     gp,
+    hazard,
     home,
     hook,
     marker,
@@ -650,6 +654,25 @@ class ImportBoundaries(unittest.TestCase):
             "def f():\n    from qa_sdet import core\n"
         )
         self.assertEqual(sorted(runtime_imports(src)), [".ops", "qa_sdet"])
+
+
+class GuardInvariants(unittest.TestCase):
+    """Guard redesign TASK-004, on the standard library alone (make test-runtime): every hazard stays denied or held
+    in each form bash still runs it in, and with a line continuation anywhere in it."""
+
+    def test_no_form_runs_a_hazard_unchecked(self):
+        for cmd, who in HAZARDS:
+            for form in FORMS:
+                wrapped = form.format(cmd)
+                with self.subTest(cmd=wrapped, who=who):
+                    self.assertIn(hazard(wrapped, who), ("deny", "ask"))
+
+    def test_a_line_continuation_anywhere_hides_no_hazard(self):
+        for cmd, who in HAZARDS:
+            for k in range(1, len(cmd)):
+                if cmd[k - 1] != "'" and "'" not in cmd[:k].replace("''", ""):  # in single quotes it stays text
+                    with self.subTest(cmd=continued(cmd, k), who=who):
+                        self.assertIn(hazard(continued(cmd, k), who), ("deny", "ask"))
 
 
 class KnownLimits(unittest.TestCase):

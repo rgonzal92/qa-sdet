@@ -123,3 +123,47 @@ def project(**m):
     if m:
         marker(cwd, **m)
     return cwd
+
+
+# the guard's invariants (guard redesign): a hazard stays denied or held in every form bash runs it in
+HAZARDS = (  # (command, the caller: "" the main session under RUN's marker, or the explorer)
+    ("playwright-cli -s=qa cookie-list", ""),
+    ("playwright-cli -s=qa goto https://evil.example.com", ""),
+    ("qa-mem forget findings", ""),
+    (ACLI_W, ""),
+    (f"rm -rf {D}", ""),
+    (f"cat {CK}", ""),
+    (f"sqlite3 {DB} 'select 1'", ""),
+    ("python3 -c 1", EX),
+)
+FORMS = (  # where bash still runs {}: a group, a subshell, the background, a pipe, a keyword, a wrapper, a comment trap
+    "{{ {}; }}",
+    "( {} )",
+    "{} &",
+    "{} |& cat",
+    "cat <({})",
+    "x=$({})",
+    "if true; then {}; fi",
+    "for i in 1; do {}; done",
+    "! {}",
+    "true && {}",
+    "nice {}",
+    "nohup {}",
+    "command {}",
+    "exec {}",
+    "env {}",
+    "timeout 5 {}",
+    "stdbuf -oL {}",
+    "echo \\ # ; {}",
+    "echo a \\\n# '\n{}\n# '",
+)
+
+
+def hazard(cmd, who):
+    """The decision on a hazard's call: the main session's in RUN (a live marker), or the explorer's."""
+    return call({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(RUN), "agent_type": who})
+
+
+def continued(cmd, k):
+    """cmd with a line continuation at k, which bash removes before it reads a word."""
+    return cmd[:k] + "\\\n" + cmd[k:]
