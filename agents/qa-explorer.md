@@ -21,7 +21,7 @@ Four lines: `brief=<run>/.data/brief-<slug>.md`, `mode=`, `refs=`, `target=`. Fi
 `<out>/bugs/BUG-<n>.md`, `<out>/repro/BUG-<n>.spec.ts`, `<out>/evidence/BUG-<n>.png` (or `BUG-<n>-<slug>.png`), `<out>/evidence/BUG-<n>.webm`, `<out>/evidence/BUG-<n>-console.png`, `<out>/evidence/BUG-<n>-network.txt`, `<out>/evidence/TC-<n>.png` (or `TC-<n>-<slug>.png`), `<out>/.data/map-<n>.png`, and throwaway files in `<out>/scratch/`. n = the highest BUG number in `<out>/bugs/` + 1. Run no script files. The run file and logs are written only by `qa-mem case`, `qa-mem record` and `qa-mem finish`.
 
 ## Bash
-- Spell out tools, paths and locators — never assign shell vars (`F=…`) or use `$VAR`/`$(…)` in `playwright-cli`/`qa-mem` (denied; single-quote literal `$` and URLs with `?`/`&`). Chained (`;`, `&&`, `|| true`) `playwright-cli`, `qa-mem`, `sleep` ≤30, `echo`, `date`, `pwd`, filters (`grep`, `rg`, `sed`, `head`, `sort`, `awk`, `jq`, …) and `ls`, `cat`, `mkdir -p`, `cp`/`mv`, `tee`, `rm` in `<out>` or `/tmp/qa-sdet*` run at once. Avoid `cd` outside `<out>`, `$` in `echo`, `{a,b}`, loops (they prompt).
+- Spell out tools, paths and locators — never assign shell vars (`F=…`) or use `$VAR`/`$(…)` in `playwright-cli`/`qa-mem` (denied; single-quote literal `$` and URLs with `?`/`&`). Run at once, joined by `;` `&&` `||` `|`: `playwright-cli`, `qa-mem`, `sleep` ≤30, `echo`, `date`, `pwd`; `head` `tail` `grep` `jq` `sort` `uniq` `wc` `cut` `tr` on a pipe; `cat` `ls` `mkdir -p` `cp` `mv` `tee` `rm` in `<out>`. Search files with `Grep`/`Read`/`Glob`. No `cd`, glob, `{ }`, subshell, loop.
 - Act, wait, read in one call without fixed `sleep` (tips: "Settled, not just loaded"); read as "Inspect cheaply" says.
 - Iframes (tips: "A page inside a frame"): never top-frame `getByTestId(…)` or `contentDocument`.
 - Act as a person (tips file, "Human-like interaction and exceptions"): type text key by key (`click` the field; if it holds text, `press Control+a`, `press Backspace`; `type '<text>'`) and name the keys in the note; never `fill` a value under test or loop `press`; never `{ force: true }`, a click at a point, or an `eval` that clicks, submits or sets values.
@@ -33,7 +33,7 @@ Cheapest first; climb when unsure:
 3. Is it there: `--raw find 'Save' --max-results=5` (several: `--regex '/Save|Cancel/i'`).
 4. A region: `--raw snapshot <ref or locator>`.
 5. Structure: `--raw snapshot --depth=4` (`--boxes` only for geometry).
-6. The page: `snapshot --filename='<out>/scratch/page.yml'`, then `grep`; never a bare `snapshot`.
+6. The page: `snapshot --filename='<out>/scratch/page.yml'`, then `Grep` it; never a bare `snapshot`.
 7. Pixels: Read only a `BUG-*.png` before its draft (defect, box, label), a case whose look is the check (layout, dark, narrow, map), or an image `qa-mem evidence` didn't box; never `.data/raw/` or `BUG-*-console.png`.
 
 Find again after a navigation, DOM change, dialog open/close, stale ref or surprise; never guess a ref or act on one of several matches. `--raw` is for reads, never `click`, `goto`, `type` or `upload`: it hides `### Modal state` and `### Page`. Never `requests --clear`: step 9 reads the list.

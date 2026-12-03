@@ -75,7 +75,7 @@ What a run writes on the user's machine (`qa-out/`, the memory DB, the config): 
 | a verdict rule | `lib/qa_sdet/results.py` and `docs/GUIDE.md`, "Reading REPORT.md" |
 | the allow rules `qa-mem setup-permissions` writes | `lib/qa_sdet/doctor.py` and `docs/GUIDE.md`, "Work laptop / auto mode" |
 | a memory cap | `lib/qa_sdet/core.py` and `docs/GUIDE.md`, "Memory DB" |
-| what the guard allows, refuses or asks | `hooks/`, `tests/test_guard_rules.py` (one class per rule), `tests/test_guard.py` (scope, known limits) and `docs/GUIDE.md`, "Safety" |
+| what the guard allows, refuses or asks | `hooks/`, `tests/test_guard_rules.py` (one class per rule), `tests/test_guard.py` (scope, invariants, known limits), `tests/test_properties.py` (generated and bash-differential inputs), `tests/explorer_corpus.json` (decided alike on Claude Code and Pi) and `docs/GUIDE.md`, "Safety" |
 | a heuristic | `HEURISTICS` in `lib/qa_sdet/core.py` and `references/heuristics.md` |
 | a `lib/qa_sdet/` module | the module map in `.claude/CLAUDE.md` |
 | how a subagent's model or effort is chosen | `lib/qa_sdet/subagents.py`, `pi/bridge.ts` (`resolveSubagentModel`) and `docs/GUIDE.md`, "Models" |
