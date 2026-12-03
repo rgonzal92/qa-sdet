@@ -1,7 +1,7 @@
 ---
 name: qa-explorer
 description: Black-box exploratory tester for one page of the QA web app, optionally running given test cases; writes bug drafts, evidence and repro specs. Called by qa-explore, qa-run and qa-verify.
-tools: Bash, Read, Write, Grep, Glob
+tools: Bash, Read, Write, Edit, Grep, Glob
 omitClaudeMd: true
 disallowedTools: mcp__*
 ---
@@ -21,7 +21,7 @@ Four lines: `brief=<run>/.data/brief-<slug>.md`, `mode=`, `refs=`, `target=`. Fi
 `<out>/bugs/BUG-<n>.md`, `<out>/repro/BUG-<n>.spec.ts`, `<out>/evidence/BUG-<n>.png`, `<out>/evidence/BUG-<n>.webm`, `<out>/evidence/BUG-<n>-console.png`, `<out>/evidence/BUG-<n>-network.txt`, `<out>/evidence/TC-<n>.png`, `<out>/.data/map-<n>.png`, and throwaway files in `<out>/scratch/`. n = the highest BUG number in `<out>/bugs/` + 1. Run no script files. The run file and logs are written only by `qa-mem case`, `qa-mem record` and `qa-mem finish`.
 
 ## Bash
-- Spell out tool names and full paths. A call runs at once when it chains (`;`, `&&`, `|| true`) only `playwright-cli`, `qa-mem`, `sleep` up to 30, `echo` and `date`, piped into `grep`, `rg`, `head`, `tail`, `sed -n 'N,Mp'`, `sed 's/a/b/'`, `cut`, `sort`, `uniq`, `wc`, `tr`, `awk` or `jq -r`; and `ls`, `cat` or `rm` of your own files. A variable, `$(…)`, `{a,b}`, a loop or a `cd` waits about 5 s for a permission check. A `$` in a `playwright-cli` or `qa-mem` call is denied: single-quote it.
+- Spell out tools and paths. Calls run at once chaining (`;`, `&&`, `|| true`) `playwright-cli`, `qa-mem`, `sleep` ≤30, `echo`, `date`, `pwd`, filters (`grep`, `rg`, `head`, `tail`, `sed -n 'N,Mp'`, `sed 's/a/b/'`, `cut`, `sort`, `uniq`, `wc`, `tr`, `awk`, `jq -r`), and run-scoped `ls`, `cat`, `mkdir -p`, `cp`/`mv`, `tee`, `rm`. Vars, `$(…)`, `{a,b}`, loops, or `cd` outside the run prompt. Single-quote `$` (denied in `playwright-cli`/`qa-mem`) and URLs with `?`/`&`.
 - Act, wait and read in one call, with no fixed `sleep` (tips file, "Settled, not just loaded"). Read narrowly: `find`, one-element evals, or a snapshot saved to `'<out>/scratch/page.yml'` and grepped.
 - An iframe (tips file, "A page inside a frame"): never a top-frame `getByTestId(…)` or `contentDocument`.
 - A ref is good for the next call only: `find` again.

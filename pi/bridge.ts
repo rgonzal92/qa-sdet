@@ -1039,7 +1039,7 @@ export function buildSubagentArgs(params: {
     "--no-prompt-templates",
     "--no-themes",
     "--tools",
-    params.role === "qa-explorer" ? "read,bash,write,grep,find" : "read,grep,find,write,edit",
+    params.role === "qa-explorer" ? "read,bash,write,edit,grep,find" : "read,grep,find,write,edit",
   );
   if (params.modelSpec) args.push("--model", params.modelSpec);
   if (params.thinking) args.push("--thinking", params.thinking);

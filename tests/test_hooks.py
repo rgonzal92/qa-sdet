@@ -434,7 +434,9 @@ class Hooks(Base):
         )
 
     def test_an_edit_is_checked_as_a_write_is(self):  # a draft or plan fixed with Edit heard nothing
-        self.assertIn("## Steps", self.written("bugs/BUG-1.md", "# Title\n", tool="Edit"))
+        nudge = self.written("bugs/BUG-1.md", "# Title\n", tool="Edit")
+        self.assertIn("## Steps", nudge)
+        self.assertIn("with Edit or Write.", nudge)
         plan = {"cases": [{"id": "TC-1", "title": "a"}, {"id": "TC-1", "title": "b"}]}
         self.assertIn("TC-1", self.written(".data/plan.json", json.dumps(plan), agent="", tool="Edit"))
 

@@ -215,7 +215,7 @@ def file_lint(data):
         problems = [t for _, t in (audit.draft_issues(text) if kind == "draft" else audit.spec_issues(text))]
         rules = os.path.join(os.path.dirname(HERE), "references", "bug-draft.md")
         notes = [
-            f"qa-sdet: {name}: {'; '.join(problems)}. Fix it (rules: {rules}) and Write it again."
+            f"qa-sdet: {name}: {'; '.join(problems)}. Fix it (rules: {rules}) with Edit or Write."
             if problems
             else None,
             draft_match(name, text) if kind == "draft" else None,

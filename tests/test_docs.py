@@ -422,6 +422,7 @@ class Docs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             g, _ = load_guard(os.path.realpath(d))
         tools = {t.strip() for t in meta["tools"].split(",")}  # its only tools: the guard keeps no list of them
+        self.assertEqual(tools, {"Bash", "Read", "Write", "Edit", "Grep", "Glob"})
         self.assertNotIn("Agent", tools)
         self.assertFalse([t for t in tools if t.startswith("mcp__")], tools)
         for name in re.findall(r"`<out>/(bugs|repro|evidence|\.data)/([^`]+)`", text("agents/qa-explorer.md")):
@@ -860,8 +861,12 @@ class Docs(unittest.TestCase):
                     self.assertIn("| qa-mem body-check '<out>' --slug <slug> <#>", explorer)
                     self.assertEqual(ev(filled(pipe, str(run)), ex), (None, True))
                     chain = (  # the words the explorer's Bash paragraph says run at once
+                        f"pwd; mkdir -p '{run}/evidence'; "
                         "date -u +%Y%m%d-%H%M; echo ---; playwright-cli -s=qa click e3 && sleep 1; "
                         f"playwright-cli -s=qa snapshot > '{run}/scratch/page.yml'; "
+                        f"echo hi | tee '{run}/scratch/t.txt'; "
+                        f"cp '{run}/scratch/t.txt' '{run}/evidence/BUG-1-network.txt'; "
+                        f"grep -e '/api/x' '{run}/scratch/page.yml'; "
                         f"grep -n Save '{run}/scratch/page.yml' | head -5 | tail -2; ls '{run}/scratch'; "
                         "playwright-cli -s=qa snapshot | sed -n '1,40p' | cut -c1-200 | tr -s ' ' | awk '{print $1}' "
                         "| sort | uniq -c | wc -l || true; playwright-cli -s=qa --raw eval 'JSON.stringify(1)' | jq -r ."

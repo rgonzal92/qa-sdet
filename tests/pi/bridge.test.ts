@@ -145,6 +145,61 @@ describe("live Python hook integration", () => {
     }
   });
 
+  it("approves explorer artifact ops, Edit, and Read(config) with zero Pi confirmations while blocking violations", async () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      const run = path.join(proj, "qa-out", "runs", "T-1");
+      fs.mkdirSync(path.join(run, "bugs"), { recursive: true });
+      fs.mkdirSync(path.join(run, "scratch"), { recursive: true });
+      fs.mkdirSync(path.join(proj, ".playwright-cli"), { recursive: true });
+      fs.writeFileSync(path.join(run, "bugs", "BUG-1.md"), "# Draft\n");
+      fs.writeFileSync(path.join(proj, ".playwright-cli", "page-1.png"), "png");
+      fs.writeFileSync(path.join(proj, ".playwright-cli", "clip.webm"), "webm");
+      fs.writeFileSync(
+        path.join(proj, "qa-out", ".active"),
+        JSON.stringify({ expires: Date.now() / 1000 + 3600, run_dir: run, slug: "form", mode: "explore" }),
+      );
+      const act = async (toolName: string, input: Record<string, unknown>) => {
+        const res = await runPreToolUse(
+          ROOT,
+          normalizeToolCall({ toolName, input, cwd: proj, agentType: "qa-explorer" }),
+          env,
+        );
+        return { decision: res.decision, action: guardAction(res, toolName, true) };
+      };
+      for (const command of [
+        `mkdir -p '${path.join(run, "evidence")}'`,
+        `playwright-cli -s=qa screenshot --filename='${path.join(run, "evidence", "BUG-1.png")}'`,
+        `playwright-cli -s=qa video-start '${path.join(run, "evidence", "BUG-1.webm")}'`,
+        "playwright-cli -s=qa video-stop",
+        `cp '.playwright-cli/page-1.png' '${path.join(run, "evidence", "TC-1.png")}'`,
+        `mv '.playwright-cli/clip.webm' '${path.join(run, "evidence", "BUG-2.webm")}'`,
+        `playwright-cli -s=qa snapshot | tee '${path.join(run, "scratch", "page.yml")}' | grep -e '/api/notes'`,
+        "pwd",
+      ]) {
+        assert.deepEqual(await act("bash", { command }), { decision: "allow", action: "allow" }, command);
+      }
+      assert.deepEqual(
+        await act("edit", { path: path.join(run, "bugs", "BUG-1.md"), oldText: "Draft", newText: "Fixed" }),
+        { decision: "allow", action: "allow" },
+      );
+      assert.deepEqual(await act("read", { path: env.QA_SDET_CONFIG }), { decision: "allow", action: "allow" });
+
+      for (const command of [
+        `echo '{}' > '${path.join(run, ".data", "run-form.json")}'`,
+        `rm '${path.join(run, ".data", "plan.json")}'`,
+        "playwright-cli -s=qa upload ~/.ssh/id_rsa",
+        "mkdir -p ~/outside",
+      ]) {
+        assert.deepEqual(await act("bash", { command }), { decision: "deny", action: "block" }, command);
+      }
+      assert.deepEqual(await act("bash", { command: "echo $(date)" }), { decision: "undecided", action: "confirm" });
+    } finally {
+      cleanup();
+    }
+  });
+
   it("asks the user before qa-mem bug-submit creates a Jira bug, and keeps every agent from it", async () => {
     const { dir, env, cleanup } = makeTempEnv();
     try {
@@ -720,7 +775,7 @@ describe("subagent CLI args, prompt parsing, usage accumulator, and LF framing",
     assert.ok(exp.includes("--no-context-files"));
     assert.ok(exp.includes("--no-mcp"));
     assert.ok(exp.includes("--no-extensions"));
-    assert.equal(exp[exp.indexOf("--tools") + 1], "read,bash,write,grep,find");
+    assert.equal(exp[exp.indexOf("--tools") + 1], "read,bash,write,edit,grep,find");
     assert.equal(exp[exp.indexOf("--model") + 1], "github-copilot/gpt-6.2-sol");
     assert.equal(exp[exp.indexOf("--thinking") + 1], "high");
 
