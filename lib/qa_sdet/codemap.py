@@ -284,12 +284,10 @@ def _placeable_rows(rows, with_files, repos, read, area, cfg):
     return kept, dropped
 
 
-def apply_codemap(con, cm, scan, ts=None):
-    """Upsert the rows of a code map (a qa-mapper's, or one built in memory like the shell menu's), using its scan for
-    the repos, commits and which files were read. Rows from re-read or deleted files replace their old rows. A map
-    whose rows don't fit the scan (wrong repo or file paths) is rejected, so the mapper is told and nothing is lost.
-    Returns {reason: count} of the rows dropped."""
-    ts = ts or core.now()
+def validate_codemap(cm, scan):
+    """A code map checked against its scan, in memory (no DB): (the scan's repos by real path, the rows that can be
+    stored, {why dropped: count}). Raises ValueError for a field of the wrong type, or rows whose repo or file the scan
+    doesn't list (they would be lost for good: their files count as read)."""
     area = cm.get("area")
     repos = {}
     for r in scan.get("repos") or []:
@@ -312,6 +310,17 @@ def apply_codemap(con, cm, scan, ts=None):
             f"(e.g. {bad}); every row's repo and file must be one listed there, relative to repos[].path. "
             "Only the mapper whose out= is this file fixes it; others ignore this"
         )
+    return repos, kept, dropped
+
+
+def apply_codemap(con, cm, scan, ts=None):
+    """Upsert the rows of a code map (a qa-mapper's, or one built in memory like the shell menu's), using its scan for
+    the repos, commits and which files were read. Rows from re-read or deleted files replace their old rows. A map
+    whose rows don't fit the scan (wrong repo or file paths) is rejected (validate_codemap), so the mapper is told and
+    nothing is lost. Returns {reason: count} of the rows dropped."""
+    ts = ts or core.now()
+    area = cm.get("area")
+    repos, kept, dropped = validate_codemap(cm, scan)
     with con:
         for path, r in repos.items():
             if r.get("full"):

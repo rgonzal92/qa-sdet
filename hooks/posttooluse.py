@@ -61,19 +61,20 @@ def code_map_feedback(data):
     f = tin.get("file_path")
     if not isinstance(f, str) or not CODE_MAP.fullmatch(os.path.basename(f)):
         return None
-    sys.path.insert(0, os.path.join(os.path.dirname(HERE), "lib"))
+    _lib()
     from pathlib import Path
 
-    from qa_sdet import ingest
+    from qa_sdet import codemap
 
     p = Path(str(data.get("cwd") or os.getcwd()), f)
-    with contextlib.redirect_stderr(
-        io.StringIO()
-    ):  # its notes are for the user's terminal; the agent gets the error below
-        ingest.ingest_pending(p.parent)
-    err = ingest.parked(p)  # whoever read it first: a sibling's hook may have parked it a moment ago
-    if not err:
+    try:  # this file alone, in memory: no DB, no lock, no sibling's map (SubagentStop saves it)
+        cm = json.loads(p.read_text(encoding="utf-8-sig"))
+        codemap.validate_codemap(cm, codemap.load_scan(cm, p))
         return None
+    except OSError:
+        return None
+    except (ValueError, RecursionError) as e:
+        err = f"not valid JSON ({e})" if isinstance(e, json.JSONDecodeError) else str(e)
     _log_event(
         p.parent.parent if p.parent.name == "init" else _qa_out(data),
         "nudge",

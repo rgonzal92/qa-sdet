@@ -285,7 +285,8 @@ class Hooks(Base):
         return f
 
     def test_a_mapper_hears_about_its_own_code_map_when_it_writes_it(self):
-        env = {"QA_MEM_DB": str(Path(self.tmp.name) / "hook.db")}
+        db = Path(self.tmp.name) / "hook.db"
+        env = {"QA_MEM_DB": str(db)}
         sibling, mine = self.bad_map(1), self.bad_map(2)
         note = self.post(
             {
@@ -297,8 +298,12 @@ class Hooks(Base):
             env,
         )
         self.assertIn(mine.name, note)
+        self.assertIn("scan-frontend-2.json is missing", note)
         self.assertNotIn(sibling.name, note)  # a sibling's file is the sibling's to fix
-        self.assertTrue(mine.with_name(mine.name + ".error").exists())
+        # checked in memory: no DB, no lock, no parked file of its own or a sibling's (SubagentStop saves the map)
+        self.assertFalse(db.exists())
+        self.assertFalse(mine.with_name(mine.name + ".error").exists())
+        self.assertFalse(sibling.with_name(sibling.name + ".error").exists())
         # its fix with Edit is read again at once, and a fix that still fails says so
         mine.write_text('{"area": "frontend", "scan_id": "still-missing"}')
         edit = {"file_path": str(mine), "old_string": "missing", "new_string": "still-missing"}
@@ -307,6 +312,29 @@ class Hooks(Base):
         )
         self.assertIn(mine.name, note)
         self.assertIn("with Edit", note)
+
+    def test_a_code_map_that_fits_its_scan_hears_nothing_and_one_that_does_not_hears_why(self):
+        repo = self.proj / "app"
+        (repo / "src").mkdir(parents=True)
+        (repo / "src/A.tsx").write_text("x")
+        init = self.home / "init"
+        init.mkdir(parents=True, exist_ok=True)
+        (init / "scan-frontend-3.json").write_text(
+            json.dumps({"scan_id": "s3", "area": "frontend", "repos": [{"path": str(repo), "files": ["src/A.tsx"]}]})
+        )
+        f = init / "code-map-frontend-3.json"
+        row = {"page": "/a", "kind": "api", "label": "GET /api/a", "value": "list", "file": "src/A.tsx"}
+        post = lambda body, tool="Write": (f.write_text(body), self.post(
+            {"tool_name": tool, "agent_type": "qa-sdet:qa-mapper", "cwd": str(self.proj),
+             "tool_input": {"file_path": str(f), "content": body}},
+            {"QA_MEM_DB": str(Path(self.tmp.name) / "hook.db")},
+        ))[1]  # fmt: skip
+        self.assertEqual(post(json.dumps({"scan_id": "s3", "area": "frontend", "rows": [row]})), "")
+        said = post(json.dumps({"scan_id": "s3", "area": "frontend", "rows": [{**row, "file": "src/B.tsx"}]}), "Edit")
+        self.assertIn("isn't in the scan file", said)
+        self.assertIn("not valid JSON", post("{oops"))
+        self.assertIn("rows", post(json.dumps({"scan_id": "s3", "area": "frontend", "rows": "x"})))
+        self.assertFalse((Path(self.tmp.name) / "hook.db").exists())
 
     def test_a_sibling_mappers_stop_no_longer_takes_the_authors_feedback(self):
         env = dict(os.environ, QA_MEM_DB=str(Path(self.tmp.name) / "hook.db"))
