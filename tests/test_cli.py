@@ -41,6 +41,25 @@ class Cli(Base):
         self.assertEqual(cli("rundir", str(self.proj), "--label", "-h")[0], 0)
         self.assertEqual(cli("code", "--repos")[0], 0)
 
+    def test_one_dispatch_path_and_one_option_check(self):  # no command is routed or checked in a branch of its own
+        import ast
+        import inspect
+
+        main = ast.parse(inspect.getsource(cli_mod._main))
+        named = {
+            c.value
+            for n in ast.walk(main)
+            if isinstance(n, ast.Compare)
+            for c in [n.left, *n.comparators]
+            if isinstance(c, ast.Constant) and isinstance(c.value, str) and c.value in usage.COMMANDS
+        }
+        self.assertEqual(named, set(), "commands routed in cli._main itself")
+        self.assertEqual(usage.check_options("stale", ["--bogus"]), "unknown option --bogus")
+        self.assertIsNone(usage.check_options("hash", ["/form", "--", "x"]))  # a symptom may hold --
+        self.assertIsNone(usage.check_options("rundir", ["p", "--label", "--flag-test"]))  # an option's value
+        for args in (["--session"], ["--session=other"], ["a", "b"], ["--bogus"]):
+            self.assertEqual(cli("browser-open", *args)[0], 2, args)
+
     def test_doctor_json_exit_codes_and_no_cli_error_for_setup_gaps(self):
         """Setup gaps are doctor's answer, not a qa-mem failure: they stay out of the plugin log (was: a cli_error each
         run). Bad arguments are still usage errors."""

@@ -126,6 +126,32 @@ USAGE = "usage: qa-mem <command> [args]; commands:\n" + "\n".join(
 )
 
 
+ANSWER_EXITS = {"doctor", "ingest"}  # an exit they give is the answer (setup gaps, a parked file), no failure
+FREE_TEXT = {"hash"}  # their words after the route are text a symptom may hold, "--" and "-h" too
+
+
+def check_options(cmd: str, args: Sequence[str]) -> str | None:
+    """None when args fit cmd's usage line; else why not: "" for a request for help (-h, --help), or the problem (an
+    option the line doesn't list is a typo: `stale --bogus` must not set the build to "--bogus"). The usage line is
+    the one place a command's options are named: one it shows with a value (`--label <text>`) takes the next word,
+    which may start with "--" or be "-h"; a FREE_TEXT command's words after the first may hold either."""
+    import re  # here: only a command with arguments checks them
+
+    line, skip = COMMANDS[cmd], False
+    known = set(re.findall(r"--[a-z][a-z-]*[a-z]", line))  # --known-bugs is one option
+    valued = set(re.findall(r"(--[a-z][a-z-]*[a-z])\s+[^|\[\]]", line))
+    for k, a in enumerate(args):
+        if skip:
+            skip = False
+            continue
+        if a == "--help" or (a == "-h" and (cmd not in FREE_TEXT or k == 0)):
+            return ""
+        if cmd not in FREE_TEXT and re.match(r"--[A-Za-z]", a) and a.split("=")[0] not in known:
+            return f"unknown option {a}"
+        skip = a in valued
+    return f"{cmd} takes no arguments" if args and not line else None
+
+
 def log_cli_error(cmd, code, reason):
     """Log a qa-mem exit 1/2 failure to the project's plugin log (qa-out/plugin-log.jsonl) when its qa-out exists; during
     a live run, with its run, slug and run id."""

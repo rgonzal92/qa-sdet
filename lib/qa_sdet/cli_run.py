@@ -72,7 +72,10 @@ def cmd_marker(args: list[str]) -> int | None:
 def cmd_browser_open(args: list[str]) -> int | None:
     from . import session
 
-    return session.browser_open(args)
+    o = usage.opts(args, valued=("--session",), flags=("--headed",))
+    if len(o["_"]) > 1:
+        raise core.BadOption(f"browser-open: unexpected argument {o['_'][1]!r}")
+    return session.browser_open(o["_"][0] if o["_"] else None, o.get("--session", "qa"), bool(o.get("--headed")))
 
 
 def cmd_session_check(args: list[str]) -> int | None:
@@ -457,7 +460,74 @@ def cmd_plugin_log(args: list[str]) -> int | None:
     return 0
 
 
-HANDLERS = {  # the commands that need no memory DB
+def cmd_init_status(args: list[str]) -> int | None:
+    from . import ingest
+
+    if len(args) != 1:
+        return usage.error("init-status")
+    print(json.dumps(ingest.init_status(args[0]), indent=1))
+    return 0
+
+
+def cmd_doctor(args: list[str]) -> int | None:
+    from . import doctor
+
+    o = usage.opts(args, flags=("--json",))
+    if o["_"]:
+        raise core.BadOption(f"unexpected argument {o['_'][0]!r}")
+    return 1 if doctor.doctor(as_json=bool(o.get("--json"))) else 0  # 1: setup gaps (usage.ANSWER_EXITS)
+
+
+def cmd_browsers(args: list[str]) -> int | None:  # what C1 offers when it asks which browser to use
+    from . import doctor
+
+    for name, (ok, how) in doctor.installed_browsers().items():
+        print(f"{name:8} {'installed' if ok else 'missing  '}  {how}")
+    print("(firefox and webkit mean Playwright's own builds; a system Firefox can't be driven)")
+    return 0
+
+
+def cmd_hash(args: list[str]) -> int | None:  # same normalisation as ingest, so draft and DB hashes match
+    from . import scrub
+
+    if len(args) < 2:
+        return usage.error("hash")
+    print(core.bug_hash(core.norm_route(args[0]), core.cap(scrub.redact(" ".join(args[1:])))))
+    return 0
+
+
+def cmd_where(args: list[str]) -> int | None:
+    print(core.db_path())
+    return 0
+
+
+def cmd_inbox(args: list[str]) -> int | None:
+    from . import inbox
+
+    o = usage.opts(args)
+    if len(o["_"]) != 1:
+        raise core.BadInput("usage: qa-mem inbox <project>   (the acli JSON on stdin)")
+    try:
+        data = json.loads(sys.stdin.read())
+    except (OSError, ValueError, RecursionError) as e:  # RecursionError: garbage nested too deep
+        raise core.BadInput(f"inbox: can't read Jira JSON ({e})") from e
+    items = inbox.inbox_items(data)  # bad input fails before the DB is opened
+    con = core.connect()
+    try:
+        print(inbox.inbox(con, o["_"][0], items, core.config().get("jiraKeyPrefix")), end="")
+        print(f"qa-mem inbox: wrote {inbox.inbox_path(Path(o['_'][0]).resolve())}", file=sys.stderr)
+    finally:
+        con.close()
+    return 0
+
+
+HANDLERS = {
+    "init-status": cmd_init_status,
+    "doctor": cmd_doctor,
+    "browsers": cmd_browsers,
+    "hash": cmd_hash,
+    "where": cmd_where,
+    "inbox": cmd_inbox,  # the commands that need no memory DB
     "rundir": cmd_rundir,
     "marker": cmd_marker,
     "browser-open": cmd_browser_open,

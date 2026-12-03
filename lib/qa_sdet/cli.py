@@ -25,19 +25,11 @@ import sys
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import core, ingest, scrub, usage, workspace
+from . import core, ingest, usage, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:
     from .contracts import JsonObj
-
-
-def wrapper_cmd(cmd: str, args: list[str]) -> int | None:
-    """The v0.4 commands that need no memory DB. Returns an exit code, or None for other commands."""
-    from . import cli_run
-
-    handler = cli_run.HANDLERS.get(cmd)
-    return None if handler is None else handler(args)
 
 
 class _StderrTee:
@@ -397,24 +389,7 @@ def _stop_check(roots: list[str], marker: JsonObj | None, active: object, who: s
     return 0
 
 
-def _inbox(args: list[str]) -> int:
-    from . import inbox
-
-    o = usage.opts(args)
-    if len(o["_"]) != 1:
-        raise core.BadInput("usage: qa-mem inbox <project>   (the acli JSON on stdin)")
-    try:
-        data = json.loads(sys.stdin.read())
-    except (OSError, ValueError, RecursionError) as e:  # RecursionError: garbage nested too deep
-        raise core.BadInput(f"inbox: can't read Jira JSON ({e})") from e
-    items = inbox.inbox_items(data)  # bad input fails before the DB is opened
-    con = core.connect()
-    try:
-        print(inbox.inbox(con, o["_"][0], items, core.config().get("jiraKeyPrefix")), end="")
-        print(f"qa-mem inbox: wrote {inbox.inbox_path(Path(o['_'][0]).resolve())}", file=sys.stderr)
-    finally:
-        con.close()
-    return 0
+HOOK_COMMANDS = {"ingest-pending": _ingest_pending}  # the SubagentStop hook's command
 
 
 def _main(argv: list[str]) -> int:
@@ -432,80 +407,33 @@ def _main(argv: list[str]) -> int:
     if cmd not in usage.COMMANDS:
         print(f"qa-mem: unknown command {cmd!r}\n{usage.USAGE}", file=sys.stderr)
         return 2
-    if args and not usage.COMMANDS[cmd]:
-        if any(a in ("-h", "--help") for a in args):
-            return usage.error(cmd)
-        return usage.error(cmd, f"{cmd} takes no arguments")
-    # an option the usage line doesn't list is a typo (`stale --bogus` must not set the build to "--bogus");
-    # option values (after --label, --box, …) and `hash` symptom text may start with "--" or be "-h"
-    known = set(re.findall(r"--[a-z][a-z-]*[a-z]", usage.COMMANDS[cmd]))  # --known-bugs is one option
-    valued = set(re.findall(r"(--[a-z][a-z-]*[a-z])\s+[^|\[\]]", usage.COMMANDS[cmd]))
-    skip = False
-    for k, a in enumerate(args):
-        if skip:
-            skip = False
-            continue
-        if a in ("-h", "--help") and not (cmd == "hash" and k >= 1 and a == "-h"):
-            return usage.error(cmd)
-        if cmd != "hash" and re.match(r"--[A-Za-z]", a) and a.split("=")[0] not in known:
-            return usage.error(cmd, f"unknown option {a}")
-        skip = a in valued
-    if cmd == "ingest-pending":
-        return _ingest_pending(args)
-    if cmd == "init-status":
-        if len(args) != 1:
-            return usage.error(cmd)
-        print(json.dumps(ingest.init_status(args[0]), indent=1))
-        return 0
-    if cmd == "doctor":  # its exit 1 is setup gaps, the answer it was asked for: no cli_error in the plugin log
-        from . import doctor
+    if (why := usage.check_options(cmd, args)) is not None:
+        return usage.error(cmd, why)
+    if hook := HOOK_COMMANDS.get(cmd):  # the hooks' own command: its exit code is the agent's feedback
+        return hook(args)
+    from . import cli_run
 
-        try:
-            o = usage.opts(args, flags=("--json",))
-        except core.BadOption as e:
-            return usage.error(cmd, str(e))
-        if o["_"]:
-            return usage.error(cmd, f"unexpected argument {o['_'][0]!r}")
-        return 1 if doctor.doctor(as_json=bool(o.get("--json"))) else 0
     try:
-        with _tee_stderr() as tee:
-            code_ = wrapper_cmd(cmd, args)
-        if code_ is not None:
-            if code_ != 0:
-                usage.log_cli_error(cmd, code_, tee.reason(cmd, code_))
-            return code_
-        if cmd == "inbox":
-            return _inbox(args)
+        if no_db := cli_run.HANDLERS.get(cmd):
+            with _tee_stderr() as tee:
+                rc = no_db(args)
+        else:
+            con = core.connect()
+            try:
+                with _tee_stderr() as tee:
+                    rc = run_cmd(con, cmd, args)
+            finally:
+                con.close()
     except core.BadOption as e:
         return usage.error(cmd, str(e))
     except core.BadInput as e:
         usage.log_cli_error(cmd, 2, e)
         print(f"qa-mem: {e}", file=sys.stderr)
         return 2
-    if cmd == "browsers":  # what C1 offers when it asks which browser to use
-        from . import doctor
-
-        for name, (ok, how) in doctor.installed_browsers().items():
-            print(f"{name:8} {'installed' if ok else 'missing  '}  {how}")
-        print("(firefox and webkit mean Playwright's own builds; a system Firefox can't be driven)")
-        return 0
-    if cmd == "hash" and len(args) >= 2:  # same normalisation as ingest, so draft and DB hashes match
-        print(core.bug_hash(core.norm_route(args[0]), core.cap(scrub.redact(" ".join(args[1:])))))
-        return 0
-    if cmd == "where":
-        print(core.db_path())
-        return 0
-    con = core.connect()
-    try:
-        with _tee_stderr() as tee:
-            rc = run_cmd(con, cmd, args)
-        if rc != 0 and cmd != "ingest":
-            usage.log_cli_error(cmd, rc, tee.reason(cmd, rc))
-        return rc
-    except core.BadOption as e:
-        return usage.error(cmd, str(e))
-    finally:
-        con.close()
+    rc = 0 if rc is None else rc
+    if rc != 0 and cmd not in usage.ANSWER_EXITS:
+        usage.log_cli_error(cmd, rc, tee.reason(cmd, rc))
+    return rc
 
 
 def run_cmd(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:

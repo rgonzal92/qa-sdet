@@ -189,20 +189,9 @@ def _close(session, env):
         pass  # the open reports a missing playwright-cli or a profile still in use
 
 
-def browser_open(args, settle=None):
-    """`qa-mem browser-open`; `settle` (ms) is how long each action of the session waits for what it set off
-    (pw_env)."""
-    session, headed, url = "qa", False, None
-    it = iter(args)
-    for a in it:
-        if a == "--headed":
-            headed = True
-        elif a == "--session" or a.startswith("--session="):
-            session = a.split("=", 1)[1] if "=" in a else next(it, "")
-        elif a.startswith("-") or url:
-            raise core.BadOption(f"browser-open: unexpected argument {a!r}")
-        else:
-            url = a
+def browser_open(url=None, session="qa", headed=False, settle=None):
+    """`qa-mem browser-open [url] [--session qa|qa-login] [--headed]`; `settle` (ms) is how long each action of the
+    session waits for what it set off (pw_env)."""
     if session not in ("qa", "qa-login"):
         raise core.BadInput("browser-open: --session must be qa or qa-login")
     browser, where, cfg = None, f'set "browser" in {core.CONFIG}', {}
@@ -715,7 +704,7 @@ def session_check(record=False, read_build=False, keep_open=False):
             f"session-check: qaBaseUrl {base_url!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})"
         )
     with contextlib.redirect_stdout(io.StringIO()):
-        rc = browser_open([base_url], settle=None if keep_open else 0)
+        rc = browser_open(base_url, settle=None if keep_open else 0)
     if rc:
         return 2
     env, ok = pw_env(), False
@@ -815,7 +804,7 @@ def start_page(cfg, hosts, url, settle=None, looks=()):
             close_qa(pw_env())
         err = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-            rc = browser_open([url], settle=settle)
+            rc = browser_open(url, settle=settle)
     if rc:
         first = next((x.strip() for x in err.getvalue().splitlines() if x.strip()), f"browser-open exited {rc}")
         return out({"status": "blocked", "block_scope": "browser", "reason": core.short(first, 300)})
