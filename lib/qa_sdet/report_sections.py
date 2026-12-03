@@ -11,8 +11,10 @@ from urllib.parse import quote
 from . import core, md, results, scrub, signals, workspace
 from .report_blocks import (
     COVERAGE_ICON,
+    KEPT_VERB,
     Folder,
     TicketResult,
+    blocking_questions,
     bug_label,
     bug_title,
     bullets,
@@ -43,7 +45,6 @@ STATUS_WORD = {
     "NOT_RUN": "NOT EXECUTED",
     "QUESTION": "INCONCLUSIVE",
 }
-KEPT_VERB = {"PASS": "verified", "FAIL": "observed", "BLOCKED": "blocked", "QUESTION": "noted"}  # as the Jira comment
 OUTCOMES = ("Failed", "Blocked", "Inconclusive", "Partially Passed", "Passed")  # worst first
 DISPOSITIONS = ("Reopen", "Further Investigation", "Retest", "Close", "No Action Required")  # the most to do first
 UNDETERMINED = "Undetermined (black-box QA testing; developer investigation required)"
@@ -277,15 +278,6 @@ def display_text(rep: Report, text):
 
 
 # ---------- outcome, disposition, confidence (docs/GUIDE.md, Reading REPORT.md)
-def blocking_questions(t, folder: Folder):
-    """The ticket's open [BLOCKING] plan questions, as its verdict and its Jira comment count them."""
-    return [
-        q
-        for q in results.question_items(folder.plan, "test plan")
-        if not q["resolved"] and "[BLOCKING]" in q["text"].upper() and results.question_of(q, t["key"], folder.keys)
-    ]
-
-
 def ticket_outcome(rep: Report, t):
     """(Outcome, Recommended Disposition) of one ticket's verdict; the Outcome is its Jira comment's QA Status."""
     i = rep.info[t["key"]]

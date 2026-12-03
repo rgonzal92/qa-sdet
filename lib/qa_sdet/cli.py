@@ -22,7 +22,6 @@ import re
 import select
 import sqlite3
 import sys
-import time
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
@@ -74,17 +73,9 @@ def _run_marker(roots):
     """The active run marker (in the project's qa-out) that names an explorer's run (run_dir and slug, from dispatch), or
     None."""
     for root in roots:
-        try:
-            m = json.loads((core.qa_out_of(root) / ".active").read_text())
-            if (
-                isinstance(m, dict)
-                and m.get("run_dir")
-                and m.get("slug")
-                and float(m.get("expires") or 0) > time.time()
-            ):
-                return m
-        except (OSError, ValueError, TypeError):
-            continue
+        m = workspace.live_marker(core.qa_out_of(root))
+        if m and m.get("run_dir") and m.get("slug"):
+            return m
     return None
 
 

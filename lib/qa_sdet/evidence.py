@@ -79,7 +79,7 @@ def _numbers(text):
     return x, y, w, h, vw, vh
 
 
-def _on_screen(text):
+def on_screen(text):
     """(x, y, w, h) from the page's 'x,y,w,h,viewport width,viewport height', or None when the box lies outside the
     viewport: an element fixed off screen, or one in a container that stays shut."""
     n = _numbers(text)
@@ -146,7 +146,7 @@ def evidence(path, label, selector=None, ref=None):
             return fail(f"no element matches {selector!r} (in a frame? use --ref from `find`)")
         if got.strip() == "hidden":
             return fail(f"what matches {selector!r} has no size on the page (hidden, or empty): nothing saved")
-        box = _on_screen(got)
+        box = on_screen(got)
         if box is None:
             return fail(f"the element {selector!r} is not on screen after scrolling to it: nothing saved")
         try:
@@ -160,7 +160,7 @@ def evidence(path, label, selector=None, ref=None):
     else:
         if isinstance(got, str) and got.strip() == "hidden":
             return fail(f"the element {ref!r} has no size on the page (hidden, or empty): nothing saved")
-        box = _on_screen(got) if isinstance(got, str) else None
+        box = on_screen(got) if isinstance(got, str) else None
         if box is None and _numbers(got) is not None:  # a box, but off screen: as for a selector, nothing saved
             return fail(f"the element {ref!r} is not on screen after scrolling to it: nothing saved")
         try:

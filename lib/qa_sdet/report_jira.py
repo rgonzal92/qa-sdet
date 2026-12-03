@@ -8,7 +8,6 @@ from . import core, report_blocks, results, workspace
 # a question's id and priority tags, in either order, as results.QUESTION_TAG reads them: `Q1: [BLOCKING] `, `[blocking] Q1 `
 QUESTION_LEAD = re.compile(r"(?:\s*(?:q\d+\b|\[(?:blocking|high|low)\])[\s:.)–-]*)*", re.I)
 CASE_TAG = {"PASS": "PASS", "FAIL": "FAIL", "BLOCKED": "BLOCKED", "NOT_RUN": "NOT EXECUTED", "QUESTION": "INCONCLUSIVE"}
-KEPT_VERB = {"PASS": "verified", "FAIL": "observed", "BLOCKED": "blocked", "QUESTION": "noted"}
 _PAD_ID_RE = re.compile(r"^([A-Za-z]+-)(\d)$")
 _SORT_ID_RE = re.compile(r"^([A-Za-z]+)-(\d+)$")
 _MD_ESCAPE_RE = re.compile(r"([\\*_`~])")
@@ -64,11 +63,7 @@ def _build_text(builds, release_names):
 
 def _open_blocking_questions(t, folder: report_blocks.Folder):
     """The ticket's open [BLOCKING] questions, as its verdict counts them, without their id and tags."""
-    return [
-        QUESTION_LEAD.sub("", q["text"], 1) or q["text"]
-        for q in results.question_items(folder.plan, "test plan")
-        if not q["resolved"] and "[BLOCKING]" in q["text"].upper() and results.question_of(q, t["key"], folder.keys)
-    ]
+    return [QUESTION_LEAD.sub("", q["text"], 1) or q["text"] for q in report_blocks.blocking_questions(t, folder)]
 
 
 def _status_label(i: report_blocks.TicketResult, open_qs):
@@ -82,7 +77,7 @@ def _prior_suffix(c, builds):
     """A result from an earlier build, said so: never `not re-run on` its own build or an unknown one."""
     own = core.norm_build(c.get("build"))
     later = ", ".join(_md_text(b) for b in builds if core.norm_build(b) not in (core.UNKNOWN, own))
-    verb = KEPT_VERB.get(c["status"], "recorded")
+    verb = report_blocks.KEPT_VERB.get(c["status"], "recorded")
     ran_on = _md_text(c.get("build")) or core.UNKNOWN
     return f"({verb} on build {ran_on}, not re-run " + (f"on {later})" if later else "here)")
 

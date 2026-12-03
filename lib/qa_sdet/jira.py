@@ -218,3 +218,17 @@ def items(data):
         ),
         [],
     )
+
+
+def ticket_text(tickets, ac_field=""):
+    """The tickets' own words (summary, description, the AC field, components, labels): what a memory lookup reads."""
+    said = []
+    for t in tickets:
+        f = fd if isinstance(fd := t.get("fields"), dict) else {}
+        said += [f[k] for k in ("summary", "description", ac_field) if k and isinstance(f.get(k), str)]
+        said += [
+            str(x.get("name") if isinstance(x, dict) else x)
+            for k in ("components", "labels")
+            for x in (f[k] if isinstance(f.get(k), list) else [])
+        ]
+    return "\n".join(said)

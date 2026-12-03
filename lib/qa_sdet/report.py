@@ -654,7 +654,7 @@ def _check_outcome(rep: Report, text, statuses):
         if over and concl and concl.group(1) == outcome
         else ["the Overview and the Conclusion give different outcomes"]
     )
-    blocking = any(report_sections.blocking_questions(t, rep.folder) for t in rep.tickets)
+    blocking = any(report_blocks.blocking_questions(t, rep.folder) for t in rep.tickets)
     unsure = {"INCONCLUSIVE", "BLOCKED", "NOT EXECUTED"} & set(statuses)
     if (blocking or unsure) and (outcome == "Passed" or disposition == "Close"):
         why = "an open blocking question" if blocking else f"a case {sorted(unsure)[0]}"

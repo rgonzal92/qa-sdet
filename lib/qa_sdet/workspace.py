@@ -157,6 +157,18 @@ MARKER_HOURS = 8  # the guard ignores a marker after this (a crashed run)
 RULES_CAP = 4000  # characters of the project's qa-rules.md a brief or prep takes (doctor names a longer one)
 
 
+def read_rules(project: Path | None) -> str:
+    """The project's qa-rules.md as the brief, prep and a trace take it: a regular file only (never a link), stripped,
+    cut at RULES_CAP; "" without one or when it can't be read."""
+    path = Path(project) / "qa-rules.md" if project else None
+    if path is None or not path.is_file() or path.is_symlink():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()[:RULES_CAP]
+    except OSError:
+        return ""
+
+
 def dicts(o, k):
     """The dict entries of the list under key `k` of `o`; [] when it holds no list."""
     return [x for x in o.get(k) or [] if isinstance(x, dict)] if isinstance(o.get(k), list) else []
@@ -260,14 +272,32 @@ def run_skeleton(fields: dict[str, str], cfg: JsonObj, mode: str) -> JsonObj:
     }
 
 
+def read_marker(qa_out: str | Path) -> JsonObj | None:
+    """The run marker in qa_out (.active, a JSON object, never through a link); None without one or when unreadable."""
+    try:
+        path = Path(qa_out) / ".active"
+        if not path.is_file() or path.is_symlink():
+            return None
+        m = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return m if isinstance(m, dict) else None
+
+
+def live_marker(qa_out: str | Path) -> JsonObj | None:
+    """read_marker's marker while it has not expired, else None."""
+    m = read_marker(qa_out)
+    try:
+        return m if m is not None and float(m.get("expires") or 0) > time.time() else None
+    except (TypeError, ValueError):
+        return None
+
+
 def run_of(qa_out):
     """(marker, run folder, slug) of the explorer run the marker in a project's qa-out names, or None (a marker with no
     run folder, a malformed marker, a run folder of another project)."""
-    try:
-        m = json.loads((Path(qa_out) / ".active").read_text())
-    except (OSError, ValueError):
-        return None
-    if not isinstance(m, dict) or not (m.get("run_dir") and m.get("slug")):
+    m = read_marker(qa_out)
+    if m is None or not (m.get("run_dir") and m.get("slug")):
         return None
     rdir = Path(str(m["run_dir"]))
     return (m, rdir, str(m["slug"])) if core.is_run_dir(rdir) and core.qa_out_of(rdir) == Path(qa_out) else None

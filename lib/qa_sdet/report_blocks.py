@@ -62,6 +62,19 @@ def bug_link(bid, run_dir):
     return md.one_line(bid)
 
 
+# how a case kept from an earlier build is said, in REPORT.md and the Jira comment alike
+KEPT_VERB = {"PASS": "verified", "FAIL": "observed", "BLOCKED": "blocked", "QUESTION": "noted"}
+
+
+def blocking_questions(t, folder: Folder):
+    """The ticket's open [BLOCKING] plan questions, as its verdict, REPORT.md and its Jira comment count them."""
+    return [
+        q
+        for q in results.question_items(folder.plan, "test plan")
+        if not q["resolved"] and "[BLOCKING]" in q["text"].upper() and results.question_of(q, t["key"], folder.keys)
+    ]
+
+
 def has_image(p):
     """A non-empty file: an interrupted screenshot leaves an empty one, which is no image."""
     return p.is_file() and p.stat().st_size > 0

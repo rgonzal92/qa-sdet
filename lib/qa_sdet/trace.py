@@ -255,31 +255,6 @@ def _tickets(keys: list[str], ac_field: str) -> tuple[bool | None, str, list[Jso
     return True, "", tickets, [f"{t['key']}: {t['error']}" for t in tickets if t.get("error")]
 
 
-def _ticket_text(tickets: Sequence[JsonObj], ac_field: str) -> str:
-    """The tickets' own words (summary, description, ACs, components, labels): what the lookup reads, as prep does."""
-    said = []
-    for t in tickets:
-        f = fd if isinstance(fd := t.get("fields"), dict) else {}
-        said += [f[k] for k in ("summary", "description", ac_field) if k and isinstance(f.get(k), str)]
-        said += [
-            str(x.get("name") if isinstance(x, dict) else x)
-            for k in ("components", "labels")
-            for x in (f[k] if isinstance(f.get(k), list) else [])
-        ]
-    return "\n".join(said)
-
-
-def _rules(proj: Path) -> str:
-    """The project's qa-rules.md as prep and the brief take it: a regular file only, cut at RULES_CAP."""
-    path = proj / "qa-rules.md"
-    if not path.is_file() or path.is_symlink():
-        return ""
-    try:
-        return path.read_text(encoding="utf-8", errors="replace").strip()[: workspace.RULES_CAP]
-    except OSError:
-        return ""
-
-
 def trace_context(
     project: str | Path, *, ticket_args: Sequence[str] = (), query: str = "", repos: Sequence[str] = ()
 ) -> JsonObj:
@@ -292,7 +267,7 @@ def trace_context(
     ac_field = str(cfg.get("jiraAcField") or "").strip()
     ac_field = ac_field if re.fullmatch(r"customfield_\d+", ac_field) else ""
     acli, acli_error, tickets, warnings = _tickets(keys, ac_field)
-    text = "\n".join(x for x in (query, _ticket_text(tickets, ac_field)) if x.strip())
+    text = "\n".join(x for x in (query, jira.ticket_text(tickets, ac_field)) if x.strip())
     terms = plan_terms(query, text)
     mem, mapped = _empty_memory(terms, False), []
     try:
@@ -317,7 +292,7 @@ def trace_context(
         "repos": found,
         "warnings": warnings + repo_warnings,
         "memory": mem,
-        "rules": _rules(proj),
+        "rules": workspace.read_rules(proj),
     }
     return scrub.redact_json(bundle)
 

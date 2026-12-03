@@ -17,13 +17,14 @@ from . import codemap, core, session
 from .workspace import (
     LINE_CHARS,
     MARKER_HOURS,
-    RULES_CAP,
     brief_fields,
     brief_may_change,
     capture_dirs,
+    live_marker,
     live_run,
     may_change,
     project_dir,
+    read_rules,
     route_slug,
     run_of,
     ticket_folder_name,
@@ -268,18 +269,9 @@ def other_live_run(run: str | Path) -> str:
     reads it) in its project's qa-out names another run folder, or none (`qa-mem marker start` by hand). "" when there is none, or
     it names `run` itself (a crashed explorer dispatched again)."""
     run = Path(run).resolve()
-    try:
-        m = json.loads((core.qa_out_of(run) / ".active").read_text())
-    except (OSError, ValueError):
-        return ""
-    if not isinstance(m, dict):
-        return ""
-    try:
-        live = float(m.get("expires") or 0) > time.time()
-    except (TypeError, ValueError):
-        live = False
-    other = Path(str(m["run_dir"])).resolve() if m.get("run_dir") else None
-    if not live or other == run:
+    m = live_marker(core.qa_out_of(run))
+    other = Path(str(m["run_dir"])).resolve() if m and m.get("run_dir") else None
+    if not m or other == run:
         return ""
     project = f"'{core.project_of(run)}'" if core.is_run_dir(run) else "<project>"
     named = f"{other} (page {m.get('slug') or '?'})" if other else "a marker with no run folder (qa-mem marker start)"
@@ -534,10 +526,8 @@ def _brief_head(job: Job):
         out += _test_data(job)
     if job.order.focus:
         out += ["", f"FOCUS: {_flat(job.order.focus)}"]
-    project = core.project_of(job.run)
-    rules = project / "qa-rules.md" if project else None
-    if rules and rules.is_file() and not rules.is_symlink():
-        out += ["", "RULES:", rules.read_text(encoding="utf-8", errors="replace").strip()[:RULES_CAP]]
+    if rules := read_rules(core.project_of(job.run)):
+        out += ["", "RULES:", rules]
     return out
 
 

@@ -307,15 +307,10 @@ def resolve_project(project: str | None = None, cwd: str | None = None) -> Path:
 
 def _live_marker(qa_out):
     """The run marker in qa_out (.active, never through a link) while it is live and names a run folder, else None."""
-    try:
-        marker = Path(qa_out) / ".active"
-        if marker.is_file() and not marker.is_symlink():
-            m = json.loads(marker.read_text(encoding="utf-8"))
-            if isinstance(m, dict) and float(m.get("expires") or 0) > time.time() and m.get("run_dir"):
-                return m
-    except (OSError, ValueError, TypeError):
-        pass
-    return None
+    from . import workspace  # here: most log writes come from no run
+
+    m = workspace.live_marker(qa_out)
+    return m if m and m.get("run_dir") else None
 
 
 def active_run_context(where: str | Path) -> dict[str, str]:

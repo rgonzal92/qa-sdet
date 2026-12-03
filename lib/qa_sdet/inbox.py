@@ -276,25 +276,8 @@ def prep(con, project, key_args, *, query="", repos=()):
     acli = shutil.which("acli") if keys else None
     tickets, signed_out = jira.tickets(acli, keys, ac_field) if acli else ([], "")
     acli_ok = (bool(acli) and not signed_out) if keys else None
-    rules_path = proj / "qa-rules.md"
-    rules = ""
-    if rules_path.is_file() and not rules_path.is_symlink():
-        try:
-            rules = rules_path.read_text(encoding="utf-8", errors="replace").strip()[: workspace.RULES_CAP]
-        except OSError:
-            rules = ""
-    said = []  # the tickets' own words: what memory should look up for this plan
-    for t in tickets:
-        tfields = fd if isinstance(fd := t.get("fields"), dict) else {}
-        for k in ("summary", "description", ac_field):
-            if k and isinstance(tfields.get(k), str):
-                said.append(tfields[k])
-        said += [
-            str(x.get("name") if isinstance(x, dict) else x)
-            for k in ("components", "labels")
-            for x in (tfields[k] if isinstance(tfields.get(k), list) else [])
-        ]
-    said += [query] if query else []
+    rules = workspace.read_rules(proj)
+    said = [x for x in (jira.ticket_text(tickets, ac_field), query) if x]  # what memory looks up for this plan
     state = _with_drift(runstate.plan_find(proj, keys=keys), tickets, ac_field) if keys else None
     context = memory.ticket_context(con, "\n".join(said)) if said else {}
     if context:

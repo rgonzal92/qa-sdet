@@ -919,19 +919,10 @@ def _case_end(cr: CaseRun, st: CaseState) -> list[str]:
         st.label = f"{cr.case_id}: stopped, {st.where}"
     elif not st.loc:  # it passed: its end URL alone, no image
         return [*lines, f"  end: {st.href or _href() or '?'}"]
-    found, href = (None, st.href) if st.failed else (_on_screen(st.box), st.href) if st.boxed else box(st.loc)
+    found, href = (None, st.href) if st.failed else (evidence.on_screen(st.box), st.href) if st.boxed else box(st.loc)
     lines.append(f"  end: {href or _href() or '?'}")
     lines.append(f"  image: {_image(cr.run, cr.case_id, found, st.label)}")
     return lines
-
-
-def _on_screen(text: str | None) -> tuple[int, int, int, int] | None:
-    """(x, y, w, h) of a box 'x,y,w,h,viewport width,viewport height' when it lies on the screen, else None."""
-    try:
-        x, y, w, h, vw, vh = (round(float(v)) for v in str(text).split(","))
-    except (ValueError, OverflowError):
-        return None
-    return (x, y, w, h) if x < vw and y < vh and x + w > 0 and y + h > 0 else None
 
 
 def _trace_records(run: Path, slug: str) -> list:
