@@ -210,22 +210,20 @@ def file_lint(data):
     from qa_sdet import audit, ingest, results
 
     qa_out, run_name = core.qa_out_of(p.parent.parent), p.parent.parent.name
-    note = None
+    lint_note, match_note = None, None
     if kind in ("draft", "spec"):
         problems = [t for _, t in (audit.draft_issues(text) if kind == "draft" else audit.spec_issues(text))]
         rules = os.path.join(os.path.dirname(HERE), "references", "bug-draft.md")
-        notes = [
-            f"qa-sdet: {name}: {'; '.join(problems)}. Fix it (rules: {rules}) with Edit or Write."
-            if problems
-            else None,
-            draft_match(name, text) if kind == "draft" else None,
-        ]
-        note = " ".join(x for x in notes if x) or None
+        lint_note = (
+            f"qa-sdet: {name}: {'; '.join(problems)}. Fix it (rules: {rules}) with Edit or Write." if problems else None
+        )
+        match_note = draft_match(name, text) if kind == "draft" else None
+        note = " ".join(x for x in (lint_note, match_note) if x) or None
     else:
         try:
             doc = json.loads(text)
         except (ValueError, RecursionError) as e:
-            note = f"qa-sdet: {name} is not valid JSON ({e}); Write the whole file again."
+            lint_note = f"qa-sdet: {name} is not valid JSON ({e}); Write the whole file again."
         else:
             from qa_sdet import workspace
 
@@ -241,14 +239,22 @@ def file_lint(data):
             if isinstance(doc, dict):
                 warnings += may_change_cut(workspace, doc)
                 warnings += [w + "." for w in results.impact_warnings(doc)]
-            note = f"qa-sdet: {name}: {' '.join(warnings)}" if warnings else None
+            lint_note = f"qa-sdet: {name}: {' '.join(warnings)}" if warnings else None
             with contextlib.redirect_stderr(io.StringIO()):  # its notes are the user's terminal's
                 ingest.ingest_pending(qa_out, only=p)
-    if note:
+        note = lint_note
+    who = role(data) or "main"
+    if lint_note:
         _log_event(
             qa_out,
             "nudge",
-            {"agent": role(data) or "main", "kind": "file_lint", "file_kind": kind, "run": run_name, "detail": note},
+            {"agent": who, "kind": "file_lint", "file_kind": kind, "run": run_name, "detail": lint_note},
+        )
+    if match_note:
+        _log_event(
+            qa_out,
+            "nudge",
+            {"agent": who, "kind": "draft_match", "run": run_name, "detail": match_note},
         )
     return note
 

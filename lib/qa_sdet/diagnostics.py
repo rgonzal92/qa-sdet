@@ -551,7 +551,10 @@ def _build_detection_broken(w: Window) -> Finding | None:
     reading = [
         s
         for s in w.summaries
-        if isinstance(s.get("build_known"), bool) and s.get("mode") != "map" and s.get("status") != "MISSING"
+        if isinstance(s.get("build_known"), bool)
+        and s.get("mode") != "map"
+        and s.get("status") != "MISSING"
+        and not s.get("missing_run_file")
     ]
     unknown, unread = [s for s in reading if s["build_known"] is False], _notices(w, "build_unreadable")
     if not ((len(unknown) >= REPEAT and 2 * len(unknown) >= len(reading)) or len(unread) >= REPEAT):

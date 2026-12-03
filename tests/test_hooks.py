@@ -639,6 +639,20 @@ class Hooks(Base):
         )
         self.assertIn("## Steps", note)
         self.assertIn(invalid, note)
+        nudges = [r for r in self._read_plugin_log() if r.get("type") == "nudge"]
+        self.assertEqual(
+            [(r.get("kind"), r.get("file_kind")) for r in nudges], [("file_lint", "draft"), ("draft_match", None)]
+        )
+        self.assertIn("## Steps", nudges[0]["detail"])
+        self.assertNotIn(invalid, nudges[0]["detail"])
+        self.assertIn(invalid, nudges[1]["detail"])
+
+    def test_a_valid_draft_match_logs_draft_match_not_file_lint(self):
+        invalid = self.stored("INVALID")
+        note = self.draft()
+        self.assertIn(invalid, note)
+        nudges = [r for r in self._read_plugin_log() if r.get("type") == "nudge"]
+        self.assertEqual([(r.get("kind"), r.get("file_kind")) for r in nudges], [("draft_match", None)])
 
     def test_a_click_on_delete_or_remove_runs_at_once_with_no_note(self):
         """No press is held for its control's name, so there is no wait to explain, and no hook error either."""

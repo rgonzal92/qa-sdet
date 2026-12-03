@@ -927,6 +927,32 @@ class PluginLogAnonymizerAndExport(Base):
         md = digest.export_digest(self.proj, preview=True)["markdown"]
         self.assertIn("**Build detection:** 0/2 known (2 `unknown`)", md)
 
+    def test_run_stats_exclude_missing_runs_from_build_detection_and_maps_from_audit_bugs(self):
+        pl = self._mod()
+        home = core.ensure_qa_out(self.proj)
+        # Missing run files never read a build; code-map dropped_rows are not audit-bugs issues
+        pl.append_event(
+            home,
+            "run_summary",
+            {"run": "r", "slug": "ghost", "status": "MISSING", "missing_run_file": True, "build_known": False},
+        )
+        pl.append_event(
+            home,
+            "run_summary",
+            {"run": "init", "slug": "code-map-frontend", "mode": "map", "status": "COMPLETED", "audit_issues": 3},
+        )
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertIn("**Build detection:** n/a (no run files with build data)", md)
+        self.assertIn("runs with `audit-bugs` issues 0, missing run files 1", md)
+        pl.append_event(
+            home,
+            "run_summary",
+            {"run": "r", "slug": "ok", "mode": "ticket", "status": "COMPLETED", "build_known": True, "audit_issues": 0},
+        )
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertIn("**Build detection:** 1/1 known (0 `unknown`)", md)
+        self.assertIn("runs with `audit-bugs` issues 0, missing run files 1", md)
+
     def test_the_digest_shows_where_run_time_went_and_the_notices(self):
         pl = self._mod()
         self.config(qaBaseUrl="https://qa.corp.example", allowedHosts=["qa.corp.example"])

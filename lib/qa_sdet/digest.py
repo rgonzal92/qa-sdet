@@ -582,21 +582,29 @@ def _run_stats(runs):
     statuses = Counter(str(r.get("status") or "UNKNOWN") for r in runs)
     stops = Counter(str(r.get("stop_reason") or "none") for r in runs)
     bscopes = Counter(str(r.get("block_scope")) for r in runs if r.get("block_scope"))
-    build_runs = [r for r in runs if isinstance(r.get("build_known"), bool)]  # code maps read no build
+    build_runs = [
+        r
+        for r in runs
+        if isinstance(r.get("build_known"), bool)
+        and r.get("mode") != "map"
+        and r.get("status") != "MISSING"
+        and not r.get("missing_run_file")
+    ]  # code maps and missing run files read no build
     known = sum(1 for r in build_runs if r["build_known"])
     turns = [int(r["turns"]) for r in runs if isinstance(r.get("turns"), int)]
     durs = [int(r["duration_s"]) for r in runs if isinstance(r.get("duration_s"), int)]
     hosts = Counter(str(r.get("host") or "claude-code") for r in runs)
     scope = f" (`block_scope`: {', '.join(f'{k}={v}' for k, v in bscopes.most_common())})" if bscopes else ""
+    no_build = "code-map runs only" if all(r.get("mode") == "map" for r in runs) else "no run files with build data"
     return [
         "- **Outcomes:** " + ", ".join(f"{k}: {v}" for k, v in statuses.most_common()) + scope,
         "- **Stop reasons:** " + ", ".join(f"`{k}`: {v}" for k, v in stops.most_common()),
         f"- **Build detection:** {known}/{len(build_runs)} known ({len(build_runs) - known} `unknown`)"
         if build_runs
-        else "- **Build detection:** n/a (code-map runs only)",
+        else f"- **Build detection:** n/a ({no_build})",
         f"- **Stats:** avg turns {f'{sum(turns) / len(turns):.1f}' if turns else 'n/a'}, avg duration "
         f"{f'{sum(durs) / len(durs):.0f}s' if durs else 'n/a'}, bugs found {sum(int(r.get('bugs_found') or 0) for r in runs)}, "
-        f"runs with `audit-bugs` issues {sum(1 for r in runs if int(r.get('audit_issues') or 0) > 0)}, "
+        f"runs with `audit-bugs` issues {sum(1 for r in runs if r.get('mode') != 'map' and int(r.get('audit_issues') or 0) > 0)}, "
         f"missing run files {sum(1 for r in runs if r.get('missing_run_file'))}",
         *(["- **Hosts:** " + ", ".join(f"{h} {n}" for h, n in sorted(hosts.items()))] if "pi" in hosts else []),
     ]

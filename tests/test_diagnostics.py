@@ -277,6 +277,10 @@ class Findings(unittest.TestCase):
         failed_config = [ev("notice", kind="pi_subagent_config_error", agent="qa-mapper")] * 2
         self.assertEqual(codes(failed_config).get("browser_degradation"), "suspected")  # Pi refused the config
         self.assertEqual(codes(degraded).get("browser_degradation"), "suspected")
+        matched = [ev("nudge", sec=i, agent="qa-explorer", kind="draft_match", detail="x") for i in range(3)]
+        self.assertNotIn("file_lint_friction", codes(matched))  # advisory draft_match is no formatting failure
+        missing = [summary(slug=f"m{i}", status="UNKNOWN", missing_run_file=True, build_known=False) for i in range(2)]
+        self.assertNotIn("build_detection_broken", codes(missing))  # missing run files never read a build
 
     def test_a_broken_log_or_an_evicted_cursor_is_a_finding(self):
         self.assertEqual(codes([], bad_lines=2).get("log_integrity"), "confirmed")
