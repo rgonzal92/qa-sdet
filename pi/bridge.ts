@@ -60,6 +60,7 @@ export interface NormalizedHookInput {
   agent_type: string;
   error?: string;
   tool_response?: string;
+  response_bytes?: number; // a bash result's size in UTF-8 bytes (posttooluse.py's rb), never its text
 }
 
 export interface PreToolDecision {
@@ -530,8 +531,16 @@ export async function runPostToolUse(
   }
 }
 
+/** The UTF-8 bytes of a tool result's text chunks: how much it put in the prompt, a number only. */
+export function resultTextBytes(content: ReadonlyArray<{ type: string; text?: string }> | undefined): number {
+  let n = 0;
+  for (const c of content ?? []) if (c?.type === "text" && typeof c.text === "string") n += Buffer.byteLength(c.text);
+  return n;
+}
+
 /** The PostToolUse hook's input for a Pi tool result: a failed one is PostToolUseFailure with what it printed as its
- * error (posttooluse.py logs a QA agent's failed bash, write or edit as tool_fail). */
+ * error (posttooluse.py logs a QA agent's failed bash, write or edit as tool_fail). A bash result carries its size
+ * (`responseBytes`, resultTextBytes) as response_bytes: the call trace's rb for a browser call, never the text. */
 export function postToolHookInput(params: {
   toolName: string;
   input: Record<string, unknown>;
@@ -540,13 +549,18 @@ export function postToolHookInput(params: {
   agentType: string;
   isError: boolean;
   errorText: string;
+  responseBytes?: number;
 }): NormalizedHookInput {
-  const { isError, errorText, ...call } = params;
-  return normalizeToolCall({
+  const { isError, errorText, responseBytes, ...call } = params;
+  const out = normalizeToolCall({
     ...call,
     hookEventName: isError ? "PostToolUseFailure" : "PostToolUse",
     error: isError ? errorText : undefined,
   });
+  if (call.toolName === "bash" && Number.isSafeInteger(responseBytes) && (responseBytes as number) >= 0) {
+    out.response_bytes = responseBytes;
+  }
+  return out;
 }
 
 export async function runDenied(

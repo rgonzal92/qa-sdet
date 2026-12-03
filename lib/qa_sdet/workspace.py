@@ -431,7 +431,8 @@ def trace_totals(recs):
     """Where the run's time went, from the guard's request lines (t q) and PostToolUse's result lines (pw, w, o): a
     request pairs with its result by tool_use_id, else by command key in order (a denied call never runs). model_s is
     the time from the last result, or a denial, to the next request (the model thinking: once for calls sent together).
-    An older trace's after-the-cases mark (`f`) is read as any other result line."""
+    An older trace's after-the-cases mark (`f`) is read as any other result line. An image Read (`t` img) is no call
+    and takes no time: only browser_totals counts it."""
     num = lambda r: r.get("ts") if isinstance(r.get("ts"), (int, float)) and not isinstance(r.get("ts"), bool) else None
     counts = {"a": 0, "c": 0, "d": 0}
     secs = {"a": 0.0, "c": 0.0}
@@ -439,7 +440,7 @@ def trace_totals(recs):
     denials, blockers, pending, results = Counter(), Counter(), [], []
     for r in recs:
         ts = num(r)
-        if ts is None:
+        if ts is None or r.get("t") == "img":
             continue
         first_ts = ts if first_ts is None else min(first_ts, ts)
         last_ts = ts if last_ts is None else max(last_ts, ts)
@@ -478,7 +479,30 @@ def trace_totals(recs):
         "trace_s": round(last_ts - first_ts, 2) if last_ts is not None else 0,
         "fail_calls": sum(1 for r, _ in results if r.get("ok") == 0),
         "verbs": verb_totals(results),
+        **browser_totals(recs),
     }
+
+
+SNAPSHOT_MODES = ("inline", "file", "depth", "scoped", "boxes")  # posttooluse.snapshot_modes' keys
+
+
+def browser_totals(recs):
+    """What filled the explorer's prompt, each key only when it is not 0 (an older trace has none): image_reads (the
+    images it read), pw_bytes and pw_max_bytes (the bytes its browser calls printed: all, and the most of one),
+    snapshots (how its snapshots were taken: posttooluse.snapshot_modes)."""
+    count = lambda v: v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+    sizes = [count(r.get("rb")) for r in recs if r.get("t") == "pw"]
+    snaps = Counter()
+    for r in recs:
+        if r.get("t") == "pw" and isinstance(r.get("sn"), dict):
+            snaps.update({k: count(r["sn"].get(k)) for k in SNAPSHOT_MODES})
+    out = {
+        "image_reads": sum(1 for r in recs if r.get("t") == "img"),
+        "pw_bytes": sum(sizes),
+        "pw_max_bytes": max(sizes, default=0),
+        "snapshots": {k: snaps[k] for k in SNAPSHOT_MODES if snaps[k]},
+    }
+    return {k: v for k, v in out.items() if v}
 
 
 VERB = re.compile(r"[a-z][a-z:-]*")  # posttooluse.VERBS' words: a verb, never an argument

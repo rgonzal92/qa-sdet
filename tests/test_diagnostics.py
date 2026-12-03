@@ -217,6 +217,11 @@ CASES = {
         [summary(verbs={"click": {"n": 10, "s": 15.0, "fail": 1}, "snapshot": {"n": 10, "s": 10.0, "fail": 0}})],
     ),
     "token_price_cliff": ("opportunity", [usage(peak_prompt=104000, over_100k=2)], [usage(), usage("a2")]),
+    "browser_output_bloat": (
+        "opportunity",
+        [summary(snapshots={"inline": 3})],
+        [summary(snapshots={"inline": 2, "file": 9, "scoped": 5}, pw_bytes=90000, pw_max_bytes=32767, image_reads=7)],
+    ),
     "file_lint_friction": (
         "opportunity",
         [ev("nudge", sec=i, agent="qa-explorer", kind="file_lint", file_kind="draft", detail="x") for i in range(2)],
@@ -281,6 +286,26 @@ class Findings(unittest.TestCase):
         self.assertNotIn("file_lint_friction", codes(matched))  # advisory draft_match is no formatting failure
         missing = [summary(slug=f"m{i}", status="UNKNOWN", missing_run_file=True, build_known=False) for i in range(2)]
         self.assertNotIn("build_detection_broken", codes(missing))  # missing run files never read a build
+
+    def test_browser_output_that_fills_the_prompt_is_named_with_its_counts(self):
+        """A run's inline snapshots, its largest browser output or its image reads, each past its threshold: the counts
+        and where the cheaper ways are; numbers and the run only, so the digest can anonymize it."""
+        self.assertEqual(codes([summary(pw_max_bytes=dg.BLOAT_BYTES)]).get("browser_output_bloat"), "opportunity")
+        self.assertEqual(codes([summary(image_reads=dg.BLOAT_IMAGES)]).get("browser_output_bloat"), "opportunity")
+        runs = [
+            summary(slug="a", snapshots={"inline": 4, "boxes": 1}, pw_bytes=150000, pw_max_bytes=40000, image_reads=9),
+            summary(slug="b", image_reads=8),
+            summary(slug="c", snapshots={"inline": 1}, pw_max_bytes=2000, image_reads=2),  # below each: not named
+            ev("run_summary", run="init", slug="code-map-frontend", mode="map", status="COMPLETED"),
+        ]
+        (f,) = [f for f in dg.analyze(runs).findings if f.code == "browser_output_bloat"]
+        self.assertEqual((f.tier, f.category, f.count), ("opportunity", "cost", 2))
+        said = json.dumps(f.evidence)
+        for want in ("4 inline", "40,000", "9 image", "8 image"):
+            self.assertIn(want, said)
+        self.assertEqual([e["value"] for e in f.evidence if e["kind"] == "run"], [runs[0]["run"]] * 2)
+        self.assertIn("references/playwright-cli-tips.md", f.suggestion)
+        self.assertIn("## Inspect cheaply", f.suggestion)
 
     def test_a_broken_log_or_an_evicted_cursor_is_a_finding(self):
         self.assertEqual(codes([], bad_lines=2).get("log_integrity"), "confirmed")

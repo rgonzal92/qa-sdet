@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import core, diagnostics, plugin_log, scrub
+from . import core, diagnostics, plugin_log, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -630,7 +630,28 @@ def _trace_summary(traced, anon):
             "- **Slowest verbs:** "
             + ", ".join(f"`{v}` {s['n']} calls {s['s']:.0f}s" + (f" ({s['fail']} failed)" if s["fail"] else "") for v, s in verbs)
         )  # fmt: skip
-    return lines
+    return lines + _browser_output(traced)
+
+
+SNAPSHOT_LABELS = {"inline": "inline", "file": "to a file", "depth": "with --depth", "scoped": "scoped"}
+
+
+def _browser_output(traced):
+    """One line on what filled the explorers' prompts (workspace.browser_totals), none for runs from before it: fixed
+    labels and numbers only."""
+    n = lambda v: v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+    snaps = [r["snapshots"] for r in traced if isinstance(r.get("snapshots"), dict)]
+    sn = {k: sum(n(x.get(k)) for x in snaps) for k in workspace.SNAPSHOT_MODES}
+    total, most = sum(n(r.get("pw_bytes")) for r in traced), max((n(r.get("pw_max_bytes")) for r in traced), default=0)
+    images = sum(n(r.get("image_reads")) for r in traced)
+    parts = []
+    if shown := [f"{sn[k]} {label}" for k, label in SNAPSHOT_LABELS.items() if sn[k]]:
+        parts.append("snapshots " + ", ".join(shown) + (f" ({sn['boxes']} with boxes)" if sn["boxes"] else ""))
+    if total:
+        parts.append(f"{total:,} bytes printed by browser calls, the largest {most:,}")
+    if images:
+        parts.append(f"{images} image reads")
+    return ["- **Browser output:** " + "; ".join(parts)] if parts else []
 
 
 def _notable_runs(runs, anon):

@@ -15,6 +15,7 @@ import {
   postToolHookInput,
   prependBinToPath,
   readPiConfig,
+  resultTextBytes,
   runDenied,
   runIngestPending,
   runPostToolUse,
@@ -156,6 +157,11 @@ export default function qaSdetExtension(pi: ExtensionAPI): void {
       agentType,
       isError: Boolean(event.isError), // a failed bash, write or edit: posttooluse.py logs a QA agent's as tool_fail
       errorText: event.isError ? extractResultText(event.content as Array<{ type: string; text?: string }>) : "",
+      // a subagent's bash result: its size for the call trace (posttooluse.py's rb), never its text
+      responseBytes:
+        isSubagent && event.toolName === "bash"
+          ? resultTextBytes(event.content as Array<{ type: string; text?: string }>)
+          : undefined,
     });
     const note = await runPostToolUse(PLUGIN_ROOT, normalized);
     if (!note) return undefined;

@@ -22,6 +22,7 @@ import {
   prependBinToPath,
   postToolHookInput,
   readPiConfig,
+  resultTextBytes,
   readQaConfig,
   discoverSubagents,
   resolveSubagentModel,
@@ -461,6 +462,29 @@ describe("Pi's own failures in the plugin log", () => {
     } finally {
       cleanup();
     }
+  });
+
+  it("sends the byte size of a bash result, never its text: the trace's rb", () => {
+    const content = [
+      { type: "text", text: "- heading \"Zebra\" [ref=e5]" },
+      { type: "image" },
+      { type: "text", text: "é" },
+    ];
+    const bytes = resultTextBytes(content);
+    assert.equal(bytes, Buffer.byteLength("- heading \"Zebra\" [ref=e5]") + 2); // UTF-8 bytes of the text chunks
+    assert.equal(resultTextBytes(undefined), 0);
+    const call = { input: { command: "playwright-cli -s=qa snapshot" }, cwd: "/p", agentType: "qa-explorer" };
+    const bash = postToolHookInput({ ...call, toolName: "bash", isError: false, errorText: "", responseBytes: bytes });
+    assert.equal(bash.response_bytes, bytes);
+    assert.doesNotMatch(JSON.stringify(bash), /Zebra/);
+    const failed = postToolHookInput({ ...call, toolName: "bash", isError: true, errorText: "x", responseBytes: 4 });
+    assert.equal(failed.response_bytes, 4);
+    for (const responseBytes of [undefined, -1, 1.5, Number.NaN]) {
+      const got = postToolHookInput({ ...call, toolName: "bash", isError: false, errorText: "", responseBytes });
+      assert.equal("response_bytes" in got, false, String(responseBytes));
+    }
+    const write = postToolHookInput({ ...call, toolName: "write", isError: false, errorText: "", responseBytes: 9 });
+    assert.equal("response_bytes" in write, false); // only a bash result: posttooluse.py sizes browser calls
   });
 
   it("sends a failed write or edit to posttooluse.py as PostToolUseFailure: an explorer's is logged", async () => {

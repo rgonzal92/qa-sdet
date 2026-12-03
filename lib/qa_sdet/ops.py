@@ -776,7 +776,7 @@ def _log_run_summary(root, run, lines):
         fields = {
             "run": rdir.name,
             "slug": slug,
-            "turns": sum(1 for r in recs if r.get("t") not in ("n", "q")),  # results: not nudges or request lines
+            "turns": sum(1 for r in recs if r.get("t") not in ("n", "q", "img")),  # results: no nudge, request, image
             "duration_s": max(0, int(time.time() - started)) if started > 0 else 0,
             **_trace_totals(recs),
         }

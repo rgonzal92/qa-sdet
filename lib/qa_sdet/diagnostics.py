@@ -40,6 +40,7 @@ SLOW_WAIT_S, SLOW_WAIT_SHARE, SLOW_CALLS = 15.0, 0.15, 3  # one run's wait for C
 SLOW_VERB_S, SLOW_VERB_SHARE, SLOW_VERB_MEAN = 20.0, 0.30, 2.0  # a verb's seconds, share of all, seconds a call
 FLAKY_N, FLAKY_SHARE = 4, 0.30
 CACHE_SHARE, CACHE_REQUESTS = 0.50, 5  # prompt tokens read from the cache, over this many requests
+BLOAT_INLINE, BLOAT_BYTES, BLOAT_IMAGES = 3, 32_768, 8  # one run's whole-page snapshots, largest output, images read
 DEDUP_SECONDS = 2  # a tool_fail this close to its cli_error is the same failed call
 NOTABLE_TURNS, NOTABLE_FRICTION = 35, 3
 SAMPLES = 3
@@ -416,6 +417,15 @@ RULE_INFO = {  # code: (tier, category, title, what to do); a rule's text holds 
         "Prompts cross Haiku's 100K price step, or miss the cache",
         "A request over 100K tokens costs about 5 times as much: split a long page into several "
         "dispatches, or let the explorer finish sooner. A low cache share means the prompt changes from turn to turn.",
+    ),
+    "browser_output_bloat": (
+        "opportunity",
+        "cost",
+        "Browser output fills the explorer's prompt",
+        "Each whole-page snapshot, long output or image read stays in every later request. Take the cheapest read that "
+        "answers: a known locator, `--raw eval` or `find`, `snapshot <target>` or `--depth=N`, a whole page with "
+        "`snapshot --filename` and grep; Read an image only when its pixels matter (`references/playwright-cli-tips.md`, "
+        "`## Inspect cheaply`).",
     ),
     "file_lint_friction": (
         "opportunity",
@@ -836,6 +846,34 @@ def _token_price_cliff(w: Window) -> Finding | None:
     )
 
 
+def _browser_output_bloat(w: Window) -> Finding | None:
+    """Runs whose browser output filled the prompt (workspace.browser_totals): BLOAT_INLINE whole-page snapshots, an
+    output of BLOAT_BYTES, or BLOAT_IMAGES images read. A summary from before these totals has none."""
+
+    def said(s: JsonObj) -> list[str]:
+        sn = s.get("snapshots")
+        inline, most, images = (
+            int(_num(sn.get("inline"))) if isinstance(sn, dict) else 0,
+            int(_num(s.get("pw_max_bytes"))),
+            int(_num(s.get("image_reads"))),
+        )
+        return [
+            *([f"{inline} inline snapshots"] if inline >= BLOAT_INLINE else []),
+            *([f"one browser output of {most:,} bytes"] if most >= BLOAT_BYTES else []),
+            *([f"{images} image reads"] if images >= BLOAT_IMAGES else []),
+        ]
+
+    rows = [(s, said(s)) for s in w.summaries if s.get("mode") != "map"]
+    rows = [(s, why) for s, why in rows if why]
+    if not rows:
+        return None
+    return _finding(
+        "browser_output_bloat",
+        len(rows),
+        [_ev(", ".join(why), "run", s.get("run")) for s, why in rows[:SAMPLES]],
+    )
+
+
 def _file_lint_friction(w: Window) -> Finding | None:
     rows = [e for e in w.by_type["nudge"] if e.get("kind") in ("file_lint", "code_map_lint")]
     kinds = Counter(str(e.get("file_kind") or ("code-map" if e.get("kind") == "code_map_lint" else "?")) for e in rows)
@@ -884,6 +922,7 @@ RULES: tuple[Callable[[Window], Finding | None], ...] = (
     _slow_permission_checks,
     _slow_or_flaky_verbs,
     _token_price_cliff,
+    _browser_output_bloat,
     _file_lint_friction,
     _user_and_agent_feedback,
 )

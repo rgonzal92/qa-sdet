@@ -223,23 +223,34 @@ def call_key(cmd):
     return hashlib.sha1(" ".join(str(cmd).split()).encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:12]
 
 
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}  # an image Read: the model's vision tokens
+
+
+def _ext(path):
+    return os.path.splitext(str(path or ""))[1].lower()
+
+
 def trace_request(data, reason, approve, blocker):
     """One request line in qa-out/.active.progress for an explorer's Bash call in a live run: when the guard saw it and
     what it decided (a approved, d denied, c left to Claude Code's own check or asked of the user), and what kept it
     from being approved (`w`: the held kind of an asked call, else the first blocker). PostToolUse adds the result line;
     the time between the two is what a call waited, and its `w` is the word posttooluse names to the explorer. A rule or
-    a word and a hash only: no command, host, path or page text. Best effort: a trace that can't be written never
-    changes the decision."""
+    a word and a hash only: no command, host, path or page text. An image the explorer reads (Read, not denied) is a
+    line of its own (`t` img), its time only: the vision tokens it costs (no PostToolUse hook runs on a Read). Best
+    effort: a trace that can't be written never changes the decision."""
     try:
-        if (
-            guard_paths.clean(data.get("tool_name") or "") != "Bash"
-            or guard_paths.agent_role(data) not in guard_paths.EXPLORERS
-        ):
+        tool = guard_paths.clean(data.get("tool_name") or "")
+        if tool not in ("Bash", "Read") or guard_paths.agent_role(data) not in guard_paths.EXPLORERS:
+            return
+        tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+        if tool == "Read" and (reason or _ext(tin.get("file_path") or tin.get("path")) not in IMAGE_EXTS):
             return
         path, m = guard_paths.marker_of(data)
         if not path:
             return
-        tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+        if tool == "Read":
+            _trace_line(path, {"e": m.get("expires"), "t": "img", "ts": round(time.time(), 3)})
+            return
         rec = {
             "e": m.get("expires"),
             "t": "q",
@@ -253,8 +264,13 @@ def trace_request(data, reason, approve, blocker):
         rec["k"] = call_key(tin.get("command") or "")
         if data.get("tool_use_id"):
             rec["id"] = guard_paths.clean(data["tool_use_id"])[:64]
-        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
-        with os.fdopen(os.open(path.with_name(".active.progress"), flags, 0o600), "w") as f:
-            f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+        _trace_line(path, rec)
     except Exception:  # noqa: BLE001, S110 - the trace is best effort
         pass
+
+
+def _trace_line(marker, rec):
+    """One O_APPEND line in the live run's qa-out/.active.progress, never through a link or into a FIFO."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(marker.with_name(".active.progress"), flags, 0o600), "w") as f:
+        f.write(json.dumps(rec, separators=(",", ":")) + "\n")

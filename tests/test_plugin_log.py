@@ -993,6 +993,28 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertIn("- **Unapproved by:** `jq` 6, `a loop` 3", md)
         self.assertIn("- **Denied by:** `playwright-cli goto to non-allowlisted` 4", md)
 
+    def test_the_digest_says_what_browser_output_filled_the_prompt_in_numbers_only(self):
+        """Snapshots by how they were taken, the bytes browser calls printed and the images read
+        (workspace.browser_totals): one line of fixed labels and numbers, none for runs from before them."""
+        pl = self._mod()
+        home = core.ensure_qa_out(self.proj)
+        base = {"run": "2026-12-01-ZEBRA-1", "status": "COMPLETED", "calls": 10, "approved": 10}
+        pl.append_event(home, "run_summary", {**base, "slug": "old"})  # a summary from before the totals
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertIn("- **Calls:** 10 in 1 runs", md)
+        self.assertNotIn("**Browser output:**", md)
+        browser = {"pw_bytes": 50000, "pw_max_bytes": 40000, "image_reads": 9}
+        snaps = {"inline": 4, "scoped": 2, "boxes": 1, "zebra-depot": 7}  # a key it doesn't know is never shown
+        pl.append_event(home, "run_summary", {**base, "slug": "a", **browser, "snapshots": snaps})
+        pl.append_event(home, "run_summary", {**base, "slug": "b", "snapshots": {"file": 3}, "image_reads": 1})
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertIn(
+            "- **Browser output:** snapshots 4 inline, 3 to a file, 2 scoped (1 with boxes); 50,000 bytes printed by "
+            "browser calls, the largest 40,000; 10 image reads\n",
+            md,
+        )
+        self.assertNotIn("zebra", md.lower())
+
     def test_the_digest_shows_each_agents_token_use_once(self):
         """A bounced explorer stops twice: its transcript totals grow, so its last line counts and the first doesn't."""
         pl = self._mod()

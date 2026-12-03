@@ -477,7 +477,7 @@ class Hooks(Base):
         lines = self.progress()
         self.assertEqual(len(lines), len(said))
         for r in lines:
-            self.assertLessEqual(set(r), {"e", "t", "s", "k", "ok", "v", "ts", "id"}, r)
+            self.assertLessEqual(set(r), {"e", "t", "s", "k", "ok", "v", "ts", "id", "sn", "rb"}, r)  # sn, rb: counts
         self.assertEqual({r["t"] for r in lines}, {"pw", "o"})
         self.assertNotIn("nudge", {r.get("type") for r in self._read_plugin_log()})
 
@@ -703,6 +703,64 @@ class Hooks(Base):
         for r in (pw, other, look):
             self.assertTrue(t <= r["ts"] <= time.time() and round(r["ts"], 3) == r["ts"])
             self.assertNotIn("f", r)
+
+    def test_a_browser_calls_line_counts_its_snapshots_and_its_output_bytes_never_its_text(self):
+        """What filled the explorer's prompt: each snapshot by how it was taken (`sn`) and the size of what a browser
+        call printed (`rb`: Claude Code's tool_response, or the bytes Pi counted), a number only."""
+        d = self.rundir("2026-11-25-PROJ-1")
+        self.default_run(run_dir=str(d), slug="form")
+        base = {"agent_type": "qa-sdet:qa-explorer", "cwd": str(self.proj), "hook_event_name": "PostToolUse"}
+        bash = lambda cmd, **kw: self.post({**base, "tool_name": "Bash", "tool_input": {"command": cmd}, **kw})
+        page = '- heading "Zebra Depot" [ref=e5]\n' * 40 + "é"
+        bash("playwright-cli -s=qa snapshot", tool_response={"stdout": page, "stderr": "warn", "interrupted": False})
+        bash("playwright-cli -s=qa --raw snapshot e5 --boxes && playwright-cli -s=qa snapshot", tool_response=page)
+        bash("playwright-cli -s=qa snapshot --filename='qa-out/x/scratch/page.yml'", response_bytes=120)  # from Pi
+        bash("qa-mem card /zebra", tool_response={"stdout": page, "stderr": ""})  # no browser call: no size
+        bash("playwright-cli -s=qa click e5")  # no response: no size, and no snapshot taken
+        inline, mixed, to_file, other, click = self.progress()
+        self.assertEqual((inline["sn"], inline["rb"]), ({"inline": 1}, len(page.encode()) + 4))
+        self.assertEqual((mixed["sn"], mixed["rb"]), ({"scoped": 1, "boxes": 1, "inline": 1}, len(page.encode())))
+        self.assertEqual((to_file["sn"], to_file["rb"]), ({"file": 1}, 120))
+        self.assertEqual(set(other) & {"sn", "rb"}, set())
+        self.assertEqual(set(click) & {"sn", "rb"}, set())
+        for r in (inline, mixed, to_file):
+            self.assertTrue(all(type(n) is int for n in [r["rb"], *r["sn"].values()]), r)
+        raw = (self.home / ".active.progress").read_text()
+        for word in ("Zebra", "zebra", "heading", "warn"):  # what was printed (`s` has its first word while live)
+            self.assertNotIn(word, raw)
+
+    def read(self, path, agent="qa-sdet:qa-explorer"):
+        """A Read as Claude Code runs it: the guard only (no PostToolUse hook runs on a Read)."""
+        data = {"tool_name": "Read", "agent_type": agent, "cwd": str(self.proj), "tool_input": {"file_path": str(path)}}
+        subprocess.run(
+            [sys.executable, str(ROOT / "hooks/pretooluse.py")],
+            input=json.dumps(data),
+            capture_output=True,
+            text=True,
+            cwd=self.proj,
+            check=True,
+        )
+
+    def test_an_explorers_image_read_is_counted_with_no_path(self):
+        """An image Read costs the explorer vision tokens: the guard, which already runs on every Read, counts each one
+        it lets through in a live run (`t` img), with no path and no text; no hook process is added for it."""
+        d = self.rundir("2026-11-25-PROJ-1")
+        marker = self.default_run(run_dir=str(d), slug="form")
+        for name in ("TC-1-zebra.png", "BUG-1.JPG", "TC-2.jpeg", "TC-3.webp"):
+            self.read(d / "evidence" / name)
+        self.read(d / "bugs/BUG-1.md")  # no image
+        self.read(d / "evidence/TC-4.png", agent="qa-sdet:qa-mapper")  # no explorer
+        self.read(self.t / "home/.ssh/zebra.png")  # denied: never read, so never counted
+        raw = (self.home / ".active.progress").read_text()
+        imgs = [r for r in map(json.loads, raw.splitlines()) if r.get("t") == "img"]
+        self.assertEqual(len(imgs), 4)
+        self.assertEqual({tuple(sorted(r)) for r in imgs}, {("e", "t", "ts")})
+        self.assertEqual({r["e"] for r in imgs}, {json.loads(marker.read_text())["expires"]})
+        for word in ("zebra", "evidence", "TC-", "BUG-", "png"):
+            self.assertNotIn(word, raw)
+        marker.unlink()  # no live run: no line
+        self.read(d / "evidence/TC-5.png")
+        self.assertEqual((self.home / ".active.progress").read_text(), raw)
 
     def test_a_bare_qa_mem_failure_is_logged_once_by_qa_mem_itself(self):  # bin/qa-mem logs its cli_error
         self.home.mkdir(parents=True, exist_ok=True)
@@ -1271,6 +1329,54 @@ class Hooks(Base):
         )
         ops.marker_stop(self.proj)
         self.assertFalse((self.home / "plugin-log.jsonl").exists())
+
+
+class Classify(unittest.TestCase):
+    """posttooluse.classify, the result line's fields: how each snapshot was taken and how much a browser call printed,
+    as counts and a byte size, never a word of the command or of its output."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / "hooks"))
+        import posttooluse
+
+        cls.classify = staticmethod(posttooluse.classify)
+
+    def rec(self, cmd, **data):
+        return self.classify({"tool_name": "Bash", "tool_input": {"command": cmd}, **data})
+
+    def test_each_snapshot_counts_by_how_it_was_taken(self):
+        pw = "playwright-cli -s=qa"
+        for cmd, want in (
+            (f"{pw} snapshot", {"inline": 1}),
+            (f"{pw} --raw snapshot --depth=4", {"depth": 1}),
+            (f"{pw} snapshot --depth 4", {"depth": 1}),  # the option's value is no target
+            ("playwright-cli -s qa snapshot e12", {"scoped": 1}),  # nor is the session's
+            (f"{pw} --raw snapshot \"getByRole('dialog')\"", {"scoped": 1}),
+            (f"{pw} snapshot --filename 'qa-out/r/scratch/page.yml' --boxes", {"file": 1, "boxes": 1}),
+            (f"{pw} snapshot > qa-out/r/scratch/page.yml", {"file": 1}),  # its output went to a file too
+            (f"{pw} snapshot 2>&1 | head -50", {"inline": 1}),  # a file descriptor is no target
+            (f"{pw} click e5 && {pw} snapshot; {pw} snapshot e7 | grep -c x", {"inline": 1, "scoped": 1}),
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.rec(cmd).get("sn"), want)
+        for cmd in (f"{pw} click e5", f"{pw} eval 'snapshot'", "qa-mem snapshot"):
+            with self.subTest(cmd=cmd):
+                self.assertNotIn("sn", self.rec(cmd))
+        self.assertEqual(self.rec(f"{pw} snapshot 'unclosed")["t"], "pw")  # a quote left open: never an exception
+
+    def test_the_output_size_is_a_number_from_whatever_the_host_sent(self):
+        pw = "playwright-cli -s=qa snapshot"
+        self.assertEqual(self.rec(pw, response_bytes=300, tool_response="x")["rb"], 300)  # Pi counted it
+        self.assertEqual(self.rec(pw, response_bytes=True, tool_response="ab")["rb"], 2)  # no count: the response
+        self.assertNotIn("rb", self.rec(pw, response_bytes=-1))
+        self.assertEqual(self.rec(pw, tool_response="é")["rb"], 2)  # UTF-8 bytes
+        self.assertEqual(self.rec(pw, tool_response={"stdout": "abc", "stderr": "de", "interrupted": False})["rb"], 5)
+        shaped = self.rec(pw, tool_response=[{"type": "text", "text": "abc"}])["rb"]
+        self.assertTrue(isinstance(shaped, int) and shaped >= 3)
+        self.assertNotIn("rb", self.rec(pw, tool_response=None))
+        self.assertNotIn("rb", self.rec(pw))
+        self.assertNotIn("rb", self.rec("qa-mem card /x", tool_response="abc", response_bytes=3))  # no browser call
 
 
 if __name__ == "__main__":

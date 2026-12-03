@@ -269,19 +269,118 @@ def append_progress(path, expires, rec):
         pass
 
 
+# guard.PW_VALUE_OPTS: playwright-cli's options before the verb that take a value (the guard is not loaded here)
+PW_VALUE_OPTS = set("-s --session --browser --config --device --profile --user-data-dir --cdp --endpoint".split())
+SHELL_OPS = set(";&|()")  # a word of these only: a list or pipeline operator (a redirection has < or > too)
+TO_FILE = (">", ">>", ">|", "&>", "&>>")  # a redirection of the output to a file
+
+
+def _shell_words(raw):
+    """The command's words, each operator and redirection a word of its own; plain words when a quote is left open."""
+    try:
+        lex = shlex.shlex(raw.replace("\n", ";"), posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        return list(lex)
+    except ValueError:
+        return raw.split()
+
+
+def _pw_args(words):
+    """(the words of one playwright-cli call up to the next command, whether its output went to a file): a
+    redirection, its file descriptor and its target are no word of the call."""
+    args, to_file, k = [], False, 0
+    while k < len(words) and not (words[k] and set(words[k]) <= SHELL_OPS):
+        if set(words[k]) <= set("<>&|") and set(words[k]) & set("<>"):
+            fd = args.pop() if args and args[-1].isdigit() else "1"
+            to_file |= fd == "1" and words[k] in TO_FILE
+            k += 2
+            continue
+        args.append(words[k])
+        k += 1
+    return args, to_file
+
+
+def _after_options(args, value_opts):
+    """(the options, the index of each positional word) of `args`: an option's value is neither."""
+    opts, pos, skip = set(), [], False
+    for n, a in enumerate(args):
+        if skip:
+            skip = False
+        elif a.startswith("-"):
+            opts.add(a.split("=", 1)[0])
+            skip = a in value_opts
+        else:
+            pos.append(n)
+    return opts, pos
+
+
+def snapshot_modes(raw):
+    """{inline, file, depth, scoped, boxes}: how this call's playwright-cli snapshots were taken, one count each
+    (file: --filename or its output redirected; depth: --depth; scoped: a target; inline: the whole page into the
+    prompt; boxes: --boxes besides). Counts only, never an argument."""
+    words, counts = _shell_words(raw), {}
+    for i, w in enumerate(words):
+        if os.path.basename(w) != "playwright-cli":
+            continue
+        args, to_file = _pw_args(words[i + 1 :])
+        pos = _after_options(args, PW_VALUE_OPTS)[1]
+        if not pos or args[pos[0]] != "snapshot":
+            continue
+        opts, target = _after_options(args[pos[0] + 1 :], {"--filename", "--depth"})
+        kind = (
+            "file"
+            if to_file or "--filename" in opts
+            else "depth"
+            if "--depth" in opts
+            else "scoped"
+            if target
+            else "inline"
+        )
+        for k in (kind, "boxes") if "--boxes" in opts else (kind,):
+            counts[k] = counts.get(k, 0) + 1
+    return counts
+
+
+def response_size(data):
+    """What the call printed, in UTF-8 bytes: the count Pi sends (response_bytes), else the size of Claude Code's
+    tool_response (text, or a result's stdout and stderr); None without either. Never the text, never an error."""
+    n = data.get("response_bytes")
+    if isinstance(n, int) and not isinstance(n, bool) and n >= 0:
+        return n
+    r = data.get("tool_response")
+    size = lambda s: len(s.encode("utf-8", "replace"))
+    try:
+        if r is None:
+            return None
+        if isinstance(r, str):
+            return size(r)
+        if isinstance(r, dict) and any(isinstance(r.get(k), str) for k in ("stdout", "stderr")):
+            return sum(size(r[k]) for k in ("stdout", "stderr") if isinstance(r.get(k), str))
+        return size(json.dumps(r, ensure_ascii=False, default=str))
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
 def classify(data):
     """What this call was, for the trace: w a file written, pw a browser call (s: its first verb and word), o the rest;
-    k the command's key, ok whether it ran, v the verbs it ran."""
+    k the command's key, ok whether it ran, v the verbs it ran; a browser call's sn (snapshot_modes) and rb
+    (response_size), when there are any."""
     tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
     if data.get("tool_name") in ("Write", "Edit"):
         return {"t": "w"}
-    cmd = " ".join(str(tin.get("command") or "").split())
+    raw = str(tin.get("command") or "")
+    cmd = " ".join(raw.split())
     ok = data.get("hook_event_name") != "PostToolUseFailure"
     calls = PW_CALL.findall(cmd)
     # never the text: it can hold a typed value (guard_log.call_key: the request line's key, so the trace pairs the two)
     key = hashlib.sha1(cmd.encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:12]
     ran = " ".join(pw or f"qa-mem:{mem}" for pw, mem in VERBS.findall(cmd)[:12])
     rec = {"t": "pw", "s": " ".join(x for x in calls[0] if x)} if calls else {"t": "o"}
+    if calls:
+        if sn := snapshot_modes(raw):
+            rec["sn"] = sn
+        if (rb := response_size(data)) is not None:
+            rec["rb"] = rb
     return {**rec, "k": key, "ok": int(ok), **({"v": ran} if ran else {})}
 
 

@@ -882,6 +882,37 @@ class Marker(Base):
         (s,) = self.summaries()
         self.assertEqual(s["model_s"], 1.0 + 2.0 + 3.0)
 
+    def test_the_run_summary_counts_snapshots_output_bytes_and_image_reads_and_nothing_else_moves(self):
+        """What filled the explorer's prompt: snapshots by how they were taken (`sn`), the bytes browser calls printed
+        (`rb`) and the images it read (`t` img). An image read is no call, no turn and no time; a trace from before
+        them (no sn, rb or img) has none of the new totals."""
+        old = [
+            {"t": "q", "ts": 10.0, "d": "a", "k": "k1", "id": "i1"},
+            {"t": "pw", "ts": 11.0, "k": "k1", "id": "i1", "ok": 1, "v": "snapshot"},
+            {"t": "q", "ts": 13.0, "d": "a", "k": "k2", "id": "i2"},
+            {"t": "pw", "ts": 14.0, "k": "k2", "id": "i2", "ok": 1, "v": "snapshot snapshot"},
+            {"t": "q", "ts": 15.0, "d": "a", "k": "k3", "id": "i3"},
+            {"t": "o", "ts": 15.5, "k": "k3", "id": "i3", "ok": 1, "v": "qa-mem:case"},
+        ]
+        new = [dict(r) for r in old]
+        new[1] |= {"sn": {"inline": 1}, "rb": 40000}
+        new[3] |= {"sn": {"scoped": 1, "boxes": 1, "file": 1}, "rb": 900}
+        new[5] |= {"rb": 7}  # not a browser call: its size is no browser output
+        img = {"t": "img", "ts": 0.0}
+        new = [img | {"ts": 5.0}, *new[:2], img | {"ts": 12.0}, img | {"ts": 12.5}, *new[2:], img | {"ts": 99.0}]
+        for recs in (old, new):
+            _, e = self.start_run()
+            self.lines(e, *recs)
+            ops.marker_stop(self.proj)
+        before, after = self.summaries()
+        added = {"image_reads": 4, "pw_bytes": 40900, "pw_max_bytes": 40000}
+        added["snapshots"] = {"inline": 1, "scoped": 1, "boxes": 1, "file": 1}
+        self.assertEqual(set(before) & {*added}, set())
+        self.assertEqual({k: after[k] for k in added}, added)
+        same = lambda s: {k: v for k, v in s.items() if k not in {*added, "duration_s", "ts"}}  # ts: the log's time
+        self.assertEqual(same(after), same(before))
+        self.assertEqual((after["turns"], after["calls"], after["model_s"], after["trace_s"]), (3, 3, 3.0, 5.5))
+
     def test_a_run_without_a_trace_or_a_checkpoint_has_zero_totals(self):
         self.start_run()
         ops.marker_stop(self.proj)
