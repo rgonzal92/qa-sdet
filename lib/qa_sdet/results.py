@@ -355,6 +355,10 @@ def merged_cases(
         }
         if "annotated" in res:
             merged["annotated"] = res["annotated"]
+        if isinstance(res.get("evidence_annotated"), dict):
+            ev_ann = {k: v for k, v in res["evidence_annotated"].items() if isinstance(k, str) and isinstance(v, bool)}
+            if ev_ann:
+                merged["evidence_annotated"] = ev_ann
         if isinstance(res.get("evidence"), list):
             merged["evidence"] = [str(x) for x in res["evidence"] if isinstance(x, str) and x.strip()]
         if isinstance(res.get("evidence_error"), str) and res["evidence_error"].strip():

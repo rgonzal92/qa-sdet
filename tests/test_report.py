@@ -976,6 +976,35 @@ class Layout(Rendering):
         self.assertIn("| [E-001](evidence/TC-2.png) (not highlighted) |", r2)
         self.assertNotIn("has no evidence image", r2 + h2)
 
+        # Per-screenshot evidence_annotated marks only the plain image; disk-discovered plain PNGs are also flagged
+        import base64
+
+        from qa_sdet import evidence
+
+        plain_bytes = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        mixed = {
+            **RUN1,
+            "cases": [
+                {
+                    **RUN1["cases"][0],
+                    "evidence": ["evidence/TC-1-a.png", "evidence/TC-1-b.png"],
+                    "evidence_annotated": {"evidence/TC-1-a.png": True, "evidence/TC-1-b.png": False},
+                },
+                RUN1["cases"][1],
+            ],
+        }
+        d3 = self.rundir("2026-11-23-PROJ-1-mixed", plan=PLAN1, runs=[("form", mixed)])
+        (d3 / "evidence" / "TC-1-a.png").write_bytes(plain_bytes)
+        evidence.stamp_png_annotated(d3 / "evidence" / "TC-1-a.png")
+        (d3 / "evidence" / "TC-1-b.png").write_bytes(plain_bytes)
+        (d3 / "evidence" / "TC-2.png").write_bytes(plain_bytes)  # disk-discovered plain PNG, no flag on case
+        r3 = report.render_report(d3)
+        self.assertIn("[E-001](evidence/TC-1-a.png), [E-002](evidence/TC-1-b.png) (not highlighted)", r3)
+        self.assertNotIn("TC-1-a.png) (not highlighted)", r3)
+        self.assertIn("[E-003](evidence/TC-2.png) (not highlighted)", r3)
+
     def test_mistagged_bug_table_matches_verdict_ticket(self):
         runs = [
             (

@@ -23,6 +23,7 @@ from .report_blocks import (
     filing_doubt,
     fold,
     has_image,
+    is_plain_screenshot,
     jira_of,
     plural,
     ran_as,
@@ -862,8 +863,11 @@ def _actual(rep: Report, c):
 
 def _case_evidence(rep: Report, c):
     rels = set(_case_files(rep.folder.run_dir, c)) if c["status"] in ("PASS", "FAIL", "QUESTION", "BLOCKED") else set()
-    shown = ev_refs(rep, rels) if rels else []
-    shown = [x + (" (not highlighted)" if c.get("annotated") is False else "") for x in shown]
+    shown = [
+        ev_link(x) + (" (not highlighted)" if is_plain_screenshot(rep.folder.run_dir, c, x.rel) else "")
+        for x in rep.evidence
+        if x.rel in rels
+    ]
     err = core.as_text(c.get("evidence_error")).strip()
     if err and not shown:
         shown = [md.cell(f"evidence capture failed: {err}")]
@@ -1056,10 +1060,11 @@ def finding_blocks(rep: Report, n, b, owners):
     else:
         lines.append("- **Reproduction Steps:** Not recorded")
     rels = {rel for rel, _ in _bug_files(b, rep.folder.run_dir)}
-    plain = lambda rel: (
-        b.get("annotated") is False and rel.lower().endswith(".png") and not rel.lower().endswith("-console.png")
-    )  # a screenshot taken without its box; a console card is no screenshot
-    shown = [ev_link(x) + (" (not highlighted)" if plain(x.rel) else "") for x in rep.evidence if x.rel in rels]
+    shown = [
+        ev_link(x) + (" (not highlighted)" if is_plain_screenshot(rep.folder.run_dir, b, x.rel) else "")
+        for x in rep.evidence
+        if x.rel in rels
+    ]
     lines.append(f"- **Evidence:** {', '.join(shown) or 'None attached'}")
     lines.append(f"- **Recommendation:** {md.cell(_bug_advice(rep, b, found))}")
     title = draft.title or core.as_text(b.get("title")) or bug_label(b) or "untitled finding"

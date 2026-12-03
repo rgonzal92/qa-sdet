@@ -829,6 +829,55 @@ class Evidence(Base):
             self.assertEqual(cli("evidence", str(self.png), *args)[0], 2, args)
         self.assertEqual(cli("evidence", str(outside), "--selector", "#a", "--label", LABEL)[0], 2)
 
+    def test_png_annotation_marker_roundtrip_and_no_pillow_highlight_stamp(self):
+        import base64
+
+        plain_bytes = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        # Plain PNG -> False; non-PNG stub -> None; missing file -> None
+        self.png.write_bytes(plain_bytes)
+        self.assertIs(evidence.png_annotated(self.png), False)
+        stub = self.png.with_name("stub.png")
+        stub.write_bytes(b"png")
+        self.assertIsNone(evidence.png_annotated(stub))
+        self.assertIs(evidence.stamp_png_annotated(stub), False)
+        self.assertEqual(stub.read_bytes(), b"png")
+        self.assertIsNone(evidence.png_annotated(self.png.with_name("missing.png")))
+
+        # Pillow annotate() stamps the marker
+        if evidence.has_pillow():
+            from PIL import Image
+
+            Image.new("RGB", (100, 80), (10, 20, 30)).save(self.png, format="PNG")
+            self.assertIs(evidence.png_annotated(self.png), False)
+            self.assertTrue(evidence.annotate(self.png, [(10, 10, 20, 20)], LABEL))
+            self.assertIs(evidence.png_annotated(self.png), True)
+
+        # Without Pillow: highlight fallback stamps real PNG; --no-box stays unstamped
+        def fake_pw(cmd, outs, **kw):
+            if "screenshot" in cmd:
+                self.png.write_bytes(plain_bytes)
+            return outs.pop(0) if outs else done(0)
+
+        outs = [rc_res(boxes=[[1, 2, 3, 4]])]
+        with (
+            mock.patch.object(subprocess, "run", side_effect=lambda c, **kw: fake_pw(c, outs, **kw)),
+            mock.patch.object(builtins, "__import__", no_pillow),
+        ):
+            code, out, _ = cli("evidence", str(self.png), "--selector", "#msg", "--label", LABEL)
+        self.assertEqual((code, json.loads(out)["annotated"]), (0, True))
+        self.assertIs(evidence.png_annotated(self.png), True)
+
+        outs2 = [done(0)]
+        with (
+            mock.patch.object(subprocess, "run", side_effect=lambda c, **kw: fake_pw(c, outs2, **kw)),
+            mock.patch.object(builtins, "__import__", no_pillow),
+        ):
+            code, out, _ = cli("evidence", str(self.png), "--no-box", "--label", LABEL)
+        self.assertEqual((code, json.loads(out)["annotated"]), (0, False))
+        self.assertIs(evidence.png_annotated(self.png), False)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,7 +14,7 @@ import os
 import re
 from pathlib import Path
 
-from . import audit, core, results, workspace
+from . import audit, core, evidence, results, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -201,21 +201,31 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
             f"case: {cid} is not one of the cases your brief gives ({', '.join(given)}); a check of your own goes in "
             "`coverage` or `notes` (qa-mem record)"
         )
+    ev_ann: dict[str, bool] = {}
+    for rel in ev_list:
+        if result.unannotated:
+            ev_ann[rel] = False
+        elif (state := evidence.png_annotated(run / rel)) is not None:
+            ev_ann[rel] = state
+    all_plain = result.unannotated or (bool(ev_ann) and all(v is False for v in ev_ann.values()))
     entry = {
         "id": cid,
         "status": status,
         ("actual" if status in SEEN else "notes"): note,
         **({"bug": bug} if bug else {}),
         **({"evidence": ev_list} if ev_list else {}),
+        **({"evidence_annotated": ev_ann} if ev_ann else {}),
         **({"evidence_error": ev_err} if ev_err else {}),
-        **({"annotated": False} if result.unannotated else {}),
+        **({"annotated": False} if all_plain else {}),
     }
     with _locked(run, slug):
         doc = load_or_start(run, slug, fields)
         doc["cases"] = _keyed(results.entries(doc, "cases"), [entry], KEYS["cases"])
         _reopen(doc)
         f = _save(run, slug, doc)
-    return f"case: {cid} {status} saved in {f.name}"
+    plain = [k for k, v in ev_ann.items() if v is False]
+    warn = f" (unannotated: {', '.join(plain)} — re-capture with qa-mem evidence if possible)" if plain else ""
+    return f"case: {cid} {status} saved in {f.name}{warn}"
 
 
 # ---------- qa-mem record ----------
@@ -338,6 +348,46 @@ def merged(doc: JsonObj, frag: JsonObj, route: str) -> JsonObj:
     return out
 
 
+def _stamp_bug_evidence(run: Path, frag: JsonObj) -> None:
+    """Inspect real PNG evidence files of bugs in `frag` and record per-image `evidence_annotated`."""
+    ev_dir = run / "evidence"
+    if not ev_dir.is_dir() or ev_dir.is_symlink():
+        return
+    for b in frag.get("bugs") or []:
+        if not isinstance(b, dict):
+            continue
+        rels: list[str] = []
+        named = Path(core.as_text(b.get("evidence"))).name
+        if named and named.lower().endswith(".png") and not named.lower().endswith("-console.png"):
+            rels.append(f"evidence/{named}")
+        if bid := results.bug_id(b):
+            rels.append(f"evidence/{bid}.png")
+            for p in sorted(ev_dir.glob(f"{bid}-*.png")):
+                if not p.name.lower().endswith("-console.png"):
+                    rels.append(f"evidence/{p.name}")
+        existing = b.get("evidence_annotated")
+        ev_ann = (
+            {k: v for k, v in existing.items() if isinstance(k, str) and isinstance(v, bool)}
+            if isinstance(existing, dict)
+            else {}
+        )
+        for rel in dict.fromkeys(rels):
+            p = ev_dir / Path(rel).name
+            if not p.is_file() or p.is_symlink():
+                continue
+            state = evidence.png_annotated(p)
+            if state is False:
+                ev_ann[rel] = False
+            elif state is True:
+                ev_ann[rel] = not (b.get("annotated") is False and rel not in ev_ann)
+            elif b.get("annotated") is False and rel not in ev_ann:
+                ev_ann[rel] = False
+        if ev_ann:
+            b["evidence_annotated"] = ev_ann
+            if all(v is False for v in ev_ann.values()):
+                b["annotated"] = False
+
+
 def merge(run_dir: str | Path, slug: str, text: str) -> str:
     """`qa-mem record <run> --slug S '<json>'`: the fragment merged into run-<slug>.json (merged), checked whole as
     ingest checks it; a bad one is refused and the file stays as it was."""
@@ -349,6 +399,7 @@ def merge(run_dir: str | Path, slug: str, text: str) -> str:
     except (ValueError, RecursionError) as e:
         raise core.BadInput(f"record: the fragment is not JSON ({e}); quote it whole in '…'") from None
     frag = _shape(parsed)
+    _stamp_bug_evidence(run, frag)
     fields = _brief(run, slug, "record")
     with _locked(run, slug):
         doc = merged(load_or_start(run, slug, fields), frag, fields.get("route") or "/")

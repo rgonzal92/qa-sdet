@@ -7,9 +7,11 @@ import json
 import os
 import re
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 from . import core, scrub, session
@@ -19,6 +21,85 @@ if TYPE_CHECKING:  # NOSONAR
     from typing import Any
 
 RED, WHITE, DIVIDER = (224, 0, 0), (255, 255, 255), (48, 12, 12)
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+PNG_MARKER = b"qa-sdet\x00annotated"
+
+
+def png_annotated(path: str | Path) -> bool | None:
+    """Whether `path` is a valid PNG carrying qa-sdet's annotation tEXt chunk (True), a plain PNG without it (False),
+    or not a readable PNG (None, e.g. stub bytes in unit tests). Pure stdlib."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(8) != PNG_SIG:
+                return None
+            for _ in range(10_000):
+                hdr = f.read(8)
+                if len(hdr) != 8:
+                    return None
+                length, ctype = struct.unpack(">I4s", hdr)
+                if length > 64_000_000:
+                    return None
+                if ctype == b"tEXt":
+                    data = f.read(length)
+                    if len(data) != length or len(f.read(4)) != 4:
+                        return None
+                    if data == PNG_MARKER:
+                        return True
+                elif ctype == b"IEND":
+                    return False
+                else:
+                    f.seek(length + 4, os.SEEK_CUR)
+    except OSError:
+        return None
+    return None
+
+
+def stamp_png_annotated(path: str | Path) -> bool:
+    """Insert qa-sdet's annotation tEXt chunk before IEND in a valid PNG atomically (pure stdlib, refuses symlinks).
+    No-op returning False for non-PNG files."""
+    p = Path(path)
+    if p.is_symlink() or not p.is_file():
+        return False
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        return False
+    if not raw.startswith(PNG_SIG):
+        return False
+    pos, iend_pos = 8, -1
+    while pos + 12 <= len(raw):
+        length, ctype = struct.unpack(">I4s", raw[pos : pos + 8])
+        end = pos + 12 + length
+        if end > len(raw):
+            return False
+        if ctype == b"tEXt" and raw[pos + 8 : pos + 8 + length] == PNG_MARKER:
+            return True
+        if ctype == b"IEND":
+            iend_pos = pos
+            break
+        pos = end
+    if iend_pos < 0:
+        return False
+    chunk = (
+        struct.pack(">I", len(PNG_MARKER))
+        + b"tEXt"
+        + PNG_MARKER
+        + struct.pack(">I", zlib.crc32(b"tEXt" + PNG_MARKER) & 0xFFFFFFFF)
+    )
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw[:iend_pos])
+            f.write(chunk)
+            f.write(raw[iend_pos:])
+        os.chmod(tmp, stat.S_IMODE(p.stat().st_mode))
+        os.replace(tmp, p)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return True
+
+
 GENERIC_LABELS = frozenset(
     {
         "test",
@@ -716,6 +797,8 @@ def evidence(path, label, req: CaptureRequest | None = None):
         label_drawn = bool(annotate(png, [], label))  # Pillow there: the label's strip above the browser's box
     except core.BadInput as e:
         return unreadable(e)
+    if not label_drawn:
+        stamp_png_annotated(png)
     print(
         json.dumps({"path": str(png), "annotated": True, "method": "highlight", "boxes": 1, "label_drawn": label_drawn})
     )
@@ -849,10 +932,14 @@ def annotate(path, boxes, label):
     if text:
         img = _draw_label(ImageDraw, ImageFont, text, img, cv)
     # a fresh temp file (O_EXCL): a planted .tmp symlink must not redirect the write outside evidence/
+    from PIL.PngImagePlugin import PngInfo
+
+    meta = PngInfo()
+    meta.add_text("qa-sdet", "annotated")
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as f:
-            img.save(f, format="PNG")
+            img.save(f, format="PNG", pnginfo=meta)
         os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
         os.replace(tmp, path)
     except BaseException:

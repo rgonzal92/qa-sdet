@@ -135,6 +135,11 @@ def check_run(run: object) -> tuple[str, str, bool, list[JsonObj], list[JsonObj]
             core.txt(b.get(f), f"bugs.{f}")
         if b.get("annotated") is not None and not isinstance(b["annotated"], bool):
             raise ValueError("'bugs.annotated' must be true or false")
+        if b.get("evidence_annotated") is not None and (
+            not isinstance(b["evidence_annotated"], dict)
+            or not all(isinstance(k, str) and isinstance(v, bool) for k, v in b["evidence_annotated"].items())
+        ):
+            raise ValueError("'bugs.evidence_annotated' must be an object mapping paths to true or false")
         b["route"] = core.norm_route(b.get("route"))
         if not core.cap(b.get("title")) or not b["route"]:
             raise ValueError("bug entry needs 'title' and 'route'")
@@ -809,6 +814,11 @@ def check_report_fields(run):
         for f in ("annotated", "prior"):
             if c.get(f) is not None and not isinstance(c[f], bool):
                 raise ValueError(f"'cases.{f}' must be true or false")
+        if c.get("evidence_annotated") is not None and (
+            not isinstance(c["evidence_annotated"], dict)
+            or not all(isinstance(k, str) and isinstance(v, bool) for k, v in c["evidence_annotated"].items())
+        ):
+            raise ValueError("'cases.evidence_annotated' must be an object mapping paths to true or false")
         if not core.case_status(c.get("status")):
             raise ValueError(f"case {c['id']}: 'status' must be one of {', '.join(core.CASE_STATUSES)}")
     items = run.get("questions")

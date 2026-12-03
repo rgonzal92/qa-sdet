@@ -609,10 +609,13 @@ class Facts(MemBase):
             {"run_id": "x", "cases": [{"id": "TC-1", "status": "PASS", "evidence": "evidence/TC-1.png"}]},
             {"run_id": "x", "cases": [{"id": "TC-1", "status": "PASS", "evidence": [123]}]},
             {"run_id": "x", "cases": [{"id": "TC-1", "status": "PASS", "evidence_error": ["bad"]}]},
+            {"run_id": "x", "cases": [{"id": "TC-1", "status": "PASS", "evidence_annotated": ["bad"]}]},
+            {"run_id": "x", "cases": [{"id": "TC-1", "status": "PASS", "evidence_annotated": {"a.png": "false"}}]},
+            {"run_id": "x", "bugs": [{"route": "/a", "title": "b", "evidence_annotated": {"a.png": 0}}]},
         ):
             with self.assertRaises(ValueError, msg=str(bad)):
                 ingest.ingest(self.con, bad)
-        # Valid list[str] evidence and str evidence_error pass check_run
+        # Valid list[str] evidence, evidence_annotated, and str evidence_error pass check_run
         ingest.check_run(
             {
                 "run_id": "ev-ok",
@@ -622,8 +625,12 @@ class Facts(MemBase):
                         "status": "PASS",
                         "actual": "Saved",
                         "evidence": ["evidence/TC-1-open.png", "evidence/TC-1-saved.png"],
+                        "evidence_annotated": {"evidence/TC-1-open.png": True, "evidence/TC-1-saved.png": False},
                     },
                     {"id": "TC-2", "status": "PASS", "actual": "Shown", "evidence_error": "occluded by banner"},
+                ],
+                "bugs": [
+                    {"route": "/a", "title": "b", "evidence_annotated": {"evidence/BUG-1.png": False}},
                 ],
             }
         )

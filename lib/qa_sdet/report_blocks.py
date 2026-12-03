@@ -11,7 +11,7 @@ import shlex
 from pathlib import Path
 from urllib.parse import quote
 
-from . import audit, core, jira_dups, md, results, scrub, signals, workspace
+from . import audit, core, evidence, jira_dups, md, results, scrub, signals, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -52,6 +52,19 @@ class TicketResult:
     blocked: list[str]  # why it is BLOCKED, every reason, in the Jira comment's words ([] for another verdict)
     signals: list[tuple[Any, Any]]  # the unexplained browser signals on its pages: (page, signal)
     name: str  # the file name of its Jira comment
+
+
+def is_plain_screenshot(run_dir: str | Path, obj: JsonObj, rel: str) -> bool:
+    """Whether `rel` is a plain (unannotated) screenshot for case/bug `obj`: checks per-image `evidence_annotated`,
+    then legacy `annotated: false`, then the PNG's own annotation chunk on disk (console cards are excluded)."""
+    if not rel.lower().endswith(".png") or rel.lower().endswith("-console.png"):
+        return False
+    ann_map = obj.get("evidence_annotated")
+    if isinstance(ann_map, dict) and rel in ann_map:
+        return ann_map[rel] is False
+    if obj.get("annotated") is False:
+        return True
+    return evidence.png_annotated(Path(run_dir) / rel) is False
 
 
 def bug_link(bid, run_dir):
@@ -504,12 +517,16 @@ def bug_entry(b, owners, here, level, folder: Folder):
     )
     extras = [
         f"[image ({md.one_line(p.stem[len(bid) + 1 :])})](evidence/{quote(p.name)})"
+        + (" (not highlighted)" if is_plain_screenshot(run_dir, b, f"evidence/{p.name}") else "")
         for p in extra_bug_pngs(run_dir, bid)
         if f"evidence/{quote(p.name)}" != img
     ]
+    img_rel = f"evidence/{png.name}" if bid and has_image(png) else f"evidence/{ev.name}" if img else ""
     files = [
         f"[draft](bugs/{bid}.md)" if bid and (run_dir / "bugs" / f"{bid}.md").is_file() else "",
-        f"[image]({img})" + (" (not highlighted)" if b.get("annotated") is False else "") if img else "",
+        f"[image]({img})" + (" (not highlighted)" if img_rel and is_plain_screenshot(run_dir, b, img_rel) else "")
+        if img
+        else "",
         *extras,
         f"[console](evidence/{bid}-console.png)"
         if bid and has_image(run_dir / "evidence" / f"{bid}-console.png")

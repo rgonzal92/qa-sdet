@@ -23,7 +23,7 @@ The tool writes `<out>/.data/run-<slug>.json`: `qa-mem case` records a case, `qa
 }
 ```
 - Merging: text replaces, `notes` appends, list entries with matching key (bug `BUG-<n>`/hash/route+title, text, lead route+target, coverage target+heuristic) replace, rest append. Page lists go on your brief's page; `pages: [{"route": …, "facts": […]}]` on another. `status` takes only `BLOCKED`; `run_id`/`mode`/`target`/`build` are the tool's. Bad fragments exit 2 unchanged: fix and resend.
-- Cases: `qa-mem case` only (step 5); stores `evidence` (PNG list) and `evidence_error`. INCONCLUSIVE (QUESTION) and NOT EXECUTED (NOT_RUN) read back as those statuses. PASS/FAIL notes are `actual` (for saves, name the layer seen).
+- Cases: `qa-mem case` only (step 5); stores `evidence` (PNG list), per-image `evidence_annotated`, and `evidence_error`. INCONCLUSIVE (QUESTION) and NOT EXECUTED (NOT_RUN) read back as those statuses. PASS/FAIL notes are `actual` (for saves, name the layer seen).
 - `not_tested.category`: `safety` held by rules; `out_of_scope` plan's (never an app failure); `not_reached`; `needs_setup` missing fault/account/data/unapproved change; `heuristic` skipped UNTRIED; `other`.
 - `changes`: one line per app-data change: record name, action, and cleanup (`deleted`, `removed`, `restored`). Cancelled form edits are no change; no change: omit `changes`. Stop-check bounces once for unexplained writes. Read-only POSTs go in `notes` (`Read-only: POST /api/search, POST /api/client-log`; never GraphQL mutations).
 - `plugin_feedback` (≤ 3): only plugin issues (failed recipe + error, false card line, denied documented call); no page text, URL, route, ticket or record name.

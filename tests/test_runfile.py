@@ -204,6 +204,73 @@ class Case(RunFileBase):
         self.assertEqual(self.qa(*failed, "--evidence", str(png))[0], 0)  # boxed after all: the flag goes
         self.assertNotIn("annotated", self.doc()["cases"][0])
 
+    def test_case_and_record_auto_detect_plain_and_mixed_pngs(self):
+        """Real PNGs without the qa-sdet annotation marker are recorded per-screenshot as unannotated even if
+        --unannotated was omitted; mixed cases track each image independently."""
+        import base64
+
+        from qa_sdet import evidence
+
+        plain_bytes = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        ev = self.d / "evidence"
+        p_plain = ev / "TC-1.png"
+        p_plain.write_bytes(plain_bytes)
+        code, out = self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(p_plain))
+        self.assertEqual(code, 0, out)
+        self.assertIn("unannotated", out)
+        c0 = self.doc()["cases"][0]
+        self.assertEqual(c0["evidence_annotated"], {"evidence/TC-1.png": False})
+        self.assertIs(c0["annotated"], False)
+
+        # Annotated PNG -> evidence_annotated True, no annotated=False
+        evidence.stamp_png_annotated(p_plain)
+        code, out = self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(p_plain))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("unannotated", out)
+        c1 = self.doc()["cases"][0]
+        self.assertEqual(c1["evidence_annotated"], {"evidence/TC-1.png": True})
+        self.assertNotIn("annotated", c1)
+
+        # Mixed multi-screenshot case: one annotated, one plain
+        p_a, p_b = ev / "TC-1-a.png", ev / "TC-1-b.png"
+        p_a.write_bytes(plain_bytes)
+        evidence.stamp_png_annotated(p_a)
+        p_b.write_bytes(plain_bytes)
+        code, out = self.qa(
+            "case", "TC-1", "PASS", "--note", "Both states", "--evidence", str(p_a), "--evidence", str(p_b)
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("evidence/TC-1-b.png", out)
+        c2 = self.doc()["cases"][0]
+        self.assertEqual(c2["evidence_annotated"], {"evidence/TC-1-a.png": True, "evidence/TC-1-b.png": False})
+        self.assertNotIn("annotated", c2)
+
+        # qa-mem record on a bug with a plain PNG records evidence_annotated and annotated=False
+        bug_png = ev / "BUG-1.png"
+        bug_png.write_bytes(plain_bytes)
+        frag = json.dumps(
+            {
+                "bugs": [
+                    {
+                        "route": "/form",
+                        "title": "Plain bug shot",
+                        "severity": "MEDIUM",
+                        "classification": "CONFIRMED",
+                        "draft_path": "bugs/BUG-1.md",
+                        "evidence": "evidence/BUG-1.png",
+                        "annotated": True,
+                    }
+                ]
+            }
+        )
+        code, out = self.qa("record", frag)
+        self.assertEqual(code, 0, out)
+        b0 = self.doc()["bugs"][0]
+        self.assertEqual(b0["evidence_annotated"], {"evidence/BUG-1.png": False})
+        self.assertIs(b0["annotated"], False)
+
     def test_executed_cases_take_repeatable_evidence_and_evidence_error(self):
         """PASS, FAIL, QUESTION and BLOCKED accept one or more case screenshots (TC-1.png or TC-1-<slug>.png) and/or
         --evidence-error; NOT_RUN rejects --evidence; TC-10.png never matches TC-1."""
