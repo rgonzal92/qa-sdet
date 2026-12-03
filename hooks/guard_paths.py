@@ -56,6 +56,17 @@ def host_ok(url, hosts):
     return bool(host) and "%" not in host and any(host == h or host.endswith("." + h) for h in hosts)
 
 
+def source_paths():
+    """config sourcePaths: the source folders of a multi-repo project (qa-init maps them), as real paths of folders that
+    exist; none from a missing or broken config."""
+    try:
+        listed = json.loads(CONFIG.read_text()).get("sourcePaths", [])
+    except (OSError, ValueError, AttributeError):
+        return set()
+    found = (os.path.realpath(os.path.expanduser(x)) for x in listed if isinstance(x, str) and x.strip())
+    return {p for p in found if os.path.isdir(p)} if isinstance(listed, list) else set()
+
+
 # ---------- paths ----------
 def real(p, cwd):
     """p as a real path, read from cwd, with ~ and $VAR expanded."""

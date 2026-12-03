@@ -488,6 +488,22 @@ class Mapper(Case):
         self.assertEqual(file_tool("Grep", src, MAPPER, src, pattern="route"), "allow")
         self.assertIsNone(file_tool("Read", TMP / "elsewhere.txt", MAPPER, src))
 
+    def test_reads_the_code_map_rules_and_the_configured_source_folders_at_once(self):  # agents/qa-mapper.md step 1
+        src, other = project(), project()  # other: a repo of sourcePaths, outside the project (multi-repo qa-init)
+        (other / "api.ts").write_text("x")
+        (other / ".env").write_text("x")
+        self.assertIsNone(file_tool("Read", other / "api.ts", MAPPER, src))  # not configured: Claude Code's check
+        saved = CFG.read_text()
+        self.addCleanup(CFG.write_text, saved)
+        CFG.write_text(json.dumps({**json.loads(saved), "sourcePaths": [str(other), 7, "/no/such/folder"]}))
+        self.assertEqual(file_tool("Read", g.REFERENCES + "/code-map.md", MAPPER, src), "allow")
+        self.assertEqual(file_tool("Read", other / "api.ts", MAPPER, src), "allow")
+        self.assertEqual(file_tool("Grep", other, MAPPER, src, pattern="route"), "allow")
+        self.assertEqual(file_tool("Read", other / ".env", MAPPER, src), "deny")  # a secret stays closed
+        self.assertIsNone(file_tool("Read", other / "api.ts", "", src))  # the main session's: unchanged
+        CFG.write_text("{broken")
+        self.assertIsNone(file_tool("Read", other / "api.ts", MAPPER, src))  # a broken config adds nothing
+
     def test_writes_only_its_code_map(self):
         src = project()
         init = home(src) / "init"
