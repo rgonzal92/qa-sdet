@@ -745,6 +745,26 @@ def _keep_trace(rdir, slug, lines):
         pass
 
 
+def _attempt_doc(data: Path, slug: str, run_id: str = "") -> JsonObj | None:
+    """Current attempt's run-<slug>.json, or None when missing, unreadable, older than brief-<slug>.md
+    (results.earlier_attempt), or belonging to an earlier run_id."""
+    from . import results
+
+    rf = data / f"run-{slug}.json"
+    if not rf.is_file() or results.earlier_attempt(data, slug):
+        return None
+    try:
+        parsed = json.loads(rf.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    doc_rid = str(parsed.get("run_id") or "")
+    if run_id and doc_rid and doc_rid != run_id:
+        return None
+    return parsed
+
+
 def _log_run_summary(root, run, lines):
     """Emit a 1-line run_summary event to <root>/plugin-log.jsonl before marker_stop clears .active/.active.progress."""
     try:
@@ -760,15 +780,7 @@ def _log_run_summary(root, run, lines):
             "duration_s": max(0, int(time.time() - started)) if started > 0 else 0,
             **_trace_totals(recs),
         }
-        run_file = rdir / ".data" / f"run-{slug}.json"
-        doc = None
-        try:
-            if run_file.is_file():
-                parsed = json.loads(run_file.read_text(encoding="utf-8-sig"))
-                if isinstance(parsed, dict):
-                    doc = parsed
-        except (OSError, ValueError):
-            pass
+        doc = _attempt_doc(rdir / ".data", slug, str(m.get("run_id") or ""))
         if run_id := str(m.get("run_id") or (doc or {}).get("run_id") or ""):
             fields["run_id"] = run_id
         if doc is None:
@@ -783,10 +795,12 @@ def _log_run_summary(root, run, lines):
             statuses = [core.case_status(c.get("status")) for c in (doc.get("cases") or []) if isinstance(c, dict)]
             bugs = b if isinstance(b := doc.get("bugs"), list) else []
             audit_n = 0
-            if (rdir / "bugs").is_dir() and any((rdir / "bugs").glob("BUG-*.md")):
-                from . import audit
+            if bugs:
+                from . import audit, results
 
-                audit_n = sum(len(v) for v in audit.audit_bugs(rdir).values())
+                plan = results.load_json(rdir / ".data" / "plan.json", [])
+                loaded = {"plan": plan if isinstance(plan, dict) else {}, "runs": [(f"run-{slug}.json", doc)]}
+                audit_n = sum(len(v) for v in audit.audit_bugs(rdir, loaded=loaded).values())
             fields |= {
                 "mode": doc.get("mode") or "",
                 "route": core.norm_route(doc.get("target") or ""),
@@ -1061,11 +1075,12 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
         raise core.BadInput(f"teardown: not a run folder ({core.RUN_DIR_HINT}): {run_dir}")
     if not re.fullmatch(r"[\w.-]+", slug):
         raise core.BadInput(f"teardown: {slug!r} is no slug (dispatch printed it)")
-    try:
-        doc = json.loads((run / ".data" / f"run-{slug}.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        doc = {}
-    status = str(doc.get("status") or "") if isinstance(doc, dict) else ""
+    m = live_marker(core.qa_out_of(project_dir(project)))
+    expected_rid = str(
+        (m.get("run_id") if m and m.get("slug") == slug else None) or brief_fields(run, slug).get("run_id") or ""
+    )
+    doc = _attempt_doc(run / ".data", slug, expected_rid) or {}
+    status = str(doc.get("status") or "")
     closed = ""
     if status.upper() in ("", "INCOMPLETE"):  # it never reached `finish --close`: its browser's state is unknown
         runfile._save_signals(run, slug)

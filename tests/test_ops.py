@@ -675,6 +675,35 @@ class Teardown(Base):
             ops.report_digest("# QA report: x\n\n_Could not render_\n"), "# QA report: x\n\n_Could not render_"
         )
 
+    def test_stale_run_file_from_earlier_attempt_triggers_crash_cleanup_and_missing_summary(self):
+        """Re-dispatched route where the explorer stopped without writing a new run-<slug>.json: teardown treats the
+        older COMPLETED run file as missing (saves signals, closes browser, and logs MISSING in plugin-log)."""
+        from qa_sdet import runfile
+
+        brief = self.run / ".data/brief-form.md"
+        brief.write_text(
+            "# Explorer brief\nroute: /form\ntarget: https://qa.example/form\nslug: form\n"
+            "run_id: ticket-form-2\nmode: ticket\n\nMAY CHANGE: nothing\n"
+        )
+        old = time.time() - 300
+        rf = self.run / ".data/run-form.json"
+        rf.write_text(json.dumps({**json.loads(rf.read_text()), "run_id": "ticket-form-1", "status": "COMPLETED"}))
+        os.utime(rf, (old, old))
+        ops.marker_start(self.proj, run_dir=self.run, slug="form", run_id="ticket-form-2")
+        with (
+            mock.patch.object(runfile, "_save_signals", return_value=[]) as saved,
+            mock.patch.object(runfile, "_close_browser", return_value="browser closed") as closed,
+        ):
+            code, out, err = cli("teardown", str(self.proj), str(self.run), "form")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((saved.call_count, closed.call_count), (1, 1))
+        summaries = [
+            r
+            for r in map(json.loads, (self.home / "plugin-log.jsonl").read_text().splitlines())
+            if r["type"] == "run_summary"
+        ]
+        self.assertEqual((summaries[-1]["status"], summaries[-1]["missing_run_file"]), ("MISSING", True))
+
     def test_usage(self):
         for args in ((), (str(self.proj),), (str(self.proj), str(self.run)), (str(self.proj), str(self.t), "form")):
             self.assertEqual(cli("teardown", *args)[0], 2, args)
@@ -863,6 +892,54 @@ class Marker(Base):
         )
         self.assertEqual((s["denials"], s["blockers"], s["verbs"], s["trace_s"], s["fail_calls"]), ({}, {}, {}, 0, 0))
         self.assertNotIn("run_id", s)  # a marker from before run_id
+
+    def test_run_summary_scopes_audit_issues_to_this_slug_only(self):
+        """In a multi-page ticket folder, another page's bug draft with audit issues must not be counted on a page with
+        zero bugs (or on a different slug's summary)."""
+        d = self.proj / "qa-out/tickets/PROJ-1-multi"
+        (d / ".data").mkdir(parents=True)
+        (d / "bugs").mkdir()
+        (d / "bugs/BUG-1.md").write_text("# Broken\n\nNo sections here\n")
+        (d / ".data/run-pagea.json").write_text(
+            json.dumps(
+                {
+                    "run_id": "ticket-pagea-1",
+                    "mode": "ticket",
+                    "target": "/pagea",
+                    "status": "COMPLETED",
+                    "build": "1.0",
+                    "bugs": [
+                        {
+                            "route": "/pagea",
+                            "title": "Broken",
+                            "severity": "HIGH",
+                            "classification": "CONFIRMED",
+                            "draft_path": "bugs/BUG-1.md",
+                        }
+                    ],
+                }
+            )
+        )
+        (d / ".data/run-pageb.json").write_text(
+            json.dumps(
+                {
+                    "run_id": "ticket-pageb-1",
+                    "mode": "ticket",
+                    "target": "/pageb",
+                    "status": "COMPLETED",
+                    "build": "1.0",
+                    "bugs": [],
+                }
+            )
+        )
+        ops.marker_start(self.proj, run_dir=d, slug="pageb", run_id="ticket-pageb-1")
+        ops.marker_stop(self.proj)
+        ops.marker_start(self.proj, run_dir=d, slug="pagea", run_id="ticket-pagea-1")
+        ops.marker_stop(self.proj)
+        by_slug = {s["slug"]: s for s in self.summaries()}
+        self.assertEqual((by_slug["pageb"]["bugs_found"], by_slug["pageb"]["audit_issues"]), (0, 0))
+        self.assertEqual(by_slug["pagea"]["bugs_found"], 1)
+        self.assertGreater(by_slug["pagea"]["audit_issues"], 0)
 
     def test_bad_input(self):
         for argv in (
