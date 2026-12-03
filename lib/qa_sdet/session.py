@@ -585,12 +585,15 @@ def unwrap_raw(text):
 
 
 # playwright-cli settings every session qa-sdet opens gets: the session's daemon reads them when it opens, so they hold
-# for every later call on it, the explorer's own too (checked in a real browser, playwright-cli 0.1.24)
+# for every later call on it, the explorer's own too (checked in a real browser, playwright-cli 0.1.24). 0.1.24 sets
+# snapshotMode "full" over any env or config (resolveCLIConfigForCLI): each action still writes a page-*.yml there.
 PW_TUNING = {
     "PLAYWRIGHT_MCP_WEBMCP": "false",  # no scan of each frame for tools the page registers, after every action
     "PLAYWRIGHT_MCP_CONSOLE_LEVEL": "error",  # its console log file keeps errors only (`console` reads the browser's)
     "PLAYWRIGHT_MCP_CODEGEN": "none",  # no "### Ran Playwright code" in each action's output (recording-stop keeps it)
     "NO_UPDATE_NOTIFIER": "1",  # an `open` never waits on `npm view` (once a day, up to 1.5 s)
+    # .playwright-cli/ kept under 20 MB, oldest first (never this call's files; evidence/ and scratch/ are elsewhere)
+    "PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE": str(20 * 1024 * 1024),
 }
 
 

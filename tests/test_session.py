@@ -228,6 +228,7 @@ class BrowserOpen(Base):
         "PLAYWRIGHT_MCP_CONSOLE_LEVEL": "error",
         "PLAYWRIGHT_MCP_CODEGEN": "none",
         "NO_UPDATE_NOTIFIER": "1",
+        "PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE": str(20 * 1024 * 1024),  # .playwright-cli/ stays bounded on a long run
     }
 
     @staticmethod
@@ -246,7 +247,12 @@ class BrowserOpen(Base):
         want = {**self.TUNED, "NODE_COMPILE_CACHE": str(core.DATA_DIR / "node-cache")}
         with (
             mock.patch.object(subprocess, "run", return_value=done(0)) as run,
-            mock.patch.dict(os.environ, PLAYWRIGHT_MCP_TIMEOUT_SETTLE="9", PLAYWRIGHT_MCP_CODEGEN="python"),
+            mock.patch.dict(
+                os.environ,
+                PLAYWRIGHT_MCP_TIMEOUT_SETTLE="9",
+                PLAYWRIGHT_MCP_CODEGEN="python",
+                PLAYWRIGHT_MCP_OUTPUT_MAX_SIZE="1",  # the user's: replaced by ours
+            ),
         ):
             self.assertEqual(cli_mod.main(["browser-open"]), 0)
             env = run.call_args[1]["env"]

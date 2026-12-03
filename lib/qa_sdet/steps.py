@@ -651,14 +651,19 @@ def check(step: dict, deadline: float) -> tuple[str | None, str]:
 
 
 def _snapshot(run: Path, cid: str) -> str:
-    """The page as the case stopped, saved whole to scratch/<id>-fail.yml for the explorer to grep."""
+    """The page as the case stopped, saved whole to scratch/<id>-fail.yml for the explorer to grep. playwright-cli
+    writes the file itself: a big page never comes through this process's pipe."""
     folder = run / "scratch"
     if folder.is_symlink():
         return "none (scratch/ is a link)"
     folder.mkdir(exist_ok=True)
-    ok, said = session.pw(["snapshot"], CLOSE_SECONDS)
     f = folder / f"{cid}-fail.yml"
-    core.write(f, said if ok else f"no snapshot: {_error(said)}\n")
+    if f.is_symlink():
+        return f"none ({f.name} is a link)"
+    f.unlink(missing_ok=True)  # an earlier attempt's: the file is this call's or none
+    ok, said = session.pw(["snapshot", f"--filename={f}"], CLOSE_SECONDS)
+    if not (ok and f.is_file()):
+        core.write(f, f"no snapshot: {_error(said) if not ok else 'nothing was written'}\n")
     return str(f)
 
 

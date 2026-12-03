@@ -56,7 +56,12 @@ class Page:
             self.url = args[1]
             return True, "### Page"
         if args[0] == "snapshot":
-            return True, f'### Page\n- Page URL: {self.url}\n### Snapshot\n```yaml\n- button "Save" [ref=e7]\n```\n'
+            tree = '- button "Save" [ref=e7]\n'
+            if len(args) > 1 and args[1].startswith("--filename="):  # written by the tool; stdout has only its link
+                name = args[1].split("=", 1)[1]
+                Path(name).write_text(tree)
+                return True, f"### Page\n- Page URL: {self.url}\n### Snapshot\n- [Snapshot]({name})\n"
+            return True, f"### Page\n- Page URL: {self.url}\n### Snapshot\n```yaml\n{tree}```\n"
         if args[0] == "screenshot":
             png = args[1].split("=", 1)[1]
             with open(png, "wb") as f:
@@ -584,6 +589,7 @@ class Runs(RunCasesBase):
         self.assertIn("step 1", out)
         self.assertIn(str(snap), out)
         self.assertIn('button "Save"', snap.read_text())
+        self.assertIn(["snapshot", f"--filename={snap}"], page.calls)  # written by playwright-cli, not piped through
         self.assertNotIn(["press", "Enter"], page.calls)  # the rest of that case
         self.assertIn(["press", "Tab"], page.calls)  # the next case runs
         self.assertTrue((self.d / "evidence/TC-1.png").is_file())  # the screen as it stopped
@@ -785,6 +791,64 @@ class BodiesBeforeANavigation(RunCasesBase):
         self.assertIn("body-check before step 1 reload: 2 bodies read, 1 with a finding, 1 with no body left", out)
         self.assertIn("#3 POST /graphql#Zones → 200: error body: errors: Not allowed", out)
         self.assertIn("not reached (time cap): #7 POST /api/notes, #8 POST /graphql", out)
+
+
+class FailSnapshot(unittest.TestCase):
+    """A failed case's page snapshot: playwright-cli writes scratch/<id>-fail.yml itself (`--filename`), so a big page
+    never crosses the daemon's stdout; a failed or empty write leaves the reason there instead, and a planted link is
+    never written through."""
+
+    def setUp(self):
+        import tempfile
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.run_dir = Path(tmp.name) / "run"
+        self.run_dir.mkdir()
+        self.f = self.run_dir / "scratch/TC-1-fail.yml"
+
+    def snapshot(self, answer):
+        calls = []
+
+        def pw(args, timeout):
+            calls.append(list(args))
+            return answer(args)
+
+        with mock.patch.object(session, "pw", side_effect=pw):
+            return steps._snapshot(self.run_dir, "TC-1"), calls
+
+    def test_the_tool_writes_the_file_itself(self):
+        def answer(args):
+            Path(args[1].split("=", 1)[1]).write_text("- button Save\n")
+            return True, "- [Snapshot](x)\n"
+
+        said, calls = self.snapshot(answer)
+        self.assertEqual((said, calls), (str(self.f), [["snapshot", f"--filename={self.f}"]]))
+        self.assertEqual(self.f.read_text(), "- button Save\n")
+
+    def test_a_failed_or_empty_write_leaves_the_reason(self):
+        self.f.parent.mkdir()
+        self.f.write_text("an earlier attempt's page\n")  # never mistaken for this call's
+        for answer, why in (
+            (lambda a: (False, "### Error\nThe browser 'qa' is not open"), "The browser 'qa' is not open"),
+            (lambda a: (True, "- [Snapshot](x)\n"), "nothing was written"),
+        ):
+            with self.subTest(why=why):
+                said, _ = self.snapshot(answer)
+                self.assertEqual(said, str(self.f))
+                self.assertEqual(self.f.read_text(), f"no snapshot: {why}\n")
+
+    def test_a_planted_link_is_not_written_through(self):
+        outside = self.run_dir.parent / "outside.txt"
+        outside.write_text("keep")
+        self.f.parent.mkdir()
+        self.f.symlink_to(outside)
+        said, calls = self.snapshot(lambda a: self.fail("no browser call"))
+        self.assertEqual((said, calls), ("none (TC-1-fail.yml is a link)", []))
+        self.assertEqual(outside.read_text(), "keep")
+        shutil.rmtree(self.run_dir / "scratch")
+        (self.run_dir / "scratch").symlink_to(self.run_dir.parent)
+        self.assertEqual(self.snapshot(lambda a: self.fail("no browser call"))[0], "none (scratch/ is a link)")
 
 
 class BatchPage(Page):
