@@ -400,8 +400,9 @@ class Docs(unittest.TestCase):
         for path in AGENTS:
             meta = fm(path)
             self.assertEqual(meta["name"], path.stem)
-            self.assertIn(meta["model"], ("haiku", "sonnet", "opus", "inherit"), path.name)
-            self.assertIn(meta["effort"], ("low", "medium", "high", "xhigh", "max"), path.name)
+            # 0.41: a model or effort here would pin the agent past the config's `subagents` (and `inherit`)
+            self.assertNotIn("model", meta, path.name)
+            self.assertNotIn("effort", meta, path.name)
 
     def test_batch_explore_skips_routes_that_need_a_record_id(self):
         """`gaps --json` lists detail routes under `needs_id`; the batch must leave them out, not open '/x/:id'."""
@@ -543,9 +544,16 @@ class Docs(unittest.TestCase):
         )
         self.assertEqual(audit.spec_issues(body.replace("<qaBaseUrl>", "https://qa.example")), [])
 
-    def test_the_explorer_runs_on_haiku_at_its_own_effort(self):
-        meta = dict(re.findall(r"^([\w-]+): (.*)$", text("agents/qa-explorer.md").split("---\n")[1], re.M))
-        self.assertEqual((meta["model"], meta["effort"]), ("haiku", "high"))
+    def test_the_agents_run_on_haiku_at_high_effort_unless_configured(self):
+        from qa_sdet import subagents
+
+        for name in ("qa-explorer", "qa-mapper"):
+            r = subagents.resolve(name, {}, "claude", {})
+            self.assertEqual((r.model, r.effort, r.model_source), ("haiku", "high", "built-in"), name)
+        self.assertIn("By default `qa-explorer` and `qa-mapper` run on Haiku at effort `high`", text("docs/GUIDE.md"))
+        delegate = text("references/run-setup.md").split("## Delegate")[1].split("\n## ")[0]
+        self.assertIn("`model` and `effort` as dispatch's `agent` gives them", delegate)
+        self.assertIn("`model` and `effort` as the scan's `agent` gives them", text("skills/qa-init/SKILL.md"))
 
     def test_the_module_map_names_every_module_below_the_ones_it_imports(self):
         import ast

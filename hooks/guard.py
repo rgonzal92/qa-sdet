@@ -803,6 +803,58 @@ def check_files(call, tool, tin):
 
 
 # ---------- the verdict, the hook ----------
+CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")  # lib's subagents: what Claude Code's Agent tool takes
+CLAUDE_MODELS = ("haiku", "sonnet", "opus", "fable")
+BUILTIN_CLAUDE = {"qa-explorer": ("haiku", "high"), "qa-mapper": ("haiku", "high")}
+
+
+def claude_agent(cfg, name):
+    """(model, effort, error) of subagent `name` on Claude Code, as lib's subagents.resolve reads config's `subagents`
+    (tests/test_guard.py LibMirrorsGuard pins the two): per field, subagents.claude.<name>, subagents.claude.defaults,
+    subagents.<name>, subagents.defaults, then the built-in default; None leaves the field to Claude Code."""
+    block = cfg.get("subagents")
+    block = {} if block is None else block
+    if not isinstance(block, dict):
+        return None, None, "subagents must be an object"
+    mine = block.get("claude")
+    if mine is not None and not isinstance(mine, dict):
+        return None, None, "subagents.claude must be an object"
+    layers = [(mine or {}).get(name), (mine or {}).get("defaults"), block.get(name), block.get("defaults")]
+    got = []
+    for i, (field, valid) in enumerate((("model", CLAUDE_MODELS), ("effort", CLAUDE_EFFORTS))):
+        value = BUILTIN_CLAUDE.get(name, (None, None))[i]
+        for entry in (e for e in layers if e is not None):
+            if not isinstance(entry, dict):
+                return None, None, f"an entry for {name} is not an object"
+            if field in entry:
+                raw = entry[field]
+                if not isinstance(raw, str) or not raw.strip():
+                    return None, None, f"{name}'s {field} must be a non-empty string"
+                value = raw.strip().lower()
+                if value != "inherit" and value not in valid:
+                    return None, None, f"{raw.strip()!r} is no {field} Claude Code takes ({', '.join(valid)}, inherit)"
+                break
+        got.append(None if value == "inherit" else value)
+    return got[0], got[1], ""
+
+
+def check_agent(tin):
+    """Rule 9: a qa-sdet subagent runs on the model and effort its config gives it on Claude Code (dispatch and
+    codemap-scan print them in `agent`): another, or one left out, is denied with what to pass; a config that can't run
+    it is denied with its fix. A match gets no decision: Claude Code's own permission check still runs."""
+    name = gp.subagent_target(tin)
+    if name not in gp.subagent_names():
+        return None
+    model, effort, error = claude_agent(gp.config_json(), name)
+    if error:
+        return f"subagents config: {error} (fix ~/.config/qa-sdet/config.json; `qa-mem agents` shows every setting)"
+    passed = tuple(str(tin.get(k) or "").strip().lower() or None for k in ("model", "effort"))
+    if passed == (model, effort):
+        return None
+    want = " and ".join(f"{k}={v!r}" if v else f"no {k} (inherit)" for k, v in (("model", model), ("effort", effort)))
+    return f"start qa-sdet:{name} with {want}: the `agent` that qa-mem dispatch or codemap-scan printed"
+
+
 def verdict(data):
     """(deny reason or None, approve, blocker, ask): the blocker is what kept a Bash call from being approved; ask is
     the held kind the user is asked about, when nothing denies the call."""
@@ -819,6 +871,8 @@ def verdict(data):
         return r, not r and call.approve, call.blocker, None if r else call.ask
     if tool in gp.FILE_TOOLS:
         return (*check_files(call, tool, tin), None, None)
+    if tool == "Agent":
+        return check_agent(tin), False, None, None
     return check_jira_mcp(tool), False, None, None
 
 

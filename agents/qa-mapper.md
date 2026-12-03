@@ -2,8 +2,6 @@
 name: qa-mapper
 description: Reads the source files that qa-mem codemap-scan listed for one area (frontend, backend or tests) and writes <init>/code-map-<area>[-<n>].json (the project's qa-out/init/ folder) with the app's routes, element locators, validation rules and API endpoints. Called by the qa-init skill.
 tools: Read, Grep, Glob, Write, Edit
-model: haiku
-effort: high
 disallowedTools: mcp__*
 ---
 

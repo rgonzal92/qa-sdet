@@ -533,7 +533,7 @@ PI_KEYS = (
 )  # fmt: skip
 KNOWN_CONFIG_KEYS = tuple(  # every key qa-sdet reads (lib, hooks, pi): docs/GUIDE.md, Config
     "app qaBaseUrl allowedHosts ssoHost browser buildSource sourcePaths jiraProject jiraKeyPrefix jiraAcField inboxJql "
-    "jiraBaseUrl jiraBugLinkType jiraBugAcField releaseTemplates mapRoute devRoutes pluginLog pi".split()
+    "jiraBaseUrl jiraBugLinkType jiraBugAcField releaseTemplates mapRoute devRoutes pluginLog pi subagents".split()
 )
 
 
@@ -549,6 +549,24 @@ def _note_unknown(out, obj, known, what):
     newer qa-sdet still passes."""
     for k in sorted(set(obj) - set(known), key=str)[:5]:
         out.note(f"unknown {what} key {k!r}")
+
+
+def _check_subagents(out, cfg):
+    """The subagents block (and the old pi.models/pi.thinking) as this platform reads it, from the config read once:
+    what can't run here is a FIX, the rest notes; then one line with each agent's effective model and effort."""
+    from . import subagents
+
+    fixes, notes = subagents.validate_config(cfg)
+    for what, fix in fixes:
+        out.line(False, what, fix)
+    for what, fix in notes:
+        out.note(what, fix)
+    platform = subagents.active_platform()
+    shown = []
+    for name in subagents.discover_agents():
+        r = subagents.resolve(name, cfg, platform)
+        shown.append(f"{name} {r.model or 'inherit'}/{r.effort or 'inherit'}")
+    out.info(f"subagents ({platform}): {', '.join(shown)}")
 
 
 def _check_config_optional(out, ctx):
@@ -568,6 +586,7 @@ def _check_config_optional(out, ctx):
     elif pi_cfg is not None:
         _note_unknown(out, pi_cfg, [k for k, *_ in PI_KEYS], "pi config")
         _check_keys(out, pi_cfg, PI_KEYS)
+    _check_subagents(out, cfg)
     _check_keys(out, cfg, OTHER_KEYS)
     if isinstance(cfg.get("devRoutes"), dict):
         _note_unknown(out, cfg["devRoutes"], _DEV_KEYS, "devRoutes")

@@ -850,6 +850,7 @@ class Hooks(Base):
                     "agent": "e1",
                     "slug": "notes",
                     "run": d.name,
+                    "configured_effort": "high",  # the config's, not read from the transcript
                     "models": ["claude-haiku-5-5"],
                     "requests": 2,
                     "peak_prompt": 105002,
@@ -863,6 +864,7 @@ class Hooks(Base):
                     "role": "qa-mapper",
                     "agent": "agent-m9",
                     "out": "code-map-frontend-2.json",
+                    "configured_effort": "high",
                     "models": ["claude-haiku-5-5"],
                     "requests": 1,
                     "peak_prompt": 30010,

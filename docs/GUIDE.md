@@ -346,6 +346,12 @@ qa-mem doctor --json
 qa-mem browsers
 ```
 
+**`qa-mem agents [--platform claude|pi|all] [--json]`** — Each subagent's model and effort on this platform (or the one named, or both), and the config key each came from (`built-in` when nothing sets it); a config that can't run an agent is a `FIX` line and exit 1, an env var Claude Code overrides it with is a `note`. Reads the config only: no DB, browser or Jira. Settings: Models.
+```
+qa-mem agents
+qa-mem agents --platform all --json
+```
+
 **`qa-mem where`** — Prints where the memory database file is.
 ```
 qa-mem where
@@ -618,6 +624,7 @@ Settings live in `~/.config/qa-sdet/config.json`. `/qa-sdet:qa-setup` creates it
 | `jiraAcField` | *(optional)* the Jira field that holds acceptance criteria |
 | `jiraBugAcField` | *(optional)* the field of a new bug that `qa-bug` fills with its acceptance criteria (they are in the description either way) |
 | `jiraBugLinkType` | *(optional)* the Jira link type (e.g. `Blocks`) the filing commands use to link a new bug to its story; unset, no link command is printed |
+| `subagents` | *(optional)* each subagent's model and effort, per platform (Models) |
 | `jiraBaseUrl` | *(optional)* your Jira site, e.g. `https://your-org.atlassian.net`: REPORT.md links each ticket key to `<jiraBaseUrl>/browse/<KEY>` |
 | `mapRoute` | *(optional)* the route of a map page: the explorer tests the controls and calls around its canvas, which page snapshots can't see |
 | `releaseTemplates` | *(optional)* release name patterns the Jira comment adds to its `**Build/Version:**` line |
@@ -893,40 +900,42 @@ Read(~/.config/qa-sdet/config.json)
 
 ## Models
 
-Every agent runs on Haiku (`claude-haiku-5-5`), with no Sonnet, Opus or Fable: `qa-explorer` and `qa-mapper` with `effort: high`. To switch a model, change `model:` in the agent's file under `agents/`. `CLAUDE_CODE_EFFORT_LEVEL`, when set, overrides every agent's effort. The explorer starts without your project's `CLAUDE.md` (`omitClaudeMd: true`, honored from Claude Code 2.1.271; an older one loads it): its brief and procedure are its whole input. The explorer and the mapper never get an MCP tool (`disallowedTools: mcp__*`, beside their own `tools:` list).
+By default `qa-explorer` and `qa-mapper` run on Haiku at effort `high` in Claude Code, and on the session's model and thinking level in Pi. The explorer starts without your project's `CLAUDE.md` (`omitClaudeMd: true`, honored from Claude Code 2.1.271; an older one loads it): its brief and procedure are its whole input. The explorer and the mapper never get an MCP tool (`disallowedTools: mcp__*`, beside their own `tools:` list).
 
-The main session (planning, test cases, dispatch, the reply) runs on whatever `/model` you choose: qa-sdet doesn't pin it, because a skill's `model:` lasts only one turn and would be lost between `--review` and `go`. Sonnet at medium effort is a good default; Haiku costs less, but its test plans have not been compared with Sonnet's.
-
-What the choices rest on (fixture runs, 2026-11-30, Claude Code 2.1.332):
-- **Explorer:** about 6 bugs and 2 to 3 of `notes.html`'s 3 planted bugs a run, for $0.25 to $0.39. Haiku 5.5 charges 5 times the price for a request whose prompt passes 100K tokens, and a long explorer passes it: 16 to 30 of its 71 to 91 requests did, about 60% of its cost. The subagent setting `autoCompactWindow: 100000` (Claude Code 2.1.296 or later) kept every request under 100K and cost $0.08 to $0.11, but found 4 of 9 planted bugs in 3 runs against 7 of 9, so it is not set.
-- **Mapper:** at medium effort it wrote every frontend endpoint in the wrong field and found 25 rules against 33, so it stays at high.
-
-Each explorer's and mapper's token use is in the plugin log when it stops (`agent_usage`; `qa-mem plugin-log export` sums it per role): its largest prompt and its requests over 100K show whether your app's pages pass the price step.
-
-### Pi agent and GitHub Copilot models
-
-In Pi, `qa-explorer` and `qa-mapper` run as isolated Pi child processes via the `qa_agent` tool (`qa-explorer` sequentially in RPC mode so guard confirmations forward to your TUI; `qa-mapper` up to 10 in parallel in JSON mode). Pi has no permission check of its own, so a subagent's `bash`, `write` or `edit` call the guard leaves undecided (Safety: a subshell, a heredoc, a `curl`) asks you before running, and is blocked when there is no UI to ask. Both default to **inheriting the active session's model and thinking level**, so every GitHub Copilot model (and any other Pi provider) works with zero hardcoded model IDs.
-
-To pin separate subagent models or thinking levels, add an optional `"pi"` block to `~/.config/qa-sdet/config.json`:
+To give a subagent another model or effort, add a `subagents` block to `~/.config/qa-sdet/config.json`; no agent file is edited (a plugin update would undo that). `model` and `effort` are set on their own, and `inherit` leaves one to the platform:
 
 ```json
 {
-  "pi": {
-    "models": {
-      "explorer": "github-copilot/claude-haiku-4.5",
-      "mapper": "github-copilot/gpt-5.4-nano"
-    },
-    "thinking": {
-      "explorer": "high",
-      "mapper": "medium"
-    },
-    "copilotAgentInitiator": true
+  "subagents": {
+    "defaults": {"effort": "high"},
+    "qa-mapper": {"model": "sonnet"},
+    "claude": {"qa-explorer": {"model": "haiku", "effort": "medium"}},
+    "pi": {"defaults": {"model": "inherit"}, "qa-explorer": {"model": "github-copilot/claude-haiku-4.5", "effort": "low"}}
   }
 }
 ```
 
-- Configured models are checked against Pi's live available model list (including dynamic Copilot account/enterprise models); an unavailable model falls back to the active session model with a warning.
-- `copilotAgentInitiator` (default `true`) sets `X-Initiator: agent` on `github-copilot` requests made inside spawned `qa-explorer`/`qa-mapper` subagents so subagent turns count as agent-initiated requests rather than separate user prompts. Set it to `false` to leave Pi's default header untouched.
+- **Keys:** a subagent's name (`qa-explorer`, `qa-mapper`, or any new `agents/<name>.md`), `defaults` for every subagent, and `claude` / `pi` holding the same keys for one platform only. A Claude-only or Pi-only setup can leave the platform blocks out.
+- **Which wins, per field:** in Claude Code `subagents.claude.<name>`, `subagents.claude.defaults`, `subagents.<name>`, `subagents.defaults`, then the built-in Haiku/high (a new agent: `inherit`). In Pi a `qa_agent` call's own `model`/`thinking`, then `subagents.pi.<name>`, the old `pi.models`/`pi.thinking`, `subagents.pi.defaults`, `subagents.<name>`, `subagents.defaults`, then the session's. A platform block wins over the shared entries, so a Claude alias shared by both can be overridden for Pi alone.
+- **Claude Code** takes `haiku`, `sonnet`, `opus` or `fable` (Claude Code's own `ANTHROPIC_DEFAULT_<ALIAS>_MODEL` points an alias at another model id) and effort `low`, `medium`, `high`, `xhigh` or `max` (Claude Code 2.1.292 or later passes an effort per call). `qa-mem dispatch` and `codemap-scan` print the settings in `agent`, the skills pass them on the Agent call, and the guard denies a qa-sdet Agent call that passes others (Safety, rule 9). `inherit` leaves the field out of the call, so Claude Code's `CLAUDE_CODE_SUBAGENT_MODEL` / `CLAUDE_CODE_SUBAGENT_EFFORT` or the session's apply. `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` and `CLAUDE_CODE_EFFORT_LEVEL` override every agent in Claude Code: `qa-mem agents` and `doctor` note them. In `claude --bare` no hook runs: the skills still pass the settings, a hand-made Agent call isn't checked.
+- **Pi** takes a `provider/id` or a model id from `pi --list-models`, and thinking `off`, `minimal`, `low` through `max`. Pi's `qa_agent` applies them itself.
+- **Nothing is swapped silently:** an effort the platform doesn't take, a Pi model id in a Claude section, a thinking level glued to a model id (`:high`), a model Pi doesn't know or whose provider isn't signed in (`/login <provider>`), a reasoning effort on a model that doesn't reason, or one above the model's cap stops the subagent before it starts, with what to change. `qa-mem agents` shows what each agent would run on and why; `qa-mem doctor` checks the block once per run.
+
+The main session (planning, test cases, dispatch, the reply) runs on whatever `/model` you choose: qa-sdet doesn't pin it, because a skill's `model:` lasts only one turn and would be lost between `--review` and `go`. Sonnet at medium effort is a good default; Haiku costs less, but its test plans have not been compared with Sonnet's.
+
+What the defaults rest on (fixture runs, 2026-11-30, Claude Code 2.1.332):
+- **Explorer:** about 6 bugs and 2 to 3 of `notes.html`'s 3 planted bugs a run, for $0.25 to $0.39. Haiku 5.5 charges 5 times the price for a request whose prompt passes 100K tokens, and a long explorer passes it: 16 to 30 of its 71 to 91 requests did, about 60% of its cost. The subagent setting `autoCompactWindow: 100000` (Claude Code 2.1.296 or later) kept every request under 100K and cost $0.08 to $0.11, but found 4 of 9 planted bugs in 3 runs against 7 of 9, so it is not set.
+- **Mapper:** at medium effort it wrote every frontend endpoint in the wrong field and found 25 rules against 33, so it stays at high.
+
+Each explorer's and mapper's token use is in the plugin log when it stops (`agent_usage`, with the configured effort in Claude Code and the effort it ran at in Pi; `qa-mem plugin-log export` sums it per role): its largest prompt and its requests over 100K show whether your app's pages pass the price step.
+
+### Pi agent and GitHub Copilot models
+
+In Pi, `qa-explorer` and `qa-mapper` run as isolated Pi child processes via the `qa_agent` tool (`qa-explorer` sequentially in RPC mode so guard confirmations forward to your TUI; `qa-mapper` up to 10 in parallel in JSON mode; any other `agents/<name>.md` as the mapper runs). Pi has no permission check of its own, so a subagent's `bash`, `write` or `edit` call the guard leaves undecided (Safety: a subshell, a heredoc, a `curl`) asks you before running, and is blocked when there is no UI to ask. With no `subagents` block they **inherit the active session's model and thinking level**, so every GitHub Copilot model (and any other Pi provider) works with zero hardcoded model IDs.
+
+- Models are checked against Pi's live model list (dynamic Copilot account and enterprise models too): an unknown one, or one whose provider isn't signed in, fails the subagent with what to do; it never falls back to the session's model. A refusal is a `pi_subagent_config_error` notice in the plugin log.
+- The older `"pi": {"models": {"explorer": ...}, "thinking": {"mapper": ...}}` still works (between `subagents.pi.<name>` and `subagents.pi.defaults`); `doctor` suggests moving it to `subagents.pi`.
+- `pi.copilotAgentInitiator` (default `true`) sets `X-Initiator: agent` on `github-copilot` requests made inside spawned `qa-explorer`/`qa-mapper` subagents so subagent turns count as agent-initiated requests rather than separate user prompts. Set it to `false` to leave Pi's default header untouched.
 
 ## Memory DB
 
@@ -998,6 +1007,7 @@ The guard prevents mistakes during QA work; it is not a sandbox. It cuts a Bash 
 | 6 | The `qa-mapper` reads source | its reads of the project, its code maps, the plugin's references and the folders config `sourcePaths` lists run at once; no secret file (`.env*`, keys, credentials), credential folder (`~/.ssh`, `~/.aws`, …), qa-sdet data or config, nor a `Grep` rooted above one; `Write`/`Edit` only `qa-out/init/code-map-<area>[-<n>].json` |
 | 7 | Plain calls run at once | the plain calls listed under the table |
 | 8 | Fail closed | a guard error on a call of QA work denies it; a command over 100 KB is denied |
+| 9 | Subagents run on their configured model | an Agent call that starts `qa-explorer`, `qa-mapper` or another of the plugin's agents must pass the `model` and `effort` the config gives it (`qa-mem dispatch` and `codemap-scan` print them in `agent`; `inherit`: left out); any other, or a config that can't run it, is denied with what to pass. A match gets no decision. Another plugin's or Claude Code's own agents are never checked |
 
 **Rule 7, plain calls run at once:** Approved: `playwright-cli`, the plugin's `qa-mem` (but the asks), read-only `acli`, `sleep` up to 30, and the read-only filters `grep`, `rg` (no `-e`, `-f`, `--files`, `--pre`, `--pre-glob`, `--hostname-bin`, `-z`), `head`, `tail`, `sed` (`-n`, `-E`, `-r`; a script of `N,Mp` prints or `s/…/…/` substitutions with flags `g`, `p`, `i`, `I` or a count, then files: no `-i`, `-f`, `-e`, `e`, `w`, `r`), `cut`, `sort`, `uniq` (one input at most, no `--`), `wc`, `cat`, `tr`, `awk` (comparisons before any `print`; no `>` after one, no `|`, `system`, `getline`, `ENVIRON`, `close`), `jq` (no `-f`, `-L`, `--rawfile`, `--slurpfile`, `$ENV`, `env`, `import`, `include` outside a string, no `#` comment), `echo`, `printf`, `true`/`:`, `date` (`+FORMAT`, `-u`, `-I…`, `--iso-8601…`, `-R` and `-d`/`--date <text>`, with no redirection), `test`, `stat`, `diff`, `ls` and `cd`, on files in the project or a run folder (never a secret file; jq's `.env` key and `awk -v` are fine), with an input redirection only from such a file and outputs only into a run folder or `/dev/null`; also the explorer's `rm`/`rm -f` of files directly in its run's `scratch/`, `bugs/`, `repro/` or `evidence/` (no glob, no folder, not through a link out of it), its `Write` and `Edit` of its run files and its `Read`/`Grep`/`Glob`/`LS` in its run, its project and the plugin's references; the mapper's reads (rule 6) and its `Write` or `Edit` of its code map.
 Never approved: a `$` outside single quotes, an unquoted glob outside a path's last part, a brace list, an assignment or wrapper in front.

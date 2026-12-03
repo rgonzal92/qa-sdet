@@ -471,6 +471,7 @@ def _usage_detail(e):
     return (
         f"{_num(e.get('requests'))} reqs peak={_num(e.get('peak_prompt')):,} over100k={_num(e.get('over_100k'))} "
         f"({','.join(str(m) for m in models) or '?'})"
+        + (f" effort={effort}" if isinstance(effort := e.get("effort") or e.get("configured_effort"), str) else "")
     )
 
 

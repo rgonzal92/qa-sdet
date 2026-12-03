@@ -631,8 +631,24 @@ class DoctorRun(Base):
         ):
             self.run_doctor()  # Ctrl-C still stops it
 
+    def test_the_subagents_block_is_checked_as_read(self):
+        self.config(**GOOD, subagents={"defaults": {"effort": "minimal"}}, pi={"models": {"explorer": "inherit"}})
+        problems, out = self.run_doctor()
+        self.assertGreater(problems, 0)
+        self.assertIn("FIX  subagents.defaults.effort: 'minimal' is Pi's", out)
+        self.assertIn("pi.models / pi.thinking still work", out)
+        self.config(**GOOD, subagents={"qa-mapper": {"model": "sonnet"}})
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_EFFORT_LEVEL": "low"}):
+            _, out = self.run_doctor()
+        self.assertIn("subagents (claude): qa-explorer haiku/high, qa-mapper sonnet/high", out)
+        self.assertIn("CLAUDE_CODE_EFFORT_LEVEL=low", out)
+        self.assertNotIn("unknown config key 'subagents'", out)
+
     def test_the_config_is_read_once_and_the_db_opened_once_read_only(self):
-        self.config(app="x", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"], ssoHost="sso.x.com")
+        self.config(
+            app="x", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"], ssoHost="sso.x.com",
+            subagents={"qa-mapper": {"model": "sonnet"}},
+        )  # fmt: skip
         core.connect().close()
         with (
             mock.patch.object(core, "config", wraps=core.config) as config,

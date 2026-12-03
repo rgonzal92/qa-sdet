@@ -705,7 +705,14 @@ def _version_regression(w: Window) -> Finding | None:
     )
 
 
-DEGRADED = ("warm_start_fallback", "probe_failed", "run_cases_budget", "pi_subagent_failed", "pi_model_fallback")
+DEGRADED = (
+    "warm_start_fallback",
+    "probe_failed",
+    "run_cases_budget",
+    "pi_subagent_failed",
+    "pi_model_fallback",  # from Pi before 0.41, which fell back to the session's model
+    "pi_subagent_config_error",  # Pi refused an agent's model or effort before starting it
+)
 
 
 def _browser_degradation(w: Window) -> Finding | None:

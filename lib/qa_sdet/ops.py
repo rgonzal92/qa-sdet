@@ -13,7 +13,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import codemap, core, session
+from . import codemap, core, session, subagents
 from .workspace import (
     LINE_CHARS,
     MARKER_HOURS,
@@ -665,6 +665,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
 
     order = order or Order()
     run, data, plan = _plan_of_run(run)
+    agent = subagents.agent_payload("qa-explorer", core.config())  # a config that can't run it: nothing starts
     if why := other_live_run(run):  # marker_start below would take over that run's marker
         raise core.BadInput(why)
     cfg, hosts = session.qa_config("dispatch")
@@ -727,6 +728,7 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
         "mode": mode,
         "case_count": len(given),
         "held": len(held),
+        "agent": agent,  # the Agent call's subagent_type, model and effort (null: leave it to the platform)
         # the explorer's prompt, as it is: what its first turn reads and opens, at once (the stop hook reads `brief=`)
         "prompt": f"brief={brief}\nmode={mode}\nrefs={REFS}\ntarget={target}",
     }

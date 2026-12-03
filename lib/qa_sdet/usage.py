@@ -56,6 +56,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "doctor": "[--json]",
     "browsers": "",
     "where": "",
+    "agents": "[--platform claude|pi|all] [--json]",
     "card": "<route|page name> [--focus <terms>] [--ids]",
     "patterns": "[--min-pages N] [--json]",
     "signals": "[route] [--status ACTIVE|IGNORED|ALL] | signals ignore <id> | signals unignore <id>",
@@ -125,7 +126,7 @@ USAGE = "usage: qa-mem <command> [args]; commands:\n" + "\n".join(
 )
 
 
-ANSWER_EXITS = {"doctor", "ingest"}  # an exit they give is the answer (setup gaps, a parked file), no failure
+ANSWER_EXITS = {"agents", "doctor", "ingest"}  # an exit they give is the answer (setup gaps, a parked file), no failure
 FREE_TEXT = {"hash"}  # their words after the route are text a symptom may hold, "--" and "-h" too
 
 

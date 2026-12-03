@@ -39,6 +39,28 @@ class Dispatch(Base):
         code, out, err = cli("dispatch", str(self.run_dir), "--route", route, *extra)
         return code, (json.loads(out) if code == 0 else None), err
 
+    def test_dispatch_names_the_agent_call_and_a_bad_subagent_config_starts_nothing(self):
+        code, out, err = self.dispatch("/list?a=1")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(
+            out["agent"],
+            {
+                "type": "qa-sdet:qa-explorer",
+                "model": "haiku",
+                "effort": "high",
+                "sources": {"model": "built-in", "effort": "built-in"},
+            },
+        )
+        cfg = json.loads(core.CONFIG.read_text())
+        self.config(**cfg, subagents={"qa-explorer": {"effort": "turbo"}})
+        (self.home / ".active").unlink()
+        briefs = sorted((self.run_dir / ".data").glob("brief-*.md"))
+        code, _, err = self.dispatch("/list?a=2")
+        self.assertEqual(code, 2)
+        self.assertIn("turbo", err)
+        self.assertFalse((self.home / ".active").exists())  # no marker left for a run that never starts
+        self.assertEqual(sorted((self.run_dir / ".data").glob("brief-*.md")), briefs)  # and no brief
+
     def test_an_analysis_has_no_cases_to_run(self):
         plan = json.loads((self.run_dir / ".data/plan.json").read_text())
         (self.run_dir / ".data/plan.json").write_text(json.dumps({**plan, "kind": "analysis", "cases": []}))

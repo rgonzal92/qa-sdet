@@ -162,7 +162,10 @@ def _direct_usage(raw: object) -> JsonObj | None:
         ints[k] = v
     if not ints["requests"]:
         return None
-    return {"models": sorted({m.strip() for m in models}), **ints}
+    effort = raw.get("effort")  # the thinking level the host ran it at (Pi's child), when it says
+    return {"models": sorted({m.strip() for m in models}), **ints} | (
+        {"effort": effort.strip()} if isinstance(effort, str) and effort.strip() else {}
+    )
 
 
 def _mapper_out(hin: JsonObj) -> str:
@@ -183,7 +186,12 @@ def _log_usage(roots: list[str], marker: JsonObj | None, hin: JsonObj, role: str
         if hin.get("hook_event_name") != "SubagentStop" or role not in USAGE_ROLES:
             return
         path = hin.get("agent_transcript_path")
-        use = _transcript_usage(path) or _direct_usage(hin.get("usage"))
+        use = _transcript_usage(path)
+        if use is not None:  # Claude Code's transcript: the effort the config gives (the transcript doesn't say it)
+            from . import subagents
+
+            use = {"configured_effort": subagents.resolve(role, core.config(), "claude").effort or "inherit", **use}
+        use = use or _direct_usage(hin.get("usage"))
         qa_out = next((Path(r) for r in roots if Path(r).is_dir()), None)
         if use is None or qa_out is None:
             return

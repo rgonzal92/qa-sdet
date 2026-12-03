@@ -532,6 +532,20 @@ def cmd_hash(args: list[str]) -> int | None:  # same normalisation as ingest, so
     return 0
 
 
+def cmd_agents(args: list[str]) -> int | None:
+    from . import subagents
+
+    o = usage.opts(args, flags=("--json",), valued=("--platform",))
+    if o["_"]:
+        raise core.BadOption(f"unexpected argument {o['_'][0]!r}")
+    platform = o.get("--platform") or "active"
+    if platform not in ("active", "all", *subagents.PLATFORMS):
+        raise core.BadOption(f"--platform takes claude, pi or all, not {platform!r}")
+    text, bad = subagents.format_table(core.config(), platform, as_json=bool(o.get("--json")))
+    print(text)
+    return 1 if bad else 0  # 1: an agent can't run with this config (usage.ANSWER_EXITS)
+
+
 def cmd_where(args: list[str]) -> int | None:
     print(core.db_path())
     return 0
@@ -574,6 +588,7 @@ HANDLERS = {
     "browsers": cmd_browsers,
     "hash": cmd_hash,
     "where": cmd_where,
+    "agents": cmd_agents,
     "inbox": cmd_inbox,  # the commands that need no memory DB
     "rundir": cmd_rundir,
     "marker": cmd_marker,

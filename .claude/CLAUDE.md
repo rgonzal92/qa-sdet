@@ -17,6 +17,7 @@ Shared
 - `scrub`: redaction of secrets from text, JSON and files
 - `md`: text made safe for Markdown
 - `contracts`: `JsonObj`, `Verdict` and the run marker's `Marker` (type checker only)
+- `subagents`: each subagent's model and effort from config `subagents`, per platform (Claude Code, Pi): `agents`, the payload dispatch and codemap-scan print
 - `workspace`: the run folder's ground floor: ticket keys and folder names, the project, the live run and its call trace, a brief's fields and MAY CHANGE lines, the plan's `may_change`
 - `jira`: read-only acli: a ticket's view and comments, a search's items, ADF as text, a ticket's fingerprint
 - `plugin_log`: the per-project event log: its writer, `plugin-log` note, show and clear

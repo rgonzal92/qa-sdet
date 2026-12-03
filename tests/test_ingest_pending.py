@@ -578,7 +578,7 @@ class IngestPending(MemBase):
             "agent_id": "pi-map-1",
             "out": str(out / "init/code-map-frontend.json"),
             "stop_hook_active": True,
-            "usage": {**usage, "models": ["github-copilot/gemini-4-hydrogen"]},
+            "usage": {**usage, "models": ["github-copilot/gemini-4-hydrogen"], "effort": "minimal"},
         }
         with mock.patch.object(cli, "hook_input", return_value=map_in):
             self.assertEqual(cli._ingest_pending([str(out)]), 0)
@@ -593,6 +593,11 @@ class IngestPending(MemBase):
             (events[1]["role"], events[1]["out"], events[1]["models"]),
             ("qa-mapper", "code-map-frontend.json", ["github-copilot/gemini-4-hydrogen"]),
         )
+        self.assertEqual(events[1]["effort"], "minimal")  # Pi's child says the thinking level it ran at
+        self.assertNotIn("effort", events[0])
+        self.assertNotIn("configured_effort", events[1])  # Claude Code's config is no Pi run's
+        pl_line = plugin_log.show_log(Path(self.tmp.name)).splitlines()
+        self.assertTrue(any("effort=minimal" in x for x in pl_line), pl_line)
 
 
 class InitStatus(MemBase):

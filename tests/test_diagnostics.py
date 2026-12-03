@@ -268,6 +268,8 @@ class Findings(unittest.TestCase):
         old = [ev("nudge", agent="qa-explorer", kind=k, detail="x") for k in ("extras", "stuck", "spin", "slow_call")]
         self.assertEqual(codes(old), codes(HEALTHY))  # an older log's nudges (none since 0.35) find nothing
         degraded = [ev("notice", kind="warm_start_fallback", step="tab-new"), ev("notice", kind="probe_failed")]
+        failed_config = [ev("notice", kind="pi_subagent_config_error", agent="qa-mapper")] * 2
+        self.assertEqual(codes(failed_config).get("browser_degradation"), "suspected")  # Pi refused the config
         self.assertEqual(codes(degraded).get("browser_degradation"), "suspected")
 
     def test_a_broken_log_or_an_evicted_cursor_is_a_finding(self):

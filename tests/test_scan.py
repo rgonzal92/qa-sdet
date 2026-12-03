@@ -554,6 +554,17 @@ class Scan(CodeMapCase):
         self.assertTrue(again["incremental"])
         self.assertEqual((again["areas"]["backend"]["files"], again["areas"]["backend"]["needs_mapper"]), (0, False))
 
+    def test_the_scan_names_the_mapper_call_and_a_bad_subagent_config_maps_nothing(self):
+        self.config(subagents={"qa-mapper": {"model": "sonnet", "effort": "medium"}})
+        s = self.scan(FIX / "frontend")
+        self.assertEqual(
+            (s["agent"]["type"], s["agent"]["model"], s["agent"]["effort"]), ("qa-sdet:qa-mapper", "sonnet", "medium")
+        )
+        self.config(subagents={"qa-mapper": {"model": "github-copilot/claude-haiku-4.5"}})  # a Pi id on Claude Code
+        with mock.patch.dict(os.environ, {"QA_SDET_HOST": ""}), self.assertRaisesRegex(core.BadInput, "subagents.pi"):
+            self.scan(FIX / "backend", full=True)
+        self.assertFalse((self.out / "scan-backend.json").exists())  # failed before any scan file
+
     def test_an_old_file_gone_before_the_scan_removes_it_is_no_error(self):  # a hook's ingest, a second scan
         self.scan(FIX / "frontend")
         gone = self.out / "code-map-frontend.json"  # listed, then removed by someone else before its unlink

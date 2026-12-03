@@ -177,6 +177,20 @@ class QaScope(unittest.TestCase):
     def bash(self, cmd, cwd, **data):
         return call({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(cwd), **data})
 
+    def test_only_the_plugins_own_agent_calls_are_qa_work(self):
+        agent = lambda sub: {"tool_name": "Agent", "tool_input": {"subagent_type": sub}, "cwd": str(project())}
+        for sub in ("Explore", "Plan", "general-purpose", "other:qa-explorer", "", None):
+            with self.subTest(sub=sub):
+                self.assertFalse(gp.in_scope(agent(sub)))
+        for sub in ("qa-sdet:qa-explorer", "qa-sdet:qa-mapper", "qa-explorer"):  # the docs allow the bare name
+            self.assertTrue(gp.in_scope(agent(sub)))
+        new = TMP / "agents-new"
+        new.mkdir(exist_ok=True)
+        (new / "qa-reviewer.md").write_text("---\nname: qa-reviewer\n---\n")
+        with mock.patch.object(gp, "AGENTS_DIR", new):  # a new agents/<name>.md is checked with no code change
+            self.assertTrue(gp.in_scope(agent("qa-sdet:qa-reviewer")))
+            self.assertFalse(gp.in_scope(agent("qa-sdet:qa-explorer")))
+
     def test_a_call_outside_qa_work_gets_no_decision(self):
         cwd = project()
         for cmd in self.OUTSIDE:
@@ -471,6 +485,31 @@ class LibMirrorsGuard(unittest.TestCase):
         with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(no_run)}):
             gl.log_denial({**data, "cwd": str(no_run)}, "no")
         self.assertNotIn("run", pl.read_events(home(no_run))[0][0][1])
+
+    def test_lib_and_the_guard_resolve_a_subagents_claude_settings_alike(self):
+        """The guard checks each Agent call against the model and effort lib's dispatch printed: the two read config
+        the same way, or a run would be denied the call it was told to make."""
+        from qa_sdet import subagents
+
+        entries = [None, {}, {"model": "sonnet"}, {"effort": "low"}, {"model": "inherit", "effort": "MAX"},
+                   {"model": "SONNET"}, {"effort": "minimal"}, {"model": "github-copilot/x"}, {"model": 3}, "haiku",
+                   {"model": "claude-sonnet-5-5"}, {"effort": " "}]  # fmt: skip
+        configs = [{}, {"subagents": None}, {"subagents": "x"}, {"subagents": {"claude": []}}]
+        for a in entries:
+            for b in entries:
+                configs.append({"subagents": {k: v for k, v in (("qa-explorer", a), ("defaults", b)) if v is not None}})
+                configs.append(
+                    {"subagents": {"claude": {k: v for k, v in (("defaults", a), ("qa-mapper", b)) if v is not None}}}
+                )
+        for cfg in configs:
+            for name in ("qa-explorer", "qa-mapper", "qa-new"):
+                r = subagents.resolve(name, cfg, "claude", {})
+                model, effort, error = g.claude_agent(cfg, name)
+                with self.subTest(cfg=cfg, name=name):
+                    self.assertEqual(
+                        "error" if error else (model, effort), "error" if r.errors else (r.model, r.effort)
+                    )
+        self.assertEqual(gp.subagent_names(), set(subagents.discover_agents()))
 
     def test_lib_and_the_guard_find_a_projects_qa_out_alike(self):
         """The guard reads the run marker and the explorer's run files in a project's qa-out: it must name the qa-out lib
