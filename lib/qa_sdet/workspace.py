@@ -1,0 +1,396 @@
+"""The run folder's ground floor, below every module that reads a run: ticket keys and folder names, the project, the
+run marker's run and its call trace, a brief's fields and MAY CHANGE lines, the plan's may_change. Imports only core
+(ops builds run folders, dispatches and tears down on top of it)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import stat
+import time
+from collections import Counter
+from pathlib import Path
+
+from . import core
+
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:  # NOSONAR
+    from .contracts import JsonObj
+
+
+KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+", re.ASCII)  # ASCII: Jira keys never hold other digits
+
+
+def expand_keys(args, prefix=None):
+    """['1234', 'ops-7,1250'] -> ['PROJ-1234', 'OPS-7', 'PROJ-1250'] (prefix from config jiraKeyPrefix)."""
+    prefix = str(prefix or "").strip().rstrip("-")
+    prefix = prefix.upper() if prefix.isascii() else prefix
+    out = []
+    for tok in (t for a in args for t in re.split(r"[,\s]+", a) if t):
+        if tok.isascii() and tok.isdigit():
+            if not prefix:
+                raise core.BadInput(
+                    f'set jiraKeyPrefix in {core.CONFIG} (e.g. "PROJ") to use bare numbers like {tok}, '
+                    "or give full keys"
+                )
+            if not re.fullmatch(r"[A-Z][A-Z0-9]+", prefix, re.ASCII):
+                raise core.BadInput(
+                    f'jiraKeyPrefix in {core.CONFIG} must be a Jira project key like "PROJ" (got '
+                    f"{core.short(prefix, 40)!r}); fix it, or give full keys"
+                )
+            key = f"{prefix}-{tok}"
+        else:
+            key = tok.upper() if tok.isascii() else tok  # "ß-12".upper() is "SS-12": non-ASCII must fail, not morph
+        if not KEY_RE.fullmatch(key):
+            raise core.BadInput(f"not a ticket number or key: {tok!r} (use 1234 or PROJ-1234)")
+        if key not in out:
+            out.append(key)
+    if not out:
+        raise core.BadInput("give ticket numbers or keys, e.g. 1234 1250 or PROJ-1234")
+    return out
+
+
+def route_slug(route):
+    """C3 slug: '/form.html' -> form, '/incidents/4521' -> incidents-id, '/#/zones' -> zones, '/' -> home."""
+    r = core.norm_route(route)
+    path, _, frag = r.partition("#")
+    segs = [x for x in (path + "/" + frag.lstrip("!")).split("/") if x]
+    if segs and "." in segs[-1]:
+        segs[-1] = segs[-1].rsplit(".", 1)[0] or segs[-1]  # '/.well-known' keeps its name
+    segs = ["id" if x == ":id" else x for x in segs if x]
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", "-".join(segs)).strip("-") or "home"
+
+
+def run_label(keys=None, route=None, label=None, prefix=""):
+    if keys:
+        text = "+".join(keys[:3]) + (f"+{len(keys) - 3}more" if len(keys) > 3 else "")
+    elif route is not None:
+        text = route_slug(route)
+    else:
+        text = str(label or "").strip() or "run"
+    # capped: a folder name over 255 bytes can't be created (a long qa-plan text label or route)
+    return re.sub(r"[^A-Za-z0-9+._-]", "-", f"{prefix or ''}{text}")[:80]
+
+
+def project_dir(project):
+    """The project folder, or BadInput (a typo must not create a stray folder or report a silent no-op)."""
+    project = Path(project).resolve()
+    if not project.is_dir():
+        raise core.BadInput(f"not a folder: {project}")
+    return project
+
+
+TICKET_SLUG_MAX = 50  # characters of the title part of a ticket's folder name
+
+
+_TICKET_DIR_RE = re.compile(r"([A-Z][A-Z0-9]+-\d+)(?:-.+)?", re.ASCII | re.S)  # upper case: never plan-1, run-2
+
+
+_APOSTROPHES_RE = re.compile("['`‘’]")
+
+
+_NON_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+def ticket_slug(title: object, max_len: int = TICKET_SLUG_MAX) -> str:
+    """A title as a folder name's words: lowercase ASCII joined by single hyphens ("Can't save: Café" ->
+    'cant-save-cafe'), cut at a word boundary to `max_len` characters; '' when no letter or digit is left."""
+    import unicodedata  # only where a title is named: not on every qa-mem call
+
+    text = _APOSTROPHES_RE.sub("", core.as_text(title).strip())  # a contraction stays one word
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii").lower()
+    slug = _NON_SLUG_RE.sub("-", text).strip("-")
+    if max_len <= 0 or len(slug) <= max_len:
+        return slug
+    cut = slug.rfind("-", 0, max_len + 1)
+    return slug[:cut] if cut >= max_len // 2 else slug[:max_len].rstrip("-")
+
+
+def ticket_key(key: object) -> str:
+    """A ticket key as its folder is named by it (upper case, as Jira writes it), or BadInput."""
+    k = str(key or "").strip()
+    k = k.upper() if k.isascii() else k  # "ß-12".upper() is "SS-12": non-ASCII must fail, not morph
+    if not KEY_RE.fullmatch(k):
+        raise core.BadInput(f"not a ticket key: {key!r} (use PROJ-1234)")
+    return k
+
+
+def ticket_folder_name(key: str, title: object = None) -> str:
+    """The name of a ticket's folder in qa-out: <KEY>-<slug> ('PROJ-456', 'Fix API timeout' ->
+    'PROJ-456-fix-api-timeout'), the bare <KEY> when the title leaves no slug. A title that starts with its key
+    ('PROJ-456: Fix', '[PROJ-456] Fix') names it once."""
+    k = ticket_key(key)
+    lead = rf"^(?:\[\s*{re.escape(k)}\s*\]|{re.escape(k)})(?:\s*[:–—-]+\s*|\s+|$)"
+    slug = ticket_slug(re.sub(lead, "", core.as_text(title).strip(), flags=re.I))
+    return f"{k}-{slug}" if slug else k
+
+
+def ticket_folder_key(name: str) -> str:
+    """The key of a ticket's folder name ('PROJ-123', 'PROJ-123-login-validation' -> 'PROJ-123'); '' for any other
+    folder: a dated or combined run, a text plan, runs/, init/."""
+    m = _TICKET_DIR_RE.fullmatch(str(name))
+    return m.group(1) if m else ""
+
+
+def ticket_entries(root: Path, key: str) -> list[Path]:
+    """Every entry directly in qa-out (root) named as a folder of ticket `key`, a link or a file too, by name."""
+    try:
+        return sorted((p for p in Path(root).iterdir() if ticket_folder_key(p.name) == key), key=lambda p: p.name)
+    except OSError:  # no qa-out yet
+        return []
+
+
+def ticket_folders_for(qa_out: str | Path, key: str) -> list[Path]:
+    """The real folders of ticket `key` in qa_out (<KEY>/, <KEY>-<slug>/; never a link or a file), by name: one, or
+    none; two are a conflict the caller names."""
+    want = str(key or "").strip()
+    want = want.upper() if want.isascii() else want
+    if not KEY_RE.fullmatch(want):
+        return []
+    return [p for p in ticket_entries(Path(qa_out), want) if p.is_dir() and not p.is_symlink()]
+
+
+MARKER_HOURS = 8  # the guard ignores a marker after this (a crashed run)
+
+
+RULES_CAP = 4000  # characters of the project's qa-rules.md a brief or prep takes (doctor names a longer one)
+
+
+def dicts(o, k):
+    """The dict entries of the list under key `k` of `o`; [] when it holds no list."""
+    return [x for x in o.get(k) or [] if isinstance(x, dict)] if isinstance(o.get(k), list) else []
+
+
+def flat(v):
+    """A scalar as one line of text; '' for None, a dict or a list."""
+    return " ".join(str(v).split()) if v is not None and (not isinstance(v, (dict, list))) else ""
+
+
+MAY_CHANGE_LINES = 20  # the most `may_change` lines a brief passes on to its explorer
+
+
+LINE_CHARS = 300  # plain_lines cuts each line to this many characters
+
+
+def may_change(plan: JsonObj) -> tuple[list[str], bool]:
+    """(The plan's `may_change` lines: what the user approved this run to create, edit or delete in the app; whether
+    the field holds anything but such lines.) A line is one plain text; `none` approves nothing, and neither does a
+    number or an object. Found live: an explorer whose case lacked its precondition created a shared record nobody had
+    approved; the plan's test data and the charter said otherwise and bound nothing."""
+    v = plan.get("may_change")
+    items = _may_change_items(v)
+    lines = plain_lines(items)
+    return lines[:MAY_CHANGE_LINES], not isinstance(v, (list, type(None))) or len(lines) != len(items)
+
+
+def may_change_cut(plan: JsonObj) -> tuple[int, int]:
+    """(How many of the plan's `may_change` lines come after the first MAY_CHANGE_LINES: no brief passes them on; how
+    many of the lines it does pass on are longer than LINE_CHARS characters: it passes on only their start.)"""
+    lines = _full_lines(_may_change_items(plan.get("may_change")))
+    return max(0, len(lines) - MAY_CHANGE_LINES), sum(len(x) > LINE_CHARS for x in lines[:MAY_CHANGE_LINES])
+
+
+def _may_change_items(v: object) -> list[object]:
+    """A plan's `may_change` as a list: one text written alone is one item."""
+    return v if isinstance(v, list) else [] if v is None else [v]
+
+
+def plain_lines(v: object) -> list[str]:
+    """The lines of a list an agent wrote (a plan's `may_change`, a run's `changes`), each as one line of at most
+    LINE_CHARS characters: only text counts, and a line that says none says nothing."""
+    return [core.short(x, LINE_CHARS) for x in _full_lines(v)]
+
+
+def _full_lines(v: object) -> list[str]:
+    """plain_lines before the cut: each text item of the list on one line, the ones that say none left out."""
+    lines = [flat(x) for x in (v if isinstance(v, list) else []) if isinstance(x, str)]
+    return [x for x in lines if x and not re.fullmatch(r"(?:none|nothing|n/a|-)\.?", x, re.I)]
+
+
+def brief_may_change(brief: str) -> list[str] | None:
+    """What a brief told its explorer it may change: the approved lines, [] for `MAY CHANGE: nothing`, and None for a
+    brief with no such block (one written before the rule, or for an older version's locators run): it promised nothing, so nothing a run did
+    under it is held against it. The first block is dispatch's own: the card and the rules come after it."""
+    m = re.search(r"^MAY CHANGE(: nothing\b| \()[^\n]*\n((?:- [^\n]*(?:\n|$))*)", brief, re.M)
+    if not m:
+        return None
+    return [] if m.group(1).startswith(":") else [x[2:] for x in m.group(2).splitlines()]
+
+
+def read_text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return ""
+
+
+def brief_fields(run_dir: str | Path, slug: str) -> dict[str, str]:
+    """The `name: value` lines of the head of <run>/.data/brief-<slug>.md (_brief_head: route, target, out, slug,
+    run_id, mode, ...), up to its first `## ` section: what the card and page text below say never names the run. {}
+    without a brief."""
+    out: dict[str, str] = {}
+    for line in read_text(Path(run_dir) / ".data" / f"brief-{slug}.md").splitlines():
+        if line.startswith("## "):
+            break
+        m = re.fullmatch(r"([a-z_]+): (.+)", line)
+        if m and m.group(1) not in out:
+            out[m.group(1)] = m.group(2).strip()
+    return out
+
+
+def run_skeleton(fields: dict[str, str], cfg: JsonObj, mode: str) -> JsonObj:
+    """A run file as a tool starts it from its brief's fields (brief_fields): INCOMPLETE, build unknown, nothing found
+    yet. `target` is the route the run started on, as an explorer writes it: memory keeps routes under qaBaseUrl, and a
+    full URL under a base path is no page it knows (the way into a detail page it learned led nowhere)."""
+    target = fields.get("target", "")
+    base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
+    rest = target[len(base) :] if base and target.startswith(base) else None
+    start = (rest or "/") if rest is not None and rest[:1] in ("", "/", "#", "?") else target
+    return {
+        "run_id": fields.get("run_id", ""),
+        "mode": mode,
+        "target": start,
+        "build": core.UNKNOWN,
+        "status": "INCOMPLETE",
+        "summary": "",
+        "env": {"url": target, "browser": cfg.get("browser")},
+        "notes": "",
+        "pages": [],
+    }
+
+
+def run_of(qa_out):
+    """(marker, run folder, slug) of the explorer run the marker in a project's qa-out names, or None (a marker with no
+    run folder, a malformed marker, a run folder of another project)."""
+    try:
+        m = json.loads((Path(qa_out) / ".active").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(m, dict) or not (m.get("run_dir") and m.get("slug")):
+        return None
+    rdir = Path(str(m["run_dir"]))
+    return (m, rdir, str(m["slug"])) if core.is_run_dir(rdir) and core.qa_out_of(rdir) == Path(qa_out) else None
+
+
+def live_run():
+    """(marker, run folder, slug) of the explorer run a live marker names: the one in the working folder's qa-out, else
+    in CLAUDE_PROJECT_DIR's (the first marker found decides); None without one, or when it expired."""
+    for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
+        found = run_of(core.qa_out_of(base))
+        if not found:
+            continue
+        try:
+            live = float(found[0].get("expires") or 0) > time.time()
+        except (TypeError, ValueError):
+            live = False
+        return found if live else None
+    return None
+
+
+def next_bug(run_dir):
+    """BUG-<n> of the next draft in run_dir: the highest number in its bugs/ + 1 (explorers run one at a time)."""
+    numbers = [
+        int(m.group(1)) for p in (Path(run_dir) / "bugs").glob("BUG-*.md") if (m := re.fullmatch(r"BUG-(\d+)", p.stem))
+    ]
+    return f"BUG-{max(numbers, default=0) + 1}"
+
+
+def trace_lines(root, expires):
+    """[(raw line, record)] of this marker in qa-out/.active.progress: the hooks' lines, read through no link or FIFO."""
+    out = []
+    try:
+        fd = os.open(root / ".active.progress", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return out
+            text = fh.read(1 << 20).decode("utf-8", "replace")
+    except OSError:
+        return out
+    for raw in text.splitlines():
+        try:
+            r = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(r, dict) and r.get("e") == expires:
+            out.append((raw, r))
+    return out
+
+
+def trace_totals(recs):
+    """Where the run's time went, from the guard's request lines (t q) and PostToolUse's result lines (pw, w, o): a
+    request pairs with its result by tool_use_id, else by command key in order (a denied call never runs). model_s is
+    the time from the last result, or a denial, to the next request (the model thinking: once for calls sent together).
+    An older trace's after-the-cases mark (`f`) is read as any other result line."""
+    num = lambda r: r.get("ts") if isinstance(r.get("ts"), (int, float)) and not isinstance(r.get("ts"), bool) else None
+    counts = {"a": 0, "c": 0, "d": 0}
+    secs = {"a": 0.0, "c": 0.0}
+    model, last_result, first_ts, last_ts = 0.0, None, None, None
+    denials, blockers, pending, results = Counter(), Counter(), [], []
+    for r in recs:
+        ts = num(r)
+        if ts is None:
+            continue
+        first_ts = ts if first_ts is None else min(first_ts, ts)
+        last_ts = ts if last_ts is None else max(last_ts, ts)
+        if r.get("t") == "q" and r.get("d") in counts:
+            counts[r["d"]] += 1
+            if last_result is not None:
+                model += max(0.0, ts - last_result)
+            last_result = None  # one wait for the model per result: calls sent with this one add none
+            if r["d"] == "d":
+                denials[str(r.get("w") or "?")] += 1
+                last_result = ts  # answered at once: the model's next wait starts here
+                continue
+            if r["d"] == "c" and r.get("w"):
+                blockers[str(r["w"])] += 1
+            pending.append(r)
+        elif r.get("t") in ("pw", "w", "o"):
+            last_result = ts if last_result is None else max(last_result, ts)
+            q = next((x for x in pending if r.get("id") and x.get("id") == r["id"]), None) or next(
+                (x for x in pending if r.get("k") and x.get("k") == r["k"]), None
+            )
+            took = max(0.0, ts - q["ts"]) if q is not None else 0.0
+            if q is not None:
+                pending.remove(q)
+                secs[q["d"]] += took
+            results.append((r, took))
+    return {
+        "calls": sum(counts.values()),
+        "approved": counts["a"],
+        "unapproved": counts["c"],
+        "denied": counts["d"],
+        "approved_s": round(secs["a"], 2),
+        "unapproved_s": round(secs["c"], 2),
+        "model_s": round(model, 2),
+        "denials": dict(denials.most_common(10)),
+        "blockers": dict(blockers.most_common(10)),
+        "trace_s": round(last_ts - first_ts, 2) if last_ts is not None else 0,
+        "fail_calls": sum(1 for r, _ in results if r.get("ok") == 0),
+        "verbs": verb_totals(results),
+    }
+
+
+VERB = re.compile(r"[a-z][a-z:-]*")  # posttooluse.VERBS' words: a verb, never an argument
+
+
+def verb_totals(results):
+    """{verb: {n, s, fail}} of the 8 verbs the run spent most time in: a result's verbs (`v`, else its call's first
+    word), its time split evenly between them, its failure its last one's (a chain's exit is its last command's)."""
+    stats: dict[str, list[float]] = {}
+    for r, took in results:
+        verbs = [v for v in str(r.get("v") or str(r.get("s") or "").split(" ", 1)[0]).split() if VERB.fullmatch(v)]
+        for i, v in enumerate(verbs):
+            n, s, fail = stats.setdefault(v, [0, 0.0, 0])
+            stats[v] = [n + 1, s + took / len(verbs), fail + int(r.get("ok") == 0 and i == len(verbs) - 1)]
+    top = sorted(stats.items(), key=lambda kv: (-kv[1][1], kv[0]))[:8]
+    return {v: {"n": int(n), "s": round(s, 2), "fail": int(fail)} for v, (n, s, fail) in top}
+
+
+def capture_dirs(project):
+    """The .playwright-cli/ folders of a project. playwright-cli writes one under the folder it is called from: the
+    project, qa-out/, a run folder or runs/ (qa-out/runs/<run> too). A link is never followed."""
+    out_dir = Path(project) / "qa-out"
+    folders = [Path(project), out_dir, *(d for d in out_dir.glob("*") if not d.is_symlink())]
+    folders += [d for d in (out_dir / "runs").glob("*") if not d.is_symlink() and not (out_dir / "runs").is_symlink()]
+    return [top for top in (h / ".playwright-cli" for h in folders) if top.is_dir() and not top.is_symlink()]

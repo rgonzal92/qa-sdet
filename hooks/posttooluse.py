@@ -144,11 +144,11 @@ def draft_match(name, text):
     )
 
 
-def may_change_cut(ops, plan):
+def may_change_cut(workspace, plan):
     """What of plan.json's `may_change` no brief passes on to the explorer, as warnings. Found by audit: lines past the
     limit never reached the brief's MAY CHANGE block, and the cases that needed them ended BLOCKED with no word why."""
-    extra, long = ops.may_change_cut(plan)
-    n, chars = ops.MAY_CHANGE_LINES, ops.LINE_CHARS
+    extra, long = workspace.may_change_cut(plan)
+    n, chars = workspace.MAY_CHANGE_LINES, workspace.LINE_CHARS
     out = []
     if extra:
         out.append(
@@ -220,17 +220,19 @@ def file_lint(data):
         except (ValueError, RecursionError) as e:
             note = f"qa-sdet: {name} is not valid JSON ({e}); Write the whole file again."
         else:
-            from qa_sdet import ops
+            from qa_sdet import workspace
 
             warnings = []
             results.merged_cases(doc if isinstance(doc, dict) else {}, [], warnings)
-            if isinstance(doc, dict) and ops.may_change(doc)[1]:  # an approval the tool can't read approves nothing
+            if (
+                isinstance(doc, dict) and workspace.may_change(doc)[1]
+            ):  # an approval the tool can't read approves nothing
                 warnings.append(
                     "`may_change` must be a list of plain lines, one change the user approved each (no `none`, no "
                     "number, no object): the brief says MAY CHANGE: nothing for what it can't read."
                 )
             if isinstance(doc, dict):
-                warnings += may_change_cut(ops, doc)
+                warnings += may_change_cut(workspace, doc)
                 warnings += [w + "." for w in results.impact_warnings(doc)]
             note = f"qa-sdet: {name}: {' '.join(warnings)}" if warnings else None
             with contextlib.redirect_stderr(io.StringIO()):  # its notes are the user's terminal's

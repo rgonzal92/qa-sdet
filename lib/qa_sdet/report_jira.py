@@ -3,7 +3,7 @@ never posted (Jira writes are the user's)."""
 
 import re
 
-from . import core, ops, report_blocks, results
+from . import core, report_blocks, results, workspace
 
 # a question's id and priority tags, in either order, as results.QUESTION_TAG reads them: `Q1: [BLOCKING] `, `[blocking] Q1 `
 QUESTION_LEAD = re.compile(r"(?:\s*(?:q\d+\b|\[(?:blocking|high|low)\])[\s:.)–-]*)*", re.I)
@@ -120,7 +120,7 @@ def _bug_notes(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
         ref = "" if known or b.get("id") or not b.get("hash") else f"{_md_text(report_blocks.bug_label(b))}, "
         title = _md_text(b.get("title")) or "untitled"
         found.append(f"{title} ({_md_text(report_blocks.rating(b))}), {ref}{known or 'not filed yet'}")
-    named = {k for c in i.mine for k in ops.KEY_RE.findall(str(c.get("bug") or "").upper())}
+    named = {k for c in i.mine for k in workspace.KEY_RE.findall(str(c.get("bug") or "").upper())}
     # a case's BUG-n is this folder's draft, listed above: only a Jira key is one more
     return found + [k for k in sorted(named - filed - {t["key"].upper()}) if not re.fullmatch(r"BUG-\d+", k)]
 

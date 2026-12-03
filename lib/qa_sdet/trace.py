@@ -11,7 +11,7 @@ import shutil
 import sqlite3
 from datetime import datetime
 
-from . import cards, codemap, core, gaps, inbox, memory, ops, scrub
+from . import cards, codemap, core, gaps, jira, memory, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -248,7 +248,7 @@ def _tickets(keys: list[str], ac_field: str) -> tuple[bool | None, str, list[Jso
     acli = shutil.which("acli")
     if not acli:
         return False, "", [], ["acli not installed: ticket details were not fetched from Jira (paste the ticket text)"]
-    tickets, signed_out = inbox._jira_tickets(acli, keys, ac_field)
+    tickets, signed_out = jira.tickets(acli, keys, ac_field)
     if signed_out:
         why = "acli is not signed in: ticket details were not fetched (run `acli jira auth login`, or paste the text)"
         return False, signed_out, [], [why]
@@ -275,7 +275,7 @@ def _rules(proj: Path) -> str:
     if not path.is_file() or path.is_symlink():
         return ""
     try:
-        return path.read_text(encoding="utf-8", errors="replace").strip()[: ops.RULES_CAP]
+        return path.read_text(encoding="utf-8", errors="replace").strip()[: workspace.RULES_CAP]
     except OSError:
         return ""
 
@@ -285,9 +285,9 @@ def trace_context(
 ) -> JsonObj:
     """`trace-context`: one scrubbed bundle for /qa-sdet:qa-plan --trace. Writes nothing: the memory DB is opened read-only
     (none, or an unreadable one, is said in `memory` and `warnings`), no qa-out/, nothing in a source folder."""
-    proj = ops.project_dir(project)
+    proj = workspace.project_dir(project)
     cfg = core.config()
-    keys = ops.expand_keys(ticket_args, cfg.get("jiraKeyPrefix")) if ticket_args else []
+    keys = workspace.expand_keys(ticket_args, cfg.get("jiraKeyPrefix")) if ticket_args else []
     extra = explicit_repos(repos)
     ac_field = str(cfg.get("jiraAcField") or "").strip()
     ac_field = ac_field if re.fullmatch(r"customfield_\d+", ac_field) else ""
@@ -335,16 +335,16 @@ def trace_out(
     exists (a dangling link counts). Makes qa-out/ (owner-only, git-excluded) and traces/ (owner-only); refuses a link
     or a file in either's place. The stem: the ticket's folder name (one key), the keys joined (several, the title's
     slug after them), or the label's slug."""
-    proj = ops.project_dir(project)
+    proj = workspace.project_dir(project)
     if bool(keys) == bool(label) or (title and not keys):
         raise core.BadInput("trace-out: give --keys (with an optional --title) or --label")
     if len(keys) == 1:
-        stem = ops.ticket_folder_name(keys[0], title)
+        stem = workspace.ticket_folder_name(keys[0], title)
     elif keys:
-        slug = ops.ticket_slug(title)
-        stem = ops.run_label(keys=list(keys)) + (f"-{slug}" if slug else "")
+        slug = workspace.ticket_slug(title)
+        stem = workspace.run_label(keys=list(keys)) + (f"-{slug}" if slug else "")
     else:
-        stem = ops.ticket_slug(label, max_len=60) or "trace"
+        stem = workspace.ticket_slug(label, max_len=60) or "trace"
     out = core.ensure_qa_out(proj)
     core.git_exclude(proj)  # a qa-out made before git init, or by hand: excluded now too
     traces = out / TRACES_DIR

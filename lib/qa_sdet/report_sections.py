@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from . import core, md, ops, results, scrub, signals
+from . import core, md, results, scrub, signals, workspace
 from .report_blocks import (
     COVERAGE_ICON,
     Folder,
@@ -149,7 +149,7 @@ def ticket_link(key, cfg):
     Jira key, else as escaped text."""
     base = core.jira_base_url(cfg.get("jiraBaseUrl")) if isinstance(cfg, dict) else ""
     k = " ".join(core.as_text(key).split())
-    return f"[{k}]({base}/browse/{k})" if base and ops.KEY_RE.fullmatch(k) else md.one_line(k)
+    return f"[{k}]({base}/browse/{k})" if base and workspace.KEY_RE.fullmatch(k) else md.one_line(k)
 
 
 def table(head, rows):
@@ -835,7 +835,7 @@ def _case_evidence(rep: Report, c):
     shown = [x + (" (not highlighted)" if c.get("annotated") is False else "") for x in shown]
     found = _finding_ids(rep, c)
     said = core.as_text(c.get("bug")).strip()
-    keys = [k for k in dict.fromkeys(ops.KEY_RE.findall(said.upper())) if not re.fullmatch(r"BUG-\d+", k)]
+    keys = [k for k in dict.fromkeys(workspace.KEY_RE.findall(said.upper())) if not re.fullmatch(r"BUG-\d+", k)]
     other = keys if found else [md.cell(said)] if said and results.names_bug(said) else []  # a Jira key it names
     return md.Raw(", ".join(shown + found + other) or "—")
 

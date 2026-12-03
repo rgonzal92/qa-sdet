@@ -11,7 +11,7 @@ import shlex
 from pathlib import Path
 from urllib.parse import quote
 
-from . import audit, core, md, ops, results, scrub, signals
+from . import audit, core, md, results, scrub, signals, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -186,7 +186,7 @@ def jira_of(b, states):
     """(status, Jira key) of the memory bug this one is (filed before, now seen again), else (None, None)."""
     h = results.stored_hash(b)
     return next(
-        ((st, k) for full, (st, k, *_) in states.items() if k and full.startswith(h) and ops.KEY_RE.fullmatch(k)),
+        ((st, k) for full, (st, k, *_) in states.items() if k and full.startswith(h) and workspace.KEY_RE.fullmatch(k)),
         (None, None),
     )
 
@@ -276,10 +276,12 @@ def _filing(b, owners, run_abs, cfg, states, doubt):
         cmds = [f"acli jira workitem comment create --key {known} --body-file {shlex.quote(str(draft))}"]
     else:
         proj = next(
-            (re.sub(r"-\d+$", "", o) for o in owners if ops.KEY_RE.fullmatch(o.upper())),  # the key without its number
+            (
+                re.sub(r"-\d+$", "", o) for o in owners if workspace.KEY_RE.fullmatch(o.upper())
+            ),  # the key without its number
             str(cfg.get("jiraProject") or "").strip() or "<PROJ>",
         )
-        ticket = next((o.upper() for o in owners if ops.KEY_RE.fullmatch(o.upper())), None)
+        ticket = next((o.upper() for o in owners if workspace.KEY_RE.fullmatch(o.upper())), None)
         link_type = str(cfg.get("jiraBugLinkType") or "").strip()
         say = (
             (f"Check it first ({md.one_line(doubt)}), then file it" if doubt else "File it")

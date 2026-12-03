@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from time import time as _wall_clock  # a marker's expiry; `time` is the call's own clock (its tests replace it)
 
-from . import core, evidence, ops, results, runfile, scrub, session, signals
+from . import core, evidence, results, runfile, scrub, session, signals, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -939,13 +939,13 @@ def _trace_records(run: Path, slug: str) -> list:
     (qa-out/.active.progress, written around each Bash call) while a marker that has not expired names this run and
     page, else the one the marker's stop kept (<run>/.data/trace-<slug>.jsonl)."""
     qa_out = core.qa_out_of(run)
-    live = ops.run_of(qa_out)
+    live = workspace.run_of(qa_out)
     try:
         alive = live is not None and float(live[0].get("expires") or 0) > _wall_clock()
     except (TypeError, ValueError):
         alive = False
     if live and alive and live[2] == slug and os.path.realpath(live[1]) == os.path.realpath(run):
-        return [r for _, r in ops._trace_lines(qa_out, live[0].get("expires"))]
+        return [r for _, r in workspace.trace_lines(qa_out, live[0].get("expires"))]
     try:
         lines = (run / ".data" / f"trace-{slug}.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -985,12 +985,12 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
     run = runfile._run_dir(run_dir, "run-cases")
     if not re.fullmatch(r"[\w.-]+", slug):
         raise core.BadInput("run-cases: --slug is the brief's `slug:` line")
-    fields = ops.brief_fields(run, slug)
+    fields = workspace.brief_fields(run, slug)
     if not fields.get("run_id"):
         raise core.BadInput(f"run-cases: no brief at {run / '.data' / f'brief-{slug}.md'} (dispatch writes it)")
     if fields.get("mode") != "ticket":
         raise core.BadInput(f"run-cases: a ticket run's tool; this brief's mode is {fields.get('mode') or '?'}")
-    may = ops.brief_may_change(results.read_text(run / ".data" / f"brief-{slug}.md"))
+    may = workspace.brief_may_change(results.read_text(run / ".data" / f"brief-{slug}.md"))
     if may is None:
         raise core.BadInput(
             "run-cases: this brief has no MAY CHANGE block, so nothing says what a script may save: run these cases "

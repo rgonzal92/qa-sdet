@@ -14,29 +14,29 @@ from unittest import mock
 
 from support import Base, cli, core, done
 
-from qa_sdet import evidence, ops
+from qa_sdet import evidence, ops, workspace
 
 
 class Keys(Base):
-    """ops.expand_keys: ticket numbers and keys become full Jira keys (rundir --keys, prep, plan-find)."""
+    """workspace.expand_keys: ticket numbers and keys become full Jira keys (rundir --keys, prep, plan-find)."""
 
     def test_expansion_validation_and_order(self):
         self.assertEqual(
-            ops.expand_keys(["1234", "ops-7,1250", "PROJ-1234"], "proj-"), ["PROJ-1234", "OPS-7", "PROJ-1250"]
+            workspace.expand_keys(["1234", "ops-7,1250", "PROJ-1234"], "proj-"), ["PROJ-1234", "OPS-7", "PROJ-1250"]
         )
-        self.assertEqual(ops.expand_keys(["1 2,3"], "PROJ"), ["PROJ-1", "PROJ-2", "PROJ-3"])
+        self.assertEqual(workspace.expand_keys(["1 2,3"], "PROJ"), ["PROJ-1", "PROJ-2", "PROJ-3"])
         for bad in ("abc", "PROJ-", "1-PROJ", "PROJ-12a", "S-1", "ß-12", "ﬀ-1"):  # ß.upper() is SS
             with self.assertRaises(core.BadInput) as e:
-                ops.expand_keys([bad], "PROJ")
+                workspace.expand_keys([bad], "PROJ")
             self.assertIn(repr(bad), str(e.exception))
         with self.assertRaisesRegex(core.BadInput, "jiraKeyPrefix"):
-            ops.expand_keys(["1234"], None)
-        self.assertEqual(ops.expand_keys(["OPS-7"], None), ["OPS-7"])  # full keys need no prefix
+            workspace.expand_keys(["1234"], None)
+        self.assertEqual(workspace.expand_keys(["OPS-7"], None), ["OPS-7"])  # full keys need no prefix
 
     def test_only_ascii_digits(self):  # OPS-١٢٣ was accepted and would go to Jira as is
         for bad in ("OPS-\u0661\u0662", "\u0661\u0662"):
             with self.assertRaises(core.BadInput):
-                ops.expand_keys([bad], "OPS")
+                workspace.expand_keys([bad], "OPS")
 
 
 class RunDir(Base):
@@ -44,7 +44,7 @@ class RunDir(Base):
 
     def test_dot_leading_last_segment_keeps_its_name(self):
         self.assertEqual(
-            [ops.route_slug(r) for r in ("/.well-known", "/form.html", "/", "/a/b.c.d")],
+            [workspace.route_slug(r) for r in ("/.well-known", "/form.html", "/", "/a/b.c.d")],
             [".well-known", "form", "home", "a-b.c"],
         )
 
@@ -81,8 +81,8 @@ class RunDir(Base):
             self.assertEqual(cli("rundir", str(self.proj), *bad)[0], 2, bad)
 
     def test_labels(self):
-        self.assertEqual(ops.run_label(["A-1", "B-2"]), "A-1+B-2")
-        self.assertEqual(ops.run_label(["A-1", "A-2", "A-3", "A-4", "A-5"]), "A-1+A-2+A-3+2more")
+        self.assertEqual(workspace.run_label(["A-1", "B-2"]), "A-1+B-2")
+        self.assertEqual(workspace.run_label(["A-1", "A-2", "A-3", "A-4", "A-5"]), "A-1+A-2+A-3+2more")
         for route, slug in (
             ("/form.html", "form"),
             ("/incidents/list", "incidents-list"),
@@ -92,9 +92,9 @@ class RunDir(Base):
             ("/", "home"),
             ("/a?x=1", "a"),
         ):
-            self.assertEqual(ops.run_label(route=route), slug, route)
-        self.assertEqual(ops.run_label(keys=["A-1"], prefix="plan-"), "plan-A-1")
-        self.assertEqual(ops.run_label(label="init crawl/../x"), "init-crawl-..-x")
+            self.assertEqual(workspace.run_label(route=route), slug, route)
+        self.assertEqual(workspace.run_label(keys=["A-1"], prefix="plan-"), "plan-A-1")
+        self.assertEqual(workspace.run_label(label="init crawl/../x"), "init-crawl-..-x")
 
     def test_folders_suffix_and_git_exclude(self):
         subprocess.run(["git", "init", "-q", str(self.proj)], check=True)
@@ -224,14 +224,14 @@ class RunDir(Base):
         code, out, err = cli("rundir", str(self.proj), "--label", "speed limit form " * 20)
         self.assertEqual((code, err), (0, ""))
         self.assertTrue(Path(out.strip()).is_dir())
-        self.assertLessEqual(len(ops.run_label(route="/" + "a/" * 200, prefix="plan-")), 80)
+        self.assertLessEqual(len(workspace.run_label(route="/" + "a/" * 200, prefix="plan-")), 80)
         code, _, err = cli("rundir", str(self.proj), "--keys", "AB-1", "--keys", "AB-2")
         self.assertEqual(code, 2)
         self.assertIn("--keys given twice", err)
 
 
 class TicketFolderName(Base):
-    """qa-out/<KEY>-<slug>: ops.ticket_slug, ticket_folder_name, ticket_folder_key and ticket_folders_for are the one
+    """qa-out/<KEY>-<slug>: workspace.ticket_slug, ticket_folder_name, ticket_folder_key and ticket_folders_for are the one
     rule every reader and writer of a ticket's folder goes by."""
 
     def test_a_title_becomes_a_short_lowercase_slug_after_the_key(self):
@@ -248,20 +248,24 @@ class TicketFolderName(Base):
             ("proj-7", "Speed form", "PROJ-7-speed-form"),  # a Jira key is upper case: the folder is found by it
         ):
             with self.subTest(title=title):
-                self.assertEqual(ops.ticket_folder_name(key, title), name)
+                self.assertEqual(workspace.ticket_folder_name(key, title), name)
         long = "Speed limit form rejects values above the posted limit on every road type"
-        self.assertEqual(ops.ticket_slug(long), "speed-limit-form-rejects-values-above-the-posted")  # a word boundary
-        self.assertEqual(ops.TICKET_SLUG_MAX, 50)
-        self.assertEqual(ops.ticket_slug("a" * 70), "a" * 50)  # one long word is cut, with no hyphen left at the end
-        self.assertEqual(ops.ticket_slug("ab-" + "c" * 60), "ab-" + "c" * 47)
+        self.assertEqual(
+            workspace.ticket_slug(long), "speed-limit-form-rejects-values-above-the-posted"
+        )  # a word boundary
+        self.assertEqual(workspace.TICKET_SLUG_MAX, 50)
+        self.assertEqual(
+            workspace.ticket_slug("a" * 70), "a" * 50
+        )  # one long word is cut, with no hyphen left at the end
+        self.assertEqual(workspace.ticket_slug("ab-" + "c" * 60), "ab-" + "c" * 47)
         for bad in ("", "bad key", "PROJ-", "PROJ-1+PROJ-2", "ß-12"):
             with self.subTest(bad=bad), self.assertRaises(core.BadInput):
-                ops.ticket_folder_name(bad, "x")
+                workspace.ticket_folder_name(bad, "x")
 
     def test_no_title_or_one_with_no_latin_letter_leaves_the_bare_key(self):
         for title in (None, "", "   ", "---!!!", "日本語のタイトル", False):
             with self.subTest(title=title):
-                self.assertEqual(ops.ticket_folder_name("PROJ-1", title), "PROJ-1")  # never PROJ-1-
+                self.assertEqual(workspace.ticket_folder_name("PROJ-1", title), "PROJ-1")  # never PROJ-1-
 
     def test_the_key_of_a_folder_name_is_read_only_from_a_tickets_folder(self):
         for name, key in (
@@ -270,9 +274,9 @@ class TicketFolderName(Base):
             ("QA-123-404-error", "QA-123"),
             ("PROJ-1230-other", "PROJ-1230"),
         ):
-            self.assertEqual(ops.ticket_folder_key(name), key, name)
+            self.assertEqual(workspace.ticket_folder_key(name), key, name)
         for name in ("PROJ-1+PROJ-2", "2026-11-24-PROJ-1", "plan-1", "explore-2", "runs", "init", "", "proj-1"):
-            self.assertEqual(ops.ticket_folder_key(name), "", name)
+            self.assertEqual(workspace.ticket_folder_key(name), "", name)
 
     def test_the_folders_of_one_key_are_its_real_folders_only(self):
         out = self.proj / "qa-out"
@@ -280,10 +284,10 @@ class TicketFolderName(Base):
             (out / name).mkdir(parents=True)
         (out / "PROJ-1-notes").write_text("x")
         (out / "PROJ-1-link").symlink_to(out / "PROJ-1")
-        self.assertEqual([p.name for p in ops.ticket_folders_for(out, "proj-1")], ["PROJ-1", "PROJ-1-login"])
-        self.assertEqual(ops.ticket_folders_for(out, "PROJ-2"), [])
-        self.assertEqual(ops.ticket_folders_for(out, "not a key"), [])
-        self.assertEqual(ops.ticket_folders_for(self.t / "nope", "PROJ-1"), [])
+        self.assertEqual([p.name for p in workspace.ticket_folders_for(out, "proj-1")], ["PROJ-1", "PROJ-1-login"])
+        self.assertEqual(workspace.ticket_folders_for(out, "PROJ-2"), [])
+        self.assertEqual(workspace.ticket_folders_for(out, "not a key"), [])
+        self.assertEqual(workspace.ticket_folders_for(self.t / "nope", "PROJ-1"), [])
 
 
 class TicketFolderCli(Base):
@@ -291,7 +295,7 @@ class TicketFolderCli(Base):
 
     def setUp(self):
         super().setUp()
-        self.out = ops.project_dir(self.proj) / "qa-out"
+        self.out = workspace.project_dir(self.proj) / "qa-out"
 
     def test_rundir_names_a_ticket_folder_by_its_title_and_prints_only_its_path(self):
         self.config(jiraKeyPrefix="PROJ")
@@ -323,7 +327,7 @@ class TicketFolderLife(Base):
 
     def setUp(self):
         super().setUp()
-        self.out = ops.project_dir(self.proj) / "qa-out"
+        self.out = workspace.project_dir(self.proj) / "qa-out"
 
     def rundir(self, key, title=None, rename=False):
         with contextlib.redirect_stderr(io.StringIO()) as err:
@@ -398,7 +402,7 @@ class TicketFolderRename(Base):
         self.proj = self.t / "qa_proj%x"  # LIKE would read _ and % as wildcards
         self.proj.mkdir()
         self.config(app="x", qaBaseUrl="https://qa.example", allowedHosts=["qa.example"])
-        self.out = ops.project_dir(self.proj) / "qa-out"
+        self.out = workspace.project_dir(self.proj) / "qa-out"
 
     def ticket(self):
         from support import PLAN1, RUN_FORM
@@ -1182,7 +1186,9 @@ class Prune(Base):
             os.utime(f, (week_ago, week_ago))
         self.assertEqual(ops.prune(self.proj), 2)
         self.assertEqual([f.exists() for f in strays], [False, False])
-        self.assertIn(self.home / ".playwright-cli", [*ops.capture_dirs(self.proj), self.home / ".playwright-cli"])
+        self.assertIn(
+            self.home / ".playwright-cli", [*workspace.capture_dirs(self.proj), self.home / ".playwright-cli"]
+        )
         self.assertEqual(cli("prune", str(self.proj), str(run))[0], 0)  # a home run is a run folder
         self.assertEqual(cli("prune", str(self.proj), str(self.home))[0], 2)  # the home is none
 

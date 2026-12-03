@@ -259,7 +259,7 @@ def correlate_runs(events: list[JsonObj]) -> list[RunProfile]:
 
 
 def verb_totals(summaries: list[JsonObj]) -> dict[str, dict[str, Any]]:
-    """{verb: {n, s, fail}} over the run summaries' `verbs` (ops._trace_totals), the most time first."""
+    """{verb: {n, s, fail}} over the run summaries' `verbs` (workspace.trace_totals), the most time first."""
     total: dict[str, list[float]] = {}
     for s in summaries:
         for verb, st in (s.get("verbs") or {}).items() if isinstance(s.get("verbs"), dict) else ():

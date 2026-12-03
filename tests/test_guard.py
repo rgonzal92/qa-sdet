@@ -575,6 +575,30 @@ class ImportBoundaries(unittest.TestCase):
                 found = runtime_imports(ROOT / f"lib/qa_sdet/{name}.py")
                 self.assertEqual([n for n in found if n.startswith(".") or n.startswith("qa_sdet")], [])
 
+    def test_lib_modules_import_each_other_without_a_cycle(self):  # an import inside a function counts too
+        lib = ROOT / "lib/qa_sdet"
+        mods = {p.stem for p in lib.glob("*.py")} - {"__init__"}
+        rel = lambda n: n[1:].split(".")[0]
+        graph = {
+            m: {rel(n) for n in runtime_imports(lib / f"{m}.py") if n.startswith(".") and rel(n) in mods} - {m}
+            for m in mods
+        }
+        cycles, state = [], {}
+
+        def visit(m, path):
+            state[m] = 1
+            for n in sorted(graph[m]):
+                if state.get(n) == 1:
+                    cycles.append(" -> ".join(path[path.index(n) :] + [n]))
+                elif n not in state:
+                    visit(n, [*path, n])
+            state[m] = 2
+
+        for m in sorted(mods):
+            if m not in state:
+                visit(m, [m])
+        self.assertEqual(cycles, [])
+
     def test_the_check_sees_imports_in_functions_and_skips_type_checking_blocks(self):
         src = TMP / "boundary_probe.py"
         src.write_text(

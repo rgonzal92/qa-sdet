@@ -293,7 +293,7 @@ class PlaywrightCli(BrowserBase):
 
 
 class FrameNames(BrowserBase):
-    """probe.PAGE_RC: what the probes find in a frame is named by the frame's id, else its name, before its place
+    """session.PAGE_RC: what the probes find in a frame is named by the frame's id, else its name, before its place
     among the shown ones, read in the same call (moved here from the crawl's tests, 2026-12-01)."""
 
     def test_a_frame_is_named_by_its_id_or_its_name_and_acts_as_written(self):

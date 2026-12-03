@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from . import core, ops, results
+from . import core, results, workspace
 
 
 def _clip(s, n):
@@ -234,8 +234,8 @@ def _named_run(proj, run_dir):
 
 
 def _own_folder(qa_out, key):
-    """The one folder of ticket `key` in qa_out (ops.ticket_folders_for), or None; BadInput when it has two."""
-    found = ops.ticket_folders_for(qa_out, key)
+    """The one folder of ticket `key` in qa_out (workspace.ticket_folders_for), or None; BadInput when it has two."""
+    found = workspace.ticket_folders_for(qa_out, key)
     if len(found) > 1:
         raise core.BadInput(
             f"plan-find: several folders for {key.strip().upper()} in {qa_out}: {', '.join(p.name for p in found)} "
@@ -246,7 +246,7 @@ def _own_folder(qa_out, key):
 
 def plan_find(project, keys=None, run_dir=None):
     """Find the newest reusable plan and/or latest ticket run for `keys`, or inspect a specific `--run` folder."""
-    proj = ops.project_dir(project)
+    proj = workspace.project_dir(project)
     if run_dir is not None:
         target = _named_run(proj, run_dir)
         if not target.is_dir() or not core.is_run_dir(target):

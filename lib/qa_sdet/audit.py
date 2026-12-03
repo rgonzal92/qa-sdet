@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from . import core, ops, results
+from . import core, results, workspace
 
 # references/bug-draft.md as checks: (critical, problem, test). Critical = the repro or the record is useless.
 SPEC_CHECKS = [
@@ -215,7 +215,7 @@ def _unlisted_changes(run_dir, slug, run):
     except (OSError, ValueError):  # a check that can't read its files holds nobody back
         return []
     was = prior.get("run") if isinstance(prior, dict) else None
-    earlier = ops.plain_lines(was.get("changes")) if isinstance(was, dict) else []
+    earlier = workspace.plain_lines(was.get("changes")) if isinstance(was, dict) else []
     if not c or not c["calls"] or set(c["said"]) - set(earlier):
         return []
     return [
@@ -236,7 +236,7 @@ def verify_run(run_dir, slug, since=0, closing=False):
     BLOCKED), so the checks of a completed run fire before it is closed, not in the stop hook after."""
     run_dir, data = Path(run_dir), Path(run_dir) / ".data"
     rf = data / f"run-{slug}.json"
-    mode = ops.brief_fields(run_dir, slug).get("mode")  # the head only: page text below it names no mode
+    mode = workspace.brief_fields(run_dir, slug).get("mode")  # the head only: page text below it names no mode
     tools = (  # the explorer never writes the run file itself (the guard denies it): these commands do
         f"record each case with `qa-mem case '{run_dir}' --slug {slug} <TC-id> <STATUS> --note '<line>'` and the rest "
         f"with `qa-mem record '{run_dir}' --slug {slug} '<json>'`, then close with `qa-mem finish '{run_dir}' --slug "

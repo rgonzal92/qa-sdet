@@ -8,7 +8,7 @@ import os
 import re
 from pathlib import Path
 
-from . import core, md, scrub
+from . import core, md, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -54,9 +54,8 @@ def earlier_attempt(data, slug):
 def given_cases(run_dir: str | Path, slug: str) -> list[str]:
     """The ids of the plan's cases on the route of brief-<slug>.md: each needs a status in run-<slug>.json before its
     explorer stops (audit.verify_run)."""
-    from . import ops  # the brief's head: page text below it names no route
 
-    route = ops.brief_fields(run_dir, slug).get("route")
+    route = workspace.brief_fields(run_dir, slug).get("route")
     plan = load_json(Path(run_dir) / ".data" / "plan.json", [])
     return [
         str(c["id"])

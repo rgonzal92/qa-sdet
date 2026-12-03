@@ -474,7 +474,7 @@ def _next_digest_path(home, day):
 
 SAMPLES = 3  # distinct examples a group shows
 NOTICE_FIELDS = ("step", "part", "file", "source", "error_type", "status", "killed", "reached", "left")
-VERB_RE = re.compile(r"[a-z][a-z:-]*")  # a verb of the call trace (ops._verb_totals): never an argument
+VERB_RE = re.compile(r"[a-z][a-z:-]*")  # a verb of the call trace (workspace.verb_totals): never an argument
 
 
 def _group_counts(rows, key_fn, sample_fn):
@@ -598,7 +598,7 @@ def _run_stats(runs):
 
 
 def _trace_summary(traced, anon):
-    """Where the traced runs' time went (ops._trace_totals): calls, waits, denials, the slowest verbs."""
+    """Where the traced runs' time went (workspace.trace_totals): calls, waits, denials, the slowest verbs."""
     tot = lambda k: sum(r.get(k) or 0 for r in traced if isinstance(r.get(k), (int, float)))
     by = lambda k: sum((Counter(r[k]) for r in traced if isinstance(r.get(k), dict)), Counter())
     words = lambda c: ", ".join(f"`{anon.blocker(w)[:40]}` {n}" for w, n in c.most_common(10))
@@ -652,7 +652,7 @@ def _run_health(runs, anon):
     if not runs:
         return [*lines, "- No completed run summaries in this window."]
     lines += _run_stats(runs)
-    traced = [r for r in runs if isinstance(r.get("calls"), int)]  # the hooks' call trace (ops._trace_totals)
+    traced = [r for r in runs if isinstance(r.get("calls"), int)]  # the hooks' call trace (workspace.trace_totals)
     if traced:
         lines += _trace_summary(traced, anon)
     return lines + _notable_runs(runs, anon)

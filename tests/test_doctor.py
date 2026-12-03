@@ -17,7 +17,7 @@ from unittest import mock
 
 from support import Base, cli, cli_mod, core, done
 
-from qa_sdet import doctor, ops, session
+from qa_sdet import doctor, session, workspace
 
 
 class Doctor(Base):
@@ -255,7 +255,7 @@ class Doctor(Base):
         self.config(**good, jiraKeyPrefix="proj-")
         self.assertIn("ok   jiraKeyPrefix is a Jira project key", self.doctor_out())
         with self.assertRaisesRegex(core.BadInput, "jiraKeyPrefix .* must be a Jira project key"):
-            ops.expand_keys(["1234"], "PROJ-1234")
+            workspace.expand_keys(["1234"], "PROJ-1234")
         core.CONFIG.write_text("[1]")
         self.assertIn("must be one JSON object", self.doctor_out())
         core.CONFIG.write_text("{bad")
@@ -505,21 +505,21 @@ class Doctor(Base):
             self.assertIn("FIX  jiraBaseUrl", self.doctor_out(), bad)
 
     def test_qa_rules_over_the_brief_limit_or_a_symlink_get_a_fix_line(self):
-        """Found in the docs audit: the brief takes the project's qa-rules.md cut at ops.RULES_CAP characters and skips
+        """Found in the docs audit: the brief takes the project's qa-rules.md cut at workspace.RULES_CAP characters and skips
         a symlinked one, both silently, so a rule past the cut or in a linked file never reached the explorer."""
         self.config(app="x")
         rules = self.proj / "qa-rules.md"
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
         self.assertNotIn("qa-rules.md", self.doctor_out())  # no rules file: nothing to say
-        rules.write_text("\n" + "r" * ops.RULES_CAP + "\n\n")  # the brief strips it first: all of it fits
+        rules.write_text("\n" + "r" * workspace.RULES_CAP + "\n\n")  # the brief strips it first: all of it fits
         out = self.doctor_out()
-        self.assertIn(f"ok   qa-rules.md ({ops.RULES_CAP} of {ops.RULES_CAP} characters)", out)
+        self.assertIn(f"ok   qa-rules.md ({workspace.RULES_CAP} of {workspace.RULES_CAP} characters)", out)
         self.assertNotIn("FIX  qa-rules.md", out)
-        rules.write_text("r" * (ops.RULES_CAP + 1))
+        rules.write_text("r" * (workspace.RULES_CAP + 1))
         out = self.doctor_out()
         self.assertIn(
-            f"FIX  qa-rules.md is {ops.RULES_CAP + 1} characters: runs read only the first {ops.RULES_CAP}  -> shorten "
-            f"{rules} to {ops.RULES_CAP} characters or fewer (the rest never reaches the explorer)\n",
+            f"FIX  qa-rules.md is {workspace.RULES_CAP + 1} characters: runs read only the first {workspace.RULES_CAP}  -> shorten "
+            f"{rules} to {workspace.RULES_CAP} characters or fewer (the rest never reaches the explorer)\n",
             out,
         )
         real = self.t / "shared-rules.md"
@@ -1135,7 +1135,7 @@ class SetupPermissions(Base):
         (self.t / "settings.json.bak-20261124000000").symlink_to(victim)
         doctor.merge_permissions(s, stamp="20261124000000")
         self.assertFalse(victim.exists())
-        # L4: non-ASCII jiraKeyPrefix 'ß' fails doctor check (matching ops.expand_keys)
+        # L4: non-ASCII jiraKeyPrefix 'ß' fails doctor check (matching workspace.expand_keys)
         good = dict(
             app="x",
             qaBaseUrl="https://qa.example.com",

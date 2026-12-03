@@ -15,7 +15,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import audit, core, ops, results
+from . import audit, core, results, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -96,7 +96,7 @@ def _brief(run: Path, slug: str, what: str) -> dict[str, str]:
     run)."""
     if not re.fullmatch(r"[\w.-]+", slug):
         raise core.BadInput(f"{what}: --slug is the brief's `slug:` line")
-    fields = ops.brief_fields(run, slug)
+    fields = workspace.brief_fields(run, slug)
     if not fields.get("run_id"):
         raise core.BadInput(
             f"{what}: no brief with a run_id at {run / '.data' / f'brief-{slug}.md'} (dispatch writes it)"
@@ -122,7 +122,7 @@ def _locked(run: Path, slug: str) -> Iterator[None]:
 
 
 def load_or_start(run: Path, slug: str, fields: dict[str, str]) -> JsonObj:
-    """run-<slug>.json, or a new one from the brief (ops.run_skeleton) when there is none, it can't be read, or it is an
+    """run-<slug>.json, or a new one from the brief (workspace.run_skeleton) when there is none, it can't be read, or it is an
     earlier dispatch's: another run id, or older than the brief (dispatch saved that one for results.carry_prior)."""
     data = run / ".data"
     try:
@@ -130,7 +130,7 @@ def load_or_start(run: Path, slug: str, fields: dict[str, str]) -> JsonObj:
     except (OSError, ValueError, RecursionError):
         doc = None
     if not isinstance(doc, dict) or doc.get("run_id") != fields["run_id"] or results.earlier_attempt(data, slug):
-        doc = ops.run_skeleton(fields, core.config(), fields["mode"])
+        doc = workspace.run_skeleton(fields, core.config(), fields["mode"])
     return doc
 
 

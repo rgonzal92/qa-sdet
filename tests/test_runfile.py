@@ -12,7 +12,7 @@ from unittest import mock
 
 from support import PLAN, Base, cli, triage
 
-from qa_sdet import audit, ops, results, session
+from qa_sdet import audit, results, session, workspace
 
 BASE = "https://qa.example.com"
 CFG = {"qaBaseUrl": BASE, "allowedHosts": ["qa.example.com"], "browser": "chrome"}
@@ -93,18 +93,18 @@ class RunFileBase(Base):
 
 class BriefFields(RunFileBase):
     def test_the_head_of_the_brief_only(self):  # page text below it never names the run
-        f = ops.brief_fields(self.d, "form")
+        f = workspace.brief_fields(self.d, "form")
         self.assertEqual(
             (f["route"], f["target"], f["slug"], f["run_id"], f["mode"]),
             ("/form", f"{BASE}/form", "form", RID, "ticket"),
         )
-        self.assertEqual(ops.brief_fields(self.d, "nope"), {})
+        self.assertEqual(workspace.brief_fields(self.d, "nope"), {})
 
     def test_it_reads_the_brief_dispatch_writes(self):
         code, out, err = cli("dispatch", str(self.d), "--route", "/form", "--mode", "ticket")
         self.assertEqual(code, 0, err)
         slug = json.loads(out)["slug"]
-        f = ops.brief_fields(self.d, slug)
+        f = workspace.brief_fields(self.d, slug)
         self.assertEqual((f["route"], f["mode"], f["out"]), ("/form", "ticket", str(self.d)))
         self.assertTrue(f["run_id"].startswith(f"ticket-{slug}-"), f)
 

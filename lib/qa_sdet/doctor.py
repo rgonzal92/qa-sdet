@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import core, plugin_log, session
+from . import core, plugin_log, session, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:
@@ -634,7 +634,6 @@ def _check_config_pi(out, cfg):
 
 def _check_rules(out, ctx):
     """The project's qa-rules.md as the brief takes it (ops): a symlink is skipped, a long one cut at RULES_CAP."""
-    from . import ops
 
     rules = ctx.project / "qa-rules.md"
     if os.path.islink(rules):
@@ -652,11 +651,11 @@ def _check_rules(out, ctx):
         out.line(False, f"qa-rules.md readable ({e.strerror})", f"chmod u+r {rules}")
         return
     out.line(
-        size <= ops.RULES_CAP,
-        f"qa-rules.md ({size} of {ops.RULES_CAP} characters)"
-        if size <= ops.RULES_CAP
-        else f"qa-rules.md is {size} characters: runs read only the first {ops.RULES_CAP}",
-        f"shorten {rules} to {ops.RULES_CAP} characters or fewer (the rest never reaches the explorer)",
+        size <= workspace.RULES_CAP,
+        f"qa-rules.md ({size} of {workspace.RULES_CAP} characters)"
+        if size <= workspace.RULES_CAP
+        else f"qa-rules.md is {size} characters: runs read only the first {workspace.RULES_CAP}",
+        f"shorten {rules} to {workspace.RULES_CAP} characters or fewer (the rest never reaches the explorer)",
     )
 
 

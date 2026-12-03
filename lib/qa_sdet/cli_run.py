@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import core, usage
+from . import core, usage, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -36,7 +36,7 @@ def cmd_rundir(args: list[str]) -> int | None:
             "rundir: --rename moves a ticket's folder to the name its --title gives (--keys KEY --title)"
         )
     if "--keys" in o:  # a ticket's folder is <KEY>-<slug>, reused by every re-run: one ticket each, a plan in it too
-        keys = ops.expand_keys([o["--keys"]], core.config().get("jiraKeyPrefix"))
+        keys = workspace.expand_keys([o["--keys"]], core.config().get("jiraKeyPrefix"))
         if len(keys) > 1:
             raise core.BadInput(
                 f"rundir: one folder per ticket; make one `qa-mem rundir --keys` call per ticket ({', '.join(keys)})"
@@ -45,7 +45,7 @@ def cmd_rundir(args: list[str]) -> int | None:
             raise core.BadInput("rundir: --prefix is for --route and --label; a ticket's plan goes in its folder")
         print(ops.ticket_rundir(o["_"][0], keys[0], o.get("--title"), bool(o.get("--rename"))))
     else:
-        label = ops.run_label(None, o.get("--route"), o.get("--label"), o.get("--prefix") or "")
+        label = workspace.run_label(None, o.get("--route"), o.get("--label"), o.get("--prefix") or "")
         run = ops.make_rundir(o["_"][0], label, plan=o.get("--prefix") == "plan-")  # a plan in qa-out, else qa-out/runs
         if o.get("--init-explore"):
             ops.init_explore_plan(run, o.get("--route"), o.get("--title") or o.get("--route") or o["--label"])
@@ -87,11 +87,11 @@ def cmd_session_check(args: list[str]) -> int | None:
 
 
 def cmd_page_start(args: list[str]) -> int | None:
-    from . import session
+    from . import ops
 
     if len(args) != 1:
         raise core.BadInput("usage: qa-mem page-start <url>")
-    return session.page_start(args[0])
+    return ops.page_start(args[0])
 
 
 def cmd_api_probe(args: list[str]) -> int | None:
@@ -289,7 +289,12 @@ def cmd_dup_check(args: list[str]) -> int | None:
     if o.get("--all"):
         if len(o["_"]) != 1 or not (Path(o["_"][0]) / ".data").is_dir():
             raise core.BadInput(f"usage: qa-mem dup-check {usage.COMMANDS['dup-check']}")
-        print(inbox.dup_check_all(o["_"][0]))
+        said, searched = inbox.dup_check_all(o["_"][0])
+        if searched:  # the hits are saved: the report shows them (inbox sits below report)
+            from . import report
+
+            report.write_report(Path(o["_"][0]).resolve())
+        print(said)
         return 0
     if len(args) != 2 or not (Path(args[0]) / ".data").is_dir() or not re.fullmatch(r"BUG-\d+", args[1]):
         raise core.BadInput("usage: <acli jira workitem search ... --json> | qa-mem dup-check <run dir> <BUG-n>")
@@ -321,12 +326,12 @@ def cmd_audit_bugs(args: list[str]) -> int | None:
 
 
 def cmd_plan_find(args: list[str]) -> int | None:
-    from . import ops, runstate
+    from . import runstate
 
     o = usage.opts(args, valued=("--keys", "--run"))
     if len(o["_"]) != 1 or sum(k in o for k in ("--keys", "--run")) != 1:
         raise core.BadInput("usage: qa-mem plan-find <project> (--keys K1,K2 | --run DIR)")
-    keys = ops.expand_keys([o["--keys"]], core.config().get("jiraKeyPrefix")) if "--keys" in o else None
+    keys = workspace.expand_keys([o["--keys"]], core.config().get("jiraKeyPrefix")) if "--keys" in o else None
     print(json.dumps(runstate.plan_find(o["_"][0], keys=keys, run_dir=o.get("--run")), indent=1))
     return 0
 
@@ -347,12 +352,12 @@ def cmd_trace_context(args: list[str]) -> int | None:
 
 
 def cmd_trace_out(args: list[str]) -> int | None:
-    from . import ops, trace
+    from . import trace
 
     o = usage.opts(args, valued=("--keys", "--title", "--label"))
     if len(o["_"]) != 1 or ("--keys" in o) == ("--label" in o) or ("--title" in o and "--keys" not in o):
         raise core.BadInput(f"usage: qa-mem trace-out {usage.COMMANDS['trace-out']}")
-    keys = ops.expand_keys([o["--keys"]], core.config().get("jiraKeyPrefix")) if "--keys" in o else []
+    keys = workspace.expand_keys([o["--keys"]], core.config().get("jiraKeyPrefix")) if "--keys" in o else []
     print(trace.trace_out(o["_"][0], keys=keys, title=o.get("--title"), label=o.get("--label")))
     return 0
 

@@ -318,7 +318,7 @@ class Dispatch(Base):
         """Found live: the plan named the records a ticket's cases use, the brief didn't pass them on, and an explorer
         opened another record of the shared QA data. A ticket brief carries the test data of the tickets whose cases it
         gives (scrubbed, capped); an explore brief has none, nor has a brief whose plan names none."""
-        from qa_sdet import ops
+        from qa_sdet import ops, workspace
 
         plan = self.run_dir / ".data/plan.json"
         data = json.loads(plan.read_text())
@@ -340,7 +340,7 @@ class Dispatch(Base):
         self.assertLess(one.index("MAY CHANGE"), one.index("TEST DATA"))
         self.assertLess(one.index("TEST DATA"), one.index("RULES:"))
         self.assertIn(head + "- PROJ-2: site North; record qa-sdet-incident-3\n", brief("/list?a=2"))
-        self.assertEqual(ops.brief_may_change(one), [])  # the block after MAY CHANGE is none of its lines
+        self.assertEqual(workspace.brief_may_change(one), [])  # the block after MAY CHANGE is none of its lines
         self.assertNotIn("TEST DATA", brief("/list?a=1", "--mode", "explore"))
         tickets[0]["plan"]["test_data"] = "x" * 9000
         plan.write_text(json.dumps({**data, "tickets": tickets}))

@@ -3,18 +3,15 @@
 import json
 import re
 import shutil
-import subprocess
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
-from . import core, md, ops, results, runstate, scrub
+from . import core, jira, md, results, runstate, scrub, workspace
 
 SEARCH_LIMIT = 50  # the qa-inbox skill's `--limit`: a search that brings exactly this many may have stopped there
 
 
 # ---------- inbox: Jira tickets assigned to me, NEW ones flagged ----------
-def _name(v):
-    return str(v.get("name") or v.get("value") or "") if isinstance(v, dict) else str(v or "")
 
 
 def inbox_items(data):
@@ -25,7 +22,7 @@ def inbox_items(data):
         raise core.BadInput("inbox: expected a list of Jira items (or an object with issues / workItems / values)")
     out = []
     for it in data:
-        if not isinstance(it, dict) or not ops.KEY_RE.fullmatch(str(it.get("key") or "").upper()):
+        if not isinstance(it, dict) or not workspace.KEY_RE.fullmatch(str(it.get("key") or "").upper()):
             continue
         f = fd if isinstance(fd := it.get("fields"), dict) else {}
         get = lambda k: f.get(k) if f.get(k) is not None else it.get(k)  # noqa: B023 - called in this loop pass
@@ -33,8 +30,8 @@ def inbox_items(data):
             {
                 "key": str(it["key"]).upper(),
                 "summary": core.short(" ".join(str(get("summary") or "").split()), 100),
-                "status": _name(get("status")),
-                "priority": _name(get("priority")),
+                "status": jira.field_name(get("status")),
+                "priority": jira.field_name(get("priority")),
                 "updated": str(get("updated") or ""),
             }
         )
@@ -64,7 +61,7 @@ def unread_plan_key(p, d):
     gives no ticket a verdict (it can't be read): that ticket's newest run is BLOCKED, and no older folder's verdict
     stands in for it."""
     ran_unread = (d["runs"] or d["unread"]) and not results.plan_tickets(d["plan"])
-    return ops.ticket_folder_key(p.name) if ran_unread else ""
+    return workspace.ticket_folder_key(p.name) if ran_unread else ""
 
 
 def _qa_verdicts_by_key(qa_out, keys):
@@ -105,7 +102,7 @@ def inbox_path(project, create=False):
 def inbox(con, project, data, prefix=None, today=None):
     """Markdown for INBOX.md (also printed), written in the project's qa-out; tracks {key: status} in meta inbox_seen and
     cross-references the verdicts in qa-out/."""
-    proj = ops.project_dir(project)  # a typo must not create a stray folder
+    proj = workspace.project_dir(project)  # a typo must not create a stray folder
     out = proj / "qa-out"
     came = inbox_items(data)
     items = list({x["key"]: x for x in came}.values())  # a key listed twice (paged search) is one ticket
@@ -175,133 +172,6 @@ def inbox(con, project, data, prefix=None, today=None):
 
 
 # ---------- prep: single deterministic read-only ticket+plan+rules+memory bundle ----------
-def _acli_json(acli, argv, timeout=30):
-    try:
-        r = subprocess.run([acli, *argv], capture_output=True, text=True, errors="replace", timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return None, str(e)
-    if r.returncode != 0:
-        return None, core.short((r.stderr or r.stdout or f"exited {r.returncode}").strip(), 200)
-    try:
-        return json.loads(r.stdout), None
-    except (ValueError, RecursionError) as e:
-        return None, f"unreadable JSON ({e})"
-
-
-ADF_JOIN = {
-    "doc": "\n",
-    "bulletList": "\n",
-    "orderedList": "\n",
-    "blockquote": "\n",
-    "panel": "\n",
-    "table": "\n",
-    "expand": "\n",
-    "tableRow": " | ",
-    "tableCell": " ",
-    "tableHeader": " ",
-    "listItem": " ",
-}
-
-
-def _adf_attr_text(node):
-    """Text of the inline nodes that carry it in attrs: a mention, a link card, a status lozenge, a date."""
-    a = node.get("attrs") if isinstance(node.get("attrs"), dict) else {}
-    if node.get("type") == "date" and str(a.get("timestamp") or "").isdigit():
-        return datetime.fromtimestamp(int(a["timestamp"]) / 1000, timezone.utc).strftime("%Y-%m-%d")
-    return next((str(a[k]) for k in ("text", "url", "shortName") if isinstance(a.get(k), (str, int)) and str(a[k])), "")
-
-
-def _adf_text(node, depth=0):
-    """Flatten Jira Cloud Atlassian Document Format (ADF) JSON to plain text so prep stays compact."""
-    if depth > 20 or node is None:
-        return ""
-    if isinstance(node, str):
-        return node
-    if isinstance(node, dict):
-        if node.get("type") == "hardBreak":
-            return "\n"
-        if isinstance(node.get("text"), str):
-            return node["text"]
-        if isinstance(node.get("content"), list):
-            # a container ADF_JOIN doesn't name (action items, decisions, an expand in a table cell) puts its blocks
-            # (children with content of their own) on lines of their own; inline nodes (text, mentions) run on
-            blocks = any(isinstance(c, dict) and isinstance(c.get("content"), list) for c in node["content"])
-            text = ADF_JOIN.get(str(node.get("type")), "\n" if blocks else "").join(
-                t for t in (_adf_text(c, depth + 1) for c in node["content"]) if t
-            )
-            return f"- {text}" if node.get("type") == "listItem" and text else text
-        return _adf_attr_text(node)
-    if isinstance(node, list):
-        return "\n".join(t for t in (_adf_text(c, depth + 1) for c in node) if t)
-    return ""
-
-
-def _trim_comments(raw):
-    items = (
-        raw
-        if isinstance(raw, list)
-        else (
-            next((raw[k] for k in ("comments", "values", "items") if isinstance(raw.get(k), list)), [])
-            if isinstance(raw, dict)
-            else []
-        )
-    )
-    trimmed = []
-    for c in items[-20:]:
-        if isinstance(c, dict):
-            author = c.get("author")
-            who = (
-                author.get("displayName") or author.get("name") or "" if isinstance(author, dict) else str(author or "")
-            )
-            body = c.get("body")
-            if isinstance(body, dict) and body.get("type") == "doc":
-                body = _adf_text(body)
-            if isinstance(body, str) and len(body) > 1500:
-                body = body[:1500] + "…"
-            trimmed.append({"author": who, "created": str(c.get("created") or ""), "body": body})
-    return trimmed
-
-
-def _trim_links(raw):
-    """A ticket's `issuelinks` as a plan reads them: [{type (how the other issue is linked, in this direction), key,
-    summary, status}]. Jira gives each linked issue's status, priority and type as objects with their icon URLs
-    (found live: 31 KB of prep for a ticket with 5 links)."""
-    out = []
-    obj = lambda v: v if isinstance(v, dict) else {}
-    for link in raw if isinstance(raw, list) else []:
-        way = next((w for w in ("outward", "inward") if obj(obj(link).get(w + "Issue")).get("key")), "")
-        other, kind = obj(obj(link).get(way + "Issue")), obj(obj(link).get("type"))
-        if way:
-            out.append(
-                {
-                    "type": str(kind.get(way) or kind.get("name") or ""),
-                    "key": str(other["key"]),
-                    "summary": core.short(" ".join(str(obj(other.get("fields")).get("summary") or "").split()), 200),
-                    "status": _name(obj(other.get("fields")).get("status")),
-                }
-            )
-    return out
-
-
-def _ticket_fingerprint(fields, ac_field="", legacy=False):
-    """sha1 of what a ticket asks for: summary, description, the AC field and fix versions (rich text flattened). Only
-    case and spacing are noise: `<=` to `>=`, a sign or a `!` changes a requirement. legacy: the form that read all
-    punctuation as noise (core.norm), kept to recognise the snapshots plans already hold."""
-    import hashlib
-
-    same = core.norm if legacy else lambda s: " ".join(s.casefold().split())
-    text = lambda v: _adf_text(v) if isinstance(v, dict) else v if isinstance(v, str) else ""
-    fixes = sorted(
-        str(x.get("name") if isinstance(x, dict) else x)
-        for x in fields.get("fixVersions") or []
-        if isinstance(fields.get("fixVersions"), list)
-    )
-    parts = [
-        text(fields.get("summary")),
-        text(fields.get("description")),
-        text(fields.get(ac_field)) if ac_field else "",
-    ]
-    return hashlib.sha1("\n".join(same(x) for x in parts + fixes).encode(), usedforsecurity=False).hexdigest()
 
 
 def _with_drift(state, tickets, ac_field=""):
@@ -331,7 +201,7 @@ def _with_drift(state, tickets, ac_field=""):
             and old
             and was
             and was != snap["fields_sha1"]
-            and was != _ticket_fingerprint(t["fields"], ac_field, True)
+            and was != jira.ticket_fingerprint(t["fields"], ac_field, True)
         ):
             drift[t["key"]] = {"fields_changed": True, "prior_captured_at": old.get("captured_at")}
     lr = state.get("latest_run")
@@ -361,71 +231,10 @@ def _case_in_chain(run_dir, cid, hops=10):
     return None
 
 
-# an acli error that says it is not signed in, not that the ticket is wrong
-ACLI_AUTH_RE = re.compile(r"not (logged|signed) in|log ?in|sign ?in|auth|unauthori[sz]ed|\b401\b|credential", re.I)
 # what a ticket run needs from the config (references/run-setup.md, Config)
 RUN_CONFIG = ("app", "qaBaseUrl", "allowedHosts", "ssoHost", "jiraProject", "jiraKeyPrefix", "mapRoute", "buildSource")
 BROWSERS = ("chrome", "msedge", "firefox", "webkit")
 CODE_ROUTES, CODE_ROWS = 3, 40  # prep's code-map rules and endpoints: of the top candidate routes, each at most
-
-
-def _ticket_calls(acli, key, ac_field):
-    """(view result, view error, ac field used, comments, comments error) of one ticket: its view (without the AC field
-    when acli refuses it) beside its comment list."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    base_fields = "summary,description,labels,components,issuelinks,fixVersions"
-    fields = f"{base_fields},{ac_field}" if ac_field else base_fields
-
-    def view():
-        data, err = _acli_json(acli, ["jira", "workitem", "view", key, "--fields", fields, "--json"])
-        if err and ac_field and not ACLI_AUTH_RE.search(err):
-            data, err = _acli_json(acli, ["jira", "workitem", "view", key, "--fields", base_fields, "--json"])
-            return data, err, False
-        return data, err, bool(ac_field)
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        v = pool.submit(view)
-        c = pool.submit(_acli_json, acli, ["jira", "workitem", "comment", "list", "--key", key, "--json"])
-        return (*v.result(), *c.result())
-
-
-def _jira_tickets(acli, keys, ac_field):
-    """(tickets, the sign-in problem or ""): every ticket's view and comments read at once (no `auth status` call
-    before them: a signed-out acli is said by its first failed call)."""
-    from concurrent.futures import ThreadPoolExecutor
-
-    with ThreadPoolExecutor(max_workers=min(8, len(keys)) or 1) as pool:
-        answers = list(pool.map(lambda k: _ticket_calls(acli, k, ac_field), keys))
-    signed_out = next((e for a in answers for e in (a[1], a[4]) if e and ACLI_AUTH_RE.search(e)), "")
-    if signed_out:
-        return [], signed_out
-    tickets = []
-    for key, (data, err, used_ac, comm_raw, comm_err) in zip(keys, answers):
-        item = {
-            "key": key,
-            "fields": data.get("fields", data) if isinstance(data, dict) else data,
-            "comments": _trim_comments(comm_raw) if comm_raw is not None else [],
-        }
-        if isinstance(item["fields"], dict):  # Jira Cloud gives rich text as ADF trees: text is what a plan needs
-            for f in ("description", ac_field):
-                if f and isinstance(item["fields"].get(f), dict) and item["fields"][f].get("type") == "doc":
-                    item["fields"][f] = _adf_text(item["fields"][f])
-            if "issuelinks" in item["fields"]:
-                item["fields"]["issuelinks"] = _trim_links(item["fields"]["issuelinks"])
-        if ac_field and not used_ac and not err:
-            item["ac_field_skipped"] = ac_field
-        if isinstance(item["fields"], dict) and not err:  # what the plan was made against: drift shows on --retest
-            item["source_snapshot"] = {
-                "fields_sha1": _ticket_fingerprint(item["fields"], ac_field),
-                "captured_at": core.now(),
-            }
-        if err:
-            item["error"] = err
-        if comm_err:
-            item["comments_error"] = comm_err
-        tickets.append(item)
-    return tickets, ""
 
 
 def _config_missing(cfg):
@@ -458,20 +267,20 @@ def prep(con, project, key_args, *, query="", repos=()):
     or their Jira text changed since it. With no ticket, `query` (a description) is the text: no Jira, no plan state."""
     from . import codemap, memory, trace  # trace sits below this module
 
-    proj = ops.project_dir(project)
+    proj = workspace.project_dir(project)
     extra = trace.explicit_repos(repos)  # a mistyped --repo fails before any Jira call
     cfg = core.config()
-    keys = ops.expand_keys(key_args, cfg.get("jiraKeyPrefix")) if key_args else []
+    keys = workspace.expand_keys(key_args, cfg.get("jiraKeyPrefix")) if key_args else []
     ac_field = str(cfg.get("jiraAcField") or "").strip()
     ac_field = ac_field if re.fullmatch(r"customfield_\d+", ac_field) else ""
     acli = shutil.which("acli") if keys else None
-    tickets, signed_out = _jira_tickets(acli, keys, ac_field) if acli else ([], "")
+    tickets, signed_out = jira.tickets(acli, keys, ac_field) if acli else ([], "")
     acli_ok = (bool(acli) and not signed_out) if keys else None
     rules_path = proj / "qa-rules.md"
     rules = ""
     if rules_path.is_file() and not rules_path.is_symlink():
         try:
-            rules = rules_path.read_text(encoding="utf-8", errors="replace").strip()[: ops.RULES_CAP]
+            rules = rules_path.read_text(encoding="utf-8", errors="replace").strip()[: workspace.RULES_CAP]
         except OSError:
             rules = ""
     said = []  # the tickets' own words: what memory should look up for this plan
@@ -542,20 +351,6 @@ DEFAULT_INBOX_JQL = "assignee = currentUser() AND statusCategory != Done ORDER B
 DUP_TERMS = 3  # plain words of a draft's title in its Known bugs search (references/jira.md)
 
 
-def _jira_items(data):
-    """The work items of an acli search answer: a list, or one under issues / workItems / values."""
-    if isinstance(data, list):
-        return data
-    return next(
-        (
-            data[k]
-            for k in ("issues", "workItems", "values")
-            if isinstance(data, dict) and isinstance(data.get(k), list)
-        ),
-        [],
-    )
-
-
 def save_dups(run_dir, found):
     """found {BUG-n: acli search answer} saved in <run>/.data/jira-dups.json as {BUG-n: [{key, summary}]} (at most 10,
     summaries scrubbed, the plan's own tickets left out: a ticket of type Bug finds itself); returns what it saved."""
@@ -571,7 +366,7 @@ def save_dups(run_dir, found):
     for bid, data in found.items():
         items = [
             x
-            for x in _jira_items(data)
+            for x in jira.items(data)
             if isinstance(x, dict) and x.get("key") and str(x.get("key")).strip().upper() not in own
         ]
         out[bid] = saved[bid] = [
@@ -597,21 +392,20 @@ def dup_terms(title):
 
 def dup_check_all(run_dir):
     """`qa-mem dup-check <run> --all`: run-setup's duplicate check for each CONFIRMED draft of the run at once: its
-    Known bugs search (references/jira.md, read-only acli, all in parallel), the hits saved (save_dups), then one
-    report. The lines to print: each draft's count and possible duplicates."""
+    Known bugs search (references/jira.md, read-only acli, all in parallel) and the hits saved (save_dups). (The lines
+    to print: each draft's count and possible duplicates; whether anything was searched, so the caller renders the
+    report again.)"""
     from concurrent.futures import ThreadPoolExecutor
-
-    from . import report
 
     run = Path(run_dir).resolve()
     acli = shutil.which("acli")
     if not acli:
-        return "not checked against Jira: acli is not installed"
+        return "not checked against Jira: acli is not installed", False
     cfg, d = core.config(), results.load_run(run)
     tickets = [t["key"].strip().upper() for t in results.plan_tickets(d["plan"])]
     project = next((k.rsplit("-", 1)[0] for k in tickets), "") or str(cfg.get("jiraProject") or "")
     if not re.fullmatch(r"[A-Z][A-Z0-9_]*", project.upper()):
-        return "not checked against Jira: no project key (the plan's ticket, or jiraProject in the config)"
+        return "not checked against Jira: no project key (the plan's ticket, or jiraProject in the config)", False
     drafts = {}
     for b in results.run_bugs(d["runs"]):
         bid = str(b.get("id") or "")
@@ -625,18 +419,17 @@ def dup_check_all(run_dir):
             if terms := dup_terms(head):
                 drafts[bid] = terms
     if not drafts:
-        return "no CONFIRMED draft to check against Jira"
+        return "no CONFIRMED draft to check against Jira", False
     own = "".join(f" AND key != {k}" for k in tickets if re.fullmatch(r"[A-Z][A-Z0-9_]*-\d+", k))
 
     def search(terms):
         jql = f'project = {project.upper()} AND type = Bug AND statusCategory != Done AND text ~ "{terms}"{own}'
-        return _acli_json(acli, ["jira", "workitem", "search", "--jql", jql, "--limit", "10", "--json"], timeout=60)
+        return jira.acli_json(acli, ["jira", "workitem", "search", "--jql", jql, "--limit", "10", "--json"], timeout=60)
 
     with ThreadPoolExecutor(max_workers=min(6, len(drafts))) as pool:
         answers = dict(zip(drafts, pool.map(search, drafts.values())))
     failed = {bid: err for bid, (_, err) in answers.items() if err}
     saved = save_dups(run, {bid: data for bid, (data, err) in answers.items() if not err})
-    report.write_report(run)
     lines = []
     for bid in drafts:
         if bid in failed:
@@ -647,7 +440,7 @@ def dup_check_all(run_dir):
             "command"
         )
         lines += [f"  possible duplicate: {x['key']} {x['summary']} (check it before filing)" for x in saved[bid]]
-    return "\n".join(lines)
+    return "\n".join(lines), True
 
 
 def inbox_sync(con, project):
@@ -666,7 +459,7 @@ def inbox_sync(con, project):
     sync_jql = memory.bug_sync_jql(con)
     with ThreadPoolExecutor(max_workers=2) as pool:
         listed = pool.submit(
-            _acli_json,
+            jira.acli_json,
             acli,
             [
                 "jira",
@@ -684,7 +477,7 @@ def inbox_sync(con, project):
         )
         states = (
             pool.submit(
-                _acli_json,
+                jira.acli_json,
                 acli,
                 ["jira", "workitem", "search", "--jql", sync_jql, "--fields", "key,status", "--paginate", "--json"],
                 120,
@@ -695,7 +488,7 @@ def inbox_sync(con, project):
         data, err = listed.result()
         synced = states.result() if states else None
     if err:
-        hint = ": run `acli jira auth login`" if ACLI_AUTH_RE.search(err) else ""
+        hint = ": run `acli jira auth login`" if jira.ACLI_AUTH_RE.search(err) else ""
         raise core.BadInput(f"inbox-sync: the inbox search failed ({err}){hint}")
     out = inbox(con, project, inbox_items(data), cfg.get("jiraKeyPrefix")).rstrip("\n")
     if synced is None:

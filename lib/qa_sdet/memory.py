@@ -10,7 +10,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 
-from . import cards, codemap, core, scrub
+from . import cards, codemap, core, scrub, workspace
 
 
 def pattern_tag(raw):
@@ -293,12 +293,11 @@ def bug_match(con, route, symptom, endpoint=None, limit=3, run_dir=None):
     too). Candidates for the explorer to judge, never merged by themselves. The last line is the new bug's hash and, with
     run_dir (the live run's folder), the BUG-<n> its draft gets: the explorer asks before it films a bug, and needs
     nothing more to draft one (found by the perf review: a video, a `qa-mem hash` and a list of bugs/ each)."""
-    from . import ops  # it sits below this module
 
     scored = bug_matches(con, route, symptom, endpoint)
     new = f"NEW BUG (no match above is the same): hash {core.bug_hash(route, symptom)}"
     if run_dir:
-        n = ops.next_bug(run_dir)
+        n = workspace.next_bug(run_dir)
         new += f"; its draft is {n} ({os.path.join(run_dir, 'bugs', n)}.md)"
     if not scored:
         return (

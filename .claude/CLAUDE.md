@@ -17,6 +17,8 @@ Shared
 - `scrub`: redaction of secrets from text, JSON and files
 - `md`: text made safe for Markdown
 - `contracts`: `JsonObj`, `Verdict` and the run marker's `Marker` (type checker only)
+- `workspace`: the run folder's ground floor: ticket keys and folder names, the project, the live run and its call trace, a brief's fields and MAY CHANGE lines, the plan's `may_change`
+- `jira`: read-only acli: a ticket's view and comments, a search's items, ADF as text, a ticket's fingerprint
 - `plugin_log`: the per-project event log: its writer, `plugin-log` note, show and clear
 - `diagnostics`: `plugin-log analyze`, the log read as runs and tiered findings (confirmed, suspected, opportunity)
 - `digest`: `plugin-log export`, the anonymizer
@@ -30,12 +32,11 @@ Memory DB
 - `ingest`: `ingest`, `ingest-pending`, `init-status`, `check_run`
 
 Browser
-- `session`: `browser-open`, `session-check`, `page-start` (and its warm start in the open browser), the build read, how every playwright-cli command starts (`pw_run`: the open browser's daemon socket, else the client directly, else playwright-cli), qa-mem's own browser calls (`pw`), the shown frames and the page harvester
+- `session`: `browser-open`, `session-check`, the warm start in the open browser, the build read, how every playwright-cli command starts (`pw_run`: the client directly, else playwright-cli), qa-mem's own browser calls (`pw`), the one run-code every page read goes through (`PAGE_RC`), the shown frames and the page harvester
 - `doctor`: `doctor`, `browsers`, `setup-permissions`
 - `evidence`: `evidence`, the red box and label drawn on an image
 
 Run folder
-- `ops`: `rundir` (a ticket's `<KEY>-<slug>` folder), `marker`, `dispatch`, `teardown`, `prune`, the call trace
 - `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows, keyboard)
 - `results`: plan and run files merged into cases, bugs, questions and the verdict
 - `audit`: `audit-bugs`, the explorer's stop check
@@ -49,6 +50,7 @@ Run folder
 - `runstate`: `plan-find`, `next-action`
 - `inbox`: `inbox`, `inbox-sync`, `prep`, `dup-check --all`
 - `trace`: `trace-context` (the read-only bundle of `/qa-sdet:qa-plan --trace`: source folders and their git state, Jira, memory, the code map), `source_bundle` (prep's `source` block), `trace-out` (a saved trace's path in `qa-out/traces/`)
+- `ops`: `rundir` (a ticket's `<KEY>-<slug>` folder), `marker`, `dispatch`, `page-start` (the explorer's start with the page's first probes, recorded in the run file), `teardown`, `prune`, the run summary; above every run-folder module it calls
 
 Entry points
 - `usage`: the command table (`COMMANDS`), option parsing, usage errors

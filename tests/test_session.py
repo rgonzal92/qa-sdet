@@ -611,7 +611,7 @@ class PageStart(Base):
         self.assertEqual(data["builds"], sources)
         self.assertIn("hasPassword", data["state"])
         self.assertEqual(data["looks"], [probe.look(probe.BROKEN_JS)])
-        self.assertEqual(cmd[4].replace(json.dumps(data), "__DATA__"), probe.PAGE_RC)  # the code itself is fixed
+        self.assertEqual(cmd[4].replace(json.dumps(data), "__DATA__"), session.PAGE_RC)  # the code itself is fixed
         failed = {**both, "builds": [{"text": "1.43.0"}, {"error": "TypeError: Failed to fetch"}]}
         self.home.mkdir(parents=True)  # a project with a home: the notice goes in its plugin log
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)

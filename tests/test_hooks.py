@@ -11,7 +11,7 @@ from unittest import mock
 
 from support import ROOT, Base, core, run, runfile
 
-from qa_sdet import ingest, memory
+from qa_sdet import ingest, memory, workspace
 
 GATE = 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/when-qa.sh" '  # the hooks that start Python only in a qa project
 
@@ -486,9 +486,8 @@ class Hooks(Base):
         """Found by the documentation audit: a brief passes on only the first MAY_CHANGE_LINES `may_change` lines, each
         cut to LINE_CHARS characters. The rest never reached the explorer, and its cases ended BLOCKED with no word why.
         """
-        from qa_sdet import ops
 
-        n, chars = ops.MAY_CHANGE_LINES, ops.LINE_CHARS
+        n, chars = workspace.MAY_CHANGE_LINES, workspace.LINE_CHARS
         plan = lambda v: json.dumps({"kind": "ticket", "tickets": [{"key": "P-1"}], "cases": [], "may_change": v})
         said = self.written(".data/plan.json", plan([f"create zone {i}" for i in range(n + 3)]), agent="")
         self.assertIn(f"`may_change` has {n + 3} lines", said)

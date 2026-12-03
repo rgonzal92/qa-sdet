@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from . import audit, codemap, core, md, report_blocks, report_jira, report_sections, results, scrub, signals
+from . import audit, codemap, core, md, report_blocks, report_jira, report_sections, results, scrub, signals, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -904,9 +904,10 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[
     run_dir = Path(run_dir).resolve()
     if not run_dir.is_dir() or not core.is_run_dir(run_dir):
         raise core.BadInput(f"report: not a run folder (qa-out/<run>/ or qa-out/runs/<run>/): {run_dir}")
-    from . import ops  # ops imports this module inside its functions too
 
-    live = ops.run_of(core.qa_out_of(run_dir))  # this folder's page whose explorer still runs: it will write again
+    live = workspace.run_of(
+        core.qa_out_of(run_dir)
+    )  # this folder's page whose explorer still runs: it will write again
     live = live[2] if live and live[1].resolve() == run_dir else None
     for p in sorted((run_dir / ".data").glob("prior-*.json")):  # an explorer that crashed never reached the stop hook
         slug = p.name[len("prior-") : -len(".json")]

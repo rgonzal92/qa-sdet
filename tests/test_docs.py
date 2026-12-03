@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 from support import load_hook
 
-from qa_sdet import core, doctor, report, results, runstate, usage
+from qa_sdet import core, doctor, report, results, runstate, usage, workspace
 
 AGENTS = sorted(ROOT.glob("agents/*.md"))
 SKILLS = sorted(ROOT.glob("skills/*/SKILL.md"))
@@ -956,7 +956,6 @@ class Docs(unittest.TestCase):
     def test_the_explorer_carries_its_safety_rules(self):
         """The few lines that keep a run from changing or exposing what it must not: a later trim of the explorer's
         prompt must not drop them unnoticed. Everything else in the prompt may be reworded freely."""
-        from qa_sdet import ops
 
         explorer = text("agents/qa-explorer.md")
         brief_input = explorer.split("## Input", 1)[1].split("\n## ", 1)[0]
@@ -981,7 +980,7 @@ class Docs(unittest.TestCase):
         self.assertIn("pressSequentially", text("references/bug-draft.md"))  # a repro types as the run did
         self.assertIn("qa-mem probe keyboard", text("references/heuristics.md"))
         plan = json.loads(re.search(r"```json\n(.*?)```", text("references/planning.md"), re.S).group(1))
-        self.assertEqual(ops.may_change(plan), (plan["may_change"], False))  # the example is lines the tool takes
+        self.assertEqual(workspace.may_change(plan), (plan["may_change"], False))  # the example is lines the tool takes
         for skill in ("qa-verify", "qa-run", "qa-explore"):  # they ask the user at every run, or take the flag
             self.assertIn("--may-change", text(f"skills/{skill}/SKILL.md").split("---\n")[1], skill)
 

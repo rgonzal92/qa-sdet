@@ -10,7 +10,7 @@ from unittest import mock
 
 from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli
 
-from qa_sdet import core, inbox, runstate
+from qa_sdet import core, inbox, runstate, workspace
 
 
 class Inbox(Base):
@@ -532,10 +532,8 @@ class Prep(Base):
 
         from support import done
 
-        from qa_sdet import ops
-
         self.config(jiraProject="PROJ", jiraKeyPrefix="PROJ", qaBaseUrl="https://qa.example")
-        rules = "r" * ops.RULES_CAP
+        rules = "r" * workspace.RULES_CAP
         (self.proj / "qa-rules.md").write_text("\n\n\n" + rules + "\n")
         view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Speed"}})
         fake = acli({"PROJ-1": done(0, out=view)}, {"PROJ-1": done(0, out=json.dumps({"comments": []}))})

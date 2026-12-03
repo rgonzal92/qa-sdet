@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import core, ingest, scrub, usage
+from . import core, ingest, scrub, usage, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:
@@ -244,10 +244,9 @@ def _run_ctx(marker: JsonObj | None) -> JsonObj:
     marker's; {} without a run folder."""
     if not marker or not marker.get("run_dir"):
         return {}
-    from . import ops
 
     slug = str(marker.get("slug") or "")
-    rid = (ops.brief_fields(marker["run_dir"], slug).get("run_id") if slug else None) or marker.get("run_id")
+    rid = (workspace.brief_fields(marker["run_dir"], slug).get("run_id") if slug else None) or marker.get("run_id")
     found = {"run": Path(str(marker["run_dir"])).name, "slug": slug, "run_id": rid}
     return {k: str(v) for k, v in found.items() if v}
 
@@ -360,9 +359,11 @@ def _ingest_pending(args: list[str]) -> int:
             ingest.PARKED[:] = [x for x in ingest.PARKED if Path(x.split(": ", 1)[0]).name == out]
     todo = []
     if explorer_stops:
-        from . import audit, ops  # the marker was started MARKER_HOURS before it expires
+        from . import audit  # the marker was started MARKER_HOURS before it expires
 
-        todo = audit.verify_run(marker["run_dir"], marker["slug"], float(marker["expires"]) - ops.MARKER_HOURS * 3600)
+        todo = audit.verify_run(
+            marker["run_dir"], marker["slug"], float(marker["expires"]) - workspace.MARKER_HOURS * 3600
+        )
     return _stop_check(roots, marker if explorer_stops else None, hin.get("stop_hook_active"), role or "main", todo)
 
 

@@ -254,7 +254,7 @@ def rc(value):
 
 
 def everywhere(top, *frames):
-    """probe.PAGE_RC's answer for one look: the top document's, then each shown frame's, in order."""
+    """session.PAGE_RC's answer for one look: the top document's, then each shown frame's, in order."""
     return {"top": top, "frames": [{"i": i, **f} for i, f in enumerate(frames)]}
 
 
@@ -304,7 +304,9 @@ class PageProbe(Base):
         self.assertEqual(
             (data["kind"], data["max"], data["looks"]), ("look", max_frames(), [probe.look(probe.BROKEN_JS)])
         )
-        self.assertEqual(calls[0][-1].replace(json.dumps(data), "__DATA__"), probe.PAGE_RC)  # the code itself is fixed
+        self.assertEqual(
+            calls[0][-1].replace(json.dumps(data), "__DATA__"), session.PAGE_RC
+        )  # the code itself is fixed
         self.assertIn("checkVisibility", data["looks"][0]["top"])  # the shown frames only, as iframe:visible
         for part in ("elementFromPoint", "zero count", "raw timestamp", "over 100%", "no accessible name"):
             self.assertIn(part, data["looks"][0]["expr"])
@@ -362,7 +364,7 @@ class PageProbe(Base):
         code, out, _, calls = self.probe("canary", tricky, seq=[rc(answer)])
         self.assertEqual((code, out["found"]), (0, [{"tag": "TD", "text": "x", "injected": 1}]))
         self.assertIn(json.dumps(tricky), rc_data(calls[0][-1])["looks"][0]["expr"])
-        self.assertEqual(calls[0][-1].replace(json.dumps(rc_data(calls[0][-1])), "__DATA__"), probe.PAGE_RC)
+        self.assertEqual(calls[0][-1].replace(json.dumps(rc_data(calls[0][-1])), "__DATA__"), session.PAGE_RC)
         code, out, _, calls = self.probe("rows", "[role=row]", seq=[rc(everywhere({"v": ["A", "B"], "frames": 0}))])
         self.assertEqual((code, out["rows"]), (0, ["A", "B"]))
         self.assertIn(json.dumps("[role=row]"), rc_data(calls[0][-1])["looks"][0]["expr"])
@@ -426,13 +428,13 @@ class PageProbe(Base):
         self.assertEqual(
             data["kb"], {"stops": probe.MAX_TAB_STOPS, "cand": probe.CANDIDATES_CSS, "dlg": probe.MODAL_CSS}
         )
-        self.assertEqual(call[-1].replace(json.dumps(data), "__DATA__"), probe.PAGE_RC)  # the code itself is fixed
-        walk = probe.KEYBOARD_RC
+        self.assertEqual(call[-1].replace(json.dumps(data), "__DATA__"), session.PAGE_RC)  # the code itself is fixed
+        walk = session.KEYBOARD_RC
         for key in ("page.keyboard.press('Tab')", "page.keyboard.press('Shift+Tab')", "getAnimations"):
             self.assertIn(key, walk)
         for act in ("Enter", "Space", "press(' ')", ".click(", "setAttribute", "dispatchEvent", ".focus(", ".blur("):
             self.assertNotIn(act, walk)  # a walk presses nothing and changes no attribute or focus by script
-        self.assertIn(walk, probe.PAGE_RC)
+        self.assertIn(walk, session.PAGE_RC)
 
     def test_keyboard_names_traps_escapes_and_reverse_mismatches(self):
         answer = {
