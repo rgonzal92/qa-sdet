@@ -154,6 +154,21 @@ def check_pw(call, args):
         return f"playwright-cli {verb} to non-allowlisted host: {bad} (allowed: {sorted(hosts)})"
     if verb in ("route", "network-state-set") and call.marker.get("faults") is not True:
         return f"playwright-cli {verb} is fault injection; rerun the skill with --faults to allow it"
+    if call.explorer and verb == "upload":
+        fixtures = os.path.join(REFERENCES, "upload-fixtures")
+        for w in rest:
+            p = call.real(w)
+            in_run_upload = run_file(call, p) and os.path.basename(os.path.dirname(p)) in ("scratch", "evidence")
+            if (
+                not p
+                or is_secret(p, call.secrets())
+                or os.path.isdir(p)
+                or not (gp.under(p, fixtures) or in_run_upload)
+            ):
+                return (
+                    "playwright-cli upload blocked for the explorer: upload only files in references/upload-fixtures/ "
+                    "or your run's scratch/ or evidence/ folder"
+                )
     if verb == "eval":
         return check_eval(" ".join(rest), hosts)
     return None
@@ -262,18 +277,21 @@ def opt_value(args, opt):
 
 
 def changes(name, args):
-    """(the paths a command writes, the ones it removes), as words: rm and kin, mv, cp's destination, tee, touch,
-    truncate, sed -i, sqlite3 without -readonly, playwright-cli's --filename and video-start file, and the image of
-    qa-mem evidence and console-card."""
+    """(the paths a command writes, the ones it removes), as words: rm and kin, mv, cp's destination, mkdir, tee,
+    touch, truncate, sed -i, sqlite3 without -readonly, playwright-cli's --filename and video-start file, and the image
+    of qa-mem evidence and console-card."""
     pos = [a for a in args if not a.startswith("-")]
     tdir = opt_value(args, "-t") + opt_value(args, "--target-directory")
+    tpos = _pos_skipping(args, {"-t", "--target-directory"}) if tdir else pos
     return (
         ([], pos)
         if name in ("rm", "rmdir", "unlink", "shred")
-        else (tdir or pos[-1:], pos if tdir else pos[:-1])
+        else (tdir or tpos[-1:], tpos if tdir else tpos[:-1])
         if name == "mv"
-        else (tdir or pos[-1:], [])
+        else (tdir or tpos[-1:], [])
         if name == "cp"
+        else (_pos_skipping(args, {"-m", "--mode", "-Z", "--context"}), [])
+        if name == "mkdir"
         else (pos, [])
         if name in ("tee", "touch", "truncate")
         else (pos[1:], [])
@@ -312,23 +330,142 @@ def _qamem_writes(args):
     return _pos_skipping(args[1:], opts)[:1] if opts is not None else []
 
 
+def _lexical(call, w):
+    """w normalized from call.cwd with ~ expanded (symlinks in w itself stay unfollowed)."""
+    if not w or len(w) >= 4096:
+        return ""
+    return os.path.normpath(os.path.join(os.path.realpath(call.cwd), os.path.expanduser(w)))
+
+
+def _has_glob(seg):
+    return any(c in w for w in seg.words[seg.i + 1 :] for c in GLOBS.values())
+
+
+def _dir_for_run(p, run):
+    """p is run itself, one of its flat explorer dirs, or inside its scratch/."""
+    return p in {run, *(os.path.join(run, d) for d in RUN_RM_DIRS)} or gp.under(p, os.path.join(run, "scratch"))
+
+
+def _valid_unpinned_run(call, p):
+    """The project run folder holding p when no marker pins one, or None."""
+    for r in sorted(call.roots, key=len, reverse=True):
+        prefix = r.rstrip(os.sep) + os.sep
+        if p.startswith(prefix):
+            first = p[len(prefix) :].split(os.sep, 1)[0]
+            if first and first not in RUN_ROOTS_ONLY:
+                return os.path.join(r, first)
+    return None
+
+
+def _explorer_dir_ok(call, w):
+    """w is an explorer-creatable dir in its run (pinned, or for deny checks a project run), lexically and really."""
+    lex, real = _lexical(call, w), call.real(w)
+    if not lex or not real:
+        return False
+    if call.run:
+        return _dir_for_run(lex, call.run) and _dir_for_run(real, call.run)
+    run_lex, run_real = _valid_unpinned_run(call, lex), _valid_unpinned_run(call, real)
+    return bool(run_lex and run_lex == run_real and _dir_for_run(lex, run_lex) and _dir_for_run(real, run_real))
+
+
+def _pw_capture_file(call, w):
+    """w is a flat, non-symlink, non-directory, non-secret file inside <project|run>/.playwright-cli/."""
+    lex, real = _lexical(call, w), call.real(w)
+    if not lex or not real or os.path.islink(lex) or os.path.isdir(real):
+        return False
+    dirs = {os.path.join(r, ".playwright-cli") for r in (call.project, call.run) if r}
+    return (
+        os.path.dirname(lex) in dirs
+        and os.path.dirname(real) in dirs
+        and not linked(real)
+        and not is_secret(real, call.secrets(config=False))
+        and not is_secret(lex, call.secrets(config=False))
+    )
+
+
+def _is_artifact_dir(call, p):
+    run = call.run or _valid_unpinned_run(call, p)
+    return bool(run and p in {os.path.join(run, d) for d in RUN_RM_DIRS})
+
+
+def _copy_dst_file(call, src_w, dst_w):
+    """dst_w is a valid single-file copy/move target in EXPLORER_FILES (file path or flat artifact dir)."""
+    dst_lex, dst_real = _lexical(call, dst_w), call.real(dst_w)
+    if not dst_lex or not dst_real or os.path.islink(dst_lex):
+        return False
+    if _is_artifact_dir(call, dst_real):
+        if dst_lex != dst_real or (os.path.exists(dst_real) and not os.path.isdir(dst_real)):
+            return False
+        src_real = call.real(src_w)
+        base = os.path.basename(src_real) if src_real and not os.path.isdir(src_real) else ""
+        if not base or base in (".", ".."):
+            return False
+        target = os.path.join(dst_real, base)
+        return not os.path.islink(target) and not os.path.isdir(target) and run_file(call, target)
+    return not os.path.isdir(dst_real) and run_file(call, dst_real) and run_file(call, dst_lex)
+
+
+def _check_explorer_paths(call, seg, cmd_writes, outs, removes):
+    """Rule 5 for the explorer's Bash writes and removals: EXPLORER_FILES parity (plus /tmp, allowed mkdir dirs,
+    copy/move artifact targets, and mv of .playwright-cli/ captures; never cp from a secret)."""
+    if any(not (call.scratch(call.real(w)) or run_file(call, call.real(w))) for w in outs):
+        return RUN_FILES
+    if seg.name == "mkdir":
+        if any(not (call.scratch(call.real(w)) or _explorer_dir_ok(call, w)) for w in cmd_writes):
+            return RUN_FILES
+    elif seg.name in ("cp", "mv"):
+        tdir = opt_value(seg.plain, "-t") + opt_value(seg.plain, "--target-directory")
+        tpos = (
+            _pos_skipping(seg.plain, {"-t", "--target-directory"})
+            if tdir
+            else [a for a in seg.plain if not a.startswith("-")]
+        )
+        srcs = tpos if tdir else tpos[:-1]
+        if seg.name == "cp" and any(is_secret(call.real(s), call.secrets(config=False)) for s in srcs):
+            return "the explorer reads no secret (.env, keys, credentials, qa-sdet data)"
+        for w in cmd_writes:
+            p = call.real(w)
+            dst_ok = (
+                call.scratch(p)
+                or (not os.path.isdir(p) and run_file(call, p))
+                or (bool(srcs) and all(_copy_dst_file(call, s, w) for s in srcs))
+            )
+            if not dst_ok:
+                return RUN_FILES
+    elif any(not (call.scratch(call.real(w)) or run_file(call, call.real(w))) for w in cmd_writes):
+        return RUN_FILES
+    for w in removes:
+        p = call.real(w)
+        rm_ok = (
+            call.scratch(p)
+            or (not os.path.isdir(p) and run_file(call, p))
+            or (seg.name == "mv" and _pw_capture_file(call, w))
+        )
+        if not rm_ok:
+            return RUN_FILES
+    return None
+
+
 def check_paths(call, seg):
     """Rules 3 and 5 for one command's paths: no word or redirection in a profile (but `open --profile` with `main` or
-    the config's own profile), no write into the data folder or removal of it, and the explorer's writes only in its
-    run folder (or /tmp)."""
+    the config's own profile), no write into the data folder or removal of it, and the explorer's writes only to its
+    EXPLORER_FILES (or /tmp, allowed mkdir dirs, copy/move targets)."""
     is_open = seg.name == "playwright-cli" and pw_words(seg.plain)[0] == "open"
     names = ("main", gp.profile_key(gp.config_json())) if is_open else ()
     main = {os.path.join(r, n) for r in gp.profiles() for n in names}
     words = [v for a in [w.translate(PLAIN) for w in seg.words] + seg.outs + seg.ins for v in {a, a.split("=", 1)[-1]}]
     if gp.in_profile(call.cwd) or any(gp.in_profile(p) and p not in main for p in map(call.real, words)):
         return PROFILE_REASON
-    writes, removes = changes(seg.name, seg.plain)
-    writes, removes = [call.real(w) for w in writes + seg.outs if w not in STREAMS], list(map(call.real, removes))
+    raw_writes, raw_removes = changes(seg.name, seg.plain)
+    raw_cmd_writes = [w for w in raw_writes if w not in STREAMS]
+    raw_outs = [o for o in seg.outs if o not in STREAMS]
+    writes = [call.real(w) for w in raw_cmd_writes + raw_outs]
+    removes = [call.real(w) for w in raw_removes]
     above = [p for p in removes if p.startswith(gp.home() + os.sep) and gp.ancestor(p, gp.DATA_DIR)]
     if above or any(gp.under(p, gp.DATA_DIR) for p in writes + removes):
         return DB_REASON.format(seg.name or "a redirection")
-    if call.explorer and not all(call.in_run(p) or call.scratch(p) for p in writes + removes):
-        return RUN_FILES
+    if call.explorer:
+        return _check_explorer_paths(call, seg, raw_cmd_writes, raw_outs, raw_removes)
     return None
 
 
@@ -436,13 +573,15 @@ def read_bash(cmd):
 
 # ---------- 8 approval ----------
 FILTERS = set(
-    "grep egrep fgrep rg head tail sed cut sort uniq wc cat tr jq echo printf true : date test [ stat diff ls awk cd".split()
+    "grep egrep fgrep rg head tail sed cut sort uniq wc cat tr jq echo printf pwd true : date test [ stat diff ls awk cd".split()
 )
-TEXT_ONLY = set("tr echo printf true : date".split())  # their words are text, never a file they read
+TEXT_ONLY = set("tr echo printf pwd true : date".split())  # their words are text, never a file they read
 PATTERN_FIRST = set("grep egrep fgrep rg sed jq awk".split())  # the first operand is a pattern, script or filter
 FILTER_BAD = {  # a form that writes, runs or reads beyond its operands, matched on the words joined by spaces
     "true": r".",
     ":": r".",
+    "pwd": r"(^| )(?!-[PL]( |$))\S",
+    **dict.fromkeys(("grep", "egrep", "fgrep"), r"(^| )(-[a-zA-Z]*f|--file\b|--exclude-from\b)"),
     # jq's env, import and include builtins (`.env` is a key; a "string" holding the word is text, JQ_TEXT)
     "jq": r"(^| )(-[a-zA-Z]*[fL]|--from-file|--rawfile|--slurpfile)|\$ENV|(?<![.\w$])(env|import|include)\b",
     "sort": r"(^| )(-[a-zA-Z]*o|--output|--compress)",
@@ -539,14 +678,12 @@ def run_rm(call, seg):
     itself or a file below a subfolder, no glob."""
     dirs = {os.path.join(call.run, d) for d in RUN_RM_DIRS} if call.run and call.explorer else set()
     files = [w for w in seg.plain if w != "-f"]
-    lexical = lambda w: os.path.normpath(os.path.join(call.cwd, os.path.expanduser(w)))
-    globbed = any(c in w for w in seg.words[seg.i + 1 :] for c in GLOBS.values())  # as read: an unquoted * marked
     return (
         bool(dirs and files)
-        and not globbed
+        and not _has_glob(seg)
         and all(
             not w.startswith("-")
-            and os.path.dirname(lexical(w)) in dirs
+            and os.path.dirname(_lexical(call, w)) in dirs
             and os.path.dirname(call.real(w)) in dirs
             and not os.path.isdir(call.real(w))
             for w in files
@@ -554,26 +691,124 @@ def run_rm(call, seg):
     )
 
 
+def run_mkdir(call, seg):
+    """The explorer's mkdir / mkdir -p of its own run folder, flat artifact dirs or under scratch/."""
+    if not (call.explorer and call.run) or _has_glob(seg):
+        return False
+    flags = [w for w in seg.plain if w.startswith("-")]
+    dirs = [w for w in seg.plain if not w.startswith("-")]
+    return bool(dirs) and all(f in ("-p", "--parents") for f in flags) and all(_explorer_dir_ok(call, w) for w in dirs)
+
+
+def run_copy_move(call, seg):
+    """The explorer's single-file cp/mv from EXPLORER_FILES or .playwright-cli/ into EXPLORER_FILES or artifact dir."""
+    if not (call.explorer and call.run) or seg.name not in ("cp", "mv") or _has_glob(seg):
+        return False
+    flags = [w for w in seg.plain if w.startswith("-")]
+    operands = [w for w in seg.plain if not w.startswith("-")]
+    if len(operands) != 2 or not all(f in ("-f", "--force", "-n", "--no-clobber") for f in flags):
+        return False
+    src, dst = operands
+    src_lex, src_real = _lexical(call, src), call.real(src)
+    if (
+        not src_lex
+        or not src_real
+        or os.path.islink(src_lex)
+        or os.path.isdir(src_real)
+        or is_secret(src_real, call.secrets(config=False))
+        or is_secret(src_lex, call.secrets(config=False))
+    ):
+        return False
+    src_ok = (run_file(call, src_real) and run_file(call, src_lex)) or _pw_capture_file(call, src)
+    return src_ok and _copy_dst_file(call, src, dst)
+
+
+def run_tee(call, seg):
+    """The explorer's tee / tee -a to its own EXPLORER_FILES."""
+    if not (call.explorer and call.run) or _has_glob(seg):
+        return False
+    flags = [w for w in seg.plain if w.startswith("-")]
+    files = [w for w in seg.plain if not w.startswith("-")]
+    return (
+        bool(files)
+        and all(f in ("-a", "--append") for f in flags)
+        and all(
+            not os.path.islink(_lexical(call, w))
+            and not os.path.isdir(call.real(w))
+            and run_file(call, call.real(w))
+            and run_file(call, _lexical(call, w))
+            for w in files
+        )
+    )
+
+
+def _filter_files(name, args):
+    """The words of a filter that may be files it reads: skips the pattern/script of PATTERN_FIRST commands."""
+    if name in TEXT_ONLY:
+        return []
+    if name in ("grep", "egrep", "fgrep"):
+        out, has_pat, skip, after_dd, dd_idx = [], False, False, False, None
+        for a in args:
+            if skip:
+                skip = False
+                continue
+            if after_dd:
+                out.append(a)
+            elif a == "--":
+                after_dd, dd_idx = True, len(out)
+            elif a in ("-e", "--regexp") or re.fullmatch(r"-[a-zA-Z]*e", a):
+                has_pat = skip = True
+            elif a.startswith(("-e", "--regexp=")):
+                has_pat = True
+            else:
+                out.append(a)
+        if not has_pat:
+            pat = next(
+                (i for i, a in enumerate(out) if (dd_idx is not None and i >= dd_idx) or not a.startswith("-")),
+                None,
+            )
+            if pat is not None:
+                out.pop(pat)
+        return out
+    if name in PATTERN_FIRST:
+        pat = next((i for i, a in enumerate(args) if not a.startswith("-")), None)
+        return [a for i, a in enumerate(args) if i != pat]
+    return args
+
+
 def approvable(call, seg):
     """Rule 7 for one command: its program first, no word the shell fills in, no input but from a file a filter may
-    read, its outputs in a run folder; and a checked playwright-cli call, qa-mem, a read of acli, sleep up to 30, a
-    plain date, a read-only filter of files in the project or a run (never a secret), a cd into one, or the
-    explorer's rm of a throwaway file in its scratch/."""
+    read, its outputs in a run folder (EXPLORER_FILES for a pinned explorer); and a checked playwright-cli call,
+    qa-mem, a read of acli, sleep up to 30, a plain date, a read-only filter of files in the project or a run (never a
+    secret), a cd into one, or the explorer's run-scoped rm, mkdir, single-file cp/mv, or tee."""
     words, outs = seg.words[1:], [call.real(o) for o in seg.outs if o not in STREAMS]
     ins_ok = all(readable(call, call.real(i)) for i in seg.ins)
-    if seg.i != 0 or not ins_ok or DOLLAR in "".join(seg.words) or not all(map(call.in_run, outs)):
+    outs_ok = (
+        not outs or (call.run is not None and all(run_file(call, o) for o in outs))
+        if call.explorer
+        else all(map(call.in_run, outs))
+    )
+    if seg.i != 0 or not ins_ok or DOLLAR in "".join(seg.words) or not outs_ok:
         return False
     if seg.name in ("playwright-cli", "qa-mem"):
-        return not any(c in w for w in words for c in GLOBS.values())
+        if call.explorer and call.run is None and changes(seg.name, seg.plain)[0]:
+            return False
+        return not _has_glob(seg)
     if seg.name == "acli":  # checked already: a read, auth, help or the version; never a sign-in or a browser
         return acli_action(seg.plain)[0] not in ACLI_WRITE and not {"--web", "login"} & set(seg.plain)
     if seg.name == "sleep":
         return len(words) == 1 and bool(re.fullmatch(r"\d+(\.\d+)?", words[0])) and float(words[0]) <= 30
     if seg.name == "date":
-        plain = not seg.outs and not any(c in w for w in words for c in GLOBS.values())
+        plain = not seg.outs and not _has_glob(seg)
         return plain and date_ok(seg.plain)
     if seg.name == "rm":
         return run_rm(call, seg)
+    if seg.name == "mkdir":
+        return run_mkdir(call, seg)
+    if seg.name in ("cp", "mv"):
+        return run_copy_move(call, seg)
+    if seg.name == "tee":
+        return run_tee(call, seg)
     joined = " ".join(seg.plain)
     if seg.name == "jq":  # each word's strings are text; a comment (#) could hide the rest of the program
         joined = " ".join(JQ_TEXT.sub('""', w) for w in seg.plain)
@@ -583,9 +818,7 @@ def approvable(call, seg):
         return False
     if (seg.name == "sed" and not sed_ok(seg.plain)) or (seg.name == "uniq" and not uniq_ok(seg.plain)):
         return False
-    files = [] if seg.name in TEXT_ONLY else seg.plain
-    if seg.name in PATTERN_FIRST and "-e" not in files:  # the pattern, script or filter is no file
-        files = [a for a in files if a is not next((a for a in files if not a.startswith("-")), None)]
+    files = _filter_files(seg.name, seg.plain)
     paths = [call.real(w.split("=", 1)[-1]) for w in files if "/" in w or w[:1] in "~." or seg.name == "cd"]
     roots, secrets = {*call.roots, call.run, call.project, REFERENCES} - {None}, call.secrets(config=False)
     return (
@@ -807,6 +1040,8 @@ def check_files(call, tool, tin):
         if above or any(is_secret(p, roots) for p in paths):
             return "the explorer reads no secret (.env, keys, credentials, qa-sdet data)", False
         mine = {call.run, call.project, REFERENCES} - {None}  # its run, its project and the plugin's references
+        if tool == "Read":
+            mine.add(os.path.realpath(gp.CONFIG))
         return None, all(any(gp.under(p, r) for r in mine) for p in paths)
     return None, False
 

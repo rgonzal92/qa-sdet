@@ -194,6 +194,48 @@ class Browser(Case):
         self.each("allow", cmds, ex)
         self.assertEqual(run("qa-mem forget findings && " + cmds[0]), "ask")
 
+    def test_explorer_upload_is_limited_to_fixtures_and_run_artifacts(self):
+        fixtures = os.path.join(g.REFERENCES, "upload-fixtures")
+        (ERUN / ".env").write_text("SECRET=1")
+        (ERUN / "README.md").write_text("hi")
+        sec_link = OUT / "scratch/secret-link"
+        sec_link.unlink(missing_ok=True)
+        sec_link.symlink_to(ERUN / ".env")
+        readme_link = OUT / "scratch/readme-link"
+        readme_link.unlink(missing_ok=True)
+        readme_link.symlink_to(ERUN / "README.md")
+        self.each(
+            "allow",
+            [
+                f"{self.PW}upload '{fixtures}/sample.png'",
+                f"{self.PW}upload '{OUT}/scratch/gen.csv'",
+                f"{self.PW}upload '{OUT}/evidence/BUG-1.png'",
+                f"echo a,b > '{OUT}/scratch/in.csv' && {self.PW}upload '{OUT}/scratch/in.csv'",
+            ],
+            ex,
+        )
+        # unpinned / no-marker explorer may still upload plugin fixtures
+        unpinned = project()
+        self.assertEqual(run(f"{self.PW}upload '{fixtures}/sample.png'", EX, unpinned), "allow")
+        self.each(
+            "deny",
+            [
+                f"{self.PW}upload ~/.ssh/id_rsa",
+                f"{self.PW}upload .env",
+                f"{self.PW}upload '{ERUN}/.env'",
+                f"{self.PW}upload '{ERUN}/README.md'",
+                f"{self.PW}upload '{OUT}/.data/plan.json'",
+                f"{self.PW}upload '{OUT}/bugs/BUG-1.md'",
+                f"{self.PW}upload '{OUT}/scratch'",
+                f"{self.PW}upload '{fixtures}'",
+                f"{self.PW}upload '{CFG}'",
+                f"{self.PW}upload '{sec_link}'",
+                f"{self.PW}upload '{readme_link}'",
+            ],
+            ex,
+        )
+        self.assertEqual(run(f"{self.PW}upload '{PROJ}/sample.csv'"), "allow")  # main session unchanged
+
 
 class EvalComments(Case):
     def test_a_js_comment_is_no_url_but_a_schemeless_url_in_a_string_is(self):
@@ -292,6 +334,7 @@ class ProfileAndData(Case):
                 f"cp -t {D} /tmp/x",
                 f"echo x >> {DB}",
                 f"tee {D}/x",
+                f"mkdir -p {D}/x",
                 f"truncate -s0 {DB}",
                 f"sed -i s/a/b/ {D}/x",
                 f"sqlite3 {DB} 'DELETE FROM bugs'",
@@ -452,11 +495,31 @@ class Explorer(Case):
                 f"touch {ERUN}/z",
                 "sed -i s/a/b/ x",
                 "playwright-cli -s=qa snapshot > ~/x.yml",
+                f"echo '{{}}' > '{OUT}/.data/run-form.json'",
+                f"echo '{{}}' > '{OUT}/.data/plan.json'",
+                f"echo x > '{OUT}/REPORT.md'",
+                f"playwright-cli -s=qa screenshot --filename='{OUT}/REPORT.md'",
+                f"playwright-cli -s=qa video-start '{OUT}/.data/plan.json'",
+                f"qa-mem evidence '{OUT}/REPORT.md' --selector '#save'",
+                f"touch '{OUT}/.data/plan.json'",
+                f"tee '{OUT}/.data/plan.json'",
             ],
             ex,
         )
         self.each(None, ["echo x > /tmp/y", "cat x > /tmp/y"], ex)
         self.assertEqual(ex(f"rm '{OUT}/scratch/p.yml'"), "allow")  # a throwaway file of its own
+        bare = project(slug="form")  # unpinned marker: explorer Bash writes are never auto-approved
+        self.each(
+            None,
+            [
+                f"echo x > '{bare}/qa-out/T-2/scratch/p.yml'",
+                f"playwright-cli -s=qa video-start '{bare}/qa-out/T-2/evidence/BUG-1.webm'",
+                f"playwright-cli -s=qa screenshot --filename='{bare}/qa-out/T-2/evidence/TC-1.png'",
+                f"qa-mem evidence '{bare}/qa-out/T-2/evidence/BUG-1.png' --selector '#save'",
+            ],
+            lambda c: run(c, EX, bare),
+        )
+        self.assertEqual(run(f"echo '{{}}' > '{bare}/qa-out/T-2/.data/plan.json'", EX, bare), "deny")
 
     def test_videos_and_evidence_images_stay_in_the_run(self):
         other = ERUN / "qa-out/T-2/evidence"
@@ -523,8 +586,12 @@ class Explorer(Case):
             self.assertEqual(file_tool("Read", path, EX), "allow", path)  # its run, project and references: at once
         self.assertEqual(file_tool("Grep", ERUN, EX, pattern="Save"), "allow")
         self.assertEqual(file_tool("Glob", OUT, EX, pattern="*.md"), "allow")
-        for path in (CFG, TMP / "elsewhere.txt"):
-            self.assertIsNone(file_tool("Read", path, EX), path)  # outside them: Claude Code's own check
+        self.assertEqual(file_tool("Read", CFG, EX), "allow")  # non-secret config.json: read-only at once
+        for tool in ("Grep", "Glob", "LS"):
+            self.assertIsNone(file_tool(tool, CFG, EX, pattern="*"), tool)
+        self.assertIsNone(file_tool("Read", CFG.parent / "other.json", EX))
+        self.assertIsNone(file_tool("Read", TMP / "elsewhere.txt", EX))  # outside them: Claude Code's own check
+        self.assertEqual(file_tool("Read", CFG, MAPPER, ERUN), "deny")  # mapper stays out of config
         self.assertIsNone(file_tool("Read", ERUN / ".env"))  # the main session's: Claude Code asks
 
 
@@ -684,13 +751,11 @@ class Approval(Case):
                 "playwright-cli -s=qa snapshot | awk -f prog.awk",
                 "playwright-cli -s=qa snapshot | awk '{system(\"id\")}'",
                 "grep x < ~/.ssh/config",
-                f"rm -r '{OUT}/scratch'",
-                f"rm '{OUT}/scratch'",
                 f"rm {page} /tmp/x",
             ],
             ex,
         )
-        self.assertEqual(ex(f"rm {ERUN}/src.ts"), "deny")
+        self.each("deny", [f"rm -r '{OUT}/scratch'", f"rm '{OUT}/scratch'", f"rm {ERUN}/src.ts"], ex)
         (OUT / "scratch/out").symlink_to(ERUN)
         self.assertEqual(ex(f"rm '{OUT}/scratch/out/src.ts'"), "deny")  # through a link out of scratch
         self.assertIsNone(run(f"rm {page}"))  # the main session's: Claude Code asks
@@ -712,7 +777,7 @@ class Approval(Case):
             ex,
         )
         self.each(
-            None,
+            "deny",
             [
                 f"rm -rf '{OUT}/bugs'",
                 f"rm -r '{OUT}/evidence/deep'",
@@ -721,14 +786,182 @@ class Approval(Case):
                 f"rm '{OUT}/.data/plan.json'",
                 f"rm '{OUT}/bugs/../.data/run-form.json'",
                 f"rm '{OUT}/REPORT.md'",
-                f"rm -i '{OUT}/bugs/BUG-1.md'",
-                f"rm {OUT}/evidence/*.png",
             ],
             ex,
         )
+        self.each(None, [f"rm -i '{OUT}/bugs/BUG-1.md'", f"rm {OUT}/evidence/*.png"], ex)
         (OUT / "bugs/out").symlink_to(ERUN)
         self.assertEqual(ex(f"rm '{OUT}/bugs/out/src.ts'"), "deny")  # through a link out of the run
         self.assertIsNone(run(f"rm '{OUT}/bugs/BUG-1.md'"))  # the main session's: Claude Code asks
+
+    def test_the_explorer_creates_its_own_artifact_folders(self):
+        link = OUT / "scratch/escape-dir"
+        link.unlink(missing_ok=True)
+        link.symlink_to(ERUN)
+        self.each(
+            "allow",
+            [
+                f"mkdir '{OUT}/evidence'",
+                f"mkdir -p '{OUT}' '{OUT}/bugs' '{OUT}/repro' '{OUT}/evidence' '{OUT}/scratch'",
+                f"mkdir --parents '{OUT}/scratch/sub/dir'",
+                f"cd '{OUT}' && mkdir -p evidence scratch/a/b",
+            ],
+            ex,
+        )
+        self.each(
+            "deny",
+            [
+                f"mkdir -p '{OUT}/.data'",
+                f"mkdir -p '{OUT}/evidence/deep'",
+                f"mkdir -p '{OUT}/bugs/deep'",
+                "mkdir -p ~/other",
+                f"mkdir -p '{D}/x'",
+                f"mkdir -p '{link}/sub'",
+                f"mkdir -p '{ERUN}/qa-out/T-2/evidence'",
+            ],
+            ex,
+        )
+        self.each(
+            None,
+            [
+                f"mkdir -m 777 '{OUT}/evidence'",
+                f"mkdir -p -- '{OUT}/evidence'",
+                f"mkdir -p {OUT}/scratch/*",
+                "mkdir -p /tmp/qa-sdet-scratch-dir",
+            ],
+            ex,
+        )
+        bare = project(slug="form")
+        self.assertIsNone(run(f"mkdir -p '{bare}/qa-out/T-2/evidence'", EX, bare))
+        self.assertIsNone(run(f"mkdir -p '{bare}/qa-out/tickets/T-2/scratch/sub'", EX, bare))
+        for bad_unpinned in (
+            f"mkdir -p '{bare}/qa-out/init/bugs'",
+            f"mkdir -p '{bare}/qa-out/runs'",
+            f"mkdir -p '{bare}/qa-out/T-2/.data'",
+        ):
+            self.assertEqual(run(bad_unpinned, EX, bare), "deny", bad_unpinned)
+        self.assertIsNone(run(f"mkdir -p '{OUT}/evidence'"))  # main session: Claude Code asks
+
+    def test_the_explorer_copies_and_moves_single_artifacts(self):
+        (ERUN / ".playwright-cli").mkdir(exist_ok=True)
+        (OUT / ".playwright-cli").mkdir(exist_ok=True)
+        (ERUN / ".playwright-cli/page-1.png").write_bytes(b"png")
+        (ERUN / ".playwright-cli/.env").write_text("SECRET=1")
+        (OUT / ".playwright-cli/clip.webm").write_bytes(b"webm")
+        (OUT / "scratch/a.png").write_bytes(b"png")
+        (OUT / "scratch/b.png").write_bytes(b"png")
+        (ERUN / ".env").write_text("SECRET=1")
+        sec_sym = OUT / "scratch/sym-secret"
+        sec_sym.unlink(missing_ok=True)
+        sec_sym.symlink_to(ERUN / ".env")
+        local_sym = OUT / "scratch/sym-local"
+        local_sym.unlink(missing_ok=True)
+        local_sym.symlink_to(OUT / "scratch/a.png")
+        pw_sym = ERUN / ".playwright-cli/sym.png"
+        pw_sym.unlink(missing_ok=True)
+        pw_sym.symlink_to(ERUN / ".env")
+        self.each(
+            "allow",
+            [
+                f"cp '{OUT}/scratch/a.png' '{OUT}/evidence/BUG-1.png'",
+                f"cp -n '{OUT}/scratch/a.png' '{OUT}/evidence/'",
+                f"cp --no-clobber '.playwright-cli/page-1.png' '{OUT}/evidence/TC-1.png'",
+                f"mv -f '.playwright-cli/page-1.png' '{OUT}/evidence/BUG-2.png'",
+                f"mv '.playwright-cli/page-1.png' '{OUT}/evidence/'",
+                f"mv '{OUT}/.playwright-cli/clip.webm' '{OUT}/evidence/BUG-1.webm'",
+                f"mv '{OUT}/scratch/a.png' '{OUT}/scratch/renamed.png'",
+                f"cd '{OUT}' && mv '.playwright-cli/clip.webm' 'evidence/'",
+            ],
+            ex,
+        )
+        self.each(
+            "deny",
+            [
+                f"cp '{OUT}/scratch/a.png' '{OUT}/.data/plan.json'",
+                f"cp '{OUT}/scratch/a.png' '{OUT}/.data/'",
+                f"cp '{OUT}/scratch/a.png' '{OUT}/REPORT.md'",
+                f"cp '{OUT}/scratch/a.png' '{ERUN}/x.png'",
+                f"cp '{OUT}/scratch/a.png' '{OUT}/bugs/deep/x.png'",
+                f"cp '{OUT}/scratch/a.png' '{ERUN}/qa-out/T-2/evidence/a.png'",
+                f"mv '{OUT}/.data/plan.json' '{OUT}/scratch/x.json'",
+                f"mv '{ERUN}/.env' '{OUT}/scratch/x.txt'",
+                f"mv '{ERUN}/.playwright-cli/.env' '{OUT}/scratch/x.txt'",
+                f"mv '{pw_sym}' '{OUT}/evidence/x.png'",
+                f"cp '{ERUN}/.env' '{OUT}/scratch/x.txt'",
+                f"cp ~/.ssh/id_rsa '{OUT}/scratch/x.txt'",
+                f"cp '{sec_sym}' '{OUT}/scratch/x.txt'",
+                f"cp -r '{OUT}/scratch' '{OUT}/evidence/'",
+            ],
+            ex,
+        )
+        self.each(
+            None,
+            [
+                f"cp -r '{OUT}/scratch/a.png' '{OUT}/evidence/b.png'",
+                f"mv -t '{OUT}/evidence' '{OUT}/scratch/a.png'",
+                f"cp {OUT}/scratch/*.png '{OUT}/evidence/'",
+                f"cp '{local_sym}' '{OUT}/evidence/b.png'",
+                f"cp '{OUT}/.data/plan.json' '{OUT}/scratch/copy.json'",
+            ],
+            ex,
+        )
+        bare = project(slug="form")
+        self.assertIsNone(run(f"cp '{bare}/qa-out/T-2/scratch/a.png' '{bare}/qa-out/T-2/evidence/b.png'", EX, bare))
+        self.assertIsNone(run(f"cp '{OUT}/scratch/a.png' '{OUT}/evidence/b.png'"))
+
+    def test_the_explorer_uses_tee_pwd_and_grep_e_and_never_grep_f(self):
+        self.each(
+            "allow",
+            [
+                f"playwright-cli -s=qa snapshot | tee '{OUT}/scratch/page.yml' | grep Save",
+                f"echo hi | tee -a '{OUT}/evidence/BUG-1-network.txt'",
+                f"echo hi | tee --append '{OUT}/scratch/log.txt'",
+                "pwd",
+                "pwd -P",
+                "pwd -L",
+                f"grep -e '/api/zones' '{OUT}/scratch/req.txt'",
+                f"grep -E -e '/api/a' -e '/api/b' '{OUT}/scratch/req.txt'",
+                f"grep --regexp='/api/zones' '{OUT}/scratch/req.txt'",
+                f"egrep -ne '/api/zones' '{OUT}/scratch/req.txt'",
+                f"playwright-cli -s=qa snapshot | tee '{OUT}/scratch/page.yml' | grep -e '/api/notes'",
+            ],
+            ex,
+        )
+        self.each("allow", ["pwd", "pwd -P", f"grep -e '/api/zones' '{RUN}/req.txt'"])
+        self.assertIsNone(run(f"grep -e '/api/zones' '{OUT}/scratch/req.txt'"))  # another project's file: not approved
+        self.each(
+            "deny",
+            [
+                f"echo hi | tee '{OUT}/.data/plan.json'",
+                f"echo hi | tee '{OUT}/REPORT.md'",
+                "echo hi | tee ~/x",
+            ],
+            ex,
+        )
+        self.each(
+            None,
+            [
+                f"echo hi | tee -i '{OUT}/scratch/page.yml'",
+                "echo hi | tee /tmp/x",
+                "pwd /etc",
+                "pwd -P /etc",
+                "pwd --help",
+                "grep -e '/api/zones' /etc/passwd",
+                "grep -e '/api/zones' ~/.ssh/id_rsa",
+                "grep -e '/api/zones' -- /etc/passwd",
+                f"grep -f ~/.ssh/id_rsa '{OUT}/scratch/page.yml'",
+                f"grep --file=~/.ssh/id_rsa '{OUT}/scratch/page.yml'",
+                f"grep --file ~/.ssh/id_rsa '{OUT}/scratch/page.yml'",
+                f"grep -if ~/.ssh/id_rsa '{OUT}/scratch/page.yml'",
+                f"egrep -f ~/.ssh/id_rsa '{OUT}/scratch/page.yml'",
+                f"fgrep --file=~/.ssh/id_rsa '{OUT}/scratch/page.yml'",
+                f"grep --exclude-from=~/.ssh/id_rsa foo '{OUT}/scratch/page.yml'",
+            ],
+            ex,
+        )
+        bare = project(slug="form")
+        self.assertIsNone(run(f"echo hi | tee '{bare}/qa-out/T-2/scratch/p.yml'", EX, bare))
+        self.assertIsNone(run(f"echo hi | tee '{OUT}/scratch/p.yml'"))
 
     def test_read_only_text_tools_in_their_everyday_forms(self):
         snap = "playwright-cli -s=qa snapshot | "
