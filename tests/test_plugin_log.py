@@ -948,8 +948,7 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertNotIn("/form", md)
         self.assertNotIn("qa.corp.example", md)
         self.assertIn(
-            "- **Calls:** 80 in 2 runs: 60 approved (42s), 16 unapproved (89s), 4 denied; model 600s; "
-            "after the cases 90s",
+            "- **Calls:** 80 in 2 runs: 60 approved (42s), 16 unapproved (89s), 4 denied; model 600s\n",
             md,
         )
         self.assertIn("- **Unapproved by:** `jq` 6, `a loop` 3", md)

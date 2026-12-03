@@ -820,15 +820,19 @@ def _tree(root):
     return core.qa_out_of(root)
 
 
-def ingest_pending(root):
-    """Scrub the project's qa-out (its stamp: qa-out/.scrubbed), then ingest every run file and code map that changed since its last
-    ingest. Never raises. Touches nothing when root doesn't exist, and no DB when there is nothing new (the hook runs
+def ingest_pending(root, only=None):
+    """Scrub the project's qa-out (its stamp: qa-out/.scrubbed), then ingest every run file and code map that changed
+    since its last ingest; `only`: that one file of the tree (a plan.json as it is written), scrubbed and ingested alone.
+    Never raises. Touches nothing when root doesn't exist, and no DB when there is nothing new (the hook runs
     everywhere)."""
     root = _tree(root)
     if not root.is_dir() or root.is_symlink():
         return 0
-    scrub.scrub_tree(root)
-    if not _pending(root):  # the common case on every Stop: nothing new, so no DB, no lock
+    if only is None:
+        scrub.scrub_tree(root)
+    else:
+        scrub.scrub_file(Path(only))
+    if not _pending(root, only):  # the common case on every stop: nothing new, so no DB, no lock
         return 0
     if not os.environ.get("QA_MEM_DB"):  # the config's app names the DB: unreadable, the runs would be stamped into
         try:  # default.db and never reach the app's once it is fixed; they wait for the next hook run instead
@@ -843,7 +847,7 @@ def ingest_pending(root):
     db.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(db.with_suffix(".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # Stop and SubagentStop may fire together
-        pending = _pending(root)  # re-read under the lock: another hook may have ingested or the agent rewritten
+        pending = _pending(root, only)  # re-read under the lock: another hook may have ingested or the agent rewritten
         if not pending:
             return 0
         con = core.connect()
@@ -860,16 +864,25 @@ def _first_line(p):
         return None
 
 
-def _pending(root):
+def _pending(root, only=None):
     """[(file, bytes, mtime, sha1, its stat line or None, its logs line)] for .data/run-*.json and code-map-*.json
     whose content changed since its last ingest, or a run file whose logs did (_logs_stamp), oldest first. Sentinels
     hold the sha1 of the file they cover, so clock skew or copied mtimes can't cause loops; the file's stat once it had
     settled, so an unchanged file is not read again; and its logs' stats."""
     out, settled_by = [], time.time_ns() - SETTLE_NS
-    for f in [
-        *(f for runs in (root, root / "runs") for g in ("run-*.json", "plan.json") for f in runs.glob(f"*/.data/{g}")),
-        *(root / "init").glob("code-map-*.json"),
-    ]:  # run folders: tickets and plans in qa-out, every other run in qa-out/runs; code maps in qa-out/init
+    for f in (
+        [Path(only)]
+        if only is not None
+        else [
+            *(
+                f
+                for runs in (root, root / "runs")
+                for g in ("run-*.json", "plan.json")
+                for f in runs.glob(f"*/.data/{g}")
+            ),
+            *(root / "init").glob("code-map-*.json"),
+        ]
+    ):  # run folders: tickets and plans in qa-out, every other run in qa-out/runs; code maps in qa-out/init
         done = f.with_name(f.name + ".ingested")
         try:
             st = f.stat()  # before the read: a write after it changes the stat the next pass sees

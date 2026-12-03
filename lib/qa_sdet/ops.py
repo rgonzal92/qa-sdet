@@ -1086,13 +1086,12 @@ def _trace_lines(root, expires):
 def _trace_totals(recs):
     """Where the run's time went, from the guard's request lines (t q) and PostToolUse's result lines (pw, w, o): a
     request pairs with its result by tool_use_id, else by command key in order (a denied call never runs). model_s is
-    the time from the last result, or a denial, to the next request (the model thinking: once for calls sent together);
-    after_cases_s the time after the first line
-    posttooluse.cases_done marked: every given case had a status."""
+    the time from the last result, or a denial, to the next request (the model thinking: once for calls sent together).
+    An older trace's after-the-cases mark (`f`) is read as any other result line."""
     num = lambda r: r.get("ts") if isinstance(r.get("ts"), (int, float)) and not isinstance(r.get("ts"), bool) else None
     counts = {"a": 0, "c": 0, "d": 0}
     secs = {"a": 0.0, "c": 0.0}
-    model, last_result, cases_at, first_ts, last_ts = 0.0, None, None, None, None
+    model, last_result, first_ts, last_ts = 0.0, None, None, None
     denials, blockers, pending, results = Counter(), Counter(), [], []
     for r in recs:
         ts = num(r)
@@ -1114,8 +1113,6 @@ def _trace_totals(recs):
             pending.append(r)
         elif r.get("t") in ("pw", "w", "o"):
             last_result = ts if last_result is None else max(last_result, ts)
-            if r.get("f") == "run" and cases_at is None:
-                cases_at = ts
             q = next((x for x in pending if r.get("id") and x.get("id") == r["id"]), None) or next(
                 (x for x in pending if r.get("k") and x.get("k") == r["k"]), None
             )
@@ -1134,7 +1131,6 @@ def _trace_totals(recs):
         "model_s": round(model, 2),
         "denials": dict(denials.most_common(10)),
         "blockers": dict(blockers.most_common(10)),
-        "after_cases_s": round(last_ts - cases_at, 2) if cases_at is not None else 0,
         "trace_s": round(last_ts - first_ts, 2) if last_ts is not None else 0,
         "fail_calls": sum(1 for r, _ in results if r.get("ok") == 0),
         "verbs": _verb_totals(results),

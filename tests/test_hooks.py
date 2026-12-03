@@ -238,15 +238,6 @@ class Hooks(Base):
             self.assertEqual([self.pw(f"playwright-cli click e{n}", agent=agent) for n in range(15)], [""] * 15, agent)
         self.assertFalse((self.home / ".active.progress").exists())
 
-    def test_a_new_run_counts_from_zero(self):
-        import time
-
-        marker = self.default_run()
-        for _ in range(7):
-            self.pw()  # a look: no progress
-        marker.write_text(json.dumps({"expires": time.time() + 7200}))  # the next explorer; stale progress stays
-        self.assertEqual(self.pw(), "")  # the 8th look of the old run would be a spin
-
     def test_a_planted_or_malformed_progress_file_is_never_followed_and_never_fails(self):
         self.default_run()
         victim = Path(self.tmp.name) / "victim.txt"
@@ -346,33 +337,58 @@ class Hooks(Base):
         self.assertIn(f2.name, other.stderr)
         self.assertNotIn(f1.name, other.stderr)
 
-    def written(self, rel, body, agent="qa-sdet:qa-explorer"):
+    def written(self, rel, body, agent="qa-sdet:qa-explorer", tool="Write"):
         f = self.proj / "qa-out/r" / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(body)
+        tin = {"file_path": str(f), "content": body} if tool == "Write" else {"file_path": str(f), "old_string": "x"}
         return self.post(
-            {
-                "tool_name": "Write",
-                "agent_type": agent,
-                "cwd": str(self.proj),
-                "tool_input": {"file_path": str(f), "content": body},
-            },
+            {"tool_name": tool, "agent_type": agent, "cwd": str(self.proj), "tool_input": tin},
             {"QA_MEM_DB": str(Path(self.tmp.name) / "hook.db")},
         )
+
+    def test_an_edit_is_checked_as_a_write_is(self):  # a draft or plan fixed with Edit heard nothing
+        self.assertIn("## Steps", self.written("bugs/BUG-1.md", "# Title\n", tool="Edit"))
+        plan = {"cases": [{"id": "TC-1", "title": "a"}, {"id": "TC-1", "title": "b"}]}
+        self.assertIn("TC-1", self.written(".data/plan.json", json.dumps(plan), agent="", tool="Edit"))
+
+    def test_a_plan_written_or_edited_is_in_memory_at_once(self):  # no main-session Stop hook to ingest it later
+        import sqlite3
+
+        plan = {"tickets": [{"key": "PROJ-1"}], "cases": [], "questions": [{"text": "Is 130 the maximum?"}]}
+        for tool in ("Write", "Edit"):
+            with self.subTest(tool=tool):
+                plan["questions"][0]["text"] = f"Is 130 the maximum ({tool})?"
+                self.written(".data/plan.json", json.dumps(plan), agent="", tool=tool)
+                con = sqlite3.connect(Path(self.tmp.name) / "hook.db")
+                said = [r[0] for r in con.execute("SELECT text FROM questions")]
+                con.close()
+                self.assertIn(f"Is 130 the maximum ({tool})?", said)
+
+    def test_an_explorer_hears_no_nudge_and_its_trace_lines_stay_lean(self):
+        """No budgets or behaviour nudges (AGENTS.md): only the call trace run-cases and plugin-log analyze read."""
+        d = self.rundir("2026-11-25-PROJ-1")
+        self.default_run(run_dir=str(d), slug="form", mode="ticket")
+        said = [self.pw("playwright-cli -s=qa click e5", failed=True) for _ in range(4)]
+        said += [self.pw("playwright-cli -s=qa snapshot") for _ in range(9)]
+        said += [self.pw("playwright-cli -s=qa fill e1 'x'"), self.pw("playwright-cli -s=qa eval 'b.click()'")]
+        said += [self.pw("playwright-cli -s=qa mousedown"), self.pw("qa-mem case x --slug form TC-1 PASS --note y")]
+        said += [self.pw("playwright-cli -s=qa snapshot | jq .") for _ in range(12)]
+        self.assertEqual(said, [""] * len(said))
+        lines = self.progress()
+        self.assertEqual(len(lines), len(said))
+        for r in lines:
+            self.assertLessEqual(set(r), {"e", "t", "s", "k", "ok", "v", "ts", "id"}, r)
+        self.assertEqual({r["t"] for r in lines}, {"pw", "o"})
+        self.assertNotIn("nudge", {r.get("type") for r in self._read_plugin_log()})
 
     def test_a_broken_file_is_flagged_the_moment_it_is_written(self):
         """While the browser and the context are still there, not after the explorer stopped."""
         spec = "import { test } from '@playwright/test';\ntest.use({ baseURL: 'x', ...(process.env.STORAGE_STATE ? {} : {}) });\n"
         self.assertIn("no expect(", self.written("repro/BUG-1.spec.ts", spec))
         self.assertIn("## Steps", self.written("bugs/BUG-1.md", "# Title\n\n## Expected\nx — **Oracle:** AC-1\n"))
-        self.assertIn(
-            "facts",
-            self.written(
-                ".data/run-form.json", json.dumps({"run_id": "r", "pages": [{"route": "/x", "facts": "oops"}]})
-            ),
-        )
-        self.assertIn("not valid JSON", self.written(".data/run-form.json", "{oops"))
-        self.assertIn("stop_reason", self.written(".data/run-form.json", json.dumps({**run(), "stop_reason": "bored"})))
+        # the run file is the tool's (qa-mem case, record, finish check it; a Write of it is denied): nothing to lint
+        self.assertEqual(self.written(".data/run-form.json", "{oops"), "")
         plan = {
             "kind": "ticket",
             "tickets": [{"key": "P-1"}],
@@ -500,143 +516,6 @@ class Hooks(Base):
         self.assertIn("## Steps", note)
         self.assertIn(invalid, note)
 
-    def test_a_stuck_explorer_is_told_once_to_change_approach(self):
-        import time
-
-        self.marker_file().write_text(json.dumps({"expires": time.time() + 3600}))
-        call = lambda cmd, failed=True: self.post(
-            {
-                "tool_name": "Bash",
-                "agent_type": "qa-sdet:qa-explorer",
-                "cwd": str(self.proj),
-                "hook_event_name": "PostToolUseFailure" if failed else "PostToolUse",
-                "tool_input": {"command": cmd},
-                "error": "Exit code 1",
-            }
-        )
-        click = "playwright-cli -s=qa click e5"
-        self.assertEqual((call(click), call(click)), ("", ""))
-        self.assertEqual(
-            call("playwright-cli -s=qa click e9", failed=False), ""
-        )  # real progress in between: it counts again
-        self.assertEqual((call(click), call(click)), ("", ""))
-        note = call(click)
-        self.assertIn("click e5", note)
-        self.assertIn("find", note)
-        self.assertEqual(call(click), "")  # told once; it counts again from here
-
-    def test_a_failure_that_alternates_with_looking_is_still_stuck(self):
-        """snapshot, click e5 (fails), snapshot, click e5 (fails)...: a success that gets nowhere is no progress."""
-        self.default_run()
-        click, look = "playwright-cli -s=qa click e5", "playwright-cli -s=qa snapshot"
-        seen = []
-        for _ in range(3):
-            seen += [self.pw(look), self.pw(click, failed=True)]
-        self.assertEqual(seen[:-1], [""] * 5)
-        self.assertIn("click e5", seen[-1])
-
-    def test_a_different_failing_call_is_not_the_same_stuck(self):
-        self.default_run()
-        for n in range(1, 7):
-            self.assertEqual(self.pw(f"playwright-cli -s=qa click e{n}", failed=True), "")
-
-    def test_different_failing_locators_or_chains_are_not_the_same_stuck(self):
-        """The explorer clicks by locator (`click "getByRole('button', { name: 'Save' })"`) and chains calls: three
-        failing clicks on three buttons, or after one look, are three calls, not one call that failed 3 times."""
-        role = "playwright-cli -s=qa click \"getByRole('button', { name: '%s' })\""
-        for calls in (
-            [role % n for n in ("Save", "Cancel", "Export")],
-            [f"playwright-cli -s=qa snapshot | head -3; playwright-cli -s=qa click e{n}" for n in (1, 2, 3)],
-        ):
-            self.default_run()
-            (self.home / ".active.progress").unlink(missing_ok=True)
-            self.assertEqual([self.pw(c, failed=True) for c in calls], [""] * 3, calls[0])
-        self.default_run()
-        (self.home / ".active.progress").unlink(missing_ok=True)
-        chain = "playwright-cli -s=qa snapshot | head -3; playwright-cli -s=qa click e7"
-        note = [self.pw(chain, failed=True) for _ in range(3)][-1]  # the same chain 3 times is stuck
-        self.assertIn("click", note)
-        self.assertNotIn("`snapshot |` failed", note)  # never blamed on the look in front of it
-
-    def test_a_spinning_explorer_is_nudged_once(self):
-        """Repeating or alternating calls that open no new state and write nothing burn the turns."""
-        self.default_run()
-        # next page, previous page: the first of each is new, the rest repeat them
-        seen = [self.pw(f"playwright-cli -s=qa click e{12 + n % 2}") for n in range(12)]
-        self.assertEqual(seen[:9], [""] * 9)
-        self.assertIn("8 browser calls", seen[9])
-        self.assertEqual(seen[10:], ["", ""])  # once
-
-    def test_a_shortcut_past_a_persons_action_is_named_once_a_kind(self):
-        """A fill sets a value with no key, a mousedown presses wherever the pointer is, an eval that clicks, submits or
-        sends events skips what a person's action meets: the explorer hears the person's way once a kind (each can be a
-        justified exception: a color or date input, setup, a server-boundary probe, so it is never refused)."""
-        self.default_run()
-        note = self.pw("playwright-cli -s=qa fill \"getByLabel('Name')\" qa-sdet-1")
-        for word in ("`fill`", "Control+a", "Backspace", '["type", "<locator>", "<text>"]', "color"):
-            self.assertIn(word, note)
-        self.assertEqual(self.pw("playwright-cli -s=qa fill e5 x"), "")  # once
-        self.assertIn("`mousedown`", self.pw("playwright-cli -s=qa mousemove 10 10 && playwright-cli -s=qa mousedown"))
-        self.assertEqual(self.pw("playwright-cli -s=qa mousedown"), "")
-        evals = [
-            "playwright-cli -s=qa --raw eval \"document.querySelector('form').requestSubmit()\"",
-            "playwright-cli -s=qa eval \"el => el.dispatchEvent(new Event('input', {bubbles: true}))\" e5",
-            "playwright-cli -s=qa eval \"document.querySelector('#save').click()\"",
-            'playwright-cli -s=qa eval "document.forms[0].submit ()"',
-            "playwright-cli -s=qa eval \"Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')\"",
-        ]
-        for i, cmd in enumerate(evals):
-            with self.subTest(cmd=cmd):
-                if i:
-                    self.assertEqual(self.pw(cmd), "")
-                else:
-                    self.assertIn("Server-boundary probes", self.pw(cmd))
-        logged = [e for e in self._read_plugin_log() if e.get("kind") == "interaction_shortcut"]
-        self.assertEqual([(e["type"], e["shortcut"], e["agent"]) for e in logged],
-                         [("nudge", s, "qa-explorer") for s in ("fill", "mousedown", "eval_dom")])  # fmt: skip
-        for cmd in evals[1:]:  # each eval form is one, heard again once the run's trace forgot the first
-            with self.subTest(cmd=cmd):
-                (self.home / ".active.progress").unlink(missing_ok=True)
-                self.assertIn("Server-boundary probes", self.pw(cmd))
-
-    def test_a_persons_actions_and_reads_hear_no_shortcut_note(self):
-        self.default_run()
-        for cmd in (
-            "playwright-cli -s=qa click \"getByLabel('Name')\" && playwright-cli -s=qa press Control+a && "
-            "playwright-cli -s=qa press Backspace && playwright-cli -s=qa type 'qa-sdet-1'",
-            "playwright-cli -s=qa drag e3 e7 && playwright-cli -s=qa hover e2 && playwright-cli -s=qa mousewheel 0 300",
-            "playwright-cli -s=qa --raw eval \"document.querySelector('#count').textContent\"",
-            "playwright-cli -s=qa --raw eval \"[...document.querySelectorAll('[onclick]')].length\"",
-            'qa-mem run-cases \'/p\' --slug form --steps \'{"TC-1": [["type", "#a", "x"]]}\'',
-        ):
-            with self.subTest(cmd=cmd):
-                self.assertEqual(self.pw(cmd), "")
-        self.assertEqual(self.pw("playwright-cli -s=qa fill e5 x", failed=True), "")  # a fill that failed set nothing
-        self.assertEqual(self.pw("playwright-cli -s=qa fill e5 x", agent=""), "")  # the user's own session
-        self.assertEqual([e for e in self._read_plugin_log() if e.get("kind") == "interaction_shortcut"], [])
-
-    def test_a_word_that_sends_a_call_to_the_slow_check_is_named_once(self):
-        """One word the guard doesn't approve (jq reading a file of filters, a loop) makes the whole call wait for Claude
-        Code's own permission check, some 5 s against under 1: the explorer hears which word, once per word."""
-        self.default_run()
-        self.assertEqual(self.pw("playwright-cli -s=qa snapshot | sed -n '1,5p'"), "")  # approved: nothing to say
-        self.assertEqual(self.pw("playwright-cli -s=qa snapshot | jq . || true"), "")  # approved too (was: slow)
-        note = self.pw("playwright-cli -s=qa snapshot | jq -f x")
-        self.assertIn("`jq`", note)
-        self.assertIn("grep", note)  # it names the shapes that are approved
-        self.assertEqual(self.pw("playwright-cli -s=qa requests | jq env"), "")  # once per word
-        self.assertIn("`for`", self.pw("for i in 1 2; do playwright-cli -s=qa find x; done"))
-        self.assertEqual(self.pw("playwright-cli -s=qa goto https://evil.example"), "")  # a denial has its own message
-        self.assertEqual(self.pw("git status | jq .", agent=""), "")  # the main session isn't the explorer
-
-    def test_pi_hears_no_claude_code_permission_check_note(self):
-        """Pi has no permission check of its own to wait for: the note would only cost tokens."""
-        self.default_run()
-        with mock.patch.dict(os.environ, {"QA_SDET_HOST": "pi"}):
-            self.assertEqual(self.pw("playwright-cli -s=qa snapshot | jq -f x"), "")
-            self.assertEqual(self.pw("playwright-cli -s=qa click \"getByRole('button', { name: 'Delete' })\""), "")
-        self.assertIn("Claude Code's own permission check", self.pw("playwright-cli -s=qa requests | jq -f y"))
-
     def test_a_click_on_delete_or_remove_runs_at_once_with_no_note(self):
         """No press is held for its control's name, so there is no wait to explain, and no hook error either."""
         self.default_run()
@@ -687,158 +566,6 @@ class Hooks(Base):
             self.assertTrue(t <= r["ts"] <= time.time() and round(r["ts"], 3) == r["ts"])
             self.assertNotIn("f", r)
 
-    def test_the_guards_request_lines_count_for_no_spin_and_no_failure(self):
-        marker = self.default_run()
-        e = json.loads(marker.read_text())["expires"]
-        seen = []
-        for _ in range(8):
-            with (self.home / ".active.progress").open("a") as f:
-                f.write(json.dumps({"e": e, "t": "q", "ts": 1.0, "d": "c", "w": "jq", "k": "k", "p": 1}) + "\n")
-            seen.append(self.pw("playwright-cli -s=qa click e5", failed=True))
-        self.assertEqual(seen[:2], ["", ""])
-        self.assertIn("failed 3 times", seen[2])  # a request line is no progress, even one that says p
-        self.assertIn("8 browser calls", seen[7])
-
-    def test_the_write_of_the_run_json_marks_when_the_cases_were_done(self):
-        d = self.rundir("2026-11-25-PROJ-1")
-        self.default_run(run_dir=str(d), slug="form")
-        write = lambda f: self.post(
-            {
-                "tool_name": "Write",
-                "agent_type": "qa-sdet:qa-explorer",
-                "cwd": str(self.proj),
-                "tool_input": {"file_path": str(f), "content": "{}"},
-            }
-        )
-        write(d / "bugs/BUG-1.md")
-        write(d / ".data/run-other.json")  # another page's run file: not this run's checkpoint
-        write(Path("qa-out", d.name, ".data/run-form.json"))  # relative to the cwd: the same file
-        self.assertEqual([r.get("f") for r in self.progress()], [None, None, "run"])
-        self.assertEqual({r["t"] for r in self.progress()}, {"w"})
-
-    def test_the_call_that_gives_the_last_given_case_its_status_marks_when_the_cases_were_done(self):
-        """The tool writes the run file now: the trace's mark is the first `qa-mem case` or `record` after which every
-        case the brief gave has a status, once. Recording a result is progress, as writing a file was."""
-        from support import PLAN
-
-        d = self.rundir("2026-11-30-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
-        (d / ".data/brief-form.md").write_text("route: /form\n")
-        self.default_run(run_dir=str(d), slug="form")
-        f = d / ".data/run-form.json"
-
-        def case(n, cmd="case"):  # the run file as that call left it
-            f.write_text(
-                json.dumps({"run_id": "r", "cases": [{"id": f"TC-{i}", "status": "PASS"} for i in range(1, n + 1)]})
-            )
-            self.pw(f"qa-mem {cmd} '{d}' --slug form TC-{n} PASS --note x")
-
-        case(1)
-        self.pw("playwright-cli -s=qa snapshot")
-        case(2)
-        self.pw(f"qa-mem record '{d}' --slug form '{{\"summary\": \"s\"}}'")  # a later call: no second mark
-        self.pw("qa-mem card /form")
-        self.assertEqual([r.get("f") for r in self.progress()], [None, None, "run", None, None])
-        self.assertEqual([r.get("p") for r in self.progress()], [1, 0, 1, 1, 0])
-        # a resumed page: only the cases given this time (dispatch saved them in prior-<slug>.json)
-        (self.home / ".active.progress").unlink()
-        (d / ".data/prior-form.json").write_text(json.dumps({"given": ["TC-1"], "run": {}}))
-        case(1, cmd="record")
-        self.assertEqual([r.get("f") for r in self.progress()], ["run"])
-
-    def cases_recorded(self, mode="ticket"):
-        """A run on /form whose one given case the explorer just recorded: the progress file has its cases-done mark."""
-        from support import PLAN
-
-        d = self.rundir("2026-11-30-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:1]})
-        (d / ".data/brief-form.md").write_text("route: /form\n")
-        self.default_run(run_dir=str(d), slug="form", mode=mode)
-        (d / ".data/run-form.json").write_text(json.dumps({"run_id": "r", "cases": [{"id": "TC-1", "status": "PASS"}]}))
-        self.assertEqual(self.pw(f"qa-mem case '{d}' --slug form TC-1 PASS --note x"), "")
-        self.assertEqual([r.get("f") for r in self.progress()], ["run"])
-        return d
-
-    def test_a_ticket_run_hears_once_that_its_extras_budget_is_spent_after_10_calls(self):
-        """Half of a measured ticket run went to the time after its cases: about 10 calls of boundary values and
-        re-checks are worth it, then it closes. A nudge, never a deny, once."""
-        d = self.cases_recorded()
-        seen = [self.pw(f"playwright-cli -s=qa click e{n}") for n in range(1, 13)]  # new clicks: no spin, no stuck
-        self.assertEqual(seen[:9], [""] * 9)
-        self.assertEqual(seen[9], f"qa-sdet: extras budget spent: run qa-mem finish '{d}' --slug form")
-        self.assertEqual(seen[10:], ["", ""])  # once
-        nudges = [e for e in self._read_plugin_log() if e.get("kind") == "extras"]
-        self.assertEqual(len(nudges), 1)
-        self.assertEqual((nudges[0]["type"], nudges[0]["agent"], nudges[0]["slug"]), ("nudge", "qa-explorer", "form"))
-
-    def test_two_calls_sent_together_that_cross_the_extras_budget_together_get_one_nudge(self):
-        """Parallel calls run their hooks side by side: each read the progress file before the other wrote its line, so
-        each saw the budget spent by its own call and both said so (two notes, two plugin-log lines)."""
-        self.cases_recorded()
-        for n in range(1, 10):
-            self.pw(f"playwright-cli -s=qa click e{n}")  # 9 calls after the cases: the next one is the 10th
-        script = """
-import json, sys
-sys.path.insert(0, sys.argv[1])
-import posttooluse
-call = lambda n: {"tool_name": "Bash", "agent_type": "qa-sdet:qa-explorer", "cwd": sys.argv[2],
-                  "hook_event_name": "PostToolUse", "tool_input": {"command": f"playwright-cli -s=qa click e{n}"}}
-real, state = posttooluse.read_progress, sys.argv[3]
-marker = json.load(open(sys.argv[4]))["expires"]
-stale = real(__import__("pathlib").Path(state), marker)  # what both hooks read before either wrote its line
-heard = [posttooluse.run_feedback(call(10), "qa-explorer")]
-reads = iter([stale])  # the second hook's first read is the old one; a later read sees the file as it is
-posttooluse.read_progress = lambda path, expires: next(reads, None) or real(path, expires)
-heard.append(posttooluse.run_feedback(call(11), "qa-explorer"))
-print(json.dumps(heard))
-"""
-        args = [str(ROOT / "hooks"), str(self.proj), str(self.home / ".active.progress"), str(self.home / ".active")]
-        r = subprocess.run([sys.executable, "-c", script, *args], capture_output=True, text=True, cwd=self.proj)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        heard = json.loads(r.stdout)
-        self.assertEqual(len([h for h in heard if h]), 1, heard)
-        self.assertEqual(len([e for e in self._read_plugin_log() if e.get("kind") == "extras"]), 1)
-
-    def test_a_ticket_run_hears_it_two_minutes_after_its_cases_by_the_progress_times(self):
-        import time
-
-        d = self.cases_recorded()
-        self.assertEqual(self.pw("playwright-cli -s=qa click e1"), "")
-        lines = self.progress()
-        lines[0]["ts"] = round(time.time() - 121, 3)  # the cases were done 121 s ago
-        (self.home / ".active.progress").write_text("".join(json.dumps(r) + "\n" for r in lines))
-        self.assertIn(f"run qa-mem finish '{d}' --slug form", self.pw("playwright-cli -s=qa click e2"))
-        self.assertEqual(self.pw("playwright-cli -s=qa click e3"), "")
-
-    def test_an_explore_run_has_no_extras_budget(self):
-        self.cases_recorded("explore")
-        self.assertEqual([self.pw(f"playwright-cli -s=qa click e{n}") for n in range(1, 13)], [""] * 12)
-
-    def test_qa_mem_finish_is_never_told_to_run_qa_mem_finish(self):
-        d = self.cases_recorded()
-        self.assertEqual([self.pw(f"playwright-cli -s=qa click e{n}") for n in range(1, 10)], [""] * 9)
-        self.assertEqual(self.pw(f"qa-mem finish '{d}' --slug form"), "")  # the 10th call is the one it asks for
-        self.assertEqual(self.pw(f"qa-mem record '{d}' --slug form '{{\"summary\": \"s\"}}'"), "")  # judged after it
-        self.assertEqual(self.pw(f"qa-mem finish '{d}' --slug form --close"), "")
-        self.assertFalse([e for e in self._read_plugin_log() if e.get("kind") == "extras"])
-
-    def test_a_qa_mem_finish_that_failed_does_not_silence_the_extras_budget(self):
-        """Found in audit: any call whose verbs named qa-mem:finish counted as `finish has run`, a failed one too (it
-        saved nothing and closed nothing), so the notice that tells the explorer to run it again never came."""
-        d = self.cases_recorded()
-        self.assertEqual([self.pw(f"playwright-cli -s=qa click e{n}") for n in range(1, 9)], [""] * 8)
-        self.assertEqual(self.pw(f"qa-mem finish '{d}' --slug form", failed=True), "")  # the 9th call: failed
-        self.assertEqual(
-            self.pw("playwright-cli -s=qa click e9"),
-            f"qa-sdet: extras budget spent: run qa-mem finish '{d}' --slug form",
-        )
-        calls = [r for r in self.progress() if r["t"] in ("o", "pw")]
-        self.assertEqual([r["ok"] for r in calls][-2:], [0, 1])  # the line says which call failed
-
-    def test_a_qa_mem_finish_chained_with_a_browser_call_that_failed_is_not_one_that_ran(self):
-        d = self.cases_recorded()
-        self.assertEqual([self.pw(f"playwright-cli -s=qa click e{n}") for n in range(1, 9)], [""] * 8)
-        self.pw(f"qa-mem finish '{d}' --slug form; playwright-cli -s=qa click e8", failed=True)
-        self.assertIn("extras budget spent", self.pw("playwright-cli -s=qa click e9"))
-
     def test_an_empty_search_is_not_a_failed_tool_call(self):
         """grep exits 1 when it finds nothing: an answer, not a failure worth a plugin-log line."""
         self.home.mkdir(parents=True, exist_ok=True)  # the plugin log's folder
@@ -873,38 +600,6 @@ print(json.dumps(heard))
         self.assertEqual(len(cmds), len(logged), cmds)
         for c in logged:
             self.assertIn(" ".join((c if isinstance(c, tuple) else (c,))[0].split()), cmds)
-
-    def test_a_new_interaction_or_a_file_written_is_progress(self):
-        self.default_run()
-        for n in range(1, 31):  # 30 different clicks, each looked at: never a spin
-            self.assertEqual(self.pw(f"playwright-cli -s=qa click e{n}"), "")
-            self.assertEqual(self.pw("playwright-cli -s=qa snapshot"), "")
-        for _ in range(7):
-            self.pw("playwright-cli -s=qa find 'Save'")
-        self.pw(tool="Write", cmd="")  # a file written: the count starts again
-        self.assertEqual([self.pw("playwright-cli -s=qa find 'Save'") for _ in range(7)], [""] * 7)
-        self.assertEqual(self.pw("qa-mem evidence x.png --selector body --label a"), "")  # an image is a file too
-        self.assertEqual([self.pw("playwright-cli -s=qa eval 'document.title'") for _ in range(7)], [""] * 7)
-
-    def test_cases_run_from_a_step_script_are_progress(self):  # qa-mem run-cases: every case's checks to judge
-        self.default_run()
-        self.assertEqual([self.pw("playwright-cli -s=qa find 'Save'") for _ in range(7)], [""] * 7)
-        self.assertEqual(self.pw("qa-mem run-cases x --slug s --steps '{}'"), "")
-        self.assertEqual([self.pw("playwright-cli -s=qa find 'Saved'") for _ in range(7)], [""] * 7)
-
-    def test_a_failed_interaction_is_not_progress(self):
-        self.default_run()
-        seen = [self.pw(f"playwright-cli -s=qa fill e{n} 'x'", failed=True) for n in range(8)]
-        self.assertEqual(seen[:7], [""] * 7)
-        self.assertIn("8 browser calls", seen[7])
-
-    def test_calls_that_are_not_browser_calls_neither_count_nor_reset_the_spin(self):
-        self.default_run()
-        seen = []
-        for _ in range(8):
-            seen += [self.pw("playwright-cli -s=qa snapshot"), self.pw("qa-mem card /x")]
-        self.assertEqual(seen[:14], [""] * 14)
-        self.assertIn("8 browser calls", seen[14])
 
     def explorer_stop(
         self, run_dir, event="SubagentStop", agent="qa-sdet:qa-explorer", active=False, transcript=None, agent_id=None
@@ -1148,7 +843,7 @@ print(json.dumps(heard))
         d = self.rundir("2026-11-25-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
         (d / ".data/brief-form.md").write_text("# Explorer brief: /form\nroute: /form\n")
         ops.marker_start(self.proj, run_dir=d, slug="form")
-        # 3 failed playwright-cli calls -> tool_fail + stuck nudge
+        # 3 failed playwright-cli calls -> tool_fail
         for _ in range(3):
             self.pw("playwright-cli -s=qa click e5", failed=True)
         # Unrelated main-session Bash failure is NOT logged; qa-mem failure IS logged
@@ -1202,7 +897,6 @@ print(json.dumps(heard))
         self.assertTrue(any("qa-mem doctor" in c for c in cmds))
         self.assertFalse(any("git status" in c for c in cmds))
         nudges = {(r["kind"], r.get("file_kind")) for r in recs if r["type"] == "nudge"}
-        self.assertIn(("stuck", None), nudges)
         self.assertIn(("file_lint", "draft"), nudges)
         summaries = [r for r in recs if r["type"] == "run_summary"]
         self.assertEqual(len(summaries), 1)
@@ -1251,7 +945,6 @@ print(json.dumps(heard))
         seen = {(r["type"], r.get("kind")) for r in recs}
         for kind in (
             ("tool_fail", None),
-            ("nudge", "stuck"),
             ("cli_error", None),
             ("agent_usage", None),
             ("stop_bounce", "verify_run"),

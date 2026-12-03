@@ -37,7 +37,6 @@ MIN_RUNS, INCOMPLETE_SHARE = 3, 0.30  # explorer runs not COMPLETED: 2 of fewer 
 HOTSPOT_FRICTION, HOTSPOT_SHARE = 4, 0.5  # one route's share of the friction joined to runs
 VERSION_RUNS, VERSION_RATE_JUMP, VERSION_FRICTION_X, VERSION_FRICTION_MIN = 3, 0.25, 2.0, 3
 SLOW_WAIT_S, SLOW_WAIT_SHARE, SLOW_CALLS = 15.0, 0.15, 3  # one run's wait for Claude Code's own check
-AFTER_CASES_S = 60.0  # one ticket run's time after its given cases had a status
 SLOW_VERB_S, SLOW_VERB_SHARE, SLOW_VERB_MEAN = 20.0, 0.30, 2.0  # a verb's seconds, share of all, seconds a call
 FLAKY_N, FLAKY_SHARE = 4, 0.30
 CACHE_SHARE, CACHE_REQUESTS = 0.50, 5  # prompt tokens read from the cache, over this many requests
@@ -96,7 +95,6 @@ class RunProfile:
     turns: int
     calls: int
     unapproved_s: float
-    after_cases_s: float
     model_s: float
     peak_prompt: int  # its agent's largest prompt (agent_usage)
     over_100k: int  # its agent's requests over 100K tokens
@@ -213,7 +211,6 @@ def _profile(e: JsonObj) -> RunProfile:
         turns=int(n("turns")),
         calls=int(n("calls")),
         unapproved_s=float(n("unapproved_s")),
-        after_cases_s=float(n("after_cases_s")),
         model_s=float(n("model_s")),
         peak_prompt=0,
         over_100k=0,
@@ -349,7 +346,7 @@ RULE_INFO = {  # code: (tier, category, title, what to do); a rule's text holds 
         "suspected",
         "reliability",
         "The same call keeps failing",
-        "In one run: the agent retried instead of changing approach (the stuck nudge should have said so). "
+        "In one run: the agent retried instead of changing approach. "
         "In several: the tips or a locator kept in memory steer it there; check the call against "
         "`references/playwright-cli-tips.md`.",
     ),
@@ -360,13 +357,6 @@ RULE_INFO = {  # code: (tier, category, title, what to do); a rule's text holds 
         "Claude Code denying `qa-mem` or `playwright-cli`: run `qa-mem setup-permissions --apply` "
         "(`/qa-sdet:qa-setup`). A guard rule hit again and again: the agent's instructions lead it there; what the "
         "guard allows is the user's call.",
-    ),
-    "stuck_or_spin_loops": (
-        "suspected",
-        "workflow",
-        "Agents loop without progress",
-        "A stuck call failed 3 times in a row; a spin is 8 browser calls with nothing new. Both often mean "
-        "a locator that never matches: take a fresh snapshot, or mark the case BLOCKED with why.",
     ),
     "recurring_stop_bounces": (
         "suspected",
@@ -401,16 +391,8 @@ RULE_INFO = {  # code: (tier, category, title, what to do); a rule's text holds 
         "opportunity",
         "performance",
         "Calls wait for Claude Code's own permission check",
-        "Each such call waits about 5 s. The words above kept the guard from approving it at once; the "
-        "explorer hears which (the slow_call nudge). Write those calls in the approved forms (`references/run-setup.md`, "
-        "Quoting).",
-    ),
-    "post_case_overhead": (
-        "opportunity",
-        "performance",
-        "Ticket runs keep going after their cases are done",
-        "Once every given case has a status the explorer should run `qa-mem finish`; time after that is "
-        "exploring beyond the ticket.",
+        "Each such call waits about 5 s. The words above kept the guard from approving it at once. Write those "
+        "calls in the approved forms (`references/run-setup.md`, Quoting).",
     ),
     "slow_or_flaky_verbs": (
         "opportunity",
@@ -671,19 +653,6 @@ def _recurring_denials(w: Window) -> Finding | None:
     )
 
 
-def _stuck_or_spin_loops(w: Window) -> Finding | None:
-    rows = [e for e in w.by_type["nudge"] if e.get("kind") in ("stuck", "spin")]
-    if len(rows) < REPEAT:
-        return None
-    stuck = [{"cmd": f"playwright-cli {e.get('detail') or ''}"} for e in rows if e.get("kind") == "stuck"]
-    return _finding(
-        "stuck_or_spin_loops",
-        len(rows),
-        _counted(Counter(str(e.get("kind")) for e in rows), "raw")
-        + [_ev("stuck on", "cmd", norm_tool_cmd(c)) for c in _samples(stuck, "cmd")],
-    )
-
-
 def _recurring_stop_bounces(w: Window) -> Finding | None:
     items = Counter(
         (str(e.get("kind") or "bounce"), norm_bounce_item(x))
@@ -789,19 +758,6 @@ def _slow_permission_checks(w: Window) -> Finding | None:
     )
 
 
-def _post_case_overhead(w: Window) -> Finding | None:
-    rows = [s for s in w.summaries if s.get("mode") == "ticket" and _num(s.get("after_cases_s")) >= AFTER_CASES_S]
-    extras = [e for e in w.by_type["nudge"] if e.get("kind") == "extras"]
-    if not rows and len(extras) < REPEAT:
-        return None
-    return _finding(
-        "post_case_overhead",
-        len(rows) + len(extras),
-        [_ev(f"{_num(s.get('after_cases_s')):.0f}s after its cases", "run", s.get("run")) for s in rows[:SAMPLES]]
-        + ([_ev("extras nudges", "raw", len(extras))] if extras else []),
-    )
-
-
 def _slow_or_flaky_verbs(w: Window) -> Finding | None:
     total = sum(v["s"] for v in w.verbs.values()) or 1.0
     slow = [
@@ -882,13 +838,11 @@ RULES: tuple[Callable[[Window], Finding | None], ...] = (
     _route_failure_hotspot,
     _recurring_tool_failures,
     _recurring_denials,
-    _stuck_or_spin_loops,
     _recurring_stop_bounces,
     _version_regression,
     _browser_degradation,
     _audit_quality_gaps,
     _slow_permission_checks,
-    _post_case_overhead,
     _slow_or_flaky_verbs,
     _token_price_cliff,
     _file_lint_friction,

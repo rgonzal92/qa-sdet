@@ -499,7 +499,8 @@ def _section(title, rows, key_fn, sample_fn, tail=" — {}", sep="; "):
 
 
 def _nudge_detail(e, anon):
-    """A nudge's detail; a stuck call's is its verb and first argument (posttooluse.classify): a command's words."""
+    """A nudge's detail; a stuck call's (logs before 0.35: no stuck or slow_call nudge since) is its verb and first
+    argument: a command's words."""
     if e.get("kind") == "slow_call":  # posttooluse.slow_word: a program, or a shape of the guard's
         return anon.blocker(e.get("detail", ""))
     if e.get("kind") == "stuck":
@@ -604,7 +605,7 @@ def _trace_summary(traced, anon):
     lines = [
         f"- **Calls:** {tot('calls')} in {len(traced)} runs: {tot('approved')} approved "
         f"({tot('approved_s'):.0f}s), {tot('unapproved')} unapproved ({tot('unapproved_s'):.0f}s), "
-        f"{tot('denied')} denied; model {tot('model_s'):.0f}s; after the cases {tot('after_cases_s'):.0f}s"
+        f"{tot('denied')} denied; model {tot('model_s'):.0f}s"
     ]
     if blockers := by("blockers"):
         lines.append(f"- **Unapproved by:** {words(blockers)}")

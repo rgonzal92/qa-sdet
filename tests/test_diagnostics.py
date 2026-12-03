@@ -46,7 +46,7 @@ def summary(slug="form", run="2026-12-01-PROJ-1-zones", sec=0, **fields):
         "approved_s": 10.0,
         "unapproved_s": 0.0,
         "model_s": 120.0,
-        "after_cases_s": 10.0,
+        "after_cases_s": 10.0,  # a summary of a version before 0.35: still read, the field ignored
         "trace_s": 280.0,
         "fail_calls": 0,
         "verbs": {"click": {"n": 6, "s": 4.0, "fail": 0}, "snapshot": {"n": 8, "s": 3.0, "fail": 0}},
@@ -185,14 +185,6 @@ CASES = {
             )
         ],
     ),
-    "stuck_or_spin_loops": (
-        "suspected",
-        [
-            ev("nudge", agent="qa-explorer", kind="stuck", detail="click e5"),
-            ev("nudge", agent="qa-explorer", kind="spin"),
-        ],
-        [ev("nudge", agent="qa-explorer", kind="stuck", detail="click e5")],
-    ),
     "recurring_stop_bounces": (
         "suspected",
         [
@@ -219,7 +211,6 @@ CASES = {
         [summary(unapproved=3, approved=17, unapproved_s=20.0, blockers={"jq": 2, "a loop": 1})],
         [summary(unapproved=2, approved=18, unapproved_s=6.0, blockers={"jq": 2})],
     ),
-    "post_case_overhead": ("opportunity", [summary(after_cases_s=90.0)], [summary(after_cases_s=30.0)]),
     "slow_or_flaky_verbs": (
         "opportunity",
         [summary(verbs={"click": {"n": 10, "s": 30.0, "fail": 0}, "snapshot": {"n": 10, "s": 10.0, "fail": 0}})],
@@ -274,8 +265,8 @@ class Findings(unittest.TestCase):
         self.assertEqual(codes(locked).get("ingest_or_report_failures"), "confirmed")
         unread = [ev("notice", kind="build_unreadable", source="selector", detail="x") for _ in range(2)]
         self.assertEqual(codes(unread).get("build_detection_broken"), "confirmed")
-        extras = [ev("nudge", agent="qa-explorer", kind="extras", detail="10 calls") for _ in range(2)]
-        self.assertEqual(codes(extras).get("post_case_overhead"), "opportunity")
+        old = [ev("nudge", agent="qa-explorer", kind=k, detail="x") for k in ("extras", "stuck", "spin", "slow_call")]
+        self.assertEqual(codes(old), codes(HEALTHY))  # an older log's nudges (none since 0.35) find nothing
         degraded = [ev("notice", kind="warm_start_fallback", step="tab-new"), ev("notice", kind="probe_failed")]
         self.assertEqual(codes(degraded).get("browser_degradation"), "suspected")
 
@@ -287,7 +278,7 @@ class Findings(unittest.TestCase):
     def test_findings_come_confirmed_first_then_by_count(self):
         events = [
             ev("user_note", agent="user", kind="bug", text="x"),
-            *(ev("nudge", sec=i, agent="qa-explorer", kind="stuck", detail="click e5") for i in range(3)),
+            *(ev("notice", sec=i, kind="warm_start_fallback", step="tab-new") for i in range(3)),
             ev("hook_error", hook="posttooluse", error_type="KeyError", detail="k"),
             *(ev("notice", sec=i, kind="browser_close_hung", killed=True) for i in range(2)),
         ]
@@ -297,7 +288,7 @@ class Findings(unittest.TestCase):
             [
                 ("confirmed", "browser_close_hung", 2),
                 ("confirmed", "hook_errors", 1),
-                ("suspected", "stuck_or_spin_loops", 3),
+                ("suspected", "browser_degradation", 3),
                 ("opportunity", "user_and_agent_feedback", 1),
             ],
         )
@@ -435,7 +426,7 @@ class Output(unittest.TestCase):
     def test_the_local_report_reads_as_tiers_with_evidence_and_what_to_do(self):
         events = [
             *CASES["hook_errors"][1],
-            *CASES["stuck_or_spin_loops"][1],
+            *CASES["recurring_stop_bounces"][1],
             summary(slug="zones", status="INCOMPLETE"),
         ]
         md = dg.render_local(dg.analyze(events))

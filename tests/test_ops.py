@@ -770,7 +770,7 @@ class Marker(Base):
             {"t": "n", "n": "slow:jq"},
             {"t": "o", "ts": 107.5, "k": "k2", "p": 0},
             {"t": "q", "ts": 108.0, "d": "d", "w": "playwright-cli goto to non-allowlisted host", "k": "k3"},
-            {"t": "w", "ts": 110.0, "p": 1, "f": "run"},  # the cases are done
+            {"t": "w", "ts": 110.0, "p": 1, "f": "run"},  # an older trace's after-the-cases mark: a result like any
             {"t": "q", "ts": 111.0, "d": "c", "w": "a loop", "k": "k4", "id": "i4"},
             {"t": "pw", "ts": 116.0, "k": "k4", "id": "i4", "ok": 1, "p": 0},
         )
@@ -784,7 +784,7 @@ class Marker(Base):
         self.assertEqual(s["model_s"], 1.0 + 0.5 + 1.0)  # each request after the last result; parallel ones add none
         self.assertEqual(s["denials"], {"playwright-cli goto to non-allowlisted host": 1})
         self.assertEqual(s["blockers"], {"jq": 2, "a loop": 1})
-        self.assertEqual(s["after_cases_s"], 6.0)
+        self.assertNotIn("after_cases_s", s)
 
     def test_the_run_summary_times_each_verb_and_names_the_run_id(self):
         """Per-verb time and failures from the paired request and result lines (a chain's time split between its
@@ -852,8 +852,8 @@ class Marker(Base):
         ops.marker_stop(self.proj)
         (s,) = self.summaries()
         self.assertEqual(
-            {k: s[k] for k in ("calls", "approved_s", "unapproved_s", "model_s", "after_cases_s")},
-            {"calls": 0, "approved_s": 0, "unapproved_s": 0, "model_s": 0, "after_cases_s": 0},
+            {k: s[k] for k in ("calls", "approved_s", "unapproved_s", "model_s")},
+            {"calls": 0, "approved_s": 0, "unapproved_s": 0, "model_s": 0},
         )
         self.assertEqual((s["denials"], s["blockers"], s["verbs"], s["trace_s"], s["fail_calls"]), ({}, {}, {}, 0, 0))
         self.assertNotIn("run_id", s)  # a marker from before run_id
