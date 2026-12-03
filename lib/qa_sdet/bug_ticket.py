@@ -202,7 +202,12 @@ def _duplicates(cfg: JsonObj, signals: jira_dups.DefectSignals, req: ContextRequ
             "assessment": None,
         }
     cached = run.get("cached_duplicates") if run else None
-    if not req.searches and projects and isinstance(cached, dict) and jira_dups.is_usable_cache(cached, projects[0]):
+    if (
+        not req.searches
+        and projects
+        and isinstance(cached, dict)
+        and all(jira_dups.is_usable_cache(cached, p) for p in projects)
+    ):
         return scrub.redact_json(
             {
                 **cached,

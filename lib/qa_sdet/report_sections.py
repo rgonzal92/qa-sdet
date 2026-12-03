@@ -395,7 +395,8 @@ def _low_confidence(rep: Report, outcome):
 def confidence_level(rep: Report, outcome):
     """Low: nothing ran, a run blocked, unfinished or unread, an open blocking question or an inconclusive case, or a
     pass over severe browser signals. Medium: passes not re-run here, an unknown build, an uncovered AC, changed
-    requirements, a suspected or doubted bug, a failure without its image, blocked or unrun cases. High otherwise."""
+    requirements, a suspected or doubted bug, an executed case without its image or error note, blocked or unrun cases.
+    High otherwise."""
     if _low_confidence(rep, outcome):
         return "Low"
     bugs = rep.folder.bugs

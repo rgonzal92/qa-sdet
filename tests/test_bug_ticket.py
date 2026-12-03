@@ -672,6 +672,47 @@ class DuplicateDetection(Base):
             self.assertFalse(ctx3["jira_duplicates"]["cached"])
             self.assertEqual(ctx3["jira_duplicates"]["items"][0]["key"], "PROJ-90")
 
+    def test_multi_project_folder_does_not_reuse_single_project_cache(self):
+        multi_plan = {
+            **PLAN1,
+            "tickets": [
+                {"key": "PROJ-1", "summary": "Speed field"},
+                {"key": "OPS-2", "summary": "Companion ops task"},
+            ],
+        }
+        d = self.rundir("PROJ-1", plan=multi_plan, runs=[("form", RUN1)])
+        (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")
+        single_proj_cache = {
+            "version": 2,
+            "bugs": {
+                "BUG-1": {
+                    "version": 2,
+                    "status": "complete",
+                    "checked_at": "2026-12-02T22:00:00Z",
+                    "project": "PROJ",
+                    "excluded_keys": ["PROJ-1", "OPS-2"],
+                    "truncated": False,
+                    "errors": [],
+                    "skip_reason": "",
+                    "queries": [
+                        {"purpose": "open_core", "jql": "q", "count": 0, "limit": 20, "truncated": False, "error": ""}
+                    ],
+                    "items": [],
+                    "assessment": None,
+                }
+            },
+        }
+        (d / ".data/jira-dups.json").write_text(json.dumps(single_proj_cache))
+        calls = []
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch("subprocess.run", side_effect=self._mock_acli(calls)),
+        ):
+            ctx = bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(run=str(d), bug="BUG-1"))
+        self.assertFalse(ctx["jira_duplicates"]["cached"])
+        self.assertEqual(ctx["jira_duplicates"]["project"], "PROJ,OPS")
+        self.assertTrue(calls)
+
 
 if __name__ == "__main__":
     unittest.main()

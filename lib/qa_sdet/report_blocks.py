@@ -545,9 +545,9 @@ def evidence_gaps(cases, run_dir):
 
 def post_checks(t, i: TicketResult, run_dir):
     """What to check before posting a ticket's Jira comment (`i`: the ticket's verdict, cases, builds and signals as
-    render_report_parts gathers them): an unknown build, passes not re-run here, failed cases without their image; for
-    a pass, the unexplained browser signals on its pages (a pass over a 5xx may hide a bug; the verdict never
-    changes)."""
+    render_report_parts gathers them): an unknown build, passes not re-run here, executed cases without their image or
+    error note; for a pass, the unexplained browser signals on its pages (a pass over a 5xx may hide a bug; the verdict
+    never changes)."""
     v, mine, prior, builds, unexplained = i.v, i.mine, i.prior, i.builds, i.signals
     out = []
     if not builds or any(core.norm_build(b) == core.UNKNOWN for b in builds):

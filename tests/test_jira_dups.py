@@ -824,6 +824,25 @@ class CacheAndAssessments(Base):
         self.assertEqual(len(merged["queries"]), 2)
         self.assertEqual(merged["status"], "complete")
 
+        # Merging a skipped follow-up search degrades honestly to partial instead of silently claiming complete
+        e_skip = {
+            "version": 2,
+            "status": "skipped",
+            "checked_at": "2026-12-02T22:02:00Z",
+            "project": "PROJ",
+            "excluded_keys": ["PROJ-1"],
+            "truncated": False,
+            "errors": [],
+            "skip_reason": "no_acli",
+            "queries": [],
+            "items": [],
+            "assessment": None,
+        }
+        degraded = jira_dups.merge_entry(merged, e_skip)
+        self.assertEqual(degraded["status"], "partial")
+        self.assertEqual([x["key"] for x in degraded["items"]], ["PROJ-70", "PROJ-88"])
+        self.assertTrue(any("follow-up search skipped (no_acli)" in err for err in degraded["errors"]), degraded)
+
     def test_record_assessment_validation_and_scrubbing(self):
         d = self.rundir("PROJ-1")
         token = "Bearer " + "abcdefghij" * 3

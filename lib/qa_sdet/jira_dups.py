@@ -1168,7 +1168,12 @@ def merge_entry(existing: JsonObj | None, addition: JsonObj) -> JsonObj:
             winner["matched_queries"] = merged_mq
             by_key[k] = winner
     queries = [*old["queries"], *new["queries"]]
-    errors = list(dict.fromkeys([*old["errors"], *new["errors"]]))
+    extra_errs = (
+        [f"follow-up search skipped ({new['skip_reason']})"]
+        if new.get("status") == "skipped" and new.get("skip_reason")
+        else []
+    )
+    errors = list(dict.fromkeys([*old["errors"], *new["errors"], *extra_errs]))
     truncated = bool(old["truncated"] or new["truncated"])
     succeeded = sum(1 for q in queries if not q.get("error"))
     items = [by_key[k] for k in order[:MAX_CANDIDATES]]
