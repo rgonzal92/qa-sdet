@@ -264,7 +264,7 @@ class Docs(unittest.TestCase):
         ]
         for name in files:
             body = text(name).replace("`qa-mem report` renders from it", "")
-            for cmd in sorted(gt.COORDINATOR_CMDS):
+            for cmd in sorted(gt.EXPLORER_BLOCKED_QAMEM):
                 self.assertNotRegex(body, rf"qa-mem[`'\"]?\s+{cmd}\b", f"{name}: qa-mem {cmd}")
 
     def test_a_ticket_run_reads_the_short_tips_whose_shared_sections_are_the_big_files_own(self):

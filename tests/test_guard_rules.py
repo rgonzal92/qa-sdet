@@ -4,7 +4,10 @@ the ordinary form through in another. A call is decided as hooks/pretooluse.py d
 
 import json
 import os
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 
 from guard_support import (
     CFG,
@@ -422,7 +425,7 @@ class QaMemAsks(Case):
 
 class Explorer(Case):
     def test_coordinator_and_manual_qa_mem_commands(self):
-        for cmd in sorted(g.COORDINATOR_CMDS | g.MANUAL_WRITES | g.MARKER_WRITES):
+        for cmd in sorted(g.EXPLORER_BLOCKED_QAMEM):
             self.assertEqual(ex(f"qa-mem {cmd} x"), "deny", cmd)
         self.assertEqual(run("qa-mem report x"), "allow")  # the coordinator's own
         self.assertEqual(ex(f"qa-mem case '{OUT}' --slug form TC-1 PASS"), "allow")
@@ -430,10 +433,10 @@ class Explorer(Case):
     def test_teardown_is_the_coordinators(self):
         self.assertEqual(ex("qa-mem teardown /p /p/qa-out/T-1 form"), "deny")
         self.assertEqual(run("qa-mem teardown /p /p/qa-out/T-1 form"), "allow")
-        self.assertIn("teardown", g.COORDINATOR_CMDS & g.MARKER_WRITES)
-        self.assertIn("inbox", g.MANUAL_WRITES)  # it runs bug-sync, the user's
-        self.assertIn("dup-check", g.COORDINATOR_CMDS)  # --all too
-        self.assertIn("trace-save", g.COORDINATOR_CMDS)
+        self.assertIn("teardown", g.EXPLORER_BLOCKED_QAMEM)
+        self.assertIn("inbox", g.EXPLORER_BLOCKED_QAMEM)  # it runs bug-sync, the user's
+        self.assertIn("dup-check", g.EXPLORER_BLOCKED_QAMEM)  # --all too
+        self.assertIn("trace-save", g.EXPLORER_BLOCKED_QAMEM)
         self.assertEqual(ex(f"qa-mem trace-save '{ERUN}' '{{}}'"), "deny")
         self.assertEqual(run(f"qa-mem trace-save '{ERUN}' '{{}}'"), "allow")
         self.assertEqual(run("qa-mem traces /form --json"), "allow")
@@ -480,13 +483,13 @@ class Explorer(Case):
         ):
             self.assertEqual(ex(cmd), "deny", cmd)
             self.assertEqual(run(cmd), "allow", cmd)
-        self.assertIn("rundir", g.COORDINATOR_CMDS)
+        self.assertIn("rundir", g.EXPLORER_BLOCKED_QAMEM)
 
     def test_a_saved_trace_is_the_main_sessions(self):  # /qa-sdet:qa-plan --trace --save: qa-out/traces/ holds no run
         cmd = f"qa-mem trace-out '{ERUN}' --label 'speed-zones'"
         self.assertEqual(ex(cmd), "deny")
         self.assertEqual(run(cmd), "allow")
-        self.assertIn("trace-out", g.COORDINATOR_CMDS)
+        self.assertIn("trace-out", g.EXPLORER_BLOCKED_QAMEM)
         bare = project(slug="form")  # a marker without run_dir: the explorer's files may go in any run of the project
         for folder in ("traces", "init", "runs", "tickets"):  # qa-out's folders that are no run themselves
             path = bare / f"qa-out/{folder}/bugs/BUG-1.md"
@@ -502,7 +505,7 @@ class Explorer(Case):
             "qa-mem probe rows '[role=row]'",
         ):
             self.assertEqual(ex(cmd), "allow", cmd)
-        self.assertNotIn("probe", g.COORDINATOR_CMDS | g.MANUAL_WRITES | g.MARKER_WRITES)
+        self.assertNotIn("probe", g.EXPLORER_BLOCKED_QAMEM)
 
     def test_no_inline_code_no_other_agent(self):
         cmds = [
@@ -658,6 +661,82 @@ class Explorer(Case):
         self.assertIsNone(file_tool("Read", TMP / "elsewhere.txt", EX))  # outside them: Claude Code's own check
         self.assertEqual(file_tool("Read", CFG, MAPPER, ERUN), "deny")  # mapper stays out of config
         self.assertIsNone(file_tool("Read", ERUN / ".env"))  # the main session's: Claude Code asks
+
+
+class ExplorerWorkspace(Case):
+    """Found by the 2026-12-03 guard audit: the explorer's own folders, as a person would use them. scratch/ at any
+    depth (mkdir -p made a folder whose files were then refused), a project reached through a symlinked folder (its
+    paths were compared unresolved against the marker's real run), uploads from nested scratch/ or /tmp, and template
+    env files that hold no secret."""
+
+    def test_nested_scratch_is_the_explorers_at_any_depth(self):
+        sub = OUT / "scratch/sub/deeper"
+        sub.mkdir(parents=True, exist_ok=True)
+        (sub / "a.png").write_bytes(b"x")
+        self.each(
+            "allow",
+            [
+                f"mkdir -p '{sub}'",
+                f"echo hi > '{sub}/t.txt'",
+                f"echo hi | tee '{sub}/t.txt'",
+                f"playwright-cli -s=qa snapshot --filename='{sub}/page.yml'",
+                f"cp '{sub}/a.png' '{OUT}/evidence/BUG-1.png'",
+                f"rm '{sub}/t.txt'",
+                f"playwright-cli -s=qa upload '{sub}/a.png'",
+            ],
+            ex,
+        )
+        self.assertEqual(file_tool("Write", sub / "notes.md", EX, content="x"), "allow")
+        self.assertEqual(file_tool("Read", sub / "a.png", EX), "allow")
+        for path in (OUT / "bugs/deep/x.md", OUT / ".data/run-form.json", OUT / ".data/sub/x.log", OUT / "REPORT.md"):
+            self.assertEqual(file_tool("Write", path, EX, content="x"), "deny", path)
+        esc = OUT / "scratch/escape"
+        esc.unlink(missing_ok=True)
+        esc.symlink_to(ERUN)
+        self.assertEqual(file_tool("Write", esc / "src.ts", EX, content="x"), "deny")  # a link out of scratch/
+        self.assertEqual(ex(f"echo x > '{esc}/src.ts'"), "deny")
+        self.assertEqual(ex(f"playwright-cli -s=qa upload '{esc}/src.ts'"), "deny")
+
+    def test_a_project_reached_through_a_symlinked_folder(self):
+        real = Path(tempfile.mkdtemp(dir=TMP))
+        link = TMP / f"linked-{real.name}"
+        link.symlink_to(real)
+        out = link / "qa-out/T-9"
+        for d in ("scratch", "evidence", "bugs"):
+            (out / d).mkdir(parents=True)
+        marker(link, run_dir=str(out), slug="form", mode="ticket")
+        (out / "scratch/a.png").write_bytes(b"x")
+        for cmd in (
+            f"mkdir -p '{out}/scratch/sub'",
+            f"echo hi | tee '{out}/scratch/t.txt'",
+            f"cp '{out}/scratch/a.png' '{out}/evidence/BUG-1.png'",
+            f"mv '{out}/scratch/t.txt' '{out}/evidence/BUG-1-network.txt'",
+            f"rm '{out}/scratch/a.png'",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run(cmd, EX, link), "allow")
+        self.assertEqual(file_tool("Write", out / "bugs/BUG-1.md", EX, link, content="x"), "allow")
+        (out / "scratch/out").symlink_to(link)
+        self.assertEqual(run(f"echo x > '{out}/scratch/out/src.ts'", EX, link), "deny")  # still no link out
+
+    def test_uploads_from_tmp_and_nested_scratch(self):
+        tmp = Path(tempfile.mkdtemp(dir="/tmp"))
+        self.addCleanup(shutil.rmtree, tmp)
+        (tmp / "big.csv").write_text("a,b")
+        self.assertEqual(ex(f"playwright-cli -s=qa upload '{tmp}/big.csv'"), "allow")
+        (tmp / ".env").write_text("x")
+        self.assertEqual(ex(f"playwright-cli -s=qa upload '{tmp}/.env'"), "deny")  # still no secret
+
+    def test_template_env_files_hold_no_secret(self):
+        src = project()
+        for name in (".env.example", ".env.sample", ".env.template", ".env.dist", ".ENV.Example"):
+            (src / name).write_text("KEY=")
+            self.assertEqual(file_tool("Read", src / name, MAPPER, src), "allow", name)
+            self.assertEqual(file_tool("Read", ERUN / name, EX), "allow", name)
+        for name in (".env", ".env.local", ".env.production", ".env.example.local", ".env.examples"):
+            (src / name).write_text("KEY=1")
+            self.assertEqual(file_tool("Read", src / name, MAPPER, src), "deny", name)
+            self.assertEqual(file_tool("Read", ERUN / name, EX), "deny", name)
 
 
 class Mapper(Case):

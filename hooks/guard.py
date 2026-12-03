@@ -186,16 +186,16 @@ def check_pw(call, args):
         fixtures = os.path.join(REFERENCES, "upload-fixtures")
         for w in files:
             p = call.real(w)
-            in_run_upload = run_file(call, p) and os.path.basename(os.path.dirname(p)) in ("scratch", "evidence")
+            in_run = run_file(call, p) and (scratch_of(call, p) or os.path.basename(os.path.dirname(p)) == "evidence")
             if (
                 not p
                 or is_secret(p, call.secrets())
                 or os.path.isdir(p)
-                or not (gp.under(p, fixtures) or in_run_upload)
+                or not (gp.under(p, fixtures) or in_run or call.scratch(p))
             ):
                 return (
-                    f"playwright-cli {verb} blocked for the explorer: upload only files in references/upload-fixtures/ "
-                    "or your run's scratch/ or evidence/ folder"
+                    f"playwright-cli {verb} blocked for the explorer: upload only files in references/upload-fixtures/, "
+                    "your run's scratch/ (any depth) or evidence/ folder, or /tmp"
                 )
     if verb == "eval":
         return check_eval(" ".join(rest), hosts)
@@ -203,19 +203,18 @@ def check_pw(call, args):
 
 
 # ---------- 4 qa-mem; 5 what the explorer runs ----------
-MANUAL_WRITES = set(
-    "bug-status bug-sync inbox stale answer remember forget codemap-forget plugin-log setup-permissions bug-submit "
-    "session-reset".split()
-)
-MARKER_WRITES = {"dispatch", "marker", "teardown"}
-COORDINATOR_CMDS = {
+EXPLORER_BLOCKED_QAMEM = {  # the user's and the coordinator's qa-mem commands: never the explorer's
+    *"bug-status bug-sync inbox stale answer remember forget codemap-forget plugin-log setup-permissions bug-submit "
+    "session-reset".split(),  # the user's
+    "dispatch",  # these three write the run marker
+    "marker",
+    "teardown",
     "report",
     "ingest",
     "bug-context",
     "bug-stage",
     "codemap-scan",
     "dup-check",
-    "teardown",
     "rundir",  # makes and renames run folders
     "trace-out",  # a saved /qa-sdet:qa-plan --trace report's path in qa-out/traces/
     "trace-save",  # /qa-sdet:qa-plan --trace --save persisting trace knowledge to memory
@@ -230,8 +229,8 @@ NET_TOOLS = set("nc ncat netcat socat telnet ssh scp sftp ftp aria2c".split())
 def check_qamem(call, args):
     """Rule 4 (removals and settings ask), and rule 5: the explorer runs no coordinator or manual command."""
     cmd, words = (args or [""])[0], [a for a in args[1:] if not a.startswith("-")]
-    manual = cmd in MANUAL_WRITES or (cmd == "signals" and words[:1] in (["ignore"], ["unignore"]))  # the user's
-    if call.explorer and (manual or cmd in MARKER_WRITES | COORDINATOR_CMDS):
+    manual = cmd == "signals" and words[:1] in (["ignore"], ["unignore"])  # the user's
+    if call.explorer and (manual or cmd in EXPLORER_BLOCKED_QAMEM):
         return f"qa-mem {cmd} is the coordinator's or the user's; your results go through qa-mem case, record, finish"
     if cmd == "bug-submit" and (call.role or call.marker):  # Jira's one write: the user's, never an agent's or a run's
         return "only you create a Jira ticket (qa-mem bug-submit), in the main session and while no QA run is live"
@@ -274,7 +273,7 @@ def check_explorer(seg):
 
 # ---------- 3 paths: what a command reads and changes ----------
 SECRET_FILE_RE = re.compile(
-    r"(?i)^\.env|\.(pem|key|p12|pfx|jks|keystore|crt|cer|kdbx)$|^secrets?\.(json|ya?ml|env|"
+    r"(?i)^\.env(?!\.(example|sample|template|dist)$)|\.(pem|key|p12|pfx|jks|keystore|crt|cer|kdbx)$|^secrets?\.(json|ya?ml|env|"
     r"properties|ini|toml|txt|xml)$|^credentials?\.(json|xml|ya?ml|ini|toml|txt)$|"
     r"^id_(rsa|ed25519|ecdsa|dsa)|^\.(npmrc|netrc|pgpass|pypirc|dockercfg)$|^appsettings\.\w+\.json$|"
     r"^secrets?\.(py|rb|php|go|java|kt|cs)$|^credentials?\.(py|rb|php|go)$|^wp-config\.php$"
@@ -434,10 +433,13 @@ def _qamem_writes(args):
 
 
 def _lexical(call, w):
-    """w normalized from call.cwd with ~ expanded (symlinks in w itself stay unfollowed)."""
+    """w from call.cwd with ~ expanded, its folder's real path joined with its own name: a link above it (a symlinked
+    workspace) resolves, a link that w itself is stays unfollowed, so callers can refuse it."""
     if not w or len(w) >= 4096:
         return ""
-    return os.path.normpath(os.path.join(os.path.realpath(call.cwd), os.path.expanduser(w)))
+    full = os.path.normpath(os.path.join(call.cwd, os.path.expanduser(w)))
+    head, leaf = os.path.split(full)
+    return os.path.join(os.path.realpath(head), leaf) if leaf else os.path.realpath(full)
 
 
 def _has_glob(seg):
@@ -833,22 +835,25 @@ def readable(call, p):
 RUN_RM_DIRS = ("scratch", "bugs", "repro", "evidence")  # the explorer's own files it may remove (a draft it drops)
 
 
+def _rm_file_ok(call, w):
+    """w is a file the explorer may remove: in its run's bugs/, repro/, evidence/ or scratch/ (any depth), as written
+    and as its real path (never through a link out), never a folder."""
+    lex, real = _lexical(call, w), call.real(w)
+    return bool(
+        lex
+        and real
+        and not os.path.isdir(real)
+        and all(run_file(call, x) and os.path.basename(os.path.dirname(x)) != ".data" for x in (lex, real))
+    )
+
+
 def run_rm(call, seg):
-    """The explorer's rm (or rm -f) of files directly in its own run's scratch/, bugs/, repro/ or evidence/: each
-    operand's folder is one of them, as written and as its real path (never through a link out), never a folder
-    itself or a file below a subfolder, no glob."""
-    dirs = {os.path.join(call.run, d) for d in RUN_RM_DIRS} if call.run and call.explorer else set()
+    """The explorer's rm (or rm -f) of its own files (_rm_file_ok), no glob."""
     files = [w for w in seg.plain if w != "-f"]
     return (
-        bool(dirs and files)
+        bool(call.run and call.explorer and files)
         and not _has_glob(seg)
-        and all(
-            not w.startswith("-")
-            and os.path.dirname(_lexical(call, w)) in dirs
-            and os.path.dirname(call.real(w)) in dirs
-            and not os.path.isdir(call.real(w))
-            for w in files
-        )
+        and all(not w.startswith("-") and _rm_file_ok(call, w) for w in files)
     )
 
 
@@ -1166,7 +1171,7 @@ EXPLORER_FILES = {
     "bugs": r"[^/]+",
     "repro": r"[^/]+",
     "evidence": r"[^/]+",  # agents/qa-explorer.md "Files you write"
-    "scratch": r"[^/]+",  # a snapshot to grep, a throwaway screenshot: the teardown empties it (ops.prune)
+    "scratch": r"[^/]+",  # a snapshot to grep, a throwaway screenshot, at any depth (scratch_of): teardown empties it
     ".data": r"(requests|console)-[^/]+\.log|map-\d+\.png",  # never run-<slug>.json: qa-mem writes it
 }
 CODE_MAP_RE = re.compile(r"code-map-(frontend|backend|tests)(-\d+)?\.json")
@@ -1176,16 +1181,28 @@ CODE_MAP_RE = re.compile(r"code-map-(frontend|backend|tests)(-\d+)?\.json")
 RUN_ROOTS_ONLY = ("runs", "tickets", "archive", "init", "traces", "bug-drafts")
 
 
+def _is_run(call, d):
+    """d is the marker's run folder, or with none, a run folder of the project."""
+    return d == call.run if call.run else os.path.dirname(d) in call.roots and os.path.basename(d) not in RUN_ROOTS_ONLY
+
+
+def scratch_of(call, p):
+    """The run's scratch/ folder p lies inside (at any depth, never the folder itself), or None."""
+    d = os.path.dirname(p)
+    while d != os.path.dirname(d):
+        if os.path.basename(d) == "scratch" and _is_run(call, os.path.dirname(d)):
+            return d
+        d = os.path.dirname(d)
+    return None
+
+
 def run_file(call, p):
-    """One of the explorer's files (EXPLORER_FILES) in the marker's run folder, or with none, in a run of the project."""
+    """One of the explorer's files (EXPLORER_FILES, scratch/ at any depth) in the marker's run folder, or with none, in
+    a run of the project."""
     sub = os.path.dirname(p)
-    name, run = EXPLORER_FILES.get(os.path.basename(sub)), os.path.dirname(sub)
-    pinned = (
-        run == call.run
-        if call.run
-        else os.path.dirname(run) in call.roots and os.path.basename(run) not in RUN_ROOTS_ONLY
-    )
-    return bool(name and re.fullmatch(name, os.path.basename(p)) and pinned)
+    name = EXPLORER_FILES.get(os.path.basename(sub))
+    flat = bool(name and re.fullmatch(name, os.path.basename(p)) and _is_run(call, os.path.dirname(sub)))
+    return flat or scratch_of(call, p) is not None
 
 
 def check_files(call, tool, tin):
