@@ -826,7 +826,7 @@ def _brief_impact(job: Job):
 
     if job.mode != "ticket":
         return []
-    named = {str(i) for c in job.given for i in (c.get("impact_ids") if isinstance(c.get("impact_ids"), list) else [])}
+    named = {str(i) for c in job.given for i in (c["impact_ids"] if isinstance(c.get("impact_ids"), list) else [])}
     page = core.norm_route(job.page)
     lines = [
         core.short(
