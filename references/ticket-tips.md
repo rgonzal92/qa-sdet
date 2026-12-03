@@ -3,7 +3,7 @@
 Every command starts `playwright-cli -s=qa <cmd>`. Move with `goto` and a full URL, never `open` or `qa-mem browser-open`.
 
 ## A page inside a frame
-**A page inside a frame**: an eval reads the top document; aim it at the frame's root by the card's `FRAME:` prefix (or a `f1e…` ref): `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. A card locator that starts with its frame works as written; else act by the `find` ref.
+**A page inside a frame**: an eval reads the top document; aim it at the frame's root by the card's `FRAME:` prefix (or a `f1e…` ref): `--raw eval "el => (<the script>)" "locator('#module').contentFrame().locator(':root')"`. A card locator that starts with its frame works as written (repeat verbatim; never put in `$F`); else act by the `find` ref.
 
 ## Settled, not just loaded
 Read a count until two reads 300 ms apart agree:
@@ -23,7 +23,7 @@ qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label 
 ```
 - Targets: repeatable `--selector`/`--locator` (incl. `.contentFrame()`)/`--ref`, or `--no-box` (label-only). Never `--hires`/`--full-page`.
 - Label: specific (`Saved at 131 km/h; max is 130`; `TC-<n> PASS: 130 saved`); generic ones (`Test result`, `ok`) fail. `BUG-*.png`/`--keep-raw` keeps a raw copy in `.data/raw/`.
-- Exit 1: fix target or `playwright-cli -s=qa screenshot --filename='<png>'` (`"annotated": false`/`--unannotated`); if capture fails, pass `--evidence-error '<why>'` on `qa-mem case`. `highlight` draws no label: note in `actual`.
+- Denied/exit 1: retry `qa-mem evidence` standalone (no `$VAR`) or fix target first; only then fall back to `playwright-cli -s=qa screenshot --filename='<png>'` (`"annotated": false`/`--unannotated`; `qa-mem case` also flags plain PNGs). If capture fails, pass `--evidence-error '<why>'`. `highlight` draws no label: note in `actual`.
 - Console error: `qa-mem console-card '<out>/evidence/BUG-<n>-console.png' --match '<its message>'` (`made` false: note on Console; exit 1: none).
 
 ## Error bodies: disguised failures and leaks (step 9, or when a call looks wrong)
