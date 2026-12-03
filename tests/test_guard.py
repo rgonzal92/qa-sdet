@@ -395,9 +395,9 @@ class LibMirrorsGuard(unittest.TestCase):
 
     def test_an_allowed_call_loads_no_hashlib(self):  # ~1.2 ms of every QA call: only a live run's trace hashes
         script = (
-            "import json, sys; sys.path.insert(0, sys.argv[1]); import guard; "
+            "import json, sys; before = 'hashlib' in sys.modules; sys.path.insert(0, sys.argv[1]); import guard; "
             "guard.main({'tool_name': 'Bash', 'tool_input': {'command': 'qa-mem where'}, 'cwd': sys.argv[2]}); "
-            "print(json.dumps('hashlib' in sys.modules))"
+            "print(json.dumps('hashlib' in sys.modules and not before))"  # coverage.py's own (make coverage) aside
         )
         r = subprocess.run(
             [sys.executable, "-c", script, str(ROOT / "hooks"), str(TMP)], capture_output=True, text=True, check=True
