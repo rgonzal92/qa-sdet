@@ -8,6 +8,14 @@
 - Arguments that travel together are a record: a class under `@core.record` with one typed, commented field per line. mypy reads it as a dataclass; importing `dataclasses` costs every call about 6 ms. Its module starts with `from __future__ import annotations`, and a function that takes one annotates it (`stamp: Stamp`), so mypy checks every field it reads. `make lint` fails a function with 8 or more parameters.
 - A test that plants a secret-shaped string needs a reviewed entry in `.gitleaks.toml`.
 
+## Running tests
+
+- One file: `.venv/bin/python -m unittest discover -s tests -p 'test_steps.py'`. Tests import each other (`support`, `test_runfile`), so run them through `discover -s tests` or from inside `tests/`, never by path.
+- One class or test: `cd tests && ../.venv/bin/python -m unittest test_steps.BatchFrames`.
+- A browser test: `cd tests && QA_SDET_BROWSER=1 ../.venv/bin/python -m unittest test_browser.RunCases` (opt-in, needs playwright-cli and Chrome or Edge).
+- `.venv` has no Pillow, so `make check` skips the image tests (`skipUnless(HAVE_PIL)` in `test_evidence.py`, `test_console_card.py`); after touching evidence code run them with the system `python3`.
+- Doc budgets (`tests/test_docs.py`): the explorer's first read (`agents/qa-explorer.md` + `references/playwright-cli-tips.md`, `heuristics.md`, `run-json.md`) stays at most 37,000 bytes; `references/ticket-tips.md` stays under a third of `playwright-cli-tips.md`, and a section the two share is byte-identical; no `docs/GUIDE.md` line is over 1,500 characters. A new rule replaces words rather than adding them.
+
 ## Guard changes
 
 - `approvable()` in `hooks/guard.py` approves a closed grammar only: a tool, flag or file is approved because it is named, never because a denylist missed it. A new approval names its flags and arity and gets a case in `tests/test_properties.py`.
