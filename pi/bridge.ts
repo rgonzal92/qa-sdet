@@ -218,11 +218,32 @@ function strings(v: unknown, out: string[] = []): string[] {
   return out;
 }
 
-/** A path as hooks/guard_paths.py real() reads it: $VAR and ~ expanded, from cwd; both as written and resolved. */
+/** os.path.realpath: each part in turn, a link followed before a later `..` (`l/../x` is the link's parent's x). */
+function realpathLikePython(p: string): string {
+  let cur = "/";
+  for (const part of p.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      cur = path.dirname(cur);
+      continue;
+    }
+    const next = path.join(cur, part);
+    try {
+      cur = fs.lstatSync(next).isSymbolicLink() ? realish(next) : next;
+    } catch {
+      cur = next;
+    }
+  }
+  return cur;
+}
+
+/** A path as hooks/guard_paths.py real() reads it: $VAR and ~ expanded, from cwd; as written, resolved, and resolved
+ * as Python does (links before `..`). */
 function pathForms(p: string, cwd: string, env: NodeJS.ProcessEnv, homeDir: string): string[] {
   const vars = p.replace(/\$\{(\w+)\}|\$(\w+)/g, (m, a, b) => env[a || b] ?? m);
-  const abs = path.resolve(cwd, expandTilde(vars, homeDir));
-  return [...new Set([path.normalize(abs), realish(abs)])];
+  const joined = path.isAbsolute(expandTilde(vars, homeDir)) ? expandTilde(vars, homeDir) : `${cwd}/${expandTilde(vars, homeDir)}`;
+  const abs = path.resolve(joined);
+  return [...new Set([path.normalize(abs), realish(abs), realpathLikePython(joined)])];
 }
 
 /** Whether a call may be QA work, a strict superset of hooks/guard_paths.py in_scope (fail closed): a QA subagent's
@@ -230,10 +251,11 @@ function pathForms(p: string, cwd: string, env: NodeJS.ProcessEnv, homeDir: stri
  * a browser profile (as written, or with quotes and backslashes taken out as bash reads it), a file tool on or above
  * one of those folders, and anything malformed. Outside it Pi starts no Python for the guard (in_scope says no QA
  * work: pretooluse.py would decide nothing). */
-export function isQaWorkLikely(payload: NormalizedHookInput, env: NodeJS.ProcessEnv = process.env): boolean {
+export function isQaWorkLikely(payload: NormalizedHookInput, baseEnv: NodeJS.ProcessEnv = process.env): boolean {
   try {
-    const role = String(payload.agent_type ?? "").trim().toLowerCase().split(":").pop()?.trim() ?? "";
-    if (QA_ROLE_NAMES.has(role)) return true;
+    const env = { ...baseEnv, CLAUDE_PROJECT_DIR: baseEnv.CLAUDE_PROJECT_DIR || payload.cwd }; // as buildHookEnv gives it
+    const role = String(payload.agent_type ?? "").toLowerCase();
+    if ([...QA_ROLE_NAMES].some((r) => role.includes(r))) return true; // Python's strip() removes more than trim()
     for (const base of [payload.cwd, env.CLAUDE_PROJECT_DIR]) {
       const qaOut = base ? findQaOut(base) : null;
       if (qaOut && fs.existsSync(path.join(qaOut, ".active"))) return true;

@@ -436,12 +436,14 @@ FILTER_BAD = {  # a form that writes, runs or reads beyond its operands, matched
     "sort": r"(^| )(-[a-zA-Z]*o|--output|--compress)",
     "wc": r"--files0",
     # -F and -v (a variable) only; `>` compares, but after print or printf it writes a file
-    "awk": r"(^| )-(?![Fv])|system|getline|ENVIRON|close|[|@]|\bprintf?\b[^;}\n]*>",
-    "rg": r"(^| )(--pre|--pre-glob|--hostname-bin|--search-zip|-[a-zA-Z]*z)(=| |$)",  # each runs another program
+    "awk": r"(^| )-(?![Fv])|system|getline|ENVIRON|close|[|@]|\bprintf?\b[\s\S]*>",  # no > once a print starts
+    # --pre and kin run another program; -e, -f, --files: the first path is no pattern, so the file check would skip it
+    "rg": r"(^| )(-[a-zA-Z]*[efz][a-zA-Z]*|--(pre|pre-glob|hostname-bin|search-zip|regexp|file|files)\b)",
+    "uniq": r"(^| )--( |$)",
 }
-JQ_TEXT = re.compile(r'"(?:[^"\\]|\\[^(])*"')  # a jq string with no \( … ) in it: text, never a builtin
+JQ_TEXT = re.compile(r'"(?:[^"\\\n]|\\[^(\n])*"')  # a jq string with no \( … ) in it: text, never a builtin
 # sed: -n, -E, -r, then one script of `N,Mp` prints or s/…/…/ substitutions (flags g, p, i, I, a count), [files]
-SED_ADDR = r"(\d+|\$|/[^/]*/)(,(\d+|\$|/[^/]*/))?"
+SED_ADDR = r"(\d+|\$|/(?:\\.|[^/\\\n])*/)(,(\d+|\$|/(?:\\.|[^/\\\n])*/))?"
 SED_PRINT = re.compile(rf"{SED_ADDR}p")
 UNIQ_VALUED = {"-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"}
 # each word of a `date` (the explorer reads the clock to type a date): never -s/--set, -f/--file, -r or a redirect;
@@ -488,7 +490,7 @@ def sed_ok(args):
     """sed whose options are -n, -E or -r and whose first other word is a script sed_script_ok reads (no -i, -f, -e,
     -s, -z or --long option)."""
     words = [a for a in args if a not in ("-n", "-E", "-r")]
-    return bool(words) and not words[0].startswith("-") and sed_script_ok(words[0])
+    return bool(words) and not any(w.startswith("-") for w in words) and sed_script_ok(words[0])
 
 
 def uniq_ok(args):
@@ -561,8 +563,10 @@ def approvable(call, seg):
     if seg.name == "rm":
         return run_rm(call, seg)
     joined = " ".join(seg.plain)
-    if seg.name == "jq":
-        joined = JQ_TEXT.sub('""', joined)
+    if seg.name == "jq":  # each word's strings are text; a comment (#) could hide the rest of the program
+        joined = " ".join(JQ_TEXT.sub('""', w) for w in seg.plain)
+        if "#" in joined:
+            return False
     if seg.name not in FILTERS or re.search(FILTER_BAD.get(seg.name, "(?!)"), joined):
         return False
     if (seg.name == "sed" and not sed_ok(seg.plain)) or (seg.name == "uniq" and not uniq_ok(seg.plain)):
@@ -632,15 +636,39 @@ class Call:
         self.ask = self.ask or word
 
 
-# a guarded tool where a command starts: the line's start, after ; & | ( { $( or a backquote, past VAR=value words
-GUARDED_RUN = re.compile(r"(?:^|[;&|({`\n]|\$\()\s*(?:\w+=\S*\s+)*(?:\S*/)?(?:" + gp.GUARDED_TOOL_RE.pattern + ")")
+# a guarded tool where a command starts: the line's start, after ; & | ( { $( or a backquote, past keywords (if,
+# then...), VAR=value words and wrappers with their options (env, timeout 30, npx, nice, command...)
+_LEAD = "|".join(sorted({*KEYWORDS, *WRAPPERS, "nice", "nohup", "command", "exec", "xargs", "sudo", "stdbuf"}, key=len))
+GUARDED_RUN = re.compile(
+    r"(?:^|[;&|({`\n]|\$\()\s*(?:(?:" + "|".join(map(re.escape, _LEAD.split("|"))) + r"|\w+=\S*|-\S*|\d\S*)\s+)*"
+    r"(?:\S*/)?(?:" + gp.GUARDED_TOOL_RE.pattern + ")"
+)
+
+
+def _uncommented(cmd):
+    """cmd without its comments: a # that starts a word outside quotes, to the end of its line."""
+    out, quote, k = [], None, 0
+    while k < len(cmd):
+        c = cmd[k]
+        if quote is None and c == "#" and (k == 0 or cmd[k - 1] in " \t\n;&|("):
+            end = cmd.find("\n", k)
+            k = len(cmd) if end < 0 else end
+            continue
+        step = 2 if c == "\\" and quote != "'" else 1  # a backslash takes the next character, but in single quotes
+        if quote is None and c in "'\"":
+            quote = c
+        elif c == quote:
+            quote = None
+        out.append(cmd[k : k + step])
+        k += step
+    return "".join(out)
 
 
 def runs_guarded(cmd):
     """Does a command the guard can't read run a guarded tool? Not when the name is only text: in single quotes, a
     comment, or a word of another command (`echo "$(date) qa-mem"`); quotes and backslashes inside a word still hide
     nothing (`q''a-mem`, `'qa-mem'`)."""
-    text = re.sub(r"(?m)(^|\s)#.*$", r"\1", re.sub(r"'[^']*\s[^']*'", " ", cmd))  # text with a space: no name
+    text = re.sub(r"'[^']*\s[^']*'", " ", _uncommented(cmd))  # single-quoted text with a space: no command name
     return bool(GUARDED_RUN.search(gp.as_read(text)))
 
 

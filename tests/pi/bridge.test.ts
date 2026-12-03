@@ -736,6 +736,21 @@ describe("Pi's fast path past the guard", () => {
       });
       assert.deepEqual(qa.filter((_, i) => !want[i]), [], "each qa case is the guard's QA work");
       assert.deepEqual(plain.map((p) => isQaWorkLikely(p, e)), plain.map(() => false), "a plain call starts no Python");
+      // found in review: a link before `..` (Python resolves it first), the hook's own CLAUDE_PROJECT_DIR, a role
+      // with a character Python's strip() removes and JavaScript's trim() keeps
+      fs.mkdirSync(path.join(data, "logs"));
+      fs.symlinkSync(path.join(data, "logs"), path.join(proj, "l"));
+      const odd = [
+        call("read", { path: `${proj}/l/../profiles/main/Cookies` }), // path.join would collapse the `..` first
+        call("write", { path: "l/../app.db", content: "x" }),
+        call("read", { path: "$CLAUDE_PROJECT_DIR/data-link/app.db" }),
+        call("read", { path: "src/a.ts" }, "qa-explorer\x1f"),
+      ];
+      const oddWant = inScope(odd, { ...e, CLAUDE_PROJECT_DIR: proj });
+      odd.forEach((p, i) => {
+        if (oddWant[i]) assert.equal(isQaWorkLikely(p, e), true, JSON.stringify(p));
+      });
+      assert.deepEqual(oddWant, odd.map(() => true));
       assert.equal(isQaWorkLikely({ ...plain[0], tool_input: null as never }, e), true); // malformed: fail closed
       assert.equal(isQaWorkLikely({ ...plain[2], tool_input: { path: 7 } as never }, e), true);
       fs.mkdirSync(path.join(proj, "qa-out"));

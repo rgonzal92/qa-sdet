@@ -741,6 +741,36 @@ class Approval(Case):
         )
         self.assertEqual(ex("sed -i s/a/b/ x"), "deny")  # an explorer's write outside its run
 
+    def test_the_relaxed_filters_hide_no_write_or_command_in_a_later_word_or_a_string(self):  # found in review
+        snap = "playwright-cli -s=qa snapshot | "
+        cases = [
+            "sed 's/a/b/' -e '1e id' x",
+            f"sed 's/a/b/' -i '{OUT}/scratch/p.yml'",
+            "sed '/\\/s*/e id;#**'",
+            snap + 'awk \'{print ";" > "/tmp/x"}\'',
+            snap + "awk '{print $1 \\\n > \"/tmp/x\"}'",
+            snap + "jq --arg a '\"' 'env #\"'",
+            snap + "jq '. #\"\n| env #\"'",
+            "rg --regexp=. ~/.ssh/id_rsa",
+            "rg -e. /etc/passwd",
+            "rg --files /etc",
+            snap + "rg -zi x",
+            snap + "uniq -- -w out",
+        ]
+        self.each(None, cases, ex)
+
+    def test_a_substitution_beside_a_guarded_tool_behind_a_wrapper_or_keyword_is_still_denied(self):
+        self.each(
+            "deny",
+            [
+                'timeout 30 playwright-cli -s=qa eval "$(cat x.js)"',
+                "npx @playwright/cli -s=qa cookie-list $(echo)",
+                "if true; then qa-mem card $(pwd); fi",
+                'echo "x # y"; qa-mem card $(pwd)',
+                "env -i X=1 qa-mem card $(pwd)",
+            ],
+        )
+
     def test_a_substitution_in_a_command_that_runs_no_guarded_tool(self):  # text that names one runs nothing
         self.each(None, ['echo "$(date) qa-mem"', "ls $(pwd) # then qa-mem card /x", "printf '%s qa-mem' $(date)"])
         self.each("deny", ['qa-mem remember / note "$(cat .env)"', "echo $(qa-mem where)", 'echo "$(qa-mem where)"',
