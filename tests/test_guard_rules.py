@@ -318,15 +318,14 @@ class Explorer(Case):
         self.assertIn("inbox-sync", g.MANUAL_WRITES)  # it runs bug-sync, the user's
         self.assertIn("dup-check", g.COORDINATOR_CMDS)  # --all too
 
-    def test_the_run_folders_are_the_coordinators(self):  # rundir makes and renames them, migrate-folders renames
+    def test_the_run_folders_are_the_coordinators(self):  # rundir makes and renames them
         for cmd in (
             f"qa-mem rundir '{ERUN}' --keys T-2 --title 'Speed form'",
             f"qa-mem rundir '{ERUN}' --keys T-1 --title 'Speed form' --rename",
-            f"qa-mem migrate-folders '{ERUN}' --apply",
         ):
             self.assertEqual(ex(cmd), "deny", cmd)
             self.assertEqual(run(cmd), "allow", cmd)
-        self.assertLessEqual({"rundir", "migrate-folders"}, g.COORDINATOR_CMDS)
+        self.assertIn("rundir", g.COORDINATOR_CMDS)
 
     def test_a_saved_trace_is_the_main_sessions(self):  # /qa-sdet:qa-plan --trace --save: qa-out/traces/ holds no run
         cmd = f"qa-mem trace-out '{ERUN}' --label 'speed-zones'"

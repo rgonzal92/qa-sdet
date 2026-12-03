@@ -419,9 +419,9 @@ def _to_judge(run: Path, slug: str, doc: JsonObj) -> tuple[list[str], int, JsonO
 
 
 def _writes(run: Path, slug: str, doc: JsonObj, t: JsonObj) -> list[str]:
-    """The calls the stop check asks the run to account for (audit._unlisted_changes), as `signals-triage --writes`
-    prints them, when it asks: found by the perf review, the explorer spent a turn at its largest context running
-    that command. Printed by finish only: the stop hook's copy in the plugin log names no call."""
+    """The calls the stop check asks the run to account for (audit._unlisted_changes), when it asks: found by the perf
+    review, the explorer spent a turn at its largest context running a command for them. Printed by finish only: the
+    stop hook's copy in the plugin log names no call."""
     from . import signals
 
     return signals.writes_lines(t, run, slug) if audit._unlisted_changes(run, slug, doc) else []

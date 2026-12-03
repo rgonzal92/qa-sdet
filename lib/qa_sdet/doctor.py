@@ -688,9 +688,6 @@ def _check_profile(out):
             f"browser session open ({', '.join(held)}): a run or /qa-sdet:qa-login is using the signed-in profile",
             "if neither is going on: playwright-cli close-all in the folder that opened it",
         )
-    old_state = core.CONFIG.with_name("qa-state.json")  # never opened: it holds cookies
-    if os.path.lexists(old_state):
-        out.line(False, f"old cookie file {old_state} (nothing uses it any more)", f"delete {old_state} yourself")
 
 
 def _signed_in_at(stamp):

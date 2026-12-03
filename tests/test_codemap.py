@@ -4,7 +4,7 @@ Hints from source, never requirements."""
 import json
 import unittest
 
-from support import FIX, CodeMapCase, core, git, git_repo
+from support import FIX, CodeMapCase, git, git_repo
 
 from qa_sdet import codemap, ingest, memory
 
@@ -499,25 +499,6 @@ class Apply(CodeMapCase):
         t0 = _t.time()
         codemap._row_src("/r", "a" * 200000 + ":" + "1:" * 50000)
         self.assertLess(_t.time() - t0, 1)
-
-    def test_bookkeeping_keys_of_the_old_orphan_tracking_are_deleted_once(self):
-        keys = (
-            "codemap_routes_at_scan",
-            "codemap_lost",
-            "codemap_scan_repos",
-            "codemap_reread:frontend:/r",
-            "codemap_pending:tests:/r",
-        )
-        keep = ("codemap_hashes:frontend:/r", "codemap_commit:frontend:/r", "build")
-        with self.con:
-            for k in keys + keep:
-                core.set_meta(self.con, k, "x")
-            self.con.execute("DELETE FROM meta WHERE key='schema_sig'")  # a DB an older qa-mem left
-        self.con.close()
-        self.con = core.connect()
-        self.assertEqual(
-            sorted(r[0] for r in self.con.execute("SELECT key FROM meta")), sorted(keep + ("fts", "schema_sig"))
-        )  # + core's own
 
 
 if __name__ == "__main__":

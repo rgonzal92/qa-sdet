@@ -219,8 +219,8 @@ def _unlisted_changes(run_dir, slug, run):
     if not c or not c["calls"] or set(c["said"]) - set(earlier):
         return []
     return [
-        f"this run sent {len(c['calls'])} kind(s) of call that can change the app's data (`qa-mem signals-triage "
-        f"'{run_dir}' --slug {slug} --writes` lists them; the browser stays closed, and nothing more is changed): say "
+        f"this run sent {len(c['calls'])} kind(s) of call that can change the app's data (`qa-mem finish "
+        f"'{run_dir}' --slug {slug}` lists them, and nothing more is changed): say "
         "in `changes` what each created, edited or deleted and what you undid, one line each (references/run-json.md); "
         "a call that changed nothing (a search sent as POST) gets no line: name it in `notes` on a line of its own, "
         "`Read-only: <METHOD> <path>, …`, as `--writes` prints it"

@@ -19,7 +19,6 @@ from . import codemap, core, session
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Iterator
-    from typing import Any
 
     from .contracts import JsonObj, Marker
 
@@ -364,77 +363,6 @@ def _move_db_paths(old: Path, new: Path) -> None:
             con.close()
     except (sqlite3.Error, core.BadInput) as e:
         print(f"qa-mem: {old.name} -> {new.name}: the memory DB's paths were not updated ({e})", file=sys.stderr)
-
-
-def migrate_ticket_folders(project: str | Path, apply: bool = False) -> dict[str, list[Any]]:
-    """`qa-mem migrate-folders`: each legacy qa-out/<KEY>/ folder whose plan.json names its ticket's title, renamed to
-    <KEY>-<slug>/ as `rundir --title` would (with `apply`; else what it would do). {renamed, planned: [(old, new)],
-    ok: [a folder named so already], skipped: [(folder, why)], conflicts: [(folders, why)]: for the user to settle}.
-    Dated and combined runs, text plans, runs/ and init/ are no ticket's folder: never touched."""
-    root = core.qa_out_of(project_dir(project))
-    out: dict[str, list[Any]] = {k: [] for k in ("renamed", "planned", "ok", "skipped", "conflicts")}
-    if root.is_symlink() or not root.is_dir():
-        return out
-    groups: dict[str, list[Path]] = {}
-    for p in sorted(root.iterdir(), key=lambda p: p.name):
-        if key := ticket_folder_key(p.name):
-            groups.setdefault(key, []).append(p)
-    for key, entries in sorted(groups.items()):
-        bucket, item = _migration(root, key, entries, apply)
-        out[bucket].append(item)
-    if out["renamed"] and (root / "README.md").is_file():
-        _write_index(root)  # once, for every folder renamed
-    return out
-
-
-def _migration(root: Path, key: str, entries: list[Path], apply: bool) -> tuple[str, object]:
-    """(the bucket of migrate_ticket_folders, its item) for ticket `key`'s entries in qa-out."""
-    names = ", ".join(p.name for p in entries)
-    bad = next((p for p in entries if p.is_symlink() or not p.is_dir()), None)
-    if bad or (len(entries) == 1 and (bad := _unsafe_subdir(entries[0]))):
-        return "conflicts", (names, f"not a folder: {bad} (move it away)")
-    if len(entries) > 1:
-        return "conflicts", (names, f"several folders for {key}: keep one (merge the others into it or move them away)")
-    old = entries[0]
-    if old.name != key:
-        return "ok", old.name
-    title, why = _plan_title(old, key)
-    new = ticket_folder_name(key, title)
-    if not why and new == key:
-        why = f"its title {core.short(title, 40)!r} has no letter or digit to name a folder by"
-    if not why and _live_in(root, old):
-        why = "a run is active in it: migrate it once the run finished"
-    if why:
-        return "skipped", (old.name, why)
-    if not apply:
-        return "planned", (old.name, new)
-    try:
-        _rename_ticket_dir(root, old, root / new, index=False)
-    except core.BadInput as e:  # made or locked since the check
-        return "conflicts", (old.name, str(e))
-    return "renamed", (old.name, new)
-
-
-def _plan_title(run: Path, key: str) -> tuple[str, str]:
-    """(the title (summary) of ticket `key` in the folder's plan.json, why there is none)."""
-    from . import results
-
-    f = run / ".data" / "plan.json"
-    if f.is_symlink() or not f.is_file():
-        return "", f"no plan.json to read its title from (`qa-mem rundir` with --keys {key} --title names it)"
-    try:
-        plan = json.loads(f.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError, RecursionError):
-        plan = None
-    if not isinstance(plan, dict):
-        return "", "unreadable plan.json"
-    tickets = results.plan_tickets(plan)
-    if len(tickets) > 1:
-        return "", f"its plan.json names {len(tickets)} tickets"
-    if not tickets or tickets[0]["key"].strip().upper() != key:
-        return "", f"its plan.json names no ticket {key}"
-    title = core.as_text(tickets[0].get("summary")).strip()
-    return (title, "") if title else ("", "no title (summary) for it in its plan.json")
 
 
 MARKER_HOURS = 8  # the guard ignores a marker after this (a crashed run)

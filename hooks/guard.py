@@ -172,7 +172,6 @@ COORDINATOR_CMDS = {
     "next-action",
     "teardown",
     "rundir",  # makes and renames run folders
-    "migrate-folders",
     "trace-out",  # a saved /qa-sdet:qa-plan --trace report's path in qa-out/traces/
 }
 SHELLS, INTERP_RE = {"bash", "sh", "zsh", "dash", "ksh", "fish"}, re.compile(r"python[\d.]*|node|nodejs|perl|ruby")

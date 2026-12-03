@@ -53,30 +53,6 @@ def cmd_rundir(args: list[str]) -> int | None:
     return 0
 
 
-def cmd_migrate_folders(args: list[str]) -> int | None:
-    """Each legacy qa-out/<KEY>/ folder to <KEY>-<slug>/ (ops.migrate_ticket_folders): a dry run unless --apply; exit 1
-    when a conflict is left for the user."""
-    from . import ops
-
-    o = usage.opts(args, flags=("--apply",))
-    if len(o["_"]) != 1:
-        raise core.BadInput(f"usage: qa-mem migrate-folders {usage.COMMANDS['migrate-folders']}")
-    got = ops.migrate_ticket_folders(o["_"][0], apply=bool(o.get("--apply")))
-    lines = [f"{tag} {old} -> {new}" for tag, k in (("RENAMED", "renamed"), ("PLAN", "planned")) for old, new in got[k]]
-    lines += [f"OK {name}" for name in got["ok"]]
-    lines += [
-        f"{tag} {name}: {why}" for tag, k in (("SKIP", "skipped"), ("CONFLICT", "conflicts")) for name, why in got[k]
-    ]
-    n = {k: len(v) for k, v in got.items()}
-    lines.append(
-        f"migrate-folders: {n['renamed']} renamed, {n['planned']} to rename, {n['ok']} named already, "
-        f"{n['skipped']} skipped, {n['conflicts']} to settle by hand"
-        + ("; a dry run: run it again with --apply to rename" if got["planned"] else "")
-    )
-    print("\n".join(lines))
-    return 1 if got["conflicts"] else 0
-
-
 def cmd_marker(args: list[str]) -> int | None:
     from . import ops
 
@@ -194,26 +170,6 @@ def cmd_report(args: list[str]) -> int | None:
         return 0
     path, handoff = report.write_report_with_handoff(o["_"][0])
     print(handoff + f"\nREPORT: {path}")
-    return 0
-
-
-def cmd_signals_triage(args: list[str]) -> int | None:
-
-    o = usage.opts(args, valued=("--slug",), flags=("--writes",))
-    if len(o["_"]) != 1 or not o.get("--slug") or not (Path(o["_"][0]) / ".data").is_dir():
-        raise core.BadInput("usage: qa-mem signals-triage <run dir> --slug <slug> [--writes]")
-    from . import signals
-
-    data = Path(o["_"][0]) / ".data"
-    try:
-        run = json.loads((data / f"run-{o['--slug']}.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        run = {}  # no run file yet: nothing named
-    run = run if isinstance(run, dict) else {}
-    t = signals.drop_ignored(signals.triage_signals(o["_"][0], o["--slug"], run), run)
-    print("\n".join(signals.triage_lines(t, o["_"][0], o["--slug"])))
-    if o.get("--writes"):  # what a run told to save nothing shows for it
-        print("\n".join(signals.writes_lines(t, o["_"][0], o["--slug"])))
     return 0
 
 
@@ -498,7 +454,6 @@ def cmd_plugin_log(args: list[str]) -> int | None:
 
 HANDLERS = {  # the commands that need no memory DB
     "rundir": cmd_rundir,
-    "migrate-folders": cmd_migrate_folders,
     "marker": cmd_marker,
     "browser-open": cmd_browser_open,
     "session-check": cmd_session_check,
@@ -510,7 +465,6 @@ HANDLERS = {  # the commands that need no memory DB
     "teardown": cmd_teardown,
     "console-card": cmd_console_card,
     "report": cmd_report,
-    "signals-triage": cmd_signals_triage,
     "body-check": cmd_body_check,
     "case": cmd_case,
     "record": cmd_record,

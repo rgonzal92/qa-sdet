@@ -35,11 +35,11 @@ Browser
 - `evidence`: `evidence`, the red box and label drawn on an image
 
 Run folder
-- `ops`: `rundir` (a ticket's `<KEY>-<slug>` folder), `migrate-folders`, `marker`, `dispatch`, `teardown`, `prune`, the call trace
+- `ops`: `rundir` (a ticket's `<KEY>-<slug>` folder), `marker`, `dispatch`, `teardown`, `prune`, the call trace
 - `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows, keyboard)
 - `results`: plan and run files merged into cases, bugs, questions and the verdict
 - `audit`: `audit-bugs`, the explorer's stop check
-- `signals`: `signals-triage`, `body-check`
+- `signals`: the run's signal triage (`finish` prints it), `body-check`
 - `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)
 - `steps`: `run-cases` (a ticket run's given cases from one step script; it checks each step's verb, host and options itself; a count check runs Playwright's own locator through `run-code`)
 - `report_blocks`: the pieces REPORT.md and its handoff share (the `Folder` and `TicketResult` records, bug labels, Jira state) and the handoff's own: its bug entry with its filing commands, the checks before posting, history

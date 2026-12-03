@@ -622,8 +622,6 @@ class Docs(unittest.TestCase):
             self.assertIn("qa-mem rundir '<project>' --keys <KEY> --title '<its Jira summary>'", body, stage)
         for f in ("references/ticket-stages.md", "references/run-setup.md", "references/planning.md", "README.md"):
             self.assertIn("<KEY>-<slug>", text(f), f)
-        self.assertIn("qa-mem migrate-folders '<project>'", text("references/run-setup.md"))
-        self.assertIn("`migrate-folders`", text(".claude/CLAUDE.md").split("- `ops`: ", 1)[1].split("\n", 1)[0])
         rows = re.findall(r"\| `(--[a-z-]+)", stages.split("## Stage 3: Execute")[1].split("## Stage 4")[0])
         self.assertLessEqual({"--cases", "--retest", "--all"}, set(rows))
         for flag in rows:

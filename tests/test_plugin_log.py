@@ -378,7 +378,7 @@ class PluginLogAnonymizerAndExport(Base):
             "playwright-cli -s=qa fill e12 'Secret Customer Name' && "
             "playwright-cli -s=qa eval \"document.querySelector('.corp-secret').textContent\" && "
             "acli jira workitem search --jql 'project = TRAF AND summary ~ \"payroll\"' --json && "
-            "qa-mem dispatch /home/alice/proj/qa-out/r --route /incidents/42 --focus 'payroll totals' --api-writes"
+            "qa-mem dispatch /home/alice/proj/qa-out/r --route /incidents/42 --focus 'payroll totals' --known-bugs"
         )
         for leak in ("Secret Customer Name", "corp-secret", "payroll", "/home/alice", "TRAF"):
             self.assertNotIn(leak, cmd, f"leaked {leak!r} in cmd: {cmd}")
@@ -389,7 +389,7 @@ class PluginLogAnonymizerAndExport(Base):
             "acli jira workitem search",
             "--jql",
             "qa-mem dispatch",
-            "--api-writes",
+            "--known-bugs",
         ):
             self.assertIn(keep, cmd, f"missing {keep!r} in cmd: {cmd}")
 

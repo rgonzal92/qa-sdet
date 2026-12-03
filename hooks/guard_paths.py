@@ -141,8 +141,7 @@ def run_roots(bases):
 
 
 def read_marker(cwd):
-    """(path, marker) of the active run, or (None, None): an expired or malformed marker is no run (no faults). The
-    api_writes key older versions wrote may stay: such a marker is still the run's."""
+    """(path, marker) of the active run, or (None, None): an expired or malformed marker is no run (no faults)."""
     for base in dict.fromkeys(filter(None, (cwd, os.environ.get("CLAUDE_PROJECT_DIR")))):
         path = Path(qa_out_of(base), ".active")
         try:
@@ -150,7 +149,6 @@ def read_marker(cwd):
             expires = float(marker["expires"])
             ok = (
                 marker.get("faults") in (None, True, False)
-                and (marker.get("api_writes") is None or isinstance(marker["api_writes"], bool))
                 and math.isfinite(expires)  # NaN/inf would never expire
                 and expires <= time.time() + 2 * 86400  # epoch seconds: ms would never expire
             )

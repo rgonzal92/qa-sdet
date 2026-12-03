@@ -302,7 +302,7 @@ class Doctor(Base):
         self.assertIn("info pi 1.7.0", text)
         self.assertIn("/login github-copilot", text)
 
-    def test_profile_pillow_and_old_cookie_lines(self):
+    def test_profile_and_pillow_lines_and_no_old_cookie_check(self):  # qa-state.json: gone since 0.37
         self.config(app="x")
         core.CONFIG.with_name("qa-state.json").write_text("{}")
         with mock.patch("shutil.which", lambda *a, **k: None):
@@ -310,11 +310,7 @@ class Doctor(Base):
             with contextlib.redirect_stdout(out):
                 doctor.doctor()
             self.assertIn("run /qa-sdet:qa-login", out.getvalue())
-            self.assertIn(
-                f"FIX  old cookie file {core.CONFIG.with_name('qa-state.json')} (nothing uses it any more)  -> delete "
-                f"{core.CONFIG.with_name('qa-state.json')} yourself",
-                out.getvalue(),
-            )
+            self.assertNotIn("qa-state", out.getvalue())
             self.assertIn("Pillow", out.getvalue())
             session.ensure_profile_dir()  # browser-open made the folder, but nobody signed in: still FIX
             (session.profile_dir() / "Default").mkdir()
@@ -397,7 +393,7 @@ class Doctor(Base):
             return real_open(f, *a, **k)
 
         with mock.patch("builtins.open", no_cookie):
-            self.assertIn("FIX  old cookie file", self.doctor_out())
+            self.assertNotIn("qa-state", self.doctor_out())
         for folder in (core.CONFIG.parent, core.DATA_DIR):  # Path.exists/is_file raised here on python < 3.12
             folder.mkdir(parents=True, exist_ok=True)
             os.chmod(folder, 0)

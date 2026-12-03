@@ -43,6 +43,23 @@ def load_hook(name, path=ROOT / "hooks/guard.py"):
     return mod
 
 
+def triage(run_dir, _flag, slug, *flags):
+    """What the retired `qa-mem signals-triage <run> --slug <slug> [--writes]` printed (finish prints the same): (0, its
+    text, ""). The run file's named signals are left out, as the command did."""
+    from qa_sdet import signals
+
+    try:
+        run = json.loads((Path(run_dir) / ".data" / f"run-{slug}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        run = {}
+    run = run if isinstance(run, dict) else {}
+    t = signals.drop_ignored(signals.triage_signals(run_dir, slug, run), run)
+    lines = signals.triage_lines(t, run_dir, slug) + (
+        signals.writes_lines(t, run_dir, slug) if "--writes" in flags else []
+    )
+    return 0, "\n".join(lines) + "\n", ""
+
+
 def cli(*argv, stdin=None):
     """(exit code, stdout, stderr) of qa-mem main() in-process."""
     out, err = io.StringIO(), io.StringIO()

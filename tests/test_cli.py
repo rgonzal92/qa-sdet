@@ -64,6 +64,12 @@ class Cli(Base):
             code, out, _ = cli("doctor", "--json")
             self.assertEqual((code, json.loads(out)["checks"][0]["severity"]), (0, "ok"))
 
+    def test_the_retired_commands_are_unknown(self):  # 0.37: signals-triage (finish prints it), migrate-folders
+        for cmd in ("signals-triage", "migrate-folders"):
+            code, _, err = cli(cmd, "x")
+            self.assertEqual(code, 2, cmd)
+            self.assertIn("unknown command", err)
+
     def test_rundir_usage_names_one_key(self):  # one folder per ticket: the usage must not invite K1,K2
         self.assertEqual(
             usage.COMMANDS["rundir"],

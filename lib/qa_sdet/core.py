@@ -165,13 +165,8 @@ CONNECTION_PRAGMAS = (
     "PRAGMA journal_size_limit=16777216",
 )
 
+
 # meta keys of the removed orphan-route bookkeeping of the code map
-STALE_META = (
-    "(key IN ('codemap_routes_at_scan', 'codemap_lost', 'codemap_scan_repos') "
-    "OR key LIKE 'codemap_reread:%' OR key LIKE 'codemap_pending:%')"
-)
-
-
 def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -350,11 +345,6 @@ def connect() -> sqlite3.Connection:
             if key.partition(":")[2] in backfill:
                 con.execute(backfill[key.partition(":")[2]])
             con.execute("DELETE FROM meta WHERE key=?", (key,))
-    if con.execute(
-        f"SELECT 1 FROM meta WHERE {STALE_META} LIMIT 1"
-    ).fetchone():  # one-time clean-up (read first: no write lock)
-        with con:
-            con.execute(f"DELETE FROM meta WHERE {STALE_META}")
     con.execute("PRAGMA optimize")  # may create sqlite_stat1, a schema change: the signature is read after it
     with con:
         set_meta(con, "schema_sig", _schema_sig(con))

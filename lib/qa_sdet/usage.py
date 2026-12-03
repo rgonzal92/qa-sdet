@@ -84,7 +84,6 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "codemap-forget": "<source folder>",
     "rundir": "<project> (--keys KEY [--title <text>] [--rename] | --route <route> [--prefix plan-] | --label <text> "
     "[--prefix plan-]) [--init-explore [--title <text>]]",
-    "migrate-folders": "<project> [--apply]",
     "marker": "start <project> [--faults] | marker stop <project>",
     "browser-open": "[--session qa|qa-login] [--headed] [<url>]",
     "session-check": "[--record] [--build] [--keep-open]",
@@ -104,7 +103,6 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "dup-check": "<run dir> <BUG-n>   (acli search JSON on stdin) | dup-check <run dir> --all",
     "inbox-sync": "<project>",
     "next-action": "<run dir> <slug>",
-    "signals-triage": "<run dir> --slug <slug> [--writes]",
     "body-check": "<run dir> --slug <slug> <#> | --all   (the response body of request <#> on stdin; --all reads "
     "every unchecked one from the open browser)",
     "case": "<run dir> --slug <slug> <TC-id> PASS|FAIL|BLOCKED|QUESTION|NOT_RUN --note '<line>' [--evidence <png> "

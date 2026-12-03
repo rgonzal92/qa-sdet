@@ -106,7 +106,7 @@ class ExploreStopCheck(Base):
             todo = self.stop(head=head, requests=self.WROTE)
             self.assertEqual(len(todo), 1, todo)
             self.assertIn("`changes`", todo[0])
-            self.assertIn("signals-triage", todo[0])  # where it reads the calls: the browser stays closed
+            self.assertIn("qa-mem finish", todo[0])  # finish lists the calls when the stop check asks
             self.assertNotIn("/api/zones", todo[0])  # the stop check's words go to the plugin log: no app path
             self.assertEqual(self.stop(head=head, requests=self.WROTE, changes=["created zone qa-sdet-zone-1"]), [])
         refused = "1. [POST] https://qa.example.com/api/zones => [400] Bad Request\n2. [GET] https://qa.example.com/a => [200] OK\n"

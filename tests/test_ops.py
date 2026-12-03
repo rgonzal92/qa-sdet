@@ -287,7 +287,7 @@ class TicketFolderName(Base):
 
 
 class TicketFolderCli(Base):
-    """`qa-mem rundir --keys KEY [--title <text>] [--rename]` and `qa-mem migrate-folders <project> [--apply]`."""
+    """`qa-mem rundir --keys KEY [--title <text>] [--rename]`."""
 
     def setUp(self):
         super().setUp()
@@ -314,36 +314,6 @@ class TicketFolderCli(Base):
             with self.subTest(bad=bad):
                 self.assertEqual(cli("rundir", str(self.proj), *bad)[:2], (2, ""))
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["PROJ-123-login-form", "PROJ-124-speed-form"])
-
-    def test_migrate_folders_previews_then_applies_and_says_what_needs_a_hand(self):
-        from support import PLAN1
-
-        (self.out / "PROJ-1/.data").mkdir(parents=True)
-        (self.out / "PROJ-1/.data/plan.json").write_text(json.dumps(PLAN1))
-        code, out, err = cli("migrate-folders", str(self.proj))
-        self.assertEqual((code, err), (0, ""))
-        self.assertIn("PLAN PROJ-1 -> PROJ-1-speed-limit-form", out)
-        self.assertIn("--apply", out)
-        self.assertTrue((self.out / "PROJ-1").is_dir())
-        code, out, _ = cli("migrate-folders", str(self.proj), "--apply")
-        self.assertEqual(code, 0)
-        self.assertIn("RENAMED PROJ-1 -> PROJ-1-speed-limit-form", out)
-        self.assertTrue((self.out / "PROJ-1-speed-limit-form/.data/plan.json").is_file())
-        code, out, _ = cli("migrate-folders", str(self.proj), "--apply")
-        self.assertEqual(code, 0)
-        self.assertIn("OK PROJ-1-speed-limit-form", out)
-        self.assertNotIn("RENAMED", out)
-        for name in ("PROJ-2", "PROJ-2-x"):
-            (self.out / name).mkdir()
-        (self.out / "PROJ-3").mkdir()
-        code, out, _ = cli("migrate-folders", str(self.proj), "--apply")
-        self.assertEqual(code, 1)  # a conflict is the user's to settle; the rest is still reported
-        self.assertIn("CONFLICT PROJ-2, PROJ-2-x: several folders for PROJ-2", out)
-        self.assertIn("SKIP PROJ-3: no plan.json", out)
-        self.assertIn("OK PROJ-1-speed-limit-form", out)
-        for bad in ((), (str(self.t / "nope"),), (str(self.proj), "--bogus"), (str(self.proj), str(self.proj))):
-            with self.subTest(bad=bad):
-                self.assertEqual(cli("migrate-folders", *bad)[0], 2)
 
 
 class TicketFolderLife(Base):
@@ -490,85 +460,6 @@ class TicketFolderRename(Base):
         with contextlib.redirect_stderr(io.StringIO()):
             ops.ticket_rundir(self.proj, "PROJ-1", "Speed limit form")
         self.assertFalse(db.exists())
-
-
-class MigrateFolders(Base):
-    """ops.migrate_ticket_folders: every legacy qa-out/<KEY>/ folder whose plan names its title becomes
-    qa-out/<KEY>-<slug>/; a dry run changes nothing, a second apply nothing more; what it can't do safely it says."""
-
-    def setUp(self):
-        super().setUp()
-        from support import PLAN1
-
-        self.out = ops.project_dir(self.proj) / "qa-out"
-        one = lambda key, **t: {**PLAN1, "tickets": [{**PLAN1["tickets"][0], "key": key, **t}]}
-        self.rundir("PROJ-1", plan=one("PROJ-1"), runs=[("form", {"target": "/form", "cases": []})])
-        self.rundir("PROJ-2-incident-list", plan=one("PROJ-2", summary="Incident list"))
-        self.rundir("PROJ-3")  # no plan.json
-        (self.rundir("PROJ-4") / ".data/plan.json").write_text('{"kind": "ticket", "tickets": [')
-        self.rundir("PROJ-5", plan={**PLAN1, "tickets": [{"key": "PROJ-5", "summary": "a"}, {"key": "PROJ-6"}]})
-        self.rundir("PROJ-6", plan=one("PROJ-6", summary=""))
-        self.rundir("PROJ-7", plan=one("PROJ-7"))
-        self.rundir("PROJ-7-old", plan=one("PROJ-7"))
-        self.rundir("PROJ-8", plan=one("PROJ-8"))
-        ops.marker_start(self.proj, run_dir=self.out / "PROJ-8", slug="form")
-        self.rundir("PROJ-9", plan=one("PROJ-9", summary="!!!"))
-        (self.t / "elsewhere").mkdir()
-        (self.out / "PROJ-10-x").symlink_to(self.t / "elsewhere")
-        self.rundir("PROJ-11", plan=one("PROJ-11"))
-        (self.out / "PROJ-11/repro").rmdir()
-        (self.out / "PROJ-11/repro").symlink_to(self.t / "elsewhere")
-        self.rundir("PROJ-12", plan=one("PROJ-99"))
-        for other in ("2026-11-24-PROJ-1", "2026-11-30-plan-x", "runs/2026-11-30-form", "init"):
-            (self.out / other / ".data").mkdir(parents=True)
-
-    def tree(self):
-        return {str(p.relative_to(self.out)): p.lstat().st_mtime_ns for p in [self.out, *self.out.rglob("*")]}
-
-    def test_a_dry_run_says_what_it_would_do_and_changes_nothing(self):
-        before = self.tree()
-        got = ops.migrate_ticket_folders(self.proj)
-        self.assertEqual(self.tree(), before)
-        self.assertEqual(got["planned"], [("PROJ-1", "PROJ-1-speed-limit-form")])
-        self.assertEqual(got["renamed"], [])
-        self.assertEqual(got["ok"], ["PROJ-2-incident-list"])
-        skipped = dict(got["skipped"])
-        self.assertEqual(sorted(skipped), ["PROJ-12", "PROJ-3", "PROJ-4", "PROJ-5", "PROJ-6", "PROJ-8", "PROJ-9"])
-        for name, why in (
-            ("PROJ-3", "no plan.json"),
-            ("PROJ-4", "unreadable plan.json"),
-            ("PROJ-5", "names 2 tickets"),
-            ("PROJ-6", "no title"),
-            ("PROJ-8", "run is active"),
-            ("PROJ-9", "no letter or digit"),
-            ("PROJ-12", "names no ticket PROJ-12"),
-        ):
-            self.assertIn(why, skipped[name], name)
-        conflicts = dict(got["conflicts"])
-        self.assertEqual(sorted(conflicts), ["PROJ-10-x", "PROJ-11", "PROJ-7, PROJ-7-old"])
-        self.assertIn("not a folder", conflicts["PROJ-10-x"])
-        self.assertIn("not a folder", conflicts["PROJ-11"])  # its repro/ is a link: its files would go elsewhere
-
-    def test_apply_renames_the_safe_ones_once_and_leaves_the_rest(self):
-        got = ops.migrate_ticket_folders(self.proj, apply=True)
-        self.assertEqual((got["renamed"], got["planned"]), ([("PROJ-1", "PROJ-1-speed-limit-form")], []))
-        self.assertTrue((self.out / "PROJ-1-speed-limit-form/.data/run-form.json").is_file())
-        self.assertFalse((self.out / "PROJ-1").exists())
-        for kept in ("2026-11-24-PROJ-1", "2026-11-30-plan-x", "runs/2026-11-30-form", "init", "PROJ-7", "PROJ-8"):
-            self.assertTrue((self.out / kept).is_dir(), kept)
-        before = self.tree()
-        again = ops.migrate_ticket_folders(self.proj, apply=True)
-        self.assertEqual(self.tree(), before)
-        self.assertEqual((again["renamed"], again["planned"]), ([], []))
-        self.assertEqual(again["ok"], ["PROJ-1-speed-limit-form", "PROJ-2-incident-list"])
-
-    def test_a_project_without_qa_out_has_nothing_to_migrate(self):
-        (self.t / "empty").mkdir()
-        got = ops.migrate_ticket_folders(self.t / "empty", apply=True)
-        self.assertEqual(got, {"renamed": [], "planned": [], "ok": [], "skipped": [], "conflicts": []})
-        self.assertFalse((self.t / "empty/qa-out").exists())
-        with self.assertRaises(core.BadInput):
-            ops.migrate_ticket_folders(self.t / "nope")
 
 
 class Teardown(Base):

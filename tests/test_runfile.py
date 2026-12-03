@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest import mock
 
-from support import PLAN, Base, cli
+from support import PLAN, Base, cli, triage
 
 from qa_sdet import audit, ops, results, session
 
@@ -521,9 +521,9 @@ class Finish(RunFileBase):
             code, out = self.qa("finish", browser=b)
             self.assertEqual((self.doc()["status"], b.closed()), ("COMPLETED", False), out)
             self.assertNotIn("app signal", out)
-            code, out, _ = cli("signals-triage", str(self.d), "--slug", "form")
+            code, out, _ = triage(str(self.d), "--slug", "form")
         self.assertNotIn("/api/zones", out)
-        code, out, _ = cli("signals-triage", str(self.d), "--slug", "form")  # not ignored: it is named
+        code, out, _ = triage(str(self.d), "--slug", "form")  # not ignored: it is named
         self.assertIn("GET /api/zones → 500", out)
 
     def test_writes_the_stop_check_asks_about_are_printed_with_it(self):

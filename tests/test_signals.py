@@ -5,7 +5,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from support import PLAN1, RUN1, TEMPLATES, Rendering, cli, done
+from support import PLAN1, RUN1, TEMPLATES, Rendering, cli, done, triage
 
 from qa_sdet import core, memory, report, signals
 
@@ -600,13 +600,13 @@ class Signals(Rendering):
         before = signals.triage_signals(d, "form", RUN1)
         self.assertEqual(before["writes"], [("PUT /api/zones/:id", 1), ("POST /api/zones", 1)])
         self.assertEqual(before["unread_rpc"], 4)  # query or mutation? nobody has read them yet
-        code, out, _ = cli("signals-triage", str(d), "--slug", "form", "--writes")
+        code, out, _ = triage(str(d), "--slug", "form", "--writes")
         self.assertEqual(code, 0)
         self.assertIn(
             "WRITES SENT (the fetch and XHR calls of this run that change data):\n- PUT /api/zones/:id\n", out
         )
         self.assertIn("4 GraphQL or RPC calls not read yet (a query or a mutation?)", out)
-        self.assertNotIn("WRITES SENT", cli("signals-triage", str(d), "--slug", "form")[1])  # only when asked for
+        self.assertNotIn("WRITES SENT", triage(str(d), "--slug", "form")[1])  # only when asked for
         self.sweep(d, self.GOT, self.SENT)
         t = signals.triage_signals(d, "form", RUN1)
         self.assertEqual(
@@ -620,7 +620,7 @@ class Signals(Rendering):
         )
         self.assertEqual(t["unread_rpc"], 0)
         quiet = self.triage_dir("1. [GET] http://localhost:8765/api/zones => [200] OK\n")
-        said = cli("signals-triage", str(quiet), "--slug", "form", "--writes")[1]
+        said = triage(str(quiet), "--slug", "form", "--writes")[1]
         # the browser's list leaves out a page load that answered: a form posted that way is not in it
         self.assertIn("WRITES SENT: none (fetch and XHR calls; a form posted as a page load is not listed)", said)
 
@@ -636,7 +636,7 @@ class Signals(Rendering):
         self.assertEqual(t["writes"], [("PUT /api/zones/:id", 1)])
         self.assertEqual(t["telemetry"], [("POST /otel/v1/traces", 3), ("POST /v1/metrics", 1)])
         self.assertEqual([i for i, _, _ in t["unchecked"]], ["5"])
-        out = cli("signals-triage", str(d), "--slug", "form", "--writes")[1]
+        out = triage(str(d), "--slug", "form", "--writes")[1]
         self.assertIn(
             "TELEMETRY (the page's own traces, metrics and logs: no app data): POST /otel/v1/traces (×3); POST /v1/metrics",
             out,
@@ -963,7 +963,7 @@ class Signals(Rendering):
         )
         self.assertEqual(t["suspect_200"], [])
         self.assertEqual([signals.signal_severity(k) for k, _, _ in t["app"]], ["severe", "severe"])
-        code, out, _ = cli("signals-triage", str(d), "--slug", "form")
+        code, out, _ = triage(str(d), "--slug", "form")
         self.assertLess(out.index("SEVERE"), out.index("#1 POST /graphql → 200"))
         self.assertNotIn("SUSPECT 200", out)
 
@@ -992,7 +992,7 @@ class Signals(Rendering):
             "3. [POST] http://localhost:8765/graphql => [200] OK\n",
             console='[ERROR] column "x" does not exist SQLSTATE 42703 @ :1\n[ERROR] plain failure @ :1\n',
         )
-        code, out, _ = cli("signals-triage", str(d), "--slug", "form")
+        code, out, _ = triage(str(d), "--slug", "form")
         self.assertEqual(code, 0)
         sev, client, other, suspect = (out.index(w) for w in ("SEVERE", "CLIENT 4xx", "OTHER", "SUSPECT 200"))
         self.assertTrue(
@@ -1091,7 +1091,7 @@ class Signals(Rendering):
         self.assertIn("- /form: GET /api/zones/:id ×6 (the same call 6 times: a request loop?)", sec)
         self.assertNotIn("cdn.example.com", sec.split("<details>")[0])
         self.assertIn("<summary>2 third-party signal(s) (hosts outside allowedHosts)</summary>", sec)
-        code, out, _ = cli("signals-triage", str(d), "--slug", "form")
+        code, out, _ = triage(str(d), "--slug", "form")
         self.assertEqual(code, 0)
         self.assertIn("#1 POST /form → 500", out)  # the index for `response-body 1`
         self.assertIn("2 third-party", out)

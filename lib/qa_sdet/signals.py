@@ -702,7 +702,7 @@ def triage_signals(run_dir, slug, run, hosts=None):
 
 
 def triage_lines(t, run_dir, slug, quiet=False):
-    """What `signals-triage` and `finish` print of a triage_signals result: the app signals no bug explains (SEVERE,
+    """What `finish` prints of a triage_signals result: the app signals no bug explains (SEVERE,
     CLIENT 4xx, OTHER), the SUSPECT 200 calls still unread, and how many third-party signals were left out. quiet: only
     the blocks that need judgement (no "no unexplained app signals" line, no third-party count)."""
     import shlex
@@ -843,7 +843,7 @@ def _page_of(run):
 
 def drop_ignored(t, run, baseline=None):
     """triage_signals' result `t` without the app signals the user ignored on the run's page, as run_signals and the
-    report leave them out: `finish` and `signals-triage` ask for no judgement on them (found by the perf review: each
+    report leave them out: `finish` asks for no judgement on them (found by the perf review: each
     such signal bounced `finish` once more). baseline: signal_baseline() (None: read it)."""
     baseline = signal_baseline() if baseline is None else baseline
     page = _page_of(run)
