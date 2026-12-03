@@ -40,7 +40,7 @@ It uses your app as a person does: it types each key, clicks, drags and scrolls 
 
 ## 3. Get started (about 10 minutes)
 
-**You need:** Linux, Claude Code, Python 3.9+ with sqlite3's FTS5 (distro Pythons have it), and `playwright-cli` (`npm i -g @playwright/cli`).
+**You need:** Linux, Claude Code, Python 3.12+ with sqlite3's FTS5 (distro Pythons have it), and `playwright-cli` (`npm i -g @playwright/cli`).
 **Nice to have:** `acli` (for reading Jira; step 3 below needs it, and without it you paste the ticket text), `git`, and Pillow (adds text labels to bug screenshots).
 
 **Install:**
@@ -666,7 +666,7 @@ The full detail behind sections 1 to 10: every flag, file, rule and limit.
 
 ## Install (per machine)
 
-**Needs:** Linux, Claude Code, Python 3.9+ as `python3` (hooks run it) with sqlite3's FTS5 (distro Pythons have it; the memory DB's search uses it), and `playwright-cli` (`npm i -g @playwright/cli`).
+**Needs:** Linux, Claude Code, Python 3.12+ as `python3` (hooks run it) with sqlite3's FTS5 (distro Pythons have it; the memory DB's search uses it), and `playwright-cli` (`npm i -g @playwright/cli`).
 **Optional:** `acli` signed in (`acli jira auth login`) for Jira reads, `git` for repo-aware code scans and `.git/info/exclude`, and Pillow for a text label in a strip above evidence screenshots, beside the red box drawn on the page (without it, and inside iframes, `playwright-cli highlight` draws the box with no label; `qa-mem doctor` and `/qa-sdet:qa-setup` print an install command: `pip install --user pillow`, or, when the system Python is OS-managed (pip refuses it), the package of the package manager they find: `sudo apt-get install python3-pil`, `sudo pacman -S python-pillow` or `sudo dnf install python3-pillow`).
 
 From GitHub (nothing to clone):
@@ -1025,7 +1025,7 @@ nothing is sent anywhere. The hooks keep a line per explorer Bash call (its deci
 
 ## Development
 
-The plugin itself needs only `python3` (3.9+) and the standard library. Developer tools are separate: they live in a repo-local `.venv` (Python 3.14, from `.python-version`) that the plugin never uses.
+The plugin itself needs only `python3` (3.12+) and the standard library. Developer tools are separate: they live in a repo-local `.venv` (Python 3.15, from `.python-version`) that the plugin never uses.
 
 **Needs:** [uv](https://docs.astral.sh/uv/), `make`, `curl`, Linux x64. Optional: `claude` on `PATH` for `make validate`, Go for the pre-commit hooks that build `gitleaks` and `actionlint`.
 
@@ -1039,9 +1039,9 @@ make check          # the routine gate: lint, typecheck, test, test-runtime, val
 |---|---|
 | `make format` | `ruff format` and safe `ruff check --fix` |
 | `make lint` | `ruff check`, `ruff format --check`, `actionlint` on `.github/workflows/` |
-| `make typecheck` | `mypy` against the Python 3.9 floor (`lib/qa_sdet/contracts.py` holds the JSON types the code imports) |
+| `make typecheck` | `mypy` against the Python 3.12 floor (`lib/qa_sdet/contracts.py` holds the JSON types the code imports) |
 | `make test` | the unittest suite in `.venv`, property tests (Hypothesis) included |
-| `make test-runtime` | the same suite on Python 3.9 with the standard library only: the runtime contract |
+| `make test-runtime` | the same suite on Python 3.12 with the standard library only: the runtime contract |
 | `make test-browser` | `qa-mem` against the fixture app in a real browser (needs playwright-cli and Chrome or Edge; not part of `make check` or CI; never beside a QA run) |
 | `make coverage` | line and branch coverage, hook and `bin/qa-mem` subprocesses included; writes `coverage.xml` |
 | `make security` | `gitleaks` over the full history and the working tree (`.gitleaks.toml` lists the reviewed exceptions), `pip-audit` of every dependency group in `uv.lock` |
@@ -1064,11 +1064,11 @@ QA_SDET_CONFIG=/home/you/qa-sdet-fixture.json claude --plugin-dir . -p "/qa-sdet
 ```
 The config needs `app`, `"qaBaseUrl": "http://localhost:8765"`, `"allowedHosts": ["localhost"]`, `ssoHost` and `browser` (`browser-open` refuses to start without it). `QA_SDET_CONFIG` points qa-sdet at that separate file, so your real config stays as it is.
 
-**CI** (`.github/workflows/`): `ci.yml` runs the same targets on every push to `main` and every pull request: lint and types, tests with coverage (3.14), the 3.9 runtime contract, plugin validation, and secrets plus dependency audit. `codeql.yml` runs CodeQL on the Python code and the workflows (push, pull request, weekly); keep the repository's CodeQL *default setup* off. Dependabot (`.github/dependabot.yml`) proposes weekly updates for `uv.lock` and the action pins; the pre-commit revs (`uv run pre-commit autoupdate`) and the gitleaks and actionlint pins in the `Makefile` are updated by hand.
+**CI** (`.github/workflows/`): `ci.yml` runs the same targets on every push to `main` and every pull request: lint and types, tests with coverage (3.15), the 3.12 runtime contract, plugin validation, and secrets plus dependency audit. `codeql.yml` runs CodeQL on the Python code and the workflows (push, pull request, weekly); keep the repository's CodeQL *default setup* off. Dependabot (`.github/dependabot.yml`) proposes weekly updates for `uv.lock` and the action pins; the pre-commit revs (`uv run pre-commit autoupdate`) and the gitleaks and actionlint pins in the `Makefile` are updated by hand.
 
 **SonarQube Cloud** (optional, free for public repositories): the `test` job sends coverage and code to SonarQube Cloud only when the `SONAR_TOKEN` secret exists (never for pull requests from forks). To turn it on: sign in at sonarcloud.io with GitHub, import this repository, turn off *Automatic Analysis* in the project's settings, create a token and add it as the repository secret `SONAR_TOKEN`, and check that `sonar.organization` and `sonar.projectKey` in `sonar-project.properties` match the project. The default *Sonar way* quality gate (new code: no new bugs or vulnerabilities, A ratings, 80% coverage, at most 3% duplication, every hotspot reviewed) fits this repository.
 
-**Troubleshooting:** `make` reporting a stale lock means `pyproject.toml` changed: run `uv lock`. Python 3.9 for `make test-runtime` is downloaded by uv when it isn't installed. Python 3.9 has been end-of-life since October 2025 and current dev tools no longer run on it, which is why it is tested with the standard library only.
+**Troubleshooting:** `make` reporting a stale lock means `pyproject.toml` changed: run `uv lock`. uv downloads Python 3.12 for `make test-runtime` when it isn't installed: that target tests the runtime floor with the standard library only, as users run the plugin. An existing `.venv` moves to the new `.python-version` on the next `make setup`.
 
 ## Known limits
 

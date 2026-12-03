@@ -6,7 +6,7 @@ New here? Read the [user guide](docs/GUIDE.md): what qa-sdet does, how to use it
 
 ## Install
 
-**Needs:** Linux, Claude Code or Pi (`@earendil-works/pi-coding-agent`), Python 3.9+ as `python3` with sqlite3's FTS5 (distro Pythons have it), and `playwright-cli` (`npm i -g @playwright/cli`). **Optional:** `acli` signed in for Jira reads (step 3 below needs it; without it you paste the ticket text), `git`, and Pillow for labelled screenshots.
+**Needs:** Linux, Claude Code or Pi (`@earendil-works/pi-coding-agent`), Python 3.12+ as `python3` with sqlite3's FTS5 (distro Pythons have it), and `playwright-cli` (`npm i -g @playwright/cli`). **Optional:** `acli` signed in for Jira reads (step 3 below needs it; without it you paste the ticket text), `git`, and Pillow for labelled screenshots.
 
 ```sh
 # Claude Code
