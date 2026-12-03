@@ -796,6 +796,42 @@ class Signals(BrowserBase):
         t = signals.triage_signals(self.run_dir, "x", {})
         self.assertEqual((len(t["app"]), t["suspect_200"]), (3, []))
 
+    def test_body_check_all_sweeps_many_graphql_calls_in_order(self):
+        """More calls than SWEEP_WORKERS (13 > 6) run concurrently against the real daemon: findings match exact
+        counts, and CurrentUser (which the fixture answers with an error envelope) stays unread."""
+        self.open("/gql.html")
+        extra = (
+            "Promise.all(["
+            "['Notes','query Notes { notes { id } }'],"
+            "['Zones','query Zones { zones { id } }'],"
+            "['SaveNote','mutation SaveNote { saveNote(text:\"x\") { note { id } errors { message } } }'],"
+            "['BulkUpdate','mutation BulkUpdate { bulkUpdate(ids:[1]) { updated failed } }'],"
+            "['Notes','query Notes { notes { id } }'],"
+            "['Zones','query Zones { zones { id } }'],"
+            "['SaveNote','mutation SaveNote { saveNote(text:\"x\") { note { id } errors { message } } }'],"
+            "['BulkUpdate','mutation BulkUpdate { bulkUpdate(ids:[1]) { updated failed } }'],"
+            "['CurrentUser','query CurrentUser { me { id } }']"
+            "].map(([operationName,query])=>fetch('/graphql',{method:'POST',"
+            "headers:{'Content-Type':'application/json'},body:JSON.stringify({operationName,query})}).then(r=>r.text())))"
+            ".then(a=>a.length)"
+        )
+        self.assertEqual(self.js(extra), "9")
+        code, out, err = cli("body-check", str(self.run_dir), "--slug", "x", "--all")
+        self.assertEqual(code, 0, err)
+        self.assertIn("13 bodies read, 9 with a finding", out)
+        self.assertNotIn("not read", out)
+        t = signals.triage_signals(self.run_dir, "x", {})
+        self.assertEqual(
+            [(k, n) for k, n, _ in t["app"]],
+            [
+                ("POST /graphql#Zones → 200 [error body: errors: Not allowed to read zones]", 3),
+                ("POST /graphql#SaveNote → 200 [error body: data.saveNote.errors: Text is too long]", 3),
+                ("POST /graphql#BulkUpdate → 200 [partial failure: data.bulkUpdate.failed 1]", 3),
+            ],
+        )
+        self.assertEqual(t["suspect_200"], [])
+        self.assertEqual(t["unchecked"], [])
+
 
 class Fixtures(BrowserBase):
     """The planted behaviour of each fixture page, driven as the tips file tells the explorer to: the answer key in a

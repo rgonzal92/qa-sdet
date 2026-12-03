@@ -90,6 +90,55 @@ class DirectClient(Base):
         self.assertEqual([n["kind"] for n in notices(self.home)], ["pw_client_fallback"])
         self.assertIn("Cannot find module", notices(self.home)[0]["detail"])
 
+    def test_concurrent_fallback_switches_once_and_logs_one_notice(self):
+        """Concurrent workers hitting a broken direct client simultaneously switch _client_found['argv'] = None
+        without raising and log pw_client_fallback once (never once per worker)."""
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.home.mkdir()
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+
+        def run_case(fail_direct):
+            session._client_found.clear()
+            (self.home / "plugin-log.jsonl").unlink(missing_ok=True)
+            barrier = threading.Barrier(4, timeout=5)
+            seen_node = 0
+            lock = threading.Lock()
+
+            def fake_run(cmd, **kw):
+                nonlocal seen_node
+                if cmd[0] == str(self.node):
+                    with lock:
+                        seen_node += 1
+                    barrier.wait()
+                    return fail_direct()
+                self.assertEqual(cmd[0], "playwright-cli")
+                return done(0, out="### Page")
+
+            with (
+                mock.patch.object(subprocess, "run", side_effect=fake_run),
+                ThreadPoolExecutor(max_workers=4) as pool,
+            ):
+                futs = [pool.submit(session.pw_run, ["-s=qa", "snapshot"], {}, 5) for _ in range(4)]
+                results = [f.result() for f in futs]
+            self.assertEqual([(r.returncode, r.stdout) for r in results], [(0, "### Page")] * 4)
+            self.assertEqual(seen_node, 4)
+            self.assertIsNone(session._client_found["argv"])
+            self.assertEqual(session.pw_argv(["-s=qa", "snapshot"])[0], "playwright-cli")
+            self.assertEqual([n["kind"] for n in notices(self.home)], ["pw_client_fallback"])
+            # later calls skip the broken direct client altogether
+            with mock.patch.object(subprocess, "run", side_effect=fake_run):
+                r = session.pw_run(["-s=qa", "snapshot"], {}, 5)
+            self.assertEqual((r.returncode, r.stdout, seen_node), (0, "### Page", 4))
+
+        for label, fail_direct in (
+            ("module", lambda: done(1, err="Error: Cannot find module '../../bootstrap'")),
+            ("oserror", lambda: (_ for _ in ()).throw(OSError("no node"))),
+        ):
+            with self.subTest(kind=label):
+                run_case(fail_direct)
+
     def test_no_command_goes_over_the_daemons_socket(self):  # 0.37: its private protocol is no longer spoken
 
         with (

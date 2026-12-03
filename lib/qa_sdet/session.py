@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -224,6 +225,7 @@ CLIENT = ("playwright-core", "lib", "tools", "cli-client", "cli.js")
 # what Node prints when the client can't load (a module moved in an update, a syntax this Node can't read)
 STARTUP_FAILED = re.compile(r"Cannot find module|ERR_MODULE_NOT_FOUND|ERR_REQUIRE_ESM|internal/modules/")
 _client_found: dict[str, list[str] | None] = {}  # {"argv": [node, client] or None}
+_client_lock = threading.Lock()
 
 
 def _client():
@@ -232,18 +234,19 @@ def _client():
     folder the package sits in)."""
     if os.environ.get(CLIENT_ENV) == "0":
         return None
-    if "argv" not in _client_found:
-        import shutil  # (tempfile, which core imports, has loaded it)
+    with _client_lock:
+        if "argv" not in _client_found:
+            import shutil  # (tempfile, which core imports, has loaded it)
 
-        entry, node, found = shutil.which("playwright-cli"), shutil.which("node"), None
-        real = Path(os.path.realpath(entry)) if entry else None
-        if real and node and real.name == "playwright-cli.js":
-            for base in (real.parent / "node_modules", real.parent.parent.parent):
-                if base.joinpath(*CLIENT).is_file():
-                    found = [node, str(base.joinpath(*CLIENT))]
-                    break
-        _client_found["argv"] = found
-    return _client_found["argv"]
+            entry, node, found = shutil.which("playwright-cli"), shutil.which("node"), None
+            real = Path(os.path.realpath(entry)) if entry else None
+            if real and node and real.name == "playwright-cli.js":
+                for base in (real.parent / "node_modules", real.parent.parent.parent):
+                    if base.joinpath(*CLIENT).is_file():
+                        found = [node, str(base.joinpath(*CLIENT))]
+                        break
+            _client_found["argv"] = found
+        return _client_found["argv"]
 
 
 def pw_argv(args):
@@ -267,8 +270,11 @@ def pw_run(args, env, timeout=None, cwd=None):
     except OSError:
         r = None
     if r is None or (r.returncode and not (r.stdout or "").strip() and STARTUP_FAILED.search(r.stderr or "")):
-        _client_found["argv"] = None
-        notice("pw_client_fallback", {"detail": r.stderr if r is not None else "the client did not start"})
+        with _client_lock:
+            first = _client_found.get("argv") is not None
+            _client_found["argv"] = None
+        if first:
+            notice("pw_client_fallback", {"detail": r.stderr if r is not None else "the client did not start"})
         return run(["playwright-cli", *args])
     return r
 

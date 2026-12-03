@@ -77,7 +77,7 @@ def read_only_calls(notes):
 STORM_CALLS = 5  # the same call this often in one page visit: a fetch loop, likely
 SUSPECT_200_SHOWN = 3  # calls triage names for a response-body check: each one costs a browser command
 # `qa-mem body-check --all`: the bodies one Bash call reads, well inside its two-minute limit
-SWEEP_CALLS, SWEEP_SECONDS, SWEEP_CALL_SECONDS = 30, 60, 15
+SWEEP_CALLS, SWEEP_SECONDS, SWEEP_CALL_SECONDS, SWEEP_WORKERS = 30, 60, 15, 6
 FAILED_COUNTS = ("failed", "failedCount", "failureCount", "failures", "errorCount")
 GQL_NAME = re.compile(r"[A-Za-z_]\w{0,59}", re.ASCII)  # a GraphQL operation name: it goes into a signal's key
 GQL_ANSWER = {"data", "errors", "extensions"}  # the keys of one GraphQL answer
@@ -419,13 +419,20 @@ def _url_operation(url):
     return _gql_operation(json.dumps({k: v for k, v in sent.items() if k in ("operationName", "query")}))
 
 
-def _saved_body(text):
+def _saved_body(text, seen: set[Path] | None = None):
     """A response body as text: playwright-cli saves a binary one to .playwright-cli/response-*.<ext> and prints the
-    path instead, so that file is removed and the body is '' (nothing to read)."""
+    path instead, so that file is removed and the body is '' (nothing to read). `seen`: distinct paths already unlinked
+    in this sweep (concurrent binary responses in the same millisecond can share one path)."""
     p = Path(text.strip()) if re.fullmatch(r"\S*\.playwright-cli[/\\]response-[^/\\\s]+", text.strip()) else None
     if p is None:
         return text
-    p.unlink(missing_ok=True)
+    if seen is None or p not in seen:
+        if seen is not None:
+            seen.add(p)
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
     return ""
 
 
@@ -460,42 +467,113 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
             _flush_bodies(h)
 
 
+def _sweep_one(index: str, path: str, url: str, deadline: float) -> tuple[str, str, bool | None, str]:
+    """Read one call's request and response bodies from the browser (no shared-state mutation, no file unlink).
+    Returns (status, op, mutation, raw_body): status is 'skipped' when `deadline` expired before starting, 'ok' when
+    settled unread (credential operation) or response-body succeeded, or 'unread' when response-body failed."""
+    if time.monotonic() >= deadline:
+        return "skipped", "", None, ""
+    op: str = ""
+    mutation: bool | None = None
+    body: str = "{}"  # (a sign-in or profile operation is settled as an empty answer, unread)
+    if RPC_PATH.search(path):
+        ok, sent = session.pw(["--raw", "request-body", index], SWEEP_CALL_SECONDS)
+        op, mutation = _gql_operation(sent) if ok else ("", None)
+        said, kind = _url_operation(url) if url and not op else ("", None)  # a GET: the URL says it
+        op, mutation = op or said, kind if mutation is None else mutation
+    if not _credential_operation(op):
+        ok, body = session.pw(["--raw", "response-body", index], SWEEP_CALL_SECONDS)
+        if not ok:
+            return "unread", op, mutation, body
+    return "ok", op, mutation, body
+
+
+def _fetch_live(live: list[tuple[int, str, str, str]], deadline: float) -> dict[int, tuple[str, str, bool | None, str]]:
+    """Read live calls concurrently (bounded by SWEEP_WORKERS); cancel unstarted work once `deadline` expires and wait
+    for already-running workers to settle before returning so main-thread binary cleanup never races."""
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+
+    session._client()  # pre-warm before launching workers so direct-client resolution runs once
+    pool = ThreadPoolExecutor(max_workers=min(SWEEP_WORKERS, len(live)))
+    futures = {pool.submit(_sweep_one, index, path, url, deadline): pos for pos, index, path, url in live}
+    pending = set(futures)
+    out: dict[int, tuple[str, str, bool | None, str]] = {}
+    try:
+        while pending:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                for f in list(pending):
+                    if f.cancel():
+                        out[futures[f]] = ("skipped", "", None, "")
+                        pending.discard(f)
+                for f in pending:
+                    out[futures[f]] = f.result()
+                break
+            done_futs, pending = wait(pending, timeout=left, return_when=FIRST_COMPLETED)
+            for f in done_futs:
+                out[futures[f]] = f.result()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    return out
+
+
 def _sweep(run_dir, slug, h: Held, todo, limits):
     """sweep_bodies' reads, its verdicts recorded through h. limits: (the requests the browser can still be asked
     about, or None; the time the sweep stops at)."""
     asked, deadline = limits
     checked, gone, unread, why = [], 0, 0, ""
-    reached = 0
-    for index, _method, path in todo[:SWEEP_CALLS]:
-        if time.monotonic() >= deadline:
-            break
-        reached += 1
-        op, mutation, body = "", None, "{}"  # (a sign-in or profile operation is settled as an empty answer, unread)
-        if asked is not None and index not in asked:  # the log's alone by now: no body is left to read
-            check_body(run_dir, slug, index, None, files=h)
-            gone += 1
-            continue
-        if RPC_PATH.search(path):
-            ok, sent = session.pw(["--raw", "request-body", index], SWEEP_CALL_SECONDS)
-            op, mutation = _gql_operation(sent) if ok else ("", None)
-            line = h.lines.get(index)
-            said, kind = _url_operation(line.group(3)) if line and not op else ("", None)  # a GET: the URL says it
-            op, mutation = op or said, kind if mutation is None else mutation
-        if not _credential_operation(op):
-            ok, body = session.pw(["--raw", "response-body", index], SWEEP_CALL_SECONDS)
-            if not ok:  # the browser dropped the request, or it is closed: the call stays a suspect
-                unread, why = unread + 1, why or core.short(" ".join(body.split()), 120)
+    if not todo or time.monotonic() >= deadline:
+        left_calls = [f"#{i} {method} {path}" for i, method, path in todo]
+        return {
+            "checked": checked,
+            "gone": gone,
+            "unread": unread,
+            "why": why,
+            "left": len(left_calls),
+            "left_calls": left_calls,
+        }
+    batch = todo[:SWEEP_CALLS]
+    live = [
+        (pos, index, path, line.group(3) if (line := h.lines.get(index)) else "")
+        for pos, (index, _method, path) in enumerate(batch)
+        if asked is None or index in asked
+    ]
+    fetched = (
+        {pos: _sweep_one(index, path, url, deadline) for pos, index, path, url in live}
+        if len(live) <= 1 or SWEEP_WORKERS <= 1
+        else _fetch_live(live, deadline)
+    )
+    cleaned: set[Path] = set()
+    skipped: list[tuple[str, str, str]] = []
+    try:
+        for pos, item in enumerate(batch):
+            index, _method, _path = item
+            if pos not in fetched:  # the log's alone by now: no body is left to read
+                check_body(run_dir, slug, index, None, files=h)
+                gone += 1
+                continue
+            status, op, mutation, raw_body = fetched[pos]
+            if status == "skipped":
+                skipped.append(item)
+                continue
+            if status == "unread":  # the browser dropped the request, or it is closed: the call stays a suspect
+                unread, why = unread + 1, why or core.short(" ".join(raw_body.split()), 120)
                 if op or mutation is not None:  # what its request said is known all the same
                     _record(h, index, op, mutation)
                 continue
             # a binary body was saved to a file: nothing to read in it, and not a body that is gone
-            body = body if _saved_body(body) == body else "{}"
-        what, findings = check_body(run_dir, slug, index, body[:200_000], op, mutation, h)
-        if findings is None:
-            gone += 1
-        else:
-            checked.append((index, what, findings))
-    left_calls = [f"#{i} {method} {path}" for i, method, path in todo[reached:]]
+            body = raw_body if _saved_body(raw_body, cleaned) == raw_body else "{}"
+            what, findings = check_body(run_dir, slug, index, body[:200_000], op, mutation, h)
+            if findings is None:
+                gone += 1
+            else:
+                checked.append((index, what, findings))
+    except BaseException:
+        for status, _, _, raw_body in fetched.values():
+            if status == "ok":
+                _saved_body(raw_body, cleaned)
+        raise
+    left_calls = [f"#{i} {method} {path}" for i, method, path in (*skipped, *todo[SWEEP_CALLS:])]
     return {
         "checked": checked,
         "gone": gone,

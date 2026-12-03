@@ -850,6 +850,285 @@ class Signals(Rendering):
             self.assertEqual(signals._saved_body(text), text)
         self.assertTrue(keep.exists())
 
+    def test_concurrent_sweep_runs_in_parallel_with_exact_sequential_parity(self):
+        """_sweep runs live browser reads in parallel (up to SWEEP_WORKERS) and produces bit-for-bit identical
+        checked/gone/unread/why/left_calls and bodies-<slug>.json as sequential execution, even when a later unread
+        item fails before an earlier one."""
+        import threading
+
+        self.assertEqual(signals.SWEEP_WORKERS, 6)
+        gql_get = "http://localhost:8765/graphql?operationName=GetNotes&extensions=%7B%7D"
+        log_lines = [
+            "1. [POST] http://localhost:8765/graphql => [200] OK\n",
+            "2. [POST] http://localhost:8765/graphql => [200] OK\n",
+            "3. [POST] http://localhost:8765/graphql => [200] OK\n",
+            "4. [POST] http://localhost:8765/graphql => [200] OK\n",  # unread #1 (slower)
+            f"5. [GET] {gql_get} => [200] OK\n",
+            "6. [POST] http://localhost:8765/graphql => [200] OK\n",  # unread #2 (faster)
+            "7. [POST] http://localhost:8765/graphql => [200] OK\n",  # empty body -> gone
+            "8. [POST] http://localhost:8765/graphql => [200] OK\n",  # not in `asked` -> already gone
+            "9. [PUT] http://localhost:8765/api/zones/7 => [200] OK\n",
+            "10. [POST] http://localhost:8765/api/zones => [500] Internal Server Error\n",
+            "11. [GET] http://localhost:8765/api/missing/1 => [404] Not Found\n",  # past SWEEP_CALLS cap
+            "12. [GET] http://localhost:8765/api/missing/2 => [404] Not Found\n",  # past SWEEP_CALLS cap
+        ]
+        log = "".join(log_lines)
+        # Browser still holds every request except #8 (already dropped before sweep)
+        browser_log = "".join(line for line in log_lines if not line.startswith("8. "))
+        sent = {
+            "1": '{"operationName": "Notes", "query": "query Notes { notes { id } }"}',
+            "2": '{"operationName": "SaveNote", "query": "mutation SaveNote { saveNote { errors { message } } }"}',
+            "3": '{"operationName": "BulkUpdate", "query": "mutation BulkUpdate { bulkUpdate { failed } }"}',
+            "4": '{"operationName": "SlowFail", "query": "mutation SlowFail { x }"}',
+            "6": '{"operationName": "FastFail", "query": "query FastFail { x }"}',
+            "7": '{"operationName": "NavDropped", "query": "query NavDropped { x }"}',
+        }
+        got = {
+            "1": '{"data": {"notes": []}}',
+            "2": '{"data": {"saveNote": {"errors": [{"message": "Too long"}]}}}',
+            "3": '{"data": {"bulkUpdate": {"failed": 1}}}',
+            "5": '{"data": {"notes": []}}',
+            "7": "\n",
+            "9": '{"ok": false}',
+            "10": "PG::SyntaxError: ERROR: syntax error at or near",
+        }
+        errs = {"4": "Request #4 timed out first", "6": "Request #6 dropped faster"}
+
+        def make_dir(name):
+            self.config(releaseTemplates=TEMPLATES, allowedHosts=["localhost"])
+            d = self.rundir(name, plan={**PLAN1, "questions": []}, runs=[("form", RUN1)])
+            (d / ".data/requests-form.log").write_text(log)
+            return d
+
+        def run_sweep(d, *, parallel_barrier):
+            lock = threading.Lock()
+            in_flight, max_in_flight, arrived = 0, 0, 0
+            fast_failed = threading.Event()
+
+            def fake(cmd, **kw):
+                nonlocal in_flight, max_in_flight, arrived
+                if cmd[2:] == ["requests", "--all"]:
+                    return done(0, out="### Result\n" + browser_log)
+                verb, idx = cmd[3], cmd[4]
+                if parallel_barrier is not None:
+                    with lock:
+                        in_flight += 1
+                        max_in_flight = max(max_in_flight, in_flight)
+                        first_wave = verb == "request-body" and arrived < signals.SWEEP_WORKERS
+                        if first_wave:
+                            arrived += 1
+                    try:
+                        if first_wave:
+                            parallel_barrier.wait()
+                        if verb == "response-body" and idx == "4":
+                            fast_failed.wait(timeout=2)  # force #6 to fail before #4 finishes
+                        if verb == "response-body" and idx == "6":
+                            fast_failed.set()
+                        return _answer(verb, idx)
+                    finally:
+                        with lock:
+                            in_flight -= 1
+                return _answer(verb, idx)
+
+            def _answer(verb, idx):
+                held = got if verb == "response-body" else sent
+                if idx not in held:
+                    return done(1, err=errs.get(idx, f"Request #{idx} not found"))
+                return done(0, out=held[idx])
+
+            with (
+                mock.patch.object(signals, "SWEEP_CALLS", 10),
+                mock.patch.object(subprocess, "run", side_effect=fake),
+            ):
+                res = signals.sweep_bodies(d, "form")
+            return res, max_in_flight
+
+        d_par = make_dir("2026-11-23-PROJ-par")
+        par_res, max_in_flight = run_sweep(d_par, parallel_barrier=threading.Barrier(signals.SWEEP_WORKERS, timeout=3))
+        self.assertEqual(max_in_flight, signals.SWEEP_WORKERS)
+
+        d_seq = make_dir("2026-11-23-PROJ-seq")
+        with mock.patch.object(signals, "SWEEP_WORKERS", 1):
+            seq_res, _ = run_sweep(d_seq, parallel_barrier=None)
+
+        self.assertEqual(par_res, seq_res)
+        self.assertEqual(par_res["why"], "Request #4 timed out first")  # deterministic batch order, not #6
+        self.assertEqual(par_res["left"], 2)
+        self.assertEqual(par_res["left_calls"], ["#11 GET /api/missing/1", "#12 GET /api/missing/2"])
+        self.assertEqual(
+            json.loads((d_par / ".data/bodies-form.json").read_text()),
+            json.loads((d_seq / ".data/bodies-form.json").read_text()),
+        )
+
+    def test_concurrent_sweep_never_reads_credential_graphql_responses(self):
+        """Under concurrency, request-body runs first and credential operations (sign-in, profile, GET, batched)
+        NEVER invoke response-body."""
+        import threading
+
+        gql_get_cred = "http://localhost:8765/graphql?operationName=CurrentUser&extensions=%7B%7D"
+        log = (
+            "".join(f"{i}. [POST] http://localhost:8765/graphql => [200] OK\n" for i in range(1, 9))
+            + f"9. [GET] {gql_get_cred} => [200] OK\n"
+            + "10. [POST] http://localhost:8765/graphql => [200] OK\n"
+        )
+        d = self.triage_dir(log)
+        batch_cred = json.dumps(
+            [
+                {"operationName": "GetZones", "query": "query GetZones { zones { id } }"},
+                {"operationName": "WhoAmI", "query": "query WhoAmI { me { id } }"},
+            ]
+        )
+        sent = {
+            "1": '{"operationName": "GetCurrentUser", "query": "query GetCurrentUser { me { id } }"}',
+            "2": '{"operationName": "Notes", "query": "query Notes { notes { id } }"}',
+            "3": '{"operationName": "RefreshToken", "query": "mutation RefreshToken { refreshToken { jwt } }"}',
+            "4": '{"operationName": "Me", "query": "query Me { me { id } }"}',
+            "5": '{"operationName": "SaveNote", "query": "mutation SaveNote { saveNote { errors { message } } }"}',
+            "6": '{"operationName": "SignIn", "query": "mutation SignIn { signIn { jwt } }"}',
+            "7": '{"operationName": "UpdateProfile", "query": "mutation UpdateProfile { updateProfile { ok } }"}',
+            "8": '{"operationName": "Zones", "query": "query Zones { zones { id } }"}',
+            "10": batch_cred,
+        }
+        cred_ids = {"1", "3", "4", "6", "7", "9", "10"}
+        got = {str(i): f'{{"data": {{"n": {i}, "secret": "never-read-{i}"}}}}' for i in range(1, 11)}
+        got["5"] = '{"data": {"saveNote": {"errors": [{"message": "Too long"}]}}}'
+        calls, lock = [], threading.Lock()
+        barrier = threading.Barrier(signals.SWEEP_WORKERS, timeout=3)
+        arrived = 0
+
+        def fake(cmd, **kw):
+            nonlocal arrived
+            if cmd[2:] == ["requests", "--all"]:
+                return done(0, out="### Result\n" + log)
+            verb, idx = cmd[3], cmd[4]
+            with lock:
+                calls.append(f"{verb} {idx}")
+                first_wave = verb == "request-body" and arrived < signals.SWEEP_WORKERS
+                if first_wave:
+                    arrived += 1
+            if first_wave:
+                barrier.wait()
+            if verb == "response-body":
+                self.assertNotIn(idx, cred_ids, f"response-body called for credential op #{idx}")
+                return done(0, out=got[idx])
+            return done(0, out=sent[idx]) if idx in sent else done(1, err="no body")
+
+        with mock.patch.object(subprocess, "run", side_effect=fake):
+            res = signals.sweep_bodies(d, "form")
+        self.assertEqual(
+            sorted(c for c in calls if c.startswith("response-body")),
+            ["response-body 2", "response-body 5", "response-body 8"],
+        )
+        self.assertEqual(len(res["checked"]), 10)
+        bodies_text = (d / ".data/bodies-form.json").read_text()
+        self.assertNotIn("never-read-", bodies_text)
+        t = signals.triage_signals(d, "form", RUN1)
+        self.assertEqual((t["suspect_200"], t["unchecked"]), ([], []))
+
+    def test_concurrent_sweep_cancels_unstarted_calls_on_deadline_and_lists_left_calls(self):
+        """Once the sweep deadline expires, unstarted queued items are cancelled/skipped without spawning pw and
+        appear in left_calls in original order alongside calls past SWEEP_CALLS."""
+        import threading
+        import time
+
+        log = "".join(f"{i}. [POST] http://localhost:8765/graphql => [200] OK\n" for i in range(1, 9))
+        d = self.triage_dir(log)
+        barrier = threading.Barrier(2, timeout=3)
+        calls, lock = [], threading.Lock()
+        sweep_seconds = 0.12
+        started_at = None
+
+        def fake(cmd, **kw):
+            nonlocal started_at
+            if cmd[2:] == ["requests", "--all"]:
+                started_at = time.monotonic()
+                return done(0, out="### Result\n" + log)
+            verb, idx = cmd[3], cmd[4]
+            with lock:
+                calls.append(f"{verb} {idx}")
+            if verb == "request-body":
+                barrier.wait()
+                # hold wave 1 past the sweep deadline so queued wave 2 (#3..#6) cannot start
+                while started_at is not None and time.monotonic() < started_at + sweep_seconds + 0.05:
+                    time.sleep(0.01)
+                return done(0, out='{"operationName": "Notes", "query": "query Notes { notes { id } }"}')
+            return done(0, out='{"data": {"notes": []}}')
+
+        with (
+            mock.patch.object(signals, "SWEEP_WORKERS", 2),
+            mock.patch.object(signals, "SWEEP_CALLS", 6),
+            mock.patch.object(subprocess, "run", side_effect=fake),
+        ):
+            r = signals.sweep_bodies(d, "form", seconds=sweep_seconds)
+        self.assertEqual([i for i, _, _ in r["checked"]], ["1", "2"])
+        self.assertEqual(r["left"], 6)
+        self.assertEqual(r["left_calls"], [f"#{i} POST /graphql" for i in range(3, 9)])
+        self.assertEqual(sorted(calls), ["request-body 1", "request-body 2", "response-body 1", "response-body 2"])
+
+    def test_concurrent_sweep_cleans_binary_files_on_main_thread_including_duplicates(self):
+        """Binary .playwright-cli/response-* paths returned by multiple workers (including duplicate paths from a
+        same-millisecond collision) are never unlinked inside worker threads and are cleaned safely on the main
+        thread, tolerating OSError."""
+        import threading
+        from pathlib import Path
+
+        bin_dir = self.proj / ".playwright-cli"
+        bin_dir.mkdir()
+        shared = bin_dir / "response-2026-12-02T10-00-00-000Z.bin"
+        other = bin_dir / "response-2026-12-02T10-00-00-001Z.png"
+        shared.write_bytes(b"\x00\x01\x02")
+        other.write_bytes(b"\x89PNG")
+        log = "".join(f"{i}. [POST] http://localhost:8765/api/upload/{i} => [200] OK\n" for i in range(1, 5))
+        d = self.triage_dir(log)
+        got = {"1": f"{shared}\n", "2": f"{shared}\n", "3": f"{other}\n", "4": '{"ok": true}'}
+        barrier = threading.Barrier(4, timeout=3)
+        exists_in_worker = []
+
+        def fake(cmd, **kw):
+            if cmd[2:] == ["requests", "--all"]:
+                return done(0, out="### Result\n" + log)
+            barrier.wait()
+            exists_in_worker.append((shared.exists(), other.exists()))
+            return done(0, out=got[cmd[4]])
+
+        saved_threads = []
+        orig_saved = signals._saved_body
+
+        def spy_saved(text, *a, **kw):
+            saved_threads.append(threading.current_thread() is threading.main_thread())
+            return orig_saved(text, *a, **kw)
+
+        with (
+            mock.patch.object(signals, "_saved_body", side_effect=spy_saved),
+            mock.patch.object(subprocess, "run", side_effect=fake),
+        ):
+            r = signals.sweep_bodies(d, "form")
+        self.assertEqual(exists_in_worker, [(True, True)] * 4)  # no worker unlinked files while others ran
+        self.assertTrue(saved_threads and all(saved_threads))  # every cleanup ran on the main thread
+        self.assertFalse(shared.exists())
+        self.assertFalse(other.exists())
+        self.assertEqual(([i for i, _, _ in r["checked"]], r["gone"], r["unread"]), (["1", "2", "3", "4"], 0, 0))
+        # defensive OSError tolerance (e.g., locked file on Windows)
+        locked = bin_dir / "response-2026-12-02T10-00-00-002Z.bin"
+        locked.write_bytes(b"\x00")
+        with mock.patch.object(Path, "unlink", side_effect=PermissionError("in use")):
+            self.assertEqual(signals._saved_body(f"{locked}\n"), "")
+
+    def test_single_live_call_sweep_avoids_thread_pool(self):
+        """Fast sequential path: when <= 1 call is live (even alongside already-gone calls), no pool is created."""
+        import concurrent.futures
+
+        log = (
+            "1. [POST] http://localhost:8765/api/zones => [500] Error\n"
+            "2. [PUT] http://localhost:8765/api/zones/7 => [200] OK\n"
+        )
+        d = self.triage_dir(log)
+        browser_log = "2. [PUT] http://localhost:8765/api/zones/7 => [200] OK\n"  # #1 is already gone
+        with mock.patch.object(concurrent.futures, "ThreadPoolExecutor", side_effect=AssertionError("pool created")):
+            code, out, calls = self.sweep(d, {"2": '{"ok": true}'}, log=browser_log)
+        self.assertEqual((code, calls), (0, ["response-body 2"]), out)
+        self.assertIn("1 bodies read, 0 with a finding, 1 with no body left", out)
+
     def test_an_empty_body_is_not_judged_clean(self):  # the browser drops a response's body when the page navigates
         d = self.triage_dir(self.GQL_LOG + "5. [DELETE] http://localhost:8765/api/zones/9 => [204] No Content\n")
         bad = '{"data": {"saveNote": {"note": null, "errors": [{"message": "Too long"}]}}}'
