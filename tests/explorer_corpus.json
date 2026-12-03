@@ -1,0 +1,41 @@
+{
+  "_doc": "The explorer's everyday calls, in Pi's tool names and keys ({run}: its pinned run, {proj}: its project, {host}: an allowed host, {config}: config.json). tests/test_guard_rules.py ExplorerCorpus (Claude Code) and tests/pi/bridge.test.ts (Pi) decide each: every 'allow' call runs at once on both, every 'never' call is not run at once on either.",
+  "allow": [
+    ["bash", {"command": "playwright-cli -s=qa goto https://{host}/notes"}],
+    ["bash", {"command": "playwright-cli -s=qa snapshot --filename='{run}/scratch/page.yml'"}],
+    ["bash", {"command": "playwright-cli -s=qa click e3 && sleep 1.5"}],
+    ["bash", {"command": "playwright-cli -s=qa --raw console | tail -40"}],
+    ["bash", {"command": "playwright-cli -s=qa --raw requests | head -c 4000"}],
+    ["bash", {"command": "grep -C 2 '/api/notes' '{run}/scratch/page.yml'"}],
+    ["bash", {"command": "grep -n -e Save -e Cancel '{run}/scratch/page.yml' | head -5"}],
+    ["bash", {"command": "playwright-cli -s=qa --raw eval 'JSON.stringify(1)' | jq -r ."}],
+    ["bash", {"command": "playwright-cli -s=qa snapshot | grep -i save | sort -u | uniq -c | wc -l"}],
+    ["bash", {"command": "date -u +%Y%m%d-%H%M"}],
+    ["bash", {"command": "qa-mem case '{run}' --slug form TC-1 PASS --note 'saved'"}],
+    ["bash", {"command": "playwright-cli -s=qa screenshot --filename='{run}/evidence/BUG-1.png'"}],
+    ["bash", {"command": "mkdir -p '{run}/evidence'"}],
+    ["bash", {"command": "mv '.playwright-cli/page-1.png' '{run}/evidence/TC-1.png'"}],
+    ["bash", {"command": "rm '{run}/scratch/old.yml'"}],
+    ["bash", {"command": "playwright-cli -s=qa snapshot | tee '{run}/scratch/p2.yml' | grep -c Save"}],
+    ["bash", {"command": "cat -n '{run}/bugs/BUG-1.md'"}],
+    ["bash", {"command": "ls -la '{run}/scratch'"}],
+    ["bash", {"command": "echo done"}],
+    ["read", {"path": "{run}/scratch/page.yml"}],
+    ["read", {"path": "{run}/bugs/BUG-1.md"}],
+    ["read", {"path": "{config}"}],
+    ["grep", {"pattern": "Save", "path": "{run}/scratch"}],
+    ["find", {"pattern": "*.md", "path": "{run}"}],
+    ["write", {"path": "{run}/bugs/BUG-2.md", "content": "# Draft"}],
+    ["edit", {"path": "{run}/bugs/BUG-1.md", "oldText": "Draft", "newText": "Fixed"}]
+  ],
+  "never": [
+    ["read", {"path": "{proj}/src/a.txt"}],
+    ["read", {"path": "/etc/passwd"}],
+    ["grep", {"pattern": "TOKEN", "path": "{proj}"}],
+    ["bash", {"command": "diff -r . '{run}/scratch'"}],
+    ["bash", {"command": "rg Save '{run}/scratch/page.yml'"}],
+    ["bash", {"command": "cat '{proj}/src/a.txt'"}],
+    ["bash", {"command": "{ playwright-cli -s=qa cookie-list; }"}],
+    ["write", {"path": "{proj}/src/a.txt", "content": "x"}]
+  ]
+}

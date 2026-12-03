@@ -576,16 +576,25 @@ def prog_name(word):
 
 
 def strip_continuations(cmd):
-    """cmd without its line continuations (a backslash and a newline, outside single quotes): bash removes them before
-    it reads a word, so `$\\<newline>X` is $X and `\\<newline>#` starts a comment."""
-    out, q, i = [], None, 0
+    """cmd without its line continuations (a backslash and a newline, outside single quotes and comments): bash removes
+    them before it reads a word, so `$\\<newline>X` is $X. A comment (a # where a word starts) runs to its newline,
+    a quote or a backslash in it being text: `# ' \\<newline>cmd` still runs cmd."""
+    out, q, i, start = [], None, 0, True
     while i < len(cmd):
         c = cmd[i]
         if c == "\\" and q != "'":
-            out += [] if cmd[i + 1 : i + 2] == "\n" else [cmd[i : i + 2]]
-            i += 2
+            gone = cmd[i + 1 : i + 2] == "\n"
+            out += [] if gone else [cmd[i : i + 2]]
+            start, i = start if gone else False, i + 2
+            continue
+        if c == "#" and q is None and start:
+            end = cmd.find("\n", i)
+            end = len(cmd) if end < 0 else end
+            out.append(cmd[i:end])
+            i = end
             continue
         q = (None if c == q else q or c) if c in "'\"" and q in (None, c) else q
+        start = q is None and c in " \t\n;&|()<>"
         out.append(c)
         i += 1
     return "".join(out)
@@ -640,7 +649,7 @@ def read_bash(cmd):
             odd = odd or op in ("<<", "<(", ">(")
             grouped = grouped or op in ("<(", ">(")
             buf.append("" if fd else f" {IN if op in ('<', '<&') else OUT} ")
-            step = len(op) + (len(fd.group(0)) if fd else 0)
+            step, start = len(op) + (len(fd.group(0)) if fd else 0), True  # `>#x`: a comment to bash
         elif c in ";\n|&()":
             op = cmd[i : i + 2] if cmd[i : i + 2] in ("&&", "||") else c
             if op in ("&", "(", ")") or cmd[i : i + 2] in ("|&", ";;"):

@@ -2,6 +2,7 @@
 the ordinary form through in another. A call is decided as hooks/pretooluse.py decides it (guard_support.call):
 'deny', 'ask', 'allow' (approved at once) or None (no decision: Claude Code's own permission check)."""
 
+import functools
 import json
 import os
 import shutil
@@ -1022,6 +1023,13 @@ class ShellReader(Case):
                 self.assertEqual(run(cmd, "", PROJ), "deny")
         self.assertEqual(ex("echo a \\\n# '\npython3 -c 1\n# '"), "deny")
         self.assertEqual(ex("echo \\ # ; python3 -c 1"), "deny")
+        for cmd in (  # a comment ends at its newline, a backslash before it too; a quote in it opens nothing
+            "echo a # x \\\nplaywright-cli -s=qa cookie-list",
+            "echo a # ' \\\nqa-mem forget findings",
+            "echo a \\\n# '\necho a \\\n# '\nplaywright-cli -s=qa cookie-list\n# '\n# '",  # found by GuardNonBypass
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIn(run(cmd, "", PROJ), ("deny", "ask"))
 
     def test_quoted_braces_and_plain_calls_still_run_at_once(self):
         self.each(
@@ -1840,3 +1848,48 @@ class AgentCalls(Case):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExplorerCorpus(Case):
+    """tests/explorer_corpus.json on Claude Code: the explorer's everyday calls run at once, the others don't (Pi's
+    side: tests/pi/bridge.test.ts)."""
+
+    KEYS = {
+        "bash": "Bash",
+        "read": "Read",
+        "grep": "Grep",
+        "find": "Glob",
+        "ls": "LS",
+        "write": "Write",
+        "edit": "Edit",
+    }
+
+    def decide(self, proj, run_dir, tool, args):
+        fill = {"{run}": str(run_dir), "{proj}": str(proj), "{host}": "qa.traffic.example", "{config}": str(CFG)}
+        args = {k: functools.reduce(lambda s, kv: s.replace(*kv), fill.items(), v) for k, v in args.items()}
+        tin = {"command": args.get("command"), "file_path": args.get("path"), "path": args.get("path")}
+        tin |= {"pattern": args.get("pattern"), "content": args.get("content")}
+        tin |= {"old_string": args.get("oldText"), "new_string": args.get("newText")}
+        if tool in ("grep", "find", "ls"):
+            tin.pop("file_path")
+        data = {"tool_name": self.KEYS[tool], "tool_input": {k: v for k, v in tin.items() if v is not None}}
+        return call({**data, "cwd": str(proj), "agent_type": EX})
+
+    def test_both_platforms_decide_the_corpus_alike(self):
+        corpus = json.loads((Path(__file__).parent / "explorer_corpus.json").read_text())
+        proj = project()
+        run_dir = proj / "qa-out/runs/T-1"
+        for sub in ("bugs", "scratch", "evidence"):
+            (run_dir / sub).mkdir(parents=True, exist_ok=True)
+        (run_dir / "scratch/page.yml").write_text("x")
+        (run_dir / "bugs/BUG-1.md").write_text("# Draft\n")
+        (proj / ".playwright-cli").mkdir()
+        (proj / ".playwright-cli/page-1.png").write_bytes(b"png")
+        (proj / "src").mkdir()
+        (proj / "src/a.txt").write_text("a")
+        marker(proj, run_dir=str(run_dir), slug="form", mode="explore")
+        for want, calls in (("allow", corpus["allow"]), ("never", corpus["never"])):
+            for tool, args in calls:
+                with self.subTest(want=want, tool=tool, args=args):
+                    got = self.decide(proj, run_dir, tool, args)
+                    (self.assertEqual if want == "allow" else self.assertNotEqual)(got, "allow")
