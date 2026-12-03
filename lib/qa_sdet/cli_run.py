@@ -343,6 +343,64 @@ def cmd_trace_out(args: list[str]) -> int | None:
     return 0
 
 
+def cmd_bug_context(args: list[str]) -> int | None:
+    from . import bug_ticket
+
+    o = usage.opts(args, flags=("--no-dup-check",), valued=("--run", "--ticket", "--bug", "--query", "--route"))
+    pos = o["_"]
+    picked = [bool(pos[1:]), "--run" in o, "--ticket" in o, "--query" in o]
+    if not pos or len(pos) > 2 or sum(picked) != 1 or (("--run" in o or "--ticket" in o) != ("--bug" in o)):
+        raise core.BadInput(f"usage: qa-mem bug-context {usage.COMMANDS['bug-context']}")
+    req = bug_ticket.ContextRequest(
+        file=Path(pos[1]) if pos[1:] else None,
+        run=o.get("--run"),
+        ticket=o.get("--ticket"),
+        bug=o.get("--bug"),
+        query=o.get("--query", ""),
+        route=o.get("--route", ""),
+        dup_check=not o.get("--no-dup-check"),
+    )
+    print(json.dumps(bug_ticket.bug_context(pos[0], req), indent=1, ensure_ascii=False))
+    return 0
+
+
+def cmd_bug_stage(args: list[str]) -> int | None:
+    from . import bug_ticket
+
+    valued = ("--jira-project", "--parent", "--link", "--priority", "--bug-hash", "--discard")
+    o = usage.opts(args, valued=valued, multi=("--label",))
+    pos, bad = o["_"], f"usage: qa-mem bug-stage {usage.COMMANDS['bug-stage']}"
+    if "--discard" in o:
+        if len(pos) != 1 or len(o) != 2:
+            raise core.BadInput(bad)
+        bug_ticket.discard_staged(pos[0], o["--discard"])
+        print(f"discarded {o['--discard']}: nothing was sent to Jira")
+        return 0
+    if len(pos) != 2:
+        raise core.BadInput(bad)
+    req = bug_ticket.StageRequest(
+        ticket=Path(pos[1]),
+        jira_project=o.get("--jira-project", ""),
+        parent=o.get("--parent", ""),
+        link=o.get("--link", ""),
+        labels=tuple(x.strip() for v in o.get("--label", []) for x in v.split(",") if x.strip()),
+        priority=o.get("--priority", ""),
+        bug_hash=o.get("--bug-hash", ""),
+    )
+    print(json.dumps(bug_ticket.stage_ticket(pos[0], req), indent=1, ensure_ascii=False))
+    return 0
+
+
+def cmd_bug_submit(args: list[str]) -> int | None:
+    from . import bug_ticket
+
+    o = usage.opts(args, valued=("--confirm-hash",))
+    if len(o["_"]) != 2 or "--confirm-hash" not in o:
+        raise core.BadInput(f"usage: qa-mem bug-submit {usage.COMMANDS['bug-submit']}")
+    print(json.dumps(bug_ticket.submit_ticket(o["_"][0], o["_"][1], o["--confirm-hash"]), indent=1, ensure_ascii=False))
+    return 0
+
+
 def cmd_setup_permissions(args: list[str]) -> int | None:
 
     from . import doctor
@@ -508,6 +566,9 @@ def cmd_inbox(args: list[str]) -> int | None:
 
 
 HANDLERS = {
+    "bug-context": cmd_bug_context,
+    "bug-stage": cmd_bug_stage,
+    "bug-submit": cmd_bug_submit,
     "init-status": cmd_init_status,
     "doctor": cmd_doctor,
     "browsers": cmd_browsers,

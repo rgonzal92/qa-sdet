@@ -318,6 +318,17 @@ class Explorer(Case):
         self.assertIn("inbox", g.MANUAL_WRITES)  # it runs bug-sync, the user's
         self.assertIn("dup-check", g.COORDINATOR_CMDS)  # --all too
 
+    def test_a_jira_bug_is_created_only_by_the_user_in_the_main_session(self):  # qa-bug, 0.38
+        submit = "qa-mem bug-submit '/p' '/p/qa-out/bug-drafts/x.json' --confirm-hash 0123456789abcdef"
+        for cmd in ("qa-mem bug-context '/p' --query 'x'", "qa-mem bug-stage '/p' '/p/t.md'", submit):
+            self.assertEqual(ex(cmd), "deny", cmd)
+        self.assertEqual(run("qa-mem bug-context '/p' --query 'x'", "", PROJ), "allow")
+        self.assertEqual(run("qa-mem bug-stage '/p' '/p/t.md'", "", PROJ), "allow")
+        self.assertEqual(run(submit, "", PROJ), "ask")  # even where an allow rule covers qa-mem
+        self.assertEqual(run(submit), "deny")  # a live run
+        self.assertEqual(run(submit, MAPPER, PROJ), "deny")  # any agent
+        self.assertEqual(run(submit, "general-purpose", PROJ), "deny")
+
     def test_the_folded_commands_keep_the_explorers_limits(self):  # 0.37: signals ignore, inbox, ingest <folder>
         for cmd in ("qa-mem signals ignore 3", "qa-mem signals unignore 3", f"qa-mem inbox '{ERUN}'",
                     f"qa-mem inbox '{ERUN}' --stdin", f"qa-mem ingest '{ERUN}/qa-out'"):  # fmt: skip

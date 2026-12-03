@@ -73,6 +73,7 @@ Then restart Claude Code.
 | Test a ticket | `/qa-sdet:qa-verify 1234` |
 | Test several tickets | `/qa-sdet:qa-verify 1234 1250 OPS-7` |
 | Check the plan before it runs | `/qa-sdet:qa-verify 1234 --review` |
+| File a bug in Jira | `/qa-sdet:qa-bug qa-out/PROJ-1234-speed-limit-form/bugs/BUG-1.md` |
 | Continue a run that stopped | `/qa-sdet:qa-run 1234 --resume` (or just run it again; on a new build every case runs again) |
 | Retest after a developer fix | `/qa-sdet:qa-run 1234 --retest` (only the cases that did not pass, even on a new build) |
 | Rerun every case | `/qa-sdet:qa-run 1234 --all` |
@@ -97,7 +98,7 @@ You can also just ask in plain words: "write test cases for 1234" or "explore th
 
 ## 5. Slash commands
 
-There are 10. You type these in Claude Code. A ticket goes through two workflows, each its own command on the ticket's folder `qa-out/<KEY>-<slug>/` (its key and its title in a few words): `qa-plan` (what to test, what the change affects and the cases, no browser) and `qa-run` (the browser run, a review of what it found, and the Jira handoff); `qa-verify` runs both.
+There are 11. You type these in Claude Code. A ticket goes through two workflows, each its own command on the ticket's folder `qa-out/<KEY>-<slug>/` (its key and its title in a few words): `qa-plan` (what to test, what the change affects and the cases, no browser) and `qa-run` (the browser run, a review of what it found, and the Jira handoff); `qa-verify` runs both.
 
 **Replaced in 0.36:** `/qa-sdet:qa-analyze` is now `/qa-sdet:qa-plan --analyze-only`, `/qa-sdet:qa-trace` is `/qa-sdet:qa-plan --trace` (same `--repo`, `--save`, `--technical`), and `/qa-sdet:qa-report` is `/qa-sdet:qa-run --report-only`; existing `qa-out/` folders, analyses, plans and saved traces keep working.
 
@@ -227,6 +228,23 @@ Runs one `qa-mem` memory command for you (see section 7). With nothing after it,
 /qa-sdet:qa-memory bugs OPEN
 ```
 
+### `/qa-sdet:qa-bug` — file a bug in Jira
+
+Turns a bug draft from a run, any Markdown bug report, or a bug you describe into a ready Jira bug ticket: a summary, steps, actual and expected behaviour, acceptance criteria for the fix and the rest that applies, with nothing made up. It shows you the whole ticket word for word and what is missing or may be a duplicate, revises it until you approve, and only then creates it in Jira (`qa-mem bug-submit`: Claude Code or Pi asks you once more). Nothing is uploaded: it lists the screenshots, videos and specs to attach by hand. Decline, and nothing reaches Jira.
+
+```
+/qa-sdet:qa-bug qa-out/PROJ-1234-speed-limit-form/bugs/BUG-1.md
+/qa-sdet:qa-bug PROJ-1234 BUG-2 --link PROJ-1234
+/qa-sdet:qa-bug "the zone list shows NaN as its total after a save"
+```
+
+| Option | What it does |
+|---|---|
+| `--jira-project <KEY>`, `--parent <KEY>`, `--label <label>` | The ticket's project (default: `jiraProject`), parent and labels |
+| `--link <KEY>` | The story to link it to with `jiraBugLinkType` (default: a run's ticket) |
+| `--priority <name>` | Sets Jira's priority field (left out by default: some projects' screens refuse it) |
+| `--no-dup-check` | No Jira search for possible duplicates |
+
 ### `/qa-sdet:qa-feedback` — report a qa-sdet problem
 
 Log a bug, annoyance or idea about qa-sdet itself, see recent plugin events, find out what keeps going wrong, or export a safe, anonymized summary to share.
@@ -268,6 +286,7 @@ qa-out/                in your project: everything qa-sdet writes for it
   INBOX.md             your Jira tickets (from qa-inbox)
   init/                the code map's scan files (from qa-init)
   traces/              saved traces (from qa-plan --trace --save)
+  bug-drafts/          bug tickets staged for your review (from qa-bug)
   plugin-log.jsonl     the plugin's own log (/qa-sdet:qa-feedback)
 ```
 
@@ -378,6 +397,12 @@ qa-mem locators /settings
 ```
 
 ### 7.3 Bugs
+
+**`qa-mem bug-context <project> (<file> | --run <dir> --bug <BUG-n> | --ticket <KEY> --bug <BUG-n> | --query <text>) [--route <route>] [--no-dup-check]`** — `qa-bug`'s read: the bug's source, its run's data, audit warnings, memory matches, the Jira config, possible duplicates (read-only acli) and the files to attach. Writes nothing.
+
+**`qa-mem bug-stage <project> <ticket.md> [--jira-project <KEY>] [--parent <KEY>] [--link <KEY>] [--label <label>]... [--priority <name>] [--bug-hash <hash>]`** — Scrubs a ticket's Markdown (first line `# <summary>`), takes local file links out, converts it to Jira's format and stages it owner-only in `qa-out/bug-drafts/` with its `approval_hash`. `--discard <staged.json>` removes one you declined.
+
+**`qa-mem bug-submit <project> <staged.json> --confirm-hash <hash>`** — Creates the staged ticket in Jira when its hash is the one you approved and it hasn't changed, once; then links it to its story (`jiraBugLinkType`) and marks the memory DB's bug `FILED`. The guard asks you first and denies it to agents and during a run.
 
 **`qa-mem bugs [STATUS]`** — Lists the newest 30 known bugs of one status (default `OPEN`). Statuses: `OPEN`, `FILED`, `FIXED`, `INVALID`, `REGRESSED`.
 ```
@@ -591,6 +616,7 @@ Settings live in `~/.config/qa-sdet/config.json`. `/qa-sdet:qa-setup` creates it
 | `browser` | `chrome`, `msedge`, `firefox` or `webkit` (asked on first run) |
 | `inboxJql` | *(optional)* your own Jira query for the inbox |
 | `jiraAcField` | *(optional)* the Jira field that holds acceptance criteria |
+| `jiraBugAcField` | *(optional)* the field of a new bug that `qa-bug` fills with its acceptance criteria (they are in the description either way) |
 | `jiraBugLinkType` | *(optional)* the Jira link type (e.g. `Blocks`) the filing commands use to link a new bug to its story; unset, no link command is printed |
 | `jiraBaseUrl` | *(optional)* your Jira site, e.g. `https://your-org.atlassian.net`: REPORT.md links each ticket key to `<jiraBaseUrl>/browse/<KEY>` |
 | `mapRoute` | *(optional)* the route of a map page: the explorer tests the controls and calls around its canvas, which page snapshots can't see |
@@ -606,7 +632,7 @@ Settings live in `~/.config/qa-sdet/config.json`. `/qa-sdet:qa-setup` creates it
 
 qa-sdet has a guard that checks QA work before it runs: every call of its testers, every call while a run is on, and any command that uses `playwright-cli`, `qa-mem` or qa-sdet's data folder. The rest of your work in Claude Code is left alone. It will **not**:
 
-- **Write to Jira** during QA work. It only reads. You file bugs and post comments yourself, using the commands it prints. Outside QA work, a Jira change you ask Claude for goes to Claude Code's own permission check.
+- **Write to Jira** during QA work. It only reads. You file bugs and post comments yourself, using the commands it prints, or with `/qa-sdet:qa-bug`, which creates a bug ticket only after you approve it word for word and confirm. Outside QA work, a Jira change you ask Claude for goes to Claude Code's own permission check.
 - **Leave your QA app.** The browser and `qa-mem` only open and call the hosts in `allowedHosts`, and the explorer's `curl` or `wget` must target them too. Other network commands (in your session, and the explorer's `dig`, `git clone` or `python3 -m <module>`) go to Claude Code's own permission check.
 - **Read your cookies or login.** Your sign-in stays inside qa-sdet's own browser profile, and commands that name it are denied (a command that walks your whole home folder, such as `grep -r x ~`, is not blocked).
 - **Delete its memory.** The memory database is protected; when Claude runs one of the big forgets, you are asked first (typed in your own terminal, they run at once).
@@ -697,6 +723,7 @@ To update: `pi update --extensions` (or `/reload` inside Pi after pulling a loca
 | `/qa-sdet:qa-run 1234 [--report-only] [--resume] [--retest] [--all] [--cases TC-1,TC-2] [--faults] [--may-change '<what>']` | The Execute and report workflow: runs a plan's cases, page by page (refuses a ticket with no plan or only an analysis; `--cases` for one ticket), then the discovery review of the explorers' leads, `not_tested` lines and questions (one bounded follow-up run for an in-scope gap, else an `impact_map` gap and a question), then `dup-check --all`, `audit-bugs` and `report --handoff` with the verdicts and the Jira comment and filing commands to run; `--report-only` does only that last part, no browser, on a ticket's, plan's or exploration's folder |
 | `/qa-sdet:qa-explore <url \| route \| page name>... \| --changed \| --top N [--faults] [--may-change '<what>'] [--focus '<charter>']` | Exploratory bug hunt on one or more pages (or `--changed` / `--top N` from `qa-mem gaps`) into one report; with no page, offers the top 5; `--focus` narrows to a charter |
 | `/qa-sdet:qa-init [folders] [--full]` | Maps routes, locators, validation rules and endpoints from source into memory |
+| `/qa-sdet:qa-bug <draft \| report \| run BUG-n \| ticket BUG-n \| description> [--jira-project <KEY>] [--parent <KEY>] [--link <KEY>] [--label <label>] [--priority <name>] [--no-dup-check]` | A Jira bug ticket from a draft, a report or a description, reviewed word for word, created on your approval (`qa-mem bug-submit`) |
 | `/qa-sdet:qa-memory <subcommand>` | Queries or updates memory (`card`, `gaps`, `search`, `bugs`, `bug-status`, `bug-sync`, `stale`, `hash`, `doctor`, `browsers`, `where`) |
 | `/qa-sdet:qa-feedback [note \| analyze \| export \| report \| show \| clear]` | Logs a plugin bug, nuisance, or idea to the project's plugin log (`qa-out/plugin-log.jsonl`), views recent plugin events, analyzes the log into tiered findings (`qa-mem plugin-log analyze`), or exports a work-safe anonymized Markdown digest to share for self-improvement (`report`: export, then drop the reported events from the log) |
 
@@ -738,6 +765,7 @@ qa-out/                           in the project (git-excluded, owner-only): eve
   runs/2026-11-24-form/           an exploration run (qa-explore): a fresh dated folder each time
   init/                           from qa-init: scan-<area>.json and code-map-<area>.json (only when an area has files to map)
   traces/<YYYY-MM-DD>-<slug>.md   a saved trace (qa-plan --trace --save): no run folder, never indexed
+  bug-drafts/<name>.md, .json     qa-bug's ticket and its staged Jira payload (owner-only, `submitted_key` once created): no run folder
   INBOX.md                        from qa-inbox
   plugin-log.jsonl                plugin self-improvement log: denials, hook/CLI errors, failed calls, lint notes, stop bounces, notices, run summaries, token use, user notes (secrets masked)
   plugin-digest-YYYY-MM-DD.md     anonymized Markdown digest exported by `qa-mem plugin-log export` / `/qa-sdet:qa-feedback export`
@@ -820,6 +848,7 @@ The first run (or `/qa-sdet:qa-setup`) prompts for these if the file is missing:
 - `jiraBugLinkType` (optional): the Jira link type (e.g. `Blocks`; `acli jira workitem link type` lists them) a bug's filing commands use to link the new bug to its story. Unset, no link command is printed (`qa-mem doctor` notes it).
 - `mapRoute`: the route of the app's map page; the explorer's brief carries it, and on that page the explorer tests the controls and API calls around the canvas, which snapshots can't see.
 - `jiraAcField` (optional): Jira custom field id for Acceptance Criteria (e.g. `customfield_10042`), included automatically by `qa-mem prep` and ticket reads.
+- `jiraBugAcField` (optional): Jira custom field id (`customfield_\d+`) of a new bug's Acceptance Criteria; `qa-mem bug-stage` fills it with the ticket's `## Acceptance Criteria` (still in the description). A project whose screen lacks the field refuses the ticket: `bug-submit` reports Jira's error and creates nothing.
 - `inboxJql` (optional): custom read-only JQL query for `/qa-sdet:qa-inbox` (e.g. a shared QA queue instead of `assignee = currentUser()`).
 - `browser`: `chrome` or `msedge` (installed system Chrome/Edge), or `firefox` / `webkit` (Playwright's own builds via `playwright-cli install-browser firefox`). Leave unset on first run to choose from `qa-mem browsers`.
 - `releaseTemplates` (optional): release name patterns the Jira comment adds, in brackets, to its `**Build/Version:**` line, e.g. `["Release-A-{version}", "Release-B-{version}"]`. Local config only.
@@ -962,7 +991,7 @@ The guard prevents mistakes during QA work; it is not a sandbox. It cuts a Bash 
 | 1 | Jira stays read-only | denies `acli` except reads (`view`, `search`, `list`, `get`, `comment list`, `auth status\|login`, `--help`, `--version`; command words first) and non-read Atlassian/Jira/Confluence MCP tools |
 | 2 | The browser stays on `allowedHosts` and keeps its session | `goto`/`open`/`tab-new` and the URLs in an `eval` (`https://…`, `//host`) only to `allowedHosts`; denies `cookie-list\|get`, `localstorage-` and `sessionstorage-get\|list`, `request-headers`, `response-headers`, `state-save`, `tracing-start`, `run-code`, `delete-data`, `attach`, `install`, `--config`, `--cdp`, `--endpoint`, `--extension`; an `eval` reading `document.cookie` or storage values (`getItem`, `localStorage[…]`, `localStorage.<key>`) or sending a write (`fetch` with POST/PUT/PATCH/DELETE, `XMLHttpRequest`, `sendBeacon`); `route` and `network-state-set` without `--faults`. The explorer also may not clear or set cookies or storage, `state-load`, `webmcp-call`, `install-browser` or `open` a new browser |
 | 3 | Your sign-in and the memory DB stay safe | denies any word or redirection inside a browser profile (`open --profile <main profile>` aside) and `Read`/`Grep`/`Glob` on one; writes into the data folder (`>`, `>>`, `rm`, `mv`, a `cp` destination, `tee`, `truncate`, `sed -i`, `sqlite3` without `-readonly`, `playwright-cli --filename` and `video-start <file>`, the image of `qa-mem evidence` and `console-card`, the file tools) and removing it or a folder above it short of HOME |
-| 4 | Memory removals ask | `qa-mem forget findings`, `codemap-forget` and `setup-permissions --apply` ask you |
+| 4 | Memory removals and Jira bugs ask | `qa-mem forget findings`, `codemap-forget`, `setup-permissions --apply` and `bug-submit` ask you; `bug-submit` is denied to every agent and while a run is live |
 | 5 | The `qa-explorer` keeps to its run | `Write`/`Edit` only its run files (`<run>/bugs\|repro\|evidence\|scratch/<file>`, `.data/requests-`/`console-*.log`, `map-<n>.png` of the run folder the marker names, or with a marker that names none, of a run of the project, never in `qa-out/runs/`, `init/` or `traces/` themselves; never `run-*.json`, `plan.json`, a brief, `REPORT.md`, the marker or the config); Bash writes (`>`, `>>`, `rm`, `mv`, `cp`, `tee`, `touch`, `truncate`, `sed -i`, `playwright-cli --filename` and `video-start <file>`, the image of `qa-mem evidence` and `console-card`) only in its run folder or `/tmp`; no coordinator or manual `qa-mem` command (`report`, `ingest`, `dispatch`, `marker`, `dup-check`, `rundir`, `trace-out`, `setup-permissions`, the user's memory writes); no inline code (`python3 -c`, `node -e`, `bash -c`, `eval`, a pipe into a shell or interpreter); no other agent CLI; `curl`/`wget` only with a full URL on `allowedHosts`; no `nc`, `ssh`, `scp`, `telnet`, `socat`, `ftp` or `aria2c`; no `Read`/`Grep`/`Glob`/`LS` of a secret file (`.env*`, keys, credentials), credential folder (`~/.ssh`, `~/.aws`, …) or qa-sdet data, nor a `Grep`/`Glob`/`LS` rooted above one |
 | 6 | The `qa-mapper` reads source | its reads of the project, its code maps, the plugin's references and the folders config `sourcePaths` lists run at once; no secret file (`.env*`, keys, credentials), credential folder (`~/.ssh`, `~/.aws`, …), qa-sdet data or config, nor a `Grep` rooted above one; `Write`/`Edit` only `qa-out/init/code-map-<area>[-<n>].json` |
 | 7 | Plain calls run at once | the plain calls listed under the table |
@@ -971,7 +1000,7 @@ The guard prevents mistakes during QA work; it is not a sandbox. It cuts a Bash 
 **Rule 7, plain calls run at once:** Approved: `playwright-cli`, the plugin's `qa-mem` (but the asks), read-only `acli`, `sleep` up to 30, and the read-only filters `grep`, `rg` (no `-e`, `-f`, `--files`, `--pre`, `--pre-glob`, `--hostname-bin`, `-z`), `head`, `tail`, `sed` (`-n`, `-E`, `-r`; a script of `N,Mp` prints or `s/…/…/` substitutions with flags `g`, `p`, `i`, `I` or a count, then files: no `-i`, `-f`, `-e`, `e`, `w`, `r`), `cut`, `sort`, `uniq` (one input at most, no `--`), `wc`, `cat`, `tr`, `awk` (comparisons before any `print`; no `>` after one, no `|`, `system`, `getline`, `ENVIRON`, `close`), `jq` (no `-f`, `-L`, `--rawfile`, `--slurpfile`, `$ENV`, `env`, `import`, `include` outside a string, no `#` comment), `echo`, `printf`, `true`/`:`, `date` (`+FORMAT`, `-u`, `-I…`, `--iso-8601…`, `-R` and `-d`/`--date <text>`, with no redirection), `test`, `stat`, `diff`, `ls` and `cd`, on files in the project or a run folder (never a secret file; jq's `.env` key and `awk -v` are fine), with an input redirection only from such a file and outputs only into a run folder or `/dev/null`; also the explorer's `rm`/`rm -f` of files directly in its run's `scratch/`, `bugs/`, `repro/` or `evidence/` (no glob, no folder, not through a link out of it), its `Write` and `Edit` of its run files and its `Read`/`Grep`/`Glob`/`LS` in its run, its project and the plugin's references; the mapper's reads (rule 6) and its `Write` or `Edit` of its code map.
 Never approved: a `$` outside single quotes, an unquoted glob outside a path's last part, a brace list, an assignment or wrapper in front.
 
-**Asked of you** (`ask`, even where an allow rule covers the command): rule 4 (`qa-mem forget findings`, `qa-mem codemap-forget` and `qa-mem setup-permissions --apply`). A click on a control that deletes is not asked: the run's `may_change` lines say what it may change.
+**Asked of you** (`ask`, even where an allow rule covers the command): rule 4 (`qa-mem forget findings`, `qa-mem codemap-forget`, `qa-mem setup-permissions --apply` and `qa-mem bug-submit`, the plugin's one Jira write: in Pi a confirmation, refused without a terminal). A click on a control that deletes is not asked: the run's `may_change` lines say what it may change.
 
 **Expansions:** a `playwright-cli`, `acli` or `qa-mem` call with a `$` the shell fills in (unquoted or in double quotes, `$'…'` too), a `$(…)` or a backquote is denied: `Bash(playwright-cli -s=qa *)` would run what it builds unchecked. In single quotes a `$` is text (`fill e5 '$5'` is approved), and a `$(…)` in a command that only names one of those tools as text (`echo "$(date) qa-mem"`, a comment) is not denied.
 

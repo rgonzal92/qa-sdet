@@ -495,6 +495,8 @@ JIRA_KEYS = (  # (key, its unset values, test of a set value, what the line chec
      'a list such as ["Release-A-{version}"]: the Release line of the Jira comment fills in the fix version'),
     ("jiraAcField", _UNSET, lambda v: isinstance(v, str) and bool(re.fullmatch(r"customfield_\d+", v.strip())),
      "jiraAcField is a Jira custom field id", 'e.g. "jiraAcField": "customfield_10042"'),
+    ("jiraBugAcField", _UNSET, lambda v: isinstance(v, str) and bool(re.fullmatch(r"customfield_\d+", v.strip())),
+     "jiraBugAcField is a Jira custom field id", 'the field qa-bug fills with a ticket\'s acceptance criteria'),
     ("inboxJql", _UNSET, lambda v: isinstance(v, str) and bool(v.strip()) and not {"\n", "\r"} & set(v),
      "inboxJql is a single-line JQL query", 'e.g. "inboxJql": "status = \\"Ready for QA\\" ORDER BY updated DESC"'),
     ("jiraBugLinkType", _UNSET, lambda v: isinstance(v, str) and bool(v.strip()) and not {"\n", "'"} & set(v),
@@ -529,7 +531,7 @@ PI_KEYS = (
 )  # fmt: skip
 KNOWN_CONFIG_KEYS = tuple(  # every key qa-sdet reads (lib, hooks, pi): docs/GUIDE.md, Config
     "app qaBaseUrl allowedHosts ssoHost browser buildSource sourcePaths jiraProject jiraKeyPrefix jiraAcField inboxJql "
-    "jiraBaseUrl jiraBugLinkType releaseTemplates mapRoute devRoutes pluginLog pi".split()
+    "jiraBaseUrl jiraBugLinkType jiraBugAcField releaseTemplates mapRoute devRoutes pluginLog pi".split()
 )
 
 

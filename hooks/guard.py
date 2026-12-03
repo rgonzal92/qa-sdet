@@ -24,9 +24,10 @@ import guard_paths
 gp = guard_paths  # the rules below use it on almost every line
 REFERENCES = os.path.realpath(Path(__file__).resolve().parent.parent / "references")
 MAX_TEXT, TOO_LONG = 100_000, "the command is too long to check; split it"
-MEMORY_WORD = "qa-mem removal or setup"
+MEMORY_WORD, JIRA_SUBMIT_WORD = "qa-mem removal or setup", "Jira bug creation"
 HELD = {
     MEMORY_WORD: "this qa-mem command removes what memory holds or changes Claude Code's settings",
+    JIRA_SUBMIT_WORD: "this qa-mem command creates a Jira bug ticket from the draft you reviewed",
 }
 EXPANDS = "a playwright-cli, acli or qa-mem call with a word the shell fills in ($VAR, $(…), a backquote) can't be "
 EXPANDS += "checked, and an allow rule would run it; write the words out, and put text with a $ in single quotes"
@@ -158,12 +159,14 @@ def check_pw(call, args):
 
 # ---------- 4 qa-mem; 5 what the explorer runs ----------
 MANUAL_WRITES = set(
-    "bug-status bug-sync inbox stale answer remember forget codemap-forget plugin-log setup-permissions".split()
+    "bug-status bug-sync inbox stale answer remember forget codemap-forget plugin-log setup-permissions bug-submit".split()
 )
 MARKER_WRITES = {"dispatch", "marker", "teardown"}
 COORDINATOR_CMDS = {
     "report",
     "ingest",
+    "bug-context",
+    "bug-stage",
     "codemap-scan",
     "dup-check",
     "teardown",
@@ -181,6 +184,10 @@ def check_qamem(call, args):
     manual = cmd in MANUAL_WRITES or (cmd == "signals" and words[:1] in (["ignore"], ["unignore"]))  # the user's
     if call.explorer and (manual or cmd in MARKER_WRITES | COORDINATOR_CMDS):
         return f"qa-mem {cmd} is the coordinator's or the user's; your results go through qa-mem case, record, finish"
+    if cmd == "bug-submit" and (call.role or call.marker):  # Jira's one write: the user's, never an agent's or a run's
+        return "only you create a Jira ticket (qa-mem bug-submit), in the main session and while no QA run is live"
+    if cmd == "bug-submit":
+        call.hold(JIRA_SUBMIT_WORD)
     asks = {"forget": words[:1] == ["findings"], "codemap-forget": True, "setup-permissions": "--apply" in args}
     if asks.get(cmd):
         call.hold(MEMORY_WORD)
@@ -717,7 +724,7 @@ def linked(p):
 
 
 # lib's core.RUN_ROOTS_ONLY (tests/test_guard.py LibMirrorsGuard pins the two): qa-out's folders that are no run
-RUN_ROOTS_ONLY = ("runs", "init", "traces")
+RUN_ROOTS_ONLY = ("runs", "init", "traces", "bug-drafts")
 
 
 def run_file(call, p):

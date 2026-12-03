@@ -776,7 +776,7 @@ def git_exclude(project: str | Path, entries: tuple[str, ...] = ("qa-out/", ".pl
 
 # qa-out's folders that hold runs, code maps or saved traces (/qa-sdet:qa-plan --trace --save): no run folder themselves.
 # hooks/guard.py keeps a copy (tests/test_guard.py LibMirrorsGuard pins the two)
-RUN_ROOTS_ONLY = ("runs", "init", "traces")
+RUN_ROOTS_ONLY = ("runs", "init", "traces", "bug-drafts")
 
 
 def is_run_dir(run: str | Path) -> bool:

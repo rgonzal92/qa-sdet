@@ -485,7 +485,7 @@ class LibMirrorsGuard(unittest.TestCase):
                 q = core.qa_out_of(p)
                 self.assertEqual(gp.run_roots({str(p), None, ""}), {str(q), str(q / "runs")})
         self.assertEqual(g.RUN_ROOTS_ONLY, core.RUN_ROOTS_ONLY)  # run_file keeps the explorer out of these
-        self.assertEqual(core.RUN_ROOTS_ONLY, ("runs", "init", "traces"))
+        self.assertEqual(core.RUN_ROOTS_ONLY, ("runs", "init", "traces", "bug-drafts"))
         runs = (out / "PROJ-1", out / "runs/r", out / "runs", out / "init", out / "traces", proj / "r", proj / "runs/r")
         for run in runs + (out / "x/runs/r",):
             with self.subTest(run=run):

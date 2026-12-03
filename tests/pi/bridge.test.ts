@@ -143,6 +143,25 @@ describe("live Python hook integration", () => {
     }
   });
 
+  it("asks the user before qa-mem bug-submit creates a Jira bug, and keeps every agent from it", async () => {
+    const { dir, env, cleanup } = makeTempEnv();
+    try {
+      const proj = path.join(dir, "proj");
+      fs.mkdirSync(proj, { recursive: true });
+      const command = `qa-mem bug-submit '${proj}' '${path.join(proj, "qa-out", "bug-drafts", "x.json")}' --confirm-hash 0123456789abcdef`;
+      const main = await runPreToolUse(ROOT, normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj }), env);
+      assert.equal(guardAction(main, "bash", false), "confirm");
+      for (const agentType of ["qa-explorer", "qa-mapper"]) {
+        const agent = await runPreToolUse(ROOT, normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj, agentType }), env);
+        assert.equal(guardAction(agent, "bash", true), "block", agentType);
+      }
+      assert.deepEqual(parseSlashAlias("/qa-sdet:qa-bug bugs/BUG-1.md"), { skill: "qa-bug", args: "bugs/BUG-1.md" });
+      assert.deepEqual(parseSlashAlias("/skill:qa-bug"), { skill: "qa-bug", args: "" });
+    } finally {
+      cleanup();
+    }
+  });
+
   it("enforces allowedHosts, Jira read-only, profile protection, and ask confirmations via pretooluse.py", async () => {
     const { dir, env, cleanup } = makeTempEnv();
     try {
@@ -573,7 +592,7 @@ describe("skill expansion and slash aliases", () => {
   it("lists every skill folder on disk, and only those", () => {
     const onDisk = fs.readdirSync(path.join(ROOT, "skills")).filter((d) => fs.existsSync(path.join(ROOT, "skills", d, "SKILL.md")));
     assert.deepEqual([...SKILL_NAMES].sort(), onDisk.sort());
-    assert.equal(SKILL_NAMES.length, 10);
+    assert.equal(SKILL_NAMES.length, 11);
   });
 
   it("parses /skill:qa-* and /qa-sdet:qa-* aliases for all 10 skills", () => {

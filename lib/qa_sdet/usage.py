@@ -108,6 +108,11 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "prep": "<project> [<number|KEY>...] [--query <text>] [--repo <dir>]...",
     "trace-context": "<project> [--tickets K1,K2] [--query <text>] [--repo <dir>]...",
     "trace-out": "<project> (--keys K1,K2 [--title <text>] | --label <text>)",
+    "bug-context": "<project> (<file> | --run <dir> --bug <BUG-n> | --ticket <KEY> --bug <BUG-n> | --query <text>) "
+    "[--route <route>] [--no-dup-check]   (read-only: what a Jira bug ticket rests on)",
+    "bug-stage": "<project> <ticket.md> [--jira-project <KEY>] [--parent <KEY>] [--link <KEY>] [--label <label>]... "
+    "[--priority <name>] [--bug-hash <hash>] | bug-stage <project> --discard <staged.json>",
+    "bug-submit": "<project> <staged.json> --confirm-hash <hash>   (creates the Jira ticket; the guard asks you first)",
     "inbox": "<project> [--stdin]   (read-only acli: the inbox search and bug-sync; --stdin: the search JSON piped in)",
     "setup-permissions": "[--settings PATH] [--apply]",
     "plugin-log": "note [--kind bug|nuisance|idea] [--severity low|med|high] [--project DIR] <text> | "

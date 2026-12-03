@@ -33,6 +33,7 @@ To update: `claude plugin marketplace update qa-sdet && claude plugin update qa-
 | `/qa-sdet:qa-explore <page>... \| --changed \| --top N` | Exploratory bug hunt on one or more pages; with no page, offers the top 5 |
 | `/qa-sdet:qa-init [folders] [--full]` | Maps routes, locators, rules and endpoints from source into memory |
 | `/qa-sdet:qa-plan --trace <feature\|route\|ticket> [--repo <dir>] [--save] [--technical]` | Read-only, plain-English guide to a feature from its code: pages and routes, where each part is and how to reveal it, steps, rules, test cases; `--technical` adds the code references |
+| `/qa-sdet:qa-bug <draft \| report \| description>` | Writes a Jira bug ticket, shows it to you word for word, and creates it only when you approve |
 | `/qa-sdet:qa-memory <subcommand>` | Queries or updates memory (`card`, `gaps`, `bugs`, `bug-status`, `stale`, …) |
 | `/qa-sdet:qa-feedback [note \| show \| analyze \| export \| report]` | Logs a plugin problem, lists what keeps going wrong, or exports an anonymized digest of the plugin log |
 
@@ -45,7 +46,7 @@ qa-out/                        in your project, kept out of git: everything a ru
   README.md                    index of every ticket and plan, newest first
   PROJ-1234-speed-limit-form/REPORT.md   open this: outcome, results, findings, risks, questions
   PROJ-1234-speed-limit-form/bugs/ evidence/ repro/   bug drafts, screenshots and videos, Playwright repro specs
-  runs/ init/ traces/ INBOX.md plugin-log.jsonl   explorations, the code map, saved traces, your inbox, the plugin's log
+  runs/ init/ traces/ bug-drafts/ INBOX.md plugin-log.jsonl   explorations, the code map, saved traces, staged bug tickets, your inbox, the plugin's log
 ~/.local/share/qa-sdet/<app>.db                     the app's memory
 ~/.config/qa-sdet/config.json                       your settings
 ```

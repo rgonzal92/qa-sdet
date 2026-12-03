@@ -13,6 +13,7 @@ export const SKILL_NAMES = [
   "qa-explore",
   "qa-init",
   "qa-memory",
+  "qa-bug",
   "qa-feedback",
 ] as const;
 

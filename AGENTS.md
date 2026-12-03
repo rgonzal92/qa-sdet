@@ -35,6 +35,7 @@ What a run writes on the user's machine (`qa-out/`, the memory DB, the config): 
 | `/qa-sdet:qa-explore` | bug hunt on one or more pages | `qa-explorer` |
 | `/qa-sdet:qa-init` | the code map from source | `qa-mapper` |
 | `/qa-sdet:qa-memory` | one `qa-mem` memory command | |
+| `/qa-sdet:qa-bug` | a Jira bug ticket from a draft, a report or a description: reviewed word for word, created only on the user's approval (`qa-mem bug-submit`) | |
 | `/qa-sdet:qa-feedback` | the plugin log: notes, events, its analysis into findings, anonymized digests | |
 
 ## Which reference to read when
@@ -45,6 +46,7 @@ What a run writes on the user's machine (`qa-out/`, the memory DB, the config): 
 | `run-setup.md` | `qa-verify`, `qa-run`, `qa-explore`; its Config section `qa-setup` and `qa-login` | before a browser run: setup, delegating to the explorer, teardown, the reply; its Quoting rule for any shell command |
 | `planning.md` | `qa-plan`, `qa-run`, `qa-verify`, `qa-explore` | writing `plan.json`: cases, questions, `may_change`, the impact map, a plan from a description |
 | `jira.md` | `qa-plan`, `qa-verify` | reading a ticket |
+| `jira-bug-ticket.md` | `qa-bug` | writing a bug ticket, its attachments, the review and approval |
 | `playwright-cli-tips.md` | `qa-explorer`, explore mode | browser recipes, evidence images, probes, browser conditions |
 | `ticket-tips.md` | `qa-explorer`, ticket mode | the ticket-run part of the tips; it names the sections to read from `playwright-cli-tips.md` |
 | `heuristics.md` | `qa-explorer`, explore mode | choosing checks; its ids are `HEURISTICS` in `lib/qa_sdet/core.py` |
@@ -56,7 +58,7 @@ What a run writes on the user's machine (`qa-out/`, the memory DB, the config): 
 ## Hard rules
 
 - Docs are contracts. `tests/test_docs.py` checks that every `qa-mem` command, flag, `playwright-cli` verb, file and step number a skill, agent or reference names exists, and pins listed values to the code. Change a command, flag, status or rule together with every doc that names it, then run `make validate`.
-- Jira is read-only for the plugin. Agents read tickets with `acli` reads or pasted text; a reply prints the `acli` command that files a bug or posts a comment, and the user runs it.
+- Jira is read-only for the plugin. Agents read tickets with `acli` reads or pasted text; a reply prints the `acli` command that files a bug or posts a comment, and the user runs it. The one exception is `qa-mem bug-submit` (`/qa-sdet:qa-bug`): it creates the bug ticket the user approved word for word, in the main session only, and the guard asks the user before it runs (denied to every agent and while a run is live).
 - The browser is `playwright-cli`, kept on `allowedHosts` by the guard. Skills and agents write each call in the plain, single-quoted form the guard reads (`run-setup.md`, Quoting).
 - `qa-mem report` renders `REPORT.md` and `jira-comment.txt` (`jira-comment-<KEY>.txt` per ticket in an older folder with several) from `.data/plan.json` and `.data/run-*.json`; the renderer decides each verdict.
 - An explorer's run file is written only by `qa-mem case`, `qa-mem record` and `qa-mem finish`. The hooks ingest run files and code maps; `qa-mem` is the only way into the memory DB.

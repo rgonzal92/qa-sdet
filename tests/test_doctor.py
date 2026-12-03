@@ -427,12 +427,19 @@ class Doctor(Base):
             ssoHost="login.x.com",
             buildSource={"type": "selector", "value": "footer"},
         )
-        self.config(**good, jiraAcField="customfield_10042", inboxJql='status = "Ready for QA" ORDER BY updated DESC')
+        self.config(
+            **good,
+            jiraAcField="customfield_10042",
+            jiraBugAcField="customfield_10043",
+            inboxJql='status = "Ready for QA" ORDER BY updated DESC',
+        )
         out = self.doctor_out()
         self.assertIn("ok   jiraAcField is a Jira custom field id", out)
+        self.assertIn("ok   jiraBugAcField is a Jira custom field id", out)
         self.assertIn("ok   inboxJql is a single-line JQL query", out)
         for bad, want in [
             (dict(jiraAcField="bad field"), "FIX  jiraAcField"),
+            (dict(jiraBugAcField="bad field"), "FIX  jiraBugAcField"),
             (dict(jiraAcField=123), "FIX  jiraAcField"),
             (dict(inboxJql="a\nb"), "FIX  inboxJql"),
             (dict(inboxJql=["x"]), "FIX  inboxJql"),

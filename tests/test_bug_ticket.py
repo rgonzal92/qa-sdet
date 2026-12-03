@@ -1,0 +1,356 @@
+"""qa-bug's commands (qa_sdet.bug_ticket): bug-context (read-only), bug-stage (Markdown to ADF, staged under
+qa-out/bug-drafts/) and bug-submit (the one Jira write, held for the user by the guard)."""
+
+import json
+import os
+import stat
+import subprocess
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from support import PLAN1, RUN1, Base, cli, core
+
+from qa_sdet import bug_ticket
+
+TICKET = """# Speed field accepts 131
+
+## Summary
+
+The speed field saves **131**, above the *documented* limit; see `limit.js` and [the spec](https://wiki.example/spec).
+
+## Steps to Reproduce
+
+1. Open /form
+2. Type 131 and save
+
+## Actual Behavior
+
+- It saves
+- No error shows
+  - not even in the console
+
+```
+POST /api/zones 200
+```
+
+---
+
+| Field | Value |
+|---|---|
+| Build | 1.42 |
+
+![BUG-1](../evidence/BUG-1.png) and the log at /home/you/proj/qa-out/PROJ-1/evidence/BUG-1-network.txt
+"""
+
+
+def texts(node):
+    """Every text node's text in an ADF tree."""
+    if isinstance(node, dict):
+        return ([node["text"]] if node.get("type") == "text" else []) + [
+            t for c in node.get("content", []) for t in texts(c)
+        ]
+    return []
+
+
+def kinds(node):
+    if isinstance(node, dict):
+        return [node["type"]] + [k for c in node.get("content", []) for k in kinds(c)]
+    return []
+
+
+class Adf(unittest.TestCase):
+    def test_markdown_becomes_adf_with_no_markdown_left(self):
+        md, _, _ = bug_ticket.strip_local_refs(TICKET.split("\n", 1)[1], [])
+        doc = bug_ticket.markdown_to_adf(md)
+        self.assertEqual((doc["type"], doc["version"]), ("doc", 1))
+        found = kinds(doc)
+        for k in ("heading", "paragraph", "orderedList", "bulletList", "listItem", "codeBlock", "rule", "table",
+                  "tableHeader", "tableCell"):  # fmt: skip
+            self.assertIn(k, found)
+        words = " ".join(texts(doc))
+        for raw in ("##", "**", "](", "```", "| Field"):
+            self.assertNotIn(raw, words)
+        marks = [m["type"] for n in doc["content"] for c in n.get("content", []) for m in c.get("marks", [])]
+        self.assertLessEqual({"strong", "em", "code", "link"}, set(marks))
+        link = next(
+            m for n in doc["content"] for c in n.get("content", []) for m in c.get("marks", []) if m["type"] == "link"
+        )
+        self.assertEqual(link["attrs"]["href"], "https://wiki.example/spec")
+        nested = next(n for n in doc["content"] if n["type"] == "bulletList")["content"][1]["content"]
+        self.assertEqual([n["type"] for n in nested], ["paragraph", "bulletList"])  # the indented item nests
+        self.assertNotIn("", texts(doc))  # ADF refuses an empty text node
+
+    def test_a_link_to_anything_but_the_web_is_never_a_link(self):
+        doc = bug_ticket.markdown_to_adf("[x](javascript:alert(1)) [y](ftp://a/b)")
+        self.assertFalse([m for c in doc["content"][0]["content"] for m in c.get("marks", []) if m["type"] == "link"])
+
+
+class LocalRefs(unittest.TestCase):
+    def test_local_paths_leave_the_description_and_become_attachments(self):
+        md, paths, warnings = bug_ticket.strip_local_refs(TICKET, [])
+        self.assertNotIn("../evidence", md)
+        self.assertNotIn("/home/you", md)
+        self.assertIn("(attachment: BUG-1.png)", md)
+        self.assertIn("BUG-1-network.txt", md)  # its name stays, as an attachment to look for
+        self.assertIn("https://wiki.example/spec", md)  # a web link stays
+        self.assertEqual(len(paths), 2)
+        self.assertTrue(warnings)
+        self.assertEqual(bug_ticket.strip_local_refs("see file:///tmp/x.log", [])[0], "see x.log")
+
+
+class Staging(Base):
+    def setUp(self):
+        super().setUp()
+        self.config(app="x", jiraProject="PROJ", jiraBaseUrl="https://jira.example")
+        self.drafts = self.home / "bug-drafts"
+        self.drafts.mkdir(parents=True)
+        self.md = self.drafts / "speed.md"
+        self.md.write_text(TICKET)
+
+    def stage(self, **kw):
+        return bug_ticket.stage_ticket(self.proj, bug_ticket.StageRequest(ticket=self.md, **kw))
+
+    def test_a_ticket_is_staged_owner_only_with_a_hash_that_follows_every_change(self):
+        out = self.stage()
+        staged = Path(out["staged"])
+        self.assertEqual(staged.parent, self.drafts.resolve())
+        self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
+        env = json.loads(staged.read_text())
+        payload = env["acli_payload"]
+        self.assertEqual(
+            (payload["projectKey"], payload["type"], payload["summary"]), ("PROJ", "Bug", "Speed field accepts 131")
+        )
+        self.assertEqual(payload["description"]["type"], "doc")
+        self.assertNotIn("additionalAttributes", payload)  # nothing a project's screen may refuse, unless asked
+        self.assertEqual(env["approval_hash"], out["approval_hash"])
+        self.assertEqual(self.stage()["approval_hash"], out["approval_hash"])  # the same ticket: the same hash
+        self.assertIsNone(env["submitted_key"])
+        self.assertEqual(len(out["manual_attachments"]) + len(out["missing_attachments"]), 2)
+        self.md.write_text(TICKET.replace("131", "132"))
+        self.assertNotEqual(self.stage()["approval_hash"], out["approval_hash"])
+        self.assertNotEqual(self.stage(labels=("qa",))["approval_hash"], self.stage()["approval_hash"])
+
+    def test_secrets_are_scrubbed_before_staging(self):
+        token = "Bearer " + "abcdefghij" * 3
+        self.md.write_text(TICKET + f"\nAuthorization: {token}\n")
+        out = self.stage()
+        self.assertNotIn(token, Path(out["staged"]).read_text())
+        self.assertNotIn(token, out["description_md"])
+
+    def test_priority_and_the_ac_field_are_sent_only_when_asked(self):
+        self.config(app="x", jiraProject="PROJ", jiraBugAcField="customfield_10042")
+        self.md.write_text(TICKET + "\n## Acceptance Criteria\n\n- 131 is refused with an error\n")
+        payload = json.loads(Path(self.stage(priority="High")["staged"]).read_text())["acli_payload"]
+        self.assertEqual(payload["additionalAttributes"]["priority"], {"name": "High"})
+        ac = payload["additionalAttributes"]["customfield_10042"]
+        self.assertEqual(" ".join(texts(ac)), "131 is refused with an error")
+        self.assertIn("131 is refused with an error", " ".join(texts(payload["description"])))  # still in the body
+
+    def test_bad_input_is_refused(self):
+        self.md.write_text("no title line\n\nbody")
+        with self.assertRaisesRegex(core.BadInput, "first line"):
+            self.stage()
+        self.md.write_text(TICKET)
+        self.config(app="x")  # no jiraProject
+        with self.assertRaisesRegex(core.BadInput, "Jira project"):
+            self.stage()
+        with self.assertRaisesRegex(core.BadInput, "Jira project"):
+            self.stage(jira_project="not a key")
+        self.assertEqual(self.stage(jira_project="ab")["project"], "AB")
+        with self.assertRaisesRegex(core.BadInput, "summary"):
+            self.md.write_text("# " + "x" * 300 + "\n\nbody")
+            self.stage(jira_project="AB")
+
+    def test_a_linked_bug_drafts_folder_is_refused(self):
+        os.rename(self.drafts, self.t / "elsewhere")
+        self.drafts.symlink_to(self.t / "elsewhere")
+        self.md = self.t / "elsewhere/speed.md"
+        with self.assertRaisesRegex(core.BadInput, "link"):
+            self.stage()
+
+    def test_discard_removes_an_unsubmitted_draft_only(self):
+        staged = Path(self.stage()["staged"])
+        self.assertTrue(bug_ticket.discard_staged(self.proj, staged))
+        self.assertFalse(staged.exists())
+        outside = self.t / "x.json"
+        outside.write_text("{}")
+        with self.assertRaisesRegex(core.BadInput, "bug-drafts"):
+            bug_ticket.discard_staged(self.proj, outside)
+        staged = Path(self.stage()["staged"])
+        env = json.loads(staged.read_text())
+        staged.write_text(json.dumps({**env, "submitted_key": "PROJ-9"}))
+        with self.assertRaisesRegex(core.BadInput, "PROJ-9"):
+            bug_ticket.discard_staged(self.proj, staged)
+
+
+def acli_says(*answers):
+    """A subprocess.run that answers each acli call in turn: (exit code, stdout, stderr)."""
+    calls = []
+
+    def run(argv, **kw):
+        calls.append(list(argv))
+        code, out, err = answers[min(len(calls), len(answers)) - 1]
+        return subprocess.CompletedProcess(argv, code, out, err)
+
+    return run, calls
+
+
+class Submit(Staging):
+    def submit(self, staged, confirm, *answers):
+        run, calls = acli_says(*answers or [(0, json.dumps({"key": "PROJ-42"}), "")])
+        with mock.patch("shutil.which", return_value="/usr/bin/acli"), mock.patch("subprocess.run", side_effect=run):
+            try:
+                return bug_ticket.submit_ticket(self.proj, staged, confirm), calls
+            except core.BadInput as e:
+                return str(e), calls
+
+    def test_the_approved_ticket_is_created_once_and_its_key_reported(self):
+        out = self.stage(link="PROJ-1", bug_hash="f1ba5beb8c76")
+        staged = Path(out["staged"])
+        self.config(app="x", jiraProject="PROJ", jiraBaseUrl="https://jira.example", jiraBugLinkType="Blocks")
+        con = core.connect()
+        con.execute("INSERT INTO bugs(hash, title, status) VALUES('f1ba5beb8c76', 't', 'OPEN')")
+        con.commit()
+        con.close()
+        done, calls = self.submit(staged, out["approval_hash"], (0, json.dumps({"key": "PROJ-42"}), ""), (0, "{}", ""))
+        self.assertEqual((done["key"], done["url"]), ("PROJ-42", "https://jira.example/browse/PROJ-42"))
+        create = calls[0]
+        self.assertEqual(create[1:5], ["jira", "workitem", "create", "--from-json"])
+        self.assertEqual(calls[1][1:5], ["jira", "workitem", "link", "create"])
+        self.assertIn("PROJ-1", calls[1])
+        self.assertEqual(done["link"], "linked to PROJ-1 (Blocks)")
+        self.assertIn("FILED", done["memory"])
+        con = core.connect()
+        self.assertEqual(con.execute("SELECT status, jira_key FROM bugs").fetchone()[:], ("FILED", "PROJ-42"))
+        con.close()
+        self.assertEqual(json.loads(staged.read_text())["submitted_key"], "PROJ-42")
+        self.assertEqual(stat.S_IMODE(staged.stat().st_mode), 0o600)
+        self.assertFalse(list(self.drafts.glob(".*acli*")))  # the payload file is gone
+        again, calls = self.submit(staged, out["approval_hash"])
+        self.assertIn("already submitted as PROJ-42", again)
+        self.assertEqual(calls, [])
+
+    def test_nothing_reaches_jira_unless_the_approved_ticket_is_unchanged(self):
+        out = self.stage()
+        staged = Path(out["staged"])
+        said, calls = self.submit(staged, "0" * 16)
+        self.assertIn("approval", said)
+        self.assertEqual(calls, [])
+        env = json.loads(staged.read_text())
+        env["acli_payload"]["summary"] = "changed after the review"
+        staged.write_text(json.dumps(env))
+        said, calls = self.submit(staged, out["approval_hash"])
+        self.assertIn("changed since", said)
+        self.assertEqual(calls, [])
+        staged.write_text(json.dumps({**env, "acli_payload": json.loads(json.dumps(env["acli_payload"]))}))
+        link = self.drafts / "link.json"
+        link.symlink_to(staged)
+        said, calls = self.submit(link, out["approval_hash"])
+        self.assertIn("bug-drafts", said)
+        self.assertEqual(calls, [])
+
+    def test_a_live_run_blocks_submission(self):
+        out = self.stage()
+        (self.home / ".active").write_text(json.dumps({"run_dir": str(self.home / "PROJ-1"), "expires": 9e9}))
+        import time
+
+        (self.home / ".active").write_text(
+            json.dumps({"run_dir": str(self.home / "PROJ-1"), "expires": time.time() + 600})
+        )
+        said, calls = self.submit(Path(out["staged"]), out["approval_hash"])
+        self.assertIn("run is live", said)
+        self.assertEqual(calls, [])
+
+    def test_a_failure_is_reported_as_it_is_and_nothing_is_marked(self):
+        out = self.stage()
+        staged = Path(out["staged"])
+        for answer, word in (
+            ((1, "", "HTTP 400: Field 'priority' cannot be set"), "priority"),
+            ((0, "created, but no key here", ""), "no ticket key"),
+        ):
+            said, calls = self.submit(staged, out["approval_hash"], answer)
+            self.assertIn(word, said)
+            self.assertEqual(len(calls), 1)
+            self.assertIsNone(json.loads(staged.read_text())["submitted_key"])
+        for shape in ({"issue": {"key": "PROJ-7"}}, {"workItem": {"key": "PROJ-8"}}):
+            staged = Path(self.stage()["staged"])
+            env = json.loads(staged.read_text())
+            staged.write_text(json.dumps({**env, "submitted_key": None}))
+            done, _ = self.submit(staged, out["approval_hash"], (0, json.dumps(shape), ""))
+            self.assertEqual(done["key"], next(iter(shape.values()))["key"])
+
+
+class Context(Base):
+    def setUp(self):
+        super().setUp()
+        self.config(app="x", jiraProject="PROJ", jiraBaseUrl="https://jira.example", jiraBugLinkType="Blocks")
+
+    def context(self, **kw):
+        with mock.patch("shutil.which", return_value=None):  # no acli: no Jira search
+            return bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(**kw))
+
+    def test_a_run_draft_brings_its_run(self):
+        bug = {"route": "/form", "title": "Speed accepts 131", "severity": "HIGH", "classification": "CONFIRMED"}
+        run = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "bug": "BUG-1"}], "bugs": [bug]}
+        d = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", run)])
+        (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")
+        (d / "evidence/BUG-1.png").write_bytes(b"png")
+        (d / "evidence/BUG-1.webm").write_bytes(b"")  # an interrupted video: nothing to attach
+        (d / ".data/jira-dups.json").write_text(json.dumps({"BUG-1": [{"key": "PROJ-3", "summary": "Speed 131"}]}))
+        for kw in ({"file": d / "bugs/BUG-1.md"}, {"run": str(d), "bug": "BUG-1"}, {"ticket": "PROJ-1", "bug": "1"}):
+            with self.subTest(kw=kw):
+                ctx = self.context(**kw)
+                self.assertEqual(ctx["source"]["kind"], "draft")
+                self.assertEqual(ctx["run"]["bug"], "BUG-1")
+                self.assertEqual(ctx["run"]["entry"]["title"], "Speed accepts 131")
+                self.assertEqual([c["id"] for c in ctx["run"]["failed_cases"]], ["TC-2"])
+                self.assertEqual(ctx["manual_attachments"], [str((d / "evidence/BUG-1.png").resolve())])
+                self.assertEqual(ctx["jira_duplicates"]["items"][0]["key"], "PROJ-3")
+                self.assertTrue(ctx["audit_warnings"])  # the draft lacks bug-draft.md's sections
+                self.assertEqual(ctx["jira_config"]["link_type"], "Blocks")
+                self.assertEqual(ctx["link_ticket"], "PROJ-1")
+
+    def test_a_markdown_report_and_a_description(self):
+        md = self.proj / "notes/bug.md"
+        md.parent.mkdir(parents=True)
+        token = "Bearer " + "abcdefghij" * 3
+        md.write_text(
+            f"# Zones list shows NaN\n\nOn /zones the total reads NaN. Authorization: {token}\n![x](shot.png)"
+        )
+        (md.parent / "shot.png").write_bytes(b"png")
+        ctx = self.context(file=md)
+        self.assertEqual(ctx["source"]["kind"], "markdown")
+        self.assertNotIn(token, json.dumps(ctx))
+        self.assertIn("/zones", ctx["routes"])
+        self.assertEqual(ctx["manual_attachments"], [str((md.parent / "shot.png").resolve())])
+        self.assertFalse(ctx["memory"]["db"])
+        self.assertFalse(Path(os.environ["QA_MEM_DB"]).exists())  # read-only: no DB made
+        self.assertFalse(ctx["jira_duplicates"]["searched"])
+        text = self.context(query="the zones total reads NaN", route="/zones")
+        self.assertEqual((text["source"]["kind"], text["routes"]), ("text", ["/zones"]))
+        self.assertFalse(self.home.exists())  # nothing written
+
+    def test_secret_files_are_never_read(self):
+        for name in (".env", "id_rsa.pem", "credentials.json", ".env.local"):
+            f = self.proj / name
+            f.write_text("SECRET=1")
+            with self.subTest(name), self.assertRaisesRegex(core.BadInput, "secret"):
+                self.context(file=f)
+
+
+class Cli(Staging):
+    def test_the_commands(self):
+        code, out, err = cli("bug-stage", str(self.proj), str(self.md))
+        self.assertEqual(code, 0, err)
+        staged = json.loads(out)["staged"]
+        code, out, _ = cli("bug-context", str(self.proj), "--query", "speed accepts 131", "--no-dup-check")
+        self.assertEqual((code, json.loads(out)["source"]["kind"]), (0, "text"))
+        self.assertEqual(cli("bug-stage", str(self.proj), "--discard", staged)[0], 0)
+        self.assertFalse(Path(staged).exists())
+        self.assertEqual(cli("bug-submit", str(self.proj), staged)[0], 2)  # no --confirm-hash
+        self.assertEqual(cli("bug-context", str(self.proj))[0], 2)  # nothing to work from
+
+
+if __name__ == "__main__":
+    unittest.main()
