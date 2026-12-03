@@ -188,14 +188,38 @@ class Hooks(Base):
 
     def test_post_tool_use_wiring(self):
         hooks = json.loads((ROOT / "hooks/hooks.json").read_text())["hooks"]
-        entry = hooks["PostToolUse"][0]
-        self.assertEqual(entry["matcher"], "Bash|Write|Edit")  # Edit: a mapper fixing its rejected code map
-        self.assertIn("/hooks/posttooluse.py", entry["hooks"][0]["command"])
-        self.assertTrue(entry["hooks"][0]["command"].startswith(GATE))  # no Python start in unrelated projects
+        files, bash = hooks["PostToolUse"]
+        self.assertEqual(files["matcher"], "Write|Edit")  # Edit: a fix of a draft, a plan or a rejected code map
+        self.assertIn("/hooks/posttooluse.py", files["hooks"][0]["command"])
+        self.assertTrue(files["hooks"][0]["command"].startswith(GATE))  # no Python start in unrelated projects
+        self.assertEqual(bash["matcher"], "Bash")  # the call trace: a live run only
+        self.assertEqual(bash["hooks"][0]["command"], files["hooks"][0]["command"].replace(GATE, GATE + "--active "))
         failed = hooks["PostToolUseFailure"][0]  # a failed call fires only this event: a Write's too
         self.assertEqual(
-            (failed["matcher"], failed["hooks"][0]["command"]), ("Bash|Write|Edit", entry["hooks"][0]["command"])
+            (failed["matcher"], failed["hooks"][0]["command"]), ("Bash|Write|Edit", files["hooks"][0]["command"])
         )
+
+    def test_the_active_gate_runs_its_command_only_during_a_live_run(self):  # main-session Bash: no Python start
+        base = Path(self.tmp.name)
+        done = base / "ran"
+        gate = lambda cwd, **env: (
+            subprocess.run(
+                ["sh", str(ROOT / "hooks/when-qa.sh"), "--active", "touch", str(done)],
+                cwd=cwd,
+                env={"PATH": os.environ["PATH"], **env},
+                capture_output=True,
+            ).returncode
+        )
+        ran = lambda: done.exists() and (done.unlink() or True)
+        other, run = base / "other", self.proj / "qa-out/PROJ-1/evidence"
+        other.mkdir()
+        run.mkdir(parents=True)
+        for where, env in ((self.proj, {}), (run, {}), (other, {"CLAUDE_PROJECT_DIR": str(self.proj)})):
+            self.assertEqual((gate(where, **env), ran()), (0, False), where)  # qa-out, but no live run
+        (self.proj / "qa-out/.active").write_text("{}")
+        for where, env in ((self.proj, {}), (run, {}), (other, {"CLAUDE_PROJECT_DIR": str(self.proj)})):
+            self.assertEqual((gate(where, **env), ran()), (0, True), where)
+        self.assertEqual((gate(other), ran()), (0, False))
 
     def marker_file(self):
         """The project's run marker, where ops.marker_start writes it: its home (made here)."""
@@ -566,6 +590,17 @@ class Hooks(Base):
             self.assertTrue(t <= r["ts"] <= time.time() and round(r["ts"], 3) == r["ts"])
             self.assertNotIn("f", r)
 
+    def test_a_bare_qa_mem_failure_is_logged_once_by_qa_mem_itself(self):  # bin/qa-mem logs its cli_error
+        self.home.mkdir(parents=True, exist_ok=True)
+        for cmd in ("qa-mem card /x", "python3 /p/bin/qa-mem card /x", "qa-mem doctor && git status",
+                    "qa-mem card /x | head -2", "playwright-cli -s=qa click e1"):  # fmt: skip
+            self.post({"tool_name": "Bash", "agent_type": "", "cwd": str(self.proj), "error": "Exit code 1",
+                       "hook_event_name": "PostToolUseFailure", "tool_input": {"command": cmd}})  # fmt: skip
+        cmds = [r["cmd"] for r in self._read_plugin_log() if r["type"] == "tool_fail"]
+        self.assertEqual(
+            cmds, ["qa-mem doctor && git status", "qa-mem card /x | head -2", "playwright-cli -s=qa click e1"]
+        )
+
     def test_an_empty_search_is_not_a_failed_tool_call(self):
         """grep exits 1 when it finds nothing: an answer, not a failure worth a plugin-log line."""
         self.home.mkdir(parents=True, exist_ok=True)  # the plugin log's folder
@@ -846,7 +881,7 @@ class Hooks(Base):
         # 3 failed playwright-cli calls -> tool_fail
         for _ in range(3):
             self.pw("playwright-cli -s=qa click e5", failed=True)
-        # Unrelated main-session Bash failure is NOT logged; qa-mem failure IS logged
+        # Unrelated main-session Bash failure is NOT logged; a chain with qa-mem IS (a bare qa-mem logs its own)
         self.post(
             {
                 "tool_name": "Bash",
@@ -863,7 +898,7 @@ class Hooks(Base):
                 "agent_type": "",
                 "cwd": str(self.proj),
                 "hook_event_name": "PostToolUseFailure",
-                "tool_input": {"command": "qa-mem doctor"},
+                "tool_input": {"command": "qa-mem doctor && playwright-cli -s=qa snapshot"},
                 "error": "Exit 1",
             }
         )

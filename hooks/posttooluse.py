@@ -302,6 +302,21 @@ def empty_search(raw, err):
     return os.path.basename(last or "") in ("grep", "egrep", "fgrep")
 
 
+def bare_qa_mem(raw):
+    """A call that is one qa-mem command and nothing else (no list, pipe or redirection): qa-mem logged its own failure
+    (usage.log_cli_error), so a tool_fail would count it twice."""
+    try:
+        lex = shlex.shlex(raw.replace("\n", ";"), posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        words = list(lex)
+    except ValueError:
+        return False
+    if any(w and set(w) <= set(";&|()<>") for w in words):
+        return False
+    prog = next((w for w in words if os.path.basename(w) not in ("python3", "python")), "")
+    return os.path.basename(prog) == "qa-mem"
+
+
 def _log_tool_failure(data, who):
     """A failed call worth a `tool_fail`: a QA agent's, or a Bash call of a QA tool; a Write or Edit with its file."""
     tin = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
@@ -311,7 +326,7 @@ def _log_tool_failure(data, who):
     if who not in ("qa-explorer", "qa-mapper") and (tool != "Bash" or not QA_TOOL_RE.search(cmd)):
         return
     err = data.get("error") or data.get("tool_response") or ""
-    if tool == "Bash" and empty_search(raw, err):
+    if tool == "Bash" and (empty_search(raw, err) or bare_qa_mem(raw)):
         return
     if isinstance(err, (dict, list)):
         err = json.dumps(err, ensure_ascii=False, default=str)
