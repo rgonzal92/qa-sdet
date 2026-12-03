@@ -176,6 +176,56 @@ def build_rank(runs):
     return rank
 
 
+IMP_ID = re.compile(r"IMP-\d+")
+
+
+def impact_items(plan: JsonObj) -> list[JsonObj]:
+    """plan.json's impact_map entries with an IMP-<n> id (references/planning.md), first of each id, in order."""
+    items = plan.get("impact_map") if isinstance(plan, dict) else None
+    out: dict[str, JsonObj] = {}
+    for x in items if isinstance(items, list) else []:
+        if isinstance(x, dict) and IMP_ID.fullmatch(str(x.get("id") or "")):
+            out.setdefault(str(x["id"]), x)
+    return list(out.values())
+
+
+def covering_cases(item: JsonObj) -> list[str]:
+    said = item.get("covering_cases")
+    return [str(c).strip() for c in said if str(c).strip()] if isinstance(said, list) else []
+
+
+def impact_warnings(plan: JsonObj) -> list[str]:
+    """What is wrong with plan.json's impact_map: a bad or repeated id, a covering case or a case's impact_ids entry
+    that names nothing, and (not in an analysis, which has no cases yet) an entry with neither covering cases nor an
+    exclusion_reason. [] without an impact_map."""
+    items = plan.get("impact_map") if isinstance(plan, dict) else None
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        return ["`impact_map` must be a list of objects (references/planning.md)"]
+    analysis = plan.get("kind") == "analysis"
+    cases = [c for c in plan.get("cases") or [] if isinstance(c, dict)] if isinstance(plan.get("cases"), list) else []
+    case_ids = {str(c.get("id")) for c in cases}
+    out, seen = [], set()
+    for n, x in enumerate(items, 1):
+        iid = str(x.get("id") or "") if isinstance(x, dict) else ""
+        if not IMP_ID.fullmatch(iid):
+            out.append(f"impact_map entry {n} needs an id IMP-<n>")
+            continue
+        if iid in seen:
+            out.append(f"impact_map repeats id {iid}")
+        seen.add(iid)
+        out += [
+            f"{iid} names {tc}, which no case has" for tc in covering_cases(x) if tc not in case_ids and not analysis
+        ]
+        if not analysis and not covering_cases(x) and not core.as_text(x.get("exclusion_reason")).strip():
+            out.append(f"{iid} ({core.as_text(x.get('area')) or '?'}) has no covering case and no exclusion_reason")
+    for c in cases:
+        ids = c["impact_ids"] if isinstance(c.get("impact_ids"), list) else []
+        out += [f"{c.get('id')} names {i}, which impact_map does not list" for i in map(str, ids) if i not in seen]
+    return out
+
+
 def merged_cases(
     plan: JsonObj, runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = None
 ) -> list[JsonObj]:

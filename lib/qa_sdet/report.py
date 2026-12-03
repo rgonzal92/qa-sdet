@@ -698,6 +698,7 @@ def validate_report_artifacts(
     issues += _check_parity(rep, report_md, drafts)
     issues += _check_outcome(rep, report_md, statuses)
     issues += _check_findings(body.get("Findings", ""))
+    issues += results.impact_warnings(rep.folder.plan)  # plan.json's impact_map: a gap the reader must see
     changed = any(c and (c["said"] or c["calls"] or c["unread"] or c["unapproved"]) for _, c in rep.changed)
     if (changed or rep.leftovers) and "Test Data and Environment Changes" not in body:
         issues.append("the runs changed app data or left test data, but Test Data and Environment Changes is missing")

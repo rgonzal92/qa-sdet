@@ -456,6 +456,32 @@ class Hooks(Base):
         good = dict(run(facts=[{"kind": "note", "text": "ok"}]))
         self.assertEqual(self.written(".data/run-form.json", json.dumps(good)), "")
 
+    def test_a_plans_impact_map_is_checked_as_it_is_written(self):  # references/planning.md, "impact_map"
+        cases = [{"id": "TC-1", "title": "a", "impact_ids": ["IMP-1", "IMP-9"]}]
+        impact = [
+            {"id": "IMP-1", "area": "Form", "covering_cases": ["TC-1"]},
+            {"id": "IMP-1", "area": "Form again", "covering_cases": ["TC-7"]},
+            {"id": "IMP-2", "area": "Reports", "covering_cases": []},
+            {"id": "IMP-3", "area": "Billing", "covering_cases": [], "exclusion_reason": "needs production data"},
+        ]
+        said = self.written(
+            ".data/plan.json", json.dumps({"kind": "plan", "cases": cases, "impact_map": impact}), agent=""
+        )
+        for want in (
+            "repeats id IMP-1",
+            "TC-7",
+            "IMP-9",
+            "IMP-2 (Reports) has no covering case and no exclusion_reason",
+        ):
+            self.assertIn(want, said)
+        self.assertNotIn("IMP-3", said)
+        analysis = {
+            "kind": "analysis",
+            "cases": [],
+            "impact_map": [{"id": "IMP-1", "area": "Form", "covering_cases": []}],
+        }
+        self.assertEqual(self.written(".data/plan.json", json.dumps(analysis), agent=""), "")  # no cases yet: fine
+
     def test_a_plan_hears_what_of_may_change_its_briefs_leave_out(self):
         """Found by the documentation audit: a brief passes on only the first MAY_CHANGE_LINES `may_change` lines, each
         cut to LINE_CHARS characters. The rest never reached the explorer, and its cases ended BLOCKED with no word why.

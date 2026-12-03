@@ -1035,8 +1035,17 @@ def findings_section(rep: Report):
 # ---------- 8. Source Code Analysis (only when the plan holds one: never made up from the code map)
 def _source_analysis(rep: Report):
     sa = rep.folder.plan.get("source_analysis")
-    keys = ("summary", "components", "execution_flow", "observations")
+    keys = ("summary", "components", "execution_flow", "observations", *DEPENDENCY_NOTES)
     return sa if isinstance(sa, dict) and any(sa.get(k) for k in keys) else {}
+
+
+# source_analysis's notes on the dependency trace (references/feature-trace.md), each a list of texts but the last
+DEPENDENCY_NOTES = {
+    "circular_dependencies": "Circular dependency",
+    "inaccessible_areas": "Not traced (inaccessible)",
+    "uncertain_areas": "Uncertain",
+    "memory_verified": "Memory and code map against the source",
+}
 
 
 def _observation(x):
@@ -1086,6 +1095,9 @@ def source_section(rep: Report):
     ]
     if obs:
         blocks += ["### Technical Observations", bullets([f"- {md.paragraph(x)}" for x in obs])]
+    notes = [f"- {label}: {md.paragraph(x)}" for k, label in DEPENDENCY_NOTES.items() for x in _texts(sa.get(k))]
+    if notes:
+        blocks += ["### Dependency Notes", bullets(notes)]
     return blocks
 
 
@@ -1127,6 +1139,15 @@ def _limitations(rep: Report):
         f"{t['key']}'s requirements changed after its test plan: {results.drift_of(t)}."
         for t in rep.tickets
         if results.drift_of(t)
+    ]
+    out += [
+        f"{x['id']} ({_flat_value(x.get('area')) or '?'}) has no covering test case and no exclusion reason."
+        for x in results.impact_items(rep.folder.plan)
+        if rep.kind != "analysis" and _impact_coverage(rep, x) == "Uncovered"
+    ]
+    sa = _source_analysis(rep)
+    out += [
+        f"{DEPENDENCY_NOTES[k]}: {x}." for k in ("inaccessible_areas", "uncertain_areas") for x in _texts(sa.get(k))
     ]
     if not rep.with_status:
         out.append("Nothing has been executed yet: no result in this report is a test outcome.")
@@ -1199,8 +1220,51 @@ def _page_coverage(rep: Report, page):
     return "Blocked" if "blocked" in words else "Verified" if "completed" in words else "Not Verified"
 
 
-def regression_rows(rep: Report):
+def _impact_coverage(rep: Report, item):
+    """An impact_map entry's coverage from its covering cases' results: Failed, then Blocked, Verified when every one
+    passed, else Not Verified; with no case, Excluded (a reason given) or Uncovered (an analysis: Not Verified)."""
+    ids = results.covering_cases(item)
+    if not ids:
+        if core.as_text(item.get("exclusion_reason")).strip():
+            return "Excluded"
+        return "Not Verified" if rep.kind == "analysis" else "Uncovered"
+    if not rep.with_status:
+        return "Not Verified"
+    got = {c["id"]: c["status"] for c in all_cases(rep)}
+    said = [got.get(i) for i in ids]
+    return (
+        "Failed"
+        if "FAIL" in said
+        else "Blocked"
+        if "BLOCKED" in said
+        else "Verified"
+        if all(x == "PASS" for x in said)
+        else "Not Verified"
+    )
+
+
+def _impact_rows(rep: Report):
+    """plan.json's impact_map, a row each: `IMP-n area (route)`, why and what covers it, risk, its coverage."""
     rows = []
+    for x in results.impact_items(rep.folder.plan):
+        route = core.norm_route(x.get("route")) if x.get("route") else ""
+        area = " ".join(y for y in (x["id"], _flat_value(x.get("area")), f"({route})" if route else "") if y)
+        why = "; ".join(
+            y
+            for y in (
+                ": ".join(z for z in (_flat_value(x.get("dependency_kind")), _flat_value(x.get("relationship"))) if z),
+                f"covered by {', '.join(map(disp_id, results.covering_cases(x)))}" if results.covering_cases(x) else "",
+                f"excluded: {_flat_value(x.get('exclusion_reason'))}" if _flat_value(x.get("exclusion_reason")) else "",
+            )
+            if y
+        )
+        rows.append((area, why or "—", _flat_value(x.get("risk")).capitalize() or "Medium", _impact_coverage(rep, x)))
+    return rows
+
+
+def regression_rows(rep: Report):
+    rows = _impact_rows(rep)
+    mapped = {core.norm_route(x.get("route")) for x in results.impact_items(rep.folder.plan) if x.get("route")}
     said = rep.folder.plan.get("regression_impact")
     for x in said if isinstance(said, list) else []:
         if isinstance(x, dict) and _flat_value(x.get("area")):
@@ -1214,7 +1278,7 @@ def regression_rows(rep: Report):
                 )
             )
     for page, others in rep.shared.items():
-        for other in others:
+        for other in (o for o in others if core.norm_route(o) not in mapped):  # an impact row names it already
             rows.append(
                 (other, f"Calls an endpoint {page} also calls (code map)", "Medium", _page_coverage(rep, other))
             )

@@ -2377,3 +2377,88 @@ class Validation(Rendering):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImpactMap(Rendering):
+    """plan.json's impact_map (references/planning.md): each impacted area's coverage from its cases' results."""
+
+    def plan(self, kind="ticket", impact=None):
+        cases = [*PLAN1["cases"], {"id": "TC-3", "ticket": "PROJ-1", "title": "List", "route": "/list"}]
+        impact = impact or [
+            {"id": "IMP-1", "area": "Speed form", "route": "/form", "dependency_kind": "direct", "risk": "High",
+             "relationship": "The form saves the limit", "covering_cases": ["TC-1"]},
+            {"id": "IMP-2", "area": "Limit validation", "dependency_kind": "upstream", "risk": "High",
+             "relationship": "Shared rule", "covering_cases": ["TC-2"]},
+            {"id": "IMP-3", "area": "Zone list", "route": "/list", "dependency_kind": "downstream", "risk": "Medium",
+             "relationship": "Shows the saved limit", "covering_cases": ["TC-3"]},
+            {"id": "IMP-4", "area": "Billing export", "dependency_kind": "indirect", "risk": "Low",
+             "relationship": "Reads limits nightly", "covering_cases": [], "exclusion_reason": "needs production data"},
+            {"id": "IMP-5", "area": "Reports", "route": "/reports", "dependency_kind": "transitive", "risk": "Medium",
+             "relationship": "Sums limits", "covering_cases": []},
+        ]  # fmt: skip
+        source = {
+            "summary": "Traced the limit from the form to the list.",
+            "circular_dependencies": ["zones -> limits -> zones"],
+            "inaccessible_areas": ["the billing service (no repo)"],
+            "uncertain_areas": ["the cache's time to live"],
+            "memory_verified": "the code map matched the source at HEAD",
+        }
+        return {**PLAN1_ANSWERED, "kind": kind, "cases": cases, "impact_map": impact, "source_analysis": source}
+
+    def test_each_impacted_area_shows_its_cases_outcome_and_the_traces_limits(self):
+        run = {**RUN1, "cases": [{"id": "TC-1", "status": "PASS", "actual": "Saved"},
+                                 {"id": "TC-2", "status": "FAIL", "actual": "131 saved", "bug": "BUG-1"},
+                                 {"id": "TC-3", "status": "BLOCKED", "notes": "no zone"}],
+               "bugs": [{"route": "/form", "title": "Saves 131", "severity": "HIGH", "classification": "CONFIRMED"}]}  # fmt: skip
+        _, r = self.render_run([("form", run)], plan=self.plan())
+        impact = section(r, "Regression Impact Assessment")
+        for imp, cov in (("IMP-1", "Verified"), ("IMP-2", "Failed"), ("IMP-3", "Blocked"), ("IMP-4", "Excluded"),
+                         ("IMP-5", "Uncovered")):  # fmt: skip
+            line = next(x for x in impact.splitlines() if imp in x)
+            self.assertTrue(line.rstrip().endswith(f"| {cov} |"), line)
+        self.assertIn("needs production data", impact)
+        self.assertIn("TC-001", next(x for x in impact.splitlines() if "IMP-1" in x))
+        source = section(r, "Source Code Analysis")
+        for said in ("zones -> limits -> zones", "the billing service (no repo)", "the cache's time to live",
+                     "the code map matched the source at HEAD"):  # fmt: skip
+            self.assertIn(said, source)
+        limits = section(r, "Coverage and Limitations")
+        self.assertIn("IMP-5 (Reports) has no covering test case and no exclusion reason.", limits)
+        self.assertNotIn("IMP-4 (", limits)
+        self.assertIn("the billing service (no repo)", limits)
+
+    def test_an_unrun_plan_or_an_analysis_shows_its_areas_not_verified_and_asks_no_cases_of_an_analysis(self):
+        d, r = self.render_run([], plan=self.plan(kind="plan"))
+        impact = section(r, "Regression Impact Assessment")
+        self.assertTrue(next(x for x in impact.splitlines() if "IMP-1" in x).rstrip().endswith("| Not Verified |"))
+        self.assertIn("IMP-5 (Reports) has no covering test case", section(r, "Coverage and Limitations"))
+        analysis = {**self.plan(kind="analysis"), "cases": []}
+        for x in analysis["impact_map"]:
+            x["covering_cases"] = []
+        d, r = self.render_run([], plan=analysis)
+        impact = section(r, "Regression Impact Assessment")
+        self.assertTrue(next(x for x in impact.splitlines() if "IMP-5" in x).rstrip().endswith("| Not Verified |"))
+        self.assertNotIn("no covering test case", r)  # an analysis has no cases yet
+        self.assertNotIn(
+            "IMP-",
+            self.handoff(d).split("Report validation warnings")[-1]
+            if "Report validation warnings" in self.handoff(d)
+            else "",
+        )
+
+    def test_the_handoff_warns_of_an_impacted_area_with_no_case_and_no_reason(self):
+        d, _ = self.render_run([("form", RUN1)], plan=self.plan())
+        h = self.handoff(d)
+        self.assertIn("IMP-5", h)
+        self.assertIn("no covering case and no exclusion_reason", h)
+
+    def test_a_shared_endpoints_page_the_impact_map_names_is_listed_once(self):
+        impact = [{"id": "IMP-1", "area": "Reports page", "route": "/reports", "dependency_kind": "downstream",
+                   "risk": "Medium", "relationship": "Same endpoint", "covering_cases": ["TC-1"]}]  # fmt: skip
+        real = report._db_report_context
+        shared = lambda routes: (lambda got: (got[0], {"/form": ["/reports", "/list"]}, got[2]))(real(routes))
+        with mock.patch.object(report, "_db_report_context", side_effect=shared):
+            _, r = self.render_run([("form", RUN1)], plan=self.plan(impact=impact))
+        rows = section(r, "Regression Impact Assessment").splitlines()
+        self.assertEqual(len([x for x in rows if "/reports" in x]), 1)  # its impact row, not the code map's again
+        self.assertTrue(any(x.startswith("| /list |") for x in rows))
