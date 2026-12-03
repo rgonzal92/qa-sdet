@@ -288,10 +288,11 @@ def _pos_skipping(args, value_opts):
 
 
 def _pw_writes(args):
-    """playwright-cli's written paths: every --filename, and video-start's positional file (its only such verb)."""
+    """playwright-cli's written paths: every --filename, and video-start's positional file (its only such verb); every
+    positional word after it counts, so a stray word before the file can't hide it."""
     video = pw_words(args)[0] == "video-start"
     return opt_value(args, "--filename") + (
-        _pos_skipping(args, PW_VALUE_OPTS | {"--fps", "--size"})[1:2] if video else []
+        _pos_skipping(args, PW_VALUE_OPTS | {"--fps", "--size"})[1:] if video else []
     )
 
 

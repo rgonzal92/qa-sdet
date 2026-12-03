@@ -407,6 +407,7 @@ class Explorer(Case):
                 f"playwright-cli -s=qa video-start '{ERUN}/src.webm'",
                 f"playwright-cli -s=qa video-start '{ERUN}/src.webm' --fps 10",
                 f"playwright-cli -s=qa video-start --fps 10 '{ERUN}/src.webm'",
+                f"playwright-cli -s=qa video-start --cursor true '{ERUN}/src.webm'",  # a stray word first
                 f"qa-mem evidence '{other}/BUG-1.png' --selector '#save'",
                 f"qa-mem evidence --selector '#save' --label '-1 row' '{other}/BUG-1.png'",
                 f"qa-mem console-card '{other}/BUG-1-console.png'",
