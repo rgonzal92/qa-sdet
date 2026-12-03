@@ -541,15 +541,18 @@ class LibMirrorsGuard(unittest.TestCase):
                 q = core.qa_out_of(p)
                 self.assertEqual(gp.run_roots({str(p), None, ""}), {str(q), str(q / "tickets"), str(q / "runs")})
         self.assertEqual(g.RUN_ROOTS_ONLY, core.RUN_ROOTS_ONLY)  # run_file keeps the explorer out of these
-        self.assertEqual(core.RUN_ROOTS_ONLY, ("runs", "tickets", "init", "traces", "bug-drafts"))
+        self.assertEqual(core.RUN_ROOTS_ONLY, ("runs", "tickets", "archive", "init", "traces", "bug-drafts"))
         runs = (out / "PROJ-1", out / "runs/r", out / "runs", out / "init", out / "traces", proj / "r", proj / "runs/r")
         runs += (out / "tickets/PROJ-1", out / "tickets", proj / "tickets/PROJ-1", out / "x/tickets/r")
+        runs += (out / "archive", out / "archive/PROJ-1")
         for run in runs + (out / "x/runs/r",):
             with self.subTest(run=run):
                 inside = os.path.dirname(run) in gp.run_roots({str(proj)}) and os.path.basename(run) not in (
                     g.RUN_ROOTS_ONLY
                 )
                 self.assertEqual(core.is_run_dir(run), inside)
+        self.assertFalse(core.is_run_dir(out / "archive"))
+        self.assertFalse(core.is_run_dir(out / "archive/PROJ-1"))
 
     def test_lib_reads_hosts_and_urls_by_the_guards_rules(self):  # session-check took user@host and a backslash host
         from qa_sdet import core

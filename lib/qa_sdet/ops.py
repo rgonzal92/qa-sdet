@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import re
@@ -31,6 +30,8 @@ from .workspace import (
 )
 from .workspace import dicts as _dicts
 from .workspace import flat as _flat
+from .workspace import live_in as _live_in
+from .workspace import qa_out_lock as _locked
 from .workspace import read_text as _read_text
 from .workspace import ticket_entries as _ticket_entries
 from .workspace import ticket_key as _ticket_key
@@ -39,8 +40,6 @@ from .workspace import trace_totals as _trace_totals
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
-    from collections.abc import Iterator
-
     from .contracts import JsonObj, Marker
 
 
@@ -159,32 +158,6 @@ def ticket_rundir(project: str | Path, key: str, title: object = None, rename: b
     return run
 
 
-@contextlib.contextmanager
-def _locked(root: Path) -> Iterator[None]:
-    """qa-out's lock, the one report.write_report takes (flock on the folder itself): no report renders into a folder
-    as it moves. Released before a write_report: a process that takes it twice waits on itself."""
-    import fcntl
-
-    fd = os.open(root, os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
-
-
-def _live_in(root: Path, run: Path) -> bool:
-    """Whether the live run marker of qa-out (root) names `run` as the folder its explorer works in."""
-    found = run_of(root)
-    if not found:
-        return False
-    try:
-        live = float(found[0].get("expires") or 0) > time.time()
-    except (TypeError, ValueError):
-        live = False
-    return live and found[1].resolve() == run.resolve()
-
-
 def _refuse_live(root: Path, run: Path) -> None:
     """BadInput when a live run works in ticket folder `run`: it may not be renamed or moved now."""
     if _live_in(root, run):
@@ -234,29 +207,10 @@ def _write_index(root: Path) -> None:
 
 
 def _move_db_paths(old: Path, new: Path) -> None:
-    """The memory DB's paths under the moved folder (bug drafts, the run files that sighted a bug) moved with it. Only
-    in a DB that exists; a busy or unreadable one is said, not fatal: the folder has moved already."""
-    if not core.db_path().is_file():
-        return
-    was = str(old) + os.sep
-    lo, hi = core.prefix_bounds(was)  # never LIKE: a _ or % in a path is no wildcard
-    moved = (str(new) + os.sep, len(was) + 1, lo, hi)
-    try:
-        con = core.connect()
-        try:
-            with con:
-                con.execute(
-                    "UPDATE bugs SET draft_path = ? || substr(draft_path, ?) WHERE draft_path >= ? AND draft_path < ?",
-                    moved,
-                )
-                con.execute(
-                    "UPDATE OR IGNORE sightings SET src = ? || substr(src, ?) WHERE src >= ? AND src < ?", moved
-                )
-                con.execute("DELETE FROM sightings WHERE src >= ? AND src < ?", (lo, hi))  # the new path had it already
-        finally:
-            con.close()
-    except (sqlite3.Error, core.BadInput) as e:
-        print(f"qa-mem: {old.name} -> {new.name}: the memory DB's paths were not updated ({e})", file=sys.stderr)
+    """The memory DB's paths under the moved folder (bug drafts, the run files that sighted a bug) moved with it."""
+    from . import memory
+
+    memory.move_db_paths(old, new)
 
 
 def other_live_run(run: str | Path) -> str:

@@ -529,6 +529,35 @@ class TicketFolderRename(Base):
             ops.ticket_rundir(self.proj, "PROJ-1", "Speed limit form")
         self.assertFalse(db.exists())
 
+    def test_move_db_paths_updates_an_open_connection_and_skips_missing_db_without_one(self):
+        from qa_sdet import ingest, memory
+
+        old, _ = self.ticket()
+        new = self.out / "archive/PROJ-1"
+        db = Path(os.environ["QA_MEM_DB"])
+        self.assertFalse(db.exists())
+        memory.move_db_paths(old, new)  # con=None and no DB file yet: creates nothing
+        self.assertFalse(db.exists())
+        ingest.ingest_pending(self.out)
+        con = core.connect()
+        try:
+            con.execute(
+                "INSERT INTO bugs(hash, draft_path) VALUES('decoy', ?)", (f"{self.t}/qa_projZZZx/qa-out/PROJ-1/b.md",)
+            )
+            con.execute(
+                "INSERT INTO bugs(hash, draft_path) VALUES('ten', ?)", (str(self.out / "PROJ-10/bugs/BUG-1.md"),)
+            )
+            con.commit()
+            memory.move_db_paths(old, new, con=con)
+            rows = dict(con.execute("SELECT hash, draft_path FROM bugs").fetchall())
+            self.assertEqual(rows.pop("decoy"), f"{self.t}/qa_projZZZx/qa-out/PROJ-1/b.md")
+            self.assertEqual(rows.pop("ten"), str(self.out / "PROJ-10/bugs/BUG-1.md"))
+            self.assertEqual(list(rows.values()), [str(new / "bugs/BUG-1.md")])
+            srcs = [r[0] for r in con.execute("SELECT src FROM sightings")]
+            self.assertEqual(srcs, [str(new / ".data/run-form.json")])
+        finally:
+            con.close()
+
 
 class Teardown(Base):
     """`qa-mem teardown <project> <run> <slug> [--no-index]`: the coordinator's one call after each explorer (marker

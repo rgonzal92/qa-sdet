@@ -4,6 +4,7 @@ run marker's run and its call trace, a brief's fields and MAY CHANGE lines, the 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -16,6 +17,8 @@ from . import core
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
+    from collections.abc import Iterator
+
     from .contracts import JsonObj
 
 
@@ -367,6 +370,32 @@ def live_run():
             live = False
         return found if live else None
     return None
+
+
+def live_in(root: str | Path, run: str | Path) -> bool:
+    """Whether the live run marker of qa-out (root) names `run` as the folder its explorer works in."""
+    found = run_of(root)
+    if not found:
+        return False
+    try:
+        live = float(found[0].get("expires") or 0) > time.time()
+    except (TypeError, ValueError):
+        live = False
+    return live and found[1].resolve() == Path(run).resolve()
+
+
+@contextlib.contextmanager
+def qa_out_lock(root: str | Path) -> Iterator[None]:
+    """qa-out's lock (flock on the folder itself): no report, index or folder move runs over another. Released before
+    a nested lock or write_report: a process that takes it twice waits on itself."""
+    import fcntl
+
+    fd = os.open(root, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def next_bug(run_dir):

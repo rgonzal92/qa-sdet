@@ -18,7 +18,7 @@ Shared
 - `md`: text made safe for Markdown
 - `contracts`: `JsonObj`, `Verdict` and the run marker's `Marker` (type checker only)
 - `subagents`: each subagent's model and effort from config `subagents`, per platform (Claude Code, Pi): `agents`, the payload dispatch and codemap-scan print
-- `workspace`: the run folder's ground floor: ticket keys and folder names, the project, the live run and its call trace, a brief's fields and MAY CHANGE lines, the plan's `may_change`
+- `workspace`: the run folder's ground floor: ticket keys and folder names, the project, the `qa-out` lock (`qa_out_lock`), the live run (`live_in`) and its call trace, a brief's fields and MAY CHANGE lines, the plan's `may_change`
 - `jira`: read-only acli: a ticket's view and comments, a search's items, ADF as text, a ticket's fingerprint
 - `plugin_log`: the per-project event log: its writer, `plugin-log` note, show and clear
 - `diagnostics`: `plugin-log analyze`, the log read as runs and tiered findings (confirmed, suspected, opportunity)
@@ -28,7 +28,7 @@ Memory DB
 - `codemap`: the stored code map, `code`, `codemap-forget`
 - `scan`: the source classifier, `codemap-scan`
 - `cards`: `card`, `locators`, and the page-knowledge helpers the other readers share
-- `memory`: `search`, `bugs`, `patterns`, `bug-match`, `bug-status`, `bug-sync`, `stale`, questions, facts, the signal baseline
+- `memory`: `search`, `bugs`, `patterns`, `bug-match`, `bug-status`, `bug-sync`, `stale`, questions, facts, the signal baseline, DB path relocation (`move_db_paths`)
 - `gaps`: `gaps`, `blindspots`, `hotspots`, `history`
 - `ingest`: `ingest` (a run file, or the hooks' folders), `init-status`, `check_run`
 
@@ -39,7 +39,7 @@ Browser
 
 Run folder
 - `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows, keyboard)
-- `results`: plan and run files merged into cases, bugs, questions and the verdict
+- `results`: plan and run files merged into cases, bugs, questions, `unread_plan_key` and the verdict
 - `audit`: `audit-bugs`, the explorer's stop check
 - `signals`: the run's signal triage (`finish` prints it), `body-check`
 - `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)
@@ -49,7 +49,7 @@ Run folder
 - `report_jira`: the Jira comment
 - `report`: `report` and `report --handoff` (the folder read once, REPORT.md's applicable sections numbered, `validate_report_artifacts` (agent text and evidence files; the structure is `tests/report_invariants.py`'s), the handoff, the run index)
 - `runstate`: `plan-find`, the next action after each explorer (teardown prints it)
-- `inbox`: `inbox` (the search and bug-sync, or `--stdin`), `prep`, `dup-check --all`
+- `inbox`: `inbox` (the search, automatic `qa-out/tickets/` ↔ `qa-out/archive/` archiving/restoration and bug-sync, or `--stdin`), `prep`, `dup-check --all`
 - `trace`: `trace-context` (the read-only bundle of `/qa-sdet:qa-plan --trace`: source folders and their git state, Jira, memory, the code map), `source_bundle` (prep's `source` block), `trace-out` (a saved trace's path in `qa-out/traces/`)
 - `ops`: `rundir` (a ticket's `tickets/<KEY>-<slug>` folder, an older one moved in), `marker`, `dispatch`, `page-start` (the explorer's start with the page's first probes, recorded in the run file), `teardown` (and its prune), the run summary; above every run-folder module it calls
 - `bug_ticket`: `bug-context`, `bug-stage`, `bug-submit` (qa-bug: a Jira bug ticket from a draft, a report or a description, as ADF, staged in `qa-out/bug-drafts/`; the plugin's one Jira write, the user's)

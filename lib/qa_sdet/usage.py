@@ -117,7 +117,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "bug-stage": "<project> <ticket.md> [--jira-project <KEY>] [--parent <KEY>] [--link <KEY>] [--label <label>]... "
     "[--priority <name>] [--bug-hash <hash>] | bug-stage <project> --discard <staged.json>",
     "bug-submit": "<project> <staged.json> --confirm-hash <hash>   (creates the Jira ticket; the guard asks you first)",
-    "inbox": "<project> [--stdin]   (read-only acli: the inbox search and bug-sync; --stdin: the search JSON piped in)",
+    "inbox": "<project> [--stdin]   (read-only acli: inbox search, local ticket archive/restore and bug-sync; --stdin: the search JSON piped in)",
     "setup-permissions": "[--settings PATH] [--apply]",
     "plugin-log": "note [--kind bug|nuisance|idea] [--severity low|med|high] [--project DIR] <text> | "
     "analyze [--all] [--since <ISO|Nd>] [--json] [--project DIR] | "

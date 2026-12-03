@@ -5,9 +5,7 @@ to do), after `validate_report_artifacts` has checked REPORT.md against the comm
 
 from __future__ import annotations
 
-import fcntl
 import json
-import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -596,8 +594,6 @@ def run_summary(run_dir: str | Path, loaded: dict[str, Any] | None = None) -> tu
     """(date, kind, verdict text, bug count, label) for the qa-out/README.md index: the label is `KEY — summary` for a
     one-ticket plan (a ticket's folder), else the folder's name. `loaded`: results.load_run's read of it, when the
     caller has one."""
-    from .inbox import unread_plan_key  # below report in the module map: imported where used
-
     d = results.load_run(run_dir) if loaded is None else loaded
     plan, runs = d["plan"], d["runs"]
     kind = str(plan.get("kind") or (runs[0][1].get("mode") if runs else "") or "explore")
@@ -610,7 +606,7 @@ def run_summary(run_dir: str | Path, loaded: dict[str, Any] | None = None) -> tu
     elif tickets:
         vmap = results.verdicts(plan, runs, cases, bugs, d["unread"])
         verdicts = ", ".join(f"{t['key']} {results.VERDICT_ICON[vmap[t['key']][0]]}" for t in tickets)
-    elif lost := unread_plan_key(Path(run_dir), d):  # its plan.json can't be read: BLOCKED, as the inbox says
+    elif lost := results.unread_plan_key(Path(run_dir), d):  # its plan.json can't be read: BLOCKED, as the inbox says
         verdicts = f"{lost} {results.VERDICT_ICON['BLOCKED']}"
     else:
         verdicts = ", ".join(str(r.get("status") or "?") for _, r in runs) or "not run yet"
@@ -775,9 +771,7 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[
     # rendered before the other run's REPORT.md existed, and that run would vanish from the index; and two renders
     # must not both read the old history file. The history line goes first: the handoff's History shows this run too.
     qa_out, notices = core.qa_out_of(run_dir), []
-    fd = os.open(qa_out, os.O_RDONLY)  # qa-out itself, as a ticket folder's move takes it (ops._locked): no lock file
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with workspace.qa_out_lock(qa_out):
         try:
             loaded = results.load_run(run_dir)
         except Exception:  # noqa: BLE001 - the render below names it in the report itself
@@ -795,8 +789,6 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[
                 old.unlink(missing_ok=True)
         if index and run_dir.parent.name in ("qa-out", core.TICKETS_DIR):  # tickets and plans; explore runs have none
             core.write(qa_out / "README.md", render_index(qa_out, {run_dir: loaded}))
-    finally:
-        os.close(fd)
     if "\n## Report validation warnings\n" in handoff:
         issues = handoff.split("\n## Report validation warnings\n", 1)[1].strip().splitlines()
         notices.append(("report_validation", {"run": run_dir.name, "issues": len(issues), "detail": "; ".join(issues)}))

@@ -108,6 +108,14 @@ def plan_tickets(plan):
     return [t for t in entries(plan, "tickets") if isinstance(t.get("key"), str) and t["key"]]
 
 
+def unread_plan_key(p: str | Path, d: dict[str, Any]) -> str:
+    """The key of a ticket's own folder (qa-out/tickets/<KEY>-<slug>/ or <KEY>/, `d` its load_run) that ran but whose
+    plan.json gives no ticket a verdict (it can't be read): that ticket's newest run is BLOCKED, and no older folder's
+    verdict stands in for it."""
+    ran_unread = (d["runs"] or d["unread"]) and not plan_tickets(d["plan"])
+    return workspace.ticket_folder_key(Path(p).name) if ran_unread else ""
+
+
 # Not tested items are grouped in this order. A plain string (older runs) goes under "other".
 NOT_TESTED_CATEGORIES = [
     ("safety", "Safety rules (not done on purpose)"),

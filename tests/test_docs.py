@@ -661,6 +661,14 @@ class Docs(unittest.TestCase):
             for field in re.findall(r"`(?:latest_run|reusable_plan)\.(\w+)`", text(f)):
                 self.assertIn(f'"{field}"', state, f"{f}: {field}")
 
+    def test_qa_inbox_documents_archive_and_restore_layout(self):
+        """qa-inbox's automatic archiving (qa-out/tickets/ <-> qa-out/archive/) is documented in the skill and guide."""
+        for rel in ("skills/qa-inbox/SKILL.md", "docs/GUIDE.md"):
+            doc = text(rel)
+            self.assertIn("qa-out/tickets/", doc, rel)
+            self.assertIn("qa-out/archive/", doc, rel)
+        self.assertIn("archive:", text("skills/qa-inbox/SKILL.md"))
+
     def test_the_ticket_skills_are_three_and_the_removed_ones_are_gone(self):
         """qa-analyze, qa-trace and qa-report became modes of qa-plan and qa-run (0.36), as qa-ticket became qa-verify
         (0.22): their folders are gone, and no file names them but the guide's one migration line."""

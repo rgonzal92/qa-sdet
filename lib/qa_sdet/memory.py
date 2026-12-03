@@ -8,7 +8,9 @@ import json
 import os
 import re
 import sqlite3
+import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 from . import cards, codemap, core, scrub, workspace
 
@@ -734,3 +736,30 @@ def bug_sync(con, data):
     elif unchanged:
         out.append(f"{unchanged} filed bug(s) still open")
     return "\n".join(out)
+
+
+def move_db_paths(old: Path, new: Path, con: sqlite3.Connection | None = None) -> None:
+    """The memory DB's paths under the moved folder (bug drafts, the run files that sighted a bug) moved with it. When
+    `con` is None, opens the DB only if it already exists; a busy or unreadable DB is said, not fatal: the folder has
+    moved already."""
+    if con is None and not core.db_path().is_file():
+        return
+    was = str(old) + os.sep
+    lo, hi = core.prefix_bounds(was)  # never LIKE: a _ or % in a path is no wildcard
+    moved = (str(new) + os.sep, len(was) + 1, lo, hi)
+    try:
+        own = con is None
+        db = core.connect() if con is None else con
+        try:
+            with db:
+                db.execute(
+                    "UPDATE bugs SET draft_path = ? || substr(draft_path, ?) WHERE draft_path >= ? AND draft_path < ?",
+                    moved,
+                )
+                db.execute("UPDATE OR IGNORE sightings SET src = ? || substr(src, ?) WHERE src >= ? AND src < ?", moved)
+                db.execute("DELETE FROM sightings WHERE src >= ? AND src < ?", (lo, hi))  # the new path had it already
+        finally:
+            if own:
+                db.close()
+    except (sqlite3.Error, core.BadInput) as e:
+        print(f"qa-mem: {old.name} -> {new.name}: the memory DB's paths were not updated ({e})", file=sys.stderr)

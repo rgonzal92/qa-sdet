@@ -1,6 +1,9 @@
 """Tickets across run folders: `inbox` (Jira tickets assigned to me), `prep` (one ticket's bundle) and `trace`."""
 
+from __future__ import annotations
+
 import json
+import os
 import re
 import shutil
 from datetime import datetime
@@ -8,20 +11,91 @@ from pathlib import Path
 
 from . import core, jira, md, results, runstate, scrub, workspace
 
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:  # NOSONAR
+    import sqlite3
+    from typing import Any
+
+    from .contracts import JsonObj
+
 SEARCH_LIMIT = 50  # the qa-inbox skill's `--limit`: a search that brings exactly this many may have stopped there
 
 
 # ---------- inbox: Jira tickets assigned to me, NEW ones flagged ----------
 
 
-def inbox_items(data):
-    """acli search JSON (a list, or {issues|workItems|values: [...]}) -> [{key, summary, status, priority, updated}]."""
-    if isinstance(data, dict):
-        data = next((data[k] for k in ("issues", "workItems", "values") if isinstance(data.get(k), list)), None)
-    if not isinstance(data, list):
+@core.record
+class ParsedInbox:
+    """Normalized Jira search items with completeness metadata deciding whether absent ticket folders may be archived."""
+
+    items: list[JsonObj]  # normalized valid items (before dedup), same shape as inbox_items()
+    raw_count: int  # len(raw_list) before skipping malformed elements
+    complete: bool  # True only when archiving absent keys is provably safe
+    skip_reason: str  # "" when complete; plain-English explanation otherwise
+
+
+def _jira_error(data: dict[str, Any]) -> str:
+    """The error text of a Jira REST error payload (errorMessages, errors or error), else ''."""
+    if msgs := data.get("errorMessages"):
+        if isinstance(msgs, list):
+            return "; ".join(str(m).strip() for m in msgs if str(m).strip()) or str(msgs)
+        return str(msgs).strip() or str(msgs)
+    if errs := data.get("errors"):
+        if isinstance(errs, dict):
+            return "; ".join(f"{k}: {v}" for k, v in errs.items())
+        return str(errs)
+    if err := data.get("error"):
+        return str(err)
+    return ""
+
+
+def _int_field(envelope: dict[str, Any], key: str) -> int | None:
+    """An integer field of a Jira envelope (rejecting bool), else None."""
+    v = envelope.get(key)
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _completeness_skip(envelope: dict[str, Any] | None, raw_count: int, valid_count: int, from_sync: bool) -> str:
+    """Why archiving absent ticket folders must be skipped for this inbox payload, or '' when the list is complete."""
+    proved_complete = False
+    if envelope is not None:
+        if envelope.get("isLast") is False:
+            return "Jira returned a partial page (isLast=false)"
+        if envelope.get("nextPageToken") or envelope.get("nextPage"):
+            return "Jira returned a partial page (nextPageToken present)"
+        start_at = _int_field(envelope, "startAt")
+        if start_at is not None and start_at > 0:
+            return f"Jira returned an offset page (startAt={start_at})"
+        total = _int_field(envelope, "total")
+        if total is not None and total > raw_count:
+            return f"Jira returned {raw_count} of {total} tickets"
+        proved_complete = envelope.get("isLast") is True or (
+            total is not None and total <= raw_count and (start_at or 0) == 0
+        )
+        max_res = _int_field(envelope, "maxResults")
+        if max_res is not None and max_res > 0 and raw_count >= max_res and not proved_complete:
+            return f"Jira search hit maxResults={max_res}"
+    if valid_count != raw_count:
+        return f"{raw_count - valid_count} item(s) could not be read"
+    if not proved_complete and (valid_count >= SEARCH_LIMIT if from_sync else valid_count == SEARCH_LIMIT):
+        return f"inbox search hit the {SEARCH_LIMIT}-ticket limit; narrow inboxJql"
+    return ""
+
+
+def parse_inbox(data: Any, *, from_sync: bool = False) -> ParsedInbox:
+    """Parse acli search JSON (a list, or {issues|workItems|values: [...]}) into normalized items and completeness."""
+    envelope = data if isinstance(data, dict) else None
+    if envelope is not None and (err := _jira_error(envelope)):
+        raise core.BadInput(f"inbox: Jira returned an error ({core.short(err, 200)})")
+    raw = (
+        next((envelope[k] for k in ("issues", "workItems", "values") if isinstance(envelope.get(k), list)), None)
+        if envelope is not None
+        else data
+    )
+    if not isinstance(raw, list):
         raise core.BadInput("inbox: expected a list of Jira items (or an object with issues / workItems / values)")
-    out = []
-    for it in data:
+    out: list[JsonObj] = []
+    for it in raw:
         if not isinstance(it, dict) or not workspace.KEY_RE.fullmatch(str(it.get("key") or "").upper()):
             continue
         f = fd if isinstance(fd := it.get("fields"), dict) else {}
@@ -35,12 +109,17 @@ def inbox_items(data):
                 "updated": str(get("updated") or ""),
             }
         )
-    if data and not out:  # another JSON shape must not read as "no open tickets"
+    if raw and not out:  # another JSON shape must not read as "no open tickets"
         raise core.BadInput(
-            f'inbox: none of the {len(data)} items has a Jira key ("key": "PROJ-1234"); ask the search for '
-            "the key field"
+            f'inbox: none of the {len(raw)} items has a Jira key ("key": "PROJ-1234"); ask the search for the key field'
         )
-    return out
+    skip = _completeness_skip(envelope, len(raw), len(out), from_sync)
+    return ParsedInbox(items=out, raw_count=len(raw), complete=not skip, skip_reason=skip)
+
+
+def inbox_items(data: Any) -> list[JsonObj]:
+    """acli search JSON (a list, or {issues|workItems|values: [...]}) -> [{key, summary, status, priority, updated}]."""
+    return parse_inbox(data).items
 
 
 def _seen_map(raw):
@@ -56,12 +135,7 @@ def _seen_map(raw):
     return {}
 
 
-def unread_plan_key(p, d):
-    """The key of a ticket's own folder (qa-out/tickets/<KEY>-<slug>/ or <KEY>/, `d` its load_run) that ran but whose
-    plan.json gives no ticket a verdict (it can't be read): that ticket's newest run is BLOCKED, and no older folder's
-    verdict stands in for it."""
-    ran_unread = (d["runs"] or d["unread"]) and not results.plan_tickets(d["plan"])
-    return workspace.ticket_folder_key(p.name) if ran_unread else ""
+unread_plan_key = results.unread_plan_key
 
 
 def _qa_verdicts_by_key(qa_out, keys):
@@ -94,18 +168,204 @@ def _qa_verdicts_by_key(qa_out, keys):
     return found
 
 
+@core.record
+class ArchiveResult:
+    """Outcome of reconciling qa-out/tickets/ against qa-out/archive/ for one inbox run."""
+
+    archived: list[tuple[str, str]]  # [(src_name, dst_name), ...] moved tickets/ -> archive/
+    restored: list[tuple[str, str]]  # [(src_name, dst_name), ...] moved archive/ -> tickets/
+    skipped: list[str]  # human-readable skip/conflict notices
+
+
+def _free_archive_dest(adir: Path, name: str) -> Path | None:
+    """First unused destination in qa-out/archive/ for folder `name`: `name`, else `name-2`..`name-999`, else None."""
+    dst = adir / name
+    if not os.path.lexists(dst):
+        return dst
+    for n in range(2, 1000):
+        cand = adir / f"{name}-{n}"
+        if not os.path.lexists(cand):
+            return cand
+    return None
+
+
+def _restore_archived(qa_out: Path, active_keys: set[str], res: ArchiveResult, moved: list[tuple[Path, Path]]) -> None:
+    """Move archived folders for keys present in `active_keys` from qa-out/archive/ back into qa-out/tickets/."""
+    adir = qa_out / core.ARCHIVE_DIR
+    if not active_keys or not adir.is_dir():
+        return
+    by_key: dict[str, list[Path]] = {}
+    try:
+        entries = sorted(adir.iterdir(), key=lambda p: p.name)
+    except OSError as e:
+        res.skipped.append(f"restore from {core.ARCHIVE_DIR}/ ({e.strerror or e})")
+        return
+    for p in entries:
+        if p.is_dir() and not p.is_symlink() and (key := workspace.ticket_folder_key(p.name)):
+            by_key.setdefault(key, []).append(p)
+    tdir: Path | None = None
+    for key in sorted(by_key):
+        if key not in active_keys:
+            continue
+        folders = by_key[key]
+        if len(folders) > 1:
+            names = ", ".join(p.name for p in folders)
+            res.skipped.append(f"restore of {key} (multiple archived folders in {core.ARCHIVE_DIR}/: {names})")
+            continue
+        src = folders[0]
+        if existing := workspace.ticket_entries(qa_out, key):
+            names = ", ".join(p.relative_to(qa_out).as_posix() for p in existing)
+            res.skipped.append(f"restore of {core.ARCHIVE_DIR}/{src.name} (active entry already exists: {names})")
+            continue
+        try:
+            if tdir is None:
+                tdir = core.ensure_tickets_dir(qa_out)
+            dst = tdir / src.name
+            if os.path.lexists(dst):
+                res.skipped.append(
+                    f"restore of {core.ARCHIVE_DIR}/{src.name} ({core.TICKETS_DIR}/{src.name} already exists)"
+                )
+                continue
+            os.rename(src, dst)
+        except (OSError, core.BadInput) as e:
+            res.skipped.append(f"restore of {core.ARCHIVE_DIR}/{src.name} ({e})")
+            continue
+        res.restored.append((src.name, dst.name))
+        moved.append((src, dst))
+
+
+def _archive_departed(
+    qa_out: Path,
+    active_keys: set[str],
+    *,
+    complete: bool,
+    skip_reason: str,
+    res: ArchiveResult,
+    moved: list[tuple[Path, Path]],
+) -> None:
+    """Move ticket folders absent from `active_keys` from qa-out/tickets/ into qa-out/archive/ when `complete`."""
+    tdir = qa_out / core.TICKETS_DIR
+    if not tdir.is_dir():
+        return
+    try:
+        entries = sorted(tdir.iterdir(), key=lambda p: p.name)
+    except OSError as e:
+        res.skipped.append(f"archiving from {core.TICKETS_DIR}/ ({e.strerror or e})")
+        return
+    departed = [
+        p
+        for p in entries
+        if p.is_dir() and not p.is_symlink() and (key := workspace.ticket_folder_key(p.name)) and key not in active_keys
+    ]
+    if not departed:
+        return
+    if not complete:
+        res.skipped.append(
+            f"archiving ({skip_reason or 'inbox results may be incomplete'}); kept {len(departed)} folder(s) in "
+            f"{core.TICKETS_DIR}/"
+        )
+        return
+    adir: Path | None = None
+    for src in departed:
+        if workspace.live_in(qa_out, src):
+            res.skipped.append(f"archive of {core.TICKETS_DIR}/{src.name} (a run is active in it)")
+            continue
+        try:
+            if adir is None:
+                adir = core.ensure_archive_dir(qa_out)
+            dst = _free_archive_dest(adir, src.name)
+            if dst is None:
+                res.skipped.append(f"archive of {core.TICKETS_DIR}/{src.name} (no free name in {core.ARCHIVE_DIR}/)")
+                continue
+            os.rename(src, dst)
+        except (OSError, core.BadInput) as e:
+            res.skipped.append(f"archive of {core.TICKETS_DIR}/{src.name} ({e})")
+            continue
+        res.archived.append((src.name, dst.name))
+        moved.append((src, dst))
+
+
+def reconcile_archive(
+    qa_out: Path,
+    active_keys: set[str],
+    *,
+    complete: bool,
+    skip_reason: str = "",
+    con: sqlite3.Connection | None = None,
+) -> ArchiveResult:
+    """Reconcile qa-out/tickets/ and qa-out/archive/ against `active_keys`: restore returning archived folders first,
+    then archive departed ticket folders when `complete` is True; update memory DB paths and qa-out/README.md."""
+    res = ArchiveResult(archived=[], restored=[], skipped=[])
+    if not os.path.lexists(qa_out):
+        return res
+    if qa_out.is_symlink() or not qa_out.is_dir():
+        res.skipped.append(f"reconciliation ({qa_out.name} is not a real folder)")
+        return res
+    qa_out = qa_out.resolve()
+    moved: list[tuple[Path, Path]] = []
+    with workspace.qa_out_lock(qa_out):
+        for root in (qa_out / core.TICKETS_DIR, qa_out / core.ARCHIVE_DIR):
+            if os.path.lexists(root) and (root.is_symlink() or not root.is_dir()):
+                res.skipped.append(f"reconciliation (qa-out/{root.name} is not a real folder)")
+                return res
+        _restore_archived(qa_out, active_keys, res, moved)
+        _archive_departed(qa_out, active_keys, complete=complete, skip_reason=skip_reason, res=res, moved=moved)
+    if moved:
+        from . import memory, report
+
+        for old_abs, new_abs in moved:
+            memory.move_db_paths(old_abs, new_abs, con=con)
+        readme = qa_out / "README.md"
+        if readme.is_file() and not readme.is_symlink():
+            with workspace.qa_out_lock(qa_out):
+                core.write(readme, report.render_index(qa_out))
+    return res
+
+
+def format_archive_summary(res: ArchiveResult) -> str:
+    """Concise `archive:` status line(s) for CLI output, or '' when nothing moved or was skipped."""
+    fmt_move = lambda src, dst: f"{src} -> {dst} (existing archive kept)" if src != dst else src
+    clauses: list[str] = []
+    if res.archived:
+        names = ", ".join(fmt_move(s, d) for s, d in res.archived)
+        clauses.append(f"archived {len(res.archived)} to qa-out/{core.ARCHIVE_DIR}/ ({names})")
+    if res.restored:
+        names = ", ".join(fmt_move(s, d) for s, d in res.restored)
+        clauses.append(f"restored {len(res.restored)} to qa-out/{core.TICKETS_DIR}/ ({names})")
+    lines = [f"archive: {'; '.join(clauses)}"] if clauses else []
+    lines += [f"archive: skipped {detail}" for detail in res.skipped]
+    return "\n".join(lines)
+
+
 def inbox_path(project, create=False):
     """qa-out/INBOX.md of the project."""
     return (core.ensure_qa_out(project) if create else core.qa_out_of(project)) / "INBOX.md"
 
 
-def inbox(con, project, data, prefix=None, today=None):
-    """Markdown for INBOX.md (also printed), written in the project's qa-out; tracks {key: status} in meta inbox_seen and
-    cross-references the verdicts in qa-out/."""
+def inbox_run(
+    con: sqlite3.Connection,
+    project: str | Path,
+    data: Any,
+    prefix: str | None = None,
+    today: str | None = None,
+    *,
+    from_sync: bool = False,
+) -> tuple[str, ArchiveResult]:
+    """(INBOX.md Markdown, ArchiveResult): reconcile qa-out/tickets/ <-> qa-out/archive/, render and write INBOX.md,
+    and update meta inbox_seen."""
     proj = workspace.project_dir(project)  # a typo must not create a stray folder
-    out = proj / "qa-out"
-    came = inbox_items(data)
-    items = list({x["key"]: x for x in came}.values())  # a key listed twice (paged search) is one ticket
+    parsed = data if isinstance(data, ParsedInbox) else parse_inbox(data, from_sync=from_sync)
+    out = core.qa_out_of(proj)
+    items = list({x["key"]: x for x in parsed.items}.values())  # a key listed twice (paged search) is one ticket
+    active_keys = {x["key"] for x in items}
+    if os.path.lexists(out):
+        if out.is_symlink() or not out.is_dir():
+            core.ensure_qa_out(proj)  # raises BadInput before touching anything
+        archive_res = reconcile_archive(
+            out, active_keys, complete=parsed.complete, skip_reason=parsed.skip_reason, con=con
+        )
+    else:
+        archive_res = ArchiveResult(archived=[], restored=[], skipped=[])
     seen = _seen_map(core.meta(con, "inbox_seen"))
     for x in items:
         if x["key"] not in seen:
@@ -119,13 +379,15 @@ def inbox(con, project, data, prefix=None, today=None):
     items.sort(key=lambda x: rank[x["tag"]])  # stable: NEW, then CHANGED, then unchanged
     new = [x for x in items if x["tag"] == "NEW"]
     changed = [x for x in items if x["tag"] == "CHANGED"]
-    qa_map = _qa_verdicts_by_key(out, {x["key"] for x in items})
+    qa_map = _qa_verdicts_by_key(out, active_keys)
     show_updated = any(x["updated"] for x in items)
     show_qa = bool(qa_map)
     counts = f"{today or datetime.now().strftime('%Y-%m-%d')} · {len(items)} open, {len(new)} new" + (  # noqa: DTZ005 - the user's local date (stored times use core.now(), UTC)
         f", {len(changed)} changed" if changed else ""
     )
-    if len(came) == SEARCH_LIMIT:  # found by audit: `50 open` gave no sign the search stopped there
+    if (
+        len(parsed.items) == SEARCH_LIMIT and not parsed.complete
+    ):  # found by audit: `50 open` gave no sign the search stopped there
         counts += f" (the list may be cut at {SEARCH_LIMIT}: narrow `inboxJql` in the config to see the rest)"
     lines = ["# Jira inbox", counts, ""]
     if items:
@@ -168,7 +430,13 @@ def inbox(con, project, data, prefix=None, today=None):
             if k not in keep:
                 keep[k] = st
         core.set_meta(con, "inbox_seen", json.dumps(keep))
-    return text
+    return text, archive_res
+
+
+def inbox(con, project, data, prefix=None, today=None):
+    """Markdown for INBOX.md (also printed), written in the project's qa-out; tracks {key: status} in meta inbox_seen and
+    cross-references the verdicts in qa-out/."""
+    return inbox_run(con, project, data, prefix, today)[0]
 
 
 # ---------- prep: single deterministic read-only ticket+plan+rules+memory bundle ----------
@@ -465,11 +733,18 @@ def inbox_sync(con, project):
     if err:
         hint = ": run `acli jira auth login`" if jira.ACLI_AUTH_RE.search(err) else ""
         raise core.BadInput(f"inbox: the inbox search failed ({err}){hint}")
-    out = inbox(con, project, inbox_items(data), cfg.get("jiraKeyPrefix")).rstrip("\n")
+    out, archive_res = inbox_run(con, project, data, cfg.get("jiraKeyPrefix"), from_sync=True)
+    out = out.rstrip("\n")
+    archive_note = format_archive_summary(archive_res)
     if synced is None:
         tail = "bug-sync: no FILED bugs with a Jira key to sync"
     elif synced[1]:
         tail = f"bug-sync: the Jira search failed ({synced[1]}); nothing changed"
     else:
         tail = "bug-sync: " + memory.bug_sync(con, synced[0])
-    return f"{out}\n\n{tail}\nqa-mem inbox: wrote {inbox_path(Path(project).resolve())}"
+    footer = [
+        *(archive_note.splitlines() if archive_note else []),
+        tail,
+        f"qa-mem inbox: wrote {inbox_path(Path(project).resolve())}",
+    ]
+    return f"{out}\n\n" + "\n".join(footer)

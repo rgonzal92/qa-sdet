@@ -594,10 +594,13 @@ def cmd_inbox(args: list[str]) -> int | None:
         data = json.loads(sys.stdin.read())
     except (OSError, ValueError, RecursionError) as e:  # RecursionError: garbage nested too deep
         raise core.BadInput(f"inbox: can't read Jira JSON ({e})") from e
-    items = inbox.inbox_items(data)  # bad input fails before the DB is opened
+    parsed = inbox.parse_inbox(data)  # bad input fails before the DB is opened
     con = core.connect()
     try:
-        print(inbox.inbox(con, o["_"][0], items, core.config().get("jiraKeyPrefix")), end="")
+        text, archive_res = inbox.inbox_run(con, o["_"][0], parsed, core.config().get("jiraKeyPrefix"))
+        print(text, end="")
+        if note := inbox.format_archive_summary(archive_res):
+            print(note, file=sys.stderr)
         print(f"qa-mem inbox: wrote {inbox.inbox_path(Path(o['_'][0]).resolve())}", file=sys.stderr)
     finally:
         con.close()

@@ -757,7 +757,7 @@ def linked(p):
 
 
 # lib's core.RUN_ROOTS_ONLY (tests/test_guard.py LibMirrorsGuard pins the two): qa-out's folders that are no run
-RUN_ROOTS_ONLY = ("runs", "tickets", "init", "traces", "bug-drafts")
+RUN_ROOTS_ONLY = ("runs", "tickets", "archive", "init", "traces", "bug-drafts")
 
 
 def run_file(call, p):

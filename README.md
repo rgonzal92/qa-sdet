@@ -46,7 +46,7 @@ qa-out/                        in your project, kept out of git: everything a ru
   README.md                    index of every ticket and plan, newest first
   tickets/PROJ-1234-speed-limit-form/REPORT.md   open this: outcome, results, findings, risks, questions
   tickets/PROJ-1234-speed-limit-form/bugs/ evidence/ repro/   bug drafts, screenshots and videos, Playwright repro specs
-  runs/ init/ traces/ bug-drafts/ INBOX.md plugin-log.jsonl   explorations, the code map, saved traces, staged bug tickets, your inbox, the plugin's log
+  archive/ runs/ init/ traces/ bug-drafts/ INBOX.md plugin-log.jsonl   archived tickets, explorations, code map, saved traces, staged bug tickets, inbox, plugin log
 ~/.local/share/qa-sdet/<app>.db                     the app's memory
 ~/.config/qa-sdet/config.json                       your settings
 ```

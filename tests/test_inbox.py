@@ -370,6 +370,86 @@ class Inbox(Base):
             self.assertEqual(inbox.unread_plan_key(self.proj / "qa-out" / name, d), key, name)
 
 
+class ParseInbox(Base):
+    """inbox.parse_inbox inspects raw Jira payloads before flattening so errors fail and partial pages skip archiving."""
+
+    def items(self, n):
+        return [{"key": f"PROJ-{i}", "fields": {"summary": f"t{i}"}} for i in range(1, n + 1)]
+
+    def test_complete_lists_are_marked_complete(self):
+        for n in (0, 1, inbox.SEARCH_LIMIT - 1):
+            with self.subTest(n=n):
+                p = inbox.parse_inbox(self.items(n))
+                self.assertEqual((len(p.items), p.raw_count, p.complete, p.skip_reason), (n, n, True, ""))
+        empty_ok = inbox.parse_inbox({"issues": [], "errorMessages": [], "errors": {}})
+        self.assertEqual(
+            (empty_ok.items, empty_ok.raw_count, empty_ok.complete, empty_ok.skip_reason), ([], 0, True, "")
+        )
+
+    def test_jira_error_envelopes_raise_bad_input(self):
+        envelopes = [
+            {"issues": [], "errorMessages": ["bad JQL"]},
+            {"issues": [], "errors": {"jql": "invalid"}},
+            {"issues": [], "error": "timeout"},
+            {"errorMessages": ["unauthorized"]},
+        ]
+        for data in envelopes:
+            with self.subTest(data=data), self.assertRaisesRegex(core.BadInput, "Jira returned an error"):
+                inbox.parse_inbox(data)
+            with self.subTest(inbox_items=data), self.assertRaises(core.BadInput):
+                inbox.inbox_items(data)
+
+    def test_pagination_and_partial_envelopes_disable_archiving(self):
+        ten = self.items(10)
+        cases = [
+            ({"issues": ten, "isLast": False}, "isLast=false"),
+            ({"issues": ten, "nextPageToken": "tok-1"}, "nextPageToken"),
+            ({"issues": ten, "nextPage": "https://jira.example/next"}, "nextPageToken"),
+            ({"issues": ten, "startAt": 50}, "startAt=50"),
+            ({"issues": ten, "total": 60}, "10 of 60"),
+            ({"issues": ten, "maxResults": 10}, "maxResults=10"),
+        ]
+        for data, want in cases:
+            with self.subTest(want=want):
+                p = inbox.parse_inbox(data)
+                self.assertEqual((len(p.items), p.raw_count, p.complete), (10, 10, False))
+                self.assertIn(want, p.skip_reason)
+
+    def test_explicit_completion_proof_allows_archiving_at_limit(self):
+        fifty = self.items(inbox.SEARCH_LIMIT)
+        ten = self.items(10)
+        for data in (
+            {"issues": fifty, "isLast": True},
+            {"issues": fifty, "total": inbox.SEARCH_LIMIT, "startAt": 0},
+            {"issues": ten, "maxResults": 10, "isLast": True},
+            {"issues": ten, "maxResults": 10, "total": 10, "startAt": 0},
+        ):
+            with self.subTest(keys=sorted(data)):
+                for from_sync in (False, True):
+                    p = inbox.parse_inbox(data, from_sync=from_sync)
+                    self.assertEqual((p.complete, p.skip_reason), (True, ""))
+
+    def test_dropped_malformed_items_disable_archiving(self):
+        data = [{"key": "PROJ-1"}, {"nokey": 1}, "junk"]
+        p = inbox.parse_inbox(data)
+        self.assertEqual([x["key"] for x in p.items], ["PROJ-1"])
+        self.assertEqual((p.raw_count, p.complete), (3, False))
+        self.assertIn("2 item(s) could not be read", p.skip_reason)
+        even_last = inbox.parse_inbox({"issues": data, "isLast": True})
+        self.assertFalse(even_last.complete)
+
+    def test_limit_boundary_for_sync_and_stdin(self):
+        n = inbox.SEARCH_LIMIT
+        at_limit = self.items(n)
+        for from_sync in (False, True):
+            p = inbox.parse_inbox(at_limit, from_sync=from_sync)
+            self.assertFalse(p.complete, from_sync)
+            self.assertIn(f"{n}-ticket limit", p.skip_reason)
+        above = self.items(n + 1)
+        self.assertFalse(inbox.parse_inbox(above, from_sync=True).complete)
+        self.assertTrue(inbox.parse_inbox(above, from_sync=False).complete)
+
+
 REAL_RUN = subprocess.run  # prep's source folders read their git state (git, read-only): never acli's to answer
 
 
@@ -473,6 +553,513 @@ class InboxSync(Base):
             code, _, err = cli("inbox", str(self.proj))
         self.assertEqual(code, 2)
         self.assertIn("acli jira auth login", err)
+
+    def test_sync_archives_departed_restores_returning_and_skips_on_error_or_limit(self):
+        import subprocess
+
+        from support import done
+
+        self.config(jiraKeyPrefix="PROJ")
+        # Create an active folder that is absent from Inbox.ACLI (PROJ-5, PROJ-7) and an archived folder for PROJ-5
+        departed = self.rundir("tickets/PROJ-1-old", plan=PLAN1, runs=[("form", RUN1)])
+        archived_returning = self.rundir("archive/PROJ-5-returning", plan=PLAN1, runs=[("form", RUN1)])
+        calls = []
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=self.fake(calls)),
+        ):
+            code, out, err = cli("inbox", str(self.proj))
+        self.assertEqual((code, err), (0, ""))
+        self.assertFalse(departed.exists())
+        self.assertTrue((self.home / "archive/PROJ-1-old").is_dir())
+        self.assertFalse(archived_returning.exists())
+        self.assertTrue((self.home / "tickets/PROJ-5-returning").is_dir())
+        # archive: summary appears between Next: and bug-sync:
+        lines = out.splitlines()
+        next_i = next(i for i, ln in enumerate(lines) if ln.startswith("Next:"))
+        arch_i = next(i for i, ln in enumerate(lines) if ln.startswith("archive: "))
+        sync_i = next(i for i, ln in enumerate(lines) if ln.startswith("bug-sync:"))
+        self.assertLess(next_i, arch_i)
+        self.assertLess(arch_i, sync_i)
+        self.assertIn("archived 1 to qa-out/archive/ (PROJ-1-old)", lines[arch_i])
+        self.assertIn("restored 1 to qa-out/tickets/ (PROJ-5-returning)", lines[arch_i])
+
+        # Steady-state second run prints no archive: line
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=self.fake(calls)),
+        ):
+            code2, out2, _ = cli("inbox", str(self.proj))
+        self.assertEqual(code2, 0)
+        self.assertNotIn("archive:", out2)
+
+        # Timeout leaves tickets/ untouched and exits 2
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(["acli"], 60)),
+        ):
+            code3, _, err3 = cli("inbox", str(self.proj))
+        self.assertEqual(code3, 2)
+        self.assertIn("timed out", err3)
+        self.assertTrue((self.home / "tickets/PROJ-5-returning").is_dir())
+
+        # Search hitting SEARCH_LIMIT (50) skips archiving while keeping departed folders safe
+        fifty = [{"key": f"ZZ-{i}", "fields": {"summary": f"t{i}"}} for i in range(inbox.SEARCH_LIMIT)]
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", return_value=done(0, out=json.dumps(fifty))),
+        ):
+            code4, out4, _ = cli("inbox", str(self.proj))
+        self.assertEqual(code4, 0)
+        self.assertTrue((self.home / "tickets/PROJ-5-returning").is_dir())
+        self.assertIn("archive: skipped archiving (inbox search hit the 50-ticket limit", out4)
+
+
+class InboxArchive(Base):
+    """Automatic archiving of departed ticket folders (tickets/ -> archive/) and restoration on return."""
+
+    def ticket_plan(self, key, summary="Ticket"):
+        return {
+            **PLAN1_ANSWERED,
+            "title": key,
+            "tickets": [{**PLAN1_ANSWERED["tickets"][0], "key": key, "summary": summary}],
+            "cases": [{**c, "ticket": key} for c in PLAN1_ANSWERED["cases"]],
+        }
+
+    def make_ticket(self, folder_name, key, *, status="PASS", with_report=True, with_bug=False):
+        from qa_sdet import report
+
+        cases = [
+            {"id": "TC-1", "status": status, "actual": "ok", **({"bug": "BUG-1"} if with_bug else {})},
+            {"id": "TC-2", "status": "PASS", "actual": "ok"},
+        ]
+        bugs = (
+            [
+                {
+                    "id": "BUG-1",
+                    "route": "/form",
+                    "title": "Bad value",
+                    "symptom": f"s-{key}",
+                    "draft_path": "bugs/BUG-1.md",
+                }
+            ]
+            if with_bug
+            else []
+        )
+        run_data = {
+            **RUN1,
+            "run_id": f"ticket-{key.lower()}-1",
+            "mode": "ticket",
+            "summary": f"Tested {key}",
+            "cases": cases,
+            "bugs": bugs,
+        }
+        d = self.rundir(
+            f"tickets/{folder_name}",
+            plan=self.ticket_plan(key, summary=f"Summary {key}"),
+            runs=[("form", run_data)],
+        )
+        if with_bug:
+            (d / "bugs/BUG-1.md").write_text(f"# Bug for {key}\n\nSteps to reproduce {key}.\n")
+            (d / "evidence/BUG-1.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            (d / "repro/BUG-1.spec.ts").write_text("// repro\n")
+            (d / ".data/jira-dups.json").write_text('{"BUG-1": []}\n')
+        (d / ".data/requests-form.log").write_text("[1] GET /api 200\n")
+        if with_report:
+            report.write_report(d)
+        return d
+
+    def test_departed_tickets_archive_lazily_and_active_ones_stay(self):
+        self.config(jiraKeyPrefix="PROJ")
+        t1 = self.make_ticket("PROJ-1-login", "PROJ-1")
+        t2 = self.make_ticket("PROJ-2", "PROJ-2")
+        t5 = self.make_ticket("PROJ-5-keep", "PROJ-5")
+
+        # All active: archive/ is NOT created lazily
+        all_items = [{"key": k, "fields": {"summary": k}} for k in ("PROJ-1", "PROJ-2", "PROJ-5")]
+        code, out, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(all_items))
+        self.assertEqual(code, 0)
+        self.assertFalse((self.home / "archive").exists())
+        self.assertEqual(err, f"qa-mem inbox: wrote {self.home / 'INBOX.md'}\n")
+        self.assertEqual(out, (self.home / "INBOX.md").read_text())
+
+        # PROJ-1 (resolved) and PROJ-2 (reassigned/excluded by JQL) leave inbox -> archived
+        code, out, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-5"}]))
+        self.assertEqual(code, 0)
+        self.assertEqual(out, (self.home / "INBOX.md").read_text())
+        self.assertEqual(
+            out.splitlines()[-1],
+            "Next: nothing to test: every listed ticket already passed QA here (they are still open in Jira)",
+        )
+        self.assertFalse(t1.exists())
+        self.assertFalse(t2.exists())
+        self.assertTrue(t5.is_dir())
+        adir = self.home / "archive"
+        self.assertTrue(adir.is_dir())
+        self.assertEqual(stat.S_IMODE(adir.stat().st_mode), 0o700)
+        self.assertTrue((adir / "PROJ-1-login").is_dir())
+        self.assertTrue((adir / "PROJ-2").is_dir())
+        self.assertIn("archive: archived 2 to qa-out/archive/ (PROJ-1-login, PROJ-2)", err)
+        self.assertTrue(err.endswith(f"qa-mem inbox: wrote {self.home / 'INBOX.md'}\n"))
+        index = (self.home / "README.md").read_text()
+        self.assertNotIn("PROJ-1-login", index)
+        self.assertNotIn("PROJ-2", index)
+        self.assertIn("(tickets/PROJ-5-keep/REPORT.md)", index)
+
+    def test_artifacts_mtimes_db_paths_and_ingest_survive_archive_and_restore(self):
+        import os
+
+        from qa_sdet import cards, ingest, memory
+
+        self.config(jiraKeyPrefix="PROJ")
+        t1 = self.make_ticket("PROJ-1-login", "PROJ-1", status="FAIL", with_bug=True)
+        self.assertEqual(ingest.ingest_pending(self.home), 2)  # plan.json + run-form.json
+        self.assertTrue((t1 / ".data/run-form.json.ingested").is_file())
+        tracked = [
+            "REPORT.md",
+            "jira-comment.txt",
+            "bugs/BUG-1.md",
+            "evidence/BUG-1.png",
+            "repro/BUG-1.spec.ts",
+            ".data/plan.json",
+            ".data/run-form.json",
+            ".data/run-form.json.ingested",
+            ".data/history.jsonl",
+            ".data/jira-dups.json",
+            ".data/requests-form.log",
+        ]
+        snap = {rel: ((t1 / rel).read_bytes(), (t1 / rel).stat().st_mtime_ns) for rel in tracked}
+
+        # Archive PROJ-1 via empty inbox
+        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        self.assertEqual(code, 0)
+        self.assertIn("archived 1 to qa-out/archive/ (PROJ-1-login)", err)
+        arch = self.home / "archive/PROJ-1-login"
+        for rel, (raw, ns) in snap.items():
+            self.assertEqual((arch / rel).read_bytes(), raw, rel)
+            self.assertEqual((arch / rel).stat().st_mtime_ns, ns, rel)
+        # DB paths point to archive/ so bugs and card stay accurate
+        con = core.connect()
+        try:
+            self.assertIn(str(arch / "bugs/BUG-1.md"), memory.bugs(con, "OPEN"))
+            srcs = [r[0] for r in con.execute("SELECT src FROM sightings")]
+            self.assertEqual(srcs, [str(arch / ".data/run-form.json")])
+            self.assertIn("Bad value", cards.card(con, "/form"))
+        finally:
+            con.close()
+        # ingest_pending ignores archive/
+        (arch / ".data/run-extra.json").write_text(json.dumps(RUN1))
+        self.assertEqual(ingest.ingest_pending(self.home), 0)
+        (arch / ".data/run-extra.json").unlink()
+
+        # Restore PROJ-1 when it returns to inbox (with a status change -> CHANGED + immediate Last QA)
+        cli(
+            "inbox",
+            str(self.proj),
+            "--stdin",
+            stdin=json.dumps([{"key": "PROJ-1", "fields": {"status": {"name": "In Progress"}}}]),
+        )
+        # Already restored now; check artifacts, DB paths, Last QA, and ingest sentinel
+        self.assertTrue(t1.is_dir())
+        self.assertFalse(arch.exists())
+        for rel, (raw, ns) in snap.items():
+            self.assertEqual((t1 / rel).read_bytes(), raw, rel)
+            self.assertEqual((t1 / rel).stat().st_mtime_ns, ns, rel)
+        con = core.connect()
+        try:
+            self.assertIn(str(t1 / "bugs/BUG-1.md"), memory.bugs(con, "OPEN"))
+            srcs = [r[0] for r in con.execute("SELECT src FROM sightings")]
+            self.assertEqual(srcs, [str(t1 / ".data/run-form.json")])
+        finally:
+            con.close()
+        # Restored folder still has .ingested sentinel -> ingest_pending does not re-ingest
+        self.assertEqual(ingest.ingest_pending(self.home), 0)
+        self.assertIn("(tickets/PROJ-1-login/REPORT.md)", (self.home / "README.md").read_text())
+        self.assertFalse((self.home / "archive/PROJ-1-login").exists())
+        # Verify immediate Last QA and CHANGED on a fresh archive -> return with changed status
+        cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        self.assertTrue(arch.is_dir())
+        code, out, err = cli(
+            "inbox",
+            str(self.proj),
+            "--stdin",
+            stdin=json.dumps([{"key": "PROJ-1", "fields": {"summary": "Back", "status": {"name": "Ready for QA"}}}]),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("restored 1 to qa-out/tickets/ (PROJ-1-login)", err)
+        self.assertIn("| CHANGED | PROJ-1 | Back | Ready for QA |  | ❌ FAIL |", out)
+        # No README.md created if it never existed
+        (self.home / "README.md").unlink()
+        cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        self.assertFalse((self.home / "README.md").exists())
+        self.assertEqual(os.path.isdir(arch), True)
+
+    def test_empty_inbox_archives_tickets_only_and_leaves_other_folders_alone(self):
+        t1 = self.make_ticket("PROJ-1-login", "PROJ-1", with_report=False)
+        (self.home / "tickets/misc").mkdir(parents=True)
+        run_dir = self.rundir("runs/2026-12-01-explore", plan={"kind": "explore", "tickets": [], "cases": []})
+        text_plan = self.rundir("2026-11-24-plan-x", plan=self.ticket_plan("PROJ-3"))
+        dated = self.rundir("2026-11-23-PROJ-1", plan=self.ticket_plan("PROJ-1"))
+        legacy = self.rundir("PROJ-9", plan=self.ticket_plan("PROJ-9"))
+
+        for payload in ("[]", json.dumps({"issues": []})):
+            if not t1.exists() and (self.home / "archive/PROJ-1-login").exists():
+                (self.home / "archive/PROJ-1-login").rename(t1)
+            code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin=payload)
+            self.assertEqual(code, 0)
+            self.assertIn("No open tickets", out)
+            self.assertFalse(t1.exists())
+            self.assertTrue((self.home / "archive/PROJ-1-login").is_dir())
+            for kept in (self.home / "tickets/misc", run_dir, text_plan, dated, legacy):
+                self.assertTrue(kept.is_dir(), kept)
+
+    def test_failed_retrieval_moves_zero_folders_and_touches_nothing(self):
+        t1 = self.make_ticket("PROJ-1-login", "PROJ-1")
+        cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1"}]))
+        before_inbox = (self.home / "INBOX.md").read_text()
+        con = core.connect()
+        before_seen = core.meta(con, "inbox_seen")
+        con.close()
+
+        bad_inputs = [
+            "",
+            "{bad json",
+            '{"issues": [], "errorMessages": ["bad JQL"]}',
+            '{"issues": [], "errors": {"jql": "invalid"}}',
+            '{"issues": [], "error": "server failure"}',
+            '[{"id": "10001"}]',
+        ]
+        for raw in bad_inputs:
+            with self.subTest(raw=raw):
+                code, _, _ = cli("inbox", str(self.proj), "--stdin", stdin=raw)
+                self.assertEqual(code, 2)
+                self.assertTrue(t1.is_dir())
+                self.assertFalse((self.home / "archive").exists())
+                self.assertEqual((self.home / "INBOX.md").read_text(), before_inbox)
+                con = core.connect()
+                self.assertEqual(core.meta(con, "inbox_seen"), before_seen)
+                con.close()
+
+    def test_incomplete_retrieval_skips_archiving_but_still_restores_present_tickets(self):
+        t_dep = self.make_ticket("PROJ-1-departed", "PROJ-1")
+        t_ret = self.make_ticket("PROJ-2-returning", "PROJ-2")
+        # Move PROJ-2 into archive first
+        (self.home / "archive").mkdir(mode=0o700)
+        t_ret.rename(self.home / "archive/PROJ-2-returning")
+
+        partials = [
+            ({"issues": [{"key": "PROJ-2"}], "isLast": False}, "isLast=false"),
+            ({"issues": [{"key": "PROJ-2"}], "nextPageToken": "tok"}, "nextPageToken"),
+            ({"issues": [{"key": "PROJ-2"}], "startAt": 50}, "startAt=50"),
+            ({"issues": [{"key": "PROJ-2"}], "total": 10}, "1 of 10"),
+            ({"issues": [{"key": "PROJ-2"}], "maxResults": 1}, "maxResults=1"),
+            ([{"key": "PROJ-2"}, {"nokey": 1}], "1 item(s) could not be read"),
+            ([{"key": "PROJ-2"}] + [{"key": f"ZZ-{i}"} for i in range(1, inbox.SEARCH_LIMIT)], "50-ticket limit"),
+        ]
+        for payload, reason in partials:
+            with self.subTest(reason=reason):
+                if t_ret.exists():
+                    t_ret.rename(self.home / "archive/PROJ-2-returning")
+                code, out, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(payload))
+                self.assertEqual(code, 0)
+                self.assertTrue(t_dep.is_dir())  # NOT archived!
+                self.assertTrue(t_ret.is_dir())  # STILL restored!
+                self.assertIn("restored 1 to qa-out/tickets/ (PROJ-2-returning)", err)
+                self.assertIn("archive: skipped archiving", err)
+                self.assertIn(reason, err)
+                self.assertIn("| PROJ-2 |", out)
+
+        # When incomplete but NO departed folders exist in tickets/, emit NO archive: skipped noise
+        t_dep.rename(self.home / "archive/PROJ-1-departed")
+        code, _, err = cli(
+            "inbox", str(self.proj), "--stdin", stdin=json.dumps({"issues": [{"key": "PROJ-2"}], "isLast": False})
+        )
+        self.assertEqual(code, 0)
+        self.assertNotIn("archive:", err)
+
+    def test_naming_conflicts_never_overwrite_on_archive_or_restore(self):
+        # 1. Archive collision with existing dir, file, and symlink in archive/
+        (self.home / "archive").mkdir(parents=True, mode=0o700)
+        existing_dir = self.home / "archive/PROJ-1-login"
+        existing_dir.mkdir()
+        (existing_dir / "keep.txt").write_text("older-archive")
+        (self.home / "archive/PROJ-2-file").write_text("do-not-overwrite")
+        outside = self.t / "outside"
+        outside.mkdir()
+        (self.home / "archive/PROJ-3-link").symlink_to(outside)
+        (self.home / "archive/PROJ-4-old").mkdir()
+
+        t1 = self.make_ticket("PROJ-1-login", "PROJ-1", with_report=False)
+        t2 = self.make_ticket("PROJ-2-file", "PROJ-2", with_report=False)
+        t3 = self.make_ticket("PROJ-3-link", "PROJ-3", with_report=False)
+        t4 = self.make_ticket("PROJ-4-new", "PROJ-4", with_report=False)
+
+        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        self.assertEqual(code, 0)
+        for t in (t1, t2, t3, t4):
+            self.assertFalse(t.exists())
+        self.assertEqual((existing_dir / "keep.txt").read_text(), "older-archive")
+        self.assertTrue((self.home / "archive/PROJ-1-login-2").is_dir())
+        self.assertEqual((self.home / "archive/PROJ-2-file").read_text(), "do-not-overwrite")
+        self.assertTrue((self.home / "archive/PROJ-2-file-2").is_dir())
+        self.assertTrue((self.home / "archive/PROJ-3-link").is_symlink())
+        self.assertTrue((self.home / "archive/PROJ-3-link-2").is_dir())
+        self.assertTrue((self.home / "archive/PROJ-4-old").is_dir())
+        self.assertTrue((self.home / "archive/PROJ-4-new").is_dir())
+        self.assertIn("PROJ-1-login -> PROJ-1-login-2 (existing archive kept)", err)
+
+        # 2. Restore conflict: multiple archived folders for PROJ-1 and PROJ-4 -> skip, never guess
+        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1"}, {"key": "PROJ-4"}]))
+        self.assertEqual(code, 0)
+        self.assertIn("archive: skipped restore of PROJ-1 (multiple archived folders", err)
+        self.assertIn("PROJ-1-login, PROJ-1-login-2", err)
+        self.assertIn("archive: skipped restore of PROJ-4 (multiple archived folders", err)
+        self.assertEqual(list((self.home / "tickets").iterdir()), [])
+
+        # 3. Restore conflict: active entry already exists in tickets/ or legacy qa-out/ top
+        (self.home / "archive/PROJ-5-archived").mkdir()
+        (self.home / "tickets/PROJ-5-active").mkdir()
+        (self.home / "archive/PROJ-6-archived").mkdir()
+        (self.home / "PROJ-6").mkdir()  # legacy top-level folder
+        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-5"}, {"key": "PROJ-6"}]))
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "archive: skipped restore of archive/PROJ-5-archived (active entry already exists: tickets/PROJ-5-active)",
+            err,
+        )
+        self.assertIn("archive: skipped restore of archive/PROJ-6-archived (active entry already exists: PROJ-6)", err)
+        self.assertTrue((self.home / "archive/PROJ-5-archived").is_dir())
+        self.assertTrue((self.home / "archive/PROJ-6-archived").is_dir())
+
+    def test_repeated_transitions_round_trip_and_idempotency(self):
+        t1 = self.make_ticket("PROJ-1-login", "PROJ-1")
+        arch = self.home / "archive/PROJ-1-login"
+        active = json.dumps([{"key": "PROJ-1"}])
+
+        # Active -> archived -> restored -> archived -> restored
+        for _ in range(2):
+            self.assertEqual(cli("inbox", str(self.proj), "--stdin", stdin="[]")[0], 0)
+            self.assertTrue(arch.is_dir() and not t1.exists())
+            self.assertEqual(cli("inbox", str(self.proj), "--stdin", stdin=active)[0], 0)
+            self.assertTrue(t1.is_dir() and not arch.exists())
+        self.assertEqual(list((self.home / "archive").iterdir()), [])
+        self.assertEqual([p.name for p in (self.home / "tickets").iterdir()], ["PROJ-1-login"])
+
+        # Consecutive identical runs: zero moves, zero archive: noise, README.md mtime untouched
+        readme = self.home / "README.md"
+        mtime_before = readme.stat().st_mtime_ns
+        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin=active)
+        self.assertEqual(code, 0)
+        self.assertNotIn("archive:", err)
+        self.assertEqual(readme.stat().st_mtime_ns, mtime_before)
+
+    def test_live_run_marker_blocks_archiving_until_stopped_or_expired(self):
+        import time
+
+        from qa_sdet import ops
+
+        t1 = self.make_ticket("PROJ-1-login", "PROJ-1", with_report=False)
+        ops.marker_start(self.proj, run_dir=t1, slug="form")
+        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        self.assertEqual(code, 0)
+        self.assertTrue(t1.is_dir())
+        self.assertFalse((self.home / "archive").exists())
+        self.assertIn("archive: skipped archive of tickets/PROJ-1-login (a run is active in it)", err)
+
+        # Expired marker no longer blocks archiving
+        ops.marker_start(self.proj, t=time.time() - (workspace.MARKER_HOURS + 1) * 3600, run_dir=t1, slug="form")
+        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        self.assertEqual(code, 0)
+        self.assertFalse(t1.exists())
+        self.assertTrue((self.home / "archive/PROJ-1-login").is_dir())
+
+        # Restore, start marker, stop marker -> archives cleanly
+        cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1"}]))
+        ops.marker_start(self.proj, run_dir=t1, slug="form")
+        self.assertEqual(cli("marker", "stop", str(self.proj))[0], 0)
+        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        self.assertEqual(code, 0)
+        self.assertFalse(t1.exists())
+        self.assertTrue((self.home / "archive/PROJ-1-login").is_dir())
+
+    def test_symlinks_are_never_followed_or_moved(self):
+        outside = self.t / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("keep")
+
+        # Symlinked archive/ refuses reconciliation and touches nothing outside
+        t1 = self.make_ticket("PROJ-1-login", "PROJ-1", with_report=False)
+        (self.home / "archive").symlink_to(outside)
+        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        self.assertEqual(code, 0)
+        self.assertIn("archive: skipped reconciliation", err)
+        self.assertTrue(t1.is_dir())
+        self.assertEqual([p.name for p in outside.iterdir()], ["secret.txt"])
+        (self.home / "archive").unlink()
+
+        # Symlink entry inside tickets/ and archive/ is ignored and never moved
+        (self.home / "tickets/PROJ-8-link").symlink_to(outside)
+        (self.home / "archive").mkdir(mode=0o700)
+        (self.home / "archive/PROJ-9-link").symlink_to(outside)
+        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-9"}]))
+        self.assertEqual(code, 0)
+        self.assertTrue((self.home / "tickets/PROJ-8-link").is_symlink())
+        self.assertTrue((self.home / "archive/PROJ-9-link").is_symlink())
+        self.assertFalse((self.home / "tickets/PROJ-9-link").exists())
+        self.assertFalse((self.home / "archive/PROJ-8-link").exists())
+        self.assertEqual([p.name for p in outside.iterdir()], ["secret.txt"])
+
+        # Symlinked tickets/ refuses reconciliation cleanly
+        other_proj = self.t / "proj2"
+        other_proj.mkdir()
+        (other_proj / "qa-out").mkdir()
+        (other_proj / "qa-out/tickets").symlink_to(outside)
+        code, _, err = cli("inbox", str(other_proj), "--stdin", stdin="[]")
+        self.assertEqual(code, 0)
+        self.assertIn("archive: skipped reconciliation", err)
+        self.assertEqual([p.name for p in outside.iterdir()], ["secret.txt"])
+
+        # Symlinked qa-out/ itself fails with exit 2 before touching anything
+        link_proj = self.t / "proj3"
+        link_proj.mkdir()
+        (link_proj / "qa-out").symlink_to(outside)
+        code, _, err = cli("inbox", str(link_proj), "--stdin", stdin="[]")
+        self.assertEqual(code, 2)
+        self.assertIn("not a folder", err)
+        self.assertEqual([p.name for p in outside.iterdir()], ["secret.txt"])
+
+    def test_restore_creates_missing_tickets_dir_and_rename_errors_skip_gracefully(self):
+        import errno
+        import os
+
+        # Restoring into a qa-out/ without tickets/ yet creates tickets/ (0o700) lazily
+        arch = self.rundir("archive/PROJ-1-login", plan=self.ticket_plan("PROJ-1"))
+        self.assertFalse((self.home / "tickets").exists())
+        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1"}]))
+        self.assertEqual(code, 0)
+        self.assertFalse(arch.exists())
+        self.assertTrue((self.home / "tickets/PROJ-1-login").is_dir())
+        self.assertEqual(stat.S_IMODE((self.home / "tickets").stat().st_mode), 0o700)
+        self.assertIn("restored 1 to qa-out/tickets/ (PROJ-1-login)", err)
+
+        # An OSError (e.g. EXDEV cross-device mount) on one rename skips it without aborting other moves or inbox
+        t2 = self.make_ticket("PROJ-2-ok", "PROJ-2", with_report=False)
+        real_rename = os.rename
+
+        def flaky(src, dst):
+            if Path(src).name == "PROJ-1-login":
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            real_rename(src, dst)
+
+        with mock.patch("os.rename", side_effect=flaky):
+            code, out, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
+        self.assertEqual(code, 0)
+        self.assertIn("No open tickets", out)
+        self.assertTrue((self.home / "tickets/PROJ-1-login").is_dir())
+        self.assertFalse(t2.exists())
+        self.assertTrue((self.home / "archive/PROJ-2-ok").is_dir())
+        self.assertIn("archived 1 to qa-out/archive/ (PROJ-2-ok)", err)
+        self.assertIn("archive: skipped archive of tickets/PROJ-1-login", err)
 
 
 class Prep(Base):
