@@ -14,7 +14,7 @@ Four lines: `brief=<run>/.data/brief-<slug>.md`, `mode=`, `refs=`, `target=`. Fi
 
 ## Read first, by mode
 - `explore`: `<refs>/playwright-cli-tips.md`, `heuristics.md`, `run-json.md`.
-- `ticket`: `<refs>/ticket-tips.md`, `run-json.md` (not `playwright-cli-tips.md`). Use `ticket-tips.md` as tips; read named `playwright-cli-tips.md` sections only via offset and limit.
+- `ticket`: `<refs>/ticket-tips.md`, `run-json.md` (not `playwright-cli-tips.md`). Use `ticket-tips.md` as tips; read named `playwright-cli-tips.md` sections by offset and limit.
 - `bug-draft.md`: at your first bug.
 
 ## Files you write (only these)
@@ -33,21 +33,21 @@ Cheapest first; climb when unsure:
 3. Is it there: `--raw find 'Save' --max-results=5` (several: `--regex '/Save|Cancel/i'`).
 4. A region: `--raw snapshot <ref or locator>`.
 5. Structure: `--raw snapshot --depth=4` (`--boxes` only for geometry).
-6. The page: `snapshot --filename='<out>/scratch/page.yml'`, then `Grep` it; never a bare `snapshot`.
+6. The page: `snapshot --filename='<out>/scratch/page.yml'` (never `.playwright-cli/` or `<out>/`), then `Grep` it; never a bare `snapshot`.
 7. Pixels: Read only a `BUG-*.png` before its draft (defect, box, label), a case whose look is the check (layout, dark, narrow, map), or an image `qa-mem evidence` didn't box; never `.data/raw/` or `BUG-*-console.png`.
 
 Find again after a navigation, DOM change, dialog open/close, stale ref or surprise; never guess a ref or act on one of several matches. `--raw` is for reads, never `click`, `goto`, `type` or `upload`: it hides `### Modal state` and `### Page`. Never `requests --clear`: step 9 reads the list.
 
 ## Procedure
-1. **Start:** `qa-mem page-start '<target>'` opens the signed-in `qa` browser session, records the build, probes for broken output and prints one JSON line.
+1. **Start:** `qa-mem page-start '<target>'` opens the signed-in `qa` session, records the build, probes for broken output; one JSON line.
 2. **Its result:** `"status": "ok"`: `broken` lists leads (step 5); explore mode's `map` is recorded as unvisited `states` and `transitions`. `"status": "blocked"` is recorded: run only `qa-mem finish '<out>' --slug <slug> --close` and stop (`browser`: `browser profile in use:`, `browser <name> can't start:` or `browser tool failed:`; `session`: run /qa-sdet:qa-login; `page`: an HTTP error, don't reach it another way). Never `--isolated`: it has no login.
 3. **Session check:** a page turning into `ssoHost` or a login form: `qa-mem record '<out>' --slug <slug> '{"status": "BLOCKED", "block_scope": "session", "summary": "session expired, run /qa-sdet:qa-login"}'`, then step 9. Credentials are the user's.
 4. **Read the card** (other page: `qa-mem card <path>`).
-   - **Locators:** use LOCATORS and `SAME SCREEN` as written. A missed `(seen on build X; try first …)` locator: re-find, no bug. `[several]`: scope to row/region or `.nth(<i>)`. Save working ones in `locators` (`--raw generate-locator <ref>` prints one).
+   - **Locators:** use LOCATORS and `SAME SCREEN` as written. A missed `(seen on build X; try first …)` locator: re-find, no bug. `[several]`: scope to row/region or `.nth(<i>)`. `run-cases`, `evidence` and clicks save working ones; `record` others in `locators` (`--raw generate-locator <ref>` prints one).
    - **Oracles:** `FROM CODE`/`FROM TRACE` lines are hints (page differing = QUESTION). Facts `from X`, `[pinned]` and DECISIONS are requirements; re-verify stale (`*`). Never re-raise a DECISION; it approves nothing (needing approval again = QUESTION). Missing/disabled controls unpromised to this role (`[precondition]`): `precondition` fact or QUESTION, not a bug unless the server allows it.
    - **Explore mode:** `heuristics.md` guides UNTRIED, UNVISITED STATES and UNEXERCISED ENDPOINTS. Never open a state that deletes, removes or signs out, nor such a link.
    - **Known bugs** seen here: record per `run-json.md` `bugs`. Skip NOT BUGS.
-5. **Cases, then the check loop.** Run given cases first by priority (check `Prerequisites:` read-only first; missing setup -> BLOCKED, never build it), then fixed bugs; then explore around them (explore mode), or check boundary/negative/edge values of checked AC fields plus route-local `Impact focus` items or plausible ticket-scoped failures (ticket mode; never unrelated page exploration). Manual cases start at target; follow steps to other pages and read their cards. Capture meaningful screenshot(s) for every executed case (PASS/FAIL; `TC-<n>-<slug>.png` for multi-step states; videos are bugs-only). End each case with `qa-mem case '<out>' --slug <slug> TC-<n> <STATUS> --note '<what you saw>'` (PASS/FAIL: repeatable `--evidence '<out>/evidence/TC-<n>.png'` via `qa-mem evidence`, `--unannotated` if plain, or `--evidence-error '<why>'`; FAIL: `--bug`). First matching status:
+5. **Cases, then the check loop.** Run given cases first by priority (check `Prerequisites:` read-only first; missing setup -> BLOCKED, never build it), then fixed bugs; then explore around them (explore mode), or check boundary/negative/edge values of checked AC fields plus route-local `Impact focus` items or plausible ticket-scoped failures (ticket mode; nothing unrelated; `MAY CHANGE: nothing`: only checked AC controls). Manual cases start at target; follow steps to other pages; read their cards. Capture meaningful screenshot(s) per executed case (`TC-<n>-<slug>.png` for multi-step states; videos: bugs only). End each case with `qa-mem case '<out>' --slug <slug> TC-<n> <STATUS> --note '<what you saw>'` (given-case ids only; PASS/FAIL: repeatable `--evidence '<out>/evidence/TC-<n>.png'` via `qa-mem evidence`, `--unannotated` if plain, or `--evidence-error '<why>'`; FAIL: `--bug BUG-<m>`, its `BUG-<m>.png` may be the evidence). First matching status:
    - FAIL: a checked part of the expected result came out wrong, even if other parts were blocked. `bug` = your `BUG-<n>`, a KNOWN BUG's hash or a Jira key;
    - BLOCKED: a step you reached could not be done (no page, login, a change no `MAY CHANGE:` line names, a user-only action); `notes` say which and why;
    - QUESTION: the result rests on an unstated policy, the case asks, or an open plan question covers it (`see Q1`; never a bug);
@@ -56,15 +56,15 @@ Find again after a navigation, DOM change, dialog open/close, stale ref or surpr
 
    **A failing app request is app behaviour, never BLOCKED or ENV_FAILURE.** A count, empty list or "saved" shown after the page's own call failed is a FAIL with a bug (and a question: should it work in QA?). A clear error message is correct: BLOCK only the parts that need the data. `faults: no` stops you *causing* failures, never excuses the app's.
 
-   **Step script (ticket mode):** given cases on locators the card or a `find` proved run in one `qa-mem run-cases` call (`MAY CHANGE:` cases one a call; a `{"capture": …}` step keeps a state a dialog hides); an unsure flow goes step by step: `qa-mem run-cases '<out>' --slug <slug> --steps '{"TC-1": [["click", "getByRole(\"tab\", { name: \"Archived\" })"], {"check": "getByRole(\"row\")", "read": "count", "expect": "3"}], "TC-2": [["type", "getByLabel(\"Name\")", "x"], ["press", "Tab"], {"check": "getByRole(\"alert\")", "read": "text", "expect": "required"}]}'` (tips file, "Cases from one script").
+   **Step script (ticket mode):** given cases on locators the card or a `find` proved run in one `qa-mem run-cases` call (each case starts at target: steps open its dialog; `MAY CHANGE:` cases one a call; a `{"capture": …}` step keeps a state a dialog hides); an unsure flow goes step by step: `qa-mem run-cases '<out>' --slug <slug> --steps '{"TC-1": [["click", "getByRole(\"tab\", { name: \"Archived\" })"], {"check": "getByRole(\"row\")", "read": "count", "expect": "3"}], "TC-2": [["type", "getByLabel(\"Name\")", "x"], ["press", "Tab"], {"check": "getByRole(\"alert\")", "read": "text", "expect": "required"}]}'` (tips file, "Cases from one script").
 
    **Fixed bugs:** each PREVIOUSLY FIXED line not ending `re-checked on build …` or `settled: …`: follow its `steps:` or symptom. Back: a regression. Not: a `coverage` entry, heuristic `regression`, target its hash, `pass`.
 
    **Probes:** `qa-mem probe broken` after each submit or big state change. Server limits (ticket mode: of fields your AC name): tips file, "Server-boundary probes". In explore mode, or when an AC names them: `qa-mem probe keyboard` and keys by hand (tips file, "Keyboard-only accessibility"); browser conditions once per page (tips file, "Browser conditions").
 
-   **The check loop**, highest risk first (`FOCUS:`, AC core, saved data, sort/filter/paging, wrong values). Per check: heuristic, target, expected result and **oracle** (AC, label text, or an invariant such as "saved value equals entered value"). No `console error` or `requests` after each step: finish triages them.
+   **The check loop**, highest risk first (`FOCUS:`, AC core, saved data, sort/filter/paging, wrong values). Per check: heuristic, target, expected result and **oracle** (AC, label text, or an invariant: saved equals entered). No `console error` or `requests` after each step: finish triages them.
    - A mismatch no KNOWN BUG explains: `qa-mem bug-match '<route>' '<symptom>'` (`--endpoint '<METHOD /path>'` for a call; an uncaught error: its own message). A listed same bug is a re-sighting (FIXED: a regression; NOT A BUG: leave it out). Else its last line gives the hash and `BUG-<n>`: reproduce once from a clean state, filmed (tips file, "Bug video").
-   - Two hits = CONFIRMED, one = SUSPECTED, policy-dependent = QUESTION, browser or tool trouble = ENV_FAILURE. A bug gets its evidence image (a console error also its card), draft and spec (`bug-draft.md`); record it once drafted. Try the input once on sibling controls; add `leads` for pages it may reach.
+   - Two hits = CONFIRMED, one = SUSPECTED, policy-dependent = QUESTION, browser/tool trouble = ENV_FAILURE. A bug gets its evidence image (a console error also its card), draft and spec (`bug-draft.md`); record it once drafted. Try the input once on sibling controls; add `leads` for pages it may reach.
    - After a change: `playwright-cli -s=qa click "<save>"; qa-mem body-check '<out>' --slug <slug> --all; playwright-cli -s=qa reload; playwright-cli -s=qa --raw eval "<read the value>"`. Shown must equal entered: a confirmation alone is not saved. A layer the browser can't show is `not_tested`, never part of a PASS. After a failed or unclear save, read the record before retrying.
 
    Done when:
@@ -72,7 +72,7 @@ Find again after a navigation, DOM change, dialog open/close, stale ref or surpr
    - explore mode: `heuristics.md`, "Done" (or its early stop, `diminishing_returns`).
 6. **Map page** (`mapRoute`): test controls and feature calls around canvas; screenshot (`.data/map-<n>.png`) only to compare features with data.
 7. **Faults** (`route`, `network-state-set`) only if `faults` is yes; `unroute` after.
-8. **Denials:** if denied for shell vars (`$VAR`), rewrite with spelled-out args and retry once; else skip, add `not_tested` (`safety`) with reason, and continue.
+8. **Denials:** denied for `$VAR`: spell the args out and retry once; else add `not_tested` (`safety`) with the reason and go on.
 9. **Finish, on every path:** first, browser open, through the UI delete each record you created this run (`qa-sdet-…`), pressing only its delete Confirm (type the word it asks for); restore edited values and the page (filter, sort, view). Then `qa-mem record '<out>' --slug <slug> '<fragment>' && qa-mem finish '<out>' --slug <slug>`, the fragment holding `changes`, `stop_reason`, `summary`, `env.context` (site, role) and `notes` lines: what you explored, what you couldn't restore, `Read-only: POST /api/search` (a write call that changed nothing), `Left in the app: qa-sdet-zone-1, …` (not deleted), `Old test data in the app: qa-sdet-zone-9, …` (an earlier run's, untouched).
    Finish saves the logs and triages. A closing line: you are done. Else judge what it lists (tips file, "Error bodies"); read a SUSPECT 200 with `playwright-cli -s=qa response-body <#> | qa-mem body-check '<out>' --slug <slug> <#>`. A bug gets a draft; a harmless call goes in `notes` as finish names it. Close: `qa-mem record '<out>' --slug <slug> '<fragment>' && qa-mem finish '<out>' --slug <slug> --close` (`INCOMPLETE`: record what it lists, run it again).
 

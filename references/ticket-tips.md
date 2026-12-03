@@ -38,10 +38,11 @@ qa-mem evidence '<out>/evidence/<BUG-n or TC-n>.png' --selector '<css>' --label 
 - `["type", "<locator>", "<text>"]` clicks, clears, types keys (`--append`, `--submit`); `fill` refused. Also `drag`, `mousewheel`, `keydown`, `keyup`, `go-forward`.
 - Quoting: locator `'`→`\"`, text `'`→`'\''`, `$` stays.
 - Judge by printed values; record joined by `;`. A failed step saves `scratch/TC-<n>-fail.yml`; a failed case, or one without `capture`, saves `TC-<n>.png` (`image_error:` fails nothing).
+- Each case reloads `target` (not the first after `page-start`): its steps open any dialog.
 - `MAY CHANGE:`: one case a call, by locator, never ref.
 
 ## Case, record, finish
-PASS/FAIL: an `--evidence '<out>/evidence/TC-<n>*.png'` per image, or `--evidence-error '<why>'`. BLOCKED/QUESTION: `--note` says why.
+Given-case ids only. PASS/FAIL: an `--evidence '<out>/evidence/TC-<n>*.png'` per image (FAIL `--bug BUG-<m>`: its `BUG-<m>.png`), or `--evidence-error '<why>'`. BLOCKED/QUESTION: `--note` says why.
 
 ## In playwright-cli-tips.md, when you need it
 Grep it for `^## `; Read one section by offset and limit: "Bug video", "Network evidence", "Server-boundary probes", "Look for broken output", "Human-like interaction and exceptions", "Type key by key", "Keyboard-only accessibility", "Browser conditions".
