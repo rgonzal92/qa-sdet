@@ -97,16 +97,11 @@ def _check_parity(rep, text, drafts):
 
 def _check_outcome(rep, text, statuses):
     """An open blocking question or an inconclusive, blocked or unexecuted case never yields Passed or Close; the
-    Overview and the Conclusion agree."""
+    Overview gives both."""
     over = re.search(r"(?m)^\| Outcome \| (.+?) \|$", text)
-    concl = re.search(r"(?m)^- \*\*Overall Outcome:\*\* (.+)$", text)
-    disp = re.search(r"(?m)^- \*\*Recommended Disposition:\*\* (.+)$", text)
+    disp = re.search(r"(?m)^\| Recommended Disposition \| (.+?) \|$", text)
     outcome, disposition = (over.group(1) if over else ""), (disp.group(1) if disp else "")
-    issues = (
-        []
-        if over and concl and concl.group(1) == outcome
-        else ["the Overview and the Conclusion give different outcomes"]
-    )
+    issues = [] if over and disp else ["the Overview gives no Outcome or no Recommended Disposition"]
     blocking = any(report_blocks.blocking_questions(t, rep.folder) for t in rep.tickets)
     unsure = {"INCONCLUSIVE", "BLOCKED", "NOT EXECUTED"} & set(statuses)
     if (blocking or unsure) and (outcome == "Passed" or disposition == "Close"):
@@ -157,6 +152,6 @@ def issues(rep, report_md, drafts):
     found += _check_outcome(rep, report_md, statuses)
     found += _check_findings(body.get("Findings", ""))
     changed = any(c and (c["said"] or c["calls"] or c["unread"] or c["unapproved"]) for _, c in rep.changed)
-    if (changed or rep.leftovers) and "Test Data and Environment Changes" not in body:
+    if (changed or rep.leftovers) and "\n### Test Data and Environment Changes\n" not in report_md:
         found.append("the runs changed app data or left test data, but Test Data and Environment Changes is missing")
     return found

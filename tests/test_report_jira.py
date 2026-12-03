@@ -79,7 +79,7 @@ class JiraDraft(Rendering):
         d, report_md = self.render_run([("form", {**RUN1, "status": "BLOCKED", "summary": "session expired"})])
         r = self.handoff(d)
         self.assertIn("\n\n⛔ BLOCKED · build 1.42 · ", r)
-        self.assertIn("- **Recommended Disposition:** Retest\n", report_md)
+        self.assertIn("| Recommended Disposition | Retest |\n", report_md)
         self.assertIn("\n\nthe run on /form ended BLOCKED: session expired\n\n", r)
         draft = (d / "jira-comment.txt").read_text()
         self.assertTrue(  # every case passed: the reason says why it is no pass
@@ -484,7 +484,7 @@ class JiraDraft(Rendering):
         d, r = self.render_run([("form", {**RUN1, "cases": ran})], plan=plan)
         self.assertIn("TC-3 failed and names no plan ticket", self.handoff(d))
         self.assertIn("TC-003 failed and names no plan ticket", r)  # in REPORT.md's ids
-        self.assertIn("- **Recommended Disposition:** Further Investigation\n", r)
+        self.assertIn("| Recommended Disposition | Further Investigation |\n", r)
         draft = (d / "jira-comment.txt").read_text()
         self.assertIn("\n- **Not counted (ticket not in this plan):** TC-03 Both failed\n", draft)
         ran[-1]["status"] = "PASS"  # control: it passed, nothing to say

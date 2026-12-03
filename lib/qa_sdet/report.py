@@ -202,7 +202,7 @@ def _todo(rep: Report, open_qs):
     if severe:
         todo.append(
             f"Look into the {report_blocks.plural(len(severe), 'severe browser signal')} no bug explains (a 5xx, a failed "
-            "request, an error body or a leak): see Risks and Outstanding Concerns in REPORT.md."
+            "request, an error body or a leak): see Risks and Open Questions in REPORT.md."
         )
     todo += [
         report_blocks.post_item(

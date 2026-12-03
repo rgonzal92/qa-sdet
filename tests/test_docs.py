@@ -299,6 +299,10 @@ class Docs(unittest.TestCase):
         self.assertTrue(ticket.startswith("- `ticket`: `<refs>/ticket-tips.md`, `run-json.md`"), ticket)
         self.assertIn("offset and limit", ticket)
 
+    def test_no_guide_line_is_a_wall_of_text(self):  # 0.37: the manual CLI line was 16 KB on one line
+        long = [n for n, line in enumerate(text("docs/GUIDE.md").splitlines(), 1) if len(line) > 1500]
+        self.assertEqual(long, [])
+
     def test_the_explorers_first_read_and_the_memory_skill_stay_small(self):  # TEST-014
         """A small model reads the explorer prompt and its explore-mode references on its first turn: every byte is
         context it carries all run. Each rule lives in one file; a duplicate or a long example grows the payload."""

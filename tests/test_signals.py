@@ -67,11 +67,11 @@ class Signals(Rendering):
             self.assertNotIn(gone, r)  # 2xx, network lines the requests log carries, stack lines, a token
         self.assertIn("\n\n✅ PASS · ", self.h)  # signals never change a verdict
         self.assertIn("| Outcome | Passed |", r)
-        self.assertIn("- **Confidence:** Low\n", r)  # a pass over a severe signal
+        self.assertIn("| Confidence | Low |\n", r)  # a pass over a severe signal
         self.assertIn("1. Look into the 1 severe browser signal no bug explains", self.h)  # the failed request
         self.assertIn(
             "1 severe browser signal no bug explains (a 5xx, a failed request, an error body or a leak): see Risks and "
-            "Outstanding Concerns in REPORT.md.\n",
+            "Open Questions in REPORT.md.\n",
             self.h,
         )
         self.assertIn(
@@ -1023,12 +1023,12 @@ class Signals(Rendering):
         )
         self.assertIn(
             "   - 1 severe browser signal on its pages no bug explains (a 5xx, a failed request, an error body or a "
-            "leak): a pass over them may hide a bug. Read Risks and Outstanding Concerns in REPORT.md first.\n",
+            "leak): a pass over them may hide a bug. Read Risks and Open Questions in REPORT.md first.\n",
             check,
         )
         self.assertIn(
-            "   - 2 other unexplained browser signals (4xx, console errors, request loops): see Risks and Outstanding "
-            "Concerns in REPORT.md.\n",
+            "   - 2 other unexplained browser signals (4xx, console errors, request loops): see Risks and Open "
+            "Questions in REPORT.md.\n",
             check,
         )
         r = (d / "REPORT.md").read_text()

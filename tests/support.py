@@ -432,12 +432,17 @@ class Rendering(Base):
 
 
 def section(text, title):
-    """The body of REPORT.md's numbered section `title` (`## <n>. <title>`), up to the next one; None without it."""
+    """The body of REPORT.md's numbered section `title` (`## <n>. <title>`), up to the next one, or of its `### <title>`
+    part (0.37 merged 17 sections into 9: Executive Summary is a part of Overview), up to the next part; None without
+    it."""
     m = re.search(rf"(?m)^## \d+\. {re.escape(title)}\n", text)
+    end = r"(?m)^## \d+\. "
+    if m is None:
+        m, end = re.search(rf"(?m)^### {re.escape(title)}\n", text), r"(?m)^##?#? "
     if m is None:
         return None
     rest = text[m.end() :]
-    after = re.search(r"(?m)^## \d+\. ", rest)
+    after = re.search(end, rest)
     return rest[: after.start()] if after else rest
 
 

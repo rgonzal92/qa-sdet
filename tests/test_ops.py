@@ -506,8 +506,8 @@ class Teardown(Base):
 
         text = (self.run / "REPORT.md").read_text()
         self.assertIn(ops.report_digest(text), out)  # REPORT.md's Overview and Executive Summary
-        self.assertIn("## 2. Executive Summary", out)
-        self.assertNotIn("## 3. Objective and Scope", out)  # the digest, not the whole report
+        self.assertIn("### Executive Summary", out)
+        self.assertNotIn("## 2. Scope and Methodology", out)  # the digest, not the whole report
         handoff = report.render_handoff(self.run)
         self.assertIn(handoff.split("\n\n")[1], out)  # the handoff's status line
         self.assertIn("## What to do", out)
@@ -565,10 +565,10 @@ class Teardown(Base):
 
     def test_the_digest_is_the_reports_overview_and_executive_summary(self):
         text = (
-            "# QA Report — X\n\n## 1. Overview\n\nA\n\n## 2. Executive Summary\n\nB\n\n## 3. Objective and Scope\n\nC\n"
+            "# QA Report — X\n\n## 1. Overview\n\nA\n\n### Executive Summary\n\nB\n\n## 2. Scope and Methodology\n\nC\n"
         )
         self.assertEqual(
-            ops.report_digest(text), "# QA Report — X\n\n## 1. Overview\n\nA\n\n## 2. Executive Summary\n\nB"
+            ops.report_digest(text), "# QA Report — X\n\n## 1. Overview\n\nA\n\n### Executive Summary\n\nB"
         )
         self.assertEqual(
             ops.report_digest("# QA report: x\n\n_Could not render_\n"), "# QA report: x\n\n_Could not render_"

@@ -1028,7 +1028,7 @@ def _record_start(live, started, mapped):
     return f"run-{slug}.json"
 
 
-DIGEST_CHARS = 3000  # teardown's digest of REPORT.md (its Overview and Executive Summary) and of the handoff
+DIGEST_CHARS = 3000  # teardown's digest of REPORT.md (its Overview) and of the handoff
 
 
 def _head_through(text: str, last: str) -> str:
@@ -1043,9 +1043,9 @@ def _head_through(text: str, last: str) -> str:
 
 
 def report_digest(text: str) -> str:
-    """REPORT.md's head as the coordinator reads it after an explorer: the title, the Overview and the Executive
-    Summary (sections 1 and 2, which every report has); the rest stays in the file."""
-    return core.short(_head_through(text, "## 2. Executive Summary"), DIGEST_CHARS)
+    """REPORT.md's head as the coordinator reads it after an explorer: the title and the Overview (section 1, which
+    every report has: the facts, the outcome, the Executive Summary and the next steps); the rest stays in the file."""
+    return core.short(_head_through(text, "## 1. Overview"), DIGEST_CHARS)
 
 
 def handoff_digest(text: str) -> str:

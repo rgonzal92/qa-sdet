@@ -1,5 +1,5 @@
 """REPORT.md, the stakeholder report: display ids (TC-001, F-001), the evidence registry, the bug-draft reader, the
-outcome, confidence and disposition, and one builder per section of its 17 (SECTIONS); `report` numbers the ones
+outcome, confidence and disposition, and the builders of its 9 sections (SECTIONS); `report` numbers the ones
 that apply. The pieces it shares with the operator handoff are report_blocks'."""
 
 from __future__ import annotations
@@ -388,7 +388,7 @@ def confidence_level(rep: Report, outcome):
     return "Medium" if medium else "High"
 
 
-# ---------- 1. Overview
+# ---------- Overview
 def activity(rep: Report):
     if rep.kind == "analysis":
         return "Ticket Analysis (Not Planned)"
@@ -432,12 +432,17 @@ def overview_section(rep: Report):
         ("Date", rep.folder.date or "Not recorded"),
         ("Environment", env or "Not recorded"),
         ("Build / Version", build_text(rep)),
-        ("Outcome", folder_outcome(rep)[0]),
+    ]
+    outcome, disposition = folder_outcome(rep)
+    rows += [
+        ("Outcome", outcome),
+        ("Confidence", confidence_level(rep, outcome)),
+        ("Recommended Disposition", disposition),
     ]
     return [table(("Field", "Details"), rows)]
 
 
-# ---------- 2. Executive Summary
+# ---------- Executive Summary
 def ticket_summary(rep: Report, t):
     """One ticket's outcome with its passed/total (its Jira comment's QA Status) and its verdict's reason."""
     outcome = ticket_outcome(rep, t)[0]
@@ -499,7 +504,7 @@ def _follow_up(rep: Report):
     ]
     parts += [f"Open blocking questions: {', '.join(asked)}."] if asked else []
     parts.append(
-        "Further action is required: see Recommendations and Next Steps."
+        "Further action is required: see Recommendations and Next Steps below."
         if recommendation_rows(rep)
         else "No further action is required."
     )
@@ -516,7 +521,7 @@ def summary_section(rep: Report):
     return [*blocks, _follow_up(rep)]
 
 
-# ---------- 3. Objective and Scope
+# ---------- Objective and Scope
 def _objective(rep: Report):
     said = " ".join(core.as_text(rep.folder.plan.get("objective")).split())
     if said:
@@ -559,7 +564,7 @@ def scope_section(rep: Report):
     ]
 
 
-# ---------- 4. Methodology
+# ---------- Methodology
 def _approach(rep: Report):
     pages = list(dict.fromkeys(str(r.get("target") or name) for name, r in rep.runs))
     if rep.kind == "analysis":
@@ -649,7 +654,7 @@ def methodology_section(rep: Report):
     ]
 
 
-# ---------- 5. Acceptance Criteria Traceability
+# ---------- Acceptance Criteria Traceability
 def ac_status(rep: Report, t, ac):
     """(status, note) of one AC: Not Met, Requires Clarification, Not Verified, Partially Met or Met (docs/GUIDE.md)."""
     aid = results.ac_id(ac)
@@ -762,7 +767,7 @@ def ac_section(rep: Report):
     return [table(head, _ac_rows(rep)), *([bullets([f"- {md.paragraph(x)}" for x in notes])] if notes else [])]
 
 
-# ---------- 6. Results
+# ---------- Results
 RESULTS_HEAD = ("ID", "Scenario", "Expected Behavior Source", "Expected Result", "Actual Result", "Status", "Evidence")
 
 
@@ -904,7 +909,7 @@ def results_section(rep: Report):
     )
 
 
-# ---------- 7. Findings
+# ---------- Findings
 def _found_by(rep: Report, b):
     return [c for c in all_cases(rep) if results.bug_refs(b) & results.case_bugs(c)]
 
@@ -1021,7 +1026,7 @@ def findings_section(rep: Report):
     return [x for n, (b, o) in enumerate(zip(rep.folder.bugs, rep.owners), 1) for x in finding_blocks(rep, n, b, o)]
 
 
-# ---------- 8. Source Code Analysis (only when the plan holds one: never made up from the code map)
+# ---------- Source Code Analysis (only when the plan holds one: never made up from the code map)
 def _source_analysis(rep: Report):
     sa = rep.folder.plan.get("source_analysis")
     keys = ("summary", "components", "execution_flow", "observations", *DEPENDENCY_NOTES)
@@ -1090,7 +1095,7 @@ def source_section(rep: Report):
     return blocks
 
 
-# ---------- 9. Coverage and Limitations
+# ---------- Coverage and Limitations
 def _limitations(rep: Report):
     """What this testing did not establish, one line each (display ids, unescaped)."""
     out = [
@@ -1195,7 +1200,7 @@ def coverage_section(rep: Report):
     return blocks
 
 
-# ---------- 10. Regression Impact Assessment
+# ---------- Regression Impact Assessment
 _COVERAGE_WORDS = {"verified": "Verified", "blocked": "Blocked", "not": "Not Verified"}
 
 
@@ -1300,7 +1305,7 @@ def regression_section(rep: Report):
     ]
 
 
-# ---------- 11. Risks and Outstanding Concerns
+# ---------- Risks (in Risks and Open Questions)
 def _confirmed_problems(rep: Report):
     out = [
         f"{fmt_finding_id(n)} {md.one_line(bug_title(b, rep.folder.run_dir) or 'untitled')} ({md.one_line(severity(b))}): a confirmed defect."
@@ -1383,7 +1388,7 @@ def risks_section(rep: Report):
     ]
 
 
-# ---------- 12. Questions for the Team
+# ---------- Questions for the Team
 def question_entries(rep: Report):
     """[(Q-id, question or None, QUESTION case or None)]: every merged question (the open ones first, by priority, then
     the resolved ones), then each inconclusive case no open question is about."""
@@ -1430,123 +1435,13 @@ def questions_section(rep: Report):
     return blocks
 
 
-# ---------- 13. Automation Opportunities
-_API_RE = re.compile(
-    r"\b(api|endpoint|status code|[45]\d\d|permission|forbidden|unauthori[sz]ed|server|response)\b", re.I
-)
-_UNIT_RE = re.compile(
-    r"\b(boundary|valid\w*|invalid|reject\w*|accept\w*|format|limit|range|min\w*|max\w*|round\w*)\b", re.I
-)
-
-
-def _layer(rep: Report, c):
-    """(layer, why) for automating one case: a confirmed UI bug's repro spec is extended, an API rule is checked at the
-    API, a validation rule in a unit test, and only a workflow end to end."""
-    text = " ".join(core.as_text(c.get(k)) for k in ("title", "expected", "technique", "actual"))
-    specs = [
-        (fmt_finding_id(n), f"repro/{b['id']}.spec.ts")
-        for n, b in enumerate(rep.folder.bugs, 1)
-        if b.get("id")
-        and results.bug_refs(b) & results.case_bugs(c)
-        and has_image(Path(rep.folder.run_dir) / "repro" / f"{b['id']}.spec.ts")
-    ]
-    if specs:
-        fid, spec = specs[0]
-        return "End-to-End", f"Extend {fid}'s repro spec ({spec}) rather than write a new one: it replays the defect."
-    if _API_RE.search(text):
-        return (
-            "API / Integration",
-            "The rule is the server's: an API test checks it faster and more reliably than the page.",
-        )
-    if _UNIT_RE.search(text) or str(c.get("technique") or "").lower() in (
-        "boundary",
-        "validation",
-        "input-format",
-        "equivalence",
-    ):
-        return (
-            "Unit",
-            "A validation rule: a unit test covers each value; one API check confirms the server enforces it.",
-        )
-    return "End-to-End", "A user workflow across the page: only an end-to-end test covers it whole."
-
-
-def automation_rows(rep: Report):
-    said = rep.folder.plan.get("automation_opportunities")
-    if isinstance(said, list):
-        return [
-            (
-                _flat_value(x.get("test_case") or x.get("case")) or "—",
-                _flat_value(x.get("layer")) or "—",
-                _flat_value(x.get("priority")) or "Medium",
-                _flat_value(x.get("rationale")) or "—",
-            )
-            for x in said
-            if isinstance(x, dict)
-        ]
-    if not rep.with_status or not rep.runs:
-        return []
-    confirmed = [b for b in rep.folder.bugs if results.first_word(b.get("classification")) == "confirmed"]
-    picked = [
-        c
-        for c in all_cases(rep)
-        if c["status"] in ("PASS", "FAIL")
-        and (
-            str(c.get("priority") or "").upper() == "P1"
-            or any(results.bug_refs(b) & results.case_bugs(c) for b in confirmed)
-        )
-    ]
-    rows = []
-    for c in picked:
-        layer, why = _layer(rep, c)
-        serious = any(results.is_serious(b) and results.bug_refs(b) & results.case_bugs(c) for b in confirmed)
-        prio = "High" if serious or str(c.get("priority") or "").upper() == "P1" else "Medium"
-        rows.append(
-            (
-                " ".join(x for x in (disp_id(c["id"]), " ".join(core.as_text(c.get("title")).split())) if x),
-                layer,
-                prio,
-                why,
-            )
-        )
-    return rows
-
-
-def automation_section(rep: Report):
-    rows = automation_rows(rep)
-    return [table(("Test Case", "Recommended Test Layer", "Priority", "Rationale"), rows)] if rows else []
-
-
-# ---------- 14. Test Data and Environment Changes
-_MADE_RE = re.compile(r"\b(creat\w*|add\w*|insert\w*|new|upload\w*|post\w*)\b", re.I)
-_GONE_RE = re.compile(r"\b(delet\w*|remov\w*|purg\w*|destroy\w*)\b", re.I)
-_BACK_RE = re.compile(r"\b(restor\w*|revert\w*|reset|undo\w*|undid)\b", re.I)
-
-
-def change_row(text, later):
-    """(resource, action, cleanup) of one line a run listed under `changes`; `later`: the lines after it on that run,
-    which may say it was cleaned up."""
-    made, gone = _MADE_RE.search(text), _GONE_RE.search(text)
-    action = "Created" if made and (not gone or made.start() < gone.start()) else "Deleted" if gone else "Modified"
-    hit = made or gone
-    rest = " ".join([text[hit.end() :] if hit else "", *later])
-    if action == "Created":
-        cleanup = "Removed" if _GONE_RE.search(rest) else "Outstanding"
-    elif action == "Modified":
-        cleanup = "Restored" if _BACK_RE.search(" ".join([text, *later])) else "Outstanding"
-    else:
-        cleanup = "Not Required" if re.search(r"\b(again|it|test data|qa-sdet)\b", text, re.I) else "Outstanding"
-    return text, action, cleanup
-
-
+# ---------- Test Data and Environment Changes (in Coverage and Limitations)
 def data_change_rows(rep: Report):
-    rows = []
-    for target, c in rep.changed:
-        said = list(c["said"]) if c else []
-        rows += [((f"{x} (on {target})"), *change_row(x, said[k + 1 :])[1:]) for k, x in enumerate(said)]
+    """What the runs said they changed in the app (their words), then the test data they left behind."""
+    rows = [f"{x} (on {target})" for target, c in rep.changed for x in (c["said"] if c else [])]
     for label, page, what in rep.leftovers:
-        action = "Created" if label.startswith("Left") else "Created (by an earlier run)"
-        rows.append((f"{what} (on {page})", action, "Outstanding"))
+        by = "this run" if label.startswith("Left") else "an earlier run"
+        rows.append(f"{what} (on {page}): left by {by}, still to clean up")
     return rows
 
 
@@ -1577,16 +1472,14 @@ def data_changes_section(rep: Report):
     if not (rows or notes or side):
         return []
     blocks = (
-        [table(("Resource", "Action Performed", "Cleanup Status"), rows)]
-        if rows
-        else ["No run recorded a change to the app's data."]
+        [bullets([f"- {md.paragraph(x)}" for x in rows])] if rows else ["No run recorded a change to the app's data."]
     )
     blocks += [bullets([f"- {md.paragraph(x)}" for x in notes])] if notes else []
-    blocks += ["### Unintended Side Effects", bullets([f"- {md.paragraph(x)}" for x in side])] if side else []
+    blocks += ["#### Unintended Side Effects", bullets([f"- {md.paragraph(x)}" for x in side])] if side else []
     return blocks
 
 
-# ---------- 15. Recommendations and Next Steps
+# ---------- Recommendations and Next Steps
 def _bug_recs(rep: Report):
     out = []
     for n, b in enumerate(rep.folder.bugs, 1):
@@ -1720,28 +1613,7 @@ def recommendations_section(rep: Report):
     return [table(("Priority", "Recommended Action", "Rationale"), rows)] if rows else []
 
 
-# ---------- 16. Conclusion
-def conclusion_section(rep: Report):
-    outcome, disposition = folder_outcome(rep)
-    if rep.multi and rep.with_status:
-        why = "; ".join(f"{t['key']}: {ticket_outcome(rep, t)[0]} ({rep.info[t['key']].why})" for t in rep.tickets)
-        why = display_text(rep, why)
-    elif rep.single and rep.with_status:
-        why = display_text(rep, rep.info[rep.tickets[0]["key"]].why)
-    elif not rep.with_status:
-        why = "nothing has been executed yet"
-    else:
-        why = f"{plural(len(rep.folder.bugs), 'finding')} on {plural(len(rep.runs), 'run')}"
-    items = [
-        ("Overall Outcome", outcome),
-        ("Confidence", confidence_level(rep, outcome)),
-        ("Recommended Disposition", disposition),
-        ("Rationale", _sentence(why[:1].upper() + why[1:])),
-    ]
-    return [bullets([f"- **{k}:** {md.cell(v)}" for k, v in items])]
-
-
-# ---------- 17. Supporting Evidence
+# ---------- Supporting Evidence
 def evidence_section(rep: Report):
     if not rep.evidence:
         return []
@@ -1750,31 +1622,50 @@ def evidence_section(rep: Report):
     return [table(("Reference", "Description", "Location"), [(x.ref, x.desc, link(x)) for x in rep.evidence])]
 
 
+def _demote(blocks):
+    """A section's own `###` headings one level down, under the `###` heading of the section it joins."""
+    return ["#" + b if b.startswith("### ") else b for b in blocks]
+
+
+def _under(title, blocks):
+    return [f"### {title}", *_demote(blocks)] if blocks else []
+
+
+def overview_merged(rep: Report):
+    """The facts, the outcome with its confidence and disposition, the summary and what to do next."""
+    return [
+        *overview_section(rep),
+        *_under("Executive Summary", summary_section(rep)),
+        *_under("Recommendations and Next Steps", recommendations_section(rep)),
+    ]
+
+
+def scope_merged(rep: Report):
+    method = methodology_section(rep)  # its approach, then its Preconditions and Test Configuration (### already)
+    return [*scope_section(rep), *_under("Methodology", method[:-2]), *method[-2:]]
+
+
+def coverage_merged(rep: Report):
+    return [*coverage_section(rep), *_under("Test Data and Environment Changes", data_changes_section(rep))]
+
+
+def risks_merged(rep: Report):
+    return [
+        *_under("Regression Impact Assessment", regression_section(rep)),
+        *risks_section(rep),
+        *_under("Questions for the Team", questions_section(rep)),
+    ]
+
+
 SECTIONS = (  # the canonical order; a builder's [] leaves its section out, and the rest are numbered 1.. in this order
-    ("Overview", overview_section),
-    ("Executive Summary", summary_section),
-    ("Objective and Scope", scope_section),
-    ("Methodology", methodology_section),
+    ("Overview", overview_merged),
+    ("Scope and Methodology", scope_merged),
     ("Acceptance Criteria Traceability", ac_section),
     ("Results", results_section),
     ("Findings", findings_section),
     ("Source Code Analysis", source_section),
-    ("Coverage and Limitations", coverage_section),
-    ("Regression Impact Assessment", regression_section),
-    ("Risks and Outstanding Concerns", risks_section),
-    ("Questions for the Team", questions_section),
-    ("Automation Opportunities", automation_section),
-    ("Test Data and Environment Changes", data_changes_section),
-    ("Recommendations and Next Steps", recommendations_section),
-    ("Conclusion", conclusion_section),
+    ("Coverage and Limitations", coverage_merged),
+    ("Risks and Open Questions", risks_merged),
     ("Supporting Evidence", evidence_section),
 )
-MANDATORY = (
-    "Overview",
-    "Executive Summary",
-    "Objective and Scope",
-    "Methodology",
-    "Results",
-    "Coverage and Limitations",
-    "Conclusion",
-)
+MANDATORY = ("Overview", "Scope and Methodology", "Results", "Coverage and Limitations")
