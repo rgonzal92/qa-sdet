@@ -52,6 +52,13 @@ AUTH = {
     "/auth/home": (("qa_sid", "qa_keep"), "Home", '<input type="password" style="display:none" name="trap">'),
     "/auth/page2": (("qa_sid", "qa_keep"), "Page 2", "<p>second page</p>"),
     "/auth/session-only": (("qa_sid",), "Session only", "<p>needs the session cookie</p>"),
+    "/auth/accessories": (("qa_sid", "qa_keep"), "Accessories", "<p>no sign-in in this word</p>"),
+    "/auth/deep-slow": (("qa_sid",), "Deep slow", "<p>after a slow round trip</p>"),
+    "/auth/unsaved": (("qa_sid", "qa_keep"), "Unsaved", '<input id="draft"><script>addEventListener("beforeunload", '
+                      'e => { e.preventDefault(); e.returnValue = ""; });</script>'),
+    "/auth/login-odd": (None, "Sign in", '<form><input name="user"><input type="password" name="pw" '
+                        'autocomplete="new-password"><input type="password" name="confirm" style="display:none">'
+                        "<button>Sign in</button></form>"),
     "/auth/settings-pw": (("qa_sid", "qa_keep"), "Settings", '<h1>Change password</h1><form><input type="password" '
                           'name="old"><input type="password" autocomplete="new-password" name="new"><input '
                           'type="password" name="confirm"><button>Save</button></form>'),
@@ -105,6 +112,14 @@ class Handler(SimpleHTTPRequestHandler):
                 "location.replace(new URLSearchParams(location.search).get('next') || '/auth/home'); }, 600)</script>"
             )
             return self._page(200, body)
+        port = self.server.server_address[1]
+        if url.path == "/auth/deep-slow" and "qa_sid" not in cookies:  # a round trip off the app's host (localhost)
+            return self._page(302, "", (("Location", f"http://localhost:{port}/auth/interstitial"),))
+        if url.path == "/auth/interstitial":  # an IdP page with no sign-in form, well past a sign-in page's 2.5 s
+            back = f"http://127.0.0.1:{port}/auth/silent-sso?next=/auth/deep-slow"
+            return self._page(
+                200, f"<p>one moment</p><script>setTimeout(() => location.replace('{back}'), 6000)</script>"
+            )
         if url.path == "/auth/outage":
             return self._page(503, "<h1>Service Unavailable</h1><span id='build'>1.0</span>")
         if url.path == "/auth/deep":

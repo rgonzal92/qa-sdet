@@ -378,6 +378,30 @@ class SessionPersistence(BrowserBase):
         login = self.start("/auth/login")
         self.assertEqual((login["status"], login["block_scope"]), ("blocked", "session"), login)  # a real sign-in page
 
+    def test_a_slow_round_trip_off_the_apps_host_lands_back_and_a_look_alike_is_no_sign_in(self):  # review
+        self.sign_in()
+        self.js("document.cookie = 'qa_sid=; Max-Age=0; path=/'")
+        started = self.start("/auth/deep-slow")  # 6 s on another host with no sign-in form: no expiry
+        self.assertEqual(started["status"], "ok", started)
+        self.assertEqual(self.js("location.href"), self.base + "/auth/deep-slow")  # landed back, not mid-way
+        log = self.home / "plugin-log.jsonl"
+        said = log.read_text().count('"silent_sso_redirect"')
+        self.assertEqual(self.start("/auth/accessories")["status"], "ok")
+        self.assertEqual(log.read_text().count('"silent_sso_redirect"'), said)  # "sso" inside a word is no sign-in
+        odd = self.start("/auth/login-odd")  # autocomplete new-password and a hidden confirm field: still a sign-in
+        self.assertEqual((odd["status"], odd["block_scope"]), ("blocked", "session"), odd)
+
+    def test_a_page_that_asks_before_it_is_left_is_left_in_the_warm_browser(self):  # review: a beforeunload prompt
+        self.sign_in()
+        self.assertEqual(self.start("/auth/unsaved")["status"], "ok")
+        self.pw("click", "#draft")
+        self.pw("type", "unsaved text")  # a user gesture: the page may now ask before it is left
+        with mock.patch.object(session, "browser_open", wraps=session.browser_open) as opens:
+            started = self.start("/auth/page2")
+        self.assertEqual(started["status"], "ok", started)
+        opens.assert_not_called()
+        self.assertEqual(self.js("location.pathname"), "/auth/page2")
+
 
 class FrameNames(BrowserBase):
     """session.PAGE_RC: what the probes find in a frame is named by the frame's id, else its name, before its place

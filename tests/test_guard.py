@@ -492,7 +492,7 @@ class LibMirrorsGuard(unittest.TestCase):
         for cfg in ({}, {"app": "traffic-ui"}, {"browser": "chrome"}, {"qaBaseUrl": "https://qa.example.com:8443/x"},
                     {"app": "Traffic UI!", "qaBaseUrl": "HTTPS://QA.Example.com:443", "browser": "msedge"},
                     {"app": "x" * 60, "qaBaseUrl": "not a url", "browser": "webkit"}, {"qaBaseUrl": "http://h:99999"},
-                    {"app": 3, "browser": None}, None):  # fmt: skip
+                    {"app": 3, "browser": None}, {"qaBaseUrl": "http://[::1]:3000"}, None):  # fmt: skip
             with self.subTest(cfg=cfg):
                 self.assertEqual(gp.profile_key(cfg), session.profile_key(cfg))
 

@@ -28,7 +28,8 @@ def profiles_root() -> Path:
 
 
 def _origin(base: str) -> str:
-    """scheme://host[:port] of qaBaseUrl (no default port), or 'default' when it is no http(s) URL."""
+    """scheme://host[:port] of qaBaseUrl (no default port; an IPv6 host in brackets), or 'default' when it is no
+    http(s) URL."""
     try:
         u = urlsplit(base.strip())
         port = u.port
@@ -37,7 +38,8 @@ def _origin(base: str) -> str:
     if u.scheme not in ("http", "https") or not u.hostname:
         return "default"
     keep = port and port != {"http": 80, "https": 443}[u.scheme]
-    return f"{u.scheme}://{u.hostname}{f':{port}' if keep else ''}"
+    host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+    return f"{u.scheme}://{host}{f':{port}' if keep else ''}"
 
 
 def profile_key(cfg) -> str:
@@ -78,11 +80,12 @@ def signed_in_stamp(cfg=None) -> Path:
     return _beside(cfg, "signed-in")
 
 
-def open_stamp(cfg=None) -> Path:
+def open_stamp() -> Path:
     """How the `qa` browser open now was opened, {browser, settle, headed, profile_key, cwd, idle_ms, has_ua}:
-    browser_open writes it, a close removes it. page-start reuses only a browser the explorer's own way opened
-    (warm_start)."""
-    return _beside(cfg, "open.json")
+    browser_open writes it, a close removes it. One for the one `qa` browser, whichever profile it holds (one per
+    profile outlived its browser when the config changed); page-start reuses only a browser the explorer's own way
+    opened for this config (warm_open)."""
+    return profiles_root() / ".qa.open.json"
 
 
 def profile_meta_path(cfg=None) -> Path:
@@ -379,8 +382,8 @@ def _close(session, env, cfg=None):
     stamp = {}
     if session == "qa":
         with contextlib.suppress(OSError, ValueError):
-            stamp = json.loads(open_stamp(cfg).read_text(encoding="utf-8"))
-        open_stamp(cfg).unlink(missing_ok=True)
+            stamp = json.loads(open_stamp().read_text(encoding="utf-8"))
+        open_stamp().unlink(missing_ok=True)
     try:
         pw_run([f"-s={session}", "close"], env, 60)
     except (OSError, subprocess.TimeoutExpired):
@@ -420,6 +423,8 @@ def _force_stop_profile(profile: Path) -> bool:
     import time
 
     pids = _profile_pids(profile)
+    if not pids:  # none found: whatever hangs, it was not stopped
+        return False
     for pid in pids:
         with contextlib.suppress(OSError):
             os.kill(pid, signal.SIGTERM)
@@ -427,9 +432,11 @@ def _force_stop_profile(profile: Path) -> bool:
     while pids and time.monotonic() < end:
         time.sleep(0.1)
         pids = [p for p in pids if (PROC / str(p)).exists()]
+    still = set(_profile_pids(profile)) if pids else set()  # a pid freed and reused meanwhile is someone else's
     for pid in pids:
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGKILL)
+        if pid in still:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
     return not [p for p in pids if (PROC / str(p)).exists()]
 
 
@@ -442,7 +449,7 @@ def close_qa_safely(cfg=None, reason="") -> str:
     from . import plugin_log  # ops sits below this module
 
     cfg = _cfg(cfg)
-    open_stamp(cfg).unlink(missing_ok=True)
+    open_stamp().unlink(missing_ok=True)
     was_open = _session_open("qa")
     ok, why = pw(["close"], CLOSE_SECONDS)
     if not ok and "timed out" in why:
@@ -463,17 +470,17 @@ def _open_locked(cfg, url, session, headed, settle, user_agent):
     browser = cfg["browser"]
     ua = (user_agent or read_profile_meta(cfg).get("headed_user_agent")) if session == "qa" and not headed else None
     env = pw_env(settle, ua if isinstance(ua, str) else None)
-    profile = ensure_profile_dir(cfg)
-    if session == "qa-login":  # a new sign-in starts: until it is verified (login-finish), doctor says to sign in
-        signed_in_stamp(cfg).unlink(missing_ok=True)
     # both sessions use the config's profile, which opens in one browser only: the other one stops first. A sign-in
     # always stops a run's browser; a run stops qa-login only when it is open, or when the open finds the profile in use
     other = "qa-login" if session == "qa" else "qa"
     closed = other == "qa" or _session_open(other)
     if closed:
         _close(other, env, cfg)
+    profile = ensure_profile_dir(cfg)  # after the close: the old `main` profile never moves under a running browser
+    if session == "qa-login":  # a new sign-in starts: until it is verified (login-finish), doctor says to sign in
+        signed_in_stamp(cfg).unlink(missing_ok=True)
     if session == "qa":  # the browser it replaces, if any, was opened some other way
-        open_stamp(cfg).unlink(missing_ok=True)
+        open_stamp().unlink(missing_ok=True)
     idle = idle_timeout_ms(cfg)
     for _ in range(2):
         try:  # captured (the daemon gets its own stdio, so this returns) to translate the profile-in-use error
@@ -491,7 +498,7 @@ def _open_locked(cfg, url, session, headed, settle, user_agent):
     if session == "qa" and not code_:
         stamp = {"browser": browser, "settle": settle, "headed": headed, "profile_key": profile_key(cfg)}
         stamp |= {"cwd": os.getcwd(), "idle_ms": idle, "has_ua": bool(ua)}
-        _private_write(open_stamp(cfg), json.dumps(stamp))
+        _private_write(open_stamp(), json.dumps(stamp))
     return code_, r
 
 
@@ -615,11 +622,12 @@ PAGE_STATE_JS = r"""(() => {
   const signIn = t => /sign ?in|log ?in|logon/.test(t);
   const change = el => { const form = el.closest('form') || document;
     const t = words(el) + ' ' + location.pathname.toLowerCase();
-    return el.autocomplete === 'new-password' || form.querySelectorAll('input[type="password"]').length > 1
-      || (/new password|change password|confirm password/.test(t) && /settings|profile|account|users|password/.test(t) && !signIn(t)); };
+    return [...form.querySelectorAll('input[type="password"]')].filter(shown).length > 1 || (!signIn(t)
+      && (el.autocomplete === 'new-password' || (/new password|change password|confirm password/.test(t) && /settings|profile|account|users|password/.test(t)))); };
   const nav = performance.getEntriesByType('navigation')[0] || {};
   return {host: location.host, path: location.pathname, hasPassword: pw.length > 0, login: pw.some(el => !change(el)),
-    code: /[?&](code|state|SAMLResponse)=/.test(location.search), readyState: document.readyState,
+    code: (q => /[?&]SAMLResponse=/.test(q) || (/[?&]code=/.test(q) && /[?&]state=/.test(q)))(location.search + '&' + location.hash.slice(1)),
+    readyState: document.readyState,
     status: nav.responseStatus || 0, netError: location.protocol === 'chrome-error:' || location.href === 'about:neterror'};
 })()"""
 
@@ -892,16 +900,16 @@ KEYBOARD_RC = r"""
 # (session.start_code): the page state, then, on the target's own host, signed in, with no HTTP error, the build
 # sources (a url or header read through the context's own request, which the page's request log doesn't list and the
 # settle doesn't wait for; the page's fetch when that fails) and the looks.
-PAGE_RC = """async page => { const D = __DATA__;
+PAGE_RC = r"""async page => { const D = __DATA__;
   const said = e => String((e && e.message) || e).slice(0, 300);
   const settle = async () => { const t0 = Date.now(); let s = null, last = '', since = Date.now(), via = false;
     for (;;) { try { s = await page.evaluate(D.state); } catch (e) { s = null; }  // a navigation in flight
-      if (s) { const onTarget = s.host === D.host, passing = s.code || /callback|signin-oidc|sso/i.test(s.path);
+      if (s) { const onTarget = s.host === D.host, passing = s.code || /(^|[\/._-])(sso|signin-oidc|[a-z0-9]*callback)([\/._-]|$)/i.test(s.path);
         if ((D.sso && s.host.split(':')[0] === D.sso) || passing) via = true;  // a sign-in round trip, on its way back
         if (onTarget && !s.login && !passing && s.readyState !== 'loading') return {...s, refreshed: via};
         const key = s.host + s.path + (s.login ? '!' : '');
         if (key !== last) { last = key; since = Date.now(); }
-        else if (s.readyState === 'complete' && Date.now() - since >= D.stable) return {...s, refreshed: via, stable: true};
+        else if (s.login && s.readyState === 'complete' && Date.now() - since >= D.stable) return {...s, refreshed: via, stable: true};
         if (!onTarget) via = true; }
       if (Date.now() - t0 >= D.settle) return s ? {...s, refreshed: via, unsettled: true} : {error: 'the page never answered'};
       await page.waitForTimeout(D.poll); } };
@@ -1106,7 +1114,7 @@ def warm_open(cfg) -> bool:
     """Whether the `qa` browser open now was opened the explorer's way for this config (open_stamp: its browser and
     profile, headless, the default settle) and is still open: the one a run reuses."""
     try:
-        stamp = json.loads(open_stamp(cfg).read_text(encoding="utf-8"))
+        stamp = json.loads(open_stamp().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
     want = {"browser": cfg.get("browser"), "settle": None, "headed": False, "profile_key": profile_key(cfg)}
@@ -1119,6 +1127,8 @@ RESET_RC = """async page => { const D = __DATA__;
   await page.emulateMedia({colorScheme: null, reducedMotion: null, forcedColors: null}).catch(() => {});
   const bare = u => { const x = new URL(u); return x.origin + x.pathname + x.search; };
   let same = false; try { same = bare(page.url()) === bare(D.url); } catch (e) {}
+  await page.evaluate(() => { window.onbeforeunload = null;  // the page asked before it is left: it is left anyway
+    addEventListener('beforeunload', e => e.stopImmediatePropagation(), true); }).catch(() => {});
   if (same) await page.goto('about:blank').catch(() => {});
   return {ok: true}; }"""
 
@@ -1152,7 +1162,10 @@ def warm_start(cfg, url, env):
             return _cold("reset")
         if not all(ok(run(c, "--clear")) for c in ("console", "requests")):
             return _cold("clear")
-        return ok(run("goto", url, t=60)) or _cold("goto")
+        r = run("goto", url, t=60)
+        if ok(r) and "### Modal state" in r.stdout and "beforeunload" in r.stdout:  # a handler the reset missed
+            r = run("dialog-accept")
+        return (ok(r) and "### Modal state" not in r.stdout) or _cold("goto")
     except (OSError, subprocess.TimeoutExpired) as e:
         return _cold(type(e).__name__)
 
@@ -1239,12 +1252,13 @@ INJECT_RC = """async page => { const D = __DATA__; const ctx = page.context(); l
   try { await ctx.addCookies(D.cookies); added = D.cookies.length; }
   catch (e) { for (const c of D.cookies) { try { await ctx.addCookies([c]); added++; } catch (e2) { failed++; } } }
   let origins = 0, keys = 0;
-  const fill = e => page.evaluate(e => { for (const [k, v] of Object.entries(e)) sessionStorage.setItem(k, v); }, e);
+  const fill = (origin, e) => new URL(page.url()).origin !== origin ? Promise.reject(new Error('elsewhere'))  // a redirect
+    : page.evaluate(e => { for (const [k, v] of Object.entries(e)) sessionStorage.setItem(k, v); }, e);
   for (const [origin, entries] of Object.entries(D.storage)) {
     const at = origin + '/__qa_sdet_hydrate__';
     const answer = route => route.fulfill({status: 200, contentType: 'text/html', body: '<!doctype html>'});
-    try { await page.route(at, answer); await page.goto(at); await fill(entries); origins++; keys += Object.keys(entries).length; }
-    catch (e) { try { await page.goto(origin); await fill(entries); origins++; keys += Object.keys(entries).length; } catch (e2) {} }
+    try { await page.route(at, answer); await page.goto(at); await fill(origin, entries); origins++; keys += Object.keys(entries).length; }
+    catch (e) { try { await page.goto(origin); await fill(origin, entries); origins++; keys += Object.keys(entries).length; } catch (e2) {} }
     finally { await page.unroute(at, answer).catch(() => {}); } }
   return {cookies_added: added, cookies_failed: failed, storage_origins: origins, storage_keys: keys}; }"""
 
@@ -1269,15 +1283,30 @@ def _secret_script(text: str):
     """A file holding `text` (secrets) for `run-code --filename`: created new and owner-only (never through a link),
     removed however the call ends."""
     import secrets
+    import signal
+    import time
 
-    path = _handoff_dir() / f".handoff-{secrets.token_hex(8)}.js"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    d = _handoff_dir()
+    for old in d.glob(".handoff-*.js"):  # one a SIGKILLed qa-mem left (a live hand-off lasts HANDOFF_SECONDS at most)
+        with contextlib.suppress(OSError):
+            if time.time() - old.lstat().st_mtime > 2 * HANDOFF_SECONDS:
+                old.unlink()
+    path = d / f".handoff-{secrets.token_hex(8)}.js"
+    before = signal.signal(signal.SIGTERM, _terminated)  # a Bash-tool timeout's SIGTERM still runs the `finally`
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        yield path
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            yield path
+        finally:
+            path.unlink(missing_ok=True)
     finally:
-        path.unlink(missing_ok=True)
+        signal.signal(signal.SIGTERM, before)
+
+
+def _terminated(*_):
+    raise SystemExit(143)
 
 
 def _capture(cfg, hosts, env):
@@ -1321,6 +1350,7 @@ def login_finish(read_build=False) -> int:
         if state not in SIGNED_IN:
             print(reason, file=sys.stderr)
             return 2
+        _handoff_dir()  # a refusal comes now, while the window still holds the sign-in
         got = _capture(cfg, hosts, env)
         if got is None:
             print("browser tool failed: the sign-in window's session could not be read", file=sys.stderr)
@@ -1352,6 +1382,12 @@ def _handed_over(cfg, hosts, got, read_build) -> int:
     pairs, build = _build_sources(cfg, hosts) if read_build else ([], None)
     sign_in = _sign_in_state(cfg, hosts, env, start_code(base_url, pairs, (), cfg.get("ssoHost")), "run-code")
     state, reason = auth_state(cfg, hosts, sign_in)
+    if state == "transient_error":  # the app is down, not the sign-in: the warm browser keeps the session
+        _private_write(signed_in_stamp(cfg), datetime.now().strftime("%Y-%m-%d %H:%M") + "\n")  # noqa: DTZ005
+        _drop_sign_in_captures(cfg)
+        print(f"{reason}; the sign-in is kept in the warm browser: run qa-mem session-check once the app is back",
+              file=sys.stderr)  # fmt: skip
+        return 2
     if state not in SIGNED_IN:
         notice("session_expired", {"stage": "login_finish", "cause": state})
         close_qa(env, cfg)
@@ -1372,7 +1408,7 @@ def _handed_over(cfg, hosts, got, read_build) -> int:
         for k in ("cookies_added", "cookies_failed", "storage_origins")
         if isinstance(counts.get(k), int)
     }
-    notice("session_handoff", {"mode": "full", "ua_matched": True, **fields})
+    notice("session_handoff", {"mode": "full" if fields else "unconfirmed", "ua_matched": True, **fields})
     print(f"ok  build={build}" if read_build else "ok")
     return 0
 
@@ -1396,17 +1432,19 @@ def session_reset() -> int:
     anew with /qa-sdet:qa-login."""
     import shutil
 
-    cfg = core.config()
+    cfg = qa_config("session-reset")[0]  # a broken config would name `main`, maybe another config's profile
     with profile_lock(cfg):
         close_qa_safely(cfg, reason="reset")
         if _session_open("qa-login"):
             _close("qa-login", pw_env(), cfg)
-        p = profile_dir(cfg)
-        if p.is_symlink() or p.is_file():
-            p.unlink()
-        elif p.is_dir():
-            shutil.rmtree(p)
-        for f in (signed_in_stamp(cfg), open_stamp(cfg), profile_meta_path(cfg)):
+        p, legacy = profile_dir(cfg), legacy_profile(cfg)  # main, when the next open would make it this one
+        for d in (p, legacy):
+            if d is not None and (d.is_symlink() or d.is_file()):
+                d.unlink()
+            elif d is not None and d.is_dir():
+                shutil.rmtree(d)
+        stamps = [signed_in_stamp(cfg), open_stamp(), profile_meta_path(cfg)]
+        for f in stamps + ([profiles_root() / ".signed-in", profiles_root() / ".qa-open.json"] if legacy else []):
             f.unlink(missing_ok=True)
     print(f"browser profile {p.name} deleted: sign in again with /qa-sdet:qa-login")
     return 0

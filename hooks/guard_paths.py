@@ -85,7 +85,8 @@ def profile_key(cfg):
         ok = False
     if ok:
         keep = port and port != {"http": 80, "https": 443}[u.scheme]
-        origin, host = f"{u.scheme}://{u.hostname}{f':{port}' if keep else ''}", u.hostname
+        host = u.hostname or ""  # never empty here: `ok` checked it
+        origin = f"{u.scheme}://{f'[{host}]' if ':' in host else host}{f':{port}' if keep else ''}"
     else:
         origin = host = "default"
     app, browser = app or "default", browser or "default"

@@ -377,6 +377,38 @@ class ScopedProfiles(Base):
         firefox = {**chrome, "browser": "firefox"}
         self.assertIsNone(session.legacy_profile(firefox))  # Chrome's own profile exists now: main isn't the only one
 
+    def test_a_browser_opened_for_another_config_is_never_reused_as_this_ones(self):  # review: a stamp per profile
+        a, b = dict(SESSION_CFG), {**SESSION_CFG, "app": "billing"}  # outlived its browser: one `qa` browser is open
+        for cfg in (a, b):
+            self.config(**cfg)
+            with mock.patch.object(subprocess, "run", return_value=done(0)):
+                self.assertEqual(cli("browser-open")[0], 0)
+        with mock.patch.object(session, "_session_open", return_value=True):
+            self.assertTrue(session.warm_open(core.config()))  # billing's, open now
+            self.config(**a)
+            self.assertFalse(session.warm_open(core.config()))
+
+    def test_the_old_main_profile_moves_only_once_the_browser_on_it_closed(self):
+        self.config(**SESSION_CFG)
+        root = session.profiles_root()
+        (root / "main/Default").mkdir(parents=True)
+        (root / ".signed-in").write_text("2026-12-01 09:00\n")
+        seen = []
+
+        def run(cmd, **kw):
+            if cmd[-2:] == ["-s=qa", "close"]:
+                seen.append((root / "main").is_dir())
+            return done(0)
+
+        with (
+            mock.patch.object(subprocess, "run", side_effect=run),
+            mock.patch.object(session, "_session_open", side_effect=lambda n: n == "qa" and not seen),
+        ):
+            self.assertEqual(cli("browser-open", "--session", "qa-login", "--headed")[0], 0)
+        self.assertEqual(seen, [True])  # closed while main was still where its browser had it
+        self.assertFalse((root / "main").exists())
+        self.assertFalse(session.signed_in_stamp().exists())  # a new sign-in starts, whatever main said
+
     def test_the_lock_waits_then_says_the_profile_is_busy_and_nests_in_one_process(self):
         import fcntl
 
@@ -466,6 +498,14 @@ class TargetedClose(Base):
         self.assertNotIn(103, [p for p, _ in sent])
         self.assertFalse([c for c in run.call_args_list if "kill-all" in c.args[0]])
         self.assertIn("browser close hung", said)
+
+    def test_a_hung_close_with_no_process_of_the_profile_says_it_could_not_stop_it(self):
+        self.config(**SESSION_CFG)
+        hung = mock.patch.object(session, "pw", return_value=(False, "Command timed out after 60 seconds"))
+        with hung, mock.patch.object(session, "PROC", self.t / "no-proc"), mock.patch("os.kill") as kill:
+            said = session.close_qa_safely()
+        self.assertEqual(said, "browser close hung; could not stop it")
+        kill.assert_not_called()
 
     def test_a_session_left_open_by_another_workspace_is_closed_from_it(self):
         self.config(**SESSION_CFG)
@@ -1143,6 +1183,17 @@ class WarmStart(Base):
         self.assertNotIn("open", [c[0] for c in calls])
         self.assertIn('"url": "https://qa.example.com/app/form"', calls[7][2])  # the reset knows the next page
 
+    def test_a_page_that_asks_before_it_is_left_is_left(self):  # review: a beforeunload dialog held the goto
+        asked = done(0, out=(
+            "### Page\n- Page URL: https://qa.example.com/app/old\n### Modal state\n"
+            '- ["beforeunload" dialog with message "Leave site?"]: can be handled by dialog-accept or dialog-dismiss\n'
+        ))  # fmt: skip
+        left = done(0, out="### Page\n- Page URL: https://qa.example.com/app/form\n")
+        code, out, calls = self.start([*self.IDLE[:-1], asked, left, *self.SIGNED_IN], self.explorers())
+        self.assertEqual((code, out["status"]), (0, "ok"), out)
+        self.assertEqual(calls[len(self.WARM_CALLS)], ["dialog-accept"])
+        self.assertNotIn("open", [c[0] for c in calls])
+
     def test_a_recording_that_stops_cleanly_keeps_the_browser_warm(self):  # 0.42: no cold start, no lost session
         stopped = done(0, out="### Result\nRecording stopped. No actions were recorded.\n")
         filmed = done(0, out="### Result\n- [Video](.playwright-cli/video-1.webm)\n")
@@ -1420,6 +1471,59 @@ class LoginFinish(Base):
         self.assertFalse(script.exists())
         self.assertNotIn(self.SECRET, out + err)
 
+    def test_an_outage_after_the_hand_off_keeps_the_session_in_the_warm_browser(self):  # review: it closed it
+        signed_in = done(0, out=json.dumps({"host": "qa.example.com", "status": 200}))
+        down = done(0, out=json.dumps({"host": "qa.example.com", "status": 503}))
+        seq = [signed_in, done(0, out=json.dumps(self.captured())), done(0), done(0, out="opened"), done(0, out="{}"),
+               done(0), down]  # fmt: skip
+        code, out, err, calls, _ = self.finish(seq)
+        self.assertEqual(code, 2)
+        self.assertIn("HTTP 503", err)
+        self.assertIn("kept", err)
+        self.assertNotIn(["-s=qa", "close"], [c[-2:] for c in calls])
+        self.assertTrue(session.signed_in_stamp().is_file())  # you did sign in
+
+    def test_a_hand_off_whose_counts_never_came_back_is_not_said_full(self):
+        signed_in = done(0, out=json.dumps({"host": "qa.example.com", "status": 200}))
+        seq = [signed_in, done(0, out=json.dumps(self.captured())), done(0), done(0, out="opened"),
+               done(1, out="### Error\nboom"), done(0), signed_in, done(0), done(0)]  # fmt: skip
+        self.assertEqual(self.finish(seq)[0], 0)
+        said = [e for e in notices(self.home) if e["kind"] == "session_handoff"]
+        self.assertEqual(said[0]["mode"], "unconfirmed")
+
+    def test_a_runtime_folder_that_is_no_folder_of_yours_stops_it_before_the_window_closes(self):
+        (self.t / "elsewhere").mkdir()
+        (self.t / "run/qa-sdet").symlink_to(self.t / "elsewhere")
+        signed_in = done(0, out=json.dumps({"host": "qa.example.com", "status": 200}))
+        code, out, err, calls, _ = self.finish([signed_in])
+        self.assertEqual(code, 2)
+        self.assertIn("no folder of yours", err)
+        self.assertNotIn(["-s=qa-login", "close"], [c[-2:] for c in calls])  # the sign-in is still in the window
+
+    def test_the_script_goes_on_sigterm_and_one_a_killed_run_left_is_swept(self):
+        import signal
+
+        class Term(Exception):
+            pass
+
+        def term(*_):
+            raise Term
+
+        d = session._handoff_dir()
+        old = d / ".handoff-0123456789abcdef.js"
+        old.write_text("left by a killed qa-mem")
+        os.utime(old, (1, 1))
+        before = signal.signal(signal.SIGTERM, term)  # a test that fails must not kill the test run
+        try:
+            with self.assertRaises(SystemExit), session._secret_script("secret") as f:
+                path = f
+                os.kill(os.getpid(), signal.SIGTERM)  # a Bash-tool timeout mid hand-off
+            self.assertEqual(signal.getsignal(signal.SIGTERM), term)  # put back
+        finally:
+            signal.signal(signal.SIGTERM, before)
+        self.assertFalse(path.exists())
+        self.assertFalse(old.exists())
+
     def test_a_window_closed_before_done_falls_back_to_the_profile(self):
         with mock.patch.object(session, "session_check", return_value=0) as check:
             self.assertEqual(self.finish([], False)[0], 0)
@@ -1463,6 +1567,28 @@ class SessionCloseAndReset(Base):
         self.assertFalse(session.profile_meta_path().exists())
         self.assertTrue(other.is_dir())
         self.assertTrue((session.profiles_root() / ".other-app-x-chrome-12345678.signed-in").exists())
+
+    def test_reset_before_the_first_open_deletes_the_old_profile_that_would_become_this_ones(self):  # review
+        root = session.profiles_root()
+        (root / "main/Default").mkdir(parents=True)
+        (root / ".signed-in").write_text("2026-12-01 09:00\n")
+        with (
+            mock.patch.object(session, "pw", return_value=(True, "")),
+            mock.patch.object(session, "_session_open", return_value=False),
+        ):
+            self.assertEqual(cli("session-reset")[0], 0)
+        self.assertFalse((root / "main").exists())
+        session.ensure_profile_dir()
+        self.assertFalse(session.signed_in_stamp().exists())  # no sign-in came back with the next open
+
+    def test_reset_with_a_broken_config_deletes_nothing(self):
+        root = session.profiles_root()
+        (root / "main/Default").mkdir(parents=True)
+        core.CONFIG.write_text("{broken")
+        code, _, err = cli("session-reset")
+        self.assertEqual(code, 2)
+        self.assertIn("unreadable", err)
+        self.assertTrue((root / "main/Default").is_dir())
 
     def test_reset_never_follows_a_link_in_the_profiles_place(self):
         session.profiles_root().mkdir(parents=True)
