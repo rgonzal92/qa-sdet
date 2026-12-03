@@ -260,8 +260,8 @@ def _card_locators(con, current, r, b):
             own = list(dict.fromkeys(_frame(x["locator"]) for x in rows if core.FRAME_MARK in x["locator"]))
             n = sum(core.FRAME_MARK in x["locator"] for x in rows[: len(locs)])  # framed ones come first
             # a frameless one beside framed ones may be older than the frame: not to run as written
-            tail = "; unframed (add FRAME if inside iframe): " if own and 0 < n < len(locs) else "; "
-            out.append("LOCATORS (fresh): " + "; ".join(locs[:n]) + (tail if n else "") + "; ".join(locs[n:]) + more)
+            sep = "; unframed (add FRAME if inside iframe): " if 0 < n < len(locs) else ""  # none after the last one
+            out.append("LOCATORS (fresh): " + "; ".join(locs[:n]) + sep + "; ".join(locs[n:]) + more)
     out += _prior_locators(con, r, current, shown)
     return out, shown, own
 

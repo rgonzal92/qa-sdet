@@ -341,6 +341,24 @@ class OneSpellingPerLocator(MemBase):
         self.assertEqual(line.count("getByTestId("), 1)  # the framed one stands for both
         self.assertIn("; unframed (add FRAME if inside iframe): Name=getByLabel('Name')", line)
 
+    def test_the_locators_line_ends_on_a_locator_whatever_mix_it_shows(self):
+        """Found live: a card whose fresh locators were all framed ended `…getByTestId('…'); `."""
+        frame = "locator('#app').contentFrame()."
+
+        def line(route):
+            return next(x for x in cards.card(self.con, route).splitlines() if x.startswith("LOCATORS (fresh)"))
+
+        _save(
+            self.con, "2026-11-20T10:00:00Z", "/framed", *((f"F{i}", f"{frame}getByTestId('f{i}')") for i in range(3))
+        )
+        self.assertRegex(line("/framed"), r"getByTestId\('f\d'\)$")
+        _save(self.con, "2026-11-20T10:00:00Z", "/many", *((f"F{i}", f"{frame}getByTestId('f{i}')") for i in range(25)))
+        self.assertRegex(line("/many"), r"\)\)? \(\+5 more verified")  # no "; " before the count either
+        _save(self.con, "2026-11-20T10:00:00Z", "/bare", ("A", "getByTestId('a')"), ("B", "getByLabel('B')"))
+        self.assertRegex(line("/bare"), r"^LOCATORS \(fresh\): \w=getBy\w+\('\w'\); \w=getBy\w+\('\w'\)$")
+        _save(self.con, "2026-11-20T10:00:00Z", "/mixed", ("A", f"{frame}getByTestId('a')"), ("B", "getByLabel('B')"))
+        self.assertTrue(line("/mixed").endswith("; unframed (add FRAME if inside iframe): B=getByLabel('B')"))
+
 
 class OnlyLocatorsThatLast(MemBase):
     """Found live: a card listed a gridcell named by today's date, a fixture note's text and a combobox filtered by the
