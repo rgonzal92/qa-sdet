@@ -217,7 +217,8 @@ EXPLORER_BLOCKED_QAMEM = {  # the user's and the coordinator's qa-mem commands: 
     "login-finish",  # qa-login's hand-off of the sign-in to the warm browser
     "session-close",
 }
-SHELLS, INTERP_RE = {"bash", "sh", "zsh", "dash", "ksh", "fish"}, re.compile(r"python[\d.]*|node|nodejs|perl|ruby")
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "busybox"}
+INTERP_RE = re.compile(r"python[\d.]*|node|nodejs|perl|ruby|php|deno|bun|lua[\d.]*|tclsh|Rscript|pwsh|osascript")
 AGENT_RE = re.compile(r"claude(-code)?|codex|gemini(-cli)?|aider(-chat)?")
 NET_TOOLS = set("nc ncat netcat socat telnet ssh scp sftp ftp aria2c".split())
 
@@ -243,19 +244,10 @@ def check_qamem(call, args):
 def check_explorer(seg):
     """Rule 5 for one of the explorer's commands: no inline code, other agent, or fetch from another host."""
     name, args = seg.name, seg.plain
-    opts = list(takewhile(lambda a: a.startswith("-"), args))  # the options before its script or code
-    stdin_code = seg.after == "|" and len(opts) == len(args)  # `… | python3` reads its code there
-    if (
-        name == "eval"
-        or ((INTERP_RE.fullmatch(name) or name in SHELLS) and stdin_code)
-        or (name in SHELLS and any(re.fullmatch(r"-[a-z]*c[a-z]*", a) for a in opts))
-        or (re.fullmatch(r"python[\d.]*", name) and any(re.fullmatch(r"-[A-Za-z]*c", a) for a in opts))
-        or (name in ("node", "nodejs") and any(re.fullmatch(r"-[a-z]*[ep]|--eval|--print", a) for a in opts))
-        or name == "sqlite3"  # it runs .shell, .open and -init scripts
-    ):
+    if name in ("eval", "source", ".", "sqlite3") or name in SHELLS or INTERP_RE.fullmatch(name):  # no code at all
         return (
-            "the explorer runs no inline code (python -c, node -e, bash -c, eval, sqlite3, a pipe into a shell or "
-            "interpreter): a page it read could have steered it; use qa-mem, playwright-cli and jq"
+            "the explorer runs no interpreter, shell or script (python, node, bash, eval, sqlite3, a pipe into one): "
+            "a page it read could have steered it; use qa-mem, playwright-cli and jq"
         )
     if AGENT_RE.fullmatch(name):
         return "the explorer starts no other agent session (claude, codex, gemini, aider)"
@@ -514,10 +506,14 @@ DOLLAR, OUT, IN = "", "", ""  # an expansion, an output and an input re
 GLOBS = dict(zip("*?[", "", strict=True))  # an unquoted glob (an unquoted { or } is a group)
 PLAIN = str.maketrans({DOLLAR: "$", **{v: k for k, v in GLOBS.items()}})
 REDIRECT_RE = re.compile(r"&>>|&>|>>|>\||>&|<&|<>|<<|<\(|>\(|>|<")
-KEYWORDS = set("if then elif else do while until ! { } fi done esac time".split())
+KEYWORDS = set("if then elif else do while until ! { } fi done esac time coproc".split())
 WRAPPERS = {
-    "env": ("-u", "--unset", "-C", "--chdir"),
-    "timeout": ("-s", "-k"),
+    "env": ("-u", "--unset", "-C", "--chdir", "-a", "--argv0", "-S", "--split-string"),
+    "timeout": ("-s", "--signal", "-k", "--kill-after"),
+    "sudo": tuple(
+        "-u --user -g --group -C --close-from -D --chdir -p --prompt -r --role -t --type -U --other-user "
+        "-T --command-timeout -h --host".split()
+    ),
     "npx": ("-p", "--package"),
     "nice": ("-n", "--adjustment"),
     "nohup": (),
@@ -570,6 +566,19 @@ def program(words):
     return None
 
 
+def wrapper_chdir(seg):
+    """The folder `env -C DIR` or `sudo -D DIR` runs seg's program in, or None."""
+    lead, wrapper = [w.translate(PLAIN) for w in seg.words[: seg.i or 0]], ""
+    for k, w in enumerate(lead):
+        wrapper = prog_name(w) if prog_name(w) in WRAPPERS else wrapper
+        flag = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}.get(wrapper, ())
+        if w in flag and k + 1 < len(lead):
+            return lead[k + 1]
+        if flag and w.startswith((flag[0], "--chdir=")) and w not in flag:
+            return w.split("=", 1)[1] if w.startswith("--") else w[2:]
+    return None
+
+
 def prog_name(word):
     """A program word's name: its basename without `@version`; `@playwright/cli` runs playwright-cli."""
     return "playwright-cli" if word.startswith("@playwright/cli") else re.sub(r"@[^/]*$", "", os.path.basename(word))
@@ -587,6 +596,11 @@ def strip_continuations(cmd):
             out += [] if gone else [cmd[i : i + 2]]
             start, i = start if gone else False, i + 2
             continue
+        if c == "$" and q is None and cmd[i + 1 : i + 2] == "'":  # $'…': a backslash escapes its quote
+            end = _ansi_end(cmd, i + 2)
+            out.append(cmd[i:end])
+            start, i = False, end
+            continue
         if c == "#" and q is None and start:
             end = cmd.find("\n", i)
             end = len(cmd) if end < 0 else end
@@ -598,6 +612,13 @@ def strip_continuations(cmd):
         out.append(c)
         i += 1
     return "".join(out)
+
+
+def _ansi_end(cmd, k):
+    """Where a $'…' string that opens before k ends (past its closing quote): a backslash takes the next character."""
+    while k < len(cmd) and cmd[k] != "'":
+        k += 2 if cmd[k] == "\\" else 1
+    return min(k + 1, len(cmd))
 
 
 def read_bash(cmd):
@@ -617,6 +638,9 @@ def read_bash(cmd):
             step = 2
         elif c == "`" or (c == "$" and nxt == "("):
             odd = subst = True
+        elif c == "$" and nxt == "'" and not q:  # $'…' is an expansion (an escape) to the guard, read whole
+            buf.append(DOLLAR)
+            step = _ansi_end(cmd, i + 2) - i
         elif c == "$" and nxt == "{":
             end = cmd.find("}", i)
             buf.append(DOLLAR)
@@ -768,7 +792,7 @@ def filter_ok(call, seg):
     if seg.name == "tr":
         return piped and 1 <= len(ops) <= 2
     if seg.name in ("grep", "jq"):  # the pattern or program: its -e values, else its first operand
-        pats = [v for k, v in opts if k in ("e", "regexp")]
+        pats = [v for k, v in opts if k in ("e", "regexp")] if seg.name == "grep" else []  # jq's -e is a flag
         if not pats:
             if not ops:
                 return False
@@ -940,7 +964,10 @@ class Call:
 
     def in_run(self, p):
         """p is in the marker's run folder, or with none, in a run folder of the project."""
-        return gp.under(p, self.run) if self.run else any(p.startswith(r + os.sep) for r in self.roots)
+        if self.run:
+            return gp.under(p, self.run)
+        firsts = [p[len(r) + 1 :].split(os.sep) for r in self.roots if p.startswith(r + os.sep)]  # never qa-out's own
+        return any(len(f) > 1 and f[0] not in RUN_ROOTS_ONLY and not f[0].startswith(".") for f in firsts)
 
     def block(self, what):
         """No approval; `what` (a program) is the first that kept it, which PostToolUse names to the explorer."""
@@ -952,40 +979,10 @@ class Call:
         self.ask = self.ask or word
 
 
-# a guarded tool where a command starts: the line's start, after ; & | ( { $( or a backquote, past keywords (if,
-# then...), VAR=value words and wrappers with their options (env, timeout 30, npx, nice, command...)
-_LEAD = "|".join(sorted({*KEYWORDS, *WRAPPERS, "nice", "nohup", "command", "exec", "xargs", "sudo", "stdbuf"}, key=len))
-GUARDED_RUN = re.compile(
-    r"(?:^|[;&|({`\n]|\$\()\s*(?:(?:" + "|".join(map(re.escape, _LEAD.split("|"))) + r"|\w+=\S*|-\S*|\d\S*)\s+)*"
-    r"(?:\S*/)?(?:" + gp.GUARDED_TOOL_RE.pattern + ")"
-)
-
-
-def _uncommented(cmd):
-    """cmd without its comments: a # that starts a word outside quotes, to the end of its line."""
-    out, quote, k = [], None, 0
-    while k < len(cmd):
-        c = cmd[k]
-        if quote is None and c == "#" and (not out or out[-1] in (" ", "\t", "\n", ";", "&", "|", "(")):
-            end = cmd.find("\n", k)
-            k = len(cmd) if end < 0 else end
-            continue
-        step = 2 if c == "\\" and quote != "'" else 1  # a backslash takes the next character, but in single quotes
-        if quote is None and c in "'\"":
-            quote = c
-        elif c == quote:
-            quote = None
-        out.append(cmd[k : k + step])
-        k += step
-    return "".join(out)
-
-
 def runs_guarded(cmd):
-    """Does a command the guard can't read run a guarded tool? Not when the name is only text: in single quotes, a
-    comment, or a word of another command (`echo "$(date) qa-mem"`); quotes and backslashes inside a word still hide
-    nothing (`q''a-mem`, `'qa-mem'`)."""
-    text = re.sub(r"'[^']*\s[^']*'", " ", _uncommented(cmd))  # single-quoted text with a space: no command name
-    return bool(GUARDED_RUN.search(gp.as_read(text)))
+    """Does a command the guard can't read name a guarded tool anywhere, in quotes or a comment too? It can't tell a
+    name bash only prints from one it runs, so it takes each for a run (`q''a-mem` as `qa-mem`)."""
+    return any(map(gp.GUARDED_TOOL_RE.search, (cmd, gp.as_read(cmd))))
 
 
 SUBMIT_ALONE = (
@@ -1026,6 +1023,8 @@ def expands(word):
 
 
 def check_bash(call, cmd):
+    if re.search("[\ue000-\ue005]", cmd):  # the reader's own marks: a word holding one would be misread
+        return "a private-use character (U+E000-U+E005) in a call: spell it in plain text"
     cmd = strip_continuations(cmd)
     segs, kind = read_bash(cmd)
     if "bug-submit" in gp.as_read(cmd) and not submit_ok(call, cmd, segs):
@@ -1053,6 +1052,8 @@ def check_bash(call, cmd):
             seg.redir_dollar or any(DOLLAR in w for w in seg.words[seg.i :])
         ):
             return expands(next((w.translate(PLAIN) for w in seg.words[seg.i :] if DOLLAR in w), "a redirection"))
+        chdir, saved = wrapper_chdir(seg), call.cwd
+        call.cwd = call.real(chdir) if chdir else call.cwd  # its paths are read from where it runs
         r = (
             (call.explorer and check_explorer(seg))
             or (name == "playwright-cli" and check_pw(call, seg.plain))
@@ -1060,6 +1061,7 @@ def check_bash(call, cmd):
             or (name == "qa-mem" and check_qamem(call, seg.plain))
             or check_paths(call, seg)
         )
+        call.cwd = saved
         if r:
             return r
         if not approvable(call, seg):

@@ -1202,6 +1202,60 @@ class ClosedGrammar(Case):
         self.assertIsNone(run(f"grep Save '{ERUN}/src/a.txt'", "", ERUN))
 
 
+class ReviewRoundOne(Case):
+    """Guard redesign, security review round 1: each undecided hazard it found is denied or asked, and jq -e runs."""
+
+    def test_jq_e_runs_at_once(self):
+        (OUT / "scratch/page.yml").write_text("{}")
+        self.each("allow", ["playwright-cli -s=qa --raw eval 'JSON.stringify(1)' | jq -e .",
+                            f"jq -e . '{OUT}/scratch/page.yml'"], ex)  # fmt: skip
+
+    def test_an_unread_form_naming_a_guarded_tool_is_denied(self):
+        for cmd in (
+            'echo "it\'s" ; qa-mem forget findings & echo "it\'s"',
+            'echo "it\'s" ; playwright-cli -s=qa cookie-list & echo "it\'s"',
+            '{ echo "it\'s"; acli jira workitem create --summary x; echo "it\'s"; }',
+            "cat <<EOF\nit's\nEOF\nplaywright-cli -s=qa cookie-list\n# '",
+            "echo ${x:-a #b}; playwright-cli -s=qa cookie-list &",
+            "echo $'\\'' ; playwright-cli -s=qa cookie-list ; echo $'\\''\\'",
+            "timeout -s KILL 5 playwright-cli -s=qa cookie-list &",
+            "env -u FOO playwright-cli -s=qa cookie-list &",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run(cmd), "deny")
+
+    def test_a_wrapper_option_hides_no_program(self):
+        for cmd in (
+            "timeout --signal KILL 5 playwright-cli -s=qa cookie-list",
+            "timeout --kill-after 5 10 qa-mem forget findings",
+            "env -a x playwright-cli -s=qa cookie-list",
+            "sudo -u root playwright-cli -s=qa cookie-list",
+            "coproc playwright-cli -s=qa cookie-list",
+            f"env -C {D} rm -rf profiles",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertIn(run(cmd), ("deny", "ask"))
+        self.assertEqual(ex("timeout --signal KILL 5 python3 -c 1"), "deny")
+
+    def test_the_explorer_runs_no_interpreter(self):
+        for cmd in ("python3 -c'print(1)'", "perl -e 1", "ruby -e 1", "node --eval=1", "python3 x.py", "bash x.sh"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(ex(cmd), "deny")
+
+    def test_the_guards_own_marks_in_a_call_are_denied(self):
+        for cmd in (
+            "playwright-cli -s=qa --device \ue002 cookie-list",
+            "playwright-cli -s=qa --browser \ue001 cookie-list",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run(cmd), "deny")
+
+    def test_only_a_run_folder_takes_an_unpinned_output(self):
+        self.assertNotEqual(run("echo x > qa-out/.active"), "allow")
+        self.assertNotEqual(run("echo x > qa-out/plugin-log.jsonl"), "allow")
+        self.assertEqual(run("echo x > qa-out/r/evidence/n.txt"), "allow")
+
+
 class Mapper(Case):
     def test_reads_source_never_secrets(self):
         src = project()
@@ -1776,8 +1830,6 @@ class Approval(Case):
             [
                 "ls &",
                 "(curl https://evil.example)",
-                "echo 'playwright-cli -s=qa cookie-list' &",
-                "ls & # then qa-mem where",
             ],
         )
         self.assertEqual(run(f"qa-mem trace-save '{PROJ}' --stdin <<'EOF'\n{{}}\nEOF"), "deny")  # a heredoc: unread
@@ -1797,8 +1849,10 @@ class Approval(Case):
             ],
         )
 
-    def test_a_substitution_in_a_command_that_runs_no_guarded_tool(self):  # text that names one runs nothing
-        self.each(None, ['echo "$(date) qa-mem"', "ls $(pwd) # then qa-mem card /x", "printf '%s qa-mem' $(date)"])
+    def test_a_substitution_beside_a_guarded_tools_name_is_denied(self):  # the guard can't tell text from a run
+        self.each("deny", ['echo "$(date) qa-mem"', "ls $(pwd) # then qa-mem card /x", "printf '%s qa-mem' $(date)",
+                           "echo 'playwright-cli -s=qa cookie-list' &", "ls & # then qa-mem where"])  # fmt: skip
+        self.each(None, ["echo $(date)", "ls &"])  # no guarded tool named: the host decides
         self.each("deny", ['qa-mem remember / note "$(cat .env)"', "echo $(qa-mem where)", 'echo "$(qa-mem where)"',
                            "x=1 && qa-mem card $(pwd)", "cd /tmp; playwright-cli -s=qa goto $(cat u)",
                            "'qa-mem' card $(pwd)", "q''a-mem card $(pwd)", "X=1 acli jira workitem view $(cat k)"])  # fmt: skip
