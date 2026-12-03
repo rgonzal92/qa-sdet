@@ -1,16 +1,16 @@
-# Developer tooling only. The plugin itself runs on the system python3 (3.9+) with the standard library alone:
+# Developer tooling only. The plugin itself runs on the system python3 (3.12+) with the standard library alone:
 # nothing here is installed for users, and hooks, skills and bin/qa-mem never use .venv.
 [project]
 name = "qa-sdet"
 version = "0.39.0"
 description = "Claude Code plugin for SDET work (this file configures its developer tools)"
-requires-python = ">=3.9"
+requires-python = ">=3.12"
 dependencies = []
 
 [dependency-groups]
 dev = [
     "ruff==0.17.6",  # same version as the pre-commit hook
-    "mypy>=1.20,<2",  # 2.x can't check against Python 3.9, the runtime floor
+    "mypy>=2.4",
     "coverage>=7.10",
     "hypothesis",
     "pre-commit",
@@ -23,13 +23,8 @@ mutation = ["mutmut", "pytest"]  # pytest only runs the unittest suite for mutmu
 package = false
 default-groups = ["dev"]
 
-[tool.uv.dependency-groups]  # current tool releases need 3.11+; the runtime floor stays 3.9
-dev = { requires-python = ">=3.11" }
-analysis = { requires-python = ">=3.11" }
-mutation = { requires-python = ">=3.11" }
-
 [tool.ruff]
-target-version = "py39"  # the runtime floor (README)
+target-version = "py312"  # the runtime floor (README)
 line-length = 120
 extend-include = ["bin/qa-mem"]
 extend-exclude = ["*.md"]  # skills, agents and references are agent instructions: never auto-rewritten
@@ -66,7 +61,7 @@ section-order = ["future", "standard-library", "third-party", "test-support", "f
 "tests/**" = ["S101", "S103", "S105", "S106", "S108", "S608", "RUF012", "RUF059", "E402", "UP031"]  # UP031: % keeps JSON braces readable
 
 [tool.mypy]
-python_version = "3.9"
+python_version = "3.12"
 mypy_path = "lib:hooks"
 check_untyped_defs = true
 warn_unused_ignores = true

@@ -48,14 +48,14 @@ lint: ## ruff lint and format check, workflow lint
 	$(RUN) ruff format --check .
 	$(BIN)/actionlint
 
-typecheck: ## mypy against the Python 3.9 runtime floor
+typecheck: ## mypy against the Python 3.12 runtime floor
 	$(RUN) mypy lib/qa_sdet hooks bin/qa-mem tools
 
 test: ## the unittest suite in .venv (property tests included)
 	$(RUN) python -m unittest discover -s tests
 
-test-runtime: ## the runtime contract: the same suite on Python 3.9 with the standard library only
-	$(UV) run --no-project --python 3.9 python -m unittest discover -s tests
+test-runtime: ## the runtime contract: the same suite on Python 3.12 with the standard library only
+	$(UV) run --no-project --python 3.12 python -m unittest discover -s tests
 
 test-pi: ## Pi extension bridge and hook integration tests (Node 22+ strip-types, zero npm deps)
 	@if command -v node >/dev/null; then \

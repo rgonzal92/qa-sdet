@@ -34,7 +34,7 @@ jobs:
       - run: make lint typecheck
 
   test:
-    name: Tests and coverage (Python 3.14)
+    name: Tests and coverage (Python 3.15)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -59,7 +59,7 @@ jobs:
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
 
   runtime:
-    name: Runtime contract (Python 3.9, standard library only)
+    name: Runtime contract (Python 3.12, standard library only)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

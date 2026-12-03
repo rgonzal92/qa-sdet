@@ -12,9 +12,6 @@ updates:
     groups:
       dev-tools:
         patterns: ["*"]
-    ignore:
-      - dependency-name: mypy
-        update-types: ["version-update:semver-major"] # 2.x can't check against Python 3.9, the runtime floor
 
   - package-ecosystem: github-actions
     directory: /

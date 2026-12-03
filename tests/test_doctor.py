@@ -53,6 +53,15 @@ class Doctor(Base):
         finally:
             con.close()
 
+    def test_python_3_12_is_the_floor(self):  # 0.40: the runtime floor moved from 3.9 (end of life) to 3.12
+        for version, status in (((3, 11, 18), "fix"), ((3, 12, 0), "ok"), ((3, 15, 2), "ok")):
+            with self.subTest(version=version), mock.patch.object(doctor.sys, "version_info", version):
+                [check] = doctor._section("python", "runtime", doctor._check_python)
+                self.assertEqual(check.status, status)
+                self.assertEqual(
+                    check.fix, "install Python 3.12+ as python3 (hooks need it)" if status == "fix" else ""
+                )
+
     def test_doctor_reports_config_problems(self):
         import contextlib
         import io
@@ -360,7 +369,7 @@ class Doctor(Base):
 
         with mock.patch("builtins.open", no_cookie):
             self.assertNotIn("qa-state", self.doctor_out())
-        for folder in (core.CONFIG.parent, core.DATA_DIR):  # Path.exists/is_file raised here on python < 3.12
+        for folder in (core.CONFIG.parent, core.DATA_DIR):  # chmod 0: every check below must still answer, not raise
             folder.mkdir(parents=True, exist_ok=True)
             os.chmod(folder, 0)
             try:

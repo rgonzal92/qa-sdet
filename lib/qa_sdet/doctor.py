@@ -12,7 +12,7 @@ import sys
 import sysconfig
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -102,7 +102,7 @@ def installed_browsers(names=core.BROWSERS):
     can't be driven."""
     pw, env = shutil.which("playwright-cli"), _probe_env()
     builds = [n for n in names if n not in SYSTEM_BROWSERS]
-    found = dict(zip(builds, _at_once([lambda n=n: _pw_build(pw, n, env) for n in builds])))
+    found = dict(zip(builds, _at_once([lambda n=n: _pw_build(pw, n, env) for n in builds]), strict=True))
     return {n: _system_browser(n) if n in SYSTEM_BROWSERS else found[n] for n in names}
 
 
@@ -300,7 +300,9 @@ def _timed(job):
 
 def _check_python(out):
     out.line(
-        sys.version_info >= (3, 9), f"python {sys.version.split()[0]}", "install Python 3.9+ as python3 (hooks need it)"
+        sys.version_info >= (3, 12),
+        f"python {sys.version.split()[0]}",
+        "install Python 3.12+ as python3 (hooks need it)",
     )
 
 
@@ -700,7 +702,7 @@ def _check_plugin_log(out, ctx):
     if os.path.islink(ctx.qa_out) or not log.is_file():
         return
     events, bad = plugin_log.read_events(ctx.project)
-    since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")  # core.now()'s form
+    since = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")  # core.now()'s form
     recent = [e for _, e in events if str(e.get("ts") or "") >= since]
 
     def of(event_type, **fields):
