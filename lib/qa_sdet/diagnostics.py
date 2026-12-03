@@ -424,7 +424,7 @@ RULE_INFO = {  # code: (tier, category, title, what to do); a rule's text holds 
         "Browser output fills the explorer's prompt",
         "Each whole-page snapshot, long output or image read stays in every later request. Take the cheapest read that "
         "answers: a known locator, `--raw eval` or `find`, `snapshot <target>` or `--depth=N`, a whole page with "
-        "`snapshot --filename` and grep; Read an image only when its pixels matter (`references/playwright-cli-tips.md`, "
+        "`snapshot --filename` and grep; Read an image only when its pixels matter (`agents/qa-explorer.md`, "
         "`## Inspect cheaply`).",
     ),
     "file_lint_friction": (

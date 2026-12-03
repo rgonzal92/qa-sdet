@@ -2,9 +2,10 @@
 log. Plain values only: this file is not on .gitleaks.toml's list, so nothing in it may look like a secret."""
 
 import json
+import re
 import unittest
 
-from support import ROOT  # noqa: F401 - puts lib/ on sys.path
+from support import ROOT  # also puts lib/ on sys.path
 
 from qa_sdet import diagnostics as dg
 
@@ -304,8 +305,8 @@ class Findings(unittest.TestCase):
         for want in ("4 inline", "40,000", "9 image", "8 image"):
             self.assertIn(want, said)
         self.assertEqual([e["value"] for e in f.evidence if e["kind"] == "run"], [runs[0]["run"]] * 2)
-        self.assertIn("references/playwright-cli-tips.md", f.suggestion)
-        self.assertIn("## Inspect cheaply", f.suggestion)
+        doc, section = re.search(r"`([\w/.-]+\.md)`, `(## [^`]+)`", f.suggestion).groups()
+        self.assertIn(f"\n{section}\n", (ROOT / doc).read_text())  # the section it sends you to is there
 
     def test_a_broken_log_or_an_evicted_cursor_is_a_finding(self):
         self.assertEqual(codes([], bad_lines=2).get("log_integrity"), "confirmed")
