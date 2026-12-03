@@ -113,7 +113,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "finish": "<run dir> --slug <slug> [--close]",
     "run-cases": "<run dir> --slug <slug> --steps '<json: {\"TC-1\": [step, ...], ...}>'",
     "plan-find": "<project> (--keys K1,K2 | --run DIR)",
-    "prep": "<project> <number|KEY>...",
+    "prep": "<project> [<number|KEY>...] [--query <text>] [--repo <dir>]...",
     "trace-context": "<project> [--tickets K1,K2] [--query <text>] [--repo <dir>]...",
     "trace-out": "<project> (--keys K1,K2 [--title <text>] | --label <text>)",
     "inbox": "<project>",

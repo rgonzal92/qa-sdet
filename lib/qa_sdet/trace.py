@@ -215,6 +215,30 @@ def _memory(con: sqlite3.Connection, text: str, terms: list[str], query: str) ->
     }
 
 
+def plan_terms(query: str, text: str) -> list[str]:
+    """The words a lookup uses: the user's own first, then the tickets', at most MAX_TERMS."""
+    return list(dict.fromkeys(extract_terms(query) + extract_terms(text)))[:MAX_TERMS]
+
+
+def source_bundle(
+    con: sqlite3.Connection | None,
+    proj: Path,
+    cfg: Mapping[str, Any],
+    text: str,
+    query: str = "",
+    extra_repos: Sequence[str] = (),
+) -> JsonObj:
+    """The source part of a plan's bundle (`qa-mem prep`): the source folders with their git state (discover_repos),
+    their warnings, the lookup's words, the code-map rows the text names, and for each frontend page among them the
+    pages sharing its endpoints. Reads only (con read-only or None: no memory yet)."""
+    terms = plan_terms(query, text)
+    repos, warnings = discover_repos(proj, cfg, codemap.codemap_repos(con) if con is not None else [], extra_repos)
+    hits = codemap_hits(con, terms, named_routes(text)) if con is not None else []
+    pages = list(dict.fromkeys(h["page"] for h in hits if h["area"] == "frontend" and h["page"] != "*"))
+    sharing = {p: codemap.sharing_pages(con, p) for p in pages[:MAX_ROUTES]} if con is not None else {}
+    return {"repos": repos, "warnings": warnings, "terms": terms, "codemap_hits": hits, "sharing_pages": sharing}
+
+
 # ---------- Jira and the project's rules ----------
 def _tickets(keys: list[str], ac_field: str) -> tuple[bool | None, str, list[JsonObj], list[str]]:
     """(acli usable, its sign-in problem, the tickets, warnings) for the keys, through inbox's read-only acli calls;
@@ -269,7 +293,7 @@ def trace_context(
     ac_field = ac_field if re.fullmatch(r"customfield_\d+", ac_field) else ""
     acli, acli_error, tickets, warnings = _tickets(keys, ac_field)
     text = "\n".join(x for x in (query, _ticket_text(tickets, ac_field)) if x.strip())
-    terms = list(dict.fromkeys(extract_terms(query) + extract_terms(text)))[:MAX_TERMS]  # the user's words first
+    terms = plan_terms(query, text)
     mem, mapped = _empty_memory(terms, False), []
     try:
         con = core.connect_ro()

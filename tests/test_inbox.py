@@ -3,6 +3,7 @@ latest run."""
 
 import json
 import stat
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -359,6 +360,9 @@ class Inbox(Base):
             self.assertEqual(inbox.unread_plan_key(self.proj / "qa-out" / name, d), key, name)
 
 
+REAL_RUN = subprocess.run  # prep's source folders read their git state (git, read-only): never acli's to answer
+
+
 def acli(views, comments=None, calls=None, barrier=None):
     """A fake read-only acli for prep, as subprocess.run's side_effect: `workitem view <KEY>` answers from views[KEY] (a
     list is answered in order: a retry), `comment list --key <KEY>` from comments[KEY] (default: none). prep sends a
@@ -368,6 +372,8 @@ def acli(views, comments=None, calls=None, barrier=None):
     views = {k: list(v) if isinstance(v, list) else [v] for k, v in views.items()}
 
     def run(argv, **kw):
+        if argv[0] == "git":
+            return REAL_RUN(argv, **kw)
         if calls is not None:
             calls.append(list(argv))
         if barrier is not None:
@@ -857,6 +863,78 @@ class Prep(Base):
         self.assertNotIn("qaBaseUrl", data["config_missing"])
         code = data["context"]["code"]["/zones"]
         self.assertEqual(sorted(code), ["[api] GET api/zones: list", "[rule] end date: after start"])  # no locator
+
+    def zones_map(self):
+        """The memory DB with a /zones page and its code-map rows in repo self.proj/app, as qa-init leaves it."""
+        from support import run
+
+        from qa_sdet import core, ingest
+
+        repo = self.proj / "app"
+        repo.mkdir(exist_ok=True)
+        con = core.connect()
+        ingest.ingest(con, {**run(), "target": "/zones", "pages": [{"route": "/zones", "name": "Zones"}]})
+        with con:
+            for page, kind, label, value in (
+                ("/zones", "rule", "end date", "after start"),
+                ("/zones", "api", "GET /api/zones", "list"),
+                ("/reports", "api", "GET /api/zones", "list"),
+            ):
+                con.execute(
+                    "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (page, kind, label, value, "src/Z.jsx:1", str(repo), "frontend", core.now(), "src/Z.jsx"),
+                )
+        con.close()
+        return repo
+
+    def test_prep_gives_the_source_folders_and_code_map_with_the_ticket(self):  # one call: no trace-context turn
+        import subprocess
+
+        from support import done
+
+        self.config(jiraKeyPrefix="PROJ")
+        repo, other = self.zones_map(), self.proj / "other-repo"
+        other.mkdir()
+        view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Zones end date", "description": "On /zones"}})
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch.object(subprocess, "run", side_effect=acli({"PROJ-1": done(0, out=view)})),
+        ):
+            code, out, err = cli("prep", str(self.proj), "1", "--repo", str(other))
+        self.assertEqual((code, err), (0, ""))
+        data = json.loads(out)
+        self.assertEqual(data["keys"], ["PROJ-1"])  # every key prep gave before is still there
+        self.assertIn("plan_skeleton", data)
+        src = data["source"]
+        self.assertEqual(sorted(src), ["codemap_hits", "repos", "sharing_pages", "terms", "warnings"])
+        paths = {r["path"]: r["sources"] for r in src["repos"]}
+        self.assertIn("arg", paths[str(other.resolve())])
+        self.assertIn("codemap", paths[str(repo.resolve())])
+        self.assertTrue(any(h["page"] == "/zones" for h in src["codemap_hits"]))
+        self.assertIn("/reports", src["sharing_pages"]["/zones"])
+        traced = json.loads(cli("trace-context", str(self.proj), "--query", "zones", "--repo", str(other))[1])
+        self.assertEqual(src["repos"], traced["repos"])  # one source discovery for prep and the read-only trace
+        code, out, err = cli("prep", str(self.proj), "1", "--repo", str(self.proj / "no-such-folder"))
+        self.assertEqual(code, 2)
+        self.assertIn("--repo", err)
+
+    def test_prep_plans_from_a_description_with_no_jira(self):  # natural-language planning: no key, no acli
+        import subprocess
+
+        self.zones_map()
+        with mock.patch.object(subprocess, "run", side_effect=acli({})) as ran:
+            code, out, err = cli("prep", str(self.proj), "--query", "zone end date must be after start")
+        self.assertEqual((code, err), (0, ""))
+        data = json.loads(out)
+        self.assertEqual(
+            (data["keys"], data["tickets"], data["plan_state"], data["plan_skeleton"]), ([], [], None, None)
+        )
+        self.assertTrue(any(c["route"] == "/zones" for c in data["context"]["candidate_routes"]))
+        for k in ("rules", "routes", "bugs_open", "bugs_fixed", "source"):
+            self.assertIn(k, data)
+        self.assertFalse([c for c in ran.call_args_list if c.args[0][0] != "git"])  # no acli call
+        self.assertEqual(cli("prep", str(self.proj))[0], 2)  # neither a ticket nor a query
+        self.assertEqual(cli("prep", str(self.proj), "--query", " ")[0], 2)
 
     def test_a_ticket_tested_before_with_no_drift_gets_no_global_route_and_bug_lists(self):
         import subprocess

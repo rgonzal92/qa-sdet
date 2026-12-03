@@ -450,21 +450,23 @@ def _route_code(con, routes):
     return out
 
 
-def prep(con, project, key_args):
+def prep(con, project, key_args, *, query="", repos=()):
     """Bundle keys, Jira ticket + comments (via read-only acli, every call at once), reusable plan/run state,
-    qa-rules.md, the plan's skeleton, the config keys missing, and memory's context (with the rules and endpoints of
-    the top candidate routes) in one scrubbed JSON dict; memory's global route and bug lists only while the tickets
-    have no run, or their Jira text changed since it."""
-    from . import codemap, memory
+    qa-rules.md, the plan's skeleton, the config keys missing, memory's context (with the rules and endpoints of the
+    top candidate routes) and the source folders with the code map the text names (trace.source_bundle; `repos`: the
+    --repo folders) in one scrubbed JSON dict; memory's global route and bug lists only while the tickets have no run,
+    or their Jira text changed since it. With no ticket, `query` (a description) is the text: no Jira, no plan state."""
+    from . import codemap, memory, trace  # trace sits below this module
 
     proj = ops.project_dir(project)
+    extra = trace.explicit_repos(repos)  # a mistyped --repo fails before any Jira call
     cfg = core.config()
-    keys = ops.expand_keys(key_args, cfg.get("jiraKeyPrefix"))
+    keys = ops.expand_keys(key_args, cfg.get("jiraKeyPrefix")) if key_args else []
     ac_field = str(cfg.get("jiraAcField") or "").strip()
     ac_field = ac_field if re.fullmatch(r"customfield_\d+", ac_field) else ""
-    acli = shutil.which("acli")
+    acli = shutil.which("acli") if keys else None
     tickets, signed_out = _jira_tickets(acli, keys, ac_field) if acli else ([], "")
-    acli_ok = bool(acli) and not signed_out
+    acli_ok = (bool(acli) and not signed_out) if keys else None
     rules_path = proj / "qa-rules.md"
     rules = ""
     if rules_path.is_file() and not rules_path.is_symlink():
@@ -483,7 +485,8 @@ def prep(con, project, key_args):
             for k in ("components", "labels")
             for x in (tfields[k] if isinstance(tfields.get(k), list) else [])
         ]
-    state = _with_drift(runstate.plan_find(proj, keys=keys), tickets, ac_field)
+    said += [query] if query else []
+    state = _with_drift(runstate.plan_find(proj, keys=keys), tickets, ac_field) if keys else None
     context = memory.ticket_context(con, "\n".join(said)) if said else {}
     if context:
         context["code"] = _route_code(con, [x["route"] for x in context.get("candidate_routes") or []])
@@ -515,11 +518,16 @@ def prep(con, project, key_args):
             "tickets": [
                 {"key": t["key"], "source_snapshot": t["source_snapshot"]} for t in tickets if t.get("source_snapshot")
             ],
-        },
+        }
+        if keys
+        else None,
         "rules": rules,
         "context": context,
+        "source": trace.source_bundle(con, proj, cfg, "\n".join(said), query, extra),
     }
-    if not ((state.get("latest_run") or {}).get("has_runs") and not state.get("drift")):  # tested, unchanged: the
+    if not (
+        state and (state.get("latest_run") or {}).get("has_runs") and not state.get("drift")
+    ):  # tested, unchanged: the
         open_bugs = [b for b in (memory.bugs(con, st) for st in core.VISIBLE) if not b.startswith("no ")]
         bundle |= {  # plan stands, and the context names its pages and bugs
             "routes": codemap.code(con),

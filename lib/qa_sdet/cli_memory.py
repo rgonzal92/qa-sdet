@@ -335,11 +335,14 @@ def cmd_inbox_sync(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_prep(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    if len(args) < 2:
+    o = usage.opts(args, valued=("--query",), multi=("--repo",))
+    query = str(o.get("--query") or "").strip()
+    if not o["_"] or (len(o["_"]) < 2 and not query):  # a project, and tickets or a description
         return usage.error(cmd)
     from . import inbox
 
-    print(json.dumps(inbox.prep(con, args[0], args[1:]), indent=1, ensure_ascii=False))
+    said = inbox.prep(con, o["_"][0], o["_"][1:], query=query, repos=o.get("--repo") or ())
+    print(json.dumps(said, indent=1, ensure_ascii=False))
     return 0
 
 
