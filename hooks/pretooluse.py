@@ -18,6 +18,11 @@ def main():
     except (ValueError, RecursionError):
         return
     if isinstance(data, dict) and guard_paths.in_scope(data):
+        if sys.version_info < (3, 12):  # noqa: UP036 - the guard needs 3.12: deny QA work, never let it through
+            why = f"qa-sdet guard: python3 is {sys.version.split()[0]}; qa-sdet needs Python 3.12+ (install it)"
+            out = {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why}
+            print(json.dumps({"hookSpecificOutput": out}), flush=True)
+            return
         import guard
 
         guard.main(data)

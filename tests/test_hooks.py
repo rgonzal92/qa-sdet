@@ -16,6 +16,43 @@ from qa_sdet import ingest, memory, workspace
 GATE = 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/when-qa.sh" '  # the hooks that start Python only in a qa project
 
 
+class OldPython(unittest.TestCase):
+    """Below the 3.12 floor the code can't even import: the guard must deny QA work (Claude Code lets a crashed hook's
+    call through), qa-mem must say what to install, and the other hooks must stay quiet."""
+
+    def under(self, version, script, *args, stdin=""):
+        boot = (
+            "import runpy, sys; sys.version_info = tuple(map(int, sys.argv[1].split('.'))) + ('final', 0); "
+            "sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", boot, version, str(ROOT / script), *args],
+            input=stdin,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_qa_work_is_denied_and_everything_else_left_alone(self):
+        qa = json.dumps({"tool_name": "Bash", "tool_input": {"command": "playwright-cli -s=qa goto https://x.example"}})
+        r = self.under("3.11.9", "hooks/pretooluse.py", stdin=qa)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        said = json.loads(r.stdout)["hookSpecificOutput"]
+        self.assertEqual(said["permissionDecision"], "deny")
+        self.assertIn("Python 3.12+", said["permissionDecisionReason"])
+        other = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}})
+        self.assertEqual(self.under("3.11.9", "hooks/pretooluse.py", stdin=other).stdout, "")  # no QA work: no say
+        for hook in ("hooks/posttooluse.py", "hooks/denied.py", "hooks/log_event.py"):
+            with self.subTest(hook=hook):
+                r = self.under("3.10.4", hook, stdin=qa)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+    def test_qa_mem_names_the_python_to_install(self):
+        r = self.under("3.9.25", "bin/qa-mem", "where")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("needs Python 3.12+", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+
 class Hooks(Base):
     """hooks.json, and `qa-mem ingest` as the SubagentStop hook runs it."""
 

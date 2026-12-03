@@ -8,6 +8,10 @@ import json
 import os
 import sys
 
+if sys.version_info < (3, 12):  # noqa: UP036 - lib needs 3.12: an older python3 gets no note, no traceback
+    sys.exit(0)
+
+
 TYPES = ("hook_error", "notice")
 ENVELOPE = ("ts", "v", "type")  # the writer's own keys: fields never set them
 

@@ -7,6 +7,10 @@ import json
 import os
 import sys
 
+if sys.version_info < (3, 12):  # noqa: UP036 - lib needs 3.12: an older python3 gets no note, no traceback
+    sys.exit(0)
+
+
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))  # as pretooluse.py: also with PYTHONSAFEPATH set
 import guard_log
 import guard_paths

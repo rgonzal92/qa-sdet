@@ -21,6 +21,9 @@ import shlex
 import sys
 import time
 
+if sys.version_info < (3, 12):  # noqa: UP036 - lib needs 3.12: an older python3 gets no note, no traceback
+    sys.exit(0)
+
 HERE = os.path.dirname(os.path.realpath(__file__))
 CODE_MAP = re.compile(r"code-map-(frontend|backend|tests)(-\d+)?\.json")
 AGENTS = ("qa-explorer",)

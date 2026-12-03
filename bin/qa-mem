@@ -4,6 +4,8 @@
 import os
 import sys
 
+if sys.version_info < (3, 12):  # noqa: UP036 - before lib (needs 3.12): an older python3 says so, no traceback
+    sys.exit(f"qa-mem: qa-sdet needs Python 3.12+ as python3 (this is {sys.version.split()[0]}): install it")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 from qa_sdet.cli import main
 
