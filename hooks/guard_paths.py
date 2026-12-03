@@ -11,7 +11,6 @@ from pathlib import Path
 CONFIG = Path(os.environ.get("QA_SDET_CONFIG") or "~/.config/qa-sdet/config.json").expanduser()
 DATA_DIR = os.path.realpath(Path(os.environ.get("QA_SDET_DATA") or "~/.local/share/qa-sdet").expanduser())
 PLUGIN_QA_MEM = os.path.realpath(Path(__file__).resolve().parent.parent / "bin" / "qa-mem")
-AGENTS_DIR = Path(__file__).resolve().parent.parent / "agents"  # the plugin's subagents, one <name>.md each
 _QA_TOOLS = r"(?<![.\w])playwright-cli|@playwright/cli|(?<![\w.-])qa-mem(?![\w-])"
 QA_TOOL_RE = re.compile(_QA_TOOLS)  # checked in every session: setup-permissions allows them globally (in_scope)
 GUARDED_TOOL_RE = re.compile(_QA_TOOLS + r"|\bacli\b")
@@ -93,19 +92,6 @@ def profile_key(cfg):
     digest = hashlib.sha1(f"{app}\0{origin}\0{browser}".encode(), usedforsecurity=False).hexdigest()[:8]
     slug = lambda t: re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")[:20].strip("-") or "x"
     return f"{slug(app)}-{slug(host)}-{slug(browser)}-{digest}"
-
-
-def subagent_names():
-    """The plugin's subagents: the stems of agents/*.md (lib's subagents.discover_agents)."""
-    return {p.stem for p in AGENTS_DIR.glob("*.md")}
-
-
-def subagent_target(tin):
-    """The subagent an Agent call names, by its plugin's name ('qa-sdet:qa-explorer' or the bare 'qa-explorer' ->
-    'qa-explorer'); '' for another plugin's."""
-    t = str(tin.get("subagent_type") or "").strip().lower()
-    plugin, _, name = t.rpartition(":")
-    return name.strip() if plugin.strip() in ("", "qa-sdet") else ""
 
 
 def source_paths():
@@ -258,8 +244,7 @@ def in_scope(data):
     """Whether a tool call is QA work, the only work the guard checks (docs/GUIDE.md, Safety): a call of a qa-explorer
     or qa-mapper; any call while a run marker is live; a Bash call that names playwright-cli or qa-mem
     (acli alone is not QA work: Jira writes are the user's outside it), the data or a profile folder, or a folder above
-    the data folder short of HOME (`rm -rf ~/.local`); a file tool on or above one of those folders, or that names one;
-    an Agent call that starts one of the plugin's subagents. Any error here counts as QA work: the guard decides."""
+    the data folder short of HOME (`rm -rf ~/.local`); a file tool on or above one of those folders, or that names one. Any error here counts as QA work: the guard decides."""
     try:
         if agent_role(data) in QA_ROLES or marker_of(data)[0] is not None:
             return True
@@ -289,8 +274,6 @@ def in_scope(data):
                 or mentions_profile(text)
                 or any(under(p, r) or ancestor(p, r) for p in paths for r in roots)
             )
-        if tool == "Agent":
-            return subagent_target(tin) in subagent_names()
         return False
     except Exception:  # noqa: BLE001 - a scope check that fails must not let QA work through unchecked
         return True

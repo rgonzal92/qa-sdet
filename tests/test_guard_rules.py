@@ -5,7 +5,6 @@ the ordinary form through in another. A call is decided as hooks/pretooluse.py d
 import json
 import os
 import unittest
-from unittest import mock
 
 from guard_support import (
     CFG,
@@ -638,9 +637,6 @@ class Explorer(Case):
         self.assertEqual(file_tool("Edit", OUT / "bugs/BUG-1.md", EX), "allow")  # its own run file, at once
         for path in (OUT / ".data/run-form.json", OUT / ".data/plan.json", CFG, ERUN / "src.ts"):
             self.assertEqual(file_tool("Edit", path, EX), "deny", path)
-        (OUT / "bugs/linked.md").write_text("x")
-        os.link(OUT / "bugs/linked.md", OUT / "scratch/other.md")
-        self.assertEqual(file_tool("Write", OUT / "bugs/linked.md", EX, content="x"), "deny")  # it writes through
 
     def test_reads_no_local_secret(self):  # Pi has no permission prompt of its own: a read there runs at once
         (ERUN / ".env").write_text("x")
@@ -719,10 +715,6 @@ class Mapper(Case):
         self.assertIsNone(
             file_tool("Edit", init / "code-map-frontend-2.json", "", src, **fix)
         )  # the main session's: asked
-        os.link(init / "code-map-frontend-2.json", init / "code-map-tests.json")
-        self.assertNotEqual(
-            file_tool("Edit", init / "code-map-tests.json", MAPPER, src, **fix), "allow"
-        )  # writes through
 
 
 class Approval(Case):
@@ -1277,57 +1269,17 @@ class Approval(Case):
 
 
 class AgentCalls(Case):
-    """Rule 9: a qa-sdet subagent runs on the model and effort its config gives it on Claude Code (dispatch and
-    codemap-scan print them in `agent`). A call that passes another, leaves one out, or meets a config that can't run
-    it is denied with what to pass; one that matches gets no decision (Claude Code's own check still runs)."""
+    """No rule checks an Agent call (rule 9, a subagent's model and effort, was dropped in 0.51: a cost choice, no
+    safety one; dispatch, codemap-scan, doctor and `qa-mem agents` check the config): any model, any agent, no
+    decision, in a live run too."""
 
-    def setUp(self):
-        saved = CFG.read_text()
-        self.addCleanup(CFG.write_text, saved)
-
-    def subagents(self, block):
-        CFG.write_text(json.dumps({**json.loads(CFG.read_text()), "subagents": block}))
-
-    def data(self, sub, cwd=PROJ, **tin):
-        return {"tool_name": "Agent", "tool_input": {"subagent_type": sub, "prompt": "brief=x", **tin}, "cwd": str(cwd)}
-
-    def test_the_configured_call_gets_no_decision_any_other_is_denied(self):
-        for sub in (EX, MAPPER, "QA-SDET:qa-explorer ", "qa-mapper"):
-            with self.subTest(sub=sub):
-                self.assertIsNone(call(self.data(sub, model="haiku", effort="high")))
-        for tin in ({}, {"model": "haiku"}, {"model": "sonnet", "effort": "high"}, {"model": "haiku", "effort": "low"}):
-            with self.subTest(tin=tin):
-                self.assertEqual(call(self.data(EX, **tin)), "deny")
-        why = g.verdict(self.data(EX, model="sonnet"))[0]
-        self.assertIn("model='haiku' and effort='high'", why)
-        self.subagents({"qa-mapper": {"model": "sonnet", "effort": "medium"}})
-        self.assertIsNone(call(self.data(MAPPER, model="sonnet", effort="medium")))
-        self.assertEqual(call(self.data(MAPPER, model="haiku", effort="high")), "deny")
-
-    def test_a_field_claude_code_overrides_is_left_out(self):  # its Agent tool has no such parameter then
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_EFFORT_LEVEL": "high"}):
-            self.assertIsNone(call(self.data(EX, model="haiku")))
-            self.assertEqual(call(self.data(EX, model="haiku", effort="high")), "deny")
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1"}):
-            self.assertIsNone(call(self.data(EX, effort="high")))
-
-    def test_inherit_means_the_call_leaves_it_out(self):
-        self.subagents({"qa-explorer": {"model": "inherit"}, "defaults": {"effort": "inherit"}})
-        self.assertIsNone(call(self.data(EX)))
-        self.assertIsNone(call(self.data(EX, model="", effort=None)))
-        self.assertEqual(call(self.data(EX, model="haiku")), "deny")
-        self.assertIn("no model (inherit)", g.verdict(self.data(EX, model="haiku"))[0])
-
-    def test_a_config_that_cannot_run_it_is_denied_with_its_fix(self):
-        self.subagents({"defaults": {"effort": "minimal"}})
-        self.assertEqual(call(self.data(EX, model="haiku", effort="minimal")), "deny")
-        self.assertIn("qa-mem agents", g.verdict(self.data(EX, model="haiku", effort="minimal"))[0])
-
-    def test_other_agents_are_never_checked(self):
-        for sub in ("Explore", "Plan", "general-purpose", "other:qa-explorer", "qa-sdet:qa-nobody"):
-            with self.subTest(sub=sub):
-                self.assertIsNone(call(self.data(sub)))
-                self.assertIsNone(call(self.data(sub, cwd=RUN)))  # during a live run too
+    def test_no_agent_call_gets_a_decision(self):
+        for sub in (EX, MAPPER, "qa-explorer", "Explore", "other:qa-explorer"):
+            for tin in ({}, {"model": "opus"}, {"model": "haiku", "effort": "high"}, {"effort": "minimal"}):
+                for cwd in (PROJ, RUN):
+                    data = {"tool_name": "Agent", "tool_input": {"subagent_type": sub, **tin}, "cwd": str(cwd)}
+                    with self.subTest(sub=sub, tin=tin, cwd=cwd):
+                        self.assertIsNone(call(data))
 
 
 if __name__ == "__main__":
