@@ -299,6 +299,18 @@ class Docs(unittest.TestCase):
         self.assertTrue(ticket.startswith("- `ticket`: `<refs>/ticket-tips.md`, `run-json.md`"), ticket)
         self.assertIn("offset and limit", ticket)
 
+    def test_the_explorers_first_read_and_the_memory_skill_stay_small(self):  # TEST-014
+        """A small model reads the explorer prompt and its explore-mode references on its first turn: every byte is
+        context it carries all run. Each rule lives in one file; a duplicate or a long example grows the payload."""
+        payload = (
+            "agents/qa-explorer.md",
+            *(f"references/{n}.md" for n in ("playwright-cli-tips", "heuristics", "run-json")),
+        )
+        sizes = {rel: len((ROOT / rel).read_bytes()) for rel in payload}
+        # 0.37 cut it from 48,120 bytes to 36,810 keeping every rule (the roadmap's 33,500 would have cost rules)
+        self.assertLessEqual(sum(sizes.values()), 37_000, sizes)
+        self.assertLessEqual(len((ROOT / "skills/qa-memory/SKILL.md").read_bytes()), 2_500)
+
     def test_filing_command_quotes_page_text(self):
         """A title quoting page text must not run `$(…)` or backticks in the user's shell."""
         cmd = re.search(r"`(acli jira workitem create [^`]+)`", text("references/run-setup.md")).group(1)
