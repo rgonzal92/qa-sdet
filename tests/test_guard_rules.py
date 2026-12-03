@@ -938,6 +938,31 @@ class LeanerApproval(Case):
             ex,
         )
 
+    def test_the_third_review_bypasses_stay_closed(self):
+        (ERUN / "src").mkdir(exist_ok=True)
+        (ERUN / "src/a.txt").write_text("a")
+        (ERUN / "src/credentials.json").write_text("{}")
+        (ERUN / "certs").mkdir(exist_ok=True)
+        for n in ("Secrets.json", "a.txt"):
+            (ERUN / "certs" / n).write_text("x")
+        never = [
+            "diff --to-file=credentials.json src/a.txt",  # a secret's name in a bare = value
+            "diff --from-file=id_rsa src/a.txt",
+            "rg --ignore-file=credentials.json x src/a.txt",
+            "rg -v certs/*",  # bash orders the matches otherwise: no glob match is the pattern
+            "grep certs/*",
+            f"rg --ignore-file {OUT}/scratch/ig TOKEN .",
+            "rg --type-add 'x:.e*' -tx TOKEN .",
+            'awk \'BEGIN{SYMTAB["AR" "GV"][1]=".env"}1\'',
+            "awk 'BEGIN{print PROCINFO[\"pid\"]}'",
+            "grep TOKEN .",  # Claude Code's grep walks a folder operand
+            "grep -2 TOKEN src",
+        ]
+        for cmd in never:
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(ex(cmd), "allow")
+        self.each("allow", [f"grep Save '{OUT}/scratch'", "rg Save src/a.txt"], ex)
+
     def test_a_wrapped_or_chained_bug_submit_is_still_denied(self):
         submit = "qa-mem bug-submit '/p' '/p/qa-out/bug-drafts/x.json' --confirm-hash 0123456789abcdef"
         self.assertEqual(run(submit, "", PROJ), "ask")

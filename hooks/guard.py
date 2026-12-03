@@ -662,7 +662,7 @@ FILTER_BAD = {  # a form that writes, runs or reads beyond its operands, matched
     "sort": r"(^| )(-[a-zA-Z\d]*o|--output|--compress)",
     "wc": r"--files0",
     # -F and -v (a variable) only; `>` compares, but after print or printf it writes a file
-    "awk": r"(^| )-(?![Fv])|system|getline|ENVIRON|ARGV|ARGC|close|[|@]|\bprintf?\b[\s\S]*>",  # no > once a print starts
+    "awk": r"(^| )-(?![Fv])|system|getline|ENVIRON|ARGV|ARGC|SYMTAB|PROCINFO|close|[|@]|\bprintf?\b[\s\S]*>",  # no > once a print starts
     # --pre and kin run another program; -f/--file read patterns from a file; -z runs decompressors
     "rg": r"(^| )-[a-zA-Z.\d]*[fzu.g]",  # -u, -. and a -g glob reach ignored and hidden files (.env); LONG_BAD
     "uniq": r"(^| )--( |$)",
@@ -674,7 +674,19 @@ FILTER_BAD = {  # a form that writes, runs or reads beyond its operands, matched
 # a long option that reads or writes a file or runs a program, by tool: GNU takes any unambiguous prefix (--f, --comp)
 LONG_BAD = {
     **dict.fromkeys(("grep", "egrep", "fgrep"), ("file", "exclude-from")),
-    "rg": ("pre", "pre-glob", "hostname-bin", "search-zip", "file", "hidden", "unrestricted", "glob", "iglob")
+    "rg": (
+        "pre",
+        "pre-glob",
+        "hostname-bin",
+        "search-zip",
+        "file",
+        "hidden",
+        "unrestricted",
+        "glob",
+        "iglob",
+        "ignore-file",
+        "type-add",
+    )
     + tuple(f"no-ignore{s}" for s in ("", "-vcs", "-parent", "-dot", "-global", "-exclude", "-files")),
     "sort": ("output", "compress-program", "files0-from", "random-source"),
     "wc": ("files0-from",),
@@ -985,19 +997,23 @@ def approvable(call, seg):
     args = _expanded(call, seg, keep=True) if _has_glob(seg) else seg.plain  # each file a glob matches, checked
     if args is None:
         return False
-    files = (sed_parts(args) or ([], args))[1] if sed else _filter_files(seg.name, args)
+    globbed = _has_glob(seg) and seg.name not in ("sed",)  # a glob match is never taken for the pattern
+    files = (sed_parts(args) or ([], args))[1] if sed else args if globbed else _filter_files(seg.name, args)
     if any(re.match(r"~[^/]", v) for w in args for v in (w, w.split("=", 1)[-1])):
         return False  # ~+, ~- and ~user: bash's folders, not the guard's
     paths = [call.real(v) for w in files for v in {w, w.split("=", 1)[-1]} if "/" in v or v[:1] in "~."]
+    paths += [call.real(w) for w in files if seg.name in ("grep", "egrep", "fgrep") and os.path.isdir(call.real(w))]
     grep = seg.name in ("grep", "egrep", "fgrep")  # -r, -R, -d recurse, --recursive, --directories: a folder walk
-    walk = grep and re.search(r"(^| )(-[a-zA-Z\d]*[rRd]|--(r|d|de))", " ".join(args))
+    walk = grep and (
+        re.search(r"(^| )(-[a-zA-Z\d]*[rRd]|--(r|d|de))", " ".join(args)) or any(map(os.path.isdir, paths))
+    )
     in_run = lambda p: bool(call.run) and gp.under(p, call.run)
     secrets = call.secrets(config=False)
     return (
         all(map(glob_ok, words))
         and all(readable(call, p) and (not walk or in_run(p)) for p in paths)
         and not (walk and not paths)  # grep -r with no folder walks the current one
-        and not any(is_secret(call.real(w), secrets) for w in files if len(w) < 256)  # a name: .env, id_rsa
+        and not any(is_secret(call.real(v), secrets) for w in files if len(w) < 256 for v in {w, w.split("=", 1)[-1]})
     )
 
 
