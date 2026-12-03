@@ -182,6 +182,16 @@ def _direct_usage(raw: object) -> JsonObj | None:
     return {"models": sorted({m.strip() for m in models}), **ints}
 
 
+def _mapper_out(hin: JsonObj) -> str:
+    """The file name of the code map a stopping mapper was asked to write: Pi's `out`, else the `out=` line of the
+    prompt in its transcript; "" when neither says."""
+    direct = hin.get("out")
+    if isinstance(direct, str) and direct.strip():
+        return Path(direct.strip()).name
+    m = re.search(r"^out=(.+)$", _prompt_of(hin.get("agent_transcript_path")), re.M)
+    return Path(m.group(1).strip()).name if m else ""
+
+
 def _log_usage(roots: list[str], marker: JsonObj | None, hin: JsonObj, role: str) -> None:
     """One `agent_usage` event when an explorer or a mapper stops. Best effort: never breaks the hook."""
     from . import plugin_log
@@ -198,12 +208,8 @@ def _log_usage(roots: list[str], marker: JsonObj | None, hin: JsonObj, role: str
         where: JsonObj = {}
         if role == "qa-explorer" and marker:
             where = _run_ctx(marker)
-        elif role == "qa-mapper":
-            direct_out = hin.get("out") if isinstance(hin.get("out"), str) and hin.get("out") else ""
-            if direct_out:
-                where = {"out": Path(direct_out.strip()).name}
-            elif m := re.search(r"^out=(.+)$", _prompt_of(path), re.M):
-                where = {"out": Path(m.group(1).strip()).name}  # the chunk's file name: no local path in the log
+        elif role == "qa-mapper" and (out := _mapper_out(hin)):
+            where = {"out": out}  # the chunk's file name: no local path in the log
         plugin_log.append_event(qa_out, "agent_usage", {"role": role, "agent": agent, **where, **use}, create=False)
     except Exception:  # noqa: BLE001 - a hook step must never break the session
         return
@@ -348,8 +354,10 @@ def _ingest_pending(args: list[str]) -> int:
         for x in ingest.parked_codemaps(root)
         if not any(p.startswith(x.split(": ", 1)[0] + ":") for p in ingest.PARKED)
     ]
-    if stale and hin.get("hook_event_name") == "SubagentStop" and role == "qa-mapper":
+    if hin.get("hook_event_name") == "SubagentStop" and role == "qa-mapper":
         ingest.PARKED.extend(stale)
+        if out := _mapper_out(hin):  # a sibling's parked map is the sibling's to fix: only this mapper's own file
+            ingest.PARKED[:] = [x for x in ingest.PARKED if Path(x.split(": ", 1)[0]).name == out]
     todo = []
     if explorer_stops:
         from . import audit, ops  # the marker was started MARKER_HOURS before it expires

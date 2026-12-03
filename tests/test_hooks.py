@@ -297,20 +297,54 @@ class Hooks(Base):
     def test_a_sibling_mappers_stop_no_longer_takes_the_authors_feedback(self):
         env = dict(os.environ, QA_MEM_DB=str(Path(self.tmp.name) / "hook.db"))
         f1, f2 = self.bad_map(1), self.bad_map(2)
-        stop = lambda event, agent="qa-sdet:qa-mapper": subprocess.run(
-            [sys.executable, str(ROOT / "bin/qa-mem"), "ingest-pending", str(self.proj / "qa-out")],
-            capture_output=True,
-            text=True,
-            env=env,
-            input=json.dumps({"hook_event_name": event, "agent_type": agent, "stop_hook_active": False}),
-        )
-        first = stop("SubagentStop")  # the first mapper to stop ingests both files
+
+        def stop(event, agent="qa-sdet:qa-mapper", **hin):
+            return subprocess.run(
+                [sys.executable, str(ROOT / "bin/qa-mem"), "ingest-pending", str(self.proj / "qa-out")],
+                capture_output=True,
+                text=True,
+                env=env,
+                input=json.dumps({"hook_event_name": event, "agent_type": agent, "stop_hook_active": False, **hin}),
+            )
+
+        first = stop("SubagentStop")  # no out= known: the first mapper to stop ingests both and hears of both
         self.assertEqual(first.returncode, 2)
-        later = stop("SubagentStop")  # the author of the other file stops next: it still hears about it
+        self.assertIn(f1.name, first.stderr)
+        self.assertIn(f2.name, first.stderr)
+        later = stop("SubagentStop")  # still unknown: it hears of every map still parked
         self.assertEqual(later.returncode, 2, later.stderr)
         self.assertIn(f1.name, later.stderr)
         self.assertIn(f2.name, later.stderr)
         self.assertEqual(stop("Stop", "").returncode, 0)  # the main session isn't nagged on every turn
+
+    def test_a_mapper_is_sent_back_for_its_own_code_map_only(self):  # parallel mappers: a sibling's map is theirs
+        env = dict(os.environ, QA_MEM_DB=str(Path(self.tmp.name) / "hook.db"))
+        good = self.home / "init/code-map-frontend-3.json"
+        f1, f2 = self.bad_map(1), self.bad_map(2)
+        transcript = Path(self.tmp.name) / "m2.jsonl"
+        transcript.write_text(json.dumps({"type": "user", "message": {"content": f"Map it.\nout={f2}\n"}}) + "\n")
+
+        def stop(**hin):
+            return subprocess.run(
+                [sys.executable, str(ROOT / "bin/qa-mem"), "ingest-pending", str(self.proj / "qa-out")],
+                capture_output=True,
+                text=True,
+                env=env,
+                input=json.dumps(
+                    {"hook_event_name": "SubagentStop", "agent_type": "qa-mapper", "stop_hook_active": False, **hin}
+                ),
+            )
+
+        healthy = stop(out=str(good))  # Pi gives out= itself; the first to stop ingests both bad maps
+        self.assertEqual(healthy.returncode, 0, healthy.stderr)  # exit 0: its stderr (ingest's notes) is not sent back
+        author = stop(out=str(f1))
+        self.assertEqual(author.returncode, 2, author.stderr)
+        self.assertIn(f1.name, author.stderr)
+        self.assertNotIn(f2.name, author.stderr)
+        other = stop(agent_transcript_path=str(transcript))  # Claude Code: out= from the prompt in its transcript
+        self.assertEqual(other.returncode, 2, other.stderr)
+        self.assertIn(f2.name, other.stderr)
+        self.assertNotIn(f1.name, other.stderr)
 
     def written(self, rel, body, agent="qa-sdet:qa-explorer"):
         f = self.proj / "qa-out/r" / rel
