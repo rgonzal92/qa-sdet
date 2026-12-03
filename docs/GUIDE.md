@@ -56,7 +56,7 @@ claude plugin install qa-sdet@qa-sdet
 3. `/qa-sdet:qa-inbox` — shows your open Jira tickets. It needs `acli`; without it, skip to step 4 and paste the ticket text when asked.
 4. `/qa-sdet:qa-verify 1234` — tests ticket `PROJ-1234` and writes the report.
 
-Open `qa-out/PROJ-1234-speed-limit-form/REPORT.md` (the ticket's key and title). That's your result.
+Open `qa-out/tickets/PROJ-1234-speed-limit-form/REPORT.md` (the ticket's key and title). That's your result.
 
 **Update later:**
 ```sh
@@ -73,7 +73,7 @@ Then restart Claude Code.
 | Test a ticket | `/qa-sdet:qa-verify 1234` |
 | Test several tickets | `/qa-sdet:qa-verify 1234 1250 OPS-7` |
 | Check the plan before it runs | `/qa-sdet:qa-verify 1234 --review` |
-| File a bug in Jira | `/qa-sdet:qa-bug qa-out/PROJ-1234-speed-limit-form/bugs/BUG-1.md` |
+| File a bug in Jira | `/qa-sdet:qa-bug qa-out/tickets/PROJ-1234-speed-limit-form/bugs/BUG-1.md` |
 | Continue a run that stopped | `/qa-sdet:qa-run 1234 --resume` (or just run it again; on a new build every case runs again) |
 | Retest after a developer fix | `/qa-sdet:qa-run 1234 --retest` (only the cases that did not pass, even on a new build) |
 | Rerun every case | `/qa-sdet:qa-run 1234 --all` |
@@ -98,7 +98,7 @@ You can also just ask in plain words: "write test cases for 1234" or "explore th
 
 ## 5. Slash commands
 
-There are 11. You type these in Claude Code. A ticket goes through two workflows, each its own command on the ticket's folder `qa-out/<KEY>-<slug>/` (its key and its title in a few words): `qa-plan` (what to test, what the change affects and the cases, no browser) and `qa-run` (the browser run, a review of what it found, and the Jira handoff); `qa-verify` runs both.
+There are 11. You type these in Claude Code. A ticket goes through two workflows, each its own command on the ticket's folder `qa-out/tickets/<KEY>-<slug>/` (its key and its title in a few words): `qa-plan` (what to test, what the change affects and the cases, no browser) and `qa-run` (the browser run, a review of what it found, and the Jira handoff); `qa-verify` runs both.
 
 **Replaced in 0.36:** `/qa-sdet:qa-analyze` is now `/qa-sdet:qa-plan --analyze-only`, `/qa-sdet:qa-trace` is `/qa-sdet:qa-plan --trace` (same `--repo`, `--save`, `--technical`), and `/qa-sdet:qa-report` is `/qa-sdet:qa-run --report-only`; existing `qa-out/` folders, analyses, plans and saved traces keep working.
 
@@ -128,7 +128,7 @@ Lists up to 50 of your open tickets: **NEW** ones first, then **CHANGED** ones (
 
 ### `/qa-sdet:qa-verify` — test tickets end to end
 
-Reads the ticket, traces what the change affects, plans, writes cases, runs them in the browser, reviews what the run found beyond them, and writes `REPORT.md` with a verdict and the Jira commands. Each ticket gets its own folder, `qa-out/<KEY>-<slug>/`, reused on every rerun (its name stays when the Jira title changes); an analysis or a plan already there is reused. It replaces the single ticket command of versions before 0.22, with the same flags.
+Reads the ticket, traces what the change affects, plans, writes cases, runs them in the browser, reviews what the run found beyond them, and writes `REPORT.md` with a verdict and the Jira commands. Each ticket gets its own folder, `qa-out/tickets/<KEY>-<slug>/`, reused on every rerun (its name stays when the Jira title changes); an analysis or a plan already there is reused. It replaces the single ticket command of versions before 0.22, with the same flags.
 
 | Flag | What it does |
 |---|---|
@@ -233,7 +233,7 @@ Runs one `qa-mem` memory command for you (see section 7). With nothing after it,
 Turns a bug draft from a run, any Markdown bug report, or a bug you describe into a ready Jira bug ticket: a summary, steps, actual and expected behaviour, acceptance criteria for the fix and the rest that applies, with nothing made up. It shows you the whole ticket word for word and what is missing or may be a duplicate, revises it until you approve, and only then creates it in Jira (`qa-mem bug-submit`: Claude Code or Pi asks you once more). Nothing is uploaded: it lists the screenshots, videos and specs to attach by hand. Decline, and nothing reaches Jira.
 
 ```
-/qa-sdet:qa-bug qa-out/PROJ-1234-speed-limit-form/bugs/BUG-1.md
+/qa-sdet:qa-bug qa-out/tickets/PROJ-1234-speed-limit-form/bugs/BUG-1.md
 /qa-sdet:qa-bug PROJ-1234 BUG-2 --link PROJ-1234
 /qa-sdet:qa-bug "the zone list shows NaN as its total after a save"
 ```
@@ -275,7 +275,7 @@ Log a bug, annoyance or idea about qa-sdet itself, see recent plugin events, fin
 ```
 qa-out/                in your project: everything qa-sdet writes for it
   README.md            list of every ticket and plan, newest first
-  PROJ-1234-speed-limit-form/   one folder per ticket: its key and title
+  tickets/PROJ-1234-speed-limit-form/   one folder per ticket: its key and title
     REPORT.md          ← open this
     jira-comment.txt   ready-to-post Jira comment
     bugs/BUG-1.md      bug drafts, ready for Jira
@@ -331,7 +331,7 @@ Your to-do list (bugs to file, the Jira comment to post, what to check first) is
 - Outside Claude Code: `python3 <plugin folder>/bin/qa-mem <command>`. The plugin folder is the `installPath` in `~/.claude/plugins/installed_plugins.json` (for a local clone, the clone itself).
 - `qa-mem` with no arguments lists every command. `qa-mem <command> --help` shows one.
 
-The words in `<angle brackets>` are what you fill in. `[square brackets]` are optional. A *route* is a page path like `/settings`. A *run dir* is a folder like `qa-out/PROJ-1234-speed-limit-form`.
+The words in `<angle brackets>` are what you fill in. `[square brackets]` are optional. A *route* is a page path like `/settings`. A *run dir* is a folder like `qa-out/tickets/PROJ-1234-speed-limit-form`.
 
 ### 7.1 Setup and health
 
@@ -439,7 +439,7 @@ qa-mem patterns
 
 **`qa-mem dup-check <run dir> <BUG-n>`** — Saves possible Jira duplicates for a bug draft, read from an `acli` search on stdin; the report shows them above the filing command. Skills run this.
 ```
-acli jira workitem search --jql '...' --json | qa-mem dup-check qa-out/PROJ-1234-speed-limit-form BUG-1
+acli jira workitem search --jql '...' --json | qa-mem dup-check qa-out/tickets/PROJ-1234-speed-limit-form BUG-1
 ```
 
 ### 7.4 Builds
@@ -530,7 +530,7 @@ qa-mem plan-find . --keys 1234
 
 **`qa-mem report <run dir> [--handoff]`** — Rebuilds `REPORT.md` and the Jira comment from the run's data files and prints the report's path. With `--handoff` it also prints, never to a file, what you do next: the verdicts, the changes made in the app, What to do with the Jira comment and bug filing commands, saved duplicate hits, the history and any report validation warnings.
 ```
-qa-mem report qa-out/PROJ-1234-speed-limit-form --handoff
+qa-mem report qa-out/tickets/PROJ-1234-speed-limit-form --handoff
 ```
 
 **`qa-mem prep <project> [<number|KEY>...] [--query <text>] [--repo <dir>]...`** — Gathers everything a plan needs in one go: the Jira tickets and comments (read at once, every ticket in parallel), safety rules, the config keys still missing, a new plan's skeleton, the routes and bugs the tickets point at with the top routes' code rules and endpoints, and, until a ticket has a run (or its Jira text changed since), every mapped route and known bug. Its `source` block holds what the dependency trace starts from: the source folders (each `--repo`, `sourcePaths`, the code map's and the project, with their git branch, commit and `dirty`), the code-map rows the tickets name and the pages sharing their endpoints. With `--query` instead of tickets it plans from a description: no Jira call, no plan state.
@@ -553,7 +553,7 @@ These are the building blocks the skills and explorer agents use during a run.
 
 | Command | What it does |
 |---|---|
-| `qa-mem rundir <project> (--keys KEY [--title <text>] [--rename] \| --route <route> \| --label <text>) [--init-explore [--title <text>]]` | Makes or finds the run folder; a ticket's is `qa-out/<KEY>-<slug>/`, its slug from `--title` (bare `qa-out/<KEY>/` without one), kept when the title changes unless `--rename`; a legacy `qa-out/<KEY>/` takes its slug once a title is given; `--init-explore` also writes an explore run's `plan.json` |
+| `qa-mem rundir <project> (--keys KEY [--title <text>] [--rename] \| --route <route> \| --label <text>) [--init-explore [--title <text>]]` | Makes or finds the run folder; a ticket's is `qa-out/tickets/<KEY>-<slug>/`, its slug from `--title` (bare `qa-out/tickets/<KEY>/` without one), kept when the title changes unless `--rename`; a legacy `qa-out/<KEY>/` takes its slug once a title is given, and a legacy `qa-out/<KEY>-<slug>/` at qa-out's top moves into `tickets/` on its next call (said on stderr; refused while a run works in it); `--init-explore` also writes an explore run's `plan.json` |
 | `qa-mem marker start <project> [--faults]` / `marker stop <project>` | Marks a run as active (and whether fault tests are allowed) |
 | `qa-mem dispatch <run dir> --route <route> [...]` | Prepares one explorer: its brief with cases, rules and page card; refuses while another run's marker is live |
 | `qa-mem browser-open [--session qa\|qa-login] [--headed] [<url>]` | Opens qa-sdet's signed-in browser |
@@ -718,7 +718,7 @@ To update: `pi update --extensions` (or `/reload` inside Pi after pulling a loca
 | `/qa-sdet:qa-setup` | One-time setup: tool check, Pillow, ticket prefix, allow rules |
 | `/qa-sdet:qa-login` | Sign in once in qa-sdet's own browser profile; later runs reuse it |
 | `/qa-sdet:qa-inbox` | Up to 50 open Jira tickets (default: assigned to you, or `inboxJql`; at 50 it says the list may be cut), `NEW`, then `CHANGED` (status changed), then the search's order, with local `Last QA` verdicts; plus `bug-sync`, which reads Jira only and marks filed bugs `FIXED` in memory; saved to `qa-out/INBOX.md` |
-| `/qa-sdet:qa-verify 1234 1250 [--review] [--repo <dir>] [--no-trace] [--faults] [--may-change '<what>'] [--resume] [--retest] [--all] [--cases TC-1,TC-2]` | Tests tickets end to end (both workflows below), one after another, each in its own folder `qa-out/<KEY>-<slug>/` with its own verdict; run again, it continues there: `--retest` reruns only the cases that did not pass (failed, blocked, not run, question) and the passes the last verdict didn't trust, even on a new build; otherwise `--all` or a new readable build runs every case; `--resume` (or no flag) on the same build runs the cases still open and every case of a page a new build's run stopped before, and nothing when none is open |
+| `/qa-sdet:qa-verify 1234 1250 [--review] [--repo <dir>] [--no-trace] [--faults] [--may-change '<what>'] [--resume] [--retest] [--all] [--cases TC-1,TC-2]` | Tests tickets end to end (both workflows below), one after another, each in its own folder `qa-out/tickets/<KEY>-<slug>/` with its own verdict; run again, it continues there: `--retest` reruns only the cases that did not pass (failed, blocked, not run, question) and the passes the last verdict didn't trust, even on a new build; otherwise `--all` or a new readable build runs every case; `--resume` (or no flag) on the same build runs the cases still open and every case of a page a new build's run stopped before, and nothing when none is open |
 | `/qa-sdet:qa-plan 1234`, a `qa-out/` folder, or `"text"` `[--analyze-only] [--no-trace] [--repo <dir>] [--faults]`; `--trace <feature \| component \| route \| endpoint \| ticket \| "description"> [--repo <dir>] [--save] [--technical]` | The Plan workflow, no browser (`references/ticket-stages.md`): numbered ACs with their pages, risks, known bugs and open questions; the change's dependencies traced through the source into `plan.json`'s `impact_map` (not with `--no-trace`; `qa-mem prep`'s `source` block, `references/feature-trace.md`); then test cases covering each AC and each impacted area or its exclusion reason; `--analyze-only` stops before the cases (a `plan.json` of kind `analysis`; never changes a folder that has cases); builds on an analysis and keeps the case ids of a ticket tested before; a plan from text has no ticket: explore its page with `/qa-sdet:qa-explore <route>`. `--trace`: read-only trace of one feature through the source from `qa-mem trace-context`, replied as a seven-section plain-English Feature Guide (`--technical` adds section 8 with `file:line`; `--save` writes it to `qa-out/traces/` through `qa-mem trace-out`) |
 | `/qa-sdet:qa-run 1234 [--report-only] [--resume] [--retest] [--all] [--cases TC-1,TC-2] [--faults] [--may-change '<what>']` | The Execute and report workflow: runs a plan's cases, page by page (refuses a ticket with no plan or only an analysis; `--cases` for one ticket), then the discovery review of the explorers' leads, `not_tested` lines and questions (one bounded follow-up run for an in-scope gap, else an `impact_map` gap and a question), then `dup-check --all`, `audit-bugs` and `report --handoff` with the verdicts and the Jira comment and filing commands to run; `--report-only` does only that last part, no browser, on a ticket's, plan's or exploration's folder |
 | `/qa-sdet:qa-explore <url \| route \| page name>... \| --changed \| --top N [--faults] [--may-change '<what>'] [--focus '<charter>']` | Exploratory bug hunt on one or more pages (or `--changed` / `--top N` from `qa-mem gaps`) into one report; with no page, offers the top 5; `--focus` narrows to a charter |
@@ -748,7 +748,7 @@ To update: `pi update --extensions` (or `/reload` inside Pi after pulling a loca
 ```
 qa-out/                           in the project (git-excluded, owner-only): everything qa-sdet writes for it
   README.md                       index, newest first: one row per ticket folder and per plan (date, run, verdicts, bugs)
-  PROJ-1234-speed-limit-form/     one folder per ticket (its key and title), reused and updated by every re-run
+  tickets/PROJ-1234-speed-limit-form/   one folder per ticket (its key and title), reused and updated by every re-run
     REPORT.md                     open this: the stakeholder report: outcome, results, findings, coverage, risks, questions
     bugs/BUG-1.md                 Jira-ready bug drafts (the run reply prints the acli command to file each)
     evidence/BUG-1.png            bug screenshots, problem boxed in red (labelled when Pillow is installed)
@@ -760,7 +760,7 @@ qa-out/                           in the project (git-excluded, owner-only): eve
     repro/BUG-1.spec.ts           Playwright spec that fails while the bug exists
     scratch/                      the explorer's throwaway snapshots and screenshots (removed on teardown)
     .data/                        machine files: plan.json, run-<page>.json, requests-/console-<page>.log, probes-<page>.jsonl, trace-<page>.jsonl, history.jsonl (temp snapshots pruned on teardown)
-  PROJ-1250-incident-list/
+  tickets/PROJ-1250-incident-list/
   2026-11-24-plan-speed-limits/   a plan from text (qa-plan): a fresh dated folder each time
   runs/2026-11-24-form/           an exploration run (qa-explore): a fresh dated folder each time
   init/                           from qa-init: scan-<area>.json and code-map-<area>.json (only when an area has files to map)
@@ -773,7 +773,9 @@ qa-out/                           in the project (git-excluded, owner-only): eve
   .scrubbed                       when the secret scrub last went over qa-out
 ```
 
-A finished run keeps only the folders it used: `bugs/`, `evidence/` and `repro/` are made for each explorer and the teardown removes any left empty, so a ticket with no bugs has no `bugs/`. A ticket's folder is named by its key and its Jira title, `<KEY>-<slug>` (the title in lowercase words, at most 50 characters; the bare key when there is no title), and reused: its name stays when the title changes (`qa-mem rundir --rename` moves it), a folder named by its key alone in an older version takes its slug on its next run. A re-run (`--resume`, `--retest`, a new build) runs in it and keeps the earlier results in its run files, and `.data/history.jsonl` keeps one line per date and build with the verdict, case counts and bugs. Each exploration run (`qa-explore`) creates a fresh dated folder in `qa-out/runs/`, which the commands print (`rundir`, `inbox`, `plugin-log export`, `codemap-scan`'s `init_dir`); ticket runs made before one folder per ticket stay in their dated folders, are still listed, and nothing retests from them (a ticket tested only there is planned anew in its own folder). The index lists tickets and plans only (an exploration folder an older version left at the top of `qa-out/` is not listed). `qa-out/` (made owner-only) and `.playwright-cli/` are added to `.git/info/exclude` automatically so run output stays out of git. Versions before 0.21 kept explorations, the code map, the inbox and the plugin log in `~/.local/share/qa-sdet-projects/`;
+A finished run keeps only the folders it used: `bugs/`, `evidence/` and `repro/` are made for each explorer and the teardown removes any left empty, so a ticket with no bugs has no `bugs/`. A ticket's folder is `qa-out/tickets/<KEY>-<slug>/`, named by its key and its Jira title (the title in lowercase words, at most 50 characters; the bare key when there is no title), and reused: its name stays when the title changes (`qa-mem rundir --rename` moves it), a folder named by its key alone in an older version takes its slug on its next run, and one an older version made at the top of `qa-out/` moves into `tickets/` on its next run (its `REPORT.md`, the index and memory's paths follow; until then it is still read and listed there). A re-run (`--resume`, `--retest`, a new build) runs in it and keeps the earlier results in its run files, and `.data/history.jsonl` keeps one line per date and build with the verdict, case counts and bugs.
+
+Each exploration run (`qa-explore`) creates a fresh dated folder in `qa-out/runs/`, which the commands print (`rundir`, `inbox`, `plugin-log export`, `codemap-scan`'s `init_dir`); ticket runs made before one folder per ticket stay in their dated folders, are still listed, and nothing retests from them (a ticket tested only there is planned anew in its own folder). The index lists tickets and plans only (an exploration folder an older version left at the top of `qa-out/` is not listed). `qa-out/` (made owner-only) and `.playwright-cli/` are added to `.git/info/exclude` automatically so run output stays out of git. Versions before 0.21 kept explorations, the code map, the inbox and the plugin log in `~/.local/share/qa-sdet-projects/`;
 nothing reads it now, so delete it when its old explorations are no longer needed.
 
 ## Reading REPORT.md
@@ -992,7 +994,7 @@ The guard prevents mistakes during QA work; it is not a sandbox. It cuts a Bash 
 | 2 | The browser stays on `allowedHosts` and keeps its session | `goto`/`open`/`tab-new` and the URLs in an `eval` (`https://…`, `//host`) only to `allowedHosts`; denies `cookie-list\|get`, `localstorage-` and `sessionstorage-get\|list`, `request-headers`, `response-headers`, `state-save`, `tracing-start`, `run-code`, `delete-data`, `attach`, `install`, `--config`, `--cdp`, `--endpoint`, `--extension`; an `eval` reading `document.cookie` or storage values (`getItem`, `localStorage[…]`, `localStorage.<key>`) or sending a write (`fetch` with POST/PUT/PATCH/DELETE, `XMLHttpRequest`, `sendBeacon`); `route` and `network-state-set` without `--faults`. The explorer also may not clear or set cookies or storage, `state-load`, `webmcp-call`, `install-browser` or `open` a new browser |
 | 3 | Your sign-in and the memory DB stay safe | denies any word or redirection inside a browser profile (`open --profile <main profile>` aside) and `Read`/`Grep`/`Glob` on one; writes into the data folder (`>`, `>>`, `rm`, `mv`, a `cp` destination, `tee`, `truncate`, `sed -i`, `sqlite3` without `-readonly`, `playwright-cli --filename` and `video-start <file>`, the image of `qa-mem evidence` and `console-card`, the file tools) and removing it or a folder above it short of HOME |
 | 4 | Memory removals and Jira bugs ask | `qa-mem forget findings`, `codemap-forget`, `setup-permissions --apply` and `bug-submit` ask you; `bug-submit` is denied to every agent, while a run is live, and in any call but the one plain command (no wrapper, operator, redirection or group: Claude Code's allow rule would run those unasked) |
-| 5 | The `qa-explorer` keeps to its run | `Write`/`Edit` only its run files (`<run>/bugs\|repro\|evidence\|scratch/<file>`, `.data/requests-`/`console-*.log`, `map-<n>.png` of the run folder the marker names, or with a marker that names none, of a run of the project, never in `qa-out/runs/`, `init/` or `traces/` themselves; never `run-*.json`, `plan.json`, a brief, `REPORT.md`, the marker or the config); Bash writes (`>`, `>>`, `rm`, `mv`, `cp`, `tee`, `touch`, `truncate`, `sed -i`, `playwright-cli --filename` and `video-start <file>`, the image of `qa-mem evidence` and `console-card`) only in its run folder or `/tmp`; no coordinator or manual `qa-mem` command (`report`, `ingest`, `dispatch`, `marker`, `dup-check`, `rundir`, `trace-out`, `setup-permissions`, the user's memory writes); no inline code (`python3 -c`, `node -e`, `bash -c`, `eval`, a pipe into a shell or interpreter); no other agent CLI; `curl`/`wget` only with a full URL on `allowedHosts`; no `nc`, `ssh`, `scp`, `telnet`, `socat`, `ftp` or `aria2c`; no `Read`/`Grep`/`Glob`/`LS` of a secret file (`.env*`, keys, credentials), credential folder (`~/.ssh`, `~/.aws`, …) or qa-sdet data, nor a `Grep`/`Glob`/`LS` rooted above one |
+| 5 | The `qa-explorer` keeps to its run | `Write`/`Edit` only its run files (`<run>/bugs\|repro\|evidence\|scratch/<file>`, `.data/requests-`/`console-*.log`, `map-<n>.png` of the run folder the marker names, or with a marker that names none, of a run of the project, never in `qa-out/runs/`, `tickets/`, `init/`, `traces/` or `bug-drafts/` themselves; never `run-*.json`, `plan.json`, a brief, `REPORT.md`, the marker or the config); Bash writes (`>`, `>>`, `rm`, `mv`, `cp`, `tee`, `touch`, `truncate`, `sed -i`, `playwright-cli --filename` and `video-start <file>`, the image of `qa-mem evidence` and `console-card`) only in its run folder or `/tmp`; no coordinator or manual `qa-mem` command (`report`, `ingest`, `dispatch`, `marker`, `dup-check`, `rundir`, `trace-out`, `setup-permissions`, the user's memory writes); no inline code (`python3 -c`, `node -e`, `bash -c`, `eval`, a pipe into a shell or interpreter); no other agent CLI; `curl`/`wget` only with a full URL on `allowedHosts`; no `nc`, `ssh`, `scp`, `telnet`, `socat`, `ftp` or `aria2c`; no `Read`/`Grep`/`Glob`/`LS` of a secret file (`.env*`, keys, credentials), credential folder (`~/.ssh`, `~/.aws`, …) or qa-sdet data, nor a `Grep`/`Glob`/`LS` rooted above one |
 | 6 | The `qa-mapper` reads source | its reads of the project, its code maps, the plugin's references and the folders config `sourcePaths` lists run at once; no secret file (`.env*`, keys, credentials), credential folder (`~/.ssh`, `~/.aws`, …), qa-sdet data or config, nor a `Grep` rooted above one; `Write`/`Edit` only `qa-out/init/code-map-<area>[-<n>].json` |
 | 7 | Plain calls run at once | the plain calls listed under the table |
 | 8 | Fail closed | a guard error on a call of QA work denies it; a command over 100 KB is denied |

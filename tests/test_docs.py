@@ -639,8 +639,10 @@ class Docs(unittest.TestCase):
         for stage in ("## Stage 1", "## Stage 2"):  # a ticket's folder is named by its title: <KEY>-<slug>
             body = stages.split(stage, 1)[1].split("\n## ", 1)[0]
             self.assertIn("qa-mem rundir '<project>' --keys <KEY> --title '<its Jira summary>'", body, stage)
-        for f in ("references/ticket-stages.md", "references/run-setup.md", "references/planning.md", "README.md"):
-            self.assertIn("<KEY>-<slug>", text(f), f)
+        ticket_docs = ("references/ticket-stages.md", "references/run-setup.md", "references/planning.md", "README.md")
+        for f in (*ticket_docs, "skills/qa-verify/SKILL.md", "docs/GUIDE.md"):  # 0.39: ticket folders in tickets/
+            self.assertIn("qa-out/tickets/<KEY>-<slug>", text(f), f)
+            self.assertIsNone(re.search(r"qa-out/<KEY>(?:-<slug>)?/", text(f).replace("legacy `qa-out/<KEY>", "")), f)
         rows = re.findall(r"\| `(--[a-z-]+)", stages.split("## Stage 3: Execute")[1].split("## Stage 4")[0])
         self.assertLessEqual({"--cases", "--retest", "--all"}, set(rows))
         for flag in rows:
