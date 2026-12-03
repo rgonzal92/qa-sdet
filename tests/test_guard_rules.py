@@ -328,7 +328,7 @@ class Explorer(Case):
             self.assertEqual(run(cmd), "allow", cmd)
         self.assertLessEqual({"rundir", "migrate-folders"}, g.COORDINATOR_CMDS)
 
-    def test_a_saved_trace_is_the_main_sessions(self):  # /qa-sdet:qa-trace --save: qa-out/traces/ holds no run
+    def test_a_saved_trace_is_the_main_sessions(self):  # /qa-sdet:qa-plan --trace --save: qa-out/traces/ holds no run
         cmd = f"qa-mem trace-out '{ERUN}' --label 'speed-zones'"
         self.assertEqual(ex(cmd), "deny")
         self.assertEqual(run(cmd), "allow")
@@ -789,7 +789,7 @@ class Approval(Case):
         self.each("allow", ["playwright-cli -s=qa snapshot | grep x", f"cd {RUN} && qa-mem where"])  # filters: any role
         self.each(None, ["git status", "cd /tmp && qa-mem where"])
 
-    def test_the_trace_helpers_run_at_once(self):  # /qa-sdet:qa-trace: one bundle call, and --save's path
+    def test_the_trace_helpers_run_at_once(self):  # /qa-sdet:qa-plan --trace: one bundle call, and --save's path
         cmds = [
             f"qa-mem trace-context '{PROJ}' --query 'speed zones' --repo '{PROJ}'",
             f"qa-mem trace-context '{PROJ}' --tickets '1234,OPS-7'",

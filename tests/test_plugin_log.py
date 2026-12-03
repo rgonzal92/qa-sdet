@@ -427,7 +427,7 @@ class PluginLogAnonymizerAndExport(Base):
             "/.data/run-",
             "<project>/qa-out/INBOX.md",
             "<project>/qa-out/init/",
-            "<project>/qa-out/traces/2026-12-02-",  # a saved /qa-sdet:qa-trace report
+            "<project>/qa-out/traces/2026-12-02-",  # a saved /qa-sdet:qa-plan --trace report
         ):
             self.assertIn(keep, txt)
 

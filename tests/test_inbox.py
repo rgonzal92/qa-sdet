@@ -128,7 +128,7 @@ class Inbox(Base):
         self.rundir("PROJ-1", plan=mine("PROJ-1", "ticket"), runs=[("form", RUN1)])
         self.rundir("PROJ-2", plan=mine("PROJ-2", "plan"))  # qa-plan
         self.rundir("PROJ-3", plan=mine("PROJ-3", "ticket"))  # a --review: nothing ran
-        self.rundir("PROJ-4", plan={**mine("PROJ-4", "analysis"), "cases": []})  # qa-analyze
+        self.rundir("PROJ-4", plan={**mine("PROJ-4", "analysis"), "cases": []})  # qa-plan --analyze-only
         items = [{"key": f"PROJ-{n}", "fields": {"summary": f"t{n}", "status": {"name": "In QA"}}} for n in range(1, 6)]
         cli("inbox", str(self.proj), stdin=json.dumps(items))
         out = cli("inbox", str(self.proj), stdin=json.dumps(items))[1]

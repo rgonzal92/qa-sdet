@@ -1,4 +1,4 @@
-"""/qa-sdet:qa-trace's two helpers: `qa-mem trace-context` (one read-only bundle: the source folders with their git
+"""/qa-sdet:qa-plan --trace's two helpers: `qa-mem trace-context` (one read-only bundle: the source folders with their git
 state, the Jira tickets, memory and the code map across frontend, backend and tests, qa-rules.md) and `qa-mem trace-out`
 (the path of a saved trace in qa-out/traces/, only with --save)."""
 

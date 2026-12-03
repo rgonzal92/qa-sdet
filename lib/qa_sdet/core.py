@@ -784,7 +784,7 @@ def git_exclude(project: str | Path, entries: tuple[str, ...] = ("qa-out/", ".pl
             pass  # an unwritable .git: the run still works, the output just isn't git-ignored
 
 
-# qa-out's folders that hold runs, code maps or saved traces (/qa-sdet:qa-trace --save): no run folder themselves.
+# qa-out's folders that hold runs, code maps or saved traces (/qa-sdet:qa-plan --trace --save): no run folder themselves.
 # hooks/guard.py keeps a copy (tests/test_guard.py LibMirrorsGuard pins the two)
 RUN_ROOTS_ONLY = ("runs", "init", "traces")
 

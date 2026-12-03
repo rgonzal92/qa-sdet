@@ -1,6 +1,6 @@
-# Tracing a feature through the source (qa-trace)
+# Tracing a feature through the source (qa-plan)
 
-A trace explains how one feature works by reading its code end to end behind the scenes: where it starts, every hop its data takes, the rules on the way, and what a tester needs to reach and break it. The reply is a plain-English Feature Guide anyone can read without opening a source file: the pages and routes, where each part sits on the page and how to reveal it, how to use it, its rules, what else it touches, test cases and the gaps. With `--technical`, a developer appendix (section 8) adds the code references. It is read-only and static: the evidence is source you read, Jira and memory you were given.
+`qa-plan --trace` replies with the Feature Guide below and writes nothing (`--save` keeps it); every other qa-plan run traces the change's dependencies the same way (Transitive dependency and impact tracing) and keeps them in its plan instead of a guide. A trace explains how one feature works by reading its code end to end behind the scenes: where it starts, every hop its data takes, the rules on the way, and what a tester needs to reach and break it. The reply is a plain-English Feature Guide anyone can read without opening a source file: the pages and routes, where each part sits on the page and how to reveal it, how to use it, its rules, what else it touches, test cases and the gaps. With `--technical`, a developer appendix (section 8) adds the code references. It is read-only and static: the evidence is source you read, Jira and memory you were given.
 
 ## Hard rules
 
@@ -45,9 +45,20 @@ Unit, integration, contract and end-to-end tests and page objects that exercise 
 
 - **Small** (1 to 5 files, one component or endpoint): read every file on the path whole.
 - **Medium** (6 to 25 files, one vertical slice): read entry points, core logic, validation, persistence and the main tests whole; for helpers and boilerplate, note where they are and what they return.
-- **Large or cross-cutting** (more than 25 files, or several repos): trace the main user journey end to end, then the error and permission branches, in full; list the other affected pages and areas in plain English, one line each with its route (their files go in section 8 with `--technical`). State where the trace stopped and offer narrower `/qa-sdet:qa-trace` runs for the parts left.
+- **Large or cross-cutting** (more than 25 files, or several repos): trace the main user journey end to end, then the error and permission branches, in full; list the other affected pages and areas in plain English, one line each with its route (their files go in section 8 with `--technical`). State where the trace stopped and offer narrower `/qa-sdet:qa-plan --trace` runs for the parts left.
 
 The trace is done when every layer has its hops read or its "Not applicable" or "Inaccessible" line, and every boundary between layers (client to API, API to storage, producer to consumer) has been compared for a discrepancy.
+
+## Transitive dependency and impact tracing (qa-plan)
+
+A plan (not `--trace`, not `--no-trace`) follows the change past its own page before it writes cases, from `qa-mem prep`'s `source` block (the source folders with their git state, the code-map rows the ticket names, the pages sharing their endpoints) and the same hard rules, labels and execution path as above. It keeps the result in `plan.json` (planning.md, "Impact map"), never in a guide.
+
+- **Directions.** From each place the change touches, follow its callers and readers (upstream), what it calls, writes or emits (downstream), and the code they share (direct, then indirect: a shared validator, a store, a permission check, a config value, an event). Cover the UI (pages, routes, components, dialogs, forms, shared widgets), the backend and data (services, APIs, models, database reads and writes, integrations), the cross-cutting rules (shared state, business rules, validation, permissions, config, events) and the workflows and data consumers that read what it writes (a report, an export, another page's list).
+- **Visited set.** Note each place once with how it was reached; a place reached again adds its new relationship, never a second entry. A chain that comes back to a place already on it is a cycle: one `circular` entry and one line in `source_analysis.circular_dependencies`.
+- **When to stop.** Stop when no place left adds an edge inside the change's scope (its tickets' ACs and what can break them); a generic framework, a vendor library or a log call is no edge. Keep the visited set to the places a tester could notice; list the rest in one `uncertain_areas` line.
+- **Memory is a hint.** Prep's code-map rows and facts can be stale: check each against the live source before relying on it, and say so in `source_analysis.memory_verified` (matched, or what was corrected); a `dirty` repo or a code map from another branch is read from the source alone.
+- **What you could not read.** A repo, service or file outside the listed folders, or one you may not read (hard rules), is an `inaccessible_areas` line (what and why); a link you could not confirm from the source is an `uncertain_areas` line. Neither is ever guessed into an entry.
+- **Into the plan.** Each impacted area is one `impact_map` entry (its `dependency_kind`, `relationship`, `risk` and evidence label); the cases then cover each one, highest risk first, or give its `exclusion_reason`.
 
 ## Plain-English output rules
 

@@ -376,7 +376,7 @@ def cmd_plan_find(args: list[str]) -> int | None:
 
 
 def cmd_trace_context(args: list[str]) -> int | None:
-    """/qa-sdet:qa-trace's read-only bundle: here, not in cli_memory, so a machine with no memory DB gets none made."""
+    """/qa-sdet:qa-plan --trace's read-only bundle: here, not in cli_memory, so a machine with no memory DB gets none made."""
     from . import trace
 
     o = usage.opts(args, valued=("--tickets", "--query"), multi=("--repo",))

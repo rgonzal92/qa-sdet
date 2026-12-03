@@ -1,4 +1,4 @@
-"""/qa-sdet:qa-trace's helpers: `trace-context`, the one read-only bundle a source trace starts from (the source
+"""/qa-sdet:qa-plan --trace's helpers: `trace-context`, the one read-only bundle a source trace starts from (the source
 folders with their git state, the Jira tickets, memory and the code map across frontend, backend and tests,
 qa-rules.md), and `trace-out`, a saved trace's path in qa-out/traces/ (only with --save)."""
 
@@ -283,7 +283,7 @@ def _rules(proj: Path) -> str:
 def trace_context(
     project: str | Path, *, ticket_args: Sequence[str] = (), query: str = "", repos: Sequence[str] = ()
 ) -> JsonObj:
-    """`trace-context`: one scrubbed bundle for /qa-sdet:qa-trace. Writes nothing: the memory DB is opened read-only
+    """`trace-context`: one scrubbed bundle for /qa-sdet:qa-plan --trace. Writes nothing: the memory DB is opened read-only
     (none, or an unreadable one, is said in `memory` and `warnings`), no qa-out/, nothing in a source folder."""
     proj = ops.project_dir(project)
     cfg = core.config()

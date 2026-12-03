@@ -146,7 +146,7 @@ def inbox(con, project, data, prefix=None, today=None):
     urgent = [x["key"] for x in items if x["tag"] in ("NEW", "CHANGED")]
     unpassed = [x["key"] for x in items if qa_map.get(x["key"]) != results.VERDICT_ICON["PASS"]]
     # found live: Next named two tickets already tested while four untested ones sat lower in the list
-    # an analysis or a plan that never ran (qa-analyze, qa-plan, a --review) leaves its ticket untested: Last QA says
+    # an analysis or a plan that never ran (qa-plan, qa-plan --analyze-only, a --review) leaves its ticket untested: Last QA says
     # analysis, plan or NOT STARTED
     never_ran = (None, "analysis", "plan", results.VERDICT_ICON["NOT STARTED"])
     untested = [x["key"] for x in items if qa_map.get(x["key"]) in never_ran] if qa_map else []
