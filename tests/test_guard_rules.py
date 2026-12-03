@@ -328,6 +328,12 @@ class Explorer(Case):
         self.assertEqual(run(submit), "deny")  # a live run
         self.assertEqual(run(submit, MAPPER, PROJ), "deny")  # any agent
         self.assertEqual(run(submit, "general-purpose", PROJ), "deny")
+        for wrapped in (f"nice {submit}", f"nohup {submit}", f"command {submit}", f"exec {submit}",
+                        f"stdbuf -oL {submit}", f"{submit} &", f"{submit} |& cat", f"{submit} <<< ''",
+                        f"({submit})", f"{{ {submit}; }}", f"python3 bin/qa-mem {submit[7:]}", f"bash -c \"{submit}\"",
+                        f"true && {submit}", f"{submit} > /tmp/out", f"/tmp/qa-mem {submit[7:]}"):  # fmt: skip
+            with self.subTest(wrapped):  # Claude Code strips wrappers and splits at & : its allow rule would run it
+                self.assertEqual(run(wrapped, "", PROJ), "deny")
 
     def test_the_folded_commands_keep_the_explorers_limits(self):  # 0.37: signals ignore, inbox, ingest <folder>
         for cmd in ("qa-mem signals ignore 3", "qa-mem signals unignore 3", f"qa-mem inbox '{ERUN}'",

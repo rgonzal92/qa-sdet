@@ -273,10 +273,10 @@ class Submit(Staging):
             self.assertIn(word, said)
             self.assertEqual(len(calls), 1)
             self.assertIsNone(json.loads(staged.read_text())["submitted_key"])
-        for shape in ({"issue": {"key": "PROJ-7"}}, {"workItem": {"key": "PROJ-8"}}):
+        for n, shape in enumerate(({"issue": {"key": "PROJ-7"}}, {"workItem": {"key": "PROJ-8"}})):
+            self.md = self.drafts / f"shape-{n}.md"  # a ticket once submitted is never staged over
+            self.md.write_text(TICKET)
             staged = Path(self.stage()["staged"])
-            env = json.loads(staged.read_text())
-            staged.write_text(json.dumps({**env, "submitted_key": None}))
             done, _ = self.submit(staged, out["approval_hash"], (0, json.dumps(shape), ""))
             self.assertEqual(done["key"], next(iter(shape.values()))["key"])
 
@@ -350,6 +350,101 @@ class Cli(Staging):
         self.assertFalse(Path(staged).exists())
         self.assertEqual(cli("bug-submit", str(self.proj), staged)[0], 2)  # no --confirm-hash
         self.assertEqual(cli("bug-context", str(self.proj))[0], 2)  # nothing to work from
+
+
+class ReviewFixes(Submit):
+    """Found by the review of 0.38's first cut."""
+
+    def test_credential_files_and_non_text_files_are_never_read(self):
+        home = Path(os.environ["HOME"])
+        for rel in (".config/gcloud/application_default_credentials.json", ".git-credentials", ".config/gh/hosts.yml",
+                    ".claude/.credentials.json", "notes/bug.json"):  # fmt: skip
+            f = home / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("refresh_token=x")
+            with self.subTest(rel), self.assertRaisesRegex(core.BadInput, "secret|Markdown or text"):
+                bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(file=f))
+
+    def test_the_approval_covers_the_link_and_the_memory_bug(self):
+        out = self.stage(link="PROJ-1", bug_hash="f1ba5beb8c76")
+        staged = Path(out["staged"])
+        env = json.loads(staged.read_text())
+        env["meta"]["link_ticket"] = "PROJ-666"
+        staged.write_text(json.dumps(env))
+        said, calls = self.submit(staged, out["approval_hash"])
+        self.assertIn("changed since", said)
+        self.assertEqual(calls, [])
+
+    def test_a_submitted_ticket_is_never_staged_over(self):
+        out = self.stage()
+        self.submit(Path(out["staged"]), out["approval_hash"])
+        with self.assertRaisesRegex(core.BadInput, "PROJ-42"):
+            self.stage()
+
+    def test_an_unconfirmed_create_is_never_sent_again_blindly(self):
+        out = self.stage()
+        staged = Path(out["staged"])
+
+        def slow(argv, **kw):
+            raise subprocess.TimeoutExpired(argv, 60)
+
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli"),
+            mock.patch("subprocess.run", side_effect=slow),
+            self.assertRaisesRegex(core.BadInput, "may have been created"),
+        ):
+            bug_ticket.submit_ticket(self.proj, staged, out["approval_hash"])
+        said, calls = self.submit(staged, out["approval_hash"])
+        self.assertIn("check Jira", said)
+        self.assertEqual(calls, [])
+
+    def test_the_key_is_the_new_tickets_not_a_word_that_looks_like_one(self):
+        self.assertEqual(bug_ticket._created_key("Created. Encoding UTF-8", "PROJ", ""), "")
+        self.assertEqual(bug_ticket._created_key("Work item PROJ-12 created", "PROJ", "see PROJ-12"), "")
+        self.assertEqual(bug_ticket._created_key("Work item PROJ-77 created", "PROJ", "see PROJ-12"), "PROJ-77")
+        self.assertEqual(bug_ticket._created_key(json.dumps({"result": {"key": "PROJ-9"}}), "PROJ", ""), "PROJ-9")
+
+    def test_more_local_paths_leave_the_description_and_the_summary(self):
+        here = self.t / "workspace/app"
+        here.mkdir(parents=True)
+        (here / "x.log").write_text("x")
+        for text in ("./evidence/BUG-1.png", "qa-out/QA-1-x/evidence/BUG-1.png", "file:/home/bob/a.txt",
+                     "path:/home/bob/a.txt", "$HOME/a.txt", f"{here}/x.log"):  # fmt: skip
+            with self.subTest(text):
+                md, found, _ = bug_ticket.strip_local_refs(f"see {text} now", [])
+                self.assertEqual(len(found), 1, md)
+                self.assertNotIn("/", md.replace("see ", "").replace(" now", ""))
+        md, found, _ = bug_ticket.strip_local_refs("POST /api/zones/7 returns 500 on /form", [])
+        self.assertEqual((md, found), ("POST /api/zones/7 returns 500 on /form", []))  # API paths and routes stay
+        self.md.write_text("# Crash reading /home/bob/secret-project/file.csv\n\nbody")
+        self.assertEqual(self.stage()["summary"], "Crash reading file.csv")
+
+    def test_marks_jira_takes(self):
+        doc = bug_ticket.markdown_to_adf("**`npm test`** and *see _this_ now*")
+        marks = [[m["type"] for m in n.get("marks", [])] for n in doc["content"][0]["content"]]
+        self.assertIn(["code"], marks)  # code takes no other mark but a link
+        self.assertTrue(all(len(m) == len(set(m)) for m in marks))
+
+    def test_odd_input_is_fast_and_never_crashes(self):
+        import time
+
+        for text in ("## a" + " " * 5000 + "x", "[" * 59000, "![s](data:image/png;base64," + "A" * 5000 + ")",
+                     "[t](/tmp/" + "a" * 400 + ")", "\n".join("  " * k + "- x" for k in range(1200)),
+                     "*" * 20000, "_" * 20000):  # fmt: skip
+            with self.subTest(text[:12]):
+                t = time.monotonic()
+                md, _, _ = bug_ticket.strip_local_refs(text, [self.proj])
+                bug_ticket.markdown_to_adf(md)
+                self.assertLess(time.monotonic() - t, 2)
+        self.assertNotIn("base64", bug_ticket.strip_local_refs("![s](data:image/png;base64,AAAA)", [])[0])
+
+    def test_everything_the_context_returns_is_scrubbed(self):
+        token = "abcdefghij" * 3  # in the shapes the scrubber knows: a header, a URL's token
+        (self.proj / "qa-rules.md").write_text(f"use Authorization: Bearer {token}")
+        ctx = bug_ticket.bug_context(
+            self.proj, bug_ticket.ContextRequest(query="x", route=f"/a?access_token={token}", dup_check=False)
+        )
+        self.assertNotIn(token, json.dumps(ctx))
 
 
 if __name__ == "__main__":

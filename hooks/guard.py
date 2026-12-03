@@ -675,8 +675,32 @@ def runs_guarded(cmd):
     return bool(GUARDED_RUN.search(gp.as_read(text)))
 
 
+SUBMIT_ALONE = (
+    "qa-mem bug-submit creates a Jira ticket, so it runs only as one plain command: `qa-mem bug-submit '<project>' "
+    "'<staged.json>' --confirm-hash <hash>`, with no wrapper, operator, redirection, group or other program around it"
+)
+
+
+def submit_alone(call, cmd, segs):
+    """A call naming bug-submit is that one command and nothing else: Claude Code strips wrappers (nice, nohup,
+    command) and splits at & before its `Bash(qa-mem *)` allow rule, which would run a wrapped one unasked."""
+    bare = re.sub(r"'[^']*'", "", cmd)
+    seg = segs[0] if segs and len(segs) == 1 else None
+    word = seg.words[0].translate(PLAIN) if seg and seg.words else ""
+    return bool(
+        seg
+        and seg.i == 0
+        and seg.name == "qa-mem"
+        and ("/" not in word or call.real(word) == gp.PLUGIN_QA_MEM)
+        and seg.plain[:1] == ["bug-submit"]
+        and not (seg.outs or seg.ins or re.search(r"[&|;<>(){}`$\n\\]", bare))
+    )
+
+
 def check_bash(call, cmd):
     segs, subst = read_bash(cmd)
+    if "bug-submit" in gp.as_read(cmd) and not submit_alone(call, cmd, segs):
+        return SUBMIT_ALONE
     if segs is None:
         call.block("$(…)" if subst else "a form the guard doesn't read")
         return EXPANDS if subst and runs_guarded(cmd) else None

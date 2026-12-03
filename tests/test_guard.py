@@ -278,6 +278,11 @@ class LibMirrorsGuard(unittest.TestCase):
     `session-check` and `doctor`, must decide exactly as it does, and lib's plugin-log writer (every other hook and
     qa-mem) must mask and mute like the guard's."""
 
+    def test_bug_context_refuses_the_guards_secret_folders(self):  # qa-mem bug-context reads files the guard can't see
+        from qa_sdet import bug_ticket
+
+        self.assertEqual(bug_ticket.SECRET_HOME_PATHS, g.SECRET_HOME_PATHS)
+
     def test_lib_plugin_log_keeps_out_the_secrets_the_guard_masks(self):  # a Basic credential reached the log
         from qa_sdet import plugin_log as pl
 

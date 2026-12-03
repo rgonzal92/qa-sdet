@@ -24,6 +24,11 @@ if TYPE_CHECKING:
 BUG_DRAFTS_DIR = "bug-drafts"  # in core.RUN_ROOTS_ONLY: never a run folder
 SOURCE_CAP = 60_000  # characters of a source file the context carries
 SECRET_DIRS = {".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".password-store"}
+SECRET_HOME_PATHS = (  # the guard's own list (tests/test_guard.py LibMirrorsGuard pins the two)
+    ".ssh .aws .azure .config/gcloud .kube .docker .gnupg .password-store .config/gh .git-credentials "
+    ".claude/.credentials.json .local/share/keyrings .mozilla .config/google-chrome .config/chromium"
+).split()
+TEXT_SUFFIXES = {".md", ".markdown", ".txt"}  # a bug report is text: never a JSON, YAML or key file
 KEY_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 ISSUE_RE = re.compile(r"\b[A-Z][A-Z0-9_]+-\d+\b")
 SUMMARY_CAP = 255  # Jira's summary field
@@ -58,13 +63,16 @@ class StageRequest:
 # ---------- reading: bug-context
 def _read_source(path: Path) -> str:
     """A bug report's text, never a secret file, the qa-sdet config or data, or a credential folder's."""
-    real = Path(os.path.realpath(path))
+    real, home = Path(os.path.realpath(path)), Path.home().resolve()
+    shut = [core.DATA_DIR.resolve(), core.CONFIG.parent.resolve(), *(home / p for p in SECRET_HOME_PATHS)]
     if (
         scan.SECRET_FILE_RE.search(real.name)
         or SECRET_DIRS & set(real.parts)
-        or any(real == p or p in real.parents for p in (core.DATA_DIR.resolve(), core.CONFIG.parent.resolve()))
+        or any(real == p or p in real.parents for p in shut)
     ):
         raise core.BadInput(f"bug-context: {path} looks like a secret or qa-sdet's own file; give the bug report")
+    if real.suffix.lower() not in TEXT_SUFFIXES:
+        raise core.BadInput(f"bug-context: {path} is no Markdown or text file (.md, .markdown, .txt)")
     if not real.is_file():
         raise core.BadInput(f"bug-context: no such file: {path}")
     try:
@@ -100,7 +108,16 @@ def _draft_of(project: Path, req: ContextRequest) -> Path | None:
 
 def _attachments(paths) -> list[str]:
     """The files among `paths` worth attaching: each once, real and not empty."""
-    return [str(Path(p).resolve()) for p in dict.fromkeys(paths) if report_blocks.has_image(Path(p))]
+    return [
+        str(Path(p).resolve()) for p in dict.fromkeys(paths) if _exists(Path(p)) and report_blocks.has_image(Path(p))
+    ]
+
+
+def _exists(p: Path) -> bool:
+    try:
+        return p.exists()
+    except (OSError, ValueError):  # a name too long, a NUL
+        return False
 
 
 def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str]]:
@@ -129,7 +146,7 @@ def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str]]
         "entry": scrub.redact_json(entry),
         "failed_cases": scrub.redact_json(failed),
         "tickets": [t["key"] for t in results.plan_tickets(d["plan"])],
-        "cached_duplicates": dups,
+        "cached_duplicates": scrub.redact_json(dups),
     }
     return out, _attachments(files), warnings
 
@@ -162,7 +179,7 @@ def _duplicates(cfg: JsonObj, title: str, req: ContextRequest, cached) -> JsonOb
     jql = f'project = {project.upper()} AND type = Bug AND statusCategory != Done AND text ~ "{terms}"'
     data, err = jira.acli_json(acli, ["jira", "workitem", "search", "--jql", jql, "--limit", "10", "--json"], 60)
     if err:
-        return {"searched": False, "why": err, "items": []}
+        return {"searched": False, "why": scrub.redact(err), "items": []}
     items = [x for x in jira.items(data) if isinstance(x, dict) and x.get("key")]
     summary = lambda x: str((x.get("fields") if isinstance(x.get("fields"), dict) else x).get("summary") or "")
     return {"searched": True, "items": [{"key": x["key"], "summary": scrub.redact(summary(x))[:200]} for x in items]}
@@ -186,7 +203,7 @@ def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
         files = _attachments(found)
     head = re.match(r"#\s+(.+)", text)
     title = (head.group(1) if head else text.splitlines()[0] if text.strip() else "").strip()[:SUMMARY_CAP]
-    routes = list(dict.fromkeys([*([req.route] if req.route else []), *trace.named_routes(text)]))
+    routes = list(dict.fromkeys([*([scrub.redact(req.route)] if req.route else []), *trace.named_routes(text)]))
     if run and run["entry"].get("route"):
         routes.insert(0, str(run["entry"]["route"]))
     tickets = run["tickets"] if run else []
@@ -210,35 +227,49 @@ def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
         "link_ticket": tickets[0] if len(tickets) == 1 else "",
         "jira_duplicates": _duplicates(cfg, title, req, run["cached_duplicates"] if run else None),
         "manual_attachments": files,
-        "rules": workspace.read_rules(proj),
+        "rules": scrub.redact(workspace.read_rules(proj)),
     }
 
 
 # ---------- Markdown to ADF (Atlassian Document Format v1), what acli's --from-json takes as a description
-LOCAL_LINK_RE = re.compile(r"(!?)\[([^\]]*)\]\(\s*(?!https?://|mailto:)([^)\s]+)\s*\)")
-FILE_URL_RE = re.compile(r"file://(/[^\s)\]>`'\"]+)")
-ABS_PATH_RE = re.compile(r"(?<![\w/.:])(?:~|/(?:home|Users|tmp|var|mnt|opt|srv|root))/[^\s)\]>`'\"]+")
-REL_PATH_RE = re.compile(r"(?<![\w/.:])(?:\.\./)*(?:evidence|repro|bugs|scratch|\.data)/[^\s)\]>`'\"]+")
+UNQUOTED = r"[^\s)\]>`'\"]"
+LOCAL_LINK_RE = re.compile(r"(!?)\[([^\][\n]*)\]\(\s*(?!https?://|mailto:)([^)\s]+)\s*\)")
+FILE_URL_RE = re.compile(r"file:(?://)?(/" + UNQUOTED + "+)")
+HOME_RE = re.compile(r"(?<![\w/])(?:~|\$HOME|\$\{HOME\})(/" + UNQUOTED + "+)")
+REL_PATH_RE = re.compile(r"(?<![\w/.])(?:\.{1,2}/)*(?:qa-out|evidence|repro|bugs|scratch|\.data)/" + UNQUOTED + "+")
+ABS_PATH_RE = re.compile(r"(?<![\w/.~$])/(?:[\w.@+-]+/)+[\w.@+-]*")
+LOCAL_ROOTS = {"home", "Users", "tmp", "var", "mnt", "opt", "srv", "root", "Volumes", "private", "media", "workspace"}
 
 
 def strip_local_refs(md: str, bases) -> tuple[str, list[str], list[str]]:
     """(text, local paths, warnings): links and paths to local files taken out of a ticket's text (Jira can't open
-    them), each file's name left in its place, and the paths resolved against `bases` for the attachment list."""
+    them), each file's name left in its place, and the paths resolved against `bases` for the attachment list. An
+    absolute path counts when it is on disk or under a home, temp or mount folder: `/api/zones/7` and `/form` stay."""
     found: list[str] = []
+    home = str(Path.home())
 
     def keep(raw: str) -> str:
-        p = Path(os.path.expanduser(raw))
+        p = Path(raw)
         hits = [p] if p.is_absolute() else [Path(b) / p for b in bases]
-        found.append(str(next((h for h in hits if h.exists()), hits[0] if hits else p)))
+        found.append(str(next((h for h in hits if _exists(h)), hits[0] if hits else p)))
         return p.name
 
     def link(m: re.Match) -> str:
+        if m.group(3).startswith("data:"):  # an inline image: nothing to attach, nothing to keep
+            return m.group(2) or "(image)"
         name = keep(m.group(3))
         return f"(attachment: {name})" if m.group(1) else f"{m.group(2) or name} (attachment: {name})"
 
+    def absolute(m: re.Match) -> str:
+        path = m.group(0)
+        local = path.split("/")[1] in LOCAL_ROOTS or _exists(Path(path))
+        return keep(path) if local and len(path) > 1 else path
+
     out = LOCAL_LINK_RE.sub(link, md)
-    for rx in (FILE_URL_RE, ABS_PATH_RE, REL_PATH_RE):
-        out = rx.sub(lambda m: keep(m.group(m.lastindex or 0)), out)
+    out = FILE_URL_RE.sub(lambda m: keep(m.group(1)), out)
+    out = HOME_RE.sub(lambda m: keep(home + m.group(1)), out)
+    out = REL_PATH_RE.sub(lambda m: keep(m.group(0)), out)
+    out = ABS_PATH_RE.sub(absolute, out)
     warnings = (
         [f"{len(found)} local file reference(s) taken out of the description: attach them by hand"] if found else []
     )
@@ -246,7 +277,7 @@ def strip_local_refs(md: str, bases) -> tuple[str, list[str], list[str]]:
 
 
 INLINE_RE = re.compile(
-    r"`(?P<code>[^`]+)`|\[(?P<text>[^\]]+)\]\((?P<href>[^)\s]+)\)|\*\*(?P<strong>.+?)\*\*|"
+    r"`(?P<code>[^`]+)`|\[(?P<text>[^\][\n]+)\]\((?P<href>[^)\s]+)\)|\*\*(?P<strong>.+?)\*\*|"
     r"(?<![*\w])\*(?P<em>[^*\s](?:[^*]*[^*\s])?)\*(?![*\w])|(?<!\w)_(?P<em2>[^_\s](?:[^_]*[^_\s])?)_(?!\w)"
 )
 
@@ -263,14 +294,17 @@ def _inline(text: str, marks=()) -> list[JsonObj]:
     for m in INLINE_RE.finditer(text):
         add(text[pos : m.start()], marks)
         if m.group("code") is not None:
-            add(m.group("code"), (*marks, {"type": "code"}))
+            add(
+                m.group("code"), (*[k for k in marks if k["type"] == "link"], {"type": "code"})
+            )  # ADF: code + link only
         elif m.group("text") is not None:
             href = m.group("href")
             ms = (*marks, {"type": "link", "attrs": {"href": href}}) if re.match(r"https?://", href) else marks
             nodes += _inline(m.group("text"), ms)
         else:
             kind = "strong" if m.group("strong") is not None else "em"
-            nodes += _inline(m.group("strong") or m.group("em") or m.group("em2") or "", (*marks, {"type": kind}))
+            more = () if any(k["type"] == kind for k in marks) else ({"type": kind},)  # a mark is never set twice
+            nodes += _inline(m.group("strong") or m.group("em") or m.group("em2") or "", (*marks, *more))
         pos = m.end()
     add(text[pos:], marks)
     return nodes
@@ -283,13 +317,16 @@ def _para(text: str) -> JsonObj:
 LIST_RE = re.compile(r"( *)([-*+]|\d+[.)]) +(.*)")
 
 
-def _list(lines: list[str], i: int, indent: int) -> tuple[JsonObj, int]:
+LIST_DEPTH = 6  # deeper items stay at the sixth level
+
+
+def _list(lines: list[str], i: int, indent: int, depth: int = 1) -> tuple[JsonObj, int]:
     """One list (bullet or ordered) from line i at `indent`; a more indented item nests in the item before it."""
     ordered = bool(re.match(r"\d", LIST_RE.match(lines[i]).group(2)))  # type: ignore[union-attr]
     items: list[JsonObj] = []
     while i < len(lines) and (m := LIST_RE.match(lines[i])) and len(m.group(1)) >= indent:
-        if len(m.group(1)) > indent and items:
-            sub, i = _list(lines, i, len(m.group(1)))
+        if len(m.group(1)) > indent and items and depth < LIST_DEPTH:
+            sub, i = _list(lines, i, len(m.group(1)), depth + 1)
             items[-1]["content"].append(sub)
             continue
         if bool(re.match(r"\d", m.group(2))) != ordered:
@@ -326,8 +363,10 @@ def markdown_to_adf(md: str) -> JsonObj:
             node: JsonObj = {"type": "codeBlock", "content": [{"type": "text", "text": code}] if code else []}
             out.append({**node, "attrs": {"language": fence.group(2)}} if fence.group(2) else node)
             i = end + 1
-        elif h := re.match(r"(#{1,6})\s+(.*?)\s*#*\s*$", line):
-            out.append({"type": "heading", "attrs": {"level": len(h.group(1))}, "content": _inline(h.group(2))})
+        elif h := re.match(r"(#{1,6})[ \t]+(.*)", line):
+            out.append(
+                {"type": "heading", "attrs": {"level": len(h.group(1))}, "content": _inline(_heading(h.group(2)))}
+            )
             i += 1
         elif re.fullmatch(r"\s*([-*_])(\s*\1){2,}\s*", line):
             out.append({"type": "rule"})
@@ -356,10 +395,19 @@ def markdown_to_adf(md: str) -> JsonObj:
     }
 
 
+def _heading(text: str) -> str:
+    """A heading's text without its closing #s (`## Steps ##`), in linear time on any line."""
+    text = text.rstrip()
+    bare = text.rstrip("#")
+    return bare.rstrip() if bare != text and (not bare or bare[-1] in " \t") else text
+
+
 # ---------- staging: bug-stage
-def approval_hash(payload: JsonObj) -> str:
-    """What the user approves: the payload's SHA-256, its first 16 hex digits (any change gives another)."""
-    canon = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+def approval_hash(payload: JsonObj, meta: JsonObj) -> str:
+    """What the user approves: the payload, the story it links and the memory bug it marks, their SHA-256's first 16
+    hex digits (any change gives another)."""
+    what = {"payload": payload, "link": meta.get("link_ticket") or "", "bug_hash": meta.get("bug_hash") or ""}
+    canon = json.dumps(what, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:16]
 
 
@@ -392,10 +440,13 @@ def stage_ticket(project: str | Path, req: StageRequest) -> JsonObj:
     proj, cfg = workspace.project_dir(project), core.config()
     raw = _read_source(Path(req.ticket))
     head, _, body = scrub.redact(raw).partition("\n")
-    m = re.fullmatch(r"#\s+(.+?)\s*#*\s*", head)
-    if not m:
+    m = re.match(r"#[ \t]+(.*)", head)
+    title = _heading(m.group(1)) if m else ""
+    if not title:
         raise core.BadInput("bug-stage: the ticket's first line must be '# <summary>'")
-    summary = " ".join(m.group(1).split())
+    bases = [Path(req.ticket).parent, proj]
+    title, in_title, _ = strip_local_refs(title, bases)  # a path in the summary too
+    summary = " ".join(title.split())
     if len(summary) > SUMMARY_CAP:
         raise core.BadInput(f"bug-stage: the summary is {len(summary)} characters; Jira takes {SUMMARY_CAP}")
     key = (req.jira_project or str(cfg.get("jiraProject") or "")).strip().upper()
@@ -404,7 +455,8 @@ def stage_ticket(project: str | Path, req: StageRequest) -> JsonObj:
     for name, v in (("--parent", req.parent), ("--link", req.link)):
         if v and not ISSUE_RE.fullmatch(v.strip().upper()):
             raise core.BadInput(f"bug-stage: {name} is not a Jira key: {v!r}")
-    text, found, warnings = strip_local_refs(body.strip(), [Path(req.ticket).parent, proj])
+    text, found, warnings = strip_local_refs(body.strip(), bases)
+    found = list(dict.fromkeys([*in_title, *found]))
     payload: dict[str, Any] = {
         "projectKey": key,
         "type": "Bug",
@@ -425,14 +477,17 @@ def stage_ticket(project: str | Path, req: StageRequest) -> JsonObj:
     staged = d / f"{Path(req.ticket).stem}.json"
     if staged.is_symlink():
         raise core.BadInput(f"bug-stage: {staged} is a link; move it away")
+    if staged.is_file() and (done := _staged(proj, staged)[1].get("submitted_key")):
+        raise core.BadInput(f"bug-stage: {staged.name} was submitted as {done}; write a new ticket under another name")
     files = _attachments(found)
+    meta = {"link_ticket": req.link.strip().upper(), "bug_hash": req.bug_hash, "manual_attachments": files}
     envelope = {
         "version": 1,
-        "approval_hash": approval_hash(payload),
+        "approval_hash": approval_hash(payload, meta),
         "created": core.now(),
         "acli_payload": payload,
         "description_md": text,
-        "meta": {"link_ticket": req.link.strip().upper(), "bug_hash": req.bug_hash, "manual_attachments": files},
+        "meta": meta,
         "submitted_key": None,
     }
     _write_private(staged, json.dumps(envelope, indent=1, ensure_ascii=False) + "\n")
@@ -472,17 +527,28 @@ def discard_staged(project: str | Path, path: str | Path) -> bool:
 
 
 # ---------- the one Jira write: bug-submit
-def _created_key(out: str) -> str:
-    """The new ticket's key in acli's --json answer ({key}, {issue: {key}}, {workItem: {key}}), else in its text."""
+def _keys_in(node, depth=0):
+    """Every `key` string in acli's JSON answer, outermost first."""
+    if depth > 6:
+        return []
+    if isinstance(node, dict):
+        own = [node["key"]] if isinstance(node.get("key"), str) else []
+        return own + [k for v in node.values() for k in _keys_in(v, depth + 1)]
+    return [k for v in node for k in _keys_in(v, depth + 1)] if isinstance(node, list) else []
+
+
+def _created_key(out: str, project: str, sent: str) -> str:
+    """The new ticket's key: a `key` of the project in acli's --json answer, else the one key of the project its text
+    names that the ticket itself doesn't quote (a summary echoed back may name another ticket); "" when unsure."""
+    own = re.compile(rf"{re.escape(project)}-\d+")
     try:
-        data = json.loads(out)
+        found = [k for k in _keys_in(json.loads(out)) if own.fullmatch(k)]
     except ValueError:
-        data = None
-    for node in (data, *(data.get(k) for k in ("issue", "workItem", "data") if isinstance(data, dict))):
-        if isinstance(node, dict) and isinstance(node.get("key"), str) and ISSUE_RE.fullmatch(node["key"]):
-            return node["key"]
-    m = ISSUE_RE.search(out)
-    return m.group(0) if m else ""
+        found = []
+    if found:
+        return found[0]
+    named = {k for k in re.findall(rf"\b{re.escape(project)}-\d+\b", out) if not re.search(rf"\b{k}\b", sent)}
+    return named.pop() if len(named) == 1 else ""
 
 
 def _acli(acli: str, argv: list[str]) -> subprocess.CompletedProcess:
@@ -523,9 +589,14 @@ def submit_ticket(project: str | Path, path: str | Path, confirm_hash: str) -> J
     p, env = _staged(proj, path)
     if env.get("submitted_key"):
         raise core.BadInput(f"already submitted as {env['submitted_key']}; nothing sent")
+    if env.get("unconfirmed"):
+        raise core.BadInput(
+            f"an earlier submit ({env['unconfirmed']}) may have created this ticket: check Jira; to send it anyway, "
+            "stage it again (a new review)"
+        )
     if workspace.live_marker(core.qa_out_of(proj)):
         raise core.BadInput("a QA run is live in this project: submit the ticket once it ends")
-    now_hash = approval_hash(env["acli_payload"])
+    now_hash = approval_hash(env["acli_payload"], env.get("meta") or {})
     if now_hash != env.get("approval_hash"):
         raise core.BadInput("the staged ticket changed since it was staged: stage it again and review it")
     if confirm_hash.strip().lower() != now_hash:
@@ -536,16 +607,26 @@ def submit_ticket(project: str | Path, path: str | Path, confirm_hash: str) -> J
     cfg = core.config()
     tmp = p.with_name(f".{p.stem}.acli.json")
     _write_private(tmp, json.dumps(env["acli_payload"], ensure_ascii=False))
+    unsure = lambda: _write_private(
+        p, json.dumps({**env, "unconfirmed": core.now()}, indent=1, ensure_ascii=False) + "\n"
+    )
     try:
         r = _acli(acli, ["jira", "workitem", "create", "--from-json", str(tmp), "--json"])
+    except subprocess.TimeoutExpired as e:
+        unsure()
+        raise core.BadInput("acli did not answer in 60 s: the ticket may have been created. Check Jira first") from e
+    except OSError as e:
+        raise core.BadInput(f"acli did not start ({e}): nothing sent") from e
     finally:
         tmp.unlink(missing_ok=True)
     said = core.short(scrub.redact((r.stderr or r.stdout or "").strip()), 400)
     if r.returncode != 0:
         raise core.BadInput(f"Jira did not create the ticket (acli exited {r.returncode}): {said}")
-    key = _created_key(r.stdout or "")
+    sent = json.dumps(env["acli_payload"], ensure_ascii=False)
+    key = _created_key(r.stdout or "", str(env["acli_payload"].get("projectKey") or ""), sent)
     if not key:
-        raise core.BadInput(f"acli exited 0 but printed no ticket key: {said}. Check Jira before submitting again")
+        unsure()
+        raise core.BadInput(f"acli exited 0 but its answer names no ticket key: {said}. Check Jira first")
     _write_private(
         p, json.dumps({**env, "submitted_key": key, "submitted": core.now()}, indent=1, ensure_ascii=False) + "\n"
     )
