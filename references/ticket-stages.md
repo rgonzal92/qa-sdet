@@ -62,22 +62,5 @@ No browser, no Jira write: the user runs every `acli` command printed. Find each
 2. The renderer decides each ticket's verdict and Outcome (docs/GUIDE.md, "Reading REPORT.md"): report it as rendered, never your own. The reply follows run-setup.md's Reply, starting with one line per ticket: its Outcome as `<run>/REPORT.md`'s Overview gives it, and that file's path. The handoff's `Changes made in the app` line goes first, as written. Then the one next step, in order: a BLOCKED explorer's fix (and the run command again to continue); for each ticket its `<run>/jira-comment.txt` (status, build, per-case results and notes, for any verdict) and the `acli jira workitem comment create` command the handoff's What to do shows (the user runs it after the checks listed in its item; the command is in the block after the list; never run it); for each CONFIRMED draft its possible duplicates, then the filing command (or, for a bug already in Jira, the comment command; for one What to do marks `Check before filing`, its reason instead); else none.
 3. A folder of `kind` `analysis`: its AC count, the BLOCKING questions verbatim, and `/qa-sdet:qa-plan <keys>`. Of `kind` `plan`: its case count by priority, the BLOCKING questions verbatim, and `/qa-sdet:qa-run <keys>`. An exploration's folder (`qa-out/runs/`): as a folder with runs.
 
-**Artifact workflow**, for every folder: 1. render with `qa-mem report '<run>' --handoff`; 2. read the handoff's `Report validation warnings` (the program's checks below, numbers 1 to 11); 3. read `<run>/REPORT.md` against checks 12 to 16, which only a reader can make; 4. read each `<run>/jira-comment.txt` against REPORT.md (the same Outcome and passed/total); 5. fix a wrong input (`plan.json`, a run file, a draft) and render again, never REPORT.md itself; 6. say in the reply each warning still standing; 7. relay the handoff's changes made in the app, commands, duplicates and checks; 8. give the one next step.
-
-**Report validation** (1 to 11: `qa-mem report` checks them on every render and lists what fails under `Report validation warnings`):
-1. Sections numbered 1.. without a gap, in the canonical order, the seven mandatory ones present.
-2. Each case once in Results.
-3. Results Summary counts equal the Results table, its Total the number of rows.
-4. Every `E-nnn` cited is in Supporting Evidence and its file exists, not empty.
-5. Every AC of every ticket is in Acceptance Criteria Traceability.
-6. No template placeholder left (`[Scenario]`, `<JIRA-KEY>`).
-7. No `acli` or `qa-mem` command in REPORT.md.
-8. No secret-shaped value in REPORT.md or a comment.
-9. Each comment's QA Status and passed/total equal REPORT.md's Outcome and counts for its ticket.
-10. No `Passed` Outcome or `Close` disposition over an open blocking question or an INCONCLUSIVE, BLOCKED or NOT EXECUTED case; the Overview and the Conclusion agree.
-11. A suspected finding is never High confidence, no root cause is stated as fact, and the changes made in the app are in Test Data and Environment Changes.
-12. Each failure's Expected Behavior Source is a requirement, an open question or the plan, never what the app happens to do.
-13. A root-cause hypothesis the Findings give is plausible from the evidence, and marked `Suspected:`.
-14. The Executive Summary says what a stakeholder needs: the outcome, the top findings, the blocking questions.
-15. Coverage and Limitations names every gap a reader would assume was tested.
-16. Every recommendation can be acted on without a command, and REPORT.md reads true to the run.
+**Report validation:** `qa-mem report '<run>' --handoff` checks what it renders (cited evidence on disk, no placeholder, command or secret, the impact map's gaps) and lists what fails under `Report validation warnings`: say each in the reply, without re-reading REPORT.md.
+A warning about your input: fix that input (`plan.json`, a run file, a draft) and render again, never REPORT.md itself.

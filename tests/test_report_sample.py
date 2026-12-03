@@ -7,6 +7,8 @@ import re
 import time
 import unittest
 
+import report_invariants
+
 from support import (
     GOOD_SPEC,
     PLAN,
@@ -109,6 +111,7 @@ class Sample(Rendering):
             rep = report._gather(d, core.config(), results.load_run(d))
             text = (d / "REPORT.md").read_text()
             self.assertEqual(report.validate_report_artifacts(rep, text, rep.drafts, rep.evidence), [], d.name)
+            self.assertEqual(report_invariants.issues(rep, text, rep.drafts), [], d.name)
 
     def every_kind(self):
         """The sample's two ticket folders, then a two-ticket folder (two comments to post, two bugs to file), an

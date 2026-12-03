@@ -526,183 +526,38 @@ def render_markdown(rep: Report) -> str:
     return "\n\n".join(blocks) + "\n"
 
 
-# ---------- report validation: what can be checked by a program before REPORT.md and the comments are handed over
-SECTION_RE = re.compile(r"(?m)^## (\d+)\. (.+)$")
+# ---------- report validation: what depends on agent text and files on disk, checked before the hand-over
+# (the structure the renderer builds is the tests' job: tests/report_invariants.py)
 # the template's own placeholders, left unfilled (a ticket's [BLOCKING] tag and the like are text, not these)
 PLACEHOLDER_RE = re.compile(
     r"\[(?:Ticket ID|Ticket Title|Scenario|Count|Expected Result|Actual Result|Placeholder|TBD|TODO)[^\]\n]*\]"
     r"|(?:<|&lt;)(?:JIRA-KEY|PROJ|TICKET-ID|KEY)>"
 )
 COMMAND_RE = re.compile(r"(?:^|[\s`(])(acli\s+jira\b|qa-mem\s+[a-z][\w-]+)", re.M)
-CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
-
-
-def _sections(text):
-    """{title: body} of REPORT.md's numbered sections, and the problems with their numbering and order."""
-    heads = list(SECTION_RE.finditer(text))
-    body = {
-        m.group(2): text[m.end() : heads[k + 1].start() if k + 1 < len(heads) else len(text)]
-        for k, m in enumerate(heads)
-    }
-    issues = [
-        f"section {m.group(1)} ({m.group(2)}) is numbered out of sequence"
-        for k, m in enumerate(heads, 1)
-        if m.group(1) != str(k)
-    ]
-    order = [t for t, _ in report_sections.SECTIONS]
-    titles = [m.group(2) for m in heads]
-    if [t for t in order if t in titles] != titles:
-        issues.append("REPORT.md's sections are not in the canonical order")
-    issues += [f"the mandatory section {t} is missing" for t in report_sections.MANDATORY if t not in body]
-    return body, issues
-
-
-def _rows(body, head):
-    """The cells of each row of the table in `body` whose header row starts with `head`."""
-    lines, out, on = body.splitlines(), [], False
-    for ln in lines:
-        if ln.startswith(f"| {head} |"):
-            on = True
-        elif on and ln.startswith("|---"):
-            continue
-        elif on and ln.startswith("| "):
-            out.append([c.strip() for c in CELL_SPLIT_RE.split(ln)[1:-1]])
-        elif on:
-            break
-    return out
-
-
-def _check_results(body):
-    rows = _rows(body, "ID")
-    ids = [r[0] for r in rows]
-    issues = [f"case {x} is listed twice in Results" for x in sorted({x for x in ids if ids.count(x) > 1})]
-    said = {r[0]: r[1] for r in _rows(body, "Status")}
-    shown = [r[5] for r in rows if len(r) == len(report_sections.RESULTS_HEAD)]
-    if len(shown) != len(rows):
-        issues.append("a Results row does not have its 7 columns")
-    want = {k: str(v) for k, v in report_sections.summary_rows(shown)}
-    if said != want:
-        issues.append(f"Results Summary ({said}) does not match the Results table ({want})")
-    return issues
-
-
-def _check_evidence(rep: Report, text, body, items):
-    issues, by_ref = [], {x.ref: x for x in items}
-    for ref in sorted(set(re.findall(r"\[(E-\d{3})\]\(", text))):
-        x = by_ref.get(ref)
-        if x is None:
-            issues.append(f"{ref} is cited but is no evidence file of this folder")
-        elif f"| {ref} |" not in body:
-            issues.append(f"{ref} is cited but missing from Supporting Evidence")
-        elif not report_blocks.has_image(Path(rep.folder.run_dir) / x.rel):
-            issues.append(f"{ref} ({x.rel}) is missing or empty")
-    return issues
-
-
-def _check_acs(rep: Report, body):
-    issues = []
-    for t in rep.tickets:
-        for ac in results.entries(t, "acs"):
-            if aid := results.ac_id(ac):
-                label = report_sections.fmt_ac_id(aid, t["key"] if rep.multi else "")
-                if f"| {label} |" not in body:
-                    issues.append(f"{t['key']} {aid} is missing from Acceptance Criteria Traceability")
-    return issues
-
-
-def _check_text(text, drafts):
-    """Each file's unfilled placeholders and, in REPORT.md, commands (each named once), and any secret-shaped value."""
-    found = lambda pattern, body, g=0: list(dict.fromkeys(m.group(g) for m in pattern.finditer(body)))
-    issues = [f"REPORT.md holds a command ({x} …): commands belong in the handoff" for x in found(COMMAND_RE, text, 1)]
-    for name, body in [("REPORT.md", text), *drafts.items()]:
-        issues += [f"{name} holds an unfilled placeholder: {x}" for x in found(PLACEHOLDER_RE, body)]
-        if scrub.redact(body) != body:
-            issues.append(f"{name} holds a secret-shaped value the scrubber would redact")
-    return issues
-
-
-def _check_parity(rep: Report, text, drafts):
-    """Each Jira comment's QA Status and passed/total are REPORT.md's for its ticket."""
-    issues = []
-    for t in rep.tickets:
-        name = rep.info[t["key"]].name
-        m = re.match(r"\*\*QA Status:\*\* (.+?) \((\d+)/(\d+)\)", drafts.get(name, ""))
-        if name not in drafts:
-            continue
-        outcome = report_sections.ticket_outcome(rep, t)[0]
-        passed, total = report_sections._counts(rep, t["key"])
-        if m is None or (m.group(1), int(m.group(2)), int(m.group(3))) != (outcome, passed, total):
-            issues.append(
-                f"{name} says {m.group(0) if m else 'no QA Status'}; REPORT.md says {outcome} ({passed}/{total})"
-            )
-        elif f"**{outcome}** ({passed}/{total} test cases passed)" not in text:
-            issues.append(f"REPORT.md does not state {t['key']}'s outcome {outcome} ({passed}/{total})")
-        elif rep.single and f"| Outcome | {outcome} |" not in text:
-            issues.append(f"REPORT.md's Overview Outcome is not {outcome}, as {name} says")
-    return issues
-
-
-def _check_outcome(rep: Report, text, statuses):
-    """An open blocking question or an inconclusive, blocked or unexecuted case never yields Passed or Close; the
-    Overview and the Conclusion agree."""
-    over = re.search(r"(?m)^\| Outcome \| (.+?) \|$", text)
-    concl = re.search(r"(?m)^- \*\*Overall Outcome:\*\* (.+)$", text)
-    disp = re.search(r"(?m)^- \*\*Recommended Disposition:\*\* (.+)$", text)
-    outcome, disposition = (over.group(1) if over else ""), (disp.group(1) if disp else "")
-    issues = (
-        []
-        if over and concl and concl.group(1) == outcome
-        else ["the Overview and the Conclusion give different outcomes"]
-    )
-    blocking = any(report_blocks.blocking_questions(t, rep.folder) for t in rep.tickets)
-    unsure = {"INCONCLUSIVE", "BLOCKED", "NOT EXECUTED"} & set(statuses)
-    if (blocking or unsure) and (outcome == "Passed" or disposition == "Close"):
-        why = "an open blocking question" if blocking else f"a case {sorted(unsure)[0]}"
-        issues.append(f"the outcome is {outcome} ({disposition}) despite {why}")
-    return issues
-
-
-def _check_findings(body):
-    issues = []
-    for block in re.split(r"(?m)^### ", body)[1:]:
-        fid = block.split(" ", 1)[0]
-        cls = re.search(r"\*\*Classification:\*\* (\w+)", block)
-        conf = re.search(r"\*\*Confidence:\*\* (\w+)", block)
-        root = re.search(r"\*\*Root Cause:\*\* (.+)", block)
-        if cls and conf and cls.group(1) == "Suspected" and conf.group(1) == "High":
-            issues.append(f"{fid} is suspected but rated High confidence")
-        if not root or not re.match(
-            r"(Undetermined|Suspected|Confirmed|" + "|".join(report_sections.ROOT_CAUSE_WORDS) + ")",
-            root.group(1),
-            re.I,
-        ):
-            issues.append(f"{fid}'s root cause is stated as fact without source evidence")
-    return issues
 
 
 def validate_report_artifacts(
     rep: Report, report_md: str, drafts: Mapping[str, str], evidence_items: Sequence[report_sections.EvidenceItem]
 ) -> list[str]:
-    """The report validation rules a program can check, before REPORT.md and the Jira comments are handed over; [] when
-    all hold: section numbering and order, unique case ids, Results Summary against the Results table, every cited
-    E-nnn in Supporting Evidence and on disk (non-empty), every AC traced, no unfilled placeholder, no command and no
-    secret, each comment's QA Status and passed/total equal to REPORT.md's, no Passed or Close over an open blocking
-    question or an unsure case, suspected findings never High confidence nor a root cause stated as fact, and the
-    changes made in the app documented. references/ticket-stages.md lists the checks a reader makes on top."""
-    body, issues = _sections(report_md)
-    statuses = [r[5] for r in _rows(body.get("Results", ""), "ID") if len(r) > 5]
-    issues += _check_results(body.get("Results", ""))
-    issues += _check_evidence(rep, report_md, body.get("Supporting Evidence", ""), evidence_items)
-    issues += _check_acs(rep, body.get("Acceptance Criteria Traceability", ""))
-    issues += _check_text(report_md, dict(drafts))
-    issues += _check_parity(rep, report_md, drafts)
-    issues += _check_outcome(rep, report_md, statuses)
-    issues += _check_findings(body.get("Findings", ""))
-    issues += results.impact_warnings(rep.folder.plan)  # plan.json's impact_map: a gap the reader must see
-    changed = any(c and (c["said"] or c["calls"] or c["unread"] or c["unapproved"]) for _, c in rep.changed)
-    if (changed or rep.leftovers) and "Test Data and Environment Changes" not in body:
-        issues.append("the runs changed app data or left test data, but Test Data and Environment Changes is missing")
-    return issues
+    """What a reader must hear before REPORT.md and the Jira comments are handed over; [] when all hold: every cited
+    E-nnn is this folder's and on disk (non-empty); no file holds an unfilled placeholder or a secret-shaped value, and
+    REPORT.md no command (agents write the text these come from); plan.json's impact_map has no gap."""
+    found = lambda pattern, body, g=0: list(dict.fromkeys(m.group(g) for m in pattern.finditer(body)))
+    by_ref, issues = {x.ref: x for x in evidence_items}, []
+    for ref in sorted(set(re.findall(r"\[(E-\d{3})\]\(", report_md))):
+        x = by_ref.get(ref)
+        if x is None:
+            issues.append(f"{ref} is cited but is no evidence file of this folder")
+        elif not report_blocks.has_image(Path(rep.folder.run_dir) / x.rel):
+            issues.append(f"{ref} ({x.rel}) is missing or empty")
+    issues += [
+        f"REPORT.md holds a command ({x} …): commands belong in the handoff" for x in found(COMMAND_RE, report_md, 1)
+    ]
+    for name, body in [("REPORT.md", report_md), *drafts.items()]:
+        issues += [f"{name} holds an unfilled placeholder: {x}" for x in found(PLACEHOLDER_RE, body)]
+        if scrub.redact(body) != body:
+            issues.append(f"{name} holds a secret-shaped value the scrubber would redact")
+    return issues + results.impact_warnings(rep.folder.plan)  # plan.json's impact_map: a gap the reader must see
 
 
 def render_report_bundle(

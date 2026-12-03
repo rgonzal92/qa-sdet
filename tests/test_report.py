@@ -9,6 +9,8 @@ import threading
 import unittest
 from unittest import mock
 
+import report_invariants
+
 from support import (
     GOOD_SPEC,
     PLAN,
@@ -2300,8 +2302,9 @@ class JiraLinks(Rendering):
 
 
 class Validation(Rendering):
-    """report.validate_report_artifacts: [] on every clean render, one named issue for each planted defect, surfaced in
-    the handoff and the plugin log."""
+    """report.validate_report_artifacts (agent text and files on disk) and report_invariants (the renderer's structure,
+    the tests' check since 0.37): [] on every clean render, one named issue for each planted defect; the runtime ones
+    surface in the handoff and the plugin log."""
 
     def rendered(self):
         from qa_sdet import results
@@ -2314,11 +2317,10 @@ class Validation(Rendering):
 
     def test_a_clean_render_has_no_issue_and_each_defect_is_named(self):
         d, rep, r = self.rendered()
-        check = lambda text, drafts=None: report.validate_report_artifacts(
-            rep, text, drafts or rep.drafts, rep.evidence
-        )
-        self.assertEqual(check(r), [])
-        planted = {
+        runtime = lambda text: report.validate_report_artifacts(rep, text, rep.drafts, rep.evidence)
+        check = lambda text, drafts=None: report_invariants.issues(rep, text, drafts or rep.drafts)
+        self.assertEqual((runtime(r), check(r)), ([], []))
+        at_runtime = {
             "E-999": (
                 r.replace("[E-001](evidence/TC-2.png)", "[E-999](evidence/x.png)"),
                 "E-999 is cited but is no evidence file",
@@ -2326,6 +2328,12 @@ class Validation(Rendering):
             "placeholder": (r.replace("Reject 131", "[Scenario]", 1), "unfilled placeholder: [Scenario]"),
             "command": (r + "\nacli jira workitem create --project PROJ\n", "holds a command (acli jira"),
             "secret": (r + "\nAuthorization: Bearer abcdefghijklmnopqrst\n", "REPORT.md holds a secret-shaped value"),
+        }
+        for name, (text, said) in at_runtime.items():
+            with self.subTest(name):
+                self.assertTrue(any(said in x for x in runtime(text)), runtime(text))
+        structure = {
+            "uncited": (r.replace("| E-001 |", "| E-00x |"), "E-001 is cited but missing from Supporting Evidence"),
             "count": (r.replace("| Failed | 1 |", "| Failed | 2 |"), "Results Summary"),
             "outcome": (
                 r.replace("| Outcome | Failed |", "| Outcome | Passed |"),
@@ -2333,13 +2341,16 @@ class Validation(Rendering):
             ),
             "numbering": (r.replace("## 3. Objective", "## 4. Objective"), "numbered out of sequence"),
         }
-        for name, (text, said) in planted.items():
+        for name, (text, said) in structure.items():
             with self.subTest(name):
                 self.assertTrue(any(said in x for x in check(text)), check(text))
         comment = {"jira-comment.txt": rep.drafts["jira-comment.txt"].replace("Failed (1/2)", "Passed (2/2)")}
         self.assertTrue(
             any("jira-comment.txt says **QA Status:** Passed (2/2)" in x for x in check(r, comment)), check(r, comment)
         )
+        self.assertEqual(
+            runtime(r.replace("| Failed | 1 |", "| Failed | 2 |")), []
+        )  # structure: not checked at runtime
         missing = report_sections.EvidenceItem(ref="E-001", desc="x", rel="evidence/TC-2.png")
         (d / "evidence/TC-2.png").write_bytes(b"")
         self.assertIn(
@@ -2353,7 +2364,7 @@ class Validation(Rendering):
         text = r.replace("| Outcome | Failed |", "| Outcome | Passed |").replace(
             "**Overall Outcome:** Failed", "**Overall Outcome:** Passed"
         )
-        issues = report.validate_report_artifacts(rep, text, {}, rep.evidence)
+        issues = report_invariants.issues(rep, text, {})
         self.assertIn("the outcome is Passed (Reopen) despite an open blocking question", issues)
 
     def test_issues_go_in_the_handoff_and_the_plugin_log(self):

@@ -417,7 +417,14 @@ class Rendering(Base):
             self.config(releaseTemplates=templates)
         d = self.rundir("2026-11-23-PROJ-1", plan=plan, runs=runs)
         report.write_report(d)
-        return d, (d / "REPORT.md").read_text()
+        text = (d / "REPORT.md").read_text()
+        import report_invariants  # imports this module: here, not at the top
+
+        from qa_sdet import results
+
+        rep = report._gather(d, core.config(), results.load_run(d))
+        self.assertEqual(report_invariants.issues(rep, text, rep.drafts), [])  # every render keeps the structure
+        return d, text
 
     def handoff(self, d):
         """The operator handoff of a rendered folder: what `qa-mem report --handoff` prints before its last line."""
