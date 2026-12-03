@@ -1,4 +1,4 @@
-"""The Stop and SubagentStop hooks (`qa-mem ingest-pending`) and the hooks.json wiring."""
+"""The Stop and SubagentStop hooks (`qa-mem ingest`) and the hooks.json wiring."""
 
 import json
 import os
@@ -17,7 +17,7 @@ GATE = 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/when-qa.sh" '  # the hooks that start Py
 
 
 class Hooks(Base):
-    """hooks.json, and `qa-mem ingest-pending` as the Stop hook runs it."""
+    """hooks.json, and `qa-mem ingest` as the SubagentStop hook runs it."""
 
     def test_hooks_config_matches_plugin_and_agent_names(self):
         """SubagentStop matchers are exact agent types (<plugin>:<agent>), verified with a live probe."""
@@ -96,7 +96,7 @@ class Hooks(Base):
         runfile(explore).write_text(json.dumps(run(facts=[{"kind": "note", "text": "explore"}])))
         self.assertEqual(sh(other).returncode, 0)
         self.assertTrue((base / "python-started").exists())
-        self.assertTrue((explore / ".data/run-x.json.ingested").exists())  # ingest-pending reads qa-out/runs too
+        self.assertTrue((explore / ".data/run-x.json.ingested").exists())  # ingest reads qa-out/runs too
         (proj / "qa-out/a").mkdir(parents=True)  # the project's folder, reached from another cwd
         runfile(proj / "qa-out/a").write_text(json.dumps(run(facts=[{"kind": "note", "text": "hi"}])))
         self.assertEqual(sh(other).returncode, 0)
@@ -118,7 +118,7 @@ class Hooks(Base):
         runfile(out).write_text(json.dumps({"run_id": "r", "build": "1", "pages": [{"route": "/x", "facts": "oops"}]}))
         env = dict(os.environ, QA_MEM_DB=str(Path(self.tmp.name) / "hook.db"))
         r = subprocess.run(
-            [sys.executable, str(ROOT / "bin/qa-mem"), "ingest-pending", str(out.parent)],
+            [sys.executable, str(ROOT / "bin/qa-mem"), "ingest", str(out.parent)],
             input='{"stop_hook_active": false}',
             capture_output=True,
             text=True,
@@ -130,7 +130,7 @@ class Hooks(Base):
         self.assertIn("did not write", r.stderr)  # a sibling explorer's parked file is not this agent's to fix
         runfile(out).write_text(json.dumps({"run_id": "r2", "build": "1", "pages": [{"route": "/x", "facts": 5}]}))
         r = subprocess.run(
-            [sys.executable, str(ROOT / "bin/qa-mem"), "ingest-pending", str(out.parent)],
+            [sys.executable, str(ROOT / "bin/qa-mem"), "ingest", str(out.parent)],
             input='{"stop_hook_active": true}',
             capture_output=True,
             text=True,
@@ -144,9 +144,7 @@ class Hooks(Base):
         )
 
     def test_hook_entrypoint_never_fails(self):
-        r = subprocess.run(
-            [sys.executable, str(ROOT / "bin/qa-mem"), "ingest-pending", "/nonexistent"], capture_output=True
-        )
+        r = subprocess.run([sys.executable, str(ROOT / "bin/qa-mem"), "ingest", "/nonexistent"], capture_output=True)
         self.assertEqual(r.returncode, 0)
 
     def test_the_stop_hook_ignores_unset_project_dir(self):
@@ -342,7 +340,7 @@ class Hooks(Base):
 
         def stop(event, agent="qa-sdet:qa-mapper", **hin):
             return subprocess.run(
-                [sys.executable, str(ROOT / "bin/qa-mem"), "ingest-pending", str(self.proj / "qa-out")],
+                [sys.executable, str(ROOT / "bin/qa-mem"), "ingest", str(self.proj / "qa-out")],
                 capture_output=True,
                 text=True,
                 env=env,
@@ -368,7 +366,7 @@ class Hooks(Base):
 
         def stop(**hin):
             return subprocess.run(
-                [sys.executable, str(ROOT / "bin/qa-mem"), "ingest-pending", str(self.proj / "qa-out")],
+                [sys.executable, str(ROOT / "bin/qa-mem"), "ingest", str(self.proj / "qa-out")],
                 capture_output=True,
                 text=True,
                 env=env,
@@ -696,7 +694,7 @@ class Hooks(Base):
         if agent_id:
             hin["agent_id"] = agent_id
         return subprocess.run(
-            [sys.executable, str(ROOT / "bin/qa-mem"), "ingest-pending", str(self.proj / "qa-out")],
+            [sys.executable, str(ROOT / "bin/qa-mem"), "ingest", str(self.proj / "qa-out")],
             capture_output=True,
             text=True,
             env=env,

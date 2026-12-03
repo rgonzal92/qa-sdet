@@ -64,7 +64,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/when-qa.sh\" python3 \"${CLAUDE_PLUGIN_ROOT}/bin/qa-mem\" ingest-pending qa-out ${CLAUDE_PROJECT_DIR:+\"$CLAUDE_PROJECT_DIR/qa-out\"}",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/when-qa.sh\" python3 \"${CLAUDE_PLUGIN_ROOT}/bin/qa-mem\" ingest qa-out ${CLAUDE_PROJECT_DIR:+\"$CLAUDE_PROJECT_DIR/qa-out\"}",
             "timeout": 30
           }
         ]

@@ -1,5 +1,5 @@
 """Writes into the memory DB: `ingest` of a run JSON (checked by `check_run`), a plan's questions, and
-`ingest-pending`, which the hooks run over every changed run file and code map."""
+`ingest` on a folder, which the hooks run over every changed run file and code map."""
 
 from __future__ import annotations
 
@@ -816,7 +816,7 @@ def check_report_fields(run):
 
 
 def _tree(root):
-    """The tree ingest-pending reads for a path: its project's qa-out (a run folder, qa-out or the project given)."""
+    """The tree `ingest` reads for a path: its project's qa-out (a run folder, qa-out or the project given)."""
     return core.qa_out_of(root)
 
 

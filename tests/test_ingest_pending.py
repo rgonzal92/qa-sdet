@@ -1,4 +1,4 @@
-"""`qa-mem ingest-pending` and `init-status` (qa_sdet.ingest): the hooks' intake of changed run files and code maps."""
+"""`qa-mem ingest` (folders) and `init-status` (qa_sdet.ingest): the hooks' intake of changed run files and code maps."""
 
 import contextlib
 import io
@@ -24,7 +24,7 @@ def notices(qa_out):
 
 
 class IngestPending(MemBase):
-    """`qa-mem ingest-pending`: the run files under qa-out/<run>/.data."""
+    """`qa-mem ingest <folder>`: the run files under qa-out/<run>/.data."""
 
     def test_ingest_pending_is_idempotent_and_records_errors(self):
         out = Path(self.tmp.name) / "qa-out"
@@ -64,7 +64,7 @@ class IngestPending(MemBase):
         self.assertEqual(ingest.ingest_pending(out), 1)  # a wrong shape is no feedback, and parks nothing
 
     def test_qa_out_its_runs_and_init_are_read_from_anywhere_in_it(self):
-        """Tickets and plans sit in qa-out, explore runs in qa-out/runs, code maps in qa-out/init: ingest-pending reads
+        """Tickets and plans sit in qa-out, explore runs in qa-out/runs, code maps in qa-out/init: `ingest` reads
         all three from the project, qa-out, a run folder or init/, under one scrub stamp, qa-out/.scrubbed."""
         out = core.ensure_qa_out(self.proj)
         explore = out / "runs/2026-11-30-explore-x"
@@ -198,7 +198,7 @@ class IngestPending(MemBase):
         out = Path(self.tmp.name) / "qa-out" / "a"
         out.mkdir(parents=True)
         runfile(out).write_text(json.dumps(run(bugs=[{"route": "/form", "title": "t"}])))
-        cli.main(["ingest-pending", str(out.parent), str(out.parent) + "/", ""])
+        cli.main(["ingest", str(out.parent), str(out.parent) + "/", ""])
         self.assertEqual(self.con.execute("SELECT count(*) FROM runs").fetchone()[0], 1)
         future = time.time() + 3600  # skewed mtime must not cause re-ingest loops
         os.utime(runfile(out), (future, future))

@@ -13,6 +13,8 @@ from unittest import mock
 
 from support import ROOT, Base, core
 
+from qa_sdet import ops
+
 
 class QaOut(Base):
     """core.qa_out_of, ensure_qa_out, is_run_dir and project_of."""
@@ -132,7 +134,7 @@ class Layout(Base):
             left.parent.mkdir(parents=True, exist_ok=True)
             left.write_text("raw page text")
         self.qa("report", str(run))
-        self.qa("prune", str(self.proj), str(run))
+        ops.prune(self.proj, run=run)  # teardown's step
         self.qa("marker", "stop", str(self.proj))
 
     def test_every_output_of_a_project_is_in_its_qa_out(self):
@@ -150,7 +152,7 @@ class Layout(Base):
         plan = Path(self.qa("rundir", str(self.proj), "--label", "x", "--prefix", "plan-").strip())
         (plan / ".data/plan.json").write_text(json.dumps({**PLAN1, "kind": "plan"}))
         self.qa("report", str(plan))
-        self.qa("inbox", str(self.proj), stdin=json.dumps([{"key": "PROJ-1", "fields": {"summary": "s"}}]))
+        self.qa("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1", "fields": {"summary": "s"}}]))
         scan = json.loads(self.qa("codemap-scan", str(FIX)))
         self.qa("plugin-log", "note", "--project", str(self.proj), "the report hides counts")
         self.qa("plugin-log", "export", "--project", str(self.proj))
@@ -171,7 +173,7 @@ class Layout(Base):
         self.assertIn('"deny"', denied.stdout)
         for cwd in (self.proj, ticket):  # the SubagentStop hook, from the project and from inside a run folder
             hook = subprocess.run(
-                ["sh", str(ROOT / "hooks/when-qa.sh"), sys.executable, str(ROOT / "bin/qa-mem"), "ingest-pending"],
+                ["sh", str(ROOT / "hooks/when-qa.sh"), sys.executable, str(ROOT / "bin/qa-mem"), "ingest"],
                 cwd=cwd,
                 input="{}",
                 capture_output=True,
@@ -266,7 +268,9 @@ class Layout(Base):
         self.assertEqual(
             json.loads(self.qa("plan-find", str(self.proj), "--keys", "1"))["latest_run"]["run_dir"], str(run)
         )
-        inbox = self.qa("inbox", str(self.proj), stdin=json.dumps([{"key": "PROJ-1", "fields": {"summary": "s"}}]))
+        inbox = self.qa(
+            "inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1", "fields": {"summary": "s"}}])
+        )
         self.assertIn("PROJ-1", inbox)
         self.assertIn("(PROJ-1-speed-limit-form/REPORT.md)", (self.home / "README.md").read_text())
         for again in (["--title", "Speed limit form"], ["--title", "Speed limit form, reworded"], []):

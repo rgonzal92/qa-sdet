@@ -29,7 +29,7 @@ Memory DB
 - `cards`: `card`, `locators`, and the page-knowledge helpers the other readers share
 - `memory`: `search`, `bugs`, `patterns`, `bug-match`, `bug-status`, `bug-sync`, `stale`, questions, facts, the signal baseline
 - `gaps`: `gaps`, `blindspots`, `hotspots`, `history`
-- `ingest`: `ingest`, `ingest-pending`, `init-status`, `check_run`
+- `ingest`: `ingest` (a run file, or the hooks' folders), `init-status`, `check_run`
 
 Browser
 - `session`: `browser-open`, `session-check`, the warm start in the open browser, the build read, how every playwright-cli command starts (`pw_run`: the client directly, else playwright-cli), qa-mem's own browser calls (`pw`), the one run-code every page read goes through (`PAGE_RC`), the shown frames and the page harvester
@@ -47,15 +47,15 @@ Run folder
 - `report_sections`: REPORT.md, the stakeholder report: the `Report` record, display ids (`TC-001`, `F-001`), the evidence registry, the bug-draft reader, outcome, confidence and disposition, one builder per section of the 17 (`SECTIONS`)
 - `report_jira`: the Jira comment
 - `report`: `report` and `report --handoff` (the folder read once, REPORT.md's applicable sections numbered, `validate_report_artifacts`, the handoff, the run index)
-- `runstate`: `plan-find`, `next-action`
-- `inbox`: `inbox`, `inbox-sync`, `prep`, `dup-check --all`
+- `runstate`: `plan-find`, the next action after each explorer (teardown prints it)
+- `inbox`: `inbox` (the search and bug-sync, or `--stdin`), `prep`, `dup-check --all`
 - `trace`: `trace-context` (the read-only bundle of `/qa-sdet:qa-plan --trace`: source folders and their git state, Jira, memory, the code map), `source_bundle` (prep's `source` block), `trace-out` (a saved trace's path in `qa-out/traces/`)
-- `ops`: `rundir` (a ticket's `<KEY>-<slug>` folder), `marker`, `dispatch`, `page-start` (the explorer's start with the page's first probes, recorded in the run file), `teardown`, `prune`, the run summary; above every run-folder module it calls
+- `ops`: `rundir` (a ticket's `<KEY>-<slug>` folder), `marker`, `dispatch`, `page-start` (the explorer's start with the page's first probes, recorded in the run file), `teardown` (and its prune), the run summary; above every run-folder module it calls
 
 Entry points
 - `usage`: the command table (`COMMANDS`), option parsing, usage errors
 - `cli_run`: one handler per command that needs no memory DB (run folders, browser, reports, plugin log)
 - `cli_memory`: one handler per command that opens the memory DB
-- `cli`: `qa-mem` entry: checks the arguments, routes to a handler; `ingest-pending`, the hooks' command
+- `cli`: `qa-mem` entry: checks the arguments, routes to a handler; `ingest`, the hooks' command, its exit code their feedback
 - `hooks/`, the PreToolUse guard, entered through `pretooluse`; each module imports only the ones before it: `guard_paths` (hosts, protected folders, run marker, hook input, whether a call is QA work), `guard_log` (plugin log, call trace), `guard` (every rule: a Bash command read with `shlex`, the file and MCP tools, what is approved at once, the verdict)
 - `hooks/`, the others: `posttooluse` (a draft's, spec's or plan's lint after Write and Edit, a plan.json saved to memory; the mapper's code map checked against its scan; a QA agent's failed call; a live run's call trace), `denied` (logs Claude Code's and Pi's own denials), `log_event` (Pi's bridge logs its own hook and subagent failures through it)

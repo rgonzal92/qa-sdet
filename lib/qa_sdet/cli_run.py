@@ -130,18 +130,6 @@ def cmd_evidence(args: list[str]) -> int | None:
     return evidence.evidence(o["_"][0], o["--label"], selector=o.get("--selector"), ref=o.get("--ref"))
 
 
-def cmd_prune(args: list[str]) -> int | None:
-    from . import ops
-
-    if len(args) not in (1, 2):
-        raise core.BadInput("usage: qa-mem prune <project> [<run dir>]")
-    if len(args) == 2 and not (Path(args[1]).is_dir() and core.is_run_dir(args[1])):
-        raise core.BadInput(f"prune: not a run folder (qa-out/<run>/ or qa-out/runs/<run>/): {args[1]}")
-    n = ops.prune(args[0], run=args[1] if len(args) == 2 else None)
-    print(f"pruned {n} old snapshot files" if len(args) == 1 else f"pruned {n} snapshot and temp files of this run")
-    return 0
-
-
 def cmd_teardown(args: list[str]) -> int | None:
     from . import ops
 
@@ -273,16 +261,6 @@ def cmd_run_cases(args: list[str]) -> int | None:
     from . import steps
 
     return steps.run_cases(o["_"][0], o["--slug"], o["--steps"])
-
-
-def cmd_next_action(args: list[str]) -> int | None:
-
-    if len(args) != 2 or not (Path(args[0]) / ".data").is_dir():
-        raise core.BadInput("usage: qa-mem next-action <run dir> <slug>")
-    from . import runstate
-
-    print(json.dumps(runstate.next_action(args[0], args[1])))
-    return 0
 
 
 def cmd_dup_check(args: list[str]) -> int | None:
@@ -504,9 +482,17 @@ def cmd_where(args: list[str]) -> int | None:
 def cmd_inbox(args: list[str]) -> int | None:
     from . import inbox
 
-    o = usage.opts(args)
+    o = usage.opts(args, flags=("--stdin",))
     if len(o["_"]) != 1:
-        raise core.BadInput("usage: qa-mem inbox <project>   (the acli JSON on stdin)")
+        return usage.error("inbox")
+    if not o.get("--stdin"):  # the search and bug-sync with acli itself
+        from . import cli_memory
+
+        con = core.connect()
+        try:
+            return cli_memory.cmd_inbox_sync(con, o["_"][0])
+        finally:
+            con.close()
     try:
         data = json.loads(sys.stdin.read())
     except (OSError, ValueError, RecursionError) as e:  # RecursionError: garbage nested too deep
@@ -536,7 +522,6 @@ HANDLERS = {
     "api-probe": cmd_api_probe,
     "probe": cmd_probe,
     "evidence": cmd_evidence,
-    "prune": cmd_prune,
     "teardown": cmd_teardown,
     "console-card": cmd_console_card,
     "report": cmd_report,
@@ -545,7 +530,6 @@ HANDLERS = {
     "record": cmd_record,
     "finish": cmd_finish,
     "run-cases": cmd_run_cases,
-    "next-action": cmd_next_action,
     "dup-check": cmd_dup_check,
     "audit-bugs": cmd_audit_bugs,
     "plan-find": cmd_plan_find,

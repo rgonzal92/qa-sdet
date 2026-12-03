@@ -408,7 +408,7 @@ class Curation(MemBase):
         bug = {"route": "/form", "title": "Saves 131", "symptom": "saves 131", "severity": "HIGH"}
         ingest.ingest(self.con, {**run(), "pages": [page], "bugs": [bug], "questions": ["Is 130 inclusive?"]})
         self.con.execute("INSERT INTO signals(page,kind,sig_key) VALUES('/form','request','GET /api/x 500')")
-        # noise the user ignored (qa-mem signal-ignore): their decision, kept like a pinned fact
+        # noise the user ignored (qa-mem signals ignore): their decision, kept like a pinned fact
         self.con.execute(
             "INSERT INTO signals(page,kind,sig_key,status) VALUES('/form','console','x is null','IGNORED')"
         )
@@ -546,10 +546,10 @@ class SignalBaseline(MemBase):
         self.assertIn("POST /api/zones/:id 500", card)
         self.assertIn("console: Zone N failed to load", card)
         sid = self.con.execute("SELECT id FROM signals WHERE kind='request'").fetchone()[0]
-        self.assertEqual(qa_mem("signal-ignore", str(sid))[0], 0)
+        self.assertEqual(qa_mem("signals", "ignore", str(sid))[0], 0)
         self.assertNotIn("POST /api/zones/7", report.render_report(second))  # the user called it noise
         self.assertIn("IGNORED", qa_mem("signals", "/form", "--status", "ALL")[1])
-        self.assertEqual(qa_mem("signal-unignore", str(sid))[0], 0)
+        self.assertEqual(qa_mem("signals", "unignore", str(sid))[0], 0)
         self.assertIn("POST /api/zones/7", report.render_report(second))
 
 

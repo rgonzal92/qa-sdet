@@ -286,8 +286,24 @@ def main(argv: list[str]) -> int:
         return 1
 
 
+def _ingest(args: list[str]) -> int:
+    """`qa-mem ingest <run.json>` ingests one run file by hand; `qa-mem ingest <folder>...` is the hooks' call
+    (_ingest_pending)."""
+    if any(a.endswith(".json") for a in args):  # a run file by hand: exactly one
+        if len(args) != 1:
+            return usage.error("ingest")
+        from . import cli_memory
+
+        con = core.connect()
+        try:
+            return cli_memory.cmd_ingest(con, "ingest", args)
+        finally:
+            con.close()
+    return _ingest_pending(args)
+
+
 def _ingest_pending(args: list[str]) -> int:
-    """`qa-mem ingest-pending`: runs from hooks: must never break the session."""
+    """`qa-mem ingest <folder>...` from hooks: every changed run file and code map; must never break the session."""
     from . import plugin_log
 
     ingest.PARKED.clear()
@@ -310,7 +326,7 @@ def _ingest_pending(args: list[str]) -> int:
             plugin_log.append_event(
                 Path(marker["run_dir"]).parent,
                 "hook_error",
-                {"hook": "ingest-pending", **_run_ctx(marker), "error_type": type(e).__name__, "detail": str(e)},
+                {"hook": "ingest", **_run_ctx(marker), "error_type": type(e).__name__, "detail": str(e)},
                 create=False,
             )
     for root in roots:
@@ -321,7 +337,7 @@ def _ingest_pending(args: list[str]) -> int:
                 root,
                 "hook_error",
                 {
-                    "hook": "ingest-pending",
+                    "hook": "ingest",
                     **plugin_log.active_run_context(root),
                     "error_type": type(e).__name__,
                     "detail": str(e),
@@ -389,7 +405,7 @@ def _stop_check(roots: list[str], marker: JsonObj | None, active: object, who: s
     return 0
 
 
-HOOK_COMMANDS = {"ingest-pending": _ingest_pending}  # the SubagentStop hook's command
+HOOK_COMMANDS = {"ingest": _ingest}  # the SubagentStop hook's command, its exit code the agent's feedback
 
 
 def _main(argv: list[str]) -> int:

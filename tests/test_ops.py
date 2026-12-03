@@ -788,7 +788,7 @@ class Marker(Base):
 
 
 class Prune(Base):
-    """`qa-mem prune`: old snapshot files and a run's temp files."""
+    """ops.prune (teardown's): old snapshot files and a run's temp files."""
 
     def test_old_regular_files_only(self):
         cli_dir = self.proj / ".playwright-cli"
@@ -802,11 +802,10 @@ class Prune(Base):
         os.utime(outside, (old, old))
         (cli_dir / "link").symlink_to(outside)
         os.utime(cli_dir / "link", (old, old), follow_symlinks=False)
-        code, out, _ = cli("prune", str(self.proj))
-        self.assertEqual((code, out.strip()), (0, "pruned 1 old snapshot files"))
+        self.assertEqual(ops.prune(self.proj), 1)  # teardown's call (no qa-mem command since 0.37)
         self.assertEqual(sorted(p.name for p in cli_dir.iterdir()), ["link", "new.yml"])
         self.assertTrue(outside.exists())
-        self.assertEqual(cli("prune", str(self.t / "empty"))[0], 0)  # nothing there: fine
+        self.assertEqual(ops.prune(self.t / "empty"), 0)  # nothing there: fine
         # with the run folder: this run's temp files go, what the report needs stays
         d = self.proj / "qa-out" / "2026-11-24-r"
         for rel in (
@@ -826,8 +825,7 @@ class Prune(Base):
         before = time.time() - 3600
         os.utime(cli_dir / "new.yml", (before, before))  # a snapshot from an earlier run
         (cli_dir / "during.yml").write_text("x")
-        code, out, _ = cli("prune", str(self.proj), str(d))
-        self.assertEqual((code, out.strip()), (0, "pruned 3 snapshot and temp files of this run"))
+        self.assertEqual(ops.prune(self.proj, run=d), 3)
         self.assertEqual(sorted(p.name for p in cli_dir.iterdir()), ["link", "new.yml"])
         self.assertEqual(
             sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file()),
@@ -840,7 +838,6 @@ class Prune(Base):
                 "repro/BUG-1.spec.ts",
             ],
         )
-        self.assertEqual(cli("prune", str(self.proj), str(self.t))[0], 2)  # not a run folder
         # a transient temp file disappearing between os.walk and os.lstat must not crash prune
         real_lstat = os.lstat
         vanished = d / ".data/tmp.scrub"
@@ -1189,8 +1186,7 @@ class Prune(Base):
         self.assertIn(
             self.home / ".playwright-cli", [*workspace.capture_dirs(self.proj), self.home / ".playwright-cli"]
         )
-        self.assertEqual(cli("prune", str(self.proj), str(run))[0], 0)  # a home run is a run folder
-        self.assertEqual(cli("prune", str(self.proj), str(self.home))[0], 2)  # the home is none
+        self.assertGreaterEqual(ops.prune(self.proj, run=run), 0)  # a home run is a run folder
 
     def test_a_ticket_folders_teardown_keeps_the_captures_made_before_this_explorer(self):
         """A ticket's folder is reused by every re-run, so its oldest file is from the first run: the teardown took

@@ -1,5 +1,5 @@
 """Where a run folder stands and what comes next: `plan-find` (plan reuse, --resume and --retest state) and
-`next-action`."""
+the next action after each explorer (teardown prints it)."""
 
 import json
 import re

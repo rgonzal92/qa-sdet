@@ -245,7 +245,7 @@ class Redact(unittest.TestCase):
 
 
 class ScrubFiles(MemBase):
-    """Drafts, repro specs, reports and run files under qa-out are scrubbed in place (`ingest-pending`)."""
+    """Drafts, repro specs, reports and run files under qa-out are scrubbed in place (`qa-mem ingest` on a folder)."""
 
     def test_repro_spec_loses_literal_tokens_only(self):
         f = Path(self.tmp.name) / "BUG-1.spec.ts"

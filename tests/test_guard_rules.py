@@ -315,8 +315,15 @@ class Explorer(Case):
         self.assertEqual(ex("qa-mem teardown /p /p/qa-out/T-1 form"), "deny")
         self.assertEqual(run("qa-mem teardown /p /p/qa-out/T-1 form"), "allow")
         self.assertIn("teardown", g.COORDINATOR_CMDS & g.MARKER_WRITES)
-        self.assertIn("inbox-sync", g.MANUAL_WRITES)  # it runs bug-sync, the user's
+        self.assertIn("inbox", g.MANUAL_WRITES)  # it runs bug-sync, the user's
         self.assertIn("dup-check", g.COORDINATOR_CMDS)  # --all too
+
+    def test_the_folded_commands_keep_the_explorers_limits(self):  # 0.37: signals ignore, inbox, ingest <folder>
+        for cmd in ("qa-mem signals ignore 3", "qa-mem signals unignore 3", f"qa-mem inbox '{ERUN}'",
+                    f"qa-mem inbox '{ERUN}' --stdin", f"qa-mem ingest '{ERUN}/qa-out'"):  # fmt: skip
+            self.assertEqual(ex(cmd), "deny", cmd)
+            self.assertEqual(run(cmd), "allow", cmd)
+        self.assertEqual(ex("qa-mem signals /form"), "allow")  # reading them is no write
 
     def test_the_run_folders_are_the_coordinators(self):  # rundir makes and renames them
         for cmd in (

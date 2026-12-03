@@ -241,8 +241,8 @@ class Docs(unittest.TestCase):
             self.assertIn(f"evidence/{name}", tree)
 
     def test_the_explorers_files_never_tell_it_to_run_a_coordinator_command(self):
-        """The guard denies the explorer qa-mem report, ingest, ingest-pending, prune, codemap-scan, dup-check and
-        next-action (the coordinator's): what it reads must not send it to them. run-json.md only says what the report renders from."""
+        """The guard denies the explorer qa-mem report, ingest, codemap-scan and dup-check
+        (the coordinator's): what it reads must not send it to them. run-json.md only says what the report renders from."""
         with tempfile.TemporaryDirectory() as d:
             gt = load_guard(os.path.realpath(d))[0]
         files = [

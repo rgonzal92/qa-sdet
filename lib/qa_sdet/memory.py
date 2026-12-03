@@ -426,7 +426,7 @@ def forget_findings(con):
     removed = {}
     with con:
         for table, said in FINDINGS:
-            # a signal the user ignored (signal-ignore) is their decision, not a run's finding: it stays ignored
+            # a signal the user ignored (signals ignore) is their decision, not a run's finding: it stays ignored
             keep = " WHERE status != 'IGNORED'" if table == "signals" else ""
             n = con.execute(f"DELETE FROM {table}{keep}").rowcount
             if said:

@@ -574,7 +574,7 @@ export async function runIngestPending(
   if (params.usage) hookPayload.usage = params.usage;
 
   const res = await runPython(
-    [qaMem, "ingest-pending", qaOut],
+    [qaMem, "ingest", qaOut],
     JSON.stringify(hookPayload),
     params.cwd,
     buildHookEnv(pluginRoot, params.cwd, env),
@@ -582,7 +582,7 @@ export async function runIngestPending(
   );
   if (res.error) {
     const who = normalizeToolCall({ toolName: "", input: {}, cwd: params.cwd, agentType: params.agentType });
-    await logHookError(pluginRoot, "pi-ingest-pending", who, res, env);
+    await logHookError(pluginRoot, "pi-ingest", who, res, env);
   }
   return { code: res.code ?? 1, stdout: res.stdout, stderr: res.stderr };
 }
@@ -821,7 +821,7 @@ export function patchSkillRead<T extends { type: string; text?: string }>(
   );
 }
 
-/** What agent_before_settle returns after ingest-pending: the stop check's message (exit 2) sends the agent back for
+/** What agent_before_settle returns after `qa-mem ingest`: the stop check's message (exit 2) sends the agent back for
  * one more turn, once per run; otherwise nothing. */
 export function stopBounce<E>(
   res: { code: number; stderr: string },

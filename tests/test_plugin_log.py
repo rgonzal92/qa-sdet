@@ -1299,14 +1299,14 @@ class PluginLogCli(Base):
             self.assertIn("session expired", err)  # still printed for the caller
             with mock.patch("qa_sdet.session.session_check", side_effect=leak):
                 self.assertEqual(cli("session-check")[0], 1)
-            self.assertEqual(cli("signal-ignore", "99")[0], 1)  # prints to stdout: the generic reason stays
+            self.assertEqual(cli("signals", "ignore", "99")[0], 1)  # prints to stdout: the generic reason stays
         recs = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()]
         reasons = [r["reason"] for r in recs if r["type"] == "cli_error"]
         self.assertEqual(len(reasons), 3, reasons)
         self.assertTrue(reasons[0].startswith("session expired"), reasons[0])
         self.assertTrue(reasons[1].startswith("Authorization: [REDACTED]"), reasons[1])
         self.assertNotIn("abcdefghijklmnopqrst", reasons[1])  # scrubbed
-        self.assertEqual(reasons[2], "signal-ignore exited 1")
+        self.assertEqual(reasons[2], "signals exited 1")
 
     def test_cli_note_show_export_clear_and_cli_error_capture(self):
         from unittest import mock

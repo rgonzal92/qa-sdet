@@ -50,6 +50,8 @@ def cmd_hotspots(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_signals(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
+    if args[:1] in (["ignore"], ["unignore"]):
+        return _signal_set(con, args[0], args[1:])
     o = usage.opts(args, valued=("--status",))
     status = str(o.get("--status") or "ACTIVE").upper()
     if len(o["_"]) > 1 or status not in ("ACTIVE", "IGNORED", "ALL"):
@@ -58,15 +60,15 @@ def cmd_signals(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     return 0
 
 
-def cmd_signal_ignore(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
+def _signal_set(con: sqlite3.Connection, action: str, args: list[str]) -> int:
+    """`qa-mem signals ignore|unignore <id>`: a signal reports leave out, or count again."""
     if len(args) != 1 or not args[0].lstrip("#").isdigit():
-        return usage.error(cmd)
-    if not memory.set_signal(con, int(args[0].lstrip("#")), "IGNORED" if cmd == "signal-ignore" else "ACTIVE"):
+        return usage.error("signals")
+    if not memory.set_signal(con, int(args[0].lstrip("#")), "IGNORED" if action == "ignore" else "ACTIVE"):
         print(f"no signal #{args[0].lstrip('#')} (qa-mem signals lists them)")
         return 1
     print(
-        f"signal #{args[0].lstrip('#')} "
-        + ("ignored: reports leave it out" if cmd == "signal-ignore" else "active again")
+        f"signal #{args[0].lstrip('#')} " + ("ignored: reports leave it out" if action == "ignore" else "active again")
     )
     return 0
 
@@ -324,12 +326,11 @@ def cmd_bug_sync(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     return 0
 
 
-def cmd_inbox_sync(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    if len(args) != 1:
-        return usage.error(cmd)
+def cmd_inbox_sync(con: sqlite3.Connection, project: str) -> int:
+    """`qa-mem inbox <project>`: the inbox search with read-only acli into INBOX.md, then bug-sync."""
     from . import inbox
 
-    print(inbox.inbox_sync(con, args[0]))
+    print(inbox.inbox_sync(con, project))
     return 0
 
 
@@ -383,15 +384,12 @@ HANDLERS = {  # the commands that open the memory DB
     "history": cmd_history,
     "hotspots": cmd_hotspots,
     "signals": cmd_signals,
-    "signal-ignore": cmd_signal_ignore,
-    "signal-unignore": cmd_signal_ignore,
     "patterns": cmd_patterns,
     "questions": cmd_questions,
     "answer": cmd_answer,
     "remember": cmd_remember,
     "forget": cmd_forget,
     "code": cmd_code,
-    "inbox-sync": cmd_inbox_sync,
     "codemap-forget": cmd_codemap_forget,
     "codemap-scan": cmd_codemap_scan,
     "blindspots": cmd_blindspots,
@@ -403,6 +401,5 @@ HANDLERS = {  # the commands that open the memory DB
     "bug-status": cmd_bug_status,
     "bug-sync": cmd_bug_sync,
     "prep": cmd_prep,
-    "ingest": cmd_ingest,
     "stale": cmd_stale,
 }

@@ -329,7 +329,7 @@ def prep(con, project, key_args, *, query="", repos=()):
     return scrub.redact_json(bundle)
 
 
-# ---------- Jira reads in one call: dup-check --all, inbox-sync (read-only acli: search only) ----------
+# ---------- Jira reads in one call: dup-check --all, inbox (read-only acli: search only) ----------
 DEFAULT_INBOX_JQL = "assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC"
 DUP_TERMS = 3  # plain words of a draft's title in its Known bugs search (references/jira.md)
 
@@ -427,7 +427,7 @@ def dup_check_all(run_dir):
 
 
 def inbox_sync(con, project):
-    """`qa-mem inbox-sync <project>`: qa-inbox in one call: the inbox search (`inboxJql`, else DEFAULT_INBOX_JQL)
+    """`qa-mem inbox <project>`: qa-inbox in one call: the inbox search (`inboxJql`, else DEFAULT_INBOX_JQL)
     into INBOX.md (inbox), and beside it the filed bugs' Jira states into memory (memory.bug_sync), with read-only
     acli searches run at once. BadInput without acli, or when acli says it is signed out."""
     from concurrent.futures import ThreadPoolExecutor
@@ -436,7 +436,7 @@ def inbox_sync(con, project):
 
     acli = shutil.which("acli")
     if not acli:
-        raise core.BadInput("inbox-sync: qa-inbox needs acli (install it, then `acli jira auth login`)")
+        raise core.BadInput("inbox: qa-inbox needs acli (install it, then `acli jira auth login`)")
     cfg = core.config()
     jql = str(cfg.get("inboxJql") or "").strip() or DEFAULT_INBOX_JQL
     sync_jql = memory.bug_sync_jql(con)
@@ -472,7 +472,7 @@ def inbox_sync(con, project):
         synced = states.result() if states else None
     if err:
         hint = ": run `acli jira auth login`" if jira.ACLI_AUTH_RE.search(err) else ""
-        raise core.BadInput(f"inbox-sync: the inbox search failed ({err}){hint}")
+        raise core.BadInput(f"inbox: the inbox search failed ({err}){hint}")
     out = inbox(con, project, inbox_items(data), cfg.get("jiraKeyPrefix")).rstrip("\n")
     if synced is None:
         tail = "bug-sync: no FILED bugs with a Jira key to sync"

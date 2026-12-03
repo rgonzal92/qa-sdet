@@ -620,7 +620,7 @@ class TicketFolder(Rendering):
 
 
 class NextAction(Rendering):
-    """`qa-mem next-action <run> <slug>`: after each explorer, continue, recover the sign-in once, or stop."""
+    """runstate.next_action (teardown's last line): after each explorer, continue, recover the sign-in once, or stop."""
 
     def folder(self, *runs):
         import time
@@ -651,8 +651,7 @@ class NextAction(Rendering):
             d = self.folder(("p", blocked(scope, summary)))
             self.assertEqual(runstate.next_action(d, "p")["action"], action, summary)
         self.assertEqual(runstate.next_action(d, "missing")["action"], "abort")  # no run file: the explorer died
-        code, out, _ = cli("next-action", str(d), "p")
-        self.assertEqual((code, json.loads(out)["block_scope"]), (0, "page"))
+        self.assertEqual(runstate.next_action(d, "p")["block_scope"], "page")  # what teardown prints
 
     def test_a_blocked_run_the_tool_closed_is_read_like_a_written_one(self):
         """Step 1's blocked start is a `qa-mem record` of the status, then `qa-mem finish --close`: the coordinator

@@ -1059,7 +1059,7 @@ class Signals(Rendering):
             run={**RUN1, "notes": "POST /form 500 is the known fixture error, bug BUG-9."},
         )
         self.assertNotIn("signal", check)
-        core.connect().close()  # the user ignored it with qa-mem signal-ignore: a memory DB holds it
+        core.connect().close()  # the user ignored it with qa-mem signals ignore: a memory DB holds it
         ignored = {("/form", "request", "POST /form 500"): ("IGNORED", 2, "r0")}
         with mock.patch.object(signals, "signal_baseline", return_value=ignored):
             _, check, _ = self.pass_draft("1. [POST] http://localhost:8765/form => [500] Error\n")

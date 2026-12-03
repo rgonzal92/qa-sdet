@@ -58,9 +58,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "where": "",
     "card": "<route|page name> [--focus <terms>] [--ids]",
     "patterns": "[--min-pages N] [--json]",
-    "signals": "[route] [--status ACTIVE|IGNORED|ALL]",
-    "signal-ignore": "<id>",
-    "signal-unignore": "<id>",
+    "signals": "[route] [--status ACTIVE|IGNORED|ALL] | signals ignore <id> | signals unignore <id>",
     "history": "[route] [--builds N] [--json]",
     "hotspots": "[--top N] [--json]",
     "bug-match": "<route> <symptom> [--endpoint '<METHOD /path>']",
@@ -76,8 +74,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "bug-status": "<hash-prefix> <" + "|".join(sorted(core.STATUSES)) + "> [--jira KEY]",
     "bug-sync": "[--jql]",
     "stale": "<build>",
-    "ingest": "<run.json>",
-    "ingest-pending": "<dir>...",
+    "ingest": "<run.json> | ingest <qa-out or run dir>...   (a folder: every changed run file and code map; the hooks' call)",
     "code": "[route] [--kind route,locator,rule,api] | code --repos",
     "codemap-scan": "[--full] [--out DIR] <source folder>...",
     "init-status": "<init dir>",
@@ -95,14 +92,11 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "[--faults] [--known-bugs <text>] [--open-record [--target-route <detail route>]] "
     "[--cases TC-2,TC-5 | --all]",
     "evidence": "<png> (--selector <css> | --ref <ref>) --label <text>",
-    "prune": "<project> [<run dir>]",
     "teardown": "<project> <run dir> <slug> [--no-index]",
     "console-card": "<png> [--match <text>]",
     "report": "<run dir> [--handoff]",
     "audit-bugs": "<run dir>",
     "dup-check": "<run dir> <BUG-n>   (acli search JSON on stdin) | dup-check <run dir> --all",
-    "inbox-sync": "<project>",
-    "next-action": "<run dir> <slug>",
     "body-check": "<run dir> --slug <slug> <#> | --all   (the response body of request <#> on stdin; --all reads "
     "every unchecked one from the open browser)",
     "case": "<run dir> --slug <slug> <TC-id> PASS|FAIL|BLOCKED|QUESTION|NOT_RUN --note '<line>' [--evidence <png> "
@@ -114,7 +108,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "prep": "<project> [<number|KEY>...] [--query <text>] [--repo <dir>]...",
     "trace-context": "<project> [--tickets K1,K2] [--query <text>] [--repo <dir>]...",
     "trace-out": "<project> (--keys K1,K2 [--title <text>] | --label <text>)",
-    "inbox": "<project>",
+    "inbox": "<project> [--stdin]   (read-only acli: the inbox search and bug-sync; --stdin: the search JSON piped in)",
     "setup-permissions": "[--settings PATH] [--apply]",
     "plugin-log": "note [--kind bug|nuisance|idea] [--severity low|med|high] [--project DIR] <text> | "
     "analyze [--all] [--since <ISO|Nd>] [--json] [--project DIR] | "

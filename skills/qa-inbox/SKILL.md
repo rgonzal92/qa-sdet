@@ -5,11 +5,11 @@ description: List the open Jira tickets assigned to me, newest first, marking th
 
 Project: `${CLAUDE_PROJECT_DIR}`. Read-only.
 
-1. **One call:** `qa-mem inbox-sync '${CLAUDE_PROJECT_DIR}'`. It runs, with read-only acli, the inbox search (the config's `inboxJql`, else `assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC`; key, summary, status, priority, at most 50) and, beside it, the Jira states of every filed bug (`--paginate`), then prints the inbox (heading, counts, table: `Last QA` from local runs, `NEW` and `CHANGED` marks; it writes `qa-out/INBOX.md`), a `bug-sync:` line (bugs marked `FIXED`, ones needing triage, or that none are filed; `qa-mem bug-sync` checks the `resolution` of Done bugs itself with read-only `acli jira workitem view`), and its `qa-mem inbox: wrote <path>` line. Exit 2 without acli or with a signed-out one: show its message (it names `acli jira auth login`) and stop.
+1. **One call:** `qa-mem inbox '${CLAUDE_PROJECT_DIR}'`. It runs, with read-only acli, the inbox search (the config's `inboxJql`, else `assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC`; key, summary, status, priority, at most 50) and, beside it, the Jira states of every filed bug (`--paginate`), then prints the inbox (heading, counts, table: `Last QA` from local runs, `NEW` and `CHANGED` marks; it writes `qa-out/INBOX.md`), a `bug-sync:` line (bugs marked `FIXED`, ones needing triage, or that none are filed; `qa-mem bug-sync` checks the `resolution` of Done bugs itself with read-only `acli jira workitem view`), and its `qa-mem inbox: wrote <path>` line. Exit 2 without acli or with a signed-out one: show its message (it names `acli jira auth login`) and stop.
 
-2. If `inbox-sync` fails on the search itself (a custom `inboxJql` acli refuses), fall back to the two steps by hand. First, as one command:
+2. If that call fails on the search itself (a custom `inboxJql` acli refuses), fall back to the two steps by hand. First, as one command:
 
-`acli jira workitem search --jql '<JQL>' --fields "key,summary,status,priority" --limit 50 --json | qa-mem inbox '${CLAUDE_PROJECT_DIR}'`
+`acli jira workitem search --jql '<JQL>' --fields "key,summary,status,priority" --limit 50 --json | qa-mem inbox '${CLAUDE_PROJECT_DIR}' --stdin`
 
 (the JQL in single quotes, each `'` in it written `'\''`: a custom `inboxJql` often quotes a value, `status = "Ready for QA"`); then `qa-mem bug-sync --jql` and, when it prints a JQL, `acli jira workitem search --jql '<that JQL>' --fields "key,status" --paginate --json | qa-mem bug-sync`. If the flags fail, read `acli jira workitem search --help` once and adapt.
 

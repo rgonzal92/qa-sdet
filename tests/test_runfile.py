@@ -511,7 +511,7 @@ class Finish(RunFileBase):
 
     def test_a_signal_the_user_ignored_needs_no_judgement(self):
         """Found by the perf review: finish and signals-triage asked the explorer to judge a signal the user had ignored
-        (`qa-mem signal-ignore`), which the report leaves out: a bounce of finish over nothing."""
+        (`qa-mem signals ignore`), which the report leaves out: a bounce of finish over nothing."""
         from qa_sdet import signals
 
         self.ready()

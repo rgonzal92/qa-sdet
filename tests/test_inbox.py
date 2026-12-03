@@ -51,7 +51,7 @@ class Inbox(Base):
 
     def test_new_tracking_persists(self):
         self.config(jiraKeyPrefix="PROJ")
-        code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(self.ACLI))
+        code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(self.ACLI))
         self.assertEqual(code, 0)
         rows = [ln for ln in out.splitlines() if ln.startswith("| ")][1:]
         self.assertIn("| New | Key | Summary | Status | Priority | Updated |", out)
@@ -66,11 +66,13 @@ class Inbox(Base):
         self.assertEqual((self.home / "INBOX.md").read_text(), out)  # in the project's qa-out
         self.assertTrue(out.startswith("# Jira inbox\n"))
         wrapped = {"issues": self.ACLI + [{"key": "OPS-9", "fields": {"summary": "Other", "updated": "2026-11-01"}}]}
-        code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(wrapped))  # an object with `issues` works too
+        code, out, _ = cli(
+            "inbox", str(self.proj), "--stdin", stdin=json.dumps(wrapped)
+        )  # an object with `issues` works too
         rows = [ln for ln in out.splitlines() if ln.startswith("| ")][1:]
         self.assertEqual([r.split(" | ")[0:2] for r in rows], [["| NEW", "OPS-9"], ["| ", "PROJ-7"], ["| ", "PROJ-5"]])
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify OPS-9")
-        code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(self.ACLI))
+        code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(self.ACLI))
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify 7 5")  # nothing new: top 3
         self.assertNotIn("| NEW", out)
 
@@ -103,15 +105,17 @@ class Inbox(Base):
         ran("PROJ-1", "FAIL")
         ran("PROJ-2", "PASS")
         items = [{"key": f"PROJ-{n}", "fields": {"summary": f"t{n}", "status": {"name": "In QA"}}} for n in range(1, 7)]
-        cli("inbox", str(self.proj), stdin=json.dumps(items))  # the first look: every ticket is NEW
-        code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(items))
+        cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items))  # the first look: every ticket is NEW
+        code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items))
         self.assertIn("| PROJ-1 | t1 | In QA |  | ❌ FAIL |", out)
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify PROJ-3 PROJ-4 PROJ-5")  # never run here
         moved = [{**items[0], "fields": {**items[0]["fields"], "status": {"name": "Ready for QA"}}}, *items[1:]]
-        code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(moved))
+        code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(moved))
         self.assertIn("| CHANGED | PROJ-1 |", out)
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify PROJ-3 PROJ-4 PROJ-5")  # untested first
-        code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(moved[:2]))  # nothing untested: as before
+        code, out, _ = cli(
+            "inbox", str(self.proj), "--stdin", stdin=json.dumps(moved[:2])
+        )  # nothing untested: as before
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify PROJ-1")
 
     def test_a_ticket_whose_plan_never_ran_is_untested(self):
@@ -130,8 +134,8 @@ class Inbox(Base):
         self.rundir("PROJ-3", plan=mine("PROJ-3", "ticket"))  # a --review: nothing ran
         self.rundir("PROJ-4", plan={**mine("PROJ-4", "analysis"), "cases": []})  # qa-plan --analyze-only
         items = [{"key": f"PROJ-{n}", "fields": {"summary": f"t{n}", "status": {"name": "In QA"}}} for n in range(1, 6)]
-        cli("inbox", str(self.proj), stdin=json.dumps(items))
-        out = cli("inbox", str(self.proj), stdin=json.dumps(items))[1]
+        cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items))
+        out = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items))[1]
         self.assertIn("| PROJ-2 | t2 | In QA |  | plan |", out)
         self.assertIn("| PROJ-3 | t3 | In QA |  | ⏳ NOT STARTED |", out)
         self.assertIn("| PROJ-4 | t4 | In QA |  | analysis |", out)
@@ -156,45 +160,51 @@ class Inbox(Base):
                 runs=[("form", {**RUN1, "cases": passed})],
             )
         items = [{"key": f"PROJ-{n}", "fields": {"summary": f"t{n}", "status": {"name": "In QA"}}} for n in (1, 2, 3)]
-        cli("inbox", str(self.proj), stdin=json.dumps(items))  # the first look: every ticket is NEW
+        cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items))  # the first look: every ticket is NEW
         passing = items[:2]
         nothing = "Next: nothing to test: every listed ticket already passed QA here (they are still open in Jira)"
-        out = cli("inbox", str(self.proj), stdin=json.dumps(passing))[1]
+        out = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(passing))[1]
         self.assertIn("| PROJ-1 | t1 | In QA |  | ✅ PASS |", out)
         self.assertEqual(out.splitlines()[-1], nothing)
-        out = cli("inbox", str(self.proj), stdin=json.dumps(items))[1]  # one never run here: it is the one to test
+        out = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items))[
+            1
+        ]  # one never run here: it is the one to test
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify PROJ-3")
         moved = {**passing[0], "fields": {**passing[0]["fields"], "status": {"name": "Ready for QA"}}}
-        out = cli("inbox", str(self.proj), stdin=json.dumps([moved, passing[1]]))[1]  # a changed ticket still counts
+        out = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([moved, passing[1]]))[
+            1
+        ]  # a changed ticket still counts
         self.assertEqual(out.splitlines()[-1], "Next: /qa-sdet:qa-verify PROJ-1")
 
     def test_bad_input(self):
-        self.assertEqual(cli("inbox", str(self.proj), stdin="not json")[0], 2)
-        code, _, err = cli("inbox", str(self.proj), stdin='[{"id": "10001", "self": "https://x/issue/10001"}]')
+        self.assertEqual(cli("inbox", str(self.proj), "--stdin", stdin="not json")[0], 2)
+        code, _, err = cli(
+            "inbox", str(self.proj), "--stdin", stdin='[{"id": "10001", "self": "https://x/issue/10001"}]'
+        )
         self.assertEqual((code, "none of the 1 items has a Jira key" in err), (2, True))
-        self.assertEqual(cli("inbox", str(self.proj), stdin='{"x": 1}')[0], 2)
+        self.assertEqual(cli("inbox", str(self.proj), "--stdin", stdin='{"x": 1}')[0], 2)
         self.assertEqual(cli("inbox")[0], 2)
         self.assertFalse((self.proj / "qa-out").exists() or self.home.exists())
-        code, out, _ = cli("inbox", str(self.proj), stdin="[]")
+        code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin="[]")
         self.assertIn("No open tickets", out)
         self.assertEqual(out.splitlines()[-1], "Next: nothing to test")
         code, out, _ = cli(
-            "inbox", str(self.proj), stdin='[{"key": "AB-1", "summary": "bad \\ud800 char"}]'
+            "inbox", str(self.proj), "--stdin", stdin='[{"key": "AB-1", "summary": "bad \\ud800 char"}]'
         )  # was: UnicodeEncodeError
         self.assertEqual((code, "AB-1" in out), (0, True))
 
     def test_duplicates_typo_project_deep_garbage_big_inbox(self):
-        code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(self.ACLI + self.ACLI[:1]))
+        code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(self.ACLI + self.ACLI[:1]))
         self.assertIn("2 open, 2 new", out)  # PROJ-5 listed twice is one ticket
         self.assertEqual(sum(ln.count("PROJ-5") for ln in out.splitlines() if ln.startswith("| ")), 1)
-        self.assertEqual(cli("inbox", str(self.t / "typo/p"), stdin="[]")[0], 2)
+        self.assertEqual(cli("inbox", str(self.t / "typo/p"), "--stdin", stdin="[]")[0], 2)
         self.assertFalse((self.t / "typo").exists())
-        code, _, err = cli("inbox", str(self.proj), stdin="[" * 100000)
+        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[" * 100000)
         self.assertEqual(code, 2)
         self.assertIn("can't read Jira JSON", err)
         big = json.dumps([{"key": f"ZZ-{i}"} for i in range(6000)])
-        self.assertIn("6000 open, 6000 new", cli("inbox", str(self.proj), stdin=big)[1])
-        self.assertIn("6000 open, 0 new", cli("inbox", str(self.proj), stdin=big)[1])  # was 1000 new forever
+        self.assertIn("6000 open, 6000 new", cli("inbox", str(self.proj), "--stdin", stdin=big)[1])
+        self.assertIn("6000 open, 0 new", cli("inbox", str(self.proj), "--stdin", stdin=big)[1])  # was 1000 new forever
 
     def test_a_full_search_page_says_the_list_may_be_cut(self):
         """Found by the documentation audit: the skill's search stops at SEARCH_LIMIT tickets, and `N open` gave no sign
@@ -203,7 +213,7 @@ class Inbox(Base):
         for count, cut in ((n, True), (n - 1, False), (n + 1, False)):  # more than the limit: a search that paged
             with self.subTest(count=count):
                 code, out, _ = cli(
-                    "inbox", str(self.proj), stdin=json.dumps([{"key": f"ZZ-{i}"} for i in range(count)])
+                    "inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": f"ZZ-{i}"} for i in range(count)])
                 )
                 self.assertEqual(code, 0)
                 counts = out.splitlines()[1]
@@ -216,8 +226,8 @@ class Inbox(Base):
         real = core.write
         full = lambda p, t: (_ for _ in ()).throw(OSError("disk full")) if Path(p).name == "INBOX.md" else real(p, t)
         with mock.patch.object(core, "write", side_effect=full), self.assertRaises(OSError):  # INBOX.md's write only
-            cli("inbox", str(self.proj), stdin=json.dumps(self.ACLI))
-        self.assertIn("2 open, 2 new", cli("inbox", str(self.proj), stdin=json.dumps(self.ACLI))[1])
+            cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(self.ACLI))
+        self.assertIn("2 open, 2 new", cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(self.ACLI))[1])
 
     def test_planted_temp_link_is_not_written_through(self):  # core.write opened .INBOX.md.tmp following links
         victim = self.t / "victim"
@@ -225,7 +235,7 @@ class Inbox(Base):
         self.home.mkdir(parents=True)
         for name in (".INBOX.md.tmp", ".README.md.tmp", ".REPORT.md.tmp"):
             (self.home / name).symlink_to(victim)
-        code, _, err = cli("inbox", str(self.proj), stdin="[]")
+        code, _, err = cli("inbox", str(self.proj), "--stdin", stdin="[]")
         self.assertEqual((code, err), (0, f"qa-mem inbox: wrote {self.home / 'INBOX.md'}\n"))  # where it went
         self.assertEqual(victim.read_text(), "keep")
         self.assertFalse((self.home / "INBOX.md").is_symlink())
@@ -283,7 +293,7 @@ class Inbox(Base):
                 "fields": {"summary": "Failed one", "status": {"name": "In Progress"}, "priority": {"name": "High"}},
             },
         ]
-        code, out, _ = cli("inbox", str(self.proj), stdin=json.dumps(items))
+        code, out, _ = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items))
         self.assertEqual(code, 0)
         self.assertNotIn("| Updated |", out)
         self.assertIn("| New | Key | Summary | Status | Priority | Last QA |", out)
@@ -298,12 +308,12 @@ class Inbox(Base):
                 "fields": {"summary": "Failed one", "status": {"name": "Ready for QA"}, "priority": {"name": "High"}},
             },
         ]
-        code, out2, _ = cli("inbox", str(self.proj), stdin=json.dumps(items2))
+        code, out2, _ = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items2))
         self.assertEqual(code, 0)
         self.assertIn("| CHANGED | PROJ-7 |", out2)
         self.assertEqual(out2.splitlines()[-1], "Next: /qa-sdet:qa-verify 7")
         # Next check: nothing new or changed -> Next skips ✅ PASS PROJ-5 and picks PROJ-7
-        code, out3, _ = cli("inbox", str(self.proj), stdin=json.dumps(items2))
+        code, out3, _ = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps(items2))
         self.assertEqual(code, 0)
         self.assertEqual(out3.splitlines()[-1], "Next: /qa-sdet:qa-verify 7")
 
@@ -324,7 +334,7 @@ class Inbox(Base):
         self.rundir("PROJ-1", plan=one, runs=ran({"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "PASS"}))
         found = inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1", "PROJ-2"})
         self.assertEqual(found, {"PROJ-1": "✅ PASS", "PROJ-2": "⛔ BLOCKED"})  # PROJ-2 still from the combined run
-        out = cli("inbox", str(self.proj), stdin=json.dumps([{"key": "PROJ-1"}, {"key": "PROJ-2"}]))[1]
+        out = cli("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1"}, {"key": "PROJ-2"}]))[1]
         self.assertIn("| PROJ-1 |  |  |  | ✅ PASS |", out)
 
     def test_a_ticket_folder_whose_plan_cant_be_read_is_not_spoken_for_by_an_older_pass(self):
@@ -389,7 +399,7 @@ def acli(views, comments=None, calls=None, barrier=None):
 
 
 class InboxSync(Base):
-    """`qa-mem inbox-sync <project>`: qa-inbox's steps in one call: the inbox search, INBOX.md, and the filed bugs'
+    """`qa-mem inbox <project>`: qa-inbox's steps in one call: the inbox search, INBOX.md, and the filed bugs'
     Jira states (bug-sync), with read-only acli."""
 
     def fake(self, calls, filed_status="In Progress"):
@@ -421,7 +431,7 @@ class InboxSync(Base):
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
             mock.patch.object(subprocess, "run", side_effect=self.fake(calls)),
         ):
-            code, out, err = cli("inbox-sync", str(self.proj))
+            code, out, err = cli("inbox", str(self.proj))
         self.assertEqual(code, 0, err)
         self.assertIn("| New | Key | Summary | Status | Priority | Updated |", out)
         self.assertIn("no FILED bugs with a Jira key to sync", out)
@@ -438,7 +448,7 @@ class InboxSync(Base):
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
             mock.patch.object(subprocess, "run", side_effect=self.fake(calls)),
         ):
-            code, out, err = cli("inbox-sync", str(self.proj))
+            code, out, err = cli("inbox", str(self.proj))
         self.assertEqual(code, 0, err)
         sync = next(c for c in calls if c[c.index("--jql") + 1].startswith("key in ("))
         self.assertIn("--paginate", sync)
@@ -452,7 +462,7 @@ class InboxSync(Base):
 
         self.config(jiraKeyPrefix="PROJ")
         with mock.patch("shutil.which", return_value=None):
-            code, _, err = cli("inbox-sync", str(self.proj))
+            code, _, err = cli("inbox", str(self.proj))
         self.assertEqual(code, 2)
         self.assertIn("acli", err)
         out_ = done(1, err="Error: unauthorized: run acli jira auth login")
@@ -460,7 +470,7 @@ class InboxSync(Base):
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
             mock.patch.object(subprocess, "run", return_value=out_),
         ):
-            code, _, err = cli("inbox-sync", str(self.proj))
+            code, _, err = cli("inbox", str(self.proj))
         self.assertEqual(code, 2)
         self.assertIn("acli jira auth login", err)
 

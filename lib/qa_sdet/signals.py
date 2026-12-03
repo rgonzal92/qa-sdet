@@ -830,7 +830,7 @@ def run_changes(run_dir, name, run, hosts=None, triaged=None):
 
 
 def _ignored(key, page, baseline):
-    """Whether the user ignored app signal `key` on `page` (`qa-mem signal-ignore`): the baseline's status."""
+    """Whether the user ignored app signal `key` on `page` (`qa-mem signals ignore`): the baseline's status."""
     from . import memory
 
     return (baseline or {}).get((page, *(memory.signal_key(key) or ("", ""))), (None,))[0] == "IGNORED"

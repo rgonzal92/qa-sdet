@@ -291,7 +291,7 @@ RULE_INFO = {  # code: (tier, category, title, what to do); a rule's text holds 
         "reliability",
         "An agent stopped with its stop check still open",
         "The stop hook sends an agent back once only; what it then left undone stays undone in the run "
-        "file. Run `qa-mem next-action` on that run to see what is missing, or re-run the page.",
+        "file. `qa-mem audit-bugs` on that run says what is missing; re-run the page to finish it.",
     ),
     "ingest_or_report_failures": (
         "confirmed",

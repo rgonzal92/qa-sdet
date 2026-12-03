@@ -158,18 +158,14 @@ def check_pw(call, args):
 
 # ---------- 4 qa-mem; 5 what the explorer runs ----------
 MANUAL_WRITES = set(
-    "bug-status bug-sync inbox-sync stale answer remember forget signal-ignore signal-unignore codemap-forget "
-    "plugin-log setup-permissions".split()
+    "bug-status bug-sync inbox stale answer remember forget codemap-forget plugin-log setup-permissions".split()
 )
 MARKER_WRITES = {"dispatch", "marker", "teardown"}
 COORDINATOR_CMDS = {
     "report",
     "ingest",
-    "ingest-pending",
-    "prune",
     "codemap-scan",
     "dup-check",
-    "next-action",
     "teardown",
     "rundir",  # makes and renames run folders
     "trace-out",  # a saved /qa-sdet:qa-plan --trace report's path in qa-out/traces/
@@ -182,7 +178,8 @@ NET_TOOLS = set("nc ncat netcat socat telnet ssh scp sftp ftp aria2c".split())
 def check_qamem(call, args):
     """Rule 4 (removals and settings ask), and rule 5: the explorer runs no coordinator or manual command."""
     cmd, words = (args or [""])[0], [a for a in args[1:] if not a.startswith("-")]
-    if call.explorer and cmd in MANUAL_WRITES | MARKER_WRITES | COORDINATOR_CMDS:
+    manual = cmd in MANUAL_WRITES or (cmd == "signals" and words[:1] in (["ignore"], ["unignore"]))  # the user's
+    if call.explorer and (manual or cmd in MARKER_WRITES | COORDINATOR_CMDS):
         return f"qa-mem {cmd} is the coordinator's or the user's; your results go through qa-mem case, record, finish"
     asks = {"forget": words[:1] == ["findings"], "codemap-forget": True, "setup-permissions": "--apply" in args}
     if asks.get(cmd):
