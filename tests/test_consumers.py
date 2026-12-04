@@ -336,6 +336,18 @@ class SmallRepos(Base):
         )
         self.assertEqual(found["unresolved"], [])
 
+    def test_a_script_end_tag_with_space_before_its_bracket_still_closes_the_script(self):
+        files = {
+            "src/main.js": "import { createApp } from 'vue';\nimport router from './router';\ncreateApp(App).use(router);\n",
+            "src/router/index.js": "import { createRouter } from 'vue-router';\nexport default createRouter({ routes: [\n"
+            "  { path: '/zones', component: () => import('../views/ZoneList.vue') },\n]});\n",
+            "src/views/ZoneList.vue": "<script setup>\nimport { useLabel } from '../composables/useLabel';\n</script >\n"
+            "<template><p>{{ useLabel() }}</p></template>\n",
+            "src/composables/useLabel.js": "export const useLabel = () => 'Zone';\n",
+        }
+        found = walk(self, "src/composables/useLabel.js", "--repo", str(self.repo(files)))
+        self.assertEqual([r["route"] for r in found["routes"]], ["/zones"])
+
     def test_a_seed_outside_the_repos_is_unresolved_and_never_read(self):
         outside = self.t / "elsewhere.js"
         outside.write_text("export const x = 1;\n")

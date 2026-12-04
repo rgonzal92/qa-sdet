@@ -40,7 +40,7 @@ _PR_COUNT = re.compile(
 
 # tokens the import regexes must not look inside: comments (dropped, newlines kept) and strings (kept as they are)
 _TOKENS = re.compile(r"//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`", re.S)
-_SCRIPT = re.compile(r"<script\b[^>]*>(.*?)</script>", re.S | re.I)
+_SCRIPT = re.compile(r"<script\b[^>]*>(.*?)</script\s*>", re.S | re.I)  # `</script >` closes it too
 _NOT_AFTER = r"(?<![\w$.])"  # a keyword, not a property (`x.import`) or part of a name
 _IMPORT = re.compile(_NOT_AFTER + r"import\s+([\w$\s{},*]+?)\s*\bfrom\s*(['\"])([^'\"\n]+)\2")
 _SIDE_EFFECT = re.compile(_NOT_AFTER + r"import\s*(['\"])([^'\"\n]+)\1")
