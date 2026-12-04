@@ -637,6 +637,55 @@ class CommitSeeds(Base):
         found = self.walk("--ticket", "PROJ-7", "--repo", str(mono / "web"))
         self.assertEqual([c["files"] for c in found["ticket"]["commits"]], [["src/ui/Table.tsx"]])
         self.assertEqual(sorted(self.routes(found)), ["/", "/stats"])
+        self.assertEqual(  # the backend file outside the folder is no seed, but the plan knows it was not read
+            [(u["kind"], u["files"]) for u in found["unresolved"]], [("change-not-read", ["mono/api/views.py"])]
+        )
+
+    def test_a_ticket_that_changes_only_files_outside_a_repo_subfolder_is_a_change_not_read_gap(self):
+        mono = self.t / "mono"
+        mono.mkdir()
+        git_repo(mono, {f"web/{k}": v for k, v in SPA.items()})
+        self.commit("PROJ-7 apply the limit on the server", {"api/Orders/Limits.cs": "class Limits {}\n"}, repo=mono)
+        found = self.walk("--ticket", "PROJ-7", "--repo", str(mono / "web"))
+        self.assertEqual((found["routes"], [c["files"] for c in found["ticket"]["commits"]]), ([], [[]]))
+        [gap] = found["unresolved"]
+        self.assertEqual(
+            (gap["kind"], gap["file"], gap["files"]), ("change-not-read", "PROJ-7", ["mono/api/Orders/Limits.cs"])
+        )
+        self.assertEqual(
+            gap["text"],
+            "PROJ-7's commits change 1 backend source file the walk does not read, outside the --repo folders "
+            "(mono/api/Orders/Limits.cs): the pages it affects are not searched",
+        )
+
+    def test_files_inside_and_outside_several_repo_subfolders_make_one_gap(self):
+        mono = self.t / "mono"
+        mono.mkdir()
+        admin = {"admin/src/main.ts": "import { x } from './x';\n", "admin/src/x.ts": "export const x = 1;\n"}
+        git_repo(mono, {**{f"web/{k}": v for k, v in SPA.items()}, **admin})
+        self.commit(
+            "PROJ-7 limits everywhere",
+            {
+                "web/svc/Limits.cs": "class Limits {}\n",  # inside web: backend the walk does not read
+                "admin/src/x.ts": "export const x = 2;\n",  # inside admin: a seed, no gap
+                "api/views.py": "def t(): ...\n",  # outside both: backend
+                "shared/ui/Button.tsx": "export const Button = () => <b />;\n",  # outside both: frontend never read
+                "api/tests/test_views.py": "def test_t(): ...\n",  # a test: never counts
+                "README.md": "# mono\n",  # docs: never count
+            },
+            repo=mono,
+        )
+        found = self.walk("--ticket", "PROJ-7", "--repo", str(mono / "web"), "--repo", str(mono / "admin"))
+        [commit] = found["ticket"]["commits"]
+        self.assertEqual(commit["seeds"], ["admin/src/x.ts"])
+        # admin's seed reaches no route: a no-route spot besides the gap
+        [gap] = [u for u in found["unresolved"] if u["kind"] == "change-not-read"]
+        self.assertEqual(gap["files"], ["mono/api/views.py", "mono/shared/ui/Button.tsx", "web/svc/Limits.cs"])
+        self.assertEqual(
+            gap["text"],
+            "PROJ-7's commits change 3 source files the walk does not read, 2 of them outside the --repo folders "
+            "(mono/api/views.py, mono/shared/ui/Button.tsx, web/svc/Limits.cs): the pages they affect are not searched",
+        )
 
     def test_no_commit_and_a_development_field_with_pull_requests_is_a_discovery_gap(self):
         self.commit("PROJ-90 raise the limit", {"src/lib/limits.ts": "export const max = 140;\n"})

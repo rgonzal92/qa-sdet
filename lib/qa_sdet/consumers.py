@@ -287,10 +287,8 @@ class Index:
                 self.configs[folder] = path
             elif name == "package.json":
                 self.packages[folder] = path
-            if not rel.endswith(CODE_EXTS) or rel.endswith(".d.ts") or _SECRET_NAME.search(name):
+            if not _walked(rel):
                 continue
-            if scan.TEST_NAME_RE.search(rel) or scan.NOISE_FILE_RE.search(rel) or scan._tests_path(rel):
-                continue  # a test imports a component; it is no page
             try:
                 if os.path.getsize(path) > scan.SCAN_MAX_BYTES:
                     continue
@@ -768,9 +766,11 @@ def _seeds(idx: Index, given: Sequence[str]) -> tuple[dict[str, set[str]], list[
     return seeds, listed, spots
 
 
-def _key_commits(repo: str, key: str) -> list[tuple[str, str, list[str]]]:
-    """(sha, subject, the files it changed inside `repo`, relative to it) of each commit on HEAD whose message names
-    `key` as a whole word, any case, newest first: one read-only `git log`; [] outside git or with no commit."""
+def _key_commits(repo: str, key: str) -> tuple[str, list[tuple[str, str, list[str], list[str]]]]:
+    """(the git top-level folder, and for each commit on HEAD whose message names `key` as a whole word, any case, newest
+    first: (sha, subject, the files it changed inside `repo` relative to it, the others relative to the top-level)):
+    one read-only `git log`, and for a folder inside a larger repository one `git rev-parse` once a commit names the
+    key; no commit outside git or with none."""
     out = core.git(
         repo,
         "log",
@@ -778,8 +778,7 @@ def _key_commits(repo: str, key: str) -> list[tuple[str, str, list[str]]]:
         "--fixed-strings",
         "--regexp-ignore-case",
         f"--grep={key}",  # PROJ-7 finds PROJ-70 too: the word check below drops it
-        "--relative",  # a folder inside a larger repository: its own files, named from it
-        "--name-only",
+        "--name-only",  # every file, named from the top-level: a folder inside a larger repository has files outside
         "--format=%x1e%H%x1f%B%x1f",
         "HEAD",
         "--",
@@ -791,21 +790,45 @@ def _key_commits(repo: str, key: str) -> list[tuple[str, str, list[str]]]:
         message, _, names = rest.partition("\x1f")
         if word.search(message):
             found.append((sha, message.strip().split("\n")[0], [n for n in names.split("\n") if n.strip()]))
-    return found
+    if os.path.exists(os.path.join(repo, ".git")):  # the repository's own folder: every file is inside it
+        top, prefix = repo, ""
+    else:
+        where = core.git(repo, "rev-parse", "--show-toplevel", "--show-prefix") if found else None
+        top, _, prefix = (where or "").rstrip("\n").partition("\n")
+    if not top:
+        return "", []
+    return top, [
+        (
+            sha,
+            subject,
+            [n[len(prefix) :] for n in names if n.startswith(prefix)],
+            [n for n in names if not n.startswith(prefix)],
+        )
+        for sha, subject, names in found
+    ]
 
 
 def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Spot]]:
     """({file: keys} the ticket's commits seed, the `ticket` block of the output, its discovery gap): each commit on HEAD
-    in a --repo folder whose message names the key, with the files it changed; the ones the walk reads are seeds, and
-    the backend source it can't read is a `change-not-read` gap."""
+    in a --repo folder whose message names the key, with the files it changed inside them; the ones the walk reads are
+    seeds, and the backend source it can't read, with the backend or frontend source outside every --repo folder, is a
+    `change-not-read` gap."""
     seeds: dict[str, set[str]] = {}
     commits: dict[str, JsonObj] = {}
-    unread: set[str] = set()  # the commits' backend source (_backend_source), which the walk can't read
+    unread: dict[str, str] = {}  # file -> its name: the commits' source the walk can't read (_backend_source, _walked)
+    outside = 0  # of them, outside every --repo folder
+    frontend = False  # one of them is frontend source (outside the folders): not all are backend
     for repo in idx.repos:
-        for sha, subject, rels in _key_commits(repo, key):
+        top, found = _key_commits(repo, key)
+        for sha, subject, rels, others in found:
             files = [p for p in (os.path.normpath(os.path.join(repo, r)) for r in rels) if idx.inside(p)]
             seeds |= {f: {ALL} for f in files if f in idx.mods}
-            unread |= {f for f in files if _backend_source(idx.show(f))}
+            unread |= {f: idx.show(f) for f in files if _backend_source(idx.show(f))}
+            for name in others:  # one inside another --repo folder is that folder's own commit file
+                p = os.path.normpath(os.path.join(top, name))
+                if p not in unread and not idx.inside(p) and (_backend_source(name) or _walked(name)):
+                    unread[p], outside = f"{os.path.basename(top)}/{name}", outside + 1
+                    frontend = frontend or not _backend_source(name)
             entry = commits.setdefault(sha, {"commit": sha[:12], "subject": subject, "files": [], "seeds": []})
             entry["files"] = sorted({*entry["files"], *(idx.show(f) for f in files)})
             entry["seeds"] = sorted({*entry["seeds"], *(idx.show(f) for f in files if f in idx.mods)})
@@ -819,13 +842,25 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
         )
         spots.append(Spot("change-not-local", key, None, text, {}))
     if unread:
-        one = len(unread) == 1
+        n = len(unread)
+        where = "outside" if outside == n else f"{outside} of them outside"
+        away = f", {where} the --repo folders" if outside else ""  # the files outside every --repo folder
         text = (
-            f"{key}'s commits change {len(unread)} backend source file{'' if one else 's'} the walk does not read "
-            f"({_names(idx, unread)}): the pages {'it affects' if one else 'they affect'} are not searched"
+            f"{key}'s commits change {n} {'source' if frontend else 'backend source'} file{'' if n == 1 else 's'} the "
+            f"walk does not read{away} ({_listed(unread.values())}): the pages "
+            f"{'it affects' if n == 1 else 'they affect'} are not searched"
         )
-        spots.append(Spot("change-not-read", key, None, text, {"files": sorted(idx.show(f) for f in unread)}))
+        spots.append(Spot("change-not-read", key, None, text, {"files": sorted(unread.values())}))
     return seeds, {"key": key, "commits": list(commits.values()), "pull_requests": prs}, spots
+
+
+def _walked(rel: str) -> bool:
+    """A file the walk reads, by its name: JS, TS, Vue or Svelte source, not a declaration, a secret or a test."""
+    return (
+        rel.endswith(CODE_EXTS)
+        and not (rel.endswith(".d.ts") or _SECRET_NAME.search(os.path.basename(rel)))
+        and not (scan.TEST_NAME_RE.search(rel) or scan.NOISE_FILE_RE.search(rel) or scan._tests_path(rel))
+    )
 
 
 def _backend_source(rel: str) -> bool:
@@ -948,7 +983,12 @@ def _bridge(idx: Index, seeds: Iterable[str]) -> tuple[list[Endpoint], list[Spot
 
 
 def _names(idx: Index, files: Iterable[str]) -> str:
-    shown = sorted(idx.show(f) for f in files)
+    return _listed(idx.show(f) for f in files)
+
+
+def _listed(names: Iterable[str]) -> str:
+    """Files as a gap's text names them: SHOWN of them in order, then "and N more"."""
+    shown = sorted(names)
     more = f" and {len(shown) - SHOWN} more" if len(shown) > SHOWN else ""
     return ", ".join(shown[:SHOWN]) + more
 
