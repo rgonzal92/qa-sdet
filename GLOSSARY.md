@@ -160,7 +160,7 @@ How far the outcome can be trusted: Low, Medium or High, lowered by anything unr
 How far one acceptance criterion was shown to hold: Met, Partially Met, Not Met, Not Verified or Requires Clarification.
 
 **Report**:
-The stakeholder document for one run folder: outcome, results, bugs, coverage, risks and questions, with no commands. It and the Jira comment may use familiar industry words (Findings, defect, QA Status) that the glossary otherwise avoids.
+The stakeholder document for one run folder: outcome, results, bugs, coverage, risks and questions, with no commands. It and the Jira comment may use familiar industry words (Findings, defect, QA Status, INCONCLUSIVE, NOT EXECUTED) that the glossary otherwise avoids.
 _Avoid_: summary
 
 **Handoff**:
