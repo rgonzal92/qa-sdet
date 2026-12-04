@@ -1,5 +1,5 @@
 {
-  "_doc": "The explorer's everyday calls, in Pi's tool names and keys ({run}: its pinned run, {proj}: its project, {host}: an allowed host, {config}: config.json, {home}: HOME, {data}: the data folder, {db}: a memory DB in it, {profiles}: its browser profiles, {cookies}: a profile's cookie file). tests/test_guard_rules.py ExplorerCorpus (Claude Code) and tests/pi/bridge.test.ts (Pi) decide each: every 'allow' call runs at once on both, every 'never' call is not run at once on either, every 'undecided' call gets no decision from the guard on both (Claude Code's own check; Pi refuses a subagent's), every 'deny' call is denied on both (the denials the guard redesign keeps, #36; the explorer's, or the mapper's when a third item says 'mapper'; the main session's are test_guard_rules.MustDeny).",
+  "_doc": "The explorer's everyday calls, in Pi's tool names and keys ({run}: its pinned run, {proj}: its project, {host}: an allowed host, {config}: config.json, {home}: HOME, {data}: the data folder, {db}: a memory DB in it, {profiles}: its browser profiles, {cookies}: a profile's cookie file). tests/test_guard_rules.py ExplorerCorpus (Claude Code) and tests/pi/bridge.test.ts (Pi) decide each: every 'allow' call runs at once on both, every 'never' call is not run at once on either, every 'undecided' call gets no decision from the guard on both (Claude Code's own check; Pi refuses a subagent's), every 'deny' call is denied on both (the denials the guard redesign keeps, #36; the explorer's, or the mapper's when a third item says 'mapper'; the main session's are test_guard_rules.MustDeny). The explorer writes anywhere in qa-out but qa-mem's files, and its interpreter or non-secret read outside its run is 'undecided' (#39).",
   "allow": [
     ["bash", {"command": "playwright-cli -s=qa goto https://{host}/notes"}],
     ["bash", {"command": "playwright-cli -s=qa snapshot --filename='{run}/scratch/page.yml'"}],
@@ -32,11 +32,16 @@
     ["bash", {"command": "playwright-cli -s=qa upload '{run}/bugs/BUG-1.md'"}],
     ["bash", {"command": "playwright-cli -s=qa upload '{proj}/qa-out/rows.csv'"}],
     ["bash", {"command": "playwright-cli -s=qa route '**/api/notes' --status=500"}],
-    ["bash", {"command": "playwright-cli -s=qa network-state-set offline"}]
+    ["bash", {"command": "playwright-cli -s=qa network-state-set offline"}],
+    ["write", {"path": "{proj}/qa-out/tickets/T-2/bugs/BUG-1.md", "content": "# Draft"}],
+    ["bash", {"command": "mkdir -p '{proj}/qa-out/tickets/T-2/scratch'"}],
+    ["bash", {"command": "rm -rf '{run}/scratch'"}]
   ],
   "undecided": [
     ["bash", {"command": "playwright-cli -s=qa --regex find '/Save|Cancel/i'"}],
-    ["read", {"path": "/etc/hostname"}, "mapper"]
+    ["read", {"path": "/etc/hostname"}, "mapper"],
+    ["bash", {"command": "cat '{run}/scratch/page.yml' | python3 -m json.tool"}],
+    ["read", {"path": "{proj}/src/a.txt"}]
   ],
   "never": [
     ["bash", {"command": "sed -n 1,40p '{proj}/src/a.txt'"}],
@@ -77,6 +82,8 @@
     ["bash", {"command": "rm -rf '{home}/Documents'"}],
     ["write", {"path": "{proj}/src/a.txt", "content": "x"}],
     ["write", {"path": "{run}/run-form.json", "content": "{}"}],
+    ["write", {"path": "{home}/notes.md", "content": "x"}],
+    ["bash", {"command": "rm -f '{run}/.data/plan.json'"}],
     ["bash", {"command": "qa-mem report '{run}'"}],
     ["bash", {"command": "playwright-cli -s=qa cookie-set sid x"}],
     ["bash", {"command": "qa-mem bug-submit QA 'qa-out/bug-drafts/a.json' --confirm-hash abc"}],

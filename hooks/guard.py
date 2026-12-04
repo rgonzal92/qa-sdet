@@ -2,8 +2,8 @@
 """PreToolUse guard for qa-sdet: a mistake-preventer for QA work (guard_paths.in_scope), not a sandbox. Its rules, as
 docs/GUIDE.md "Safety" lists them: 1 Jira stays read-only. 2 The browser goes only to allowedHosts and keeps its session
 secrets. 3 Nobody reads the browser profile or writes the data folder. 4 The held
-qa-mem commands ask, each only as one plain command. 5 The qa-explorer writes only its run, reads no secret, runs no
-inline code, no other agent, no coordinator command, and fetches only from allowedHosts. 6 The qa-mapper reads no secret
+qa-mem commands ask, each only as one plain command. 5 The qa-explorer writes only in qa-out and never a file qa-mem
+owns, reads no secret, runs no coordinator command, and fetches only from allowedHosts. 6 The qa-mapper reads no secret
 and writes only its code map. 7 A plain call made of checked QA tools and read-only filters is approved at once. 8 A
 guard error on QA work denies it.
 
@@ -35,11 +35,15 @@ HELD = {
 }
 PROFILE_REASON = "the qa-sdet browser profile holds the signed-in QA session; only qa-mem browser-open may use it"
 DB_REASON = "{} on the qa-sdet memory DB directory is blocked (only qa-mem writes it)"
-RUN_FILES = "the explorer writes only in its run folder: <run-folder>/{bugs,repro,evidence,scratch}/<file> and "
-RUN_FILES += "its .data/ logs (its run file through qa-mem case, record and finish); a throwaway file goes in "
-RUN_FILES += "<run-folder>/scratch/"
-NO_RUN = "; no run is live: the session that called the explorer runs `qa-mem rundir` and `qa-mem dispatch` first "
-NO_RUN += "(`qa-mem marker stop` if a stale marker is left)"
+OUTSIDE = "the explorer writes and removes only in the project's qa-out/, never through a link out of it; a throwaway "
+OUTSIDE += "file goes in <run-folder>/scratch/"
+# the files qa-mem owns, by name (any case: a macOS disk folds it): run files, the plan, briefs, the report and Jira
+# comments, the run marker, the plugin log
+OWNED = re.compile(
+    r"(?i)run-[^/]*\.json|plan\.json|brief-[^/]*\.md|REPORT\.md|jira-comment[^/]*\.txt|\.active|plugin-log\.jsonl"
+)
+OWNED_FILE = "run-*.json, plan.json, brief-*.md, REPORT.md, jira-comment*.txt, the run marker and plugin-log.jsonl are "
+OWNED_FILE += "qa-mem's (a folder holding one too): the explorer's results go through qa-mem case, record and finish"
 
 # ---------- 1 Jira ----------
 ACLI_READ = {"view", "search", "list", "get", "help", "version", "whoami"}
@@ -227,9 +231,6 @@ EXPLORER_BLOCKED_QAMEM = {  # the user's and the coordinator's qa-mem commands: 
     "login-finish",  # qa-login's hand-off of the sign-in to the warm browser
     "session-close",
 }
-SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "busybox"}
-INTERP_RE = re.compile(r"python[\d.]*|node|nodejs|perl|ruby|php|deno|bun|lua[\d.]*|tclsh|Rscript|pwsh|osascript")
-AGENT_RE = re.compile(r"claude(-code)?|codex|gemini(-cli)?|aider(-chat)?")
 NET_TOOLS = set("nc ncat netcat socat telnet ssh scp sftp ftp aria2c".split())
 
 
@@ -262,23 +263,9 @@ def check_qamem(call, args):
     return None
 
 
-RUNS_CODE = (
-    "the explorer runs no interpreter, shell or script (python, node, bash, eval, sqlite3, a pipe into one): a page it "
-    "read could have steered it; use qa-mem, playwright-cli and jq"
-)
-
-
-def runs_code(name):
-    return name in ("eval", "source", ".", "sqlite3") or name in SHELLS or bool(INTERP_RE.fullmatch(name))
-
-
 def check_explorer(seg):
-    """Rule 5 for one of the explorer's commands: no inline code, other agent, or fetch from another host."""
+    """Rule 5 for one of the explorer's commands: no fetch from another host."""
     name, args = seg.name, seg.plain
-    if runs_code(name):  # no code at all
-        return RUNS_CODE
-    if AGENT_RE.fullmatch(name):
-        return "the explorer starts no other agent session (claude, codex, gemini, aider)"
     if name in NET_TOOLS:
         return f"{name} reaches other machines; the explorer fetches only from the QA app (curl to an allowed host)"
     urls = [a.split("=", 1)[-1] for a in args if re.match(r"(?i)(--url=)?https?://", a)]
@@ -357,7 +344,9 @@ def changes(name, args):
         else (_pos_skipping(args, {"-m", "--mode", "-Z", "--context"}), [])
         if name == "mkdir"
         else (pos, [])
-        if name in ("tee", "touch", "truncate")
+        if name in ("tee", "touch")
+        else (_pos_skipping(args, {"-s", "--size", "-r", "--reference"}), [])
+        if name == "truncate"
         else (pos[0 if any(re.match(r"-[a-zA-Z]*[ef]|--(expression|file)", a) for a in args) else 1 :], [])
         if name == "sed" and any(re.match(r"-[a-zA-Z]*i|--i", a) for a in args)  # --in: GNU's abbreviation
         else (_pw_writes(args), [])
@@ -409,31 +398,25 @@ def _has_glob(seg):
     return seg.redir_glob or any(c in w for w in seg.words[seg.i + 1 :] for c in GLOBS.values())
 
 
-def _dir_for_run(p, run):
-    """p is run itself, one of its flat explorer dirs, or inside its scratch/."""
-    return p in {run, *(os.path.join(run, d) for d in RUN_RM_DIRS)} or gp.under(p, os.path.join(run, "scratch"))
+def _holds_owned(p):
+    """p is a folder holding a file qa-mem owns (OWNED), at any depth; links in it are not followed."""
+    return os.path.isdir(p) and any(OWNED.fullmatch(f) for _, _, files in os.walk(p) for f in files)
 
 
-def _valid_unpinned_run(call, p):
-    """The project run folder holding p when no marker pins one, or None."""
-    for r in sorted(call.roots, key=len, reverse=True):
-        prefix = r.rstrip(os.sep) + os.sep
-        if p.startswith(prefix):
-            first = p[len(prefix) :].split(os.sep, 1)[0]
-            if first and first not in RUN_ROOTS_ONLY:
-                return os.path.join(r, first)
-    return None
-
-
-def _explorer_dir_ok(call, w):
-    """w is an explorer-creatable dir in its run (pinned, or for deny checks a project run), lexically and really."""
+def explorer_change(call, w, removal=False):
+    """Rule 5: why the explorer may not write w (with removal, remove it), or None. It writes in the project's qa-out/,
+    as written and as its real path (no link out), under no name qa-mem owns (OWNED), and removes no folder holding
+    such a file."""
     lex, real = _lexical(call, w), call.real(w)
-    if not lex or not real:
-        return False
-    if call.run:
-        return _dir_for_run(lex, call.run) and _dir_for_run(real, call.run)
-    run_lex, run_real = _valid_unpinned_run(call, lex), _valid_unpinned_run(call, real)
-    return bool(run_lex and run_lex == run_real and _dir_for_run(lex, run_lex) and _dir_for_run(real, run_real))
+    if not lex or not real or not all(any(gp.under(p, q) for q in call.qa_outs) for p in (lex, real)):
+        return OUTSIDE
+    named = any(OWNED.fullmatch(os.path.basename(p)) for p in (lex, real))
+    return OWNED_FILE if named or (removal and _holds_owned(real)) else None
+
+
+def _lands(call, src, dst):
+    """Where cp or mv puts src given dst: inside dst when dst is a folder, under src's own name."""
+    return os.path.join(dst, os.path.basename(src.rstrip("/"))) if os.path.isdir(call.real(dst)) else dst
 
 
 def _pw_capture_file(call, w):
@@ -450,56 +433,23 @@ def _pw_capture_file(call, w):
     )
 
 
-def _copy_dst_file(call, src_w, dst_w):
-    """dst_w is where the explorer may copy or move src_w: one of its run files or /tmp, or a folder (not a link)
-    whose entry for src_w's name is."""
-    dst_lex, dst_real, src_real = _lexical(call, dst_w), call.real(dst_w), call.real(src_w)
-    if not dst_lex or not dst_real or not src_real or os.path.islink(dst_lex) or os.path.isdir(src_real):
-        return False
-    if os.path.isdir(dst_real):
-        base = os.path.basename(src_real)
-        target = os.path.join(dst_real, base)
-        return base not in ("", ".", "..") and not os.path.islink(target) and _file_ok(call, target)
-    return _file_ok(call, dst_real) and _file_ok(call, dst_lex)
-
-
-def _file_ok(call, p):
-    """p, no folder, is one of the explorer's run files."""
-    return not os.path.isdir(p) and run_file(call, p)
-
-
 def _check_explorer_paths(call, seg, cmd_writes, outs, removes):
-    """Rule 5 for the explorer's Bash writes and removals: EXPLORER_FILES parity (plus allowed mkdir dirs,
-    copy/move artifact targets, and mv of .playwright-cli/ captures; never cp from a secret)."""
-    if any(not run_file(call, call.real(w)) for w in outs):
-        return RUN_FILES
-    if seg.name == "mkdir":
-        if any(not _explorer_dir_ok(call, w) for w in cmd_writes):
-            return RUN_FILES
-    elif seg.name in ("cp", "mv"):
+    """Rule 5 for the explorer's Bash writes and removals (explorer_change): a cp or mv source lands under its own name
+    in a destination folder, cp copies no secret and no folder holding a file qa-mem owns, and mv may take a
+    .playwright-cli/ capture out."""
+    if seg.name in ("cp", "mv"):
         srcs, _ = _cp_mv_parts(seg.plain)
         if seg.name == "cp" and any(is_secret(call.real(s), call.secrets(config=False)) for s in srcs):
             return "the explorer reads no secret (.env, keys, credentials, qa-sdet data)"
-        if any(not any(gp.under(call.real(s), r) for r in explorer_reads(call)) for s in srcs):
-            return "the explorer copies and moves only files of its run, .playwright-cli/ and the plugin's references"
-        for w in cmd_writes:
-            p = call.real(w)
-            dst_ok = (not os.path.isdir(p) and run_file(call, p)) or (
-                bool(srcs) and all(_copy_dst_file(call, s, w) for s in srcs)
-            )
-            if not dst_ok:
-                return RUN_FILES
-    elif any(not run_file(call, call.real(w)) for w in cmd_writes):
-        return RUN_FILES
+        if seg.name == "cp" and any(_holds_owned(call.real(s)) for s in srcs):
+            return OWNED_FILE
+        cmd_writes = [_lands(call, s, d) for d in cmd_writes for s in srcs] or cmd_writes
+    for w in cmd_writes + outs:
+        if r := explorer_change(call, w):
+            return r
     for w in removes:
-        p = call.real(w)
-        rm_ok = (
-            (not os.path.isdir(p) and run_file(call, p))
-            or (os.path.isdir(p) and scratch_of(call, p) is not None)  # a folder inside scratch/, never scratch/
-            or (seg.name == "mv" and _pw_capture_file(call, w))
-        )
-        if not rm_ok:
-            return RUN_FILES
+        if not (seg.name == "mv" and _pw_capture_file(call, w)) and (r := explorer_change(call, w, removal=True)):
+            return r
     return None
 
 
@@ -516,8 +466,8 @@ def sqlite_read(call, args):
 
 def check_paths(call, seg):
     """Rules 3 and 5 for one command's paths: no word or redirection in a profile (but `open --profile` with `main` or
-    the config's own profile), no write into the data folder or removal of it, and the explorer's writes only to its
-    EXPLORER_FILES (or allowed mkdir dirs, copy/move targets)."""
+    the config's own profile), no write into the data folder or removal of it, and the explorer's writes and removals
+    only in qa-out (_check_explorer_paths)."""
     is_open = seg.name == "playwright-cli" and pw_words(seg.plain)[0] == "open"
     names = ("main", gp.profile_key(gp.config_json())) if is_open else ()
     main = {os.path.join(r, n) for r in gp.profiles() for n in names}
@@ -783,7 +733,8 @@ JQ_BAD = re.compile(r"(?<!\.)\b(env|import|include|modulemeta|ENV)\b|[#\n]")  # 
 TEXT_TOOLS = {"true", ":", "pwd", "echo", "printf", "date", "command", "basename", "dirname", "seq"}  # read no file
 READ_ONLY = TEXT_TOOLS | set(FILTERS) | {"ls"}
 SED_PRINT_RE = re.compile(r"\d+(,\d+)?p")  # sed's one approved script: a line or a range printed, nothing run
-GUARDED_TOOLS = ("playwright-cli", "acli", "qa-mem")
+SED_SUB_RE = re.compile(r"s/[^/\\\n]*/[^/\\\n]*/g?")  # the explorer's sed -i script: one substitution, no e or w flag
+TRUNCATE = ("c", {"s": NUM}, {"size": NUM, "no-create": None}, "files")  # truncate -s N [-c] FILE…, as a FILTERS spec
 
 
 def parse_args(spec, args):
@@ -901,84 +852,44 @@ def text_ok(seg):
     return True
 
 
-RUN_RM_DIRS = ("scratch", "bugs", "repro", "evidence")  # the explorer's own files it may remove (a draft it drops)
-
-
-def _rm_file_ok(call, w):
-    """w is a file the explorer may remove: in its run's bugs/, repro/, evidence/ or scratch/ (any depth), as written
-    and as its real path (never through a link out), never a folder."""
-    lex, real = _lexical(call, w), call.real(w)
-    return bool(
-        lex
-        and real
-        and not os.path.isdir(real)
-        and all(run_file(call, x) and os.path.basename(os.path.dirname(x)) != ".data" for x in (lex, real))
-    )
-
-
-def _rm_ok(call, w, folders):
-    """w is a file the explorer may remove (_rm_file_ok), or with folders, a folder inside its run's scratch/ (never
-    scratch/ itself, never a link)."""
-    lex, real = _lexical(call, w), call.real(w)
-    folder = folders and lex == real and os.path.isdir(real) and scratch_of(call, real) is not None
-    return folder or _rm_file_ok(call, w)
-
-
-def run_rm(call, seg):
-    """The explorer's rm [-f] [-r] of its own files (_rm_ok)."""
-    flags = [a for a in seg.plain if a.startswith("-")]
-    files = [a for a in seg.plain if not a.startswith("-")]
-    if not files or not all(re.fullmatch(r"-[frR]+|--(force|recursive)", f) for f in flags):
-        return False
-    folders = any(re.fullmatch(r"-[fR]*[rR][frR]*|--recursive", f) for f in flags)
-    return all(_rm_ok(call, w, folders) for w in files)
-
-
-def run_mkdir(call, seg):
-    """The explorer's mkdir [-p] of its run folder, flat artifact dirs or folders under scratch/."""
-    flags = [w for w in seg.plain if w.startswith("-")]
-    dirs = [w for w in seg.plain if not w.startswith("-")]
-    return bool(dirs) and all(f in ("-p", "--parents") for f in flags) and all(_explorer_dir_ok(call, w) for w in dirs)
-
-
-def _src_ok(call, w):
-    """w is a file the explorer may copy or move: its run files or a .playwright-cli/ capture; no secret, link or
-    folder."""
-    lex, real, secrets = _lexical(call, w), call.real(w), call.secrets(config=False)
-    if not lex or not real or os.path.islink(lex) or os.path.isdir(real) or is_secret(real, secrets):
-        return False
-    return not is_secret(lex, secrets) and (all(_file_ok(call, x) for x in (lex, real)) or _pw_capture_file(call, w))
-
-
-def run_copy_move(call, seg):
-    """The explorer's cp/mv [-f] [-n] of files _src_ok takes to one of its run files or a folder of them."""
-    if not all(re.fullmatch(r"-[fn]+|--(force|no-clobber)", a) for a in seg.plain if a.startswith("-")):
-        return False
-    pos = [a for a in seg.plain if not a.startswith("-")]
-    srcs, dst = pos[:-1], pos[-1:]
-    return bool(srcs) and all(_src_ok(call, s) and _copy_dst_file(call, s, dst[0]) for s in srcs)
-
-
-def run_tee(call, seg):
-    """The explorer's tee [-a] to its own run files."""
-    flags = [w for w in seg.plain if w.startswith("-")]
-    files = [w for w in seg.plain if not w.startswith("-")]
-    ok = lambda w: (
-        not os.path.islink(_lexical(call, w)) and _file_ok(call, call.real(w)) and _file_ok(call, _lexical(call, w))
-    )
-    return bool(files) and all(f in ("-a", "--append") for f in flags) and all(map(ok, files))
+def explorer_edit(call, seg):
+    """The explorer's file commands, approved on qa-out (explorer_change): rm [-f] [-r], mkdir [-p], tee [-a],
+    truncate -s N [-c], sed -i 's/A/B/[g]' FILE…, and cp/mv [-f] [-n] SRC… DST of files it reads at once (run_read)."""
+    w, name = seg.plain, seg.name
+    flags, ops = [a for a in w if a.startswith("-")], [a for a in w if not a.startswith("-")]
+    ok = lambda paths, removal=False: bool(paths) and not any(explorer_change(call, p, removal) for p in paths)
+    if name == "rm":
+        return all(re.fullmatch(r"-[frR]+|--(force|recursive)", f) for f in flags) and ok(ops, True)
+    if name in ("mkdir", "tee"):
+        return all(f in {"mkdir": ("-p", "--parents"), "tee": ("-a", "--append")}[name] for f in flags) and ok(ops)
+    if name == "truncate":
+        parsed = parse_args(TRUNCATE, w)
+        return parsed is not None and any(k in ("s", "size") for k, _ in parsed[0]) and ok(parsed[1])
+    if name == "sed":
+        return flags == w[:1] == ["-i"] and len(w) > 2 and bool(SED_SUB_RE.fullmatch(w[1])) and ok(w[2:])
+    if name in ("cp", "mv"):
+        srcs, dst = ops[:-1], ops[-1:]
+        moved = name == "cp" or not any(explorer_change(call, s, True) for s in srcs if not _pw_capture_file(call, s))
+        return (
+            all(re.fullmatch(r"-[fn]+|--(force|no-clobber)", f) for f in flags)
+            and bool(srcs)
+            and all(run_read(call, s) for s in srcs)
+            and ok([_lands(call, s, dst[0]) for s in srcs])
+            and moved
+        )
+    return False
 
 
 def approvable(call, seg):
     """Rule 7 for one command, a closed grammar: its program first, no word the shell fills in, no glob, input only
-    from a run file, output only to a run file (EXPLORER_FILES for a pinned explorer); and then a checked
+    from a run file, output only to a run file (the explorer's: anywhere explorer_change takes); and then a checked
     playwright-cli call, qa-mem, a read of acli, sleep up to 30, a TEXT_TOOLS command, a FILTERS command, ls of the
-    run, or the pinned explorer's rm, mkdir, cp/mv or tee of its own files. Anything else is the host's to decide."""
-    outs = [call.real(o) for o in seg.outs if o not in STREAMS]
+    run, or the explorer's file commands on qa-out (explorer_edit). Anything else is the host's to decide."""
+    outs = [o for o in seg.outs if o not in STREAMS]
     outs_ok = (
-        not outs or (call.run is not None and all(run_file(call, o) for o in outs))
+        not any(explorer_change(call, o) for o in outs)
         if call.explorer
-        else all(map(call.in_run, outs))
+        else all(call.in_run(call.real(o)) for o in outs)
     )
     if seg.i != 0 or seg.redir_dollar or DOLLAR in "".join(seg.words) or _has_glob(seg) or not outs_ok:
         return False
@@ -991,7 +902,7 @@ def approvable(call, seg):
         return False
     name, words = seg.name, seg.plain
     if name in ("playwright-cli", "qa-mem"):
-        return not (call.explorer and call.run is None and changes(name, words)[0])
+        return True
     if name == "acli":  # checked already: a read, auth, help or the version; never a sign-in or a browser
         return acli_action(words)[0] not in ACLI_WRITE and not {"--web", "login"} & set(words)
     if name == "sleep":
@@ -1000,16 +911,14 @@ def approvable(call, seg):
         return text_ok(seg)
     if name in FILTERS:
         return filter_ok(call, seg)
-    if name == "sed":
-        return sed_ok(call, seg)
+    if name == "sed" and sed_ok(call, seg):
+        return True
     if name == "ls":
         flags, targets = [w for w in words if w.startswith("-")], [w for w in words if not w.startswith("-")]
         return all(re.fullmatch(r"-[la1htrS]+", f) for f in flags) and all(
             run_read(call, w, folder=True) for w in targets or [call.cwd]
         )
-    pinned = call.explorer and call.run is not None
-    edits = {"rm": run_rm, "mkdir": run_mkdir, "cp": run_copy_move, "mv": run_copy_move, "tee": run_tee}
-    return pinned and name in edits and edits[name](call, seg)
+    return call.explorer and explorer_edit(call, seg)
 
 
 # ---------- one call ----------
@@ -1023,7 +932,9 @@ class Call:
         run, project = self.marker.get("run_dir"), os.path.realpath(os.environ.get("CLAUDE_PROJECT_DIR") or self.cwd)
         self.run = os.path.realpath(run) if isinstance(run, str) and run else None
         self.project = project if project not in ("/", gp.home()) else None  # the files a filter may read
-        self.roots = gp.run_roots({self.cwd, os.environ.get("CLAUDE_PROJECT_DIR")})
+        bases = {self.cwd, os.environ.get("CLAUDE_PROJECT_DIR")}
+        self.roots = gp.run_roots(bases)
+        self.qa_outs = {os.path.realpath(gp.qa_out_of(b)) for b in bases if b}  # where the explorer writes (rule 5)
         self.approve, self.blocker, self.ask = True, None, None
         self._read: dict = {}  # allowedHosts and the secret folders, read once a call (every segment asks)
 
@@ -1094,19 +1005,6 @@ def read_only(seg):
     )
 
 
-def names_code(call, seg):
-    """The explorer's command names an interpreter in a program that may run it (time -p, xargs, env -S): any program
-    but a guarded tool, a read-only one (READ_ONLY) or an approved sed."""
-    if (
-        not call.explorer
-        or seg.name in GUARDED_TOOLS
-        or seg.name in READ_ONLY
-        or (seg.name == "sed" and sed_ok(call, seg))
-    ):
-        return False
-    return any(runs_code(prog_name(w.translate(PLAIN))) for w in seg.words if w != ".")  # `.`: a folder here
-
-
 def check_bash(call, cmd):
     if re.search("[\ue000-\ue005]", cmd):  # the reader's own marks: a word holding one would be misread
         return "a private-use character (U+E000-U+E005) in a call: spell it in plain text"
@@ -1123,8 +1021,6 @@ def check_bash(call, cmd):
             return PROFILE_REASON
         if any(map(gp.mentions_data_dir, texts)):
             return DB_REASON.format("a command the guard can't read")
-        if call.explorer:
-            return "the explorer runs plain commands joined with ;, &&, || or |: no group, subshell, heredoc, & or $(…)"
         return None
     for seg in segs:
         word = seg.words[seg.i].translate(PLAIN) if seg.i is not None else ""
@@ -1132,8 +1028,6 @@ def check_bash(call, cmd):
             seg.name = ""  # a script of that name, not the plugin's
         name = seg.name
         unread = {w.translate(PLAIN) for w in seg.words[(seg.i or 0) + 1 :] if DOLLAR in w}  # the shell fills these in
-        if names_code(call, seg):
-            return RUNS_CODE
         chdir, saved = wrapper_chdir(seg), call.cwd
         call.cwd = call.real(chdir) if chdir else call.cwd  # its paths are read from where it runs
         r = (
@@ -1158,13 +1052,6 @@ def check_bash(call, cmd):
 
 
 # ---------- 3, 5, 6, 7 the file tools ----------
-EXPLORER_FILES = {
-    "bugs": r"[^/]+",
-    "repro": r"[^/]+",
-    "evidence": r"[^/]+",  # agents/qa-explorer.md "Files you write"
-    "scratch": r"[^/]+",  # a snapshot to grep, a throwaway screenshot, at any depth (scratch_of): teardown empties it
-    ".data": r"(requests|console)-[^/]+\.log|map-\d+\.png",  # never run-<slug>.json: qa-mem writes it
-}
 CODE_MAP_RE = re.compile(r"code-map-(frontend|backend|tests)(-\d+)?\.json")
 
 
@@ -1172,33 +1059,9 @@ CODE_MAP_RE = re.compile(r"code-map-(frontend|backend|tests)(-\d+)?\.json")
 RUN_ROOTS_ONLY = ("runs", "tickets", "archive", "init", "traces", "bug-drafts")
 
 
-def _is_run(call, d):
-    """d is the marker's run folder, or with none, a run folder of the project."""
-    return d == call.run if call.run else os.path.dirname(d) in call.roots and os.path.basename(d) not in RUN_ROOTS_ONLY
-
-
-def scratch_of(call, p):
-    """The run's scratch/ folder p lies inside (at any depth, never the folder itself), or None."""
-    d = os.path.dirname(p)
-    while d != os.path.dirname(d):
-        if os.path.basename(d) == "scratch" and _is_run(call, os.path.dirname(d)):
-            return d
-        d = os.path.dirname(d)
-    return None
-
-
-def run_file(call, p):
-    """One of the explorer's files (EXPLORER_FILES, scratch/ at any depth) in the marker's run folder, or with none, in
-    a run of the project."""
-    sub = os.path.dirname(p)
-    name = EXPLORER_FILES.get(os.path.basename(sub))
-    flat = bool(name and re.fullmatch(name, os.path.basename(p)) and _is_run(call, os.path.dirname(sub)))
-    return flat or scratch_of(call, p) is not None
-
-
 def explorer_reads(call):
-    """The folders the explorer reads, a black box that never reads the source: its run (any run of the project when
-    no marker pins one), the browser's .playwright-cli/ captures and the plugin's references."""
+    """The folders whose reads the explorer's file tools get at once: its run (any run of the project when no marker
+    pins one), the browser's .playwright-cli/ captures and the plugin's references."""
     pw = {os.path.join(r, ".playwright-cli") for r in (call.project, call.run) if r}
     return {*({call.run} if call.run else call.roots), *pw, REFERENCES} - {None}
 
@@ -1229,10 +1092,9 @@ def check_files(call, tool, tin):
             return None, all(any(gp.under(p, r) for r in mine) for p in paths)  # else Claude Code's check
         return None, tool in ("Write", "Edit")  # Edit: fixing a rejected map
     if call.explorer and write:
-        if not all(run_file(call, p) for p in paths):
-            return RUN_FILES, False
-        return None, tool in ("Write", "Edit") and call.run is not None  # run_file pinned each to the marker's run
-    if call.explorer:  # its reads: no secret (Pi runs a read at once, with no permission prompt of its own)
+        why = next(filter(None, (explorer_change(call, p or ".") for p in gp.tool_paths(tin))), None)
+        return why, not why and tool in ("Write", "Edit")
+    if call.explorer:  # its reads: no secret; any other outside its own folders is the host's to decide
         roots = call.secrets(config=False)
         above = tool in ("Grep", "Glob", "LS") and any(gp.ancestor(p, r) for p in paths for r in roots)
         if above or any(is_secret(p, roots) for p in paths):
@@ -1240,12 +1102,7 @@ def check_files(call, tool, tin):
         mine = explorer_reads(call)
         if tool == "Read":
             mine.add(os.path.realpath(gp.CONFIG))
-        if not all(any(gp.under(p, r) for r in mine) for p in paths):
-            return (
-                "the explorer reads only its run, .playwright-cli/ and the plugin's references: it tests as a user",
-                False,
-            )
-        return None, True
+        return None, all(any(gp.under(p, r) for r in mine) for p in paths)
     return None, False
 
 
@@ -1262,17 +1119,12 @@ def verdict(data):
         cmd = gp.clean(tin.get("command") or "")
         if len(cmd) > MAX_TEXT:
             return TOO_LONG, False, "its length", None
-        r = _no_run(call, check_bash(call, cmd))
+        r = check_bash(call, cmd)
         return r, not r and call.approve, call.blocker, None if r else call.ask
     if tool in gp.FILE_TOOLS:
         r, approve = check_files(call, tool, tin)
-        return _no_run(call, r), approve, None, None
+        return r, approve, None, None
     return check_jira_mcp(tool), False, None, None
-
-
-def _no_run(call, reason):
-    """The explorer's write denial, with how to start a run when none names its folder (it was called by hand)."""
-    return reason + NO_RUN if reason == RUN_FILES and not call.marker else reason
 
 
 def evaluate(data):

@@ -226,7 +226,9 @@ else:
         "rm": ("force", "recursive"),
         "mkdir": ("parents",),
         "cp": ("force", "no-clobber"),
+        "mv": ("force", "no-clobber"),
         "tee": ("append",),
+        "truncate": ("size", "no-create"),
     }
 
     class GuardApprovalSoundness(GuardProperties):
@@ -256,9 +258,25 @@ else:
                 "rm": (f"rm {{}} -f '{o}/scratch/gone.yml'", "frR"),
                 "mkdir": (f"mkdir {{}} -p '{o}/scratch/d'", "p"),
                 "cp": (f"cp {{}} -f {f} '{o}/evidence/a.yml'", "fn"),
+                "mv": (f"mv {{}} -f {f} '{o}/evidence/b.yml'", "fn"),
                 "tee": (f"echo x | tee {{}} -a '{o}/scratch/t.txt'", "a"),
+                "truncate": (f"truncate {{}} -s 0 '{o}/scratch/t.txt'", "cs"),
+                "sed -i": (f"sed -i {{}} 's/a/b/g' '{o}/scratch/t.txt'", "i"),
             }
             return f, reads, pipes
+
+        def writes(self):
+            """The explorer's write commands rule 7 approves on qa-out (#39), with {} where the written path goes."""
+            return [
+                "echo x > {}",
+                "playwright-cli -s=qa snapshot --filename={}",
+                "mkdir -p {}",
+                "echo x | tee -a {}",
+                "truncate -s 0 {}",
+                "sed -i 's/a/b/' {}",
+                f"cp '{self.out}/scratch/page.yml' {{}}",
+                "rm -f {}",
+            ]
 
         def test_the_bases_run_at_once(self):
             f, reads, pipes = self.bases()
@@ -320,6 +338,38 @@ else:
             )
             full = " ".join(reads[tool][0].replace("{}", "").split()).format(f=bad)
             self.assertNotEqual(self.ex(full), "allow", full)
+
+        @given(st.data())
+        def test_a_write_outside_qa_out_or_to_a_qa_mem_file_is_never_approved(self, data):
+            """#39: the explorer writes anywhere in qa-out, live run or not, but never outside it, through a link out,
+            or on a file qa-mem owns (a folder holding one, for rm)."""
+            o, p = self.out, self.proj
+            cmd = data.draw(st.sampled_from(self.writes()))
+            inside = data.draw(st.sampled_from([f"'{o}/scratch/w.txt'", f"'{p}/qa-out/T-8/evidence/x.png'",
+                                                f"'{p}/qa-out/notes.md'", f"'{o}/.data/notes.json'"]))  # fmt: skip
+            self.assertEqual(self.ex(cmd.format(inside)), "allow", cmd.format(inside))
+            bad = data.draw(
+                st.sampled_from(
+                    [
+                        f"'{p}/src/a.txt'",
+                        "src/x.txt",
+                        "~/x.txt",
+                        "/tmp/x.txt",
+                        f"'{o}/scratch/outlink'",
+                        f"'{o}/scratch/outlink/../x'",
+                        f"'{p}/qa-out/../x.txt'",
+                        f"'{o}/.data/run-form.json'",
+                        f"'{o}/.data/plan.json'",
+                        f"'{o}/.data/brief-form.md'",
+                        f"'{o}/REPORT.md'",
+                        f"'{o}/jira-comment-T-9.txt'",
+                        f"'{p}/qa-out/.active'",
+                        f"'{p}/qa-out/plugin-log.jsonl'",
+                        f"'{o}/report.md'",  # a disk that folds case
+                    ]
+                )
+            )
+            self.assertNotEqual(self.ex(cmd.format(bad)), "allow", cmd.format(bad))
 
     OFF_HOSTS = ("https://evil.example/x", "//evil.example/p", "wss://evil.example/s", "http://10.0.0.1:8080/a")
     REACHES = (  # #40: a script reaches the network or navigates; {u} is the URL

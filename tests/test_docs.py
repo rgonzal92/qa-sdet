@@ -436,8 +436,8 @@ class Docs(unittest.TestCase):
         self.assertEqual(tools, {"Bash", "Read", "Write", "Edit", "Grep", "Glob"})
         self.assertNotIn("Agent", tools)
         self.assertFalse([t for t in tools if t.startswith("mcp__")], tools)
-        for name in re.findall(r"`<out>/(bugs|repro|evidence|\.data)/([^`]+)`", text("agents/qa-explorer.md")):
-            self.assertIn(name[0], g.EXPLORER_FILES)
+        for _, name in re.findall(r"`<out>/(bugs|repro|evidence|\.data)/([^`]+)`", text("agents/qa-explorer.md")):
+            self.assertIsNone(g.OWNED.fullmatch(name), name)  # no file qa-mem owns: the guard lets it write each
         # the mapper fixes a rejected map with Edit: the guard approves it on its code map, and PostToolUse re-reads it
         self.assertEqual({t.strip() for t in mapper["tools"].split(",")}, {"Read", "Grep", "Glob", "Write", "Edit"})
         self.assertIn("Edit", json.loads(text("hooks/hooks.json"))["hooks"]["PostToolUse"][0]["matcher"].split("|"))

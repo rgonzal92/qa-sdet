@@ -305,21 +305,17 @@ class LibMirrorsGuard(unittest.TestCase):
     `session-check` and `doctor`, must decide exactly as it does, and lib's plugin-log writer (every other hook and
     qa-mem) must mask and mute like the guard's."""
 
-    def test_the_guard_spells_the_run_folder_as_run_folder_does(self):  # #22: lib's one owner, the guard's own copy
-        import inspect
-        import re
+    def test_the_guard_names_qa_mems_files_as_lib_does(self):  # #22, #39: the explorer writes any other in qa-out
+        from qa_sdet import plugin_log, run_folder
 
-        from qa_sdet import run_folder
-
-        data = run_folder.DATA
-        self.assertEqual(set(g.EXPLORER_FILES), {*run_folder.EXPLORER_SUBDIRS, data})
-        self.assertEqual(set(g.RUN_RM_DIRS), set(run_folder.EXPLORER_SUBDIRS))
-        self.assertIn(f'!= "{data}"', inspect.getsource(g._rm_file_ok))  # nothing in the data folder is removed
-        mine = re.compile(g.EXPLORER_FILES[data])
+        owned = [run_folder.run_file("r", "form"), run_folder.plan("r"), run_folder.brief("r", "form")]
+        names = [p.name for p in owned] + ["REPORT.md", "jira-comment.txt", "jira-comment-PROJ-1.txt", ".active"]
+        for name in [*names, plugin_log.LOG_NAME]:
+            self.assertTrue(g.OWNED.fullmatch(name), name)
         for kind in ("requests", "console"):  # the logs the explorer saves itself
-            self.assertTrue(mine.fullmatch(run_folder.browser_file("r", "form", kind).name), kind)
-        for name in (run_folder.run_file("r", "form").name, run_folder.brief("r", "form").name):  # qa-mem's
-            self.assertFalse(mine.fullmatch(name), name)
+            self.assertFalse(g.OWNED.fullmatch(run_folder.browser_file("r", "form", kind).name), kind)
+        for name in ("BUG-1.md", "TC-1.png", "map-1.png", "page.yml", run_folder.DATA):
+            self.assertFalse(g.OWNED.fullmatch(name), name)
 
     def test_bug_context_refuses_the_guards_secret_folders(self):  # qa-mem bug-context reads files the guard can't see
         from qa_sdet import bug_ticket
@@ -565,7 +561,7 @@ class LibMirrorsGuard(unittest.TestCase):
                 self.assertEqual(gp.qa_out_of(str(p)), str(core.qa_out_of(p)))  # a cwd in qa-out is its project's
                 q = core.qa_out_of(p)
                 self.assertEqual(gp.run_roots({str(p), None, ""}), {str(q), str(q / "tickets"), str(q / "runs")})
-        self.assertEqual(g.RUN_ROOTS_ONLY, core.RUN_ROOTS_ONLY)  # run_file keeps the explorer out of these
+        self.assertEqual(g.RUN_ROOTS_ONLY, core.RUN_ROOTS_ONLY)  # Call.in_run counts none of these as a run
         self.assertEqual(core.RUN_ROOTS_ONLY, ("runs", "tickets", "archive", "init", "traces", "bug-drafts"))
         runs = (out / "PROJ-1", out / "runs/r", out / "runs", out / "init", out / "traces", proj / "r", proj / "runs/r")
         runs += (out / "tickets/PROJ-1", out / "tickets", proj / "tickets/PROJ-1", out / "x/tickets/r")
@@ -696,7 +692,7 @@ class ImportBoundaries(unittest.TestCase):
 class GuardInvariants(unittest.TestCase):
     """Guard redesign TASK-004, on the standard library alone (make test-runtime): no hazard is approved in any form
     bash still runs it in, and each stays denied or held in every form the guard reads (a held command, the data
-    folder, a profile and the explorer's in every form), with a line continuation anywhere in it too (#38)."""
+    folder and a profile in every form), with a line continuation anywhere in it too (#38)."""
 
     def test_no_form_runs_a_hazard_unchecked(self):
         for cmd, who, anywhere in HAZARDS:

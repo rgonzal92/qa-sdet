@@ -11,7 +11,7 @@ The reason for "no decision" (confirmed by the maintainer, 2026-12-03): denying 
 
 ## Amendment (2026-12-04): the guard denies consequences only; partly built (#36)
 
-Built in v0.75.0 (#38): a `qa-mem`, `playwright-cli` or `acli` call the guard can't read, and another program naming one, go to Claude Code's check; a held command runs only as one plain command. The explorer's part is #39.
+Built in v0.75.0 (#38): a `qa-mem`, `playwright-cli` or `acli` call the guard can't read, and another program naming one, go to Claude Code's check; a held command runs only as one plain command. Built in #39: the explorer's part (below); it writes anywhere in `qa-out/` but on a file `qa-mem` owns, live run or not.
 
 The guard redesign narrows what the guard denies to actions with consequences:
 - a Jira write during QA work

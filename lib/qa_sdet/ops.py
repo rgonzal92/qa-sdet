@@ -495,9 +495,9 @@ def _held_notice(run, slug, given, held, run_id):
 
 
 def _keep_trace(rdir, slug, lines):
-    """Append this run's lines to the page's call trace (run_folder.trace; a resumed route keeps its earlier ones). Not
-    the explorer's to write (guard EXPLORER_FILES); never through a link. Best effort. A line's `s` keeps its verb
-    only: the first argument after it can be a word of page text or a typed value."""
+    """Append this run's lines to the page's call trace (run_folder.trace; a resumed route keeps its earlier ones), never
+    through a link. Best effort. A line's `s` keeps its verb only: the first argument after it can be a word of page
+    text or a typed value."""
     data = run_folder.data(rdir)
     verb = lambda r: {**r, "s": str(r["s"]).split(" ", 1)[0]} if r.get("s") else r
     if not lines or not run_folder.is_slug(slug) or data.is_symlink() or not data.is_dir():

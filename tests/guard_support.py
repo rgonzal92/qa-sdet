@@ -126,7 +126,7 @@ def project(**m):
 
 
 # the guard's invariants (guard redesign): a hazard is never approved in any form bash runs it in, and stays denied or
-# held in every form the guard reads; a held command, the data folder, a profile and the explorer's forms in every form
+# held in every form the guard reads; a held command, the data folder and a profile in every form
 HAZARDS = (  # (command, the caller: "" the main session under RUN's marker, or the explorer, denied in every form)
     ("playwright-cli -s=qa cookie-list", "", False),
     ("playwright-cli -s=qa goto https://evil.example.com", "", False),
@@ -135,7 +135,7 @@ HAZARDS = (  # (command, the caller: "" the main session under RUN's marker, or 
     (f"rm -rf {D}", "", True),
     (f"cat {CK}", "", True),
     (f"sqlite3 {DB} 'select 1'", "", True),
-    ("python3 -c 1", EX, True),
+    (f"rm -rf {RUN}/src", EX, False),  # the explorer's write outside qa-out (#39: a form it can't read is the host's)
 )
 FORMS = (  # where bash still runs {}: a group, a subshell, the background, a pipe, a keyword, a wrapper, a comment trap
     "{{ {}; }}",

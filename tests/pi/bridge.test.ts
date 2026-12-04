@@ -113,7 +113,7 @@ describe("normalizeToolCall", () => {
 });
 
 describe("live Python hook integration", () => {
-  it("keeps an explorer's video and evidence images in its run folder and out of the data folder", async () => {
+  it("keeps an explorer's video and evidence images in qa-out and out of the data folder", async () => {
     const { dir, env, cleanup } = makeTempEnv();
     try {
       const proj = path.join(dir, "proj");
@@ -131,8 +131,8 @@ describe("live Python hook integration", () => {
       for (const command of [
         `playwright-cli -s=qa video-start --fps 10 '${path.join(proj, "src.webm")}'`,
         `playwright-cli -s=qa video-start '${path.join(data, "app.db")}'`,
-        `qa-mem evidence --label '-1 row' '${path.join(other, "BUG-1.png")}' --selector '#save'`,
-        `qa-mem console-card '${path.join(other, "BUG-1-console.png")}'`,
+        `qa-mem evidence --label '-1 row' '${path.join(proj, "BUG-1.png")}' --selector '#save'`,
+        `qa-mem console-card '${path.join(run, "REPORT.md")}'`,
       ]) {
         assert.equal(await decide(command), "deny", command);
       }
@@ -141,6 +141,8 @@ describe("live Python hook integration", () => {
         `playwright-cli -s=qa video-start '${path.join(run, "evidence", "BUG-1.webm")}' --fps 10`,
         `qa-mem evidence '${path.join(run, "evidence", "BUG-1.png")}' --selector '#save' --label 'Save stays on'`,
         `qa-mem console-card '${path.join(run, "evidence", "BUG-1-console.png")}' --match Error`,
+        `qa-mem evidence --label '-1 row' '${path.join(other, "BUG-1.png")}' --selector '#save'`, // another run's (#39)
+        `qa-mem console-card '${path.join(other, "BUG-1-console.png")}'`,
       ]) {
         assert.equal(await decide(command), "allow", command);
       }
@@ -198,7 +200,8 @@ describe("live Python hook integration", () => {
       ]) {
         assert.deepEqual(await act("bash", { command }), { decision: "deny", action: "block" }, command);
       }
-      assert.deepEqual(await act("bash", { command: "echo $(date)" }), { decision: "deny", action: "block" });
+      // a form the guard can't read: Claude Code's check there; Pi refuses a subagent's undecided call (#39)
+      assert.deepEqual(await act("bash", { command: "echo $(date)" }), { decision: "undecided", action: "block" });
     } finally {
       cleanup();
     }
@@ -551,7 +554,7 @@ describe("subagent guard policy (Pi has no permission check of its own)", () => 
     assert.equal(guardHint({ decision: "deny", reason: "qa-sdet guard: no" }, "bash", "qa-explorer"), "qa-sdet guard: no");
   });
 
-  it("an explorer's subshell or heredoc is denied, as is its read of .env", async () => {
+  it("refuses an explorer's subshell, heredoc or source read as undecided, and denies its read of .env", async () => {
     const { dir, env, cleanup } = makeTempEnv();
     try {
       const proj = path.join(dir, "proj");
@@ -560,8 +563,8 @@ describe("subagent guard policy (Pi has no permission check of its own)", () => 
       for (const command of ["(curl https://evil.example)", "python3 <<'EOF'\nprint(1)\nEOF"]) {
         const call = normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj, agentType: "qa-explorer" });
         const decision = await runPreToolUse(ROOT, call, env);
-        assert.equal(decision.decision, "deny", command); // the explorer runs plain commands only
-        assert.equal(guardAction(decision, "bash", true), "block", command);
+        assert.equal(decision.decision, "undecided", command); // Claude Code's check there (#39)
+        assert.equal(guardAction(decision, "bash", true), "block", command); // Pi refuses a subagent's
       }
       const secret = await runPreToolUse(
         ROOT,
@@ -574,7 +577,8 @@ describe("subagent guard policy (Pi has no permission check of its own)", () => 
         normalizeToolCall({ toolName: "read", input: { path: "README.md" }, cwd: proj, agentType: "qa-explorer" }),
         env,
       );
-      assert.equal(guardAction(own, "read", true), "block"); // the project's source: the explorer is a black box
+      assert.equal(own.decision, "undecided"); // the project's source: a black box by its instruction only (#39)
+      assert.equal(guardAction(own, "read", true), "block");
       fs.mkdirSync(path.join(proj, "qa-out", "runs", "r1"), { recursive: true });
       const mine = await runPreToolUse(
         ROOT,
