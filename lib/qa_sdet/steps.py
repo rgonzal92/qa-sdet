@@ -1015,13 +1015,9 @@ def _trace_records(run: Path, slug: str) -> list:
     (qa-out/.active.progress, written around each Bash call) while a marker that has not expired names this run and
     page, else the one the marker's stop kept (run_folder.trace)."""
     qa_out = core.qa_out_of(run)
-    live = workspace.run_of(qa_out)
-    try:
-        alive = live is not None and float(live[0].get("expires") or 0) > _wall_clock()
-    except (TypeError, ValueError):
-        alive = False
-    if live and alive and live[2] == slug and os.path.realpath(live[1]) == os.path.realpath(run):
-        return [r for _, r in workspace.trace_lines(qa_out, live[0].get("expires"))]
+    live = run_folder.named_run(qa_out, _wall_clock())
+    if live and live.live and live.slug == slug and os.path.realpath(live.run) == os.path.realpath(run):
+        return [r for _, r in workspace.trace_lines(qa_out, live.marker.get("expires"))]
     try:
         lines = run_folder.trace(run, slug).read_text(encoding="utf-8").splitlines()
     except OSError:

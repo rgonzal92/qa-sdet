@@ -261,7 +261,7 @@ def _archive_departed(
         return
     adir: Path | None = None
     for src in departed:
-        if workspace.live_in(qa_out, src):
+        if run_folder.live_in(qa_out, src):
             res.skipped.append(f"archive of {core.TICKETS_DIR}/{src.name} (a run is active in it)")
             continue
         try:

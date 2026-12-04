@@ -763,10 +763,10 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True, known: Kn
     if not run_dir.is_dir() or not core.is_run_dir(run_dir):
         raise core.BadInput(f"report: not a run folder ({core.RUN_DIR_HINT}): {run_dir}")
 
-    live = workspace.run_of(
+    named = run_folder.named_run(
         core.qa_out_of(run_dir)
-    )  # this folder's page whose explorer still runs: it will write again
-    live = live[2] if live and live[1].resolve() == run_dir else None
+    )  # this folder's page whose explorer still runs: it writes again
+    live = named.slug if named and named.run.resolve() == run_dir else None
     for slug in run_folder.prior_slugs(run_dir):  # an explorer that crashed never reached the stop hook
         results.carry_prior(run_dir, slug, keep=slug == live)
     audit.scrub_run(run_dir)

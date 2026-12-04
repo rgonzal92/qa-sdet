@@ -305,6 +305,31 @@ class LibMirrorsGuard(unittest.TestCase):
     `session-check` and `doctor`, must decide exactly as it does, and lib's plugin-log writer (every other hook and
     qa-mem) must mask and mute like the guard's."""
 
+    def test_lib_reads_a_run_marker_as_live_exactly_when_the_guard_does(self):  # lib took inf for live forever
+        from qa_sdet import core, workspace
+
+        now = time.time()
+        expiries = [
+            now + 3600,
+            now - 1,
+            now + 3 * 86400,
+            (now + 3600) * 1000,
+            "Infinity",
+            "NaN",
+            '"soon"',
+            "null",
+            "true",
+        ]
+        for expires in expiries:
+            for faults in ("false", "true", '"yes"', None, "0"):
+                m = f'{{"expires": {expires}' + ("}" if faults is None else f', "faults": {faults}}}')
+                cwd = project()
+                home(cwd).mkdir(parents=True, exist_ok=True)
+                (home(cwd) / ".active").write_text(m)
+                with self.subTest(marker=m), mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": ""}):
+                    guard = gp.read_marker(str(cwd))[1] is not None
+                    self.assertEqual(workspace.live_marker(core.qa_out_of(cwd)) is not None, guard)
+
     def test_the_guard_names_qa_mems_files_as_lib_does(self):  # #22, #39: the explorer writes any other in qa-out
         from qa_sdet import plugin_log, run_folder
 

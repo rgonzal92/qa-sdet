@@ -728,14 +728,14 @@ def _learned(png: Path, href: object, locs: list[str]) -> None:
     the brief's section): only in the live run's own folder (the explorer's evidence/), never another run's."""
     from . import workspace
 
-    live = workspace.live_run() if locs and isinstance(href, str) else None
-    if not live or live[1].resolve() != png.parent.parent.resolve():
+    live = run_folder.live_run() if locs and isinstance(href, str) else None
+    if not live or live.run.resolve() != png.parent.parent.resolve():
         return
-    if not (route := workspace.run_page_route(href, run_folder.brief_fields(live[1], live[2]).get("route"))):
+    if not (route := workspace.run_page_route(href, run_folder.brief_fields(live.run, live.slug).get("route"))):
         return
     for loc in locs:
         locators.append_auto_locator(
-            live[1], live[2], {"route": route, "locator": loc, "source": "evidence", "exact": True}
+            live.run, live.slug, {"route": route, "locator": loc, "source": "evidence", "exact": True}
         )
 
 

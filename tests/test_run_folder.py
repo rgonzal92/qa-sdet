@@ -197,6 +197,24 @@ class Attempt(Base):
         self.assertFalse(run_folder.is_attempt(self.run, "form", {"run_id": "other"}))
 
 
+class LiveRuns(Base):
+    """run_folder.named_run: every reader's one read of the run the marker names."""
+
+    def test_the_brief_names_the_run_id_and_an_expired_marker_is_named_but_not_live(self):
+        d, qa_out = self.rundir("2026-11-25-PROJ-1"), self.proj / "qa-out"
+        run_folder.brief(d, "form").write_text("route: /form\nrun_id: brief-1\n")
+        for brief, want in ((True, "brief-1"), (False, "marker-1")):
+            if not brief:
+                run_folder.brief(d, "form").unlink()
+            for ahead, live in ((3600, True), (-1, False)):
+                m = {"expires": time.time() + ahead, "run_dir": str(d), "slug": "form", "run_id": "marker-1"}
+                (qa_out / ".active").write_text(json.dumps(m))
+                found = run_folder.named_run(qa_out)
+                said = (found.run, found.slug, found.run_id, found.live)
+                self.assertEqual(said, (d, "form", want, live), (brief, ahead))
+                self.assertEqual(run_folder.live_in(qa_out, d), live)
+
+
 class LockedWrites(Base):
     def setUp(self):
         super().setUp()

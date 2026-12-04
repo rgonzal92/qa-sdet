@@ -19,16 +19,13 @@ from .workspace import (
     brief_may_change,
     capture_dirs,
     live_marker,
-    live_run,
     page_route,
     project_dir,
     route_slug,
-    run_of,
     ticket_folder_name,
 )
 from .workspace import dicts as _dicts
 from .workspace import flat as _flat
-from .workspace import live_in as _live_in
 from .workspace import qa_out_lock as _locked
 from .workspace import read_text as _read_text
 from .workspace import ticket_entries as _ticket_entries
@@ -140,7 +137,9 @@ def ticket_rundir(project: str | Path, key: str, title: object = None, rename: b
                 raise core.BadInput(f"not a folder: {run} (move it away to test {key} here)") from None
     else:
         new = name if name != key and (run.name == key or rename) else run.name
-        moves = run.parent == root and not (new == run.name and _live_in(root, run))  # not under a live explorer
+        moves = run.parent == root and not (
+            new == run.name and run_folder.live_in(root, run)
+        )  # not under a live explorer
         if moves or new != run.name:
             _refuse_live(root, run)  # before tickets/ is made
             old, was = run.relative_to(root).as_posix(), run.name
@@ -154,7 +153,7 @@ def ticket_rundir(project: str | Path, key: str, title: object = None, rename: b
 
 def _refuse_live(root: Path, run: Path) -> None:
     """BadInput when a live run works in ticket folder `run`: it may not be renamed or moved now."""
-    if _live_in(root, run):
+    if run_folder.live_in(root, run):
         raise core.BadInput(
             f"cannot rename {run.name}: a run is active in it (let it finish, or stop it with "
             f"`qa-mem marker stop '{root.parent}'`)"
@@ -216,8 +215,11 @@ def other_live_run(run: str | Path) -> str:
         return ""
     project = f"'{core.project_of(run)}'" if core.is_run_dir(run) else "<project>"
     slug = str(m.get("slug") or "")
-    closed = ("COMPLETED", "BLOCKED")
-    if other and slug and (run_folder.attempt(other, slug, str(m.get("run_id") or "")) or {}).get("status") in closed:
+    if (
+        other
+        and slug
+        and (run_folder.attempt(other, slug, str(m.get("run_id") or "")) or {}).get("status") in run_folder.CLOSED
+    ):
         # its explorer finished: only its teardown was skipped
         return (
             f"dispatch: the run in {other} (page {slug}) is closed but was never torn down: run `qa-mem teardown "
@@ -527,19 +529,18 @@ def _log_run_summary(root, run, lines):
     try:
         if run is None:
             return
-        m, rdir, slug = run
+        rdir, slug, started = run.run, run.slug, run.started
         recs = [r for _, r in lines]
-        started = float(m.get("expires") or 0) - MARKER_HOURS * 3600
         fields = {
             "run": rdir.name,
             "slug": slug,
             "turns": sum(1 for r in recs if r.get("t") not in ("n", "q", "img")),  # results: no nudge, request, image
             "duration_s": max(0, int(time.time() - started)) if started > 0 else 0,
-            "holds": _holds(root, rdir.name, slug, str(m.get("run_id") or "")),
+            "holds": _holds(root, rdir.name, slug, run.run_id),
             **_trace_totals(recs),
         }
-        doc = run_folder.attempt(rdir, slug, str(m.get("run_id") or ""))
-        if run_id := str(m.get("run_id") or (doc or {}).get("run_id") or ""):
+        doc = run_folder.attempt(rdir, slug, run.run_id)
+        if run_id := run.run_id or str((doc or {}).get("run_id") or ""):
             fields["run_id"] = run_id
         if doc is None:
             fields |= {
@@ -583,11 +584,11 @@ def _log_run_summary(root, run, lines):
 
 def marker_stop(project: str | Path) -> None:
     root = core.qa_out_of(project_dir(project))
-    run = run_of(root)
-    lines = _trace_lines(root, run[0].get("expires")) if run else []
+    run = run_folder.named_run(root)
+    lines = _trace_lines(root, run.marker.get("expires")) if run else []
     _log_run_summary(root, run, lines)
     if run:
-        _keep_trace(run[1], run[2], lines)
+        _keep_trace(run.run, run.slug, lines)
     for name in (".active", ".active.progress"):
         (root / name).unlink(missing_ok=True)
 
@@ -720,10 +721,10 @@ def page_start(url):
 def _live_brief(url):
     """(run, slug, brief fields) of the page the live run marker names, when its brief targets url; else None."""
 
-    found = live_run()
+    found = run_folder.live_run()
     if not found:
         return None
-    _, run, slug = found
+    run, slug = found.run, found.slug
     fields = run_folder.brief_fields(run, slug)
     if fields.get("target") != url or fields.get("mode") not in ("explore", "ticket"):
         return None

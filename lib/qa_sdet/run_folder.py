@@ -26,6 +26,7 @@ if TYPE_CHECKING:  # NOSONAR
 
 
 DATA = ".data"  # the tool's own files in a run folder; the guard spells it too (it imports nothing from lib)
+CLOSED = ("COMPLETED", "BLOCKED")  # a run file status `qa-mem finish --close` leaves: its explorer is done
 SLUG = r"[\w.-]+"  # a page's slug: one file-name word (workspace.route_slug writes it; '/.well-known' keeps its dot)
 _SLUG_RE = re.compile(SLUG)
 # the explorer's folders: dispatch makes them (a shell redirect into one makes no folder), the teardown (prune) drops
@@ -217,6 +218,50 @@ def attempt_state(run: str | Path, slug: str, run_id: str = "") -> tuple[JsonObj
 def attempt(run: str | Path, slug: str, run_id: str = "") -> JsonObj | None:
     """This attempt's run file of the page, or None (attempt_state says why)."""
     return attempt_state(run, slug, run_id)[0]
+
+
+# ---------- the live run ----------
+@core.record
+class LiveRun:
+    """The explorer run a project's run marker names, live or not: every reader's one read of it."""
+
+    marker: JsonObj  # qa-out/.active as read
+    run: Path  # the run folder it names
+    slug: str  # the page's slug
+    run_id: str  # the run id of the page's brief, else the marker's; "" for neither
+    started: float  # when the marker was started (its expiry less MARKER_HOURS); 0 for a marker with no expiry
+    live: bool  # not expired (marker_expiry)
+
+
+def named_run(qa_out: str | Path, now: float | None = None) -> LiveRun | None:
+    """The explorer run the marker in a project's qa-out names, live or expired, or None (no marker, a malformed one, no
+    run folder or slug, a run folder of another project)."""
+    m = workspace.read_marker(qa_out)
+    if m is None or not (m.get("run_dir") and m.get("slug")):
+        return None
+    rdir, slug = Path(str(m["run_dir"])), str(m["slug"])
+    if not (core.is_run_dir(rdir) and core.qa_out_of(rdir) == Path(qa_out)):
+        return None
+    run_id = brief_fields(rdir, slug).get("run_id") or str(m.get("run_id") or "")
+    expires = workspace.marker_expiry(m, now)
+    started = expires - workspace.MARKER_HOURS * 3600 if expires else 0.0
+    return LiveRun(m, rdir, slug, run_id, started, workspace.is_live(m, now))
+
+
+def live_run(now: float | None = None) -> LiveRun | None:
+    """The live explorer run of the working folder's qa-out, else of CLAUDE_PROJECT_DIR's (the first marker found
+    decides); None without one, or when it expired."""
+    for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
+        found = named_run(core.qa_out_of(base), now)
+        if found:
+            return found if found.live else None
+    return None
+
+
+def live_in(root: str | Path, run: str | Path, now: float | None = None) -> bool:
+    """Whether the live run marker of qa-out (root) names `run` as the folder its explorer works in."""
+    found = named_run(root, now)
+    return bool(found and found.live and found.run.resolve() == Path(run).resolve())
 
 
 # ---------- the write, always under the lock ----------

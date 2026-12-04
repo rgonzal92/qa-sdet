@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import re
 import stat
@@ -334,50 +335,29 @@ def read_marker(qa_out: str | Path) -> JsonObj | None:
     return m if isinstance(m, dict) else None
 
 
-def live_marker(qa_out: str | Path) -> JsonObj | None:
-    """read_marker's marker while it has not expired, else None."""
-    m = read_marker(qa_out)
-    try:
-        return m if m is not None and float(m.get("expires") or 0) > time.time() else None
-    except (TypeError, ValueError):
+def marker_expiry(m: object, now: float | None = None) -> float | None:
+    """When marker `m` expires, as the guard reads it (hooks/guard_paths.read_marker, pinned by LibMirrorsGuard): a
+    finite time at most 2 days ahead (milliseconds or inf would never expire) and `faults` true, false or unset; None
+    for any other marker."""
+    if not isinstance(m, dict) or m.get("faults") not in (None, True, False):
         return None
-
-
-def run_of(qa_out):
-    """(marker, run folder, slug) of the explorer run the marker in a project's qa-out names, or None (a marker with no
-    run folder, a malformed marker, a run folder of another project)."""
-    m = read_marker(qa_out)
-    if m is None or not (m.get("run_dir") and m.get("slug")):
-        return None
-    rdir = Path(str(m["run_dir"]))
-    return (m, rdir, str(m["slug"])) if core.is_run_dir(rdir) and core.qa_out_of(rdir) == Path(qa_out) else None
-
-
-def live_run():
-    """(marker, run folder, slug) of the explorer run a live marker names: the one in the working folder's qa-out, else
-    in CLAUDE_PROJECT_DIR's (the first marker found decides); None without one, or when it expired."""
-    for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
-        found = run_of(core.qa_out_of(base))
-        if not found:
-            continue
-        try:
-            live = float(found[0].get("expires") or 0) > time.time()
-        except (TypeError, ValueError):
-            live = False
-        return found if live else None
-    return None
-
-
-def live_in(root: str | Path, run: str | Path) -> bool:
-    """Whether the live run marker of qa-out (root) names `run` as the folder its explorer works in."""
-    found = run_of(root)
-    if not found:
-        return False
     try:
-        live = float(found[0].get("expires") or 0) > time.time()
-    except (TypeError, ValueError):
-        live = False
-    return live and found[1].resolve() == Path(run).resolve()
+        expires = float(m["expires"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    now = time.time() if now is None else now
+    return expires if math.isfinite(expires) and expires <= now + 2 * 86400 else None
+
+
+def is_live(m: object, now: float | None = None) -> bool:
+    expires = marker_expiry(m, now)
+    return expires is not None and expires > (time.time() if now is None else now)
+
+
+def live_marker(qa_out: str | Path, now: float | None = None) -> JsonObj | None:
+    """read_marker's marker while it is live (marker_expiry, not yet expired), else None."""
+    m = read_marker(qa_out)
+    return m if m is not None and is_live(m, now) else None
 
 
 @contextlib.contextmanager

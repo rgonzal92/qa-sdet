@@ -10,7 +10,21 @@ import sys
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import bug_memory, cards, codemap, core, gaps, ingest, locators, memory, scrub, trace_memory, usage, workspace
+from . import (
+    bug_memory,
+    cards,
+    codemap,
+    core,
+    gaps,
+    ingest,
+    locators,
+    memory,
+    run_folder,
+    scrub,
+    trace_memory,
+    usage,
+    workspace,
+)
 
 
 def cmd_card(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
@@ -28,8 +42,8 @@ def cmd_bug_match(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if len(o["_"]) < 2:
         return usage.error(cmd)
 
-    live = workspace.live_run()  # the explorer's run: its next draft's number
-    print(memory.bug_match(con, o["_"][0], " ".join(o["_"][1:]), o.get("--endpoint"), run_dir=live and live[1]))
+    live = run_folder.live_run()  # the explorer's run: its next draft's number
+    print(memory.bug_match(con, o["_"][0], " ".join(o["_"][1:]), o.get("--endpoint"), run_dir=live and live.run))
     return 0
 
 
