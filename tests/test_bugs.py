@@ -402,6 +402,16 @@ class BugSync(MemBase):
         self.assertEqual(statuses[h_local], "OPEN")
         self.assertEqual(qa_mem("bug-sync", stdin="{bad")[0], 2)
 
+    def test_a_rejected_status_with_no_category_goes_to_triage(self):
+        """bug-sync reads 'done' as jira.classify_jira_state does: a status that says rejected and has no category is
+        closed, so the bug goes to triage instead of staying FILED."""
+        h = self.add_bug("/form", "speed 131 saved", "FILED", "PROJ-20")
+        payload = json.dumps([{"key": "PROJ-20", "fields": {"status": {"name": "Rejected"}, "resolution": None}}])
+        code, out, err = qa_mem("bug-sync", stdin=payload)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"qa-mem bug-status {h} INVALID", out)
+        self.assertEqual(self.con.execute("SELECT status FROM bugs WHERE hash=?", (h,)).fetchone()[0], "FILED")
+
     def test_no_write_lock_is_held_while_acli_reads_a_resolution(self):
         """Found by the perf review: a resolution the search left out is read with acli (up to 20 s each) inside the
         write transaction, after an earlier bug's UPDATE took the lock: every other qa-mem write waited, or failed

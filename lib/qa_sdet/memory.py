@@ -660,7 +660,8 @@ def bug_sync(con, data):
         st_name = _jira_str(st_obj).strip()
         cat = st_obj.get("statusCategory") if isinstance(st_obj, dict) else None
         cat_key = str((cat.get("key") or cat.get("name") or "") if isinstance(cat, dict) else "").strip().lower()
-        is_done = cat_key == "done" or st_name.lower() in DONE_STATUSES
+        # as jira.classify_jira_state reads it: a rejected status with no category is closed too
+        is_done = cat_key == "done" or st_name.lower() in DONE_STATUSES or (not cat_key and _says_rejected(st_name))
         if not is_done:
             unchanged += len(filed[key])
             continue
