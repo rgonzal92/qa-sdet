@@ -642,13 +642,13 @@ class PluginLogAnonymizerAndExport(Base):
     def test_a_lint_nudge_keeps_its_own_words_and_hides_what_it_quotes_from_the_file(self):
         """Found in a laptop digest: the plan lint quotes an entry's `component` (the app's component and store names)
         and the export kept every word of it. A lint nudge keeps only the plugin's own words, numbers and plan ids."""
-        from qa_sdet import results
+        from qa_sdet import impact_map
 
         pl = self._mod()
         home = core.ensure_qa_out(self.proj)
         plan = {"impact_map": [{"id": "IMP-1", "route": "/depots", "component": "DepotGrid / NorthStore.getTitles (sections 4-1)",
                                 "covering_cases": [], "exclusion_reason": "x"}]}  # fmt: skip
-        note = "qa-sdet: plan.json: " + " ".join(w + "." for w in results.impact_warnings(plan))
+        note = "qa-sdet: plan.json: " + " ".join(w + "." for w in impact_map.read(plan).warnings)
         for _ in range(2):  # twice: the Diagnostic Findings quote it too
             pl.append_event(home, "nudge", {"agent": "main", "kind": "file_lint", "file_kind": "plan", "detail": note})
         md = digest.export_digest(self.proj, preview=True)["markdown"]

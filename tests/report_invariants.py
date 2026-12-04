@@ -6,7 +6,7 @@ import re
 
 import support  # noqa: F401 - puts lib/ on sys.path
 
-from qa_sdet import md, report, report_sections, results
+from qa_sdet import impact_map, md, report, report_sections, results
 
 SECTION_RE = re.compile(r"(?m)^## ([^:\n]+)(?:: (.+))?$")
 CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
@@ -123,6 +123,55 @@ def _check_parity(rep, text, drafts):
     return issues
 
 
+# an affected location's status (qa_sdet.impact_map) as REPORT.md's Result cell starts
+LOCATION_SAID = {
+    "verified": "Verified",
+    "failed": "Failed",
+    "blocked": "Blocked",
+    "not verified": "Not verified",
+    "excluded": "Excluded",
+    "uncovered": "Not covered",
+}
+
+
+def _check_locations(rep, found, drafts):
+    """REPORT.md and the Jira comments print what the impact map decided, read again from the plan, the cases and the
+    saved walk: each affected location's row gives its covering cases on its route (else `left out` or `none`) and,
+    after a run, its status; each `n of m verified.` and each comment's count of verified locations (after a run) or
+    covered ones (before) is the map's."""
+    ran = not report_sections.unrun(rep)
+    m = impact_map.read(rep.folder.plan, report_sections.all_cases(rep) if ran else None, rep.folder.run_dir)
+    decided, issues = {x.id: x for x in m.locations}, []
+    for t in rep.tickets or [None]:
+        key = t["key"] if t and rep.multi else None
+        items = [decided[x.id] for x in report_sections.impact_of(rep, t)]
+        body = _body(found, "Affected locations", key)
+        rows = _rows(body, "Page")
+        want = [
+            [report_sections.id_list([c["id"] for c in x.cases]) or ("left out" if x.status == "excluded" else "none")]
+            + ([LOCATION_SAID[x.status]] if ran else [])
+            for x in items
+        ]
+        got = [[r[3]] + ([r[4].strip("*").split(":")[0]] if ran and len(r) > 4 else []) for r in rows]
+        if got != want:
+            issues.append(f"Affected locations{f' of {key}' if key else ''} shows {got}; the impact map says {want}")
+        verified = sum(x.status == "verified" for x in items)
+        if ran and items and f"\n{verified} of {len(items)} verified.\n" not in body:
+            issues.append(f"Affected locations does not say {verified} of {len(items)} verified, as the impact map")
+        draft = drafts.get(rep.info[t["key"]].name, "") if t else ""
+        if not (draft and items):
+            continue
+        if ran:
+            said = f"**Affected locations:** {verified} of {len(items)} verified."
+        elif "No cases are planned yet." in draft:
+            continue
+        else:
+            said = f"{sum(x.status == 'covered' for x in items)} of {len(items)} affected locations"
+        if said not in draft:
+            issues.append(f"{rep.info[t['key']].name} does not say {said!r}, as the impact map")
+    return issues
+
+
 def _check_outcome(rep, text, statuses):
     """An open blocking question or an inconclusive, blocked or unexecuted case never yields Passed or Close; a run
     gives both, a folder with nothing run neither."""
@@ -156,7 +205,8 @@ def _check_defects(body):
 def issues(rep, report_md, drafts):
     """The structure problems of one rendered REPORT.md and its Jira comments; [] when all hold: section order, Summary
     first, unique case rows and blocks, each evidence file linked once, every AC one row, each comment's QA Status and
-    passed/total the verdict's and REPORT.md's, no Passed or Close over an open blocking question or an unsure case and
+    passed/total the verdict's and REPORT.md's, each affected location as the impact map decided it in REPORT.md and
+    the comments, no Passed or Close over an open blocking question or an unsure case and
     no outcome while nothing ran, no cause stated as fact, no High Confidence over a discovery gap, an unapproved data
     change said in the Summary, and no boilerplate (#12 §9). Code words depend on the plan's text: test_report_sample
     checks them (CODE_WORDS_RE) on reports from plans written as the planner is told to."""
@@ -165,6 +215,7 @@ def issues(rep, report_md, drafts):
     problems += _check_cases(report_md, found)
     problems += _check_acs(rep, found)
     problems += _check_parity(rep, report_md, drafts)
+    problems += _check_locations(rep, found, drafts)
     problems += _check_outcome(rep, report_md, statuses)
     problems += _check_defects(_body(found, "Defects"))
     if "Could not confirm:" in report_md and "Confidence: High" in report_md:

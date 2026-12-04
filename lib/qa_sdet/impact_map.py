@@ -1,0 +1,381 @@
+"""The impact map (GLOSSARY), decided once: for one plan, its cases (after a run) and its saved walk, each affected
+location's covering cases on its route, its status and the plan's gaps (`read`). The one place that decides whether an
+affected location is covered, whether a case runs on its route and what state the saved walk is in: the plan lint
+(hooks/posttooluse.py), the dispatch gate (ops.dispatch), the brief's Impact focus, REPORT.md and the Jira comment read
+the map and only word it. The cases come in as an argument (before a run, the plan's own): nothing here reads
+`results`."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from . import core, md
+
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:  # NOSONAR
+    from typing import Any
+
+    from .contracts import JsonObj, LocationStatus, WalkState
+
+
+IMP_ID = re.compile(r"IMP-\d+")
+SEVERAL = re.compile(r"\s(?:and|&)\s|[,/+]")  # a component field that joins two: "Badge and dropdown"
+# what a component's name may list without naming another: an aside in brackets, numbers ("sections 4-1, 7 and 8")
+_ASIDE = re.compile(r"\([^()]*\)")
+_NUMBERS = re.compile(r"\d[\w.-]*(?:\s*(?:,|/|\+|&|\band\b)?\s*\d[\w.-]*)+")
+# discovery gaps (GLOSSARY): each plan.json place that lists spots the dependency trace could not follow or confirm, by
+# its keys from the plan's top, with the words its lines take. A new source is one more line here: REPORT.md's Could
+# not confirm lists it and it caps Confidence, with no other change.
+GAP_SOURCES = {
+    ("source_analysis", "inaccessible_areas"): "Not traced: {}",
+    ("source_analysis", "uncertain_areas"): "Uncertain: {}",
+    ("source_analysis", "memory_corrections"): "Memory corrected: {}",
+}
+# after a run, the first of these results a covering case has decides the location's status
+_AFTER_RUN: tuple[tuple[str, LocationStatus], ...] = (("FAIL", "failed"), ("BLOCKED", "blocked"))
+
+
+@core.record
+class Location:
+    """One affected location: the first impact_map entry of an IMP-<n> id, as the map decides it."""
+
+    entry: JsonObj  # its impact_map entry, as plan.json gives it
+    id: str  # its IMP-<n>
+    route: str  # its route, normalized; '' for none: a case on any route covers it
+    named: list[str]  # the case ids its covering_cases lists, in order
+    cases: list[JsonObj]  # the named cases the plan has that run on its route, each once: the only ones that cover it
+    unknown: list[str]  # the named ids the plan has no case for: they cover nothing
+    off_route: list[str]  # the named ids whose case runs on another route: they cover nothing
+    excluded: str  # its exclusion_reason on one line; '' for none
+    status: LocationStatus  # before a run covered, excluded or uncovered; after one all but covered
+
+
+@core.record
+class ImpactMap:
+    """A plan's impact map: one Location per affected location, and what the plan leaves unaccounted."""
+
+    ran: bool  # the statuses are a run's (cases were given), not the plan's
+    locations: list[Location]  # one per affected location, in the plan's order
+    ruled_out: list[JsonObj]  # source_analysis.ruled_out's entries with both a route (normalized) and a reason
+    uncovered: list[Location]  # the uncovered locations of a plan with cases (an analysis has none yet)
+    unaccounted: list[JsonObj]  # each route the saved walk reached that is no location's, AC's or ruled-out route
+    walk: WalkState  # the saved walk's state: saved, missing or unreadable
+    unchecked: bool  # a traced ticket plan whose run folder has no saved walk: nothing cross-checked the trace
+    discovery_gaps: list[str]  # each open discovery gap, one plain line in the app's words
+    warnings: list[str]  # the plan lint's impact part, one finding each
+    refusals: list[str]  # the dispatch gate's impact part: each uncovered location, unaccounted route, unreadable walk
+
+
+def _dicts(o: object, k: str) -> list[JsonObj]:
+    v = o.get(k) if isinstance(o, dict) else None
+    return [x for x in v if isinstance(x, dict)] if isinstance(v, list) else []
+
+
+def _one_line(v: object) -> str:
+    """A plan text, or a list of them, on one line."""
+    items = v if isinstance(v, list) else [v]
+    return "; ".join(" ".join(core.as_text(x).split()) for x in items if core.as_text(x).strip())
+
+
+def _texts(v: object) -> list[str]:
+    """A plan field written as one text or a list of them, as a list of non-empty texts."""
+    items = v if isinstance(v, list) else [v]
+    return [" ".join(core.as_text(x).split()) for x in items if isinstance(x, (str, int, float)) and str(x).strip()]
+
+
+def _sentence(text: str) -> str:
+    return f"{text}." if text and text[-1] not in ".!?…:" else text
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'s' * (n != 1)}"
+
+
+def several_components(component: str) -> bool:
+    """The field joins two or more components: an aside in brackets and a list of numbers are one component's."""
+    text = component
+    while _ASIDE.search(text):
+        text = _ASIDE.sub("", text)
+    return bool(SEVERAL.search(_NUMBERS.sub("N", text)))
+
+
+def _named(entry: JsonObj) -> list[str]:
+    said = entry.get("covering_cases")
+    return [str(c).strip() for c in said if str(c).strip()] if isinstance(said, list) else []
+
+
+def _impact_ids(case: JsonObj) -> list[str]:
+    said = case.get("impact_ids")
+    return [str(i) for i in said] if isinstance(said, list) else []  # as the brief's Impact focus reads them
+
+
+def _on_route(route: str, case: JsonObj) -> bool:
+    return not route or core.norm_route(case.get("route")) == route
+
+
+def _ruled(x: object) -> bool:
+    return isinstance(x, dict) and bool(core.norm_route(x.get("route"))) and bool(core.as_text(x.get("reason")).strip())
+
+
+def _ruled_out_said(plan: JsonObj) -> object:
+    sa = plan.get("source_analysis")
+    return sa.get("ruled_out") if isinstance(sa, dict) else None
+
+
+def _saved_walk(run_dir: str | Path | None) -> tuple[WalkState, list[JsonObj], list[str]]:
+    """(state, routes, unresolved texts) of the consumer finder's saved walk in <run_dir>/.data: missing (no folder, no
+    file), unreadable (no JSON object, or its routes or unresolved no list) or saved."""
+    from . import consumers  # import cost: it loads scan and codemap (~11 ms) for its file name alone
+
+    path = Path(run_dir) / ".data" / consumers.FILE if run_dir is not None else None
+    if path is None or not path.exists():
+        return "missing", [], []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return "unreadable", [], []
+    routes, unresolved = (data.get("routes", []), data.get("unresolved", [])) if isinstance(data, dict) else (0, 0)
+    if not isinstance(routes, list) or not isinstance(unresolved, list):
+        return "unreadable", [], []
+    return (
+        "saved",
+        [r for r in routes if isinstance(r, dict) and isinstance(r.get("route"), str)],
+        [u["text"] for u in unresolved if isinstance(u, dict) and isinstance(u.get("text"), str)],
+    )
+
+
+# ---------- each finding's one wording: the lint and the gate say it alike
+def _short(v: object, n: int) -> str:
+    return core.short(" ".join(core.as_text(v).split()), n)
+
+
+def _uncovered_said(x: Location) -> str:
+    where = ", ".join(w for w in (_short(x.entry.get("area"), 60), x.route) if w) or "?"
+    return f"{x.id} ({where}) has no case on its route and no exclusion_reason"
+
+
+def _route_said(r: JsonObj) -> str:
+    return (
+        f"the consumer finder reached {r['route']} ({_short(r.get('component'), 60) or '?'}), which is neither an "
+        "affected location nor in source_analysis.ruled_out: make it an affected location, or rule it out with a reason"
+    )
+
+
+def _unreadable_said() -> str:
+    from . import consumers  # import cost, as in _saved_walk (loaded by then: free)
+
+    return (
+        f"the consumer finder's saved walk (.data/{consumers.FILE}) could not be read: run qa-mem consumers again "
+        "with --save <run folder>"
+    )
+
+
+# ---------- the map
+def _status(cases: list[JsonObj], excluded: str, ran: bool) -> LocationStatus:
+    if not cases:
+        return "excluded" if excluded else "uncovered"
+    if not ran:
+        return "covered"
+    said = [core.as_text(c.get("status")) for c in cases]
+    for result, status in _AFTER_RUN:
+        if result in said:
+            return status
+    return "verified" if all(s == "PASS" for s in said) else "not verified"
+
+
+def _own_cases(plan: JsonObj) -> dict[str, JsonObj]:
+    """The plan's cases by id, an id's first case (the one the merge keeps)."""
+    return {str(c.get("id")): c for c in reversed(_dicts(plan, "cases"))}
+
+
+def _location(x: JsonObj, own: dict[str, JsonObj], by_id: dict[str, JsonObj], ran: bool) -> Location:
+    """Impact_map entry `x` (an IMP-<n> id) as a Location. Membership is the plan's (`own`): an id no plan case has
+    covers nothing; a case's route and (after a run) its result are `by_id`'s."""
+    route, named = core.norm_route(x.get("route")), _named(x)
+    known = [i for i in dict.fromkeys(named) if i in own]
+    on = [by_id[i] for i in known if _on_route(route, by_id[i])]
+    excluded = _one_line(x.get("exclusion_reason"))
+    return Location(
+        entry=x,
+        id=str(x["id"]),
+        route=route,
+        named=named,
+        cases=on,
+        unknown=[i for i in dict.fromkeys(named) if i not in own],
+        off_route=[i for i in known if not _on_route(route, by_id[i])],
+        excluded=excluded,
+        status=_status(on, excluded, ran),
+    )
+
+
+def _locations(plan: JsonObj, cases: list[JsonObj] | None) -> list[Location]:
+    """One Location per IMP-<n> id, its first entry's; a case's route and result are the given case's, else the
+    plan's."""
+    own = _own_cases(plan)
+    by_id = {**own, **{str(c.get("id")): c for c in reversed(cases or [])}}
+    out: dict[str, Location] = {}
+    for x in _dicts(plan, "impact_map"):
+        iid = str(x.get("id") or "")
+        if IMP_ID.fullmatch(iid) and iid not in out:
+            out[iid] = _location(x, own, by_id, cases is not None)
+    return list(out.values())
+
+
+def _ruled_out(plan: JsonObj) -> list[JsonObj]:
+    """plan.json's `source_analysis.ruled_out` (references/planning.md): {route, reason}, the route normalized; an entry
+    without both rules nothing out."""
+    said = _ruled_out_said(plan)
+    return [
+        {"route": core.norm_route(x["route"]), "reason": " ".join(core.as_text(x["reason"]).split())}
+        for x in (said if isinstance(said, list) else [])
+        if _ruled(x)
+    ]
+
+
+def _unaccounted(
+    plan: JsonObj, locations: list[Location], ruled: list[JsonObj], routes: list[JsonObj]
+) -> list[JsonObj]:
+    """Each saved-walk route that is neither a location's route, an AC's route (the ticket's own page) nor ruled out:
+    its first `routes` entry, the route normalized."""
+    known = (
+        {x.route for x in locations}
+        | {core.norm_route(a.get("route")) for t in _dicts(plan, "tickets") for a in _dicts(t, "acs")}
+        | {x["route"] for x in ruled}
+    )
+    out = []
+    for r in routes:
+        route = core.norm_route(r["route"])
+        if route and route not in known:
+            known.add(route)
+            out.append({**r, "route": route})
+    return out
+
+
+def _entry_warnings(plan: JsonObj, locations: list[Location]) -> list[str]:
+    """What is wrong with plan.json's impact_map: a bad or repeated id, a covering case the plan has no case for, one on
+    another route than its entry's, a case's impact_ids and an entry's covering_cases that disagree, a `component` that
+    joins several (one affected location each, GLOSSARY), and (not in an analysis) an uncovered location."""
+    items = plan.get("impact_map")
+    if items is None:
+        return []
+    if not isinstance(items, list):
+        return ["`impact_map` must be a list of objects (references/planning.md)"]
+    analysis = plan.get("kind") == "analysis"
+    own = _own_cases(plan)
+    first = {x.id: x for x in locations}
+    out: list[str] = []
+    seen: set[str] = set()
+    for n, x in enumerate(items, 1):
+        iid = str(x.get("id") or "") if isinstance(x, dict) else ""
+        if not IMP_ID.fullmatch(iid):
+            out.append(f"impact_map entry {n} needs an id IMP-<n>")
+            continue
+        if iid in seen:
+            out.append(f"impact_map repeats id {iid}")
+        seen.add(iid)
+        loc = first[iid] if first[iid].entry is x else _location(x, own, own, False)  # a repeat: linted alike
+        out += [f"{iid} names {tc}, which no case has" for tc in loc.unknown if not analysis]
+        for tc in (tc for tc in dict.fromkeys(loc.named) if tc not in loc.unknown):
+            if tc in loc.off_route:
+                where = core.norm_route(own[tc].get("route"))
+                out.append(
+                    f"{iid} ({loc.route}) names {tc}, which "
+                    + (f"runs on {where}" if where else "has no route")
+                    + ": a case covers an affected location on its route only"
+                )
+            if iid not in _impact_ids(own[tc]):
+                out.append(f"{iid} names {tc}, but {tc}'s impact_ids don't list {iid}: the two must agree")
+        component = core.as_text(x.get("component")).strip()
+        if several_components(component):
+            out.append(
+                f"{iid}{f' ({loc.route})' if loc.route else ''} names several components ({component}): give each one "
+                "that shows the change its own entry; one case may cover them all"
+            )
+        if not analysis and loc is first[iid] and loc.status == "uncovered":
+            out.append(_uncovered_said(loc))
+    for c in _dicts(plan, "cases"):
+        for i in _impact_ids(c):
+            if i not in seen:
+                out.append(f"{c.get('id')} names {i}, which impact_map does not list")
+            elif str(c.get("id")) not in first[i].named:
+                out.append(
+                    f"{c.get('id')} names {i}, but {i}'s covering_cases don't list {c.get('id')}: the two must agree"
+                )
+    return out
+
+
+def _ruled_out_warnings(plan: JsonObj) -> list[str]:
+    """A ruled_out list that isn't one, or an entry of it without a route and a reason."""
+    said = _ruled_out_said(plan)
+    if said is not None and not isinstance(said, list):
+        return [
+            "`source_analysis.ruled_out` must be a list of objects with a route and a reason (references/planning.md)"
+        ]
+    return [
+        f"source_analysis.ruled_out entry {n} needs a route and a reason"
+        for n, x in enumerate(said or [], 1)
+        if not _ruled(x)
+    ]
+
+
+def _discovery_gaps(plan: JsonObj, walk: str, unresolved: list[str], unchecked: bool) -> list[str]:
+    """Each open discovery gap, plain, one line each, unescaped: the plan's (GAP_SOURCES) as written, those its planner
+    wrote in code terms counted instead; the spots the saved walk could not follow, counted; a saved walk that can't be
+    read; a traced plan with no saved walk."""
+    out, coded = [], 0
+    for path, said in GAP_SOURCES.items():
+        node: Any = plan
+        for key in path:
+            node = node.get(key) if isinstance(node, dict) else None
+        for x in _texts(node):
+            if md.code_names(x):
+                coded += 1
+            else:
+                out.append(_sentence(said.format(x)))
+    if coded:
+        out.append(
+            f"{_plural(coded, 'more place')} the dependency trace could not confirm, described in code terms only."
+        )
+    if unresolved:
+        out.append(f"{_plural(len(unresolved), 'place')} in the code the automatic dependency search could not follow.")
+    if walk == "unreadable":
+        out.append("The automatic dependency search's result could not be read: nothing cross-checked the trace.")
+    if unchecked:
+        out.append("The automatic dependency search was not run: nothing cross-checked the trace.")
+    return out
+
+
+def read(plan: JsonObj, cases: list[JsonObj] | None = None, run_dir: str | Path | None = None) -> ImpactMap:
+    """The impact map of `plan`: before a run (`cases` None) from the plan's own cases; after one, `cases` are the
+    merged cases with their results (a pass kept from an earlier build among them). `run_dir`, the run folder, holds the
+    saved walk; without it no route is checked."""
+    plan = plan if isinstance(plan, dict) else {}
+    locations = _locations(plan, cases)
+    ruled = _ruled_out(plan)
+    walk, routes, unresolved = _saved_walk(run_dir)
+    unaccounted = _unaccounted(plan, locations, ruled, routes)
+    traced = isinstance(plan.get("impact_map"), list) and plan.get("kind") != "explore"
+    tickets = [t for t in _dicts(plan, "tickets") if isinstance(t.get("key"), str) and t["key"]]
+    unchecked = traced and bool(tickets) and run_dir is not None and walk == "missing"
+    gated = plan.get("kind") != "analysis"  # an analysis has no cases yet: nothing of it is a gap
+    uncovered = [x for x in locations if x.status == "uncovered"] if gated else []
+    bad_walk = [_unreadable_said()] if walk == "unreadable" else []
+    return ImpactMap(
+        ran=cases is not None,
+        locations=locations,
+        ruled_out=ruled,
+        uncovered=uncovered,
+        unaccounted=unaccounted,
+        walk=walk,
+        unchecked=unchecked,
+        discovery_gaps=_discovery_gaps(plan, walk, unresolved, unchecked),
+        warnings=_entry_warnings(plan, locations)
+        + _ruled_out_warnings(plan)
+        + [_route_said(r) for r in unaccounted]
+        + bad_walk,
+        refusals=[_uncovered_said(x) for x in uncovered] + [_route_said(r) for r in unaccounted] + bad_walk
+        if gated
+        else [],
+    )

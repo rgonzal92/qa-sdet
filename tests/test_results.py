@@ -7,7 +7,7 @@ from unittest import mock
 
 from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, core
 
-from qa_sdet import md, report, report_sections, results, runstate
+from qa_sdet import impact_map, md, report, report_sections, results, runstate
 
 
 def ticket_results(plan, runs):
@@ -15,6 +15,11 @@ def ticket_results(plan, runs):
     return results.folder_results(
         "qa-out/tickets/x", {"plan": plan, "runs": list(runs), "warnings": [], "unread": []}
     ).tickets
+
+
+def plain_words(plan):
+    """results.plain_words_warnings on a plan and its impact map, as the plan hook calls it."""
+    return results.plain_words_warnings(plan, impact_map.read(plan))
 
 
 def vw(x: results.TicketVerdict):
@@ -1298,103 +1303,25 @@ class QuestionsAndStatuses(unittest.TestCase):
         self.assertEqual((later[0]["assumption"], later[0]["resolution_impact"]), ("x", ""))  # filled in; 3 no text
 
 
-class ImpactWarnings(unittest.TestCase):
-    """The plan lint (results.impact_warnings, what the plan hook says at write): an affected location is covered only
-    by a case on its route, both sides of the link agree, and a case names only its ticket's ACs."""
+class UnknownAcs(unittest.TestCase):
+    """results.unknown_acs, what the plan hook says at write: a case names only its ticket's ACs."""
 
-    @staticmethod
-    def plan(cases, impact, kind="plan"):
-        return {**PLAN1, "kind": kind, "cases": cases, "impact_map": impact}
-
-    def test_an_entry_whose_component_names_several_is_named(self):
-        cases = [{"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/zones", "impact_ids": ["IMP-1", "IMP-2"]}]
-        impact = [
-            {
-                "id": "IMP-1",
-                "route": "/zones",
-                "component": "Heading badge and Run dropdown",
-                "covering_cases": ["TC-1"],
-            },
-            {"id": "IMP-2", "route": "/zones", "component": "Zone table", "covering_cases": ["TC-1"]},
-        ]
-        said = [w for w in results.impact_warnings(self.plan(cases, impact)) if "component" in w]
-        self.assertEqual(
-            said,
-            [
-                "IMP-1 (/zones) names several components (Heading badge and Run dropdown): give each one that shows the "
-                "change its own entry; one case may cover them all"
-            ],
-        )
-        for one in ("Form.tsx (sections 4-1, 7, 8)", "NumericField in sections 4-1 7 and 8", "Rows 3/4"):
-            impact[0]["component"] = one  # one component: the list is of its parts or numbers
-            self.assertEqual(
-                [w for w in results.impact_warnings(self.plan(cases, impact)) if "component" in w], [], one
-            )
-        for joined in ("Badge, dropdown", "Badge / dropdown", "Badge + dropdown", "Page / Store.getTitles",
-                       "Badge (top) and dropdown"):  # fmt: skip
-            impact[0]["component"] = joined
-            self.assertEqual(len([w for w in results.impact_warnings(self.plan(cases, impact)) if "component" in w]), 1)
-
-    def test_a_covering_case_on_another_route_is_named(self):
-        cases = [
-            {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/form", "impact_ids": ["IMP-1"]},
-            {"id": "TC-2", "ticket": "PROJ-1", "ac": "AC-1", "route": "/zones/", "impact_ids": ["IMP-1"]},
-            {"id": "TC-3", "ticket": "PROJ-1", "ac": "AC-1", "route": "", "impact_ids": ["IMP-1"]},
-            {"id": "TC-4", "ticket": "PROJ-1", "ac": "AC-1", "route": "/form", "impact_ids": ["IMP-2"]},
-        ]
-        impact = [
-            {"id": "IMP-1", "area": "Zones", "route": "/zones", "covering_cases": ["TC-1", "TC-2", "TC-3"]},
-            {"id": "IMP-2", "area": "Limit rule", "covering_cases": ["TC-4"]},  # no route: any case covers it
-        ]
-        said = results.impact_warnings(self.plan(cases, impact))
-        self.assertEqual(
-            [w for w in said if "route" in w],
-            [
-                "IMP-1 (/zones) names TC-1, which runs on /form: a case covers an affected location on its route only",
-                "IMP-1 (/zones) names TC-3, which has no route: a case covers an affected location on its route only",
-            ],
-        )
-
-    def test_a_cases_impact_ids_and_an_entrys_covering_cases_must_agree_both_ways(self):
-        cases = [
-            {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "impact_ids": ["IMP-1", "IMP-2"]},
-            {"id": "TC-2", "ticket": "PROJ-1", "ac": "AC-1"},  # no impact_ids at all
-        ]
-        impact = [
-            {"id": "IMP-1", "area": "Form", "covering_cases": ["TC-1"]},  # both sides agree
-            {"id": "IMP-2", "area": "List", "covering_cases": ["TC-2"]},
-            {"id": "IMP-3", "area": "Old", "covering_cases": ["TC-9"]},  # names no case: said once, as before
-        ]
-        said = results.impact_warnings(self.plan(cases, impact))
-        self.assertEqual(
-            [w for w in said if "agree" in w],
-            [
-                "IMP-2 names TC-2, but TC-2's impact_ids don't list IMP-2: the two must agree",
-                "TC-1 names IMP-2, but IMP-2's covering_cases don't list TC-1: the two must agree",
-            ],
-        )
-        self.assertEqual([w for w in said if "TC-9" in w], ["IMP-3 names TC-9, which no case has"])
-
-    def test_a_case_naming_an_ac_its_ticket_doesnt_list_is_named_impact_map_or_not(self):
+    def test_a_case_naming_an_ac_its_ticket_doesnt_list_is_named(self):
         cases = [
             {"id": "TC-1", "ticket": "PROJ-1", "ac": " ac-1 , AC-9"},
             {"id": "TC-2", "ac": ["AC-2", "AC-7"]},  # a one-ticket plan: a case naming no ticket is its ticket's
         ]
         plan = {**PLAN1, "cases": cases}
-        want = [
-            "TC-1 names AC-9, which PROJ-1 doesn't have: fix the case's `ac` in plan.json",
-            "TC-2 names AC-7, which PROJ-1 doesn't have: fix the case's `ac` in plan.json",
-        ]
-        self.assertEqual(results.impact_warnings(plan), want)
-        self.assertEqual(results.impact_warnings({**plan, "impact_map": []}), want)
+        said = lambda p: results.unknown_acs(results.plan_tickets(p), results.merged_cases(p, [], []))
+        self.assertEqual(
+            said(plan),
+            [
+                "TC-1 names AC-9, which PROJ-1 doesn't have: fix the case's `ac` in plan.json",
+                "TC-2 names AC-7, which PROJ-1 doesn't have: fix the case's `ac` in plan.json",
+            ],
+        )
         no_acs = {**plan, "tickets": [{**PLAN1["tickets"][0], "acs": []}]}
-        self.assertEqual(results.impact_warnings(no_acs), [])  # a ticket with no ACs listed: nothing to check against
-
-    def test_an_old_plan_with_no_impact_map_or_routes_still_lints(self):
-        self.assertEqual(results.impact_warnings(PLAN1), [])
-        cases = [{"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "impact_ids": ["IMP-1"]}]
-        impact = [{"id": "IMP-1", "area": "Form", "covering_cases": ["TC-1"]}]
-        self.assertEqual(results.impact_warnings(self.plan(cases, impact)), [])
+        self.assertEqual(said(no_acs), [])  # a ticket with no ACs listed: nothing to check against
 
 
 class PlainWords(unittest.TestCase):
@@ -1439,8 +1366,8 @@ class PlainWords(unittest.TestCase):
         self.assertEqual(md.code_names("Type `130` in src/x.js", backticks=False), ["src/x.js"])
 
     def test_a_source_path_in_an_impact_field_or_the_overview_is_named(self):
-        self.assertEqual(results.plain_words_warnings(self.plan()), [])
-        said = results.plain_words_warnings(self.plan(component="Limit column in src/x.js"))
+        self.assertEqual(plain_words(self.plan()), [])
+        said = plain_words(self.plan(component="Limit column in src/x.js"))
         self.assertEqual(
             said,
             [
@@ -1450,7 +1377,7 @@ class PlainWords(unittest.TestCase):
         )
         plan = self.plan(overview="Pages read `terms.jsx` now.", area="Zones (.data/x)", expected="Shows main.js")
         self.assertEqual(
-            [w.split(":")[0] for w in results.plain_words_warnings(plan)],
+            [w.split(":")[0] for w in plain_words(plan)],
             ["PROJ-1 overview names code (`terms.jsx`)", "IMP-1 area names code (.data/x)",
              "IMP-1 expected names code (main.js)"],
         )  # fmt: skip
@@ -1462,7 +1389,7 @@ class PlainWords(unittest.TestCase):
             layer="ui",
         )
         plan["source_analysis"] = {"summary": "main.js mounts it", "files": [{"src": "src/x.js"}]}
-        self.assertEqual(results.plain_words_warnings(plan), [])
+        self.assertEqual(plain_words(plan), [])
 
     def test_the_trace_lines_the_report_shows_are_named_too(self):
         """REPORT.md's Affected locations shows a ruled-out route's reason and the trace's inaccessible and uncertain
@@ -1474,15 +1401,15 @@ class PlainWords(unittest.TestCase):
             "uncertain_areas": ["the cache in src/cache.js", 5],
         }
         self.assertEqual(
-            [w.split(":")[0] for w in results.plain_words_warnings(plan)],
+            [w.split(":")[0] for w in plain_words(plan)],
             ["ruled-out /help reason names code (Layout.jsx)", "inaccessible area 2 names code (`billingApi`)",
              "uncertain area 1 names code (src/cache.js)"],
         )  # fmt: skip
         plan["source_analysis"] = {"ruled_out": "odd", "inaccessible_areas": "src/x.js", "uncertain_areas": None}
         self.assertEqual(
-            [w.split(":")[0] for w in results.plain_words_warnings(plan)],
+            [w.split(":")[0] for w in plain_words(plan)],
             ["inaccessible area 1 names code (src/x.js)"],
-        )  # one text is read as the report reads it; a ruled_out that is no list, impact_warnings names
+        )  # one text is read as the report reads it; a ruled_out that is no list, the impact map names
 
     def test_a_ticket_with_no_overview_is_told_to_write_one(self):
         want = [
@@ -1491,10 +1418,10 @@ class PlainWords(unittest.TestCase):
         ]
         for kind in ("plan", "ticket", "analysis"):  # an analysis writes the tickets from Jira too
             for overview in (None, "", "  "):
-                self.assertEqual(results.plain_words_warnings(self.plan(kind, overview)), want, (kind, overview))
-        self.assertEqual(results.plain_words_warnings(self.plan("explore", None)), [])  # no ticket to describe
-        self.assertEqual(results.plain_words_warnings({"kind": "plan", "cases": []}), [])
-        self.assertEqual(results.plain_words_warnings("odd"), [])
+                self.assertEqual(plain_words(self.plan(kind, overview)), want, (kind, overview))
+        self.assertEqual(plain_words(self.plan("explore", None)), [])  # no ticket to describe
+        self.assertEqual(plain_words({"kind": "plan", "cases": []}), [])
+        self.assertEqual(plain_words("odd"), [])
 
     def test_the_fixture_impact_plans_impact_fields_are_plain(self):
         """tests/fixture-impact's plans, as live planners wrote them: their entries name code only in `relationship`
@@ -1509,7 +1436,7 @@ class PlainWords(unittest.TestCase):
         for p in plans:
             with self.subTest(p.name):
                 plan = json.loads(p.read_text())
-                said = results.plain_words_warnings(plan)
+                said = plain_words(plan)
                 self.assertEqual([w for w in said if w.startswith("IMP-") or " overview names" in w], [])
                 if all(t.get("overview") for t in plan["tickets"]):  # written under the plain-words rule (v0.69.0 on)
                     self.assertEqual(said, [])
@@ -1517,94 +1444,6 @@ class PlainWords(unittest.TestCase):
                 self.assertEqual(len([w for w in said if "has no overview" in w]), 1)  # the missing overview, once
                 trace += len([w for w in said if w.startswith(("ruled-out ", "inaccessible ", "uncertain "))])
         self.assertGreater(trace, 0)
-
-
-class FinderRoutesAccountedFor(Base):
-    """The plan lint with the run folder (ADR 0013, 0014): each route the consumer finder's saved walk reached
-    (.data/consumers.json) is an impact_map entry's route, the ticket's own page (an AC's route) or ruled out in
-    `source_analysis.ruled_out` with a reason; none saved, nothing more to say."""
-
-    WALK = {
-        "routes": [
-            {"route": "/billing", "component": "BillingPage", "file": "src/routes.jsx", "chain": []},
-            {"route": "/form", "component": "FormPage", "file": "src/routes.jsx", "chain": []},
-            {"route": "/reports", "component": "ReportsPage", "file": "src/routes.jsx", "chain": []},
-            {"route": "/reports", "component": "ReportsTab", "file": "src/admin.jsx", "chain": []},
-            {"route": "/zones/", "component": "ZoneList", "file": "src/routes.jsx", "chain": []},
-        ],
-        "unresolved": [],
-    }
-
-    def plan(self):
-        tickets = [{**PLAN1["tickets"][0], "acs": [{"id": "AC-1", "text": "Saves 0-130", "route": "/form"}]}]
-        cases = [{"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/zones", "impact_ids": ["IMP-1"]}]
-        impact = [{"id": "IMP-1", "area": "Zone list", "route": "/zones", "covering_cases": ["TC-1"]}]
-        return {**PLAN1, "kind": "plan", "tickets": tickets, "cases": cases, "impact_map": impact}
-
-    def folder(self, walk=None):
-        d = self.rundir("PROJ-1-speed")
-        if walk is not None:
-            (d / ".data/consumers.json").write_text(json.dumps(walk))
-        return d
-
-    def unaccounted(self, route, component):
-        return (
-            f"the consumer finder reached {route} ({component}), which is neither an impact_map entry's route nor in "
-            "source_analysis.ruled_out: make it an affected location, or rule it out with a reason"
-        )
-
-    def test_a_finder_route_neither_affected_nor_ruled_out_is_named_once(self):
-        d = self.folder(self.WALK)
-        ruled = [{"route": "/billing/", "reason": "shares only the Button primitive"}]
-        plan = {**self.plan(), "source_analysis": {"summary": "x", "ruled_out": ruled}}
-        self.assertEqual(results.impact_warnings(plan, d), [self.unaccounted("/reports", "ReportsPage")])
-        analysis = {
-            **plan,
-            "kind": "analysis",
-            "cases": [],
-            "impact_map": [{**plan["impact_map"][0], "covering_cases": []}],
-        }
-        self.assertEqual(results.impact_warnings(analysis, d), [self.unaccounted("/reports", "ReportsPage")])
-
-    def test_ruling_out_every_other_route_quiets_it(self):
-        d = self.folder(self.WALK)
-        ruled = [
-            {"route": "/billing", "reason": "shares only the Button primitive"},
-            {"route": "/reports", "reason": "imports the layout wrapper, not the label"},
-        ]
-        self.assertEqual(results.impact_warnings({**self.plan(), "source_analysis": {"ruled_out": ruled}}, d), [])
-
-    def test_a_ruled_out_entry_without_a_route_or_a_reason_rules_nothing_out(self):
-        d = self.folder(self.WALK)
-        ruled = [
-            {"route": "/billing", "reason": " "},
-            "/reports",
-            {"reason": "no route"},
-            {"route": "/reports", "reason": "imports the layout wrapper, not the label"},
-        ]
-        self.assertEqual(
-            results.impact_warnings({**self.plan(), "source_analysis": {"ruled_out": ruled}}, d),
-            [
-                "source_analysis.ruled_out entry 1 needs a route and a reason",
-                "source_analysis.ruled_out entry 2 needs a route and a reason",
-                "source_analysis.ruled_out entry 3 needs a route and a reason",
-                self.unaccounted("/billing", "BillingPage"),
-            ],
-        )
-        self.assertEqual(
-            results.impact_warnings({**self.plan(), "source_analysis": {"ruled_out": "/billing"}}, d)[:1],
-            [
-                "`source_analysis.ruled_out` must be a list of objects with a route and a reason (references/planning.md)"
-            ],
-        )
-
-    def test_no_saved_walk_or_no_folder_adds_nothing(self):
-        plan = self.plan()
-        for d in (None, self.folder(), self.folder({"routes": "odd"})):
-            with self.subTest(d):
-                self.assertEqual(results.impact_warnings(plan, d), [])
-        (self.folder() / ".data/consumers.json").write_text("{oops")  # the report lists it as a discovery gap
-        self.assertEqual(results.impact_warnings(plan, self.folder()), [])
 
 
 if __name__ == "__main__":

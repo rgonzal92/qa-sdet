@@ -364,6 +364,35 @@ def _given_cases(case_ids, all_cases, earlier, run, cases, done):
     return given, held
 
 
+def _gate(plan: JsonObj, run: Path, data: Path) -> None:
+    """The dispatch gate (ADR 0013): BadInput naming each gap that keeps a ticket plan's cases from running: an AC no
+    case of its ticket covers, then the impact map's refusals (an uncovered affected location, a saved-walk route the
+    plan leaves unaccounted, a saved walk that can't be read). A plan made before the finder (no saved walk) is gated
+    on its ACs and entries only, and told so."""
+    from . import impact_map, results
+
+    cases = results.merged_cases(plan, [], [])
+    said = lambda a: core.short(" ".join(core.as_text(a.get("text")).split()), 80) or "?"
+    m = impact_map.read(plan, None, run)
+    gaps = [
+        f"{t['key']} {results.ac_id(a)} ({said(a)}) has no case"
+        for t in results.plan_tickets(plan)
+        for a in results.uncovered_acs(t, [c for c in cases if c.get("ticket") == t["key"]])
+    ] + m.refusals
+    if gaps:
+        raise core.BadInput(
+            f"dispatch: {data / 'plan.json'} is not reconciled: give each gap a case, an exclusion_reason or a "
+            "source_analysis.ruled_out entry (references/planning.md), then dispatch again:\n"
+            + "\n".join(f"- {g}" for g in gaps)
+            + (
+                "\nno saved consumer finder output (.data/consumers.json): its routes are not checked here, and "
+                "REPORT.md lists the missing output as a discovery gap"
+                if m.unchecked
+                else ""
+            )
+        )
+
+
 def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order | None = None) -> dict[str, object]:
     """One explorer's setup: starts the run marker, picks the route's slug, writes <run-folder>/.data/brief-<slug>.md (target,
     run_id, flags, config, card, the cases it gives and their tickets' AC and test data, the project's qa-rules.md, the
@@ -398,19 +427,8 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     mode = order.mode or ("explore" if plan.get("kind") == "explore" else "ticket")
     if plan.get("kind") == "analysis" and mode == "ticket":
         raise core.BadInput("dispatch: plan.json has kind 'analysis' (no test cases yet); run /qa-sdet:qa-plan first")
-    if mode == "ticket" and (gaps := results.plan_gaps(plan, run)):  # ADR 0013: before anything is written
-        missing = results.finder_output_missing(plan, run)  # made before the finder: gated on ACs and entries only
-        raise core.BadInput(
-            f"dispatch: {data / 'plan.json'} is not reconciled: give each gap a case, an exclusion_reason or a "
-            "source_analysis.ruled_out entry (references/planning.md), then dispatch again:\n"
-            + "\n".join(f"- {g}" for g in gaps)
-            + (
-                "\nno saved consumer finder output (.data/consumers.json): its routes are not checked here, and "
-                "REPORT.md lists the missing output as a discovery gap"
-                if missing
-                else ""
-            )
-        )
+    if mode == "ticket":  # ADR 0013: before anything is written
+        _gate(plan, run, data)
     keys = {core.route_key(page), core.route_key(asked)}
     cases = [c for c in _dicts(plan, "cases") if core.route_key(c.get("route")) in keys]
     slug = _brief_slug(data, page, tag)

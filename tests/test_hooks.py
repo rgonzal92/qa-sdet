@@ -524,7 +524,7 @@ class Hooks(Base):
             "repeats id IMP-1",
             "TC-7",
             "IMP-9",
-            "IMP-2 (Reports) has no covering case and no exclusion_reason",
+            "IMP-2 (Reports) has no case on its route and no exclusion_reason.",  # as the dispatch gate says it
         ):
             self.assertIn(want, said)
         self.assertNotIn("IMP-3", said)
@@ -550,7 +550,11 @@ class Hooks(Base):
         plan = {"kind": "analysis", "tickets": [{"key": "P-1"}], "cases": []}
         ruled = {"source_analysis": {"ruled_out": [{"route": "/billing", "reason": "shares only the Button"}]}}
         said = self.written(".data/plan.json", json.dumps({**plan, **ruled}), agent="")
-        self.assertIn("the consumer finder reached /reports (ReportsPage)", said)
+        self.assertIn(
+            "the consumer finder reached /reports (ReportsPage), which is neither an affected location nor in "
+            "source_analysis.ruled_out: make it an affected location, or rule it out with a reason.",
+            said,
+        )  # as the dispatch gate says it
         self.assertNotIn("/billing", said)
 
     def test_a_plan_hears_what_of_may_change_its_briefs_leave_out(self):

@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import codemap, core
+from . import codemap, core, impact_map
 from .workspace import LINE_CHARS, may_change, read_rules
 from .workspace import dicts as _dicts
 from .workspace import flat as _flat
@@ -227,18 +227,15 @@ def _impact_line(x: JsonObj) -> str:
 
 
 def _brief_impact(job: Job):
-    """A ticket brief's Impact focus: plan.json's impact_map entries on this page or named by a given case's
-    impact_ids, at most IMPACT_LINES, each one short line (no page graph: tests/test_graph.py NoGraph)."""
-    from . import results  # results sits below this module
-
+    """A ticket brief's Impact focus: the impact map's affected locations on this page or covered by a given case (an
+    entry with no route), at most IMPACT_LINES, each one short line (no page graph: tests/test_graph.py NoGraph)."""
     if job.mode != "ticket":
         return []
-    named = {str(i) for c in job.given for i in (c["impact_ids"] if isinstance(c.get("impact_ids"), list) else [])}
-    page = core.norm_route(job.page)
+    given, page = {str(c.get("id")) for c in job.given}, core.norm_route(job.page)
     lines = [
-        _impact_line(x)
-        for x in results.impact_items(job.plan)
-        if x["id"] in named or (x.get("route") and core.norm_route(x.get("route")) == page)
+        _impact_line(x.entry)
+        for x in impact_map.read(job.plan).locations
+        if x.route == page or given & {str(c.get("id")) for c in x.cases}
     ]
     return ["", "## Impact focus (route dependencies to watch)", *lines[:IMPACT_LINES]] if lines else []
 

@@ -26,7 +26,7 @@ if TYPE_CHECKING:  # NOSONAR
 
     from .contracts import JsonObj
 
-FILE = "consumers.json"  # the saved walk in <run-folder>/.data/, read by the report's discovery gaps
+FILE = "consumers.json"  # the saved walk in <run-folder>/.data/: impact_map reads it
 CODE_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
 ALL = "*"  # a taint key, an edge's names: every export of the file
 LAZY = "@lazy"  # a router binding to a lazily imported file: the file is the component
@@ -1090,33 +1090,3 @@ def save(run_dir: str | Path, found: JsonObj) -> Path:
     path.parent.mkdir(exist_ok=True)
     core.write(path, json.dumps(found, indent=1, ensure_ascii=False) + "\n")
     return path
-
-
-def saved_routes(run_dir: str | Path) -> list[JsonObj]:
-    """The saved walk's `routes` entries that name a route, for the plan lint: [] when none was saved or it can't be
-    read (gap_texts says so)."""
-    try:
-        data = json.loads((Path(run_dir) / ".data" / FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    items = data.get("routes") if isinstance(data, dict) else None
-    return (
-        [r for r in items if isinstance(r, dict) and isinstance(r.get("route"), str)] if isinstance(items, list) else []
-    )
-
-
-def gap_texts(run_dir: str | Path) -> list[str]:
-    """The saved walk's unresolved spots, one line each, for the report's discovery gaps: [] when none was saved."""
-    path = Path(run_dir) / ".data" / FILE
-    if not path.is_file():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return [f"the consumer finder's saved output .data/{FILE} could not be read"]
-    items = data.get("unresolved") if isinstance(data, dict) else None
-    return (
-        [u["text"] for u in items if isinstance(u, dict) and isinstance(u.get("text"), str)]
-        if isinstance(items, list)
-        else []
-    )

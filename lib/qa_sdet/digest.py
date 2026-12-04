@@ -108,8 +108,8 @@ _LOCATOR_RE = re.compile(
 )  # a test id, a name, an id
 _ROLE_RE = re.compile(r"\s*['\"](\w+)['\"]\s*(,?)")
 # the files whose strings are the plan, draft, spec and code-map lints' words: a lint nudge keeps those and no other
-_LINT_SOURCES = ("hooks/posttooluse.py", "lib/qa_sdet/results.py", "lib/qa_sdet/audit.py",
-                 "lib/qa_sdet/workspace.py", "lib/qa_sdet/codemap.py")  # fmt: skip
+_LINT_SOURCES = ("hooks/posttooluse.py", "lib/qa_sdet/results.py", "lib/qa_sdet/impact_map.py",
+                 "lib/qa_sdet/audit.py", "lib/qa_sdet/workspace.py", "lib/qa_sdet/codemap.py")  # fmt: skip
 _LINT_MARKS = {"host", "app", "email", "home", "query", "ref", "redacted"}  # what the anonymizer writes: <host-1>
 _IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
 _LINT_WORDS: set[str] = set()

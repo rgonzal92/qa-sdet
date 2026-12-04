@@ -145,7 +145,7 @@ class Dispatch(Base):
             {"id": "IMP-1", "area": "Zone list", "route": "/list", "dependency_kind": "direct", "risk": "High",
              "relationship": "Shows the saved limit"},
             {"id": "IMP-2", "area": "Limit rule", "dependency_kind": "upstream", "risk": "High",
-             "relationship": "Shared validation"},
+             "relationship": "Shared validation", "covering_cases": ["TC-1"]},
             {"id": "IMP-3", "area": "Reports", "route": "/reports", "dependency_kind": "downstream", "risk": "Low",
              "relationship": "Sums limits"},
             *({"id": f"IMP-{n}", "area": f"Area {n}", "route": "/list", "dependency_kind": "indirect", "risk": "Low",
@@ -952,6 +952,32 @@ class DispatchGate(Base):
         self.write({**self.plan, "cases": cases, "impact_map": impact})
         self.assertEqual(self.dispatch()[0], 0)
 
+    def test_a_covering_case_the_plan_lacks_covers_nothing(self):  # #20, behaviour change 1
+        cases = [{**c, "impact_ids": ["IMP-1"]} if c["id"] == "TC-1" else c for c in self.plan["cases"]]
+        impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-9"]}]
+        self.write({**self.plan, "cases": cases, "impact_map": impact}, self.WALK)
+        err = self.refused()
+        self.assertIn("- IMP-1 (Speed form, /form) has no case on its route and no exclusion_reason", err)
+        impact[0]["covering_cases"] = ["TC-1", "TC-9"]
+        self.write({**self.plan, "cases": cases, "impact_map": impact}, self.WALK)
+        self.assertEqual(self.dispatch()[0], 0)  # TC-1 covers it; TC-9 still adds nothing
+
+    def test_an_unreadable_saved_walk_is_refused_until_the_finder_runs_again(self):  # #20, behaviour change 2
+        impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]}]
+        cases = [{**c, "impact_ids": ["IMP-1"]} if c["id"] == "TC-1" else c for c in self.plan["cases"]]
+        self.write({**self.plan, "cases": cases, "impact_map": impact})
+        (self.run_dir / ".data/consumers.json").write_text('{"routes": [{"route": "/billing"')  # cut short
+        err = self.refused()
+        self.assertEqual(
+            err.split("then dispatch again:\n", 1)[1].splitlines(),
+            [
+                "- the consumer finder's saved walk (.data/consumers.json) could not be read: run qa-mem consumers "
+                "again with --save <run folder>"
+            ],
+        )
+        self.write({**self.plan, "cases": cases, "impact_map": impact}, self.WALK)  # the finder saved it again
+        self.assertEqual(self.dispatch()[0], 0)
+
     def test_a_finder_route_neither_affected_nor_ruled_out_is_refused_and_named(self):
         walk = {
             "routes": [
@@ -978,13 +1004,10 @@ class DispatchGate(Base):
         self.assertEqual(self.dispatch()[0], 0)
 
     def test_an_analysis_is_never_gated_nor_an_explore_run(self):
-        from qa_sdet import results
-
         impact = [{"id": "IMP-1", "area": "Reports", "route": "/reports", "covering_cases": []}]
         walk = {"routes": [{"route": "/billing", "component": "BillingPage"}]}
         analysis = {**self.plan, "kind": "analysis", "cases": [], "impact_map": impact}
         self.write(analysis, walk)
-        self.assertEqual(results.plan_gaps(analysis, self.run_dir), [])
         code, _, err = self.dispatch()  # a ticket run of it: refused as before, for having no cases yet
         self.assertEqual(code, 2)
         self.assertIn("kind 'analysis'", err)
@@ -1072,6 +1095,23 @@ class BriefLines(Base):
             self.assertIn(said, text)
         self.assertEqual(list(run.iterdir()), [])
 
+    def test_impact_focus_holds_the_pages_locations_and_those_a_given_case_covers(self):  # #20, behaviour change 1
+        """The impact map decides: a location on this page, or one a given case covers (a no-route entry naming it). A
+        case's own impact_ids select nothing: an id the plan lacks, or a case on another page, covers nothing."""
+        run = self.home / "tickets" / "PROJ-1-form"
+        run.mkdir(parents=True)
+        case = {"id": "TC-1", "ticket": "PROJ-1", "route": "/form", "title": "Saves", "impact_ids": ["IMP-2", "IMP-3",
+                "IMP-4"]}  # fmt: skip
+        impact = [
+            {"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": []},  # its page
+            {"id": "IMP-2", "area": "Limit rule", "covering_cases": ["TC-1"]},  # no route: TC-1 covers it
+            {"id": "IMP-3", "area": "Export", "covering_cases": ["TC-9"]},  # no such case
+            {"id": "IMP-4", "area": "Zone list", "route": "/list", "covering_cases": ["TC-1"]},  # TC-1 runs on /form
+        ]
+        text = self.brief(run, {"kind": "ticket", "impact_map": impact}, case)
+        focus = text.split("## Impact focus (route dependencies to watch)\n", 1)[1].split("\n\n")[0].splitlines()
+        self.assertEqual([x.split(" ")[1] for x in focus], ["IMP-1", "IMP-2"])
+
     def test_impact_focus_names_each_affected_locations_component_and_expected(self):
         """references/planning.md, "Impact map": an entry is one affected location; the explorer sees which component
         it is and what a user should see there. An entry without the fields (an older plan) reads as before."""
@@ -1082,7 +1122,7 @@ class BriefLines(Base):
             {"id": "IMP-1", "area": "Speed form", "route": "/form", "dependency_kind": "direct", "risk": "High",
              "relationship": "Reads the agency label", "component": "Pattern label badge",
              "expected": "Badge reads 'Zone pattern'", "context": "role editor; agency North"},
-            {"id": "IMP-2", "area": "Zone list", "route": "/list", "dependency_kind": "downstream", "risk": "Low",
+            {"id": "IMP-2", "area": "Zone list", "route": "/form", "dependency_kind": "downstream", "risk": "Low",
              "relationship": "Shows the saved limit"},
         ]  # fmt: skip
         text = self.brief(run, {"kind": "ticket", "impact_map": impact}, case)

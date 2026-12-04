@@ -14,6 +14,7 @@ from urllib.parse import quote, unquote
 from . import (
     audit,
     core,
+    impact_map,
     jira_dups,
     md,
     report_blocks,
@@ -481,6 +482,7 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any]) -> Report:
     kind, bugs, tickets = fr.kind, fr.bugs, results.plan_tickets(plan)
     fr.warnings.extend(results.unknown_acs(tickets, fr.cases))  # a case naming an AC its ticket lacks covers nothing
     with_status = kind not in ("analysis", "plan")
+    ran = with_status and bool(runs or d["unread"])  # the cases have results: report_sections.unrun reads it back
     cases = [c for c in fr.cases if not c.get("prior")]  # a kept pass is in prior_all
     states, baseline = _db_report_context()
     tri, triaged, changed = _triage(run_dir, runs, cfg, baseline)
@@ -505,6 +507,7 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any]) -> Report:
         leftovers=_leftovers(runs),
         releases=_releases(cfg, tickets),
         evidence=report_sections.build_evidence(run_dir, cases, bugs),
+        impact=impact_map.read(plan, fr.cases if ran else None, run_dir),
     )
     _fill_tickets(rep, fr.tickets)
     return rep
@@ -551,7 +554,7 @@ def validate_report_artifacts(
     """What a reader must hear before REPORT.md and the Jira comments are handed over; [] when all hold: every cited
     evidence file is this folder's and on disk (non-empty); no file holds an unfilled placeholder or a secret-shaped
     value or a code name (md.code_names; backticked text is what a user types) or the plan's revision hash, and REPORT.md no command (agents write the text these come from); the plan lint finds nothing it hasn't said
-    already (a case's unknown AC is a folder warning)."""
+    already: the impact map's warnings (a case's unknown AC is a folder warning)."""
     found = lambda pattern, body, g=0: list(dict.fromkeys(m.group(g) for m in pattern.finditer(body)))
     rels, issues = {x.rel for x in evidence_items}, []
     sa = rep.folder.plan.get("source_analysis")
@@ -573,7 +576,7 @@ def validate_report_artifacts(
         names = md.code_names(said, backticks=False) + [x for x in revision if x in said]
         if names:
             issues.append(f"{name} names code ({', '.join(names)}): write it in the app's words")
-    return issues + [w for w in results.impact_warnings(rep.folder.plan, rep.folder.run_dir) if w not in rep.warnings]
+    return issues + rep.impact.warnings
 
 
 def render_report_bundle(

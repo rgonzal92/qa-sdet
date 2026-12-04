@@ -132,13 +132,13 @@ def _locations(rep: Report, t):
     groups: dict[str, list[str]] = {"Failed": [], "Blocked": [], "Not verified": []}
     verified = 0
     for x in items:
-        status, note = report_sections.impact_status(rep, x)
-        if status == "Verified":
+        status, note = report_sections.location_said(rep, x)
+        if x.status == "verified":
             verified += 1
             continue
-        if status == "Excluded":
-            note = f"left out: {report_sections.flat_value(x.get('exclusion_reason'))}"
-        groups.get(status, groups["Not verified"]).append(f"{report_sections.place(x)} ({note or 'no result'})")
+        if x.status == "excluded":
+            note = f"left out: {x.excluded}"
+        groups.get(status, groups["Not verified"]).append(f"{report_sections.place(x.entry)} ({note or 'no result'})")
     return f"**Affected locations:** {verified} of {len(items)} verified." + "".join(
         f" {head}: {_md_text('; '.join(said))}." for head, said in groups.items() if said
     )
@@ -280,7 +280,7 @@ def plan_comment(rep: Report, t: JsonObj) -> str:
     i = rep.info[t["key"]]
     n_ac, items = len(results.entries(t, "acs")), report_sections.impact_of(rep, t)
     uncovered = results.uncovered_acs(t, i.mine + i.prior)
-    covered = [x for x in items if report_sections.on_route_cases(rep, x)]
+    covered = [x.entry for x in items if x.status == "covered"]
     n = len(i.mine + i.prior)
     said = [
         report_sections.cover_said(n, n_ac, n_ac - len(uncovered), len(items), len(covered))
@@ -289,10 +289,11 @@ def plan_comment(rep: Report, t: JsonObj) -> str:
         else "No cases are planned yet."
     ]
     left = [report_sections.disp_id(results.ac_id(a)) for a in uncovered]
-    why = lambda x: report_sections.flat_value(x.get("exclusion_reason"))
-    left += [report_sections.place(x) for x in items if x not in covered and not why(x)]
+    left += [report_sections.place(x.entry) for x in items if x.status == "uncovered"]
     said += [f"No case yet: {'; '.join(left)}."] if left and n else []
-    said += [f"Left out: {report_sections.place(x)}: {_sentence(why(x))}" for x in items if x not in covered and why(x)]
+    said += [
+        f"Left out: {report_sections.place(x.entry)}: {_sentence(x.excluded)}" for x in items if x.status == "excluded"
+    ]
     return _join(
         [
             "**QA Status:** Not tested yet — test plan ready",

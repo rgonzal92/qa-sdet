@@ -1,6 +1,6 @@
 """The types the code imports for its JSON, for the type checker only: modules import this under TYPE_CHECKING
 (start-up time). The files come from agents, so ingest.check_run, the PostToolUse hook and the readers validate them at
-run time, and a value can still be any JSON. Verdict matches results.VERDICT_ICON (test_properties.ContractsMatchCode).
+run time, and a value can still be any JSON. Each Literal matches the runtime's values (test_properties.ContractsMatchCode).
 """
 
 from __future__ import annotations
@@ -10,6 +10,9 @@ from typing import Any, Literal, TypedDict
 JsonObj = dict[str, Any]  # a parsed JSON object: agents and users write these files, any value is possible
 
 Verdict = Literal["FAIL", "BLOCKED", "PASS WITH NOTES", "PASS", "NOT STARTED"]  # results.VERDICT_ICON
+# an affected location's status (impact_map.Location): before a run the first three, after one all but `covered`
+LocationStatus = Literal["covered", "excluded", "uncovered", "verified", "failed", "blocked", "not verified"]
+WalkState = Literal["saved", "missing", "unreadable"]  # the consumer finder's saved walk (impact_map.ImpactMap.walk)
 
 
 class Marker(TypedDict, total=False):  # qa-out/.active, written by ops.marker_start, read by hooks/guard.py

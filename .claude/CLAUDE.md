@@ -48,7 +48,7 @@ Memory DB
 - `bug_memory`: the bugs memory keeps and their sightings: every write and status move (a run's sighting, REGRESSED and back, a one-run bug dropped, `bug-status`, bug-sync's FIXED), the reads several modules share (`bugs`, the sync JQL), DB path relocation (`move_paths`)
 - `codemap`: the stored code map, `code`, `codemap-forget`
 - `scan`: the source classifier, `codemap-scan`
-- `consumers`: the consumer finder, `consumers` (seed files, identifiers and, with `--ticket`, the files of the commits naming it (else a Jira Development PR count as a gap) up through frontend importers to route files, a backend handler (a seed, or reached from a changed service) across its endpoints to their frontend callers, read-only; its unresolved spots, saved as `.data/consumers.json`, are the report's discovery gaps; `saved_routes` its reached routes, for the plan lint)
+- `consumers`: the consumer finder, `consumers` (seed files, identifiers and, with `--ticket`, the files of the commits naming it (else a Jira Development PR count as a gap) up through frontend importers to route files, a backend handler (a seed, or reached from a changed service) across its endpoints to their frontend callers, read-only; `--save` keeps it as `.data/consumers.json`, the saved walk `impact_map` reads)
 - `trace_memory`: file-SHA1-anchored trace knowledge (`trace_knowledge`, `trace_hints`, `trace_fts`), `trace-save`, `traces`, `forget trace`, freshness verification, bounded retrieval for `prep`, `trace-context`, `card` and `search`, a plan's confirmed affected locations with their files and prep's `suggested_locations` (by route or file, each its own freshness)
 - `cards`: `card`, and the page-knowledge helpers the other readers share
 - `memory`: `search`, `patterns`, `bug-match`, `bug-sync` (Jira's word read), `stale`, questions, facts, the signal baseline
@@ -62,7 +62,8 @@ Browser
 
 Run folder
 - `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows, keyboard)
-- `results`: plan and run files merged into cases, bugs, questions, `unread_plan_key`, and a run folder's results worked out once (`folder_results`): each ticket's verdict, outcome and disposition (`TicketVerdict`), the plan's `ruled_out` routes, the dispatch gate's gaps (`plan_gaps`)
+- `impact_map`: whether each affected location is covered (`read`: the plan, its cases after a run, the saved walk): its covering cases on its route and status, the plan's uncovered entries, unaccounted finder routes, ruled-out routes and discovery gaps, the saved walk's state, the plan lint's impact warnings and the dispatch gate's refusals
+- `results`: plan and run files merged into cases, bugs, questions, `unread_plan_key`, and a run folder's results worked out once (`folder_results`): each ticket's verdict, outcome and disposition (`TicketVerdict`)
 - `audit`: `audit-bugs`, the explorer's stop check
 - `signals`: the run's signal triage (`finish` prints it), `body-check`
 - `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)

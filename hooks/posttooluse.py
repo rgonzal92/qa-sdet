@@ -225,10 +225,10 @@ def file_lint(data):
         except (ValueError, RecursionError) as e:
             lint_note = f"qa-sdet: {name} is not valid JSON ({e}); Write the whole file again."
         else:
-            from qa_sdet import workspace
+            from qa_sdet import impact_map, workspace
 
             warnings = []
-            results.merged_cases(doc if isinstance(doc, dict) else {}, [], warnings)
+            cases = results.merged_cases(doc if isinstance(doc, dict) else {}, [], warnings)
             if (
                 isinstance(doc, dict) and workspace.may_change(doc)[1]
             ):  # an approval the tool can't read approves nothing
@@ -238,8 +238,10 @@ def file_lint(data):
                 )
             if isinstance(doc, dict):
                 warnings += may_change_cut(workspace, doc)
-                warnings += [w + "." for w in results.impact_warnings(doc, p.parent.parent)]
-                warnings += [w + "." for w in results.plain_words_warnings(doc)]
+                impact = impact_map.read(doc, None, p.parent.parent)
+                warnings += [w + "." for w in impact.warnings]
+                warnings += [w + "." for w in results.unknown_acs(results.plan_tickets(doc), cases)]
+                warnings += [w + "." for w in results.plain_words_warnings(doc, impact)]
             lint_note = f"qa-sdet: {name}: {' '.join(warnings)}" if warnings else None
             with contextlib.redirect_stderr(io.StringIO()):  # its notes are the user's terminal's
                 ingest.ingest_pending(qa_out, only=p)

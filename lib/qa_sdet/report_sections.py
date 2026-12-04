@@ -38,7 +38,8 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing s
 if TYPE_CHECKING:  # NOSONAR
     from typing import Any
 
-    from .contracts import JsonObj
+    from .contracts import JsonObj, LocationStatus
+    from .impact_map import ImpactMap, Location
 
 
 # ---------- records, display ids, evidence, outcome; then the head and one builder per section.
@@ -109,6 +110,7 @@ class Report:
     leftovers: list[tuple[str, str, str]]  # (note label, page, what) of the test data a run says is still in the app
     releases: list[str]  # the release names of the one ticket's fix version (releaseTemplates)
     evidence: list[EvidenceItem]  # the evidence registry, in the order Test cases and Defects cite it
+    impact: ImpactMap  # the impact map: each affected location's cases and status, and the plan's gaps
 
 
 def disp_id(v):
@@ -313,8 +315,9 @@ def all_cases(rep: Report):
 
 # ---------- outcome, disposition, confidence (docs/GUIDE.md, Reading REPORT.md); a ticket's are results.ticket_verdict's
 def unrun(rep: Report):
-    """Nothing has run yet: an analysis, a plan, or a folder no run file reported to (an unreadable one did)."""
-    return not rep.with_status or not (rep.runs or rep.unread)
+    """Nothing has run yet: an analysis, a plan, or a folder no run file reported to (an unreadable one did). The impact
+    map was read with or without results on that rule (report._gather): it is said once."""
+    return not rep.impact.ran
 
 
 def explore_outcome(rep: Report):
@@ -421,7 +424,7 @@ def _medium_reasons(rep: Report):
         out.append(_ids_say(gaps, "has no screenshot", "have no screenshot"))
     stuck = [c for c in rep.folder.cases if c["status"] in ("BLOCKED", "NOT_RUN")]
     out += [_ids_say([disp_id(c["id"]) for c in stuck], "did not run", "did not run")] if stuck else []
-    out += ["the dependency trace could not confirm every place"] if discovery_gaps(rep) else []
+    out += ["the dependency trace could not confirm every place"] if rep.impact.discovery_gaps else []
     return out
 
 
@@ -522,12 +525,12 @@ def _lead(rep: Report):
     if not plan and not rep.runs:
         return "Nothing recorded yet: no plan and no test run in this folder."
     n_ac = sum(len(results.entries(t, "acs")) for t in rep.tickets)
-    items = results.impact_items(plan)
+    items = rep.impact.locations
     places = f" and {plural(len(items), 'affected location')}" if items else ""
     if rep.kind == "analysis":
         return f"The analysis found {criteria(n_ac)}{places}. No cases are planned yet."
     if unrun(rep):
-        covered = sum(bool(on_route_cases(rep, x)) for x in items)
+        covered = sum(x.status == "covered" for x in items)
         said = cover_said(len(all_cases(rep)), n_ac, n_ac - len(_uncovered(rep)), len(items), covered)
         return f"The plan's {said}. {NOTHING_RAN}"
     on = f" on build {build_text(rep)}" if _known_builds(rep) else ""
@@ -583,7 +586,7 @@ def _needed(rep: Report):
         asked = [qid for qid, q in open_qs if results.question_rank(q) < 2]
         out = [f"Answer {_and(asked)} (Questions, below)."] if asked else []
         out += [f"{_ac_label(rep, t, a)} has no case." for t, a in _uncovered(rep)] if rep.kind != "analysis" else []
-        out += [f"{place(x)}: no case on its page." for x in _impact_left(rep) if rep.kind != "analysis"]
+        out += [f"{place(x.entry)}: no case on its page." for x in rep.impact.uncovered]
         return out
     out = []
     for b in rep.folder.bugs:
@@ -606,11 +609,10 @@ def _needed(rep: Report):
         for a, r in _ac_results(rep, t):
             if r != "Met" and not (r.startswith("Not met") and told(_ac_cases(rep, t, a))):
                 out.append(f"{_ac_label(rep, t, a)}: {r[0].lower() + r[1:]}.")
-    for x in results.impact_items(rep.folder.plan):
-        status, _ = impact_status(rep, x)
-        if status not in ("Verified", "Excluded") and not (status == "Failed" and told(_impact_cases(rep, x))):
-            r = impact_result(rep, x)
-            out.append(f"{place(x)}: {r[0].lower() + r[1:]}.")
+    for x in rep.impact.locations:
+        if x.status not in ("verified", "excluded") and not (x.status == "failed" and told(x.cases)):
+            r = location_result(rep, x)
+            out.append(f"{place(x.entry)}: {r[0].lower() + r[1:]}.")
     return out
 
 
@@ -808,164 +810,90 @@ def explored_section(rep: Report, t):
     return blocks + ([_items(pages)] if pages else [])
 
 
-# ---------- Affected locations (per ticket): one row per impact_map entry, then what was ruled out or not confirmed
-def _off_route(rep: Report, item):
-    """The covering cases of an impact_map entry that run on another route than its own: they cover nothing."""
-    by_id = {c["id"]: c for c in all_cases(rep)}
-    return [i for i in results.covering_cases(item) if i in by_id and not results.on_route(item, by_id[i])]
+# ---------- Affected locations (per ticket): one row per affected location, then what was ruled out or not confirmed;
+# whether each is covered, and by what, is the impact map's (rep.impact): these only word it
+LOCATION_WORD: dict[LocationStatus, str] = {
+    "verified": "Verified",
+    "failed": "Failed",
+    "blocked": "Blocked",
+    "not verified": "Not verified",
+    "covered": "Not verified",  # before a run: nothing verified it yet
+    "excluded": "Excluded",
+    "uncovered": "Not covered",
+}
 
 
-def on_route_cases(rep: Report, item):
-    off = _off_route(rep, item)
-    return [i for i in results.covering_cases(item) if i not in off]
-
-
-def _impact_coverage(rep: Report, item):
-    """An impact_map entry's coverage from the results of its covering cases on its route: Failed, then Blocked,
-    Verified when every one passed, else Not Verified; with no such case, Excluded (a reason given) or Uncovered (an
-    analysis: Not Verified)."""
-    ids = on_route_cases(rep, item)
-    if not ids:
-        if core.as_text(item.get("exclusion_reason")).strip():
-            return "Excluded"
-        return "Not Verified" if rep.kind == "analysis" else "Uncovered"
-    if unrun(rep):
-        return "Not Verified"
-    got = {c["id"]: c["status"] for c in all_cases(rep)}
-    said = [got.get(i) for i in ids]
-    return (
-        "Failed"
-        if "FAIL" in said
-        else "Blocked"
-        if "BLOCKED" in said
-        else "Verified"
-        if all(x == "PASS" for x in said)
-        else "Not Verified"
-    )
-
-
-def impact_status(rep: Report, item):
-    """(status, note) of an affected location: Verified; Failed (its bugs, else its failed cases); Blocked or Not
-    verified (its cases that did not pass); Excluded; Not covered (no case on its page)."""
-    cov = _impact_coverage(rep, item)
-    cases = _impact_cases(rep, item)
-    if cov == "Failed":
-        failed = [c for c in cases if c["status"] == "FAIL"]
+def location_said(rep: Report, x: Location):
+    """(status, note) of an affected location as REPORT.md says it: Verified; Failed (its bugs, else its failed cases);
+    Blocked or Not verified (its cases that did not pass); Excluded; Not covered (no case on its page)."""
+    if x.status == "failed":
+        failed = [c for c in x.cases if c.get("status") == "FAIL"]
         bugs = [
             bug_ref(rep, b) for b in rep.folder.bugs if any(results.bug_refs(b) & results.case_bugs(c) for c in failed)
         ]
         return "Failed", ", ".join(bugs) or ", ".join(f"{disp_id(c['id'])} failed" for c in failed)
-    status = {"Uncovered": "Not covered", "Not Verified": "Not verified"}.get(cov, cov)
-    if cov in ("Blocked", "Not Verified") and not unrun(rep) and cases:
-        open_ = [c for c in cases if c["status"] != "PASS"]
-        return status, ", ".join(f"{disp_id(c['id'])} {RESULT_SAID[c['status']]}" for c in open_)
-    return status, "no case on its page" if cov == "Uncovered" else ""
+    word = LOCATION_WORD[x.status]
+    if x.status in ("blocked", "not verified") and x.cases:
+        open_ = [c for c in x.cases if c.get("status") != "PASS"]
+        return word, ", ".join(f"{disp_id(c['id'])} {RESULT_SAID[c['status']]}" for c in open_)
+    return word, "no case on its page" if x.status == "uncovered" else ""
 
 
-def _impact_cases(rep: Report, item):
-    """The cases on an affected location's page that cover it."""
-    by_id = {c["id"]: c for c in all_cases(rep)}
-    return [by_id[i] for i in on_route_cases(rep, item) if i in by_id]
-
-
-def impact_result(rep: Report, item):
+def location_result(rep: Report, x: Location):
     """An affected location's Result cell: `Verified`, `Failed: BUG-1`, `Blocked: TC-5 blocked`, `Not verified: TC-5
     not run`, `Excluded`, `Not covered: no case on its page`."""
-    status, note = impact_status(rep, item)
+    status, note = location_said(rep, x)
     return f"{status}: {note}" if note else status
 
 
 def place(x):
-    """An affected location named for a person: `Schedule, Weekday schedule list`."""
+    """An affected location (its impact_map entry) named for a person: `Schedule, Weekday schedule list`."""
     return ", ".join(y for y in (flat_value(x.get("area")), flat_value(x.get("component"))) if y) or x["id"]
 
 
-def _impact_left(rep: Report):
-    """The entries no case on their page covers and no reason excludes."""
-    return [x for x in results.impact_items(rep.folder.plan) if _impact_coverage(rep, x) == "Uncovered"]
-
-
 def impact_of(rep: Report, t):
-    """The impact_map entries shown under ticket `t`: the ticket of their first covering case, else the first ticket."""
-    items = results.impact_items(rep.folder.plan)
+    """The affected locations shown under ticket `t`: the ticket of the first case they name, else the first ticket."""
+    items = rep.impact.locations
     if not rep.multi:
         return items
     owner = {c["id"]: c.get("ticket") for c in all_cases(rep)}
     first = rep.tickets[0]["key"]
-    pick = lambda x: next((owner[i] for i in results.covering_cases(x) if owner.get(i) in rep.folder.keys), first)
+    pick = lambda x: next((owner[i] for i in x.named if owner.get(i) in rep.folder.keys), first)
     return [x for x in items if pick(x) == t["key"]]
 
 
 def affected_section(rep: Report, t):
-    """`Page | Where on it | What the user should see | Cases | Result` (Result after a run), a row per impact_map entry
-    from its `area`, `component`, `expected` and `context` alone, and how many were verified; then (under the first
-    ticket) the pages checked and not affected, and what the trace could not confirm."""
+    """`Page | Where on it | What the user should see | Cases | Result` (Result after a run), a row per affected location
+    from its entry's `area`, `component`, `expected` and `context` alone, and how many were verified; then (under the
+    first ticket) the pages checked and not affected, and what the trace could not confirm."""
     items = impact_of(rep, t)
     first = t is None or t is rep.tickets[0]
-    ruled = results.ruled_out(rep.folder.plan) if first else []
-    gaps = discovery_gaps(rep) if first else []
+    ruled = rep.impact.ruled_out if first else []
+    gaps = rep.impact.discovery_gaps if first else []
     if not (items or ruled or gaps):
         return []
     ran, blocks = not unrun(rep), []
     rows = []
     for x in items:
-        on = on_route_cases(rep, x)
-        what = flat_value(x.get("expected")) + (f" ({c})" if (c := flat_value(x.get("context"))) else "")
-        cases = id_list(on) or ("left out" if _impact_coverage(rep, x) == "Excluded" else "none")
-        result = impact_result(rep, x)
+        e = x.entry
+        what = flat_value(e.get("expected")) + (f" ({c})" if (c := flat_value(e.get("context"))) else "")
+        cases = id_list([c["id"] for c in x.cases]) or ("left out" if x.status == "excluded" else "none")
+        result = location_result(rep, x)
         rows.append(
-            [flat_value(x.get("area")) or "—", flat_value(x.get("component")) or "—", what or "—", cases]
-            + ([_bold(result) if impact_status(rep, x)[0] == "Failed" else result] if ran else [])
+            [flat_value(e.get("area")) or "—", flat_value(e.get("component")) or "—", what or "—", cases]
+            + ([_bold(result) if x.status == "failed" else result] if ran else [])
         )
     if rows:
         head = ["Page", "Where on it", "What the user should see", "Cases"] + (["Result"] if ran else [])
         blocks.append(table(head, rows))
         if ran:
-            verified = sum(impact_status(rep, x)[0] == "Verified" for x in items)
-            blocks.append(f"{verified} of {len(items)} verified.")
+            blocks.append(f"{sum(x.status == 'verified' for x in items)} of {len(items)} verified.")
     if ruled:
         said = [r["route"] + (f": {r['reason']}" if not md.code_names(r["reason"]) else "") for r in ruled]
         blocks += ["Checked, not affected:", _items([_sentence(x) for x in said])]
     if gaps:
         blocks += ["Could not confirm:", _items(gaps)]
     return blocks
-
-
-# discovery gaps (GLOSSARY): each plan.json place that lists spots the dependency trace could not follow or confirm, by
-# its keys from the plan's top, with the words its lines take. A new source is one more line here: Could not confirm
-# lists it and it caps Confidence, with no other report change.
-GAP_SOURCES = {
-    ("source_analysis", "inaccessible_areas"): "Not traced: {}",
-    ("source_analysis", "uncertain_areas"): "Uncertain: {}",
-    ("source_analysis", "memory_corrections"): "Memory corrected: {}",
-}
-
-
-def discovery_gaps(rep: Report):
-    """Each open discovery gap, plain, one line each, unescaped: the plan's (GAP_SOURCES) as written, those its planner
-    wrote in code terms counted instead; the spots the consumer finder's saved walk could not follow, counted; a traced
-    plan with no saved walk (results.finder_output_missing)."""
-    from . import consumers
-
-    out, coded = [], 0
-    for path, said in GAP_SOURCES.items():
-        node: Any = rep.folder.plan
-        for key in path:
-            node = node.get(key) if isinstance(node, dict) else None
-        for x in _texts(node):
-            if md.code_names(x):
-                coded += 1
-            else:
-                out.append(_sentence(said.format(x)))
-    if coded:
-        out.append(
-            f"{plural(coded, 'more place')} the dependency trace could not confirm, described in code terms only."
-        )
-    if found := len(consumers.gap_texts(rep.folder.run_dir)):
-        out.append(f"{plural(found, 'place')} in the code the automatic dependency search could not follow.")
-    if results.finder_output_missing(rep.folder.plan, rep.folder.run_dir):
-        out.append("The automatic dependency search was not run: nothing cross-checked the trace.")
-    return out
 
 
 # ---------- Test cases (per ticket): test data once, the results table after a run, then one block per case
@@ -976,8 +904,7 @@ def _ac_or_place(rep: Report, c):
         return ", ".join(map(disp_id, acs))
     if c.get("ticket") and c["ticket"] not in rep.folder.keys:
         return disp_id(c["ticket"])
-    by_id = {x["id"]: x for x in results.impact_items(rep.folder.plan)}
-    return ", ".join(place(by_id[i]) for i in map(str, _list(c.get("impact_ids"))) if i in by_id)
+    return ", ".join(place(x.entry) for x in rep.impact.locations if str(c["id"]) in {str(k["id"]) for k in x.cases})
 
 
 def _actual(rep: Report, c):
@@ -1306,12 +1233,11 @@ def not_covered(rep: Report):
         out += [f"{x} was blocked." for x in (disp_id(c["id"]) for c in rep.folder.cases if c["status"] == "BLOCKED")]
         out += [f"{x} was not run." for x in (disp_id(c["id"]) for c in rep.folder.cases if c["status"] == "NOT_RUN")]
         out += [f"{cid} has no screenshot." for cid in evidence_gaps(rep.folder.cases, rep.folder.run_dir)]
-    for x in results.impact_items(rep.folder.plan):
-        cov = _impact_coverage(rep, x)
-        if cov == "Excluded":
-            out.append(f"{place(x)}: left out: {_sentence(flat_value(x.get('exclusion_reason')))}")
-        elif cov == "Uncovered":
-            out.append(f"{place(x)}: no case on its page and no reason it is left out.")
+    for x in rep.impact.locations:
+        if x.status == "excluded":
+            out.append(f"{place(x.entry)}: left out: {_sentence(x.excluded)}")
+        elif x.status == "uncovered" and rep.kind != "analysis":
+            out.append(f"{place(x.entry)}: no case on its page and no reason it is left out.")
     for lead in results.leads(rep.runs)[:10]:
         what = " ".join(y for y in (lead["route"], flat_value(lead.get("target"))) if y)
         out.append(_sentence(f"Not followed up: {what}" + (f": {r}" if (r := flat_value(lead.get("reason"))) else "")))

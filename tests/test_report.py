@@ -28,7 +28,7 @@ from support import (
     spacing_problems,
 )
 
-from qa_sdet import cards, core, inbox, ingest, report, report_blocks, report_sections
+from qa_sdet import cards, core, impact_map, inbox, ingest, report, report_blocks, report_sections
 
 RUN1_FAIL = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}
 
@@ -2469,6 +2469,32 @@ class Validation(Rendering):
             report.validate_report_artifacts(rep, r, rep.drafts, [missing]),
         )
 
+    def test_an_affected_location_printed_otherwise_than_the_impact_map_decided_is_named(self):  # #20
+        from qa_sdet import results
+
+        impact = [
+            {"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]},
+            {"id": "IMP-2", "area": "Reports", "route": "/reports", "covering_cases": ["TC-9"]},  # no such case
+        ]
+        d = self.rundir("PROJ-1", plan={**PLAN1_ANSWERED, "impact_map": impact}, runs=[("form", RUN1)])
+        report.write_report(d)
+        rep, r = report._gather(d, core.config(), results.load_run(d)), (d / "REPORT.md").read_text()
+        check = lambda text, drafts=None: report_invariants.issues(rep, text, drafts or rep.drafts)
+        self.assertEqual(check(r), [])
+        row = "| Reports | — | — | none | Not covered: no case on its page |"
+        self.assertIn(row, r)
+        said = check(r.replace(row, "| Reports | — | — | TC-9 | Not verified: TC-9 not run |"))  # as before #20
+        self.assertIn("Affected locations shows [['TC-1', 'Verified'], ['TC-9', 'Not verified']]", said[0])
+        self.assertIn(
+            "Affected locations does not say 1 of 2 verified",
+            check(r.replace("1 of 2 verified.", "2 of 2 verified."))[0],
+        )
+        comment = {"jira-comment.txt": rep.drafts["jira-comment.txt"].replace("1 of 2 verified", "2 of 2 verified")}
+        self.assertIn(
+            "jira-comment.txt does not say '**Affected locations:** 1 of 2 verified.', as the impact map",
+            check(r, comment),
+        )
+
     def test_a_passed_outcome_over_an_open_blocking_question_is_named(self):
         _, rep, r = self.rendered()
         rep.folder.plan = {**rep.folder.plan, "questions": ["Q1 [BLOCKING] Is 0 valid?"]}
@@ -2534,7 +2560,8 @@ if __name__ == "__main__":
 
 
 class ImpactMap(Rendering):
-    """plan.json's impact_map (references/planning.md): each affected location's result from its cases' results."""
+    """How REPORT.md, its handoff and the Jira comment word the impact map (qa_sdet.impact_map decides it: its tests are
+    tests/test_impact_map.py)."""
 
     def plan(self, kind="ticket", impact=None):
         cases = [*PLAN1["cases"], {"id": "TC-3", "ticket": "PROJ-1", "title": "List", "route": "/list"}]
@@ -2616,31 +2643,51 @@ class ImpactMap(Rendering):
             (d / "jira-comment.txt").read_text(),
         )
 
-    def test_only_a_case_on_its_route_verifies_an_affected_location_and_the_count_says_n_of_m(self):
+    def test_a_location_the_map_leaves_uncovered_reads_not_covered_everywhere(self):  # #20, behaviour change 1
+        """A covering case the plan lacks (TC-9) or one on another page (TC-1 for /zones) covers nothing: before a run,
+        in REPORT.md and the plan's Jira comment; after one, in REPORT.md and the ticket's Jira comment."""
         impact = [
             {"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]},
-            {"id": "IMP-2", "area": "Limit rule", "covering_cases": ["TC-2"]},  # no route: an older plan's entry
-            {"id": "IMP-3", "area": "Zone list", "route": "/list", "covering_cases": ["TC-3"]},
-            {"id": "IMP-4", "area": "Zones", "route": "/zones", "covering_cases": ["TC-1"]},  # TC-1 runs on /form
-            {"id": "IMP-5", "area": "Reports", "route": "/reports", "covering_cases": ["TC-1", "TC-3"]},
+            {"id": "IMP-2", "area": "Reports", "route": "/reports", "covering_cases": ["TC-9"]},
+            {"id": "IMP-3", "area": "Zones", "route": "/zones", "covering_cases": ["TC-1"]},
         ]
-        run = {**RUN1, "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "PASS"},
-                                 {"id": "TC-3", "status": "PASS"}]}  # fmt: skip
-        _, r = self.render_run([("form", run)], plan=self.plan(impact=impact))
-        impact_text = section(r, "Affected locations")
+        d, r = self.render_run([], plan=self.plan(kind="plan", impact=impact))
+        rows = report_invariants._rows(section(r, "Affected locations"), "Page")
+        self.assertEqual([(x[0], x[3]) for x in rows], [("Speed form", "TC-1"), ("Reports", "none"), ("Zones", "none")])
+        self.assertIn("- Reports: no case on its page.\n- Zones: no case on its page.\n", section(r, "Summary"))
+        comment = (d / "jira-comment.txt").read_text()
+        self.assertIn("3 cases cover 2 of 2 acceptance criteria and 1 of 3 affected locations: Speed form.", comment)
+        self.assertIn("No case yet: Reports; Zones.", comment)
+        run = {**RUN1, "cases": [*RUN1["cases"], {"id": "TC-3", "status": "PASS"}, {"id": "TC-9", "status": "PASS"}]}
+        d, r = self.render_run([("form", run)], plan=self.plan(impact=impact))
+        rows = report_invariants._rows(section(r, "Affected locations"), "Page")
         self.assertEqual(
-            [(x[0], x[3], x[4]) for x in report_invariants._rows(impact_text, "Page")],
+            [(x[0], x[3], x[4]) for x in rows],
             [
                 ("Speed form", "TC-1", "Verified"),
-                ("Limit rule", "TC-2", "Verified"),
-                ("Zone list", "TC-3", "Verified"),
-                ("Zones", "none", "Not covered: no case on its page"),  # a case on another page covers nothing
-                ("Reports", "none", "Not covered: no case on its page"),
+                ("Reports", "none", "Not covered: no case on its page"),  # TC-9 passed, but no plan case is TC-9
+                ("Zones", "none", "Not covered: no case on its page"),
             ],
         )
-        self.assertIn("3 of 5 verified.", impact_text)
-        self.assertIn("- Zones: no case on its page and no reason it is left out.\n", section(r, "Not covered"))
-        self.assertNotIn("- Speed form", section(r, "Not covered"))
+        self.assertIn("1 of 3 verified.", section(r, "Affected locations"))
+        self.assertIn(
+            "**Affected locations:** 1 of 3 verified. Not verified: Reports (no case on its page); Zones (no case on "
+            "its page).",
+            (d / "jira-comment.txt").read_text(),
+        )
+
+    def test_a_case_names_only_the_locations_it_covers(self):  # #20: Test cases never names one it doesn't cover
+        cases = [*PLAN1["cases"], {"id": "TC-3", "ticket": "PROJ-1", "title": "List", "route": "/list",
+                                   "impact_ids": ["IMP-1", "IMP-2", "IMP-3"]}]  # fmt: skip
+        impact = [
+            {"id": "IMP-1", "area": "Zone list", "route": "/list", "covering_cases": ["TC-3"]},
+            {"id": "IMP-2", "area": "Zones", "route": "/zones", "covering_cases": ["TC-3"]},  # TC-3 runs on /list
+            {"id": "IMP-3", "area": "Reports", "route": "/reports", "covering_cases": ["TC-9"]},  # no such case
+        ]
+        run = {**RUN1, "cases": [*RUN1["cases"], {"id": "TC-3", "status": "PASS"}]}
+        _, r = self.render_run([("form", run)], plan={**self.plan(impact=impact), "cases": cases})
+        rows = {x[0]: x[2] for x in report_invariants._rows(section(r, "Test cases"), "Case")}
+        self.assertEqual(rows["TC-3"], "Zone list")
 
     def test_an_affected_location_shows_its_component_what_a_user_should_see_and_what_it_needs(self):
         """references/planning.md, "Impact map": `component`, `expected` and `context` (text or a list) are the row;
@@ -2686,8 +2733,7 @@ class ImpactMap(Rendering):
     def test_the_handoff_warns_of_an_impacted_area_with_no_case_and_no_reason(self):
         d, _ = self.render_run([("form", RUN1)], plan=self.plan())
         h = self.handoff(d)
-        self.assertIn("IMP-5", h)
-        self.assertIn("no covering case and no exclusion_reason", h)
+        self.assertIn("- IMP-5 (Reports, /reports) has no case on its route and no exclusion_reason\n", h)
 
     def test_a_shared_endpoints_page_the_impact_map_names_is_listed_once(
         self,
@@ -2764,7 +2810,7 @@ class DiscoveryGaps(Rendering):
 
     def test_a_new_gap_source_is_listed_and_caps_confidence_with_no_other_report_change(self):
         later = {("finder", "unresolved"): "Not followed by the finder: {}"}
-        with mock.patch.dict(report_sections.GAP_SOURCES, later):
+        with mock.patch.dict(impact_map.GAP_SOURCES, later):
             r = self.render(finder={"unresolved": ["the widget the reports page loads by name"]})
             coded = self.render(finder={"unresolved": ["import(widgetName) in ReportsPage.jsx"]})
         self.assertIn(
