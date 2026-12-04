@@ -305,7 +305,7 @@ REPORT.md is written for anyone on the team: no commands, no paths. A short bug 
 3. **Results** — one table, a row per test case: where its expected result comes from, what was expected and seen, its status (`PASS`, `FAIL`, `BLOCKED`, `NOT EXECUTED`, `INCONCLUSIVE`) and its evidence. Before it, when the ticket has acceptance criteria, each criterion's status (Met, Not Met, Partially Met, Not Verified, Requires Clarification).
 4. **Findings** — each bug: severity, confidence, expected and actual, impact, a suspected cause (never stated as fact), steps, evidence.
 5. **Coverage and Limitations** — what wasn't tested, the discovery gaps (where the dependency trace could not follow or confirm a link), and the test data a run changed or left behind.
-6. **Risks and Open Questions** — what else may be affected, what may still be wrong, and every question with what is assumed until it is answered.
+6. **Risks and Open Questions** — what else may be affected (n of m affected locations verified, each only by a case on its route), what may still be wrong, and every question with what is assumed until it is answered.
 7. **Supporting Evidence** — every screenshot, draft and spec.
 
 Your to-do list (bugs to file, the Jira comment to post, what to check first) is not in REPORT.md: `/qa-sdet:qa-run --report-only` prints it, as `qa-mem report <folder> --handoff` does.

@@ -1300,5 +1300,75 @@ class QuestionsAndStatuses(unittest.TestCase):
         self.assertEqual((later[0]["assumption"], later[0]["resolution_impact"]), ("x", ""))  # filled in; 3 no text
 
 
+class ImpactWarnings(unittest.TestCase):
+    """The plan lint (results.impact_warnings, what the plan hook says at write): an affected location is covered only
+    by a case on its route, both sides of the link agree, and a case names only its ticket's ACs."""
+
+    @staticmethod
+    def plan(cases, impact, kind="plan"):
+        return {**PLAN1, "kind": kind, "cases": cases, "impact_map": impact}
+
+    def test_a_covering_case_on_another_route_is_named(self):
+        cases = [
+            {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/form", "impact_ids": ["IMP-1"]},
+            {"id": "TC-2", "ticket": "PROJ-1", "ac": "AC-1", "route": "/zones/", "impact_ids": ["IMP-1"]},
+            {"id": "TC-3", "ticket": "PROJ-1", "ac": "AC-1", "route": "", "impact_ids": ["IMP-1"]},
+            {"id": "TC-4", "ticket": "PROJ-1", "ac": "AC-1", "route": "/form", "impact_ids": ["IMP-2"]},
+        ]
+        impact = [
+            {"id": "IMP-1", "area": "Zones", "route": "/zones", "covering_cases": ["TC-1", "TC-2", "TC-3"]},
+            {"id": "IMP-2", "area": "Limit rule", "covering_cases": ["TC-4"]},  # no route: any case covers it
+        ]
+        said = results.impact_warnings(self.plan(cases, impact))
+        self.assertEqual(
+            [w for w in said if "route" in w],
+            [
+                "IMP-1 (/zones) names TC-1, which runs on /form: a case covers an affected location on its route only",
+                "IMP-1 (/zones) names TC-3, which has no route: a case covers an affected location on its route only",
+            ],
+        )
+
+    def test_a_cases_impact_ids_and_an_entrys_covering_cases_must_agree_both_ways(self):
+        cases = [
+            {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "impact_ids": ["IMP-1", "IMP-2"]},
+            {"id": "TC-2", "ticket": "PROJ-1", "ac": "AC-1"},  # no impact_ids at all
+        ]
+        impact = [
+            {"id": "IMP-1", "area": "Form", "covering_cases": ["TC-1"]},  # both sides agree
+            {"id": "IMP-2", "area": "List", "covering_cases": ["TC-2"]},
+            {"id": "IMP-3", "area": "Old", "covering_cases": ["TC-9"]},  # names no case: said once, as before
+        ]
+        said = results.impact_warnings(self.plan(cases, impact))
+        self.assertEqual(
+            [w for w in said if "agree" in w],
+            [
+                "IMP-2 names TC-2, but TC-2's impact_ids don't list IMP-2: the two must agree",
+                "TC-1 names IMP-2, but IMP-2's covering_cases don't list TC-1: the two must agree",
+            ],
+        )
+        self.assertEqual([w for w in said if "TC-9" in w], ["IMP-3 names TC-9, which no case has"])
+
+    def test_a_case_naming_an_ac_its_ticket_doesnt_list_is_named_impact_map_or_not(self):
+        cases = [
+            {"id": "TC-1", "ticket": "PROJ-1", "ac": " ac-1 , AC-9"},
+            {"id": "TC-2", "ac": ["AC-2", "AC-7"]},  # a one-ticket plan: a case naming no ticket is its ticket's
+        ]
+        plan = {**PLAN1, "cases": cases}
+        want = [
+            "TC-1 names AC-9, which PROJ-1 doesn't have: fix the case's `ac` in plan.json",
+            "TC-2 names AC-7, which PROJ-1 doesn't have: fix the case's `ac` in plan.json",
+        ]
+        self.assertEqual(results.impact_warnings(plan), want)
+        self.assertEqual(results.impact_warnings({**plan, "impact_map": []}), want)
+        no_acs = {**plan, "tickets": [{**PLAN1["tickets"][0], "acs": []}]}
+        self.assertEqual(results.impact_warnings(no_acs), [])  # a ticket with no ACs listed: nothing to check against
+
+    def test_an_old_plan_with_no_impact_map_or_routes_still_lints(self):
+        self.assertEqual(results.impact_warnings(PLAN1), [])
+        cases = [{"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "impact_ids": ["IMP-1"]}]
+        impact = [{"id": "IMP-1", "area": "Form", "covering_cases": ["TC-1"]}]
+        self.assertEqual(results.impact_warnings(self.plan(cases, impact)), [])
+
+
 if __name__ == "__main__":
     unittest.main()

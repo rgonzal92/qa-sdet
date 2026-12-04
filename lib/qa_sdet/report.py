@@ -131,17 +131,6 @@ def _safe_key(key):
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", str(key or "")))
 
 
-def _warn_unknown_acs(tickets, cases, warnings):
-    """A case naming an AC its ticket doesn't list covers nothing: a warning says so."""
-    for t in tickets:  # a case naming an AC its ticket doesn't list covers nothing: say so
-        have = {results.ac_key(results.ac_id(a)) for a in results.entries(t, "acs") if results.ac_id(a)}
-        for c in (c for c in cases if have and c.get("ticket") == t["key"]):
-            warnings += [
-                f"{c['id']} names {a}, which {t['key']} doesn't have: fix the case's `ac` in plan.json"
-                for a in sorted(results.case_acs(c) - have)
-            ]
-
-
 def _questions(plan, runs):
     """Every question of the plan and the runs, merged: the open ones by priority, then the resolved ones."""
     q_items = results.question_items(plan, "test plan") + [
@@ -473,7 +462,7 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any]) -> Report:
     plan, runs = d["plan"], d["runs"]
     fr = results.folder_results(run_dir, d)
     kind, bugs, tickets = fr.kind, fr.bugs, results.plan_tickets(plan)
-    _warn_unknown_acs(tickets, fr.cases, fr.warnings)
+    fr.warnings.extend(results.unknown_acs(tickets, fr.cases))  # a case naming an AC its ticket lacks covers nothing
     with_status = kind not in ("analysis", "plan")
     cases = [c for c in fr.cases if not c.get("prior")]  # a kept pass is in prior_all
     routes = sorted({core.norm_route(r.get("target")) for _, r in runs if str(r.get("target") or "").startswith("/")})
@@ -538,7 +527,8 @@ def validate_report_artifacts(
 ) -> list[str]:
     """What a reader must hear before REPORT.md and the Jira comments are handed over; [] when all hold: every cited
     E-nnn is this folder's and on disk (non-empty); no file holds an unfilled placeholder or a secret-shaped value, and
-    REPORT.md no command (agents write the text these come from); plan.json's impact_map has no gap."""
+    REPORT.md no command (agents write the text these come from); the plan lint finds nothing it hasn't said already
+    (a case's unknown AC is a folder warning)."""
     found = lambda pattern, body, g=0: list(dict.fromkeys(m.group(g) for m in pattern.finditer(body)))
     by_ref, issues = {x.ref: x for x in evidence_items}, []
     for ref in sorted(set(re.findall(r"\[(E-\d{3})\]\(", report_md))):
@@ -554,7 +544,7 @@ def validate_report_artifacts(
         issues += [f"{name} holds an unfilled placeholder: {x}" for x in found(PLACEHOLDER_RE, body)]
         if scrub.redact(body) != body:
             issues.append(f"{name} holds a secret-shaped value the scrubber would redact")
-    return issues + results.impact_warnings(rep.folder.plan)  # plan.json's impact_map: a gap the reader must see
+    return issues + [w for w in results.impact_warnings(rep.folder.plan) if w not in rep.warnings]
 
 
 def render_report_bundle(

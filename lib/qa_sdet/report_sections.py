@@ -1180,7 +1180,13 @@ def _limitations(rep: Report):
         if results.drift_of(t)
     ]
     out += [
-        f"{x['id']} ({_flat_value(x.get('area')) or '?'}) has no covering test case and no exclusion reason."
+        f"{x['id']} ({_flat_value(x.get('area')) or '?'}) has no "
+        + (
+            f"test case on its route ({core.norm_route(x.get('route'))})"
+            if _off_route(rep, x)
+            else "covering test case"
+        )
+        + " and no exclusion reason."
         for x in results.impact_items(rep.folder.plan)
         if rep.kind != "analysis" and _impact_coverage(rep, x) == "Uncovered"
     ]
@@ -1262,10 +1268,18 @@ def _page_coverage(rep: Report, page):
     return "Blocked" if "blocked" in words else "Verified" if "completed" in words else "Not Verified"
 
 
+def _off_route(rep: Report, item):
+    """The covering cases of an impact_map entry that run on another route than its own: they cover nothing."""
+    by_id = {c["id"]: c for c in all_cases(rep)}
+    return [i for i in results.covering_cases(item) if i in by_id and not results.on_route(item, by_id[i])]
+
+
 def _impact_coverage(rep: Report, item):
-    """An impact_map entry's coverage from its covering cases' results: Failed, then Blocked, Verified when every one
-    passed, else Not Verified; with no case, Excluded (a reason given) or Uncovered (an analysis: Not Verified)."""
-    ids = results.covering_cases(item)
+    """An impact_map entry's coverage from the results of its covering cases on its route: Failed, then Blocked,
+    Verified when every one passed, else Not Verified; with no such case, Excluded (a reason given) or Uncovered (an
+    analysis: Not Verified)."""
+    off = _off_route(rep, item)
+    ids = [i for i in results.covering_cases(item) if i not in off]
     if not ids:
         if core.as_text(item.get("exclusion_reason")).strip():
             return "Excluded"
@@ -1291,11 +1305,14 @@ def _impact_rows(rep: Report):
     for x in results.impact_items(rep.folder.plan):
         route = core.norm_route(x.get("route")) if x.get("route") else ""
         area = " ".join(y for y in (x["id"], _flat_value(x.get("area")), f"({route})" if route else "") if y)
+        off = _off_route(rep, x)
+        on = [i for i in results.covering_cases(x) if i not in off]
         why = "; ".join(
             y
             for y in (
                 ": ".join(z for z in (_flat_value(x.get("dependency_kind")), _flat_value(x.get("relationship"))) if z),
-                f"covered by {', '.join(map(disp_id, results.covering_cases(x)))}" if results.covering_cases(x) else "",
+                f"covered by {', '.join(map(disp_id, on))}" if on else "",
+                f"off its route: {', '.join(map(disp_id, off))}" if off else "",
                 f"excluded: {_flat_value(x.get('exclusion_reason'))}" if _flat_value(x.get("exclusion_reason")) else "",
             )
             if y
@@ -1347,9 +1364,12 @@ def regression_section(rep: Report):
         if gaps
         else "Every affected area was verified on this build."
     )
+    items = results.impact_items(rep.folder.plan)
+    verified = sum(_impact_coverage(rep, x) == "Verified" for x in items)
+    count = f"Impact coverage: {verified} of {len(items)} affected locations verified on their route. " if items else ""
     return [
         table(("Affected Area", "Reason for Potential Impact", "Risk", "Coverage Status"), rows),
-        md.paragraph(note),
+        md.paragraph(count + note),
     ]
 
 

@@ -554,6 +554,7 @@ class Report(Base):
         h = report.render_handoff(d)
         self.assertIn("\n\n✅ PASS · ", h)
         self.assertIn("TC-2 names AC-9, which PROJ-1 doesn't have", h.split("## Problems reading this folder")[1])
+        self.assertEqual(h.count("TC-2 names AC-9"), 1)  # the plan lint says it too: the handoff, once
 
     def test_the_steps_fold_names_each_cases_page_and_priority(self):
         plan = {
@@ -2638,6 +2639,29 @@ class ImpactMap(Rendering):
         self.assertNotIn("IMP-4 (", limits)
         self.assertIn("the billing service (no repo)", limits)
 
+    def test_only_a_case_on_its_route_verifies_an_affected_location_and_the_count_says_n_of_m(self):
+        impact = [
+            {"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]},
+            {"id": "IMP-2", "area": "Limit rule", "covering_cases": ["TC-2"]},  # no route: an older plan's entry
+            {"id": "IMP-3", "area": "Zone list", "route": "/list", "covering_cases": ["TC-3"]},
+            {"id": "IMP-4", "area": "Zones", "route": "/zones", "covering_cases": ["TC-1"]},  # TC-1 runs on /form
+            {"id": "IMP-5", "area": "Reports", "route": "/reports", "covering_cases": ["TC-1", "TC-3"]},
+        ]
+        run = {**RUN1, "cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "PASS"},
+                                 {"id": "TC-3", "status": "PASS"}]}  # fmt: skip
+        _, r = self.render_run([("form", run)], plan=self.plan(impact=impact))
+        impact_text = section(r, "Regression Impact Assessment")
+        line = lambda imp: next(x for x in impact_text.splitlines() if f"| {imp} " in x)
+        for imp, cov in (("IMP-1", "Verified"), ("IMP-2", "Verified"), ("IMP-3", "Verified"), ("IMP-4", "Uncovered"),
+                         ("IMP-5", "Uncovered")):  # fmt: skip
+            self.assertTrue(line(imp).rstrip().endswith(f"| {cov} |"), line(imp))
+        self.assertIn("off its route: TC-001", line("IMP-4"))
+        self.assertNotIn("covered by", line("IMP-4"))
+        self.assertIn("Impact coverage: 3 of 5 affected locations verified on their route.", impact_text)
+        limits = section(r, "Coverage and Limitations")
+        self.assertIn("IMP-4 (Zones) has no test case on its route (/zones) and no exclusion reason.", limits)
+        self.assertNotIn("IMP-1 (", limits)
+
     def test_an_unrun_plan_or_an_analysis_shows_its_areas_not_verified_and_asks_no_cases_of_an_analysis(self):
         d, r = self.render_run([], plan=self.plan(kind="plan"))
         impact = section(r, "Regression Impact Assessment")
@@ -2671,7 +2695,8 @@ class ImpactMap(Rendering):
         with mock.patch.object(report, "_db_report_context", side_effect=shared):
             _, r = self.render_run([("form", RUN1)], plan=self.plan(impact=impact))
         rows = section(r, "Regression Impact Assessment").splitlines()
-        self.assertEqual(len([x for x in rows if "/reports" in x]), 1)  # its impact row, not the code map's again
+        # its impact row, not the code map's again (TC-1 runs on /form: the note below the table names it unverified)
+        self.assertEqual(len([x for x in rows if x.startswith("|") and "/reports" in x]), 1)
         self.assertTrue(any(x.startswith("| /list |") for x in rows))
 
     def test_out_of_scope_findings_render_in_source_analysis_without_affecting_limitations_or_verdict(self):

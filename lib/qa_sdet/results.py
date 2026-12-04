@@ -243,18 +243,52 @@ def covering_cases(item: JsonObj) -> list[str]:
     return [str(c).strip() for c in said if str(c).strip()] if isinstance(said, list) else []
 
 
+def _impact_ids(case: JsonObj) -> list[str]:
+    said = case.get("impact_ids")
+    return [str(i) for i in said] if isinstance(said, list) else []  # as the brief's Impact focus reads them
+
+
+def on_route(item: JsonObj, case: JsonObj) -> bool:
+    """Whether `case` runs on impact_map entry `item`'s route: only such a case covers it. An entry with no route (an
+    older plan's, or one no browser reaches) takes a case on any route."""
+    route = core.norm_route(item.get("route"))
+    return not route or core.norm_route(case.get("route")) == route
+
+
+def _off_route(iid: str, item: JsonObj, cid: str, case: JsonObj) -> list[str]:
+    """The lint's word on covering case `cid` when it runs on another route than entry `iid`'s."""
+    if on_route(item, case):
+        return []
+    where = core.norm_route(case.get("route"))
+    return [
+        f"{iid} ({core.norm_route(item.get('route'))}) names {cid}, which "
+        + (f"runs on {where}" if where else "has no route")
+        + ": a case covers an affected location on its route only"
+    ]
+
+
 def impact_warnings(plan: JsonObj) -> list[str]:
+    """The plan lint: what is wrong with plan.json's impact_map (_impact_map_warnings), then each case naming an AC its
+    ticket doesn't list (unknown_acs)."""
+    if not isinstance(plan, dict):
+        return []
+    return _impact_map_warnings(plan) + unknown_acs(plan_tickets(plan), merged_cases(plan, [], []))
+
+
+def _impact_map_warnings(plan: JsonObj) -> list[str]:
     """What is wrong with plan.json's impact_map: a bad or repeated id, a covering case or a case's impact_ids entry
-    that names nothing, and (not in an analysis, which has no cases yet) an entry with neither covering cases nor an
-    exclusion_reason. [] without an impact_map."""
-    items = plan.get("impact_map") if isinstance(plan, dict) else None
+    that names nothing, a covering case on another route than its entry's, a case's impact_ids and an entry's
+    covering_cases that disagree, and (not in an analysis, which has no cases yet) an entry with neither covering cases
+    nor an exclusion_reason. [] without an impact_map."""
+    items = plan.get("impact_map")
     if items is None:
         return []
     if not isinstance(items, list):
         return ["`impact_map` must be a list of objects (references/planning.md)"]
     analysis = plan.get("kind") == "analysis"
     cases = [c for c in plan.get("cases") or [] if isinstance(c, dict)] if isinstance(plan.get("cases"), list) else []
-    case_ids = {str(c.get("id")) for c in cases}
+    by_id = {str(c.get("id")): c for c in reversed(cases)}  # an id's first case, the one merged_cases keeps
+    case_ids = set(by_id)
     out, seen = [], set()
     for n, x in enumerate(items, 1):
         iid = str(x.get("id") or "") if isinstance(x, dict) else ""
@@ -267,11 +301,21 @@ def impact_warnings(plan: JsonObj) -> list[str]:
         out += [
             f"{iid} names {tc}, which no case has" for tc in covering_cases(x) if tc not in case_ids and not analysis
         ]
+        for tc in (tc for tc in covering_cases(x) if tc in case_ids):
+            out += _off_route(iid, x, tc, by_id[tc])
+            if iid not in _impact_ids(by_id[tc]):
+                out.append(f"{iid} names {tc}, but {tc}'s impact_ids don't list {iid}: the two must agree")
         if not analysis and not covering_cases(x) and not core.as_text(x.get("exclusion_reason")).strip():
             out.append(f"{iid} ({core.as_text(x.get('area')) or '?'}) has no covering case and no exclusion_reason")
+    named = {str(x["id"]): covering_cases(x) for x in impact_items(plan)}
     for c in cases:
-        ids = c["impact_ids"] if isinstance(c.get("impact_ids"), list) else []
-        out += [f"{c.get('id')} names {i}, which impact_map does not list" for i in map(str, ids) if i not in seen]
+        for i in _impact_ids(c):
+            if i not in seen:
+                out.append(f"{c.get('id')} names {i}, which impact_map does not list")
+            elif str(c.get("id")) not in named[i]:
+                out.append(
+                    f"{c.get('id')} names {i}, but {i}'s covering_cases don't list {c.get('id')}: the two must agree"
+                )
     return out
 
 
@@ -535,6 +579,20 @@ def case_acs(c):
     ac = c.get("ac")
     ids = ac if isinstance(ac, list) else re.split(r"[,;]", str(ac or ""))
     return {ac_key(a) for a in ids if isinstance(a, (str, int)) and not isinstance(a, bool) and str(a).strip()}
+
+
+def unknown_acs(tickets: Iterable[JsonObj], cases: Iterable[JsonObj]) -> list[str]:
+    """A warning for each AC a case (merged_cases', its ticket resolved) names that its ticket doesn't list: that
+    case covers nothing. A ticket listing no AC is not checked."""
+    out, cases = [], list(cases)
+    for t in tickets:
+        have = {ac_key(ac_id(a)) for a in entries(t, "acs") if ac_id(a)}
+        for c in (c for c in cases if have and c.get("ticket") == t["key"]):
+            out += [
+                f"{c['id']} names {a}, which {t['key']} doesn't have: fix the case's `ac` in plan.json"
+                for a in sorted(case_acs(c) - have)
+            ]
+    return out
 
 
 def blocked_runs(cases, runs):

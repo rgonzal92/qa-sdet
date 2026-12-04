@@ -29,7 +29,7 @@ Cases (planning.md, Cases): `TC-1..n`; honor `rules` from `qa-rules.md` so forbi
 
 The plan's `kind` is `plan` (`qa-plan`, `qa-verify --review`), or `ticket` when the folder was tested before or a run follows at once (`qa-verify`). `qa-plan` writes it with no `may_change` (no run follows: name the records and settings the cases need in `test_data`; the run asks the user for them) and runs `qa-mem report '<run-folder>'`. Before a run, `qa-verify` writes it in the one write after Stage 3's may-change question.
 
-Done when every AC has a case, every case has an id, a route (or is said to lack one) and a priority, and every impact_map entry has covering cases or an exclusion_reason.
+Done when every AC has a case, every case has an id, a route (or is said to lack one) and a priority, and every impact_map entry has covering cases on its route or an exclusion_reason.
 
 ## Stage 3: Execute
 Runs the cases of a plan that has them; never writes a plan or cases from scratch. A folder whose plan is missing, or of `kind` `analysis`, or holds no case: stop before opening a browser and point to `/qa-sdet:qa-plan <keys>` (or `/qa-sdet:qa-verify <keys>`); `qa-mem dispatch` refuses an analysis too.
