@@ -821,6 +821,8 @@ def sed_print(seg):
 
 def sed_ok(call, seg):
     """A sed_print command whose files are run reads (run_read), or for the explorer, the plugin's references."""
+    if not sed_print(seg):
+        return False
     files = seg.plain[2:]  # one or more: piped input is not approved (the user's choice, #34)
 
     def ref(w):
@@ -981,7 +983,7 @@ def approvable(call, seg):
     if name in FILTERS:
         return filter_ok(call, seg)
     if name == "sed":
-        return sed_print(seg) and sed_ok(call, seg)
+        return sed_ok(call, seg)
     if name == "ls":
         flags, targets = [w for w in words if w.startswith("-")], [w for w in words if not w.startswith("-")]
         return all(re.fullmatch(r"-[la1htrS]+", f) for f in flags) and all(
@@ -1111,7 +1113,7 @@ def check_bash(call, cmd):
             seg.redir_dollar or any(DOLLAR in w for w in seg.words[seg.i :])
         ):
             return expands(next((w.translate(PLAIN) for w in seg.words[seg.i :] if DOLLAR in w), "a redirection"))
-        if name not in GUARDED_TOOLS and name not in DATA_ONLY and not (name == "sed" and sed_print(seg)):
+        if name not in GUARDED_TOOLS and name not in DATA_ONLY and not (name == "sed" and sed_ok(call, seg)):
             plain = [w.translate(PLAIN) for w in seg.words]
             tool = next((t for w in plain if (t := _tool_in(w))), "")
             if tool:
@@ -1261,7 +1263,7 @@ def verdict(data):
 
 def _no_run(call, reason):
     """The explorer's write denial, with how to start a run when none names its folder (it was called by hand)."""
-    return reason + NO_RUN if reason == RUN_FILES and not call.run else reason
+    return reason + NO_RUN if reason == RUN_FILES and not call.marker else reason
 
 
 def evaluate(data):

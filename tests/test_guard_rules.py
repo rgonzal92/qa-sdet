@@ -1151,6 +1151,9 @@ class ClosedGrammar(Case):
             with self.subTest(cmd=cmd):
                 self.assertNotEqual(ex(cmd), "allow")
         self.assertEqual(ex(f"sed -n '1p;e playwright-cli' '{page}'"), "deny")  # a script still may run what it names
+        for cmd in (f"sed -n 1p '{ERUN}/playwright-cli-x.txt'", "sed -n 1p qa-mem", f"sed -n 1p acli '{page}'"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(ex(cmd), "deny")  # a guarded tool named outside a readable file, as before #34
         self.assertNotEqual(run(f"sed -n 1,5p '{tips}'", cwd=ERUN), "allow")  # references are the explorer's only
 
     def test_the_explorers_everyday_commands_run_at_once(self):
