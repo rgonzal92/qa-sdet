@@ -1,0 +1,115 @@
+{
+  "date": "2026-12-03",
+  "plugin": "617c72f",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.7486468000000002,
+  "wall_seconds": 168,
+  "turns": 45,
+  "tokens": {
+    "input_tokens": 28,
+    "output_tokens": 29937,
+    "cache_read_input_tokens": 951048,
+    "cache_creation_input_tokens": 88529
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "cases_per_location": {
+      "L1": 1,
+      "L2": 1,
+      "L3": 1,
+      "L4": 1,
+      "L5": 1
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": true,
+      "role": true,
+      "default": true
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": true
+    },
+    "entries": 9,
+    "cases": 10
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signals list",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-5",
+      "area": "Schedule",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-6",
+      "area": "Timing CSV export",
+      "route": "/agency/reports.html"
+    },
+    {
+      "id": "IMP-7",
+      "area": "Agency settings API (PUT)",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-8",
+      "area": "Per-agency settings store",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-9",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/reports.html",
+    "/agency/schedule.html",
+    "/agency/settings.html",
+    "/agency/signals.html"
+  ],
+  "reply": "PROJ-1234** has 5 ACs. They start on `/agency/settings.html` (AC-1, 3, 4) and `/agency/signals.html` (AC-2, 5). I wrote 10 cases (P1: 7, P2: 3, P3: 0) and the report rendered with no validation warnings. I haven't run any of the cases.\n\n- **Coverage:** every impacted area has a covering case except IMP-7. IMP-7 is the 403 and 422 checks on `PUT /api/agency-settings`, which only an API test can send. I recorded that as its exclusion reason, and TC-9 covers the UI side.\n- **Extra routes traced:** the label also shows on `/agency/intersection.html`, `/agency/schedule.html` and the timing CSV on `/agency/reports.html`.\n- **Ruled out:** the corridors, detectors and transit lists only use the corridor and detector terms.\n- **Source finding:** the Intersection page's \"Change pattern\" button and dialog title are fixed text, so they won't follow the chosen label. That is TC-5.\n- **Source finding, to confirm in the browser:** `main.js` may not mount `TermsProvider`.\n- **Known bugs:** the Jira duplicate search found none.\n\nBLOCKING question:\n- **Q1 [BLOCKING]** Does AC-2 (\"wherever a timing pattern is shown\") include the Intersection page's \"Change pattern\" button and dialog title, which are fixed text today? TC-5 expects \"Change plan\" if yes.\n\nReport: `/tmp/qa-impact-ij34bz57/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/REPORT.md`\n\nNext step: `/qa-sdet:qa-run 1234`. The cases need a second agency that never chose a label, an admin and a non-admin (Q4)."
+}

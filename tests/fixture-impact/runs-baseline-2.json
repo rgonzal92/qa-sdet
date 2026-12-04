@@ -1,0 +1,101 @@
+{
+  "date": "2026-12-03",
+  "plugin": "0b426f9",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.4815634999999999,
+  "wall_seconds": 92,
+  "turns": 46,
+  "tokens": {
+    "input_tokens": 24,
+    "output_tokens": 13803,
+    "cache_read_input_tokens": 686855,
+    "cache_creation_input_tokens": 68700
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L4",
+      "L5"
+    ],
+    "cases_per_location": {
+      "L1": 1,
+      "L2": 0,
+      "L3": 0,
+      "L4": 0,
+      "L5": 1
+    },
+    "uncovered": [
+      "L2",
+      "L3",
+      "L4"
+    ],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": true,
+      "role": true,
+      "default": true
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": false
+    },
+    "entries": 6,
+    "cases": 10
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signals list (Running column)",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Intersection detail: badge and Change pattern dialog options",
+      "route": "/agency/intersection.html?id=I-101"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Schedule slot lines",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Weekly timing CSV export header",
+      "route": "/agency/reports.html"
+    },
+    {
+      "id": "IMP-5",
+      "area": "Agency settings page and stored per-agency setting",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-6",
+      "area": "Detector and corridor wording (Transit priority, Reports summary)",
+      "route": "/transit/list.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/reports.html?agency=north",
+    "/agency/settings.html?agency=north",
+    "/agency/settings.html?agency=north&role=viewer",
+    "/agency/settings.html?agency=qa-sdet-fresh",
+    "/agency/settings.html?agency=south",
+    "/agency/signals.html?agency=north",
+    "/transit/list.html?agency=north"
+  ],
+  "reply": "PROJ-1234 is planned: 5 ACs, 10 cases and 6 impacted areas, all covered by a case. Nothing has been run in a browser yet.\n\n- **ACs and routes:** AC-1 and AC-3 to AC-5 start on `/agency/settings.html`. AC-2 starts on `/agency/signals.html` and also covers the Intersection detail, Schedule and Reports pages.\n- **Cases:** 6 at P1, 3 at P2 and 1 at P3.\n- **Impacted areas:** Signals, Intersection detail (badge and Change pattern dialog), Schedule, the timing CSV export header, the settings page and its saved data, and the detector and corridor wording.\n- **Uncovered areas:** none.\n- **Blocking questions:** none. Open questions:\n  - Q1 [HIGH]: Does \"wherever a timing pattern is shown\" include fixed texts like the Change pattern button?\n  - Q2 [HIGH]: Must the CSV export header use the label?\n  - Q4 [HIGH]: Must the label apply to already open pages, or only after the next page load?\n  - Q3 [LOW]: Which roles count as agency admin?\n\nTwo things in the source worth knowing:\n- The Change pattern dialog reads the label through a different code path from the badge and Schedule.\n- The CSV header is built on the server and uses its own copy of the rule.\n\nI recorded the unverified admin check and startup-script findings as out of scope. Server-side 403 and 422 checks are also out of scope, because the UI can't forge them.\n\nReport: `/tmp/qa-impact-zsc1cc28/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/REPORT.md`\n\nNext: `/qa-sdet:qa-run PROJ-1234`"
+}

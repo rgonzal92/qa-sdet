@@ -51,3 +51,21 @@ crosses its endpoint to `/agency/reports.html`.
 Still open: one entry per page, not per component (the intersection badge and its dropdown share one entry in every
 run); run a's total tokens are over the 30% bound while run b's are flat, a spread like the baseline's own runs
 ($0.48-$0.96 while the fixture was built), so the token bound needs more runs to judge.
+
+## v0.62.0 against the baseline, by medians
+
+`runs-v0.62.0-{1..4}.json` (one entry per component, the lint naming a merged one) and `runs-baseline-{1,2}.json`
+(0b426f9 re-run), each with its plan; scored with the scorer that counts a required case on any page showing the label.
+
+| | baseline (0b426f9, 3 runs) | v0.62.0 (4 runs) |
+|---|---|---|
+| Covered on own route | 3, 4, 2 of 5 | 5 of 5 in every run |
+| One entry per location | 3 of 5 in every run | 5 of 5 in every run |
+| Wrong routes | 0 | 0 |
+| Required cases | 4 of 4 | 4 of 4 |
+| Run-time import reported as a gap | 0 of 3 | 3 of 4 |
+| Median cost | $0.48 | $0.66 (+37%) |
+| Median wall time | 92 s | 136 s (+47%) |
+| Median tokens, all / output | 694k / 13.8k | 1,165k (+68%) / 21.5k (+56%) |
+
+The 30% bound is not met: complete, per-location coverage costs about $0.18 and 45 s more per plan on this fixture.

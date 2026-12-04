@@ -1,0 +1,100 @@
+{
+  "date": "2026-12-03",
+  "plugin": "617c72f",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.6695931,
+  "wall_seconds": 146,
+  "turns": 53,
+  "tokens": {
+    "input_tokens": 30,
+    "output_tokens": 22980,
+    "cache_read_input_tokens": 996371,
+    "cache_creation_input_tokens": 85024
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "cases_per_location": {
+      "L1": 1,
+      "L2": 1,
+      "L3": 2,
+      "L4": 1,
+      "L5": 1
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": true,
+      "role": true,
+      "default": true
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": true
+    },
+    "entries": 6,
+    "cases": 10
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signals list",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-6",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Schedule",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Timing CSV export",
+      "route": "/agency/reports.html"
+    },
+    {
+      "id": "IMP-5",
+      "area": "Per-agency settings store",
+      "route": "/agency/settings.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/reports.html",
+    "/agency/schedule.html",
+    "/agency/settings.html",
+    "/agency/signals.html"
+  ],
+  "reply": "chedule, the timing CSV export, and the per-agency label store. Three routes that share the terms provider but only show the Detector or Corridor word (`/corridors/list.html`, `/detectors/list.html`, `/transit/list.html`) are recorded as ruled out.\n- **Blocking questions:** none. Two are `[HIGH]`:\n  - Q1: Should the fixed \"pattern\" wording also follow the chosen label? This covers the Change pattern button, the dialog title and the \"Pattern label\" field. Today it doesn't, and TC-10 records the texts without a verdict.\n  - Q2: How is a non-admin represented in QA? The page reads `?role=` from the address.\n\n  Q3 (`[LOW]`) asks whether the label must survive a server restart; the server keeps it in memory only.\n- **Not checked:** The reports page loads its widgets by a name built at run time. I found only the summary widget and it doesn't use the timing label, so this is logged as an uncertain area.\n- **Left out of the cases:** A non-admin calling the API directly and a settings API error (needs `--faults`) are out of scope.\n- **Report:** `/tmp/qa-impact-ljg1bly1/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/REPORT.md`\n- **Memory and git:** Jira search found no related bugs. I couldn't read the git log (the command wasn't approved); the consumer finder did find commit `e80483c` naming PROJ-1234 and traced from it.\n\nNext step: `/qa-sdet:qa-run 1234`. The cases change the label for agencies north and south, so the run will ask before touching them."
+}

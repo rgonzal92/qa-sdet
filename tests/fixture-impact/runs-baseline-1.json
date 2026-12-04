@@ -1,0 +1,109 @@
+{
+  "date": "2026-12-03",
+  "plugin": "0b426f9",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.4606604,
+  "wall_seconds": 83,
+  "turns": 32,
+  "tokens": {
+    "input_tokens": 18,
+    "output_tokens": 13328,
+    "cache_read_input_tokens": 504924,
+    "cache_creation_input_tokens": 69213
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L4",
+      "L5"
+    ],
+    "cases_per_location": {
+      "L1": 3,
+      "L2": 0,
+      "L3": 1,
+      "L4": 1,
+      "L5": 1
+    },
+    "uncovered": [
+      "L2"
+    ],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": false,
+      "role": true,
+      "default": true
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": false
+    },
+    "entries": 8,
+    "cases": 10
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Agency settings page (dropdown, preview, save)",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Signals list, Running column",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Intersection page badge and Run dropdown",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Weekday schedule list",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-5",
+      "area": "Weekly timing CSV export",
+      "route": "/agency/reports.html"
+    },
+    {
+      "id": "IMP-6",
+      "area": "Fixed text 'Change pattern' (button and dialog title)",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-7",
+      "area": "Per-agency storage of the label",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-8",
+      "area": "Admin-only change (page and server)",
+      "route": "/agency/settings.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/reports.html",
+    "/agency/schedule.html",
+    "/agency/settings.html",
+    "/agency/signals.html"
+  ],
+  "reply": "**PROJ-1234** has 5 ACs, and I wrote 10 cases for them. Nothing was run in a browser.\n- **Cases:** 6 are P1, 3 are P2 and 1 is P3.\n- **ACs and routes:** AC-1 starts on `/agency/settings.html`. AC-2 starts on `/agency/signals.html`. AC-3 and AC-4 start on `/agency/settings.html`. AC-5 starts on `/agency/signals.html`.\n- **Impacted areas:** the other places the label shows are the Signals list, the intersection badge and dialog, the Schedule list and the timing CSV. All eight impact entries have a covering case. The server-side 403 for a non-admin save has no browser case, because the page can't send that request. I recorded that as the reason on IMP-8, so the report flags it.\n- **Questions:** none is BLOCKING. There are two `[HIGH]` and two `[LOW]`.\n  - Q1 [HIGH]: \"wherever a timing pattern is shown\" may or may not include the CSV header and the fixed \"Change pattern\" button and dialog title. The source doesn't change those texts when the label changes. TC-4 and TC-5 wait on this.\n  - Q2 [HIGH]: which roles besides admin exist, and what should they see?\n  - Q3 [LOW]: should the label survive a server restart? Settings are held in server memory.\n  - Q4 [LOW]: should an unknown agency name show \"Pattern\" or an error?\n- **Report:** `/tmp/qa-impact-3sqc1b1w/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/REPORT.md`\n\nNext step: `/qa-sdet:qa-run PROJ-1234`. The run will ask for approval to change the label on agencies north and south."
+}
