@@ -16,7 +16,7 @@ from . import cards, codemap, core, gaps, ingest, memory, scrub, trace_memory, u
 def cmd_card(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if not args:
         return usage.error(cmd)
-    o = usage.opts(args, flags=("--ids",), valued=("--focus",))
+    o = usage.parse("card", args)
     if not o["_"]:
         return usage.error(cmd)
     print(cards.card(con, " ".join(o["_"]), o.get("--focus"), o.get("--ids", False)))
@@ -24,7 +24,7 @@ def cmd_card(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_bug_match(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, valued=("--endpoint",))
+    o = usage.parse("bug-match", args)
     if len(o["_"]) < 2:
         return usage.error(cmd)
 
@@ -34,7 +34,7 @@ def cmd_bug_match(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_history(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--json",), valued=("--builds",))
+    o = usage.parse("history", args)
     if len(o["_"]) > 1:
         return usage.error(cmd)
     print(gaps.history(con, o["_"][0] if o["_"] else None, usage.count(o, "--builds") or 5, o.get("--json", False)))
@@ -42,7 +42,7 @@ def cmd_history(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_hotspots(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--json",), valued=("--top",))
+    o = usage.parse("hotspots", args)
     if o["_"]:
         return usage.error(cmd)
     print(gaps.hotspots(con, usage.count(o, "--top") or 10, o.get("--json", False)))
@@ -52,7 +52,7 @@ def cmd_hotspots(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 def cmd_signals(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if args[:1] in (["ignore"], ["unignore"]):
         return _signal_set(con, args[0], args[1:])
-    o = usage.opts(args, valued=("--status",))
+    o = usage.parse("signals", args)
     status = str(o.get("--status") or "ACTIVE").upper()
     if len(o["_"]) > 1 or status not in ("ACTIVE", "IGNORED", "ALL"):
         return usage.error(cmd)
@@ -74,7 +74,7 @@ def _signal_set(con: sqlite3.Connection, action: str, args: list[str]) -> int:
 
 
 def cmd_patterns(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--json",), valued=("--min-pages",))
+    o = usage.parse("patterns", args)
     if o["_"]:
         return usage.error(cmd)
     print(
@@ -101,7 +101,7 @@ def cmd_answer(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_remember(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--build-scoped",), valued=("--source",))
+    o = usage.parse("remember", args)
     if len(o["_"]) < 3:
         return usage.error(cmd)
     try:
@@ -121,7 +121,7 @@ def cmd_remember(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--force",))
+    o = usage.parse("forget", args)
     if o["_"] == ["findings"] and not o.get("--force"):
         backup, removed = memory.forget_findings(con)
         if backup is None:
@@ -167,7 +167,7 @@ def cmd_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_code(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--repos",), valued=("--kind",))
+    o = usage.parse("code", args)
     if o.get("--repos") and (o["_"] or "--kind" in o):
         raise core.BadOption("--repos takes no route or --kind")
     kinds = {k.strip() for k in o.get("--kind", "").split(",") if k.strip()} if "--kind" in o else None
@@ -192,7 +192,7 @@ def cmd_codemap_forget(con: sqlite3.Connection, cmd: str, args: list[str]) -> in
 
 
 def cmd_codemap_scan(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--full",), valued=("--out",))
+    o = usage.parse("codemap-scan", args)
     if "--out" in o and not o["--out"].strip():
         raise core.BadOption("--out needs a folder path")
     paths = o["_"]
@@ -207,7 +207,7 @@ def cmd_codemap_scan(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_blindspots(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--json",))
+    o = usage.parse("blindspots", args)
     if len(o["_"]) > 1:
         raise core.BadOption("blindspots takes at most one route")
     print(gaps.blindspots(con, o["_"][0] if o["_"] else None, o.get("--json", False)))
@@ -215,7 +215,7 @@ def cmd_blindspots(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_gaps(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--changed", "--json"), valued=("--top",))
+    o = usage.parse("gaps", args)
     if o["_"]:
         raise core.BadOption("gaps takes no positional arguments")
     top = None
@@ -235,18 +235,7 @@ def cmd_locators(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_dispatch(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(
-        args,
-        flags=("--faults", "--open-record", "--all"),
-        valued=(
-            "--route",
-            "--mode",
-            "--focus",
-            "--known-bugs",
-            "--target-route",
-            "--cases",
-        ),
-    )
+    o = usage.parse("dispatch", args)
     if len(o["_"]) != 1 or not o.get("--route") or o.get("--mode", "ticket") not in ("ticket", "explore"):
         return usage.error(cmd)
     if "--cases" in o and o.get("--all"):
@@ -295,7 +284,7 @@ def cmd_bugs(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_bug_status(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, valued=("--jira",))
+    o = usage.parse("bug-status", args)
     pos = o["_"]
     if len(pos) not in (2, 3) or (len(pos) == 3 and "--jira" in o):
         return usage.error(cmd)
@@ -315,7 +304,7 @@ def cmd_bug_status(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_bug_sync(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--jql",))
+    o = usage.parse("bug-sync", args)
     if o["_"]:
         raise core.BadOption("bug-sync takes no positional arguments")
     if o.get("--jql"):
@@ -342,7 +331,7 @@ def cmd_inbox_sync(con: sqlite3.Connection, project: str) -> int:
 
 
 def cmd_prep(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, valued=("--query",), multi=("--repo",))
+    o = usage.parse("prep", args)
     query = str(o.get("--query") or "").strip()
     if not o["_"] or (len(o["_"]) < 2 and not query):  # a project, and tickets or a description
         return usage.error(cmd)
@@ -374,7 +363,7 @@ def cmd_ingest(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_trace_save(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--stdin",))
+    o = usage.parse("trace-save", args)
     if o.get("--stdin"):
         if len(o["_"]) != 1:
             return usage.error(cmd)
@@ -402,7 +391,7 @@ def cmd_trace_save(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_traces(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    o = usage.opts(args, flags=("--json",))
+    o = usage.parse("traces", args)
     if len(o["_"]) > 1:
         return usage.error(cmd)
     print(trace_memory.list_traces(con, o["_"][0] if o["_"] else None, as_json=o.get("--json", False)))

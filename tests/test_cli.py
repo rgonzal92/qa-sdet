@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -168,6 +169,31 @@ class Cli(Base):
         deep.isatty = lambda: False
         with mock.patch.object(sys, "stdin", deep), mock.patch("select.select", return_value=([deep], [], [])):
             self.assertEqual(cli_mod.hook_input(), {})
+
+
+class OptionSpec(unittest.TestCase):
+    """A command's options are named once, in its usage line: the handlers parse by it."""
+
+    def test_the_usage_line_says_which_option_takes_a_value_and_which_repeats(self):
+        self.assertEqual(
+            usage.spec(usage.COMMANDS["evidence"]),
+            ({"--no-box", "--keep-raw"}, {"--label"}, {"--selector", "--locator", "--ref"}),
+        )
+        self.assertEqual(usage.spec(usage.COMMANDS["api-probe"]), (set(), set(), {"--header"}))
+        flags, valued, _ = usage.spec(usage.COMMANDS["body-check"])  # its note's "--all reads" names no value
+        self.assertEqual((flags, valued), ({"--all"}, {"--slug"}))
+
+    def test_a_part_of_the_line_takes_only_its_own_options(self):
+        self.assertEqual(usage.parse("plugin-log", ["--since", "2d"], "analyze"), {"_": [], "--since": "2d"})
+        with self.assertRaises(core.BadOption):
+            usage.parse("plugin-log", ["--since", "2d"], "note")
+        self.assertEqual(usage.parse("prep", ["p", "--repo", "a", "--repo", "b"])["--repo"], ["a", "b"])
+
+    def test_no_handler_names_its_own_options(self):
+        root = Path(usage.__file__).parent
+        for name in ("cli_run.py", "cli_memory.py"):
+            text = (root / name).read_text(encoding="utf-8")
+            self.assertEqual(re.findall(r"usage\._opts\(|\b(?:flags|valued|multi)=\(", text), [], name)
 
 
 class BrokenDb(Base):

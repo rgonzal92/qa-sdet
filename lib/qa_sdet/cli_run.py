@@ -19,9 +19,7 @@ if TYPE_CHECKING:  # NOSONAR
 def cmd_rundir(args: list[str]) -> int | None:
     from . import ops
 
-    o = usage.opts(
-        args, valued=("--keys", "--route", "--label", "--prefix", "--title"), flags=("--init-explore", "--rename")
-    )
+    o = usage.parse("rundir", args)
     if len(o["_"]) != 1 or sum(k in o for k in ("--keys", "--route", "--label")) != 1:
         raise core.BadInput(f"usage: qa-mem rundir {usage.COMMANDS['rundir']}")
     if (o.get("--init-explore") and ("--keys" in o or "--prefix" in o)) or (
@@ -56,7 +54,7 @@ def cmd_rundir(args: list[str]) -> int | None:
 def cmd_marker(args: list[str]) -> int | None:
     from . import ops
 
-    o = usage.opts(args[1:], flags=("--faults",))
+    o = usage.parse("marker", args[1:])
     if not args or args[0] not in ("start", "stop") or len(o["_"]) != 1:
         raise core.BadInput("usage: qa-mem marker start <project> [--faults] | marker stop <project>")
     if args[0] == "start":
@@ -72,7 +70,7 @@ def cmd_marker(args: list[str]) -> int | None:
 def cmd_browser_open(args: list[str]) -> int | None:
     from . import session
 
-    o = usage.opts(args, valued=("--session",), flags=("--headed",))
+    o = usage.parse("browser-open", args)
     if len(o["_"]) > 1:
         raise core.BadOption(f"browser-open: unexpected argument {o['_'][1]!r}")
     return session.browser_open(o["_"][0] if o["_"] else None, o.get("--session", "qa"), bool(o.get("--headed")))
@@ -81,7 +79,7 @@ def cmd_browser_open(args: list[str]) -> int | None:
 def cmd_session_check(args: list[str]) -> int | None:
     from . import session
 
-    o = usage.opts(args, flags=("--record", "--build", "--keep-open"))
+    o = usage.parse("session-check", args)
     if o["_"]:
         raise core.BadOption("session-check takes no positional arguments")
     return session.session_check(
@@ -100,7 +98,7 @@ def cmd_page_start(args: list[str]) -> int | None:
 def cmd_api_probe(args: list[str]) -> int | None:
     from . import probe
 
-    o = usage.opts(args, multi=("--header",))
+    o = usage.parse("api-probe", args)
     if len(o["_"]) != 2:
         raise core.BadInput(f"usage: qa-mem api-probe {usage.COMMANDS['api-probe']}")
     return probe.api_probe(o["_"][0], o["_"][1], o.get("--header", []))
@@ -124,12 +122,7 @@ def cmd_probe(args: list[str]) -> int | None:
 def cmd_evidence(args: list[str]) -> int | None:
     from . import evidence
 
-    o = usage.opts(
-        args,
-        flags=("--no-box", "--keep-raw"),
-        valued=("--label",),
-        multi=("--selector", "--locator", "--ref"),
-    )
+    o = usage.parse("evidence", args)
     selectors = tuple(o.get("--selector") or ())
     locators = tuple(o.get("--locator") or ())
     refs = tuple(o.get("--ref") or ())
@@ -150,7 +143,7 @@ def cmd_evidence(args: list[str]) -> int | None:
 def cmd_teardown(args: list[str]) -> int | None:
     from . import ops
 
-    o = usage.opts(args, flags=("--no-index",))
+    o = usage.parse("teardown", args)
     if len(o["_"]) != 3:
         raise core.BadInput(f"usage: qa-mem teardown {usage.COMMANDS['teardown']}")
     project, run, slug = o["_"]
@@ -160,7 +153,7 @@ def cmd_teardown(args: list[str]) -> int | None:
 def cmd_console_card(args: list[str]) -> int | None:
     from . import evidence
 
-    o = usage.opts(args, valued=("--match",))
+    o = usage.parse("console-card", args)
     if len(o["_"]) != 1:
         raise core.BadInput(f"usage: qa-mem console-card {usage.COMMANDS['console-card']}")
     return evidence.console_card(o["_"][0], o.get("--match") or "")
@@ -168,7 +161,7 @@ def cmd_console_card(args: list[str]) -> int | None:
 
 def cmd_report(args: list[str]) -> int | None:
 
-    o = usage.opts(args, flags=("--handoff",))
+    o = usage.parse("report", args)
     if len(o["_"]) != 1:
         raise core.BadInput(f"usage: qa-mem report {usage.COMMANDS['report']}")
     from . import report
@@ -183,7 +176,7 @@ def cmd_report(args: list[str]) -> int | None:
 
 def cmd_body_check(args: list[str]) -> int | None:
 
-    o = usage.opts(args, valued=("--slug",), flags=("--all",))
+    o = usage.parse("body-check", args)
     if o.get("--all"):
         if len(o["_"]) != 1 or not o.get("--slug") or not (Path(o["_"][0]) / ".data").is_dir():
             raise core.BadInput("usage: qa-mem body-check <run-folder> --slug <slug> --all   (the browser still open)")
@@ -237,12 +230,7 @@ def cmd_body_check(args: list[str]) -> int | None:
 
 
 def cmd_case(args: list[str]) -> int | None:
-    o = usage.opts(
-        args,
-        valued=("--slug", "--note", "--evidence-error", "--bug"),
-        multi=("--evidence",),
-        flags=("--unannotated",),
-    )
+    o = usage.parse("case", args)
     if len(o["_"]) != 3 or not o.get("--slug") or "--note" not in o:
         raise core.BadInput(f"usage: qa-mem case {usage.COMMANDS['case']}")
     if "--evidence-error" in o and not o["--evidence-error"].strip():
@@ -263,7 +251,7 @@ def cmd_case(args: list[str]) -> int | None:
 
 
 def cmd_record(args: list[str]) -> int | None:
-    o = usage.opts(args, valued=("--slug",))
+    o = usage.parse("record", args)
     if len(o["_"]) != 2 or not o.get("--slug"):
         raise core.BadInput(f"usage: qa-mem record {usage.COMMANDS['record']}")
     from . import runfile
@@ -273,7 +261,7 @@ def cmd_record(args: list[str]) -> int | None:
 
 
 def cmd_finish(args: list[str]) -> int | None:
-    o = usage.opts(args, valued=("--slug",), flags=("--close",))
+    o = usage.parse("finish", args)
     if len(o["_"]) != 1 or not o.get("--slug"):
         raise core.BadInput(f"usage: qa-mem finish {usage.COMMANDS['finish']}")
     from . import runfile
@@ -282,7 +270,7 @@ def cmd_finish(args: list[str]) -> int | None:
 
 
 def cmd_run_cases(args: list[str]) -> int | None:
-    o = usage.opts(args, valued=("--slug", "--steps"))
+    o = usage.parse("run-cases", args)
     if len(o["_"]) != 1 or not o.get("--slug") or "--steps" not in o:
         raise core.BadInput(f"usage: qa-mem run-cases {usage.COMMANDS['run-cases']}")
     from . import steps
@@ -293,12 +281,7 @@ def cmd_run_cases(args: list[str]) -> int | None:
 def cmd_dup_check(args: list[str]) -> int | None:
     from . import inbox, jira_dups
 
-    o = usage.opts(
-        args,
-        flags=("--all", "--json", "--no-report", "--no-enrich"),
-        valued=("--assess", "--match", "--reason", "--query", "--jira-project", "--exclude"),
-        multi=("--search",),
-    )
+    o = usage.parse("dup-check", args)
     pos, bad = o["_"], f"usage: qa-mem dup-check {usage.COMMANDS['dup-check']}"
     if o.get("--no-report") and not o.get("--all"):
         raise core.BadInput("dup-check: --no-report is only valid with --all")
@@ -392,7 +375,7 @@ def cmd_audit_bugs(args: list[str]) -> int | None:
 def cmd_plan_find(args: list[str]) -> int | None:
     from . import runstate
 
-    o = usage.opts(args, valued=("--keys", "--run"))
+    o = usage.parse("plan-find", args)
     if len(o["_"]) != 1 or sum(k in o for k in ("--keys", "--run")) != 1:
         raise core.BadInput("usage: qa-mem plan-find <project> (--keys K1,K2 | --run DIR)")
     keys = workspace.expand_keys([o["--keys"]], core.config().get("jiraKeyPrefix")) if "--keys" in o else None
@@ -404,7 +387,7 @@ def cmd_trace_context(args: list[str]) -> int | None:
     """/qa-sdet:qa-plan --trace's read-only bundle: here, not in cli_memory, so a machine with no memory DB gets none made."""
     from . import trace
 
-    o = usage.opts(args, valued=("--tickets", "--query"), multi=("--repo",))
+    o = usage.parse("trace-context", args)
     tickets, query = o.get("--tickets", "").strip(), o.get("--query", "").strip()
     if len(o["_"]) != 1 or not (tickets or query):
         raise core.BadInput(f"usage: qa-mem trace-context {usage.COMMANDS['trace-context']} (--tickets or --query)")
@@ -418,7 +401,7 @@ def cmd_trace_context(args: list[str]) -> int | None:
 def cmd_trace_out(args: list[str]) -> int | None:
     from . import trace
 
-    o = usage.opts(args, valued=("--keys", "--title", "--label"))
+    o = usage.parse("trace-out", args)
     if len(o["_"]) != 1 or ("--keys" in o) == ("--label" in o) or ("--title" in o and "--keys" not in o):
         raise core.BadInput(f"usage: qa-mem trace-out {usage.COMMANDS['trace-out']}")
     keys = workspace.expand_keys([o["--keys"]], core.config().get("jiraKeyPrefix")) if "--keys" in o else []
@@ -429,12 +412,7 @@ def cmd_trace_out(args: list[str]) -> int | None:
 def cmd_bug_context(args: list[str]) -> int | None:
     from . import bug_ticket
 
-    o = usage.opts(
-        args,
-        flags=("--no-dup-check",),
-        valued=("--run", "--ticket", "--bug", "--query", "--route", "--jira-project"),
-        multi=("--search",),
-    )
+    o = usage.parse("bug-context", args)
     pos = o["_"]
     picked = [bool(pos[1:]), "--run" in o, "--ticket" in o, "--query" in o]
     if not pos or len(pos) > 2 or sum(picked) != 1 or (("--run" in o or "--ticket" in o) != ("--bug" in o)):
@@ -457,8 +435,7 @@ def cmd_bug_context(args: list[str]) -> int | None:
 def cmd_bug_stage(args: list[str]) -> int | None:
     from . import bug_ticket
 
-    valued = ("--jira-project", "--parent", "--link", "--priority", "--bug-hash", "--discard")
-    o = usage.opts(args, valued=valued, multi=("--label",))
+    o = usage.parse("bug-stage", args)
     pos, bad = o["_"], f"usage: qa-mem bug-stage {usage.COMMANDS['bug-stage']}"
     if "--discard" in o:
         if len(pos) != 1 or len(o) != 2:
@@ -484,7 +461,7 @@ def cmd_bug_stage(args: list[str]) -> int | None:
 def cmd_bug_submit(args: list[str]) -> int | None:
     from . import bug_ticket
 
-    o = usage.opts(args, valued=("--confirm-hash",))
+    o = usage.parse("bug-submit", args)
     if len(o["_"]) != 2 or "--confirm-hash" not in o:
         raise core.BadInput(f"usage: qa-mem bug-submit {usage.COMMANDS['bug-submit']}")
     print(json.dumps(bug_ticket.submit_ticket(o["_"][0], o["_"][1], o["--confirm-hash"]), indent=1, ensure_ascii=False))
@@ -495,7 +472,7 @@ def cmd_setup_permissions(args: list[str]) -> int | None:
 
     from . import doctor
 
-    o = usage.opts(args, flags=("--apply",), valued=("--settings",))
+    o = usage.parse("setup-permissions", args)
     if o["_"]:
         raise core.BadInput("usage: qa-mem setup-permissions [--settings PATH] [--apply]")
     if not o.get("--apply"):
@@ -508,9 +485,9 @@ def cmd_setup_permissions(args: list[str]) -> int | None:
     return 0
 
 
-def _log_opts(sub: str, rest: list[str], flags: tuple[str, ...], valued: tuple[str, ...]) -> dict[str, Any]:
-    """A plugin-log subcommand's options (`--project` among them); it takes no positional argument."""
-    o = usage.opts(rest, flags=flags, valued=(*valued, "--project"))
+def _log_opts(sub: str, rest: list[str]) -> dict[str, Any]:
+    """A plugin-log subcommand's options, as its part of the usage line names them; it takes no positional argument."""
+    o = usage.parse("plugin-log", rest, sub)
     if o["_"]:
         raise core.BadOption(f"plugin-log {sub} takes no positional arguments")
     if o.get("--all") and "--since" in o:
@@ -521,7 +498,7 @@ def _log_opts(sub: str, rest: list[str], flags: tuple[str, ...], valued: tuple[s
 def _log_note(rest: list[str]) -> None:
     from . import plugin_log
 
-    o = usage.opts(rest, valued=("--kind", "--severity", "--project"))
+    o = usage.parse("plugin-log", rest, "note")
     proj = plugin_log.resolve_project(o.get("--project"))
     rec = plugin_log.add_note(proj, " ".join(o["_"]), kind=o.get("--kind") or "nuisance", severity=o.get("--severity"))
     tag = rec["kind"] + (f"/{rec['severity']}" if rec.get("severity") else "")
@@ -533,7 +510,7 @@ def _log_analyze(rest: list[str]) -> None:
     """The whole log by default: triage right after an export still sees it; --all says the same."""
     from . import diagnostics, plugin_log
 
-    o = _log_opts("analyze", rest, ("--all", "--json"), ("--since",))
+    o = _log_opts("analyze", rest)
     proj = plugin_log.resolve_project(o.get("--project"))
     print(diagnostics.analyze_project(proj, since=o.get("--since"), as_json=o.get("--json", False)), end="")
 
@@ -541,7 +518,7 @@ def _log_analyze(rest: list[str]) -> None:
 def _log_export(rest: list[str]) -> None:
     from . import digest, plugin_log
 
-    o = _log_opts("export", rest, ("--all", "--preview", "--stdout", "--clear"), ("--since",))
+    o = _log_opts("export", rest)
     if o.get("--clear") and o.get("--preview"):
         raise core.BadOption("--clear drops what an export reported, and --preview reports nothing")
     res = digest.export_digest(
@@ -561,7 +538,7 @@ def _log_export(rest: list[str]) -> None:
 def _log_show(rest: list[str]) -> None:
     from . import plugin_log
 
-    o = _log_opts("show", rest, (), ("--limit", "--type", "--run"))
+    o = _log_opts("show", rest)
     limit = usage.count(o, "--limit", 2000) if "--limit" in o else 30
     if "--limit" in o and limit < 1:
         raise core.BadInput("--limit must be a whole number >= 1")
@@ -572,7 +549,7 @@ def _log_show(rest: list[str]) -> None:
 def _log_clear(rest: list[str]) -> None:
     from . import plugin_log
 
-    o = _log_opts("clear", rest, (), ())
+    o = _log_opts("clear", rest)
     print(plugin_log.clear_log(plugin_log.resolve_project(o.get("--project"))))
 
 
@@ -598,7 +575,7 @@ def cmd_init_status(args: list[str]) -> int | None:
 def cmd_doctor(args: list[str]) -> int | None:
     from . import doctor
 
-    o = usage.opts(args, flags=("--json",))
+    o = usage.parse("doctor", args)
     if o["_"]:
         raise core.BadOption(f"unexpected argument {o['_'][0]!r}")
     return 1 if doctor.doctor(as_json=bool(o.get("--json"))) else 0  # 1: setup gaps (usage.ANSWER_EXITS)
@@ -625,7 +602,7 @@ def cmd_hash(args: list[str]) -> int | None:  # same normalisation as ingest, so
 def cmd_agents(args: list[str]) -> int | None:
     from . import subagents
 
-    o = usage.opts(args, flags=("--json",), valued=("--platform",))
+    o = usage.parse("agents", args)
     if o["_"]:
         raise core.BadOption(f"unexpected argument {o['_'][0]!r}")
     platform = o.get("--platform") or "active"
@@ -639,7 +616,7 @@ def cmd_agents(args: list[str]) -> int | None:
 def cmd_login_finish(args: list[str]) -> int | None:
     from . import session
 
-    o = usage.opts(args, flags=("--build",))
+    o = usage.parse("login-finish", args)
     if o["_"]:
         raise core.BadOption(f"unexpected argument {o['_'][0]!r}")
     return session.login_finish(read_build=bool(o.get("--build")))
@@ -669,7 +646,7 @@ def cmd_where(args: list[str]) -> int | None:
 def cmd_inbox(args: list[str]) -> int | None:
     from . import inbox
 
-    o = usage.opts(args, flags=("--stdin",))
+    o = usage.parse("inbox", args)
     if len(o["_"]) != 1:
         return usage.error("inbox")
     if not o.get("--stdin"):  # the search and bug-sync with acli itself

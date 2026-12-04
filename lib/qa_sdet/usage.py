@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from typing import Any
 
 
-def opts(
+def _opts(
     args: Sequence[str], flags: Collection[str] = (), valued: Collection[str] = (), multi: Collection[str] = ()
 ) -> dict[str, Any]:
     """{'--x': value or True, '--m': [values], '_': [positionals]} from --x v / --x=v / --flag; unknown options are
@@ -38,6 +38,29 @@ def opts(
         else:
             out["_"].append(a)
     return out
+
+
+def spec(line: str) -> tuple[set[str], set[str], set[str]]:
+    """(flags, valued, multi) of a usage line, the one place a command's options are named: `--x <value>` (any word
+    not opening a bracket, a choice or another option) takes a value, `...` after it repeats it, a bare `--x` is a
+    flag."""
+    import re  # here: only a command with arguments reads its line
+
+    line = re.sub(r"\s{2,}\(.*", "", line)  # a note after the usage (`   (the response body ...)`) names no option
+    names = set(re.findall(r"--[a-z][a-z-]*[a-z]", line))  # --known-bugs is one option
+    multi = set(re.findall(r"(--[a-z][a-z-]*[a-z])[^\[\]|]*\]?\s*\.\.\.", line))
+    valued = set(re.findall(r"(--[a-z][a-z-]*[a-z])\s+[^\s|\[\]()-]", line)) - multi
+    return names - valued - multi, valued, multi
+
+
+def parse(cmd: str, args: Sequence[str], part: str = "") -> dict[str, Any]:
+    """_opts() of `args` by cmd's usage line (spec); `part`: only the alternative of the line that starts with it
+    (`plugin-log note`)."""
+    line = COMMANDS[cmd]
+    if part:
+        line = next(x for x in line.split(" | ") if x.split()[0] == part)
+    flags, valued, multi = spec(line)
+    return _opts(args, flags, valued, multi)
 
 
 def count(o: Mapping[str, Any], name: str, most: int | None = None) -> int:
@@ -146,8 +169,8 @@ def check_options(cmd: str, args: Sequence[str]) -> str | None:
     import re  # here: only a command with arguments checks them
 
     line, skip = COMMANDS[cmd], False
-    known = set(re.findall(r"--[a-z][a-z-]*[a-z]", line))  # --known-bugs is one option
-    valued = set(re.findall(r"(--[a-z][a-z-]*[a-z])\s+[^|\[\]]", line))
+    flags, valued, multi = spec(line)
+    known, valued = flags | valued | multi, valued | multi
     for k, a in enumerate(args):
         if skip:
             skip = False
