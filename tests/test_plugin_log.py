@@ -527,6 +527,12 @@ class PluginLogAnonymizerAndExport(Base):
         slug = anon.text("bounce: qa-mem locators-check '<out>' --slug zones-schedule; --slug=zones kept nothing")
         self.assertNotIn("zones", slug)
         self.assertRegex(slug, r"--slug w\d+; --slug=w\d+ kept")
+        # found in a real digest: dispatch's refusal names the live run's page by its slug
+        live = anon.text(
+            "dispatch: another run is live: /p/qa-out/runs/r (page zones-schedule). One explorer at a time"
+        )
+        self.assertNotIn("zones", live)
+        self.assertRegex(live, r"\(page w\d+\)\. One explorer")
         sed = """sed -i 's/{"target": "Zone number", "n": 1}/x/' qa-out/2026-11-28-a/.data/plan.json"""
         self.assertIn("sed -i '<redacted>' qa-out/", anon.command(sed))
         for cmd in (
