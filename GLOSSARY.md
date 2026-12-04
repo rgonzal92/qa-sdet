@@ -96,6 +96,10 @@ What a run is for: ticket mode (it runs a ticket's given cases, then looks for b
 How a run ended: COMPLETED (its stop check was clean), INCOMPLETE or BLOCKED.
 _Avoid_: status
 
+**Attempt**:
+One try by an explorer at a page. When the page is dispatched again, the earlier attempt's results are merged into the new run file, so nothing it found is lost.
+_Avoid_: retry, prior run
+
 **Stop condition**:
 What ends a run: the page is saturated, the charter is done, returns diminish, or the run is blocked. Never a budget of time, turns or calls.
 _Avoid_: limit, budget
