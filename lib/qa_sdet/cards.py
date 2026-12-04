@@ -8,7 +8,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import codemap, core, locators, scrub, trace_memory
+from . import bug_memory, codemap, core, locators, scrub, trace_memory
 
 
 @core.record
@@ -823,7 +823,7 @@ def _shared_bugs(con, route, limit=3):
     code = codemap.code_group(con, route) if route != "*" else set()
     mine = codemap.group_calls(con, code) if code else set()
     found = {}
-    cols = f"{BUG_COLS},endpoint,last_seen"
+    cols = f"{bug_memory.BUG_COLS},endpoint,last_seen"
     if mine:
         by_tail = {}
         for c in mine:
@@ -1053,7 +1053,6 @@ def untested_rules(con, route, targets):
     return out
 
 
-BUG_COLS = "hash,page,severity,status,title,symptom,seen_count,jira_key,draft_path"
 STEPS_CAP = 350  # characters of a fixed bug's draft steps on its PREVIOUSLY FIXED line
 DRAFT_PATH_CAP = 300
 
@@ -1090,14 +1089,14 @@ def bug_lines(con, route, build=None, src: Sources | None = None):
     # a shell route's bugs are its module page's too (one page); none for a first visit, which lists the app's
     group = sorted(codemap.page_group(con, route)) if route is not None else []
     on_page = f"page IN ({','.join('?' * len(group))})"
-    q = f"SELECT {BUG_COLS} FROM bugs WHERE status IN (?,?,?)"
+    q = f"SELECT {bug_memory.BUG_COLS} FROM bugs WHERE status IN (?,?,?)"
     args = list(core.VISIBLE)
     if route is not None:  # also a bug from another page that a run saw here (a shared endpoint)
         q += f" AND ({on_page} OR hash IN (SELECT hash FROM sightings WHERE {on_page}))"
         args += [*group, *group]
     rows = con.execute(q + " ORDER BY last_seen DESC LIMIT 10", args).fetchall()
     fixed = con.execute(
-        f"SELECT {BUG_COLS} FROM bugs WHERE status='FIXED'"
+        f"SELECT {bug_memory.BUG_COLS} FROM bugs WHERE status='FIXED'"
         + (f" AND {on_page} ORDER BY last_seen DESC" if route is not None else " ORDER BY last_seen DESC LIMIT 5"),
         group,
     ).fetchall()
@@ -1121,7 +1120,7 @@ def bug_lines(con, route, build=None, src: Sources | None = None):
         if more > 0:
             out.append(f"(+{more} more FIXED: qa-mem bugs FIXED)")
     invalid = con.execute(
-        f"SELECT {BUG_COLS} FROM bugs WHERE status='INVALID'"
+        f"SELECT {bug_memory.BUG_COLS} FROM bugs WHERE status='INVALID'"
         + (f" AND {on_page}" if route is not None else "")
         + " ORDER BY last_seen DESC LIMIT 5",
         group,

@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import cards, codemap, core, locators, memory, scrub, trace_memory, workspace
+from . import bug_memory, cards, codemap, core, locators, memory, scrub, trace_memory, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -145,22 +145,6 @@ def check_run(run: object) -> tuple[str, str, bool, list[JsonObj], list[JsonObj]
         if not core.cap(b.get("title")) or not b["route"]:
             raise ValueError("bug entry needs 'title' and 'route'")
     return rid, build, known, pages, bug_list
-
-
-# In _store_bugs' upsert: this sighting makes a FIXED bug REGRESSED. ? is 1 for a run that hadn't listed the bug yet; a
-# run older than the last sighting or than the fix (ingested late) predates them: no regression.
-REGRESSES = (
-    "status='FIXED' AND ? AND excluded.last_seen >= coalesce(last_seen, '') "
-    "AND excluded.last_seen >= coalesce(fixed_ts, '')"
-)
-
-
-def _newest(col):
-    """In _store_bugs' upsert: the newer sighting's `col` when it names one; a late one (an older run) fills a gap only."""
-    return (
-        f"{col}=CASE WHEN excluded.last_seen >= coalesce(last_seen, '') THEN coalesce(excluded.{col}, {col}) "
-        f"ELSE coalesce({col}, excluded.{col}) END"
-    )
 
 
 def _store_page(con, pg, explored, stamp: Stamp, tested=True):
@@ -299,124 +283,31 @@ def _cap_pages(con, pages):
 
 
 def _store_bugs(con, bug_list, stamp: Stamp):
-    """The run file's bugs: each is upserted and sighted; one that an earlier version of the file listed and this one
-    doesn't is un-sighted, and dropped when only this file ever saw it."""
-    # sightings = which bugs this run file reported. A rewritten run.json (or a sibling's hook ingesting it
-    # mid-run) replaces its earlier version: a bug it no longer lists is un-sighted (dropped when only it ever
-    # saw it), and seen_count counts distinct run ids even when runs are re-ingested interleaved.
-    src = str(stamp.src or "")
-    before = {r[0] for r in con.execute("SELECT hash FROM sightings WHERE run_id=? AND src=?", (stamp.rid, src))}
-    ran_as = lambda rid, h: con.execute("SELECT 1 FROM sightings WHERE run_id=? AND hash=?", (rid, h)).fetchone()
-    ran = lambda h: ran_as(stamp.rid, h)
-    now_seen = set()
+    """The run file's bugs to memory (bug_memory.store); a Jira key in place of a hash is a bug Jira tracks: none to
+    store. A bug memory dropped on its own gets a notice."""
+    rows = []
     for b in bug_list:
-        symptom = core.cap(b.get("symptom")) or core.cap(b["title"])
         raw = str(b.get("hash") or "").strip()
         if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", raw) and not re.fullmatch(r"(?i)BUG-\d+", raw):
             continue  # a Jira key: a bug tracked in Jira, not a local one to create (BUG-n is a draft's id: created)
-        given = core.given_hash(raw)  # 'n/a', 'TBD', 'new': no hash, so the bug is created
-        h = None
-        if given:  # re-sighting of a known bug (prefix ok if unique)
-            hits = con.execute(
-                "SELECT hash FROM bugs WHERE hash >= ? AND hash < ?", core.prefix_bounds(given)
-            ).fetchall()
-            h = hits[0][0] if len(hits) == 1 else None
-        h = h or core.bug_hash(b["route"], symptom)
-        own = str(b.get("run_id") or "").strip()  # results.carry_prior put back a bug an earlier attempt saw
-        if own and own != stamp.rid and ran_as(own, h):
-            continue  # that attempt's sighting counts it: nothing saw it again
-        # a new sighting counts once; a bug from before sightings existed counts this run via last_run
-        fresh = int(
-            not ran(h) and not con.execute("SELECT 1 FROM bugs WHERE hash=? AND last_run=?", (h, stamp.rid)).fetchone()
+        rows.append(
+            {
+                "given": core.given_hash(raw),  # 'n/a', 'TBD', 'new': no hash, so the bug is created
+                "route": b["route"],
+                "title": core.cap(b["title"]),
+                "symptom": core.cap(b.get("symptom")) or core.cap(b["title"]),
+                "run_id": str(b.get("run_id") or "").strip(),
+                "severity": core.cap(b.get("severity"))[:20] or None,
+                "classification": core.cap(b.get("classification"))[:20] or None,
+                "draft_path": resolve_draft(b.get("draft_path"), stamp.run_dir),
+                "heuristic": core.heuristic_id(b["heuristic"]) if core.norm(b.get("heuristic")) else None,
+                "endpoint": cards.endpoint(b.get("endpoint")),
+                "pattern": memory.pattern_tag(b.get("pattern")),
+                "ticket": core.cap(b.get("ticket"))[:30] or None,
+            }
         )
-        now_seen.add(h)
-        con.execute(
-            "INSERT OR IGNORE INTO sightings(run_id,src,hash,page,build) VALUES(?,?,?,?,?)",
-            (stamp.rid, src, h, b["route"], stamp.build),
-        )  # where it showed: a shared-endpoint bug on another page too
-        # a FIXED bug seen again by another run becomes REGRESSED.
-        con.execute(
-            "INSERT INTO bugs(hash,page,title,severity,classification,draft_path,first_seen,"
-            "last_seen,last_run,symptom,heuristic,endpoint,pattern,ticket,first_build,last_build) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET "
-            "first_build=coalesce(first_build, excluded.first_build), "
-            "last_build=CASE WHEN excluded.last_build IS NOT NULL AND excluded.last_seen >= coalesce(last_seen, '') "
-            "THEN excluded.last_build ELSE last_build END, "
-            f"regressed_count=coalesce(regressed_count, 0) + CASE WHEN {REGRESSES} THEN 1 ELSE 0 END, "
-            f"{_newest('heuristic')}, {_newest('endpoint')}, {_newest('pattern')}, {_newest('ticket')}, "
-            "seen_count=seen_count + ?, "
-            f"status=CASE WHEN {REGRESSES} THEN 'REGRESSED' ELSE status END, "
-            f"regressed_by=CASE WHEN {REGRESSES} THEN excluded.last_run ELSE regressed_by END, "
-            "last_run=CASE WHEN excluded.last_seen >= coalesce(last_seen, '') THEN excluded.last_run ELSE last_run END, "
-            "last_seen=max(coalesce(last_seen, ''), excluded.last_seen), "
-            "first_seen=min(coalesce(first_seen, excluded.first_seen), excluded.first_seen), "
-            f"{_newest('severity')}, {_newest('classification')}, "
-            f"{_newest('draft_path')}, "
-            "symptom=coalesce(symptom, excluded.symptom)",
-            (
-                h,
-                b.get("route"),
-                core.cap(b["title"]),
-                core.cap(b.get("severity"))[:20] or None,
-                core.cap(b.get("classification"))[:20] or None,
-                resolve_draft(b.get("draft_path"), stamp.run_dir),
-                stamp.ts,
-                stamp.ts,
-                stamp.rid,
-                symptom,
-                core.heuristic_id(b["heuristic"]) if core.norm(b.get("heuristic")) else None,
-                cards.endpoint(b.get("endpoint")),
-                memory.pattern_tag(b.get("pattern")),
-                core.cap(b.get("ticket"))[:30] or None,
-                stamp.build if stamp.known else None,
-                stamp.build if stamp.known else None,
-                fresh,
-                fresh,
-                fresh,
-                fresh,
-            ),
-        )
-    for h in before - now_seen:  # listed by an earlier version of this run.json only
-        con.execute("DELETE FROM sightings WHERE run_id=? AND src=? AND hash=?", (stamp.rid, src, h))
-        if ran(h):
-            continue  # another file of the same run id still lists it
-        con.execute(
-            "UPDATE bugs SET seen_count=max(seen_count - 1, 0), "
-            "last_run=CASE WHEN last_run=? THEN NULL ELSE last_run END WHERE hash=?",
-            (stamp.rid, h),
-        )
-        _unregress(con, h, stamp.rid)
-        # only this run ever saw it and the user hasn't triaged it: it was never a bug
-        page = con.execute("SELECT page FROM bugs WHERE hash=?", (h,)).fetchone()
-        gone = con.execute(
-            "DELETE FROM bugs WHERE hash=? AND seen_count=0 AND status='OPEN' AND NOT EXISTS "
-            "(SELECT 1 FROM sightings WHERE hash=?)",
-            (h, h),
-        ).rowcount
-        if gone:
-            _bug_dropped(src, h, page[0] if page else None, stamp.rid)
-
-
-def _unregress(con, h, rid):
-    """The sighting by run `rid` that made a FIXED bug REGRESSED is gone (a checkpoint listed it, the final file didn't):
-    another run that saw it since the fix keeps it REGRESSED, else it is FIXED again."""
-    fixed = con.execute(
-        "SELECT fixed_ts FROM bugs WHERE hash=? AND status='REGRESSED' AND regressed_by=?", (h, rid)
-    ).fetchone()
-    if not fixed:
-        return
-    since = con.execute(
-        "SELECT s.run_id FROM sightings s JOIN runs r ON r.id=s.run_id WHERE s.hash=? AND r.ts >= ? ORDER BY r.ts LIMIT 1",
-        (h, fixed[0]),
-    ).fetchone()
-    if since:
-        con.execute("UPDATE bugs SET regressed_by=? WHERE hash=?", (since[0], h))
-    else:
-        con.execute(
-            "UPDATE bugs SET status='FIXED', regressed_count=max(coalesce(regressed_count, 0) - 1, 0), "
-            "regressed_by=NULL WHERE hash=?",
-            (h,),
-        )
+    for h, page in bug_memory.store(con, rows, stamp):
+        _bug_dropped(str(stamp.src or ""), h, page, stamp.rid)
 
 
 def _store(con, run, pages, bug_list, stamp: Stamp):
@@ -468,7 +359,7 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
                 "DELETE FROM runs WHERE id NOT IN (SELECT id FROM runs ORDER BY ts DESC LIMIT ?)", (core.MAX_RUNS,)
             ).rowcount
         ):
-            con.execute("DELETE FROM sightings WHERE run_id NOT IN (SELECT id FROM runs)")
+            bug_memory.prune_sightings(con)
 
 
 def _bug_dropped(src, h, page, rid):

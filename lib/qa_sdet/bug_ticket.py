@@ -13,7 +13,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import audit, core, jira_dups, memory, report_blocks, results, scan, scrub, trace, workspace
+from . import audit, bug_memory, core, jira_dups, memory, report_blocks, results, scan, scrub, trace, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:
@@ -650,7 +650,7 @@ def _after_create(acli: str, key: str, meta: JsonObj, cfg: JsonObj) -> tuple[str
     if h and core.db_path().is_file():
         con = core.connect()
         try:
-            ok, said = memory.set_bug_status(con, h, "FILED", jira_key=key)
+            ok, said = bug_memory.set_status(con, h, "FILED", jira_key=key)
         finally:
             con.close()
         mem = f"memory: {h} FILED as {key}" if ok else f"memory not updated: {said}"

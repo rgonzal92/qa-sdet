@@ -12,7 +12,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import codemap, core, session, subagents
+from . import bug_memory, codemap, core, session, subagents
 from .workspace import (
     MARKER_HOURS,
     brief_fields,
@@ -206,9 +206,7 @@ def _write_index(root: Path) -> None:
 
 def _move_db_paths(old: Path, new: Path) -> None:
     """The memory DB's paths under the moved folder (bug drafts, the run files that sighted a bug) moved with it."""
-    from . import memory
-
-    memory.move_db_paths(old, new)
+    bug_memory.move_paths(old, new)
 
 
 def other_live_run(run: str | Path) -> str:

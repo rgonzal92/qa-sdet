@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import cards, codemap, core, gaps, ingest, locators, memory, scrub, trace_memory, usage, workspace
+from . import bug_memory, cards, codemap, core, gaps, ingest, locators, memory, scrub, trace_memory, usage, workspace
 
 
 def cmd_card(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
@@ -279,7 +279,7 @@ def cmd_bugs(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if status not in core.STATUSES:
         print(f"unknown status '{args[0]}'; use one of {sorted(core.STATUSES)}")
         return 2
-    print(memory.bugs(con, status))
+    print(bug_memory.listing(con, status))
     return 0
 
 
@@ -298,7 +298,7 @@ def cmd_bug_status(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if not re.fullmatch(r"[0-9a-f]{4,12}", prefix) or status not in core.STATUSES:
         print(f"need a hex hash prefix (4-12 chars) and a status in {sorted(core.STATUSES)}")
         return 2
-    done, why = memory.set_bug_status(con, prefix, status, jira_key)
+    done, why = bug_memory.set_status(con, prefix, status, jira_key)
     print(why)
     return 0 if done else 1
 
@@ -308,7 +308,7 @@ def cmd_bug_sync(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if o["_"]:
         raise core.BadOption("bug-sync takes no positional arguments")
     if o.get("--jql"):
-        jql = memory.bug_sync_jql(con)
+        jql = bug_memory.sync_jql(con)
         if jql:
             print(jql)
         else:  # stdout stays empty for the pipe; found live: it said nothing at all

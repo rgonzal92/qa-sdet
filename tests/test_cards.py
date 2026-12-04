@@ -7,7 +7,7 @@ from unittest import mock
 
 from support import DEFAULT_UNTRIED, MemBase, core, run
 
-from qa_sdet import cards, cli, gaps, ingest, memory
+from qa_sdet import bug_memory, cards, cli, gaps, ingest
 
 
 class Card(MemBase):
@@ -344,7 +344,7 @@ class Card(MemBase):
     def test_fixed_bug_drafts_are_listed_by_the_bugs_command(self):
         """The explorer re-checks a fixed bug by its draft's steps: `qa-mem bugs FIXED` names the draft."""
         self.fixed_bug()
-        self.assertIn("/proj/qa-out/run/bugs/BUG-1.md", memory.bugs(self.con, "FIXED"))
+        self.assertIn("/proj/qa-out/run/bugs/BUG-1.md", bug_memory.listing(self.con, "FIXED"))
 
     def test_fixed_bug_rechecked_on_this_build_is_marked(self):
         h = self.fixed_bug(draft=None)

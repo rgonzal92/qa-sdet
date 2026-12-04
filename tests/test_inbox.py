@@ -10,7 +10,7 @@ from unittest import mock
 
 from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli
 
-from qa_sdet import core, inbox, workspace
+from qa_sdet import bug_memory, core, inbox, workspace
 
 
 class Inbox(Base):
@@ -709,7 +709,7 @@ class InboxArchive(Base):
     def test_artifacts_mtimes_db_paths_and_ingest_survive_archive_and_restore(self):
         import os
 
-        from qa_sdet import cards, ingest, memory
+        from qa_sdet import cards, ingest
 
         self.config(jiraKeyPrefix="PROJ")
         t1 = self.make_ticket("PROJ-1-login", "PROJ-1", status="FAIL", with_bug=True)
@@ -741,7 +741,7 @@ class InboxArchive(Base):
         # DB paths point to archive/ so bugs and card stay accurate
         con = core.connect()
         try:
-            self.assertIn(str(arch / "bugs/BUG-1.md"), memory.bugs(con, "OPEN"))
+            self.assertIn(str(arch / "bugs/BUG-1.md"), bug_memory.listing(con, "OPEN"))
             srcs = [r[0] for r in con.execute("SELECT src FROM sightings")]
             self.assertEqual(srcs, [str(arch / ".data/run-form.json")])
             self.assertIn("Bad value", cards.card(con, "/form"))
@@ -767,7 +767,7 @@ class InboxArchive(Base):
             self.assertEqual((t1 / rel).stat().st_mtime_ns, ns, rel)
         con = core.connect()
         try:
-            self.assertIn(str(t1 / "bugs/BUG-1.md"), memory.bugs(con, "OPEN"))
+            self.assertIn(str(t1 / "bugs/BUG-1.md"), bug_memory.listing(con, "OPEN"))
             srcs = [r[0] for r in con.execute("SELECT src FROM sightings")]
             self.assertEqual(srcs, [str(t1 / ".data/run-form.json")])
         finally:

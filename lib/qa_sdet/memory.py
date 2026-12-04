@@ -8,11 +8,9 @@ import json
 import os
 import re
 import sqlite3
-import sys
 from datetime import UTC, datetime
-from pathlib import Path
 
-from . import cards, codemap, core, jira, scrub, trace_memory, workspace
+from . import bug_memory, cards, codemap, core, jira, scrub, trace_memory, workspace
 
 
 def pattern_tag(raw):
@@ -274,7 +272,7 @@ def bug_matches(con, route, symptom, endpoint=None):
             + (" OR endpoint IS NOT NULL" if ep[1] else "")
         )
         args = [*sorted(near), *group]
-    for x in con.execute(f"SELECT {cards.BUG_COLS},endpoint FROM bugs{where} ORDER BY rowid", args):
+    for x in con.execute(f"SELECT {bug_memory.BUG_COLS},endpoint FROM bugs{where} ORDER BY rowid", args):
         theirs = _stems(f"{x['title']} {x['symptom'] or ''}")
         shared = len(words & theirs)
         same_ep = bool(ep[1] and x["endpoint"] and codemap.same_call(cards.endpoint_ref(x["endpoint"]), ep))
@@ -485,7 +483,7 @@ def _search(con, q, page=None, pages=None):
 
 def _search_bugs(con, q, pages=None):
     """Bugs matching the FTS query `q` (on one of `pages`)."""
-    cols = ",".join(f"b.{c}" for c in cards.BUG_COLS.split(","))  # bugs_fts has columns of the same names
+    cols = ",".join(f"b.{c}" for c in bug_memory.BUG_COLS.split(","))  # bugs_fts has columns of the same names
     on = list(pages or ())
     return con.execute(
         f"SELECT {cols} FROM bugs_fts JOIN bugs b ON b.rowid=bugs_fts.rowid WHERE bugs_fts MATCH ?"
@@ -493,21 +491,6 @@ def _search_bugs(con, q, pages=None):
         + " ORDER BY rank LIMIT 15",
         (q, *on),
     ).fetchall()
-
-
-def bugs(con, status="OPEN"):
-    total = con.execute("SELECT count(*) FROM bugs WHERE status=?", (status,)).fetchone()[0]
-    rows = con.execute("SELECT * FROM bugs WHERE status=? ORDER BY last_seen DESC LIMIT 30", (status,)).fetchall()
-    lines = [
-        f"{x['hash']} {x['status']}"
-        + (f" {x['jira_key']}" if x["jira_key"] else "")
-        + f" [{x['severity'] or '?'}] {x['classification'] or '?'} {x['page']} {core.short(x['title'], 100)} "
-        f"(seen {x['seen_count']}) {x['draft_path'] or ''}"
-        for x in rows
-    ]
-    if total > len(rows):
-        lines.append(f"... {total - len(rows)} older {status} bugs not shown (search facts or ask for a page's card)")
-    return "\n".join(lines) or f"no {status} bugs"
 
 
 DONE_STATUSES = jira.DONE_STATUSES
@@ -518,17 +501,6 @@ REJECTED = jira.REJECTED
 REJECTION_WORDS = jira.REJECTION_WORDS
 _says_rejected = jira.says_rejected
 FIXED = jira.FIXED
-
-
-def bug_sync_jql(con):
-    """Read-only JQL covering every FILED bug with a linked Jira key, or '' when none exist."""
-    keys = [
-        r[0]
-        for r in con.execute(
-            "SELECT DISTINCT jira_key FROM bugs WHERE status='FILED' AND jira_key IS NOT NULL AND jira_key!='' ORDER BY jira_key"
-        )
-    ]
-    return f"key in ({', '.join(keys)})" if keys else ""
 
 
 def _jira_str(v):
@@ -564,40 +536,6 @@ def _view_resolution(key):
         return _jira_str(fields.get("resolution")).strip()
     except (OSError, subprocess.TimeoutExpired, ValueError, RecursionError):
         return None
-
-
-def set_bug_status(con: sqlite3.Connection, prefix: str, status: str, jira_key: str | None = None) -> tuple[bool, str]:
-    """(done, message): the one bug whose hash starts with `prefix` gets `status` (and `jira_key`). FIXED stamps the fix
-    time and build, so a run that finished before it, ingested later, is no regression (bug_sync stamps the same)."""
-    hits = [r[0] for r in con.execute("SELECT hash FROM bugs WHERE hash >= ? AND hash < ?", core.prefix_bounds(prefix))]
-    if len(hits) != 1:  # an ambiguous prefix must not change several bugs at once
-        return False, f"{len(hits)} bugs match '{prefix}'" + (
-            ": " + ", ".join(hits[:10]) if hits else ""
-        ) + "; give one hash"
-    h = hits[0]
-    with con:
-        if jira_key is not None:  # who had seen it when it was filed: a run after that saw it again (report.filed_here)
-            seen = json.dumps(sorted({r[0] for r in con.execute("SELECT run_id FROM sightings WHERE hash=?", (h,))}))
-            con.execute(
-                "UPDATE bugs SET status=?, filed_runs=CASE WHEN jira_key IS ? AND filed_runs IS NOT NULL "
-                "THEN filed_runs ELSE ? END, jira_key=? WHERE hash=?",
-                (status, jira_key, seen, jira_key, h),
-            )
-        else:
-            con.execute("UPDATE bugs SET status=? WHERE hash=?", (status, h))
-        if status == "FIXED":
-            con.execute(
-                "UPDATE bugs SET fixed_ts=?, fixed_build=? WHERE hash=?", (core.now(), core.meta(con, "build"), h)
-            )
-        # reopened, but its run files no longer list it (they were rewritten without it): it is no bug to track
-        gone = con.execute(
-            "DELETE FROM bugs WHERE hash=? AND status='OPEN' AND seen_count=0 AND NOT EXISTS "
-            "(SELECT 1 FROM sightings WHERE hash=?)",
-            (h, h),
-        ).rowcount
-    if gone:
-        return True, f"removed {h}: no run lists this bug any more"
-    return True, f"updated {h} -> {status}" + (f" ({jira_key})" if jira_key else "")
 
 
 def stale_unverified(con: sqlite3.Connection, build: str) -> None:
@@ -639,9 +577,7 @@ def bug_sync(con, data):
     if not isinstance(data, list):
         raise core.BadInput("bug-sync: expected a list of Jira items (or an object with issues / workItems / values)")
     filed = {}
-    for r in con.execute(
-        "SELECT hash, page, title, jira_key FROM bugs WHERE status='FILED' AND jira_key IS NOT NULL AND jira_key!=''"
-    ):
+    for r in bug_memory.filed(con):
         filed.setdefault(r["jira_key"].upper(), []).append(r)
     if not filed:
         return "no FILED bugs with a Jira key to sync"
@@ -708,10 +644,7 @@ def bug_sync(con, data):
                     )
                 continue
             for b in filed[key]:
-                con.execute(
-                    "UPDATE bugs SET status='FIXED', fixed_ts=?, fixed_build=? WHERE hash=? AND status='FILED'",
-                    (core.now(), core.meta(con, "build"), b["hash"]),
-                )
+                bug_memory.mark_fixed(con, b["hash"])
                 fixed.append(f"- {b['hash']} {key} -> FIXED ({b['page']}): {core.short(b['title'], 80)}")
     out = []
     if fixed:
@@ -727,30 +660,3 @@ def bug_sync(con, data):
     elif unchanged:
         out.append(f"{unchanged} filed bug(s) still open")
     return "\n".join(out)
-
-
-def move_db_paths(old: Path, new: Path, con: sqlite3.Connection | None = None) -> None:
-    """The memory DB's paths under the moved folder (bug drafts, the run files that sighted a bug) moved with it. When
-    `con` is None, opens the DB only if it already exists; a busy or unreadable DB is said, not fatal: the folder has
-    moved already."""
-    if con is None and not core.db_path().is_file():
-        return
-    was = str(old) + os.sep
-    lo, hi = core.prefix_bounds(was)  # never LIKE: a _ or % in a path is no wildcard
-    moved = (str(new) + os.sep, len(was) + 1, lo, hi)
-    try:
-        own = con is None
-        db = core.connect() if con is None else con
-        try:
-            with db:
-                db.execute(
-                    "UPDATE bugs SET draft_path = ? || substr(draft_path, ?) WHERE draft_path >= ? AND draft_path < ?",
-                    moved,
-                )
-                db.execute("UPDATE OR IGNORE sightings SET src = ? || substr(src, ?) WHERE src >= ? AND src < ?", moved)
-                db.execute("DELETE FROM sightings WHERE src >= ? AND src < ?", (lo, hi))  # the new path had it already
-        finally:
-            if own:
-                db.close()
-    except (sqlite3.Error, core.BadInput) as e:
-        print(f"qa-mem: {old.name} -> {new.name}: the memory DB's paths were not updated ({e})", file=sys.stderr)

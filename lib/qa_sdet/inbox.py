@@ -9,7 +9,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from . import core, jira, jira_dups, md, results, runstate, scrub, workspace
+from . import bug_memory, core, jira, jira_dups, md, results, runstate, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -305,10 +305,10 @@ def reconcile_archive(
         _restore_archived(qa_out, active_keys, res, moved)
         _archive_departed(qa_out, active_keys, complete=complete, skip_reason=skip_reason, res=res, moved=moved)
     if moved:
-        from . import memory, report
+        from . import report
 
         for old_abs, new_abs in moved:
-            memory.move_db_paths(old_abs, new_abs, con=con)
+            bug_memory.move_paths(old_abs, new_abs, con=con)
         readme = qa_out / "README.md"
         if readme.is_file() and not readme.is_symlink():
             with workspace.qa_out_lock(qa_out):
@@ -595,11 +595,11 @@ def prep(con, project, key_args, *, query="", repos=()):
     if not (
         state and (state.get("latest_run") or {}).get("has_runs") and not state.get("drift")
     ):  # tested, unchanged: the
-        open_bugs = [b for b in (memory.bugs(con, st) for st in core.VISIBLE) if not b.startswith("no ")]
+        open_bugs = [b for b in (bug_memory.listing(con, st) for st in core.VISIBLE) if not b.startswith("no ")]
         bundle |= {  # plan stands, and the context names its pages and bugs
             "routes": codemap.code(con),
             "bugs_open": "\n".join(open_bugs) or "no OPEN bugs",
-            "bugs_fixed": memory.bugs(con, "FIXED"),
+            "bugs_fixed": bug_memory.listing(con, "FIXED"),
         }
     return scrub.redact_json(bundle)
 
@@ -868,7 +868,7 @@ def inbox_sync(con, project):
         raise core.BadInput("inbox: qa-inbox needs acli (install it, then `acli jira auth login`)")
     cfg = core.config()
     jql = str(cfg.get("inboxJql") or "").strip() or DEFAULT_INBOX_JQL
-    sync_jql = memory.bug_sync_jql(con)
+    sync_jql = bug_memory.sync_jql(con)
     with ThreadPoolExecutor(max_workers=2) as pool:
         listed = pool.submit(
             jira.acli_json,

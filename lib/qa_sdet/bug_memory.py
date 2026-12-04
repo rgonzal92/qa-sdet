@@ -1,0 +1,268 @@
+"""The bugs memory keeps, and their sightings: every write to them and every move of a bug's status (a run's sighting,
+a FIXED bug seen again: REGRESSED, and back when that sighting goes; a one-run OPEN bug dropped; bug-status and
+bug-sync), and the reads more than one module makes. Analysis with one reader (a card's bug blocks, gaps' scores)
+stays with it."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import sys
+
+from . import core
+
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:  # NOSONAR
+    from pathlib import Path
+
+    from .ingest import Stamp
+
+BUG_COLS = "hash,page,severity,status,title,symptom,seen_count,jira_key,draft_path"
+
+
+# In store's upsert: this sighting makes a FIXED bug REGRESSED. ? is 1 for a run that hadn't listed the bug yet; a
+# run older than the last sighting or than the fix (ingested late) predates them: no regression.
+REGRESSES = (
+    "status='FIXED' AND ? AND excluded.last_seen >= coalesce(last_seen, '') "
+    "AND excluded.last_seen >= coalesce(fixed_ts, '')"
+)
+
+
+def _newest(col):
+    """In store's upsert: the newer sighting's `col` when it names one; a late one (an older run) fills a gap only."""
+    return (
+        f"{col}=CASE WHEN excluded.last_seen >= coalesce(last_seen, '') THEN coalesce(excluded.{col}, {col}) "
+        f"ELSE coalesce({col}, excluded.{col}) END"
+    )
+
+
+def store(con, bugs, stamp: Stamp):
+    """The run file's bugs: each is upserted and sighted; one that an earlier version of the file listed and this one
+    doesn't is un-sighted, and dropped when only this file ever saw it. `bugs`: ingest's rows (bug_row), each with the
+    hash the run file gave (`given`, a prefix is fine) and every column already in the form it is stored in. Returns
+    [(hash, page)] of the bugs dropped."""
+    # sightings = which bugs this run file reported. A rewritten run.json (or a sibling's hook ingesting it
+    # mid-run) replaces its earlier version: a bug it no longer lists is un-sighted (dropped when only it ever
+    # saw it), and seen_count counts distinct run ids even when runs are re-ingested interleaved.
+    src = str(stamp.src or "")
+    before = {r[0] for r in con.execute("SELECT hash FROM sightings WHERE run_id=? AND src=?", (stamp.rid, src))}
+    ran_as = lambda rid, h: con.execute("SELECT 1 FROM sightings WHERE run_id=? AND hash=?", (rid, h)).fetchone()
+    ran = lambda h: ran_as(stamp.rid, h)
+    now_seen, dropped = set(), []
+    for b in bugs:
+        given, h = b["given"], None
+        if given:  # re-sighting of a known bug (prefix ok if unique)
+            hits = con.execute(
+                "SELECT hash FROM bugs WHERE hash >= ? AND hash < ?", core.prefix_bounds(given)
+            ).fetchall()
+            h = hits[0][0] if len(hits) == 1 else None
+        h = h or core.bug_hash(b["route"], b["symptom"])
+        own = b["run_id"]  # results.carry_prior put back a bug an earlier attempt saw
+        if own and own != stamp.rid and ran_as(own, h):
+            continue  # that attempt's sighting counts it: nothing saw it again
+        # a new sighting counts once; a bug from before sightings existed counts this run via last_run
+        fresh = int(
+            not ran(h) and not con.execute("SELECT 1 FROM bugs WHERE hash=? AND last_run=?", (h, stamp.rid)).fetchone()
+        )
+        now_seen.add(h)
+        con.execute(
+            "INSERT OR IGNORE INTO sightings(run_id,src,hash,page,build) VALUES(?,?,?,?,?)",
+            (stamp.rid, src, h, b["route"], stamp.build),
+        )  # where it showed: a shared-endpoint bug on another page too
+        # a FIXED bug seen again by another run becomes REGRESSED.
+        con.execute(
+            "INSERT INTO bugs(hash,page,title,severity,classification,draft_path,first_seen,"
+            "last_seen,last_run,symptom,heuristic,endpoint,pattern,ticket,first_build,last_build) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(hash) DO UPDATE SET "
+            "first_build=coalesce(first_build, excluded.first_build), "
+            "last_build=CASE WHEN excluded.last_build IS NOT NULL AND excluded.last_seen >= coalesce(last_seen, '') "
+            "THEN excluded.last_build ELSE last_build END, "
+            f"regressed_count=coalesce(regressed_count, 0) + CASE WHEN {REGRESSES} THEN 1 ELSE 0 END, "
+            f"{_newest('heuristic')}, {_newest('endpoint')}, {_newest('pattern')}, {_newest('ticket')}, "
+            "seen_count=seen_count + ?, "
+            f"status=CASE WHEN {REGRESSES} THEN 'REGRESSED' ELSE status END, "
+            f"regressed_by=CASE WHEN {REGRESSES} THEN excluded.last_run ELSE regressed_by END, "
+            "last_run=CASE WHEN excluded.last_seen >= coalesce(last_seen, '') THEN excluded.last_run ELSE last_run END, "
+            "last_seen=max(coalesce(last_seen, ''), excluded.last_seen), "
+            "first_seen=min(coalesce(first_seen, excluded.first_seen), excluded.first_seen), "
+            f"{_newest('severity')}, {_newest('classification')}, "
+            f"{_newest('draft_path')}, "
+            "symptom=coalesce(symptom, excluded.symptom)",
+            (
+                h,
+                b["route"],
+                b["title"],
+                b["severity"],
+                b["classification"],
+                b["draft_path"],
+                stamp.ts,
+                stamp.ts,
+                stamp.rid,
+                b["symptom"],
+                b["heuristic"],
+                b["endpoint"],
+                b["pattern"],
+                b["ticket"],
+                stamp.build if stamp.known else None,
+                stamp.build if stamp.known else None,
+                fresh,
+                fresh,
+                fresh,
+                fresh,
+            ),
+        )
+    for h in before - now_seen:  # listed by an earlier version of this run.json only
+        con.execute("DELETE FROM sightings WHERE run_id=? AND src=? AND hash=?", (stamp.rid, src, h))
+        if ran(h):
+            continue  # another file of the same run id still lists it
+        con.execute(
+            "UPDATE bugs SET seen_count=max(seen_count - 1, 0), "
+            "last_run=CASE WHEN last_run=? THEN NULL ELSE last_run END WHERE hash=?",
+            (stamp.rid, h),
+        )
+        _unregress(con, h, stamp.rid)
+        # only this run ever saw it and the user hasn't triaged it: it was never a bug
+        page = con.execute("SELECT page FROM bugs WHERE hash=?", (h,)).fetchone()
+        gone = con.execute(
+            "DELETE FROM bugs WHERE hash=? AND seen_count=0 AND status='OPEN' AND NOT EXISTS "
+            "(SELECT 1 FROM sightings WHERE hash=?)",
+            (h, h),
+        ).rowcount
+        if gone:
+            dropped.append((h, page[0] if page else None))
+    return dropped
+
+
+def _unregress(con, h, rid):
+    """The sighting by run `rid` that made a FIXED bug REGRESSED is gone (a checkpoint listed it, the final file didn't):
+    another run that saw it since the fix keeps it REGRESSED, else it is FIXED again."""
+    fixed = con.execute(
+        "SELECT fixed_ts FROM bugs WHERE hash=? AND status='REGRESSED' AND regressed_by=?", (h, rid)
+    ).fetchone()
+    if not fixed:
+        return
+    since = con.execute(
+        "SELECT s.run_id FROM sightings s JOIN runs r ON r.id=s.run_id WHERE s.hash=? AND r.ts >= ? ORDER BY r.ts LIMIT 1",
+        (h, fixed[0]),
+    ).fetchone()
+    if since:
+        con.execute("UPDATE bugs SET regressed_by=? WHERE hash=?", (since[0], h))
+    else:
+        con.execute(
+            "UPDATE bugs SET status='FIXED', regressed_count=max(coalesce(regressed_count, 0) - 1, 0), "
+            "regressed_by=NULL WHERE hash=?",
+            (h,),
+        )
+
+
+def _stamp_fixed(con, h, only_filed):
+    """The bug was fixed now, on the build memory last saw: a run that finished before it, ingested later, is no
+    regression. `only_filed`: only while the bug is still FILED."""
+    con.execute(
+        "UPDATE bugs SET status='FIXED', fixed_ts=?, fixed_build=? WHERE hash=? AND (? OR status='FILED')",
+        (core.now(), core.meta(con, "build"), h, int(not only_filed)),
+    )
+
+
+def mark_fixed(con, h):
+    """bug-sync: a FILED bug whose Jira item was closed as fixed is FIXED."""
+    _stamp_fixed(con, h, only_filed=True)
+
+
+def filed(con):
+    """The FILED bugs with a Jira key, as rows of hash, page, title, jira_key."""
+    return con.execute(
+        "SELECT hash, page, title, jira_key FROM bugs WHERE status='FILED' AND jira_key IS NOT NULL AND jira_key!=''"
+    ).fetchall()
+
+
+def prune_sightings(con):
+    """The sightings of runs memory no longer keeps go."""
+    con.execute("DELETE FROM sightings WHERE run_id NOT IN (SELECT id FROM runs)")
+
+
+def set_status(con: sqlite3.Connection, prefix: str, status: str, jira_key: str | None = None) -> tuple[bool, str]:
+    """(done, message): the one bug whose hash starts with `prefix` gets `status` (and `jira_key`). FIXED stamps the fix
+    time and build, so a run that finished before it, ingested later, is no regression (mark_fixed stamps the same)."""
+    hits = [r[0] for r in con.execute("SELECT hash FROM bugs WHERE hash >= ? AND hash < ?", core.prefix_bounds(prefix))]
+    if len(hits) != 1:  # an ambiguous prefix must not change several bugs at once
+        return False, f"{len(hits)} bugs match '{prefix}'" + (
+            ": " + ", ".join(hits[:10]) if hits else ""
+        ) + "; give one hash"
+    h = hits[0]
+    with con:
+        if jira_key is not None:  # who had seen it when it was filed: a run after that saw it again (report.filed_here)
+            seen = json.dumps(sorted({r[0] for r in con.execute("SELECT run_id FROM sightings WHERE hash=?", (h,))}))
+            con.execute(
+                "UPDATE bugs SET status=?, filed_runs=CASE WHEN jira_key IS ? AND filed_runs IS NOT NULL "
+                "THEN filed_runs ELSE ? END, jira_key=? WHERE hash=?",
+                (status, jira_key, seen, jira_key, h),
+            )
+        else:
+            con.execute("UPDATE bugs SET status=? WHERE hash=?", (status, h))
+        if status == "FIXED":
+            _stamp_fixed(con, h, only_filed=False)
+        # reopened, but its run files no longer list it (they were rewritten without it): it is no bug to track
+        gone = con.execute(
+            "DELETE FROM bugs WHERE hash=? AND status='OPEN' AND seen_count=0 AND NOT EXISTS "
+            "(SELECT 1 FROM sightings WHERE hash=?)",
+            (h, h),
+        ).rowcount
+    if gone:
+        return True, f"removed {h}: no run lists this bug any more"
+    return True, f"updated {h} -> {status}" + (f" ({jira_key})" if jira_key else "")
+
+
+def listing(con, status="OPEN"):
+    """`qa-mem bugs`: the newest 30 bugs of `status`, one line each, and how many older ones are not shown."""
+    total = con.execute("SELECT count(*) FROM bugs WHERE status=?", (status,)).fetchone()[0]
+    rows = con.execute("SELECT * FROM bugs WHERE status=? ORDER BY last_seen DESC LIMIT 30", (status,)).fetchall()
+    lines = [
+        f"{x['hash']} {x['status']}"
+        + (f" {x['jira_key']}" if x["jira_key"] else "")
+        + f" [{x['severity'] or '?'}] {x['classification'] or '?'} {x['page']} {core.short(x['title'], 100)} "
+        f"(seen {x['seen_count']}) {x['draft_path'] or ''}"
+        for x in rows
+    ]
+    if total > len(rows):
+        lines.append(f"... {total - len(rows)} older {status} bugs not shown (search facts or ask for a page's card)")
+    return "\n".join(lines) or f"no {status} bugs"
+
+
+def sync_jql(con):
+    """Read-only JQL covering every FILED bug with a linked Jira key, or '' when none exist."""
+    keys = [
+        r[0]
+        for r in con.execute(
+            "SELECT DISTINCT jira_key FROM bugs WHERE status='FILED' AND jira_key IS NOT NULL AND jira_key!='' ORDER BY jira_key"
+        )
+    ]
+    return f"key in ({', '.join(keys)})" if keys else ""
+
+
+def move_paths(old: Path, new: Path, con: sqlite3.Connection | None = None) -> None:
+    """The memory DB's paths under the moved folder (bug drafts, the run files that sighted a bug) moved with it. When
+    `con` is None, opens the DB only if it already exists; a busy or unreadable DB is said, not fatal: the folder has
+    moved already."""
+    if con is None and not core.db_path().is_file():
+        return
+    was = str(old) + os.sep
+    lo, hi = core.prefix_bounds(was)  # never LIKE: a _ or % in a path is no wildcard
+    moved = (str(new) + os.sep, len(was) + 1, lo, hi)
+    try:
+        own = con is None
+        db = core.connect() if con is None else con
+        try:
+            with db:
+                db.execute(
+                    "UPDATE bugs SET draft_path = ? || substr(draft_path, ?) WHERE draft_path >= ? AND draft_path < ?",
+                    moved,
+                )
+                db.execute("UPDATE OR IGNORE sightings SET src = ? || substr(src, ?) WHERE src >= ? AND src < ?", moved)
+                db.execute("DELETE FROM sightings WHERE src >= ? AND src < ?", (lo, hi))  # the new path had it already
+        finally:
+            if own:
+                db.close()
+    except (sqlite3.Error, core.BadInput) as e:
+        print(f"qa-mem: {old.name} -> {new.name}: the memory DB's paths were not updated ({e})", file=sys.stderr)

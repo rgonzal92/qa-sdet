@@ -12,7 +12,7 @@ from unittest import mock
 from support import MemBase, core, run
 from support import cli as qa_mem
 
-from qa_sdet import cards, cli, ingest, memory, scrub
+from qa_sdet import bug_memory, cards, cli, ingest, memory, scrub
 
 
 class Bugs(MemBase):
@@ -266,11 +266,11 @@ class BugLines(MemBase):
         """prep joins OPEN, FILED and REGRESSED lists into one: each line must say which it is."""
         ingest.ingest(self.con, run(bugs=[{"route": "/form", "title": "t", "symptom": "s"}]))
         self.con.execute("UPDATE bugs SET status='REGRESSED'")
-        self.assertIn(" REGRESSED ", memory.bugs(self.con, "REGRESSED"))
+        self.assertIn(" REGRESSED ", bug_memory.listing(self.con, "REGRESSED"))
 
     def test_a_bug_without_severity_or_classification_prints_no_none(self):
         ingest.ingest(self.con, run(bugs=[{"route": "/form", "title": "Bare bug"}]))
-        self.assertNotIn("None", memory.bugs(self.con))
+        self.assertNotIn("None", bug_memory.listing(self.con))
         self.assertNotIn("None", cards.card(self.con, "/form"))
 
 
@@ -862,3 +862,35 @@ class BugMatch(MemBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BugMemory(MemBase):
+    """bug_memory's own interface: a sighting stored, and a bug only one rewritten run file ever listed dropped."""
+
+    STAMP = dict(build="1.0", known=True, ts="2026-12-03T00:00:00Z", run_dir=None, src="/r/run.json")
+
+    def row(self, **kw):
+        cols = ("severity", "classification", "draft_path", "heuristic", "endpoint", "pattern", "ticket")
+        return {
+            "given": "",
+            "route": "/a",
+            "title": "Boom",
+            "symptom": "Boom",
+            "run_id": "",
+            **dict.fromkeys(cols),
+            **kw,
+        }
+
+    def test_a_bug_only_one_run_file_listed_goes_when_the_file_no_longer_lists_it(self):
+        stamp = ingest.Stamp(rid="r1", **self.STAMP)
+        self.assertEqual(bug_memory.store(self.con, [self.row()], stamp), [])
+        h = core.bug_hash("/a", "Boom")
+        self.assertIn(h, bug_memory.listing(self.con))
+        self.assertEqual(bug_memory.store(self.con, [], stamp), [(h, "/a")])
+        self.assertEqual(bug_memory.listing(self.con), "no OPEN bugs")
+
+    def test_status_moves_by_a_unique_prefix_only(self):
+        bug_memory.store(self.con, [self.row(), self.row(route="/b")], ingest.Stamp(rid="r1", **self.STAMP))
+        h = core.bug_hash("/a", "Boom")
+        self.assertEqual(bug_memory.set_status(self.con, h[:8], "FIXED"), (True, f"updated {h} -> FIXED"))
+        self.assertFalse(bug_memory.set_status(self.con, "", "FIXED")[0])  # every bug matches '': none changes
