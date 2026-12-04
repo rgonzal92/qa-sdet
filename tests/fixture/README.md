@@ -22,7 +22,8 @@ Planted bugs (answer key, keep out of prompts):
   never reaches; with `?trap` the Code field keeps the focus on Tab and Shift+Tab; the Filters dialog says
   `aria-modal` but lets the focus out to the page, and its Escape leaves the focus nowhere.
 
-No bug planted: `evidence.html` is the page the evidence image is checked on (it scrolls smoothly, a hidden element
+No bug planted: `agency/*.html`, the served twin of `tests/fixture-impact/app` (a plan's affected locations are scored
+there, not bugs; `?agency=` picks the agency, `?role=viewer` the read-only role); `evidence.html` is the page the evidence image is checked on (it scrolls smoothly, a hidden element
 shares a class with a shown one, an element is empty); `search.html` fetches its list 300 ms after the last key or filter
 click (debounced), which the explorer's session must read after a click (playwright-cli's settle wait).
 

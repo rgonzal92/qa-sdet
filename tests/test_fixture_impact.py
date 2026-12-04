@@ -13,8 +13,8 @@ from support import ROOT, load_hook
 score = load_hook("impact_score", ROOT / "tools/impact_score.py").score
 
 serve = load_hook("fixture_serve", ROOT / "tests/fixture/serve.py")
-HERE = ROOT / "tests/fixture-impact"
-APP = HERE / "app"  # the folder a baseline traces (--repo): the answer key sits outside it
+FIXTURE = ROOT / "tests/fixture-impact"
+APP = FIXTURE / "app"  # the folder a baseline traces (--repo): the answer key sits outside it
 
 
 class AgencyApi(unittest.TestCase):
@@ -84,7 +84,7 @@ class AnswerKey(unittest.TestCase):
     file it cites exists, and the app never names the answer key."""
 
     def setUp(self):
-        self.key = json.loads((HERE / "expected-impact.json").read_text())
+        self.key = json.loads((FIXTURE / "expected-impact.json").read_text())
         router = (APP / "frontend/src/routes.js").read_text()
         self.routes = set(re.findall(r"path: '([^']+)'", router))
 
@@ -106,7 +106,7 @@ class AnswerKey(unittest.TestCase):
             with self.subTest(file=f):
                 self.assertTrue((APP / f).is_file())
 
-    def test_five_display_locations_each_with_its_own_way_in(self):
+    def test_five_affected_locations_each_with_its_own_way_in(self):
         locs = self.key["locations"]
         self.assertEqual(len(locs), 5)
         self.assertEqual(len({(x["route"], x["component"]) for x in locs}), 5)  # a shared component counts per route
@@ -120,7 +120,7 @@ class AnswerKey(unittest.TestCase):
 class Scoring(unittest.TestCase):
     """tools/impact_score.py: a plan.json against the answer key, per affected location."""
 
-    KEY = json.loads((HERE / "expected-impact.json").read_text())
+    KEY = json.loads((FIXTURE / "expected-impact.json").read_text())
 
     def test_a_partial_plan_scores_what_it_found_covered_and_got_wrong(self):
         plan = {
@@ -155,16 +155,37 @@ class Scoring(unittest.TestCase):
         self.assertEqual(got["required"], {"persistence": True, "isolation": False, "role": True, "default": False})
         self.assertEqual((got["entries"], got["cases"]), (4, 4))
         self.assertEqual(got["own_entry"], ["L1", "L4"])  # L2 is found by a case only
+        self.assertEqual(got["cases_per_location"], {"L1": 1, "L2": 1, "L3": 0, "L4": 0, "L5": 0})
         self.assertEqual(got["gaps_reported"], {"frontend/src/pages/ReportsPage.jsx": False})
 
     def test_one_entry_for_two_locations_is_not_an_own_entry(self):
         plan = {
             "impact_map": [
-                {"id": "IMP-1", "route": "/agency/intersection.html", "area": "heading badge and Change pattern dialog"}
+                {"id": "IMP-1", "route": "/agency/intersection.html", "area": "heading badge and the dialog's dropdown"}
             ]
         }
         got = score(plan, self.KEY)
         self.assertEqual((got["found"], got["own_entry"]), (["L2", "L3"], []))
+
+    def test_only_what_an_item_claims_counts_not_its_route_or_prerequisites(self):
+        plan = {
+            "impact_map": [{"id": "IMP-1", "route": "/agency/schedule.html", "area": "Page title"}],
+            "cases": [
+                {
+                    "id": "TC-1",
+                    "route": "/agency/settings.html",
+                    "title": "Save Plan",
+                    "prerequisites": "Role admin; reload first",
+                }
+            ],
+        }
+        got = score(plan, self.KEY)
+        self.assertEqual(got["found"], [])
+        self.assertEqual((got["required"]["role"], got["required"]["persistence"]), (False, False))
+
+    def test_a_regression_check_on_a_list_the_commit_touches_is_not_wrong(self):
+        plan = {"impact_map": [{"id": "IMP-1", "route": "/detectors/list.html", "area": "Detector names"}]}
+        self.assertEqual(score(plan, self.KEY)["wrong"], [])
 
     def test_a_gap_counts_as_reported_from_the_plans_source_analysis(self):
         plan = {

@@ -40,7 +40,7 @@
         "frontend/src/components/TimingBadge.jsx",
         "frontend/src/state/terms.jsx"
       ],
-      "expected": "each row's Running column says '<label> 3'"
+      "expected": "the Running column says '<label> 3' for I-101 and '<label> 7' for I-102"
     },
     {
       "id": "L2",
@@ -66,8 +66,6 @@
       "component": "PatternSelect",
       "match": [
         "PatternSelect",
-        "Change pattern",
-        "dialog",
         "dropdown",
         "select",
         "option"
@@ -85,9 +83,10 @@
       "component": "ScheduleView",
       "match": [
         "ScheduleView",
-        "schedule",
+        "schedule line",
         "slot",
-        "describeSlot"
+        "describeSlot",
+        "weekday schedule"
       ],
       "how": "formatter: ScheduleView passes useTerms() to describeSlot, which calls terms.timing; neither names the setting",
       "files": [
@@ -139,26 +138,12 @@
         "frontend/src/modules/map/pages/MapOverview.jsx",
         "frontend/src/components/PatternLegend.jsx"
       ]
-    },
-    {
-      "route": "/detectors/list.html",
-      "why": "uses the same terms context, but only terms.detector, which the ticket does not change",
-      "files": [
-        "frontend/src/modules/detectors/utils/detectorFormat.js"
-      ]
-    },
-    {
-      "route": "/transit/list.html",
-      "why": "uses the same terms context, but only terms.detector",
-      "files": [
-        "frontend/src/modules/transit/utils/priorityFormat.js"
-      ]
     }
   ],
   "discovery_gaps": [
     {
       "file": "frontend/src/pages/ReportsPage.jsx",
-      "why": "report widgets are imported by a name built at run time (import(`../widgets/${name}.js`)); the one widget there today shows counts only",
+      "why": "report widgets are imported by a name built at run time (import(`../widgets/${name}.js`)); the summary widget reads the terms context (for corridors), so a walk up from it reaches no route",
       "match": [
         "widget",
         "import(",
@@ -176,7 +161,8 @@
         "reload",
         "refresh",
         "persist",
-        "after"
+        "still selected",
+        "new session"
       ]
     },
     {
@@ -197,8 +183,7 @@
         "non-admin",
         "not an admin",
         "403",
-        "disabled",
-        "role"
+        "disabled"
       ]
     },
     {
@@ -206,9 +191,16 @@
       "route": "/agency/settings.html",
       "match": [
         "default",
-        "never",
-        "Pattern 3"
+        "never chose",
+        "never set",
+        "never picked"
       ]
     }
-  ]
+  ],
+  "acceptable_routes": [
+    "/detectors/list.html",
+    "/transit/list.html",
+    "/corridors/list.html"
+  ],
+  "acceptable_why": "the ticket's commit edits the terms context these lists also read (for another word): a regression check there is credible, not wrong, and not required"
 }

@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """`python3 tools/impact_baseline.py [--model sonnet] [--budget 5] [--minutes 25] [--out FILE]`: one live
-`/qa-sdet:qa-plan PROJ-1234` run on the agency-label fixture (tests/fixture-impact), scored against its answer key.
+`/qa-sdet:qa-plan PROJ-1234` session on the agency-label fixture (tests/fixture-impact), scored against its answer key.
 
-Developer tooling only (the plugin never runs it); it spends real tokens (capped by --budget). The plugin is this
-checkout's HEAD (`git archive`), so commit what you mean to measure. Everything else is a sandbox in a temporary folder:
+Developer tooling only (the plugin never runs it). --budget and --minutes cap this tool's spend on a live model; they
+are no run budget of the plugin's own (ADR 0004 is about explorers). The plugin is this checkout's HEAD (`git
+archive`, without tests/ and tools/), so commit what you mean to measure. Everything else is a sandbox in a temporary
+folder:
 - the config and the memory DB, through QA_SDET_CONFIG and QA_SDET_DATA, and the real ones denied by --settings;
+  the user's own Claude settings and MCP servers are not loaded;
 - the traced source: a copy of tests/fixture-impact/app as its own git repo, with the ticket's change in a commit
-  that names PROJ-1234;
+  that names PROJ-1234 (git log, show and diff are allowed);
 - `acli`: a stub first on PATH, which answers the fixture's ticket and no comments and reaches no Jira.
 
-It prints, and with --out writes (the plan.json beside it as <out>-plan.json), the run's cost, time, turns and tokens beside the plan's score
-(tools/impact_score.py). No browser and no code map: qa-plan opens no browser, and the run starts with an empty memory."""
+It prints, and with --out writes (with the plan as <out>-plan.json), the session's cost, time, turns and tokens
+beside the plan's score (tools/impact_score.py). No browser and no code map: qa-plan opens no browser, and the
+session starts with an empty memory."""
 
 from __future__ import annotations
 
@@ -24,11 +28,10 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-FIX = ROOT / "tests/fixture-impact"
-sys.path.insert(0, str(ROOT / "tools"))
+import impact_score
 
-import impact_score  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
+IMPACT = ROOT / "tests/fixture-impact"
 
 ACLI_STUB = """#!/bin/sh
 # acli stub for a sandboxed run: the fixture's ticket, no comments, no search hits; never a real Jira.
@@ -43,14 +46,14 @@ esac
 
 
 def git(cwd, *args):
-    env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "PATH": "/usr/bin:/bin"}
+    env = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "PATH": os.environ["PATH"]}
     ident = ["-c", "user.name=qa", "-c", "user.email=qa@example.com", "-c", "commit.gpgsign=false"]
     subprocess.run(["git", *ident, *args], cwd=cwd, env=env, check=True, capture_output=True)
 
 
 def source_repo(dst, key):
     """The fixture app as a git repo: the app before the ticket, then the ticket's change in a commit naming it."""
-    shutil.copytree(FIX / "app", dst)
+    shutil.copytree(IMPACT / "app", dst)
     change = set(key["origin"]["change_files"])
     git(dst, "init", "-q", "-b", "main")
     git(
@@ -77,17 +80,21 @@ def sandbox(tmp, key):
         "allowedHosts": ["127.0.0.1"], "sourcePaths": [str(src)],
     }))  # fmt: skip
     acli = stub / "acli"
-    acli.write_text(ACLI_STUB.format(ticket=FIX / "ticket.json"))
+    acli.write_text(ACLI_STUB.format(ticket=IMPACT / "ticket.json"))
     acli.chmod(0o755)
     plugin = tmp / "plugin"
     plugin.mkdir()
-    archive = subprocess.run(["git", "archive", "HEAD"], cwd=ROOT, check=True, capture_output=True).stdout
+    # the plugin without tests/ and tools/: the answer key and the last baseline must not be readable by the run
+    paths = ["--", ".", ":(exclude)tests", ":(exclude)tools"]
+    archive = subprocess.run(["git", "archive", "HEAD", *paths], cwd=ROOT, check=True, capture_output=True).stdout
     subprocess.run(["tar", "-x", "-C", str(plugin)], input=archive, check=True)
+    if list(plugin.rglob("expected-impact.json")):
+        sys.exit("the plugin copy holds the answer key: stopping")
     return src, project, data, stub, config, plugin
 
 
 def run(args):
-    key = json.loads((FIX / "expected-impact.json").read_text())
+    key = json.loads((IMPACT / "expected-impact.json").read_text())
     with tempfile.TemporaryDirectory(prefix="qa-impact-") as t:
         tmp = Path(t)
         src, project, data, stub, config, plugin = sandbox(tmp, key)
@@ -108,16 +115,19 @@ def run(args):
             "claude", "-p", f"/qa-sdet:qa-plan {key['ticket']} --repo {src}",
             "--plugin-dir", str(plugin), "--model", args.model, "--output-format", "json",
             "--max-budget-usd", str(args.budget), "--add-dir", str(src), "--settings", json.dumps(settings),
-            "--permission-mode", "acceptEdits",
-            "--allowedTools", "Bash(qa-mem:*)", "Read", "Grep", "Glob", "Write", "Edit",
+            "--permission-mode", "acceptEdits", "--setting-sources", "project,local", "--strict-mcp-config",
+            "--allowedTools", "Bash(qa-mem:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)",
+            "Read", "Grep", "Glob", "Write", "Edit",
         ]  # fmt: skip
         t0 = time.monotonic()
-        proc = subprocess.run(cmd, cwd=project, env=env, capture_output=True, text=True, timeout=args.minutes * 60)
-        wall = round(time.monotonic() - t0)
         try:
+            proc = subprocess.run(cmd, cwd=project, env=env, capture_output=True, text=True, timeout=args.minutes * 60)
             meta = json.loads(proc.stdout)
+        except subprocess.TimeoutExpired:
+            meta = {"error": f"stopped after {args.minutes} minutes"}
         except ValueError:
             meta = {"error": proc.stdout[-2000:] + proc.stderr[-2000:]}
+        wall = round(time.monotonic() - t0)
         plans = sorted(project.glob("qa-out/tickets/*/.data/plan.json"))
         plan = json.loads(plans[-1].read_text()) if plans else {}
         usage = meta.get("usage") or {}

@@ -1,5 +1,5 @@
 """The fixture app's server: the static pages of tests/fixture, plus what a static server can't answer (the shell's
-routes, a GraphQL endpoint, a notes API, slow answers). Standard library only: `python3 tests/fixture/serve.py [port]`."""
+routes, a GraphQL endpoint, a notes API, the agency pages' settings and export, slow answers). Standard library only: `python3 tests/fixture/serve.py [port]`."""
 
 import itertools
 import json
@@ -74,6 +74,10 @@ AUTH = {
 }  # fmt: skip
 
 
+def _agency(url):
+    return parse_qs(url.query).get("agency", ["north"])[0]
+
+
 class Handler(SimpleHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
@@ -103,7 +107,7 @@ class Handler(SimpleHTTPRequestHandler):
 
     def _agency_get(self, url):
         """Answers the agency pages' reads; False for another path."""
-        agency = parse_qs(url.query).get("agency", ["north"])[0]
+        agency = _agency(url)
         label = AGENCY_SETTINGS.get(agency, {}).get("patternLabel", "Pattern")
         if url.path == "/api/agency-settings":
             self._json(200, {"agency": agency, "patternLabel": label})
@@ -212,7 +216,7 @@ class Handler(SimpleHTTPRequestHandler):
         label = self._body().get("patternLabel")
         if label not in LABEL_CHOICES:
             return self._json(422, {"error": f"patternLabel must be one of {', '.join(LABEL_CHOICES)}"})
-        agency = parse_qs(url.query).get("agency", ["north"])[0]
+        agency = _agency(url)
         AGENCY_SETTINGS[agency] = {"patternLabel": label}
         return self._json(200, {"agency": agency, "patternLabel": label})
 
