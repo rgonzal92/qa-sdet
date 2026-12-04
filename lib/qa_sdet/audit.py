@@ -12,7 +12,7 @@ import re
 import sys
 from pathlib import Path
 
-from . import core, results, run_folder, workspace
+from . import bug_draft, core, results, run_folder, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -52,7 +52,6 @@ SPEC_CHECKS = [
         lambda t: re.search(r"\.requestSubmit\s*\(|getOwnPropertyDescriptor", t),
     ),
 ]
-DRAFT_SECTIONS = ("## Steps", "## Expected", "## Actual", "## Evidence")
 # what `qa-mem finish` records on its own (runfile): the target of its coverage, the end of its not_tested lines
 FINISH_TARGET = "every step (qa-mem finish)"
 
@@ -60,22 +59,6 @@ FINISH_TARGET = "every step (qa-mem finish)"
 def spec_issues(text):
     """[(critical, problem)] of a repro spec's text against references/bug-draft.md."""
     return [(c, f"spec {p}") for c, p, f in SPEC_CHECKS if f(text)]
-
-
-def draft_issues(text):
-    """[(critical, problem)] of a bug draft's text against references/bug-draft.md (the hash is checked by audit_bugs)."""
-    out = [] if re.match(r"#[ \t]+\S", text) else [(False, "draft has no '# <title>' first line")]
-    out += [
-        (False, f"draft has no {h} section") for h in DRAFT_SECTIONS if not re.search(rf"^{re.escape(h)}\b", text, re.M)
-    ]
-    if "**Oracle:**" not in text:
-        out.append((False, "draft names no **Oracle:** (AC, rule or invariant) for the expected result"))
-    step1 = re.search(r"^1\.\s+(.*)$", text.split("## Steps", 1)[1], re.M) if "## Steps" in text else None
-    if step1 and not re.search(r"https?://", step1.group(1)):
-        out.append((False, "draft Step 1 doesn't open the full URL"))
-    if re.search(r"\*\*Classification:\*\*\s*CONFIRMED", text) and re.search(r"\*\*Repro:\*\*\s*1/", text):
-        out.append((False, "draft says CONFIRMED with Repro 1/…: one hit is SUSPECTED"))
-    return out
 
 
 def _ac(v):
@@ -91,19 +74,16 @@ def oracle_issues(text, plan):
     if not isinstance(plan, dict):
         return []
     flat = lambda s: " ".join(re.sub(r"[^\w\s]", " ", core.as_text(s).lower()).split())
-    acs = {}
+    draft, acs = bug_draft.parse(text), {}
     tickets = results.entries(plan, "tickets")
-    m = re.search(r"\*\*Ticket:\*\*\s*([A-Za-z][\w]*-\d+)", text)
-    own = [t for t in tickets if m and core.as_text(t.get("key")).upper() == m.group(1).upper()]
+    own = [t for t in tickets if draft.ticket and core.as_text(t.get("key")).upper() == draft.ticket.upper()]
     for t in own or tickets:  # two tickets may each have an AC-1: the draft's own ticket's only, when the plan has it
         for a in results.entries(t, "acs"):
             acs.setdefault(_ac(a.get("id")), []).append(flat(a.get("text")))
     out = []
-    m = re.search(r"\*\*Oracle:\*\*(.*)", text)
-    oracle = m.group(1) if m else ""
-    named = [_ac(x) for x in re.findall(r"\bAC[-\s]?\d+\b", oracle, re.I)] if acs else []
+    named = [_ac(x) for x in re.findall(r"\bAC[-\s]?\d+\b", draft.oracle, re.I)] if acs else []
     if named:
-        quotes = [flat(q) for q in re.findall(r"[\"“]([^\"”]+)[\"”]", oracle) if flat(q)]
+        quotes = [flat(q) for q in re.findall(r"[\"“]([^\"”]+)[\"”]", draft.oracle) if flat(q)]
         texts = [x for a in named for x in acs.get(a, [])]
         out += [(False, f"draft oracle names {a}: the plan has no {a}") for a in dict.fromkeys(named) if a not in acs]
         if not quotes:
@@ -112,8 +92,7 @@ def oracle_issues(text, plan):
             )
         elif texts and not all(any(q in x for x in texts) for q in quotes):
             out.append((False, f"draft oracle quote is not the text of {', '.join(dict.fromkeys(named))}"))
-    m = re.search(r"\*\*Case:\*\*([^·\n]*)", text)  # every case that failed on the bug: "TC-3, TC-6"
-    cases = {x.upper() for x in re.findall(r"\bTC-\d+\b", m.group(1), re.I)} if m else set()
+    cases = set(draft.cases)  # every case that failed on the bug: "TC-3, TC-6"
     open_q = {
         mq.group(0).upper()
         for q in results.question_items(plan, "plan")
@@ -189,20 +168,17 @@ def _audited(run_dir, runs, plan, unapproved):
             out[f"bug '{core.short(b.get('title'), 50)}'"] = [(True, UNDRAFTED)]
         if not bid or results.first_word(b.get("classification")) not in ("confirmed", "suspected"):
             continue
-        draft, spec, issues = run_dir / "bugs" / f"{bid}.md", run_dir / "repro" / f"{bid}.spec.ts", []
+        draft, spec, issues = bug_draft.file(run_dir, bid), run_dir / "repro" / f"{bid}.spec.ts", []
         if not draft.is_file():
             issues.append((True, f"no draft bugs/{bid}.md"))
         else:
             text = results.read_text(draft)
-            issues += draft_issues(text) + oracle_issues(text, plan)
-            m = re.search(r"\*\*qa-mem hash:\*\*\s*`?([0-9a-fA-F]{4,12})\b", text)
-            want = results.stored_hash(b)
-            if not m:
+            issues += bug_draft.lint(text) + oracle_issues(text, plan)
+            said, want = bug_draft.parse(text).hash, results.stored_hash(b)
+            if not said:
                 issues.append((False, "draft has no **qa-mem hash:** line"))
-            elif not (want.startswith(m.group(1).lower()) or m.group(1).lower().startswith(want)):
-                issues.append(
-                    (True, f"draft hash {m.group(1)} is not the bug's ({want}): `qa-mem bug-status` would miss it")
-                )
+            elif not (want.startswith(said.lower()) or said.lower().startswith(want)):
+                issues.append((True, f"draft hash {said} is not the bug's ({want}): `qa-mem bug-status` would miss it"))
         if not spec.is_file():
             issues.append((True, f"no repro spec repro/{bid}.spec.ts"))
         else:

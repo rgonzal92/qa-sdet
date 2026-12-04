@@ -15,11 +15,11 @@ from pathlib import Path
 
 from . import (
     audit,
+    bug_draft,
     bug_memory,
     core,
     jira_dups,
     memory,
-    report_blocks,
     results,
     run_folder,
     scan,
@@ -117,14 +117,12 @@ def _draft_of(project: Path, req: ContextRequest) -> Path | None:
         run = workspace.resolve_run_dir(project, str(req.run), "bug-context")
     if not core.is_run_dir(run):
         raise core.BadInput(f"bug-context: not a run folder: {run}")
-    return run / "bugs" / f"{bid}.md"
+    return bug_draft.file(run, bid)
 
 
 def _attachments(paths) -> list[str]:
     """The files among `paths` worth attaching: each once, real and not empty."""
-    return [
-        str(Path(p).resolve()) for p in dict.fromkeys(paths) if _exists(Path(p)) and report_blocks.has_image(Path(p))
-    ]
+    return [str(Path(p).resolve()) for p in dict.fromkeys(paths) if _exists(Path(p)) and bug_draft.has_image(Path(p))]
 
 
 def _exists(p: Path) -> bool:
@@ -138,20 +136,15 @@ def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str]]
     """(the run's part of the context, its attachments, the audit's warnings) of a draft in <run-folder>/bugs/."""
     run, bid = draft.parent.parent, draft.stem
     d = results.load_run(run)
-    title = re.match(r"#\s+(.+)", text)
-    said = " ".join((title.group(1) if title else "").split()).lower()
+    said = bug_draft.parse(text).title.lower()
     bugs = [b for _, r in d["runs"] for b in results.entries(r, "bugs")]
     entry = next((b for b in bugs if run_folder.bug_id(b) == bid), None) or next(
         (b for b in bugs if " ".join(str(b.get("title") or "").split()).lower() == said), {}
     )
     failed = [c for c in results.merged_cases(d["plan"], d["runs"]) if bid in results.case_bugs(c)]
     dups = jira_dups.load_dups(run).get(bid)
-    warnings = [p for _, p in audit.draft_issues(text) + audit.oracle_issues(text, d["plan"])]
-    named = Path(core.as_text(entry.get("evidence"))).name
-    files = [run / "evidence" / f"{bid}.png", *report_blocks.extra_bug_pngs(run, bid)]
-    files += [run / "evidence" / named] if named not in ("", ".", "..") else []
-    files += [run / "evidence" / f"{bid}{ext}" for ext in ("-console.png", ".webm", "-network.txt")]
-    files.append(run / "repro" / f"{bid}.spec.ts")
+    warnings = [p for _, p in bug_draft.lint(text) + audit.oracle_issues(text, d["plan"])]
+    files = [run / rel for rel, _ in bug_draft.evidence(run, {"id": bid, "evidence": entry.get("evidence")})]
     out = {
         "run_dir": str(run.resolve()),
         "bug": bid,
@@ -282,8 +275,8 @@ def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
     if path and not is_draft:
         _, found, _ = strip_local_refs(text, [path.parent, proj])
         files = _attachments(found)
-    head = re.match(r"#\s+(.+)", text)
-    title = (head.group(1) if head else text.splitlines()[0] if text.strip() else "").strip()[:SUMMARY_CAP]
+    head = bug_draft.parse(text).title
+    title = (head or (text.splitlines()[0] if text.strip() else "")).strip()[:SUMMARY_CAP]
     routes = list(dict.fromkeys([*([scrub.redact(req.route)] if req.route else []), *trace.named_routes(text)]))
     if run and run["entry"].get("route"):
         routes.insert(0, str(run["entry"]["route"]))

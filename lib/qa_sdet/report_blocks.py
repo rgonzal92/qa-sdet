@@ -12,7 +12,7 @@ import shlex
 from pathlib import Path
 from urllib.parse import quote
 
-from . import audit, core, evidence, jira_dups, md, results, run_folder, scrub, workspace
+from . import audit, bug_draft, core, evidence, jira_dups, md, results, run_folder, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -89,7 +89,7 @@ def is_plain_screenshot(run_dir: str | Path, obj: JsonObj, rel: str) -> bool:
 def bug_link(bid, run_dir):
     """A link to bugs/BUG-n.md when bid is exactly BUG-n and the draft exists; anything else as escaped text."""
     bid = str(bid or "")
-    if re.fullmatch(r"BUG-\d+", bid) and (Path(run_dir) / "bugs" / f"{bid}.md").exists():
+    if re.fullmatch(r"BUG-\d+", bid) and bug_draft.file(run_dir, bid).exists():
         return f"[{bid}](bugs/{bid}.md)"
     return md.one_line(bid)
 
@@ -98,34 +98,7 @@ def bug_link(bid, run_dir):
 KEPT_VERB = {"PASS": "verified", "FAIL": "observed", "BLOCKED": "blocked", "QUESTION": "noted"}
 
 
-def has_image(p):
-    """A non-empty file: an interrupted screenshot leaves an empty one, which is no image."""
-    return p.is_file() and p.stat().st_size > 0
-
-
-def extra_bug_pngs(run_dir: Path, bid: str) -> list[Path]:
-    """Additional non-empty BUG-<n>-*.png screenshots in `<run-folder>/evidence/` (excluding `<bid>-console.png` and never
-    `.data/raw/*`), sorted naturally so `BUG-1-2.png` precedes `BUG-1-10.png`."""
-    if not bid or not re.fullmatch(r"BUG-\d+", bid):
-        return []
-    ev_dir = Path(run_dir) / "evidence"
-    if ev_dir.is_symlink() or not ev_dir.is_dir():
-        return []
-    pat = re.compile(rf"^{re.escape(bid)}-[A-Za-z0-9][A-Za-z0-9._-]*\.png$", re.I)
-    console = f"{bid}-console.png".lower()
-    found = [
-        p
-        for p in ev_dir.iterdir()
-        if pat.fullmatch(p.name) and p.name.lower() != console and not p.is_symlink() and has_image(p)
-    ]
-    return sorted(found, key=lambda p: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", p.name.lower())])
-
-
-def draft_title(draft_path, fallback):
-    for line in results.read_text(draft_path).splitlines():
-        if line.startswith("# "):
-            return " ".join(line[2:].split())
-    return " ".join(str(fallback or "").split())
+has_image = bug_draft.has_image  # an evidence file is a non-empty one, a case's as a bug's
 
 
 def _repro_badge(bid, b, audit, run_dir=None):
@@ -270,16 +243,12 @@ def bug_label(b):
     return b.get("id") or (f"known bug {str(b.get('hash'))[:12]}" if b.get("hash") else "")
 
 
-def bug_title(b, run_dir):
-    bid = b.get("id") or ""
-    return b.get("title") or (draft_title(Path(run_dir) / "bugs" / f"{bid}.md", "") if bid else "")
-
-
 def bug_name(b, run_dir, plain=False):
-    """'[BUG-n](bugs/BUG-n.md) title' (its id linked when the draft exists; not when plain), 'known bug <hash> title' or
-    the title."""
+    """'[BUG-n](bugs/BUG-n.md) <its name>' (its id linked when the draft exists; not when plain), 'known bug <hash>
+    <its name>' or its name (bug_draft.name)."""
     ref = bug_link(b["id"], run_dir) if b.get("id") and not plain else md.one_line(bug_label(b))
-    return " ".join(x for x in (ref, md.one_line(bug_title(b, run_dir))) if x) or "untitled bug"
+    said = bug_draft.name(b, run_dir)
+    return " ".join(x for x in (ref, md.one_line(said) if said != b.get("id") else "") if x) or "untitled bug"
 
 
 def severity(b):
@@ -404,7 +373,6 @@ def bug_todo(b, folder: Folder, doubt=""):
 
 def _create_commands(b, owners, draft: Path, cfg: JsonObj, link_extra: str = "") -> list[str]:
     """Shell-safe `workitem create`, optional story/regression link, and `qa-mem bug-status` lines."""
-    bid = str(b.get("id") or "")
     proj = next(
         (re.sub(r"-\d+$", "", o) for o in owners if workspace.KEY_RE.fullmatch(o.upper())),
         str(cfg.get("jiraProject") or "").strip() or "<PROJ>",
@@ -413,7 +381,7 @@ def _create_commands(b, owners, draft: Path, cfg: JsonObj, link_extra: str = "")
     link_type = str(cfg.get("jiraBugLinkType") or "").strip()
     cmds = [
         f"acli jira workitem create --project {shlex.quote(proj)} --type Bug "
-        f"--summary {shlex.quote(draft_title(draft, b.get('title') or bid))} --description-file {shlex.quote(str(draft))}"
+        f"--summary {shlex.quote(bug_draft.name(b, draft.parent.parent))} --description-file {shlex.quote(str(draft))}"
     ]
     if link_type and ticket:
         # not a vulnerability (S6350): printed for the user, never run; every value is shlex-quoted or a validated Jira key
@@ -438,7 +406,7 @@ def _filing(b, owners, folder: Folder, doubt):
     if not bid or results.first_word(b.get("classification")) != "confirmed":
         return [], []
     run_abs = Path(folder.run_dir).resolve()
-    draft = run_abs / "bugs" / f"{bid}.md"
+    draft = bug_draft.file(run_abs, bid)
     if not draft.is_file():
         return [], []
     status, known = jira_of(b, folder.states)
@@ -480,22 +448,7 @@ def _filing(b, owners, folder: Folder, doubt):
                 + ": run the first line of the block below, then put the key it prints in place of `<JIRA-KEY>` in the other lines."
             )
             cmds = _create_commands(b, owners, draft, folder.cfg)
-    named = Path(core.as_text(b.get("evidence"))).name  # the image the bug names (a dark-mode shot...): its name only
-    attach = [
-        p
-        for p in dict.fromkeys(
-            (
-                run_abs / "evidence" / f"{bid}.png",
-                *extra_bug_pngs(run_abs, bid),
-                *([run_abs / "evidence" / named] if named not in ("", ".", "..") else []),
-                run_abs / "evidence" / f"{bid}-console.png",  # qa-mem console-card: its console errors
-                run_abs / "evidence" / f"{bid}.webm",
-                run_abs / "evidence" / f"{bid}-network.txt",
-                run_abs / "repro" / f"{bid}.spec.ts",
-            )
-        )
-        if has_image(p)  # an empty file (an interrupted video, log or spec) is nothing to attach
-    ]
+    attach = [run_abs / rel for rel, _ in bug_draft.evidence(run_abs, b)]  # an empty file is nothing to attach
     if attach:
         cmds.append("# attach (look at images and videos first): " + " ".join(shlex.quote(str(p)) for p in attach))
     return [f"- {say}"], cmds
@@ -521,36 +474,24 @@ def bug_entry(b, owners, here, level, folder: Folder):
         f"ticket {md.one_line(', '.join(owners))}" if owners and set(owners) - set(here) else "",
         "no ticket's verdict counts it" if here and not owners else "",
     ]
-    png, ev = run_dir / "evidence" / f"{bid}.png", Path(core.as_text(b.get("evidence")))
-    # (is_file: evidence '.', '..' or '/' names a folder, and a link to it is broken)
-    img = (
-        f"evidence/{quote(png.name)}"
-        if bid and has_image(png)
-        else f"evidence/{quote(ev.name)}"
-        if b.get("evidence") and has_image(run_dir / "evidence" / ev.name)
-        else ""
-    )
-    extras = [
-        f"[image ({md.one_line(p.stem[len(bid) + 1 :])})](evidence/{quote(p.name)})"
-        + (" (not highlighted)" if is_plain_screenshot(run_dir, b, f"evidence/{p.name}") else "")
-        for p in extra_bug_pngs(run_dir, bid)
-        if f"evidence/{quote(p.name)}" != img
-    ]
-    img_rel = f"evidence/{png.name}" if bid and has_image(png) else f"evidence/{ev.name}" if img else ""
+    ev = bug_draft.evidence(run_dir, b)
+    of = lambda kind: next((rel for rel, k in ev if k == kind), "")
+    named = f"evidence/{Path(core.as_text(b.get('evidence'))).name}"
+    img = of("image") or (named if named in (rel for rel, _ in ev) else "")  # its own image, else the one it names
+    plain = lambda rel: " (not highlighted)" if is_plain_screenshot(run_dir, b, rel) else ""
+    link = lambda label, kind: f"[{label}]({quote(of(kind))})" if of(kind) else ""
     files = [
-        f"[draft](bugs/{bid}.md)" if bid and (run_dir / "bugs" / f"{bid}.md").is_file() else "",
-        f"[image]({img})" + (" (not highlighted)" if img_rel and is_plain_screenshot(run_dir, b, img_rel) else "")
-        if img
-        else "",
-        *extras,
-        f"[console](evidence/{bid}-console.png)"
-        if bid and has_image(run_dir / "evidence" / f"{bid}-console.png")
-        else "",
-        f"[video](evidence/{bid}.webm)" if bid and has_image(run_dir / "evidence" / f"{bid}.webm") else "",
-        f"[repro](repro/{bid}.spec.ts)" if bid and has_image(run_dir / "repro" / f"{bid}.spec.ts") else "",
-        f"[network](evidence/{bid}-network.txt)"
-        if bid and has_image(run_dir / "evidence" / f"{bid}-network.txt")
-        else "",
+        f"[draft](bugs/{bid}.md)" if bid and bug_draft.file(run_dir, bid).is_file() else "",
+        f"[image]({quote(img)}){plain(img)}" if img else "",
+        *(
+            f"[image ({md.one_line(Path(rel).stem[len(bid) + 1 :])})]({quote(rel)}){plain(rel)}"
+            for rel, k in ev
+            if k == "more" and rel != img
+        ),
+        link("console", "console"),
+        link("video", "video"),
+        link("repro", "spec"),
+        link("network", "network"),
         md.cell(_repro_badge(bid, b, folder.audit, run_dir)),
     ]
     lines = [f"- {x}" for x in (" · ".join(x for x in where if x), " · ".join(x for x in files if x)) if x]

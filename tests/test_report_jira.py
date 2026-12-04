@@ -5,7 +5,7 @@ import re
 import unittest
 from unittest import mock
 
-from support import PLAN, PLAN1, PLAN1_ANSWERED, RUN1, RUN_FORM, TEMPLATES, Rendering, cli
+from support import PLAN, PLAN1, PLAN1_ANSWERED, RUN1, RUN_FORM, TEMPLATES, Rendering, cli, section
 
 from qa_sdet import core, inbox, ingest, report, report_jira, results, run_folder, runstate
 
@@ -744,13 +744,16 @@ class JiraBundles(Rendering):
         )
         report.write_report(d)
         r = self.handoff(d)
-        self.assertIn(
-            "\n### BUG-1 t1 · HIGH · confirmed\n\nOn /form, in Jira as PROJ-55 (REGRESSED).\n",
-            (d / "REPORT.md").read_text(),
-        )
-        self.assertIn(
-            "1. Comment on PROJ-55 (already in Jira, REGRESSED): [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)\n", r
-        )
+        # one bug, one name: its draft's title (t1), never its run file's (Speed accepts 131) beside it
+        rep = (d / "REPORT.md").read_text()
+        self.assertIn("\n### BUG-1 t1 · HIGH · confirmed\n\nOn /form, in Jira as PROJ-55 (REGRESSED).\n", rep)
+        self.assertIn("- Fix BUG-1 (t1).\n- Fix BUG-2 (t2).\n", section(rep, "Summary"))
+        self.assertNotIn("Speed accepts 131", rep)
+        self.assertNotIn("Name accepts 300 chars", rep)
+        self.assertIn("1. Comment on PROJ-55 (already in Jira, REGRESSED): [BUG-1](bugs/BUG-1.md) t1 (HIGH)\n", r)
+        self.assertIn("\n### BUG-1 t1 (HIGH, CONFIRMED)\n", r)
+        self.assertNotIn("Speed accepts 131", r)
+        self.assertIn("--summary t2 --description-file", r)
         self.assertIn(
             "\n- BUG-1 (HIGH) t1 — PROJ-55\n- BUG-2 (LOW) t2 — not filed yet\n",  # the draft's title, as REPORT.md says it
             (d / "jira-comment.txt").read_text(),

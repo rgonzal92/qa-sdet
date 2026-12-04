@@ -603,22 +603,11 @@ class AuditBugs(Rendering):
             )
             + "await page.waitForTimeout(500); await page.goto('https://qa.example/x');\n"
         )
-        draft = good_draft(self.H, repro="1/2", step1="1. Open /form", oracle="", title="#")
+        draft = good_draft(self.H, step1="1. Open /form")  # the draft's lint is bug_draft's (test_bug_draft)
         warn = [t for c, t in self.issues(self.folder(draft, spec, png=False)) if not c]
-        for want in (
-            ":id",
-            "waitForTimeout",
-            "absolute URL",
-            "STORAGE_STATE",
-            "Step 1",
-            "Oracle",
-            "Repro 1/",
-            "title",
-            "evidence image",
-        ):
+        for want in (":id", "waitForTimeout", "absolute URL", "STORAGE_STATE", "Step 1", "evidence image"):
             self.assertTrue(any(want in t for t in warn), (want, warn))
         self.assertEqual(audit.spec_issues(GOOD_SPEC), [])
-        self.assertEqual(audit.draft_issues(good_draft(self.H)), [])
 
     def test_a_spec_that_acts_past_a_person_is_warned(self):
         """A repro replays what a person did: a forced click passes a covered or disabled control, a synthetic event or

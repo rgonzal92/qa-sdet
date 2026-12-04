@@ -6,9 +6,8 @@ from __future__ import annotations
 import re
 import time
 from datetime import UTC, datetime
-from pathlib import Path
 
-from . import bug_memory, codemap, core, locators, scrub, trace_memory
+from . import bug_draft, bug_memory, codemap, core, locators, scrub, trace_memory
 
 
 @core.record
@@ -1097,19 +1096,14 @@ DRAFT_PATH_CAP = 300
 
 
 def draft_steps(path):
-    """' | draft <path> | steps: <its `## Steps`, one line, scrubbed, at most STEPS_CAP characters>', for a PREVIOUSLY
-    FIXED line: the explorer re-checks the bug by them without a `bugs FIXED` call and a Read. '' without a draft;
-    the path alone when the file can't be read or has no steps."""
+    """' | draft <path> | steps: <its steps, numbered on one line, scrubbed, at most STEPS_CAP characters>', for a
+    PREVIOUSLY FIXED line: the explorer re-checks the bug by them without a `bugs FIXED` call and a Read. '' without a
+    draft; the path alone when the file can't be read or has no steps."""
     if not path:
         return ""
     if len(path) > DRAFT_PATH_CAP:  # a cut path opens nothing
         return " | draft: qa-mem bugs FIXED names it"
-    try:
-        text = Path(path).read_text(encoding="utf-8", errors="replace")[:20_000]
-    except (OSError, ValueError):
-        return f" | draft {path}"
-    m = re.search(r"^## Steps[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
-    steps = " ".join(m.group(1).split()) if m else ""
+    steps = " ".join(f"{i}. {x}" for i, x in enumerate(bug_draft.read(path).steps, 1))
     return f" | draft {path}" + (f" | steps: {core.short(scrub.redact(steps), STEPS_CAP)}" if steps else "")
 
 

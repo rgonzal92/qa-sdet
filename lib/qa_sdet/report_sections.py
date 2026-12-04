@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
-from . import core, md, results, scrub, signals, workspace
+from . import bug_draft, core, md, results, scrub, signals, workspace
 from .report_blocks import (
     CASE_WORD,
     DRIFT_UNSAID,
@@ -23,13 +23,11 @@ from .report_blocks import (
     TicketResult,
     ac_note,
     ac_word,
-    bug_title,
     bullets,
     case_sort_key,
     cover_said,
     criteria,
     disp_id,
-    extra_bug_pngs,
     filing_doubt,
     flat_value,
     has_image,
@@ -60,7 +58,6 @@ NOT_TESTED_YET = "Not tested yet"  # a plan, or a folder no run reported to yet:
 NOT_PLANNED_YET = "Not planned yet"  # an analysis
 NOTHING_RAN = "Nothing has run yet."
 ROOT_CAUSE_WORDS = ("suspected", "hypothesis", "possible", "likely", "maybe", "perhaps")  # a draft's own hedge
-_DRAFT_PARTS = ("steps", "expected", "actual", "impact", "notes")
 _REGRESSION_TAGS = frozenset({"regression", "targeted-regression", "targeted regression"})
 # a run's not_tested category as Not covered says it (out_of_scope and safety are said as their own lines)
 _NOT_TESTED_SAID = {
@@ -78,20 +75,6 @@ class EvidenceItem:
     label: str  # its link text, plain: screenshot, bug draft, repro spec
     desc: str  # what the file is and whose, as plain text
     rel: str  # its path in the run folder, as on disk (quoted when linked)
-
-
-@core.record
-class ParsedDraft:
-    """What a bug draft (bugs/BUG-n.md, references/bug-draft.md) says, read for REPORT.md's Defects; '' or [] for a
-    part it lacks."""
-
-    title: str  # its `# ` line
-    steps: list[str]  # its `## Steps`, one step each, without their numbers
-    expected: str  # its `## Expected`, on one line
-    actual: str  # its `## Actual`
-    impact: str  # its `## Impact`
-    notes: str  # its `## Notes`: a possible cause, a hypothesis
-    repro: str  # its `**Repro:**` value (2/2)
 
 
 @core.record
@@ -178,34 +161,6 @@ def _bold(text):
     return md.Raw(f"**{md.cell(text)}**")
 
 
-def parse_bug_draft(path):
-    """A bug draft's parts (ParsedDraft), read only: its title, steps, expected and actual result, impact, notes and
-    repro count; '' for a part it lacks (a draft from before the format, or no draft)."""
-    title, part, parts, repro = "", None, {}, ""
-    for line in results.read_text(path).splitlines():
-        if line.startswith("# ") and not title:
-            title = " ".join(line[2:].split())
-        elif line.startswith("## "):
-            word = (core.norm(line[3:]).split() or [""])[0]
-            part = word if word in _DRAFT_PARTS else None
-        else:
-            if not repro and (m := re.search(r"\*\*Repro:\*\*\s*([^·\n]+)", line)):
-                repro = " ".join(m.group(1).split())
-            if part and line.strip():
-                parts.setdefault(part, []).append(line.strip())
-    body = lambda k: " ".join(" ".join(parts.get(k, [])).split())
-    steps = [re.sub(r"^(\d{1,3}[.)]|[-*])\s+", "", x) for x in parts.get("steps", [])]
-    return ParsedDraft(
-        title=title,
-        steps=[x for x in steps if x],
-        expected=body("expected"),
-        actual=body("actual"),
-        impact=body("impact"),
-        notes=body("notes"),
-        repro=repro,
-    )
-
-
 # ---------- the evidence registry: what a case's row or a defect links, each file once
 def _case_files(run_dir, c):
     """Ordered deduplicated non-empty screenshot relative paths for a case (never `.data/raw/*`)."""
@@ -221,33 +176,24 @@ def _case_desc(cid, status, rel):
     return ("screenshot", base) if not slug else (f"screenshot ({slug})", f"{base} ({slug})")
 
 
-def _bug_files(b, run_dir=None):
-    """(path in the run folder, what it is) of every file a bug may have: its draft, image, extra screenshots, console
-    image, video, network capture and repro spec, then the image its `evidence` names (never `.data/raw/*`)."""
+_BUG_FILE_SAID = {
+    "image": "Screenshot",
+    "console": "Console image",
+    "video": "Video",
+    "network": "Network capture",
+    "spec": "Repro spec",
+}
+
+
+def _bug_files(b, run_dir):
+    """(path in the run folder, what it is) of every non-empty file a bug has: its draft, then its evidence files
+    (bug_draft.evidence; never `.data/raw/*`)."""
     bid = b.get("id") or ""  # BUG-n from run_folder.bug_id: a safe name
-    extras = (
-        [
-            (f"evidence/{p.name}", f"Additional screenshot ({p.stem[len(bid) + 1 :]})")
-            for p in extra_bug_pngs(Path(run_dir), bid)
-        ]
-        if run_dir and bid
-        else []
-    )
-    files = (
-        [
-            (f"bugs/{bid}.md", "Bug draft"),
-            (f"evidence/{bid}.png", "Screenshot"),
-            *extras,
-            (f"evidence/{bid}-console.png", "Console image"),
-            (f"evidence/{bid}.webm", "Video"),
-            (f"evidence/{bid}-network.txt", "Network capture"),
-            (f"repro/{bid}.spec.ts", "Repro spec"),
-        ]
-        if bid
-        else []
-    )
-    name = Path(core.as_text(b.get("evidence"))).name  # a name only: never a path out of evidence/
-    return files + ([(f"evidence/{name}", "Screenshot")] if name not in ("", ".", "..") else [])
+    draft = [(f"bugs/{bid}.md", "Bug draft")] if bid and has_image(bug_draft.file(run_dir, bid)) else []
+    return draft + [
+        (rel, f"Additional screenshot ({Path(rel).stem[len(bid) + 1 :]})" if kind == "more" else _BUG_FILE_SAID[kind])
+        for rel, kind in bug_draft.evidence(run_dir, b)
+    ]
 
 
 def build_evidence(run_dir, cases, bugs):
@@ -266,7 +212,11 @@ def build_evidence(run_dir, cases, bugs):
                 add(rel, *_case_desc(c["id"], c.get("status"), rel))
     for b in bugs:
         for rel, what in _bug_files(b, run_dir):
-            add(rel, what[:1].lower() + what[1:], f"{what} for {b.get('id') or bug_title(b, run_dir) or 'untitled'}")
+            add(
+                rel,
+                what[:1].lower() + what[1:],
+                f"{what} for {b.get('id') or bug_draft.name(b, run_dir) or 'untitled'}",
+            )
     return out
 
 
@@ -283,7 +233,7 @@ def ev_link(item: EvidenceItem):
 def _case_bug_names(rep: Report, c):
     """The bugs a case names, escaped for a table cell: by their draft's number, else by their title."""
     return [
-        b["id"] if b.get("id") else md.cell(bug_title(b, rep.folder.run_dir) or "untitled")
+        b["id"] if b.get("id") else md.cell(bug_draft.name(b, rep.folder.run_dir) or "untitled")
         for b in rep.folder.bugs
         if results.bug_refs(b) & results.case_bugs(c)
     ]
@@ -499,7 +449,7 @@ def _in_words(rep: Report, t):
     said = []
     for b in rep.folder.bugs:
         if results.first_word(b.get("classification")) != "suspected":
-            ref, title = results.bug_ref(b), md.one_line(bug_title(b, rep.folder.run_dir)).rstrip(".")
+            ref, title = results.bug_ref(b), md.one_line(bug_draft.name(b, rep.folder.run_dir)).rstrip(".")
             said.append(f"{title} ({ref}, {severity(b)})" if title and title != ref else f"{ref} ({severity(b)})")
     tail = f"{_and(unmet)} {'is' if len(unmet) == 1 else 'are'} not met" if unmet else ""
     return _sentence("; ".join(said) + (f", so {tail}" if said and tail else tail))
@@ -542,7 +492,7 @@ def _needed(rep: Report):
         if results.first_word(b.get("classification")) == "suspected":
             out.append(f"Confirm or rule out {results.bug_ref(b)} (suspected).")
         else:
-            ref, said = results.bug_ref(b), bug_title(b, rep.folder.run_dir)
+            ref, said = results.bug_ref(b), bug_draft.name(b, rep.folder.run_dir)
             out.append(
                 f"Fix {ref}"
                 + (f" ({said})" if said and said != ref else "")
@@ -850,7 +800,7 @@ def _found_by(rep: Report, b):
     return [c for c in all_cases(rep) if results.bug_refs(b) & results.case_bugs(c)]
 
 
-def _root_cause(draft: ParsedDraft):
+def _root_cause(draft: bug_draft.Draft):
     """The draft's suspected cause, never stated as fact; '' when it suspects none."""
     if not draft.notes:
         return ""
@@ -876,9 +826,9 @@ def defect_blocks(rep: Report, b, owners):
     """`### BUG-1 title · SEVERITY · confirmed` (a ticket tag beside other tickets): where, expected against actual,
     impact, a suspected cause when the draft has one, its steps and its evidence."""
     run_dir, bid = Path(rep.folder.run_dir), b.get("id") or ""
-    draft = parse_bug_draft(run_dir / "bugs" / f"{bid}.md") if bid else ParsedDraft("", [], "", "", "", "", "")
+    draft = bug_draft.read(bug_draft.file(run_dir, bid)) if bid else bug_draft.parse("")
     found = _found_by(rep, b)
-    name = draft.title or core.as_text(b.get("title")) or bid or "untitled defect"
+    name = bug_draft.name(b, run_dir) or "untitled defect"
     cls = " ".join(core.as_text(b.get("classification")).split()).lower()
     tag = ", ".join(owners) if rep.multi and owners else ""
     heading = " · ".join(md.heading(x) for x in (" ".join(x for x in (bid, name) if x), severity(b), cls, tag) if x)

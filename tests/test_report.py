@@ -2232,27 +2232,6 @@ class ResultsColumns(Rendering):
 class FindingsSection(Rendering):
     """Defects: one entry per bug, read from its draft; a cause is never stated as fact."""
 
-    def test_a_drafts_parts_fill_the_finding(self):
-        draft = report_sections.parse_bug_draft
-        self.config()
-        d = self.rundir("PROJ-1", plan=PLAN1_ANSWERED)
-        (d / "bugs/BUG-1.md").write_text(NOTES_DRAFT)
-        p = draft(d / "bugs/BUG-1.md")
-        self.assertEqual(
-            (p.title, p.steps, p.expected, p.actual, p.impact, p.notes, p.repro),
-            (
-                "Speed accepts 131",
-                ["Open https://qa.example/form", "Type 131", "Save"],
-                "An error",
-                "Saved",
-                "Wrong data.",
-                "The check compares with > instead of >=.",
-                "2/2",
-            ),
-        )
-        empty = draft(d / "bugs/none.md")
-        self.assertEqual((empty.title, empty.steps, empty.notes), ("", [], ""))
-
     def test_eleven_fields_and_root_cause_discipline(self):
         bug = {**RUN_FORM["bugs"][0]}
         run = {

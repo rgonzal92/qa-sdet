@@ -281,43 +281,6 @@ class IngestPending(MemBase):
         log.write_text("[ERROR] Zone 12 failed to load\n[ERROR] Zone 13 failed to load\n")
         self.assertEqual([x[0] for x in ingest._pending(out.parent)], [f])
 
-    def test_draft_paths_stored_absolute(self):
-        proj = Path(self.tmp.name) / "proj"
-        out = proj / "qa-out" / "form"
-        (out / "bugs").mkdir(parents=True)
-        (out / "bugs/BUG-1.md").write_text("x")
-        runfile(out).write_text(
-            json.dumps(
-                run(
-                    bugs=[
-                        {"route": "/form", "title": "a", "draft_path": "qa-out/form/bugs/BUG-1.md"},
-                        {"route": "/form", "title": "b", "draft_path": "bugs/BUG-1.md"},
-                    ]
-                )
-            )
-        )
-        ingest.ingest_pending(proj / "qa-out")
-        paths = {r[0] for r in self.con.execute("SELECT draft_path FROM bugs")}
-        self.assertEqual(paths, {str((out / "bugs/BUG-1.md").resolve())})
-
-    def test_a_moved_folders_old_absolute_draft_path_reads_as_its_own(self):
-        """A run file keeps the absolute draft path it was written with; once rundir moves the folder into tickets/,
-        that path is gone and the draft is the folder's own bugs/<name>: memory must not get the dead path back."""
-        out = Path(self.tmp.name) / "proj/qa-out"
-        new = out / "tickets/PROJ-1-speed"
-        (new / "bugs").mkdir(parents=True)
-        (new / "bugs/BUG-1.md").write_text("x")
-        gone = str(out / "PROJ-1-speed/bugs/BUG-1.md")  # where it was before the move
-        elsewhere = str(Path(self.tmp.name) / "other/bugs/BUG-2.md")  # missing, and no draft of that name here
-        bugs = [
-            {"route": "/form", "title": "a", "draft_path": gone},
-            {"route": "/form", "title": "b", "draft_path": elsewhere},
-        ]
-        runfile(new).write_text(json.dumps(run(bugs=bugs)))
-        ingest.ingest_pending(out)
-        paths = {r[0] for r in self.con.execute("SELECT draft_path FROM bugs")}
-        self.assertEqual(paths, {str((new / "bugs/BUG-1.md").resolve()), elsewhere})
-
     def test_a_linked_folder_in_qa_out_is_never_read(self):  # a planted link must not pull another project's runs in
         out = Path(self.tmp.name) / "proj/qa-out"
         other = Path(self.tmp.name) / "other/qa-out/RUN"

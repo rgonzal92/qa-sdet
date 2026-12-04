@@ -103,11 +103,11 @@ def _lib():
 def draft_match(name, text):
     """Advice when the bug draft just written looks like a bug the user marked NOT A BUG, or one fixed before: a read-only
     look at the memory DB (qa-mem bug-match's lookup), never a block. None for no match, no DB, a busy or broken one."""
-    title, route = re.match(r"#[ \t]+(.+)", text), re.search(r"\*\*Route:\*\*\s*(\S+)", text)
-    if not title or not route:
+    from qa_sdet import bug_draft
+
+    draft = bug_draft.parse(text)
+    if not draft.title or not draft.route:
         return None
-    actual = re.search(r"^## Actual[ \t]*\n(.*?)(?=(?:^## )|\Z)", text, re.M | re.S)
-    net = re.search(r"Network:\s*`?([A-Z]+ /[^\s`]+)", text)
     try:
         from qa_sdet import core, memory
 
@@ -118,10 +118,7 @@ def draft_match(name, text):
             hits = [
                 x
                 for _, x in memory.bug_matches(
-                    con,
-                    route.group(1),
-                    f"{title.group(1)} {(actual.group(1) if actual else '')[:300]}",
-                    net.group(1) if net else None,
+                    con, draft.route, f"{draft.title} {draft.actual[:300]}", draft.network or None
                 )
                 if x["status"] in memory.MATCH_ADVICE
             ][:2]
@@ -131,7 +128,7 @@ def draft_match(name, text):
         return None
     if not hits:
         return None
-    cmd = f"`qa-mem bug-match '{route.group(1)}' '<symptom>'`"
+    cmd = f"`qa-mem bug-match '{draft.route}' '<symptom>'`"
     # what to do when it is that bug: qa-explorer.md (a fixed one back is a regression, a NOT A BUG is left out) and the
     # stop check (audit.owed: every draft left in bugs/ is listed in the run file's bugs)
     then = {
@@ -209,12 +206,12 @@ def file_lint(data):
     except OSError:
         return None
     _lib()
-    from qa_sdet import audit, ingest, results
+    from qa_sdet import audit, bug_draft, ingest, results
 
     qa_out, run_name = core.qa_out_of(p.parent.parent), p.parent.parent.name
     lint_note, match_note = None, None
     if kind in ("draft", "spec"):
-        problems = [t for _, t in (audit.draft_issues(text) if kind == "draft" else audit.spec_issues(text))]
+        problems = [t for _, t in (bug_draft.lint(text) if kind == "draft" else audit.spec_issues(text))]
         rules = os.path.join(os.path.dirname(HERE), "references", "bug-draft.md")
         lint_note = (
             f"qa-sdet: {name}: {'; '.join(problems)}. Fix it (rules: {rules}) with Edit or Write." if problems else None

@@ -410,6 +410,15 @@ class Card(MemBase):
         line = self.fixed_line(cards.card(self.con, "/form"), h)
         self.assertTrue(line.endswith(f"| draft {draft}"), line)
 
+    def test_a_previously_fixed_line_reads_its_drafts_steps_in_the_lenient_form(self):
+        """A draft's heading counts by its first word, as REPORT.md reads it: `## Steps to reproduce` and bulleted steps
+        are still its steps on the card (the stop check asks the explorer to fix the form; the card needs the steps)."""
+        draft = self.t / "BUG-1.md"
+        draft.write_text("\n# Speed 999 saved\n\n## Steps to reproduce\n- Open https://qa.example/form\n- Type 999\n")
+        h = self.fixed_bug(draft=str(draft))
+        line = self.fixed_line(cards.card(self.con, "/form"), h)
+        self.assertTrue(line.endswith(f"| draft {draft} | steps: 1. Open https://qa.example/form 2. Type 999"), line)
+
     def recheck(self, h, build, day, result="pass"):
         ingest.ingest(
             self.con,

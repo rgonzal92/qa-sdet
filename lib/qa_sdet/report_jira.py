@@ -9,9 +9,8 @@ only words them (with report_blocks' shared pieces), never judges them."""
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
-from . import core, report_blocks, results, workspace
+from . import bug_draft, core, report_blocks, results, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -224,10 +223,7 @@ def _defects(rep: Report, t):
     for b in i.bugs:
         known = report_blocks.jira_of(b, rep.folder.states)[1]
         filed |= {known} if known else set()
-        # the draft's own title first, as REPORT.md's Defects heading names it
-        draft = Path(rep.folder.run_dir) / "bugs" / f"{b['id']}.md" if b.get("id") else None
-        said = (report_blocks.draft_title(draft, "") if draft else "") or report_blocks.bug_title(b, rep.folder.run_dir)
-        title = _md_text(said) or "untitled"
+        title = _md_text(bug_draft.name(b, rep.folder.run_dir)) or "untitled"  # its one name, as REPORT.md's
         rating = _md_text(report_blocks.rating(b))
         head = f"{_md_text(b['id'])} ({rating}) {title}" if b.get("id") else f"{title} ({rating})"
         ref = "" if known or b.get("id") or not b.get("hash") else _md_text(report_blocks.bug_label(b))

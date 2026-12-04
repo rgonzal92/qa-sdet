@@ -15,38 +15,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import bug_memory, cards, codemap, core, locators, memory, run_folder, scrub, trace_memory, workspace
+from . import bug_draft, bug_memory, cards, codemap, core, locators, memory, run_folder, scrub, trace_memory, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from typing import Any
 
     from .contracts import JsonObj, Known
-
-
-def resolve_draft(path, run_dir):
-    """Absolute draft path: the DB is per app and shared by projects, so relative paths would be ambiguous.
-    Relative paths are tried against the project (parent of qa-out/) and then the run folder. An absolute path that is
-    gone (its folder moved into qa-out/tickets/ since the run file was written) is the run's own bugs/<name> when that
-    exists."""
-    if not path:
-        return None  # "" from a re-sighting must not wipe the draft path the DB already has
-    if run_dir is None:
-        return str(path)
-    p = Path(os.path.expanduser(str(path)))
-    run_dir = Path(run_dir).resolve()
-    in_data = run_dir.name == run_folder.DATA  # a run file's folder: drafts sit in <run-folder>/bugs/
-    if p.is_absolute():
-        own = (run_dir.parent if in_data else run_dir) / "bugs" / p.name
-        return str(own) if not p.exists() and p.parent.name == "bugs" and own.is_file() else str(p)
-    tries = [run_dir / p]
-    if in_data:
-        tries.insert(0, run_dir.parent / p)
-    for anc in (run_dir, *run_dir.parents):
-        if anc.name == "qa-out":
-            tries.insert(0, anc.parent / p)
-            break
-    return str(next((t for t in tries if t.exists()), tries[0]))
 
 
 @core.record
@@ -238,7 +213,7 @@ def _store_bugs(con, bug_list, stamp: Stamp):
                 "run_id": str(b.get("run_id") or "").strip(),
                 "severity": core.cap(b.get("severity"))[:20] or None,
                 "classification": core.cap(b.get("classification"))[:20] or None,
-                "draft_path": resolve_draft(b.get("draft_path"), stamp.run_dir),
+                "draft_path": bug_draft.resolve(b.get("draft_path"), stamp.run_dir),
                 "heuristic": core.heuristic_id(b["heuristic"]) if core.norm(b.get("heuristic")) else None,
                 "endpoint": cards.endpoint(b.get("endpoint")),
                 "pattern": memory.pattern_tag(b.get("pattern")),

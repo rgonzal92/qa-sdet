@@ -1,0 +1,200 @@
+"""A bug draft (GLOSSARY; `<run-folder>/bugs/BUG-<n>.md`, the format references/bug-draft.md gives): every reader of a
+draft reads it here. Its text read leniently (`parse`, `read`: the first `# ` line is the title, a heading counts by its
+first word), its lint strict to the format (`lint`: the title on line 1, `## Steps`), where its file is (`file`, and
+`resolve` for the path memory stores), a bug's one name (`name`: its draft's title, else its run file's title, else its
+id) and its evidence files (`evidence`). Renderers word and link what it reads in their own way."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+
+from . import core
+
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:  # NOSONAR
+    from .contracts import JsonObj
+
+READ_CAP = 200_000  # characters of a draft read: a draft is a page or two, a file that big is no draft
+SECTIONS = ("steps", "expected", "actual", "impact", "notes")  # the sections a reader reads, by a heading's first word
+_TITLE_RE = re.compile(r"#[ \t]+(\S.*)")
+_STEP_MARK_RE = re.compile(r"^(\d{1,3}[.)]|[-*])\s+")
+
+
+@core.record
+class Draft:
+    """What a bug draft says, read leniently; '' or [] for a part it lacks (a draft from before the format, or none)."""
+
+    title: str  # its first `# ` line, on one line
+    steps: list[str]  # its Steps section, a step a line, without their numbers or bullets
+    expected: str  # its Expected section on one line, its Oracle in it
+    oracle: str  # what follows `**Oracle:**`: an AC with its quoted text, a rule or an invariant
+    actual: str  # its Actual section on one line
+    impact: str  # its Impact section on one line
+    notes: str  # its Notes section on one line: a possible cause, a hypothesis
+    ticket: str  # the key its `**Ticket:**` names
+    cases: list[str]  # the TC-n its `**Case:**` names, upper case, each once
+    hash: str  # its `**qa-mem hash:**`, as written
+    route: str  # its `**Route:**`
+    network: str  # the call its Evidence's Network line names: `POST /api/zones`
+
+
+def _one_line(lines: list[str]) -> str:
+    return " ".join(" ".join(lines).split())
+
+
+def _first(pattern: str, text: str) -> str:
+    m = re.search(pattern, text)
+    return m.group(1).strip() if m else ""
+
+
+def parse(text: str) -> Draft:
+    """A draft's text read leniently: the first `# ` line is its title wherever it is, and a `## ` heading counts by
+    its first word (`## Steps to reproduce` is Steps)."""
+    title, part, parts = "", None, {}
+    for line in text.splitlines():
+        if not title and (m := _TITLE_RE.match(line)):
+            title = " ".join(m.group(1).split())
+        elif line.startswith("## "):
+            word = (core.norm(line[3:]).split() or [""])[0]
+            part = word if word in SECTIONS else None
+        elif part and line.strip():
+            parts.setdefault(part, []).append(line.strip())
+    steps = [_STEP_MARK_RE.sub("", x) for x in parts.get("steps", [])]
+    cases = _first(r"\*\*Case:\*\*([^·\n]*)", text)
+    return Draft(
+        title=title,
+        steps=[x for x in steps if x],
+        expected=_one_line(parts.get("expected", [])),
+        oracle=_first(r"\*\*Oracle:\*\*(.*)", text),
+        actual=_one_line(parts.get("actual", [])),
+        impact=_one_line(parts.get("impact", [])),
+        notes=_one_line(parts.get("notes", [])),
+        ticket=_first(r"\*\*Ticket:\*\*\s*([A-Za-z]\w*-\d+)", text),
+        cases=list(dict.fromkeys(x.upper() for x in re.findall(r"\bTC-\d+\b", cases, re.I))),
+        hash=_first(r"\*\*qa-mem hash:\*\*\s*`?([0-9a-fA-F]{4,12})\b", text),
+        route=_first(r"\*\*Route:\*\*\s*(\S+)", text),
+        network=_first(r"Network:\s*`?([A-Z]+ /[^\s`]+)", text),
+    )
+
+
+def read(path: str | Path) -> Draft:
+    """The draft at `path`, parsed; every part empty when it can't be read."""
+    try:
+        # not a vulnerability (S2083): a draft's path is the run folder's bugs/BUG-n.md or the one memory stored
+        with Path(path).open(encoding="utf-8-sig", errors="replace") as f:  # NOSONAR
+            return parse(f.read(READ_CAP))
+    except (OSError, ValueError):  # gone, a folder, a NUL in the path
+        return parse("")
+
+
+# references/bug-draft.md as checks: the sections it must have
+LINT_SECTIONS = ("## Steps", "## Expected", "## Actual", "## Evidence")
+
+
+def lint(text: str) -> list[tuple[bool, str]]:
+    """[(critical, problem)] of a draft's form, strict to references/bug-draft.md: the title on line 1 and the headings
+    as it spells them, where `parse` takes them anywhere and by their first word (the hash is checked by
+    audit.audit_bugs, the oracle against the plan by audit.oracle_issues)."""
+    out = [] if re.match(r"#[ \t]+\S", text) else [(False, "draft has no '# <title>' first line")]
+    out += [
+        (False, f"draft has no {h} section") for h in LINT_SECTIONS if not re.search(rf"^{re.escape(h)}\b", text, re.M)
+    ]
+    if "**Oracle:**" not in text:
+        out.append((False, "draft names no **Oracle:** (AC, rule or invariant) for the expected result"))
+    step1 = re.search(r"^1\.\s+(.*)$", text.split("## Steps", 1)[1], re.M) if "## Steps" in text else None
+    if step1 and not re.search(r"https?://", step1.group(1)):
+        out.append((False, "draft Step 1 doesn't open the full URL"))
+    if re.search(r"\*\*Classification:\*\*\s*CONFIRMED", text) and re.search(r"\*\*Repro:\*\*\s*1/", text):
+        out.append((False, "draft says CONFIRMED with Repro 1/…: one hit is SUSPECTED"))
+    return out
+
+
+def file(run_dir: str | Path, bid: str) -> Path:
+    """The draft of bug `bid` (BUG-n) in its run folder: bugs/BUG-n.md."""
+    return Path(run_dir) / "bugs" / f"{bid}.md"
+
+
+def resolve(path: object, run_dir: str | Path | None) -> str | None:
+    """The absolute path memory stores for a run file's `draft_path`: the DB is per app and shared by projects, so a
+    relative path would be ambiguous. A relative path is tried against the project (the parent of qa-out/), then the
+    run folder. An absolute path that is gone (its folder moved into qa-out/tickets/ since the run file was written)
+    is the run's own bugs/<name> when that exists. None for no path: a re-sighting must not wipe the one memory has."""
+    from . import run_folder  # below this module: only its name for the run file's folder
+
+    if not path:
+        return None
+    if run_dir is None:
+        return str(path)
+    p = Path(os.path.expanduser(str(path)))
+    run_dir = Path(run_dir).resolve()
+    in_data = run_dir.name == run_folder.DATA  # a run file's folder: drafts sit in <run-folder>/bugs/
+    if p.is_absolute():
+        own = (run_dir.parent if in_data else run_dir) / "bugs" / p.name
+        return str(own) if not p.exists() and p.parent.name == "bugs" and own.is_file() else str(p)
+    tries = [run_dir / p]
+    if in_data:
+        tries.insert(0, run_dir.parent / p)
+    for anc in (run_dir, *run_dir.parents):
+        if anc.name == "qa-out":
+            tries.insert(0, anc.parent / p)
+            break
+    return str(next((t for t in tries if t.exists()), tries[0]))
+
+
+def name(b: JsonObj, run_dir: str | Path) -> str:
+    """A bug's one name, on one line: its draft's title, else its run file's title, else its id (BUG-n); '' for a bug
+    with none (a re-sighting named only by its hash)."""
+    bid = core.as_text(b.get("id"))
+    said = read(file(run_dir, bid)).title if bid else ""
+    return said or " ".join(core.as_text(b.get("title")).split()) or bid
+
+
+def has_image(p: Path) -> bool:
+    """A non-empty file: an interrupted screenshot leaves an empty one, which is no image."""
+    return p.is_file() and p.stat().st_size > 0
+
+
+def _more_images(run_dir: Path, bid: str) -> list[Path]:
+    """Additional non-empty BUG-<n>-*.png screenshots in evidence/ (not its console image, never a link), sorted
+    naturally so BUG-1-2.png precedes BUG-1-10.png."""
+    ev_dir = run_dir / "evidence"
+    if not re.fullmatch(r"BUG-\d+", bid) or ev_dir.is_symlink() or not ev_dir.is_dir():
+        return []
+    pat = re.compile(rf"^{re.escape(bid)}-[A-Za-z0-9][A-Za-z0-9._-]*\.png$", re.I)
+    console = f"{bid}-console.png".lower()
+    found = [
+        p
+        for p in ev_dir.iterdir()
+        if pat.fullmatch(p.name) and p.name.lower() != console and not p.is_symlink() and has_image(p)
+    ]
+    return sorted(found, key=lambda p: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", p.name.lower())])
+
+
+def evidence(run_dir: str | Path, b: JsonObj) -> list[tuple[str, str]]:
+    """[(path in the run folder, kind)] of each non-empty evidence file bug `b` has, each once, in this order: its
+    image (`image`), its additional screenshots (`more`), the image its `evidence` names (`image`; its name only,
+    never a path out of evidence/), its console image (`console`), video (`video`), network capture (`network`) and
+    repro spec (`spec`). Never `.data/raw/*`."""
+    run_dir, bid = Path(run_dir), core.as_text(b.get("id"))
+    named = Path(core.as_text(b.get("evidence"))).name
+    rest = (
+        [
+            (f"evidence/{bid}-console.png", "console"),
+            (f"evidence/{bid}.webm", "video"),
+            (f"evidence/{bid}-network.txt", "network"),
+            (f"repro/{bid}.spec.ts", "spec"),
+        ]
+        if bid
+        else []
+    )
+    files = [(f"evidence/{bid}.png", "image")] if bid else []
+    files += [(f"evidence/{p.name}", "more") for p in _more_images(run_dir, bid)]
+    if named not in ("", ".", "..") and f"evidence/{named}" not in (rel for rel, _ in rest):  # its console image...
+        files.append((f"evidence/{named}", "image"))  # ...keeps its own kind
+    out: list[tuple[str, str]] = []
+    for rel, kind in files + rest:
+        if rel not in {x for x, _ in out} and has_image(run_dir / rel):
+            out.append((rel, kind))
+    return out

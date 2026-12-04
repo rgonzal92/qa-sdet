@@ -13,6 +13,7 @@ from urllib.parse import quote, unquote
 
 from . import (
     audit,
+    bug_draft,
     core,
     jira_dups,
     md,
@@ -355,7 +356,7 @@ def _history_blocks(rep: Report):
             if re.fullmatch(r"BUG-\d+", p.stem)
             and p.stem not in listed
             and p.is_file()
-            and " ".join(report_blocks.draft_title(p, "").split()) not in seen_again
+            and bug_draft.read(p).title not in seen_again
         ),
         key=lambda p: int(p.stem[4:]),
     )
@@ -363,7 +364,7 @@ def _history_blocks(rep: Report):
         history += [
             "Earlier bugs this run did not see (no verdict counts them; file one if it still applies):",
             "\n".join(
-                f"- {report_blocks.bug_link(p.stem, rep.folder.run_dir)} {md.one_line(report_blocks.draft_title(p, ''))}"
+                f"- {report_blocks.bug_link(p.stem, rep.folder.run_dir)} {md.one_line(bug_draft.read(p).title)}"
                 for p in orphans
             ),
         ]

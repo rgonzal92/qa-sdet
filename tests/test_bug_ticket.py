@@ -318,6 +318,15 @@ class Context(Base):
                 self.assertEqual(ctx["jira_config"]["link_type"], "Blocks")
                 self.assertEqual(ctx["link_ticket"], "PROJ-1")
 
+    def test_a_drafts_title_off_its_first_line_is_still_its_title(self):
+        """qa-bug reads a draft as REPORT.md does: its first `# ` line is the title wherever it is. The audit still
+        warns that the format puts it on line 1."""
+        d = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
+        (d / "bugs/BUG-1.md").write_text("\n\n# Speed accepts 131\n\n## Steps to reproduce\n1. Open\n")
+        ctx = self.context(file=d / "bugs/BUG-1.md")
+        self.assertEqual(ctx["source"]["title"], "Speed accepts 131")
+        self.assertIn("draft has no '# <title>' first line", ctx["audit_warnings"])
+
     def test_a_run_in_tickets_is_named_by_its_folder_name_alone(self):
         d = self.rundir("tickets/PROJ-2-speed-form", plan=PLAN1, runs=[("form", RUN1)])
         (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")
