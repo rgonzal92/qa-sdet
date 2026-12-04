@@ -336,6 +336,38 @@ class SmallRepos(Base):
         )
         self.assertEqual(found["unresolved"], [])
 
+    def test_route_objects_a_helper_returns_with_wrapped_lazy_pages_and_nested_children(self):
+        """Found on a real app: RouteObject[] built in a file under a routes folder, handed to useRoutes elsewhere;
+        pages are Wrapper(lazy(() => import('pages/X'))) through a baseUrl import; a child's path is its parent's
+        plus its own; a redirect or a layout's Outlet names no page."""
+        files = {
+            "tsconfig.json": '{"compilerOptions": {"baseUrl": "src"}}\n',
+            "src/main.tsx": "import { useRoutes } from 'react-router-dom';\nimport { appEntries } from 'routing/main';\n"
+            "export const App = () => useRoutes(appEntries());\n",
+            "src/routing/main.tsx": "import { lazy } from 'react';\nimport { Navigate, Outlet, RouteObject } from 'react-router-dom';\n"
+            "import { withLoader } from 'shared/withLoader';\n"
+            "const ZoneList = withLoader(lazy(() => import('pages/ZoneList')));\n"
+            "const ZoneEdit = withLoader(lazy(() => import('pages/ZoneEdit')));\n"
+            "export const appEntries = (): RouteObject[] => [\n"
+            "  { path: '/zones', element: <Outlet />, children: [\n"
+            "    { path: '', element: <Navigate to=\"list\" replace /> },\n"
+            "    { path: 'list', element: <ZoneList mode={MODES.ALL} />, children: [{ path: ':id', element: <ZoneEdit /> }] },\n"
+            "  ] },\n"
+            "  { path: '/about', element: <Suspense fallback={<Spinner />}><About /></Suspense> },\n"
+            "];\nimport About from 'pages/About';\n",
+            "src/shared/withLoader.tsx": "export const withLoader = (C) => C;\n",
+            "src/pages/ZoneList.tsx": "import { useLabel } from 'state/label';\nexport default function ZoneList() { return useLabel(); }\n",
+            "src/pages/ZoneEdit.tsx": "import { useLabel } from 'state/label';\nexport default function ZoneEdit() { return useLabel(); }\n",
+            "src/pages/About.tsx": "export default function About() { return null; }\n",
+            "src/state/label.ts": "export const useLabel = () => 'Zone';\n",
+        }
+        found = walk(self, "src/state/label.ts", "--repo", str(self.repo(files)))
+        self.assertEqual(
+            [(r["route"], r["file"]) for r in found["routes"]],
+            [("/zones/list", "src/pages/ZoneList.tsx"), ("/zones/list/:id", "src/pages/ZoneEdit.tsx")],
+        )
+        self.assertEqual([u for u in found["unresolved"] if u["kind"] == "route-component"], [])
+
     def test_a_script_end_tag_with_space_before_its_bracket_still_closes_the_script(self):
         files = {
             "src/main.js": "import { createApp } from 'vue';\nimport router from './router';\ncreateApp(App).use(router);\n",

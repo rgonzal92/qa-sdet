@@ -58,20 +58,24 @@ _EXPORT_LIST = re.compile(_NOT_AFTER + r"export\s+(?:type\s+)?\{([^}]*)\}(?!\s*f
 _COMMONJS = re.compile(r"\bmodule\.exports\b|" + _NOT_AFTER + r"exports\.[\w$]+\s*=")
 _LAZY_CONST = re.compile(
     _NOT_AFTER
-    + r"(?:const|let|var)\s+([\w$]+)\s*=\s*(?:[\w$.]+\s*\(\s*)?\(\s*\)\s*=>\s*import\s*\(\s*(['\"])([^'\"\n]+)\2"
+    + r"(?:const|let|var)\s+([\w$]+)\s*=\s*(?:[\w$.]+\s*\(\s*)*\(\s*\)\s*=>\s*import\s*\(\s*(['\"])([^'\"\n]+)\2"
 )
 # a router: a file named for routes, or one that builds a router; its entries, an object's or a <Route>'s
 _ROUTER_NAME = re.compile(r"(?i)rout")
 _ROUTER_MARK = re.compile(
     r"<Route\b|\bcreate(?:Browser|Hash|Memory|Web|WebHash)?Router\s*\(|\bnew\s+VueRouter\b|"
-    r"\bRouterModule\.for(?:Root|Child)\b|\buseRoutes\s*\("
+    r"\bRouterModule\.for(?:Root|Child)\b|\buseRoutes\s*\(|\bRouteObject\b"
 )
 _OBJ_PATH = re.compile(r"\bpath\s*:\s*(['\"`])([^'\"`\n]*)\1")
 _OBJ_LAZY = re.compile(
     r"\b(?:component|Component|loadComponent|lazy|element)\s*:\s*(?:[\w$.]+\s*\(\s*)?\(\s*\)\s*=>\s*"
     r"import\s*\(\s*(['\"])([^'\"\n]+)\1"
 )
-_OBJ_ELEMENT = re.compile(r"\belement\s*:\s*<\s*([A-Za-z_$][\w$.]*)")
+_OBJ_ELEMENT = re.compile(r"\belement\s*:")
+_TAG = re.compile(r"<\s*([A-Za-z_$][\w$.]*)")
+_FALLBACK = re.compile(r"\bfallback\s*=\s*\{[^{}]*\}")  # Suspense's placeholder: never the page
+_WRAPPERS = {"Suspense", "React.Suspense", "Fragment", "React.Fragment", "ErrorBoundary"}  # around the page
+_NO_PAGE = {"Navigate", "Outlet"}  # a redirect, a layout's slot for its children: no page of its own
 _OBJ_STRING = re.compile(r"\b(?:component|Component)\s*:\s*(['\"])([^'\"\n]+)\1")
 _OBJ_NAME = re.compile(r"\b(?:component|Component)\s*:\s*(?:[\w$.]+\s*\(\s*)*([A-Za-z_$][\w$.]*)")
 _JSX_ROUTE = re.compile(r"<Route\b")
@@ -464,23 +468,85 @@ def _codemap_rows(repos: Sequence[str]) -> list[tuple[str, str, str]]:
     return out
 
 
+def _spans(text: str) -> list[tuple[int, int]]:
+    """(open, close) of each balanced {...} in the text, strings skipped; [] when the braces don't balance."""
+    out, stack, i = [], [], 0
+    while i < len(text):
+        c = text[i]
+        if c in "'\"`":
+            j = i + 1
+            while j < len(text) and text[j] != c and not (c != "`" and text[j] == "\n"):
+                j += 2 if text[j] == "\\" else 1
+            i = j
+        elif c == "{":
+            stack.append(i)
+        elif c == "}":
+            if not stack:
+                return []
+            out.append((stack.pop(), i))
+        i += 1
+    return out if not stack else []
+
+
+def _page(window: str) -> str | None:
+    """The page an object route's `element: <X ...>` names: past Suspense and the like, never their fallback; None for
+    a redirect, a layout's Outlet or no element."""
+    m = _OBJ_ELEMENT.search(window)
+    if not m:
+        return None
+    for name in _TAG.findall(_FALLBACK.sub("", window[m.end() :])):
+        if name not in _WRAPPERS:
+            return None if name in _NO_PAGE else name
+    return None
+
+
 def _entries(mod: Mod) -> list[tuple[str, str]]:
-    """(route, component) of each route a router file defines: an object's `path` with its component, element or lazy
-    import (a lazy import names the file: './pages/X.vue'), or a <Route path=... element=...>."""
+    """(route, component) of each route a router file defines: an object's `path` (a child's joined to its parent's)
+    with its component, element or lazy import (a lazy import names the file: './pages/X.vue'), or a
+    <Route path=... element=...>."""
     out, text = [], mod.text
     starts = list(_OBJ_PATH.finditer(text))
+    spans = _spans(text)
+    own = {}  # each path's object: the innermost {...} around it
+    for m in starts:
+        inside = [sp for sp in spans if sp[0] < m.start() < sp[1]]
+        own[m.start()] = min(inside, key=lambda sp: sp[1] - sp[0]) if inside else None
+    routes = {sp: m for m in starts if (sp := own[m.start()])}  # a route object and its path
+
+    def full(m) -> str:
+        path, sp = m.group(2), own[m.start()]
+        if path.startswith("/") or not sp:
+            return path
+        parents = [p for p in routes if p[0] < sp[0] and sp[1] < p[1]]
+        if not parents:
+            return path
+        base = full(routes[max(parents, key=lambda p: p[0])]).rstrip("/")
+        return f"{base}/{path}" if path else base or "/"
+
     for i, m in enumerate(starts):
-        lo = text.rfind("{", 0, m.start())
-        hi = min(
-            x
-            for x in (text.find("}", m.end()), starts[i + 1].start() if i + 1 < len(starts) else -1, len(text))
-            if x >= 0
-        )
-        window = text[lo + 1 if lo >= 0 else m.start() : hi]
-        for regex, group in ((_OBJ_LAZY, 2), (_OBJ_ELEMENT, 1), (_OBJ_STRING, 2), (_OBJ_NAME, 1)):
-            c = regex.search(window)
-            if c:
-                out.append((m.group(2), c.group(group)))
+        sp = own[m.start()]
+        if sp:
+            body = text[sp[0] + 1 : sp[1]]
+            window = body[: c.start()] if (c := re.search(r"\bchildren\s*:", body)) else body
+        else:
+            lo = text.rfind("{", 0, m.start())
+            hi = min(
+                x
+                for x in (text.find("}", m.end()), starts[i + 1].start() if i + 1 < len(starts) else -1, len(text))
+                if x >= 0
+            )
+            window = text[lo + 1 if lo >= 0 else m.start() : hi]
+        if c := _OBJ_LAZY.search(window):
+            out.append((full(m), c.group(2)))
+            continue
+        if _OBJ_ELEMENT.search(window):
+            page = _page(window)
+            if page:
+                out.append((full(m), page))
+            continue
+        for regex, group in ((_OBJ_STRING, 2), (_OBJ_NAME, 1)):
+            if c := regex.search(window):
+                out.append((full(m), c.group(group)))
                 break
     for m in _JSX_ROUTE.finditer(text):
         tag = re.split(r"<Route\b|</Route", text[m.end() : m.end() + 500])[0]
@@ -518,7 +584,8 @@ def routes(idx: Index) -> tuple[dict[str, list[tuple[str, str]]], list[str], lis
     entries: list[tuple[str, str, str]] = [(page, value, file) for page, value, file in rows]
     for path in sorted(idx.mods):
         mod = idx.mods[path]
-        if path in routers or _ROUTER_NAME.search(Path(path).stem) or _ROUTER_MARK.search(mod.text):
+        where = os.path.relpath(path, idx._repo_of(path))  # its folders count: routes/main.tsx
+        if path in routers or _ROUTER_NAME.search(where) or _ROUTER_MARK.search(mod.text):
             found = _entries(mod)
             if found:
                 routers.add(path)
