@@ -216,8 +216,9 @@ def other_live_run(run: str | Path) -> str:
         return ""
     project = f"'{core.project_of(run)}'" if core.is_run_dir(run) else "<project>"
     slug = str(m.get("slug") or "")
-    done = other and slug and (run_folder.attempt(other, slug, str(m.get("run_id") or "")) or {}).get("status")
-    if done in ("COMPLETED", "BLOCKED"):  # its explorer finished: only its teardown was skipped
+    closed = ("COMPLETED", "BLOCKED")
+    if other and slug and (run_folder.attempt(other, slug, str(m.get("run_id") or "")) or {}).get("status") in closed:
+        # its explorer finished: only its teardown was skipped
         return (
             f"dispatch: the run in {other} (page {slug}) is closed but was never torn down: run `qa-mem teardown "
             f"'{core.project_of(other)}' '{other}' '{slug}'` (it writes its report and stops its marker), then dispatch "
