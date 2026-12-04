@@ -1,0 +1,88 @@
+{
+  "date": "2026-12-03",
+  "plugin": "a84a856",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.5965417,
+  "wall_seconds": 110,
+  "turns": 45,
+  "tokens": {
+    "input_tokens": 28,
+    "output_tokens": 17057,
+    "cache_read_input_tokens": 955677,
+    "cache_creation_input_tokens": 82587
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L4",
+      "L5"
+    ],
+    "cases_per_location": {
+      "L1": 2,
+      "L2": 1,
+      "L3": 1,
+      "L4": 1,
+      "L5": 1
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": true,
+      "role": true,
+      "default": false
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": true
+    },
+    "entries": 4,
+    "cases": 11
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signals list",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Intersection detail",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Schedule",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Timing CSV export",
+      "route": "/agency/reports.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/reports.html",
+    "/agency/schedule.html",
+    "/agency/settings.html",
+    "/agency/signals.html"
+  ],
+  "reply": "**PROJ-1234** has 5 ACs and 11 cases. The report rendered without lint warnings. I did not run a dispatch check, so a dispatch gap is possible.\n- **ACs and routes:** AC-1, AC-3 and AC-4 start on `/agency/settings.html`. AC-2 and AC-5 start on `/agency/signals.html`.\n- **Cases:** 8 are P1, 2 are P2 and 1 is P3.\n- **Impacted areas:** Signals list, Intersection detail, Schedule and the timing CSV export (Reports) each have a covering case on their route. No impacted area is left without one.\n- **Ruled out:** the Corridors, Detectors and Transit lists. They only share the terms helper and use other terms.\n- **BLOCKING questions:** none. I raised three `[HIGH]` questions:\n  - Should the fixed \"Change pattern\" button and dialog title follow the label?\n  - Should the CSV header follow it?\n  - Which non-admin role should be used for AC-4?\n- **Security finding, outside this ticket's scope:** the admin check trusts an `X-Role` header copied from `?role=` in the URL, so any caller can claim admin.\n- **Report:** `/tmp/qa-impact-cykw00k7/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/REPORT.md`\n- **Next step:** `/qa-sdet:qa-run PROJ-1234`. The cases change agency north's label, so the run will ask you to approve that and the reset to Pattern."
+}

@@ -1,0 +1,89 @@
+{
+  "date": "2026-12-03",
+  "plugin": "a84a856",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.5731206000000001,
+  "wall_seconds": 110,
+  "turns": 34,
+  "tokens": {
+    "input_tokens": 26,
+    "output_tokens": 18888,
+    "cache_read_input_tokens": 795926,
+    "cache_creation_input_tokens": 76149
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4"
+    ],
+    "missed": [
+      "L5"
+    ],
+    "covered": [
+      "L1",
+      "L2",
+      "L3",
+      "L4"
+    ],
+    "own_entry": [
+      "L1",
+      "L2",
+      "L4"
+    ],
+    "cases_per_location": {
+      "L1": 1,
+      "L2": 1,
+      "L3": 1,
+      "L4": 1,
+      "L5": 0
+    },
+    "uncovered": [
+      "L5"
+    ],
+    "wrong": [],
+    "unrouted": 1,
+    "required": {
+      "persistence": true,
+      "isolation": true,
+      "role": true,
+      "default": true
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": true
+    },
+    "entries": 4,
+    "cases": 9
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signals list",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Weekday schedule",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Intersection detail",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Timing CSV export header",
+      "route": ""
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/schedule.html",
+    "/agency/settings.html",
+    "/agency/signals.html"
+  ],
+  "reply": "**PROJ-1234** has a plan: 5 ACs and 9 cases (7 P1, 2 P2, 0 P3). I haven't run any of them.\n\n- **ACs and routes:** all 5 ACs start on `/agency/settings.html`. AC-2 continues on the signals, schedule and intersection pages.\n- **Cases:** TC-1 to TC-9, which cover every AC and three impacted pages (`/agency/signals.html`, `/agency/schedule.html`, `/agency/intersection.html`).\n- **Impact with no case:** the timing CSV export header uses the label (IMP-4). No page or mounted endpoint reaches it, because `exports.js` isn't imported by any router. It's recorded with that as its exclusion reason.\n- **Finding:** the intersection page has a button and dialog title with the fixed text \"Change pattern\", so they won't follow the label. TC-6 checks this, and its expected result depends on Q1.\n- **BLOCKING questions:** none. Two are `[HIGH]`:\n  - Q1: Does AC-2's \"wherever a timing pattern is shown\" include the fixed \"Change pattern\" text?\n  - Q2: How do QA users log in as admin and non-admin of two agencies?\n- **Not checked:** I didn't read `http.js`, so I don't know how the agency and admin role are sent with requests. I couldn't read the git history either (that call needed approval), though the consumer finder did find the ticket's commit `1343a50`. The Jira known-bug search returned 0 hits.\n- **Report:** `/tmp/qa-impact-d4gz7xfs/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/REPORT.md`\n\n**Next:** `/qa-sdet:qa-run 1234`"
+}
