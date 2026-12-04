@@ -40,6 +40,26 @@ _Avoid_: trace (alone)
 A place a dependency trace could not follow or confirm: an import it could not resolve, a repo it could not read, memory it had to correct, or a link it could not prove. Full coverage of an impact map with open discovery gaps is not complete coverage.
 _Avoid_: unknown, blind spot
 
+**Consumer finder**:
+qa-sdet's own walk through the app's source, from a ticket's changed files up to the routes that use them: the cross-check on a dependency trace.
+_Avoid_: consumers, finder (alone)
+
+**Saved walk**:
+The consumer finder's result for one ticket, kept in its run folder: the routes it reached and the places it could not follow.
+_Avoid_: consumers.json, finder output
+
+**Ruled-out route**:
+A route the consumer finder reached that the plan places outside the change's effect, with the reason why.
+_Avoid_: excluded route, ignored route
+
+**Plan lint**:
+The warnings qa-sdet gives while a plan is written, about its cases, approved changes, impact map and the words it shows people. A warning never stops a run.
+_Avoid_: plan check, plan validation
+
+**Dispatch gate**:
+The check that refuses to start a ticket's run while its plan leaves an acceptance criterion, an affected location or a route the consumer finder reached unaccounted for.
+_Avoid_: preflight, plan gate
+
 **Feature Guide**:
 A plain-English, read-only explanation of how one feature works, made from its source: its pages, steps, rules and what else it affects.
 _Avoid_: trace, feature trace
@@ -171,6 +191,10 @@ What the team does next, given the outcome: close, reopen, retest, investigate f
 
 **Confidence**:
 How far the outcome can be trusted: Low, Medium or High, lowered by anything unrun, blocked, unclear or unverified.
+
+**Caveat**:
+Something a ticket's result does not establish: a pass from an earlier build, an unknown build, missing evidence, a severe signal, an acceptance criterion no case covers, or an open discovery gap. Caveats lower Confidence.
+_Avoid_: limit, limitation
 
 **AC status**:
 How far one acceptance criterion was shown to hold: Met, Partially Met, Not Met, Not Verified or Requires Clarification.
