@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """PreToolUse guard for qa-sdet: a mistake-preventer for QA work (guard_paths.in_scope), not a sandbox. Its rules, as
-docs/GUIDE.md "Safety" lists them: 1 Jira stays read-only. 2 The browser goes only to allowedHosts, keeps its session
-secrets, and injects faults only with --faults. 3 Nobody reads the browser profile or writes the data folder. 4 The held
+docs/GUIDE.md "Safety" lists them: 1 Jira stays read-only. 2 The browser goes only to allowedHosts and keeps its session
+secrets. 3 Nobody reads the browser profile or writes the data folder. 4 The held
 qa-mem commands ask, each only as one plain command. 5 The qa-explorer writes only its run, reads no secret, runs no
 inline code, no other agent, no coordinator command, and fetches only from allowedHosts. 6 The qa-mapper reads no secret
 and writes only its code map. 7 A plain call made of checked QA tools and read-only filters is approved at once. 8 A
@@ -122,7 +122,12 @@ SECRET_JS = re.compile(
 )
 WRITE_JS = re.compile(r"\bXMLHttpRequest\b|\bsendBeacon\b")
 METHOD_JS = re.compile(r"(?i)\bmethod[^\w=!]*[:=](?!=)\s*['\"`]\s*(post|put|patch|delete)\b")  # not a comparison
-URL_JS = re.compile(r"(?i)https?://[^\s'\"`)]+")
+URL_JS = re.compile(r"(?i)(?:https?|wss?)://[^\s'\"`)]+")
+# where a script reaches the network or navigates; a URL elsewhere (a comparison, a selector) is only read
+NET_JS = re.compile(
+    r"\b(fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|location)\b|\b(import|open)\s*\(|"
+    r"(?<![\w\[-])(src|href)\s*=(?!=)|setAttribute\s*\(\s*['\"`](src|href)['\"`]"
+)
 # '//host' in a string, a call or after = (src=//host), on its own line: not XPath //td, nor a comment after code
 SCHEMELESS_JS = re.compile(r"(?i)[\"'`(=][ \t]*//([a-z0-9][a-z0-9.-]*)(:\d+)?")
 
@@ -144,6 +149,8 @@ def check_eval(js, hosts):
             "playwright-cli eval sending a write (fetch with POST/PUT/PATCH/DELETE, XMLHttpRequest, sendBeacon) is "
             "blocked: make the change through the app's UI; GET fetches and UI form submits are fine"
         )
+    if not NET_JS.search(js):
+        return None
     named = ["http://" + h + p for h, p in SCHEMELESS_JS.findall(js) if "." in h or h == "localhost" or p]
     bad = next((u for u in URL_JS.findall(js) + named if not gp.host_ok(u, hosts)), None)
     return f"playwright-cli eval references non-allowlisted URL: {bad}" if bad else None
@@ -167,13 +174,16 @@ def _pw_pre_verb_bad(args):
 
 
 def check_pw(call, args, unread=frozenset()):
-    """Rule 2 for one playwright-cli call. A URL or a file the shell fills in (`unread`) is not checked: the call goes
-    to Claude Code's check."""
+    """Rule 2 for one playwright-cli call. A URL or a file the shell fills in (`unread`), or an unknown option before
+    the verb, whose value may hide it, leaves the call to Claude Code's check (but one naming the data folder)."""
     (verb, rest), hosts = pw_words(args), call.hosts()
     if opt := next((a.split("=", 1)[0] for a in args if a.split("=", 1)[0] in PW_SOURCES), None):
         return f"playwright-cli {opt} picks another browser or config; open it with qa-mem browser-open"
     if bad_opt := _pw_pre_verb_bad(args):
-        return f"playwright-cli {bad_opt} goes after the command word, not before it"
+        call.block(f"playwright-cli {bad_opt}")
+        words = {v for a in args for v in (a, a.split("=", 1)[-1])}
+        if any(gp.mentions_data_dir(w) or gp.under(call.real(w), gp.DATA_DIR) for w in words):
+            return DB_REASON.format("playwright-cli with an option before its command word")
     if verb in PW_DENY:
         return f"playwright-cli {verb} blocked: {PW_DENY[verb]}"
     if call.explorer and verb in PW_DENY_EXPLORER:
@@ -181,18 +191,17 @@ def check_pw(call, args, unread=frozenset()):
     rest = [w for w in rest if w not in unread]
     if bad := next((u for u in rest if verb in ("goto", "open", "tab-new") and not gp.host_ok(u, hosts)), None):
         return f"playwright-cli {verb} to non-allowlisted host: {bad} (allowed: {sorted(hosts)})"
-    if verb in ("route", "network-state-set") and call.marker.get("faults") is not True:
-        return f"playwright-cli {verb} is fault injection; rerun the skill with --faults to allow it"
     if call.explorer and verb in ("upload", "drop"):
         files = rest if verb == "upload" else [w for w in opt_value(args, "--path") if w not in unread]
-        fixtures = os.path.join(REFERENCES, "upload-fixtures")
+        bases = (call.cwd, os.environ.get("CLAUDE_PROJECT_DIR"))
+        roots = {os.path.join(REFERENCES, "upload-fixtures"), *(gp.qa_out_of(b) for b in bases if b)}
         for w in files:
-            p = call.real(w)
-            in_run = run_file(call, p) and (scratch_of(call, p) or os.path.basename(os.path.dirname(p)) == "evidence")
-            if not p or is_secret(p, call.secrets()) or os.path.isdir(p) or not (gp.under(p, fixtures) or in_run):
+            p = call.real(w)  # its real path: a link out of qa-out/ is out
+            secret = is_secret(p, call.secrets(config=False))  # config.json is outside qa-out/ anyway
+            if not p or secret or os.path.isdir(p) or not any(gp.under(p, r) for r in roots):
                 return (
-                    f"playwright-cli {verb} blocked for the explorer: upload only files in references/upload-fixtures/, "
-                    "your run's scratch/ (any depth) or evidence/ folder"
+                    f"playwright-cli {verb} blocked for the explorer: upload only non-secret files in qa-out/ or "
+                    "references/upload-fixtures/"
                 )
     if verb == "eval":
         return check_eval(" ".join(rest), hosts)
@@ -494,6 +503,17 @@ def _check_explorer_paths(call, seg, cmd_writes, outs, removes):
     return None
 
 
+SQLITE_READ_OPTS = {"-readonly", "-header", "-json", "-line", "-csv"}
+
+
+def sqlite_read(call, args):
+    """`sqlite3 -readonly <db> [sql…]` with no option but SQLITE_READ_OPTS, its SQL naming no file in the data folder:
+    the DB opened read-only, the way the 12-02 GATE-1 decision inspects it."""
+    opts, pos = [a for a in args if a.startswith("-")], [a for a in args if not a.startswith("-")]
+    names = lambda w: gp.mentions_data_dir(w) or gp.under(call.real(w), gp.DATA_DIR)
+    return "-readonly" in opts and set(opts) <= SQLITE_READ_OPTS and not any(map(names, pos[1:]))
+
+
 def check_paths(call, seg):
     """Rules 3 and 5 for one command's paths: no word or redirection in a profile (but `open --profile` with `main` or
     the config's own profile), no write into the data folder or removal of it, and the explorer's writes only to its
@@ -510,9 +530,10 @@ def check_paths(call, seg):
     writes = [call.real(w) for w in raw_cmd_writes + raw_outs]
     removes = [call.real(w) for w in raw_removes]
     above = [p for p in removes if p.startswith(gp.home() + os.sep) and gp.ancestor(p, gp.DATA_DIR)]
-    sql_db = seg.name == "sqlite3" and (  # only qa-mem opens the data folder's DB, read-only or not
+    sql_db = seg.name == "sqlite3" and (  # only qa-mem writes the data folder's DB; a read-only open is Claude Code's
         gp.mentions_data_dir(" ".join(seg.plain)) or any(gp.under(call.real(w), gp.DATA_DIR) for w in words)
     )
+    sql_db = sql_db and not sqlite_read(call, seg.plain)
     if above or sql_db or any(gp.under(p, gp.DATA_DIR) for p in writes + removes):
         return DB_REASON.format(seg.name or "a redirection")
     if call.explorer:
@@ -1205,12 +1226,7 @@ def check_files(call, tool, tin):
             )
         if not write:  # its project's source, its code maps, the rules it maps by, the configured source folders
             mine = {call.project, *init, REFERENCES, *gp.source_paths()} - {None}
-            if not all(any(gp.under(p, r) for r in mine) for p in paths):
-                return (
-                    "the qa-mapper reads only its project's source, qa-out/init and the configured source folders",
-                    False,
-                )
-            return None, True
+            return None, all(any(gp.under(p, r) for r in mine) for p in paths)  # else Claude Code's check
         return None, tool in ("Write", "Edit")  # Edit: fixing a rejected map
     if call.explorer and write:
         if not all(run_file(call, p) for p in paths):

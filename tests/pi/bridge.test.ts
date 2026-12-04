@@ -1163,6 +1163,7 @@ describe("the explorer corpus (tests/explorer_corpus.json, Claude Code's side: t
     const corpus = JSON.parse(fs.readFileSync(path.join(ROOT, "tests", "explorer_corpus.json"), "utf8")) as {
       allow: [string, Record<string, string>][];
       never: [string, Record<string, string>][];
+      undecided: [string, Record<string, string>, string?][];
       deny: [string, Record<string, string>, string?][];
     };
     const { dir, env, cleanup } = makeTempEnv();
@@ -1208,6 +1209,12 @@ describe("the explorer corpus (tests/explorer_corpus.json, Claude Code's side: t
       for (const [tool, args] of corpus.allow) assert.equal((await act(tool, args)).action, "allow", JSON.stringify(args));
       for (const [tool, args] of corpus.never) assert.notEqual((await act(tool, args)).action, "allow", JSON.stringify(args));
       const agents: Record<string, string> = { mapper: "qa-mapper" };
+      for (const [tool, args, who] of corpus.undecided) {
+        const agent = who === undefined ? "qa-explorer" : agents[who];
+        assert.ok(agent, `unknown agent ${who}`);
+        const want = { decision: "undecided", action: "block" }; // no guard decision: Pi refuses a subagent's call
+        assert.deepEqual(await act(tool, args, agent), want, `${who ?? "explorer"} ${tool} ${JSON.stringify(args)}`);
+      }
       for (const [tool, args, who] of corpus.deny) {
         const agent = who === undefined ? "qa-explorer" : agents[who];
         assert.ok(agent, `unknown agent ${who}`);

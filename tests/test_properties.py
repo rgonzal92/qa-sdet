@@ -321,6 +321,71 @@ else:
             full = " ".join(reads[tool][0].replace("{}", "").split()).format(f=bad)
             self.assertNotEqual(self.ex(full), "allow", full)
 
+    OFF_HOSTS = ("https://evil.example/x", "//evil.example/p", "wss://evil.example/s", "http://10.0.0.1:8080/a")
+    REACHES = (  # #40: a script reaches the network or navigates; {u} is the URL
+        "fetch('{u}')",
+        "new WebSocket('{u}')",
+        "new EventSource('{u}')",
+        "import('{u}')",
+        "window.open('{u}')",
+        "location.href = '{u}'",
+        "location.assign('{u}')",
+        "img.src = '{u}'",
+        "a.href='{u}'",
+        "el.setAttribute('href', '{u}')",
+    )
+    READS = (  # a URL only compared or in a selector
+        "a.href === '{u}'",
+        "a.href !== '{u}'",
+        "a.href.startsWith('{u}')",
+        "document.querySelector('a[href=\\'{u}\\']') !== null",
+        "[...document.links].map(a => a.href).includes('{u}')",
+    )
+
+    class GuardBrowserProperties(GuardProperties):
+        """#40's wider playwright-cli approvals: an eval URL counts only where the script reaches the network or
+        navigates, an upload takes any non-secret file in qa-out/, and an unknown option before the verb gets no
+        decision, never an approval."""
+
+        def pw(self, cmd, explorer=True):
+            data = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(self.proj)}
+            return self.gs.call({**data, "agent_type": self.gs.EX if explorer else ""})
+
+        @given(st.sampled_from(REACHES), st.sampled_from(READS), st.sampled_from(OFF_HOSTS), st.booleans())
+        def test_an_eval_reaching_another_host_is_denied_and_a_read_of_one_passes(self, reach, read, url, explorer):
+            both = f"{read.format(u=url)} && {reach.format(u=url)}"
+            self.assertEqual(self.pw(f'playwright-cli -s=qa --raw eval "{both}"', explorer), "deny", both)
+            self.assertEqual(self.pw(f'playwright-cli -s=qa --raw eval "{read.format(u=url)}"', explorer), "allow")
+
+        @given(st.sampled_from(["upload {}", "drop e5 --path {}", "drop e5 --path={}"]), st.data())
+        def test_an_upload_outside_qa_out_or_of_a_secret_is_never_approved(self, verb, data):
+            o, p = self.out, self.proj
+            bad = data.draw(
+                st.sampled_from(
+                    [
+                        f"'{p}/src/a.txt'",
+                        f"'{o}/scratch/outlink'",  # a link out of qa-out/
+                        f"'{o}/.env'",
+                        f"'{o}/scratch'",
+                        "~/.ssh/id_rsa",
+                        "/etc/passwd",
+                        f"'{p}/qa-out'",
+                    ]
+                )
+            )
+            self.assertNotEqual(self.pw(f"playwright-cli -s=qa {verb.format(bad)}"), "allow", bad)
+            good = data.draw(
+                st.sampled_from([f"'{o}/scratch/page.yml'", f"'{o}/evidence/x.png'", f"'{p}/qa-out/a.csv'"])
+            )
+            self.assertEqual(self.pw(f"playwright-cli -s=qa {verb.format(good)}"), "allow", good)
+
+        @given(st.from_regex(r"--?[a-z][a-z-]{0,12}(=[a-z0-9]{1,4})?", fullmatch=True), st.booleans())
+        def test_an_unknown_option_before_the_verb_gets_no_decision(self, opt, explorer):
+            g = self.gs.g
+            name = opt.split("=", 1)[0]
+            assume(name not in g.PW_VALUE_OPTS | g.PW_GLOBAL_FLAGS | {*g.PW_SOURCES, "--filename"})  # it writes a file
+            self.assertIsNone(self.pw(f"playwright-cli -s=qa {opt} snapshot", explorer), opt)
+
     class ReadBashDifferential(unittest.TestCase):
         """The guard's reader and bash agree on printf's words: on lines of letters, quotes, backslashes, #, blanks
         and newlines, wherever read_bash reads one printf call, bash passes that printf the same words. bash runs

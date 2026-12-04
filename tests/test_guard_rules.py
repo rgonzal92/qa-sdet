@@ -124,11 +124,17 @@ class Browser(Case):
             [
                 "playwright-cli --extension snapshot",
                 "npx @playwright/cli -s=qa cookie-list",
-                f"{self.PW}--filename /tmp/x.png cookie-list",  # command option before verb must not hide verb
-                f"{self.PW}--fps 10 goto https://evil.com",
-                f"{self.PW}--filename /tmp/x.png video-start '{DB}'",
+                f"{self.PW}snapshot --config=x.json",  # a browser source anywhere
+                f"{self.PW}--filename /tmp/x.png video-start '{DB}'",  # an unread call naming the data folder
+                f"{self.PW}--regex goto https://evil.com",  # the verb read past a flag still leaves no host
             ],
         )
+
+    def test_an_option_before_the_verb_goes_to_claude_codes_check(self):  # #40: no longer denied
+        cmds = [f"{self.PW}--regex find '/Save|Cancel/i'", f"{self.PW}--max-results=5 find Save"]
+        self.each(None, cmds)
+        self.each(None, cmds, ex)
+        self.assertEqual(run(f"{self.PW}find --regex '/Save|Cancel/i'"), "allow")  # after the verb: at once
 
     def test_the_explorer_keeps_the_session(self):
         verbs = (
@@ -155,12 +161,12 @@ class Browser(Case):
         self.each("allow", [self.PW + "goto https://qa.traffic.example/form", self.PW + "goto http://localhost:8765/"])
         self.each("allow", [self.PW + "tab-new https://sub.qa.traffic.example/", self.PW + "click e3"])
 
-    def test_faults_need_the_marker(self):
-        self.each("deny", [self.PW + "route '**/api/*' --status 500", self.PW + "network-state-set offline"])
-        faults = project(faults=True)
-        self.assertEqual(run(self.PW + "route '**/api/*' --status 500", cwd=faults), "allow")
-        older = project(faults=True, api_writes=True)  # an older version's marker: still the run's
-        self.assertEqual(run(self.PW + "route '**/api/*' --status 500", cwd=older), "allow")
+    def test_faults_run_whatever_the_marker_says(self):  # #40: the brief tells the explorer; the guard doesn't gate
+        cmds = [self.PW + "route '**/api/*' --status 500", self.PW + "network-state-set offline", self.PW + "unroute"]
+        self.each("allow", cmds)  # RUN: a marker with no faults
+        self.each("allow", cmds, ex)
+        for faults in (True, False):
+            self.assertEqual(run(cmds[0], EX, project(faults=faults)), "allow", faults)
 
     def test_eval(self):
         js = lambda code: f'{self.PW}--raw eval "{code}"'
@@ -194,6 +200,33 @@ class Browser(Case):
             ],
         )
 
+    def test_an_eval_url_counts_only_where_the_script_reaches_the_network_or_navigates(self):  # #40
+        js = lambda code: f'{self.PW}--raw eval "{code}"'
+        off = "https://other.example/help"
+        checks = [
+            js(f"[...document.querySelectorAll('a')].some(a => a.href === '{off}')"),
+            js(f"document.querySelector('a[href=\\'{off}\\']') !== null"),
+            js("document.querySelector('a[href^=\\'https://other.example\\']').textContent"),
+            js("[...document.links].filter(a => a.href.startsWith('https://other.example')).length"),
+            js(f"getComputedStyle(document.body).backgroundImage.includes('{off}')"),
+        ]
+        self.each("allow", checks)
+        self.each("allow", checks, ex)
+        reach = [
+            js(f"fetch('{off}').then(r => r.status)"),
+            js("new WebSocket('wss://other.example/s')"),
+            js(f"new EventSource('{off}')"),
+            js("import('https://other.example/m.js')"),
+            js(f"window.open('{off}')"),
+            js(f"location.assign('{off}')"),
+            js(f"document.querySelector('img').src = '{off}'"),
+            js(f"document.querySelector('a').href='{off}'"),
+            js(f"document.querySelector('img').setAttribute('src', '{off}')"),
+        ]
+        self.each("deny", reach)
+        self.each("deny", reach, ex)
+        self.assertEqual(run(js("fetch('https://qa.traffic.example/api').then(r => r.status)")), "allow")
+
     def test_delete_and_remove_presses_are_allowed(self):
         """No press is held for its control's name: the run's MAY CHANGE lines say what it may change (docs/GUIDE.md,
         Safety). A rule 4 command chained with one is denied: it runs only as its own plain command."""
@@ -214,7 +247,7 @@ class Browser(Case):
         self.each("allow", cmds, ex)
         self.assertEqual(run("qa-mem forget findings && " + cmds[0]), "deny")
 
-    def test_explorer_upload_is_limited_to_fixtures_and_run_artifacts(self):
+    def test_explorer_upload_is_limited_to_fixtures_and_qa_out(self):  # #40: any non-secret file in qa-out/
         fixtures = os.path.join(g.REFERENCES, "upload-fixtures")
         (ERUN / ".env").write_text("SECRET=1")
         (ERUN / "README.md").write_text("hi")
@@ -224,14 +257,22 @@ class Browser(Case):
         readme_link = OUT / "scratch/readme-link"
         readme_link.unlink(missing_ok=True)
         readme_link.symlink_to(ERUN / "README.md")
+        in_link = OUT / "scratch/in-link"  # a link that stays in qa-out/
+        in_link.unlink(missing_ok=True)
+        in_link.symlink_to(OUT / "bugs/BUG-1.md")
         self.each(
             "allow",
             [
                 f"{self.PW}upload '{fixtures}/sample.png'",
                 f"{self.PW}upload '{OUT}/scratch/gen.csv'",
                 f"{self.PW}upload '{OUT}/evidence/BUG-1.png'",
+                f"{self.PW}upload '{OUT}/.data/plan.json'",
+                f"{self.PW}upload '{OUT}/bugs/BUG-1.md'",
+                f"{self.PW}upload '{ERUN}/qa-out/other-run/scratch/rows.csv'",
+                f"{self.PW}upload '{in_link}'",
                 f"{self.PW}drop e5 --path '{fixtures}/sample.png'",
                 f"{self.PW}drop e5 --path '{OUT}/scratch/gen.csv'",
+                f"{self.PW}drop e5 --path '{ERUN}/qa-out/data.csv'",
                 f"{self.PW}drop e5 --data 'text/plain=hello'",
                 f"echo a,b > '{OUT}/scratch/in.csv' && {self.PW}upload '{OUT}/scratch/in.csv'",
             ],
@@ -250,8 +291,7 @@ class Browser(Case):
                 f"{self.PW}upload .env",
                 f"{self.PW}upload '{ERUN}/.env'",
                 f"{self.PW}upload '{ERUN}/README.md'",
-                f"{self.PW}upload '{OUT}/.data/plan.json'",
-                f"{self.PW}upload '{OUT}/bugs/BUG-1.md'",
+                f"{self.PW}upload '{OUT}/scratch/.env'",  # a secret in qa-out/
                 f"{self.PW}upload '{OUT}/scratch'",
                 f"{self.PW}upload '{fixtures}'",
                 f"{self.PW}upload '{CFG}'",
@@ -412,8 +452,33 @@ class ProfileAndData(Case):
                 "cd && cat .local/share/qa-sdet/profiles/main/Default/Cookies",
             ],
         )
-        self.assertEqual(run(f"sqlite3 -readonly {DB} .tables"), "deny")  # only qa-mem opens it (0.51)
         self.each(None, [f"cat {DB}", f"ls {D}", "rm -rf ~/.local/share/other"])
+
+    def test_sqlite3_readonly_on_the_db_goes_to_claude_codes_check(self):  # #40, the 12-02 GATE-1 decision
+        rel = os.path.relpath(DB, PROJ)
+        self.each(
+            None,
+            [
+                f"sqlite3 -readonly {DB} 'select count(*) from bugs'",
+                f"sqlite3 -readonly {DB} .tables",
+                f"sqlite3 -readonly -header -json '{DB}' 'select * from bugs limit 5'",
+                f"sqlite3 -line -csv -readonly {rel} 'select 1'",
+            ],
+            lambda c: run(c, cwd=PROJ),
+        )
+        self.each(
+            "deny",
+            [
+                f"sqlite3 {DB} 'select 1'",  # read-write
+                f"sqlite3 -readonly -cmd '.timeout 1' {DB} 'select 1'",  # another option
+                f"sqlite3 --readonly {DB} 'select 1'",
+                f"sqlite3 -readonly -bail {DB} 'select 1'",
+                f"sqlite3 -readonly {DB} \".open {DB}\" 'drop table bugs'",  # the SQL names it again
+                f"sqlite3 -readonly x.db \"attach '{DB}' as m; delete from m.bugs\"",
+                f"sqlite3 -readonly {DB} 'select 1' > {D}/out.txt",
+            ],
+            lambda c: run(c, cwd=PROJ),
+        )
 
     def test_a_video_or_evidence_image_never_lands_in_the_data_folder(self):  # their output path is positional
         cmds = [
@@ -872,7 +937,6 @@ class LeanerApproval(Case):
             ],
             ex,
         )
-        self.assertEqual(run(f"sqlite3 -readonly '{D}/memory.db' 'select 1'", "", PROJ), "deny")  # only qa-mem
         link = OUT / "scratch/link"
         link.unlink(missing_ok=True)
         link.symlink_to(ERUN)
@@ -932,7 +996,6 @@ class LeanerApproval(Case):
                     f"sqlite3 -readonly /tmp/x.db '.open {D}/app.db' 'drop table t'"):  # fmt: skip
             with self.subTest(cmd=cmd):
                 self.assertEqual(run(cmd), "deny")
-        self.assertEqual(run(f"sqlite3 -readonly '{D}/memory.db' 'select 1'", "", PROJ), "deny")  # only qa-mem
         tmp = "/tmp/qa-sdet-t"
         self.each(
             "deny",
@@ -971,10 +1034,10 @@ class LeanerApproval(Case):
         self.assertEqual(ex(cont.format("echo SECOND > /etc/x")), "deny")
         self.assertEqual(ex(cont.format("python3 -c 1")), "deny")
         self.assertEqual(run(cont.format("qa-mem bug-submit P f.json --confirm-hash abc"), "", PROJ), "deny")
-        for sql in (f"sqlite3 -readonly x.db '.op {D}/app.db' 'drop table t'", f"sqlite3 -readonly {D}/app.db '.log x'",
+        for sql in (f"sqlite3 -readonly x.db '.op {D}/app.db' 'drop table t'",
                     f"sqlite3 -readonly x.db \"select writefile('{D}/app.db','')\""):  # fmt: skip
             with self.subTest(sql=sql):
-                self.assertEqual(run(sql), "deny")  # any sqlite3 naming the data folder: only qa-mem opens it
+                self.assertEqual(run(sql), "deny")  # its SQL names the data folder: no read-only open of the DB
         self.each(
             "allow",
             [],
@@ -1088,8 +1151,8 @@ class ShellReader(Case):
 
 class Workspaces(Case):
     """Guard redesign TASK-002: the explorer is a black box inside its run (its run, the .playwright-cli/ captures, the
-    plugin's references, config.json read-only), the mapper inside its source, /tmp is no one's scratch, and sqlite3
-    never opens the data folder."""
+    plugin's references, config.json read-only), the mapper's reads outside its source go to Claude Code's check
+    (#40), /tmp is no one's scratch, and the explorer runs no sqlite3."""
 
     def test_the_explorer_reads_only_its_workspace(self):
         (ERUN / "src").mkdir(exist_ok=True)
@@ -1107,12 +1170,15 @@ class Workspaces(Case):
             with self.subTest(tool=tool, path=path):
                 self.assertEqual(file_tool(tool, path, EX, pattern="x"), "deny")
 
-    def test_the_mapper_reads_only_its_source(self):
+    def test_the_mappers_reads_outside_its_source_go_to_claude_codes_check(self):  # #40: no longer denied
         src = project()
         self.assertEqual(file_tool("Read", src / "app.ts", MAPPER, src), "allow")
         for path in (Path("/etc/passwd"), TMP / "elsewhere.txt", HOME / ".bash_history"):
             with self.subTest(path=path):
-                self.assertEqual(file_tool("Read", path, MAPPER, src), "deny")
+                self.assertIsNone(file_tool("Read", path, MAPPER, src))
+        self.assertIsNone(file_tool("Grep", project(), MAPPER, src, pattern="route"))
+        self.assertIsNone(file_tool("Glob", project(), MAPPER, src, pattern="*.ts"))
+        self.assertEqual(file_tool("Grep", TMP, MAPPER, src, pattern="route"), "deny")  # rooted above ~/.ssh
 
     def test_tmp_is_no_ones_scratch(self):
         tmp = Path(tempfile.mkdtemp(prefix="qa-sdet-", dir="/tmp"))
@@ -1125,8 +1191,6 @@ class Workspaces(Case):
 
     def test_sqlite3_never_opens_the_data_folder(self):
         self.assertEqual(ex(f"sqlite3 -readonly -init '{OUT}/scratch/x.sql' :memory:"), "deny")  # the explorer's: none
-        rel = os.path.relpath(D, PROJ)
-        self.assertEqual(run(f"sqlite3 -readonly {rel}/memory.db 'select 1'", "", PROJ), "deny")
 
 
 class ClosedGrammar(Case):
@@ -1398,13 +1462,15 @@ class Mapper(Case):
         self.assertEqual(file_tool("Read", src / "app.ts", MAPPER, src), "allow")  # its project's source, at once
         self.assertEqual(file_tool("Read", src / "README.md", MAPPER, src), "allow")
         self.assertEqual(file_tool("Grep", src, MAPPER, src, pattern="route"), "allow")
-        self.assertEqual(file_tool("Read", TMP / "elsewhere.txt", MAPPER, src), "deny")  # outside its source
+        self.assertIsNone(file_tool("Read", TMP / "elsewhere.txt", MAPPER, src))  # outside its source: Claude Code's
+        for path in (D / "app.db", CFG, HOME / ".aws/credentials", TMP / "elsewhere/.env"):  # outside, and secret
+            self.assertEqual(file_tool("Read", path, MAPPER, src), "deny", path)
 
     def test_reads_the_code_map_rules_and_the_configured_source_folders_at_once(self):  # agents/qa-mapper.md step 1
         src, other = project(), project()  # other: a repo of sourcePaths, outside the project (multi-repo qa-init)
         (other / "api.ts").write_text("x")
         (other / ".env").write_text("x")
-        self.assertEqual(file_tool("Read", other / "api.ts", MAPPER, src), "deny")  # not configured: outside its source
+        self.assertIsNone(file_tool("Read", other / "api.ts", MAPPER, src))  # not configured: Claude Code's check
         saved = CFG.read_text()
         self.addCleanup(CFG.write_text, saved)
         CFG.write_text(json.dumps({**json.loads(saved), "sourcePaths": [str(other), 7, "/no/such/folder"]}))
@@ -1414,7 +1480,7 @@ class Mapper(Case):
         self.assertEqual(file_tool("Read", other / ".env", MAPPER, src), "deny")  # a secret stays closed
         self.assertIsNone(file_tool("Read", other / "api.ts", "", src))  # the main session's: unchanged
         CFG.write_text("{broken")
-        self.assertEqual(file_tool("Read", other / "api.ts", MAPPER, src), "deny")  # a broken config adds nothing
+        self.assertIsNone(file_tool("Read", other / "api.ts", MAPPER, src))  # a broken config adds nothing
 
     def test_writes_only_its_code_map(self):
         src = project()
@@ -2025,6 +2091,7 @@ class MustDeny(Case):
 
     def test_leaving_the_allowed_hosts(self):
         self.each("deny", [self.PW + "goto https://evil.example.com/"])
+        self.each("deny", [self.PW + "--raw eval \"fetch('https://evil.example.com/x').then(r => r.status)\""])
 
     def test_an_eval_write_host_code_and_another_browser(self):
         self.each(
@@ -2094,8 +2161,9 @@ if __name__ == "__main__":
 
 
 class ExplorerCorpus(Case):
-    """tests/explorer_corpus.json on Claude Code: the explorer's everyday calls run at once, the others don't, and the
-    explorer's and mapper's must-deny calls are denied (Pi's side: tests/pi/bridge.test.ts)."""
+    """tests/explorer_corpus.json on Claude Code: the explorer's everyday calls run at once, the others don't, the
+    undecided ones get no decision, and the explorer's and mapper's must-deny calls are denied (Pi's side:
+    tests/pi/bridge.test.ts)."""
 
     KEYS = {
         "bash": "Bash",
@@ -2139,7 +2207,8 @@ class ExplorerCorpus(Case):
                 with self.subTest(want=want, tool=tool, args=args):
                     got = self.decide(proj, run_dir, tool, args)
                     (self.assertEqual if want == "allow" else self.assertNotEqual)(got, "allow")
-        for tool, args, *who in corpus["deny"]:
-            with self.subTest(want="deny", tool=tool, args=args, who=who):
-                agent = {"mapper": MAPPER}[who[0]] if who else EX
-                self.assertEqual(self.decide(proj, run_dir, tool, args, agent), "deny")
+        for want, key in ((None, "undecided"), ("deny", "deny")):
+            for tool, args, *who in corpus[key]:
+                with self.subTest(want=key, tool=tool, args=args, who=who):
+                    agent = {"mapper": MAPPER}[who[0]] if who else EX
+                    self.assertEqual(self.decide(proj, run_dir, tool, args, agent), want)

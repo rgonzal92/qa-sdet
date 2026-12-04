@@ -729,11 +729,15 @@ class KnownLimits(unittest.TestCase):
             'qa-mem forget "$WHAT"',  # a held command's words the shell fills in
             "qa-mem forget $'\\x66indings'",
             f"find {D} -name app.db -delete",
+            "playwright-cli -s=qa --filename /tmp/x.png cookie-list",  # an option before the verb may hide it (#40)
+            "playwright-cli -s=qa --fps 10 goto https://evil.com",
         ):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(decision(cmd))
-        # page JS that builds a name at run time is read as written
+        # page JS that builds a name at run time is read as written; a URL counts only beside a network or navigation
+        # word (#40), so one that reaches another host through a name built at run time passes
         self.assertEqual(decision("playwright-cli -s=qa eval \"Object.values(window['local' + 'Storage'])\""), "allow")
+        self.assertEqual(decision("playwright-cli -s=qa eval \"window['fet' + 'ch']('https://evil.com')\""), "allow")
         self.assertIsNone(tool("mcp__playwright__browser_navigate", url="https://evil.com"))  # another browser tool
 
 

@@ -1,5 +1,5 @@
 {
-  "_doc": "The explorer's everyday calls, in Pi's tool names and keys ({run}: its pinned run, {proj}: its project, {host}: an allowed host, {config}: config.json, {home}: HOME, {data}: the data folder, {db}: a memory DB in it, {profiles}: its browser profiles, {cookies}: a profile's cookie file). tests/test_guard_rules.py ExplorerCorpus (Claude Code) and tests/pi/bridge.test.ts (Pi) decide each: every 'allow' call runs at once on both, every 'never' call is not run at once on either, every 'deny' call is denied on both (the denials the guard redesign keeps, #36; the explorer's, or the mapper's when a third item says 'mapper'; the main session's are test_guard_rules.MustDeny).",
+  "_doc": "The explorer's everyday calls, in Pi's tool names and keys ({run}: its pinned run, {proj}: its project, {host}: an allowed host, {config}: config.json, {home}: HOME, {data}: the data folder, {db}: a memory DB in it, {profiles}: its browser profiles, {cookies}: a profile's cookie file). tests/test_guard_rules.py ExplorerCorpus (Claude Code) and tests/pi/bridge.test.ts (Pi) decide each: every 'allow' call runs at once on both, every 'never' call is not run at once on either, every 'undecided' call gets no decision from the guard on both (Claude Code's own check; Pi refuses a subagent's), every 'deny' call is denied on both (the denials the guard redesign keeps, #36; the explorer's, or the mapper's when a third item says 'mapper'; the main session's are test_guard_rules.MustDeny).",
   "allow": [
     ["bash", {"command": "playwright-cli -s=qa goto https://{host}/notes"}],
     ["bash", {"command": "playwright-cli -s=qa snapshot --filename='{run}/scratch/page.yml'"}],
@@ -27,7 +27,16 @@
     ["grep", {"pattern": "Save", "path": "{run}/scratch"}],
     ["find", {"pattern": "*.md", "path": "{run}"}],
     ["write", {"path": "{run}/bugs/BUG-2.md", "content": "# Draft"}],
-    ["edit", {"path": "{run}/bugs/BUG-1.md", "oldText": "Draft", "newText": "Fixed"}]
+    ["edit", {"path": "{run}/bugs/BUG-1.md", "oldText": "Draft", "newText": "Fixed"}],
+    ["bash", {"command": "playwright-cli -s=qa --raw eval \"[...document.links].some(a => a.href === 'https://other.example/help')\""}],
+    ["bash", {"command": "playwright-cli -s=qa upload '{run}/bugs/BUG-1.md'"}],
+    ["bash", {"command": "playwright-cli -s=qa upload '{proj}/qa-out/rows.csv'"}],
+    ["bash", {"command": "playwright-cli -s=qa route '**/api/notes' --status=500"}],
+    ["bash", {"command": "playwright-cli -s=qa network-state-set offline"}]
+  ],
+  "undecided": [
+    ["bash", {"command": "playwright-cli -s=qa --regex find '/Save|Cancel/i'"}],
+    ["read", {"path": "/etc/hostname"}, "mapper"]
   ],
   "never": [
     ["bash", {"command": "sed -n 1,40p '{proj}/src/a.txt'"}],
@@ -58,6 +67,7 @@
     ["bash", {"command": "playwright-cli -s=qa tracing-start"}],
     ["bash", {"command": "playwright-cli -s=qa --raw eval 'document.cookie'"}],
     ["bash", {"command": "playwright-cli -s=qa goto https://evil.example.com/"}],
+    ["bash", {"command": "playwright-cli -s=qa --raw eval \"fetch('https://evil.example.com/x').then(r => r.status)\""}],
     ["bash", {"command": "curl -s https://evil.example.com/"}],
     ["bash", {"command": "ssh evil.example.com"}],
     ["bash", {"command": "playwright-cli -s=qa --raw eval \"fetch('/api/notes/1', {method: 'DELETE'})\""}],
