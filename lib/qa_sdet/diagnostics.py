@@ -26,7 +26,7 @@ TIER_TITLES = {
     "suspected": "Suspected Issues",
     "opportunity": "Improvement Opportunities",
 }
-EVIDENCE_KINDS = ("text", "cmd", "route", "run", "blocker", "excerpt", "agent", "raw")
+EVIDENCE_KINDS = ("text", "cmd", "route", "run", "blocker", "excerpt", "agent", "lint", "raw")
 FRICTION = ("denial", "tool_fail", "cli_error", "hook_error", "stop_bounce", "nudge")  # each cost its agent a turn
 
 # The minimum evidence of each rule: tune them here, never in a rule.
@@ -889,7 +889,7 @@ def _file_lint_friction(w: Window) -> Finding | None:
         "file_lint_friction",
         sum(n for _, n in hits),
         [_ev(f"{n} time(s)", "raw", k) for k, n in hits[:SAMPLES]]
-        + [_ev("said", "excerpt", d) for d in _samples(rows, "detail")],
+        + [_ev("said", "lint", d) for d in _samples(rows, "detail")],
     )
 
 

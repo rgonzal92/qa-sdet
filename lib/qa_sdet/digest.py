@@ -19,6 +19,7 @@ if TYPE_CHECKING:  # NOSONAR
 # ---------- Standard work-safe anonymizer (applied on export) ----------
 _TECH_PREFIXES = {
     "TC",
+    "IMP",  # a plan's impact_map ids
     "AC",
     "BUG",
     "HTTP",
@@ -106,6 +107,37 @@ _LOCATOR_RE = re.compile(
     r"\b(getBy[A-Z]\w*|locator|frameLocator)\(((?:[^()]|\([^()]*\))*)\)"
 )  # a test id, a name, an id
 _ROLE_RE = re.compile(r"\s*['\"](\w+)['\"]\s*(,?)")
+# the files whose strings are the plan, draft, spec and code-map lints' words: a lint nudge keeps those and no other
+_LINT_SOURCES = ("hooks/posttooluse.py", "lib/qa_sdet/results.py", "lib/qa_sdet/audit.py",
+                 "lib/qa_sdet/workspace.py", "lib/qa_sdet/codemap.py")  # fmt: skip
+_LINT_MARKS = {"host", "app", "email", "home", "query", "ref", "redacted"}  # what the anonymizer writes: <host-1>
+_IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
+_LINT_WORDS: set[str] = set()
+
+
+def _lint_words() -> set[str]:
+    """Every word of the lint sources' string literals but their docstrings, lowercased: a lint's own wording."""
+    if not _LINT_WORDS:
+        import ast
+
+        root = Path(__file__).resolve().parents[2]
+        for rel in _LINT_SOURCES:
+            if not (root / rel).is_file():  # a word less to keep only hides more
+                continue
+            tree = ast.parse((root / rel).read_text(encoding="utf-8"))
+            docs = {
+                id(n.body[0].value)
+                for n in ast.walk(tree)
+                if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef, ast.AsyncFunctionDef))
+                and n.body and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant)
+            }  # fmt: skip
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
+                    _LINT_WORDS.update(w.lower() for w in _IDENT_RE.findall(n.value))
+        _LINT_WORDS.update(_LINT_MARKS)
+    return _LINT_WORDS
+
+
 _QUOTED_RE = re.compile(r"'[^'\n]{1,200}'|\"[^\"\n]{1,200}\"")
 # Playwright names the element a call hit by its markup, its text with it (`<span>…</span> intercepts pointer events`),
 # and playwright-cli's output the page's title: app text no quote marks (found in an audit)
@@ -352,6 +384,20 @@ class Anonymizer:
         out = _PAGE_TITLE_RE.sub(r"\1 <redacted>", _MARKUP_TEXT_RE.sub(r"\1<redacted>", self.text(s)))
         return _QUOTED_RE.sub("'<redacted>'", out)
 
+    def lint(self, s):
+        """A lint's note: text(), then every word that isn't the lints' own (_lint_words) aliased, so what it quotes
+        from the file (a component's or a store's name) is hidden; numbers and kept ids (IMP-1, TC-2) stay."""
+        keep = _lint_words()
+
+        def one(m):
+            w = m.group()
+            after = m.string[m.end() : m.end() + 2]
+            if w.lower() in keep or _ALIAS_RE.fullmatch(w) or (w in _TECH_PREFIXES and after[:1] == "-"):
+                return w
+            return self._word(w)
+
+        return _IDENT_RE.sub(one, self.text(s))
+
     def agent(self, who):
         """An agent type: the plugin's (`qa-explorer`) and `main` as they are, the user's own agent's as an alias."""
         who = str(who)
@@ -510,6 +556,8 @@ def _nudge_detail(e, anon):
         return anon.blocker(e.get("detail", ""))
     if e.get("kind") == "stuck":
         return anon.command(f"playwright-cli {e.get('detail', '')}").removeprefix("playwright-cli ")
+    if e.get("kind") in ("file_lint", "code_map_lint"):  # it quotes the file: only its own words stay
+        return anon.lint(e.get("detail", ""))
     return anon.text(e.get("detail", ""))
 
 
@@ -723,7 +771,7 @@ def _anon_evidence(ev: dict[str, Any], anon: Anonymizer) -> str:
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         return str(v)
     way = {"cmd": anon.command, "route": anon.route, "run": anon.name, "blocker": anon.blocker,
-           "excerpt": anon.excerpt, "agent": anon.agent}.get(str(kind), anon.text)  # fmt: skip
+           "excerpt": anon.excerpt, "agent": anon.agent, "lint": anon.lint}.get(str(kind), anon.text)  # fmt: skip
     out = way(str(v if v is not None else ""))
     return f"`{out}`" if kind in ("cmd", "route", "run", "blocker") else out
 
@@ -751,7 +799,7 @@ def _digest_head(events, by_type, bad_lines, cursor_evicted):
         "- **Anonymized:** hosts (the configured ones, and any name ending in a common domain suffix), Jira keys, local "
         "paths, emails, locator arguments, what a failed call quotes, every word of a command but its tool, verb, "
         "flags and the plugin's own words, a number of four digits or more in a command, and the words of routes, source "
-        "paths, run folders and slugs (`w1`, `w2`…: one word, one alias)",
+        "paths, run folders and slugs (`w1`, `w2`…: one word, one alias); of a lint's note, every word but the lint's own",
         "- **Not masked:** the free words of user notes, agent notes and messages. A record, product or company name "
         "typed there stays: read the digest before you share it",
     ]
