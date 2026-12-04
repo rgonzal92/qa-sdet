@@ -7,7 +7,6 @@ from . import core, report_blocks, results, workspace
 
 # a question's id and priority tags, in either order, as results.QUESTION_TAG reads them: `Q1: [BLOCKING] `, `[blocking] Q1 `
 QUESTION_LEAD = re.compile(r"(?:\s*(?:q\d+\b|\[(?:blocking|high|low)\])[\s:.)–-]*)*", re.I)
-CASE_TAG = {"PASS": "PASS", "FAIL": "FAIL", "BLOCKED": "BLOCKED", "NOT_RUN": "NOT EXECUTED", "QUESTION": "INCONCLUSIVE"}
 _PAD_ID_RE = re.compile(r"^([A-Za-z]+-)(\d)$")
 _SORT_ID_RE = re.compile(r"^([A-Za-z]+)-(\d+)$")
 _MD_ESCAPE_RE = re.compile(r"([\\*_`~])")
@@ -61,18 +60,6 @@ def _build_text(builds, release_names):
     return f"{base} ({', '.join(_md_text(n) for n in release_names)})" if release_names else base
 
 
-def _open_blocking_questions(t, folder: report_blocks.Folder):
-    """The ticket's open [BLOCKING] questions, as its verdict counts them, without their id and tags."""
-    return [QUESTION_LEAD.sub("", q["text"], 1) or q["text"] for q in report_blocks.blocking_questions(t, folder)]
-
-
-def _status_label(i: report_blocks.TicketResult, open_qs):
-    """The Jira status of a verdict: PASS WITH NOTES is Inconclusive while a question is open, else Partially Passed."""
-    if i.v == "PASS WITH NOTES":
-        return "Inconclusive" if open_qs or any(c["status"] == "QUESTION" for c in i.mine) else "Partially Passed"
-    return {"PASS": "Passed", "FAIL": "Failed", "BLOCKED": "Blocked"}[i.v]
-
-
 def _prior_suffix(c, builds):
     """A result from an earlier build, said so: never `not re-run on` its own build or an unknown one."""
     own = core.norm_build(c.get("build"))
@@ -103,7 +90,7 @@ def _case_line(c, builds):
         body = [_sentence(title), _sentence(said)]
     body += [_prior_suffix(c, builds)] if c.get("prior") or c.get("kept") else []
     text = " ".join(x for x in body if x)
-    return f"- **{_fmt_id(c['id'])}** `[{CASE_TAG[st]}]`" + (f" — {text}" if text else "")
+    return f"- **{_fmt_id(c['id'])}** `[{report_blocks.CASE_WORD[st]}]`" + (f" — {text}" if text else "")
 
 
 def _bug_notes(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
@@ -142,12 +129,12 @@ def _additional_notes(t, i: report_blocks.TicketResult, folder: report_blocks.Fo
             notes.append(
                 ("Not covered by a test case", " ".join(x for x in (_md_text(aid), _md_text(ac.get("text"))) if x))
             )
-    if _flat(t.get("fixed_note")) and i.v in ("PASS", "PASS WITH NOTES"):
+    if _flat(t.get("fixed_note")) and i.verdict.v in ("PASS", "PASS WITH NOTES"):
         notes.append(("Fixed", _md_text(t.get("fixed_note"))))
     notes += [("Bug", b) for b in _bug_notes(t, i, folder)]
     notes += [("Open question", _md_text(q)) for q in open_qs]
     if not notes:
-        return NO_ISSUES if i.v == "PASS" else "See test results above."
+        return NO_ISSUES if i.verdict.v == "PASS" else "See test results above."
     return "\n".join(f"- **{k}:** {v}" for k, v in notes)
 
 
@@ -156,9 +143,8 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
     in id order with its tag and what it saw, then the notes (why it is blocked, changed requirements, cases no
     verdict counts, uncovered ACs, the fix, the bugs by title, filed or not, its open blocking questions). No draft
     ids, no paths, no placeholders, nothing cut."""
-    open_qs = _open_blocking_questions(t, folder)
+    open_qs = [QUESTION_LEAD.sub("", q["text"], 1) or q["text"] for q in i.verdict.questions]  # no id, no tags
     every = i.mine + i.prior
-    passed = sum(c["status"] == "PASS" for c in i.mine) + len(i.prior)
     fix = t.get("fix_version")
     # JSON true is no version
     fix = _flat(fix) if isinstance(fix, (str, int, float)) and not isinstance(fix, bool) else ""
@@ -168,7 +154,7 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
     return (
         "\n\n".join(
             [
-                f"**QA Status:** {_status_label(i, open_qs)} ({passed}/{len(every)})",
+                f"**QA Status:** {i.verdict.outcome} ({i.verdict.passed}/{i.verdict.total})",
                 f"**Build/Version:** {_build_text(i.builds, names)}",
                 "### Test Results\n\n" + "\n".join(lines),
                 "### Additional Notes\n\n" + _additional_notes(t, i, folder, every, open_qs),

@@ -59,13 +59,13 @@ Browser
 
 Run folder
 - `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows, keyboard)
-- `results`: plan and run files merged into cases, bugs, questions, `unread_plan_key` and the verdict
+- `results`: plan and run files merged into cases, bugs, questions, `unread_plan_key`, and each ticket's verdict, outcome and disposition (`TicketVerdict`)
 - `audit`: `audit-bugs`, the explorer's stop check
 - `signals`: the run's signal triage (`finish` prints it), `body-check`
 - `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)
 - `steps`: `run-cases` (a ticket run's given cases from one step script; it checks each step's verb, host and options itself; a count check runs Playwright's own locator through `run-code`)
 - `report_blocks`: the pieces REPORT.md and its handoff share (the `Folder` and `TicketResult` records, bug labels, Jira state) and the handoff's own: its bug entry with its filing commands, the checks before posting, history
-- `report_sections`: REPORT.md, the stakeholder report: the `Report` record, display ids (`TC-001`, `F-001`), the evidence registry, the bug-draft reader, outcome, confidence and disposition, the builders of its 9 sections (`SECTIONS`)
+- `report_sections`: REPORT.md, the stakeholder report: the `Report` record, display ids (`TC-001`, `F-001`), the evidence registry, the bug-draft reader, the folder's outcome and confidence, the builders of its 9 sections (`SECTIONS`)
 - `report_jira`: the Jira comment
 - `report`: `report` and `report --handoff` (the folder read once, REPORT.md's applicable sections numbered, `validate_report_artifacts` (agent text and evidence files; the structure is `tests/report_invariants.py`'s), the handoff, the run index)
 - `runstate`: `plan-find`, the next action after each explorer (teardown prints it)

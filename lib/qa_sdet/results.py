@@ -685,11 +685,7 @@ def verdict(
     acs = ticket.get("acs") if isinstance(ticket, dict) else None
     no_id = sum(not (isinstance(a, dict) and ac_id(a)) for a in (acs if isinstance(acs, list) else []))
     lost = unowned(cases, testing.known)
-    blocking = [
-        q
-        for q in testing.questions
-        if not q["resolved"] and "[BLOCKING]" in q["text"].upper() and question_of(q, key, testing.known)
-    ]
+    blocking = open_blocking(key, testing)
     unnumbered = sum(not qid(q) for q in blocking)  # its text is in REPORT.md's What to do: counted here, not quoted
     notes = (
         ([f"requirements changed: {drift}"] if drift else [])
@@ -725,17 +721,67 @@ def verdict(
     return "PASS", f"all {len(mine)} cases passed"
 
 
+def open_blocking(key, testing: Testing) -> list[JsonObj]:
+    """The open [BLOCKING] plan questions of ticket `key`: tagged with it or with no plan ticket."""
+    return [
+        q
+        for q in testing.questions
+        if not q["resolved"] and "[BLOCKING]" in q["text"].upper() and question_of(q, key, testing.known)
+    ]
+
+
+@core.record
+class TicketVerdict:
+    """One ticket's results, decided once: REPORT.md, its Jira comment, the run index, history and the inbox's Last QA
+    only print them (rules: docs/GUIDE.md, "Reading REPORT.md")."""
+
+    v: Verdict  # FAIL, BLOCKED, PASS WITH NOTES, PASS, or NOT STARTED
+    why: str  # the verdict's reason
+    outcome: str  # REPORT.md's Outcome and the Jira comment's QA Status: Failed, Blocked, Inconclusive, ...
+    disposition: str  # REPORT.md's Recommended Disposition: Reopen, Further Investigation, Retest, Close
+    passed: int  # its cases that passed, the passes kept from an earlier build included
+    total: int  # its cases, the passes kept from an earlier build included
+    questions: list[JsonObj]  # its open [BLOCKING] plan questions
+
+
+def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing) -> TicketVerdict:
+    """One ticket's TicketVerdict: verdict() and what follows from it. PASS WITH NOTES is Inconclusive while a question
+    is open, else Partially Passed; BLOCKED needs investigation when nothing about it is known (no cases, unreadable
+    run files), else a retest."""
+    key = ticket["key"]
+    v, why = verdict(ticket, cases, bugs, testing)
+    mine = [c for c in cases if c.get("ticket") == key and not c.get("prior")]  # a prior pass is in prior_passed
+    prior = [c for c in testing.prior_passed if c.get("ticket") == key]
+    questions = open_blocking(key, testing)
+    if v == "PASS WITH NOTES" and (questions or any(c.get("status") == "QUESTION" for c in mine)):
+        outcome, disposition = "Inconclusive", "Further Investigation"
+    elif v == "PASS WITH NOTES":
+        fresh = [c for c in cases if not c.get("prior")]
+        loose = ticket_bugs(key, cases, bugs, testing.known) or unowned(fresh, testing.known)
+        outcome, disposition = "Partially Passed", "Further Investigation" if loose else "Retest"
+    elif v == "BLOCKED":
+        unknown = testing.unread or not (mine or prior)  # blocked_reasons' first two reasons
+        outcome, disposition = "Blocked", "Further Investigation" if unknown else "Retest"
+    else:
+        outcome, disposition = {"PASS": ("Passed", "Close"), "FAIL": ("Failed", "Reopen")}.get(
+            v, ("Inconclusive", "Further Investigation")
+        )
+    passed = sum(c.get("status") == "PASS" for c in mine) + len(prior)
+    return TicketVerdict(v, why, outcome, disposition, passed, len(mine) + len(prior), questions)
+
+
 def verdicts(
     plan: JsonObj,
     runs: Sequence[tuple[str, JsonObj]],
     cases: list[JsonObj],
     bugs: list[JsonObj],
     unread: Sequence[str] = (),
-) -> dict[str, tuple[Verdict, str]]:
-    """{ticket key: (verdict, reason)} for every plan ticket: the one place verdict() gets its inputs, so REPORT.md,
-    the run index and the inbox's Last QA can't disagree. cases and bugs: merged_cases() and run_bugs() of `runs`."""
+) -> dict[str, TicketVerdict]:
+    """{ticket key: TicketVerdict} for every plan ticket: the one place verdict() gets its inputs, so REPORT.md, its
+    Jira comments, the run index and the inbox's Last QA can't disagree. cases and bugs: merged_cases() and run_bugs()
+    of `runs`; no runs and nothing unread: every ticket NOT STARTED."""
     testing = testing_of(plan, runs, cases, unread)
-    return {t["key"]: verdict(t, cases, bugs, testing) for t in plan_tickets(plan)}
+    return {t["key"]: ticket_verdict(t, cases, bugs, testing) for t in plan_tickets(plan)}
 
 
 def testing_of(

@@ -17,8 +17,16 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing s
 if TYPE_CHECKING:  # NOSONAR
     from typing import Any
 
-    from .contracts import JsonObj, Verdict
+    from .contracts import JsonObj
 
+# a case result in REPORT.md and the Jira comment
+CASE_WORD = {
+    "PASS": "PASS",
+    "FAIL": "FAIL",
+    "BLOCKED": "BLOCKED",
+    "NOT_RUN": "NOT EXECUTED",
+    "QUESTION": "INCONCLUSIVE",
+}
 COVERAGE_ICON = {"pass": "✅", "fail": "❌", "blocked": "⛔"}
 
 
@@ -47,8 +55,7 @@ class TicketResult:
     prior: list[JsonObj]  # its passes from an earlier build, not re-run here
     builds: list[str]  # the builds of the runs that tested it
     bugs: list[JsonObj]  # its bugs, as its verdict counts them (a pass not re-run here keeps its page's)
-    v: Verdict
-    why: str  # the verdict's reason
+    verdict: results.TicketVerdict  # its verdict, reason, outcome, disposition, counts and open blocking questions
     blocked: list[str]  # why it is BLOCKED, every reason, in the Jira comment's words ([] for another verdict)
     signals: list[tuple[Any, Any]]  # the unexplained browser signals on its pages: (page, signal)
     name: str  # the file name of its Jira comment
@@ -77,15 +84,6 @@ def bug_link(bid, run_dir):
 
 # how a case kept from an earlier build is said, in REPORT.md and the Jira comment alike
 KEPT_VERB = {"PASS": "verified", "FAIL": "observed", "BLOCKED": "blocked", "QUESTION": "noted"}
-
-
-def blocking_questions(t, folder: Folder):
-    """The ticket's open [BLOCKING] plan questions, as its verdict, REPORT.md and its Jira comment count them."""
-    return [
-        q
-        for q in results.question_items(folder.plan, "test plan")
-        if not q["resolved"] and "[BLOCKING]" in q["text"].upper() and results.question_of(q, t["key"], folder.keys)
-    ]
 
 
 def has_image(p):
@@ -565,7 +563,7 @@ def post_checks(t, i: TicketResult, run_dir):
     render_report_parts gathers them): an unknown build, passes not re-run here, executed cases without their image or
     error note; for a pass, the unexplained browser signals on its pages (a pass over a 5xx may hide a bug; the verdict
     never changes)."""
-    v, mine, prior, builds, unexplained = i.v, i.mine, i.prior, i.builds, i.signals
+    v, mine, prior, builds, unexplained = i.verdict.v, i.mine, i.prior, i.builds, i.signals
     out = []
     if not builds or any(core.norm_build(b) == core.UNKNOWN for b in builds):
         fix = t.get("fix_version")

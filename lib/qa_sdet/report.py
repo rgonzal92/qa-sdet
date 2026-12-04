@@ -31,7 +31,7 @@ if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Mapping, Sequence
     from typing import Any
 
-    from .contracts import JsonObj, Verdict
+    from .contracts import JsonObj
 
 Report = report_sections.Report  # the record the sections and the handoff read: it lives with the sections
 # the notes an explorer writes on test data still in the app (run-setup.md, step 9), and the handoff's line for each
@@ -237,12 +237,10 @@ def _status_line(rep: Report, t, whole):
     """One ticket's status line. whole: the ticket is the report's only one, so the line also says what holds for the
     whole folder."""
     i = rep.info[t["key"]]
-    passed = sum(c["status"] == "PASS" for c in i.mine) + len(i.prior)
-    total = len(i.mine) + len(i.prior)
-    n = len(i.bugs)
+    passed, total, n = i.verdict.passed, i.verdict.total, len(i.bugs)
     return report_blocks.dot_line(
         [
-            results.VERDICT_ICON[i.v],
+            results.VERDICT_ICON[i.verdict.v],
             "build " + (", ".join(i.builds) if rep.runs else "not run yet"),
             rep.folder.date if whole else "",
             f"{passed} of {report_blocks.plural(total, 'case')} passed"
@@ -283,11 +281,14 @@ def _plan_head(rep: Report, open_qs):
 def _run_head(rep: Report):
     """A run's status line(s): the one ticket's with its reason, each ticket's verdict, or an exploration's runs."""
     if rep.single:
-        return [_status_line(rep, rep.tickets[0], True), report_blocks.dot_line([rep.info[rep.folder.keys[0]].why])]
+        return [
+            _status_line(rep, rep.tickets[0], True),
+            report_blocks.dot_line([rep.info[rep.folder.keys[0]].verdict.why]),
+        ]
     build = "build " + (", ".join(_run_builds(rep.runs)) or "not run yet")
     if rep.multi:
         verdicts = [
-            f"- {md.one_line(k)}: {results.VERDICT_ICON[rep.info[k].v]} — {md.one_line(rep.info[k].why)}"
+            f"- {md.one_line(k)}: {results.VERDICT_ICON[rep.info[k].verdict.v]} — {md.one_line(rep.info[k].verdict.why)}"
             for k in rep.folder.keys
         ]
         head = [rep.kind, rep.folder.date, build]
@@ -440,20 +441,17 @@ def _fill_tickets(rep: Report, vmap, blocked):
             or sorted({core.norm_build(r.get("build")) for _, r in runs})
             or sorted({core.norm_build(c.get("build")) for c in prior})
         )
-        got: tuple[Verdict, str] = vmap.get(key) or ("NOT STARTED", "testing hasn't started yet")
-        v, why = got
         rep.info[key] = i = report_blocks.TicketResult(
             mine=mine,
             prior=prior,
             builds=builds,
             bugs=[b for b, o in zip(rep.folder.bugs, rep.owners, strict=True) if key in o],
-            v=v,
-            why=why,
+            verdict=vmap[key],
             blocked=blocked.get(key, []),
             signals=[(triaged[k][0], s) for k in tested for s, _ in triaged[k][1][0]],  # its pages' unexplained signals
             name="jira-comment.txt" if rep.single else f"jira-comment-{key}.txt",
         )
-        if v != "NOT STARTED" and _safe_key(key):
+        if vmap[key].v != "NOT STARTED" and _safe_key(key):
             rep.drafts[i.name] = report_jira.comment(t, i, rep.folder)
 
 
@@ -480,9 +478,14 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any]) -> Report:
     prior_all = results.prior_passed(cases)
     _warn_unknown_acs(tickets, cases, d)
     with_status = kind not in ("analysis", "plan")
-    vmap = results.verdicts(plan, runs, cases, bugs, d["unread"]) if tickets and with_status else {}
+    # an analysis or a plan has no results yet: every ticket NOT STARTED, its cases counted as planned
+    vmap = (
+        results.verdicts(plan, runs, cases, bugs, d["unread"])
+        if with_status
+        else results.verdicts(plan, (), cases, bugs)
+    )
     testing = results.testing_of(plan, runs, cases, d["unread"])  # as verdicts() reads them
-    blocked = {k: results.blocked_reasons(k, cases, testing, jira=True) for k, (v, _) in vmap.items() if v == "BLOCKED"}
+    blocked = {k: results.blocked_reasons(k, cases, testing, jira=True) for k, x in vmap.items() if x.v == "BLOCKED"}
     owners = results.bug_owners(bugs, cases, keys)  # as the verdicts count them: a kept pass keeps its page's bugs
     cases = [c for c in cases if not c.get("prior")]  # from here on in prior_all
     prior_all = [{**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True} for c in prior_all]
@@ -614,7 +617,7 @@ def run_summary(run_dir: str | Path, loaded: dict[str, Any] | None = None) -> tu
         verdicts = f"plan only ({len(cases)} cases)"
     elif tickets:
         vmap = results.verdicts(plan, runs, cases, bugs, d["unread"])
-        verdicts = ", ".join(f"{t['key']} {results.VERDICT_ICON[vmap[t['key']][0]]}" for t in tickets)
+        verdicts = ", ".join(f"{t['key']} {results.VERDICT_ICON[vmap[t['key']].v]}" for t in tickets)
     elif lost := results.unread_plan_key(Path(run_dir), d):  # its plan.json can't be read: BLOCKED, as the inbox says
         verdicts = f"{lost} {results.VERDICT_ICON['BLOCKED']}"
     else:
@@ -719,7 +722,7 @@ def _write_history(run_dir, d, notices):
                 "date": date,
                 "build": build,
                 "ticket": t["key"],
-                "verdict": vmap[t["key"]][0],
+                "verdict": vmap[t["key"]].v,
                 "cases": {"pass": n["PASS"], "fail": n["FAIL"], "other": len(mine) - n["PASS"] - n["FAIL"]},
                 "bugs": len(results.ticket_bugs(t["key"], cases, bugs, list(vmap))),
             }

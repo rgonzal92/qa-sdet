@@ -161,7 +161,7 @@ def _qa_verdicts_by_key(qa_out, keys):
         )
         for t in matching:
             found[t["key"].strip().upper()] = (
-                kind if kind in ("analysis", "plan") else results.VERDICT_ICON[vmap[t["key"]][0]]
+                kind if kind in ("analysis", "plan") else results.VERDICT_ICON[vmap[t["key"]].v]
             )
         if len(found) == len(keys):
             break

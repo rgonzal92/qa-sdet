@@ -6,7 +6,7 @@ import re
 
 import support  # noqa: F401 - puts lib/ on sys.path
 
-from qa_sdet import report_blocks, report_sections, results
+from qa_sdet import report_sections, results
 
 SECTION_RE = re.compile(r"(?m)^## (\d+)\. (.+)$")
 
@@ -82,8 +82,8 @@ def _check_parity(rep, text, drafts):
         m = re.match(r"\*\*QA Status:\*\* (.+?) \((\d+)/(\d+)\)", drafts.get(name, ""))
         if name not in drafts:
             continue
-        outcome = report_sections.ticket_outcome(rep, t)[0]
-        passed, total = report_sections._counts(rep, t["key"])
+        got = rep.info[t["key"]].verdict
+        outcome, passed, total = got.outcome, got.passed, got.total
         if m is None or (m.group(1), int(m.group(2)), int(m.group(3))) != (outcome, passed, total):
             issues.append(
                 f"{name} says {m.group(0) if m else 'no QA Status'}; REPORT.md says {outcome} ({passed}/{total})"
@@ -102,7 +102,8 @@ def _check_outcome(rep, text, statuses):
     disp = re.search(r"(?m)^\| Recommended Disposition \| (.+?) \|$", text)
     outcome, disposition = (over.group(1) if over else ""), (disp.group(1) if disp else "")
     issues = [] if over and disp else ["the Overview gives no Outcome or no Recommended Disposition"]
-    blocking = any(report_blocks.blocking_questions(t, rep.folder) for t in rep.tickets)
+    asked = results.testing_of(rep.folder.plan, (), [])  # read from the plan again, not from the renderer's record
+    blocking = any(results.open_blocking(t["key"], asked) for t in rep.tickets)
     unsure = {"INCONCLUSIVE", "BLOCKED", "NOT EXECUTED"} & set(statuses)
     if (blocking or unsure) and (outcome == "Passed" or disposition == "Close"):
         why = "an open blocking question" if blocking else f"a case {sorted(unsure)[0]}"

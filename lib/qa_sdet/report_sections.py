@@ -10,11 +10,11 @@ from urllib.parse import quote
 
 from . import core, md, results, scrub, signals, workspace
 from .report_blocks import (
+    CASE_WORD,
     COVERAGE_ICON,
     KEPT_VERB,
     Folder,
     TicketResult,
-    blocking_questions,
     bug_label,
     bug_title,
     bullets,
@@ -40,13 +40,6 @@ if TYPE_CHECKING:  # NOSONAR
 
 # ---------- REPORT.md, the stakeholder report: records, display ids, evidence, outcome, then one builder per section.
 # A builder returns the section's blocks, [] when the section does not apply; `report` numbers the ones that do.
-STATUS_WORD = {
-    "PASS": "PASS",
-    "FAIL": "FAIL",
-    "BLOCKED": "BLOCKED",
-    "NOT_RUN": "NOT EXECUTED",
-    "QUESTION": "INCONCLUSIVE",
-}
 OUTCOMES = ("Failed", "Blocked", "Inconclusive", "Partially Passed", "Passed")  # worst first
 DISPOSITIONS = ("Reopen", "Further Investigation", "Retest", "Close", "No Action Required")  # the most to do first
 UNDETERMINED = "Undetermined (black-box QA testing; developer investigation required)"
@@ -301,24 +294,7 @@ def display_text(rep: Report, text):
     return re.sub(r"(?<![\w-])[A-Za-z]+-\d+(?![\w-])", lambda m: names.get(m.group(0), m.group(0)), text)
 
 
-# ---------- outcome, disposition, confidence (docs/GUIDE.md, Reading REPORT.md)
-def ticket_outcome(rep: Report, t):
-    """(Outcome, Recommended Disposition) of one ticket's verdict; the Outcome is its Jira comment's QA Status."""
-    i = rep.info[t["key"]]
-    if i.v == "PASS WITH NOTES":
-        asked = blocking_questions(t, rep.folder) or any(c["status"] == "QUESTION" for c in i.mine)
-        if asked:
-            return "Inconclusive", "Further Investigation"
-        lost = results.unowned(rep.folder.cases, rep.folder.keys)
-        return "Partially Passed", "Further Investigation" if i.bugs or lost else "Retest"
-    if i.v == "BLOCKED":
-        unknown = any(r == "no test cases" or "could not be read" in r for r in i.blocked)
-        return "Blocked", "Further Investigation" if unknown else "Retest"
-    return {"PASS": ("Passed", "Close"), "FAIL": ("Failed", "Reopen")}.get(
-        i.v, ("Inconclusive", "Further Investigation")
-    )
-
-
+# ---------- outcome, disposition, confidence (docs/GUIDE.md, Reading REPORT.md); a ticket's are results.ticket_verdict's
 def explore_outcome(rep: Report):
     """The Outcome of a folder with no ticket (an exploration): a failure or a serious confirmed bug fails it, a blocked
     or unreadable run blocks it, a lesser bug leaves it partly passed, and an unfinished run or an open question leaves
@@ -343,16 +319,12 @@ def folder_outcome(rep: Report):
     if not rep.with_status:
         return "Inconclusive", "Further Investigation"
     if rep.tickets:
-        each = [ticket_outcome(rep, t) for t in rep.tickets]
-        return min((o for o, _ in each), key=OUTCOMES.index), min((d for _, d in each), key=DISPOSITIONS.index)
+        each = [rep.info[t["key"]].verdict for t in rep.tickets]
+        return min((x.outcome for x in each), key=OUTCOMES.index), min(
+            (x.disposition for x in each), key=DISPOSITIONS.index
+        )
     o = explore_outcome(rep)
     return o, "No Action Required" if o == "Passed" else "Further Investigation"
-
-
-def _counts(rep: Report, key):
-    """(passed, total) of a ticket's cases, as its Jira comment counts them (passes kept from an earlier build too)."""
-    i = rep.info[key]
-    return sum(c["status"] == "PASS" for c in i.mine) + len(i.prior), len(i.mine) + len(i.prior)
 
 
 def _uncovered(rep: Report):
@@ -379,7 +351,7 @@ def _known_builds(rep: Report):
 
 def _low_confidence(rep: Report, outcome):
     words = {results.first_word(r.get("status")) for _, r in rep.runs}
-    blocking = any(blocking_questions(t, rep.folder) for t in rep.tickets) or any(
+    blocking = any(rep.info[t["key"]].verdict.questions for t in rep.tickets) or any(
         not q["resolved"] and "[BLOCKING]" in q["text"].upper() for q in rep.questions if not rep.tickets
     )
     return (
@@ -471,13 +443,13 @@ def overview_section(rep: Report):
 # ---------- Executive Summary
 def ticket_summary(rep: Report, t):
     """One ticket's outcome with its passed/total (its Jira comment's QA Status) and its verdict's reason."""
-    outcome = ticket_outcome(rep, t)[0]
-    passed, total = _counts(rep, t["key"])
+    got = rep.info[t["key"]].verdict
+    outcome, passed, total = got.outcome, got.passed, got.total
     return (
         f"**{outcome}** ({passed}/{total} test cases passed)"
         if rep.runs or rep.unread
         else f"**{outcome}**: testing has not started yet ({total} test cases planned)"
-    ) + f" — {md.one_line(_sentence(display_text(rep, rep.info[t['key']].why)))}"
+    ) + f" — {md.one_line(_sentence(display_text(rep, got.why)))}"
 
 
 def _lead(rep: Report, outcome):
@@ -710,7 +682,7 @@ def ac_status(rep: Report, t, ac):
     plain = lambda q: " ".join(q["text"].upper().split())
     blocking = [
         q
-        for q in blocking_questions(t, rep.folder)
+        for q in rep.info[t["key"]].verdict.questions
         if key in re.findall(r"AC-?\d+", plain(q)) or not re.search(r"\bAC-?\d+", plain(q))
     ]
     if asked or blocking:
@@ -881,7 +853,7 @@ def _case_evidence(rep: Report, c):
 def results_rows(rep: Report):
     rows = []
     for c in all_cases(rep):
-        status = STATUS_WORD[c["status"]] if rep.with_status else "NOT EXECUTED"
+        status = CASE_WORD[c["status"]] if rep.with_status else "NOT EXECUTED"
         expected = " ".join(core.as_text(c.get("expected")).split()) or "—"
         rows.append(
             (
