@@ -193,7 +193,7 @@ What the team does next, given the outcome: close, reopen, retest, investigate f
 How far the outcome can be trusted: Low, Medium or High, lowered by anything unrun, blocked, unclear or unverified.
 
 **Caveat**:
-Something a ticket's result does not establish: a pass from an earlier build, an unknown build, missing evidence, a severe signal, an acceptance criterion no case covers, or an open discovery gap. Caveats lower Confidence.
+Something a ticket's result does not establish: a pass from an earlier build, an unknown build, missing evidence, a severe signal, an acceptance criterion no case covers, an open discovery gap, or an inconclusive case no open question explains. Each is decided once, with the verdict. Caveats lower Confidence.
 _Avoid_: limit, limitation
 
 **AC status**:

@@ -14,7 +14,7 @@ import report_invariants
 
 from support import PLAN, Base, cli, triage
 
-from qa_sdet import audit, core, report, results, session, workspace
+from qa_sdet import audit, report, results, session, workspace
 
 BASE = "https://qa.example.com"
 CFG = {"qaBaseUrl": BASE, "allowedHosts": ["qa.example.com"], "browser": "chrome"}
@@ -236,8 +236,7 @@ class Case(RunFileBase):
         self.assertEqual(code, 0, out)
         report.write_report(self.d)
         text = (self.d / "REPORT.md").read_text()
-        rep = report._gather(self.d, core.config(), results.load_run(self.d))
-        self.assertEqual(report_invariants.issues(rep, text, rep.drafts), [])
+        self.assertEqual(report_invariants.written(self.d), [])
         self.assertEqual(text.count("](evidence/BUG-1.png)"), 1, text)
         self.assertIn("| [screenshot](evidence/BUG-1.png), BUG-1 |", text)  # the case's row: its defect does not again
         self.assertIn("Evidence: [bug draft](bugs/BUG-1.md)\n", text)

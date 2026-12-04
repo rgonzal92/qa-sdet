@@ -1,7 +1,8 @@
-"""The pieces REPORT.md and the operator handoff share, and the handoff's own, each a string the report joins with a
-blank line: the Folder and TicketResult records, the bug labels and Jira state, and for the handoff (`qa-mem report
---handoff`, teardown) its status lines, a bug's entry with its filing commands, the checks before a Jira comment is
-posted and the history table. REPORT.md's own sections are report_sections'."""
+"""The pieces REPORT.md, the Jira comment and the operator handoff share, and the handoff's own, each a string the
+report joins with a blank line: the Folder and TicketResult records, ids, places and AC notes as a reader sees them, the
+bug labels and Jira state, and for the handoff (`qa-mem report --handoff`, teardown) its status lines, a bug's entry
+with its filing commands, the checks before a Jira comment is posted and the history table. Each words what results
+decided and judges nothing. REPORT.md's own sections are report_sections', the Jira comment report_jira's."""
 
 from __future__ import annotations
 
@@ -11,13 +12,14 @@ import shlex
 from pathlib import Path
 from urllib.parse import quote
 
-from . import audit, core, evidence, jira_dups, md, results, scrub, signals, workspace
+from . import audit, core, evidence, jira_dups, md, results, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from typing import Any
 
-    from .contracts import JsonObj
+    from .contracts import JsonObj, LocationStatus
+    from .impact_map import Location
 
 # a case result in REPORT.md and the Jira comment
 CASE_WORD = {
@@ -37,9 +39,9 @@ RESULT_SAID = {
 }
 QUESTION_RANK = ("Blocking", "High", "Low")  # a question's rank in words, by results.question_rank
 COVERAGE_ICON = {"pass": "✅", "fail": "❌", "blocked": "⛔"}
-# a question's id and priority tags, in either order, as results.QUESTION_TAG reads them: `Q1: [BLOCKING] `, `[blocking]
-# Q1 ` (question_said)
-QUESTION_LEAD = re.compile(r"(?:\s*(?:q\d+\b|\[(?:blocking|high|low)\])[\s:.)–-]*)*", re.I)
+_ID_RE = re.compile(r"([A-Za-z]+)-(\d+)")
+# a ticket's drift the plan gives no words for (results.drift_of), as the Jira comment and REPORT.md say it
+DRIFT_UNSAID = "the ticket changed in Jira after its test plan was made"
 
 
 @core.record
@@ -65,10 +67,8 @@ class TicketResult:
 
     mine: list[JsonObj]  # its cases, as run here
     prior: list[JsonObj]  # its passes from an earlier build, not re-run here
-    builds: list[str]  # the builds of the runs that tested it
     bugs: list[JsonObj]  # its bugs, as its verdict counts them (a pass not re-run here keeps its page's)
-    verdict: results.TicketVerdict  # its verdict, reason, outcome, disposition, counts and open blocking questions
-    blocked: list[str]  # why it is BLOCKED, every reason, in the Jira comment's words ([] for another verdict)
+    verdict: results.TicketVerdict  # all that results decided of it: verdict, AC statuses, caveats, questions, ...
     signals: list[tuple[Any, Any]]  # the unexplained browser signals on its pages: (page, signal)
     name: str  # the file name of its Jira comment
 
@@ -556,28 +556,14 @@ def bug_entry(b, owners, here, level, folder: Folder):
     return [head, *([bullets(lines)] if lines else []), *([_sh(cmds)] if cmds else [])]
 
 
-def evidence_gaps(cases, run_dir):
-    """Ids of executed PASS/FAIL cases lacking both a non-empty screenshot and an evidence_error note."""
+def post_checks(t, i: TicketResult):
+    """What to check before posting a ticket's Jira comment (`i`: its results as render_report_parts gathers them), from
+    its caveats: an unknown build, passes not re-run here, executed cases without their image or error note; for a pass,
+    the severe browser signals on its pages (a pass over a 5xx may hide a bug; the verdict never changes), then its
+    other unexplained ones."""
+    caveat = {r.kind: r for r in i.verdict.caveats}
     out = []
-    for c in cases:
-        cid = str(c.get("id") or "")
-        if c.get("status") not in ("PASS", "FAIL") or not re.fullmatch(r"[A-Za-z]+-\d+", cid):
-            continue
-        if core.as_text(c.get("evidence_error")).strip():
-            continue
-        if not results.case_evidence_paths(run_dir, c):
-            out.append(cid)
-    return out
-
-
-def post_checks(t, i: TicketResult, run_dir):
-    """What to check before posting a ticket's Jira comment (`i`: the ticket's verdict, cases, builds and signals as
-    render_report_parts gathers them): an unknown build, passes not re-run here, executed cases without their image or
-    error note; for a pass, the unexplained browser signals on its pages (a pass over a 5xx may hide a bug; the verdict
-    never changes)."""
-    v, mine, prior, builds, unexplained = i.verdict.v, i.mine, i.prior, i.builds, i.signals
-    out = []
-    if not builds or any(core.norm_build(b) == core.UNKNOWN for b in builds):
+    if "unknown build" in caveat:
         fix = t.get("fix_version")
         fix = " ".join(str(fix).split()) if isinstance(fix, (str, int, float)) and not isinstance(fix, bool) else ""
         fix = fix + ".0" if re.fullmatch(r"\d+\.\d+", fix) else fix
@@ -586,25 +572,25 @@ def post_checks(t, i: TicketResult, run_dir):
             if fix
             else "The build is unknown in this run: confirm which build the QA app runs, and name it in the comment."
         )
-    if prior:
-        pb = ", ".join(sorted({str(c.get("build") or core.UNKNOWN) for c in prior}))
+    if prior := caveat.get("prior"):
         out.append(
-            dot_line([f"{', '.join(str(c['id']) for c in prior)} passed on build {pb}"])
-            + f" and {'was' if len(prior) == 1 else 'were'} not re-run here"
+            dot_line([f"{', '.join(prior.ids)} passed on build {prior.detail}"])
+            + f" and {'was' if len(prior.ids) == 1 else 'were'} not re-run here"
             + ": the comment says so."
         )
-    out += [f"{md.one_line(cid)} has no evidence image: take it or say why." for cid in evidence_gaps(mine, run_dir)]
-    if v not in ("PASS", "PASS WITH NOTES"):
+    if gaps := caveat.get("no evidence"):
+        out += [f"{md.one_line(cid)} has no evidence image: take it or say why." for cid in gaps.ids]
+    if i.verdict.v not in ("PASS", "PASS WITH NOTES"):
         return out
-    severe = [k for _, k in unexplained if signals.signal_severity(k) == "severe"]
+    severe = caveat["severe signal"].ids if "severe signal" in caveat else []
     if severe:
         out.append(
             f"{plural(len(severe), 'severe browser signal')} on its pages no bug explains (a 5xx, a failed request, an "
             "error body or a leak): a pass over them may hide a bug. Read Unexplained errors under Defects in REPORT.md first."
         )
-    if len(unexplained) > len(severe):
+    if len(i.signals) > len(severe):
         out.append(
-            f"{plural(len(unexplained) - len(severe), 'other unexplained browser signal')} (4xx, console errors, request "
+            f"{plural(len(i.signals) - len(severe), 'other unexplained browser signal')} (4xx, console errors, request "
             "loops): see Unexplained errors under Defects in REPORT.md."
         )
     return out
@@ -650,10 +636,7 @@ def history_table(run_dir, key, now):
     return "\n".join([md.row("Date", "Build", "Verdict", "Cases", "Bugs"), "|---|---|---|---|---|", *rows])
 
 
-def question_said(q):
-    """A question's text without its leading id and priority tags: REPORT.md and the Jira comment show each once, on
-    their own."""
-    return QUESTION_LEAD.sub("", q["text"], 1) or q["text"]
+question_said = results.question_said  # REPORT.md and the Jira comment show a question's id and rank once, on their own
 
 
 def question_text(q, bare=False):
@@ -662,3 +645,114 @@ def question_text(q, bare=False):
     return (md.paragraph if bare else md.cell)(q["text"]) + (
         f" _(from {md.cell(labels)})_" if labels and not bare else ""
     )
+
+
+# ---------- ids, places and AC notes, as REPORT.md and the Jira comment both say them
+def disp_id(v):
+    """An id as a reader sees it, unescaped: as plan.json and the run files give it (TC-1, AC-12), on one line."""
+    return " ".join(core.as_text(v).split())
+
+
+def case_sort_key(c):
+    """TC-2 before TC-10; an id of another shape after them, by its text."""
+    s = " ".join(core.as_text(c.get("id")).split())
+    m = _ID_RE.fullmatch(s)
+    return (0, m.group(1).upper(), int(m.group(2)), "") if m else (1, "", 0, s)
+
+
+def texts(v):
+    """A plan field written as one text or a list of them, as a list of non-empty texts."""
+    items = v if isinstance(v, list) else [v]
+    return [" ".join(core.as_text(x).split()) for x in items if isinstance(x, (str, int, float)) and str(x).strip()]
+
+
+def flat_value(v):
+    """A plan value on one line: a list joined, an object as `key: value` pairs; '' for none."""
+    if isinstance(v, dict):
+        return "; ".join(f"{k}: {flat_value(x)}" for k, x in v.items() if flat_value(x))
+    return "; ".join(texts(v))
+
+
+def criteria(n):
+    return f"{n} acceptance criteri{'on' if n == 1 else 'a'}"
+
+
+def cover_said(n_cases, n_ac, acs, n_items, covered):
+    """`9 cases cover 5 of 5 acceptance criteria and 7 of 7 affected locations`: what a plan's cases cover."""
+    what = " and ".join(
+        x
+        for x in (
+            f"{acs} of {criteria(n_ac)}" if n_ac else "",
+            f"{covered} of {n_items} affected locations" if n_items else "",
+        )
+        if x
+    )
+    return plural(n_cases, "case") + (f" {'covers' if n_cases == 1 else 'cover'} {what}" if what else "")
+
+
+def overview(t, plan, single):
+    """What the ticket changes, why and what a user sees: its `overview`, else (one ticket, whose summary is the title)
+    the plan's objective; '' when neither says it."""
+    said = " ".join(core.as_text(t.get("overview")).split())
+    return said or (" ".join(core.as_text(plan.get("objective")).split()) if single else "")
+
+
+def place(x):
+    """An affected location (its impact_map entry) named for a person: `Schedule, Weekday schedule list`."""
+    return ", ".join(y for y in (flat_value(x.get("area")), flat_value(x.get("component"))) if y) or x["id"]
+
+
+LOCATION_WORD: dict[LocationStatus, str] = {
+    "verified": "Verified",
+    "failed": "Failed",
+    "blocked": "Blocked",
+    "not verified": "Not verified",
+    "covered": "Not verified",  # before a run: nothing verified it yet
+    "excluded": "Excluded",
+    "uncovered": "Not covered",
+}
+
+
+def location_said(x: Location, bugs):
+    """(status, note) of an affected location as REPORT.md and the Jira comment say it: Verified; Failed (its bugs
+    among `bugs`, else its failed cases); Blocked or Not verified (its cases that did not pass); Excluded; Not covered
+    (no case on its page)."""
+    if x.status == "failed":
+        failed = [c for c in x.cases if c.get("status") == "FAIL"]
+        named = [results.bug_ref(b) for b in bugs if any(results.bug_refs(b) & results.case_bugs(c) for c in failed)]
+        return "Failed", ", ".join(named) or ", ".join(f"{disp_id(c['id'])} failed" for c in failed)
+    word = LOCATION_WORD[x.status]
+    if x.status in ("blocked", "not verified") and x.cases:
+        open_ = [c for c in x.cases if c.get("status") != "PASS"]
+        return word, ", ".join(f"{disp_id(c['id'])} {RESULT_SAID[c['status']]}" for c in open_)
+    return word, "no case on its page" if x.status == "uncovered" else ""
+
+
+def ac_word(r: results.AcResult):
+    """An AC status as a sentence starts it: `Met`, `Not met`, `Requires clarification`."""
+    return r.status[:1] + r.status[1:].lower()
+
+
+def ac_note(r: results.AcResult):
+    """Why an AC has its status, in plain words, unescaped: `TC-2 failed (BUG-1)`, `Q1 (TC-4 inconclusive)`, `TC-8
+    blocked`, `TC-1 passed on an earlier build only; TC-3 not run`; '' for Met."""
+    ids = lambda xs: ", ".join(disp_id(x) for x in xs)
+    stuck = ", ".join(f"{disp_id(c)} {RESULT_SAID.get(st, 'not run')}" for c, st in r.stuck)
+    if r.status == "Not Met":
+        named = ", ".join(results.bug_ref(b) for b in r.bugs)
+        return (f"{ids(r.failed)} failed" if r.failed else "") + (f" ({named})" if r.failed and named else named)
+    if r.status == "Requires Clarification":
+        if not r.asked:
+            return f"{', '.join(r.questions)} open"
+        return (
+            f"{', '.join(r.questions)} ({ids(r.asked)} inconclusive)" if r.questions else f"{ids(r.asked)} inconclusive"
+        )
+    if r.status == "Not Verified":
+        return {"no id": "no id, so no case can cover it"}.get(r.gap, r.gap) or stuck
+    gaps = [
+        f"{ids(r.prior)} passed on an earlier build only" if r.prior else "",
+        stuck,
+        "requirements changed" if r.drift else "",
+        ", ".join(f"{results.bug_ref(b)} ({severity(b)})" for b in r.bugs),
+    ]
+    return "; ".join(x for x in gaps if x)

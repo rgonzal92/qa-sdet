@@ -424,7 +424,8 @@ class TicketOutcome(unittest.TestCase):
         self.assertEqual(
             self.outcome(["PASS", "QUESTION"]), ("PASS WITH NOTES", "Inconclusive", "Further Investigation")
         )
-        self.assertEqual(self.got(["PASS"], questions=["Q1 [BLOCKING] Is 0 valid?"]).questions[0]["text"][:2], "Q1")
+        q = self.got(["PASS"], questions=["Q1 [BLOCKING] Is 0 valid?"]).questions[0]
+        self.assertEqual((q.id, q.rank, q.tickets), ("Q1", 0, ["S-1"]))
 
     def test_a_pass_with_notes_is_partly_passed_and_a_bug_asks_for_investigation(self):
         uncovered = {**self.T, "acs": [{"id": "AC-1"}, {"id": "AC-2"}]}
@@ -487,6 +488,214 @@ class FolderResultsEntry(unittest.TestCase):
         self.assertEqual([c.get("prior") for c in fr.cases], [True])
         self.assertEqual([(c["id"], c["status"]) for c in fr.prior], [("TC-1", "PASS")])
         self.assertEqual(fr.tickets["S-1"].prior, fr.prior)
+
+
+class TicketJudgments(Base):
+    """What folder_results decides with each verdict (ADR 0010): each AC's status, the questions with their ids, ranks
+    and tickets, the caveats, Confidence, the impact map's locations, and why a ticket is BLOCKED; REPORT.md, the Jira
+    comment and the handoff only word them."""
+
+    AC = [{"id": f"AC-{n}", "text": f"Rule {n}"} for n in range(1, 7)] + [{"text": "Works offline"}]  # the last no id
+    PLAN = {
+        "kind": "ticket",
+        "tickets": [{"key": "S-1", "acs": AC}],
+        "cases": [
+            {"id": f"TC-{n}", "ticket": "S-1", "ac": ac, "route": "/form", "title": f"Case {n}"}
+            for n, ac in ((1, "AC-1"), (2, "AC-2"), (3, "AC-3"), (5, "AC-5"), (6, "AC-6"), (7, "AC-6"))
+        ],
+    }
+    BUG = {"draft_path": "bugs/BUG-1.md", "route": "/form", "title": "131 saved", "ticket": "S-1"}
+
+    def ran(self, *cases, build="1.42", bugs=(), **kw):
+        """A run file on /form: `cases` as (id, status) or (id, status, bug)."""
+        said = [{"id": c[0], "status": c[1], **({"bug": c[2]} if len(c) > 2 else {})} for c in cases]
+        return {"target": "/form", "build": build, "status": "COMPLETED", "cases": said, "bugs": list(bugs), **kw}
+
+    def read(self, runs, plan=None, checks=None, files=()):
+        self.n = getattr(self, "n", 0) + 1  # a folder each: one read's run files are not the next one's
+        d = self.rundir(f"S-1-{self.n}", plan=plan or self.PLAN, runs=runs)
+        for rel in files:
+            (d / rel).write_bytes(b"png")
+        return results.folder_results(d, results.load_run(d), checks)
+
+    def acs(self, fr, key="S-1"):
+        """Each AC's (id, status, what decided it) as folder_results gives them."""
+        why = lambda r: {
+            k: v
+            for k, v in (
+                ("gap", r.gap),
+                ("failed", r.failed),
+                ("bugs", [b.get("id") for b in r.bugs]),
+                ("asked", r.asked),
+                ("questions", r.questions),
+                ("prior", r.prior),
+                ("stuck", r.stuck),
+                ("drift", r.drift),
+            )
+            if v
+        }
+        return [(r.id, r.status, why(r)) for r in fr.tickets[key].acs]
+
+    def test_each_ac_status_is_decided_with_what_decided_it(self):
+        serious = {**self.BUG, "severity": "HIGH", "classification": "CONFIRMED"}
+        run = self.ran(
+            ("TC-1", "PASS"),
+            ("TC-2", "FAIL", "BUG-1"),
+            ("TC-3", "QUESTION"),
+            ("TC-5", "BLOCKED"),
+            ("TC-6", "PASS"),
+            ("TC-7", "NOT_RUN"),
+            bugs=[serious],
+        )
+        fr = self.read([("form", run)])
+        self.assertEqual(
+            self.acs(fr),
+            [
+                ("AC-1", "Met", {}),
+                ("AC-2", "Not Met", {"failed": ["TC-2"], "bugs": ["BUG-1"]}),
+                ("AC-3", "Requires Clarification", {"asked": ["TC-3"], "questions": ["Q1"]}),
+                ("AC-4", "Not Verified", {"gap": "no case"}),
+                ("AC-5", "Not Verified", {"stuck": [("TC-5", "BLOCKED")]}),
+                ("AC-6", "Partially Met", {"stuck": [("TC-7", "NOT_RUN")]}),
+                ("", "Not Verified", {"gap": "no id"}),
+            ],
+        )
+        self.assertEqual([r.cases for r in fr.tickets["S-1"].acs][:4], [["TC-1"], ["TC-2"], ["TC-3"], []])
+        self.assertEqual(set(results.AC_STATUSES), {s for _, s, _ in self.acs(fr)})  # spelled once, as GLOSSARY
+
+    def test_an_ac_status_before_a_run_and_under_an_open_blocking_question(self):
+        got = self.acs(self.read([], plan={**self.PLAN, "kind": "plan"}))
+        self.assertEqual(got[0], ("AC-1", "Not Verified", {"gap": "not run yet"}))
+        self.assertEqual(got[3], ("AC-4", "Not Verified", {"gap": "no case yet"}))
+        asked = {**self.PLAN, "questions": ["Q1 [BLOCKING] Does AC-1 allow 0?", "Q2 [BLOCKING] Which role?"]}
+        fr = self.read([("form", self.ran(("TC-1", "PASS"), ("TC-2", "PASS")))], plan=asked)
+        got = {i: (s, w) for i, s, w in self.acs(fr)}
+        self.assertEqual(got["AC-1"], ("Requires Clarification", {"questions": ["Q1", "Q2"]}))  # Q2 names no AC
+        self.assertEqual(got["AC-2"], ("Requires Clarification", {"questions": ["Q2"]}))
+        prior = self.ran(("TC-1", "PASS"), build="1.0")
+        later = self.ran(("TC-6", "PASS"), ("TC-7", "PASS"))
+        fr = self.read([("a", prior), ("form", later)], plan={**self.PLAN, "tickets": [{"key": "S-1", "drift": True,
+                       "acs": self.AC}]})  # fmt: skip
+        got = {i: (s, w) for i, s, w in self.acs(fr)}
+        self.assertEqual(got["AC-1"], ("Partially Met", {"prior": ["TC-1"], "drift": True}))
+
+    def test_a_question_has_its_id_its_rank_and_every_ticket_it_counts_for(self):
+        plan = {
+            "kind": "ticket",
+            "tickets": [{"key": "S-1"}, {"key": "S-2"}],
+            "cases": [{"id": "TC-3", "ticket": "S-1", "route": "/form"}],
+            "questions": [
+                "Q2 [HIGH] Units?",  # untagged: every ticket's (named change 1, #21)
+                {"text": "[BLOCKING] Which role?", "ticket": "s-2"},
+                {"text": "Q1 [LOW] Colour?", "ticket": "OTHER-9"},  # a key outside the plan is no tag
+            ],
+        }
+        run = self.ran(("TC-3", "QUESTION"), questions=["Is 0 valid?"])
+        fr = self.read([("form", run)], plan=plan)
+        said = lambda q: (q.question or {}).get("text") or q.case["id"]
+        self.assertEqual(
+            [(q.id, q.rank, q.tickets, said(q)) for q in fr.questions],
+            [
+                ("Q3", 0, ["S-2"], "[BLOCKING] Which role?"),
+                ("Q2", 1, ["S-1", "S-2"], "Q2 [HIGH] Units?"),
+                ("Q1", 2, ["S-1", "S-2"], "Q1 [LOW] Colour?"),
+                ("Q4", 2, ["S-1", "S-2"], "Is 0 valid?"),
+                ("Q5", 0, ["S-1"], "TC-3"),  # the inconclusive case no open question is about
+            ],
+        )
+        self.assertEqual([q.id for q in fr.tickets["S-1"].questions], ["Q2", "Q1", "Q4", "Q5"])
+        self.assertEqual([q.id for q in fr.tickets["S-2"].questions], ["Q3", "Q2", "Q1", "Q4"])
+
+    def caveats(self, x):
+        return [(c.kind, c.ids) for c in x.caveats]
+
+    def test_each_caveat_is_decided_once_for_the_ticket_and_the_folder(self):
+        plan = {
+            **self.PLAN,
+            "cases": self.PLAN["cases"][:3],
+            "source_analysis": {"inaccessible_areas": ["The billing service"]},
+        }
+        old = self.ran(("TC-1", "PASS"), build="1.0")
+        new = self.ran(("TC-2", "FAIL"), ("TC-3", "QUESTION"), build="1.42")
+        checks = results.Checks(severe={"run-form.json": ["GET /api/zones → 500"]}, doubted={})
+        fr = self.read([("a", old), ("form", new)], plan=plan, checks=checks)
+        want = [
+            ("severe signal", ["GET /api/zones → 500"]),
+            ("prior", ["TC-1"]),
+            ("uncovered ac", ["AC-4", "AC-5", "AC-6"]),
+            ("no evidence", ["TC-2"]),
+            ("discovery gap", ["Not traced: The billing service."]),
+            ("unexplained question", ["TC-3"]),
+        ]
+        self.assertEqual(self.caveats(fr.tickets["S-1"]), want)
+        self.assertEqual([(c.kind, c.ids) for c in fr.reasons if c.kind in results.CAVEATS], want)
+        self.assertEqual(fr.tickets["S-1"].caveats[1].detail, "1.0")  # the builds the passes came from
+        unknown = self.read([("form", self.ran(("TC-1", "PASS"), build="unknown"))], files=["evidence/TC-1.png"])
+        self.assertIn(("unknown build", []), self.caveats(unknown.tickets["S-1"]))
+        clean = {**self.PLAN, "tickets": [{"key": "S-1", "acs": self.AC[:1]}], "cases": self.PLAN["cases"][:1]}
+        fr = self.read([("form", self.ran(("TC-1", "PASS")))], plan=clean, files=["evidence/TC-1.png"])
+        self.assertEqual((self.caveats(fr.tickets["S-1"]), fr.tickets["S-1"].v), ([], "PASS"))
+
+    def test_confidence_is_worked_out_from_the_caveats_and_the_verdict(self):
+        level = lambda x: (x.confidence.level, [r.kind for r in x.confidence.reasons])
+        clean = {**self.PLAN, "tickets": [{"key": "S-1", "acs": self.AC[:1]}], "cases": self.PLAN["cases"][:1]}
+        ok = self.ran(("TC-1", "PASS"))
+        fr = self.read([("form", ok)], plan=clean, files=["evidence/TC-1.png"])
+        self.assertEqual(level(fr.tickets["S-1"]), ("High", []))
+        severe = results.Checks(severe={"run-form.json": ["POST /api → 500"]}, doubted={})
+        fr = self.read([("form", ok)], plan=clean, checks=severe, files=["evidence/TC-1.png"])
+        self.assertEqual(level(fr.tickets["S-1"]), ("Low", ["severe signal"]))  # a pass over a server error
+        self.assertEqual(results.confidence(fr.reasons, passed=False).level, "High")  # not a pass: no doubt on it
+        fr = self.read([("form", ok)], plan={**clean, "tickets": [{"key": "S-1", "acs": self.AC[:2]}]}, checks=severe,
+                       files=["evidence/TC-1.png"])  # fmt: skip
+        self.assertEqual(level(fr.tickets["S-1"]), ("Medium", ["uncovered ac"]))  # a pass with notes
+        fr = self.read([("form", self.ran(("TC-1", "QUESTION")))], plan=clean)
+        self.assertEqual(level(fr.tickets["S-1"])[0], "Low")
+        self.assertEqual(fr.tickets["S-1"].confidence.reasons[0].ids, ["TC-1"])
+
+    def test_why_a_ticket_is_blocked_and_its_drift_are_data(self):
+        said = lambda x: [(r.kind, r.ids, r.detail, r.file) for r in x.blocked]
+        run = self.ran(("TC-1", "PASS"), ("TC-2", "NOT_RUN"), ("TC-3", "NOT_RUN"), summary="Signed out")
+        fr = self.read([("form", {**run, "status": "BLOCKED"})])
+        self.assertEqual(
+            said(fr.tickets["S-1"]),
+            [
+                ("NOT_RUN", ["TC-2", "TC-3", "TC-5", "TC-6", "TC-7"], "/form", ""),  # no result: its page said
+                ("run ended", ["/form"], "Signed out", "run-form.json"),
+            ],
+        )
+        d = self.rundir("S-1-unread", plan=self.PLAN, runs=[("form", run)])
+        (d / ".data/run-b.json").write_text("{")
+        fr = results.folder_results(d, results.load_run(d))
+        self.assertEqual(said(fr.tickets["S-1"]), [("unread", ["run-b.json"], "", "")])
+        for drift, want in (("Now 0-140", "Now 0-140"), (True, ""), (["x"], "")):
+            plan = {**self.PLAN, "tickets": [{"key": "S-1", "acs": self.AC, "drift": drift}]}
+            x = self.read([("form", run)], plan=plan).tickets["S-1"]
+            self.assertEqual((x.drift.kind, x.drift.detail), ("drift", want))
+        self.assertIsNone(self.read([("form", run)]).tickets["S-1"].drift)
+
+    def test_each_ticket_carries_its_affected_locations_and_every_discovery_gap(self):
+        plan = {
+            "kind": "ticket",
+            "tickets": [{"key": "S-1"}, {"key": "S-2"}],
+            "cases": [
+                {"id": "TC-1", "ticket": "S-1", "route": "/form", "impact_ids": ["IMP-1"]},
+                {"id": "TC-2", "ticket": "S-2", "route": "/list", "impact_ids": ["IMP-2"]},
+            ],
+            "impact_map": [
+                {"id": "IMP-1", "route": "/form", "covering_cases": ["TC-1"]},
+                {"id": "IMP-2", "route": "/list", "covering_cases": ["TC-2"]},
+                {"id": "IMP-3", "route": "/help"},  # no case: the first ticket's
+            ],
+            "source_analysis": {"uncertain_areas": ["The export"]},
+        }
+        fr = self.read([("form", self.ran(("TC-1", "PASS"), ("TC-2", "FAIL")))], plan=plan)
+        got = {k: ([x.id for x in t.locations], [x.status for x in t.locations]) for k, t in fr.tickets.items()}
+        self.assertEqual(got, {"S-1": (["IMP-1", "IMP-3"], ["verified", "uncovered"]), "S-2": (["IMP-2"], ["failed"])})
+        for t in fr.tickets.values():  # the trace's: every ticket's
+            self.assertEqual(t.gaps, fr.impact.discovery_gaps)
+        self.assertEqual(fr.impact.discovery_gaps[0], "Uncertain: The export.")
+        self.assertEqual([x.id for x in fr.impact.locations], ["IMP-1", "IMP-2", "IMP-3"])
 
 
 class MergedCases(Base):

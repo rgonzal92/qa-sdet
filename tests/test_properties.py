@@ -9,7 +9,7 @@ import unittest
 
 from support import load_hook
 
-from qa_sdet import contracts, core, locators, report_sections, results, scrub
+from qa_sdet import contracts, core, locators, report_blocks, results, scrub
 
 
 class ContractsMatchCode(unittest.TestCase):
@@ -17,7 +17,8 @@ class ContractsMatchCode(unittest.TestCase):
 
     def test_each_literal_is_its_runtime_tuple(self):
         self.assertEqual(set(typing.get_args(contracts.Verdict)), set(results.VERDICT_ICON))
-        self.assertEqual(set(typing.get_args(contracts.LocationStatus)), set(report_sections.LOCATION_WORD))
+        self.assertEqual(set(typing.get_args(contracts.LocationStatus)), set(report_blocks.LOCATION_WORD))
+        self.assertEqual(typing.get_args(contracts.AcStatus), results.AC_STATUSES)
         self.assertEqual(set(typing.get_args(contracts.WalkState)), {"saved", "missing", "unreadable"})
 
 

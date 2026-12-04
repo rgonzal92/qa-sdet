@@ -84,8 +84,8 @@ class Report(Base):
         self.assertEqual(row(one, "TC-2"), ["TC-2", "Reject 131", "AC-2", "**FAIL**", "BUG-1"])
         self.assertEqual(row(two, "TC-4")[3], "INCONCLUSIVE")
         self.assertTrue(one.startswith("\n\nSpeed limit form.\n\n"))  # no overview: the ticket's summary says what
-        asked = section(r, "Questions")  # beside other tickets, each question names its ticket (from its page's cases)
-        self.assertIn("- **Q1 (Low, PROJ-1)** Is 0 a valid speed? Raised on /form.\n", asked)
+        asked = section(r, "Questions")  # beside other tickets, each names every ticket it counts for: untagged, all
+        self.assertIn("- **Q1 (Low, PROJ-1, PROJ-2)** Is 0 a valid speed? Raised on /form.\n", asked)
         self.assertIn("- **Q2 (PROJ-2)** What should TC-4 (Ties) expect?", asked)
         self.assertIn("\n1. Open form\n2. Type 130 \\| save\n", one)  # its steps, in its block
         defects = section(r, "Defects")
@@ -341,8 +341,9 @@ class Report(Base):
         self.assertIn("Answer: Q2 [LOW] Units? _(from test plan)_", h)
         r = report.render_report(d)
         qs = section(r, "Questions")
-        self.assertIn("- **Q1 (Blocking, PROJ-1)** Is 0 a valid speed? Raised on /form.\n", qs)
-        self.assertIn("- **Q2 (Low)** Units?\n", qs)
+        # a question with no ticket tag counts for every ticket of the folder, and its tag says so
+        self.assertIn("- **Q1 (Blocking, PROJ-1, PROJ-2)** Is 0 a valid speed? Raised on /form.\n", qs)
+        self.assertIn("- **Q2 (Low, PROJ-1, PROJ-2)** Units?\n", qs)
 
     def test_odd_field_types_never_crash(self):
         t = [{"key": "PROJ-1", "summary": "A", "acs": [{"id": "AC-1", "text": "x"}]}]
@@ -895,8 +896,6 @@ class Layout(Rendering):
         and keep .data/raw/* hidden from REPORT.md and handoff while surfacing secondary BUG-<n>-*.png images."""
         import report_invariants
 
-        from qa_sdet import results
-
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", RUN1_FAIL)])
         r = report.render_report(d)
         self.assertEqual(row(r, "TC-1")[-1], "—")
@@ -954,8 +953,7 @@ class Layout(Rendering):
         self.assertNotIn("![", r)
         self.assertNotIn("has no screenshot", r)
         self.assertNotIn("has no evidence image", h)
-        rep = report._gather(d, core.config(), results.load_run(d))
-        self.assertEqual(report_invariants.issues(rep, r, rep.drafts), [])
+        self.assertEqual(report_invariants.written(d), [])
 
         # annotated=False surfaces as "(not highlighted)"; evidence_error renders cleanly without triggering gaps
         nohl = {
@@ -2403,7 +2401,7 @@ class Validation(Rendering):
     def test_a_clean_render_has_no_issue_and_each_defect_is_named(self):
         d, rep, r = self.rendered()
         runtime = lambda text: report.validate_report_artifacts(rep, text, rep.drafts, rep.evidence)
-        check = lambda text, drafts=None: report_invariants.issues(rep, text, drafts or rep.drafts)
+        check = lambda text, drafts=None: report_invariants.issues(d, text, drafts or rep.drafts)
         self.assertEqual((runtime(r), check(r)), ([], []))
         at_runtime = {
             "uncited file": (
@@ -2469,8 +2467,31 @@ class Validation(Rendering):
             report.validate_report_artifacts(rep, r, rep.drafts, [missing]),
         )
 
+    def test_an_ac_status_question_or_caveat_printed_otherwise_than_decided_is_named(self):  # #21
+        d, rep, r = self.rendered()
+        check = lambda text, drafts=None: report_invariants.issues(d, text, drafts or rep.drafts)
+        jira = lambda old, new: {"jira-comment.txt": rep.drafts["jira-comment.txt"].replace(old, new)}
+        planted = {
+            "ac status": (r.replace("| Not met: TC-2 failed |", "| Met |"), None, "AC-2's Result is 'Met'"),
+            "ac status in jira": (
+                r,
+                jira("— Not met: TC-2 failed", "— Met"),
+                "says AC-2 is Met; results decided Not Met",
+            ),
+            "question id": (r.replace("**Q2 (resolved)**", "**Q3 (resolved)**"), None, "Questions lists"),
+            "question rank": (r.replace("**Q1 (resolved)**", "**Q1 (Low)**"), None, "Questions lists"),
+            "caveat line": (r.replace("- TC-1 has no screenshot.\n", ""), None, "'TC-1 has no screenshot.'"),
+            "caveat confidence": (
+                r.replace("Confidence: Medium (", "Confidence: High ("),
+                None,
+                "Confidence is High over the caveat no evidence",
+            ),
+        }
+        for name, (text, drafts, said) in planted.items():
+            with self.subTest(name):
+                self.assertTrue(any(said in x for x in check(text, drafts)), check(text, drafts))
+
     def test_an_affected_location_printed_otherwise_than_the_impact_map_decided_is_named(self):  # #20
-        from qa_sdet import results
 
         impact = [
             {"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]},
@@ -2478,8 +2499,8 @@ class Validation(Rendering):
         ]
         d = self.rundir("PROJ-1", plan={**PLAN1_ANSWERED, "impact_map": impact}, runs=[("form", RUN1)])
         report.write_report(d)
-        rep, r = report._gather(d, core.config(), results.load_run(d)), (d / "REPORT.md").read_text()
-        check = lambda text, drafts=None: report_invariants.issues(rep, text, drafts or rep.drafts)
+        r, drafts = (d / "REPORT.md").read_text(), report_invariants.drafts_of(d)
+        check = lambda text, comments=None: report_invariants.issues(d, text, comments or drafts)
         self.assertEqual(check(r), [])
         row = "| Reports | — | — | none | Not covered: no case on its page |"
         self.assertIn(row, r)
@@ -2489,17 +2510,18 @@ class Validation(Rendering):
             "Affected locations does not say 1 of 2 verified",
             check(r.replace("1 of 2 verified.", "2 of 2 verified."))[0],
         )
-        comment = {"jira-comment.txt": rep.drafts["jira-comment.txt"].replace("1 of 2 verified", "2 of 2 verified")}
+        comment = {"jira-comment.txt": drafts["jira-comment.txt"].replace("1 of 2 verified", "2 of 2 verified")}
         self.assertIn(
             "jira-comment.txt does not say '**Affected locations:** 1 of 2 verified.', as the impact map",
             check(r, comment),
         )
 
     def test_a_passed_outcome_over_an_open_blocking_question_is_named(self):
-        _, rep, r = self.rendered()
-        rep.folder.plan = {**rep.folder.plan, "questions": ["Q1 [BLOCKING] Is 0 valid?"]}
+        d, _, r = self.rendered()
+        plan = json.loads((d / ".data/plan.json").read_text())
+        (d / ".data/plan.json").write_text(json.dumps({**plan, "questions": ["Q1 [BLOCKING] Is 0 valid?"]}))
         text = r.replace("\n**Failed** · ", "\n**Passed** · ")
-        issues = report_invariants.issues(rep, text, {})
+        issues = report_invariants.issues(d, text, {})
         self.assertIn("the outcome is Passed (reopen) despite an open blocking question", issues)
 
     def lock_free_at_each_notice(self, run_dir):
@@ -2871,13 +2893,11 @@ class DiscoveryGaps(Rendering):
         self.assertIn("- the consumer finder reached /reports (Reports), which is neither", self.handoff(d))
 
     def test_the_structure_check_names_a_high_confidence_over_a_listed_gap(self):
-        from qa_sdet import results
 
         d, r = self.render_run([("form", self.RUN)], plan={**PLAN1_ANSWERED, "source_analysis": self.GAPS})
-        rep = report._gather(d, core.config(), results.load_run(d))
-        self.assertEqual(report_invariants.issues(rep, r, rep.drafts), [])
+        self.assertEqual(report_invariants.written(d), [])
         high = r.replace("Confidence: Medium (", "Confidence: High (")
         self.assertIn(
             "Affected locations lists discovery gaps, but Confidence is High",
-            report_invariants.issues(rep, high, rep.drafts),
+            report_invariants.issues(d, high, report_invariants.drafts_of(d)),
         )

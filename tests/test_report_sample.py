@@ -25,7 +25,7 @@ from support import (
     spacing_problems,
 )
 
-from qa_sdet import core, md, report, report_blocks, report_sections, results
+from qa_sdet import core, md, report, report_blocks, results
 
 
 class Sample(Rendering):
@@ -163,7 +163,7 @@ class Sample(Rendering):
             rep = report._gather(d, core.config(), results.load_run(d))
             text = (d / "REPORT.md").read_text()
             self.assertEqual(report.validate_report_artifacts(rep, text, rep.drafts, rep.evidence), [], d.name)
-            self.assertEqual(report_invariants.issues(rep, text, rep.drafts), [], d.name)
+            self.assertEqual(report_invariants.written(d), [], d.name)
 
     def every_kind(self):
         """The sample's two ticket folders, then a two-ticket folder (two comments to post, two bugs to file), an
@@ -420,8 +420,7 @@ class Sample(Rendering):
         """The traced fixture plan (tests/fixture-impact), rendered as a plan, or as a ticket run with `runs`."""
         d = self.rundir(f"impact-{kind}-{len(runs)}", plan={**self.IMPACT_PLAN, "kind": kind}, runs=runs)
         report.write_report(d)
-        rep = report._gather(d, core.config(), results.load_run(d))
-        return rep, (d / "REPORT.md").read_text()
+        return d, (d / "REPORT.md").read_text()
 
     def impact_run(self):
         said = {"TC-4": ("FAIL", "Badge reads Pattern 3"), "TC-5": ("BLOCKED", "The schedule page did not load")}
@@ -457,19 +456,19 @@ class Sample(Rendering):
                 self.assertNotIn(code, text)
 
     def test_a_plan_claims_no_result(self):
-        rep, r = self.impact()
+        d, r = self.impact()
         self.assertEqual(r.split("\n\n")[1], "**Not tested yet** · test plan ready, 9 cases")
         for word in ("Passed", "Failed", "PASS", "Confidence", "Recommended", "Met", "Verified"):
             self.assertNotRegex(r, rf"\b{word}\b")
         self.assertIn("Nothing has run yet.", section(r, "Summary"))
         self.assertTrue(section(r, "Not covered").startswith("\n- Nothing has run yet.\n"))
-        self.assertEqual(report_invariants.issues(rep, r, rep.drafts), [])
+        self.assertEqual(report_invariants.written(d), [])
 
     def test_each_affected_location_is_its_own_row_with_its_own_result(self):
-        for rep, r in (self.impact(), self.impact_run()):
+        for d, r in (self.impact(), self.impact_run()):
             rows = report_invariants._rows(section(r, "Affected locations"), "Page")
             self.assertEqual(len(rows), len(self.IMPACT_PLAN["impact_map"]))
-            self.assertEqual(report_invariants.issues(rep, r, rep.drafts), [])
+            self.assertEqual(report_invariants.written(d), [])
         results_of = [row[-1] for row in rows]
         self.assertEqual(
             results_of,
@@ -523,14 +522,14 @@ class Sample(Rendering):
             drafts = {p.name: p.read_text() for p in d.glob("jira-comment*.txt")}
             if drafts:
                 out.append(((d / "REPORT.md").read_text(), drafts, bool(list((d / ".data").glob("run-*.json")))))
-        for rep, r in (self.impact(), self.impact_run()):
-            out.append((r, rep.drafts, bool(rep.runs)))
+        for d, r in (self.impact(), self.impact_run()):
+            out.append((r, report_invariants.drafts_of(d), bool(results.load_run(d)["runs"])))
         self.assertEqual([ran for *_, ran in out].count(False), 2, out)  # the plan folder's and the traced plan's
         return out
 
     def test_a_plan_gets_a_comment_with_no_verdict(self):
-        rep, r = self.impact()
-        comment = rep.drafts["jira-comment.txt"]
+        d, _ = self.impact()
+        comment = (d / "jira-comment.txt").read_text()
         self.assertTrue(
             comment.startswith("**QA Status:** Not tested yet — test plan ready\n\n9 cases cover "), comment
         )
@@ -561,13 +560,13 @@ class Sample(Rendering):
 
     def test_a_comment_never_lists_a_passing_case_by_itself(self):
         """Passing cases are counts and AC lines only (#12 §4): no line of a comment is a passing case's."""
-        rep, _ = self.impact_run()
-        passed = [c["id"] for c in report_sections.all_cases(rep) if c["status"] == "PASS"]
+        d, _ = self.impact_run()
+        passed = [c["id"] for c in results.folder_results(d, results.load_run(d)).cases if c["status"] == "PASS"]
         self.assertGreater(len(passed), 1)
         for _, drafts, _ in self.comments():
             for text in drafts.values():
                 self.assertNotIn("[PASS]", text)
-        comment = rep.drafts["jira-comment.txt"]
+        comment = (d / "jira-comment.txt").read_text()
         for cid in passed:
             self.assertNotRegex(comment, rf"(?m)^- {cid} ")
         self.assertIn("**Affected locations:** 1 of 7 verified. Failed: ", comment)

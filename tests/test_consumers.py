@@ -10,7 +10,7 @@ import report_invariants
 
 from support import PLAN1_ANSWERED, ROOT, RUN1, Base, Rendering, cli, done, git, git_repo, section
 
-from qa_sdet import core, report, results
+from qa_sdet import core, report
 
 APP = ROOT / "tests/fixture-impact/app"  # the traced source; the answer key sits outside it
 KEY = json.loads((ROOT / "tests/fixture-impact/expected-impact.json").read_text())
@@ -669,8 +669,7 @@ class SavedWalk(Rendering):
         for code in ("ReportsPage.jsx", "summary.js", "terms.jsx"):
             self.assertNotIn(code, after)
         self.assertIn(" · Confidence: Medium (the dependency trace could not confirm every place) · ", after)
-        rep = report._gather(d, core.config(), results.load_run(d))
-        self.assertEqual(report_invariants.issues(rep, after, rep.drafts), [])
+        self.assertEqual(report_invariants.written(d), [])
 
     def test_a_walk_with_nothing_unresolved_adds_no_gap(self):
         web = self.t / "web"

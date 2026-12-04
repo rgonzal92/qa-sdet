@@ -12,6 +12,8 @@ JsonObj = dict[str, Any]  # a parsed JSON object: agents and users write these f
 Verdict = Literal["FAIL", "BLOCKED", "PASS WITH NOTES", "PASS", "NOT STARTED"]  # results.VERDICT_ICON
 # an affected location's status (impact_map.Location): before a run the first three, after one all but `covered`
 LocationStatus = Literal["covered", "excluded", "uncovered", "verified", "failed", "blocked", "not verified"]
+# an acceptance criterion's AC status (results.AcResult), spelled once: results.AC_STATUSES
+AcStatus = Literal["Met", "Partially Met", "Not Met", "Not Verified", "Requires Clarification"]
 WalkState = Literal["saved", "missing", "unreadable"]  # the consumer finder's saved walk (impact_map.ImpactMap.walk)
 
 

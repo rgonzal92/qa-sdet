@@ -448,10 +448,7 @@ class Rendering(Base):
         text = (d / "REPORT.md").read_text()
         import report_invariants  # imports this module: here, not at the top
 
-        from qa_sdet import results
-
-        rep = report._gather(d, core.config(), results.load_run(d))
-        self.assertEqual(report_invariants.issues(rep, text, rep.drafts), [])  # every render keeps the structure
+        self.assertEqual(report_invariants.written(d), [])  # every render keeps the structure
         return d, text
 
     def handoff(self, d):
