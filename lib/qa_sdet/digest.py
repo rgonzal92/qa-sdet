@@ -163,8 +163,9 @@ _FILE_TYPES = frozenset(
 _MCP_RE = re.compile(r"\bmcp__([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*?)__(?=[A-Za-z0-9])")  # the server: a name of the user's
 # the host or URL a guard denial refused (hooks/guard.py: `… to non-allowlisted host: <word> (allowed: …)`): a command's word
 _REFUSED_RE = re.compile(r"(non-allowlisted (?:host|URL): )(\S+?)(?=[;,]? \(allowed:|;|$)")
-# a slug holds its page's route words: given to a command, or named by dispatch's refusal (`(page <slug>)`)
-_SLUG_FLAG_RE = re.compile(rf"((?<!\S)--slug[ =]['\"]?|\(page )({run_folder.SLUG})")
+# a slug holds its page's route words: given to a command, or named by dispatch's refusal (`(page <slug>)`); once named,
+# every other place the text spells it is masked too (a refusal's teardown command quotes it)
+_SLUG_NAMED_RE = re.compile(rf"((?<!\S)--slug[ =]['\"]?|\(page )({run_folder.SLUG})")
 # What a command may show (Anonymizer.command): a keep-list, since every block-list of shapes missed the next shape
 # (found in an audit: a `type` value, a `hasText` filter, a bug's symptom, search words, a page's name).
 _CMD_TOKEN_RE = re.compile(r"""'(?:[^'\\]|\\.)*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$)|\s+|[;&|<>()]+|[^\s;&|<>()'"]+""")
@@ -435,7 +436,8 @@ class Anonymizer:
             out = re.sub(rf"(?i)\b{re.escape(self._app)}\b", "<app>", out)
         out = _HOST_RE.sub(lambda m: self._alias_host(m.group(1)), out)
         out = _LOCATOR_RE.sub(self._locator, out)
-        out = _SLUG_FLAG_RE.sub(lambda m: m.group(1) + self._word(m.group(2)), out)
+        for slug in sorted({m.group(2) for m in _SLUG_NAMED_RE.finditer(out)}, key=len, reverse=True):
+            out = re.sub(rf"(?<![\w-]){re.escape(slug)}(?![\w-])", self._word(slug), out)
         out = _PATH_RE.sub(lambda m: m.group(1) + self._path(m.group(2), m.group(1)), out)
         for named in (_BARE_RUN_RE, _RUN_ID_RE):
             out = named.sub(lambda m: f"{m.group(1)}-{self._word(m.group(2))}{m.group(3)}", out)

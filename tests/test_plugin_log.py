@@ -533,6 +533,12 @@ class PluginLogAnonymizerAndExport(Base):
         )
         self.assertNotIn("zones", live)
         self.assertRegex(live, r"\(page w\d+\)\. One explorer")
+        closed = anon.text(
+            "dispatch: the run in /p/qa-out/runs/r (page zones-schedule) is closed but was never torn down: run "
+            "`qa-mem teardown '/p' '/p/qa-out/runs/r' 'zones-schedule'`"
+        )  # the slug named again, by value
+        self.assertNotIn("zones", closed)
+        self.assertRegex(closed, r"\(page (w\d+)\) .* '\1'`$")
         sed = """sed -i 's/{"target": "Zone number", "n": 1}/x/' qa-out/2026-11-28-a/.data/plan.json"""
         self.assertIn("sed -i '<redacted>' qa-out/", anon.command(sed))
         for cmd in (
