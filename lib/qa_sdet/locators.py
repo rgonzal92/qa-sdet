@@ -20,6 +20,7 @@ if TYPE_CHECKING:  # NOSONAR
 # ---------- text rules
 FRAME_MARK = ".contentFrame()."  # in a locator that names its frame, as `playwright-cli generate-locator` prints it
 SHOWN_FRAME = "locator('iframe:visible').nth({}).contentFrame()."  # session.FRAME, as a locator spells it
+REF_RE = re.compile(r"(?:f\d+)?e\d+")  # a snapshot ref: every action numbers the elements again
 
 
 def by_place(locator: str) -> bool:
@@ -156,7 +157,7 @@ def locator_issue(locator: str, *, strict_auto: bool = False) -> str | None:
     for one a run used once and the code map doesn't name: only a stable form (a test id, label, placeholder, title,
     a fixed role's name, CSS by no position)."""
     b = bare_locator(locator)
-    if re.fullmatch(r"(?:f\d+)?e\d+", b):
+    if REF_RE.fullmatch(b):
         return "a snapshot ref"
     if b.strip(":").lower() in ("root", "html", "body"):
         return "the whole document"

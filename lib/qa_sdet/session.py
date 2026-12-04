@@ -963,9 +963,14 @@ def look(expr):
     return {"top": f"({{v: {expr}, frames: {VISIBLE_FRAMES_JS}}})", "expr": expr}
 
 
+def page_data(kind, looks, **data):
+    """The data of a PAGE_RC kind, as page_script puts it in."""
+    return {"kind": kind, "looks": looks, "max": MAX_FRAMES, **data}
+
+
 def page_code(kind, looks, **data):
     """The run-code script of a PAGE_RC kind: its data in one JSON literal (ASCII: every other character escaped)."""
-    return PAGE_RC.replace("__DATA__", json.dumps({"kind": kind, "looks": looks, "max": MAX_FRAMES, **data}))
+    return PAGE_RC.replace("__DATA__", json.dumps(page_data(kind, looks, **data)))
 
 
 AUTH_SETTLE_MS, POLL_MS, STABLE_LOGIN_MS = 10_000, 250, 2_500  # a silent sign-in redirect's time to land back
@@ -1493,6 +1498,51 @@ def raw_json(out):
     v = unwrap_raw(out)
     v = unwrap_raw(v) if isinstance(v, str) else v  # --raw prints the JSON string, quoted or not
     return v if isinstance(v, dict) else None
+
+
+# ---------- one page script: its data in, the page's answer (or a named failure) out ----------
+CLOSED, TOOL_FAILED, NO_ANSWER = "closed", "tool failed", "no answer"  # PageAnswer.failure
+
+
+@core.record
+class PageAnswer:
+    """What one page script came back with: the page's answer, decoded, or a named failure."""
+
+    data: object = None  # the answer: a dict, or the string an eval's script returned; None on a failure
+    failure: str = ""  # "": the page answered; CLOSED (no browser open), TOOL_FAILED or NO_ANSWER
+    said: str = ""  # the tool's own message (closed, tool failed), or what it printed instead of an answer
+
+
+def _json(text):
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+
+
+def page_script(script, data=None, target=None, timeout=EVAL_SECONDS, env=None) -> PageAnswer:
+    """Run one page script in the `qa` browser and decode its answer. A script that holds `__DATA__` is a run-code
+    (Node, with Playwright's page): `data` enters it as one JSON literal, never as code, and its answer is an object.
+    Any other script is an eval in the page, on `target` (a locator or a ref) when given; its answer is an object (a
+    script that returns JSON.stringify) or a string. A failure is named: CLOSED when the browser is gone (every wording
+    DISCONNECTED_RE knows), TOOL_FAILED with the tool's message (a command that could not start or hung too), NO_ANSWER
+    when it printed something else. `env`: pw_env()'s, unless given."""
+    if "__DATA__" in script:
+        args = ["--raw", "run-code", script.replace("__DATA__", json.dumps(data))]
+    else:
+        args = ["--raw", "eval", script, *([target] if target else [])]
+    r = pw_raw(args, timeout, env)
+    if r.returncode:
+        said = (r.stderr or r.stdout or f"exited {r.returncode}").strip()
+        return PageAnswer(failure=CLOSED if DISCONNECTED_RE.search(said) else TOOL_FAILED, said=said)
+    out = (r.stdout or "").strip()
+    v = _json(out)
+    if isinstance(v, str):  # --raw prints a script's string quoted: an object JSON.stringify made, or the string
+        inner = _json(v)
+        v = inner if isinstance(inner, dict) else v
+    if isinstance(v, dict) or (isinstance(v, str) and args[1] == "eval"):
+        return PageAnswer(data=v)
+    return PageAnswer(failure=NO_ANSWER, said=out)
 
 
 # The harvester of references/playwright-cli-tips.md ("Map the page's states and links"), verbatim: tests/test_docs.py

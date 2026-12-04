@@ -165,7 +165,6 @@ SCROLL = "el.scrollIntoView({block: 'center', inline: 'center', behavior: 'insta
 BOX = "[r.x, r.y, Math.max(1, r.width), Math.max(1, r.height), innerWidth, innerHeight].map(Math.round).join(',')"
 
 # Reconstruct a Playwright locator from parse_locator_chain JSON data (shared by EVIDENCE_RC and steps.BATCH_JS).
-REF_RE = re.compile(r"(?:f\d+)?e\d+")  # a snapshot ref: every action numbers the elements again
 _STR = r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*\""""
 _BY = "getByTestId|getByRole|getByLabel|getByText|getByTitle|getByPlaceholder|getByAltText|locator"
 _CALL_RE = re.compile(rf"(?:[A-Za-z_$][\w$]*\.)*({_BY})\(\s*({_STR})\s*(?:,\s*\{{(.*)\}}\s*)?\)", re.S)
@@ -262,7 +261,7 @@ def parse_locator_chain(text: str) -> list | None:
     ["frame"] (.contentFrame()), ["nth", n], ["first"], ["last"] or ["filter", text] (.filter({ hasText: '…' })).
     None for a snapshot ref or any unsupported method/option."""
     t = re.sub(r"^(?:this\.)?page\.", "", str(text or "").strip())
-    parts = _chain_parts(t) if t and not REF_RE.fullmatch(t) else None
+    parts = _chain_parts(t) if t and not locators.REF_RE.fullmatch(t) else None
     if not parts:
         return None
     out: list = []
@@ -754,8 +753,8 @@ def evidence(path, label, req: CaptureRequest | None = None):
         return fail("multiple targets require Pillow (python3 -m pip install --user pillow), or capture one target")
 
     data = {"targets": targets, "png": str(png) if pillow else None}
-    r = pw("--raw", "run-code", EVIDENCE_RC.replace("__DATA__", json.dumps(data)))
-    res = session.raw_json(r.stdout) if r.returncode == 0 else None
+    a = session.page_script(EVIDENCE_RC, data, timeout=60, env=env)
+    res = a.data if isinstance(a.data, dict) else None
     if res is not None:
         if err_msg := _status_error(res):
             return fail(err_msg)
@@ -783,7 +782,7 @@ def evidence(path, label, req: CaptureRequest | None = None):
                 print(json.dumps(out))
                 return 0
     elif req.no_box or len(targets) != 1 or targets[0]["kind"] != "ref":
-        return fail("the element lookup failed", r)
+        return fail("the element lookup failed" + (f": {core.short(a.said, 200)}" if a.said else ""))
 
     # No Pillow, or an older browser tool without run-code for a single ref: browser highlight fallback.
     target = targets[0]["raw"]

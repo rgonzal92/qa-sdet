@@ -72,11 +72,7 @@ class ExploreStopCheck(Base):
 
     def test_a_file_the_tool_wrote_passes_the_stop_check(self):
         """case, record and finish write what the stop check reads: a run closed with them is never sent back."""
-        from unittest import mock
-
-        from support import PLAN, cli
-
-        from qa_sdet import session
+        from support import PLAN, FakeBrowser, cli, done
 
         self.config(qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"])
         d = self.rundir("2026-11-30-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
@@ -85,7 +81,7 @@ class ExploreStopCheck(Base):
         )
         q = lambda *a: cli(a[0], str(d), "--slug", "form", *a[1:])
         (d / "evidence/TC-1.png").write_bytes(b"png")
-        with mock.patch.object(session, "pw", return_value=(True, "")):
+        with FakeBrowser(lambda cmd: done(0)):
             q("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(d / "evidence/TC-1.png"))
             self.assertIn("TC-2", " ".join(audit.verify_run(d, "form")))
             q("case", "TC-2", "QUESTION", "--note", "see Q1")

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import SESSION_CFG, Base, cli, cli_mod, core, done
+from support import SESSION_CFG, Base, FakeBrowser, cli, cli_mod, core, done
 
 from qa_sdet import session
 
@@ -26,6 +26,67 @@ def notices(home):
 def raw(value):
     """What `playwright-cli --raw eval` prints for a script that returns JSON.stringify(value)."""
     return done(0, out=json.dumps(json.dumps(value)) + "\n")
+
+
+class PageScript(Base):
+    """session.page_script, the one call that runs a page script: its data enters as one JSON literal, its answer comes
+    back decoded, or as a named failure (the browser closed, the tool failed with its message, no answer)."""
+
+    def answer(self, *replies, script="async page => { const D = __DATA__; return D; }", **kw):
+        with FakeBrowser(list(replies)) as b:
+            return session.page_script(script, **kw), b.calls
+
+    def test_a_run_code_gets_its_data_as_one_json_literal_and_its_object_decoded(self):
+        data = {"x": "'); process.exit(1); //"}
+        for out in (json.dumps(json.dumps({"n": 2})), json.dumps({"n": 2})):  # --raw prints it quoted or not
+            with self.subTest(out=out):
+                got, calls = self.answer(done(0, out=out + "\n"), data=data)
+                self.assertEqual((got.data, got.failure, got.said), ({"n": 2}, "", ""))
+                self.assertEqual(
+                    calls,
+                    [["playwright-cli", "-s=qa", "--raw", "run-code",
+                      f"async page => {{ const D = {json.dumps(data)}; return D; }}"]],
+                )  # fmt: skip
+
+    def test_an_eval_runs_on_its_target_and_its_string_or_object_comes_back(self):
+        got, calls = self.answer(done(0, out='"https://qa.example.com/form"\n'), script="location.href")
+        self.assertEqual(got.data, "https://qa.example.com/form")
+        self.assertEqual(calls, [["playwright-cli", "-s=qa", "--raw", "eval", "location.href"]])
+        got, calls = self.answer(raw({"v": "Saved"}), script="el => el.innerText", target="getByRole('status')")
+        self.assertEqual(got.data, {"v": "Saved"})
+        self.assertEqual(calls[0][3:], ["eval", "el => el.innerText", "getByRole('status')"])
+
+    def test_every_closed_browser_wording_is_closed(self):
+        for reply in (
+            done(0, out="### Error: The browser 'qa' is not open, please run open first\n"),
+            done(1, err="Error: Target page, context or browser has been closed"),
+            done(1, err="browser has been closed"),
+            done(1, err="Error: connect ECONNREFUSED /tmp/pw.sock"),
+        ):
+            said = (reply.stderr or reply.stdout).strip()
+            with self.subTest(said=said):
+                got, _ = self.answer(reply)
+                self.assertEqual((got.data, got.failure, got.said), (None, session.CLOSED, said))
+
+    def test_a_tool_that_failed_says_so_with_its_message(self):
+        for reply, said in (
+            (done(1, err="boom\n"), "boom"),
+            (done(0, out="### Error\nstrict mode violation"), "### Error\nstrict mode violation"),
+            (done(2), "exited 2"),
+            (subprocess.TimeoutExpired("playwright-cli", 30), "timed out"),
+            (FileNotFoundError("playwright-cli"), "playwright-cli"),
+        ):
+            with self.subTest(said=said):
+                got, _ = self.answer(reply)
+                self.assertEqual((got.data, got.failure), (None, session.TOOL_FAILED))
+                self.assertIn(said, got.said)
+
+    def test_anything_but_an_answer_is_no_answer(self):
+        for out, script in (("", None), ("Ran it", None), ('"text"', None), ("3", "1 + 2"), ("Ran it", "1")):
+            with self.subTest(out=out, script=script):
+                kw = {"script": script} if script else {}
+                got, _ = self.answer(done(0, out=out + "\n"), **kw)
+                self.assertEqual((got.data, got.failure, got.said), (None, session.NO_ANSWER, out))
 
 
 class DirectClient(Base):
@@ -537,9 +598,9 @@ class TargetedClose(Base):
                 (root / "101" / "cmdline").unlink()
                 (root / "101").rmdir()
 
-        hung = mock.patch.object(session, "pw", return_value=(False, "Command timed out after 60 seconds"))
+        hung = FakeBrowser(lambda cmd: done(1, err="Command timed out after 60 seconds"))
         with (
-            hung,
+            hung as browser,
             mock.patch.object(session, "PROC", root),
             mock.patch.object(session, "STOP_GRACE", 0.3),
             mock.patch("os.kill", side_effect=kill),
@@ -551,12 +612,12 @@ class TargetedClose(Base):
         self.assertEqual(set(sent[:2]), {(101, signal.SIGTERM), (102, signal.SIGTERM)})  # every one asked first
         self.assertEqual(sent[2:], [(102, signal.SIGKILL)])  # then only the one that stayed, after the grace
         self.assertNotIn(103, [p for p, _ in sent])
-        self.assertFalse([c for c in run.call_args_list if "kill-all" in c.args[0]])
+        self.assertFalse([c for c in [*browser.calls, *(c.args[0] for c in run.call_args_list)] if "kill-all" in c])
         self.assertIn("browser close hung", said)
 
     def test_a_hung_close_with_no_process_of_the_profile_says_it_could_not_stop_it(self):
         self.config(**SESSION_CFG)
-        hung = mock.patch.object(session, "pw", return_value=(False, "Command timed out after 60 seconds"))
+        hung = FakeBrowser(lambda cmd: done(1, err="Command timed out after 60 seconds"))
         with hung, mock.patch.object(session, "PROC", self.t / "no-proc"), mock.patch("os.kill") as kill:
             said = session.close_qa_safely()
         self.assertEqual(said, "browser close hung; could not stop it")
@@ -1602,16 +1663,15 @@ class SessionCloseAndReset(Base):
         other.mkdir()
         (session.profiles_root() / ".other-app-x-chrome-12345678.signed-in").write_text("x")
         with (
-            mock.patch.object(session, "pw", return_value=(True, "")),
+            FakeBrowser(lambda cmd: done(0)) as browser,
             mock.patch.object(session, "session_open", side_effect=lambda n: n == "qa-login"),
-            mock.patch.object(subprocess, "run", return_value=done(0)) as run,
         ):
             code, out, _ = cli("session-close")
         self.assertEqual(code, 0)
-        self.assertIn(["playwright-cli", "-s=qa-login", "close"], [c.args[0] for c in run.call_args_list])
+        self.assertIn(["playwright-cli", "-s=qa-login", "close"], browser.calls)
         self.assertTrue(mine.is_dir())  # close keeps the sign-in
         with (
-            mock.patch.object(session, "pw", return_value=(True, "")),
+            FakeBrowser(lambda cmd: done(0)),
             mock.patch.object(session, "session_open", return_value=False),
         ):
             code, out, _ = cli("session-reset")
@@ -1628,7 +1688,7 @@ class SessionCloseAndReset(Base):
         (root / "main/Default").mkdir(parents=True)
         (root / ".signed-in").write_text("2026-12-01 09:00\n")
         with (
-            mock.patch.object(session, "pw", return_value=(True, "")),
+            FakeBrowser(lambda cmd: done(0)),
             mock.patch.object(session, "session_open", return_value=False),
         ):
             self.assertEqual(cli("session-reset")[0], 0)
@@ -1651,7 +1711,7 @@ class SessionCloseAndReset(Base):
         (elsewhere / "keep").mkdir(parents=True)
         session.profile_dir().symlink_to(elsewhere)
         with (
-            mock.patch.object(session, "pw", return_value=(True, "")),
+            FakeBrowser(lambda cmd: done(0)),
             mock.patch.object(session, "session_open", return_value=False),
         ):
             cli("session-reset")

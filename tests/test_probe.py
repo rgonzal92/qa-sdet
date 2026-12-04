@@ -382,16 +382,18 @@ class PageProbe(Base):
         answer = everywhere(
             top,
             {
-                "v": json.dumps({"links": [["/m/x", "X"]], "states": [["button-by-word", "New zone"]]}),
+                "v": {"links": [["/m/x", "X"]], "states": [["button-by-word", "New zone"]]},
                 "host": "qa.example.com",
             },
-            {"v": json.dumps({"links": [], "states": [["tab", "Ads"]]}), "host": "ads.other.example"},
+            {"v": {"links": [], "states": [["tab", "Ads"]]}, "host": "ads.other.example"},
+            {"v": json.dumps({"links": [], "states": [["tab", "Text"]]}), "host": "qa.example.com"},  # not an object
         )
         code, out, _, calls = self.probe("map", seq=[rc(answer)])
         self.assertEqual(code, 0)
         self.assertEqual(out["links"], [["/app/list", "List"]])  # a module's own URL is no page users open
         self.assertEqual(out["states"], [["tab", "Details"], ["button-by-word", "New zone"]])
         self.assertEqual((len(calls), rc_data(calls[0][-1])["looks"]), (1, [probe.MAP_LOOK]))
+        self.assertEqual(probe.MAP_LOOK["expr"], f"JSON.parse({session.HARVESTER_JS})")  # a frame answers an object
 
     def test_usage_errors(self):
         for args in ((), ("nope",), ("canary",), ("rows",), ("broken", "x"), ("canary", " "), ("keyboard", "x")):

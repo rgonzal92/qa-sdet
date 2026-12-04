@@ -615,9 +615,8 @@ class NextAction(Rendering):
         """Step 1's blocked start is a `qa-mem record` of the status, then `qa-mem finish --close`: the coordinator
         reads the same answer from that file as from a hand-written one."""
         import time
-        from unittest import mock
 
-        from qa_sdet import session
+        from support import FakeBrowser, done
 
         self.config(qaBaseUrl="https://qa.example.com")
         d = self.folder()
@@ -629,7 +628,7 @@ class NextAction(Rendering):
             ("session", "session expired, run /qa-sdet:qa-login", "recover_sso"),
             ("browser", "browser profile in use: another qa-sdet browser", "abort"),
         ):
-            with mock.patch.object(session, "pw", return_value=(False, "not open")):
+            with FakeBrowser(lambda cmd: done(1, err="not open")):
                 self.assertEqual(
                     q("record", json.dumps({"status": "BLOCKED", "block_scope": scope, "summary": summary}))[0], 0
                 )

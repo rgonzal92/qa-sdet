@@ -12,7 +12,7 @@ from unittest import mock
 
 import report_invariants
 
-from support import PLAN, Base, cli, triage
+from support import PLAN, Base, FakeBrowser, cli, done, triage
 
 from qa_sdet import audit, report, results, session, workspace
 
@@ -34,7 +34,8 @@ def brief(d, slug="form", route="/form", mode="ticket", rid=RID, extra=""):
 
 
 class Browser:
-    """playwright-cli as session.pw runs it: the request list, the console, response bodies, close."""
+    """playwright-cli, a FakeBrowser reply: the request list, the console, response bodies, close (`answer` says (ok,
+    what it printed or the error))."""
 
     def __init__(self, requests="", console="", is_open=True, bodies=None, hangs=False):
         self.requests, self.console, self.open, self.bodies, self.hangs = (
@@ -46,7 +47,11 @@ class Browser:
         )
         self.calls = []
 
-    def __call__(self, args, timeout):
+    def __call__(self, cmd):
+        ok, said = self.answer(cmd[2:])
+        return done(0, out=said) if ok else done(1, err=said)
+
+    def answer(self, args):
         self.calls.append(list(args))
         if not self.open:
             return False, "### Error: The browser 'qa' is not open"
@@ -80,7 +85,7 @@ class RunFileBase(Base):
     def qa(self, *args, browser=None, slug="form"):
         """(exit code, stdout + stderr) of one qa-mem command on this run folder."""
         cmd, rest = args[0], args[1:]
-        with mock.patch.object(session, "pw", side_effect=browser or Browser()):
+        with FakeBrowser(browser or Browser()):
             code, out, err = cli(cmd, str(self.d), "--slug", slug, *rest)
         return code, out + err
 
@@ -453,7 +458,7 @@ class Case(RunFileBase):
         def one(n):
             cli("case", str(self.d), "--slug", "form", f"TC-{n}", "PASS", "--note", f"seen {n}")
 
-        with mock.patch.object(session, "pw", side_effect=Browser()):
+        with FakeBrowser(Browser()):
             threads = [threading.Thread(target=one, args=(n,)) for n in range(1, 9)]
             for t in threads:
                 t.start()
@@ -886,11 +891,11 @@ class Finish(RunFileBase):
         self.assertIn("/api/zones", (self.d / ".data/requests-form.log").read_text())
 
     def test_a_close_that_hangs_stops_its_own_browser(self):  # teardown's close; 0.42: never kill-all
-        from qa_sdet import runfile, session
+        from qa_sdet import runfile
 
         stop = mock.patch.object(session, "_force_stop_profile", return_value=True)
         with (
-            mock.patch.object(session, "pw", side_effect=Browser(hangs=True)),
+            FakeBrowser(Browser(hangs=True)),
             stop as stopped,
             mock.patch("subprocess.run") as run,
         ):
@@ -900,18 +905,18 @@ class Finish(RunFileBase):
 
     def test_a_close_that_hung_is_logged_with_whether_it_was_killed(self):
 
-        from qa_sdet import runfile, session
+        from qa_sdet import runfile
 
         self.home.mkdir(exist_ok=True)
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
         for stopped in (True, False):
             with (
-                mock.patch.object(session, "pw", side_effect=Browser(hangs=True)),
+                FakeBrowser(Browser(hangs=True)),
                 mock.patch.object(session, "_force_stop_profile", return_value=stopped),
             ):
                 said = runfile.close_browser()
         self.assertEqual(said, "browser close hung; could not stop it")
-        with mock.patch.object(session, "pw", side_effect=Browser()):
+        with FakeBrowser(Browser()):
             runfile.close_browser()  # a close that went through: nothing to say
         log = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()]
         self.assertEqual(

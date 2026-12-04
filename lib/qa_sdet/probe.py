@@ -9,7 +9,7 @@ import sys
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import core, locators, scrub, session, workspace
-from .session import VISIBLE_FRAMES_JS, look, page_code
+from .session import VISIBLE_FRAMES_JS, look, page_data
 
 API_READS, API_WRITES = ("GET", "HEAD", "OPTIONS"), ("POST", "PUT", "PATCH", "DELETE")
 API_FORBIDDEN_HEADERS = (
@@ -190,13 +190,12 @@ def _probe_page(method, url, headers):
     init = {"method": method, "credentials": "include", "headers": headers}
     data = [url, init, list(API_SAFE_HEADERS), API_PAGE_CAP, session.MAX_FRAMES]
     hint = "is the browser open? (qa-mem browser-open or page-start)"
-    r = session.pw_raw(["--raw", "run-code", API_RC.replace("__DATA__", json.dumps(data))], 30)
-    if r.returncode != 0:
-        detail = core.short((r.stderr or r.stdout or f"exited {r.returncode}").strip(), 200)
-        return None, f"api-probe: browser tool failed ({detail}); {hint}"
-    res = session.raw_json(r.stdout)
+    a = session.page_script(API_RC, data, timeout=30)
+    if a.failure in (session.CLOSED, session.TOOL_FAILED):
+        return None, f"api-probe: browser tool failed ({core.short(a.said, 200)}); {hint}"
+    res = a.data if isinstance(a.data, dict) else None
     if res is None:
-        return None, f"api-probe: unexpected browser output ({core.short(r.stdout.strip(), 120)})"
+        return None, f"api-probe: unexpected browser output ({core.short(a.said, 120)})"
     if res.get("error"):
         _note_probe(method, url, "FAILED")
         cross = (
@@ -340,17 +339,18 @@ MAX_TAB_STOPS = 40  # Tab presses a walk makes at most
 
 MAP_LOOK = {
     "top": f"({{...JSON.parse({session.HARVESTER_JS}), frames: {VISIBLE_FRAMES_JS}}})",
-    "expr": session.HARVESTER_JS,
+    "expr": f"JSON.parse({session.HARVESTER_JS})",  # each frame's answer an object, as the top document's
 }
 
 
 def _page_run(kind, looks, **data):
     """(the object one PAGE_RC run-code returned, None) or (None, the error text)."""
-    ok, out = session.pw(["--raw", "run-code", page_code(kind, looks, **data)], session.EVAL_SECONDS)
-    v = session.raw_json(out) if ok else None
-    if v is not None:
-        return v, None
-    return None, (out if not ok else f"unexpected browser output ({core.short(' '.join(out.split()), 120)})")
+    a = session.page_script(session.PAGE_RC, page_data(kind, looks, **data))
+    if isinstance(a.data, dict):
+        return a.data, None
+    if a.failure == session.NO_ANSWER:
+        return None, f"unexpected browser output ({core.short(' '.join(a.said.split()), 120)})"
+    return None, a.said
 
 
 def framed(got):
@@ -500,8 +500,8 @@ def map_result(got, hosts):
     pairs = lambda v: [x for x in (v if isinstance(v, list) else []) if isinstance(x, list) and len(x) == 2]
     states = pairs(top.get("states"))
     for f in frames:
-        fh = session.raw_json(f["v"]) if isinstance(f.get("v"), str) else None
-        if fh is not None and core.url_allowed(f"https://{f.get('host') or ''}/", hosts):
+        fh = f.get("v")
+        if isinstance(fh, dict) and core.url_allowed(f"https://{f.get('host') or ''}/", hosts):
             states += pairs(fh.get("states"))
     kept = {}  # one per kind and trigger; one that deletes or signs out is never opened
     for st in states:

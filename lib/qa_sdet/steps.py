@@ -83,7 +83,6 @@ NOT_TEXT = (
 )
 SWEEP_SECONDS = 20  # a body-check before a navigation, at most: the call's BUDGET pays for it
 OPTION_RE = re.compile(r"--.|-[A-Za-z]|--$")  # a word playwright-cli reads as an option (minimist), or their end
-REF_RE = re.compile(r"(?:f\d+)?e\d+")  # a snapshot ref: every action numbers the elements again
 READS = ("text", "value", "visible", "count")
 CHECK_KEYS = {"check", "read", "expect", "timeout"}
 CAPTURE_KEYS = {"capture", "target", "label"}
@@ -120,17 +119,17 @@ BOX_JS = (
 # parsed (count_target), as one JSON literal: [frames, spec], each frame [spec of the iframe, nth or null] in order.
 # Its text never enters the script.
 COUNT_JS = (
-    "async page => {{ const [frames, spec] = {data};\n"
+    "async page => { const [frames, spec] = __DATA__;\n"
     "const by = (r, s) => s[0] === 'testid' ? r.getByTestId(s[1]) "
     ": s[0] === 'testidre' ? r.getByTestId(new RegExp(s[1], s[2].replace(/[gy]/g, ''))) "
-    ": s[0] === 'role' ? r.getByRole(s[1], s[2] === null ? {{}} : {{name: s[2], exact: s[3]}}) "
-    ": s[0] === 'label' ? r.getByLabel(s[1], {{exact: s[2]}}) : s[0] === 'text' ? r.getByText(s[1], {{exact: s[2]}}) "
-    ": s[0] === 'attr' ? (s[1] === 'title' ? r.getByTitle(s[2], {{exact: s[3]}}) "
-    ": s[1] === 'placeholder' ? r.getByPlaceholder(s[2], {{exact: s[3]}}) : r.getByAltText(s[2], {{exact: s[3]}})) "
+    ": s[0] === 'role' ? r.getByRole(s[1], s[2] === null ? {} : {name: s[2], exact: s[3]}) "
+    ": s[0] === 'label' ? r.getByLabel(s[1], {exact: s[2]}) : s[0] === 'text' ? r.getByText(s[1], {exact: s[2]}) "
+    ": s[0] === 'attr' ? (s[1] === 'title' ? r.getByTitle(s[2], {exact: s[3]}) "
+    ": s[1] === 'placeholder' ? r.getByPlaceholder(s[2], {exact: s[3]}) : r.getByAltText(s[2], {exact: s[3]})) "
     ": r.locator(s[1]);\n"
-    "try {{ let root = page; for (const [f, n] of frames) {{ const l = by(root, f); "
-    "root = (n === null ? l : l.nth(n)).contentFrame(); }} return JSON.stringify({{n: await by(root, spec).count()}}); }} "
-    "catch (e) {{ return JSON.stringify({{invalid: String(e && e.message || e).slice(0, 200)}}); }} }}"
+    "try { let root = page; for (const [f, n] of frames) { const l = by(root, f); "
+    "root = (n === null ? l : l.nth(n)).contentFrame(); } return JSON.stringify({n: await by(root, spec).count()}); } "
+    "catch (e) { return JSON.stringify({invalid: String(e && e.message || e).slice(0, 200)}); } }"
 )
 NTH_RE = re.compile(r"(.*)\.nth\((\d{1,3})\)", re.S)
 # the iframe's content box in the page that holds it: a box read inside the frame is in the frame's own coordinates
@@ -451,7 +450,7 @@ def count_target(loc: str) -> list | None:
     """[frames, spec] of a count check's locator (COUNT_JS's data): each frame it names, in order, as [spec of the
     iframe, nth or None], then the spec of the locator in the last one (parse_locator). None for a form a count can't
     read (a chain, a filter, a ref, a frame named another way)."""
-    if REF_RE.fullmatch(loc.strip()):
+    if locators.REF_RE.fullmatch(loc.strip()):
         return None
     *parts, tail = loc.split(locators.FRAME_MARK)
     frames = []
@@ -619,7 +618,11 @@ def _may_change_rules(script: dict[str, list]) -> None:
         )
     for cid, case in script.items():
         for k, step in enumerate(case, 1):
-            ref = isinstance(step, list) and step[0] in CLICKS and any(REF_RE.fullmatch(w.strip()) for w in step[1:])
+            ref = (
+                isinstance(step, list)
+                and step[0] in CLICKS
+                and any(locators.REF_RE.fullmatch(w.strip()) for w in step[1:])
+            )
             if ref:
                 raise core.BadInput(
                     f"run-cases: {cid} step {k}: under MAY CHANGE lines a click or drag names its control by locator "
@@ -636,6 +639,11 @@ def _error(said: str) -> str:
     return core.short(" ".join(said.replace("### Error", "").split()), 300) or "failed"
 
 
+def _unanswered(a: session.PageAnswer) -> str:
+    """Why a page script gave no answer, as a step's failure says it."""
+    return f"no answer from the page: {_error(a.said)}" if a.failure == session.NO_ANSWER else _error(a.said)
+
+
 def read_js(read: str, want: str | None, ms: int) -> str:
     """The eval of a text, value or visible check: READ_POLL_JS for `ms` milliseconds at most."""
     contains = "want ? norm(v).includes(norm(want)) : " if read == "text" else ""
@@ -646,21 +654,20 @@ def _read(loc: str, read: str, want: str | None, end: float) -> tuple[str | None
     """(the value read, "") or (None, why not). A count is read once (check polls it); any other read waits in the
     page until `end` for the expected value."""
     if read == "count":
-        code = COUNT_JS.format(data=json.dumps(count_target(loc)))
-        ok, said = session.pw(["--raw", "run-code", code], _left(end))
-        r = session.raw_json(said) if ok else None
+        a = session.page_script(COUNT_JS, count_target(loc), timeout=_left(end))
+        r = a.data if isinstance(a.data, dict) else None
         if r is None:
-            return None, _error(said)
+            return None, _error(a.said)
         if r.get("invalid"):
             return None, f"the page can't read this locator ({core.short(str(r['invalid']), 120)})"
         n = r.get("n")
         return str(n if isinstance(n, int) else 0), ""
     wait = max(0.0, end - time.monotonic())
-    ok, said = session.pw(["--raw", "eval", read_js(read, want, round(wait * 1000)), loc], _left(end) + CLOSE_SECONDS)
-    if not ok:
-        return ("false", "") if read == "visible" and MISSING in said else (None, _error(said))
-    r = session.raw_json(said)
-    return (str(r["v"]), "") if r is not None and "v" in r else (None, f"no answer from the page: {_error(said)}")
+    a = session.page_script(read_js(read, want, round(wait * 1000)), target=loc, timeout=_left(end) + CLOSE_SECONDS)
+    if a.failure and a.failure != session.NO_ANSWER:
+        return ("false", "") if read == "visible" and MISSING in a.said else (None, _error(a.said))
+    r = a.data if isinstance(a.data, dict) else None
+    return (str(r["v"]), "") if r is not None and "v" in r else (None, f"no answer from the page: {_error(a.said)}")
 
 
 def _matches(read: str, value: str, want: str) -> bool:
@@ -707,9 +714,8 @@ def _snapshot(run: Path, cid: str) -> str:
 
 def _box_read(target: str, js: str) -> tuple[list[int] | None, str | None]:
     """(the six numbers of a BOX_JS or FRAME_BOX_JS read, or None; the URL of the document it ran in, or None)."""
-    ok, said = session.pw(["--raw", "eval", js, target], CLOSE_SECONDS)
-    r = session.raw_json(said) if ok else None
-    if r is None:
+    r = session.page_script(js, target=target, timeout=CLOSE_SECONDS).data
+    if not isinstance(r, dict):
         return None, None
     href = r["href"] if isinstance(r.get("href"), str) else None
     try:
@@ -738,8 +744,7 @@ def box(loc: str) -> tuple[tuple[int, int, int, int] | None, str | None]:
 
 def _href() -> str | None:
     """The page's URL, or None when the browser gave none."""
-    ok, said = session.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS)
-    v = session.unwrap_raw(said) if ok else None
+    v = session.page_script("location.href", timeout=CLOSE_SECONDS).data
     return v if isinstance(v, str) else None
 
 
@@ -859,7 +864,7 @@ def run_case(cr: CaseRun) -> list[str] | None:
     takes none). The lines to print; None when there is no browser."""
     bodies = _read_bodies(cr, "the case's start") if cr.goto else []
     ok, said = session.pw(["goto", cr.target], _left(cr.deadline)) if cr.goto else (True, "")
-    if not ok and "is not open" in said:
+    if not ok and session.DISCONNECTED_RE.search(said):
         return None
     st = CaseState(lines=[f"{cr.case_id}:", *bodies], label=cr.case_id)
     st.failed = "" if ok else f"start: goto failed: {_error(said)}"
@@ -985,10 +990,10 @@ def _type_into(step: list, deadline: float) -> tuple[bool, str]:
     (FIELD_JS), a real click on it, Control+a and Backspace only when it holds text (not with --append), then its keys
     (playwright-cli type: each key, no delay) or, with no text, Enter for --submit. (ok, what the failed call said)."""
     (target, text), submit, append = _type_words(step)
-    ok, said = session.pw(["--raw", "eval", FIELD_JS, target], _left(deadline))
-    field = session.raw_json(said) if ok else None
-    if not isinstance(field, dict):
-        return False, said if not ok else f"no answer from the page: {said}"
+    a = session.page_script(FIELD_JS, target=target, timeout=_left(deadline))
+    field = a.data if isinstance(a.data, dict) else None
+    if field is None:
+        return False, a.said if a.failure != session.NO_ANSWER else f"no answer from the page: {a.said}"
     if not field.get("editable"):
         return False, NOT_TEXT
     calls = [["click", target]]
@@ -1069,12 +1074,10 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
                 data["boxRaw"] = st.last_loc
         elif st.loc:
             data["boxRaw"] = st.loc
-    ok, said = session.pw(
-        ["--raw", "run-code", BATCH_JS.replace("__DATA__", json.dumps(data))], budget / 1000 + CLOSE_SECONDS
-    )
-    res = session.raw_json(said) if ok else None
+    a = session.page_script(BATCH_JS, data, timeout=budget / 1000 + CLOSE_SECONDS)
+    res = a.data if isinstance(a.data, dict) else None
     if res is None:  # the browser tool failed, or gave no answer: the batch's first step is where it stopped
-        _stop(st, seg[0][0], seg[0][1], _error(said) if not ok else f"no answer from the page: {_error(said)}")
+        _stop(st, seg[0][0], seg[0][1], _unanswered(a))
         return
     st.href = res["href"] if isinstance(res.get("href"), str) else None
     st.boxed, st.box = "box" in res, res.get("box") if isinstance(res.get("box"), str) else None
@@ -1084,7 +1087,8 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
     if isinstance(res.get("shotError"), dict):
         st.shot_error = evidence._status_error(res["shotError"]) or "screenshot failed"
     got = {r.get("k"): r for r in res.get("out") or [] if isinstance(r, dict)}
-    urls, url = res.get("urls") if isinstance(res.get("urls"), dict) else {}, ""
+    urls, url = res.get("urls"), ""
+    urls = urls if isinstance(urls, dict) else {}
     for k, step, item in seg:
         r = got.get(k)
         url = str(urls.get(str(k)) or url)  # the page the step began on
@@ -1147,7 +1151,7 @@ def _learned(cr: CaseRun, url: str, locs: list[tuple[str, bool]]) -> None:
     """Each locator a step saw work, for ingest to save under the page its step began on (never a ref)."""
     route = workspace.page_route(url) if url else ""
     for loc, top in locs:
-        if route and not REF_RE.fullmatch(loc.strip()):
+        if route and not locators.REF_RE.fullmatch(loc.strip()):
             rec = {"route": route, "locator": loc, "source": "run-cases", "exact": True}
             locators.append_auto_locator(cr.run, cr.slug, rec | {"top": True} if top else rec)
 
@@ -1271,11 +1275,11 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
     # page-start left the page at the target and nothing drove the browser since: no second load then. Only then is
     # the page's URL read first (an eval waits the settle); else the first case's load finds a closed browser
     fresh = _fresh_from_page_start(run, slug)
-    ok, said = session.pw(["--raw", "eval", "location.href"], CLOSE_SECONDS) if fresh else (True, "")
-    if not ok and "is not open" in said:
+    at = session.page_script("location.href", timeout=CLOSE_SECONDS) if fresh else None
+    if at is not None and at.failure == session.CLOSED:
         print(f"run-cases: no browser open: run `qa-mem page-start '{target}'` first", file=sys.stderr)
         return 1
-    here = session.unwrap_raw(said) if ok and fresh else None
+    here = at.data if at is not None else None
     for k, (cid, case) in enumerate(script.items()):
         if time.monotonic() >= deadline:
             left.append(cid)

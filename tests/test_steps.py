@@ -13,9 +13,9 @@ from unittest import mock
 from test_evidence import HAVE_PIL, sample_png, white_png
 from test_runfile import BASE, CFG, brief
 
-from support import PLAN, Base, cli
+from support import PLAN, Base, FakeBrowser, cli, done
 
-from qa_sdet import core, locators, session, signals, steps
+from qa_sdet import core, locators, signals, steps
 
 NOTHING = "MAY CHANGE: nothing (the user approved no change to the app's data)\n"
 MAY = "MAY CHANGE (the user approved exactly these):\n- create a note named qa-sdet-1\n"
@@ -36,22 +36,32 @@ class Clock:
         self.t += s
 
 
+def reply(ok, said):
+    """A playwright-cli run as FakeBrowser answers it: what it printed, or the error it failed with."""
+    return done(0, out=said) if ok else done(1, err=said)
+
+
 class Page:
-    """playwright-cli as session.pw runs it for run-cases. texts: {locator: values read in turn, the last one stays};
+    """playwright-cli for run-cases, a FakeBrowser reply (`answer` says (ok, what it printed or the error)). texts: {locator: values read in turn, the last one stays};
     counts: {the counted locator's first argument (a role, a test id, a CSS selector): elements counted, or an error
     text Playwright throws}; missing: locators that match nothing; fields: {locator: a targeted type's read of its
     field, {editable, filled}} (any other: an empty text field). `counted`: each count's (frames, locator) data."""
 
+    NOT_OPEN = "### Error: The browser 'qa' is not open, please run open first"
+
     def __init__(self, clock, texts=None, counts=None, missing=(), box="10,10,40,20,200,120", is_open=True, cost=0.5):
         self.clock, self.texts, self.counts, self.missing = clock, texts or {}, counts or {}, set(missing)
         self.box, self.open, self.cost, self.url, self.calls, self.counted = box, is_open, cost, "", [], []
-        self.fields = {}
+        self.fields, self.closed = {}, self.NOT_OPEN  # closed: what a command says once the browser is gone
 
-    def __call__(self, args, timeout):
+    def __call__(self, cmd):
+        return reply(*self.answer(cmd[2:]))
+
+    def answer(self, args):
         self.calls.append(list(args))
         self.clock.t += self.cost
         if not self.open:
-            return False, "### Error: The browser 'qa' is not open, please run open first"
+            return False, self.closed
         if args[0] == "goto":
             self.url = args[1]
             return True, "### Page"
@@ -116,7 +126,7 @@ class RunCasesBase(Base):
         """(exit code, stdout + stderr, the fake page) of one run-cases call."""
         page = page or Page(self.clock)
         text = script if isinstance(script, str) else json.dumps(script)
-        with mock.patch.object(session, "pw", side_effect=page), mock.patch.object(steps, "time", self.clock):
+        with FakeBrowser(page), mock.patch.object(steps, "time", self.clock):
             code, out, err = cli("run-cases", str(self.d), "--slug", slug, "--steps", text)
         return code, out + err, page
 
@@ -375,13 +385,13 @@ class Runs(RunCasesBase):
     def test_blank_passing_screenshot_reports_image_error_and_removes_file(self):
         page = Page(self.clock, texts={"getByRole('status')": ["Saved 130"]})
 
-        def blank_shot(args, timeout):
-            if args[0] == "screenshot":
-                Path(args[1].split("=", 1)[1]).write_bytes(white_png(200, 120))
-                return True, ""
-            return Page.__call__(page, args, timeout)
+        def blank_shot(cmd):
+            if cmd[2] == "screenshot":
+                Path(cmd[3].split("=", 1)[1]).write_bytes(white_png(200, 120))
+                return done(0)
+            return page(cmd)
 
-        with mock.patch.object(session, "pw", side_effect=blank_shot), mock.patch.object(steps, "time", self.clock):
+        with FakeBrowser(blank_shot), mock.patch.object(steps, "time", self.clock):
             code, out, err = cli(
                 "run-cases",
                 str(self.d),
@@ -683,6 +693,25 @@ class Runs(RunCasesBase):
         self.assertIn("page-start", out)
         self.assertEqual(page.verbs(), ["requests", "goto"])  # no URL read first: the first case's load finds it shut
 
+    def test_every_closed_browser_wording_is_no_browser_open(self):
+        """session.DISCONNECTED_RE decides, as everywhere (changed 2026-12-04: only "is not open" counted, and any
+        other wording was a plain failed step, its case's snapshot and image tried on a browser that was gone)."""
+        self.trace({"t": "o", "v": "qa-mem:page-start"})  # the first case's URL read meets the closed browser
+        for said in ("Error: Target page, context or browser has been closed", "Error: browser has been closed",
+                     "Error: connect ECONNREFUSED /run/pw.sock", Page.NOT_OPEN):  # fmt: skip
+            for fresh in (True, False):
+                with self.subTest(said=said, fresh=fresh):
+                    page = Page(self.clock, is_open=False)
+                    page.closed = said
+                    if not fresh:
+                        (self.d / ".data/trace-form.jsonl").unlink(missing_ok=True)
+                    code, out, page = self.run_cases({"TC-1": [["reload"]]}, page)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn("run-cases: no browser open", out)
+                    self.assertEqual(page.verbs()[-1], "eval" if fresh else "goto")
+                    self.assertNotIn("FAILED", out)
+                    self.trace({"t": "o", "v": "qa-mem:page-start"})
+
     def test_the_lib_copy_of_the_step_rules(self):
         self.assertEqual(
             steps.STEP_VERBS,
@@ -808,14 +837,8 @@ class FailSnapshot(unittest.TestCase):
         self.f = self.run_dir / "scratch/TC-1-fail.yml"
 
     def snapshot(self, answer):
-        calls = []
-
-        def pw(args, timeout):
-            calls.append(list(args))
-            return answer(args)
-
-        with mock.patch.object(session, "pw", side_effect=pw):
-            return steps._snapshot(self.run_dir, "TC-1"), calls
+        with FakeBrowser(lambda cmd: reply(*answer(cmd[2:]))) as browser:
+            return steps._snapshot(self.run_dir, "TC-1"), [c[2:] for c in browser.calls]
 
     def test_the_tool_writes_the_file_itself(self):
         def answer(args):
@@ -852,7 +875,7 @@ class FailSnapshot(unittest.TestCase):
 
 
 class BatchPage(Page):
-    """playwright-cli as session.pw runs it, with each batch of steps (one run-code of steps.BATCH_JS) answered from
+    """playwright-cli for run-cases, with each batch of steps (one run-code of steps.BATCH_JS) answered from
     `answers` in turn: {"out": [{k} | {k, v} | {k, error, kind}], "href", "box"?, "stopped"?}. `batches`: the data of
     each batch, as the script carried it."""
 
@@ -860,7 +883,7 @@ class BatchPage(Page):
         super().__init__(clock, **kw)
         self.answers, self.batches = list(answers), []
 
-    def __call__(self, args, timeout):
+    def answer(self, args):
         if args[:2] == ["--raw", "run-code"] and "const D = " in args[2]:
             self.calls.append(["--raw", "run-code", "<batch>"])
             self.clock.t += self.cost
@@ -876,7 +899,7 @@ class BatchPage(Page):
                     if isinstance(cap, dict) and cap.get("shot") and by_k.get(item.get("k"), {}).get("png"):
                         Path(by_k[item["k"]]["png"]).write_bytes(sample_png(200, 120))
             return (False, answer) if isinstance(answer, str) else (True, json.dumps(answer) + "\n")
-        return super().__call__(args, timeout)
+        return super().answer(args)
 
 
 class Batched(RunCasesBase):
@@ -1637,7 +1660,7 @@ class ParseLocator(unittest.TestCase):
         self.assertEqual(steps.parse_locator(r"""getByLabel('Driver\'s "id"')"""), ["label", 'Driver\'s "id"', False])
         target = steps.count_target("getByTestId('x\\'); fetch(\\'//evil')")
         self.assertEqual(target, [[], ["testid", "x'); fetch('//evil"]])
-        js = steps.COUNT_JS.format(data=json.dumps(target))
+        js = steps.COUNT_JS.replace("__DATA__", json.dumps(target))
         self.assertIn(
             'const [frames, spec] = [[], ["testid", "x\'); fetch(\'//evil"]];', js
         )  # a JSON literal, never code
