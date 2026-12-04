@@ -899,11 +899,7 @@ if __name__ == "__main__":
 class BriefLines(Base):
     """brief.lines: one explorer's brief from its job alone, with nothing written (dispatch writes it)."""
 
-    def test_the_brief_says_the_job_and_writes_nothing(self):
-        run = self.home / "tickets" / "PROJ-1-form"
-        run.mkdir(parents=True)
-        case = {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/form", "title": "Saves the form"}
-        plan = {"kind": "ticket", "tickets": [{"key": "PROJ-1", "acs": [{"id": "AC-1", "text": "It saves"}]}]}
+    def brief(self, run, plan, case):
         con = core.connect()
         try:
             job = briefs.Job(
@@ -923,9 +919,16 @@ class BriefLines(Base):
                 given=[case],
                 held=[],
             )
-            text = "\n".join(briefs.lines(job))
+            return "\n".join(briefs.lines(job))
         finally:
             con.close()
+
+    def test_the_brief_says_the_job_and_writes_nothing(self):
+        run = self.home / "tickets" / "PROJ-1-form"
+        run.mkdir(parents=True)
+        case = {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/form", "title": "Saves the form"}
+        plan = {"kind": "ticket", "tickets": [{"key": "PROJ-1", "acs": [{"id": "AC-1", "text": "It saves"}]}]}
+        text = self.brief(run, plan, case)
         for said in (
             "route: /form",
             "run_id: ticket-form-1",
@@ -935,3 +938,25 @@ class BriefLines(Base):
         ):
             self.assertIn(said, text)
         self.assertEqual(list(run.iterdir()), [])
+
+    def test_impact_focus_names_each_affected_locations_component_and_expected(self):
+        """references/planning.md, "Impact map": an entry is one affected location; the explorer sees which component
+        it is and what a user should see there. An entry without the fields (an older plan) reads as before."""
+        run = self.home / "tickets" / "PROJ-1-form"
+        run.mkdir(parents=True)
+        case = {"id": "TC-1", "ticket": "PROJ-1", "route": "/form", "title": "Label shows", "impact_ids": ["IMP-2"]}
+        impact = [
+            {"id": "IMP-1", "area": "Speed form", "route": "/form", "dependency_kind": "direct", "risk": "High",
+             "relationship": "Reads the agency label", "component": "Pattern label badge",
+             "expected": "Badge reads 'Zone pattern'", "context": "role editor; agency North"},
+            {"id": "IMP-2", "area": "Zone list", "route": "/list", "dependency_kind": "downstream", "risk": "Low",
+             "relationship": "Shows the saved limit"},
+        ]  # fmt: skip
+        text = self.brief(run, {"kind": "ticket", "impact_map": impact}, case)
+        focus = text.split("## Impact focus (route dependencies to watch)\n", 1)[1].splitlines()
+        self.assertEqual(
+            focus[0],
+            "- IMP-1 [direct, High]: Speed form, Pattern label badge — expect: Badge reads 'Zone pattern' — "
+            "Reads the agency label",
+        )
+        self.assertEqual(focus[1], "- IMP-2 [downstream, Low]: Zone list — Shows the saved limit")  # an older entry

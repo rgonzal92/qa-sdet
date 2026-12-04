@@ -1055,8 +1055,13 @@ class Docs(unittest.TestCase):
             "prerequisites",
             "rationale",
             "out_of_scope_findings",
+            "component",
+            "expected",
+            "context",
         ):
             self.assertIn(f"`{field}`", impact, field)
+        self.assertIn("affected location", impact)  # one entry each (GLOSSARY.md)
+        self.assertIn("the route of the page that triggers", impact)  # an export or an email
         cases_doc = planning.split("## Cases", 1)[1].split("\n## ", 1)[0]
         for tech in (
             "positive",
@@ -1073,6 +1078,8 @@ class Docs(unittest.TestCase):
             "exploratory",
         ):
             self.assertIn(f"`{tech}`", cases_doc, tech)
+        for bucket in ("isolation", "persistence"):  # the category list names them where cases are designed too
+            self.assertIn(f"`{bucket}`", cases_doc, bucket)
         explorer = text("agents/qa-explorer.md")
         self.assertIn("Impact focus", explorer)
         self.assertIn("`Prerequisites:`", explorer)

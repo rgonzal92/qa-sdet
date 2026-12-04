@@ -2662,6 +2662,24 @@ class ImpactMap(Rendering):
         self.assertIn("IMP-4 (Zones) has no test case on its route (/zones) and no exclusion reason.", limits)
         self.assertNotIn("IMP-1 (", limits)
 
+    def test_an_affected_location_shows_its_component_what_a_user_should_see_and_what_it_needs(self):
+        """references/planning.md, "Impact map": `component`, `expected` and `context` (text or a list) reach the
+        reason cell; an entry without them (an older plan) keeps its row."""
+        impact = self.plan()["impact_map"]
+        impact[0] = {**impact[0], "component": "Pattern label badge", "expected": "Badge reads 'Zone pattern'",
+                     "context": ["role editor", "agency North"]}  # fmt: skip
+        _, r = self.render_run([("form", RUN1)], plan=self.plan(impact=impact))
+        rows = section(r, "Regression Impact Assessment").splitlines()
+        self.assertIn(
+            "| IMP-1 Speed form (/form) | direct: The form saves the limit; component: Pattern label badge; "
+            "expected: Badge reads 'Zone pattern'; context: role editor; agency North; covered by TC-001 |",
+            next(x for x in rows if "IMP-1" in x),
+        )
+        self.assertIn(
+            "| IMP-3 Zone list (/list) | downstream: Shows the saved limit; covered by TC-003 |",
+            next(x for x in rows if "IMP-3" in x),
+        )
+
     def test_an_unrun_plan_or_an_analysis_shows_its_areas_not_verified_and_asks_no_cases_of_an_analysis(self):
         d, r = self.render_run([], plan=self.plan(kind="plan"))
         impact = section(r, "Regression Impact Assessment")

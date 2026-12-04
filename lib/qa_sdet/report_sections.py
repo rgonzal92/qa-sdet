@@ -1300,7 +1300,8 @@ def _impact_coverage(rep: Report, item):
 
 
 def _impact_rows(rep: Report):
-    """plan.json's impact_map, a row each: `IMP-n area (route)`, why and what covers it, risk, its coverage."""
+    """plan.json's impact_map, a row each: `IMP-n area (route)`, why (with the affected location's component, what a
+    user should see there and what it needs) and what covers it, risk, its coverage."""
     rows = []
     for x in results.impact_items(rep.folder.plan):
         route = core.norm_route(x.get("route")) if x.get("route") else ""
@@ -1311,6 +1312,11 @@ def _impact_rows(rep: Report):
             y
             for y in (
                 ": ".join(z for z in (_flat_value(x.get("dependency_kind")), _flat_value(x.get("relationship"))) if z),
+                *(
+                    f"{k}: {_flat_value(x.get(k))}"
+                    for k in ("component", "expected", "context")
+                    if _flat_value(x.get(k))
+                ),
                 f"covered by {', '.join(map(disp_id, on))}" if on else "",
                 f"off its route: {', '.join(map(disp_id, off))}" if off else "",
                 f"excluded: {_flat_value(x.get('exclusion_reason'))}" if _flat_value(x.get("exclusion_reason")) else "",

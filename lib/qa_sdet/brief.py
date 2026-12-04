@@ -216,6 +216,16 @@ def _brief_card(job: Job):
 IMPACT_LINES = 8  # a ticket brief's Impact focus lines at most
 
 
+def _impact_line(x: JsonObj) -> str:
+    """One affected location: its kind and risk, area and component, what a user should see there (before the
+    relationship, which a long line loses first)."""
+    tags = ", ".join(y for y in (_flat(x.get("dependency_kind")), _flat(x.get("risk"))) if y)
+    where = ", ".join(y for y in (_flat(x.get("area")), _flat(x.get("component"))) if y)
+    expected = _flat(x.get("expected"))
+    said = [where, f"expect: {expected}" if expected else "", _flat(x.get("relationship"))]
+    return core.short(f"- {x['id']} [{tags}]: " + " — ".join(y for y in said if y), LINE_CHARS)
+
+
 def _brief_impact(job: Job):
     """A ticket brief's Impact focus: plan.json's impact_map entries on this page or named by a given case's
     impact_ids, at most IMPACT_LINES, each one short line (no page graph: tests/test_graph.py NoGraph)."""
@@ -226,11 +236,7 @@ def _brief_impact(job: Job):
     named = {str(i) for c in job.given for i in (c["impact_ids"] if isinstance(c.get("impact_ids"), list) else [])}
     page = core.norm_route(job.page)
     lines = [
-        core.short(
-            f"- {x['id']} [{', '.join(y for y in (_flat(x.get('dependency_kind')), _flat(x.get('risk'))) if y)}]: "
-            f"{_flat(x.get('area'))} — {_flat(x.get('relationship'))}",
-            LINE_CHARS,
-        )
+        _impact_line(x)
         for x in results.impact_items(job.plan)
         if x["id"] in named or (x.get("route") and core.norm_route(x.get("route")) == page)
     ]
