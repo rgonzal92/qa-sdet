@@ -83,9 +83,6 @@ _JSX_ROUTE_TAG = re.compile(r"<(/)?Route\b")
 _CUSTOM_NAV = re.compile(
     r"""\baddEventListener\s*\(\s*['"](?:hashchange|popstate)['"]|\bon(?:hashchange|popstate)\s*="""
 )
-# a shared file the climb crossed that many files import and that itself gathers many (a root store): a route reached
-# only through one is marked, never dropped. shortcut: fixed counts, tune them if a real app marks too much or too little
-HUB_IMPORTERS, HUB_IMPORTS = 15, 8
 _JSX_PATH = re.compile(r"\bpath\s*=\s*\{?\s*(['\"`])([^'\"`\n]*)\1")
 _JSX_COMPONENT = re.compile(
     r"\belement\s*=\s*\{\s*<\s*([A-Za-z_$][\w$.]*)|\b(?:component|Component)\s*=\s*\{\s*([A-Za-z_$][\w$.]*)\s*\}"
@@ -981,17 +978,6 @@ def _gaps(idx: Index, reached: set[str]) -> list[Spot]:
     return spots
 
 
-def _hubs(idx: Index, files: set[str]) -> set[str]:
-    """The files among `files` that many import and that gather many themselves (HUB_IMPORTERS, HUB_IMPORTS)."""
-    into: dict[str, set[str]] = {}
-    for m in idx.mods.values():
-        for e in m.edges:
-            if e.target and e.target != m.path:
-                into.setdefault(e.target, set()).add(m.path)
-    gathers = lambda f: len({e.target for e in idx.mods[f].edges if e.target and e.target != f})
-    return {f for f in files if f in idx.mods and len(into.get(f, ())) >= HUB_IMPORTERS and gathers(f) >= HUB_IMPORTS}
-
-
 def _shells(idx: Index, routers: set[str], route_files: set[str]) -> set[str]:
     """The app shell: each entry file (nothing imports it) whose imports lead to a router. The routes render inside it,
     so the climb ends there, and reaching it is no gap."""
@@ -1050,18 +1036,11 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonOb
         taint.setdefault(f, t)
     reached = set(taint)
     spots += seed_spots + endpoint_spots + _gaps(idx, reached - handlers)
-    hubs = _hubs(idx, reached - set(seeds) - stops - handlers)
-    without = set(walk(idx, {f: k for f, k in seeds.items() if f not in handlers}, stops | handlers | hubs, via)[0])
+    spots = [s for s in spots if s.kind != "custom-router" or s.file in reached]  # only a chooser the change reaches
     out_routes = []
     for f in sorted(reached & set(route_files)):
-        path = _chain(taint, f)
-        chain = [idx.show(x) for x in path]
-        hub = next((x for x in path if x in hubs), None) if f not in without else None
-        out_routes += [
-            {"route": r, "component": c, "file": idx.show(f), "chain": chain}
-            | ({"shared": idx.show(hub)} if hub else {})
-            for r, c in route_files[f]
-        ]
+        chain = [idx.show(x) for x in _chain(taint, f)]
+        out_routes += [{"route": r, "component": c, "file": idx.show(f), "chain": chain} for r, c in route_files[f]]
     for f in sorted(reached - set(route_files) - shells - climbed - handlers):
         chain = _chain(taint, f)
         text = (

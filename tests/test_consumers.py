@@ -336,39 +336,6 @@ class SmallRepos(Base):
         )
         self.assertEqual(found["unresolved"], [])
 
-    def test_a_route_reached_only_through_a_shared_store_is_marked_with_it(self):
-        """Found on a real app: a settings slice joins a root store that every page imports, so the climb reached pages
-        that never read the setting. They stay (a page reading it through a generic hook is reached the same way) but
-        carry `shared`: the file many import that the route was reached only through. A page that imports the
-        slice's own selector is reached without it and carries none."""
-        slices = [f"s{n}" for n in range(9)]
-        pages = [f"P{n}" for n in range(16)]
-        files = {
-            "src/store/settings.ts": "export const selectUnit = (s) => s.settings.unit;\nexport const settings = {};\n",
-            "src/store/index.ts": "import { settings } from './settings';\n"
-            + "".join(f"import {{ {s} }} from './{s}';\n" for s in slices)
-            + f"export const store = {{ settings, {', '.join(slices)} }};\n"
-            "export const useAppSelector = (f) => f(store);\n",
-            "src/pages/Direct.tsx": "import { selectUnit } from '../store/settings';\n"
-            "export default function Direct() { return selectUnit; }\n",
-            "src/routes.tsx": "import Direct from './pages/Direct';\n"
-            + "".join(f"import {p} from './pages/{p}';\n" for p in pages)
-            + "export const routes = [{ path: '/direct', element: <Direct /> },\n"
-            + "".join(f"  {{ path: '/{p.lower()}', element: <{p} /> }},\n" for p in pages)
-            + "];\n",
-        }
-        files |= {f"src/store/{s}.ts": f"export const {s} = {{}};\n" for s in slices}
-        files |= {
-            f"src/pages/{p}.tsx": "import { useAppSelector } from '../store';\n"
-            f"export default function {p}() {{ return useAppSelector((s) => s); }}\n"
-            for p in pages
-        }
-        found = walk(self, "src/store/settings.ts", "--repo", str(self.repo(files)))
-        shared = {r["route"]: r.get("shared") for r in found["routes"]}
-        self.assertIsNone(shared.pop("/direct"))
-        self.assertEqual(set(shared.values()), {"src/store/index.ts"})
-        self.assertEqual(len(shared), 16)
-
     def test_nested_route_tags_join_their_parent_paths(self):
         """Found on a real app: a print router nests <Route> tags, and the finder named `:reportId` a route."""
         files = {
@@ -401,6 +368,9 @@ class SmallRepos(Base):
         kinds = {u["kind"]: u for u in found["unresolved"]}
         self.assertIn("custom-router", kinds)
         self.assertEqual(kinds["custom-router"]["file"], "src/app.js")
+        files["src/other.js"] = "export const other = 1;\n"  # a change the chooser never reaches: no gap of its
+        found = walk(self, "src/other.js", "--repo", str(self.repo(files, name="web2")))
+        self.assertNotIn("custom-router", {u["kind"] for u in found["unresolved"]})
 
     def test_route_objects_a_helper_returns_with_wrapped_lazy_pages_and_nested_children(self):
         """Found on a real app: RouteObject[] built in a file under a routes folder, handed to useRoutes elsewhere;
