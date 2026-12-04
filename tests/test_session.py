@@ -846,27 +846,53 @@ class PageStart(Base):
     def test_a_section_url_opens_its_host_page_and_prints_the_click_path(self):
         """#28, ADR 0015: on a host route sectionHosts lists, `#/section/...` is a key, not an address: page-start opens
         the host page without it and prints the section's click path (its group, then its titles)."""
-        section = "https://qa.example.com/app/devices/console#/section/gateway/network/ports"
+        section = "https://qa.example.com/app/workspace#/section/group-a/settings/general"
         signed_in = [done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
-        self.config(**self.CFG, sectionHosts=["/devices/console"])
+        self.config(**self.CFG, sectionHosts=["/workspace"])
         code, out, mrun = self.start([*signed_in, done(0, out="1.43.0\n")], url=section)
         self.assertEqual((code, out["status"]), (0, "ok"))
-        self.assertEqual(out["url"], "https://qa.example.com/app/devices/console")
+        self.assertEqual(out["url"], "https://qa.example.com/app/workspace")
         self.assertEqual(
             out["section"],
             {
-                "route": "/devices/console#/section/gateway/network/ports",
-                "group": "gateway",
-                "titles": ["network", "ports"],
+                "route": "/workspace#/section/group-a/settings/general",
+                "group": "group-a",
+                "titles": ["settings", "general"],
             },
         )
         said = " ".join(" ".join(c[0][0]) for c in mrun.call_args_list)
-        self.assertIn("https://qa.example.com/app/devices/console", said)
+        self.assertIn("https://qa.example.com/app/workspace", said)
         self.assertNotIn("#/section", said)
         self.config(**self.CFG)  # without sectionHosts nothing changes: the URL is opened as given
         code, out, mrun = self.start([*signed_in, done(0, out="1.43.0\n")], url=section)
         self.assertEqual((code, out["url"], "section" in out), (0, section, False))
-        self.assertIn("#/section/gateway", " ".join(" ".join(c[0][0]) for c in mrun.call_args_list))
+        self.assertIn("#/section/group-a", " ".join(" ".join(c[0][0]) for c in mrun.call_args_list))
+
+    def test_an_explore_page_start_on_a_section_maps_nothing_of_its_host(self):
+        """The host page page-start opens is not the section: its states and links are the host's, so an explore run
+        on a section asks for no `probe map` look and its run file gets none."""
+        from qa_sdet import ops
+
+        self.config(**self.CFG, sectionHosts=["/workspace"])
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        route = "/workspace#/section/group-a/settings/general"
+        url = f"https://qa.example.com/app{route}"
+        d = self.rundir("2026-12-04-explore-workspace")
+        run_folder.brief(d, "sec").write_text(
+            f"# Explorer brief\nroute: {route}\ntarget: {url}\nslug: sec\nrun_id: explore-sec-1\nmode: explore\n"
+        )
+        ops.marker_start(self.proj, run_dir=d, slug="sec")
+        state = {"host": "qa.example.com", "hasPassword": False, "status": 200, "builds": [{"text": "1.43.0"}]}
+        looks = [{"top": {"v": [], "frames": 0}, "frames": []}]
+        code, out, mrun = self.start(
+            [done(0, out="opened"), done(0, out=json.dumps({**state, "looks": looks}))], url=url
+        )
+        self.assertEqual((code, out["recorded"], "map" in out), (0, "run-sec.json", False))
+        asked = json.loads(mrun.call_args_list[1][0][0][-1].split("const D = ", 1)[1].split(";\n", 1)[0])["looks"]
+        self.assertEqual(len(asked), 1)  # the broken-output look only
+        doc = json.loads(run_folder.run_file(d, "sec").read_text())
+        self.assertEqual((doc["target"], doc["build"]), (route, "1.43.0"))
+        self.assertFalse([p for p in doc.get("pages") or [] if p.get("states") or p.get("transitions")])
 
     def test_without_build_source_the_build_from_qa_mem_stale_is_used(self):  # no browser-readable build
         cfg = {k: v for k, v in self.CFG.items() if k != "buildSource"}

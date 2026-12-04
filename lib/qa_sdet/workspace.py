@@ -315,6 +315,13 @@ def page_route(url: object) -> str:
     return core.norm_route(rest or "/")
 
 
+def run_page_route(url: object, brief_route: object) -> str:
+    """page_route in a run on its brief's route: a section's host page is that section, since the section keeps its
+    host page's URL (ADR 0015)."""
+    route, section = page_route(url), core.section_of(brief_route)
+    return section.route if section and route == section.host else route
+
+
 def read_marker(qa_out: str | Path) -> JsonObj | None:
     """The run marker in qa_out (.active, a JSON object, never through a link); None without one or when unreadable."""
     try:

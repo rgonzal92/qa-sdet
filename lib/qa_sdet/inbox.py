@@ -565,6 +565,7 @@ def prep(con, project, key_args, *, query="", repos=()):
                 "buildSource",
                 "releaseTemplates",
                 "inboxJql",
+                "sectionHosts",  # the host pages whose sections a plan names by their routes (ADR 0015)
             )
             if cfg.get(k) is not None
         },

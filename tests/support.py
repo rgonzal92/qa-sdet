@@ -256,6 +256,7 @@ class Base(unittest.TestCase):
         self.saved = (core.CONFIG, core.DATA_DIR, dict(os.environ))
         core.CONFIG = self.t / "config" / "config.json"
         core.DATA_DIR = self.t / "data" / "qa-sdet"
+        core.reset_section_hosts()
         os.environ.update(
             HOME=str(self.t / "home"),
             QA_MEM_DB=str(self.t / "m.db"),
@@ -279,6 +280,7 @@ class Base(unittest.TestCase):
         assert str(core.CONFIG).startswith(self.tmp.name), f"a test must not write the real config: {core.CONFIG}"
         core.CONFIG.parent.mkdir(parents=True, exist_ok=True)
         core.CONFIG.write_text(json.dumps(cfg))
+        core.reset_section_hosts()  # read once a process: a test's new config is a new process's
 
     def rundir(self, name="2026-11-23-PROJ-1+PROJ-2", plan=None, runs=()):
         d = self.proj / "qa-out" / name

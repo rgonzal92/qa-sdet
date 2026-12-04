@@ -670,8 +670,8 @@ def prune(project, days=7, t=None, run=None):
 def page_start(url):
     """The explorer's start in one call: open the `qa` session at `url` in the signed-in profile, check the sign-in, read
     the build, then look for broken output (`probe broken`, its frames too) and, in explore mode, map the page's states
-    and links (`probe map`) into the run file. A section's URL (core.section_path) opens its host page, and `section`
-    says how to reach it: {route, group, titles}. Prints one JSON line: {status: ok, build, url, broken, map} with the
+    and links (`probe map`) into the run file. A section's URL (core.section_of) opens its host page, maps nothing,
+    and `section` says how to reach it: {route, group, titles}. Prints one JSON line: {status: ok, build, url, broken, map} with the
     browser left open (exit 0), or {status: blocked, block_scope: browser|session|page, reason} (exit 1; a sign-in page
     closes the browser, an HTTP error page leaves it open for the explorer's finish)."""
     from . import probe  # here: only page-start loads it
@@ -679,16 +679,16 @@ def page_start(url):
     cfg, hosts = session.qa_config("page-start")
     if not core.url_allowed(url, hosts):
         raise core.BadInput(f"page-start: {url!r} must be an http(s) URL in allowedHosts ({sorted(hosts)})")
+    section = core.section_of(page_route(url))  # its `#/section/...` part is a key, not an address (ADR 0015)
     live = _live_brief(url)
-    explore = live if live and live[2].get("mode") == "explore" else None
+    # a section opens on its host page, whose states and links are the host's, not the section's: no map
+    explore = live if live and live[2].get("mode") == "explore" and not section else None
     looks = [probe.look(probe.BROKEN_JS), *([probe.MAP_LOOK] if explore else [])]
-    route = page_route(url)
-    click = core.section_path(route, cfg)  # a section's `#/section/...` is its key, not an address (ADR 0015)
-    started, parsed = session.start_page(cfg, hosts, url.partition("#")[0] if click else url, looks=looks)
+    started, parsed = session.start_page(cfg, hosts, url.partition("#")[0] if section else url, looks=looks)
     mapped: dict = {}
     if started["status"] == "ok":
-        if click:
-            started["section"] = {"route": route, "group": click[0], "titles": click[1:]}
+        if section:
+            started["section"] = {"route": section.route, "group": section.group, "titles": section.titles}
         mapped = _start_probes(cfg, hosts, started, explore, parsed.get("looks"))
         if started.get("probe_failed"):
             session.notice("probe_failed", {"detail": started["probe_failed"]})

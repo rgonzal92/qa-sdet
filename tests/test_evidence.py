@@ -538,6 +538,28 @@ class Evidence(Base):
         self.assertEqual(code, 1)
         self.assertEqual(len(run_folder.browser_file(run, "zones", "auto-locators").read_text().splitlines()), 1)
 
+    def test_a_locator_found_on_a_sections_host_page_goes_to_the_section(self):
+        """#28, ADR 0015: page-start leaves a section's run on its host page's URL; what evidence found there is the
+        brief's section's, not the host page's."""
+        import time
+
+        route = "/workspace#/section/group-a/settings/general"
+        self.config(qaBaseUrl="https://qa.example.com/app", sectionHosts=["/workspace"])
+        run = self.rundir("2026-12-04-PROJ-1")
+        run_folder.brief(run, "sec").write_text(f"# Explorer brief\nroute: {route}\nslug: sec\nmode: ticket\n")
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        (self.home / ".active").write_text(
+            json.dumps({"expires": time.time() + 3600, "run_dir": str(run), "slug": "sec"})
+        )
+        for n, href in enumerate(("https://qa.example.com/app/workspace", "https://qa.example.com/app/other")):
+            res = rc_res(boxes=[[10, 20, 30, 40]], shot=True, href=href)
+            code, *_ = self.run_evidence(
+                "--locator", "getByLabel('Name')", "--label", LABEL, png=run / f"evidence/TC-{n}.png", outputs=[res]
+            )
+            self.assertEqual(code, 0)
+        lines = run_folder.browser_file(run, "sec", "auto-locators").read_text().splitlines()
+        self.assertEqual([json.loads(x)["route"] for x in lines], [route, "/other"])
+
     def test_selector_box_and_screenshot_are_one_call_drawn_with_pillow(self):
         """Scroll, box and screenshot in one fixed run-code: one settle wait, and nothing moves between the box and the
         image. The selector and the image's path enter as JSON data only."""

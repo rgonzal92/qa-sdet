@@ -418,11 +418,30 @@ def txt(v: object, field: str) -> str | None:
 
 
 _JSESSIONID_RE = re.compile(r"(?i);jsessionid=[^/;]*")
-SECTION = "section"  # `<host route>#/section/<group>/<title path>`: a section's made-up route (ADR 0015)
+SECTION_SEGMENT = "section"  # `<host route>#/section/<group>/<title path>`: a section's made-up route (ADR 0015)
+_SECTION_HOSTS: dict[str, frozenset[str]] = {}  # section_hosts, read once a process
+
+
+def section_hosts() -> frozenset[str]:
+    """The config's `sectionHosts` as routes, read once a process (reset_section_hosts: after the config changed). An
+    entry that is no route path, or holds a `#` or `?`, names no host (qa-mem doctor says so)."""
+    if "" not in _SECTION_HOSTS:
+        listed = config().get("sectionHosts")
+        _SECTION_HOSTS[""] = frozenset(
+            norm_route(h)  # no `#` in it: norm_route never comes back here
+            for h in (listed if isinstance(listed, list) else ())
+            if isinstance(h, str) and h.strip().startswith("/") and not {"#", "?"} & set(h)
+        )
+    return _SECTION_HOSTS[""]
+
+
+def reset_section_hosts() -> None:
+    _SECTION_HOSTS.clear()
 
 
 def norm_route(r: object) -> str:
-    """'/form.html', 'http://host/form.html?x=1', '/form.html/' -> '/form.html'. Keeps SPA hash routes (#/..., #!/...)."""
+    """'/form.html', 'http://host/form.html?x=1', '/form.html/' -> '/form.html'. Keeps SPA hash routes (#/..., #!/...);
+    a section route on a host route sectionHosts lists keeps its titles, lower case, a space as `-` (ADR 0015)."""
     r = str(r or "").strip()
     if not r:
         return ""
@@ -434,22 +453,34 @@ def norm_route(r: object) -> str:
     path = mask_ids(_JSESSIONID_RE.sub("", parts.path)) or "/"
     f = parts.fragment.split("?")[0]
     bang = "!" if f.startswith("!/") else ""  # AngularJS hashbang routes: #!/incidents
-    frag = mask_ids(f[len(bang) :]) if f[len(bang) :].startswith("/") else ""
-    segs = _segments(f) if f.startswith("/") else []
-    if segs[:1] == [SECTION]:  # a section's tree titles are names, never record ids (ADR 0015)
-        frag = "/" + "/".join(segs)
+    rest = f[len(bang) :] if f[len(bang) :].startswith("/") else ""
+    segs = _segments(rest)
+    if not bang and segs[:1] == [SECTION_SEGMENT] and path in section_hosts():  # tree titles, never record ids
+        frag = "/" + "/".join("-".join(x.lower().split()) for x in segs)
+    else:
+        frag = mask_ids(rest)
     return path + (f"#{bang}{frag}" if frag else "")
 
 
-def section_path(route: object, cfg: object) -> list[str]:
-    """The click path of a section route whose host route the config's `sectionHosts` lists: its group, then its tree
-    titles ('/devices/console#/section/gateway/network/ports' -> ['gateway', 'network', 'ports']); [] for any other
-    route, and for every route without sectionHosts."""
-    host, mark, rest = norm_route(route).partition(f"#/{SECTION}/")
-    listed = cfg.get("sectionHosts") if isinstance(cfg, dict) else None
-    if not mark or not isinstance(listed, list) or host not in {norm_route(h) for h in listed if isinstance(h, str)}:
-        return []
-    return rest.split("/")
+@record
+class Section:
+    """A section of an app that keeps its URL, read from its made-up route (ADR 0015)."""
+
+    route: str  # `<host route>#/section/<group>/<title path>`, normalized
+    host: str  # the host page's route: page-start opens it, without the section part
+    group: str  # the group whose record the explorer picks first
+    titles: list[str]  # the tree titles to click after it, in order; [] for the group's own screen
+
+
+def section_of(route: object) -> Section | None:
+    """The section a route names, when its host route is one sectionHosts lists
+    ('/workspace#/section/group-a/settings/general' -> host /workspace, group group-a, titles settings, general)."""
+    r = norm_route(route)
+    host, mark, rest = r.partition(f"#/{SECTION_SEGMENT}/")
+    if not mark or host not in section_hosts():
+        return None
+    group, *titles = rest.split("/")
+    return Section(route=r, host=host, group=group, titles=titles)
 
 
 def route_hash(fragment: str) -> str:

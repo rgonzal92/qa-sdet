@@ -724,12 +724,14 @@ def _boxes_of(res: dict[str, Any]) -> list[tuple[int, int, int, int]]:
 
 
 def _learned(png: Path, href: object, locs: list[str]) -> None:
-    """The --locator targets the page found, for ingest to save under the page they were on: only in the live run's
-    own folder (the explorer's evidence/), never another run's."""
+    """The --locator targets the page found, for ingest to save under the page they were on (a section's host page is
+    the brief's section): only in the live run's own folder (the explorer's evidence/), never another run's."""
     from . import workspace
 
     live = workspace.live_run() if locs and isinstance(href, str) else None
-    if not live or live[1].resolve() != png.parent.parent.resolve() or not (route := workspace.page_route(href)):
+    if not live or live[1].resolve() != png.parent.parent.resolve():
+        return
+    if not (route := workspace.run_page_route(href, run_folder.brief_fields(live[1], live[2]).get("route"))):
         return
     for loc in locs:
         locators.append_auto_locator(

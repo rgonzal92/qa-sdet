@@ -95,6 +95,24 @@ def _test_data(job: Job) -> list[str]:
     return ["", head, core.short("\n".join(lines), TEST_DATA_CAP)]
 
 
+def _section_line(section: core.Section) -> str:
+    """How the explorer reaches a section of an app that keeps its URL (ADR 0015): page-start and every run-cases case
+    start on its host page, so each case's steps open the section first."""
+    say = lambda x: f"'{core.short(x, 60)}'"
+    clicks = (
+        ", then click the tree titles " + " > ".join(map(say, section.titles)) + " in order (lower case, `-` for a "
+        "space, as the route spells them)"
+        if section.titles
+        else " (the group's own screen: no title to click)"
+    )
+    return (
+        f"section: page-start opens {section.host}; pick a record of the group {say(section.group)} (none: BLOCKED, "
+        f"needs_setup){clicks}. run-cases starts each case at {section.host}: begin each case's steps with that pick"
+        + (" and those clicks" if section.titles else "")
+        + "; record all under the route above"
+    )
+
+
 def _brief_head(job: Job):
     """The brief's first part: the target and flags, how to open a record, the config, what the run may change, the
     charter and the project's qa-rules.md."""
@@ -113,13 +131,8 @@ def _brief_head(job: Job):
         f"mode: {job.mode}",
         f"faults: {'yes' if job.order.faults else 'no'}",
     ]
-    if click := core.section_path(job.page, job.cfg):  # ADR 0015: a section keeps its host page's URL
-        out.append(
-            f"section: page-start opens {job.page.partition('#')[0]}; pick a record of the group "
-            f"'{core.short(click[0], 60)}' (none: BLOCKED, needs_setup), then click the tree titles "
-            + " > ".join(f"'{core.short(x, 60)}'" for x in click[1:])
-            + " in order (lower case, `-` for a space, as the route spells them); record all under the route above"
-        )
+    if section := core.section_of(job.page):
+        out.append(_section_line(section))
     if job.order.open_record:
         out.append(
             "open a record: the target is a list page; open one record and test its detail page (an edit there is a "

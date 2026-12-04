@@ -6,7 +6,7 @@ import json
 import unittest
 from unittest import mock
 
-from support import PLAN1, Base
+from support import PLAN1, Base, core
 
 from qa_sdet import impact_map, run_folder
 
@@ -174,22 +174,24 @@ class PlanLint(unittest.TestCase):
 
     def test_a_section_route_is_a_route_of_its_own(self):
         """#28, ADR 0015: a plan names the sections a ticket touches by their made-up routes; a case covers a section's
-        location on that section only (port 2's is not port 3's, nor the host page's)."""
-        port = "/devices/console#/section/gateway/ports/{}".format
+        location on that section only (item 2's is not item 3's, nor the host page's)."""
+        item = "/workspace#/section/group-a/items/{}".format
         cases = [
-            {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": port(2), "impact_ids": ["IMP-1"]},
-            {"id": "TC-2", "ticket": "PROJ-1", "ac": "AC-1", "route": port(3), "impact_ids": ["IMP-2"]},
+            {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": item(2), "impact_ids": ["IMP-1"]},
+            {"id": "TC-2", "ticket": "PROJ-1", "ac": "AC-1", "route": item(3), "impact_ids": ["IMP-2"]},
         ]
         impact = [
-            {"id": "IMP-1", "area": "Port 2", "route": port(2) + "/", "covering_cases": ["TC-1"]},
-            {"id": "IMP-2", "area": "Port 4", "route": port(4), "covering_cases": ["TC-2"]},
+            {"id": "IMP-1", "area": "Item 2", "route": item(2) + "/", "covering_cases": ["TC-1"]},
+            {"id": "IMP-2", "area": "Item 4", "route": item(4), "covering_cases": ["TC-2"]},
         ]
+        with mock.patch.dict(core._SECTION_HOSTS, {"": frozenset({"/workspace"})}):  # the config's sectionHosts
+            warnings = impact_map.read(plan(impact, cases)).warnings
         self.assertEqual(
-            impact_map.read(plan(impact, cases)).warnings,
+            warnings,
             [
-                f"IMP-2 ({port(4)}) names TC-2, which runs on {port(3)}: a case covers an affected location on its "
+                f"IMP-2 ({item(4)}) names TC-2, which runs on {item(3)}: a case covers an affected location on its "
                 "route only",
-                f"IMP-2 (Port 4, {port(4)}) has no case on its route and no exclusion_reason",
+                f"IMP-2 (Item 4, {item(4)}) has no case on its route and no exclusion_reason",
             ],
         )
 

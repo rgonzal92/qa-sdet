@@ -1420,7 +1420,7 @@ class Prep(Base):
 
         from qa_sdet import core, ingest
 
-        self.config(jiraKeyPrefix="PROJ", qaBaseUrl="https://qa.example", browser="chrome")
+        self.config(jiraKeyPrefix="PROJ", qaBaseUrl="https://qa.example", browser="chrome", sectionHosts=["/workspace"])
         con = core.connect()
         ingest.ingest(con, {**run(), "target": "/zones", "pages": [{"route": "/zones", "name": "Zones"}]})
         with con:
@@ -1448,6 +1448,7 @@ class Prep(Base):
         for key in ("allowedHosts", "ssoHost", "jiraProject", "buildSource"):
             self.assertIn(key, data["config_missing"])
         self.assertNotIn("qaBaseUrl", data["config_missing"])
+        self.assertEqual(data["config"]["sectionHosts"], ["/workspace"])  # the plan names its sections (ADR 0015)
         code = data["context"]["code"]["/zones"]
         self.assertEqual(sorted(code), ["[api] GET api/zones: list", "[rule] end date: after start"])  # no locator
 

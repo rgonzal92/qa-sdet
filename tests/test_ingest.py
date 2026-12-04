@@ -754,7 +754,11 @@ class Sections(MemBase):
     """#28, ADR 0015: a section of an app that keeps its URL is its own page under its made-up route; the host page's
     rows stay its own."""
 
-    HOST, SECTION = "/devices/console", "/devices/console#/section/gateway/ports/2"
+    HOST, SECTION = "/workspace", "/workspace#/section/group-a/items/2"
+
+    def setUp(self):
+        super().setUp()
+        self.config(sectionHosts=[self.HOST])
 
     def visit(self, route, fact, locator, **page):
         r = run("1.0", facts=[{"kind": "rule", "text": fact}], locators=[{"name": fact, "locator": locator}], **page)
@@ -762,22 +766,35 @@ class Sections(MemBase):
         ingest.ingest(self.con, r, "2026-12-04T10:00:00Z")
 
     def test_a_run_on_a_section_route_is_the_sections_page(self):
-        other = "/devices/console#/section/gateway/ports/3"
-        self.visit(self.HOST, "the console lists devices", "getByRole('tree')", transitions=[{"to": other}])
-        self.visit(self.SECTION, "port 2 speed is 1-10000", "getByLabel('Speed')")
+        other = "/workspace#/section/group-a/items/3"
+        self.visit(self.HOST, "the workspace lists groups", "getByRole('tree')", transitions=[{"to": other}])
+        self.visit(self.SECTION, "item 2 size is 1-100", "getByLabel('Size')")
         host, section = cards.card(self.con, self.HOST), cards.card(self.con, self.SECTION)
         self.assertIn(f"PAGE {self.SECTION} ", section)
-        self.assertIn("port 2 speed is 1-10000", section)
-        self.assertIn("getByLabel('Speed')", section)
-        self.assertNotIn("the console lists devices", section)
+        self.assertIn("item 2 size is 1-100", section)
+        self.assertIn("getByLabel('Size')", section)
+        self.assertNotIn("the workspace lists groups", section)
         self.assertIn(f"PAGE {self.HOST} ", host)
-        self.assertNotIn("port 2 speed", host)
-        self.assertNotIn("getByLabel('Speed')", host)
-        self.assertIn("NO CARD", cards.card(self.con, "/devices/console#/section/gateway/ports/4"))
+        self.assertNotIn("item 2 size", host)
+        self.assertNotIn("getByLabel('Size')", host)
+        self.assertIn("NO CARD", cards.card(self.con, "/workspace#/section/group-a/items/4"))
         from qa_sdet import gaps  # a section no run explored counts like any page
 
         line = next(x for x in gaps.gaps(self.con).splitlines() if x.startswith(f"- {other} "))
         self.assertIn("never explored", line)
+
+    def test_a_sections_locator_the_code_map_places_on_its_host_stays_on_the_section(self):
+        """A section's code is its host page's: the code map names its fields there. A run on the section that also
+        visited the host keeps them on the section (locators.owned moves a locator to the one other page the code map
+        places it on)."""
+        with self.con:
+            self.con.execute(
+                "INSERT INTO codemap(page,kind,label,value,file,repo,area,ts,src) VALUES(?,?,?,?,?,?,?,?,?)",
+                (self.HOST, "locator", "Size", "getByLabel('Size')", "src/Item.tsx:3", "/repo", "frontend", "t", "src/Item.tsx"),
+            )  # fmt: skip
+        self.visit(self.SECTION, "item 2 size is 1-100", "getByLabel('Size')", transitions=[{"to": self.HOST}])
+        pages = dict(self.con.execute("SELECT name, page FROM locators").fetchall())
+        self.assertEqual(pages, {"item 2 size is 1-100": self.SECTION})
 
 
 if __name__ == "__main__":

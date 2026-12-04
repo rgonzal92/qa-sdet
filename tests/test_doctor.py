@@ -735,13 +735,13 @@ class DoctorRun(Base):
             (dict(devRoutes={"segments": "internal"}), "FIX  devRoutes is an object"),
             (dict(devRoutes={"keep": ["/demo", ""]}), "FIX  devRoutes is an object"),
             (
-                dict(sectionHosts="/devices/console"),
-                'FIX  sectionHosts is a list of host routes  -> e.g. "sectionHosts": ["/devices/console"]',
+                dict(sectionHosts="/workspace"),
+                'FIX  sectionHosts is a list of host routes  -> e.g. "sectionHosts": ["/workspace"]',
             ),
-            (dict(sectionHosts=["devices/console"]), "FIX  sectionHosts is a list of host routes"),
-            (dict(sectionHosts=["/devices/console#/section/a"]), "FIX  sectionHosts is a list of host routes"),
-            (dict(sectionHosts=["/devices/console?x=1"]), "FIX  sectionHosts is a list of host routes"),
-            (dict(sectionHosts=["/devices/console", 7]), "FIX  sectionHosts is a list of host routes"),
+            (dict(sectionHosts=["workspace"]), "FIX  sectionHosts is a list of host routes"),
+            (dict(sectionHosts=["/workspace#/section/a"]), "FIX  sectionHosts is a list of host routes"),
+            (dict(sectionHosts=["/workspace?x=1"]), "FIX  sectionHosts is a list of host routes"),
+            (dict(sectionHosts=["/workspace", 7]), "FIX  sectionHosts is a list of host routes"),
             (
                 dict(qaBaseUrl="https://user:pw@qa.example.com"),
                 "FIX  qaBaseUrl has no user name, password or backslash",
@@ -754,7 +754,7 @@ class DoctorRun(Base):
             self.assertIn(want, out, bad)
             self.assertNotIn("add the qaBaseUrl host to allowedHosts", out, bad)
         dev = {"segments": ["internal"], "keep": ["/demo", "#/mock/ok"]}
-        hosts = ["/devices/console"]
+        hosts = ["/workspace"]
         self.config(**GOOD, pluginLog=False, mapRoute="/#/map", jiraProject="PROJ", devRoutes=dev, sectionHosts=hosts)
         out = self.run_doctor()[1]
         self.assertNotIn("unknown config key", out)

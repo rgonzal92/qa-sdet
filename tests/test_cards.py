@@ -242,29 +242,33 @@ class Card(MemBase):
         )
 
     def test_a_section_route_keeps_its_titles(self):
-        """#28, ADR 0015: a section of an app that keeps its URL is the made-up route `<host route>#/section/<group>/
-        <title path>`. Its segments are tree titles, never record ids: a title like `2` or a long hex word stays."""
-        section = "/devices/console#/section/gateway/ports/2"
+        """#28, ADR 0015: on a host route sectionHosts lists, a section of an app that keeps its URL is the made-up
+        route `<host route>#/section/<group>/<title path>`. Its segments are tree titles, never record ids (a title like
+        `2` or a long hex word stays), each in lower case with a space as `-`. Without the key, nothing changes."""
+        section = "/workspace#/section/group-a/items/2"
+        self.assertEqual(core.norm_route(section), "/workspace#/section/group-a/items/:id")  # no sectionHosts yet
+        self.assertEqual(core.section_of(section), None)
+        self.config(sectionHosts=["/workspace", "/teams/7/board", 7, "/x#/section/y"])
         self.assertEqual(core.norm_route(section), section)
         self.assertEqual(core.norm_route(f"https://qa.example.com{section}/ "), section)
-        self.assertNotEqual(core.norm_route(section), core.norm_route("/devices/console#/section/gateway/ports/3"))
-        hexy = "/devices/console#/section/gateway/deadbeefdeadbeefdeadbeef"
+        self.assertEqual(
+            core.norm_route("/workspace#/section/Group A/General  Settings/ "),
+            "/workspace#/section/group-a/general-settings",
+        )
+        self.assertNotEqual(core.norm_route(section), core.norm_route("/workspace#/section/group-a/items/3"))
+        hexy = "/workspace#/section/group-a/deadbeefdeadbeefdeadbeef"
         self.assertEqual(core.norm_route(hexy), hexy)
-        self.assertEqual(core.norm_route("/devices/12/console#/section/a/b"), "/devices/:id/console#/section/a/b")
-        self.assertEqual(core.norm_route("/#/section/12"), "/#/section/12")
-        self.assertEqual(core.norm_route("/#!/section/12"), "/#!/section/:id")  # a hashbang route is the app's own
-        self.assertEqual(core.norm_route("/#/sections/12"), "/#/sections/:id")
-        cfg = {"sectionHosts": ["/devices/console", 7]}
-        self.assertEqual(core.section_path(section, cfg), ["gateway", "ports", "2"])
-        self.assertEqual(core.section_path(f"https://qa.example.com{section}", cfg), ["gateway", "ports", "2"])
-        for route, c in (
-            (section, {}),  # no sectionHosts: an address like any other
-            (section, {"sectionHosts": "/devices/console"}),
-            ("/devices/other#/section/gateway/ports", cfg),
-            ("/devices/console", cfg),
-            ("/devices/console#/section", cfg),
-        ):
-            self.assertEqual(core.section_path(route, c), [], (route, c))
+        self.assertEqual(core.norm_route("/teams/12/board#/section/a/b"), "/teams/:id/board#/section/a/b")
+        self.assertEqual(core.norm_route("/other#/section/12"), "/other#/section/:id")  # not a host: the app's own
+        self.assertEqual(core.norm_route("/workspace#!/section/12"), "/workspace#!/section/:id")
+        self.assertEqual(core.norm_route("/workspace#/sections/12"), "/workspace#/sections/:id")
+        got = core.section_of(section)
+        self.assertEqual(
+            (got.route, got.host, got.group, got.titles), (section, "/workspace", "group-a", ["items", "2"])
+        )
+        self.assertEqual(core.section_of("/workspace#/section/group-a").titles, [])  # the group's own screen
+        for route in ("/workspace", "/workspace#/section", "/other#/section/a/b", "/workspace#/sections/a"):
+            self.assertIsNone(core.section_of(route), route)
 
     def test_a_session_id_in_the_path_is_no_part_of_the_route(self):  # found in audit: one card and bug per session
         for url in (

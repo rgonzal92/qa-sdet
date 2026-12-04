@@ -1018,6 +1018,30 @@ class Batched(RunCasesBase):
     BATCH = True
     URL = f"{BASE}/form"
 
+    def test_a_sections_cases_start_on_its_host_page_and_save_their_locators_under_the_section(self):
+        """#28, ADR 0015: a section keeps its host page's URL. Each case goes to the host page (the section part is a
+        key, not an address), the first one not at all when page-start left the host page open; its steps open the
+        section first (the brief says so). What the steps saw work on the host page is the section's."""
+        host, route = f"{BASE}/workspace", "/workspace#/section/group-a/settings/general"
+        self.config(**CFG, sectionHosts=["/workspace"])
+        case = {"ticket": "PROJ-1", "ac": "AC-1", "route": route, "priority": "P1", "steps": ["x"], "expected": "y"}
+        plan = {**PLAN, "cases": [{**case, "id": "TC-1", "title": "a"}, {**case, "id": "TC-2", "title": "b"}]}
+        run_folder.plan(self.d).write_text(json.dumps(plan))
+        brief(self.d, slug="sec", route=route, extra=NOTHING)
+        run_folder.trace(self.d, "sec").write_text(json.dumps({"t": "o", "v": "qa-mem:page-start"}) + "\n")
+        answer = {"out": [{"k": 1}, {"k": 2, "v": "Saved"}], "urls": {"1": host}, "href": host, "end": END}
+        page = BatchPage(self.clock, [answer, answer])
+        page.url = host  # where page-start left it
+        steps_ = [
+            ["click", "getByRole('treeitem', { name: 'Settings' })"],
+            {"check": "getByRole('status')", "read": "text"},
+        ]
+        code, out, page = self.run_cases({"TC-1": steps_, "TC-2": steps_}, page, slug="sec")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c for c in page.calls if c[0] == "goto"], [["goto", host]])  # TC-2's
+        recs = [json.loads(x) for x in run_folder.browser_file(self.d, "sec", "auto-locators").read_text().splitlines()]
+        self.assertEqual({r["route"] for r in recs}, {route})
+
     def test_the_locators_a_batch_saw_work_go_to_the_sidecar_under_the_page_each_step_began_on(self):
         """Found live: 7 of 2,618 mapped locators were ever confirmed, as only a hand-sent record saved any."""
         answer = {

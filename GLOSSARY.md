@@ -280,8 +280,8 @@ One screen of the app, named by its route. A section is a page too, named by its
 _Avoid_: screen, view
 
 **Section**:
-One screen inside an app that does not change the URL, named by its click path under a host page: `<host route>#/section/<group>/<title path>`, the titles as shown, lower case, a space as `-`.
-_Avoid_: tab, subpage
+One screen inside an app that does not change the URL, named by its click path under a host page: `<host route>#/section/<group>/<title path>`, the titles as shown, lower case, a space as `-`. A screen picked from the host page's tree of a record's screens is a section; a tab, dialog or step that opens inside one screen is a page state.
+_Avoid_: subpage
 
 **Page state**:
 A part of a page that must be opened to be seen: a tab, dialog, drawer, wizard step or filtered view.

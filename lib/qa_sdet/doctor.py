@@ -521,10 +521,10 @@ OTHER_KEYS = (
     ("sessionIdleMinutes", (None,), lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 0,
      "sessionIdleMinutes is a whole number of minutes",
      "a whole number of minutes >= 0 (default 480; 0: the warm browser stays open until qa-mem session-close)"),
-    # core.section_path: a host route gets `#/section/...` appended, so it has no fragment or query of its own
+    # core.section_hosts: a host route gets `#/section/...` appended, so it has no fragment or query of its own
     ("sectionHosts", (None, []), lambda v: _str_list(v) and all(x.strip().startswith("/") and not {"#", "?"} & set(x) for x in v),
      "sectionHosts is a list of host routes",
-     'e.g. "sectionHosts": ["/devices/console"] (route paths under qaBaseUrl, no # or ?: ADR 0015)'),
+     'e.g. "sectionHosts": ["/workspace"] (route paths under qaBaseUrl, no # or ?: ADR 0015)'),
 )  # fmt: skip
 _PI_ROLES = ("explorer", "mapper")
 _PI_THINKING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}

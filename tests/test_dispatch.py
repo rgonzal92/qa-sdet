@@ -383,26 +383,37 @@ class Dispatch(Base):
 
     def test_a_section_brief_says_how_to_reach_the_section(self):
         """#28, ADR 0015: a section route on a host route sectionHosts lists is reached by its click path: a record of
-        its group, then its titles in order; the run's route stays the section route."""
+        its group, then its titles in order, at the start of every run-cases case too; the run's route stays the
+        section route. A group's own screen names no title to click."""
         from qa_sdet import ops
 
-        section = "/devices/console#/section/gateway/network/ports"
+        section = "/workspace#/section/group-a/settings/general"
         cfg = json.loads(core.CONFIG.read_text())
-        run = ops.make_rundir(self.proj, "explore-console")
+        run = ops.make_rundir(self.proj, "explore-workspace")
         run_folder.plan(run).write_text(json.dumps({"kind": "explore", "tickets": [], "cases": []}))
-        for listed, said in (([], False), (["/devices/console"], True)):
-            self.config(**cfg, sectionHosts=listed)
+
+        def line(route):
             (self.home / ".active").unlink(missing_ok=True)
-            code, out, err = cli("dispatch", str(run), "--route", section)
+            code, out, err = cli("dispatch", str(run), "--route", route)
             self.assertEqual(code, 0, err)
             text = Path(json.loads(out)["brief"]).read_text()
-            self.assertIn(f"route: {section}\ntarget: https://qa.example.com{section}\n", text)
-            line = next((x for x in text.splitlines() if x.startswith("section: ")), None)
-            self.assertEqual(line is not None, said, line)
-        self.assertIn("page-start opens /devices/console", line)
-        self.assertIn("a record of the group 'gateway'", line)
-        self.assertIn("BLOCKED, needs_setup", line)
-        self.assertIn("'network' > 'ports'", line)
+            self.assertIn(f"route: {route}\ntarget: https://qa.example.com{route}\n", text)
+            return next((x for x in text.splitlines() if x.startswith("section: ")), None)
+
+        self.config(**cfg)
+        self.assertIsNone(line(section))
+        self.config(**cfg, sectionHosts=["/workspace"])
+        said = line(section)
+        self.assertIn("page-start opens /workspace;", said)
+        self.assertIn("a record of the group 'group-a'", said)
+        self.assertIn("BLOCKED, needs_setup", said)
+        self.assertIn("click the tree titles 'settings' > 'general' in order", said)
+        self.assertIn(
+            "run-cases starts each case at /workspace: begin each case's steps with that pick and those clicks", said
+        )
+        said = line("/workspace#/section/group-a")
+        self.assertNotIn("click the tree titles", said)
+        self.assertIn("no title to click", said)
 
     def test_resume_and_retest_in_a_ticket_folder(self):
         """qa-run's and qa-verify's --resume and --retest run in the ticket's own folder, qa-out/tickets/<KEY>/: plan-find

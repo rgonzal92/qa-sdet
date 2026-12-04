@@ -238,7 +238,8 @@ def _code_pages(con):
 def owned(con, pages, target):
     """`pages` with each locator saved on the brief's page that the code map places only on one other page the run
     visited moved there: a run's top-level `locators` land on the brief's page, wherever it found them (found live:
-    a dialog's fields from a detail page listed on the list page)."""
+    a dialog's fields from a detail page listed on the list page). A section's stay: the code map places them on its
+    host page."""
     from . import codemap  # below this module
 
     route = core.norm_route(core.as_text(target)) if target else ""
@@ -250,6 +251,8 @@ def owned(con, pages, target):
     if home is None or visited <= {route}:
         return pages
     code, own = _code_pages(con), codemap.page_group(con, route)
+    if section := core.section_of(route):  # its code is its host page's: never moved there (ADR 0015)
+        own = own | codemap.page_group(con, section.host)
     for loc in core.dicts(home, "locators"):
         at = set(code.get(bare_locator(core.as_text(loc.get("locator"))), ()))
         there = {r for r in visited - {route} if at & codemap.page_group(con, r)}

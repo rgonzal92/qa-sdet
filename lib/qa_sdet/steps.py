@@ -136,11 +136,12 @@ class CaseRun:
     run: Path  # the run folder: qa-out/tickets/<run-folder>, qa-out/runs/<run-folder> or qa-out/<run-folder>
     slug: str  # the brief's slug: the request log and the bodies read are the page's
     case_id: str  # TC-n, as the brief gives it
-    target: str  # the brief's target URL: each case starts there
+    target: str  # the brief's target URL (a section's host page URL): each case starts there
     steps: list  # its steps, as parse checked them
     deadline: float  # time.monotonic() after which no step starts (BUDGET)
     goto: bool  # False: the page is at the target already (the first case, right after page-start)
     frames: tuple = ()  # (prefix, its parsed chain) of each frame the brief's FRAME: line names (_brief_frames)
+    route: str = ""  # the brief's route: the page what its steps saw work is saved under (workspace.run_page_route)
 
 
 # Locator parsing lives in evidence.py alongside LOCATOR_BUILD_JS (re-exported here for callers and tests).
@@ -942,7 +943,7 @@ def _worked(item: dict, r: dict) -> list[tuple[str, bool]]:
 
 def _learned(cr: CaseRun, url: str, locs: list[tuple[str, bool]]) -> None:
     """Each locator a step saw work, for ingest to save under the page its step began on (never a ref)."""
-    route = workspace.page_route(url) if url else ""
+    route = workspace.run_page_route(url, cr.route) if url else ""
     for loc, top in locs:
         if route and not locators.REF_RE.fullmatch(loc.strip()):
             rec = {"route": route, "locator": loc, "source": "run-cases", "exact": True}
@@ -1090,13 +1091,23 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
         print(f"run-cases: no browser open: run `qa-mem page-start '{target}'` first", file=sys.stderr)
         return 1
     here = at.data if at is not None else None
+    # a section's `#/section/...` part is a key, not an address: each case starts on its host page (ADR 0015)
+    opens = target.partition("#")[0] if core.section_of(fields.get("route")) else target
     for k, (cid, case) in enumerate(script.items()):
         if time.monotonic() >= deadline:
             left.append(cid)
             continue
-        goto = k > 0 or here not in (target, f"{target}/")
+        goto = k > 0 or here not in (opens, f"{opens}/")
         cr = CaseRun(
-            run=run, slug=slug, case_id=cid, target=target, steps=case, deadline=deadline, goto=goto, frames=frames
+            run=run,
+            slug=slug,
+            case_id=cid,
+            target=opens,
+            steps=case,
+            deadline=deadline,
+            goto=goto,
+            frames=frames,
+            route=fields.get("route", ""),
         )
         lines = run_case(cr)
         if lines is None:
