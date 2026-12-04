@@ -896,7 +896,7 @@ class Finish(RunFileBase):
             stop as stopped,
             mock.patch("subprocess.run") as run,
         ):
-            self.assertEqual(runfile._close_browser(), "browser close hung: stopped")
+            self.assertEqual(runfile.close_browser(), "browser close hung: stopped")
         self.assertEqual(stopped.call_args[0][0], session.profile_dir())
         self.assertFalse(run.called)
 
@@ -911,10 +911,10 @@ class Finish(RunFileBase):
                 mock.patch.object(session, "pw", side_effect=Browser(hangs=True)),
                 mock.patch.object(session, "_force_stop_profile", return_value=stopped),
             ):
-                said = runfile._close_browser()
+                said = runfile.close_browser()
         self.assertEqual(said, "browser close hung; could not stop it")
         with mock.patch.object(session, "pw", side_effect=Browser()):
-            runfile._close_browser()  # a close that went through: nothing to say
+            runfile.close_browser()  # a close that went through: nothing to say
         log = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()]
         self.assertEqual(
             [(r["kind"], r["killed"]) for r in log], [("browser_close_hung", True), ("browser_close_hung", False)]

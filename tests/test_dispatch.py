@@ -11,6 +11,8 @@ from unittest import mock
 
 from support import ROOT, Base, FakeBrowser, cli, core
 
+from qa_sdet import brief as briefs
+
 
 class Dispatch(Base):
     """`qa-mem dispatch <run-folder> --route <route>`: one explorer's setup and brief, so the coordinator never copies it by hand."""
@@ -165,7 +167,6 @@ class Dispatch(Base):
         self.assertNotIn("Impact focus", Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text())
 
     def test_a_brief_emits_optional_case_prerequisites_and_rationale(self):
-        from qa_sdet import ops
 
         plan = json.loads((self.run_dir / ".data/plan.json").read_text())
         plain_brief = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
@@ -199,7 +200,7 @@ class Dispatch(Base):
         self.assertIn("  Prerequisites: Role: editor; Zone qa-sdet-1 exists\n", brief)
         why_lines = [line for line in brief.splitlines() if line.startswith("  Why: ")]
         self.assertEqual(len(why_lines), 2)
-        self.assertLessEqual(len(why_lines[1]), ops.LINE_CHARS)
+        self.assertLessEqual(len(why_lines[1]), briefs.LINE_CHARS)
         self.assertTrue(why_lines[1].endswith("…"), why_lines[1])
         tc3_block = brief.split("- TC-3 ", 1)[1].split("\n\n", 1)[0]
         self.assertNotIn("Prerequisites:", tc3_block)
@@ -442,7 +443,7 @@ class Dispatch(Base):
         """Found live: the plan named the records a ticket's cases use, the brief didn't pass them on, and an explorer
         opened another record of the shared QA data. A ticket brief carries the test data of the tickets whose cases it
         gives (scrubbed, capped); an explore brief has none, nor has a brief whose plan names none."""
-        from qa_sdet import ops, workspace
+        from qa_sdet import workspace
 
         plan = self.run_dir / ".data/plan.json"
         data = json.loads(plan.read_text())
@@ -469,7 +470,7 @@ class Dispatch(Base):
         tickets[0]["plan"]["test_data"] = "x" * 9000
         plan.write_text(json.dumps({**data, "tickets": tickets}))
         block = brief("/list?a=1").split("TEST DATA")[1].split("\n\n")[0]
-        self.assertLessEqual(len(block), ops.TEST_DATA_CAP + 200)
+        self.assertLessEqual(len(block), briefs.TEST_DATA_CAP + 200)
         self.assertIn("x" * 100, block)
 
     def test_duplicate_is_not_applicable_when_nothing_may_change(self):
@@ -893,3 +894,44 @@ class Dispatch(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BriefLines(Base):
+    """brief.lines: one explorer's brief from its job alone, with nothing written (dispatch writes it)."""
+
+    def test_the_brief_says_the_job_and_writes_nothing(self):
+        run = self.home / "tickets" / "PROJ-1-form"
+        run.mkdir(parents=True)
+        case = {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/form", "title": "Saves the form"}
+        plan = {"kind": "ticket", "tickets": [{"key": "PROJ-1", "acs": [{"id": "AC-1", "text": "It saves"}]}]}
+        con = core.connect()
+        try:
+            job = briefs.Job(
+                con=con,
+                cfg={"qaBaseUrl": "https://qa.example.com"},
+                plan={**plan, "cases": [case]},
+                run=run,
+                order=briefs.Order(focus="the save button"),
+                mode="ticket",
+                page="/form",
+                target="https://qa.example.com/form",
+                slug="form",
+                used=[],
+                run_id="ticket-form-1",
+                earlier=None,
+                done={},
+                given=[case],
+                held=[],
+            )
+            text = "\n".join(briefs.lines(job))
+        finally:
+            con.close()
+        for said in (
+            "route: /form",
+            "run_id: ticket-form-1",
+            "qaBaseUrl: https://qa.example.com",
+            "FOCUS: the save button",
+            "TC-1",
+        ):
+            self.assertIn(said, text)
+        self.assertEqual(list(run.iterdir()), [])

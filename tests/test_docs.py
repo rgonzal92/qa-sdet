@@ -727,7 +727,7 @@ class Docs(unittest.TestCase):
     def test_the_card_labels_the_explorer_and_the_stop_check_read_are_printed(self):
         from qa_sdet import audit  # noqa: F401 - the stop check reads these labels in the brief
 
-        printed = text("lib/qa_sdet/cards.py") + text("lib/qa_sdet/ops.py")
+        printed = text("lib/qa_sdet/cards.py") + text("lib/qa_sdet/brief.py")
         for label in ("UNVISITED STATES", "UNEXERCISED ENDPOINTS", "UNTESTED TARGETS"):
             self.assertIn(label, text("lib/qa_sdet/audit.py"), label)
             self.assertIn(label, printed, label)
@@ -1086,7 +1086,7 @@ class Docs(unittest.TestCase):
         brief_input = explorer.split("## Input", 1)[1].split("\n## ", 1)[0]
         for label in ("`MAY CHANGE:`", "`TEST DATA:`", "`RULES:`"):  # the brief's labels the explorer must read
             self.assertIn(label, brief_input, label)
-        src = text("lib/qa_sdet/ops.py")
+        src = text("lib/qa_sdet/brief.py")  # the brief writes them
         self.assertIn('"MAY CHANGE', src)
         self.assertIn('"TEST DATA (', src)
         lines = explorer.splitlines()

@@ -2573,9 +2573,8 @@ class Validation(Rendering):
         self.assertEqual(
             [(e["kind"], e["issues"]) for e in log if e.get("kind") == "report_validation"], [("report_validation", 2)]
         )
-        from qa_sdet import ops
 
-        self.assertIn("## Report validation warnings", ops.handoff_digest(handoff))  # teardown prints them too
+        self.assertIn("## Report validation warnings", report.handoff_digest(handoff))  # teardown prints them too
 
     def test_a_failed_render_or_history_is_noticed_outside_the_lock(self):
         d = self.rundir("runs/2026-12-01-form", plan=PLAN1, runs=[("form", RUN1)])

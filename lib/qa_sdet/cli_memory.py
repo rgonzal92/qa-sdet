@@ -241,7 +241,7 @@ def cmd_dispatch(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if "--cases" in o and o.get("--all"):
         return usage.error(cmd, "--cases and --all can't go together")
     ids = [x for x in re.split(r"[,\s]+", o["--cases"]) if x] if "--cases" in o else None
-    from . import ops
+    from . import brief, ops
 
     print(
         json.dumps(
@@ -249,7 +249,7 @@ def cmd_dispatch(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
                 con,
                 o["_"][0],
                 o["--route"],
-                ops.Order(
+                brief.Order(
                     mode=o.get("--mode"),
                     focus=o.get("--focus"),
                     faults=o.get("--faults", False),

@@ -432,7 +432,7 @@ def _locator_notes(frag: JsonObj, doc: JsonObj, route: str) -> list[str]:
 
 
 # ---------- qa-mem finish ----------
-def _save_signals(run: Path, slug: str) -> list[str]:
+def save_signals(run: Path, slug: str) -> list[str]:
     """The browser's console errors as .data/console-<slug>.log and its requests as requests-<slug>.log, with every body
     triage would name read (signals.sweep_bodies). No browser: what an earlier save kept stays, else empty files. The
     lines to print: bodies still unread."""
@@ -455,7 +455,7 @@ def _save_signals(run: Path, slug: str) -> list[str]:
     )
 
 
-def _close_browser(reason: str = "") -> str:
+def close_browser(reason: str = "") -> str:
     """Close the `qa` browser; one that hangs is stopped on its own profile (session.close_qa_safely, never kill-all)."""
     from . import session
 
@@ -514,14 +514,14 @@ def _signal_coverage(t: JsonObj) -> list[JsonObj]:
 
 
 def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
-    """`qa-mem finish <run-folder> --slug S [--close]`: save the browser's signals (_save_signals), merge the earlier attempt's
+    """`qa-mem finish <run-folder> --slug S [--close]`: save the browser's signals (save_signals), merge the earlier attempt's
     results back as the stop hook does (results.carry_prior), then print what needs judgement: the app signals no bug
     or note explains, the 200s still suspect, a missing stop_reason or summary, and what the stop check
     (audit.verify_run) would send back. Nothing left, or --close: the run is COMPLETED (a BLOCKED one stays BLOCKED)
     when the stop check is clean, else it stays INCOMPLETE with what is left printed; then the browser closes."""
     run = _run_dir(run_dir, "finish")
     fields = _brief(run, slug, "finish")
-    said = _save_signals(run, slug)
+    said = save_signals(run, slug)
     with _locked(run, slug):
         results.carry_prior(run, slug, keep=True)  # the stop hook's copy stays: it merges again, to the same file
         doc = load_or_start(run, slug, fields)

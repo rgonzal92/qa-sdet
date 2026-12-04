@@ -71,6 +71,7 @@ Run folder
 - `runstate`: `plan-find`, the next action after each explorer (teardown prints it)
 - `inbox`: `inbox` (the search, automatic `qa-out/tickets/` ↔ `qa-out/archive/` archiving/restoration and bug-sync, or `--stdin`), `prep`, `dup-check --all`
 - `trace`: `trace-context` (the read-only bundle of `/qa-sdet:qa-plan --trace`: source folders and their git state, Jira, memory, the code map), `source_bundle` (prep's `source` block), `trace-out` (a saved trace's path in `qa-out/traces/`)
+- `brief`: the explorer's brief: what one explorer's job (`Order`, `Job`) says, line by line (`lines`); `dispatch` writes it
 - `ops`: `rundir` (a ticket's `tickets/<KEY>-<slug>` folder, an older one moved in), `marker`, `dispatch`, `page-start` (the explorer's start with the page's first probes, recorded in the run file), `teardown` (and its prune), the run summary; above every run-folder module it calls
 - `bug_ticket`: `bug-context`, `bug-stage`, `bug-submit` (qa-bug: a Jira bug ticket from a draft, a report or a description, as ADF, staged in `qa-out/bug-drafts/`; the plugin's one Jira write, the user's)
 

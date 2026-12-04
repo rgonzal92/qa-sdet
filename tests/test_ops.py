@@ -15,7 +15,7 @@ from unittest import mock
 
 from support import Base, FakeBrowser, cli, core, done
 
-from qa_sdet import evidence, ops, workspace
+from qa_sdet import evidence, ops, report, workspace
 
 
 class Keys(Base):
@@ -583,8 +583,8 @@ class Teardown(Base):
         f = self.run / ".data/run-form.json"
         f.write_text(json.dumps({**json.loads(f.read_text()), "status": status}))
         with (
-            mock.patch.object(runfile, "_save_signals", return_value=[]) as saved,
-            mock.patch.object(runfile, "_close_browser", return_value="browser closed") as closed,
+            mock.patch.object(runfile, "save_signals", return_value=[]) as saved,
+            mock.patch.object(runfile, "close_browser", return_value="browser closed") as closed,
         ):
             code, out, err = cli("teardown", str(self.proj), str(self.run), "form", *extra)
         return code, out, err, saved.call_count + closed.call_count
@@ -599,7 +599,7 @@ class Teardown(Base):
         from qa_sdet import report
 
         text = (self.run / "REPORT.md").read_text()
-        self.assertIn(ops.report_digest(text), out)  # REPORT.md's Overview and Executive Summary
+        self.assertIn(report.report_digest(text), out)  # REPORT.md's Overview and Executive Summary
         self.assertIn("### Executive Summary", out)
         self.assertNotIn("## 2. Scope and Methodology", out)  # the digest, not the whole report
         handoff = report.render_handoff(self.run)
@@ -669,10 +669,10 @@ class Teardown(Base):
             "# QA Report — X\n\n## 1. Overview\n\nA\n\n### Executive Summary\n\nB\n\n## 2. Scope and Methodology\n\nC\n"
         )
         self.assertEqual(
-            ops.report_digest(text), "# QA Report — X\n\n## 1. Overview\n\nA\n\n### Executive Summary\n\nB"
+            report.report_digest(text), "# QA Report — X\n\n## 1. Overview\n\nA\n\n### Executive Summary\n\nB"
         )
         self.assertEqual(
-            ops.report_digest("# QA report: x\n\n_Could not render_\n"), "# QA report: x\n\n_Could not render_"
+            report.report_digest("# QA report: x\n\n_Could not render_\n"), "# QA report: x\n\n_Could not render_"
         )
 
     def test_stale_run_file_from_earlier_attempt_triggers_crash_cleanup_and_missing_summary(self):
@@ -691,8 +691,8 @@ class Teardown(Base):
         os.utime(rf, (old, old))
         ops.marker_start(self.proj, run_dir=self.run, slug="form", run_id="ticket-form-2")
         with (
-            mock.patch.object(runfile, "_save_signals", return_value=[]) as saved,
-            mock.patch.object(runfile, "_close_browser", return_value="browser closed") as closed,
+            mock.patch.object(runfile, "save_signals", return_value=[]) as saved,
+            mock.patch.object(runfile, "close_browser", return_value="browser closed") as closed,
         ):
             code, out, err = cli("teardown", str(self.proj), str(self.run), "form")
         self.assertEqual(code, 0, err)

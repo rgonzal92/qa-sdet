@@ -800,3 +800,31 @@ def write_report(run_dir: str | Path, index: bool = True) -> Path:
     qa-out/README.md index. The folder is read once (results.load_run) and each run file's signals triaged once, for
     the history, the render and the audit alike."""
     return write_report_with_handoff(run_dir, index)[0]
+
+
+DIGEST_CHARS = 3000  # teardown's digest (ops.teardown prints them) of REPORT.md (its Overview) and of the handoff
+
+
+def _head_through(text: str, last: str) -> str:
+    """`text` from its start through the `## ` section whose heading starts with `last` (all of it when none does)."""
+    parts = re.split(r"(?m)^(?=## )", text)
+    head = [parts[0]]
+    for part in parts[1:]:
+        head.append(part)
+        if part.startswith(last):
+            break
+    return "".join(head).strip()
+
+
+def report_digest(text: str) -> str:
+    """REPORT.md's head as the coordinator reads it after an explorer: the title and the Overview (section 1, which
+    every report has: the facts, the outcome, the Executive Summary and the next steps); the rest stays in the file."""
+    return core.short(_head_through(text, "## 1. Overview"), DIGEST_CHARS)
+
+
+def handoff_digest(text: str) -> str:
+    """The handoff's head as teardown prints it: the status lines, the changes made in the app and What to do with its
+    Jira commands (the filing blocks wait for qa-mem report --handoff), then any report validation warnings."""
+    head = core.short(_head_through(text, "## What to do"), DIGEST_CHARS)
+    warned = text.split("\n## Report validation warnings\n", 1)
+    return head + (f"\n\n## Report validation warnings\n{warned[1].rstrip()}" if len(warned) > 1 else "")
