@@ -955,6 +955,23 @@ class Dispatch(Base):
         self.assertEqual(self.dispatch("/list?a=1")[0], 0)
         self.assertEqual(self.dispatch("/list?a=2")[0], 0)  # its own run: the marker names this folder
 
+    def test_a_closed_run_never_torn_down_is_named_with_its_teardown(self):
+        """Found in a user's digest: a run closed by finish but never torn down kept its marker, and dispatch's
+        refusal read as if an explorer still worked, naming only `marker stop` (which skips its report)."""
+        from qa_sdet import ops
+
+        other = self.rundir("PROJ-9", plan={"kind": "ticket", "tickets": [], "cases": []})
+        ops.marker_start(self.proj, run_dir=other, slug="zones", run_id="r1")
+        run_folder.run_file(other, "zones").write_text(json.dumps({"run_id": "r1", "status": "INCOMPLETE"}))
+        err = self.dispatch("/list?a=1")[2]
+        self.assertNotIn("teardown '", err)  # still open: today's refusal
+        for status in ("COMPLETED", "BLOCKED"):
+            run_folder.run_file(other, "zones").write_text(json.dumps({"run_id": "r1", "status": status}))
+            code, _, err = self.dispatch("/list?a=1")
+            self.assertEqual(code, 2)
+            self.assertIn("is closed but was never torn down", err)
+            self.assertIn(f"qa-mem teardown '{self.proj}' '{other}' 'zones'", err)
+
     def test_refusals(self):
         self.assertEqual(cli("dispatch", str(self.proj), "--route", "/x")[0], 2)  # not a run folder
         code, _, err = self.dispatch("https://evil.example.com/x")
