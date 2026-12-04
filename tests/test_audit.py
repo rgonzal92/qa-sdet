@@ -356,7 +356,7 @@ class AuditBugs(Rendering):
         self.assertNotIn("repro ✓", r)  # the audit's badge is the handoff's
 
     def test_an_empty_bug_image_is_no_image(self):
-        """An interrupted `qa-mem evidence` leaves an empty BUG-n.png, as it does a case's (report_blocks.has_image):
+        """An interrupted `qa-mem evidence` leaves an empty BUG-n.png, as it does a case's (bug_draft.has_image):
         the draft has no image, so no link, no attachment and no repro ✓."""
         d = self.folder(good_draft(self.H), GOOD_SPEC, png=False)
         (d / "evidence/BUG-1.png").write_bytes(b"")

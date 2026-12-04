@@ -2,6 +2,7 @@
 where its file is, a bug's one name and its evidence files. On draft text and a temp run folder."""
 
 import os
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -44,6 +45,7 @@ class Reading(unittest.TestCase):
         d = bug_draft.parse(DRAFT)
         self.assertEqual(d.title, "Speed accepts 131 on the form")
         self.assertEqual(d.steps, ["Open https://qa.example/form", "Type 131", "Save"])  # numbers and bullets go
+        self.assertEqual(d.steps_said, "1. Open https://qa.example/form 2. Type 131 - Save")  # as written
         self.assertEqual(d.expected, 'An error — **Oracle:** AC-2: "Rejects 131"')  # on one line, its oracle in it
         self.assertEqual(d.oracle, 'AC-2: "Rejects 131"')
         self.assertEqual(d.actual, "Saved, no error.")
@@ -58,6 +60,7 @@ class Reading(unittest.TestCase):
                 d = bug_draft.parse(text)
                 self.assertEqual((d.title, d.steps, d.expected, d.actual, d.impact, d.notes), ("", [], "", "", "", ""))
                 self.assertEqual((d.oracle, d.ticket, d.cases, d.hash, d.route, d.network), ("", "", [], "", "", ""))
+                self.assertEqual(d.steps_said, "")
 
     def test_the_first_title_line_is_the_title_wherever_it_is(self):
         for text in (
@@ -70,6 +73,12 @@ class Reading(unittest.TestCase):
                 self.assertEqual(bug_draft.parse(text).title, "Speed accepts 131")
         self.assertEqual(bug_draft.parse("## Speed accepts 131\n#\n#nospace\n").title, "")
 
+    def test_what_must_not_guess_reads_the_title_on_line_1_only(self):
+        self.assertEqual(bug_draft.first_title("#  Speed   accepts 131\r\n## Steps\n"), "Speed accepts 131")
+        for text in ("\n# Speed accepts 131\n", "Draft\n# Speed accepts 131\n", "#\n", "##  Speed\n", ""):
+            with self.subTest(text=text):
+                self.assertEqual(bug_draft.first_title(text), "")
+
     def test_a_heading_counts_by_its_first_word(self):
         d = bug_draft.parse(
             "# t\n\n## Steps to reproduce\n1) Open https://qa.example/form\n* Type 131\n\n## Expected result:\nAn error\n"
@@ -80,6 +89,12 @@ class Reading(unittest.TestCase):
         self.assertEqual((d.expected, d.actual, d.impact, d.notes), ("An error", "Saved", "Wrong data", "A guess"))
 
     def test_a_drafts_file_is_read_and_a_missing_one_is_empty(self):
+        with self.subTest("a BOM"), tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "BUG-1.md"
+            f.write_bytes("\ufeff# Speed accepts 131\n".encode())
+            self.assertEqual(bug_draft.load(f), "# Speed accepts 131\n")
+            self.assertEqual(bug_draft.read(f).title, "Speed accepts 131")
+            self.assertEqual(bug_draft.lint(bug_draft.load(f))[:1], [(False, "draft has no ## Steps section")])
         with self.subTest("missing"):
             self.assertEqual(bug_draft.read(Path("/nonexistent/bugs/BUG-1.md")).title, "")
         with self.subTest("a NUL in the path"):
@@ -154,9 +169,9 @@ class Paths(Base):
 
 
 class Naming(Base):
-    """`name`: a bug's one name: its draft's title, else its run file's title, else its id."""
+    """`name`: a bug's one name: its draft's title, else its run file's title; '' for neither."""
 
-    def test_the_drafts_title_then_the_run_files_title_then_the_id(self):
+    def test_the_drafts_title_then_the_run_files_title(self):
         run = self.proj / "run"
         (run / "bugs").mkdir(parents=True)
         b = {"id": "BUG-1", "title": "  Speed   saved "}
@@ -165,7 +180,7 @@ class Naming(Base):
         self.assertEqual(bug_draft.name(b, run), "Speed saved")  # a draft with no title
         (run / "bugs/BUG-1.md").write_text("\n# Speed accepts 131\n")
         self.assertEqual(bug_draft.name(b, run), "Speed accepts 131")  # the draft's, even off line 1
-        self.assertEqual(bug_draft.name({"id": "BUG-2", "title": ""}, run), "BUG-2")
+        self.assertEqual(bug_draft.name({"id": "BUG-2", "title": ""}, run), "")  # a renderer names it by its id
         self.assertEqual(bug_draft.name({"title": "Known one"}, run), "Known one")  # a re-sighting: no draft
         self.assertEqual(bug_draft.name({"hash": "abc"}, run), "")
 
@@ -203,7 +218,7 @@ class Evidence(Base):
                 ("evidence/BUG-1.png", "image"),
                 ("evidence/BUG-1-2.png", "more"),  # natural order: 2 before 10
                 ("evidence/BUG-1-10.png", "more"),
-                ("evidence/dark.png", "image"),  # the image the bug names
+                ("evidence/dark.png", "named"),  # the image the bug names
                 ("evidence/BUG-1-console.png", "console"),
                 ("evidence/BUG-1.webm", "video"),
                 ("evidence/BUG-1-network.txt", "network"),
@@ -225,7 +240,7 @@ class Evidence(Base):
             [("evidence/BUG-1-2.png", "more"), ("evidence/BUG-1-console.png", "console")],
         )
         self.files("evidence/k.png")
-        self.assertEqual(bug_draft.evidence(self.run, {"evidence": "k.png"}), [("evidence/k.png", "image")])
+        self.assertEqual(bug_draft.evidence(self.run, {"evidence": "k.png"}), [("evidence/k.png", "named")])
 
     def test_a_linked_extra_is_left_out(self):
         self.files("evidence/BUG-1.png")

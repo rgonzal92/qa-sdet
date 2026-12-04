@@ -105,8 +105,10 @@ def draft_match(name, text):
     look at the memory DB (qa-mem bug-match's lookup), never a block. None for no match, no DB, a busy or broken one."""
     from qa_sdet import bug_draft
 
-    draft = bug_draft.parse(text)
-    if not draft.title or not draft.route:
+    # only a title on line 1, as the format puts it: a `# ` line further down may be anything (a fenced comment), and
+    # advice on it would be wrong; the lint asks for the title, and the next write is matched
+    title, draft = bug_draft.first_title(text), bug_draft.parse(text)
+    if not title or not draft.route:
         return None
     try:
         from qa_sdet import core, memory
@@ -117,9 +119,7 @@ def draft_match(name, text):
         try:
             hits = [
                 x
-                for _, x in memory.bug_matches(
-                    con, draft.route, f"{draft.title} {draft.actual[:300]}", draft.network or None
-                )
+                for _, x in memory.bug_matches(con, draft.route, f"{title} {draft.actual[:300]}", draft.network or None)
                 if x["status"] in memory.MATCH_ADVICE
             ][:2]
         finally:

@@ -327,6 +327,18 @@ class Context(Base):
         self.assertEqual(ctx["source"]["title"], "Speed accepts 131")
         self.assertIn("draft has no '# <title>' first line", ctx["audit_warnings"])
 
+    def test_a_report_or_a_description_takes_its_title_from_its_first_line_only(self):
+        """Only a run's draft is read leniently: in a report or a description a `# ` line further down is a fenced
+        comment or a section (`# Steps`), never the Jira summary or the duplicate search's title."""
+        md = self.proj / "notes/bug.md"
+        md.parent.mkdir(parents=True)
+        md.write_text("Zones total reads NaN after a save\n\n```sh\n# install deps first\n```\n\n# Steps\n1. Save\n")
+        self.assertEqual(self.context(file=md)["source"]["title"], "Zones total reads NaN after a save")
+        md.write_text("# Zones total reads NaN\n\n# Steps\n")
+        self.assertEqual(self.context(file=md)["source"]["title"], "Zones total reads NaN")
+        q = self.context(query="the zones total reads NaN\n# Steps\n1. Save")
+        self.assertEqual(q["source"]["title"], "the zones total reads NaN")
+
     def test_a_run_in_tickets_is_named_by_its_folder_name_alone(self):
         d = self.rundir("tickets/PROJ-2-speed-form", plan=PLAN1, runs=[("form", RUN1)])
         (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")

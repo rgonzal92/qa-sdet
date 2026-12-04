@@ -677,6 +677,16 @@ class Hooks(Base):
         self.assertNotIn(invalid, nudges[0]["detail"])
         self.assertIn(invalid, nudges[1]["detail"])
 
+    def test_a_draft_whose_first_line_is_no_title_hears_its_form_not_a_match(self):
+        """The match reads the title on line 1 only, as the format puts it: a `# ` line further down may be anything
+        (a fenced comment), and advice on it would be wrong. The lint asks for the title, and the next write matches."""
+        invalid = self.stored("INVALID")
+        body = "\n# Typo in the speed field label\n\n**Route:** /zones/new\n\nspeed field label typo\n"
+        note = self.written("bugs/BUG-3.md", body)
+        self.assertIn("draft has no '# <title>' first line", note)
+        self.assertNotIn(invalid, note)
+        self.assertIn(invalid, self.written("bugs/BUG-3.md", body.lstrip()))
+
     def test_a_valid_draft_match_logs_draft_match_not_file_lint(self):
         invalid = self.stored("INVALID")
         note = self.draft()

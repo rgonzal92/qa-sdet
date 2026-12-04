@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-from . import audit, core, evidence, locators, results, run_folder
+from . import audit, bug_draft, core, evidence, locators, results, run_folder
 from .run_folder import KEYS, LISTS, OWNED, PAGE_LISTS, RECORD_KEYS, TEXTS
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
@@ -303,22 +303,18 @@ def merged(doc: JsonObj, frag: JsonObj, route: str) -> JsonObj:
 
 
 def _stamp_bug_evidence(run: Path, frag: JsonObj) -> None:
-    """Inspect real PNG evidence files of bugs in `frag` and record per-image `evidence_annotated`."""
+    """Inspect the PNG screenshots of the bugs in `frag` (non-empty) and record per-image `evidence_annotated`."""
     ev_dir = run / "evidence"
     if not ev_dir.is_dir() or ev_dir.is_symlink():
         return
     for b in frag.get("bugs") or []:
         if not isinstance(b, dict):
             continue
-        rels: list[str] = []
-        named = Path(core.as_text(b.get("evidence"))).name
-        if named and named.lower().endswith(".png") and not named.lower().endswith("-console.png"):
-            rels.append(f"evidence/{named}")
-        if bid := run_folder.bug_id(b):
-            rels.append(f"evidence/{bid}.png")
-            for p in sorted(ev_dir.glob(f"{bid}-*.png")):
-                if not p.name.lower().endswith("-console.png"):
-                    rels.append(f"evidence/{p.name}")
+        rels = [  # its screenshots as the report shows them (bug_draft.evidence): never a console card
+            rel
+            for rel, kind in bug_draft.evidence(run, {**b, "id": run_folder.bug_id(b)})
+            if kind in ("image", "more", "named") and re.search(r"(?<!-console)\.png$", rel, re.I)
+        ]
         existing = b.get("evidence_annotated")
         ev_ann = (
             {k: v for k, v in existing.items() if isinstance(k, str) and isinstance(v, bool)}

@@ -98,9 +98,6 @@ def bug_link(bid, run_dir):
 KEPT_VERB = {"PASS": "verified", "FAIL": "observed", "BLOCKED": "blocked", "QUESTION": "noted"}
 
 
-has_image = bug_draft.has_image  # an evidence file is a non-empty one, a case's as a bug's
-
-
 def _repro_badge(bid, b, audit, run_dir=None):
     """'repro ✓' or '⚠ <worst problem> (+n)' for a CONFIRMED or SUSPECTED draft; '' otherwise."""
     if not bid or results.first_word(b.get("classification")) not in ("confirmed", "suspected"):
@@ -247,8 +244,7 @@ def bug_name(b, run_dir, plain=False):
     """'[BUG-n](bugs/BUG-n.md) <its name>' (its id linked when the draft exists; not when plain), 'known bug <hash>
     <its name>' or its name (bug_draft.name)."""
     ref = bug_link(b["id"], run_dir) if b.get("id") and not plain else md.one_line(bug_label(b))
-    said = bug_draft.name(b, run_dir)
-    return " ".join(x for x in (ref, md.one_line(said) if said != b.get("id") else "") if x) or "untitled bug"
+    return " ".join(x for x in (ref, md.one_line(bug_draft.name(b, run_dir))) if x) or "untitled bug"
 
 
 def severity(b):
@@ -352,7 +348,7 @@ def bug_todo(b, folder: Folder, doubt=""):
     if known:
         return f"Comment on {known} (already in Jira, {md.one_line(status)}): {what}"
     bid = str(b.get("id") or "")
-    draft = Path(run_dir) / "bugs" / f"{bid}.md"
+    draft = bug_draft.file(run_dir, bid)
     if cls == "confirmed" and bid and draft.is_file():
         entry = _dup_entry(folder, bid)
         assess = (
@@ -381,7 +377,7 @@ def _create_commands(b, owners, draft: Path, cfg: JsonObj, link_extra: str = "")
     link_type = str(cfg.get("jiraBugLinkType") or "").strip()
     cmds = [
         f"acli jira workitem create --project {shlex.quote(proj)} --type Bug "
-        f"--summary {shlex.quote(bug_draft.name(b, draft.parent.parent))} --description-file {shlex.quote(str(draft))}"
+        f"--summary {shlex.quote(bug_draft.name(b, draft.parent.parent) or draft.stem)} --description-file {shlex.quote(str(draft))}"
     ]
     if link_type and ticket:
         # not a vulnerability (S6350): printed for the user, never run; every value is shlex-quoted or a validated Jira key

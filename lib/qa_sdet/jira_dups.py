@@ -11,7 +11,7 @@ import re
 import shutil
 from pathlib import Path
 
-from . import core, jira, run_folder, scrub, workspace
+from . import bug_draft, core, jira, run_folder, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -373,16 +373,20 @@ def extract_signals(
     text: str = "",
     *,
     title: str = "",
+    draft: bug_draft.Draft | None = None,
     route: str = "",
     entry: Mapping[str, Any] | None = None,
     failed_cases: Sequence[Mapping[str, Any]] = (),
     extra_searches: Sequence[str] = (),
 ) -> DefectSignals:
-    """Extract structured title, area, error, endpoint, symptom, and caller-expansion signals."""
+    """Extract structured title, area, error, endpoint, symptom, and caller-expansion signals. `draft`: `text` read
+    as a bug draft (bug_draft.parse): its title and its Actual, Expected and Notes stand in for the ones this reads
+    from free text (a report, a description) by their headings."""
     raw = str(text or "")
     head = re.match(r"^\s*#\s+(.+)", raw)
     resolved_title = (
         str(title or "").strip()
+        or (draft.title if draft else "")
         or (head.group(1).strip() if head else "")
         or str((entry or {}).get("title") or "").strip()
         or (raw.strip().splitlines()[0].strip() if raw.strip() else "")
@@ -400,7 +404,9 @@ def extract_signals(
     area_terms = tuple(_route_terms(all_routes)[:6])
 
     body_parts = [
-        _section_text(
+        "\n".join(x for x in (draft.actual, draft.expected, draft.notes) if x)
+        if draft
+        else _section_text(
             raw,
             ("Actual", "Actual Behavior", "Summary", "Expected", "Expected Behavior", "Additional Findings", "Notes"),
         ),

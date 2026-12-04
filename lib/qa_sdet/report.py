@@ -559,7 +559,7 @@ def validate_report_artifacts(
     for rel in sorted({unquote(x) for x in EVIDENCE_LINK_RE.findall(report_md)}):
         if rel not in rels:
             issues.append(f"{rel} is cited but is no evidence file of this folder")
-        elif not report_blocks.has_image(Path(rep.folder.run_dir) / rel):
+        elif not bug_draft.has_image(Path(rep.folder.run_dir) / rel):
             issues.append(f"{rel} is missing or empty")
     issues += [
         f"REPORT.md holds a command ({x} …): commands belong in the handoff" for x in found(COMMAND_RE, report_md, 1)

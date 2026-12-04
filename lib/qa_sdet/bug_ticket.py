@@ -136,14 +136,15 @@ def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str]]
     """(the run's part of the context, its attachments, the audit's warnings) of a draft in <run-folder>/bugs/."""
     run, bid = draft.parent.parent, draft.stem
     d = results.load_run(run)
-    said = bug_draft.parse(text).title.lower()
+    parsed = bug_draft.parse(text)
+    said = parsed.title.lower()
     bugs = [b for _, r in d["runs"] for b in results.entries(r, "bugs")]
     entry = next((b for b in bugs if run_folder.bug_id(b) == bid), None) or next(
         (b for b in bugs if " ".join(str(b.get("title") or "").split()).lower() == said), {}
     )
     failed = [c for c in results.merged_cases(d["plan"], d["runs"]) if bid in results.case_bugs(c)]
     dups = jira_dups.load_dups(run).get(bid)
-    warnings = [p for _, p in bug_draft.lint(text) + audit.oracle_issues(text, d["plan"])]
+    warnings = [p for _, p in bug_draft.lint(text) + audit.oracle_issues(parsed, d["plan"])]
     files = [run / rel for rel, _ in bug_draft.evidence(run, {"id": bid, "evidence": entry.get("evidence")})]
     out = {
         "run_dir": str(run.resolve()),
@@ -275,7 +276,10 @@ def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
     if path and not is_draft:
         _, found, _ = strip_local_refs(text, [path.parent, proj])
         files = _attachments(found)
-    head = bug_draft.parse(text).title
+    # a run's draft is read leniently; a report's or a description's title is on its line 1 or nowhere (a `# ` line
+    # further down may be a fenced comment or a section), else its first line is
+    parsed = bug_draft.parse(text) if is_draft else None
+    head = parsed.title if parsed else bug_draft.first_title(text)
     title = (head or (text.splitlines()[0] if text.strip() else "")).strip()[:SUMMARY_CAP]
     routes = list(dict.fromkeys([*([scrub.redact(req.route)] if req.route else []), *trace.named_routes(text)]))
     if run and run["entry"].get("route"):
@@ -284,6 +288,7 @@ def bug_context(project: str | Path, req: ContextRequest) -> JsonObj:
     signals = jira_dups.extract_signals(
         text,
         title=title,
+        draft=parsed,
         route=routes[0] if routes else "",
         entry=run["entry"] if run else None,
         failed_cases=run["failed_cases"] if run else (),

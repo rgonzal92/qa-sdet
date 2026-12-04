@@ -30,7 +30,6 @@ from .report_blocks import (
     disp_id,
     filing_doubt,
     flat_value,
-    has_image,
     is_plain_screenshot,
     jira_of,
     location_said,
@@ -178,6 +177,7 @@ def _case_desc(cid, status, rel):
 
 _BUG_FILE_SAID = {
     "image": "Screenshot",
+    "named": "Screenshot",
     "console": "Console image",
     "video": "Video",
     "network": "Network capture",
@@ -187,12 +187,12 @@ _BUG_FILE_SAID = {
 
 def _bug_files(b, run_dir):
     """(path in the run folder, what it is) of every non-empty file a bug has: its draft, then its evidence files
-    (bug_draft.evidence; never `.data/raw/*`)."""
+    (bug_draft.evidence; never `.data/raw/*`), the image it names last."""
     bid = b.get("id") or ""  # BUG-n from run_folder.bug_id: a safe name
-    draft = [(f"bugs/{bid}.md", "Bug draft")] if bid and has_image(bug_draft.file(run_dir, bid)) else []
+    draft = [(f"bugs/{bid}.md", "Bug draft")] if bid and bug_draft.has_image(bug_draft.file(run_dir, bid)) else []
     return draft + [
         (rel, f"Additional screenshot ({Path(rel).stem[len(bid) + 1 :]})" if kind == "more" else _BUG_FILE_SAID[kind])
-        for rel, kind in bug_draft.evidence(run_dir, b)
+        for rel, kind in sorted(bug_draft.evidence(run_dir, b), key=lambda x: x[1] == "named")
     ]
 
 
@@ -202,7 +202,9 @@ def build_evidence(run_dir, cases, bugs):
     run_dir, out, seen = Path(run_dir), [], set()
 
     def add(rel, label, desc):
-        if rel not in seen and has_image(run_dir / rel):  # an empty file (an interrupted capture) is no evidence
+        if rel not in seen and bug_draft.has_image(
+            run_dir / rel
+        ):  # an empty file (an interrupted capture) is no evidence
             seen.add(rel)
             out.append(EvidenceItem(label=label, desc=desc, rel=rel))
 
@@ -828,7 +830,7 @@ def defect_blocks(rep: Report, b, owners):
     run_dir, bid = Path(rep.folder.run_dir), b.get("id") or ""
     draft = bug_draft.read(bug_draft.file(run_dir, bid)) if bid else bug_draft.parse("")
     found = _found_by(rep, b)
-    name = bug_draft.name(b, run_dir) or "untitled defect"
+    name = bug_draft.name(b, run_dir) or bid or "untitled defect"
     cls = " ".join(core.as_text(b.get("classification")).split()).lower()
     tag = ", ".join(owners) if rep.multi and owners else ""
     heading = " · ".join(md.heading(x) for x in (" ".join(x for x in (bid, name) if x), severity(b), cls, tag) if x)

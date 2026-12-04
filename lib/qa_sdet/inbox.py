@@ -9,7 +9,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from . import bug_memory, core, jira, jira_dups, md, results, run_folder, runstate, scrub, workspace
+from . import bug_draft, bug_memory, core, jira, jira_dups, md, results, run_folder, runstate, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -733,7 +733,7 @@ def _draft_signals_map(run, d, *, skip_linked=True):
     signals_map = {}
     for b in results.run_bugs(d["runs"]):
         bid = str(b.get("id") or "")
-        draft = run / "bugs" / f"{bid}.md"
+        draft = bug_draft.file(run, bid)
         if (
             results.first_word(b.get("classification")) != "confirmed"
             or not re.fullmatch(r"BUG-\d+", bid)
@@ -742,8 +742,10 @@ def _draft_signals_map(run, d, *, skip_linked=True):
         ):
             continue
         failed = [c for c in merged_cases if bid in results.case_bugs(c)]
+        text = bug_draft.load(draft)
         signals_map[bid] = jira_dups.extract_signals(
-            results.read_text(draft),
+            text,
+            draft=bug_draft.parse(text),
             entry=b,
             failed_cases=failed,
         )
@@ -781,7 +783,7 @@ def dup_check_bug(run_dir, bug_id, searches, *, as_json=False):
     bid = str(bug_id or "").strip().upper()
     if not re.fullmatch(r"BUG-\d+", bid):
         raise core.BadInput(f"dup-check: not a bug id: {bug_id!r} (expected BUG-n)")
-    draft = run / "bugs" / f"{bid}.md"
+    draft = bug_draft.file(run, bid)
     if not draft.is_file():
         raise core.BadInput(f"dup-check: no bug draft at {draft}")
     cfg, d = core.config(), results.load_run(run)
@@ -790,8 +792,10 @@ def dup_check_bug(run_dir, bug_id, searches, *, as_json=False):
     bugs = results.run_bugs(d["runs"])
     entry_bug = next((b for b in bugs if str(b.get("id") or "") == bid), None)
     failed = [c for c in results.merged_cases(d["plan"], d["runs"]) if bid in results.case_bugs(c)]
+    text = bug_draft.load(draft)
     sig = jira_dups.extract_signals(
-        results.read_text(draft),
+        text,
+        draft=bug_draft.parse(text),
         entry=entry_bug,
         failed_cases=failed,
         extra_searches=searches,

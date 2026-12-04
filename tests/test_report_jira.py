@@ -699,6 +699,21 @@ class JiraBundles(Rendering):
             (d2 / "jira-comment.txt").read_text().startswith("**QA Status:** Passed — 2 of 2 cases passed · build 1.42")
         )
 
+    def test_an_untitled_bug_goes_by_its_id_or_as_untitled(self):
+        """A bug whose draft has no title and whose run file gives none has no name: each output says so its own way,
+        and none prints its id twice."""
+        bug = {"route": "/form", "severity": "HIGH", "classification": "CONFIRMED", "draft_path": "bugs/BUG-1.md"}
+        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", {**RUN1, "bugs": [bug]})])
+        (d / "bugs/BUG-1.md").write_text("no title line\n\n## Steps\n1. Open https://qa.example/form\n")
+        report.write_report(d)
+        rep, r = (d / "REPORT.md").read_text(), self.handoff(d)
+        self.assertIn("\n### BUG-1 BUG-1 · HIGH · confirmed\n", rep)
+        self.assertIn("- Fix BUG-1.\n", section(rep, "Summary"))
+        self.assertIn("\n- BUG-1 (HIGH) untitled — not filed yet\n", (d / "jira-comment.txt").read_text())
+        self.assertIn("1. File the bug: [BUG-1](bugs/BUG-1.md) (HIGH)\n", r)
+        self.assertIn("\n### BUG-1 (HIGH, CONFIRMED)\n", r)
+        self.assertIn("--summary BUG-1 --description-file", r)
+
     def test_a_bug_already_filed_gets_a_comment_and_a_new_one_a_link_when_configured(self):
         from qa_sdet import ingest
 
@@ -1015,6 +1030,17 @@ class DupCheckAll(Rendering):
         self.assertIn("BUG-1:", out)
         self.assertIn("PROJ-70", out)
         self.assertNotIn("PROJ-70", (self.d / "REPORT.md").read_text())  # stakeholder report stays clean
+
+    def test_a_drafts_title_and_actual_are_searched_as_the_report_reads_them(self):
+        """The duplicate search reads a draft as every reader does (bug_draft): its first `# ` line is its title and
+        `## Actual behaviour` is its Actual, so their words are searched."""
+        (self.d / "bugs/BUG-1.md").write_text(
+            "\n# Speed accepts 131 on the zone form\n\n## Actual behaviour\nVelocity ceiling ignored.\n"
+        )
+        sig = inbox._draft_signals_map(self.d, results.load_run(self.d), skip_linked=False)["BUG-1"]
+        self.assertEqual(sig.title, "Speed accepts 131 on the zone form")
+        self.assertIn("velocity", sig.symptom_terms)
+        self.assertIn("ceiling", sig.symptom_terms)
 
     def test_all_with_no_report_saves_dups_without_rendering_report_and_supports_json(self):
         import subprocess

@@ -1701,6 +1701,9 @@ class Details(Rendering):
                                      if x.startswith("Evidence:"))  # fmt: skip
                 self.assertIn(f"(evidence/{name}) (not highlighted)", evidence_line)
                 self.assertNotIn("BUG-1-console.png) (not highlighted)", evidence_line)  # a console card is no shot
+                self.assertLess(evidence_line.index("BUG-1-console.png"), evidence_line.index(name))  # named last
+                attach = next(x for x in self.handoff(d).splitlines() if x.startswith("# attach"))
+                self.assertLess(attach.index(name), attach.index("BUG-1-console.png"))  # attached with the shots
 
     def test_a_bug_of_two_tickets_names_both_under_the_first(self):
         form = {**RUN_FORM, "bugs": [{k: v for k, v in RUN_FORM["bugs"][0].items() if k != "ticket"}]}

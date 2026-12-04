@@ -67,14 +67,14 @@ def _ac(v):
     return f"AC-{int(m.group(1))}" if m else results.ac_key(v)
 
 
-def oracle_issues(text, plan):
-    """[(critical, problem)] of a draft's oracle against the plan: an AC it names exists and is quoted word for word,
+def oracle_issues(draft: bug_draft.Draft, plan):
+    """[(critical, problem)] of a draft's oracle (its bug_draft.parse) against the plan: an AC it names exists and is quoted word for word,
     and its case rests on no open plan question. Found live: a CONFIRMED draft cited "AC-1 and AC-3 typed-hour rule"
     while only open Q1 asked about that behaviour."""
     if not isinstance(plan, dict):
         return []
     flat = lambda s: " ".join(re.sub(r"[^\w\s]", " ", core.as_text(s).lower()).split())
-    draft, acs = bug_draft.parse(text), {}
+    acs = {}
     tickets = results.entries(plan, "tickets")
     own = [t for t in tickets if draft.ticket and core.as_text(t.get("key")).upper() == draft.ticket.upper()]
     for t in own or tickets:  # two tickets may each have an AC-1: the draft's own ticket's only, when the plan has it
@@ -172,9 +172,10 @@ def _audited(run_dir, runs, plan, unapproved):
         if not draft.is_file():
             issues.append((True, f"no draft bugs/{bid}.md"))
         else:
-            text = results.read_text(draft)
-            issues += bug_draft.lint(text) + oracle_issues(text, plan)
-            said, want = bug_draft.parse(text).hash, results.stored_hash(b)
+            text = bug_draft.load(draft)
+            parsed = bug_draft.parse(text)
+            issues += bug_draft.lint(text) + oracle_issues(parsed, plan)
+            said, want = parsed.hash, results.stored_hash(b)
             if not said:
                 issues.append((False, "draft has no **qa-mem hash:** line"))
             elif not (want.startswith(said.lower()) or said.lower().startswith(want)):
