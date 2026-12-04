@@ -1419,7 +1419,7 @@ class PlainWords(unittest.TestCase):
             ("read from .data/consumers.json", [".data/consumers.json"]),
             ("the `patternName` helper", ["`patternName`"]),
             ("lib/qa_sdet/results and src/state", ["lib/qa_sdet/results", "src/state"]),
-            ("traced at main@abc1234, then 3f9e2c1d8b", ["main@abc1234", "3f9e2c1d8b"]),
+            ("traced at main@abc1234", ["main@abc1234"]),
         ):
             with self.subTest(said):
                 got = md.code_names(said)
@@ -1431,7 +1431,7 @@ class PlainWords(unittest.TestCase):
             "Rows 3/4, Badge / dropdown, desktop/mobile",
             "https://qa.example.com/agency/ on build 2.8.0, e.g. version 3.5",
             "Header's fourth column reads '<label> #'; see Q1",
-            "decade 1234567 and feedface",  # a hash has a digit and a letter a-f
+            "Record 5f3e2a1b not found; colour #a1b2c3d4",  # app data, not a revision
             "",
             None,
         ):

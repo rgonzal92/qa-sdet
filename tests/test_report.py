@@ -2426,6 +2426,11 @@ class Validation(Rendering):
             ["repro/BUG-1.spec.ts is cited but is no evidence file of this folder"],
         )
         self.assertEqual(runtime(r + "\nType `?role=admin` in the address.\n"), [])  # what a user types, as code
+        self.assertEqual(runtime(r + "\nRecord 5f3e2a1b9c not found.\n"), [])  # an app's id is no revision
+        rep.folder.plan["source_analysis"] = {"revision": "main@3f9e2c1d8b"}  # the one revision a report can leak
+        self.assertIn(
+            "REPORT.md names code (3f9e2c1d8b): write it in the app's words", runtime(r + "\nAt 3f9e2c1d8b.\n")
+        )
         named = {"jira-comment.txt": rep.drafts["jira-comment.txt"] + "\n- see src/pattern.js\n"}
         self.assertIn(
             "jira-comment.txt names code (src/pattern.js): write it in the app's words",
