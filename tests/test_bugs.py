@@ -5,6 +5,7 @@ import io
 import json
 import os
 import sqlite3
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -421,16 +422,15 @@ class BugSync(MemBase):
         h_viewed = self.add_bug("/list", "header align", "FILED", "PROJ-51")
         h_unread = self.add_bug("/map", "zoom drift", "FILED", "PROJ-52")
         locked = []
+        one_writer = threading.Lock()  # bug_sync reads resolutions in threads: the stand-in writers must not race
 
         def view(key):  # another qa-mem process writes while acli runs
-            other = sqlite3.connect(core.db_path(), timeout=0)
-            try:
-                other.execute("BEGIN IMMEDIATE")
-                other.rollback()
-            except sqlite3.OperationalError as e:
-                locked.append((key, str(e)))
-            finally:
-                other.close()
+            with one_writer, contextlib.closing(sqlite3.connect(core.db_path(), timeout=0)) as other:
+                try:
+                    other.execute("BEGIN IMMEDIATE")
+                    other.rollback()
+                except sqlite3.OperationalError as e:
+                    locked.append((key, str(e)))
             return {"PROJ-51": "Fixed", "PROJ-52": None}[key]
 
         items = [
