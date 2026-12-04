@@ -48,7 +48,7 @@ Memory DB
 - `bug_memory`: the bugs memory keeps and their sightings: every write and status move (a run's sighting, REGRESSED and back, a one-run bug dropped, `bug-status`, bug-sync's FIXED), the reads several modules share (`bugs`, the sync JQL), DB path relocation (`move_paths`)
 - `codemap`: the stored code map, `code`, `codemap-forget`
 - `scan`: the source classifier, `codemap-scan`
-- `consumers`: the consumer finder, `consumers` (seed files and identifiers up through frontend importers to route files, read-only; its unresolved spots, saved as `.data/consumers.json`, are the report's discovery gaps; `saved_routes` its reached routes, for the plan lint)
+- `consumers`: the consumer finder, `consumers` (seed files, identifiers and, with `--ticket`, the files of the commits naming it (else a Jira Development PR count as a gap) up through frontend importers to route files, read-only; its unresolved spots, saved as `.data/consumers.json`, are the report's discovery gaps; `saved_routes` its reached routes, for the plan lint)
 - `trace_memory`: file-SHA1-anchored trace knowledge (`trace_knowledge`, `trace_hints`, `trace_fts`), `trace-save`, `traces`, `forget trace`, freshness verification, bounded retrieval for `prep`, `trace-context`, `card` and `search`
 - `cards`: `card`, and the page-knowledge helpers the other readers share
 - `memory`: `search`, `patterns`, `bug-match`, `bug-sync` (Jira's word read), `stale`, questions, facts, the signal baseline
