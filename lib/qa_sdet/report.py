@@ -542,6 +542,7 @@ PLACEHOLDER_RE = re.compile(
 COMMAND_RE = re.compile(r"(?:^|[\s`(])(acli\s+jira\b|qa-mem\s+[a-z][\w-]+)", re.M)
 # a link to a file of the folder's evidence (`[screenshot](evidence/TC-2.png)`), its target as written (quoted)
 EVIDENCE_LINK_RE = re.compile(r"\]\(((?:evidence|bugs|repro)/[^)\s]+)\)")
+LINK_TARGET_RE = re.compile(r"\]\([^)]*\)")  # a Markdown link's target
 
 
 def validate_report_artifacts(
@@ -549,7 +550,7 @@ def validate_report_artifacts(
 ) -> list[str]:
     """What a reader must hear before REPORT.md and the Jira comments are handed over; [] when all hold: every cited
     evidence file is this folder's and on disk (non-empty); no file holds an unfilled placeholder or a secret-shaped
-    value, and REPORT.md no command (agents write the text these come from); the plan lint finds nothing it hasn't said
+    value or a code name (md.code_names), and REPORT.md no command (agents write the text these come from); the plan lint finds nothing it hasn't said
     already (a case's unknown AC is a folder warning)."""
     found = lambda pattern, body, g=0: list(dict.fromkeys(m.group(g) for m in pattern.finditer(body)))
     rels, issues = {x.rel for x in evidence_items}, []
@@ -565,6 +566,9 @@ def validate_report_artifacts(
         issues += [f"{name} holds an unfilled placeholder: {x}" for x in found(PLACEHOLDER_RE, body)]
         if scrub.redact(body) != body:
             issues.append(f"{name} holds a secret-shaped value the scrubber would redact")
+        # a link's target is a file of the folder (repro/BUG-1.spec.ts), never a code name the reader is shown
+        if names := md.code_names(LINK_TARGET_RE.sub("]", body)):
+            issues.append(f"{name} names code ({', '.join(names)}): write it in the app's words")
     return issues + [w for w in results.impact_warnings(rep.folder.plan, rep.folder.run_dir) if w not in rep.warnings]
 
 

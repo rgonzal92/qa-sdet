@@ -2396,10 +2396,22 @@ class Validation(Rendering):
             "placeholder": (r.replace("Reject 131", "[Scenario]", 1), "unfilled placeholder: [Scenario]"),
             "command": (r + "\nacli jira workitem create --project PROJ\n", "holds a command (acli jira"),
             "secret": (r + "\nAuthorization: Bearer abcdefghijklmnopqrst\n", "REPORT.md holds a secret-shaped value"),
+            "source file": (r.replace("Reject 131", "Reject 131 in src/form.tsx", 1), "names code (src/form.tsx)"),
+            "data folder": (r + "\nSee .data/consumers.json.\n", "names code (.data/consumers.json)"),
         }
         for name, (text, said) in at_runtime.items():
             with self.subTest(name):
                 self.assertTrue(any(said in x for x in runtime(text)), runtime(text))
+        # a link's target is a file of the folder, not a code name; a comment is checked the same way
+        self.assertEqual(
+            runtime(r + "\n[repro spec](repro/BUG-1.spec.ts)\n")[-1:],
+            ["repro/BUG-1.spec.ts is cited but is no evidence file of this folder"],
+        )
+        named = {"jira-comment.txt": rep.drafts["jira-comment.txt"] + "\n- see `patternName`\n"}
+        self.assertIn(
+            "jira-comment.txt names code (`patternName`): write it in the app's words",
+            report.validate_report_artifacts(rep, r, named, rep.evidence),
+        )
         tc2 = next(x for x in r.splitlines() if x.startswith("| TC-2 |"))
         structure = {
             "linked twice": (r + "\n[screenshot](evidence/TC-2.png)\n", "evidence/TC-2.png is linked twice"),
