@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import ROOT, Base
 
@@ -138,8 +139,9 @@ class Read(Base):
         self.assertEqual(run_folder.read(f), (None, "JSONDecodeError"))
         f.write_bytes(b"\xef\xbb\xbf" + json.dumps({"run_id": "x"}).encode())  # a byte-order mark is read past
         self.assertEqual(run_folder.read(f), ({"run_id": "x"}, ""))
-        f.write_text("[" * 100000 + "]" * 100000)
-        self.assertEqual(run_folder.read(f), (None, "RecursionError"))
+        # how deep json parses depends on the C stack left, so the overflow is planted, not built
+        with mock.patch.object(run_folder.json, "loads", side_effect=RecursionError):
+            self.assertEqual(run_folder.read(f), (None, "RecursionError"))
 
 
 class Attempt(Base):
