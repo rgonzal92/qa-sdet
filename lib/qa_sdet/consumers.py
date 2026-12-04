@@ -128,7 +128,7 @@ class Mod:
 class Spot:
     """A place the walk could not follow, before it is shown."""
 
-    kind: str  # dynamic-import | alias | no-route | seed | outside-repos | route-component | no-router | endpoint
+    kind: str  # dynamic-import | alias | no-route | seed | outside-repos | change-not-read | route-component | no-router | endpoint
     file: str  # the file it is in (absolute), or the seed or route as given
     line: int | None  # where in the file
     text: str  # one line, for the report's discovery gaps
@@ -797,10 +797,14 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
     in a --repo folder whose message names the key, with the files it changed; the ones the walk reads are seeds."""
     seeds: dict[str, set[str]] = {}
     commits: dict[str, JsonObj] = {}
+    unread: set[str] = set()  # backend source the commits change and the walk can't read
     for repo in idx.repos:
         for sha, subject, rels in _key_commits(repo, key):
             files = [p for p in (os.path.normpath(os.path.join(repo, r)) for r in rels) if idx.inside(p)]
             seeds |= {f: {ALL} for f in files if f in idx.mods}
+            unread |= {
+                idx.show(f) for f in files if f not in idx.mods and Path(f).suffix.lower() in scan.BACKEND_SUFFIXES
+            }
             entry = commits.setdefault(sha, {"commit": sha[:12], "subject": subject, "files": [], "seeds": []})
             entry["files"] = sorted({*entry["files"], *(idx.show(f) for f in files)})
             entry["seeds"] = sorted({*entry["seeds"], *(idx.show(f) for f in files if f in idx.mods)})
@@ -813,6 +817,15 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
             "named seeds alone"
         )
         spots.append(Spot("change-not-local", key, None, text, {}))
+    if unread:
+        names = sorted(unread)
+        more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+        one = len(names) == 1
+        text = (
+            f"{key}'s commits change {len(names)} backend source file{'' if one else 's'} the walk does not read "
+            f"({', '.join(names[:5])}{more}): the pages {'it affects' if one else 'they affect'} are not searched"
+        )
+        spots.append(Spot("change-not-read", key, None, text, {"files": names}))
     return seeds, {"key": key, "commits": list(commits.values()), "pull_requests": prs}, spots
 
 

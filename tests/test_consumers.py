@@ -558,7 +558,21 @@ class CommitSeeds(Base):
         self.assertEqual(self.acli_calls(), [])  # a local commit names it: Jira is not asked
         self.assertEqual(self.git_verbs(), {"ls-files", "log"})  # the source's files, the commits: reads only
 
-    def test_a_commit_file_the_walk_does_not_read_is_listed_but_no_gap(self):
+    def test_a_ticket_that_changes_only_backend_source_is_a_change_not_read_gap(self):
+        self.commit(
+            "PROJ-7 apply the limit on the server", {"svc/Orders/Limits.cs": "class Limits { int Max = 140; }\n"}
+        )
+        found = self.walk("--ticket", "PROJ-7", "--repo", str(self.web))
+        self.assertEqual(found["routes"], [])
+        [gap] = found["unresolved"]
+        self.assertEqual(gap["kind"], "change-not-read")
+        self.assertEqual(
+            gap["text"],
+            "PROJ-7's commits change 1 backend source file the walk does not read (svc/Orders/Limits.cs): "
+            "the pages it affects are not searched",
+        )
+
+    def test_frontend_and_backend_changes_walk_the_frontend_and_gap_the_backend(self):
         self.commit(
             "PROJ-7 table and api",
             {"src/ui/Table.tsx": "export const Table = () => <table b />;\n", "api/views.py": "def table(): ...\n"},
@@ -569,7 +583,33 @@ class CommitSeeds(Base):
             (commit["files"], commit["seeds"]), (["api/views.py", "src/ui/Table.tsx"], ["src/ui/Table.tsx"])
         )
         self.assertEqual(sorted(self.routes(found)), ["/", "/stats"])
+        self.assertEqual(
+            [(u["kind"], u["files"]) for u in found["unresolved"]], [("change-not-read", ["api/views.py"])]
+        )
+
+    def test_styles_data_and_docs_the_walk_does_not_read_are_no_gap(self):
+        self.commit(
+            "PROJ-7 restyle the table",
+            {
+                "src/ui/Table.tsx": "export const Table = () => <table b />;\n",
+                "src/ui/table.scss": "table { border: 1px; }\n",
+                "src/i18n/en.json": '{"table": "Table"}\n',
+                "docs/table.md": "# Table\n",
+            },
+        )
+        found = self.walk("--ticket", "PROJ-7", "--repo", str(self.web))
+        self.assertEqual(sorted(self.routes(found)), ["/", "/stats"])
         self.assertEqual(found["unresolved"], [])
+
+    def test_a_long_list_of_backend_files_names_five_and_counts_the_rest(self):
+        self.commit("PROJ-7 rename the limit", {f"svc/Orders/Step{i}.cs": f"class Step{i} {{}}\n" for i in range(7)})
+        [gap] = self.walk("--ticket", "PROJ-7", "--repo", str(self.web))["unresolved"]
+        self.assertEqual(len(gap["files"]), 7)
+        self.assertIn(
+            "change 7 backend source files the walk does not read (svc/Orders/Step0.cs, svc/Orders/Step1.cs, "
+            "svc/Orders/Step2.cs, svc/Orders/Step3.cs, svc/Orders/Step4.cs and 2 more): the pages they affect",
+            gap["text"],
+        )
 
     def test_a_repo_folder_inside_a_larger_git_repository_reads_only_its_own_files(self):
         mono = self.t / "mono"
