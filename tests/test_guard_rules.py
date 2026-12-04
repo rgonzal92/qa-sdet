@@ -1126,6 +1126,33 @@ class ClosedGrammar(Case):
         link.unlink(missing_ok=True)
         link.symlink_to(ERUN / "src/a.txt")
 
+    def test_sed_prints_a_line_or_a_range_of_a_readable_file(self):
+        """Found in a user's digest: 69 sed reads waited for the host's check, and the explorer's sed read of the
+        playwright-cli tips was denied for naming playwright-cli in its path."""
+        page, bug = OUT / "scratch/page.yml", OUT / "bugs/BUG-1.md"
+        tips = g.REFERENCES + "/playwright-cli-tips.md"
+        ok = [
+            f"sed -n 12p '{page}'",
+            f"sed -n '1,40p' '{page}' '{bug}'",
+            f'sed -n "3,5p" {page}',
+            f"sed -n 1,80p '{tips}'",
+        ]
+        self.each("allow", ok, ex)
+        self.assertEqual(run(f"sed -n 1,5p '{OUT}/scratch/page.yml'", cwd=ERUN), "allow")  # the main session
+        for cmd in (
+            f"sed -n 1,5p '{ERUN}/src/a.txt'",  # outside the run
+            f"sed 1,5p '{page}'",  # no -n
+            f"sed -n -e 1,5p '{page}'",
+            f"sed -n -i 1,5p '{page}'",
+            f"sed -n 1,5w '{OUT}/x' '{page}'",
+            f"sed -n 1,5p '{tips}' '{ERUN}/src/a.txt'",
+            f"sed -n 1,5p '{OUT}/scratch/'*.yml",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(ex(cmd), "allow")
+        self.assertEqual(ex(f"sed -n '1p;e playwright-cli' '{page}'"), "deny")  # a script still may run what it names
+        self.assertNotEqual(run(f"sed -n 1,5p '{tips}'", cwd=ERUN), "allow")  # references are the explorer's only
+
     def test_the_explorers_everyday_commands_run_at_once(self):
         page, snap = f"'{OUT}/scratch/page.yml'", "playwright-cli -s=qa snapshot | "
         self.each(

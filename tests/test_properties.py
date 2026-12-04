@@ -3,6 +3,7 @@ plain `python3 -m unittest` and the Python 3.12 runtime job skip the property cl
 derandomized `ci` profile; HYPOTHESIS_PROFILE=extended runs 2000 examples per property, =mutation is make mutation's."""
 
 import os
+import re
 import string
 import typing
 import unittest
@@ -239,6 +240,7 @@ else:
                 "cat": ("cat {} -n {f}", "n"),
                 "grep": ("grep {} -C 2 Save {f}", "invcEFoqwxhHABCme"),
                 "jq": ("jq {} . {f}", "rceSMsRn"),
+                "sed": ("sed {} -n 3,5p {f}", "n"),
             }
             pipes = {
                 "sort": (snap + "sort {} -u", "urnfbdiMcVhtk"),
@@ -260,6 +262,14 @@ else:
             for tool, (cmd, _) in {**reads, **pipes}.items():
                 with self.subTest(tool=tool):
                     self.assertEqual(self.ex(" ".join(cmd.replace("{}", "").split()).format(f=f)), "allow")
+
+        @given(st.text(alphabet="0123456789,;p$/eqwrs! ", min_size=1, max_size=8))
+        def test_sed_prints_a_line_or_a_range_and_nothing_else(self, script):
+            """Rule 7 names one sed script: a line or a range printed (`3p`, `3,5p`); w, e, r, s and the rest are not."""
+            f = self.bases()[0]
+            want = "allow" if re.fullmatch(r"\d+(,\d+)?p", script) else None
+            got = self.ex(f"sed -n '{script}' {f}")
+            self.assertEqual(got, want, script) if want else self.assertNotEqual(got, "allow", script)
 
         @given(st.data())
         def test_an_unknown_flag_is_never_approved(self, data):

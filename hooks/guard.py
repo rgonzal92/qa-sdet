@@ -755,6 +755,7 @@ READ_ONLY = TEXT_TOOLS | set(FILTERS) | {"ls"}
 # programs that take each word after them as data, never as a command: only these may name a guarded tool or, for the
 # explorer, an interpreter (`echo qa-mem`); any other (time -p, X+=1, env -S, xargs, git -c alias) may run what it names
 DATA_ONLY = TEXT_TOOLS | set(FILTERS) | {"ls", "sleep", "test", "[", "which", "type", "diff", "cmp"}
+SED_PRINT_RE = re.compile(r"\d+(,\d+)?p")  # sed's one approved script: a line or a range printed, nothing run
 UNREAD_RUNNER = "`{0}` may run the {1} it names, past what the guard reads: call {1} directly, as its own command"
 GUARDED_TOOLS = ("playwright-cli", "acli", "qa-mem")
 
@@ -810,6 +811,24 @@ def run_read(call, w, folder=False):
     pw = {os.path.join(r, ".playwright-cli") for r in (call.project, call.run) if r}
     inside = lambda p: call.in_run(p) or p in pw or os.path.dirname(p) in pw
     return inside(lex) and inside(real) and not is_secret(real, secrets) and not is_secret(lex, secrets)
+
+
+def sed_print(seg):
+    """`sed -n 'N[,M]p' [file…]`: a line or a range printed, a script that runs, reads or writes nothing more."""
+    w = seg.plain
+    return len(w) >= 2 and w[0] == "-n" and bool(SED_PRINT_RE.fullmatch(w[1])) and not any(a[:1] == "-" for a in w[2:])
+
+
+def sed_ok(call, seg):
+    """A sed_print command whose files are run reads (run_read), or for the explorer, the plugin's references."""
+    files = seg.plain[2:]  # one or more: piped input is not approved (the user's choice, #34)
+
+    def ref(w):
+        lex, real = _lexical(call, w), call.real(w)
+        on = lex and real and gp.under(lex, REFERENCES) and gp.under(real, REFERENCES)
+        return bool(on) and not os.path.islink(lex) and os.path.isfile(real)
+
+    return bool(files) and all(run_read(call, w) or (call.explorer and ref(w)) for w in files)
 
 
 def filter_ok(call, seg):
@@ -961,6 +980,8 @@ def approvable(call, seg):
         return text_ok(seg)
     if name in FILTERS:
         return filter_ok(call, seg)
+    if name == "sed":
+        return sed_print(seg) and sed_ok(call, seg)
     if name == "ls":
         flags, targets = [w for w in words if w.startswith("-")], [w for w in words if not w.startswith("-")]
         return all(re.fullmatch(r"-[la1htrS]+", f) for f in flags) and all(
@@ -1090,7 +1111,7 @@ def check_bash(call, cmd):
             seg.redir_dollar or any(DOLLAR in w for w in seg.words[seg.i :])
         ):
             return expands(next((w.translate(PLAIN) for w in seg.words[seg.i :] if DOLLAR in w), "a redirection"))
-        if name not in GUARDED_TOOLS and name not in DATA_ONLY:
+        if name not in GUARDED_TOOLS and name not in DATA_ONLY and not (name == "sed" and sed_print(seg)):
             plain = [w.translate(PLAIN) for w in seg.words]
             tool = next((t for w in plain if (t := _tool_in(w))), "")
             if tool:
