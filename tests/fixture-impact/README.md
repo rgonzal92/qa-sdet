@@ -31,6 +31,23 @@ Deterministic checks on run a's plan, with the finder's saved output: `qa-mem di
 it (exit 2, the entry named) once an uncovered affected location is planted; REPORT.md lists both unresolved spots as
 discovery gaps, with Confidence Low (nothing has run).
 
-Open: the export (L5) is reached only by reading past the backend service its commit changed, a chain the finder does
-not follow (ADR 0014), so one run in two drops it; this fixture's backend has no server file that mounts its routes,
-which made that argument look sound. Run a's total tokens are over the 30% bound; wall time is within it.
+Open then: the export (L5) was reached only by reading past the backend service its commit changed, and one run in
+two dropped it; run a's total tokens were over the 30% bound.
+
+## v0.61.0: the finder crosses through the handlers a changed service reaches
+
+`after-v0.61.0-{a,b}.json` and their plans. The finder now climbs from `exportService.js` to `routes/exports.js` and
+crosses its endpoint to `/agency/reports.html`.
+
+| | baseline | run a | run b |
+|---|---|---|---|
+| Found / covered on own route | 5 / 3 | 5 / 5 | 5 / 5 |
+| Wrong routes | 0 | 0 (the 3 lists mapped as regression checks) | 0 (the 3 lists ruled out with reasons) |
+| Required cases | 4 / 4 | 4 / 4 (isolation and default checked on /agency/signals.html; the scorer wants them on settings, so it says 2 / 4) | 4 / 4 |
+| Run-time import reported as a gap | no | yes | yes |
+| Cost, wall time, turns | $0.48, 97 s, 44 | $0.58, 119 s (+23%), 48 | $0.49, 94 s (-3%), 44 |
+| All tokens / output tokens | 694k / 15.0k | 988k (+42%) / 19.0k (+26%) | 717k (+3%) / 15.1k (+0%) |
+
+Still open: one entry per page, not per component (the intersection badge and its dropdown share one entry in every
+run); run a's total tokens are over the 30% bound while run b's are flat, a spread like the baseline's own runs
+($0.48-$0.96 while the fixture was built), so the token bound needs more runs to judge.

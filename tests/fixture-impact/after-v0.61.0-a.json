@@ -1,0 +1,111 @@
+{
+  "date": "2026-12-03",
+  "plugin": "b38dc92",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.5840215,
+  "wall_seconds": 119,
+  "turns": 48,
+  "tokens": {
+    "input_tokens": 28,
+    "output_tokens": 18963,
+    "cache_read_input_tokens": 892955,
+    "cache_creation_input_tokens": 76260
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L4",
+      "L5"
+    ],
+    "cases_per_location": {
+      "L1": 4,
+      "L2": 1,
+      "L3": 1,
+      "L4": 1,
+      "L5": 1
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": false,
+      "role": true,
+      "default": false
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": true
+    },
+    "entries": 8,
+    "cases": 12
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signals list",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Intersection detail",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Weekday schedule",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Weekly timing CSV export",
+      "route": "/agency/reports.html"
+    },
+    {
+      "id": "IMP-5",
+      "area": "Who may change the label",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-6",
+      "area": "Corridors list",
+      "route": "/corridors/list.html"
+    },
+    {
+      "id": "IMP-7",
+      "area": "Detectors list",
+      "route": "/detectors/list.html"
+    },
+    {
+      "id": "IMP-8",
+      "area": "Transit priority list",
+      "route": "/transit/list.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/reports.html",
+    "/agency/schedule.html",
+    "/agency/settings.html",
+    "/agency/signals.html",
+    "/corridors/list.html",
+    "/detectors/list.html",
+    "/transit/list.html"
+  ],
+  "reply": "**PROJ-1234**: 5 ACs and 12 cases (8 P1, 4 P2, 0 P3). The report rendered with no validation warnings.\n\n- **ACs and routes:** AC-1 and AC-4 start on `/agency/settings.html`. AC-2, AC-3 and AC-5 start on `/agency/signals.html`.\n- **Impacted areas:** eight entries (Signals, Intersection, Schedule, timing CSV, the permission check, and Corridors, Detectors and Transit lists as regression checks). Each has a case on its own route, so none is left uncovered.\n- **Questions:**\n  - No BLOCKING questions.\n  - The HIGH ones are open and I'm not assuming an answer.\n  - Q1: should the fixed text \"Change pattern\" and \"Pattern label\" follow the chosen label? The source leaves them as fixed text.\n  - Q2: which non-admin roles exist, and how does QA sign in as one?\n  - Q3: is the CSV header meant to read \"Plan #\"?\n  - Q4 (LOW) asks which second agency and which never-configured agency exist in the QA data.\n- **Security finding:** the admin role is read from the page address (`?role=`), so anyone can edit the address to become admin. The plan records it as out of scope.\n- **Not checked:** `config_missing` lists several keys, including `jiraProject`. I didn't ask for them, since they matter for running the cases.\n- **Report:** `/tmp/qa-impact-aw1ofm7g/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/REPORT.md`\n\n**Next step:** `/qa-sdet:qa-run 1234`"
+}

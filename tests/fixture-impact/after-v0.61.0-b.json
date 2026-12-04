@@ -1,0 +1,88 @@
+{
+  "date": "2026-12-03",
+  "plugin": "b38dc92",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.4907614,
+  "wall_seconds": 94,
+  "turns": 44,
+  "tokens": {
+    "input_tokens": 22,
+    "output_tokens": 15077,
+    "cache_read_input_tokens": 632474,
+    "cache_creation_input_tokens": 69175
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L4",
+      "L5"
+    ],
+    "cases_per_location": {
+      "L1": 1,
+      "L2": 1,
+      "L3": 1,
+      "L4": 1,
+      "L5": 1
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": true,
+      "role": true,
+      "default": true
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": true
+    },
+    "entries": 4,
+    "cases": 11
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signals list",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Intersection detail",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Weekday schedule",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Timing CSV export",
+      "route": "/agency/reports.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/reports.html",
+    "/agency/schedule.html",
+    "/agency/settings.html",
+    "/agency/signals.html"
+  ],
+  "reply": "n't run `qa-mem dispatch`, so I don't know yet whether it accepts the plan.\n\n- **ACs:** AC-1, AC-3, AC-4 and AC-5 start on `/agency/settings.html`. AC-2 starts on `/agency/signals.html`.\n- **Cases:** 8 are P1, 2 are P2 and 1 is P3. The impacted areas are the Signals list, the Intersection detail page, the Weekday schedule and the timing CSV export. No impacted area is left without a covering case.\n- **Traced and ruled out:** I traced the corridor, detector and transit lists, the map legend and the traffic-patterns analytics page, and ruled them out. They use other terms or unrelated \"pattern\" meanings.\n- **Source finding:** the Intersection page's \"Change pattern\" button and dialog title are hardcoded text, so they may ignore the chosen label. The source also trusts a role taken from a URL parameter, so the role check is only as strong as that header.\n- **Blocking questions:** none. Open questions:\n  - **Q1 [HIGH]:** does AC-2 cover the hardcoded \"Change pattern\" button and dialog?\n  - **Q2 [HIGH]:** is the CSV header in scope for AC-2, and is the wording `<label> #` the intended one?\n  - Q3 and Q4 are low-priority.\n- **Data changes:** the cases save labels on agency `north`, which changes data. The run asks for approval first, and I wrote no `may_change`.\n- **Known bugs:** the Jira duplicate check found none.\n- **Report:** `/tmp/qa-impact-0rdu8pyf/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/REPORT.md`\n\nNext step: `/qa-sdet:qa-run PROJ-1234`"
+}
