@@ -534,11 +534,9 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertNotIn("zones", live)
         self.assertRegex(live, r"\(page w\d+\)\. One explorer")
         closed = anon.text(
-            "dispatch: the run in /p/qa-out/runs/r (page zones-schedule) is closed but was never torn down: run "
-            "`qa-mem teardown '/p' '/p/qa-out/runs/r' 'zones-schedule'`"
-        )  # the slug named again, by value
-        self.assertNotIn("zones", closed)
-        self.assertRegex(closed, r"\(page (w\d+)\) .* '\1'`$")
+            "the run in /p/qa-out/runs/r (page zones-schedule): `qa-mem teardown '/p' '/r' 'zones-schedule'`"
+        )
+        self.assertNotIn("zones", closed)  # the slug quoted again, masked by value
         sed = """sed -i 's/{"target": "Zone number", "n": 1}/x/' qa-out/2026-11-28-a/.data/plan.json"""
         self.assertIn("sed -i '<redacted>' qa-out/", anon.command(sed))
         for cmd in (
@@ -643,6 +641,25 @@ class PluginLogAnonymizerAndExport(Base):
         calls = out.split("### Failed Tool Calls")[1].split("\n## ")[0].lower()
         for word in ("north", "depot", "closes"):
             self.assertNotIn(word, calls)
+
+    def test_dispatchs_refusals_export_with_no_slug_and_the_plugins_words_whole(self):
+        """Found in a user's digest: dispatch's refusal named the live run's page by its slug, and its teardown command
+        quotes the slug again. A slug that is a common word (`marker`) leaves the plugin's own words whole."""
+        run = f"{self.proj}/qa-out/runs/2026-12-04-zones"
+        for slug in ("zones-schedule", "marker"):
+            reasons = (
+                f"dispatch: another run is live: {run} (page {slug}). One explorer at a time: let it finish (its "
+                f"teardown stops its marker), or stop it with `qa-mem marker stop '{self.proj}'`",
+                f"dispatch: the run in {run} (page {slug}) is closed but was never torn down: run `qa-mem teardown "
+                f"'{self.proj}' '{run}' '{slug}'` (it writes its report and stops its marker), then dispatch again",
+            )
+            events = [{"type": "cli_error", "cmd": "dispatch", "exit_code": 2, "reason": r} for r in reasons]
+            md = digest.render_digest(events, digest.Anonymizer(self.proj, core.config()))
+            with self.subTest(slug=slug):
+                self.assertNotIn("zones", md)
+                self.assertNotIn("(page marker)", md)
+                self.assertNotIn("'marker'", md)
+                self.assertIn("stops its marker", md)
 
     def test_a_stuck_call_and_a_failed_qa_mem_command_show_no_typed_value_or_locator(self):
         """Found in an audit: the masks of a failed call's command and of what it quotes left two sibling fields alone.
