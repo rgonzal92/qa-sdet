@@ -80,17 +80,19 @@ def done(code, out="", err=""):
 class FakeBrowser:
     """playwright-cli faked at the adapter, session.pw_run, for every module above it: each command, as playwright-cli
     gets it (["playwright-cli", "-s=qa", ...]), is kept in `calls` and answered by `reply`, a function of the command
-    or a list of answers in turn; an exception, as an answer or as `reply` itself, is raised."""
+    or a list of answers in turn, and its time limit in `timeouts`; an exception, as an answer or as `reply` itself, is
+    raised."""
 
     def __init__(self, reply):
         if isinstance(reply, BaseException):  # every command fails so
             reply = lambda cmd, e=reply: e
-        self.reply, self.calls = (reply, None) if callable(reply) else (None, iter(reply)), []
+        self.reply, self.calls, self.timeouts = (reply, None) if callable(reply) else (None, iter(reply)), [], []
         self.patch = mock.patch.object(session, "pw_run", side_effect=self.run)
 
     def run(self, args, env=None, timeout=None, cwd=None):
         cmd = ["playwright-cli", *args]
         self.calls.append(cmd)
+        self.timeouts.append(timeout)
         reply, answers = self.reply
         r = reply(cmd) if answers is None else next(answers)
         if isinstance(r, BaseException):

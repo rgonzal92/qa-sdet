@@ -95,6 +95,9 @@ class Page:
                 return True, json.dumps(self.url) + "\n"
             if target in self.missing:
                 return False, f'### Error\n"{target}" does not match any elements.'
+            if "getBoundingClientRect" in js:  # evidence's read of a locator only the tool reads: its box
+                answer = json.dumps({"box": self.box, "href": self.url})
+                return (True, json.dumps(answer) + "\n") if self.box else (False, "### Error\nno box")
             if js == steps.FIELD_JS:
                 field = self.fields.get(target, {"editable": True, "filled": False})
                 return True, json.dumps(json.dumps(field)) + "\n"
@@ -122,6 +125,8 @@ class Page:
             boxes.append([x, y, w, h])
         if data.get("frames"):
             res["frames"] = [self.found_in.get(t["raw"], "") for t in data["targets"]]
+        if "unboxed" not in res:
+            res["found"] = True
         if data["png"]:
             Path(data["png"]).write_bytes(sample_png(vw, vh))
             res["shot"] = True
@@ -563,6 +568,64 @@ class Runs(RunCasesBase):
         self.assertEqual(self.gotos(script)[0], [["goto", f"{BASE}/form"]])
         (self.d / ".data" / "trace-form.jsonl").write_text("{not json\n")
         self.assertEqual(self.gotos(script)[0], [["goto", f"{BASE}/form"]])
+
+    def test_a_check_locator_the_lookup_cannot_build_still_gets_its_box(self):
+        """Found in review: a mismatched check outside parse_locator_chain's grammar (an option, a regex name) got an
+        unboxed image with no word why; its box comes from playwright-cli's own read of the locator, as before."""
+        loc = "getByRole('checkbox', { checked: true })"
+        page = Page(self.clock, texts={loc: ["false"]})
+        check = {"check": loc, "read": "visible", "expect": "true", "timeout": 1}
+        with mock.patch("qa_sdet.evidence.annotate", return_value=True) as drawn:
+            code, out, page = self.run_cases({"TC-1": [check]}, page)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(drawn.call_args.args[1], [(10, 10, 40, 20)])
+        self.assertEqual(page.shots, [])  # no lookup of evidence's own: it can't build the locator
+
+    def test_the_cases_image_calls_keep_run_cases_time_limit(self):
+        """Found in review: the image's calls waited up to 60 s where the replaced reads waited CLOSE_SECONDS."""
+        page = Page(self.clock, texts={"getByRole('status')": ["Saved"]})
+        check = {"check": "getByRole('status')", "read": "text", "expect": "Saved", "timeout": 1}
+        with FakeBrowser(page) as browser, mock.patch.object(steps, "time", self.clock):
+            cli(
+                "run-cases",
+                str(self.d),
+                "--slug",
+                "form",
+                "--steps",
+                json.dumps({"TC-1": [check], "TC-2": [["click", "#x"]]}),
+            )
+        image = [
+            t
+            for c, t in zip(browser.calls, browser.timeouts, strict=True)
+            if c[3:4] == ["run-code"] or c[2] == "screenshot"
+        ]
+        self.assertEqual(image, [steps.CLOSE_SECONDS] * 2, browser.calls)
+
+    def test_without_pillow_an_image_after_a_step_of_its_own_is_one_call(self):
+        """As many calls as before the pipeline (the box's read, then a screenshot; now one run-code that draws the
+        box), not a lookup, a highlight, a screenshot and a hide."""
+        page = Page(self.clock, texts={"getByRole('status')": ["Saved"]})
+        check = {"check": "getByRole('status')", "read": "text", "expect": "Saved", "timeout": 1}
+        with (
+            mock.patch.object(evidence, "has_pillow", return_value=False),
+            mock.patch.object(evidence, "annotate", return_value=False),
+        ):
+            code, out, page = self.run_cases({"TC-1": [check]}, page)
+        self.assertEqual(code, 0, out)
+        after = page.calls[next(k for k, c in enumerate(page.calls) if c[:2] == ["--raw", "eval"]) + 1 :]
+        self.assertEqual([c[:2] for c in after], [["--raw", "run-code"]])
+        self.assertEqual(page.shots[0]["mark"], evidence.HIGHLIGHT_STYLE)
+
+    def test_a_case_image_the_lookup_refused_leaves_an_earlier_file_alone(self):
+        """As before the pipeline: only a capture step's failure removes its file."""
+        (self.d / "evidence").mkdir(exist_ok=True)
+        (self.d / "evidence/TC-1.png").write_bytes(b"earlier")
+        page = Page(self.clock, texts={"getByRole('status')": ["Saved"]})
+        page.covered = {"getByRole('status')": "header#top"}
+        check = {"check": "getByRole('status')", "read": "text", "expect": "Saved", "timeout": 1}
+        code, out, page = self.run_cases({"TC-1": [check]}, page)
+        self.assertIn("image_error: the element \"getByRole('status')\" is occluded by header#top", out)
+        self.assertEqual((self.d / "evidence/TC-1.png").read_bytes(), b"earlier")
 
     def test_the_end_url_comes_with_the_box_of_the_mismatched_element(self):
         page = Page(self.clock, texts={"getByRole('status')": ["Saving"]})
@@ -1006,10 +1069,26 @@ class Batched(RunCasesBase):
         _, _, page = self.run_cases({"TC-1": [["click", "getByTestId('save')"]]}, BatchPage(self.clock, [answer]))
         self.assertNotIn("frames", page.batches[0])
 
+    def test_a_capture_whose_lookup_threw_saves_no_locator(self):
+        """Found in review: a lookup that threw counted as found, and its locators were saved."""
+        cap = {"error": "Execution context was destroyed"}
+        page = BatchPage(self.clock, [{"out": [{"k": 1, "capture": cap}], "urls": {"1": self.URL}, "href": self.URL}])
+        script = {"TC-1": [{"capture": "x", "target": "#a", "label": "A shown"}]}
+        code, out, _ = self.run_cases(script, page)
+        self.assertIn("image_error: screenshot failed: Execution context was destroyed", out)
+        self.assertFalse((self.d / ".data/auto-locators-form.jsonl").exists())
+
     def test_a_capture_target_is_saved_in_the_frame_it_was_boxed_in(self):
         frame = "locator('#app').contentFrame()."
         brief(self.d, extra=NOTHING + f"FRAME: this page loads in a frame: put `{frame}` in front of a locator\n")
-        cap = {"boxes": [[1, 2, 3, 4], [5, 6, 7, 8]], "vw": 200, "vh": 120, "frames": [frame, ""], "shot": True}
+        cap = {
+            "boxes": [[1, 2, 3, 4], [5, 6, 7, 8]],
+            "vw": 200,
+            "vh": 120,
+            "frames": [frame, ""],
+            "found": True,
+            "shot": True,
+        }
         page = BatchPage(self.clock, [{"out": [{"k": 1, "capture": cap}], "urls": {"1": self.URL}, "href": self.URL}])
         script = {"TC-1": [{"capture": "x", "target": ["#a", "#b"], "label": "Both shown"}]}
         code, out, page = self.run_cases(script, page)
@@ -1629,6 +1708,10 @@ class BatchActs(NodeBatch):
                          ["#title"])  # a check that found nothing boxes nothing  # fmt: skip
         self.assertEqual(shot([["press", "Tab"]])[0]["targets"], [])  # nothing checked: the page alone
         self.assertEqual(shot([check("#toast", "Saved")], captured=True), [])  # a pass with a capture step of its own
+        # a locator the in-page lookup can't build: no image here (run-cases takes it through the tool's own read)
+        unbuilt = {"kind": "locator", "value": None, "raw": "getByRole('checkbox', { checked: true })"}
+        got = self.batch(scene, [check("#toast", "Saved")], end={"png": "/tmp/TC-1.png", "fail": unbuilt})
+        self.assertEqual((got["shots"], "end" in got["res"]), ([], False))
 
 
 class LiveTrace(RunCasesBase):

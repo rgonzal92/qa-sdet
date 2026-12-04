@@ -290,6 +290,7 @@ BATCH_JS = r"""async page => { const D = __DATA__;
     if (!((s.read === 'visible' && v === 'false') || (s.read === 'count' && v !== '1'))) pass = {kind: 'locator', value: s.loc, raw: s.target};
     break; }
   const t = fail || pass;
+  if (t && t.kind === 'locator' && !t.value) return res;  // one only the tool reads: run-cases takes it on its own
   res.end = await shoot(t ? [t] : [], E.png, fail ? E.plainFail : E.plainPass);
   return res; }"""
 BATCH_JS = (
@@ -559,11 +560,6 @@ def _error(said: str) -> str:
     return core.short(" ".join(said.replace("### Error", "").split()), 300) or "failed"
 
 
-def _unanswered(a: session.PageAnswer) -> str:
-    """Why a page script gave no answer, as a step's failure says it."""
-    return f"no answer from the page: {_error(a.said)}" if a.failure == session.NO_ANSWER else _error(a.said)
-
-
 def read_js(read: str, want: str | None, ms: int) -> str:
     """The eval of a text, value or visible check: READ_POLL_JS for `ms` milliseconds at most."""
     contains = "want ? norm(v).includes(norm(want)) : " if read == "text" else ""
@@ -575,9 +571,9 @@ def _read(loc: str, read: str, want: str | None, end: float) -> tuple[str | None
     page until `end` for the expected value."""
     if read == "count":
         a = session.page_script(COUNT_JS, count_target(loc), timeout=_left(end))
-        r = a.data if isinstance(a.data, dict) else None
+        r = a.obj
         if r is None:
-            return None, _error(a.said)
+            return None, _error(a.why())
         if r.get("invalid"):
             return None, f"the page can't read this locator ({core.short(str(r['invalid']), 120)})"
         n = r.get("n")
@@ -586,8 +582,8 @@ def _read(loc: str, read: str, want: str | None, end: float) -> tuple[str | None
     a = session.page_script(read_js(read, want, round(wait * 1000)), target=loc, timeout=_left(end) + CLOSE_SECONDS)
     if a.failure and a.failure != session.NO_ANSWER:
         return ("false", "") if read == "visible" and MISSING in a.said else (None, _error(a.said))
-    r = a.data if isinstance(a.data, dict) else None
-    return (str(r["v"]), "") if r is not None and "v" in r else (None, f"no answer from the page: {_error(a.said)}")
+    r = a.obj
+    return (str(r["v"]), "") if r is not None and "v" in r else (None, _error(a.why()))
 
 
 def _matches(read: str, value: str, want: str) -> bool:
@@ -669,16 +665,23 @@ def _shot_locs(step: dict) -> list[str]:
     return [] if raw is None else [raw] if isinstance(raw, str) else list(raw)
 
 
-def _captured(cr: CaseRun, st: CaseState, step: dict, png: Path | None, res: dict, url: str) -> None:
-    """An inline {"capture": ...} step's image, as the page took it (`res`, _shoot's answer), through evidence.finish;
-    a failed one prints image_error: and fails nothing. The targets it found are saved as they ran (in a framed app's
-    frame, or found outside them)."""
+def _capture(cr: CaseRun, st: CaseState, step: dict, png: Path | None, res: dict | None = None, url: str = "") -> None:
+    """An inline {"capture": ...} step's image: as its batch took it (`res`, _shoot's answer), else in evidence's own
+    call (evidence.capture), checked and annotated by evidence.finish; a failed one prints image_error: and fails
+    nothing. The targets its lookup found are saved as they ran (in a framed app's frame, or found outside them)."""
     st.has_capture = True
     if png is None:
         st.lines.append("  image_error: invalid capture path")
         return
+    shot = evidence.Shot(png=png, label=_clean(step["label"]))
     targets = [evidence.locator_target(t) for t in _shot_locs(step)]
-    taken = evidence.finish(evidence.Shot(png=png, label=_clean(step["label"]), targets=targets), res)
+    if res is None:
+        frames = [list(f) for f in cr.frames] or None
+        taken = evidence.capture(shot, targets, CLOSE_SECONDS, frames=frames, mark=True)
+    else:
+        if evidence.status_error(res):  # as before the pipeline: no earlier image left under its name
+            png.unlink(missing_ok=True)
+        taken = evidence.finish(shot, res)
     _image(st, png, taken)
     if taken.found:
         _learned_capture(cr, url or taken.href or "", step, taken)
@@ -798,33 +801,21 @@ def _stop(st: CaseState, k: int, step: list | dict, error: str) -> None:
     st.failed = f"{st.where}: {error}"
 
 
-def _capture_standalone(cr: CaseRun, st: CaseState, step: dict) -> None:
-    """An inline {"capture": ...} step run on its own (no batch): its image in evidence's own call (evidence.capture)."""
-    st.has_capture = True
-    try:
-        png = _capture_png(cr.run, cr.case_id, step["capture"])
-    except core.BadInput as e:
-        st.lines.append(f"  image_error: {str(e).removeprefix('evidence: ')}")
-        return
-    targets = [evidence.locator_target(t) for t in _shot_locs(step)]
-    shot = evidence.Shot(png=png, label=_clean(step["label"]), targets=targets)
-    taken = evidence.capture(shot, frames=[list(f) for f in cr.frames] or None)
-    _image(st, png, taken)
-    if taken.found:
-        _learned_capture(cr, taken.href or "", step, taken)
-
-
 def _run_step(cr: CaseRun, st: CaseState, k: int, step: list | dict) -> None:
-    """Step k as its own playwright-cli command (a check: polled, check; a capture: inline screenshot)."""
-    # shortcut: saves no locator (_learned): a step runs alone for a ref or a locator the batch can't read, neither worth
-    # saving; capture here too if a stable form ever lands on this path
+    """Step k as its own playwright-cli command (a check: polled, check; a capture: its image, _capture)."""
+    # shortcut: an act or a check here saves no locator (_learned): it runs alone for a ref or a locator the batch
+    # can't read, neither worth saving (a capture saves the targets its lookup found)
     st.href, st.end = None, None
     if time.monotonic() >= cr.deadline:
         st.failed, st.where = f"step {k}: not started: time cap ({BUDGET} s a call)", f"step {k}"
         return
     if isinstance(step, dict):
         if "capture" in step:
-            _capture_standalone(cr, st, step)
+            try:
+                png: Path | None = _capture_png(cr.run, cr.case_id, step["capture"])
+            except core.BadInput:
+                png = None
+            _capture(cr, st, step, png)
             return
         value, err = check(step, cr.deadline)
         if value is None:
@@ -851,9 +842,9 @@ def _type_into(step: list, deadline: float) -> tuple[bool, str]:
     (playwright-cli type: each key, no delay) or, with no text, Enter for --submit. (ok, what the failed call said)."""
     (target, text), submit, append = _type_words(step)
     a = session.page_script(FIELD_JS, target=target, timeout=_left(deadline))
-    field = a.data if isinstance(a.data, dict) else None
+    field = a.obj
     if field is None:
-        return False, a.said if a.failure != session.NO_ANSWER else f"no answer from the page: {a.said}"
+        return False, a.why()
     if not field.get("editable"):
         return False, NOT_TEXT
     calls = [["click", target]]
@@ -891,9 +882,9 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
     if last and (end := _end_image(cr, st)):
         data["end"] = end
     a = session.page_script(BATCH_JS, data, timeout=budget / 1000 + CLOSE_SECONDS)
-    res = a.data if isinstance(a.data, dict) else None
+    res = a.obj
     if res is None:  # the browser tool failed, or gave no answer: the batch's first step is where it stopped
-        _stop(st, seg[0][0], seg[0][1], _unanswered(a))
+        _stop(st, seg[0][0], seg[0][1], _error(a.why()))
         return
     st.href = res["href"] if isinstance(res.get("href"), str) else None
     st.end = res["end"] if isinstance(res.get("end"), dict) else None
@@ -922,7 +913,7 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
         if isinstance(step, dict):
             if "capture" in step:
                 cap = r.get("capture")
-                _captured(cr, st, step, cap_pngs.get(k), cap if isinstance(cap, dict) else {}, url)
+                _capture(cr, st, step, cap_pngs.get(k), cap if isinstance(cap, dict) else {}, url)
                 continue
             # as it ran: the case's image boxes it in its frame
             _checked(
@@ -993,16 +984,15 @@ def _case_end(cr: CaseRun, st: CaseState) -> list[str]:
     except core.BadInput as e:
         lines += [f"  end: {st.href or _href() or '?'}", f"  image_error: {str(e).removeprefix('evidence: ')}"]
         return lines
-    shot = evidence.Shot(png=png, label=label, targets=[evidence.locator_target(target)] if target else [])
-    shot.fallback_plain = not passing
+    shot = evidence.Shot(png=png, label=label, fallback_plain=not passing)
     if st.end is not None:  # the last batch took it
         taken = evidence.finish(shot, st.end)
     elif not target:
-        taken = evidence.screenshot(shot)
+        taken = evidence.screenshot(shot, CLOSE_SECONDS)
     else:  # a step of its own ran last: the image's lookup reads the end URL too
-        taken = evidence.capture(
-            shot, frames=[list(f) for f in cr.frames] or None, plain=UNBOXED_PASS if passing else UNBOXED_FAIL
-        )
+        frames, plain = [list(f) for f in cr.frames] or None, UNBOXED_PASS if passing else UNBOXED_FAIL
+        targets = [evidence.locator_target(target)]
+        taken = evidence.capture(shot, targets, CLOSE_SECONDS, frames=frames, plain=plain, mark=True)
     lines.append(f"  end: {st.href or taken.href or _href() or '?'}")
     _image(st, png, taken)
     return lines

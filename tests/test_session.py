@@ -72,7 +72,6 @@ class PageScript(Base):
         for reply, said in (
             (done(1, err="boom\n"), "boom"),
             (done(0, out="### Error\nstrict mode violation"), "### Error\nstrict mode violation"),
-            (done(2), "exited 2"),
             (subprocess.TimeoutExpired("playwright-cli", 30), "timed out"),
             (FileNotFoundError("playwright-cli"), "playwright-cli"),
         ):
@@ -80,6 +79,11 @@ class PageScript(Base):
                 got, _ = self.answer(reply)
                 self.assertEqual((got.data, got.failure), (None, session.TOOL_FAILED))
                 self.assertIn(said, got.said)
+                self.assertEqual(got.why(), got.said)
+        got, _ = self.answer(done(2))  # it printed nothing: say so, not its exit code alone
+        self.assertEqual(
+            (got.failure, got.said, got.why()), (session.TOOL_FAILED, "", "the browser tool printed nothing")
+        )
 
     def test_anything_but_an_answer_is_no_answer(self):
         for out, script in (("", None), ("Ran it", None), ('"text"', None), ("3", "1 + 2"), ("Ran it", "1")):
@@ -87,6 +91,10 @@ class PageScript(Base):
                 kw = {"script": script} if script else {}
                 got, _ = self.answer(done(0, out=out + "\n"), **kw)
                 self.assertEqual((got.data, got.failure, got.said), (None, session.NO_ANSWER, out))
+                self.assertEqual(got.why(), f"no answer from the page: {out or 'it printed nothing'}")
+                self.assertIsNone(got.obj)
+        self.assertEqual(session.PageAnswer(data={"n": 1}).obj, {"n": 1})
+        self.assertIsNone(session.PageAnswer(data="text").obj)
 
 
 class DirectClient(Base):

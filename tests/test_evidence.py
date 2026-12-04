@@ -407,10 +407,15 @@ def rc_res(boxes=None, status=None, shot=False, **extra):
         payload["boxes"] = boxes
     if status is not None:
         payload["status"] = status
+    elif boxes is not None and "unboxed" not in extra:
+        payload["found"] = True  # the lookup finished: every target found
     if shot:
         payload["shot"] = True
     payload.update({k: v for k, v in extra.items() if v is not None})
     return done(0, out=json.dumps(payload) + "\n")
+
+
+NO_RUN_CODE = done(1, err="error: unknown command 'run-code'")  # an older browser tool: the ref's highlight instead
 
 
 def rc_data(code):
@@ -527,6 +532,11 @@ class Evidence(Base):
         self.assertEqual(
             [json.loads(x) for x in lines], [{"route": "/zones", "locator": loc, "source": "evidence", "exact": True}]
         )
+        # the screenshot failed after the lookup: nothing more saved (as before the pipeline)
+        res = rc_res(boxes=[[10, 20, 30, 40]], href="https://qa.example.com/app/zones", error="Target crashed")
+        code, *_ = self.run_evidence("--locator", loc, "--label", LABEL, png=run / "evidence/TC-2.png", outputs=[res])
+        self.assertEqual(code, 1)
+        self.assertEqual(len((run / ".data/auto-locators-zones.jsonl").read_text().splitlines()), 1)
 
     def test_selector_box_and_screenshot_are_one_call_drawn_with_pillow(self):
         """Scroll, box and screenshot in one fixed run-code: one settle wait, and nothing moves between the box and the
@@ -714,8 +724,12 @@ class Evidence(Base):
         self.assertEqual((code, out["method"], out["annotated"], out["label_drawn"]), (0, "highlight", True, False))
         self.assertEqual(calls[-1], ["playwright-cli", "-s=qa", "highlight", "--hide"])
         self.assertIn(["playwright-cli", "-s=qa", "highlight", "#msg", "--style", evidence.HIGHLIGHT_STYLE], calls)
-        code, out, calls, _, err = self.run_evidence(  # the box lookup gave nothing; scroll, highlight, screenshot
-            "--ref", "f1e15", "--label", LABEL, outputs=[done(0), done(0), done(0), done(1, err="screenshot failed")]
+        code, out, calls, _, err = self.run_evidence(  # no run-code in the tool: scroll, highlight, screenshot
+            "--ref",
+            "f1e15",
+            "--label",
+            LABEL,
+            outputs=[NO_RUN_CODE, done(0), done(0), done(1, err="screenshot failed")],
         )
         self.assertEqual(code, 1)
         self.assertIn("screenshot failed", err)
@@ -796,7 +810,7 @@ class Evidence(Base):
     def test_an_image_annotate_cannot_read_is_removed_and_is_exit_1(self):
         for name, how, outputs in (
             ("pillow", ("--selector", "#msg"), [rc_res(boxes=[[10, 20, 30, 40]], shot=True)]),
-            ("highlight", ("--ref", "e5"), [done(0)]),  # no box: the browser's highlight, then the label's strip
+            ("highlight", ("--ref", "e5"), [NO_RUN_CODE]),  # the browser's highlight, then the label's strip
         ):
             with self.subTest(name):
                 self.png.write_bytes(b"")  # what the screenshot left
@@ -827,8 +841,8 @@ class Evidence(Base):
         self.assertIn(["playwright-cli", "-s=qa", "highlight", "e5", "--style", evidence.HIGHLIGHT_STYLE], calls)
         self.assertIn("background: transparent", evidence.HIGHLIGHT_STYLE)
 
-    def test_a_ref_image_the_browser_boxed_gets_its_label_as_a_caption(self):  # the box lookup gave nothing
-        code, out, calls, ann, _ = self.run_evidence("--ref", "f1e15", "--label", "Saved at 131")
+    def test_a_ref_image_the_browser_boxed_gets_its_label_as_a_caption(self):  # no run-code in the tool
+        code, out, calls, ann, _ = self.run_evidence("--ref", "f1e15", "--label", "Saved at 131", outputs=[NO_RUN_CODE])
         self.assertEqual((code, out["method"], out["label_drawn"]), (0, "highlight", True))
         self.assertEqual(ann.call_args[0][1:], ([], "Saved at 131"))
 
@@ -912,12 +926,101 @@ class Pipeline(Base):
         """finish's Taken for the page's answer `res` (its screenshot written when it says shot), and annotate's mock."""
         if res.get("shot"):
             self.png.write_bytes(sample_png(1280, 720))
-        targets = shot.pop("targets", [evidence.locator_target("#msg")])
         with (
             mock.patch.object(evidence, "has_pillow", return_value=pillow),
             mock.patch.object(evidence, "annotate", return_value=pillow) as drawn,
         ):
-            return evidence.finish(evidence.Shot(png=self.png, label=LABEL, targets=targets, **shot), res), drawn
+            return evidence.finish(evidence.Shot(png=self.png, label=LABEL, **shot), res), drawn
+
+    def test_only_a_lookup_that_finished_found_its_targets(self):
+        """Found in review: a lookup that threw ({error}) counted as found, and its locators were saved."""
+        res = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "shot": True}
+        self.assertIs(self.finish(res | {"found": True})[0].found, True)
+        self.assertIs(self.finish(res)[0].found, False)  # no word that it finished
+        self.assertIs(
+            self.finish({"boxes": [], "error": "Execution context was destroyed", "found": True})[0].found, False
+        )
+        self.assertIs(self.finish({"status": "missing", "target": "#msg"})[0].found, False)
+
+    def test_a_failed_lookup_leaves_an_earlier_image_alone(self):
+        """finish removes only an image it refused: a lookup that took none leaves the file as it was (the
+        capture step that wants a stale one gone removes it itself)."""
+        self.png.write_bytes(b"earlier")
+        taken, _ = self.finish({"status": "occluded", "target": "#msg", "occluded": "header#top"})
+        self.assertTrue(taken.error)
+        self.assertEqual(self.png.read_bytes(), b"earlier")
+
+    def lookup(self, answer, *targets, pillow=True, **kw):
+        """capture's Taken, the browser calls, the lookups' data and their time limits, for EVIDENCE_RC answering
+        `answer` (a dict, or a done(...)); a screenshot command writes the image, and so does an answer saying shot."""
+        calls, data = [], []
+
+        def fake(cmd):
+            calls.append(cmd[2:])
+            if cmd[3:4] == ["run-code"]:
+                data.append(rc_data(cmd[4]))
+                if isinstance(answer, dict) and answer.get("shot"):
+                    self.png.write_bytes(sample_png(1280, 720))
+                return done(0, out=json.dumps(answer) + "\n") if isinstance(answer, dict) else answer
+            if cmd[3:4] == ["eval"]:  # the tool's own locator: its box, in that document
+                box = "100,40,50,20,1280,720" if "clientLeft" not in cmd[4] else "10,5,600,400,1280,720"
+                return done(0, out=json.dumps(json.dumps({"box": box, "href": "http://h/x"})) + "\n")
+            if cmd[2] == "screenshot":
+                self.png.write_bytes(sample_png(1280, 720))
+            return done(0)
+
+        shot = evidence.Shot(png=self.png, label=LABEL)
+        with (
+            FakeBrowser(fake) as browser,
+            mock.patch.object(evidence, "has_pillow", return_value=pillow),
+            mock.patch.object(evidence, "annotate", return_value=pillow) as drawn,
+        ):
+            taken = evidence.capture(shot, [evidence.locator_target(t) for t in targets], 15, **kw)
+        return taken, calls, data, browser.timeouts, drawn
+
+    def test_its_time_limit_is_the_callers(self):
+        answer = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "found": True, "shot": True}
+        *_, timeouts, _ = self.lookup(answer, "#msg")
+        self.assertEqual(timeouts, [15])
+        *_, timeouts, _ = self.lookup(answer, pillow=False)  # the page alone: one screenshot command
+        self.assertEqual(timeouts, [15])
+
+    def test_a_closed_browser_is_no_browser_open_and_only_a_tool_failure_tries_the_highlight(self):
+        closed = done(1, err="Error: The browser 'qa' is not open, please run open first")
+        taken, calls, *_ = self.lookup(closed, "e12")
+        self.assertEqual((taken.error, len(calls)), ("no browser open", 1))
+        taken, calls, *_ = self.lookup(done(0, out="what\n"), "e12")  # no answer: not an older tool
+        self.assertEqual(taken.error, "the element lookup failed: no answer from the page: what")
+        self.assertEqual(len(calls), 1)
+        taken, calls, *_ = self.lookup(done(1, err="unknown command: run-code"), "e12")  # an older browser tool
+        self.assertEqual([c[0] for c in calls], ["--raw", "eval", "highlight", "screenshot", "highlight"])
+        taken, *_ = self.lookup(done(1), "#msg")
+        self.assertEqual(taken.error, "the element lookup failed: the browser tool printed nothing")
+
+    def test_with_mark_and_no_pillow_the_browser_draws_the_box_in_the_one_call(self):
+        """run-cases' own-call image without Pillow: one run-code, as many calls as before (it was the box's read and
+        a screenshot), not a lookup, a highlight, a screenshot and a hide."""
+        answer = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "found": True, "shot": True, "marked": True}
+        taken, calls, (data,), _, _ = self.lookup(answer, "#msg", pillow=False, mark=True)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual((data["png"], data["mark"]), (str(self.png), evidence.HIGHLIGHT_STYLE))
+        self.assertEqual(taken.method, "highlight")
+
+    def test_a_locator_the_lookup_cannot_build_is_boxed_through_the_tools_own_locator(self):
+        """Found in review: a check's locator outside parse_locator_chain's grammar (an option, a regex name) came out
+        unboxed with no word why; before the pipeline the box came from playwright-cli's own read of it."""
+        loc = "getByRole('checkbox', { checked: true })"
+        taken, calls, data, timeouts, drawn = self.lookup({}, loc, plain=["missing"])
+        self.assertEqual(data, [])  # no lookup of its own: the tool reads the locator
+        self.assertEqual([c[:2] for c in calls], [["--raw", "eval"], ["screenshot", f"--filename={self.png}"]])
+        self.assertEqual(calls[0][3], loc)
+        self.assertEqual((taken.error, taken.boxes, taken.href), ("", 1, "http://h/x"))
+        self.assertEqual(drawn.call_args.args[1], [(100, 40, 50, 20)])
+        self.assertEqual(timeouts, [15, 15])
+        framed = "locator('#app').contentFrame().getByRole('row', { name: /Total/ })"
+        taken, calls, *_ = self.lookup({}, framed, plain=["missing"])
+        self.assertEqual([c[3] for c in calls[:2]], [framed, "locator('#app')"])  # the frame's own place added
+        self.assertEqual(taken.boxes, 1)
 
     def test_a_locator_or_a_ref_is_a_lookup_target(self):
         self.assertEqual(evidence.locator_target("e12"), {"kind": "ref", "value": "e12", "raw": "e12"})
@@ -931,15 +1034,15 @@ class Pipeline(Base):
         taken, drawn = self.finish({"status": "occluded", "target": "#msg", "occluded": "header#top", "href": "h"})
         self.assertEqual(taken.error, "the element '#msg' is occluded by header#top: nothing saved")
         self.assertEqual((taken.found, taken.href), (False, "h"))
-        self.assertFalse(self.png.exists())
         drawn.assert_not_called()
-        taken, _ = self.finish({"boxes": [], "error": "Target closed"})
-        self.assertEqual((taken.error, taken.found), ("screenshot failed: Target closed", True))
+        taken, _ = self.finish({"boxes": [], "error": "Target closed", "found": True})
+        self.assertEqual((taken.error, taken.found), ("screenshot failed: Target closed", False))
         taken, _ = self.finish({"boxes": [], "vw": 1280, "vh": 720})  # the page said no shot
         self.assertEqual(taken.error, "screenshot failed: no image was written")
 
     def test_boxes_and_label_drawn_with_pillow(self):
         res = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "href": "http://h/x", "shot": True, "frames": ["f."]}
+        res["found"] = True
         taken, drawn = self.finish(res)
         self.assertEqual((taken.error, taken.method, taken.boxes, taken.label_drawn), ("", "pillow", 1, True))
         self.assertEqual((taken.href, taken.found_in, taken.found), ("http://h/x", ("f.",), True))
@@ -958,7 +1061,7 @@ class Pipeline(Base):
     def test_fallback_plain_drops_a_box_the_checks_refuse(self):
         off = {"boxes": [[5000, 5000, 10, 10]], "vw": 1280, "vh": 720, "shot": True}
         with mock.patch.object(evidence, "annotate", return_value=True) as drawn:
-            shot = evidence.Shot(png=self.png, label=LABEL, targets=[evidence.locator_target("#msg")])
+            shot = evidence.Shot(png=self.png, label=LABEL)
             self.png.write_bytes(sample_png(1280, 720))
             self.assertIn("outside the 1280x720 image", evidence.finish(shot, off).error)
             self.assertFalse(self.png.exists())
@@ -977,7 +1080,7 @@ class Pipeline(Base):
             return done(0)
 
         with FakeBrowser(fake), mock.patch.object(evidence, "annotate", return_value=True) as drawn:
-            taken = evidence.screenshot(evidence.Shot(png=self.png, label=LABEL, targets=[]))
+            taken = evidence.screenshot(evidence.Shot(png=self.png, label=LABEL), 15)
         self.assertEqual(calls, [["screenshot", f"--filename={self.png}"]])
         self.assertEqual((taken.error, taken.method), ("", "pillow"))
         self.assertEqual(drawn.call_args.args[1:], ([], LABEL))
@@ -986,7 +1089,7 @@ class Pipeline(Base):
         frame = "locator('#app').contentFrame()."
         frames = [[frame, [["css", "#app"], ["frame"]]]]
         calls, data = [], []
-        answers = [{"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "href": "h", "frames": [frame]},
+        answers = [{"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "href": "h", "frames": [frame], "found": True},
                    {"boxes": [], "vw": 1280, "vh": 720, "href": "h", "unboxed": "missing"}]  # fmt: skip
 
         def fake(cmd):
@@ -998,17 +1101,17 @@ class Pipeline(Base):
                 self.png.write_bytes(sample_png(1280, 720))
             return done(0)
 
-        shot = lambda: evidence.Shot(png=self.png, label=LABEL, targets=[evidence.locator_target("#msg")])
+        shot, msg = lambda: evidence.Shot(png=self.png, label=LABEL), [evidence.locator_target("#msg")]
         with (
             FakeBrowser(fake),
             mock.patch.object(evidence, "has_pillow", return_value=False),
             mock.patch.object(evidence, "annotate", return_value=False),
         ):
-            taken = evidence.capture(shot(), frames=frames)
+            taken = evidence.capture(shot(), msg, 15, frames=frames)
             self.assertIn(["highlight", f"{frame}locator('#msg')", "--style", evidence.HIGHLIGHT_STYLE], calls)
             self.assertEqual((taken.method, taken.found_in, taken.found), ("highlight", (frame,), True))
             calls.clear()
-            taken = evidence.capture(shot(), plain=["missing"])
+            taken = evidence.capture(shot(), msg, 15, plain=["missing"])
         self.assertEqual((data[0]["frames"], data[1]["plain"]), (frames, ["missing"]))
         self.assertEqual([c[0] for c in calls], ["--raw", "screenshot"])  # unboxed: the page alone
         self.assertEqual(taken.method, "screenshot")

@@ -586,6 +586,37 @@ class RunCases(ScriptBase):
                 red = [(x, y) for x in range(rgb.width) for y in range(0, 120) if rgb.getpixel((x, y)) == (255, 0, 0)]
             self.assertTrue(red, "no red outline in the image")
 
+    def test_without_pillow_the_outline_paints_above_a_modal_dialog(self):
+        """Found in review: the outline sat under the top layer, so an element in a modal <dialog> got none, and the
+        image was still stamped annotated. It is a popover now, above the dialog; one the page won't paint is not
+        stamped."""
+        from qa_sdet import evidence
+
+        slug = self.dispatch("/interact.html")
+        self.open("/interact.html")
+        script = {"TC-1": [["click", 'locator("#settings")'],
+                           {"check": 'locator("#every")', "read": "value", "expect": "9", "timeout": 0.2}]}  # fmt: skip
+        with (
+            mock.patch.object(evidence, "has_pillow", return_value=False),
+            mock.patch.object(evidence, "annotate", return_value=False),
+        ):
+            out = self.run_script(slug, script)
+        png = self.run_dir / "evidence/TC-1.png"
+        self.assertIn("NO MATCH", out)
+        self.assertIs(evidence.png_annotated(png), True, out)
+        if importlib.util.find_spec("PIL"):
+            from PIL import Image
+
+            with Image.open(png) as im:
+                rgb = im.convert("RGB")
+                red = [
+                    1
+                    for x in range(0, rgb.width, 2)
+                    for y in range(0, rgb.height, 2)
+                    if rgb.getpixel((x, y)) == (255, 0, 0)
+                ]
+            self.assertTrue(red, "no red outline above the dialog")
+
     def test_a_count_reads_texts_titles_placeholders_and_test_id_patterns(self):
         """A count builds the locator again with Playwright's own calls (moved from the crawl's DOM check, 2026-12-01):
         exact text is case-sensitive, a placeholder in a dialog that is not open counts, a pattern the page can't

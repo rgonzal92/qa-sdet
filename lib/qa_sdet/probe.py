@@ -193,9 +193,9 @@ def _probe_page(method, url, headers):
     a = session.page_script(API_RC, data, timeout=30)
     if a.failure in (session.CLOSED, session.TOOL_FAILED):
         return None, f"api-probe: browser tool failed ({core.short(a.said, 200)}); {hint}"
-    res = a.data if isinstance(a.data, dict) else None
+    res = a.obj
     if res is None:
-        return None, f"api-probe: unexpected browser output ({core.short(a.said, 120)})"
+        return None, f"api-probe: {core.short(a.why(), 160)}"
     if res.get("error"):
         _note_probe(method, url, "FAILED")
         cross = (
@@ -346,11 +346,7 @@ MAP_LOOK = {
 def _page_run(kind, looks, **data):
     """(the object one PAGE_RC run-code returned, None) or (None, the error text)."""
     a = session.page_script(session.PAGE_RC, page_data(kind, looks, **data))
-    if isinstance(a.data, dict):
-        return a.data, None
-    if a.failure == session.NO_ANSWER:
-        return None, f"unexpected browser output ({core.short(' '.join(a.said.split()), 120)})"
-    return None, a.said
+    return (a.obj, None) if a.obj is not None else (None, core.short(a.why(), 200))
 
 
 def framed(got):

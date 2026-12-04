@@ -1512,6 +1512,18 @@ class PageAnswer:
     failure: str = ""  # "": the page answered; CLOSED (no browser open), TOOL_FAILED or NO_ANSWER
     said: str = ""  # the tool's own message (closed, tool failed), or what it printed instead of an answer
 
+    @property
+    def obj(self) -> dict | None:
+        """The answer when it is an object (a run-code's, or an eval's JSON.stringify); None otherwise."""
+        return self.data if isinstance(self.data, dict) else None
+
+    def why(self) -> str:
+        """Why there is no answer, in words: the tool's own message, or what the page printed instead of one."""
+        if self.failure in ("", NO_ANSWER):  # it printed something else, or an answer that is no object
+            got = self.said if self.failure else str(self.data or "")
+            return f"no answer from the page: {' '.join(got.split()) or 'it printed nothing'}"
+        return self.said or "the browser tool printed nothing"
+
 
 def _json(text):
     try:
@@ -1533,7 +1545,7 @@ def page_script(script, data=None, target=None, timeout=EVAL_SECONDS, env=None) 
         args = ["--raw", "eval", script, *([target] if target else [])]
     r = pw_raw(args, timeout, env)
     if r.returncode:
-        said = (r.stderr or r.stdout or f"exited {r.returncode}").strip()
+        said = (r.stderr or r.stdout or "").strip()
         return PageAnswer(failure=CLOSED if DISCONNECTED_RE.search(said) else TOOL_FAILED, said=said)
     out = (r.stdout or "").strip()
     v = _json(out)
