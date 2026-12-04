@@ -557,6 +557,35 @@ class RunCases(ScriptBase):
         self.assertIn("evidence/TC-1-dropdown.png", out)
         self.assertIn("evidence/TC-2.png", out)
 
+    def test_without_pillow_the_browser_draws_the_case_images_box_in_the_batch(self):
+        """No Pillow (a locked-down machine): the batch has the browser outline the mismatched element for its
+        screenshot (evidence's _shoot, D.mark), takes the overlay down after, and the image is marked annotated."""
+        from qa_sdet import evidence
+
+        slug = self.dispatch("/evidence.html")
+        self.open("/evidence.html")
+        script = {"TC-1": [{"check": 'locator("h1")', "read": "text", "expect": "Nothing like it", "timeout": 0.2}]}
+        with (
+            mock.patch.object(evidence, "has_pillow", return_value=False),
+            mock.patch.object(
+                evidence, "annotate", return_value=False
+            ),  # Pillow draws nothing: any red is the browser's
+        ):
+            out = self.run_script(slug, script)
+        png = self.run_dir / "evidence/TC-1.png"
+        self.assertIn(f"image: {png} (no label: Pillow is missing)", out)
+        self.assertIs(evidence.png_annotated(png), True)
+        self.assertEqual(
+            self.pw("--raw", "eval", "document.querySelectorAll('[data-qa-sdet-mark]').length").strip(), "0"
+        )
+        if importlib.util.find_spec("PIL"):  # the outline itself, in the screenshot
+            from PIL import Image
+
+            with Image.open(png) as im:
+                rgb = im.convert("RGB")
+                red = [(x, y) for x in range(rgb.width) for y in range(0, 120) if rgb.getpixel((x, y)) == (255, 0, 0)]
+            self.assertTrue(red, "no red outline in the image")
+
     def test_a_count_reads_texts_titles_placeholders_and_test_id_patterns(self):
         """A count builds the locator again with Playwright's own calls (moved from the crawl's DOM check, 2026-12-01):
         exact text is case-sensitive, a placeholder in a dialog that is not open counts, a pattern the page can't

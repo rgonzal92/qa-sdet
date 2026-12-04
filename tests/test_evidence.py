@@ -899,5 +899,120 @@ class Evidence(Base):
         self.assertIs(evidence.png_annotated(self.png), False)
 
 
+class Pipeline(Base):
+    """evidence's public pipeline, the one every run-cases image goes through: finish (a screenshot the page took,
+    checked and annotated), screenshot (the page alone) and capture (its own lookup)."""
+
+    def setUp(self):
+        super().setUp()
+        self.png = self.proj / "qa-out/r/evidence/TC-1.png"
+        self.png.parent.mkdir(parents=True)
+
+    def finish(self, res, pillow=True, **shot):
+        """finish's Taken for the page's answer `res` (its screenshot written when it says shot), and annotate's mock."""
+        if res.get("shot"):
+            self.png.write_bytes(sample_png(1280, 720))
+        targets = shot.pop("targets", [evidence.locator_target("#msg")])
+        with (
+            mock.patch.object(evidence, "has_pillow", return_value=pillow),
+            mock.patch.object(evidence, "annotate", return_value=pillow) as drawn,
+        ):
+            return evidence.finish(evidence.Shot(png=self.png, label=LABEL, targets=targets, **shot), res), drawn
+
+    def test_a_locator_or_a_ref_is_a_lookup_target(self):
+        self.assertEqual(evidence.locator_target("e12"), {"kind": "ref", "value": "e12", "raw": "e12"})
+        self.assertEqual(evidence.locator_target("f1e3")["kind"], "ref")
+        self.assertEqual(evidence.locator_target("#msg")["value"], [["css", "#msg"]])
+        self.assertIsNone(evidence.locator_target("frameLocator('#f').getByRole('button')")["value"])  # its lookup
+        # says it is invalid
+
+    def test_a_lookup_that_failed_saves_nothing_and_says_why(self):
+        self.png.write_bytes(b"stale")
+        taken, drawn = self.finish({"status": "occluded", "target": "#msg", "occluded": "header#top", "href": "h"})
+        self.assertEqual(taken.error, "the element '#msg' is occluded by header#top: nothing saved")
+        self.assertEqual((taken.found, taken.href), (False, "h"))
+        self.assertFalse(self.png.exists())
+        drawn.assert_not_called()
+        taken, _ = self.finish({"boxes": [], "error": "Target closed"})
+        self.assertEqual((taken.error, taken.found), ("screenshot failed: Target closed", True))
+        taken, _ = self.finish({"boxes": [], "vw": 1280, "vh": 720})  # the page said no shot
+        self.assertEqual(taken.error, "screenshot failed: no image was written")
+
+    def test_boxes_and_label_drawn_with_pillow(self):
+        res = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "href": "http://h/x", "shot": True, "frames": ["f."]}
+        taken, drawn = self.finish(res)
+        self.assertEqual((taken.error, taken.method, taken.boxes, taken.label_drawn), ("", "pillow", 1, True))
+        self.assertEqual((taken.href, taken.found_in, taken.found), ("http://h/x", ("f.",), True))
+        self.assertEqual(drawn.call_args.args[1:], ([(1, 2, 3, 4)], LABEL))
+
+    def test_without_pillow_an_image_the_browser_marked_is_stamped_annotated(self):
+        marked = {"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "shot": True, "marked": True}
+        taken, _ = self.finish(marked, pillow=False)
+        self.assertEqual((taken.method, taken.boxes, taken.label_drawn), ("highlight", 1, False))
+        self.assertIs(evidence.png_annotated(self.png), True)
+        taken, _ = self.finish({"boxes": [], "vw": 1280, "vh": 720, "shot": True}, pillow=False)
+        self.assertEqual(taken.method, "screenshot")
+        self.assertIs(evidence.png_annotated(self.png), False)
+
+    @unittest.skipUnless(HAVE_PIL, "Pillow not installed")
+    def test_fallback_plain_drops_a_box_the_checks_refuse(self):
+        off = {"boxes": [[5000, 5000, 10, 10]], "vw": 1280, "vh": 720, "shot": True}
+        with mock.patch.object(evidence, "annotate", return_value=True) as drawn:
+            shot = evidence.Shot(png=self.png, label=LABEL, targets=[evidence.locator_target("#msg")])
+            self.png.write_bytes(sample_png(1280, 720))
+            self.assertIn("outside the 1280x720 image", evidence.finish(shot, off).error)
+            self.assertFalse(self.png.exists())
+            shot.fallback_plain = True
+            self.png.write_bytes(sample_png(1280, 720))
+            taken = evidence.finish(shot, off)
+        self.assertEqual((taken.error, taken.boxes), ("", 0))
+        self.assertEqual(drawn.call_args.args[1:], ([], LABEL))
+
+    def test_the_page_alone_is_one_screenshot_command(self):
+        calls = []
+
+        def fake(cmd):
+            calls.append(cmd[2:])
+            self.png.write_bytes(sample_png(1280, 720))
+            return done(0)
+
+        with FakeBrowser(fake), mock.patch.object(evidence, "annotate", return_value=True) as drawn:
+            taken = evidence.screenshot(evidence.Shot(png=self.png, label=LABEL, targets=[]))
+        self.assertEqual(calls, [["screenshot", f"--filename={self.png}"]])
+        self.assertEqual((taken.error, taken.method), ("", "pillow"))
+        self.assertEqual(drawn.call_args.args[1:], ([], LABEL))
+
+    def test_its_own_lookup_carries_a_framed_apps_frames_and_the_statuses_it_takes_unboxed(self):
+        frame = "locator('#app').contentFrame()."
+        frames = [[frame, [["css", "#app"], ["frame"]]]]
+        calls, data = [], []
+        answers = [{"boxes": [[1, 2, 3, 4]], "vw": 1280, "vh": 720, "href": "h", "frames": [frame]},
+                   {"boxes": [], "vw": 1280, "vh": 720, "href": "h", "unboxed": "missing"}]  # fmt: skip
+
+        def fake(cmd):
+            calls.append(cmd[2:])
+            if cmd[3:4] == ["run-code"]:
+                data.append(rc_data(cmd[4]))
+                return done(0, out=json.dumps(answers.pop(0)) + "\n")
+            if cmd[2] == "screenshot":
+                self.png.write_bytes(sample_png(1280, 720))
+            return done(0)
+
+        shot = lambda: evidence.Shot(png=self.png, label=LABEL, targets=[evidence.locator_target("#msg")])
+        with (
+            FakeBrowser(fake),
+            mock.patch.object(evidence, "has_pillow", return_value=False),
+            mock.patch.object(evidence, "annotate", return_value=False),
+        ):
+            taken = evidence.capture(shot(), frames=frames)
+            self.assertIn(["highlight", f"{frame}locator('#msg')", "--style", evidence.HIGHLIGHT_STYLE], calls)
+            self.assertEqual((taken.method, taken.found_in, taken.found), ("highlight", (frame,), True))
+            calls.clear()
+            taken = evidence.capture(shot(), plain=["missing"])
+        self.assertEqual((data[0]["frames"], data[1]["plain"]), (frames, ["missing"]))
+        self.assertEqual([c[0] for c in calls], ["--raw", "screenshot"])  # unboxed: the page alone
+        self.assertEqual(taken.method, "screenshot")
+
+
 if __name__ == "__main__":
     unittest.main()

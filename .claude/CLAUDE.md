@@ -58,7 +58,7 @@ Memory DB
 Browser
 - `session`: `browser-open`, `session-check`, the warm start in the open browser, the build read, how every playwright-cli command starts (`pw_run`: the client directly, else playwright-cli), qa-mem's own browser calls (`pw`, and `pw_raw` for a module that reads the whole result): every other module's browser command goes through them (doctor only asks playwright-cli its version), and its one page-script call (`page_script`: the script's data in, the answer decoded or a named failure out, closed by `DISCONNECTED_RE`, the one closed-browser rule), the one run-code every page read goes through (`PAGE_RC`), the shown frames and the page harvester
 - `doctor`: `doctor`, `browsers`, `setup-permissions`
-- `evidence`: `evidence`, the red box and label drawn on an image
+- `evidence`: `evidence`, and every evidence image's one pipeline: the in-page lookup and screenshot (`_shoot`, which EVIDENCE_RC runs and run-cases' batch embeds), its checks and the red box and label drawn on it (`finish`), the page alone (`screenshot`), an image in its own call (`capture`)
 
 Run folder
 - `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows, keyboard)
@@ -67,7 +67,7 @@ Run folder
 - `audit`: `audit-bugs`, the explorer's stop check
 - `signals`: the run's signal triage (`finish` prints it), `body-check`
 - `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)
-- `steps`: `run-cases` (a ticket run's given cases from one step script; it checks each step's verb, host and options itself; a count check runs Playwright's own locator through `run-code`)
+- `steps`: `run-cases` (a ticket run's given cases from one step script; it checks each step's verb, host and options itself; a count check runs Playwright's own locator through `run-code`; its images are evidence's, taken in the batch's own call and handed to `evidence.finish`)
 - `report_blocks`: the pieces REPORT.md, the Jira comment and the handoff share, judging nothing (the `Folder` and `TicketResult` records, bug labels, Jira state, ids, an AC status and an affected location in words, the overview) and the handoff's own: its bug entry with its filing commands, the checks before posting (from the caveats), history
 - `report_sections`: REPORT.md, the stakeholder report: the `Report` record, ids as the plan gives them (`TC-1`, `BUG-1`, `Q1`), the evidence registry, the bug-draft reader, the folder's outcome (`folder_outcome`, `explore_outcome`), its Confidence and reasons worded, the status line, the builders of its 7 sections in the app's words (`SECTIONS`), each formatting results' decisions
 - `report_jira`: the Jira comment, in its own words from results' data (it imports nothing from report_sections but the `Report` type): after a run (`comment`) and before one (`plan_comment`, no verdict)

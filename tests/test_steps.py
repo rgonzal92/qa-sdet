@@ -15,7 +15,7 @@ from test_runfile import BASE, CFG, brief
 
 from support import PLAN, Base, FakeBrowser, cli, done
 
-from qa_sdet import core, locators, signals, steps
+from qa_sdet import core, evidence, locators, signals, steps
 
 NOTHING = "MAY CHANGE: nothing (the user approved no change to the app's data)\n"
 MAY = "MAY CHANGE (the user approved exactly these):\n- create a note named qa-sdet-1\n"
@@ -45,7 +45,10 @@ class Page:
     """playwright-cli for run-cases, a FakeBrowser reply (`answer` says (ok, what it printed or the error)). texts: {locator: values read in turn, the last one stays};
     counts: {the counted locator's first argument (a role, a test id, a CSS selector): elements counted, or an error
     text Playwright throws}; missing: locators that match nothing; fields: {locator: a targeted type's read of its
-    field, {editable, filled}} (any other: an empty text field). `counted`: each count's (frames, locator) data."""
+    field, {editable, filled}} (any other: an empty text field). `counted`: each count's (frames, locator) data. An
+    image's own lookup (evidence.EVIDENCE_RC) boxes each target at `box` ("": none on screen) and writes the
+    screenshot; `shots`: each lookup's data, `found_in`: {locator: the frame prefix a framed lookup finds it in},
+    `covered`: {locator: the element over it}."""
 
     NOT_OPEN = "### Error: The browser 'qa' is not open, please run open first"
 
@@ -53,6 +56,7 @@ class Page:
         self.clock, self.texts, self.counts, self.missing = clock, texts or {}, counts or {}, set(missing)
         self.box, self.open, self.cost, self.url, self.calls, self.counted = box, is_open, cost, "", [], []
         self.fields, self.closed = {}, self.NOT_OPEN  # closed: what a command says once the browser is gone
+        self.shots, self.found_in, self.covered = [], {}, {}
 
     def __call__(self, cmd):
         return reply(*self.answer(cmd[2:]))
@@ -77,6 +81,8 @@ class Page:
             with open(png, "wb") as f:
                 f.write(sample_png(200, 120))
             return True, ""
+        if args[:2] == ["--raw", "run-code"] and IMAGE_RC in args[2]:  # an image's lookup and screenshot
+            return True, json.dumps(self.looked_up(args[2])) + "\n"
         if args[:2] == ["--raw", "run-code"]:  # the count: its locators arrive as one JSON literal, never as code
             frames, spec = json.loads(re.search(r"const \[frames, spec\] = (\[.*\]);\n", args[2]).group(1))
             self.counted.append((frames, spec))
@@ -89,9 +95,6 @@ class Page:
                 return True, json.dumps(self.url) + "\n"
             if target in self.missing:
                 return False, f'### Error\n"{target}" does not match any elements.'
-            if "getBoundingClientRect" in js:
-                answer = json.dumps({"box": self.box, "href": self.url})
-                return (True, json.dumps(answer) + "\n") if self.box else (False, "### Error\nno box")
             if js == steps.FIELD_JS:
                 field = self.fields.get(target, {"editable": True, "filled": False})
                 return True, json.dumps(json.dumps(field)) + "\n"
@@ -102,8 +105,40 @@ class Page:
             return False, f'### Error\n"{args[1]}" does not match any elements.'
         return True, "### Ran Playwright code"
 
+    def looked_up(self, code):
+        """EVIDENCE_RC's answer: each target boxed at `box`, or its status (one `plain` lists drops every box)."""
+        data = json.loads(code.split("const D = ", 1)[1].split(";\n", 1)[0])
+        self.shots.append(data)
+        x, y, w, h, vw, vh = (int(n) for n in (self.box or "0,0,0,0,200,120").split(","))
+        res, boxes = {"href": self.url, "vw": vw, "vh": vh}, []
+        for t in data["targets"]:
+            status = "missing" if t["raw"] in self.missing else None if self.box else "offscreen"
+            status = "occluded" if t["raw"] in self.covered else status
+            if status and status not in (data.get("plain") or ()):
+                return {"status": status, "target": t["raw"], "occluded": self.covered.get(t["raw"])}
+            if status:
+                res["unboxed"], boxes = status, []
+                break
+            boxes.append([x, y, w, h])
+        if data.get("frames"):
+            res["frames"] = [self.found_in.get(t["raw"], "") for t in data["targets"]]
+        if data["png"]:
+            Path(data["png"]).write_bytes(sample_png(vw, vh))
+            res["shot"] = True
+        return res | {"boxes": boxes}
+
     def verbs(self):
         return [c[0] if c[0] != "--raw" else c[1] for c in self.calls]
+
+
+IMAGE_RC = evidence.EVIDENCE_RC.rsplit("\n", 1)[1]  # an image's own lookup (its last line), as the fakes tell it apart
+END = {
+    "boxes": [],
+    "vw": 200,
+    "vh": 120,
+    "href": f"{BASE}/form",
+    "shot": True,
+}  # a batch's case image (_shoot's answer)
 
 
 class RunCasesBase(Base):
@@ -118,9 +153,15 @@ class RunCasesBase(Base):
         self.d = self.rundir("2026-11-30-PROJ-1", plan=PLAN)
         brief(self.d, extra=NOTHING)
         self.clock = Clock()
-        patch = mock.patch.object(steps, "BATCH", self.BATCH)
-        patch.start()
-        self.addCleanup(patch.stop)
+        # Pillow there, its drawing faked (a test that wants it real, self.pillow, or missing patches these again)
+        self.pillow = {"has_pillow": evidence.has_pillow, "annotate": evidence.annotate}
+        for patch in (
+            mock.patch.object(steps, "BATCH", self.BATCH),
+            mock.patch.object(evidence, "has_pillow", return_value=True),
+            mock.patch.object(evidence, "annotate", return_value=True),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def run_cases(self, script, page=None, slug="form"):
         """(exit code, stdout + stderr, the fake page) of one run-cases call."""
@@ -327,7 +368,9 @@ class Runs(RunCasesBase):
         with mock.patch("qa_sdet.evidence.annotate", return_value=True) as drawn:
             code, out, page = self.run_cases(script, page)
         self.assertEqual(code, 0, out)
-        self.assertEqual(page.verbs().count("screenshot"), 2)
+        self.assertEqual([[t["raw"] for t in d["targets"]] for d in page.shots], [["getByRole('status')"]])
+        self.assertEqual(page.shots[0]["plain"], steps.UNBOXED_PASS)  # an end element covered: no image
+        self.assertEqual(page.verbs().count("screenshot"), 1)  # TC-2's, with nothing to box: no lookup
         self.assertEqual(drawn.call_count, 2)
         self.assertEqual(drawn.call_args_list[0].args[1:], ([(10, 10, 40, 20)], "TC-1 PASS: Saved 130"))
         self.assertEqual(drawn.call_args_list[1].args[1], [])
@@ -362,7 +405,7 @@ class Runs(RunCasesBase):
         self.assertIn(f"image: {self.d / 'evidence/TC-1-dropdown.png'}", out)
         self.assertIn(f"image: {self.d / 'evidence/TC-1-saved.png'}", out)
         # dropdown capture happened BEFORE #save click
-        shot_idx = page.calls.index(["screenshot", f"--filename={self.d / 'evidence/TC-1-dropdown.png'}"])
+        shot_idx = next(k for k, c in enumerate(page.calls) if "TC-1-dropdown.png" in c[-1])
         save_idx = page.calls.index(["click", "#save"])
         self.assertLess(shot_idx, save_idx)
 
@@ -385,13 +428,14 @@ class Runs(RunCasesBase):
     def test_blank_passing_screenshot_reports_image_error_and_removes_file(self):
         page = Page(self.clock, texts={"getByRole('status')": ["Saved 130"]})
 
-        def blank_shot(cmd):
-            if cmd[2] == "screenshot":
-                Path(cmd[3].split("=", 1)[1]).write_bytes(white_png(200, 120))
-                return done(0)
-            return page(cmd)
+        def blank_shot(cmd):  # the image's lookup writes a white page
+            r = page(cmd)
+            if page.shots and Path(page.shots[-1]["png"]).is_file():
+                Path(page.shots[-1]["png"]).write_bytes(white_png(200, 120))
+            return r
 
-        with FakeBrowser(blank_shot), mock.patch.object(steps, "time", self.clock):
+        real_pillow = mock.patch.multiple(evidence, **self.pillow)  # Pillow's own checks
+        with FakeBrowser(blank_shot), mock.patch.object(steps, "time", self.clock), real_pillow:
             code, out, err = cli(
                 "run-cases",
                 str(self.d),
@@ -468,7 +512,7 @@ class Runs(RunCasesBase):
             page,
         )
         self.assertEqual(code, 0, out)
-        runs = [c for c in page.calls if c[:2] == ["--raw", "run-code"]]
+        runs = [c for c in page.calls if c[:2] == ["--raw", "run-code"] and IMAGE_RC not in c[2]]
         self.assertGreater(len(runs), 1)  # polled: 0 is not the 2 expected yet, read again
         self.assertTrue(all(c[2] == runs[0][2] for c in runs))
         self.assertIn(".count()", runs[0][2])
@@ -632,10 +676,8 @@ class Runs(RunCasesBase):
             code, out, page = self.run_cases(script, Page(self.clock, texts=texts, box="10,10,40,20,200,120"))
         self.assertEqual(code, 0, out)
         boxes = [c.args[1] for c in drawn.call_args_list]
-        self.assertEqual(boxes[0], [(10, 10, 40, 20)])
-        self.assertEqual(boxes[1], [(20, 20, 40, 20)])  # the frame's own place added: its box answers 10,10 too
-        frame_box = [c for c in page.calls if c[:2] == ["--raw", "eval"] and c[3:] == ["locator('#prefs')"]]
-        self.assertEqual(len(frame_box), 1)
+        self.assertEqual(boxes, [[(10, 10, 40, 20)]] * 2)  # the lookup boxes it in the page's own pixels
+        self.assertEqual(page.shots[1]["targets"][0]["value"][:2], [["css", "#prefs"], ["frame"]])  # in its frame
         self.assertIn("TC-1", drawn.call_args_list[0].args[2])
         with mock.patch("qa_sdet.evidence.annotate", return_value=True) as drawn:  # no box: a caption alone
             code, out, page = self.run_cases(script, Page(self.clock, texts=texts, box=""))
@@ -661,10 +703,11 @@ class Runs(RunCasesBase):
         script = {"TC-1": [{"check": FRAMED, "read": "value", "expect": "CET", "timeout": 1},
                            {"check": "getByRole('status')", "read": "text", "expect": "Saved"}]}  # fmt: skip
         with mock.patch("qa_sdet.evidence.annotate", return_value=True) as drawn:
-            code, out, _ = self.run_cases(script, Page(self.clock, texts=texts))
+            code, out, page = self.run_cases(script, Page(self.clock, texts=texts))
         self.assertEqual(code, 0, out)
         self.assertEqual(drawn.call_count, 1)
-        self.assertEqual(drawn.call_args.args[1:], ([(20, 20, 40, 20)], "TC-1: UTC"))  # the frame's element, its value
+        self.assertEqual(drawn.call_args.args[1:], ([(10, 10, 40, 20)], "TC-1: UTC"))  # the frame's element, its value
+        self.assertEqual([t["raw"] for t in page.shots[0]["targets"]], [FRAMED])
         self.assertIn(f"image: {self.d / 'evidence/TC-1.png'}", out)
         script["TC-1"].append(["click", "getByRole('button', { name: 'Go' })"])  # then a step fails: it names that
         with mock.patch("qa_sdet.evidence.annotate", return_value=True) as drawn:
@@ -876,23 +919,24 @@ class FailSnapshot(unittest.TestCase):
 
 class BatchPage(Page):
     """playwright-cli for run-cases, with each batch of steps (one run-code of steps.BATCH_JS) answered from
-    `answers` in turn: {"out": [{k} | {k, v} | {k, error, kind}], "href", "box"?, "stopped"?}. `batches`: the data of
-    each batch, as the script carried it."""
+    `answers` in turn: {"out": [{k} | {k, v} | {k, capture} | {k, error, kind}], "href", "end"?, "stopped"?} (an image
+    that says shot is written where the batch's data put it). `batches`: the data of each batch, as the script carried
+    it."""
 
     def __init__(self, clock, answers=(), **kw):
         super().__init__(clock, **kw)
         self.answers, self.batches = list(answers), []
 
     def answer(self, args):
-        if args[:2] == ["--raw", "run-code"] and "const D = " in args[2]:
+        if args[:2] == ["--raw", "run-code"] and "const D = " in args[2] and IMAGE_RC not in args[2]:
             self.calls.append(["--raw", "run-code", "<batch>"])
             self.clock.t += self.cost
             data = json.loads(args[2].split("const D = ", 1)[1].split(";\n", 1)[0])
             self.batches.append(data)
             self.code, answer = args[2], self.answers.pop(0)
             if isinstance(answer, dict):
-                if answer.get("shot") and data.get("endPng"):
-                    Path(data["endPng"]).write_bytes(sample_png(200, 120))
+                if (answer.get("end") or {}).get("shot") and data.get("end"):
+                    Path(data["end"]["png"]).write_bytes(sample_png(200, 120))
                 by_k = {s["k"]: s for s in data.get("steps", [])}
                 for item in answer.get("out") or ():
                     cap = item.get("capture") if isinstance(item, dict) else None
@@ -917,7 +961,7 @@ class Batched(RunCasesBase):
             "out": [{"k": 1}, {"k": 2, "v": "Saved"}, {"k": 3, "v": "0"}, {"k": 4, "v": "1"}, {"k": 5}],
             "urls": {"1": self.URL, "5": f"{BASE}/next?x=1"},
             "href": f"{BASE}/next",
-            "shot": True,
+            "end": END,
         }
         script = {
             "TC-1": [["click", "locator('#app').contentFrame().getByTestId('save')"],
@@ -946,7 +990,7 @@ class Batched(RunCasesBase):
             "out": [{"k": 1, "frame": frame}, {"k": 2}, {"k": 3, "v": "Saved", "frame": frame}],
             "urls": {"1": self.URL},
             "href": self.URL,
-            "shot": True,
+            "end": END,
         }
         script = {"TC-1": [["click", "getByTestId('save')"], ["click", "#shell-menu"],
                            {"check": "getByRole('status')", "read": "text", "expect": "Saved"}]}  # fmt: skip
@@ -958,20 +1002,26 @@ class Batched(RunCasesBase):
         self.assertIn(f"step 3 check text {frame}getByRole('status'): 'Saved' match", out)
 
     def test_a_brief_without_a_frame_sends_none(self):
-        answer = {"out": [{"k": 1}], "urls": {"1": self.URL}, "href": self.URL, "shot": True}
+        answer = {"out": [{"k": 1}], "urls": {"1": self.URL}, "href": self.URL, "end": END}
         _, _, page = self.run_cases({"TC-1": [["click", "getByTestId('save')"]]}, BatchPage(self.clock, [answer]))
         self.assertNotIn("frames", page.batches[0])
 
     def test_a_capture_target_is_saved_in_the_frame_it_was_boxed_in(self):
-        item = {"k": 1, "capture": "x", "targets": [{"raw": "#a"}, {"raw": "#b"}], "label": "x"}
         frame = "locator('#app').contentFrame()."
-        got = steps._worked(item, {"k": 1, "capture": {"boxes": [], "shot": True}, "capFrames": [frame]})
-        self.assertEqual(got, [(f"{frame}locator('#a')", False), ("#b", False)])
-        got = steps._worked(item, {"k": 1, "capture": {"boxes": [], "shot": True}, "capFrames": [frame, ""]})
-        self.assertEqual(got[1], ("#b", True))  # looked for in the frame first, found outside it
+        brief(self.d, extra=NOTHING + f"FRAME: this page loads in a frame: put `{frame}` in front of a locator\n")
+        cap = {"boxes": [[1, 2, 3, 4], [5, 6, 7, 8]], "vw": 200, "vh": 120, "frames": [frame, ""], "shot": True}
+        page = BatchPage(self.clock, [{"out": [{"k": 1, "capture": cap}], "urls": {"1": self.URL}, "href": self.URL}])
+        script = {"TC-1": [{"capture": "x", "target": ["#a", "#b"], "label": "Both shown"}]}
+        code, out, page = self.run_cases(script, page)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"image: {self.d / 'evidence/TC-1-x.png'}", out)
+        recs = [json.loads(x) for x in (self.d / ".data/auto-locators-form.jsonl").read_text().splitlines()]
+        self.assertEqual(
+            [(r["locator"], r.get("top")) for r in recs], [(f"{frame}locator('#a')", None), ("#b", True)]
+        )  # #b: looked for in the frame first, found outside it
 
     def test_one_found_outside_the_apps_frame_is_saved_as_such(self):
-        answer = {"out": [{"k": 1, "top": True}], "urls": {"1": self.URL}, "href": self.URL, "shot": True}
+        answer = {"out": [{"k": 1, "top": True}], "urls": {"1": self.URL}, "href": self.URL, "end": END}
         self.run_cases({"TC-1": [["click", "getByTestId('close')"]]}, BatchPage(self.clock, [answer]))
         recs = [json.loads(x) for x in (self.d / ".data/auto-locators-form.jsonl").read_text().splitlines()]
         self.assertEqual([(r["locator"], r.get("top")) for r in recs], [("getByTestId('close')", True)])
@@ -986,7 +1036,7 @@ class Batched(RunCasesBase):
         answer = {
             "out": [{"k": 1}, {"k": 2}, {"k": 3, "v": "Saved 130"}, {"k": 4, "v": "3"}],
             "href": self.URL,
-            "shot": True,
+            "end": END,
         }
         page = BatchPage(self.clock, [answer])
         script = {
@@ -996,7 +1046,8 @@ class Batched(RunCasesBase):
         }  # fmt: skip
         code, out, page = self.run_cases(script, page)
         self.assertEqual(code, 0, out)
-        self.assertEqual(page.verbs(), ["requests", "goto", "run-code"])  # no step command, end-URL eval or count call
+        self.assertEqual(page.verbs(), ["requests", "goto", "run-code"])  # no step command, end-URL eval, count call
+        # or image call: the case's image is taken in the batch (as on main: one call)
         (data,) = page.batches
         self.assertEqual(
             data["steps"],
@@ -1010,8 +1061,10 @@ class Batched(RunCasesBase):
                  "want": "3", "ms": 5000, "target": "locator('#prefs').contentFrame().getByRole('row')"},
             ],
         )  # fmt: skip
-        self.assertEqual((data["box"], data["settle"], data["flush"]), (None, 500, 50))  # last batch: it boxes itself
-        self.assertEqual(data["endPng"], str(self.d / "evidence/TC-1.png"))
+        self.assertEqual((data["settle"], data["flush"]), (500, 50))
+        self.assertEqual(data["end"], {"png": str(self.d / "evidence/TC-1.png"), "fail": None, "pass": None,
+                                       "captured": False, "plainFail": steps.UNBOXED_FAIL,
+                                       "plainPass": steps.UNBOXED_PASS})  # last batch: it takes the case's image  # fmt: skip
         self.assertEqual(page.code.replace(json.dumps(data), "__DATA__"), steps.BATCH_JS)  # the code itself is fixed
         self.assertNotIn(evil, page.code)
         self.assertIn("step 3 check text getByRole('status'): 'Saved 130' match", out)
@@ -1034,8 +1087,7 @@ class Batched(RunCasesBase):
             {
                 "out": [{"k": 1, "v": "Saved"}],
                 "href": self.URL,
-                "box": None,
-                "shotError": {"status": "occluded", "target": "#toast", "occluded": "header#top"},
+                "end": {"status": "occluded", "target": "#toast", "occluded": "header#top"},
             },
         ]
         page = BatchPage(self.clock, answers)
@@ -1061,8 +1113,34 @@ class Batched(RunCasesBase):
         self.assertIn("image_error: the element '#toast' is occluded by header#top", out)
         self.assertFalse((self.d / "evidence/TC-2.png").exists())
 
-    def test_a_mismatch_gets_its_box_and_the_end_url_from_the_same_call(self):
-        answer = {"out": [{"k": 1, "v": "Saving"}, {"k": 2, "v": "x"}], "href": self.URL, "box": "10,10,40,20,200,120"}
+    def test_without_pillow_the_browser_draws_the_case_images_box(self):
+        """As on a locked-down machine (ADR 0011): the batch has the browser draw the box (D.mark) for its screenshot
+        and the image is marked annotated, where it was a plain screenshot REPORT.md called "(not highlighted)"
+        (changed 2026-12-04: every run-cases image is evidence's). No call of its own; an image with no box stays
+        plain."""
+        marked = END | {"boxes": [[10, 10, 40, 20]], "marked": True}
+        answers = [{"out": [{"k": 1, "v": "Saving"}], "href": self.URL, "end": marked},
+                   {"out": [{"k": 1}], "href": self.URL, "end": END}]  # fmt: skip
+        script = {
+            "TC-1": [{"check": "getByRole('status')", "read": "text", "expect": "Saved"}],
+            "TC-2": [["press", "Tab"]],
+        }
+        with (
+            mock.patch.object(evidence, "has_pillow", return_value=False),
+            mock.patch.object(evidence, "annotate", return_value=False),
+        ):
+            code, out, page = self.run_cases(script, BatchPage(self.clock, answers))
+        self.assertEqual(code, 0, out)
+        self.assertEqual([b["mark"] for b in page.batches], [evidence.HIGHLIGHT_STYLE] * 2)
+        self.assertEqual(page.verbs().count("run-code"), 2)  # one batch a case, its image in it
+        tc1, tc2 = self.d / "evidence/TC-1.png", self.d / "evidence/TC-2.png"
+        self.assertIs(evidence.png_annotated(tc1), True)
+        self.assertIn(f"image: {tc1} (no label: Pillow is missing)", out)
+        self.assertIs(evidence.png_annotated(tc2), False)  # nothing to box
+
+    def test_a_mismatch_gets_its_image_and_the_end_url_from_the_same_call(self):
+        answer = {"out": [{"k": 1, "v": "Saving"}, {"k": 2, "v": "x"}], "href": self.URL,
+                  "end": END | {"boxes": [[10, 10, 40, 20]]}}  # fmt: skip
         page = BatchPage(self.clock, [answer])
         script = {
             "TC-1": [{"check": "getByRole('status')", "read": "text", "expect": "Saved"},
@@ -1072,7 +1150,7 @@ class Batched(RunCasesBase):
             code, out, page = self.run_cases(script, page)
         self.assertEqual(code, 0, out)
         self.assertIn("'Saving' NO MATCH ('Saved')", out)
-        self.assertEqual(page.verbs(), ["requests", "goto", "run-code", "screenshot"])
+        self.assertEqual(page.verbs(), ["requests", "goto", "run-code"])  # the image too: no call of its own
         self.assertEqual(drawn.call_args[0][1:], ([(10, 10, 40, 20)], "TC-1: Saving"))
         self.assertIn(f"end: {self.URL}", out)
 
@@ -1087,7 +1165,7 @@ class Batched(RunCasesBase):
 
         answers = [
             {"out": [{"k": 1}, {"k": 2, "v": "Saved"}], "href": self.URL},
-            {"out": [{"k": 9, "v": "true"}], "href": self.URL, "box": "10,10,40,20,200,120", "shot": True},
+            {"out": [{"k": 9, "v": "true"}], "href": self.URL, "end": END | {"boxes": [[10, 10, 40, 20]]}},
         ]
         page = BatchPage(self.clock, answers)
         script = {
@@ -1105,14 +1183,14 @@ class Batched(RunCasesBase):
         )
         self.assertEqual(swept, [0, 2])  # before the case's start, and before the reload
         self.assertEqual([[s["k"] for s in b["steps"]] for b in page.batches], [[1, 2], [9]])
-        self.assertEqual([b["box"] for b in page.batches], [False, None])
+        self.assertEqual(["end" in b for b in page.batches], [False, True])
 
     def test_typing_pointer_and_key_steps_are_carried_as_data(self):
         """A typed text into a field (or the focused one), a drag from one locator to another, a wheel turn and a key
         held down and let go: one batch. A drag that names an end by ref, and go-forward, run on their own."""
         answers = [
             {"out": [{"k": k} for k in range(1, 7)], "href": self.URL},
-            {"out": [{"k": 9}], "href": self.URL, "shot": True},
+            {"out": [{"k": 9}], "href": self.URL, "end": END},
         ]
         page = BatchPage(self.clock, answers)
         script = {
@@ -1243,7 +1321,16 @@ const page = {on: (e, f) => listeners.add(f), off: (e, f) => listeners.delete(f)
   mouse: {wheel: async (x, y) => log.push(['wheel', x + ',' + y, at()])},
   mainFrame: () => ({waitForLoadState: async () => { log.push(['load', null, at()]); }})};
 globalThis.innerWidth = 1280; globalThis.innerHeight = 800;
+// evidence's in-page image (_shoot) as the batch calls it: each call's arguments in `shots`; a target the scene lacks
+// is missing, the rest boxed
+const shots = [];
+const fakeShoot = async (targets, png, plain, mark) => { shots.push({targets: targets.map(t => t.raw), png, plain, mark});
+  const gone = targets.find(t => !(state[t.raw] || {}).n);
+  if (gone && !(plain || []).includes('missing')) return {status: 'missing', target: gone.raw};
+  return {boxes: gone ? [] : targets.map(() => [1, 2, 3, 4]), vw: 1280, vh: 800, href, ...(gone ? {unboxed: 'missing'} : {}),
+    ...(png ? {shot: true} : {})}; };
 """
+SHOOT = "const _shoot = async (targets, png, plain, mark) => {"  # the batch's images, faked in Node (fakeShoot)
 
 
 @unittest.skipUnless(shutil.which("node"), "needs node to run BATCH_JS")
@@ -1252,20 +1339,24 @@ class NodeBatch(unittest.TestCase):
 
     SETTLE, FLUSH = 160, 20
 
-    def batch(self, scene, script, box=False, end_png=None, frames=None):
-        """BATCH_JS's answer, its log and the request listeners left, for the steps of script on the page scene sets."""
+    def batch(self, scene, script, end=None, frames=None):
+        """BATCH_JS's answer, its log, its images' arguments (shots: evidence's _shoot faked) and the request listeners
+        left, for the steps of script on the page scene sets (`end`: the case's last batch's D.end)."""
         items = [steps.batch_item(k, s) for k, s in enumerate(script, 1)]
         for it in items:
             if it and "capture" in it:
                 it["png"] = f"/tmp/cap-{it['k']}.png"
-        data = {"steps": items, "budget": 5000, "box": box, "settle": self.SETTLE, "flush": self.FLUSH}
-        if end_png:
-            data["endPng"] = end_png
+        data = {"steps": items, "budget": 5000, "settle": self.SETTLE, "flush": self.FLUSH}
+        if end:
+            data["end"] = {"png": None, "fail": None, "pass": None, "captured": False, "plainFail": ["f"],
+                           "plainPass": ["p"]} | end  # fmt: skip
         if frames:
             data["frames"] = frames
+        self.assertEqual(steps.BATCH_JS.count(SHOOT), 1)
+        code = steps.BATCH_JS.replace(SHOOT, "const _shoot = fakeShoot, _real = async (targets, png, plain, mark) => {")
         js = (
-            f"{FAKE_PAGE_JS}{scene}\n({steps.BATCH_JS.replace('__DATA__', json.dumps(data))})(page).then("
-            "res => { console.log(JSON.stringify({res, log, ms: at(), listeners: listeners.size})); process.exit(0); },"
+            f"{FAKE_PAGE_JS}{scene}\n({code.replace('__DATA__', json.dumps(data))})(page).then("
+            "res => { console.log(JSON.stringify({res, log, shots, ms: at(), listeners: listeners.size})); process.exit(0); },"
             " e => { console.error(String(e)); process.exit(1); });"
         )
         out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
@@ -1326,13 +1417,13 @@ class BatchSettle(NodeBatch):
 
     def test_the_last_click_waits_the_settle_only_in_the_batch_that_reads_the_end(self):
         """A batch that is not its case's last ends where the next step runs on its own, after playwright-cli's own
-        settle; the case's last batch reads the end URL (and the box of a mismatch) itself, so its last click waits."""
+        settle; the case's last batch reads the end URL and takes the case's image itself, so its last click waits."""
         scene = "state['#go'] = {n: 1, visible: true};" \
                 "acts['#go'] = () => request(10, () => { href = 'http://qa.example.com/done'; });"  # fmt: skip
         got = self.batch(scene, [["click", "#go"]])
         self.assertEqual(got["res"]["href"], "http://qa.example.com/done")  # the answer came before the URL was read
         self.assertLess(got["ms"], 100)
-        got = self.batch(scene, [["click", "#go"]], box=None)
+        got = self.batch(scene, [["click", "#go"]], end={"png": "/tmp/TC-1.png"})
         self.assertEqual(got["res"]["href"], "http://qa.example.com/done")
         self.assertGreaterEqual(got["ms"], self.SETTLE - 10)
 
@@ -1507,30 +1598,37 @@ class BatchActs(NodeBatch):
         self.assertIn('"#gone" does not match', got["res"]["out"][0]["error"])
 
     def test_capture_step_runs_inline_and_missing_target_does_not_stop_case(self):
-        scene = (
-            "state['#menu'] = {n: 1, visible: true, box: {x: 10, y: 20, width: 100, height: 40}};"
-            "state['#toast'] = {n: 1, visible: true, text: 'Saved', box: {x: 5, y: 5, width: 80, height: 24}};"
-            "const baseLoc = page.locator; page.locator = k => { const L = baseLoc(k);"
-            "  L.boundingBox = async () => (state[k] && state[k].box) || null; return L; };"
-        )
+        scene = "state['#menu'] = {n: 1, visible: true}; state['#toast'] = {n: 1, visible: true, text: 'Saved'};"
         script = [
             {"capture": "menu", "target": "#menu", "label": "Dropdown options visible"},
             {"capture": "miss", "target": "#ghost", "label": "Missing target capture"},
             {"check": "#toast", "read": "text", "expect": "Saved"},
         ]
-        got = self.batch(scene, script, box=None, end_png="/tmp/TC-1.png")
+        got = self.batch(scene, script, end={"png": "/tmp/TC-1.png"})
         out = got["res"]["out"]
-        self.assertEqual(out[0]["capture"]["boxes"], [[10, 20, 100, 40]])
+        self.assertEqual(out[0]["capture"]["boxes"], [[1, 2, 3, 4]])
         self.assertTrue(out[0]["capture"]["shot"])
         self.assertEqual(out[1]["capture"]["status"], "missing")
         self.assertEqual(out[2], {"k": 3, "v": "Saved"})  # case kept running after capture error
-        self.assertNotIn("shot", got["res"])  # explicit capture present: no redundant endPng capture
-        # Without explicit capture, passing case captures endPng boxing last checked element
-        got2 = self.batch(
-            scene, [{"check": "#toast", "read": "text", "expect": "Saved"}], box=None, end_png="/tmp/TC-1.png"
-        )
-        self.assertEqual(got2["res"]["box"], "5,5,80,24,1280,800")
-        self.assertTrue(got2["res"]["shot"])
+        self.assertNotIn("end", got["res"])  # explicit capture present: no redundant end image
+        self.assertEqual([(x["targets"], x["png"], x["plain"]) for x in got["shots"]],
+                         [(["#menu"], "/tmp/cap-1.png", []), (["#ghost"], "/tmp/cap-2.png", [])])  # fmt: skip
+
+    def test_the_case_image_boxes_the_first_mismatch_else_the_last_check_that_found_its_element(self):
+        scene = "state['#toast'] = {n: 1, visible: true, text: 'Saved'}; state['#title'] = {n: 1, visible: true, text: 'Form'};"
+        check = lambda key, want: {"check": key, "read": "text", "expect": want, "timeout": 0.2}
+        shot = lambda script, **end: self.batch(scene, script, end={"png": "/tmp/TC-1.png", **end})["shots"]
+        self.assertEqual(shot([check("#toast", "Saved"), check("#title", "Form")]),
+                         [{"targets": ["#title"], "png": "/tmp/TC-1.png", "plain": ["p"], "mark": None}])  # fmt: skip
+        self.assertEqual(shot([check("#toast", "Nope"), check("#title", "Nope")])[0]["targets"], ["#toast"])
+        self.assertEqual(shot([check("#toast", "Nope")])[0]["plain"], ["f"])
+        earlier = {"kind": "locator", "value": [["css", "#title"]], "raw": "#title"}
+        self.assertEqual(shot([check("#toast", "Nope")], fail=earlier)[0]["targets"], ["#title"])  # the case's first
+        self.assertEqual(shot([["press", "Tab"]], **{"pass": earlier})[0]["targets"], ["#title"])  # an earlier batch's
+        self.assertEqual(shot([{"check": "#gone", "read": "count", "expect": "0"}], **{"pass": earlier})[0]["targets"],
+                         ["#title"])  # a check that found nothing boxes nothing  # fmt: skip
+        self.assertEqual(shot([["press", "Tab"]])[0]["targets"], [])  # nothing checked: the page alone
+        self.assertEqual(shot([check("#toast", "Saved")], captured=True), [])  # a pass with a capture step of its own
 
 
 class LiveTrace(RunCasesBase):
