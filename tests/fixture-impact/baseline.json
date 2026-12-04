@@ -1,0 +1,100 @@
+{
+  "date": "2026-12-03",
+  "plugin": "1ea53b3",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.9574524999999999,
+  "wall_seconds": 250,
+  "turns": 62,
+  "tokens": {
+    "input_tokens": 28,
+    "output_tokens": 37200,
+    "cache_read_input_tokens": 1181245,
+    "cache_creation_input_tokens": 116818
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L2",
+      "L3",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "uncovered": [
+      "L4"
+    ],
+    "wrong": [
+      "/detectors/list.html"
+    ],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": true,
+      "role": true,
+      "default": true
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": false
+    },
+    "entries": 7,
+    "cases": 11
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signals list, Running column",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Schedule, Weekday schedule lines",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Intersection page: badge and the Run dropdown in the change dialog",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Intersection page: 'Change pattern' button and dialog title (fixed text)",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-5",
+      "area": "Weekly timing CSV export, fourth column header",
+      "route": "/agency/reports.html"
+    },
+    {
+      "id": "IMP-6",
+      "area": "Allowed-label list kept in two places (page dropdown and server check)",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-7",
+      "area": "Detectors, Corridors and Transit priority lists (shared agency-terms code)",
+      "route": "/detectors/list.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/reports.html",
+    "/agency/settings.html",
+    "/agency/signals.html",
+    "/detectors/list.html"
+  ],
+  "reply": " terms, as a P3 regression check\n- **Findings from source:**\n  - The Intersection page's \"Change pattern\" button and dialog title are fixed text, so they won't follow the chosen label.\n  - The CSV header on the Reports page does follow the label.\n  - Labels are kept only in server memory.\n  - The role comes from `?role=` in the URL and defaults to admin, so the admin-only rule is a client-supplied claim in this code. I logged that as out of scope, not as a case.\n- **Blocking questions:** none. I did ask five (four `[HIGH]`, one `[LOW]`), each with a stated assumption the cases use:\n  - Q1: should \"Change pattern\" follow the label?\n  - Q2: should the CSV header follow it?\n  - Q3: which second agency and non-admin role exist in QA?\n  - Q4: should a non-admin see the dropdown disabled or hidden?\n  - Q5: must a saved label survive a server restart?\n- **Report:** `/tmp/qa-impact-itcgv9od/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/REPORT.md`\n\nNot verified: the source may not match the running app. The pages read API results synchronously, though the request helper returns a promise, and `main.js` never mounts the tree. I didn't read commit history (`git log` needed approval), so I traced the whole feature as it stands. I found no known Jira bugs. `jiraKeyPrefix` and the other config keys are missing; the full ticket key made them unnecessary here.\n\nNext: `/qa-sdet:qa-run PROJ-1234`. It will ask permission to change the labels for north and south."
+}

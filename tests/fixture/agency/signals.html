@@ -1,0 +1,8 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Signals</title><script src="app.js"></script></head>
+<body><script>
+start('Signals', async m => {
+  const rows = await (await api('signals')).json();
+  m.innerHTML = dataTable('Signals', ['Intersection', 'Name', 'Running'],
+    rows.map(s => ['<a href="' + link('intersection') + '&id=' + s.id + '">' + s.id + '</a>', s.name, patternBadge(s.pattern)]));
+});
+</script></body></html>

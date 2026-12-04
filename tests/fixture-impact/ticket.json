@@ -1,0 +1,13 @@
+{
+  "key": "PROJ-1234",
+  "fields": {
+    "summary": "Agency admins choose what timing patterns are called",
+    "issuetype": {"name": "Story"},
+    "status": {"name": "Ready for QA"},
+    "description": "As an agency admin I want to choose what our agency calls a signal timing pattern (Pattern, Plan or Program), so traffic-ui uses our term.\n\nAcceptance criteria\n1. In Agency settings an admin picks the label from a dropdown and saves it.\n2. The chosen label is used wherever a timing pattern is shown for that agency.\n3. Other agencies keep their own label.\n4. Only agency admins can change the label.\n5. An agency that never chose one sees \"Pattern\".",
+    "labels": ["agency-settings"],
+    "components": [{"name": "traffic-ui"}],
+    "fixVersions": [],
+    "issuelinks": []
+  }
+}

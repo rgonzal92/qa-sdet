@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Agency settings</title><script src="app.js"></script></head>
+<body><script>
+start('Agency settings', async m => {
+  const choices = ['Pattern', 'Plan', 'Program'];
+  m.innerHTML = '<label>Pattern label <select id="label"' + (role === 'admin' ? '' : ' disabled') + '>' +
+    choices.map(c => '<option' + (c === current.patternLabel ? ' selected' : '') + '>' + c + '</option>').join('') +
+    '</select></label> <span id="preview"></span> <button id="save"' + (role === 'admin' ? '' : ' disabled') +
+    '>Save</button> <p id="msg" role="status"></p>';
+  const sel = m.querySelector('#label'), msg = m.querySelector('#msg');
+  const preview = () => { m.querySelector('#preview').textContent = 'Example: ' + sel.value + ' 3'; };
+  sel.onchange = preview; preview();
+  m.querySelector('#save').onclick = async () => {
+    const r = await api('agency-settings', { method: 'PUT', body: JSON.stringify({ patternLabel: sel.value }) });
+    msg.textContent = r.ok ? 'Saved' : (await r.json()).error;
+  };
+});
+</script></body></html>

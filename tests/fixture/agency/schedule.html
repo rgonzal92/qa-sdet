@@ -1,0 +1,7 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Schedule</title><script src="app.js"></script></head>
+<body><script>
+start('Schedule', async m => {
+  const slots = await (await api('schedule')).json();
+  m.innerHTML = '<ul aria-label="Weekday schedule">' + slots.map(s => '<li>' + describeSlot(s) + '</li>').join('') + '</ul>';
+});
+</script></body></html>

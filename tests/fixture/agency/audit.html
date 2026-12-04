@@ -1,0 +1,7 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Audit log</title><script src="app.js"></script></head>
+<body><script>
+start('Audit log', async m => {
+  const rows = await (await api('audit')).json();
+  m.innerHTML = dataTable('Audit log', ['When', 'Who', 'What'], rows.map(r => [r.when, r.who, r.what]));
+});
+</script></body></html>

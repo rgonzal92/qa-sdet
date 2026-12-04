@@ -35,6 +35,15 @@ GRAPHQL = {
 
 
 NOTES = {}  # id -> {id, name, priority}: in memory, gone with the server
+# the agency pages (agency/*.html, source in tests/fixture-impact): each agency's pattern label, in memory
+AGENCY_SETTINGS = {}  # agency -> {"patternLabel": ...}
+LABEL_CHOICES = ("Pattern", "Plan", "Program")
+SIGNALS = [
+    {"id": "I-101", "name": "Main St & 1st Ave", "pattern": 3},
+    {"id": "I-102", "name": "Oak Rd & 5th", "pattern": 7},
+]
+SCHEDULE = [{"start": "06:00", "end": "09:30", "pattern": 3}, {"start": "15:30", "end": "19:00", "pattern": 7}]
+AUDIT = [{"when": "2026-11-30 08:12", "who": "admin", "what": "Signal I-101 renamed"}]
 NOTE_IDS = itertools.count(1)
 RESERVED = {"error": "The name reserved belongs to the system"}
 
@@ -84,11 +93,35 @@ class Handler(SimpleHTTPRequestHandler):
             time.sleep(min(int(delay), MAX_DELAY_MS) / 1000)
         if url.path == "/api/notes":
             return self._json(200, list(NOTES.values()))
+        if url.path.startswith("/api/") and self._agency_get(url):
+            return None
         if url.path.startswith("/auth/"):
             return self._auth(url)
         if url.path.startswith("/console/"):  # every shell route is the shell page: it shows the module the path names
             self.path = "/shell.html"
         return super().do_GET()
+
+    def _agency_get(self, url):
+        """Answers the agency pages' reads; False for another path."""
+        agency = parse_qs(url.query).get("agency", ["north"])[0]
+        label = AGENCY_SETTINGS.get(agency, {}).get("patternLabel", "Pattern")
+        if url.path == "/api/agency-settings":
+            self._json(200, {"agency": agency, "patternLabel": label})
+            return True
+        if url.path == "/api/exports/timing.csv":
+            rows = [f"{s['id']},{x['start']},{x['end']},{x['pattern']}" for s in SIGNALS for x in SCHEDULE]
+            data = "\n".join([f"Intersection,Start,End,{label} #", *rows]).encode()
+            self.send_response(200)
+            for k, v in (("Content-Type", "text/csv"), ("Content-Length", str(len(data)))):
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+            return True
+        lists = {"/api/signals": SIGNALS, "/api/schedule": SCHEDULE, "/api/audit": AUDIT}
+        if url.path not in lists:
+            return False
+        self._json(200, lists[url.path])
+        return True
 
     def _page(self, status, html, headers=()):
         data = html.encode()
@@ -160,6 +193,9 @@ class Handler(SimpleHTTPRequestHandler):
         return self._json(201, note)
 
     def do_PUT(self):
+        url = urlsplit(self.path)
+        if url.path == "/api/agency-settings":
+            return self._save_agency(url)
         note, body = self._note(), self._body()
         if note is None:
             return self._json(404, {"error": "not found"})
@@ -168,6 +204,17 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(422, RESERVED if name else {"error": "A note needs a name"})
         note["name"] = name  # planted: the priority is answered as sent and never stored
         return self._json(200, {**note, "priority": body.get("priority") or note["priority"]})
+
+    def _save_agency(self, url):
+        """Only an admin (X-Role) changes an agency's label, and only to one of LABEL_CHOICES."""
+        if self.headers.get("X-Role") != "admin":
+            return self._json(403, {"error": "Only an agency admin can change settings"})
+        label = self._body().get("patternLabel")
+        if label not in LABEL_CHOICES:
+            return self._json(422, {"error": f"patternLabel must be one of {', '.join(LABEL_CHOICES)}"})
+        agency = parse_qs(url.query).get("agency", ["north"])[0]
+        AGENCY_SETTINGS[agency] = {"patternLabel": label}
+        return self._json(200, {"agency": agency, "patternLabel": label})
 
     def do_DELETE(self):
         note = self._note()

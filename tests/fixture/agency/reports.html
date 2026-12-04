@@ -1,0 +1,7 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Reports</title><script src="app.js"></script></head>
+<body><script>
+start('Reports', async m => {
+  m.innerHTML = '<a id="csv" href="/api/exports/timing.csv?agency=' + agency + '" download="timing.csv">Download timing CSV</a>' +
+    '<section aria-label="Summary"><p>2 intersections, 2 schedule slots</p></section>';
+});
+</script></body></html>

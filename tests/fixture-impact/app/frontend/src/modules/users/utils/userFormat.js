@@ -1,0 +1,5 @@
+const dateTime = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+
+export function useUserFormat() {
+  return r => [r.name, r.email, r.role].map(c => (c instanceof Date ? dateTime.format(c) : c));
+}

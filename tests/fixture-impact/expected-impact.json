@@ -1,0 +1,214 @@
+{
+  "ticket": "PROJ-1234",
+  "setting": "patternLabel",
+  "origin": {
+    "route": "/agency/settings.html",
+    "component": "AgencySettings",
+    "files": [
+      "frontend/src/pages/AgencySettings.jsx",
+      "backend/routes/agencySettings.js"
+    ],
+    "change_files": [
+      "frontend/src/constants/labels.js",
+      "frontend/src/i18n/labelFor.js",
+      "frontend/src/state/terms.jsx",
+      "frontend/src/state/settingsStore.js",
+      "frontend/src/api/agencySettings.js",
+      "frontend/src/format/patternLabel.js",
+      "frontend/src/pages/AgencySettings.jsx",
+      "frontend/src/main.js",
+      "backend/routes/agencySettings.js",
+      "backend/services/settingsService.js",
+      "backend/services/exportService.js"
+    ]
+  },
+  "locations": [
+    {
+      "id": "L1",
+      "route": "/agency/signals.html",
+      "component": "TimingBadge",
+      "match": [
+        "TimingBadge",
+        "RunningBadge",
+        "badge",
+        "Running"
+      ],
+      "how": "shared component through a barrel alias and a context: SignalList renders RunningBadge (TimingBadge), which reads terms.timing from TermsProvider; labelFor builds the settings key at run time",
+      "files": [
+        "frontend/src/pages/SignalList.jsx",
+        "frontend/src/components/index.js",
+        "frontend/src/components/TimingBadge.jsx",
+        "frontend/src/state/terms.jsx"
+      ],
+      "expected": "each row's Running column says '<label> 3'"
+    },
+    {
+      "id": "L2",
+      "route": "/agency/intersection.html",
+      "component": "TimingBadge",
+      "match": [
+        "TimingBadge",
+        "RunningBadge",
+        "badge",
+        "header",
+        "heading"
+      ],
+      "how": "shared component, second rendering: the intersection heading's RunningBadge",
+      "files": [
+        "frontend/src/pages/IntersectionDetail.jsx",
+        "frontend/src/components/TimingBadge.jsx"
+      ],
+      "expected": "the heading's badge says '<label> 3'"
+    },
+    {
+      "id": "L3",
+      "route": "/agency/intersection.html",
+      "component": "PatternSelect",
+      "match": [
+        "PatternSelect",
+        "Change pattern",
+        "dialog",
+        "dropdown",
+        "select",
+        "option"
+      ],
+      "how": "page state: the Change pattern dialog's options come from patternName (labelFor)",
+      "files": [
+        "frontend/src/pages/IntersectionDetail.jsx",
+        "frontend/src/components/PatternSelect.jsx"
+      ],
+      "expected": "the dialog's options say '<label> 1', '<label> 3', '<label> 7'"
+    },
+    {
+      "id": "L4",
+      "route": "/agency/schedule.html",
+      "component": "ScheduleView",
+      "match": [
+        "ScheduleView",
+        "schedule",
+        "slot",
+        "describeSlot"
+      ],
+      "how": "formatter: ScheduleView passes useTerms() to describeSlot, which calls terms.timing; neither names the setting",
+      "files": [
+        "frontend/src/pages/ScheduleView.jsx",
+        "frontend/src/format/slots.js",
+        "frontend/src/state/terms.jsx"
+      ],
+      "expected": "each slot line ends '<label> 3' or '<label> 7'"
+    },
+    {
+      "id": "L5",
+      "route": "/agency/reports.html",
+      "component": "timing CSV export",
+      "match": [
+        "CSV",
+        "export",
+        "download",
+        "timing"
+      ],
+      "how": "backend chain: exportService reads settingsService; the Reports page's Download timing CSV link triggers it",
+      "files": [
+        "frontend/src/pages/ReportsPage.jsx",
+        "backend/services/exportService.js",
+        "backend/routes/exports.js"
+      ],
+      "expected": "the CSV's last column header is '<label> #'"
+    }
+  ],
+  "not_affected": [
+    {
+      "route": "/agency/audit.html",
+      "why": "shares only DataTable, a generic primitive, with the Signals page",
+      "files": [
+        "frontend/src/pages/AuditLog.jsx",
+        "frontend/src/components/DataTable.jsx"
+      ]
+    },
+    {
+      "route": "/analytics/patterns.html",
+      "why": "'pattern' means a traffic volume pattern here; no settings read",
+      "files": [
+        "frontend/src/modules/analytics/pages/TrafficPatterns.jsx"
+      ]
+    },
+    {
+      "route": "/map/overview.html",
+      "why": "PatternLegend draws closure dash patterns (map/linePatterns.js); no settings read",
+      "files": [
+        "frontend/src/modules/map/pages/MapOverview.jsx",
+        "frontend/src/components/PatternLegend.jsx"
+      ]
+    },
+    {
+      "route": "/detectors/list.html",
+      "why": "uses the same terms context, but only terms.detector, which the ticket does not change",
+      "files": [
+        "frontend/src/modules/detectors/utils/detectorFormat.js"
+      ]
+    },
+    {
+      "route": "/transit/list.html",
+      "why": "uses the same terms context, but only terms.detector",
+      "files": [
+        "frontend/src/modules/transit/utils/priorityFormat.js"
+      ]
+    }
+  ],
+  "discovery_gaps": [
+    {
+      "file": "frontend/src/pages/ReportsPage.jsx",
+      "why": "report widgets are imported by a name built at run time (import(`../widgets/${name}.js`)); the one widget there today shows counts only",
+      "match": [
+        "widget",
+        "import(",
+        "dynamic import",
+        "built at run time",
+        "lazy"
+      ]
+    }
+  ],
+  "required_cases": [
+    {
+      "kind": "persistence",
+      "route": "/agency/settings.html",
+      "match": [
+        "reload",
+        "refresh",
+        "persist",
+        "after"
+      ]
+    },
+    {
+      "kind": "isolation",
+      "route": "/agency/settings.html",
+      "match": [
+        "south",
+        "other agency",
+        "another agency",
+        "isolat"
+      ]
+    },
+    {
+      "kind": "role",
+      "route": "/agency/settings.html",
+      "match": [
+        "viewer",
+        "non-admin",
+        "not an admin",
+        "403",
+        "disabled",
+        "role"
+      ]
+    },
+    {
+      "kind": "default",
+      "route": "/agency/settings.html",
+      "match": [
+        "default",
+        "never",
+        "Pattern 3"
+      ]
+    }
+  ]
+}
