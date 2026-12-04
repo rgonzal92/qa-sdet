@@ -2795,6 +2795,24 @@ class DiscoveryGaps(Rendering):
         )
         self.assertEqual(row(r, "Confidence"), ["Confidence", "Medium"])
 
+    def test_a_traced_plan_without_saved_finder_output_lists_it_as_a_gap(self):  # issue 9, ADR 0013
+        """A plan with an impact map was traced; with no .data/consumers.json (made before the finder existed, or
+        without `--save`) nothing cross-checked the trace. A plan with no impact map (--no-trace) expects none."""
+        impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "exclusion_reason": "the ticket's own page"}]
+        d, r = self.render_run([("form", self.RUN)], plan={**PLAN1_ANSWERED, "impact_map": impact})
+        self.assertEqual(
+            section(r, "Discovery Gaps").strip().splitlines()[-1],
+            "- Not cross-checked by the consumer finder: no saved finder output (.data/consumers.json).",
+        )
+        self.assertEqual(row(r, "Confidence"), ["Confidence", "Medium"])
+        (d / ".data/consumers.json").write_text(json.dumps({"routes": [], "unresolved": []}))
+        self.assertEqual(cli("report", str(d))[0], 0)
+        r = (d / "REPORT.md").read_text()
+        self.assertNotIn("Discovery Gaps", r)
+        self.assertEqual(row(r, "Confidence"), ["Confidence", "High"])
+        explore = self.render(kind="explore", impact_map=impact)
+        self.assertNotIn("Discovery Gaps", explore)  # a bug hunt traces nothing
+
     def test_ruled_out_routes_are_listed_with_their_reasons_and_cap_nothing(self):  # issue 8, ADR 0014
         d = self.rundir("2026-11-23-PROJ-1", runs=[("form", self.RUN)])
         ruled = [

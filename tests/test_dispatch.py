@@ -33,6 +33,7 @@ class Dispatch(Base):
         cases = [
             {**PLAN["cases"][0], "route": "/list?a=1", "steps": ["Open", "Authorization: Bearer abcdefghijklmnopqrst"]},
             {**PLAN["cases"][2], "route": "/list?a=2"},
+            {**PLAN["cases"][1], "ac": "AC-1, AC-2"},  # on /form: a plan with an AC no case covers is refused
         ]
         self.run_dir = self.rundir("2026-11-25-PROJ-1+PROJ-2", plan={**PLAN, "cases": cases})
         (self.proj / "qa-rules.md").write_text("never click Confirm\n")
@@ -150,6 +151,7 @@ class Dispatch(Base):
             *({"id": f"IMP-{n}", "area": f"Area {n}", "route": "/list", "dependency_kind": "indirect", "risk": "Low",
                "relationship": "x" * 400} for n in range(4, 14)),
         ]  # fmt: skip
+        impact = [{**x, "exclusion_reason": "x"} for x in impact]  # the dispatch gate wants each covered or excluded
         (self.run_dir / ".data/plan.json").write_text(json.dumps({**plan, "impact_map": impact}))
         brief = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
         part = brief.split("## Impact focus (route dependencies to watch)\n", 1)[1].split("\n\n")[0]
@@ -193,6 +195,7 @@ class Dispatch(Base):
                 "prerequisites": [],
                 "rationale": "",
             },
+            *({**c, "id": f"TC-{n}"} for n, c in enumerate(plan["cases"][1:], 4)),  # the other pages': each AC's case
         ]
         (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
         brief = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
@@ -586,7 +589,9 @@ class Dispatch(Base):
             )
         )
         routes = runstate.plan_find(self.proj, run_dir=str(self.run_dir))["latest_run"]["incomplete_routes"]
-        self.assertEqual(routes, ["/list?a=1", "/list?a=2"])  # each with its query: one brief and run file each
+        self.assertEqual(
+            routes, ["/list?a=1", "/list?a=2", "/form"]
+        )  # each with its query: one brief and run file each
         out = self.dispatch(routes[0])[1]
         self.assertEqual((out["slug"], out["case_count"]), ("list", 1))  # rewrites run-list.json, with its case
         self.assertEqual(self.dispatch("/list/?a=1")[1]["slug"], "list")  # the same route written another way
@@ -595,7 +600,7 @@ class Dispatch(Base):
         """Three plan cases on /form, dispatched once; then the run file that explorer left (none: status None)."""
         from support import PLAN
 
-        plan = {**PLAN, "cases": [{**c, "ticket": "PROJ-1", "route": "/form"} for c in PLAN["cases"][:3]]}
+        plan = {**PLAN, "cases": [{**c, "route": "/form"} for c in PLAN["cases"][:3]]}  # each AC has its case
         (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
         self.assertEqual(self.dispatch("/form")[1]["slug"], "form")
         if status:
@@ -890,6 +895,134 @@ class Dispatch(Base):
         self.assertIn("allowedHosts", err)
         (self.run_dir / ".data/plan.json").unlink()
         self.assertEqual(self.dispatch("/list?a=1")[0], 2)
+
+
+class DispatchGate(Base):
+    """ADR 0013: a ticket run's dispatch refuses a plan with an AC no case covers, an affected location with no case on
+    its route and no exclusion_reason, or a route the consumer finder reached that the plan doesn't account for, and
+    names each gap. A complete plan dispatches as before; an analysis is never gated."""
+
+    WALK = {"routes": [{"route": "/form", "component": "FormPage", "file": "src/routes.jsx", "chain": []}]}
+
+    def setUp(self):
+        super().setUp()
+        self.config(app="x", browser="chrome", qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"])
+        from support import PLAN
+
+        self.plan = json.loads(json.dumps(PLAN))  # every AC has a case
+        self.run_dir = self.rundir("2026-11-25-PROJ-1+PROJ-2", plan=self.plan)
+
+    def write(self, plan, walk=None):
+        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        if walk is not None:
+            (self.run_dir / ".data/consumers.json").write_text(json.dumps(walk))
+
+    def dispatch(self, route="/form", *extra):
+        return cli("dispatch", str(self.run_dir), "--route", route, *extra)
+
+    def refused(self, *extra):
+        """The refusal's stderr, after checking it started nothing: no brief, no run marker."""
+        code, out, err = self.dispatch("/form", *extra)
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertIn("plan.json is not reconciled", err)
+        self.assertEqual(list((self.run_dir / ".data").glob("brief-*.md")), [])
+        self.assertFalse((self.home / ".active").exists())
+        return err
+
+    def test_an_ac_with_no_case_is_refused_and_named(self):
+        self.write({**self.plan, "cases": [c for c in self.plan["cases"] if c["id"] != "TC-2"]})
+        err = self.refused()
+        self.assertIn("PROJ-1 AC-2 (Rejects 131) has no case", err)
+        self.assertNotIn("PROJ-2 AC-1", err)
+
+    def test_an_affected_location_with_no_case_on_its_route_and_no_exclusion_is_refused_and_named(self):
+        cases = [{**c, "impact_ids": ["IMP-2"]} if c["id"] == "TC-3" else c for c in self.plan["cases"]]
+        impact = [
+            {"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": []},  # no case, no reason
+            {"id": "IMP-2", "area": "Reports", "route": "/reports", "covering_cases": ["TC-3"]},  # TC-3 runs on /list
+            {"id": "IMP-3", "area": "Export", "covering_cases": [], "exclusion_reason": "no browser reaches it"},
+        ]
+        self.write({**self.plan, "cases": cases, "impact_map": impact})
+        err = self.refused()
+        self.assertIn("- IMP-1 (Speed form, /form) has no case on its route and no exclusion_reason", err)
+        self.assertIn("- IMP-2 (Reports, /reports) has no case on its route and no exclusion_reason", err)
+        self.assertNotIn("IMP-3", err)
+        impact[0]["exclusion_reason"] = "the ticket's own page: AC-1's cases check it"
+        impact[1]["exclusion_reason"] = "read-only totals, checked by the nightly suite"
+        self.write({**self.plan, "cases": cases, "impact_map": impact})
+        self.assertEqual(self.dispatch()[0], 0)
+
+    def test_a_finder_route_neither_affected_nor_ruled_out_is_refused_and_named(self):
+        walk = {
+            "routes": [
+                {"route": "/form", "component": "FormPage"},  # TC-1's page and an affected location
+                {"route": "/billing", "component": "BillingPage"},
+                {"route": "/reports/", "component": "ReportsPage"},
+            ]
+        }
+        impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]}]
+        cases = [{**c, "impact_ids": ["IMP-1"]} if c["id"] == "TC-1" else c for c in self.plan["cases"]]
+        plan = {**self.plan, "cases": cases, "impact_map": impact}
+        self.write(plan, walk)
+        err = self.refused()
+        self.assertIn("- the consumer finder reached /billing (BillingPage), which is neither an affected", err)
+        self.assertIn("- the consumer finder reached /reports (ReportsPage)", err)
+        self.assertNotIn("/form (FormPage)", err)
+        ruled = [{"route": "/billing", "reason": "shares only the Button primitive"}]
+        self.write({**plan, "source_analysis": {"ruled_out": ruled}})
+        err = self.refused()
+        self.assertNotIn("/billing", err.split("then dispatch again:", 1)[1])
+        self.assertIn("/reports (ReportsPage)", err)
+        ruled.append({"route": "/reports", "reason": "imports the layout wrapper, not the label"})
+        self.write({**plan, "source_analysis": {"ruled_out": ruled}})
+        self.assertEqual(self.dispatch()[0], 0)
+
+    def test_an_analysis_is_never_gated_nor_an_explore_run(self):
+        from qa_sdet import results
+
+        impact = [{"id": "IMP-1", "area": "Reports", "route": "/reports", "covering_cases": []}]
+        walk = {"routes": [{"route": "/billing", "component": "BillingPage"}]}
+        analysis = {**self.plan, "kind": "analysis", "cases": [], "impact_map": impact}
+        self.write(analysis, walk)
+        self.assertEqual(results.plan_gaps(analysis, self.run_dir), [])
+        code, _, err = self.dispatch()  # a ticket run of it: refused as before, for having no cases yet
+        self.assertEqual(code, 2)
+        self.assertIn("kind 'analysis'", err)
+        self.assertNotIn("not reconciled", err)
+        self.assertEqual(self.dispatch("/form", "--mode", "explore")[0], 0)  # a bug hunt on its page runs
+        cli("marker", "stop", str(self.proj))
+        self.write({**self.plan, "cases": [], "impact_map": impact})  # a plan with every gap, explored: no cases run
+        self.assertEqual(self.dispatch("/form", "--mode", "explore")[0], 0)
+
+    def test_a_plan_made_before_the_finder_is_gated_on_its_acs_and_impact_entries_only(self):
+        impact = [{"id": "IMP-1", "area": "Reports", "route": "/reports", "covering_cases": []}]
+        cases = [c for c in self.plan["cases"] if c["id"] != "TC-2"]
+        self.write({**self.plan, "cases": cases, "impact_map": impact})  # no .data/consumers.json
+        gaps = self.refused().split("then dispatch again:\n", 1)[1].splitlines()
+        self.assertEqual(
+            gaps,
+            [
+                "- PROJ-1 AC-2 (Rejects 131) has no case",
+                "- IMP-1 (Reports, /reports) has no case on its route and no exclusion_reason",
+                "no saved consumer finder output (.data/consumers.json): its routes are not checked here, and REPORT.md "
+                "lists the missing output as a discovery gap",
+            ],
+        )
+        impact[0]["exclusion_reason"] = "read-only totals"
+        self.write({**self.plan, "impact_map": impact})
+        code, out, err = self.dispatch()
+        self.assertEqual((code, err), (0, ""))  # a complete plan dispatches as today, its missing finder output a gap
+        self.assertEqual(json.loads(out)["case_count"], 2)
+
+    def test_a_complete_plan_dispatches_as_before(self):
+        impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]}]
+        cases = [{**c, "impact_ids": ["IMP-1"]} if c["id"] == "TC-1" else c for c in self.plan["cases"]]
+        self.write({**self.plan, "cases": cases, "impact_map": impact}, self.WALK)
+        code, out, err = self.dispatch()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual({k: v for k, v in json.loads(out).items() if k in ("slug", "mode", "case_count", "held")},
+                         {"slug": "form", "mode": "ticket", "case_count": 2, "held": 0})  # fmt: skip
+        self.assertTrue((self.run_dir / ".data/brief-form.md").is_file())
 
 
 if __name__ == "__main__":

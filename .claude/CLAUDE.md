@@ -62,7 +62,7 @@ Browser
 
 Run folder
 - `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows, keyboard)
-- `results`: plan and run files merged into cases, bugs, questions, `unread_plan_key`, and a run folder's results worked out once (`folder_results`): each ticket's verdict, outcome and disposition (`TicketVerdict`), the plan's `ruled_out` routes
+- `results`: plan and run files merged into cases, bugs, questions, `unread_plan_key`, and a run folder's results worked out once (`folder_results`): each ticket's verdict, outcome and disposition (`TicketVerdict`), the plan's `ruled_out` routes, the dispatch gate's gaps (`plan_gaps`)
 - `audit`: `audit-bugs`, the explorer's stop check
 - `signals`: the run's signal triage (`finish` prints it), `body-check`
 - `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)
@@ -75,7 +75,7 @@ Run folder
 - `inbox`: `inbox` (the search, automatic `qa-out/tickets/` ↔ `qa-out/archive/` archiving/restoration and bug-sync, or `--stdin`), `prep`, `dup-check --all`
 - `trace`: `trace-context` (the read-only bundle of `/qa-sdet:qa-plan --trace`: source folders and their git state, Jira, memory, the code map), `source_bundle` (prep's `source` block), `trace-out` (a saved trace's path in `qa-out/traces/`)
 - `brief`: the explorer's brief: what one explorer's job (`Order`, `Job`) says, line by line (`lines`); `dispatch` writes it
-- `ops`: `rundir` (a ticket's `tickets/<KEY>-<slug>` folder, an older one moved in), `marker`, `dispatch`, `page-start` (the explorer's start with the page's first probes, recorded in the run file), `teardown` (and its prune), the run summary; above every run-folder module it calls
+- `ops`: `rundir` (a ticket's `tickets/<KEY>-<slug>` folder, an older one moved in), `marker`, `dispatch` (refusing an unreconciled plan), `page-start` (the explorer's start with the page's first probes, recorded in the run file), `teardown` (and its prune), the run summary; above every run-folder module it calls
 - `bug_ticket`: `bug-context`, `bug-stage`, `bug-submit` (qa-bug: a Jira bug ticket from a draft, a report or a description, as ADF, staged in `qa-out/bug-drafts/`; the plugin's one Jira write, the user's)
 
 Entry points

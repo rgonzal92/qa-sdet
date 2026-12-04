@@ -329,16 +329,11 @@ def folder_outcome(rep: Report):
 
 def _uncovered(rep: Report):
     """[(ticket, AC)] of the ACs with an id no case covers."""
-    out = []
-    for t in rep.tickets:
-        i = rep.info[t["key"]]
-        covered = {a for c in i.mine + i.prior for a in results.case_acs(c)}
-        out += [
-            (t, a)
-            for a in results.entries(t, "acs")
-            if results.ac_id(a) and results.ac_key(results.ac_id(a)) not in covered
-        ]
-    return out
+    return [
+        (t, a)
+        for t in rep.tickets
+        for a in results.uncovered_acs(t, rep.info[t["key"]].mine + rep.info[t["key"]].prior)
+    ]
 
 
 def _severe_signals(rep: Report):
@@ -1080,11 +1075,13 @@ GAP_SOURCES = {
 
 
 FINDER_GAP = "Not followed by the consumer finder"  # the label of the saved walk's unresolved spots
+FINDER_MISSING = "Not cross-checked by the consumer finder"  # a traced plan with no saved walk (finder_output_missing)
 
 
 def discovery_gaps(rep: Report):
     """Each open discovery gap the plan lists (GAP_SOURCES), then each spot the consumer finder's saved walk could not
-    follow (.data/consumers.json), one line each, unescaped."""
+    follow (.data/consumers.json), or a traced plan's missing walk (results.finder_output_missing), one line each,
+    unescaped."""
     from . import consumers
 
     out = []
@@ -1093,7 +1090,10 @@ def discovery_gaps(rep: Report):
         for key in path:
             node = node.get(key) if isinstance(node, dict) else None
         out += [_sentence(f"{label}: {x}") for x in _texts(node)]
-    return out + [_sentence(f"{FINDER_GAP}: {x}") for x in consumers.gap_texts(rep.folder.run_dir)]
+    out += [_sentence(f"{FINDER_GAP}: {x}") for x in consumers.gap_texts(rep.folder.run_dir)]
+    if results.finder_output_missing(rep.folder.plan, rep.folder.run_dir):
+        out.append(_sentence(f"{FINDER_MISSING}: no saved finder output (.data/{consumers.FILE})"))
+    return out
 
 
 def _observation(x):

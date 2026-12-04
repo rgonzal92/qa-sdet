@@ -400,7 +400,7 @@ class TicketFolder(Rendering):
     ):  # ticket-stages.md's --retest row, as written
         self.config(qaBaseUrl="https://qa.example", allowedHosts=["qa.example"], browser="chrome")
         on = lambda q, i: {**PLAN1["cases"][0], "id": i, "route": f"/list?status={q}"}
-        plan = {**PLAN1, "cases": [on("open", "TC-1"), on("closed", "TC-2")]}
+        plan = {**PLAN1, "cases": [on("open", "TC-1"), {**on("closed", "TC-2"), "ac": "AC-2"}]}
         ran = lambda q, i: {
             "target": f"/list?status={q}",
             "build": "1.42",

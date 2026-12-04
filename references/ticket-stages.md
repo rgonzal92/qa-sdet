@@ -32,7 +32,7 @@ The plan's `kind` is `plan` (`qa-plan`, `qa-verify --review`), or `ticket` when 
 Done when every AC has a case, every case has an id, a route (or is said to lack one) and a priority, and every impact_map entry has covering cases on its route or an exclusion_reason.
 
 ## Stage 3: Execute
-Runs the cases of a plan that has them; never writes a plan or cases from scratch. A folder whose plan is missing, or of `kind` `analysis`, or holds no case: stop before opening a browser and point to `/qa-sdet:qa-plan <keys>` (or `/qa-sdet:qa-verify <keys>`); `qa-mem dispatch` refuses an analysis too.
+Runs the cases of a plan that has them; never writes a plan or cases from scratch. A folder whose plan is missing, or of `kind` `analysis`, or holds no case: stop before opening a browser and point to `/qa-sdet:qa-plan <keys>` (or `/qa-sdet:qa-verify <keys>`); `qa-mem dispatch` refuses an analysis too, and a plan with a gap (planning.md, Dispatch gate): fix each gap it lists in `plan.json`, then dispatch that route again.
 1. Once for every ticket of the batch: the **Pre-flight session check** (run-setup.md) with `--build`: the build it prints picks each ticket's row below. Then one run-setup.md **What the run may change** question for all of them, and one write of each ticket's `<run-folder>/.data/plan.json`: its `may_change` lines, its `known_bugs` (once per ticket: every dispatch of the batch reads it), and `kind` `ticket` (a `plan` becomes `ticket` here, every case id kept).
 2. The routes and cases: the first row that fits.
 
