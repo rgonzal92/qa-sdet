@@ -23,6 +23,7 @@ from guard_support import (
     RUN,
     TMP,
     D,
+    bash,
     call,
     g,
     home,
@@ -1030,6 +1031,15 @@ class ShellReader(Case):
         ):
             with self.subTest(cmd=cmd):
                 self.assertIn(run(cmd, "", PROJ), ("deny", "ask"))
+
+    def test_a_control_character_is_denied_but_a_tab_or_newline_is_not(self):
+        """Python's shlex splits a word at a carriage return and bash doesn't: the guard and bash would read it apart."""
+        for c in ("\x01", "\x08", "\x0b", "\r", "\x1b", "\x1f", "\x7f"):
+            with self.subTest(char=repr(c)):
+                self.assertIn("a control character", bash(f"qa-mem where{c}"))
+        for c in ("\t", "\n", " ", "\x80"):
+            with self.subTest(char=repr(c)):
+                self.assertNotIn("a control character", bash(f"qa-mem where{c}") or "")
 
     def test_quoted_braces_and_plain_calls_still_run_at_once(self):
         self.each(

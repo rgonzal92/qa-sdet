@@ -1059,7 +1059,7 @@ def expands(word):
 def check_bash(call, cmd):
     if re.search("[\ue000-\ue005]", cmd):  # the reader's own marks: a word holding one would be misread
         return "a private-use character (U+E000-U+E005) in a call: spell it in plain text"
-    if re.search("[\x00-\x08\x0b-\x1f\x7f]", cmd):  # Python's shlex splits a word at \r, bash doesn't
+    if any((c < " " and c not in "\t\n") or c == "\x7f" for c in cmd):  # shlex splits a word at \r, bash doesn't
         return "a control character (a carriage return, an escape) in a call: the guard and bash would read it apart"
     raw, cmd = cmd.replace("\\\n", ""), strip_continuations(cmd)
     segs, kind = read_bash(cmd)
