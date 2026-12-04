@@ -16,6 +16,7 @@ from .report_blocks import (
     CASE_WORD,
     KEPT_VERB,
     QUESTION_LEAD,
+    RESULT_SAID,
     Folder,
     TicketResult,
     bug_title,
@@ -502,16 +503,7 @@ def head(rep: Report):
 def _counts(cases):
     """`1 of 2 cases passed and 1 failed`: the passes, then each other result that has a case."""
     n = lambda s: sum(c["status"] == s for c in cases)
-    rest = [
-        f"{n(s)} {w}"
-        for s, w in (
-            ("FAIL", "failed"),
-            ("BLOCKED", "blocked"),
-            ("QUESTION", "inconclusive"),
-            ("NOT_RUN", "not run"),
-        )
-        if n(s)
-    ]
+    rest = [f"{n(s)} {w}" for s, w in RESULT_SAID.items() if s != "PASS" and n(s)]
     said = f"{n('PASS')} of {plural(len(cases), 'case')} passed"
     return said + (
         ", " + ", ".join(rest[:-1]) + " and " + rest[-1] if len(rest) > 1 else f" and {rest[0]}" if rest else ""
@@ -681,9 +673,7 @@ def ac_status(rep: Report, t, ac):
     if blocking:
         return "Requires Clarification", ", ".join(dict.fromkeys(question_id(rep, q) for q in blocking)) + " open"
     passed = [c for c in covering if c["status"] == "PASS"]
-    stuck = lambda cs: ", ".join(
-        f"{disp_id(c['id'])} {'blocked' if c['status'] == 'BLOCKED' else 'not run'}" for c in cs
-    )
+    stuck = lambda cs: ", ".join(f"{disp_id(c['id'])} {RESULT_SAID[c['status']]}" for c in cs)
     if not passed:
         return "Not Verified", stuck(covering)
     gaps = [
@@ -750,7 +740,7 @@ def _case_result(rep: Report, c):
     """A case's own result in words, as its derived row says it."""
     if unrun(rep):
         return ""
-    return {"PASS": "Met", "FAIL": "Not met"}.get(c["status"], f"Not verified: {CASE_WORD[c['status']].lower()}")
+    return {"PASS": "Met", "FAIL": "Not met"}.get(c["status"], f"Not verified: {RESULT_SAID[c['status']]}")
 
 
 def _overview(rep: Report, t):
@@ -862,7 +852,7 @@ def impact_status(rep: Report, item):
     status = {"Uncovered": "Not covered", "Not Verified": "Not verified"}.get(cov, cov)
     if cov in ("Blocked", "Not Verified") and not unrun(rep) and cases:
         open_ = [c for c in cases if c["status"] != "PASS"]
-        return status, ", ".join(f"{disp_id(c['id'])} {CASE_WORD[c['status']].lower()}" for c in open_)
+        return status, ", ".join(f"{disp_id(c['id'])} {RESULT_SAID[c['status']]}" for c in open_)
     return status, "no case on its page" if cov == "Uncovered" else ""
 
 
@@ -1040,7 +1030,7 @@ def _case_block(rep: Report, c):
         )
     if not unrun(rep):
         actual = _actual(rep, c)
-        word = {"BLOCKED": "blocked", "NOT_RUN": "not run", "QUESTION": "inconclusive"}.get(c["status"])
+        word = RESULT_SAID[c["status"]] if c["status"] in ("BLOCKED", "NOT_RUN", "QUESTION") else ""
         if word:
             actual = f"{word}: {actual}" if actual else f"{word}, no reason recorded"
         said += [f"**Actual:** {md.cell(_sentence(actual))}"] if actual else []

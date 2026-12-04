@@ -322,7 +322,7 @@ With several tickets, 2 to 4 repeat per ticket. Your to-do list (bugs to file, t
 
 ### Case results
 
-`PASS`, `FAIL`, `BLOCKED`, `NOT_RUN` (not run yet), `QUESTION` (the ticket was unclear; it asks you). REPORT.md and the Jira comment show `NOT_RUN` as `NOT EXECUTED` and `QUESTION` as `INCONCLUSIVE`.
+`PASS`, `FAIL`, `BLOCKED`, `NOT_RUN` (not run yet), `QUESTION` (the ticket was unclear; it asks you). REPORT.md and the Jira comment tag `NOT_RUN` as `NOT EXECUTED` and `QUESTION` as `INCONCLUSIVE`; their sentences say passed, failed, blocked, not run or inconclusive.
 
 ---
 

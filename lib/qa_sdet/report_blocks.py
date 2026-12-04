@@ -27,6 +27,14 @@ CASE_WORD = {
     "NOT_RUN": "NOT EXECUTED",
     "QUESTION": "INCONCLUSIVE",
 }
+# a case result in a sentence (GLOSSARY, Case result), in the order a list of results names them
+RESULT_SAID = {
+    "PASS": "passed",
+    "FAIL": "failed",
+    "BLOCKED": "blocked",
+    "QUESTION": "inconclusive",
+    "NOT_RUN": "not run",
+}
 COVERAGE_ICON = {"pass": "✅", "fail": "❌", "blocked": "⛔"}
 # a question's id and priority tags, in either order, as results.QUESTION_TAG reads them: `Q1: [BLOCKING] `, `[blocking]
 # Q1 ` (question_said)

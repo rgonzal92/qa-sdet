@@ -20,8 +20,6 @@ if TYPE_CHECKING:  # NOSONAR
 _MD_ESCAPE_RE = re.compile(r"([\\*_`~])")
 # an AC status as the comment says it (Requires Clarification is `Needs answer: Qn`, Met is said alone)
 _AC_SAID = {"Not Met": "Not met", "Not Verified": "Not verified", "Partially Met": "Partially met"}
-# the results a case that did not pass can have, in the order the comment's list heading names them
-_NOT_PASSED = (("FAIL", "failed"), ("BLOCKED", "blocked"), ("QUESTION", "inconclusive"), ("NOT_RUN", "not run"))
 _RANK = ("Blocking", "High")  # the questions a comment lists, by results.question_rank
 # a BLOCKED reason that is a case's own result (results.blocked_reasons: `TC-4 blocked`, `3 cases (TC-1 to TC-3) not run:
 # …`): that case's line says it
@@ -208,7 +206,7 @@ def _not_passed(rep: Report, t):
     lines += [_case_line(c, i.builds) for c in cases]
     lines += [_case_line(c, i.builds, "Not counted: its ticket is not in this plan.") for c in lost]
     shown = {c["status"] for c in cases + lost} | ({"BLOCKED"} if why else set())
-    words = " / ".join(w for s, w in _NOT_PASSED if s in shown)
+    words = " / ".join(w for s, w in report_blocks.RESULT_SAID.items() if s != "PASS" and s in shown)
     return _part(words[:1].upper() + words[1:], lines)
 
 

@@ -480,7 +480,7 @@ class Sample(Rendering):
                 "**Failed: TC-4 failed**",
                 "**Failed: TC-4 failed**",
                 "Blocked: TC-5 blocked",
-                "Not verified: TC-6 not executed",
+                "Not verified: TC-6 not run",
             ],
         )
         self.assertIn("1 of 7 verified.", section(r, "Affected locations"))
