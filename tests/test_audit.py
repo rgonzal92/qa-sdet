@@ -23,8 +23,8 @@ from support import (
 from qa_sdet import audit, core, report, run_folder
 
 
-class Close(Closing):
-    """audit.close, the one answer to what a run still owes before it ends: finish, the stop hook and teardown each
+class Owed(Closing):
+    """audit.owed, the one answer to what a run still owes before it ends: finish, the stop hook and teardown each
     ask it, on one clock (the time this attempt's brief was written) and one triage of the request log."""
 
     NOTHING = "\nMAY CHANGE: nothing (the user approved no change to the app's data)\n"
@@ -48,8 +48,8 @@ class Close(Closing):
 
     def test_finish_the_stop_hook_and_teardown_give_one_answer(self):
         self.owing()
-        seen, real = [], audit.close
-        with mock.patch.object(audit, "close", side_effect=lambda *a, **k: seen.append(real(*a, **k)) or seen[-1]):
+        seen, real = [], audit.owed
+        with mock.patch.object(audit, "owed", side_effect=lambda *a, **k: seen.append(real(*a, **k)) or seen[-1]):
             said = [call() for call in self.callers()]
         self.assertEqual(len(seen), 3, said)
         todo = seen[0].todo
@@ -61,32 +61,49 @@ class Close(Closing):
             self.assertIn(f"- {x}", finished)
             self.assertIn(f"- {x}", stopped)
 
-    def test_the_request_log_is_read_once_per_close(self):
-        """Found by the architecture review: one finish triaged the request log 4 times (its own triage, the changes
-        check twice, the bug audit). The close triages it once and passes it down."""
+    def counted(self, call):
+        """(reads of the page's request log for its signals, triages of it) while `call` runs; the secret scrub's
+        own pass over the file (scrub.scrub_file) is not a read for the signals."""
+        from qa_sdet import results, signals
+
+        log, read = run_folder.browser_file(self.d, "form", "requests"), results.read_text
+        reads = []
+        with (
+            mock.patch.object(
+                results, "read_text", side_effect=lambda p: reads.append(Path(p).name == log.name) or read(p)
+            ),
+            mock.patch.object(signals, "triage_signals", wraps=signals.triage_signals) as triage,
+        ):
+            call()
+        return reads.count(True), triage.call_count
+
+    def test_each_command_reads_and_triages_the_request_log_as_few_times_as_its_files_change(self):
+        """Found by the architecture review: one finish triaged the request log 4 times; then (review of audit.owed) a
+        rescued teardown read it 7 times and triaged it 3 times. A triage is taken over while the files it reads stay
+        the same: owed's by the report and memory, memory's by the stop hook's owed, owed's by the rescue's body sweep.
+        finish's sweep reads bodies owed then triages again, and so does the rescue's second owed."""
         self.owing()
-        log = run_folder.browser_file(self.d, "form", "requests")
-        reads, inside, read, close = [], [], Path.read_text, audit.close
+        finish, stop, teardown = self.callers()
+        self.assertEqual(self.counted(finish), (2, 2))  # the sweep, then owed: the bodies changed between
+        self.assertEqual(self.counted(stop), (1, 1))  # memory's, taken over by owed
+        self.assertEqual(self.counted(teardown), (1, 1))  # owed's, taken over by the report and memory
+        self.run_file(status="INCOMPLETE")  # an explorer that never closed its run: rescued, its browser gone
+        self.assertEqual(self.counted(lambda: self.teardown(browser=Browser(is_open=False))), (3, 2))
 
-        def counted(path, *a, **k):
-            if path.name == log.name:
-                reads.append(bool(inside))
-            return read(path, *a, **k)
+    def test_owed_failing_in_the_stop_hook_is_logged_and_lets_no_explorer_through_unheard(self):
+        """Found in review: the stop hook said it never raises. An owed that fails is logged as a hook error and
+        raised, as the stop check always was: the hook fails loudly (exit 1, its traceback), it never exits 0 as if
+        nothing were owed."""
+        from qa_sdet import plugin_log
 
-        def closing(*a, **k):
-            inside.append(True)
-            try:
-                return close(*a, **k)
-            finally:
-                inside.pop()
-
-        for call in self.callers():
-            reads.clear()
-            with mock.patch.object(Path, "read_text", counted), mock.patch.object(audit, "close", side_effect=closing):
-                call()
-            # beside it: finish's sweep of the bodies, memory's own signals, the secret scrub; teardown's report takes
-            # the close's triage (test_ops.Teardown.test_the_report_reads_the_run_once)
-            self.assertEqual(reads.count(True), 1, call)
+        self.owing()
+        with (
+            mock.patch.object(audit, "owed", side_effect=RuntimeError("the close broke")),
+            self.assertRaises(RuntimeError),
+        ):
+            self.stop()
+        errors = [e for _, e in plugin_log.read_events(self.proj / "qa-out")[0] if e["type"] == "hook_error"]
+        self.assertEqual([(e["hook"], e["detail"], e["slug"]) for e in errors], [("ingest", "the close broke", "form")])
 
     def test_a_resumed_explorer_lists_the_drafts_written_since_its_own_dispatch(self):
         """The stop hook took the run marker's start for the drafts' clock: the newest dispatch's. An explorer resumed
@@ -108,7 +125,7 @@ class Close(Closing):
 
 
 class StopCheck(Closing):
-    """The close's stop check (audit.close's `todo`): what an explorer that is stopping left undone, as instructions."""
+    """The stop check (audit.owed's `todo`): what an explorer that is stopping left undone, as instructions."""
 
     CARD = {
         "states": "UNVISITED STATES (on this page, not opened on build 1): tab: Layers",
@@ -216,9 +233,9 @@ class StopCheck(Closing):
         cases[1].pop("evidence_error")
         self.assertEqual(self.stop(mode="explore", cases=cases), [])
 
-    NOTHING = Close.NOTHING
+    NOTHING = Owed.NOTHING
     APPROVED = "\nMAY CHANGE (the user approved exactly these):\n- create zones named qa-sdet-…\n"
-    WROTE = Close.WROTE
+    WROTE = Owed.WROTE
 
     def test_a_run_that_sent_write_calls_and_lists_no_change_is_sent_back(self):
         """Found live: a record an explorer created and deleted was in no field of its run file, and its report hid it.
@@ -299,7 +316,7 @@ class StopCheck(Closing):
         self.assertEqual(self.stop([]), [])
         open_run = self.stop(["states"], status="INCOMPLETE")  # it is sent back to close it, not for its open items
         self.assertEqual([x.split(":")[0] for x in open_run], ["close the run"])
-        self.assertIn("UNVISITED STATES", self.owed(closing=True).todo[0])  # finish's: the run as it would close it
+        self.assertIn("UNVISITED STATES", self.owed(as_closed=True).todo[0])  # finish's: the run as it would close it
         self.assertEqual(self.stop(["states"], status="BLOCKED"), [])
 
 
@@ -444,7 +461,7 @@ class AuditBugs(Rendering):
         self.assertEqual(code, 0)
         self.assertIn("CRITICAL", out)
         self.assertNotIn("nothing to fix", out)
-        self.assertTrue(any("Speed accepts 131" in t and "draft_path" in t for t in audit.close(d, "form").todo))
+        self.assertTrue(any("Speed accepts 131" in t and "draft_path" in t for t in audit.owed(d, "form").todo))
         known = self.folder(None, None, png=False, name="2026-11-25-resighted", draft_path=None, hash=self.H)
         self.assertEqual(audit.audit_bugs(known), {})
 
@@ -455,7 +472,7 @@ class AuditBugs(Rendering):
             d = self.folder(None, None, png=False, name=f"2026-11-25-draft-id-{h}", draft_path=None, hash=h)
             for k in ("requests", "console"):
                 run_folder.browser_file(d, "form", k).write_text("")
-            self.assertTrue(any("draft_path" in t for t in audit.close(d, "form").todo), h)
+            self.assertTrue(any("draft_path" in t for t in audit.owed(d, "form").todo), h)
             self.assertNotEqual(audit.audit_bugs(d), {}, h)
         jira = self.folder(None, None, png=False, name="2026-11-25-jira", draft_path=None, hash="PROJ-12")
         self.assertEqual(audit.audit_bugs(jira), {})

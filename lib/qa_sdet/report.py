@@ -31,9 +31,7 @@ if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Mapping, Sequence
     from typing import Any
 
-    from .contracts import JsonObj
-
-    Triaged = dict[str, tuple[JsonObj, JsonObj]]  # {run file: (the run as read, its signals.triage_signals)}
+    from .contracts import JsonObj, Known
 
 Report = report_sections.Report  # the record the sections and the handoff read: it lives with the sections
 # the notes an explorer writes on test data still in the app (run-setup.md, step 9), and the handoff's line for each
@@ -440,16 +438,15 @@ def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict]):
 def _triage(run_dir, runs, cfg, baseline, known=None):
     """(each run file's triage, [(target, unexplained signals)], [(target, changes made in the app)]): each run file's
     signals triaged once, for the report, the audit and the handoff alike; `baseline`: signals.signal_baseline's.
-    `known`: {run file: (the run, its triage)} a caller made already (teardown's close), taken for a run file read
-    the same."""
+    `known` (Known): a triage a caller made already of the scrubbed files (teardown's), taken for a run read the same."""
     hosts = core.allowed_hosts(cfg)
-    known = known or {}
-    tri = {
-        name: known[name][1]
-        if name in known and known[name][0] == r
-        else signals.triage_signals(run_dir, run_folder.slug_of(name), r, hosts)
-        for name, r in runs
-    }
+
+    def triage(name, r):
+        slug = run_folder.slug_of(name)
+        given = (known or {}).get(str(run_folder.run_file(run_dir, slug).resolve()))
+        return given[1] if given and given[0] == r else signals.triage_signals(run_dir, slug, r, hosts)
+
+    tri = {name: triage(name, r) for name, r in runs}
     triaged = [
         (r.get("target") or name, signals.run_signals(run_dir, name, r, hosts, baseline, tri[name])) for name, r in runs
     ]
@@ -473,7 +470,7 @@ def _checks(runs, triaged, audited):
     )
 
 
-def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any], known: Triaged | None = None) -> Report:
+def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any], known: Known | None = None) -> Report:
     """The Report record of a folder `d` (results.load_run's read of it): each run file's signals triaged once (`known`:
     _triage's), the memory DB opened read-only once, then its results decided once (results.folder_results)."""
     plan, runs = d["plan"], d["runs"]
@@ -582,7 +579,7 @@ def render_report_bundle(
     run_dir: str | Path,
     cfg: JsonObj | None = None,
     loaded: dict[str, Any] | None = None,
-    known: Triaged | None = None,
+    known: Known | None = None,
 ) -> tuple[str, dict[str, str], str]:
     """(REPORT.md text, {Jira comment file name: text}, the handoff text) from one read of the folder: one
     results.load_run (none when the caller passes `loaded`), one triage of each run file's signals (none for one in
@@ -685,18 +682,6 @@ def _index_link(qa_out, run):
     return quote(run.relative_to(qa_out).as_posix(), safe="/+") + "/REPORT.md"
 
 
-def _scrub_run(run_dir):
-    """Scrub the run's text files (drafts, specs, network evidence, signal logs) now: the filing commands link them, and
-    the hooks' scrub pass may not have reached them yet (it stops after a few seconds)."""
-    found = (f for p in ("bugs/*.md", "repro/*", "evidence/*.txt", "evidence/*.json") for f in Path(run_dir).glob(p))
-    for f in [*found, *run_folder.data(run_dir).glob("*.log")]:
-        if f.is_file() and not f.is_symlink():
-            try:
-                scrub.scrub_file(f)
-            except (OSError, ValueError, RecursionError):
-                pass  # a file it can't read or parse stays as it is; the hook's pass will try again
-
-
 def _write_history(run_dir, d, notices):
     """The history file of a ticket run (run_folder.history; d: results.load_run's read of it): one line per ticket verdict, date (of the
     newest run file) and build. A report is rendered several times per batch (each page's stop, the skill): a line for
@@ -769,12 +754,10 @@ def _render_or_notice(run_dir, loaded, notices, known=None):
         )
 
 
-def write_report_with_handoff(
-    run_dir: str | Path, index: bool = True, triaged: Triaged | None = None
-) -> tuple[Path, str]:
+def write_report_with_handoff(run_dir: str | Path, index: bool = True, known: Known | None = None) -> tuple[Path, str]:
     """(<run-folder>/REPORT.md, the handoff text): write_report, and the handoff it rendered in the same pass (never written to
-    a file). Validation issues go in the handoff and in the plugin log (`report_validation`). `triaged`: the triage a
-    caller made of a run file already (_triage's `known`: teardown's close)."""
+    a file). Validation issues go in the handoff and in the plugin log (`report_validation`). `known`: _triage's
+    (teardown's, made after its scrub)."""
     run_dir = Path(run_dir).resolve()
     if not run_dir.is_dir() or not core.is_run_dir(run_dir):
         raise core.BadInput(f"report: not a run folder ({core.RUN_DIR_HINT}): {run_dir}")
@@ -788,7 +771,7 @@ def write_report_with_handoff(
             results.carry_prior(run_dir, slug, keep=slug == live)
         except OSError:
             pass  # the copy stays: the next report or dispatch merges it
-    _scrub_run(run_dir)
+    audit.scrub_run(run_dir)
     # Two reports at once (two sessions, or report + hook): without the lock the later index write could be one
     # rendered before the other run's REPORT.md existed, and that run would vanish from the index; and two renders
     # must not both read the old history file. The history line goes first: the handoff's History shows this run too.
@@ -800,7 +783,7 @@ def write_report_with_handoff(
             loaded = None
         if loaded is not None:
             _write_history(run_dir, loaded, notices)
-        text, drafts, handoff = _render_or_notice(run_dir, loaded, notices, triaged)
+        text, drafts, handoff = _render_or_notice(run_dir, loaded, notices, known)
         core.write(run_dir / "REPORT.md", text)
         # Jira comments: written with the report; one no longer due is removed. A failed render removes them all: an
         # earlier pass would stay postable after the run turned FAIL. A .md twin is from before the plain-text comment.

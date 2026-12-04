@@ -804,22 +804,17 @@ class Finish(Closing):
         self.assertIn("/api/zones", run_folder.browser_file(self.d, "form", "requests").read_text())
 
     def test_a_close_that_hangs_stops_its_own_browser(self):  # teardown's close; 0.42: never kill-all
-        from qa_sdet import runfile
-
         stop = mock.patch.object(session, "_force_stop_profile", return_value=True)
         with (
             FakeBrowser(Browser(hangs=True)),
             stop as stopped,
             mock.patch("subprocess.run") as run,
         ):
-            self.assertEqual(runfile.close_browser(), "browser close hung: stopped")
+            self.assertEqual(session.close_qa_safely(), "browser close hung: stopped")
         self.assertEqual(stopped.call_args[0][0], session.profile_dir())
         self.assertFalse(run.called)
 
     def test_a_close_that_hung_is_logged_with_whether_it_was_killed(self):
-
-        from qa_sdet import runfile
-
         self.home.mkdir(exist_ok=True)
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
         for stopped in (True, False):
@@ -827,10 +822,10 @@ class Finish(Closing):
                 FakeBrowser(Browser(hangs=True)),
                 mock.patch.object(session, "_force_stop_profile", return_value=stopped),
             ):
-                said = runfile.close_browser()
+                said = session.close_qa_safely()
         self.assertEqual(said, "browser close hung; could not stop it")
         with FakeBrowser(Browser()):
-            runfile.close_browser()  # a close that went through: nothing to say
+            session.close_qa_safely()  # a close that went through: nothing to say
         log = [json.loads(x) for x in (self.home / "plugin-log.jsonl").read_text().splitlines()]
         self.assertEqual(
             [(r["kind"], r["killed"]) for r in log], [("browser_close_hung", True), ("browser_close_hung", False)]

@@ -8,6 +8,9 @@ from __future__ import annotations
 from typing import Any, Literal, TypedDict
 
 JsonObj = dict[str, Any]  # a parsed JSON object: agents and users write these files, any value is possible
+# a triage a caller made already, for the next reader of the same files: {a run file's resolved path: (the run as it
+# was triaged, its signals.triage_signals)}; taken only for a run read the same (audit.owed, ingest, the report)
+Known = dict[str, tuple[JsonObj, JsonObj]]
 
 Verdict = Literal["FAIL", "BLOCKED", "PASS WITH NOTES", "PASS", "NOT STARTED"]  # results.VERDICT_ICON
 # an affected location's status (impact_map.Location): before a run the first three, after one all but `covered`

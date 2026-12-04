@@ -21,7 +21,7 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing s
 if TYPE_CHECKING:  # NOSONAR
     from typing import Any
 
-    from .contracts import JsonObj
+    from .contracts import JsonObj, Known
 
 
 def resolve_draft(path, run_dir):
@@ -451,8 +451,9 @@ def _store_questions(con, items, page, ts, ticket=None):
 SIGNALS_PER_PAGE = 100
 
 
-def _store_signals(con, run, f, ts):
-    """Upsert the unexplained app signals of run file f for its page."""
+def _store_signals(con, run, f, ts, known: Known | None = None):
+    """Upsert the unexplained app signals of run file f for its page. `known` (Known): a triage of it made already is
+    taken for the same run, and this one is left there for the next reader (the stop hook's owed)."""
     from . import signals
 
     found = run_folder.page_of(f)
@@ -462,8 +463,11 @@ def _store_signals(con, run, f, ts):
     target = str(run.get("target") or "")
     page = core.norm_route(target) if target.startswith(("/", "http", "#")) else "*"
     rid, build = str(run.get("run_id")), core.norm_build(core.txt(run.get("build"), "build"))
+    at, known = str(Path(f).resolve()), {} if known is None else known
+    t = known[at][1] if at in known and known[at][0] == run else signals.triage_signals(rdir, slug, run)
+    known[at] = (run, t)
     with con:
-        for key, _, _ in signals.triage_signals(rdir, slug, run)["app"]:
+        for key, _, _ in t["app"]:
             ks = memory.signal_key(key)
             if ks:
                 con.execute(
@@ -579,9 +583,10 @@ def _tree(root):
     return core.qa_out_of(root)
 
 
-def ingest_pending(root, only=None):
+def ingest_pending(root, only=None, known: Known | None = None):
     """Scrub the project's qa-out (its stamp: qa-out/.scrubbed), then ingest every run file and code map that changed
     since its last ingest; `only`: that one file of the tree (a plan.json as it is written), scrubbed and ingested alone.
+    `known` (Known): the triages of run files made already, taken for the same run; each made here is added to it.
     Never raises. Touches nothing when root doesn't exist, and no DB when there is nothing new (the hook runs
     everywhere)."""
     root = _tree(root)
@@ -611,7 +616,7 @@ def ingest_pending(root, only=None):
             return 0
         con = core.connect()
         try:
-            return _ingest_files(con, pending)
+            return _ingest_files(con, pending, known)
         finally:
             con.close()
 
@@ -856,13 +861,18 @@ def _log_codemap(f, cm, dropped):
     )
 
 
-def _store_extras(con, doc, f, ts):
+def _store_extras(con, doc, f, ts, known: Known | None = None):
     """What else a run file gives memory, each part best effort (it never parks the run; what it loses is logged):
     the browser signals no bug explains (a baseline across runs), the calls its browser made as shapes (what the card's
-    UNEXERCISED ENDPOINTS reads). A locked DB is raised: the whole file is retried on the next hook run."""
-    for part, store in (("signals", _store_signals), ("requests", _store_observed)):
+    UNEXERCISED ENDPOINTS reads). A locked DB is raised: the whole file is retried on the next hook run. `known`:
+    _store_signals'."""
+    stores = (
+        ("signals", lambda: _store_signals(con, doc, f, ts, known)),
+        ("requests", lambda: _store_observed(con, doc, f, ts)),
+    )
+    for part, store in stores:
         try:
-            store(con, doc, f, ts)
+            store()
         except sqlite3.OperationalError:
             raise
         except (OSError, ValueError, sqlite3.DatabaseError) as e:
@@ -871,7 +881,7 @@ def _store_extras(con, doc, f, ts):
             _notice(f, "ingest_partial", what)
 
 
-def _ingest_files(con, pending):
+def _ingest_files(con, pending, known: Known | None = None):
     n = 0
     for f, data, mtime, digest, stamp, logs in pending:
         done, err = f.with_name(f.name + ".ingested"), f.with_name(f.name + ".error")
@@ -896,7 +906,7 @@ def _ingest_files(con, pending):
                 doc = scrub.redact_json(json.loads(data))
                 ingest(con, doc, ts, f.parent, f.resolve())  # also files the mtime-based scrub skipped
                 _log_feedback(doc, f)
-                _store_extras(con, doc, f, ts)
+                _store_extras(con, doc, f, ts, known)
             core.write(
                 done,
                 f"{digest}\n{core.now()}\n{note}" + (f"{logs}\n" if logs else "") + (f"{stamp}\n" if stamp else ""),

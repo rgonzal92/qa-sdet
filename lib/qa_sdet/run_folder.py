@@ -188,7 +188,7 @@ def _mtime(path: Path) -> float:
 
 def dispatched(run: str | Path, slug: str) -> float:
     """When this attempt's brief was written (dispatch writes it at every dispatch, a --resume's too): the one clock of
-    the page's close (audit.close); 0 without a brief."""
+    the page's end (audit.owed); 0 without a brief."""
     return _mtime(brief(run, slug))
 
 

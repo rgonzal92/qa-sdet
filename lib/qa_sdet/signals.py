@@ -15,6 +15,8 @@ TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing s
 if TYPE_CHECKING:  # NOSONAR
     from typing import Any
 
+    from .contracts import JsonObj
+
 
 REQUEST_LINE = re.compile(
     r"\s*(\d+)\.\s+\[([A-Z]+)\]\s+(\S+)\s+=>\s+\[(\d{3}|FAILED)\]\s*(.*)"
@@ -249,11 +251,12 @@ def _body_kinds(raw):
     return {str(k): x for k, x in v.items() if x in ("mutation", "query")} if isinstance(v, dict) else {}
 
 
-def _log_lines(run_dir, slug):
-    """{request number: its REQUEST_LINE match} of the page's request log, the first line of each number."""
+def _log_lines(run_dir, slug, log=None):
+    """{request number: its REQUEST_LINE match} of the page's request log (`log`: its text, read already), the first
+    line of each number."""
     lines: dict[str, Any] = {}
-    log = run_folder.browser_file(run_dir, slug, "requests")
-    for m in map(REQUEST_LINE.fullmatch, results.read_text(log).splitlines()):
+    text = results.read_text(run_folder.browser_file(run_dir, slug, "requests")) if log is None else log
+    for m in map(REQUEST_LINE.fullmatch, text.splitlines()):
         if m:
             lines.setdefault(m.group(1), m)
     return lines
@@ -271,8 +274,8 @@ class Held:
     dirty: bool = False  # raw holds a verdict not saved yet
 
 
-def held(run_dir: Path, slug: str) -> Held:
-    return Held(run=run_dir, slug=slug, lines=_log_lines(run_dir, slug), raw=_bodies_file(run_dir, slug))
+def held(run_dir: Path, slug: str, log: str | None = None) -> Held:
+    return Held(run=run_dir, slug=slug, lines=_log_lines(run_dir, slug, log), raw=_bodies_file(run_dir, slug))
 
 
 def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | None = None, files: Held | None = None):
@@ -433,7 +436,7 @@ def _saved_body(text, seen: set[Path] | None = None):
     return ""
 
 
-def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
+def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS, triaged=None):
     """`qa-mem body-check <run-folder> --slug <slug> --all`: with the browser still open, save its request list as
     the page's request log (merged_requests: the calls an earlier save listed stay), then read the body of every
     call triage would name (triage_signals'
@@ -442,20 +445,26 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
     is never stored; an operation named like a sign-in or a profile call is settled without reading its answer. A body
     the browser no longer holds (the page navigated since the call) is counted as gone, never as clean: run this before
     a reload.
+    `triaged`: a triage of the page's files made already (teardown's owed), taken while the request log stays as it
+    was. The log is read once.
     Returns {"checked": [(request number, what it was, findings)], "gone": n, "unread": n, "why": the first reason one
     could not be read, "left": calls past the cap, "left_calls": each of them, "#<n> METHOD /path"}."""
 
     log = run_folder.browser_file(run_dir, slug, "requests")
+    was = results.read_text(log)
     ok, listed = session.pw(["requests", "--all"], SWEEP_CALL_SECONDS)
     asked = {str(i) for i in _numbered(listed)} if ok else None  # the requests the browser can still be asked about
+    text = merged_requests(was, listed) if ok else was
     if ok:
-        core.write(log, merged_requests(results.read_text(log), listed))
+        core.write(log, text)
     elif not log.is_file():
         raise core.BadInput(
             f"body-check --all: the browser isn't open and there is no {log} ({core.short(' '.join(listed.split()), 120)})"
         )
-    todo = triage_signals(run_dir, slug, {})["unchecked"]
-    h = held(Path(run_dir), slug)  # read once; the verdicts are saved once, at the end (a cut sweep keeps what it read)
+    # a triage of the log as it was holds while the list added nothing to it: its `unchecked` reads no run file
+    same = triaged is not None and text == was
+    todo = (triaged if same else triage_signals(run_dir, slug, {}, log=text))["unchecked"]
+    h = held(Path(run_dir), slug, text)  # the verdicts are saved once, at the end (a cut sweep keeps what it read)
     h.defer = True
     try:
         return _sweep(run_dir, slug, h, todo, (asked, time.monotonic() + seconds))
@@ -467,16 +476,17 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
 CONSOLE_SECONDS = 60
 
 
-def save_signals(run_dir: Path, slug: str) -> list[str]:
+def save_signals(run_dir: Path, slug: str, triaged: JsonObj | None = None) -> list[str]:
     """The browser's console errors and its requests in the page's console and request logs, with every body
-    triage would name read (sweep_bodies): `finish`'s, and teardown's for an explorer that never closed its run. No
-    browser: what an earlier save kept stays, else empty files. The lines to print: bodies still unread."""
+    triage would name read (sweep_bodies; `triaged`: its): `finish`'s, and teardown's for an explorer that never closed
+    its run. No browser: what an earlier save kept stays, else empty files. The lines to print: bodies still
+    unread."""
     console = run_folder.browser_file(run_dir, slug, "console")
     ok, said = session.pw(["console", "error", "--all"], CONSOLE_SECONDS)
     if ok or not console.is_file():
         core.write(console, said if ok else "")
     try:
-        r = sweep_bodies(run_dir, slug)
+        r = sweep_bodies(run_dir, slug, triaged=triaged)
     except core.BadInput:  # no browser and no request list: nothing was sent that it could show
         core.write(run_folder.browser_file(run_dir, slug, "requests"), "")
         return []
@@ -666,9 +676,15 @@ def console_errors(text):
     return [(msg, source) for msg, source in out]
 
 
+def _redacted(text):
+    """A signal log's text as triage reads it: secrets masked as the file scrub masks a log (scrub.redact, then the
+    values JSON keys name), so a triage made before the scrub shows none."""
+    return scrub.redact_json_text(scrub.redact(text))
+
+
 def _console_errors(run_dir, slug, probe_failed, found):
     """Counts the console errors of the run in `found`; one that names a failed probe's URL is the explorer's own."""
-    for msg, _ in console_errors(scrub.redact(results.read_text(run_folder.browser_file(run_dir, slug, "console")))):
+    for msg, _ in console_errors(_redacted(results.read_text(run_folder.browser_file(run_dir, slug, "console")))):
         if any(url in unquote(msg) for url in probe_failed):  # a probe the browser refused (CORS): its own error
             continue
         leaks = "".join(
@@ -677,7 +693,7 @@ def _console_errors(run_dir, slug, probe_failed, found):
         found.setdefault(f"console: {msg}{leaks}", [msg[:60], 0, None])[1] += 1
 
 
-def triage_signals(run_dir, slug, run, hosts=None):
+def triage_signals(run_dir, slug, run, hosts=None, log=None):
     """{"app": [(signal, count, first request index or None)], "third_party": count, "suspect_200": [(call, index)],
     "unchecked": [(index, method, path)] (every call whose body nobody has read yet, for `body-check --all`), "writes":
     [(call, count)] (the app calls that change data: a POST, PUT, PATCH or DELETE, and a GraphQL or RPC call only once
@@ -694,7 +710,8 @@ def triage_signals(run_dir, slug, run, hosts=None):
     allowedHosts (a CDN, map tiles) is only counted. "Failed to load resource" lines repeat the requests log and are
     skipped. `suspect_200` is up to SUSPECT_200_SHOWN 2xx calls nobody has checked or named whose body the log can't show
     (GraphQL and RPC calls, then writes, never login, session or token paths): the explorer reads their bodies while the
-    browser is open. hosts: allowedHosts (None: the config's; empty: every host is the app's)."""
+    browser is open. hosts: allowedHosts (None: the config's; empty: every host is the app's). log: the request log's
+    text, read already."""
     found, calls, third = {}, {}, 0
     hosts = core.allowed_hosts(core.config()) if hosts is None else hosts
     raw = _bodies_file(run_dir, slug)
@@ -703,7 +720,8 @@ def triage_signals(run_dir, slug, run, hosts=None):
     kinds, writes, unread_rpc, telemetry = _body_kinds(raw), {}, 0, {}
     changing: dict[str, int] = {}
     probes, probe_failed = _probes(run_dir, slug)
-    for line in scrub.redact(results.read_text(run_folder.browser_file(run_dir, slug, "requests"))).splitlines():
+    text = results.read_text(run_folder.browser_file(run_dir, slug, "requests")) if log is None else log
+    for line in _redacted(text).splitlines():
         m = REQUEST_LINE.fullmatch(line)
         if not m:
             continue

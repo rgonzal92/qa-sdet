@@ -133,7 +133,7 @@ def draft_match(name, text):
         return None
     cmd = f"`qa-mem bug-match '{route.group(1)}' '<symptom>'`"
     # what to do when it is that bug: qa-explorer.md (a fixed one back is a regression, a NOT A BUG is left out) and the
-    # stop check (audit.close: every draft left in bugs/ is listed in the run file's bugs)
+    # stop check (audit.owed: every draft left in bugs/ is listed in the run file's bugs)
     then = {
         "FIXED": "record it in `bugs` (qa-mem record) with its hash {h}, its card severity, classification CONFIRMED and "
         f"draft_path bugs/{name}, and keep this draft short, saying it is back, with **qa-mem hash:** {{h}}",

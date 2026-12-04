@@ -379,8 +379,8 @@ class Browser:
 
 
 class Closing(Base):
-    """A run at its close (audit.close: the one answer to what it still owes before it ends), and the three callers of
-    the close as the tools run them: `finish`, the stop hook and `teardown`. A ticket folder whose plan gives /form
+    """A run at its end (audit.owed: the one answer to what it still owes before it ends), and the three callers of
+    it as the tools run them: `finish`, the stop hook and `teardown`. A ticket folder whose plan gives /form
     TC-1 and TC-2 (PLAN), the page dispatched a minute ago (`brief`), the browser faked (`Browser`)."""
 
     def setUp(self):
@@ -416,11 +416,11 @@ class Closing(Base):
         cases = [{"id": i, "ticket": "PROJ-1", "route": "/form", "steps": ["Open"], "expected": "x"} for i in ids]
         run_folder.plan(self.d).write_text(json.dumps({**PLAN, "cases": cases}))
 
-    def owed(self, slug="form", closing=False):
-        """The close's answer (audit.Owed) for the page."""
+    def owed(self, slug="form", as_closed=False):
+        """What the page's run owes (audit.Owed)."""
         from qa_sdet import audit
 
-        return audit.close(self.d, slug, closing)
+        return audit.owed(self.d, slug, as_closed)
 
     def qa(self, *args, browser=None, slug="form"):
         """(exit code, stdout + stderr) of one qa-mem command on this run folder."""

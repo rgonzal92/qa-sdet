@@ -774,9 +774,9 @@ def _record_start(live, started, mapped):
 
 def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = True) -> int:
     """`qa-mem teardown <project> <run-folder> <slug> [--no-index]`: the coordinator's one call after each explorer. Its
-    run's close (audit.at_teardown): an explorer that ended without `qa-mem finish --close` (its run file missing or
+    run's end (audit.at_teardown): an explorer that ended without `qa-mem finish --close` (its run file missing or
     INCOMPLETE) gets its browser signals saved and its browser closed (its run file is left as it is); then the run
-    marker stops, the report is written in one pass (with the close's triage of the page's signals), the run's files
+    marker stops, the report is written in one pass (with at_teardown's triage of the page's signals), the run's files
     not yet in memory are saved there (no main-session Stop hook does it: an explorer that ended without its own stop,
     and the signals saved here), the run's snapshots and temp files are pruned, and next-action says what comes next.
     A finished explorer's
@@ -785,7 +785,7 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     qa-out/README.md. Prints REPORT.md's digest (report.report_digest), the
     handoff's (report.handoff_digest: the changes made in the app, What to do, validation warnings), the path, the prune count
     and a last line `next-action: <json>`."""
-    from . import audit, ingest, report, runfile, runstate  # audit, report, runfile and runstate sit below this module
+    from . import audit, ingest, report, runstate, session  # audit, report and runstate sit below this module
 
     run = Path(run_dir).resolve()
     if not run.is_dir() or not core.is_run_dir(run) or not run_folder.data(run).is_dir():
@@ -794,14 +794,12 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
         raise core.BadInput(f"teardown: {slug!r} is no slug (dispatch printed it)")
     owed, closed = audit.at_teardown(run, slug)  # an explorer that never closed its run: its signals saved
     marker_stop(project)
-    page = run_folder.run_file(run, slug).name
-    known = {page: (owed.run, owed.triaged)} if owed.run is not None and owed.triaged is not None else {}
-    path, handoff = report.write_report_with_handoff(run, index=index, triaged=known)
-    ingest.ingest_pending(run)  # after the report, which reads the run once; never raises
+    path, handoff = report.write_report_with_handoff(run, index=index, known=owed.known)  # its triage taken
+    ingest.ingest_pending(run, known=owed.known)  # after the report, which reads the run once; never raises
     pruned = prune(project, run=run)
     nxt = runstate.next_action(run, slug)
     if not closed and nxt.get("action") == "recover_sso":  # a dead sign-in: qa-login starts from a closed browser
-        closed = runfile.close_browser("expired")
+        closed = session.close_qa_safely(reason="expired")
     print(report.report_digest(path.read_text(encoding="utf-8")))
     print("\n" + report.handoff_digest(handoff))
     print(f"\nREPORT: {path}")

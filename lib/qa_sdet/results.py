@@ -48,7 +48,7 @@ def mtime(path):
 
 def given_cases(run_dir: str | Path, slug: str) -> list[str]:
     """The ids of the plan's cases on the route of the page's brief: each needs a status in its run file before its
-    explorer stops (audit.close)."""
+    explorer stops (audit.owed)."""
     route = run_folder.brief_fields(run_dir, slug).get("route")
     plan = load_json(run_folder.plan(run_dir), [])
     return [

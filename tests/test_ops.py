@@ -570,7 +570,9 @@ class Teardown(Closing):
         (self.d / "scratch").mkdir()
         (self.d / "scratch" / "x.txt").write_text("x")
         self.dispatch(extra="MAY CHANGE: nothing (the user approved no change)\n")
-        self.logs()
+        self.logs(requests=self.FAILED)  # an app signal: the report reads the user's ignored ones from the memory DB
+
+    FAILED = "1. [GET] https://qa.example.com/api/zones => [500] Internal Server Error\n"
 
     def down(self, *extra, status="COMPLETED"):
         """(exit code, what it printed, the rescue's browser calls: 1 for the signals saved, 1 for the close)."""
@@ -642,6 +644,42 @@ class Teardown(Closing):
                 call(self.d)
             self.assertEqual((loads.call_count, triage.call_count), (1, 1), call)  # one run file
             self.assertLessEqual(opened.call_count, 1, call)  # the memory DB, read-only, at most once
+
+    def test_a_secret_in_a_signal_log_never_reaches_the_report(self):
+        """Found in review: the report took teardown's triage, made before the run's files were scrubbed, and the
+        triage masks a secret-shaped value but not one a JSON key names (`"password": …`), which the file scrub
+        does: a console error that quoted a request body put its password in REPORT.md. Memory's scrub pass after the
+        report (time-boxed, best effort) is left out: the report must not need it."""
+        from qa_sdet import ingest
+
+        self.logs(requests=self.FAILED, console='[error] Login failed: {"password": "tiger-lily-42"}\n')
+        with mock.patch.object(ingest, "ingest_pending", return_value=0):
+            code, out, _ = self.down()
+        self.assertEqual(code, 0, out)
+        self.assertIn("Login failed", (self.d / "REPORT.md").read_text())  # the signal is there, its value masked
+        for said in ((self.d / "REPORT.md").read_text(), out):
+            self.assertNotIn("tiger-lily-42", said)
+
+    def test_only_a_run_never_closed_is_rescued(self):
+        """The rescue fires on a run file missing, an earlier attempt's, with no status or INCOMPLETE: a run closed
+        COMPLETED or BLOCKED, or one with a status no tool writes, keeps its browser."""
+        for status, rescued in (("INCOMPLETE", 2), ("", 2), ("COMPLETED", 0), ("BLOCKED", 0), ("DONE", 0)):
+            self.assertEqual(self.down("--no-index", status=status)[2], rescued, status)
+
+    def test_a_merge_that_fails_holds_no_rescue_back(self):  # found in review: teardown caught OSError only
+        from qa_sdet import results
+
+        real, calls = results.carry_prior, []
+
+        def merge(*a, **k):  # teardown's own merge fails; the report's goes through
+            calls.append(a)
+            if len(calls) == 1:
+                raise ValueError("bad prior copy")
+            return real(*a, **k)
+
+        with mock.patch.object(results, "carry_prior", side_effect=merge):
+            code, out, rescued = self.down(status="INCOMPLETE")
+        self.assertEqual((code, rescued), (0, 2), out)
 
     def test_teardown_saves_a_run_no_stop_hook_saved_to_memory(self):  # an explorer that ended without its stop
         from qa_sdet import ingest

@@ -634,7 +634,7 @@ class Hooks(Base):
 
     def test_a_fixed_match_says_to_report_the_regression_and_a_not_a_bug_to_drop_the_draft(self):
         """qa-explorer.md: a PREVIOUSLY FIXED bug that is back is a regression, listed with its hash and a short draft;
-        NOT BUGS are left out, and the stop check (audit.close) wants every draft left in bugs/ listed."""
+        NOT BUGS are left out, and the stop check (audit.owed) wants every draft left in bugs/ listed."""
         fixed = self.stored("FIXED", title="Speed 131 saved", symptom="speed 131 saved without error")
         note = self.draft(title="Speed 131 is saved again", actual="speed 131 saved without error again")
         self.assertNotIn("leave this draft out", note)
