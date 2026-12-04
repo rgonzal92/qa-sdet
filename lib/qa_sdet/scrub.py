@@ -3,6 +3,7 @@ headers, and the values of secret-named JSON keys. Nothing here guesses from pro
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -14,7 +15,10 @@ from pathlib import Path
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Callable
+    from contextlib import AbstractContextManager
     from typing import Any
+
+    Held = Callable[[Path], AbstractContextManager[object]]  # a file's write lock (scrub_file)
 
 # ---------- redaction: secrets must not reach drafts the user files, or the DB ----------
 SECRET_HEADERS = (
@@ -154,7 +158,19 @@ JSON_SUFFIXES = {".json", ".har"}
 CODE_SUFFIXES = {".ts", ".js", ".mjs", ".cjs", ".py"}
 
 
-def scrub_file(f: Path) -> None:
+def scrub_file(f: Path, held: Held | None = None) -> None:
+    """Redact secrets in the file in place. `held`: the lock a file's write goes under (ingest gives
+    run_folder.write_lock: a run file's, as every writer of it takes); scrub imports no other qa_sdet module."""
+    with contextlib.ExitStack() as stack:
+        if held is not None:
+            try:
+                stack.enter_context(held(f))
+            except OSError:
+                return  # no lock to take (a link planted in its place): left as it is, never written unlocked
+        _scrub_file(f)
+
+
+def _scrub_file(f: Path) -> None:
     try:
         before = f.stat()
         text = f.read_text(encoding="utf-8-sig")
@@ -194,13 +210,14 @@ def scrub_file(f: Path) -> None:
             raise
 
 
-def scrub_tree(root: Path, budget: float = 4.0, stamp: Path | None = None) -> None:
+def scrub_tree(root: Path, budget: float = 4.0, stamp: Path | None = None, held: Held | None = None) -> None:
     """Scrub text files under root (a project's qa-out) changed since the last scrub (also folders without a run
     file), oldest first,
     for at most `budget` seconds per call: a large backlog (an upgrade, weeks of runs) must not push the Stop hook
     past its timeout, which would leave the stamp unwritten and stall every turn. The stamp is the start time of the
     last complete pass, or "<mtime> <path>" of the last file done when a pass stopped early (an exact cursor: a copied
-    qa-out has thousands of files with one mtime). `stamp`: where it is kept, root/.scrubbed unless given."""
+    qa-out has thousands of files with one mtime). `stamp`: where it is kept, root/.scrubbed unless given; `held`: as
+    scrub_file's."""
     stamp = root / ".scrubbed" if stamp is None else stamp
     try:
         stamped, _, cursor = stamp.read_text(encoding="utf-8").partition(" ")
@@ -234,7 +251,7 @@ def scrub_tree(root: Path, budget: float = 4.0, stamp: Path | None = None) -> No
         if done is not None and time.time() - started > budget:
             break
         try:
-            scrub_file(Path(name))
+            scrub_file(Path(name), held)
         except (OSError, RecursionError, UnicodeError):  # one odd file must not stop every ingest
             pass
         done = (mtime, name)

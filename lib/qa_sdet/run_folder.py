@@ -39,6 +39,9 @@ BROWSER = {
     "probes": "probes-{}.jsonl",
     "auto-locators": "auto-locators-{}.jsonl",
 }
+# a page's files in the data folder, each <kind>-<slug>.<ext>; KINDS, an alternation of them for a pattern
+PAGE_KINDS = ("run", "brief", "prior", "trace", *BROWSER)
+KINDS = "|".join(map(re.escape, PAGE_KINDS))
 # what a brief's path looks like in a prompt or hook input: (run folder, slug)
 BRIEF_PATH = rf"(.+)/{re.escape(DATA)}/brief-({SLUG})\.md"
 _BRIEF_RE = re.compile(BRIEF_PATH)
@@ -233,11 +236,25 @@ def locked(run: str | Path, slug: str) -> Iterator[None]:
         os.close(fd)  # the lock goes with it
 
 
-def save(run: str | Path, slug: str, doc: JsonObj) -> Path:
-    """Write the page's run file, under its lock."""
+def write_lock(path: Path) -> contextlib.AbstractContextManager[object]:
+    """The lock a write of the file goes under: a run file's own (locked), none for another file."""
+    page = page_of(path)
+    return locked(*page) if page else contextlib.nullcontext()
+
+
+def save(run: str | Path, slug: str, doc: JsonObj, keep_time: bool = False) -> Path:
+    """Write the page's run file, under its lock. `keep_time`: the file keeps its modified time (an earlier attempt's
+    file written back: load_run orders the run files, and so the builds, by it, and dispatch dates its `ran` by it; the
+    run id alone decides the attempt)."""
     f = run_file(run, slug)
     with locked(run, slug):
+        try:
+            was = f.stat() if keep_time else None
+        except OSError:
+            was = None
         core.write(f, json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
+        if was:
+            os.utime(f, ns=(was.st_atime_ns, was.st_mtime_ns))
     return f
 
 

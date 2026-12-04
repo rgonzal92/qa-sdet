@@ -6,6 +6,7 @@ import re
 import shutil
 import time
 import unittest
+from unittest import mock
 
 from support import PLAN, PLAN1, PLAN1_ANSWERED, RUN1, RUN_FORM, Rendering, cli
 
@@ -608,6 +609,13 @@ class NextAction(Rendering):
             self.assertEqual(runstate.next_action(d, "p")["action"], action, summary)
         self.assertEqual(runstate.next_action(d, "missing")["action"], "abort")  # no run file: the explorer died
         self.assertEqual(runstate.next_action(d, "p")["block_scope"], "page")  # what teardown prints
+
+    def test_a_run_file_too_deep_to_scrub_stops_the_run_and_raises_nothing(self):  # #22 review: load_json's guard
+        from qa_sdet import scrub
+
+        d = self.folder(("p", {"status": "COMPLETED"}))
+        with mock.patch.object(scrub, "redact_json", side_effect=RecursionError):  # a file nested past the stack
+            self.assertEqual(runstate.next_action(d, "p")["action"], "abort")
 
     def test_a_blocked_run_the_tool_closed_is_read_like_a_written_one(self):
         """Step 1's blocked start is a `qa-mem record` of the status, then `qa-mem finish --close`: the coordinator

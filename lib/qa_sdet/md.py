@@ -61,8 +61,8 @@ def summary_text(v):
 # a source file's extension, as files are named (lowercase); `.html` is a page's URL, not code
 _SOURCE_EXT = r"(?:jsx?|mjs|cjs|tsx?|mts|cts|py|cs|java|kt|vue|svelte|go|rb|php|rs|swift|scss|sass|less|css|sql)"
 _PATH_START = r"(?<![\w/:.-])"  # not inside a word, a path or a URL: a route or a link's own path is no source path
-_CODE_NAMES = (
-    rf"|{_PATH_START}/?(?:[\w.-]+/)*[\w-]+\.{_SOURCE_EXT}(?![\w-])"  # a source file, with its folders
+_CODE_NAMES = (  # what text for people must not hold, past a run folder's data folder (_code_name_res)
+    rf"{_PATH_START}/?(?:[\w.-]+/)*[\w-]+\.{_SOURCE_EXT}(?![\w-])"  # a source file, with its folders
     rf"|{_PATH_START}(?:/(?:[\w.-]+/)+|(?:[\w.-]+/)*)(?:src|lib)/[\w./-]*\w"  # a path through a source folder
     r"|\b[\w./-]+@[0-9a-f]{7,40}\b"  # a revision: main@abc1234 (a bare hash may be an app's own id)
 )
@@ -73,7 +73,8 @@ def _code_name_res() -> tuple[re.Pattern[str], re.Pattern[str]]:
     """(code names with backticked code, without): a run folder's data folder (run_folder.DATA, its one spelling) first."""
     from . import run_folder  # below this module: it names the folder
 
-    names = rf"{_PATH_START}(?:[\w.-]+/)*{re.escape(run_folder.DATA)}/(?:[\w./-]*[\w/])?" + _CODE_NAMES
+    data = rf"{_PATH_START}(?:[\w.-]+/)*{re.escape(run_folder.DATA)}/(?:[\w./-]*[\w/])?"
+    names = f"{data}|{_CODE_NAMES}"
     return re.compile(r"`[^`\n]+`|" + names), re.compile(names)
 
 

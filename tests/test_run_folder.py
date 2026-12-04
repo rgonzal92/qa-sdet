@@ -6,6 +6,7 @@ import ast
 import fcntl
 import json
 import os
+import re
 import threading
 import time
 import unittest
@@ -233,6 +234,18 @@ class LockedWrites(Base):
         with self.assertRaises(OSError):
             run_folder.save(self.run, "form", {"run_id": RID})
 
+    def test_a_write_that_keeps_the_time_leaves_the_files_modified_time(self):
+        """An earlier attempt's file written back keeps its time (builds and dates go by it); a new file gets now."""
+        f = run_folder.save(self.run, "form", {"run_id": "r1"})
+        os.utime(f, (1_000_000, 1_000_000))
+        run_folder.save(self.run, "form", {"run_id": "r1", "change_approvals": {}}, keep_time=True)
+        self.assertEqual((f.stat().st_mtime, run_folder.load(self.run, "form")["change_approvals"]), (1_000_000, {}))
+        run_folder.save(self.run, "form", {"run_id": "r2"})
+        self.assertGreater(f.stat().st_mtime, 1_000_000)
+        f.unlink()
+        run_folder.save(self.run, "other", {"run_id": "r3"}, keep_time=True)  # none yet: nothing to keep
+        self.assertTrue(run_folder.run_file(self.run, "other").exists())
+
 
 class Shape(Base):
     """The run file's shape: what the tool writes it from, what `record` takes, and check_run (ADR 0005)."""
@@ -268,13 +281,48 @@ class Shape(Base):
                 run_folder.check_run(bad)
         for scope in run_folder.BLOCK_SCOPES:
             run_folder.check_run({"run_id": "r", "status": "BLOCKED", "block_scope": scope})
-        for reason in run_folder.STOP_REASONS:
-            run_folder.check_run({"run_id": "r", "stop_reason": reason})
+
+    def test_a_stop_reason_is_one_of_four_or_none(self):
+        self.assertEqual(run_folder.STOP_REASONS, ("saturated", "charter_complete", "diminishing_returns", "blocked"))
+        for ok in ({}, {"stop_reason": ""}, *({"stop_reason": r} for r in run_folder.STOP_REASONS)):
+            run_folder.check_run({"run_id": "r", **ok})  # none: a run file from before the field
+        for bad in ("bored", "Saturated", 5, ["saturated"], "turn_limit", "budget_limit", "time_limit"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                run_folder.check_run({"run_id": "r", "stop_reason": bad})
+
+    def test_a_case_may_carry_the_build_and_date_it_ran_on(self):  # carry_prior writes them on a kept result
+        case = lambda **kw: {"run_id": "r", "cases": [{"id": "TC-1", "status": "PASS", **kw}]}
+        run_folder.check_run(case(build="1.42", ran="2026-11-20"))
+        for bad in ({"build": 1.42}, {"ran": ["2026-11-20"]}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                run_folder.check_run(case(**bad))
+
+    def test_evidence_lists_their_highlight_and_why_capture_failed_pass(self):
+        run_folder.check_run(
+            {
+                "run_id": "ev-ok",
+                "cases": [
+                    {
+                        "id": "TC-1",
+                        "status": "PASS",
+                        "actual": "Saved",
+                        "evidence": ["evidence/TC-1-open.png", "evidence/TC-1-saved.png"],
+                        "evidence_annotated": {"evidence/TC-1-open.png": True, "evidence/TC-1-saved.png": False},
+                    },
+                    {"id": "TC-2", "status": "PASS", "actual": "Shown", "evidence_error": "occluded by banner"},
+                ],
+                "bugs": [{"route": "/a", "title": "b", "evidence_annotated": {"evidence/BUG-1.png": False}}],
+            }
+        )
 
     def test_a_bug_is_known_by_the_id_of_its_draft_or_image(self):
         self.assertEqual(run_folder.bug_id({"draft_path": "bugs/BUG-3.md"}), "BUG-3")
         self.assertEqual(run_folder.bug_id({"evidence": "evidence/BUG-12.png"}), "BUG-12")
         self.assertEqual(run_folder.bug_id({"title": "BUG-1"}), "")
+
+
+_KIND = r"(?:run|brief|prior|trace|requests|console|bodies|probes|auto-locators)"
+_KIND_LIST = re.compile(rf"(?<![\w-]){_KIND}\|{_KIND}(?![\w-])")
 
 
 def _spellings(path):
@@ -295,6 +343,8 @@ def _spellings(path):
             if ".data" in n.value.replace("\\.", "."):
                 out.append((n.lineno, n.value))
             if n.value in ("run-", "run-*.json", "prior-", "brief-"):
+                out.append((n.lineno, n.value))
+            if _KIND_LIST.search(n.value):  # a regex's own list of page kinds: run_folder.PAGE_KINDS has them all
                 out.append((n.lineno, n.value))
         if isinstance(n, ast.JoinedStr):
             for a, b in zip(n.values, n.values[1:], strict=False):

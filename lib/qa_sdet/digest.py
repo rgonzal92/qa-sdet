@@ -91,9 +91,7 @@ _PLUGIN_DIRS = ("hooks/", "agents/", "skills/", "references/", "bin/", "tests/",
 _ALIAS_RE = re.compile(
     r"w\d+|\d+|TICKET-\d+(?:-TICKET-\d+)*"
 )  # an alias, a number, masked ticket keys: nothing to hide
-_RUN_FILE_RE = re.compile(
-    r"(run|brief|prior|requests|console|probes|trace|map|page|BUG|TC)-(.+?)((?:\.[A-Za-z0-9]{1,5})?)"
-)
+_RUN_FILE_RE = re.compile(rf"({run_folder.KINDS}|map|page|BUG|TC)-(.+?)((?:\.[A-Za-z0-9]{{1,5}})?)")
 _DATED_RE = re.compile(r"(\d{4}-\d{2}-\d{2})-(.+)")  # a run folder: its date stays
 # a ticket's folder, <KEY>-<slug> with its key masked: the key's alias stays, the slug (its Jira title) is one alias
 _TICKET_DIR_RE = re.compile(r"(TICKET-\d+)-(.+)")
@@ -109,9 +107,7 @@ _SRC_FILE_RE = re.compile(
 )
 # the same words outside a path (found in an audit): a run file or a run id named alone holds its slug, a selector by
 # attribute a test id
-_BARE_RUN_RE = re.compile(
-    r"(?<![A-Za-z0-9_./<-])(run|brief|prior|requests|console|probes|trace)-([A-Za-z0-9_.-]+?)(\.(?:jsonl?|md|log))\b"
-)
+_BARE_RUN_RE = re.compile(rf"(?<![A-Za-z0-9_./<-])({run_folder.KINDS})-({run_folder.SLUG}?)(\.(?:jsonl?|md|log))\b")
 _RUN_ID_RE = re.compile(r"\b(ticket|explore|locators|map)-([A-Za-z0-9_.-]+?)(-\d{8}-\d{4})\b")
 _ATTR_RE = re.compile(r"\[([A-Za-z][\w-]*[~|^$*]?=)[^\]\n]*\]")
 _LOCATOR_RE = re.compile(
@@ -167,7 +163,7 @@ _FILE_TYPES = frozenset(
 _MCP_RE = re.compile(r"\bmcp__([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*?)__(?=[A-Za-z0-9])")  # the server: a name of the user's
 # the host or URL a guard denial refused (hooks/guard.py: `… to non-allowlisted host: <word> (allowed: …)`): a command's word
 _REFUSED_RE = re.compile(r"(non-allowlisted (?:host|URL): )(\S+?)(?=[;,]? \(allowed:|;|$)")
-_SLUG_FLAG_RE = re.compile(r"(?<!\S)(--slug[ =]['\"]?)([A-Za-z0-9_.-]+)")  # a slug holds its page's route words
+_SLUG_FLAG_RE = re.compile(rf"(?<!\S)(--slug[ =]['\"]?)({run_folder.SLUG})")  # a slug holds its page's route words
 # What a command may show (Anonymizer.command): a keep-list, since every block-list of shapes missed the next shape
 # (found in an audit: a `type` value, a `hasText` filter, a bug's symptom, search words, a page's name).
 _CMD_TOKEN_RE = re.compile(r"""'(?:[^'\\]|\\.)*(?:'|$)|"(?:[^"\\]|\\.)*(?:"|$)|\s+|[;&|<>()]+|[^\s;&|<>()'"]+""")

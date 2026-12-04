@@ -339,7 +339,10 @@ def next_action(run_dir, slug):
         )
         return out
 
-    run = scrub.redact_json(run_folder.attempt(run_dir, slug))
+    try:
+        run = scrub.redact_json(run_folder.attempt(run_dir, slug))
+    except RecursionError:  # nested past the stack: read as no run file
+        run = None
     if not isinstance(run, dict):
         return answer({"action": "abort", "block_scope": "browser", "reason": "explorer ended without a run file"}, 0)
     if results.first_word(run.get("status")) != "blocked":

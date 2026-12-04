@@ -303,6 +303,22 @@ class LibMirrorsGuard(unittest.TestCase):
     `session-check` and `doctor`, must decide exactly as it does, and lib's plugin-log writer (every other hook and
     qa-mem) must mask and mute like the guard's."""
 
+    def test_the_guard_spells_the_run_folder_as_run_folder_does(self):  # #22: lib's one owner, the guard's own copy
+        import inspect
+        import re
+
+        from qa_sdet import run_folder
+
+        data = run_folder.DATA
+        self.assertEqual(set(g.EXPLORER_FILES), {*run_folder.EXPLORER_SUBDIRS, data})
+        self.assertEqual(set(g.RUN_RM_DIRS), set(run_folder.EXPLORER_SUBDIRS))
+        self.assertIn(f'!= "{data}"', inspect.getsource(g._rm_file_ok))  # nothing in the data folder is removed
+        mine = re.compile(g.EXPLORER_FILES[data])
+        for kind in ("requests", "console"):  # the logs the explorer saves itself
+            self.assertTrue(mine.fullmatch(run_folder.browser_file("r", "form", kind).name), kind)
+        for name in (run_folder.run_file("r", "form").name, run_folder.brief("r", "form").name):  # qa-mem's
+            self.assertFalse(mine.fullmatch(name), name)
+
     def test_bug_context_refuses_the_guards_secret_folders(self):  # qa-mem bug-context reads files the guard can't see
         from qa_sdet import bug_ticket
 

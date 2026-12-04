@@ -281,6 +281,21 @@ class PluginLogCore(Base):
         (self.home / ".active").write_text(json.dumps(live))  # a live marker names its run
         self.assertEqual(pl.add_note(self.proj, "third")["run"], "2026-11-30-explore-zones")
 
+    def test_a_page_dispatched_again_is_named_by_its_brief_before_its_first_record(self):  # #22 review
+        """The earlier attempt's run file is no record of this one: until the explorer records, its brief says the
+        page's mode and route."""
+        pl = self._mod()
+        run = self.home / "runs/2026-11-30-explore-zones"
+        run_folder.data(run).mkdir(parents=True)
+        run_folder.run_file(run, "zones").write_text(json.dumps({"run_id": "r1", "mode": "ticket", "target": "/old"}))
+        run_folder.brief(run, "zones").write_text(
+            "# Explorer brief: /zones\n\nroute: /zones\nrun_id: r2\nmode: explore\n"
+        )
+        live = {"expires": time.time() + 60, "run_dir": str(run), "slug": "zones"}
+        (self.home / ".active").write_text(json.dumps(live))
+        rec = pl.add_note(self.proj, "stuck on the map")
+        self.assertEqual((rec["run"], rec["mode"], rec["route"]), ("2026-11-30-explore-zones", "explore", "/zones"))
+
     def test_manual_note_attaches_latest_run_context_and_validates(self):
         pl = self._mod()
         self.rundir(
@@ -493,6 +508,11 @@ class PluginLogAnonymizerAndExport(Base):
         for keep in ("run-w", ".json", "brief-w", "requests-w", ".log", "ticket-w", "-20261129-1733", ".ts:12"):
             self.assertIn(keep, bare, bare)
         self.assertIn("[data-testid=<redacted>] and [id^=<redacted>]", bare)
+        # every page file run_folder names, bodies and auto-locators too (#22 review: the anonymizer's own list missed them)
+        files = anon.text("read bodies-zones.json and auto-locators-zones.jsonl")
+        self.assertNotIn("zones", files)
+        self.assertIn("bodies-w", files)
+        self.assertIn("auto-locators-w", files)
         self.assertEqual(
             anon.text("run-1.json plan.json BUG-3.md TC-2 map-4.png"), "run-1.json plan.json BUG-3.md TC-2 map-4.png"
         )

@@ -714,20 +714,12 @@ class InboxArchive(Base):
         self.config(jiraKeyPrefix="PROJ")
         t1 = self.make_ticket("PROJ-1-login", "PROJ-1", status="FAIL", with_bug=True)
         self.assertEqual(ingest.ingest_pending(self.home), 2)  # plan.json + run-form.json
-        self.assertTrue((t1 / ".data/run-form.json.ingested").is_file())
-        tracked = [
-            "REPORT.md",
-            "jira-comment.txt",
-            "bugs/BUG-1.md",
-            "evidence/BUG-1.png",
-            "repro/BUG-1.spec.ts",
-            ".data/plan.json",
-            ".data/run-form.json",
-            ".data/run-form.json.ingested",
-            ".data/history.jsonl",
-            ".data/jira-dups.json",
-            ".data/requests-form.log",
-        ]
+        ran = run_folder.run_file(t1, "form")
+        self.assertTrue(ran.with_name(ran.name + ".ingested").is_file())
+        data = [run_folder.plan(t1), ran, ran.with_name(ran.name + ".ingested"), run_folder.history(t1)]
+        data += [run_folder.jira_dups(t1), run_folder.browser_file(t1, "form", "requests")]
+        tracked = ["REPORT.md", "jira-comment.txt", "bugs/BUG-1.md", "evidence/BUG-1.png", "repro/BUG-1.spec.ts"]
+        tracked += [str(f.relative_to(t1)) for f in data]
         snap = {rel: ((t1 / rel).read_bytes(), (t1 / rel).stat().st_mtime_ns) for rel in tracked}
 
         # Archive PROJ-1 via empty inbox

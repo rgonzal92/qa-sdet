@@ -390,6 +390,14 @@ class Case(RunFileBase):
         self.qa("case", "TC-2", "PASS", "--note", "Error shown")  # now this attempt's: kept
         self.assertEqual([c["id"] for c in self.doc()["cases"]], ["TC-1", "TC-2"])
 
+    def test_a_file_with_no_run_id_is_started_over_even_when_newer_than_the_brief(self):  # #22 review
+        """The tool writes the brief's run id into every run file: one without it is no file of this attempt's, however
+        new (a hand-written or older plugin's file); its first case starts a file of its own."""
+        self.f.write_text(json.dumps({"mode": "ticket", "cases": [{"id": "TC-9", "status": "PASS", "actual": "x"}]}))
+        os.utime(self.f, (time.time() + 60, time.time() + 60))
+        self.qa("case", "TC-1", "PASS", "--note", "Saved")
+        self.assertEqual((self.doc()["run_id"], [c["id"] for c in self.doc()["cases"]]), (RID, ["TC-1"]))
+
     def test_a_case_the_brief_did_not_give_is_refused(self):  # found in review: any id was taken
         code, out = self.qa("case", "TC-3", "PASS", "--note", "Newest first")  # /list's case, not this page's
         self.assertEqual(code, 2, out)
@@ -835,7 +843,7 @@ class Finish(RunFileBase):
         held = []
 
         def carry(run, slug, keep=False):
-            fd = os.open(self.d / ".data/.run-form.lock", os.O_RDWR)
+            fd = os.open(run_folder.data(self.d) / ".run-form.lock", os.O_RDWR)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 held.append(False)

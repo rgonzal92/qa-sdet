@@ -1088,6 +1088,36 @@ class CarryPrior(Rendering):
         self.assertFalse(t.is_alive())
         self.assertEqual(run_folder.load(f.parent.parent, "form")["changes"], ["created zone qa-sdet-zone-1"])
 
+    def test_an_earlier_file_put_back_keeps_its_time_so_the_newer_builds_block_stands(self):
+        """#22 review: /a passed on 1.0, then /b blocked on 1.1. /a is dispatched again and its explorer records nothing:
+        the merge writes /a's earlier file back (its changes get their approvals). That file keeps its time, so it is not
+        the newest run file: the build stays 1.1, the ticket BLOCKED, and the next dispatch says /a ran that day."""
+        import os
+        from datetime import UTC, datetime
+
+        from qa_sdet import ops
+
+        plan = {**self.PLAN, "cases": [{**PLAN1["cases"][0], "route": "/a"}, {**PLAN1["cases"][1], "route": "/b"}]}
+        d = self.rundir("2026-11-25-PROJ-1", plan=plan)
+        a = {**RUN1, "run_id": "r1", "target": "/a", "build": "1.0", "changes": ["created zone qa-sdet-zone-1"]}
+        a["cases"] = [{"id": "TC-1", "status": "PASS", "actual": "Saved"}]
+        b = {**RUN1, "run_id": "r2", "target": "/b", "build": "1.1", "status": "BLOCKED", "stop_reason": "blocked"}
+        b["cases"] = [{"id": "TC-2", "status": "BLOCKED", "notes": "sign-in lost"}]
+        day = lambda n: datetime(2026, 11, n, 12, tzinfo=UTC).timestamp()
+        for slug, run, n in (("a", a, 20), ("b", b, 21)):
+            run_folder.run_file(d, slug).write_text(json.dumps(run))
+            os.utime(run_folder.run_file(d, slug), (day(n), day(n)))
+        prior = {"given": ["TC-1"], "ran": "2026-11-20", "run": a, "may_change": ["zones"]}
+        run_folder.prior(d, "a").write_text(json.dumps(prior))
+
+        results.carry_prior(d, "a")
+
+        self.assertEqual(run_folder.load(d, "a")["change_approvals"], {"created zone qa-sdet-zone-1": ["zones"]})
+        loaded = results.load_run(d)
+        self.assertEqual(results.now_build(loaded["runs"]), "1.1")
+        self.assertEqual(results.folder_results(d, loaded).tickets["PROJ-1"].v, "BLOCKED")
+        self.assertEqual(ops._earlier_run(d, "a")[1], "2026-11-20")
+
     def test_the_merge_keeps_the_changes_the_earlier_attempt_made(self):
         """A record the earlier attempt created is still in the app when the route runs again: its line stays."""
         f = self.earlier(["TC-1"], changes=["created zone qa-sdet-zone-1", "group North: Mixed on"])

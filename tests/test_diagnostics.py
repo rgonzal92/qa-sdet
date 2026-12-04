@@ -397,6 +397,8 @@ class Normalize(unittest.TestCase):
             "TC-12 has no status in run-form-2.json",
         ]
         self.assertEqual(len({dg.norm_bounce_item(x) for x in items}), 1)
+        files = ["empty bodies-zones.json", "empty bodies-form.json"]  # every page file run_folder names (#22 review)
+        self.assertEqual({dg.norm_bounce_item(x) for x in files}, {"empty bodies-<slug>.json"})
         a = "this run has no run-form.json yet: record each case with `qa-mem case '/tmp/a/qa-out/2026-12-01-PROJ-1' --slug form`"
         b = "this run has no run-list.json yet: record each case with `qa-mem case '/home/u/qa-out/PROJ-2-x' --slug list`"
         self.assertEqual(dg.norm_bounce_item(a), dg.norm_bounce_item(b))

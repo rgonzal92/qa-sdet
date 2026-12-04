@@ -159,11 +159,8 @@ def _route_said(r: JsonObj) -> str:
 
 
 def _unreadable_said() -> str:
-    walk = run_folder.consumers("")
-    return (
-        f"the consumer finder's saved walk ({walk.parent.name}/{walk.name}) could not be read: run qa-mem consumers "
-        "again with --save <run folder>"
-    )
+    walk = f"{run_folder.DATA}/{run_folder.consumers('').name}"
+    return f"the consumer finder's saved walk ({walk}) could not be read: run qa-mem consumers again with --save <run folder>"
 
 
 # ---------- the map

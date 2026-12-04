@@ -224,7 +224,7 @@ def _case_desc(cid, status, rel):
 def _bug_files(b, run_dir=None):
     """(path in the run folder, what it is) of every file a bug may have: its draft, image, extra screenshots, console
     image, video, network capture and repro spec, then the image its `evidence` names (never `.data/raw/*`)."""
-    bid = b.get("id") or ""  # BUG-n from results.bug_id: a safe name
+    bid = b.get("id") or ""  # BUG-n from run_folder.bug_id: a safe name
     extras = (
         [
             (f"evidence/{p.name}", f"Additional screenshot ({p.stem[len(bid) + 1 :]})")

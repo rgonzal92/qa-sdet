@@ -10,7 +10,7 @@ import re
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 
-from . import core, plugin_log
+from . import core, plugin_log, run_folder
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -51,7 +51,7 @@ _REF = re.compile(r"\bf?\d*e\d+\b")  # a snapshot ref: e5, f1e12
 _BOUNCE_SUBS = (
     (re.compile(r"'[^'\n]*'"), "'…'"),  # a quoted argument: a folder, a fragment
     (re.compile(r"(?<![\w.-])/(?:[^\s/:'\"`]+/)+([^\s/:'\"`]+)"), r"…/\1"),  # a path: its file name
-    (re.compile(r"\b(run|requests|console|brief|probes|trace|prior)-[\w.-]+?\.(jsonl|json|log|md)\b"), r"\1-<slug>.\2"),
+    (re.compile(rf"\b({run_folder.KINDS})-{run_folder.SLUG}?\.(jsonl|json|log|md)\b"), r"\1-<slug>.\2"),
     (re.compile(r"\bTC-\d+\b"), "TC-<n>"),
     (re.compile(r"\bBUG-\d+\b"), "BUG-<n>"),
     (re.compile(r"(--slug[ =])\S+"), r"\1<slug>"),

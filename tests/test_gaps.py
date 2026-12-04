@@ -766,7 +766,7 @@ class ObservedEndpoints(MemBase):
             "3. [GET] http://localhost:8765/static/app.js => [200] OK\n4. [GET] http://localhost:8765/logo.png => [200] OK\n"
         )
         os.utime(run_folder.run_file(d, "x"), (time.time(), time.time() + 1))
-        (d / ".data/run-x.json.ingested").unlink()
+        run_folder.run_file(d, "x").with_suffix(".json.ingested").unlink()
         ingest.ingest_pending(d.parent)
         self.assertEqual(
             {x[1] for x in self.seen()}, {"/api/x", "/api/mine"}
@@ -902,7 +902,7 @@ class BlindSpots(ObservedEndpoints):
         self.assertEqual(
             self.rows(), [("needs_setup", "error-handling needs --faults", 1, 0), ("other", "no second account", 1, 0)]
         )
-        (d / ".data/run-x.json.ingested").unlink()
+        run_folder.run_file(d, "x").with_suffix(".json.ingested").unlink()
         ingest.ingest_pending(d.parent)  # the same run again: not a second sighting
         self.assertEqual(self.rows()[0][2], 1)
         self.defer({**item, "text": "Error-handling  needs --faults"})  # a later run, the same words

@@ -35,7 +35,7 @@ def resolve_draft(path, run_dir):
         return str(path)
     p = Path(os.path.expanduser(str(path)))
     run_dir = Path(run_dir).resolve()
-    in_data = run_dir.name == run_folder.data("").name  # a run file's folder: drafts sit in <run-folder>/bugs/
+    in_data = run_dir.name == run_folder.DATA  # a run file's folder: drafts sit in <run-folder>/bugs/
     if p.is_absolute():
         own = (run_dir.parent if in_data else run_dir) / "bugs" / p.name
         return str(own) if not p.exists() and p.parent.name == "bugs" and own.is_file() else str(p)
@@ -455,9 +455,10 @@ def _store_signals(con, run, f, ts):
     """Upsert the unexplained app signals of run file f for its page."""
     from . import signals
 
-    rdir, slug = run_folder.page_of(f) or (f.parent.parent, "")
-    if not any(run_folder.browser_file(rdir, slug, k).is_file() for k in ("requests", "console")):
+    found = run_folder.page_of(f)
+    if found is None or not any(run_folder.browser_file(*found, k).is_file() for k in ("requests", "console")):
         return
+    rdir, slug = found
     target = str(run.get("target") or "")
     page = core.norm_route(target) if target.startswith(("/", "http", "#")) else "*"
     rid, build = str(run.get("run_id")), core.norm_build(core.txt(run.get("build"), "build"))
@@ -494,7 +495,10 @@ def _store_observed(con, run, f, ts):
     its operations sees which ones ran. The read-only crawl is skipped (one log for many pages)."""
     from . import results, signals
 
-    rdir, slug = run_folder.page_of(f) or (f.parent.parent, "")
+    found = run_folder.page_of(f)
+    if found is None:  # not a page's run file: no browser logs beside it
+        return
+    rdir, slug = found
     log = run_folder.browser_file(rdir, slug, "requests")
     target = str(run.get("target") or "")
     if not log.is_file() or core.norm(run.get("mode")) == "map" or not target.startswith(("/", "http", "#")):
@@ -584,9 +588,9 @@ def ingest_pending(root, only=None):
     if not root.is_dir() or root.is_symlink():
         return 0
     if only is None:
-        scrub.scrub_tree(root)
+        scrub.scrub_tree(root, held=run_folder.write_lock)
     else:
-        scrub.scrub_file(Path(only))
+        scrub.scrub_file(Path(only), run_folder.write_lock)
     if not _pending(root, only):  # the common case on every stop: nothing new, so no DB, no lock
         return 0
     if not os.environ.get("QA_MEM_DB"):  # the config's app names the DB: unreadable, the runs would be stamped into

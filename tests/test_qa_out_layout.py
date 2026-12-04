@@ -142,17 +142,9 @@ class QaOut(Base):
         from qa_sdet import report, runstate
 
         out = self.proj / "qa-out"
-        for sub in (
-            "runs/2026-12-01-form/.data",
-            "init/.data",
-            "traces/.data",
-            "archive/.data",
-            "archive/PROJ-9/.data",
-            "PROJ-1/.data",
-            "tickets/PROJ-2/.data",
-        ):
-            (out / sub).mkdir(parents=True)
-            (out / sub / "plan.json").write_text(json.dumps({"kind": "ticket", "tickets": [{"key": "PROJ-1"}]}))
+        for sub in ("runs/2026-12-01-form", "init", "traces", "archive", "archive/PROJ-9", "PROJ-1", "tickets/PROJ-2"):
+            run_folder.data(out / sub).mkdir(parents=True)
+            run_folder.plan(out / sub).write_text(json.dumps({"kind": "ticket", "tickets": [{"key": "PROJ-1"}]}))
         os.utime(run_folder.plan(out / "PROJ-1"), (1, 1))  # older: tickets/'s comes first
         self.assertEqual([p.name for p in runstate.plan_folders(out)], ["PROJ-2", "PROJ-1"])
         index = report.render_index(out)

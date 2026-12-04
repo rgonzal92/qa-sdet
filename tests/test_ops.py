@@ -1014,18 +1014,11 @@ class Prune(Base):
         self.assertEqual(ops.prune(self.t / "empty"), 0)  # nothing there: fine
         # with the run folder: this run's temp files go, what the report needs stays
         d = self.proj / "qa-out" / "2026-11-24-r"
-        for rel in (
-            ".data/plan.json",
-            ".data/run-form.json",
-            ".data/snapshot.md",
-            ".data/map-1.png",
-            "evidence/TC-1.png",
-            "bugs/BUG-1.md",
-            "repro/BUG-1.spec.ts",
-            "REPORT.md",
-        ):
-            (d / rel).parent.mkdir(parents=True, exist_ok=True)
-            (d / rel).write_text("x")
+        kept = [run_folder.plan(d), run_folder.run_file(d, "form"), d / "REPORT.md", d / "bugs/BUG-1.md"]
+        kept += [d / "evidence/TC-1.png", d / "repro/BUG-1.spec.ts"]
+        for f in (*kept, run_folder.data(d) / "snapshot.md", run_folder.data(d) / "map-1.png"):
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x")
         start = time.time() - 600
         os.utime(run_folder.plan(d), (start, start))  # the run began here
         before = time.time() - 3600
@@ -1033,17 +1026,7 @@ class Prune(Base):
         (cli_dir / "during.yml").write_text("x")
         self.assertEqual(ops.prune(self.proj, run=d), 3)
         self.assertEqual(sorted(p.name for p in cli_dir.iterdir()), ["link", "new.yml"])
-        self.assertEqual(
-            sorted(str(p.relative_to(d)) for p in d.rglob("*") if p.is_file()),
-            [
-                ".data/plan.json",
-                ".data/run-form.json",
-                "REPORT.md",
-                "bugs/BUG-1.md",
-                "evidence/TC-1.png",
-                "repro/BUG-1.spec.ts",
-            ],
-        )
+        self.assertEqual(sorted(p for p in d.rglob("*") if p.is_file()), sorted(kept))
         # a transient temp file disappearing between os.walk and os.lstat must not crash prune
         real_lstat = os.lstat
         vanished = run_folder.data(d) / "tmp.scrub"
@@ -1258,9 +1241,13 @@ class Prune(Base):
         b = int(now) - 3600
         run = ops.ticket_rundir(self.proj, "PROJ-1")
         (run / "bugs").mkdir()
-        for rel, when in ((".data/brief-x.md", b), (".data/run-x.json", b + 200), ("REPORT.md", b + 200)):
-            (run / rel).write_text("x")
-            os.utime(run / rel, (when, when))
+        for f, when in (
+            (run_folder.brief(run, "x"), b),
+            (run_folder.run_file(run, "x"), b + 200),
+            (run / "REPORT.md", b + 200),
+        ):
+            f.write_text("x")
+            os.utime(f, (when, when))
         (run / "bugs/BUG-1.md").write_text("x")
         os.utime(run / "bugs/BUG-1.md", (b + 200, b + 200))
         os.utime(run, (b + 300, b + 300))
@@ -1294,7 +1281,9 @@ class Prune(Base):
     def test_one_file_that_fails_leaves_the_others_to_go(self):
         """A file that can't be removed (in use, gone) is skipped: the rest of the run's temp files and captures go."""
         run = self.rundir("2026-11-25-form")
-        for rel in (".data/snapshot-1.md", ".data/map-1.png", ".playwright-cli/a.yml", ".playwright-cli/b.yml"):
+        for f in (run_folder.data(run) / "snapshot-1.md", run_folder.data(run) / "map-1.png"):
+            f.write_text("x")
+        for rel in (".playwright-cli/a.yml", ".playwright-cli/b.yml"):
             (run / rel).parent.mkdir(exist_ok=True)
             (run / rel).write_text("x")
         cli_dir = self.proj / ".playwright-cli"
@@ -1401,9 +1390,9 @@ class Prune(Base):
         now = time.time()
         run = ops.ticket_rundir(self.proj, "PROJ-1")
         (run / "evidence").mkdir()  # the first run's dispatch made it
-        for rel in (".data/plan.json", "evidence/TC-1.png"):  # the ticket's first run, 10 days ago
-            (run / rel).write_text("x")
-            os.utime(run / rel, (now - 10 * 86400,) * 2)
+        for f in (run_folder.plan(run), run / "evidence/TC-1.png"):  # the ticket's first run, 10 days ago
+            f.write_text("x")
+            os.utime(f, (now - 10 * 86400,) * 2)
         run_folder.brief(run, "form").write_text("route: /form\n")  # this explorer's dispatch
         os.utime(run_folder.brief(run, "form"), (now - 600,) * 2)
         cli_dir = self.proj / ".playwright-cli"

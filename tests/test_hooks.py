@@ -133,16 +133,18 @@ class Hooks(Base):
         runfile(explore).write_text(json.dumps(run(facts=[{"kind": "note", "text": "explore"}])))
         self.assertEqual(sh(other).returncode, 0)
         self.assertTrue((base / "python-started").exists())
-        self.assertTrue((explore / ".data/run-x.json.ingested").exists())  # ingest reads qa-out/runs too
+        self.assertTrue(
+            run_folder.run_file(explore, "x").with_suffix(".json.ingested").exists()
+        )  # ingest reads qa-out/runs too
         (proj / "qa-out/a").mkdir(parents=True)  # the project's folder, reached from another cwd
         runfile(proj / "qa-out/a").write_text(json.dumps(run(facts=[{"kind": "note", "text": "hi"}])))
         self.assertEqual(sh(other).returncode, 0)
-        self.assertTrue((proj / "qa-out/a/.data/run-x.json.ingested").exists())
+        self.assertTrue(runfile(proj / "qa-out/a").with_suffix(".json.ingested").exists())
         (other / "qa-out/b").mkdir(parents=True)  # the cwd's folder alone
         runfile(other / "qa-out/b").write_text("{not json")
         r = sh(other)
         self.assertEqual(r.returncode, 2, r.stderr)  # the agent still hears about a run JSON it must fix
-        self.assertTrue((other / "qa-out/b/.data/run-x.json.error").exists())
+        self.assertTrue(runfile(other / "qa-out/b").with_suffix(".json.error").exists())
 
     def test_hook_in_unrelated_project_creates_no_db(self):
         os.environ["QA_MEM_DB"] = str(Path(self.tmp.name) / "fresh" / "x.db")

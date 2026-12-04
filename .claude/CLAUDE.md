@@ -37,7 +37,7 @@ Shared
 - `contracts`: `JsonObj`, `Verdict` and the run marker's `Marker` (type checker only)
 - `subagents`: each subagent's model and effort from config `subagents`, per platform (Claude Code, Pi): `agents`, the payload dispatch and codemap-scan print
 - `workspace`: ticket keys and folder names, the project, the `qa-out` lock (`qa_out_lock`), the live run (`live_in`) and its call trace, a brief's fields (`brief_head`) and MAY CHANGE lines, the plan's `may_change`
-- `run_folder`: every path under a run folder (`.data` and the page slug in a file name are spelled only here, and in the guard), which run file is this attempt's (`attempt`: the run id decides, mtime only for a file with none), the one read (`read`) and the write under the run file's lock (`locked`, `save`), the run file's shape (`KEYS`, `skeleton`, `check_run`)
+- `run_folder`: every path under a run folder (`.data` and the page slug in a file name are spelled only here, and in the guard), which run file is this attempt's (`attempt`: the run id decides, mtime only for a file with none), the one read (`read`) and the write under the run file's lock (`locked`, `save`; `write_lock`, given to scrub), the run file's shape (`KEYS`, `skeleton`, `check_run`)
 - `jira`: read-only acli: a ticket's view and comments, a search's items, ADF as text, a ticket's fingerprint, canonical lifecycle classification and search diagnostics
 - `jira_dups`: context-aware Jira defect search, bounded candidate enrichment, 1-hop duplicate-link following, and the v2 `jira-dups.json` cache & assessments
 - `plugin_log`: the per-project event log: its writer, `plugin-log` note, show and clear

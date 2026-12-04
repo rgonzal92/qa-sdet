@@ -471,6 +471,23 @@ class ScrubGaps(MemBase):
             scrub.scrub_file(secret)
         self.assertEqual(secret.read_bytes(), '{\n  "note": "café",\n  "token": "[REDACTED]"\n}\n'.encode())
 
+    def test_a_run_files_scrub_waits_for_its_lock(self):  # #22 review: it rewrote a run file a `record` was writing
+        """scrub imports no other module: ingest gives it run_folder.write_lock, so a run file's scrub takes its lock."""
+        import threading
+
+        run = self.proj / "qa-out" / "a"
+        run_folder.data(run).mkdir(parents=True)
+        f = run_folder.run_file(run, "x")
+        f.write_text('{"run_id": "r", "token": "secret123456"}')
+        t = threading.Thread(target=ingest.ingest_pending, args=(self.proj / "qa-out",))  # the hooks' scrub pass
+        with run_folder.locked(run, "x"):  # a writer in the middle of its step (another thread: its own hold)
+            t.start()
+            time.sleep(0.3)
+            self.assertIn("secret123456", f.read_text())  # waiting
+        t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(json.loads(f.read_text())["token"], "[REDACTED]")
+
     def test_a_json_key_no_encoding_can_write_does_not_keep_the_secret_beside_it(self):
         root, (f,) = self.tree("run-x.json", text='{"\\ud800": 1, "token": "secret123456"}')  # a lone surrogate
         scrub.scrub_tree(root)
@@ -572,7 +589,7 @@ class ScrubGaps(MemBase):
             read.assert_not_called()
             os.truncate(log, 19_999_999)
             scrub.scrub_tree(root)
-        read.assert_called_once_with(log)
+        read.assert_called_once_with(log, None)
 
 
 if __name__ == "__main__":

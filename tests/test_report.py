@@ -1480,10 +1480,11 @@ class Details(Rendering):
     """What the handoff says of a bug, the status lines and What to do, detail by detail."""
 
     def folder(self, name, plan, runs, files=(), **cfg):
-        """(the folder, its handoff) once written and rendered."""
+        """(the folder, its handoff) once written and rendered; `files`: {path in it, or a run_folder path of it: body}."""
         d = self.rundir(name, plan=plan, runs=runs)
         for rel, body in dict(files).items():
-            (d / rel).write_bytes(body if isinstance(body, bytes) else body.encode())
+            f = rel(d) if callable(rel) else d / rel
+            f.write_bytes(body if isinstance(body, bytes) else body.encode())
         self.config(**cfg)
         report.write_report(d)
         return d, self.handoff(d)
@@ -1512,7 +1513,7 @@ class Details(Rendering):
             {
                 "bugs/BUG-1.md": "# From the draft\n",
                 "evidence/BUG-1.png": b"png",
-                ".data/jira-dups.json": json.dumps(dups),
+                run_folder.jira_dups: json.dumps(dups),
             },
         )
         entry = h.split("\n## Bugs\n\n")[1].split("\n## ")[0]
@@ -1591,7 +1592,7 @@ class Details(Rendering):
             "2026-11-25-PROJ-1",
             PLAN1_ANSWERED,
             [("form", {**RUN1, "bugs": [bug]})],
-            {"bugs/BUG-1.md": "# Speed saves 131\n\nbody\n", ".data/jira-dups.json": json.dumps(v2)},
+            {"bugs/BUG-1.md": "# Speed saves 131\n\nbody\n", run_folder.jira_dups: json.dumps(v2)},
         )
         self.assertIn("- duplicate check partial", h)
         self.assertIn("- possible duplicate (open, In Progress): PROJ-70 Open speed bug", h)
@@ -1725,7 +1726,7 @@ class Details(Rendering):
             with self.subTest(n=n):
                 lacked = [{"category": "needs_setup", "text": f"s{i}"} for i in range(1, n + 1)]
                 run = {**RUN1, "not_tested": lacked, "changes": []}
-                brief = {".data/brief-form.md": Layout.NOTHING}  # the run's brief: what it was approved to change
+                brief = {lambda d: run_folder.brief(d, "form"): Layout.NOTHING}  # what the run was approved to change
                 _, h = self.folder(f"2026-11-2{n}-PROJ-1", PLAN1_ANSWERED, [("form", run)], brief)
                 line = next(x for x in h.splitlines() if "Approve or set up" in x)
                 self.assertTrue(line.endswith(": s1; s2; s3; s4; s5" + more), line)
@@ -1929,23 +1930,7 @@ class ExplorationNotes(Rendering):
         )
         self.assertEqual(r.count("History tab"), 1)
 
-    def test_stop_reason_is_checked_at_ingest_and_shown_in_the_test_sessions(self):
-        for ok in run_folder.STOP_REASONS:
-            run_folder.check_run({"run_id": "r", "stop_reason": ok})
-        self.assertEqual(
-            run_folder.STOP_REASONS,
-            (
-                "saturated",
-                "charter_complete",
-                "diminishing_returns",
-                "blocked",
-            ),
-        )
-        run_folder.check_run({"run_id": "r"})  # a run file from before the field
-        run_folder.check_run({"run_id": "r", "stop_reason": ""})
-        for bad in ("bored", "Saturated", 5, ["saturated"], "turn_limit", "budget_limit", "time_limit"):
-            with self.assertRaises(ValueError, msg=bad):
-                run_folder.check_run({"run_id": "r", "stop_reason": bad})
+    def test_stop_reason_is_left_out_of_the_report(self):  # run_folder.check_run checks it (test_run_folder.Shape)
         _, r = self.render_run(
             [("form", {**RUN_FORM, "stop_reason": "diminishing_returns", "notes": "tried the form"})]
         )

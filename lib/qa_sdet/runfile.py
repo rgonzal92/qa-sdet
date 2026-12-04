@@ -13,8 +13,6 @@ from pathlib import Path
 
 from . import audit, core, evidence, locators, results, run_folder
 from .run_folder import KEYS, LISTS, OWNED, PAGE_LISTS, RECORD_KEYS, TEXTS
-from .run_folder import entry_text as _text
-from .run_folder import route_title as _route_title
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -40,7 +38,9 @@ def _same_bug(a: JsonObj, b: JsonObj) -> bool:
     ]
     if any(x and y and x != y for x, y in ids):
         return False
-    return any(x and x == y for x, y in ids) or (bool(_route_title(a)[1]) and _route_title(a) == _route_title(b))
+    return any(x and x == y for x, y in ids) or (
+        bool(run_folder.route_title(a)[1]) and run_folder.route_title(a) == run_folder.route_title(b)
+    )
 
 
 @core.record
@@ -82,10 +82,13 @@ def _brief(run: Path, slug: str, what: str) -> dict[str, str]:
 
 
 def load_or_start(run: Path, slug: str, fields: dict[str, str]) -> JsonObj:
-    """This attempt's run file (run_folder.attempt: the brief's run id), or a new one from the brief
-    (run_folder.skeleton) when there is none, it can't be read, or it is an earlier dispatch's (dispatch saved that
-    one for results.carry_prior)."""
-    return run_folder.attempt(run, slug, fields["run_id"]) or run_folder.skeleton(fields, core.config(), fields["mode"])
+    """This attempt's run file (run_folder.attempt), or a new one from the brief (run_folder.skeleton) when there is
+    none, it can't be read, or it is an earlier dispatch's (dispatch saved that one for results.carry_prior). The tool
+    writes the brief's run id into every run file: one without it is not adopted, however new."""
+    doc = run_folder.attempt(run, slug, fields["run_id"])
+    if doc is None or doc.get("run_id") != fields["run_id"]:
+        return run_folder.skeleton(fields, core.config(), fields["mode"])
+    return doc
 
 
 def _reopen(doc: JsonObj) -> None:
@@ -192,7 +195,7 @@ def _keyed(
     merged into it), the rest added at the end."""
     out = list(old)
     for item in new:
-        k = key(item) if isinstance(item, dict) else _text(item)
+        k = key(item) if isinstance(item, dict) else run_folder.entry_text(item)
         at = next(
             (
                 i
@@ -200,7 +203,7 @@ def _keyed(
                 if (
                     same(x, item)
                     if same and isinstance(x, dict) and isinstance(item, dict)
-                    else (key(x) if isinstance(x, dict) else _text(x)) == k
+                    else (key(x) if isinstance(x, dict) else run_folder.entry_text(x)) == k
                 )
             ),
             None,
@@ -312,7 +315,7 @@ def _stamp_bug_evidence(run: Path, frag: JsonObj) -> None:
         named = Path(core.as_text(b.get("evidence"))).name
         if named and named.lower().endswith(".png") and not named.lower().endswith("-console.png"):
             rels.append(f"evidence/{named}")
-        if bid := results.bug_id(b):
+        if bid := run_folder.bug_id(b):
             rels.append(f"evidence/{bid}.png")
             for p in sorted(ev_dir.glob(f"{bid}-*.png")):
                 if not p.name.lower().endswith("-console.png"):

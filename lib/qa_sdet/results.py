@@ -7,7 +7,6 @@ import re
 from pathlib import Path
 
 from . import core, impact_map, md, run_folder, scrub, workspace
-from .run_folder import bug_id
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -366,7 +365,7 @@ def run_bugs(runs: Sequence[tuple[str, JsonObj]], warnings: list[str] | None = N
     for name, r in runs:
         route = core.norm_route(r.get("target")) if str(r.get("target") or "").startswith(("/", "http", "#")) else ""
         for b in entries(r, "bugs"):
-            b = {**b, "id": bug_id(b), "route": core.norm_route(b.get("route")) or route, "target": route}
+            b = {**b, "id": run_folder.bug_id(b), "route": core.norm_route(b.get("route")) or route, "target": route}
             # the run that saw it; a bug carried from an earlier attempt keeps that attempt's
             if not b.get("run_id") and isinstance(r.get("run_id"), str):
                 b["run_id"] = r["run_id"]
@@ -1316,7 +1315,7 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
     an unreadable run file is left as it is, with its copy. The copy is removed unless `keep` (the stop hook: a bounced
     explorer may write its file again). The read, merge and write are one step under the run file's lock, at dispatch,
     in the stop hook, in finish and in the report alike. The run file put back keeps the earlier attempt's run id: it
-    is no record of this attempt (run_folder.attempt)."""
+    is no record of this attempt (run_folder.attempt). Untouched, it keeps its time too: the builds and dates go by it."""
     pf = run_folder.prior(run_dir, slug)
     if not pf.exists():
         return
@@ -1399,21 +1398,21 @@ def _merge_prior(run_dir: str | Path, slug: str, keep: bool) -> None:
             # the earlier entry of a case not given and run again still names its bug, even one a newer build replaced
             unrun = [c for cid, c in olds.items() if not (cid in news and ran_again(cid))]
             hash_of = lambda b: bug_refs({"hash": b.get("hash")})
-            listed = {bug_id(b) for b in entries(new, "bugs")} - {""}
+            listed = {run_folder.bug_id(b) for b in entries(new, "bugs")} - {""}
             hashes = set().union(*map(hash_of, entries(new, "bugs")))
-            named = lambda b, cs: any(case_bugs(c) & bug_refs({**b, "id": bug_id(b)}) for c in cs)
+            named = lambda b, cs: any(case_bugs(c) & bug_refs({**b, "id": run_folder.bug_id(b)}) for c in cs)
             same_build = core.norm_build(new.get("build")) == core.norm_build(old.get("build"))
             carried = [
                 b
                 for b in entries(old, "bugs")
-                if bug_id(b) not in listed
+                if run_folder.bug_id(b) not in listed
                 and not hash_of(b) & hashes
                 and (named(b, [*cases, *unrun]) or (same_build and not named(b, olds.values())))
             ]
             # the explorer names an earlier bug it sees again by its memory hash, under the title the card gave it:
             # that entry and the carried draft are one bug
             title = lambda b: " ".join(core.as_text(b.get("title")).split())
-            again = {title(b): b for b in entries(new, "bugs") if b.get("hash") and not bug_id(b)}
+            again = {title(b): b for b in entries(new, "bugs") if b.get("hash") and not run_folder.bug_id(b)}
             same = {title(b) for b in carried if not b.get("hash")} & set(again)
             # a bug only carried (not seen again) keeps the run id that saw it: ingest counts no new sighting; one seen
             # again is this attempt's, even when an earlier carry gave it an older attempt's run id
@@ -1437,7 +1436,7 @@ def _merge_prior(run_dir: str | Path, slug: str, keep: bool) -> None:
         if made := {q: v for q, v in made.items() if isinstance(v, list)}:
             out["change_approvals"] = {**under(new), **made}
         if out != new or not rf.exists():
-            run_folder.save(run_dir, slug, out)
+            run_folder.save(run_dir, slug, out, keep_time=untouched)  # still the earlier attempt's file: its time stays
     if not keep:
         pf.unlink(missing_ok=True)
 

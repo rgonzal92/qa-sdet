@@ -615,25 +615,6 @@ class Facts(MemBase):
         ):
             with self.assertRaises(ValueError, msg=str(bad)):
                 ingest.ingest(self.con, bad)
-        # Valid list[str] evidence, evidence_annotated, and str evidence_error pass check_run
-        run_folder.check_run(
-            {
-                "run_id": "ev-ok",
-                "cases": [
-                    {
-                        "id": "TC-1",
-                        "status": "PASS",
-                        "actual": "Saved",
-                        "evidence": ["evidence/TC-1-open.png", "evidence/TC-1-saved.png"],
-                        "evidence_annotated": {"evidence/TC-1-open.png": True, "evidence/TC-1-saved.png": False},
-                    },
-                    {"id": "TC-2", "status": "PASS", "actual": "Shown", "evidence_error": "occluded by banner"},
-                ],
-                "bugs": [
-                    {"route": "/a", "title": "b", "evidence_annotated": {"evidence/BUG-1.png": False}},
-                ],
-            }
-        )
 
     def test_round1_memory_and_core_fixes(self):
         # 1. cap/norm/short preserve numeric 0; norm preserves non-ASCII
@@ -779,7 +760,6 @@ class NumberAsText(MemBase):
     def test_a_record_number_as_sample_path_parks_no_run(self):
         link = [{"to": "/incidents/:id", "trigger": "row click", "sample_path": 4521, "kind": "detail-row"}]
         r = run("1.0", transitions=link, facts=[{"kind": "rule", "text": "kept"}])
-        run_folder.check_run(dict(r))
         ingest.ingest(self.con, r)
         self.assertEqual(
             tuple(self.con.execute("SELECT to_route, sample_path FROM transitions").fetchone()),

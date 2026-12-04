@@ -75,13 +75,6 @@ class Bugs(MemBase):
         self.assertEqual(code, 0)
         self.assertIn("Saves 131", out)
 
-    def test_a_case_may_carry_the_build_and_date_it_ran_on(self):  # carry_prior writes them on a kept result
-        case = lambda **kw: {"run_id": "r", "cases": [{"id": "TC-1", "status": "PASS", **kw}]}
-        run_folder.check_run(case(build="1.42", ran="2026-11-20"))
-        for bad in ({"build": 1.42}, {"ran": ["2026-11-20"]}):
-            with self.assertRaises(ValueError, msg=bad):
-                run_folder.check_run(case(**bad))
-
     def test_a_bug_dropped_because_no_run_lists_it_leaves_a_notice(self):
         """Memory deletes it on its own (a checkpoint listed it, the final run file didn't): the plugin log says so."""
         src = run_folder.run_file(self.proj / "qa-out/2026-11-25-PROJ-1", "form")

@@ -33,8 +33,8 @@ class IngestPending(MemBase):
         runfile(out / "a").write_text(json.dumps(run(facts=[{"kind": "note", "text": "hi"}])))
         runfile(out / "b").write_text("{not json")
         self.assertEqual(ingest.ingest_pending(out), 1)
-        self.assertTrue((out / "a/.data/run-x.json.ingested").exists())
-        self.assertTrue((out / "b/.data/run-x.json.error").exists())
+        self.assertTrue(run_folder.run_file(out / "a", "x").with_suffix(".json.ingested").exists())
+        self.assertTrue(run_folder.run_file(out / "b", "x").with_suffix(".json.error").exists())
         self.assertEqual(ingest.ingest_pending(out), 0)
 
     def test_an_explorers_plugin_feedback_reaches_the_plugin_log_once(self):
@@ -78,9 +78,9 @@ class IngestPending(MemBase):
         new = out / "tickets/PROJ-2-speed-form"
         runfile(new).write_text(json.dumps(run(build="3")))
         self.assertEqual(ingest.ingest_pending(explore), 3)
-        self.assertTrue((explore / ".data/run-x.json.ingested").exists())
-        self.assertTrue((ticket / ".data/run-x.json.ingested").exists())
-        self.assertTrue((new / ".data/run-x.json.ingested").exists())
+        self.assertTrue(run_folder.run_file(explore, "x").with_suffix(".json.ingested").exists())
+        self.assertTrue(run_folder.run_file(ticket, "x").with_suffix(".json.ingested").exists())
+        self.assertTrue(run_folder.run_file(new, "x").with_suffix(".json.ingested").exists())
         self.assertTrue((out / "init/code-map-frontend.json.error").exists())
         cmap = str(out / "init/code-map-frontend.json")
         for where in (self.proj, out, out / "init", explore, ticket, new):
@@ -117,7 +117,7 @@ class IngestPending(MemBase):
             self.assertEqual(ingest.ingest_pending(out.parent), 0)
         finally:
             ingest.ingest = real
-        self.assertFalse((out / ".data/run-x.json.error").exists())
+        self.assertFalse(run_folder.run_file(out, "x").with_suffix(".json.error").exists())
         self.assertEqual(ingest.ingest_pending(out.parent), 1)
 
     def test_a_locked_db_is_waited_for_once_not_once_per_file(self):
@@ -156,7 +156,7 @@ class IngestPending(MemBase):
             self.assertEqual(ingest.ingest_pending(out.parent), 0)
         finally:
             ingest.ingest = real
-        self.assertFalse((out / ".data/run-x.json.error").exists())
+        self.assertFalse(run_folder.run_file(out, "x").with_suffix(".json.error").exists())
         self.assertEqual(ingest.PARKED, [])  # the explorer is not told to fix a file that is fine
         self.assertEqual([(k, f["error_type"]) for k, f in notices(out.parent)], [("ingest_retry", "DatabaseError")])
         self.assertEqual(ingest.ingest_pending(out.parent), 1)  # the DB moved aside or restored: the run goes in
@@ -351,9 +351,9 @@ class IngestPending(MemBase):
         d = self.rundir(plan=PLAN, runs=[("form", RUN_FORM)])
         (d / "bugs/BUG-1.md").write_text("draft")
         self.assertEqual(ingest.ingest_pending(self.proj / "qa-out"), 2)
-        self.assertTrue((d / ".data/run-form.json.ingested").exists())
+        self.assertTrue(run_folder.run_file(d, "form").with_suffix(".json.ingested").exists())
         self.assertTrue(
-            (d / ".data/plan.json.ingested").exists()
+            run_folder.plan(d).with_suffix(".json.ingested").exists()
         )  # only its questions are kept (facts and bugs come from runs)
         con = core.connect()
         try:
@@ -486,7 +486,7 @@ class IngestPending(MemBase):
         self.assertIn(str(core.CONFIG), err.getvalue())
         self.assertEqual([k for k, _ in notices(out)], ["config_unreadable"])
         self.assertFalse((core.DATA_DIR / "default.db").exists())
-        self.assertFalse((out / "a/.data/run-x.json.ingested").exists())
+        self.assertFalse(run_folder.run_file(out / "a", "x").with_suffix(".json.ingested").exists())
         self.config(app="demo")
         self.assertEqual(ingest.ingest_pending(out), 1)
         self.assertTrue((core.DATA_DIR / "demo.db").exists())
@@ -533,7 +533,7 @@ class IngestPending(MemBase):
         self.con = core.connect()
         self.assertEqual([r[0] for r in self.con.execute("SELECT text FROM facts")], ["NEW_FIXED_FACT"])
         self.assertEqual(
-            (d / ".data/run-x.json.ingested").read_text().splitlines()[0],
+            run_folder.run_file(d, "x").with_suffix(".json.ingested").read_text().splitlines()[0],
             hashlib.sha1(rf.read_bytes(), usedforsecurity=False).hexdigest(),
         )
 
