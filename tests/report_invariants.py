@@ -143,7 +143,7 @@ def issues(rep, report_md, drafts):
     order, mandatory sections, unique case ids, Results Summary against the Results table, every cited E-nnn in
     Supporting Evidence, every AC traced, each comment's QA Status and passed/total equal to REPORT.md's, no Passed or
     Close over an open blocking question or an unsure case, suspected findings never High confidence nor a root cause
-    stated as fact, and the changes made in the app documented."""
+    stated as fact, no High Confidence over a listed discovery gap, and the changes made in the app documented."""
     body, found = _sections(report_md)
     statuses = [r[5] for r in _rows(body.get("Results", ""), "ID") if len(r) > 5]
     found += _check_results(body.get("Results", ""))
@@ -152,6 +152,8 @@ def issues(rep, report_md, drafts):
     found += _check_parity(rep, report_md, drafts)
     found += _check_outcome(rep, report_md, statuses)
     found += _check_findings(body.get("Findings", ""))
+    if "\n### Discovery Gaps\n" in body.get("Coverage and Limitations", "") and "| Confidence | High |" in report_md:
+        found.append("Coverage and Limitations lists discovery gaps, but Confidence is High")
     changed = any(c and (c["said"] or c["calls"] or c["unread"] or c["unapproved"]) for _, c in rep.changed)
     if (changed or rep.leftovers) and "\n### Test Data and Environment Changes\n" not in report_md:
         found.append("the runs changed app data or left test data, but Test Data and Environment Changes is missing")

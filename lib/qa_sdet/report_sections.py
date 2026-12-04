@@ -368,8 +368,8 @@ def _low_confidence(rep: Report, outcome):
 def confidence_level(rep: Report, outcome):
     """Low: nothing ran, a run blocked, unfinished or unread, an open blocking question or an inconclusive case, or a
     pass over severe browser signals. Medium: passes not re-run here, an unknown build, an uncovered AC, changed
-    requirements, a suspected or doubted bug, an executed case without its image or error note, blocked or unrun cases.
-    High otherwise."""
+    requirements, a suspected or doubted bug, an executed case without its image or error note, blocked or unrun cases,
+    an open discovery gap. High otherwise."""
     if _low_confidence(rep, outcome):
         return "Low"
     bugs = rep.folder.bugs
@@ -382,6 +382,7 @@ def confidence_level(rep: Report, outcome):
         or any(filing_doubt(b, rep.folder) for b in bugs)
         or evidence_gaps(rep.folder.cases, rep.folder.run_dir)
         or any(c["status"] in ("BLOCKED", "NOT_RUN") for c in rep.folder.cases)
+        or discovery_gaps(rep)
     )
     return "Medium" if medium else "High"
 
@@ -1064,8 +1065,29 @@ DEPENDENCY_NOTES = {
     "inaccessible_areas": "Not traced (inaccessible)",
     "uncertain_areas": "Uncertain",
     "memory_verified": "Memory and code map against the source",
+    "memory_corrections": "Memory corrected",
     "out_of_scope_findings": "Out-of-scope observation (not part of this ticket's scope)",
 }
+
+# Discovery gaps (GLOSSARY): each plan.json place that lists spots the dependency trace could not follow or confirm, by
+# its keys from the plan's top, with the label its lines take. A new source is one more line here: Coverage and
+# Limitations lists it and it caps Confidence, with no other report change.
+GAP_SOURCES = {
+    ("source_analysis", "inaccessible_areas"): DEPENDENCY_NOTES["inaccessible_areas"],
+    ("source_analysis", "uncertain_areas"): DEPENDENCY_NOTES["uncertain_areas"],
+    ("source_analysis", "memory_corrections"): DEPENDENCY_NOTES["memory_corrections"],
+}
+
+
+def discovery_gaps(rep: Report):
+    """Each open discovery gap the plan lists (GAP_SOURCES), one line each, unescaped."""
+    out = []
+    for path, label in GAP_SOURCES.items():
+        node: Any = rep.folder.plan
+        for key in path:
+            node = node.get(key) if isinstance(node, dict) else None
+        out += [_sentence(f"{label}: {x}") for x in _texts(node)]
+    return out
 
 
 def _observation(x):
@@ -1162,10 +1184,6 @@ def _limitations(rep: Report):
         for x in results.impact_items(rep.folder.plan)
         if rep.kind != "analysis" and _impact_coverage(rep, x) == "Uncovered"
     ]
-    sa = _source_analysis(rep)
-    out += [
-        f"{DEPENDENCY_NOTES[k]}: {x}." for k in ("inaccessible_areas", "uncertain_areas") for x in _texts(sa.get(k))
-    ]
     if not rep.with_status:
         out.append("Nothing has been executed yet: no result in this report is a test outcome.")
     return out
@@ -1217,6 +1235,13 @@ def coverage_section(rep: Report):
         if lims
         else "No coverage gaps recorded: every planned case ran on the build under test."
     ]
+    gaps = discovery_gaps(rep)
+    if gaps:
+        blocks += [
+            "### Discovery Gaps",
+            "Places the dependency trace could not follow or confirm: the impact map may miss what lies behind them.",
+            bullets([f"- {md.paragraph(x)}" for x in gaps]),
+        ]
     blocks += not_tested_blocks(rep.runs) + sessions_blocks(rep.runs)
     if rep.warnings:
         blocks += ["### Problems Reading This Folder", bullets([f"- {md.one_line(w)}" for w in rep.warnings])]

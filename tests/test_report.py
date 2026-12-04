@@ -2685,3 +2685,80 @@ class ImpactMap(Rendering):
         limits = section(r, "Coverage and Limitations")
         self.assertNotIn(note, limits)
         self.assertNotIn("Out-of-scope observation", limits)
+
+
+class DiscoveryGaps(Rendering):
+    """Discovery gaps (GLOSSARY): the places the plan's dependency trace could not follow or confirm, listed in Coverage
+    and Limitations apart from what the cases covered; any open one caps the report's Confidence at Medium."""
+
+    RUN = {**RUN1, "cases": [{**c, "evidence_error": "no screenshot tool"} for c in RUN1["cases"]]}  # High without gaps
+    GAPS = {
+        "inaccessible_areas": ["the billing service (no repo)"],
+        "uncertain_areas": ["the cache's time to live"],
+        "memory_corrections": ["the code map put the zone list on /zones; it is on /list"],
+    }
+
+    def render(self, source=None, runs=None, **plan):
+        plan = {**PLAN1_ANSWERED, **plan, **({"source_analysis": source} if source is not None else {})}
+        return self.render_run([("form", self.RUN)] if runs is None else runs, plan=plan)[1]
+
+    def test_the_plans_inaccessible_and_uncertain_areas_and_memory_corrections_are_listed(self):
+        r = self.render({"summary": "Traced the limit.", **self.GAPS})
+        gaps = section(r, "Discovery Gaps")
+        self.assertIsNotNone(gaps)
+        self.assertIn("### Discovery Gaps", section(r, "Coverage and Limitations"))
+        for line in (
+            "- Not traced (inaccessible): the billing service (no repo).",
+            "- Uncertain: the cache's time to live.",
+            "- Memory corrected: the code map put the zone list on /zones; it is on /list.",
+        ):
+            self.assertIn(line, gaps)
+        self.assertEqual(section(r, "Coverage and Limitations").count("the cache's time to live"), 1)  # listed once
+
+    def test_any_open_gap_caps_a_high_confidence_at_medium(self):
+        self.assertEqual(row(self.render(), "Confidence"), ["Confidence", "High"])
+        for key, lines in self.GAPS.items():
+            with self.subTest(key):
+                r = self.render({key: lines})
+                self.assertEqual(row(r, "Confidence"), ["Confidence", "Medium"])
+                self.assertEqual(row(r, "Outcome"), ["Outcome", "Passed"])  # the verdict is not the trace's
+
+    def test_a_plan_with_no_gap_keeps_its_confidence_and_lists_none(self):
+        notes = {
+            "summary": "Traced the limit.",
+            "circular_dependencies": ["zones -> limits -> zones"],
+            "memory_verified": "the code map matched the source at HEAD",
+            "out_of_scope_findings": ["a rounding bug in /billing"],
+        }
+        bare = self.render()
+        for r in (bare, self.render(notes)):
+            self.assertEqual(row(r, "Confidence"), ["Confidence", "High"])
+            self.assertNotIn("Discovery Gaps", r)
+        self.assertEqual(
+            section(self.render(notes), "Coverage and Limitations"), section(bare, "Coverage and Limitations")
+        )
+
+    def test_a_gap_caps_confidence_but_never_raises_a_low_one(self):
+        r = self.render(self.GAPS, runs=[], kind="plan")
+        self.assertEqual(row(r, "Confidence"), ["Confidence", "Low"])
+        self.assertIn("- Uncertain: the cache's time to live.", section(r, "Discovery Gaps"))
+
+    def test_a_new_gap_source_is_listed_and_caps_confidence_with_no_other_report_change(self):
+        later = {("finder", "unresolved"): "Not followed by the finder"}
+        with mock.patch.dict(report_sections.GAP_SOURCES, later):
+            r = self.render(finder={"unresolved": ["import(widgetName) in ReportsPage.jsx"]})
+        self.assertIn(
+            "- Not followed by the finder: import(widgetName) in ReportsPage.jsx.", section(r, "Discovery Gaps")
+        )
+        self.assertEqual(row(r, "Confidence"), ["Confidence", "Medium"])
+
+    def test_the_structure_check_names_a_high_confidence_over_a_listed_gap(self):
+        from qa_sdet import results
+
+        d, r = self.render_run([("form", self.RUN)], plan={**PLAN1_ANSWERED, "source_analysis": self.GAPS})
+        rep = report._gather(d, core.config(), results.load_run(d))
+        high = r.replace("| Confidence | Medium |", "| Confidence | High |")
+        self.assertIn(
+            "Coverage and Limitations lists discovery gaps, but Confidence is High",
+            report_invariants.issues(rep, high, rep.drafts),
+        )
