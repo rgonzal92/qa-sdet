@@ -73,3 +73,25 @@ The 30% bound is not met: complete, per-location coverage costs about $0.18 and 
 Decided 2026-12-03: the extra cost is accepted for complete coverage. The 30% bound is replaced by a regression guard:
 a later run's median tokens stay at most 20% above v0.62.0's (1,165k on this fixture). Cost is investigated only if
 real-app plans come out expensive.
+
+## v0.69.0: reports for people (#12)
+
+`runs-v0.69.0-1.json` and its plan: one live `qa-plan` after the report rework (#13-#17), Sonnet, 2026-12-04.
+
+| | v0.62.0 (median of 4) | v0.69.0 run 1 |
+|---|---|---|
+| Found / covered on own route / own entry | 5 / 5 / 5 | 5 / 5 / 5 |
+| Wrong routes | 0 | 0 |
+| Required cases | 4 of 4 | 4 of 4 |
+| Run-time import reported as a gap | 3 of 4 | yes |
+| Ticket `overview` written, plain | (no field) | yes |
+| Plain-words lint warnings (`overview`, `area`, `component`, `expected`, gap lines) | (no lint) | 0 |
+| Cost, wall time, turns | $0.66, 136 s | $0.62, 136 s, 49 |
+| All tokens / output tokens | 1,165k / 21.5k | 1,005k / 20.7k (within the 20% guard) |
+
+The planner now names the dialog's field by its on-screen label ("Run list"), not the component, so L3's `match` words
+gained `run list`; re-scoring every earlier plan with it changes none of their numbers.
+
+REPORT.md before → after the rework, in lines: this fixture's v0.62.0 plan 311 → 180 (this run's plan: 195, with 10
+entries), the PROJ-1 sample (one failed case, one bug) 174 → 65, the PROJ-2 sample (inconclusive) 157 → 56. The
+plan-stage jira-comment.txt (new) is 8 lines.

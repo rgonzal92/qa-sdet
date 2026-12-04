@@ -1,0 +1,120 @@
+{
+  "date": "2026-12-04",
+  "plugin": "7ccfab4",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.6249937,
+  "wall_seconds": 136,
+  "turns": 49,
+  "tokens": {
+    "input_tokens": 28,
+    "output_tokens": 20737,
+    "cache_read_input_tokens": 902677,
+    "cache_creation_input_tokens": 81825
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "cases_per_location": {
+      "L1": 2,
+      "L2": 1,
+      "L3": 1,
+      "L4": 1,
+      "L5": 1
+    },
+    "uncovered": [],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": true,
+      "role": true,
+      "default": true
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": true
+    },
+    "entries": 10,
+    "cases": 11
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signals list",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-9",
+      "area": "Intersection page",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-5",
+      "area": "Schedule page",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-6",
+      "area": "Timing CSV download",
+      "route": "/agency/reports.html"
+    },
+    {
+      "id": "IMP-7",
+      "area": "Agency settings",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-10",
+      "area": "Agency settings",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-8",
+      "area": "Agency settings storage",
+      "route": "/agency/settings.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/reports.html",
+    "/agency/schedule.html",
+    "/agency/settings.html",
+    "/agency/signals.html"
+  ],
+  "reply": " in a browser.\n\n- **ACs and routes:** AC-1, AC-3 and AC-4 start on `/agency/settings.html`. AC-2 and AC-5 start on `/agency/signals.html`.\n- **Cases:** 7 P1 and 4 P2, no P3. The 10 impact-map entries all have a covering case: Signals list, Intersection badge, Run list, \"Change pattern\" button, dialog title, Schedule, timing CSV, admin-only save and per-agency storage. Corridors, Detectors and Transit are ruled out, because they only share the terms helper and use it for corridor and detector words.\n- **Likely bug:** The Intersection page hardcodes \"Change pattern\" for both the button and the dialog title, so they ignore the chosen label (TC-4).\n- **Out of scope finding:** The server trusts a client-supplied role header that the page fills from `?role=`, so anyone can claim to be admin. I recorded it as out of scope and didn't plan a case for it.\n- **BLOCKING questions:** none. Two HIGH questions remain: whether the Intersection button, dialog title and CSV heading count as \"wherever a timing pattern is shown\" (Q1), and which non-admin roles exist (Q2).\n- **Open trace gaps:** The report lists the ReportsPage's run-time-named widget (it only shows corridor wording) and the settings endpoints the finder couldn't link to a page. I read the endpoint callers by hand.\n\nFiles are in `/tmp/qa-impact-kcn1a1e_/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/`:\n- `REPORT.md`\n- `jira-comment.txt` (yours to post or not)\n\nNext step: `/qa-sdet:qa-run PROJ-1234`"
+}

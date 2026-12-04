@@ -67,7 +67,8 @@
         "PatternSelect",
         "dropdown",
         "select",
-        "option"
+        "option",
+        "run list"
       ],
       "how": "page state: the Change pattern dialog's options come from patternName (labelFor)",
       "files": [

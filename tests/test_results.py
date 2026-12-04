@@ -1495,8 +1495,9 @@ class PlainWords(unittest.TestCase):
 
     def test_the_fixture_impact_plans_impact_fields_are_plain(self):
         """tests/fixture-impact's plans, as live planners wrote them: their entries name code only in `relationship`
-        and `files`; none has an overview yet (written before the field). Some trace lines the report shows name code
-        (written before the rule): the lint names those, and the report only counts them."""
+        and `files`. Those written before v0.69.0 have no overview (written before the field), and some of their trace
+        lines the report shows name code (written before the rule): the lint names those, and the report only counts
+        them. Later ones say nothing the lint names."""
         from support import ROOT
 
         plans = sorted((ROOT / "tests/fixture-impact").glob("*-plan.json"))
@@ -1504,8 +1505,12 @@ class PlainWords(unittest.TestCase):
         trace = 0
         for p in plans:
             with self.subTest(p.name):
-                said = results.plain_words_warnings(json.loads(p.read_text()))
+                plan = json.loads(p.read_text())
+                said = results.plain_words_warnings(plan)
                 self.assertEqual([w for w in said if w.startswith("IMP-") or " overview names" in w], [])
+                if all(t.get("overview") for t in plan["tickets"]):  # written under the plain-words rule (v0.69.0 on)
+                    self.assertEqual(said, [])
+                    continue
                 self.assertEqual(len([w for w in said if "has no overview" in w]), 1)  # the missing overview, once
                 trace += len([w for w in said if w.startswith(("ruled-out ", "inaccessible ", "uncertain "))])
         self.assertGreater(trace, 0)
