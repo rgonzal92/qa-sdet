@@ -20,6 +20,10 @@ What QA intends to test for one or more tickets: their ACs, questions, impact ma
 **Analysis**:
 A plan that stops before cases: the ACs, the pages they start on, risks, questions and the impact map.
 
+**Derived expectation**:
+Something a case checks that the ticket does not state: read from the code, resting on an unanswered question, or existing behaviour that must not regress. It is no acceptance criterion until the team confirms it.
+_Avoid_: inferred requirement, derived criterion
+
 **Impact map**:
 The affected locations a ticket's change credibly reaches beyond what it names, each one either covered by cases or excluded with a reason.
 _Avoid_: impact analysis, blast radius
@@ -159,7 +163,7 @@ The decision on one ticket after its tests: PASS, PASS WITH NOTES, FAIL, BLOCKED
 _Avoid_: result, status
 
 **Outcome**:
-The label stakeholders read for a ticket's verdict, or for an exploration, which has no verdict: Passed, Partially Passed, Failed, Blocked or Inconclusive. The Jira comment, written for stakeholders, labels it QA Status.
+The label stakeholders read for a ticket's verdict, or for an exploration, which has no verdict: Passed, Partially Passed, Failed, Blocked or Inconclusive. A folder where nothing has run yet has no verdict and no outcome: it reads Not tested yet (a plan) or Not planned yet (an analysis). The Jira comment, written for stakeholders, labels it QA Status.
 _Avoid_: QA Status (outside the Jira comment)
 
 **Disposition**:
@@ -172,8 +176,11 @@ How far the outcome can be trusted: Low, Medium or High, lowered by anything unr
 How far one acceptance criterion was shown to hold: Met, Partially Met, Not Met, Not Verified or Requires Clarification.
 
 **Report**:
-The stakeholder document for one run folder: outcome, results, bugs, coverage, risks and questions, with no commands. It and the Jira comment may use familiar industry words (Findings, defect, QA Status, INCONCLUSIVE, NOT EXECUTED) that the glossary otherwise avoids.
+The stakeholder document for one run folder: the outcome, what the ticket changes, its acceptance criteria and affected locations, the cases and their results, bugs, questions and what was not covered, in the app's own words. It holds no commands, source paths or code names: what a dependency trace found reaches it only as conclusions. It and the Jira comment may use familiar industry words (defect, QA Status, INCONCLUSIVE, NOT EXECUTED) that the glossary otherwise avoids.
 _Avoid_: summary
+
+**Jira comment**:
+A report's short form for the ticket's readers, posted by the user: the QA Status, each acceptance criterion's result, the affected locations verified, what failed or was blocked, bugs and open questions. Before a run it says the plan is ready and what must be answered first, never a verdict.
 
 **Handoff**:
 The tester's own to-do list after a report: bugs to file, the Jira comment to post, what to check first.
