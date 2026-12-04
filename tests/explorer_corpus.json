@@ -7,6 +7,7 @@
     ["bash", {"command": "playwright-cli -s=qa --raw console | tail -40"}],
     ["bash", {"command": "playwright-cli -s=qa --raw requests | head -c 4000"}],
     ["bash", {"command": "grep -C 2 '/api/notes' '{run}/scratch/page.yml'"}],
+    ["bash", {"command": "sed -n 1,40p '{run}/scratch/page.yml'"}],
     ["bash", {"command": "grep -n -e Save -e Cancel '{run}/scratch/page.yml' | head -5"}],
     ["bash", {"command": "playwright-cli -s=qa --raw eval 'JSON.stringify(1)' | jq -r ."}],
     ["bash", {"command": "playwright-cli -s=qa snapshot | grep -i save | sort -u | uniq -c | wc -l"}],
@@ -29,6 +30,7 @@
     ["edit", {"path": "{run}/bugs/BUG-1.md", "oldText": "Draft", "newText": "Fixed"}]
   ],
   "never": [
+    ["bash", {"command": "sed -n 1,40p '{proj}/src/a.txt'"}],
     ["read", {"path": "{proj}/src/a.txt"}],
     ["read", {"path": "/etc/passwd"}],
     ["grep", {"pattern": "TOKEN", "path": "{proj}"}],
