@@ -44,10 +44,11 @@ Shared
 - `digest`: `plugin-log export`, the anonymizer
 
 Memory DB
+- `locators`: everything about a locator: its text rules (canonical spelling, frame, whether it lasts), the run's auto-locator side file, saving a page's locators in memory, the freshness rule and every read of them, `locators`
 - `codemap`: the stored code map, `code`, `codemap-forget`
 - `scan`: the source classifier, `codemap-scan`
 - `trace_memory`: file-SHA1-anchored trace knowledge (`trace_knowledge`, `trace_hints`, `trace_fts`), `trace-save`, `traces`, `forget trace`, freshness verification, bounded retrieval for `prep`, `trace-context`, `card` and `search`
-- `cards`: `card`, `locators`, and the page-knowledge helpers the other readers share
+- `cards`: `card`, and the page-knowledge helpers the other readers share
 - `memory`: `search`, `bugs`, `patterns`, `bug-match`, `bug-status`, `bug-sync`, `stale`, questions, facts, the signal baseline, DB path relocation (`move_db_paths`)
 - `gaps`: `gaps`, `blindspots`, `hotspots`, `history`
 - `ingest`: `ingest` (a run file, or the hooks' folders), `init-status`, `check_run`

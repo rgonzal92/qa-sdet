@@ -201,6 +201,13 @@ def now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def week_ago() -> str:
+    """A week before now, as now() writes it: a run that couldn't read the build vouches for what it saw this long."""
+    import time  # (os has loaded it)
+
+    return datetime.fromtimestamp(time.time() - 7 * 86400, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def config(strict: bool = False) -> JsonObj:
     """The config file as a dict. strict=False: {} when it is missing or broken. strict=True: raises OSError (missing,
     unreadable) or ValueError (not JSON, or not one JSON object) so the caller can say what is wrong."""
@@ -672,169 +679,6 @@ def git(repo: str | Path, *args: str, timeout: float = 30) -> str | None:
 def short(s: object, n: int) -> str:
     s = as_text(s)
     return s if len(s) <= n else s[: n - 1] + "…"
-
-
-FRAME_MARK = ".contentFrame()."  # in a locator that names its frame, as `playwright-cli generate-locator` prints it
-SHOWN_FRAME = "locator('iframe:visible').nth({}).contentFrame()."  # session.FRAME, as a locator spells it
-
-
-def by_place(locator: str) -> bool:
-    """Whether a locator names its frame by the frame's place among the shown ones (SHOWN_FRAME): it matches nothing
-    while a dialog or a panel shows a frame before it."""
-    return locator.startswith(SHOWN_FRAME.split("{}")[0])
-
-
-def frame_prefix(n: int, el_id: object = "", name: object = "") -> str:
-    """The frame a locator was found in, ready to go in front of it: by its id, else by its name, as `generate-locator`
-    names one; else by its place among the iframes the page shows, which shifts while a dialog or a panel shows a
-    frame before it. An id or a name is page text and ends up in a shell command inside double quotes: only a plain
-    word is used, and none with three digits in a row (made for one page load, it names nothing on the next)."""
-    plain = lambda v: isinstance(v, str) and re.fullmatch(r"[A-Za-z][\w-]{0,59}", v) and not re.search(r"\d{3}", v)
-    if plain(el_id):
-        return f"locator('#{el_id}').contentFrame()."
-    if plain(name):
-        return f"locator('iframe[name={name}]').contentFrame()."
-    return SHOWN_FRAME.format(n)
-
-
-def in_frame(value: str, frame: str, css: bool) -> str:
-    """A code-map locator as it works from the page when its element sits in `frame` (frame_prefix): a frame has no
-    `page` to call `getBy…` on, and CSS is no method there, so it goes in `locator('…')`."""
-    if css:
-        return frame + "locator('" + value.replace("\\", "\\\\").replace("'", "\\'") + "')"
-    return frame + re.sub(r"^(?:[A-Za-z_$][\w$]*\.)+", "", value.strip())
-
-
-_FRAME_CSS_RE = re.compile(r"locator\(\s*(['\"])((?:(?!\1)[^\\]|\\.)*)\1\s*\)", re.S)
-_UNESCAPE_RE = re.compile(r"\\(.)", re.S)
-_BARE_PREFIX_RE = re.compile(r"^(?:[A-Za-z_$][\w$]*\.)+(?=getBy|locator\()")
-_BARE_CSS_RE = re.compile(r"locator\(\s*(['\"])((?:(?!\1)[^\\]|\\.)*)\1\s*\)", re.S)
-
-
-def frame_tail(locator: str) -> str:
-    """A locator without the frame in front of it, as the code map writes the same element."""
-    tail = locator.rpartition(FRAME_MARK)[2]
-    css = _FRAME_CSS_RE.fullmatch(tail) if tail != locator else None
-    return _UNESCAPE_RE.sub(r"\1", css.group(2)) if css else tail
-
-
-def with_frame(locator: str, frame: str) -> str:
-    """A locator as it works in `frame` (a FRAME: prefix, `locator('#app').contentFrame().`): unchanged with no frame or
-    one that names its own."""
-    if not frame or FRAME_MARK in locator:
-        return locator
-    return in_frame(locator, frame, css=not _CALL_RE.match(locator.strip()))
-
-
-def bare_locator(locator: str) -> str:
-    """A locator as the code map and a run both mean it: without the frame a run found it in, and without the `page.`
-    or `this.page.` a page object's code calls it on, and CSS without the `locator('…')` around it; one spelling
-    (canonical_locator) whichever quotes and spacing it was written with."""
-    t = _BARE_PREFIX_RE.sub("", frame_tail(locator.strip()))
-    css = _BARE_CSS_RE.fullmatch(t)  # CSS in its call is that CSS
-    return _UNESCAPE_RE.sub(r"\1", css.group(2)) if css else canonical_locator(t)
-
-
-# a Playwright call chain, as a locator starts: anything else (CSS, text) is kept as written
-_CALL_RE = re.compile(r"(?:[A-Za-z_$][\w$]*\.)*(?:getBy\w+|locator|frameLocator)\s*\(")
-_TOKEN_RE = re.compile(
-    r"""\s+|(['"`])((?:(?!\1)[^\\]|\\.)*)\1|([A-Za-z_$][\w$]*|-?\d+(?:\.\d+)?)|([().,{}:\[\]])""", re.S
-)
-_REGEX_RE = re.compile(r"/(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[a-z]*")
-
-
-_SPACED = {",": ", ", ":": ": ", "{": "{ ", "}": " }"}
-
-
-def _js_string(body: str) -> str:
-    """A JS string's body (from either quote) as the body of the same string in single quotes."""
-    out = []
-    for m in re.finditer(r"\\.|.", body, re.S):
-        c = m.group()
-        out.append('"' if c == '\\"' else "\\'" if c == "'" else c)
-    return "'" + "".join(out) + "'"
-
-
-def canonical_locator(locator: str) -> str:
-    """One spelling of a Playwright locator however it was typed (found live: a run saved `"…"`, the code map `'…'`, and
-    the two never matched): strings in single quotes, `{ name: 'Save', exact: true }` spacing, none around calls. CSS,
-    text that is no call, and a chain it can't read stay as written."""
-    s = locator.strip()
-    if not _CALL_RE.match(s):
-        return s
-    out: list[str] = []
-    i, prev = 0, ""
-    while i < len(s):
-        regex = s[i] == "/" and prev in ("(", ",", ":", "[")  # a regex literal, read whole
-        m = (_REGEX_RE if regex else _TOKEN_RE).match(s, i)
-        if not m:
-            return s
-        tok, i = m.group(), m.end()
-        if tok.isspace():
-            continue
-        if m.re is _TOKEN_RE and m.group(1):
-            if m.group(1) == "`" and "${" in m.group(2):
-                return s  # a template that builds its text: not one locator
-            tok = _js_string(m.group(2))
-        if tok in ("}", ")", "]") and out and out[-1] == ", ":
-            out.pop()  # a trailing comma
-        if tok == "}" and out and out[-1] == "{ ":
-            out[-1] = "{"  # an empty object: {}
-        elif tok in _SPACED:
-            tok = _SPACED[tok]
-        elif prev[-1:].isalnum() and tok[:1].isalnum():
-            out.append(" ")
-        out.append(tok)
-        prev = tok.strip() or prev
-    return "".join(out)
-
-
-def canonical_frame(prefix: str) -> str:
-    """A frame prefix (it ends in FRAME_MARK) in canonical_locator's spelling."""
-    return canonical_locator(prefix)
-
-
-# what names one moment's data, not the page: it matches nothing on the next visit
-_MOMENT_RES = (
-    (re.compile(r"\b(?:19|20)\d{2}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}/\d{4}\b"), "a date"),
-    (re.compile(r"qa-sdet-", re.I), "a test fixture's name"),
-    (re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I), "an id made for one record"),
-)
-_WIDGET_ROLES = "combobox|listbox|option|select|gridcell|treeitem|row|cell"
-# a role whose name is a setting of the page, not its data, as a run that saw it once may save it
-_ROLE_NAME = r"(?:'(?:[^'\\]|\\.)+'|/(?:[^/\\]|\\.)+/[a-z]*)"  # a role's name as canonical_locator spells it: not empty
-_STABLE_ROLES = "button|link|tab|checkbox|radio|switch|textbox|searchbox|heading|menuitem|dialog|navigation|spinbutton"
-
-
-def locator_issue(locator: str, *, strict_auto: bool = False) -> str | None:
-    """Why a locator would match nothing on the next visit (None: it lasts): a snapshot ref, the whole document, a
-    date, a fixture's name, a record's id, a widget found by the value it shows or a data row's number. strict_auto,
-    for one a run used once and the code map doesn't name: only a stable form (a test id, label, placeholder, title,
-    a fixed role's name, CSS by no position)."""
-    b = bare_locator(locator)
-    if re.fullmatch(r"(?:f\d+)?e\d+", b):
-        return "a snapshot ref"
-    if b.strip(":").lower() in ("root", "html", "body"):
-        return "the whole document"
-    for rx, why in _MOMENT_RES:
-        if rx.search(b):
-            return why
-    if re.search(rf"^(?:getByRole\('(?:{_WIDGET_ROLES})'|locator\('select)[^)]*\)\.filter\(\{{ hasText", b):
-        return "a widget found by the value it shows"
-    if re.match(r"getByRole\('(?:gridcell|option|treeitem|row|cell)', \{ name: '[^']*\d{3}", b):
-        return "a data row's name"
-    if not strict_auto:
-        return None
-    if re.search(r"\.nth\(|:nth-|\.first\(\)|\.last\(\)", b):
-        return "found by its position"
-    for m in re.finditer(r"getByRole\('[^']*'(?:, \{ ([^}]*) \})?\)", b):  # found live: getByRole('dialog') saved
-        if not re.search(rf"(?:^|, )name: {_ROLE_NAME}", m.group(1) or ""):  # matched any dialog on the next visit
-            return "a role without a name"
-    if b.startswith("getBy") and not re.match(
-        rf"getBy(?:TestId|Label|Placeholder|Title|AltText)\(|getByRole\('(?:{_STABLE_ROLES})'", b
-    ):
-        return "a form whose name may be the page's data"
-    return None
 
 
 class BadInput(ValueError):

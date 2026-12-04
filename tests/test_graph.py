@@ -6,7 +6,7 @@ import unittest
 
 from support import MemBase, cli, core
 
-from qa_sdet import cards, codemap, gaps, ingest, memory
+from qa_sdet import cards, codemap, gaps, ingest, locators, memory
 
 
 class GraphCase(MemBase):
@@ -436,7 +436,7 @@ class Lookups(MemBase):
             ("SELECT hash FROM bugs WHERE status=? ORDER BY last_seen DESC", "bugs_status_seen"),
             ("SELECT id FROM runs ORDER BY ts DESC LIMIT ?", "runs_ts"),
             (
-                f"SELECT locator FROM locators WHERE stale=? AND instr(locator, '{core.FRAME_MARK}') > 0 "
+                f"SELECT locator FROM locators WHERE stale=? AND instr(locator, '{locators.FRAME_MARK}') > 0 "
                 "ORDER BY last_verified DESC",
                 "locators_framed",
             ),

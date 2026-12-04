@@ -361,20 +361,20 @@ def capture_locators(data):
     if not (m and m.get("run_dir") and m.get("slug")):
         return
     _lib()
-    from qa_sdet import workspace
+    from qa_sdet import locators, workspace
 
     run, slug = str(m["run_dir"]), str(m["slug"])
     home = workspace.brief_fields(run, slug).get("route", "")
-    hints = [r["route_hint"] for r in workspace.read_auto_locators(run, slug) if "route_hint" in r]
+    hints = [r["route_hint"] for r in locators.read_auto_locators(run, slug) if "route_hint" in r]
     route = hints[-1] if hints else home
     for verb, locs, url in calls:
         if verb == "goto" or verb in LEAVES:
             went = workspace.page_route(url) if verb == "goto" else ""
             if went != route:  # the next call starts there
-                workspace.append_auto_locator(run, slug, {"route_hint": went})
+                locators.append_auto_locator(run, slug, {"route_hint": went})
             route = went
         for loc in locs:
-            workspace.append_auto_locator(run, slug, {"route": route, "locator": loc, "source": "pw", "exact": False})
+            locators.append_auto_locator(run, slug, {"route": route, "locator": loc, "source": "pw", "exact": False})
 
 
 def snapshot_modes(raw):

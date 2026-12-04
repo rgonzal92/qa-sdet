@@ -1,0 +1,596 @@
+"""Locators, everything about them: their text rules (a locator's canonical spelling, its frame, whether it lasts),
+the run's auto-locator side file, how ingest saves a page's locators in memory and how every reader reads them back
+(the freshness rule, written once)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+from . import core, scrub
+from .workspace import read_text
+
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:  # NOSONAR
+    from .contracts import JsonObj
+
+
+# ---------- text rules
+FRAME_MARK = ".contentFrame()."  # in a locator that names its frame, as `playwright-cli generate-locator` prints it
+SHOWN_FRAME = "locator('iframe:visible').nth({}).contentFrame()."  # session.FRAME, as a locator spells it
+
+
+def by_place(locator: str) -> bool:
+    """Whether a locator names its frame by the frame's place among the shown ones (SHOWN_FRAME): it matches nothing
+    while a dialog or a panel shows a frame before it."""
+    return locator.startswith(SHOWN_FRAME.split("{}")[0])
+
+
+def frame_prefix(n: int, el_id: object = "", name: object = "") -> str:
+    """The frame a locator was found in, ready to go in front of it: by its id, else by its name, as `generate-locator`
+    names one; else by its place among the iframes the page shows, which shifts while a dialog or a panel shows a
+    frame before it. An id or a name is page text and ends up in a shell command inside double quotes: only a plain
+    word is used, and none with three digits in a row (made for one page load, it names nothing on the next)."""
+    plain = lambda v: isinstance(v, str) and re.fullmatch(r"[A-Za-z][\w-]{0,59}", v) and not re.search(r"\d{3}", v)
+    if plain(el_id):
+        return f"locator('#{el_id}').contentFrame()."
+    if plain(name):
+        return f"locator('iframe[name={name}]').contentFrame()."
+    return SHOWN_FRAME.format(n)
+
+
+def in_frame(value: str, frame: str, css: bool) -> str:
+    """A code-map locator as it works from the page when its element sits in `frame` (frame_prefix): a frame has no
+    `page` to call `getBy…` on, and CSS is no method there, so it goes in `locator('…')`."""
+    if css:
+        return frame + "locator('" + value.replace("\\", "\\\\").replace("'", "\\'") + "')"
+    return frame + re.sub(r"^(?:[A-Za-z_$][\w$]*\.)+", "", value.strip())
+
+
+_FRAME_CSS_RE = re.compile(r"locator\(\s*(['\"])((?:(?!\1)[^\\]|\\.)*)\1\s*\)", re.S)
+_UNESCAPE_RE = re.compile(r"\\(.)", re.S)
+_BARE_PREFIX_RE = re.compile(r"^(?:[A-Za-z_$][\w$]*\.)+(?=getBy|locator\()")
+_BARE_CSS_RE = re.compile(r"locator\(\s*(['\"])((?:(?!\1)[^\\]|\\.)*)\1\s*\)", re.S)
+
+
+def frame_tail(locator: str) -> str:
+    """A locator without the frame in front of it, as the code map writes the same element."""
+    tail = locator.rpartition(FRAME_MARK)[2]
+    css = _FRAME_CSS_RE.fullmatch(tail) if tail != locator else None
+    return _UNESCAPE_RE.sub(r"\1", css.group(2)) if css else tail
+
+
+def with_frame(locator: str, frame: str) -> str:
+    """A locator as it works in `frame` (a FRAME: prefix, `locator('#app').contentFrame().`): unchanged with no frame or
+    one that names its own."""
+    if not frame or FRAME_MARK in locator:
+        return locator
+    return in_frame(locator, frame, css=not _CALL_RE.match(locator.strip()))
+
+
+def bare_locator(locator: str) -> str:
+    """A locator as the code map and a run both mean it: without the frame a run found it in, and without the `page.`
+    or `this.page.` a page object's code calls it on, and CSS without the `locator('…')` around it; one spelling
+    (canonical_locator) whichever quotes and spacing it was written with."""
+    t = _BARE_PREFIX_RE.sub("", frame_tail(locator.strip()))
+    css = _BARE_CSS_RE.fullmatch(t)  # CSS in its call is that CSS
+    return _UNESCAPE_RE.sub(r"\1", css.group(2)) if css else canonical_locator(t)
+
+
+# a Playwright call chain, as a locator starts: anything else (CSS, text) is kept as written
+_CALL_RE = re.compile(r"(?:[A-Za-z_$][\w$]*\.)*(?:getBy\w+|locator|frameLocator)\s*\(")
+_TOKEN_RE = re.compile(
+    r"""\s+|(['"`])((?:(?!\1)[^\\]|\\.)*)\1|([A-Za-z_$][\w$]*|-?\d+(?:\.\d+)?)|([().,{}:\[\]])""", re.S
+)
+_REGEX_RE = re.compile(r"/(?:[^/\\\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[a-z]*")
+
+
+_SPACED = {",": ", ", ":": ": ", "{": "{ ", "}": " }"}
+
+
+def _js_string(body: str) -> str:
+    """A JS string's body (from either quote) as the body of the same string in single quotes."""
+    out = []
+    for m in re.finditer(r"\\.|.", body, re.S):
+        c = m.group()
+        out.append('"' if c == '\\"' else "\\'" if c == "'" else c)
+    return "'" + "".join(out) + "'"
+
+
+def canonical_locator(locator: str) -> str:
+    """One spelling of a Playwright locator however it was typed (found live: a run saved `"…"`, the code map `'…'`, and
+    the two never matched): strings in single quotes, `{ name: 'Save', exact: true }` spacing, none around calls. CSS,
+    text that is no call, and a chain it can't read stay as written."""
+    s = locator.strip()
+    if not _CALL_RE.match(s):
+        return s
+    out: list[str] = []
+    i, prev = 0, ""
+    while i < len(s):
+        regex = s[i] == "/" and prev in ("(", ",", ":", "[")  # a regex literal, read whole
+        m = (_REGEX_RE if regex else _TOKEN_RE).match(s, i)
+        if not m:
+            return s
+        tok, i = m.group(), m.end()
+        if tok.isspace():
+            continue
+        if m.re is _TOKEN_RE and m.group(1):
+            if m.group(1) == "`" and "${" in m.group(2):
+                return s  # a template that builds its text: not one locator
+            tok = _js_string(m.group(2))
+        if tok in ("}", ")", "]") and out and out[-1] == ", ":
+            out.pop()  # a trailing comma
+        if tok == "}" and out and out[-1] == "{ ":
+            out[-1] = "{"  # an empty object: {}
+        elif tok in _SPACED:
+            tok = _SPACED[tok]
+        elif prev[-1:].isalnum() and tok[:1].isalnum():
+            out.append(" ")
+        out.append(tok)
+        prev = tok.strip() or prev
+    return "".join(out)
+
+
+def canonical_frame(prefix: str) -> str:
+    """A frame prefix (it ends in FRAME_MARK) in canonical_locator's spelling."""
+    return canonical_locator(prefix)
+
+
+# what names one moment's data, not the page: it matches nothing on the next visit
+_MOMENT_RES = (
+    (re.compile(r"\b(?:19|20)\d{2}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}/\d{4}\b"), "a date"),
+    (re.compile(r"qa-sdet-", re.I), "a test fixture's name"),
+    (re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I), "an id made for one record"),
+)
+_WIDGET_ROLES = "combobox|listbox|option|select|gridcell|treeitem|row|cell"
+# a role whose name is a setting of the page, not its data, as a run that saw it once may save it
+_ROLE_NAME = r"(?:'(?:[^'\\]|\\.)+'|/(?:[^/\\]|\\.)+/[a-z]*)"  # a role's name as canonical_locator spells it: not empty
+_STABLE_ROLES = "button|link|tab|checkbox|radio|switch|textbox|searchbox|heading|menuitem|dialog|navigation|spinbutton"
+
+
+def locator_issue(locator: str, *, strict_auto: bool = False) -> str | None:
+    """Why a locator would match nothing on the next visit (None: it lasts): a snapshot ref, the whole document, a
+    date, a fixture's name, a record's id, a widget found by the value it shows or a data row's number. strict_auto,
+    for one a run used once and the code map doesn't name: only a stable form (a test id, label, placeholder, title,
+    a fixed role's name, CSS by no position)."""
+    b = bare_locator(locator)
+    if re.fullmatch(r"(?:f\d+)?e\d+", b):
+        return "a snapshot ref"
+    if b.strip(":").lower() in ("root", "html", "body"):
+        return "the whole document"
+    for rx, why in _MOMENT_RES:
+        if rx.search(b):
+            return why
+    if re.search(rf"^(?:getByRole\('(?:{_WIDGET_ROLES})'|locator\('select)[^)]*\)\.filter\(\{{ hasText", b):
+        return "a widget found by the value it shows"
+    if re.match(r"getByRole\('(?:gridcell|option|treeitem|row|cell)', \{ name: '[^']*\d{3}", b):
+        return "a data row's name"
+    if not strict_auto:
+        return None
+    if re.search(r"\.nth\(|:nth-|\.first\(\)|\.last\(\)", b):
+        return "found by its position"
+    for m in re.finditer(r"getByRole\('[^']*'(?:, \{ ([^}]*) \})?\)", b):  # found live: getByRole('dialog') saved
+        if not re.search(rf"(?:^|, )name: {_ROLE_NAME}", m.group(1) or ""):  # matched any dialog on the next visit
+            return "a role without a name"
+    if b.startswith("getBy") and not re.match(
+        rf"getBy(?:TestId|Label|Placeholder|Title|AltText)\(|getByRole\('(?:{_STABLE_ROLES})'", b
+    ):
+        return "a form whose name may be the page's data"
+    return None
+
+
+# ---------- the run's auto-locator side file
+AUTO_LOCATORS_MAX, AUTO_LOCATORS_BYTES = 400, 128 * 1024  # the sidecar's lines read, and its size past which none adds
+
+
+def auto_locators_path(run_dir: str | Path, slug: str) -> Path:
+    """<run-folder>/.data/auto-locators-<slug>.jsonl: the locators the run's tools saw work, for ingest to save."""
+    return Path(run_dir) / ".data" / f"auto-locators-{slug}.jsonl"
+
+
+def append_auto_locator(run_dir: str | Path, slug: str, rec: JsonObj) -> None:
+    """One line of the sidecar: {route, locator, source, exact} or {route_hint}. One O_APPEND write (parallel calls
+    keep each other's lines), never through a link, nothing once it is full; never fails the call that saw it."""
+    path = auto_locators_path(run_dir, slug)
+    try:
+        if path.parent.is_dir() and not (path.is_file() and path.stat().st_size > AUTO_LOCATORS_BYTES):
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+    except OSError:
+        pass
+
+
+def read_auto_locators(run_dir: str | Path, slug: str) -> list[JsonObj]:
+    """The sidecar's first AUTO_LOCATORS_MAX distinct records (a link or a line not a JSON object: none). A locator
+    used again is one record: a step every case repeats wrote a line each and crowded later ones out. A route hint
+    always counts: their order names the page each later line was on."""
+    path = auto_locators_path(run_dir, slug)
+    if path.is_symlink():
+        return []
+    out, seen = [], set()
+    for line in read_text(path).splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or ("route_hint" not in rec and line in seen):
+            continue
+        seen.add(line)
+        out.append(rec)
+        if len(out) >= AUTO_LOCATORS_MAX:
+            break
+    return out
+
+
+# ---------- memory: what ingest saves and how every reader reads it back (codemap sits below: imported where used)
+def _code_pages(con):
+    """{bare locator: {page whose code-map rows name it: its label there}}."""
+    out: dict[str, dict[str, str]] = {}
+    for x in con.execute("SELECT page, label, value FROM codemap WHERE kind='locator' ORDER BY page, label"):
+        out.setdefault(bare_locator(x["value"]), {}).setdefault(x["page"], x["label"])
+    return out
+
+
+def owned(con, pages, target):
+    """`pages` with each locator saved on the brief's page that the code map places only on one other page the run
+    visited moved there: a run's top-level `locators` land on the brief's page, wherever it found them (found live:
+    a dialog's fields from a detail page listed on the list page)."""
+    from . import codemap  # below this module
+
+    route = core.norm_route(core.as_text(target)) if target else ""
+    visited = {pg["route"] for pg in pages} | {
+        core.norm_route(core.as_text(t.get("to"))) for pg in pages for t in core.dicts(pg, "transitions")
+    }
+    out = {pg["route"]: dict(pg) for pg in pages}
+    home = out.get(route)
+    if home is None or visited <= {route}:
+        return pages
+    code, own = _code_pages(con), codemap.page_group(con, route)
+    for loc in core.dicts(home, "locators"):
+        at = set(code.get(bare_locator(core.as_text(loc.get("locator"))), ()))
+        there = {r for r in visited - {route} if at & codemap.page_group(con, r)}
+        if at and not at & own and len(there) == 1:
+            to = out.setdefault(next(iter(there)), {"route": next(iter(there))})
+            to["locators"] = [*core.dicts(to, "locators"), loc]
+            home["locators"] = [x for x in core.dicts(home, "locators") if x is not loc]
+    return list(out.values())
+
+
+TOP_NOTE = " (outside the frame)"  # the name of a locator run-cases found outside every frame, beside its framed twin
+
+
+def _synth_name(loc):
+    """A name for a locator the code map doesn't name: its test id, its role's name and role, its label, or itself."""
+    b = bare_locator(loc)
+    if m := re.match(r"getByRole\('(\w+)', \{ name: '((?:[^'\\]|\\.)+)'", b):
+        return f"{m.group(2)} {m.group(1)}"
+    if m := re.match(r"getBy(?:TestId|Label|Placeholder|Title|AltText)\('((?:[^'\\]|\\.)+)'\)", b):
+        return m.group(1)
+    return core.short(b, 60)
+
+
+def _auto_route(con, rec, code, moved):
+    """(the page to save a sidecar locator on, its code-map label) or None. Exact: the page a tool read the URL of.
+    One a direct playwright-cli call used (the hook only guesses its page): the code map's page when it names the
+    locator on one page group, the guessed one when its own group's code names it; one no code names only on a known
+    page in a stable form, and none after the run went somewhere it couldn't follow (moved)."""
+    from . import codemap  # below this module
+
+    route, loc = core.norm_route(core.as_text(rec.get("route"))), core.as_text(rec.get("locator"))
+    at = code.get(bare_locator(loc), {})
+    own = [p for p in sorted(codemap.page_group(con, route)) if p in at] if route else []
+    if own:
+        return route, at[own[0]]
+    if rec.get("exact") is not True and at:
+        groups = {frozenset(codemap.page_group(con, p)) for p in at}
+        if len(groups) == 1:
+            page = sorted(at)[0]
+            return page, at[page]
+        return None if moved or not route else (route, "")
+    if not route or (moved and rec.get("exact") is not True) or locator_issue(loc, strict_auto=True):
+        return None
+    return route, ""
+
+
+def with_auto_locators(con, run, src):
+    """`run` with the locators its tools saw work (the run folder's auto-locators sidecar: run-cases, evidence, the
+    hook's playwright-cli calls) added to its pages: found live, 7 of 2,618 mapped locators were ever confirmed, as
+    only a hand-sent `record` saved any. One the run sent itself wins, but a framed one replaces a frameless twin,
+    unless run-cases found that one outside every frame (top): a shell's Close beside the frame's is another control."""
+    if not isinstance(run, dict):
+        return run
+    run = json.loads(json.dumps(run))
+    for pg in core.dicts(run, "pages"):
+        for x in core.dicts(pg, "locators"):
+            x.pop("top", None)  # only the run's tools say where they found it, never its own run file
+    name = Path(src).name if src else ""
+    if not (name.startswith("run-") and name.endswith(".json")):
+        return run
+    recs = scrub.redact_json(read_auto_locators(Path(src).parent.parent, name[4:-5]))
+    if not any(isinstance(r, dict) and r.get("locator") for r in recs):
+        return run
+    code, moved = _code_pages(con), False
+    out = run
+    pages = {core.norm_route(core.as_text(pg.get("route"))): pg for pg in core.dicts(out, "pages")}
+    for rec in recs:
+        moved = moved or (isinstance(rec, dict) and "route_hint" in rec)  # a guess before the first hint keeps its page
+        loc = canonical_locator(core.as_text(rec.get("locator")) if isinstance(rec, dict) else "")
+        where = _auto_route(con, {**rec, "locator": loc}, code, moved) if loc else None
+        if not where or locator_issue(loc):
+            continue
+        page = pages.get(where[0])
+        if page is None:
+            page = pages[where[0]] = {"route": where[0]}
+            out.setdefault("pages", []).append(page)
+        have = page.setdefault("locators", [])
+        top = rec.get("top") is True and FRAME_MARK not in loc
+        twin = next(
+            (
+                x
+                for x in core.dicts(page, "locators")
+                if bare_locator(c := canonical_locator(core.as_text(x.get("locator")))) == bare_locator(loc)
+                and (c == loc if top else not x.get("top") or c == loc)
+            ),
+            None,
+        )
+        if twin is None:
+            name = where[1] or _synth_name(loc)
+            have.append(
+                {"name": name + TOP_NOTE, "locator": loc, "top": True} if top else {"name": name, "locator": loc}
+            )
+        elif top and not twin.get("top"):  # proven outside the frame: kept beside a framed twin, under its own name
+            twin["top"], twin["name"] = True, core.as_text(twin.get("name")) + TOP_NOTE
+        elif FRAME_MARK in loc and FRAME_MARK not in core.as_text(twin.get("locator")):
+            twin["locator"] = loc
+    return out
+
+
+def _drop_frameless_twins(con, route):
+    """A locator saved without its frame beside a fresh one of the same element that names it goes, whichever run or
+    route of the page (codemap.page_group) saved either, in whatever quotes: it matches nothing as written (found live:
+    the explorer ran two such "as written" and both failed), and it takes a card's room."""
+    from . import codemap  # below this module
+
+    group = sorted(codemap.page_group(con, route))
+    rows = [
+        x
+        for page in group
+        for x in con.execute("SELECT page, name, locator, stale, top FROM locators WHERE page=?", (page,))
+    ]
+    framed = {bare_locator(x["locator"]) for x in rows if FRAME_MARK in x["locator"] and not x["stale"]}
+    for x in rows:  # one run-cases found outside every frame (top) is another control: it stays
+        if FRAME_MARK not in x["locator"] and not x["top"] and bare_locator(x["locator"]) in framed:
+            con.execute("DELETE FROM locators WHERE page=? AND name=?", (x["page"], x["name"]))
+
+
+def _drop_placed_twins(con, route):
+    """A locator saved by its frame's place beside the same one saved by the frame's id or name goes (found live: 54
+    such pairs, under two names): the place form matches nothing while a second frame shows. A shell route and the
+    module page it shows are one page here: an older crawl saved under the module's own path."""
+    from . import codemap  # below this module
+
+    group = sorted(codemap.page_group(con, route))
+    rows = [
+        x
+        for page in group
+        for x in con.execute(
+            "SELECT page, name, locator FROM locators WHERE page=? AND instr(locator, ?)", (page, FRAME_MARK)
+        )
+    ]
+    by_id = {bare_locator(x["locator"]) for x in rows if not by_place(x["locator"])}
+    for x in rows:
+        if by_place(x["locator"]) and bare_locator(x["locator"]) in by_id:
+            con.execute("DELETE FROM locators WHERE page=? AND name=?", (x["page"], x["name"]))
+
+
+def confirmed_locators(con, route, deployed=None):
+    """({the locator as bare_locator writes it: as it is saved, by its frame's id before its frame's place} for
+    every locator a run confirmed on `route` on the build deployed now, that build or None). `deployed`: the build the
+    browser shows, when a run read one; else the newest memory knows. A shell route and the module page it mounts are one page
+    (codemap.page_group): a run saves what it confirmed under the route it opened, the code map's rows sit under the
+    module page (found live: each of the two counted only its own). A page memory knows from another build adds
+    nothing until a run sees it again, as on the card."""
+    from . import codemap  # below this module
+
+    group = sorted(codemap.page_group(con, route))
+    builds = {
+        r["route"]: r["build"]
+        for r in con.execute(f"SELECT route, build FROM pages WHERE route IN ({','.join('?' * len(group))})", group)
+    }
+    build = deployed if deployed and deployed != core.UNKNOWN else core.meta(con, "build") or builds.get(route)
+    current = [p for p in group if builds.get(p) in (build, core.UNKNOWN, None)]
+    rows = fresh(con, current, order="last_verified, page, name")
+    return _have(x["locator"] for x in rows if not locator_issue(x["locator"])), build
+
+
+def _have(locs):
+    """{bare locator: the one to use}, from the confirmed ones oldest first: the newest wins, one saved by its frame's
+    id over one saved by its frame's place."""
+    have: dict[str, str] = {}
+    for loc in locs:
+        bare = bare_locator(loc)
+        if bare not in have or by_place(have[bare]) or not by_place(loc):
+            have[bare] = loc
+    return have
+
+
+def page_locators(con, route):
+    """The route's code-map locators as [(label, value, file)], one per label and value (a shell route's include its
+    module page's)."""
+    from . import codemap  # below this module
+
+    files = {}
+    for x in codemap.codemap_rows(con, route, include_backend=False):
+        if x["kind"] == "locator" and x["value"]:
+            files.setdefault((x["label"], x["value"]), x["file"])
+    return [(label, value, file) for (label, value), file in files.items()]
+
+
+def to_confirm(con, route, deployed=None):
+    """page_locators(route), the indices no run has confirmed on the build deployed now (`deployed`, when known), and
+    that build."""
+    locs = page_locators(con, route)
+    have, build = confirmed_locators(con, route, deployed)
+    return locs, [i for i, loc in enumerate(locs) if bare_locator(loc[1]) not in have], build
+
+
+def listing(con, q):
+    """`qa-mem locators <route|page name>`: the page's code-map locators, the ones no run confirmed on this build
+    first and in full. With no route: every page's totals, the most left first (found live: the coordinator counted
+    them with sqlite3, which the guard holds back)."""
+    from . import codemap  # below this module
+
+    if not q.strip():
+        return _locator_totals(con)
+    pg = codemap.find_page(con, q)
+    route = pg["route"] if pg else core.norm_route(q)
+    locs, left, build = to_confirm(con, route)
+    if not locs:
+        return f"no code-map locators for '{q}'"
+    done = [locs[i][0] for i in range(len(locs)) if i not in left]
+    on = f"build {build}" if build and build != core.UNKNOWN else "this build"
+    out = [f"LOCATORS {route}: {len(done)} of {len(locs)} mapped locators confirmed on {on}"]
+    shells = codemap.shell_alias(con, route)
+    if shells:  # a module page: users open it, and a run tests it, at its shell route
+        out.append(f"OPENED AS: {', '.join(shells)} (the module page is shown there)")
+    if left:
+        out += [f"NOT CONFIRMED ({len(left)}):"] + [f"- {locs[i][0]} = {locs[i][1]}  ({locs[i][2]})" for i in left]
+    return "\n".join(out + ([f"CONFIRMED ({len(done)}): " + "; ".join(done)] if done else []))
+
+
+def _locator_totals(con):
+    """Every page with code-map locators as one line of counts, a module page under the shell route that shows it,
+    and what memory holds as verified."""
+    from . import codemap  # below this module
+
+    bound = codemap.module_bindings(con)
+    shells: dict[str, list[str]] = {}  # {module page: every shell route that mounts it}
+    for s, (_, m) in sorted(bound.items()):
+        shells.setdefault(m, []).append(s)
+    mapped = {}  # what page_locators reads, for every page at once
+    for x in con.execute(
+        "SELECT page, label, value, file FROM codemap WHERE kind='locator' AND page!='*' AND value!=''"
+    ):
+        mapped.setdefault(x["page"], []).append(x)
+    builds = dict(con.execute("SELECT route, build FROM pages").fetchall())  # what confirmed_locators reads
+    deployed, fresh_of = core.meta(con, "build"), {}
+    for i, x in enumerate(fresh(con, None, "page, locator", "last_verified, page, name")):
+        fresh_of.setdefault(x["page"], []).append((i, x["locator"]))
+    lines, total, done, page_builds = [], 0, 0, set()
+    for route in sorted({r for p in mapped for r in shells.get(p) or [p]}):
+        module = codemap.module_target(con, route, bound)
+        locs = list(
+            dict.fromkeys((x["label"], x["value"]) for p in {route, module or route} for x in mapped.get(p, ()))
+        )
+        build = deployed or builds.get(route)
+        page_builds |= {build} - {None, core.UNKNOWN}
+        group = codemap.page_group(con, route, bound)
+        current = [p for p in group if builds.get(p) in (build, core.UNKNOWN, None)]
+        have = _have(loc for _, loc in sorted(x for p in current for x in fresh_of.get(p, ())))
+        left = [loc for loc in locs if bare_locator(loc[1]) not in have]
+        if not locs:
+            continue
+        placed = sum(by_place(v) for v in have.values())
+        lines.append(
+            (
+                len(left),
+                f"{route}: {len(locs) - len(left)} of {len(locs)} confirmed"
+                + (f", {placed} saved by {'its' if placed == 1 else 'their'} frame's place" if placed else ""),
+            )
+        )
+        total, done = total + len(locs), done + len(locs) - len(left)
+    if not lines:
+        return "no code-map locators yet: /qa-sdet:qa-init maps them from the source"
+    n, pg = con.execute("SELECT count(*), count(DISTINCT page) FROM locators WHERE stale=0").fetchone()
+    # the deployed build, else the one build every listed page was last on (found by audit: the last page's leaked)
+    build = deployed or (next(iter(page_builds)) if len(page_builds) == 1 else None)
+    on = f"build {build}" if build and build != core.UNKNOWN else "this build"
+    return "\n".join(
+        [
+            f"LOCATORS on {on}: {done} of {total} mapped locators confirmed on {len(lines)} page{'' if len(lines) == 1 else 's'}"
+        ]
+        + [text for _, text in sorted(lines, key=lambda x: (-x[0], x[1]))]
+        + [f"VERIFIED IN MEMORY: {n} locator{'' if n == 1 else 's'} on {pg} page{'' if pg == 1 else 's'}"]
+    )
+
+
+def mark_stale(con, route):
+    """A new build deployed: the page's locators wait for a run to confirm them again."""
+    con.execute("UPDATE locators SET stale=1 WHERE page=?", (route,))
+
+
+def save(con, route, items, build, ts, keep_old):
+    """A run's locators of one page, each a {name, locator} (top: run-cases found it outside every frame), canonical;
+    one too long to keep whole, or one that would match nothing next time (locator_issue), is left out. `keep_old`: add
+    only, never overwrite or un-stale a verified one (a late run of the same build, or a plan on a verified page). A
+    twin it makes stale (frameless, or saved by its frame's place) goes."""
+    saved = False
+    for loc in items or []:
+        # A truncated locator would be broken, so skip oversized ones instead of capping.
+        loc_name, loc_val = (
+            core.cap(loc.get("name")),
+            canonical_locator(core.txt(loc.get("locator"), "locators.locator") or ""),
+        )
+        if loc_name and loc_val and len(loc_val) <= core.MAX_TEXT and not locator_issue(loc_val):
+            con.execute(
+                f"INSERT OR {'IGNORE' if keep_old else 'REPLACE'} INTO locators"
+                "(page, name, locator, build, last_verified, stale, top) VALUES(?,?,?,?,?,0,?)",
+                (route, loc_name, loc_val, build, ts, int(loc.get("top") is True)),
+            )
+            saved = True
+    if saved:
+        _drop_frameless_twins(con, route)
+        _drop_placed_twins(con, route)
+
+
+def cap_page(con, route):
+    """The page keeps its core.MAX_LOCATORS freshest locators."""
+    if con.execute("SELECT 1 FROM locators WHERE page=? LIMIT 1 OFFSET ?", (route, core.MAX_LOCATORS)).fetchone():
+        con.execute(
+            "DELETE FROM locators WHERE page=? AND name NOT IN (SELECT name FROM locators WHERE page=? "
+            "ORDER BY stale, last_verified DESC LIMIT ?)",
+            (route, route, core.MAX_LOCATORS),
+        )
+
+
+# a fresh locator: confirmed on the build the page was last seen on (a new build makes it stale), or by a run that
+# couldn't read the build in the last week (its coverage's ON_BUILD): a deploy since may drop it
+FRESH = "stale=0 AND (build IS NOT 'unknown' OR last_verified >= ?)"
+FRAMED = f"instr(locator, '{FRAME_MARK}') > 0"  # as written in core.SCHEMA's partial index locators_framed
+
+
+def fresh(con, pages, cols="name, locator", order="last_verified DESC"):
+    """The fresh locators (FRESH) of `pages` (None: of every page), as rows of `cols`, in `order`."""
+    if pages is not None and not pages:
+        return []
+    where = f"page IN ({','.join('?' * len(pages))}) AND " if pages is not None else ""
+    args = (*(pages or ()), core.week_ago())
+    return con.execute(f"SELECT {cols} FROM locators WHERE {where}{FRESH} ORDER BY {order}", args).fetchall()
+
+
+def framed_elsewhere(con, route):
+    """[(page, locator)] of the not-stale locators of every other page that name a frame, newest first."""
+    return con.execute(
+        f"SELECT page, locator FROM locators WHERE page!=? AND stale=0 AND {FRAMED} ORDER BY last_verified DESC",
+        (route,),
+    ).fetchall()
+
+
+def newest_framed(con):
+    """The newest locator of any page that names a frame, with its build, or None."""
+    return con.execute(
+        f"SELECT locator, build FROM locators WHERE {FRAMED} ORDER BY last_verified DESC LIMIT 1"
+    ).fetchone()
+
+
+def seen(con, pages, stale_only):
+    """Every locator of `pages` (only the stale ones: `stale_only`) with its build, newest first."""
+    return con.execute(
+        f"SELECT name,locator,build,top FROM locators WHERE page IN ({','.join('?' * len(pages))}) "
+        + ("AND stale=1 " if stale_only else "")
+        + "ORDER BY last_verified DESC",
+        pages,
+    ).fetchall()

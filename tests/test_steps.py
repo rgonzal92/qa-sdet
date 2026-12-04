@@ -15,7 +15,7 @@ from test_runfile import BASE, CFG, brief
 
 from support import PLAN, Base, cli
 
-from qa_sdet import core, session, signals, steps
+from qa_sdet import core, locators, session, signals, steps
 
 NOTHING = "MAY CHANGE: nothing (the user approved no change to the app's data)\n"
 MAY = "MAY CHANGE (the user approved exactly these):\n- create a note named qa-sdet-1\n"
@@ -689,7 +689,7 @@ class Runs(RunCasesBase):
             set("goto click dblclick drag type press keydown keyup select check uncheck hover mousewheel find go-back "
                 "go-forward reload tab-select dialog-dismiss".split()),
         )  # fmt: skip
-        self.assertTrue(core.FRAME_MARK)
+        self.assertTrue(locators.FRAME_MARK)
 
     def typed(self, step, field=None):
         """The browser calls a targeted type step made after the case's load, and the output."""
@@ -1668,9 +1668,9 @@ class ParseLocator(unittest.TestCase):
     def test_the_code_maps_way_of_writing_a_locator_and_a_runs_are_one_locator(self):
         """With `page.` and the frame or without."""
         same = ("#msg", "locator('#msg')", "page.locator('#msg')", "locator('#m').contentFrame().locator('#msg')")
-        self.assertEqual({core.bare_locator(x) for x in same}, {"#msg"})
-        self.assertEqual(core.bare_locator("this.page.getByTestId('hi').first()"), "getByTestId('hi').first()")
-        self.assertEqual(core.bare_locator("locator('#a').locator('#b')"), "locator('#a').locator('#b')")
+        self.assertEqual({locators.bare_locator(x) for x in same}, {"#msg"})
+        self.assertEqual(locators.bare_locator("this.page.getByTestId('hi').first()"), "getByTestId('hi').first()")
+        self.assertEqual(locators.bare_locator("locator('#a').locator('#b')"), "locator('#a').locator('#b')")
 
     def test_other_forms_are_unchecked_never_missing(self):
         for loc in (

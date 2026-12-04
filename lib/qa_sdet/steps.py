@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from time import time as _wall_clock  # a marker's expiry; `time` is the call's own clock (its tests replace it)
 
-from . import core, evidence, results, runfile, scrub, session, signals, workspace
+from . import core, evidence, locators, results, runfile, scrub, session, signals, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -453,7 +453,7 @@ def count_target(loc: str) -> list | None:
     read (a chain, a filter, a ref, a frame named another way)."""
     if REF_RE.fullmatch(loc.strip()):
         return None
-    *parts, tail = loc.split(core.FRAME_MARK)
+    *parts, tail = loc.split(locators.FRAME_MARK)
     frames = []
     for part in parts:
         m = NTH_RE.fullmatch(part.strip())
@@ -723,8 +723,8 @@ def box(loc: str) -> tuple[tuple[int, int, int, int] | None, str | None]:
     """((x, y, w, h) of the element a locator names, scrolled into view, in the page's viewport: in a frame, the
     frame's place is added; the page's URL, read with it). The box is None when there is none on screen, or the element
     sits in a frame inside a frame; the URL is None when no read of the page's own document answered."""
-    prefix, mark, _ = loc.rpartition(core.FRAME_MARK)
-    n, href = _box_read(loc, BOX_JS) if core.FRAME_MARK not in prefix else (None, None)
+    prefix, mark, _ = loc.rpartition(locators.FRAME_MARK)
+    n, href = _box_read(loc, BOX_JS) if locators.FRAME_MARK not in prefix else (None, None)
     if mark:  # a frame's own URL is not the page's: the read of the iframe element gives the page's
         f, href = _box_read(prefix, FRAME_BOX_JS) if n is not None else (None, None)
         if n is None or f is None:
@@ -1113,7 +1113,7 @@ def _run_batch(cr: CaseRun, st: CaseState, seg: list, last: bool) -> None:
                     cr,
                     st,
                     k,
-                    step | {"check": core.with_frame(step["check"], str(r.get("frame") or ""))},
+                    step | {"check": locators.with_frame(step["check"], str(r.get("frame") or ""))},
                     str(r.get("v")),
                 )
         else:
@@ -1133,14 +1133,14 @@ def _worked(item: dict, r: dict) -> list[tuple[str, bool]]:
         out = []
         for i, t in enumerate(item["targets"]):
             f = frames[i] if i < len(frames) else None
-            out.append((core.with_frame(t["raw"], str(f or "")), f == "" and core.FRAME_MARK not in t["raw"]))
+            out.append((locators.with_frame(t["raw"], str(f or "")), f == "" and locators.FRAME_MARK not in t["raw"]))
         return out
     framed = [(item.get("target"), r.get("frame"), r.get("top")), (item.get("target2"), r.get("frame2"), r.get("top2"))]
     if item.get("read"):
         v, read = r.get("v"), item["read"]
         found = v is not None and (read in ("text", "value") or v == {"visible": "true", "count": "1"}[read])
         framed = framed[:1] if found else []
-    return [(core.with_frame(t, str(f or "")), top is True) for t, f, top in framed if t]
+    return [(locators.with_frame(t, str(f or "")), top is True) for t, f, top in framed if t]
 
 
 def _learned(cr: CaseRun, url: str, locs: list[tuple[str, bool]]) -> None:
@@ -1149,7 +1149,7 @@ def _learned(cr: CaseRun, url: str, locs: list[tuple[str, bool]]) -> None:
     for loc, top in locs:
         if route and not REF_RE.fullmatch(loc.strip()):
             rec = {"route": route, "locator": loc, "source": "run-cases", "exact": True}
-            workspace.append_auto_locator(cr.run, cr.slug, rec | {"top": True} if top else rec)
+            locators.append_auto_locator(cr.run, cr.slug, rec | {"top": True} if top else rec)
 
 
 def _case_end(cr: CaseRun, st: CaseState) -> list[str]:

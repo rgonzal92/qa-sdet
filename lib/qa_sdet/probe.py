@@ -8,7 +8,7 @@ import re
 import sys
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import core, scrub, session, workspace
+from . import core, locators, scrub, session, workspace
 from .session import VISIBLE_FRAMES_JS, look, page_code
 
 API_READS, API_WRITES = ("GET", "HEAD", "OPTIONS"), ("POST", "PUT", "PATCH", "DELETE")
@@ -381,14 +381,14 @@ def _unread(got):
 
 def _found(got):
     """(([(where, value)], notes, shown frames), None) of an `everywhere` answer: "" is the top document, a frame is
-    named by the prefix a locator takes in it (core.frame_prefix), and only a frame that holds something is listed."""
+    named by the prefix a locator takes in it (locators.frame_prefix), and only a frame that holds something is listed."""
     read = framed(got)
     if read is None:
         return None, _unread(got)
     top, frames, notes, count = read
     ident = lambda f: [x for x in f.get("ident") or [] if isinstance(x, str)][:2]
     found = [("", top.get("v"))] + [
-        (core.frame_prefix(k, *ident(f)), f["v"]) for k, f in enumerate(frames) if f.get("v")
+        (locators.frame_prefix(k, *ident(f)), f["v"]) for k, f in enumerate(frames) if f.get("v")
     ]
     return (found, notes, count), None
 
@@ -460,7 +460,7 @@ def keyboard_result(got):
             return str(entry)
         text, frame = entry
         ident = frame if isinstance(frame, list) and len(frame) == 3 and isinstance(frame[0], int) else None
-        return (f"in frame {core.frame_prefix(*ident)}: " if ident else "") + str(text)
+        return (f"in frame {locators.frame_prefix(*ident)}: " if ident else "") + str(text)
 
     res = {"probe": "keyboard", "in_modal": bool(got.get("in_modal")), "wrapped": bool(got.get("wrapped"))}
     if got.get("dialog"):

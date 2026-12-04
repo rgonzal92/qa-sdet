@@ -1234,10 +1234,10 @@ class Remap(CodeMapCase):
         Path(mappers[1]["out"]).unlink()  # the second mapper never wrote its map
         self.ingest_all()
         self.assertEqual(core.meta(self.con, f"codemap_commit:frontend:{repo.resolve()}"), first)
-        self.assertIn("1 commits behind", codemap.codemap_block(self.con, "/c", set())[0])
+        self.assertIn("1 commits behind", codemap.codemap_block(self.con, "/c", lambda _: False)[0])
         mappers = self.map_chunks(s, row)  # it lands: now the map is at HEAD
         self.ingest_all()
-        self.assertNotIn("behind", codemap.codemap_block(self.con, "/c", set())[0])
+        self.assertNotIn("behind", codemap.codemap_block(self.con, "/c", lambda _: False)[0])
 
     def test_a_remap_chunk_that_never_lands_is_listed_again_on_the_next_scan(self):
         files = {f"src/C{i}.jsx": f"<b data-testid='c{i}'/>" for i in range(3)}

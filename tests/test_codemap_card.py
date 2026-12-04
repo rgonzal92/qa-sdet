@@ -6,7 +6,7 @@ import unittest
 
 from support import FIX, CodeMapCase, cli, core, git, git_repo
 
-from qa_sdet import cards, codemap, ingest, memory
+from qa_sdet import cards, codemap, ingest, locators, memory
 
 
 class Card(CodeMapCase):
@@ -284,7 +284,7 @@ class Card(CodeMapCase):
         )
         saved("/zones", "Msg", framed, "2026-11-29T00:00:00Z")
         saved("/shell/zones", "Add", "getByRole('button')", "2026-11-29T01:00:00Z")
-        self.assertIn(framed, cards.confirmed_locators(self.con, "/shell/zones")[0].values())
+        self.assertIn(framed, locators.confirmed_locators(self.con, "/shell/zones")[0].values())
         card = cards.card(self.con, "/shell/zones")
         self.assertIn(f"Msg={framed}", card.split("FROM CODE")[0])
         self.assertNotIn("Msg=#msg", card)

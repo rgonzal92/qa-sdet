@@ -328,7 +328,7 @@ def _write_errors_untried(con, route, build, bound=None, observed=None):
     server's refusal of bad input was never provoked. `observed`: cards.observed_by_route, read once."""
     group = sorted(codemap.page_group(con, route, bound))
     observed = cards.observed_by_route(con, group) if observed is None else observed
-    seen, week = {}, cards.week_ago()
+    seen, week = {}, core.week_ago()
     for r in group:
         for x in observed.get(r, ()):
             if cards.on_build(x["build"], x["ts"], build, week):

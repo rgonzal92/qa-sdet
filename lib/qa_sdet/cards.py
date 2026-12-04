@@ -8,7 +8,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import codemap, core, scrub, trace_memory
+from . import codemap, core, locators, scrub, trace_memory
 
 
 @core.record
@@ -48,10 +48,7 @@ def endpoint_ref(stored):
 
 def _frame(locator):
     """The frame a locator names, ready to go in front of another one."""
-    return core.canonical_frame(locator[: locator.rindex(core.FRAME_MARK) + len(core.FRAME_MARK)])
-
-
-FRAMED = f"instr(locator, '{core.FRAME_MARK}') > 0"  # as written in core.SCHEMA's partial index locators_framed
+    return locators.canonical_frame(locator[: locator.rindex(locators.FRAME_MARK) + len(locators.FRAME_MARK)])
 
 
 def _frame_line(con, route, own=()):
@@ -60,15 +57,10 @@ def _frame_line(con, route, own=()):
     one iframe, so the frame the most pages name wins, this page's own on a tie: a page's only framed locators may sit
     in a second frame it opens beside that one (a panel, a chat)."""
     pages = {f: {route} for f in own}
-    for x in con.execute(
-        f"SELECT page, locator FROM locators WHERE page!=? AND stale=0 AND {FRAMED} ORDER BY last_verified DESC",
-        (route,),
-    ):
+    for x in locators.framed_elsewhere(con, route):
         pages.setdefault(_frame(x["locator"]), set()).add(x["page"])
     if not pages:  # after a deploy no locator is fresh yet: the frame the newest framed one sat in
-        x = con.execute(
-            f"SELECT locator, build FROM locators WHERE {FRAMED} ORDER BY last_verified DESC LIMIT 1"
-        ).fetchone()
+        x = locators.newest_framed(con)
         if not x:
             return []
         return [
@@ -196,12 +188,12 @@ LOCATORS_SHOWN, LOCATORS_CHARS = 20, 2000  # a LOCATORS line's cap: the rest are
 def _frame_rank(locator, top=0):
     """0 framed by the frame's id or name, or found outside every frame (top), 1 by its place among the shown frames,
     2 no frame: the lower works more."""
-    return (0 if top else 2) if core.FRAME_MARK not in locator else int(core.by_place(locator))
+    return (0 if top else 2) if locators.FRAME_MARK not in locator else int(locators.by_place(locator))
 
 
 def _as_written(x):
     """Whether a card row runs as written: it names its frame, or run-cases found it outside every frame."""
-    return core.FRAME_MARK in x["locator"] or bool(x["top"])
+    return locators.FRAME_MARK in x["locator"] or bool(x["top"])
 
 
 def _newest_first(rows):
@@ -210,10 +202,10 @@ def _newest_first(rows):
     live: the explorer ran a frameless twin "as written" and it matched nothing. The ones that carry their frame come
     first: in an app shell a page sits in an iframe, and a locator without it fails as given."""
     best = {}
-    rows = [x for x in rows if not core.locator_issue(x["locator"])]  # newest first; none an older version saved
+    rows = [x for x in rows if not locators.locator_issue(x["locator"])]  # newest first; none an older version saved
     top = {x["locator"] for x in rows if x["top"]}  # a shell's control beside the frame's: two entries
     for x in rows:
-        k = (x["locator"] in top, core.bare_locator(x["locator"]))
+        k = (x["locator"] in top, locators.bare_locator(x["locator"]))
         if k not in best or _frame_rank(x["locator"], x["top"]) < _frame_rank(best[k]["locator"], best[k]["top"]):
             best[k] = x
     return sorted(best.values(), key=lambda x: not _as_written(x))  # stable: newest first
@@ -221,7 +213,7 @@ def _newest_first(rows):
 
 def _forms(locator):
     """A locator as the code map may write it: without the frame, its CSS in locator('…') or called on `page.`."""
-    return {locator, core.canonical_locator(locator), core.frame_tail(locator), core.bare_locator(locator)}
+    return {locator, locators.canonical_locator(locator), locators.frame_tail(locator), locators.bare_locator(locator)}
 
 
 def _locator_entries(rows):
@@ -253,19 +245,13 @@ def _card_locators(con, current, r, b):
             and x[0] in (b, core.UNKNOWN)
         ]
         # a run that couldn't read the build confirmed them for a week, as its coverage (ON_BUILD): a deploy since may drop them
-        rows = _newest_first(
-            con.execute(
-                f"SELECT name,locator,top FROM locators WHERE page IN ({','.join('?' * len(group))}) AND stale=0 AND "
-                "(build IS NOT 'unknown' OR last_verified >= ?) ORDER BY last_verified DESC",
-                (*group, week_ago()),
-            ).fetchall()
-        )
+        rows = _newest_first(locators.fresh(con, group, "name,locator,top"))
         for x in rows:
             shown |= _forms(x["locator"])
         locs, more = _locator_entries(rows)
         if locs:
             # as `generate-locator` prints it: locator('iframe[name="module"]').contentFrame().getByTestId('save')
-            own = list(dict.fromkeys(_frame(x["locator"]) for x in rows if core.FRAME_MARK in x["locator"]))
+            own = list(dict.fromkeys(_frame(x["locator"]) for x in rows if locators.FRAME_MARK in x["locator"]))
             n = sum(_as_written(x) for x in rows[: len(locs)])  # they come first
             # a frameless one beside framed ones may be older than the frame: not to run as written
             sep = "; unframed (add FRAME if inside iframe): " if 0 < n < len(locs) else ""  # none after the last one
@@ -279,12 +265,7 @@ def _prior_locators(con, r, current, shown):
     left them unconfirmed (stale, or the page last seen on an older build), apart from the fresh ones. They join
     `shown`."""
     group = sorted(codemap.page_group(con, r) | {r})
-    rows = con.execute(
-        f"SELECT name,locator,build,top FROM locators WHERE page IN ({','.join('?' * len(group))}) "
-        + ("AND stale=1 " if current else "")
-        + "ORDER BY last_verified DESC",
-        group,
-    ).fetchall()
+    rows = locators.seen(con, group, stale_only=current)
     rows = [x for x in rows if not _forms(x["locator"]) & shown]
     if not rows:
         return []
@@ -309,19 +290,11 @@ def _card_screen(con, r, b, shown, ids):
     seen = con.execute("SELECT build FROM pages WHERE route=?", (pattern,)).fetchone()
     # as on the pattern's own card: what a run saw on another build than the one deployed now is not fresh
     current = bool(seen) and seen["build"] in (b, core.UNKNOWN)
-    rows = (
-        con.execute(
-            "SELECT name,locator FROM locators WHERE page=? AND stale=0 AND (build IS NOT 'unknown' OR "
-            "last_verified >= ?) ORDER BY last_verified DESC",
-            (pattern, week_ago()),
-        ).fetchall()
-        if current
-        else []
-    )
+    rows = locators.fresh(con, [pattern]) if current else []
     locs, size, left = [], 0, 0
     for x in rows:
         forms = _forms(x["locator"])
-        if forms & shown or core.locator_issue(x["locator"]):
+        if forms & shown or locators.locator_issue(x["locator"]):
             continue
         entry = f"{core.short(x['name'], 40)}={x['locator']}"
         if len(locs) >= 12 or size + len(entry) > 1200:
@@ -351,43 +324,6 @@ def _card_screen(con, r, b, shown, ids):
             for f in facts
         ]
     )
-
-
-def confirmed_locators(con, route, deployed=None):
-    """({the locator as core.bare_locator writes it: as it is saved, by its frame's id before its frame's place} for
-    every locator a run confirmed on `route` on the build deployed now, that build or None). `deployed`: the build the
-    browser shows, when a run read one; else the newest memory knows. A shell route and the module page it mounts are one page
-    (codemap.page_group): a run saves what it confirmed under the route it opened, the code map's rows sit under the
-    module page (found live: each of the two counted only its own). A page memory knows from another build adds
-    nothing until a run sees it again, as on the card."""
-    group = sorted(codemap.page_group(con, route))
-    builds = {
-        r["route"]: r["build"]
-        for r in con.execute(f"SELECT route, build FROM pages WHERE route IN ({','.join('?' * len(group))})", group)
-    }
-    build = deployed if deployed and deployed != core.UNKNOWN else core.meta(con, "build") or builds.get(route)
-    current = [p for p in group if builds.get(p) in (build, core.UNKNOWN, None)]
-    rows = (
-        con.execute(
-            f"SELECT name, locator FROM locators WHERE page IN ({','.join('?' * len(current))}) AND stale=0 AND "
-            "(build IS NOT 'unknown' OR last_verified >= ?) ORDER BY last_verified, page, name",
-            (*current, week_ago()),
-        ).fetchall()
-        if current
-        else []
-    )
-    return _have(x["locator"] for x in rows if not core.locator_issue(x["locator"])), build
-
-
-def _have(locators):
-    """{bare locator: the one to use}, from the confirmed ones oldest first: the newest wins, one saved by its frame's
-    id over one saved by its frame's place."""
-    have: dict[str, str] = {}
-    for loc in locators:
-        bare = core.bare_locator(loc)
-        if bare not in have or core.by_place(have[bare]) or not core.by_place(loc):
-            have[bare] = loc
-    return have
 
 
 # this app's history must hold this many bugs, or failed checks, before it reorders UNTRIED: fewer is noise
@@ -470,7 +406,7 @@ def _card_code(con, pg, src: Sources, shown, focus_words, caps: codemap.Caps, sk
     out += codemap.codemap_block(
         con,
         r,
-        shown,
+        lambda v: v in shown or locators.bare_locator(v) in shown,
         first=set(untested) | {x.removeprefix("[server] ") for x in untested} | in_changed,
         focus_words=focus_words,
         caps=caps,
@@ -747,7 +683,7 @@ def unexercised_apis(con, route, build, bound=None, observed=None):
         return []
     if observed is None:
         observed = observed_by_route(con, group)
-    week = week_ago()
+    week = core.week_ago()
     seen = {
         codemap.api_ref(f"{x['method']} {x['path']}")
         for r in group
@@ -790,7 +726,7 @@ def states_by_page(con):
 def due_states(con, route, build, states=None):
     """The page's in-page states not opened on `build` (newest first): what the card's UNVISITED STATES and `gaps` count.
     A state that deletes, removes or signs out is never listed: opening it is no check. `states`: states_by_page."""
-    week = week_ago()
+    week = core.week_ago()
     rows = (
         states.get(route, ())
         if states is not None
@@ -813,10 +749,6 @@ def due_states(con, route, build, states=None):
 ON_BUILD = "((build=? AND build!='unknown') OR (build='unknown' AND ts >= ?))"
 
 
-def week_ago():
-    return datetime.fromtimestamp(time.time() - 7 * 86400, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def rechecked(con, route, build):
     """Hashes of the page's bugs some run re-checked on `build` (coverage `regression` with the hash as target) since
     the bug was last marked FIXED: a re-check before a new fix checked the old one."""
@@ -826,7 +758,7 @@ def rechecked(con, route, build):
             f"SELECT lower(trim(target)) FROM coverage WHERE page=? AND heuristic='other:regression' "
             f"AND result!='blocked' AND {ON_BUILD} "
             "AND ts >= coalesce((SELECT fixed_ts FROM bugs WHERE hash=lower(trim(coverage.target))), '')",
-            (route, build, week_ago()),
+            (route, build, core.week_ago()),
         )
     }
 
@@ -846,7 +778,7 @@ def rechecks_by_page(con):
 
 def rechecked_in(rows, build):
     """rechecked, from rechecks_by_page's rows of one page."""
-    week = week_ago()
+    week = core.week_ago()
     return {h for h, b, ts, since in rows if on_build(b, ts, build, week) and ts is not None and ts >= since}
 
 
@@ -1031,7 +963,7 @@ def coverage(con, route, build, since=None):
     for c in con.execute(
         f"SELECT heuristic, target, result FROM coverage WHERE page=? AND ({ON_BUILD}{carried}) "
         "ORDER BY heuristic, result='pass', ts DESC",
-        (route, build, week_ago(), *params),
+        (route, build, core.week_ago(), *params),
     ):  # failures first
         _add(cov, c)
         if c["result"] != "blocked" and c["heuristic"] in ADVERSARIAL:
@@ -1047,7 +979,7 @@ def coverage_pages(con, build, carried):
     for c in con.execute(
         f"SELECT page, heuristic, target, result, ts, {ON_BUILD} AS now FROM coverage WHERE {ON_BUILD} OR {clause} "
         "ORDER BY page, heuristic, result='pass', ts DESC",
-        (build, week_ago(), build, week_ago(), *params),
+        (build, core.week_ago(), build, core.week_ago(), *params),
     ):  # failures first
         if not c["now"] and not (c["page"] in carried and c["ts"] >= carried[c["page"]]):
             continue
@@ -1076,7 +1008,7 @@ def _card_coverage(con, route, build, since):
     rows = con.execute(
         f"SELECT heuristic, target, result, build, {ON_BUILD} AS now FROM coverage WHERE page=? AND "
         f"({ON_BUILD} OR {carried}) ORDER BY heuristic, result='pass', ts DESC",
-        (build, week_ago(), route, build, week_ago(), *params),
+        (build, core.week_ago(), route, build, core.week_ago(), *params),
     ).fetchall()
     for c in rows:  # failures first
         _add(every, c)
@@ -1306,101 +1238,3 @@ def _file_times(repo, since, src: Sources | None):
 
 
 # ---------- qa-mem locators: the page's code-map locators, confirmed or not ----------
-def page_locators(con, route):
-    """The route's code-map locators as [(label, value, file)], one per label and value (a shell route's include its
-    module page's)."""
-    files = {}
-    for x in codemap.codemap_rows(con, route, include_backend=False):
-        if x["kind"] == "locator" and x["value"]:
-            files.setdefault((x["label"], x["value"]), x["file"])
-    return [(label, value, file) for (label, value), file in files.items()]
-
-
-def to_confirm(con, route, deployed=None):
-    """page_locators(route), the indices no run has confirmed on the build deployed now (`deployed`, when known), and
-    that build."""
-    locs = page_locators(con, route)
-    have, build = confirmed_locators(con, route, deployed)
-    return locs, [i for i, loc in enumerate(locs) if core.bare_locator(loc[1]) not in have], build
-
-
-def locators(con, q):
-    """`qa-mem locators <route|page name>`: the page's code-map locators, the ones no run confirmed on this build
-    first and in full. With no route: every page's totals, the most left first (found live: the coordinator counted
-    them with sqlite3, which the guard holds back)."""
-    if not q.strip():
-        return _locator_totals(con)
-    pg = codemap.find_page(con, q)
-    route = pg["route"] if pg else core.norm_route(q)
-    locs, left, build = to_confirm(con, route)
-    if not locs:
-        return f"no code-map locators for '{q}'"
-    done = [locs[i][0] for i in range(len(locs)) if i not in left]
-    on = f"build {build}" if build and build != core.UNKNOWN else "this build"
-    out = [f"LOCATORS {route}: {len(done)} of {len(locs)} mapped locators confirmed on {on}"]
-    shells = codemap.shell_alias(con, route)
-    if shells:  # a module page: users open it, and a run tests it, at its shell route
-        out.append(f"OPENED AS: {', '.join(shells)} (the module page is shown there)")
-    if left:
-        out += [f"NOT CONFIRMED ({len(left)}):"] + [f"- {locs[i][0]} = {locs[i][1]}  ({locs[i][2]})" for i in left]
-    return "\n".join(out + ([f"CONFIRMED ({len(done)}): " + "; ".join(done)] if done else []))
-
-
-def _locator_totals(con):
-    """Every page with code-map locators as one line of counts, a module page under the shell route that shows it,
-    and what memory holds as verified."""
-    bound = codemap.module_bindings(con)
-    shells: dict[str, list[str]] = {}  # {module page: every shell route that mounts it}
-    for s, (_, m) in sorted(bound.items()):
-        shells.setdefault(m, []).append(s)
-    mapped = {}  # what page_locators reads, for every page at once
-    for x in con.execute(
-        "SELECT page, label, value, file FROM codemap WHERE kind='locator' AND page!='*' AND value!=''"
-    ):
-        mapped.setdefault(x["page"], []).append(x)
-    builds = dict(con.execute("SELECT route, build FROM pages").fetchall())  # what confirmed_locators reads
-    deployed, fresh = core.meta(con, "build"), {}
-    for i, x in enumerate(
-        con.execute(
-            "SELECT page, locator FROM locators WHERE stale=0 AND (build IS NOT 'unknown' OR last_verified >= ?) "
-            "ORDER BY last_verified, page, name",
-            (week_ago(),),
-        )
-    ):
-        fresh.setdefault(x["page"], []).append((i, x["locator"]))
-    lines, total, done, page_builds = [], 0, 0, set()
-    for route in sorted({r for p in mapped for r in shells.get(p) or [p]}):
-        module = codemap.module_target(con, route, bound)
-        locs = list(
-            dict.fromkeys((x["label"], x["value"]) for p in {route, module or route} for x in mapped.get(p, ()))
-        )
-        build = deployed or builds.get(route)
-        page_builds |= {build} - {None, core.UNKNOWN}
-        group = codemap.page_group(con, route, bound)
-        current = [p for p in group if builds.get(p) in (build, core.UNKNOWN, None)]
-        have = _have(loc for _, loc in sorted(x for p in current for x in fresh.get(p, ())))
-        left = [loc for loc in locs if core.bare_locator(loc[1]) not in have]
-        if not locs:
-            continue
-        placed = sum(core.by_place(v) for v in have.values())
-        lines.append(
-            (
-                len(left),
-                f"{route}: {len(locs) - len(left)} of {len(locs)} confirmed"
-                + (f", {placed} saved by {'its' if placed == 1 else 'their'} frame's place" if placed else ""),
-            )
-        )
-        total, done = total + len(locs), done + len(locs) - len(left)
-    if not lines:
-        return "no code-map locators yet: /qa-sdet:qa-init maps them from the source"
-    n, pg = con.execute("SELECT count(*), count(DISTINCT page) FROM locators WHERE stale=0").fetchone()
-    # the deployed build, else the one build every listed page was last on (found by audit: the last page's leaked)
-    build = deployed or (next(iter(page_builds)) if len(page_builds) == 1 else None)
-    on = f"build {build}" if build and build != core.UNKNOWN else "this build"
-    return "\n".join(
-        [
-            f"LOCATORS on {on}: {done} of {total} mapped locators confirmed on {len(lines)} page{'' if len(lines) == 1 else 's'}"
-        ]
-        + [text for _, text in sorted(lines, key=lambda x: (-x[0], x[1]))]
-        + [f"VERIFIED IN MEMORY: {n} locator{'' if n == 1 else 's'} on {pg} page{'' if pg == 1 else 's'}"]
-    )

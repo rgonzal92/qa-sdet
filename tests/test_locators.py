@@ -7,7 +7,7 @@ import unittest
 
 from support import Base, MemBase, cli
 
-from qa_sdet import cards, core, ingest
+from qa_sdet import cards, core, ingest, locators
 
 CFG = dict(
     app="x",
@@ -204,16 +204,16 @@ class Totals(MemBase):
         self.con = core.connect()  # nothing cached yet
         seen = []
         self.con.set_trace_callback(seen.append)
-        out = cards.locators(self.con, "")
+        out = locators.listing(self.con, "")
         self.con.set_trace_callback(None)
         self.assertLessEqual(len([q for q in seen if not q.startswith("PRAGMA")]), 10)
         lines = out.splitlines()
         self.assertEqual(len(lines), 2 + 20)  # header, one line per page (a module page under its shell), verified
         for line in lines[1:-1]:
             route, done, n = re.match(r"(\S+): (\d+) of (\d+) confirmed", line).groups()
-            own = cards.locators(self.con, route).splitlines()[0]
+            own = locators.listing(self.con, route).splitlines()[0]
             self.assertIn(f": {done} of {n} mapped locators confirmed", own, route)
-            placed = sum(core.by_place(v) for v in cards.confirmed_locators(self.con, route)[0].values())
+            placed = sum(locators.by_place(v) for v in locators.confirmed_locators(self.con, route)[0].values())
             self.assertEqual(f"{placed} saved by" in line, placed > 0, line)
         self.assertTrue(any("saved by its frame's place" in x for x in lines), out)
 
@@ -237,12 +237,12 @@ class TotalsOfSharedModules(MemBase):
                 "INSERT INTO pages(route, build) VALUES(?, ?)", [("/s1", "1.0"), ("/s2", "1.0"), ("/z", "2.0")]
             )
         self.assertIsNone(core.meta(self.con, "build"))
-        lines = cards.locators(self.con, "").splitlines()
+        lines = locators.listing(self.con, "").splitlines()
         self.assertEqual(lines[0], "LOCATORS on this build: 0 of 3 mapped locators confirmed on 3 pages")
         self.assertEqual(lines[1:4], ["/s1: 0 of 1 confirmed", "/s2: 0 of 1 confirmed", "/z: 0 of 1 confirmed"])
         with self.con:
             self.con.execute("UPDATE pages SET build='1.0' WHERE route='/z'")
-        self.assertTrue(cards.locators(self.con, "").startswith("LOCATORS on build 1.0:"))  # every page's build
+        self.assertTrue(locators.listing(self.con, "").startswith("LOCATORS on build 1.0:"))  # every page's build
 
 
 if __name__ == "__main__":
@@ -268,27 +268,27 @@ class OneSpellingPerLocator(MemBase):
     confirmed, FROM CODE listed the confirmed ones again, and a frame spelled with `"` was a second frame."""
 
     def test_quotes_and_option_spacing_make_one_key(self):
-        same = core.bare_locator
+        same = locators.bare_locator
         self.assertEqual(same('locator("#f").contentFrame().getByTestId("Foo")'), same("getByTestId('Foo')"))
         self.assertEqual(
             same('getByRole("button", {name:"Save",exact:true})'),
             same("getByRole('button', { name: 'Save', exact: true })"),
         )
         self.assertEqual(same('page.getByRole( "tab" , { name : "A", } )'), "getByRole('tab', { name: 'A' })")
-        self.assertEqual(core.frame_tail('locator("#f").contentFrame().locator("#msg")'), "#msg")
+        self.assertEqual(locators.frame_tail('locator("#f").contentFrame().locator("#msg")'), "#msg")
         self.assertEqual(same('locator("#f").contentFrame().locator("div > a[x=\'1\']")'), "div > a[x='1']")
         self.assertEqual(same('getByText("it\'s")'), same("getByText('it\\'s')"))
         self.assertEqual(same("getByText(/Save\\s+all/i)"), "getByText(/Save\\s+all/i)")  # a regex stays whole
         self.assertEqual(same("#a, #b"), "#a, #b")  # plain CSS is not a call: as written
         self.assertEqual(same('getByText("a, b: {c}")'), "getByText('a, b: {c}')")  # text in quotes keeps its spacing
         self.assertEqual(
-            core.canonical_frame('locator("#app-frame").contentFrame().'), "locator('#app-frame').contentFrame()."
+            locators.canonical_frame('locator("#app-frame").contentFrame().'), "locator('#app-frame').contentFrame()."
         )
-        self.assertEqual(core.canonical_locator('getByText("unclosed'), 'getByText("unclosed')  # unread: as written
+        self.assertEqual(locators.canonical_locator('getByText("unclosed'), 'getByText("unclosed')  # unread: as written
         for s in ('getByRole("button", {name:"Save",exact:true})', "getByText({})", 'getByText("a\\"b")',
                   "locator('#a').filter({ has: page.getByText(/x/) }).nth(-1)", "getByText(`plain`)"):  # fmt: skip
-            once = core.canonical_locator(s)
-            self.assertEqual(core.canonical_locator(once), once, s)  # a stored one reads back as itself
+            once = locators.canonical_locator(s)
+            self.assertEqual(locators.canonical_locator(once), once, s)  # a stored one reads back as itself
 
     def test_a_double_quoted_run_counts_against_single_quoted_code(self):
         _code(self.con, "/form", ("Name", "getByTestId('CreateDialog-name-field')"), ("Speed", "getByLabel('Speed')"))
@@ -298,7 +298,7 @@ class OneSpellingPerLocator(MemBase):
             "/form",
             ("Name", 'locator("#app").contentFrame().getByTestId("CreateDialog-name-field")'),
         )
-        have, _ = cards.confirmed_locators(self.con, "/form")
+        have, _ = locators.confirmed_locators(self.con, "/form")
         self.assertIn("getByTestId('CreateDialog-name-field')", have)
         card = cards.card(self.con, "/form")
         self.assertEqual(card.count("CreateDialog-name-field"), 1)  # not again under FROM CODE
@@ -388,16 +388,16 @@ class OnlyLocatorsThatLast(MemBase):
 
     def test_what_names_one_moment_is_an_issue(self):
         for loc in self.PASSING:
-            self.assertTrue(core.locator_issue(loc), loc)
+            self.assertTrue(locators.locator_issue(loc), loc)
         for loc in self.LASTING:
-            self.assertIsNone(core.locator_issue(loc), loc)
+            self.assertIsNone(locators.locator_issue(loc), loc)
 
     def test_a_locator_seen_once_in_a_run_must_be_a_stable_form(self):
         for loc in ("getByRole('combobox', { name: 'Status' })", "getByText('Saved')", "getByRole('gridcell', { name: 'A' })",
                     "getByRole('button').nth(2)", "div:nth-child(3) > a"):  # fmt: skip
-            self.assertTrue(core.locator_issue(loc, strict_auto=True), loc)
+            self.assertTrue(locators.locator_issue(loc, strict_auto=True), loc)
         for loc in ("getByTestId('save')", "getByLabel('Speed limit')", "getByRole('tab', { name: 'Zones' })", "#msg"):
-            self.assertIsNone(core.locator_issue(loc, strict_auto=True), loc)
+            self.assertIsNone(locators.locator_issue(loc, strict_auto=True), loc)
 
     def test_a_role_seen_once_needs_its_name(self):
         """Found live: an unmapped getByRole('dialog') was saved, and on the next visit matched any dialog or none."""
@@ -405,12 +405,12 @@ class OnlyLocatorsThatLast(MemBase):
                     "getByRole('button', { exact: true })", "getByRole('dialog', { name: '' })",
                     "locator('#p').getByRole('dialog')", "getByRole('dialog', { name: 'Edit' }).getByRole('button')",
                     "getByRole('dialog', { exact: true }).getByRole('button', { name: 'x' })"):  # fmt: skip
-            self.assertEqual(core.locator_issue(loc, strict_auto=True), "a role without a name", loc)
+            self.assertEqual(locators.locator_issue(loc, strict_auto=True), "a role without a name", loc)
         for loc in ("getByRole('dialog', { name: 'Create Item' })", "getByRole('button', { exact: true, name: /Save/i })",
                     'getByRole("button", { name: "Can\'t save" })',
                     "locator('#f').contentFrame().getByRole('dialog', { name: 'Create' })"):  # fmt: skip
-            self.assertIsNone(core.locator_issue(loc, strict_auto=True), loc)
-        self.assertIsNone(core.locator_issue("getByRole('dialog')"))  # a recorded or mapped one is the run's word
+            self.assertIsNone(locators.locator_issue(loc, strict_auto=True), loc)
+        self.assertIsNone(locators.locator_issue("getByRole('dialog')"))  # a recorded or mapped one is the run's word
 
     def test_ingest_skips_them_and_the_card_hides_older_ones(self):
         _save(
@@ -429,7 +429,7 @@ class OnlyLocatorsThatLast(MemBase):
         card = cards.card(self.con, "/form")
         self.assertNotIn("Report 2026-12-03", card)
         self.assertIn("getByLabel('Speed limit')", card)
-        self.assertNotIn(self.PASSING[0], cards.confirmed_locators(self.con, "/form")[0].values())
+        self.assertNotIn(self.PASSING[0], locators.confirmed_locators(self.con, "/form")[0].values())
 
     def test_a_locator_of_another_page_the_run_visited_goes_to_that_page(self):
         """Top-level `locators` land on the brief's page: one the code map places only on another page the run went
@@ -484,7 +484,7 @@ class AutoLocators(MemBase):
             {("/zones", "Add zone", f"{frame}getByRole('button', {{ name: 'Add zone' }})"),
              ("/zones", "zone-filter", "getByTestId('zone-filter')")},
         )  # fmt: skip
-        have, _ = cards.confirmed_locators(self.con, "/zones")
+        have, _ = locators.confirmed_locators(self.con, "/zones")
         self.assertIn("getByRole('button', { name: 'Add zone' })", have)  # 1 of 2 confirmed now
 
     def test_a_hooks_guess_is_corrected_by_the_code_map_or_dropped(self):
@@ -578,3 +578,47 @@ class AutoLocators(MemBase):
         stamp = ingest._logs_stamp(self.f)
         self.side({"route": "/zones", "locator": "getByTestId('x')", "source": "evidence", "exact": True})
         self.assertNotEqual(ingest._logs_stamp(self.f), stamp)
+
+
+class Memory(MemBase):
+    """locators' own interface to memory: save, mark_stale, cap_page and the fresh read every card shares."""
+
+    def names(self, page="/form"):
+        return [x["name"] for x in locators.fresh(self.con, [page])]
+
+    def test_saved_locators_are_fresh_until_a_new_build_marks_them_stale(self):
+        items = [
+            {"name": "Save", "locator": 'getByTestId("save")'},  # kept in the canonical spelling
+            {"name": "Ref", "locator": "e12"},  # a snapshot ref matches nothing next time
+            {"name": "", "locator": "getByTestId('x')"},  # no name: not saved
+        ]
+        locators.save(self.con, "/form", items, "1.0", core.now(), keep_old=False)
+        self.assertEqual([tuple(x) for x in locators.fresh(self.con, ["/form"])], [("Save", "getByTestId('save')")])
+        locators.mark_stale(self.con, "/form")
+        self.assertEqual(self.names(), [])
+        self.assertEqual([x["name"] for x in locators.seen(self.con, ["/form"], stale_only=True)], ["Save"])
+
+    def test_a_frameless_twin_of_a_framed_locator_goes(self):
+        framed = "locator('#app').contentFrame().getByTestId('save')"
+        locators.save(self.con, "/form", [{"name": "Save", "locator": "getByTestId('save')"}], "1.0", core.now(), False)
+        locators.save(self.con, "/form", [{"name": "Save framed", "locator": framed}], "1.0", core.now(), False)
+        self.assertEqual(self.names(), ["Save framed"])
+        self.assertEqual([x["locator"] for x in locators.framed_elsewhere(self.con, "/other")], [framed])
+
+    def test_an_unknown_build_vouches_for_a_week(self):
+        locators.save(
+            self.con,
+            "/form",
+            [{"name": "Save", "locator": "getByTestId('save')"}],
+            core.UNKNOWN,
+            "2000-01-01T00:00:00Z",
+            False,
+        )
+        self.assertEqual(self.names(), [])
+        self.assertEqual(locators.fresh(self.con, []), [])
+
+    def test_a_page_keeps_its_freshest_locators(self):
+        items = [{"name": f"L{n:03}", "locator": f"getByTestId('l{n}')"} for n in range(core.MAX_LOCATORS + 5)]
+        locators.save(self.con, "/form", items, "1.0", core.now(), keep_old=False)
+        locators.cap_page(self.con, "/form")
+        self.assertEqual(len(self.names()), core.MAX_LOCATORS)

@@ -326,49 +326,6 @@ def run_skeleton(fields: dict[str, str], cfg: JsonObj, mode: str) -> JsonObj:
     }
 
 
-AUTO_LOCATORS_MAX, AUTO_LOCATORS_BYTES = 400, 128 * 1024  # the sidecar's lines read, and its size past which none adds
-
-
-def auto_locators_path(run_dir: str | Path, slug: str) -> Path:
-    """<run-folder>/.data/auto-locators-<slug>.jsonl: the locators the run's tools saw work, for ingest to save."""
-    return Path(run_dir) / ".data" / f"auto-locators-{slug}.jsonl"
-
-
-def append_auto_locator(run_dir: str | Path, slug: str, rec: JsonObj) -> None:
-    """One line of the sidecar: {route, locator, source, exact} or {route_hint}. One O_APPEND write (parallel calls
-    keep each other's lines), never through a link, nothing once it is full; never fails the call that saw it."""
-    path = auto_locators_path(run_dir, slug)
-    try:
-        if path.parent.is_dir() and not (path.is_file() and path.stat().st_size > AUTO_LOCATORS_BYTES):
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(json.dumps(rec, separators=(",", ":")) + "\n")
-    except OSError:
-        pass
-
-
-def read_auto_locators(run_dir: str | Path, slug: str) -> list[JsonObj]:
-    """The sidecar's first AUTO_LOCATORS_MAX distinct records (a link or a line not a JSON object: none). A locator
-    used again is one record: a step every case repeats wrote a line each and crowded later ones out. A route hint
-    always counts: their order names the page each later line was on."""
-    path = auto_locators_path(run_dir, slug)
-    if path.is_symlink():
-        return []
-    out, seen = [], set()
-    for line in read_text(path).splitlines():
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(rec, dict) or ("route_hint" not in rec and line in seen):
-            continue
-        seen.add(line)
-        out.append(rec)
-        if len(out) >= AUTO_LOCATORS_MAX:
-            break
-    return out
-
-
 def page_route(url: object) -> str:
     """The memory route of a page URL: under qaBaseUrl, as run_skeleton writes a target; '' for another site's."""
     url = core.as_text(url)

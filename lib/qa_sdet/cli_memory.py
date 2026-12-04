@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import cards, codemap, core, gaps, ingest, memory, scrub, trace_memory, usage, workspace
+from . import cards, codemap, core, gaps, ingest, locators, memory, scrub, trace_memory, usage, workspace
 
 
 def cmd_card(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
@@ -230,7 +230,7 @@ def cmd_gaps(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 def cmd_locators(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     if len(args) > 1:
         return usage.error(cmd)
-    print(cards.locators(con, args[0] if args else ""))
+    print(locators.listing(con, args[0] if args else ""))
     return 0
 
 

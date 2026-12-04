@@ -14,7 +14,7 @@ import os
 import re
 from pathlib import Path
 
-from . import audit, core, evidence, results, workspace
+from . import audit, core, evidence, locators, results, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -423,7 +423,7 @@ def _locator_notes(frag: JsonObj, doc: JsonObj, route: str) -> list[str]:
     out = [
         f"- not saved to memory: {core.as_text(x.get('name'))} ({why}): name it by a test id, label or role"
         for x in locs
-        if (why := core.locator_issue(core.as_text(x.get("locator"))))
+        if (why := locators.locator_issue(core.as_text(x.get("locator"))))
     ]
     others = {core.as_text(pg.get("route")) for pg in core.dicts(doc, "pages")} - {route, core.norm_route(route)}
     if frag.get("locators") and others:

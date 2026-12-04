@@ -13,7 +13,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
-from . import core, scrub, session
+from . import core, locators, scrub, session
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -701,7 +701,7 @@ def _learned(png: Path, href: object, locs: list[str]) -> None:
     if not live or live[1].resolve() != png.parent.parent.resolve() or not (route := workspace.page_route(href)):
         return
     for loc in locs:
-        workspace.append_auto_locator(
+        locators.append_auto_locator(
             live[1], live[2], {"route": route, "locator": loc, "source": "evidence", "exact": True}
         )
 

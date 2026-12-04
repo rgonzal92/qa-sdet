@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import cards, codemap, core, memory, scrub, trace_memory, workspace
+from . import cards, codemap, core, locators, memory, scrub, trace_memory, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -75,7 +75,7 @@ def ingest(
     """Upsert one run.json dict. ts = when the run finished (file mtime); run_dir = folder of the run.json;
     src = the file it came from (a rewrite of that file replaces its bugs).
     Raises ValueError on bad shape."""
-    run = _with_auto_locators(con, run, src)
+    run = locators.with_auto_locators(con, run, src)
     rid, build, known, pages, bug_list = check_run(run)
     ts = ts or core.now()
     _store(con, run, pages, bug_list, Stamp(rid=rid, build=build, known=known, ts=ts, run_dir=run_dir, src=src))
@@ -179,7 +179,7 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True):
         stamp.known and not late and old and old["build"] not in (stamp.build, core.UNKNOWN, None)
     ):  # new build: re-verify
         con.execute("UPDATE facts SET stale=1 WHERE page=? AND pinned=0", (route,))  # the user's own stay
-        con.execute("UPDATE locators SET stale=1 WHERE page=?", (route,))
+        locators.mark_stale(con, route)
     if late:
         con.execute("INSERT OR IGNORE INTO pages(route, name, build) VALUES(?,?,?)", (route, None, stamp.build))
     elif stamp.known:
@@ -222,31 +222,10 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True):
                     *(int(stamp.known and not late),) * 2,
                 ),
             )
-    saved = False
-    for loc in pg.get("locators") or []:
-        # A truncated locator would be broken, so skip oversized ones instead of capping.
-        loc_name, loc_val = (
-            core.cap(loc.get("name")),
-            core.canonical_locator(core.txt(loc.get("locator"), "locators.locator") or ""),
-        )
-        if (
-            (not late or same_build)
-            and loc_name
-            and loc_val
-            and len(loc_val) <= core.MAX_TEXT
-            and not core.locator_issue(loc_val)  # one moment's data: it matches nothing next time
-        ):
-            # late + same build, or unknown-build plan on a verified page: add, never overwrite/un-stale verified
-            keep_old = late or (not stamp.known and bool(old and old["build"] not in (core.UNKNOWN, None)))
-            con.execute(
-                f"INSERT OR {'IGNORE' if keep_old else 'REPLACE'} INTO locators"
-                "(page, name, locator, build, last_verified, stale, top) VALUES(?,?,?,?,?,0,?)",
-                (route, loc_name, loc_val, stamp.build, stamp.ts, int(loc.get("top") is True)),
-            )
-            saved = True
-    if saved:
-        _drop_frameless_twins(con, route)
-        _drop_placed_twins(con, route)
+    if not late or same_build:
+        # late + same build, or unknown-build plan on a verified page: add, never overwrite/un-stale verified
+        keep_old = late or (not stamp.known and bool(old and old["build"] not in (core.UNKNOWN, None)))
+        locators.save(con, route, pg.get("locators"), stamp.build, stamp.ts, keep_old)
     _store_states(con, route, pg, stamp)
     _store_coverage(con, route, pg, stamp)
 
@@ -271,159 +250,6 @@ def _store_way_in(con, pages, target, stamp: Stamp):
             ).rowcount
     if added:  # found by audit: these went past the cap _store_states keeps
         _cap_transitions(con, target)
-
-
-def _code_pages(con):
-    """{bare locator: {page whose code-map rows name it: its label there}}."""
-    out: dict[str, dict[str, str]] = {}
-    for x in con.execute("SELECT page, label, value FROM codemap WHERE kind='locator' ORDER BY page, label"):
-        out.setdefault(core.bare_locator(x["value"]), {}).setdefault(x["page"], x["label"])
-    return out
-
-
-def _owned_locators(con, pages, target):
-    """`pages` with each locator saved on the brief's page that the code map places only on one other page the run
-    visited moved there: a run's top-level `locators` land on the brief's page, wherever it found them (found live:
-    a dialog's fields from a detail page listed on the list page)."""
-    route = core.norm_route(core.as_text(target)) if target else ""
-    visited = {pg["route"] for pg in pages} | {
-        core.norm_route(core.as_text(t.get("to"))) for pg in pages for t in core.dicts(pg, "transitions")
-    }
-    out = {pg["route"]: dict(pg) for pg in pages}
-    home = out.get(route)
-    if home is None or visited <= {route}:
-        return pages
-    code, own = _code_pages(con), codemap.page_group(con, route)
-    for loc in core.dicts(home, "locators"):
-        at = set(code.get(core.bare_locator(core.as_text(loc.get("locator"))), ()))
-        there = {r for r in visited - {route} if at & codemap.page_group(con, r)}
-        if at and not at & own and len(there) == 1:
-            to = out.setdefault(next(iter(there)), {"route": next(iter(there))})
-            to["locators"] = [*core.dicts(to, "locators"), loc]
-            home["locators"] = [x for x in core.dicts(home, "locators") if x is not loc]
-    return list(out.values())
-
-
-TOP_NOTE = " (outside the frame)"  # the name of a locator run-cases found outside every frame, beside its framed twin
-
-
-def _synth_name(loc):
-    """A name for a locator the code map doesn't name: its test id, its role's name and role, its label, or itself."""
-    b = core.bare_locator(loc)
-    if m := re.match(r"getByRole\('(\w+)', \{ name: '((?:[^'\\]|\\.)+)'", b):
-        return f"{m.group(2)} {m.group(1)}"
-    if m := re.match(r"getBy(?:TestId|Label|Placeholder|Title|AltText)\('((?:[^'\\]|\\.)+)'\)", b):
-        return m.group(1)
-    return core.short(b, 60)
-
-
-def _auto_route(con, rec, code, moved):
-    """(the page to save a sidecar locator on, its code-map label) or None. Exact: the page a tool read the URL of.
-    One a direct playwright-cli call used (the hook only guesses its page): the code map's page when it names the
-    locator on one page group, the guessed one when its own group's code names it; one no code names only on a known
-    page in a stable form, and none after the run went somewhere it couldn't follow (moved)."""
-    route, loc = core.norm_route(core.as_text(rec.get("route"))), core.as_text(rec.get("locator"))
-    at = code.get(core.bare_locator(loc), {})
-    own = [p for p in sorted(codemap.page_group(con, route)) if p in at] if route else []
-    if own:
-        return route, at[own[0]]
-    if rec.get("exact") is not True and at:
-        groups = {frozenset(codemap.page_group(con, p)) for p in at}
-        if len(groups) == 1:
-            page = sorted(at)[0]
-            return page, at[page]
-        return None if moved or not route else (route, "")
-    if not route or (moved and rec.get("exact") is not True) or core.locator_issue(loc, strict_auto=True):
-        return None
-    return route, ""
-
-
-def _with_auto_locators(con, run, src):
-    """`run` with the locators its tools saw work (the run folder's auto-locators sidecar: run-cases, evidence, the
-    hook's playwright-cli calls) added to its pages: found live, 7 of 2,618 mapped locators were ever confirmed, as
-    only a hand-sent `record` saved any. One the run sent itself wins, but a framed one replaces a frameless twin,
-    unless run-cases found that one outside every frame (top): a shell's Close beside the frame's is another control."""
-    if not isinstance(run, dict):
-        return run
-    run = json.loads(json.dumps(run))
-    for pg in core.dicts(run, "pages"):
-        for x in core.dicts(pg, "locators"):
-            x.pop("top", None)  # only the run's tools say where they found it, never its own run file
-    name = Path(src).name if src else ""
-    if not (name.startswith("run-") and name.endswith(".json")):
-        return run
-    recs = scrub.redact_json(workspace.read_auto_locators(Path(src).parent.parent, name[4:-5]))
-    if not any(isinstance(r, dict) and r.get("locator") for r in recs):
-        return run
-    code, moved = _code_pages(con), False
-    out = run
-    pages = {core.norm_route(core.as_text(pg.get("route"))): pg for pg in core.dicts(out, "pages")}
-    for rec in recs:
-        moved = moved or (isinstance(rec, dict) and "route_hint" in rec)  # a guess before the first hint keeps its page
-        loc = core.canonical_locator(core.as_text(rec.get("locator")) if isinstance(rec, dict) else "")
-        where = _auto_route(con, {**rec, "locator": loc}, code, moved) if loc else None
-        if not where or core.locator_issue(loc):
-            continue
-        page = pages.get(where[0])
-        if page is None:
-            page = pages[where[0]] = {"route": where[0]}
-            out.setdefault("pages", []).append(page)
-        have = page.setdefault("locators", [])
-        top = rec.get("top") is True and core.FRAME_MARK not in loc
-        twin = next(
-            (
-                x
-                for x in core.dicts(page, "locators")
-                if core.bare_locator(c := core.canonical_locator(core.as_text(x.get("locator"))))
-                == core.bare_locator(loc)
-                and (c == loc if top else not x.get("top") or c == loc)
-            ),
-            None,
-        )
-        if twin is None:
-            name = where[1] or _synth_name(loc)
-            have.append(
-                {"name": name + TOP_NOTE, "locator": loc, "top": True} if top else {"name": name, "locator": loc}
-            )
-        elif top and not twin.get("top"):  # proven outside the frame: kept beside a framed twin, under its own name
-            twin["top"], twin["name"] = True, core.as_text(twin.get("name")) + TOP_NOTE
-        elif core.FRAME_MARK in loc and core.FRAME_MARK not in core.as_text(twin.get("locator")):
-            twin["locator"] = loc
-    return out
-
-
-def _drop_frameless_twins(con, route):
-    """A locator saved without its frame beside a fresh one of the same element that names it goes, whichever run or
-    route of the page (codemap.page_group) saved either, in whatever quotes: it matches nothing as written (found live:
-    the explorer ran two such "as written" and both failed), and it takes a card's room."""
-    group = sorted(codemap.page_group(con, route))
-    rows = [
-        x
-        for page in group
-        for x in con.execute("SELECT page, name, locator, stale, top FROM locators WHERE page=?", (page,))
-    ]
-    framed = {core.bare_locator(x["locator"]) for x in rows if core.FRAME_MARK in x["locator"] and not x["stale"]}
-    for x in rows:  # one run-cases found outside every frame (top) is another control: it stays
-        if core.FRAME_MARK not in x["locator"] and not x["top"] and core.bare_locator(x["locator"]) in framed:
-            con.execute("DELETE FROM locators WHERE page=? AND name=?", (x["page"], x["name"]))
-
-
-def _drop_placed_twins(con, route):
-    """A locator saved by its frame's place beside the same one saved by the frame's id or name goes (found live: 54
-    such pairs, under two names): the place form matches nothing while a second frame shows. A shell route and the
-    module page it shows are one page here: an older crawl saved under the module's own path."""
-    group = sorted(codemap.page_group(con, route))
-    rows = [
-        x
-        for page in group
-        for x in con.execute(
-            "SELECT page, name, locator FROM locators WHERE page=? AND instr(locator, ?)", (page, core.FRAME_MARK)
-        )
-    ]
-    by_id = {core.bare_locator(x["locator"]) for x in rows if not core.by_place(x["locator"])}
-    for x in rows:
-        if core.by_place(x["locator"]) and core.bare_locator(x["locator"]) in by_id:
-            con.execute("DELETE FROM locators WHERE page=? AND name=?", (x["page"], x["name"]))
 
 
 def _store_coverage(con, route, pg, stamp: Stamp):
@@ -469,12 +295,7 @@ def _cap_pages(con, pages):
                 "ORDER BY ts DESC LIMIT ?)",
                 (r, r, core.MAX_COVERAGE),
             )
-        if _over(con, "SELECT 1 FROM locators WHERE page=? LIMIT 1 OFFSET ?", (r, core.MAX_LOCATORS)):
-            con.execute(
-                "DELETE FROM locators WHERE page=? AND name NOT IN (SELECT name FROM locators WHERE page=? "
-                "ORDER BY stale, last_verified DESC LIMIT ?)",
-                (r, r, core.MAX_LOCATORS),
-            )
+        locators.cap_page(con, r)
 
 
 def _store_bugs(con, bug_list, stamp: Stamp):
@@ -628,7 +449,7 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
 
         tested = core.norm(run.get("mode")) != "map"
         explored = tested and results.first_word(run.get("status")) != "blocked"
-        for pg in _owned_locators(con, pages, run.get("target")):
+        for pg in locators.owned(con, pages, run.get("target")):
             _store_page(con, pg, explored, stamp, tested)
         _cap_pages(con, pages)
         _store_bugs(con, bug_list, stamp)

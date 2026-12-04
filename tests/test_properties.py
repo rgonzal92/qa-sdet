@@ -9,7 +9,7 @@ import unittest
 
 from support import load_hook
 
-from qa_sdet import contracts, core, results, scrub
+from qa_sdet import contracts, core, locators, results, scrub
 
 
 class ContractsMatchCode(unittest.TestCase):
@@ -345,9 +345,9 @@ else:
     class FramedLocators(unittest.TestCase):
         """A crawl saves a locator behind its frame; the card finds the code map's row for it by taking the frame off."""
 
-        @given(st.text().filter(lambda css: core.FRAME_MARK not in css), st.integers(0, 4))
+        @given(st.text().filter(lambda css: locators.FRAME_MARK not in css), st.integers(0, 4))
         def test_any_css_comes_back_out_of_its_frame(self, css, n):
-            self.assertEqual(core.frame_tail(core.in_frame(css, core.frame_prefix(n), True)), css)
+            self.assertEqual(locators.frame_tail(locators.in_frame(css, locators.frame_prefix(n), True)), css)
 
     RANK = {"FAIL": 0, "BLOCKED": 1, "PASS WITH NOTES": 2, "PASS": 3}  # worst first
     WORSE = {"PASS": ("QUESTION", "NOT_RUN", "BLOCKED", "FAIL"), "QUESTION": ("NOT_RUN", "BLOCKED", "FAIL")}
