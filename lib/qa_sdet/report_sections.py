@@ -119,11 +119,6 @@ def fmt_case_id(cid):
     return md.one_line(disp_id(cid))
 
 
-def fmt_ac_id(aid, key=""):
-    """An AC id for REPORT.md's text, escaped: AC-1, or `PROJ-1 / AC-1` beside other tickets' ACs."""
-    return md.one_line((f"{key} / " if key else "") + disp_id(aid))
-
-
 def case_sort_key(c):
     """TC-2 before TC-10; an id of another shape after them, by its text."""
     s = " ".join(core.as_text(c.get("id")).split())
@@ -437,10 +432,6 @@ def confidence(rep: Report, outcome):
     return "High", "every case ran on a known build, with its evidence" if rep.folder.cases else "every run finished"
 
 
-def confidence_level(rep: Report, outcome):
-    return confidence(rep, outcome)[0]
-
-
 # ---------- the head: the title and the status line
 def _env_parts(plan, runs):
     """(the app's URL, the browsers the runs used): plan.json is written before any browser opens, so the runs win."""
@@ -557,12 +548,25 @@ def _lead(rep: Report):
     if rep.single:
         t = rep.tickets[0]
         met = sum(r == "Met" for _, r in _ac_results(rep, t))
-        return f"{_counts(_ticket_cases(rep, t))}{on}." + (f" {met} of {criteria(n_ac)} met." if n_ac else "")
+        lead = f"{_counts(_ticket_cases(rep, t))}{on}." + (f" {met} of {criteria(n_ac)} met." if n_ac else "")
+        return " ".join(x for x in (lead, _in_words(rep, t)) if x)
     if rep.multi:
         return f"{plural(len(rep.tickets), 'ticket')} tested{on}."
     pages = ", ".join(dict.fromkeys(str(r.get("target") or name) for name, r in rep.runs)) or "no page yet"
     cases = f" {_counts(rep.folder.cases)}." if rep.folder.cases else ""
     return f"Explored {pages}{on}: {plural(len(rep.folder.bugs), 'defect')} found.{cases}"
+
+
+def _in_words(rep: Report, t):
+    """The result in words: what each confirmed defect does, and the ACs left not met; '' when there are neither."""
+    unmet = [disp_id(a) for ac in ticket_acs(t) if (a := results.ac_id(ac)) and ac_status(rep, t, ac)[0] == "Not Met"]
+    said = []
+    for b in rep.folder.bugs:
+        if results.first_word(b.get("classification")) != "suspected":
+            ref, title = bug_ref(rep, b), md.one_line(bug_title(b, rep.folder.run_dir)).rstrip(".")
+            said.append(f"{title} ({ref}, {severity(b)})" if title and title != ref else f"{ref} ({severity(b)})")
+    tail = f"{_and(unmet)} {'is' if len(unmet) == 1 else 'are'} not met" if unmet else ""
+    return _sentence("; ".join(said) + (f", so {tail}" if said and tail else tail))
 
 
 def _ticket_lines(rep: Report):
@@ -610,16 +614,24 @@ def _needed(rep: Report):
     blocking = [qid for qid, q in open_qs if results.question_rank(q) == 0]
     blocking += [qid for qid, q, c in question_entries(rep) if c is not None]  # an inconclusive case waits on it
     out += [f"Answer {_and(blocking)} (Questions, below)."] if blocking else []
-    fixing = {i for b in rep.folder.bugs for c in _found_by(rep, b) for i in [disp_id(c["id"])]}
+    fixing = {c["id"] for b in rep.folder.bugs for c in _found_by(rep, b)}
+    told = lambda cs: cs and {c["id"] for c in cs if c["status"] == "FAIL"} <= fixing  # a Fix line above retests them
     for t in rep.tickets:
         for a, r in _ac_results(rep, t):
-            if r != "Met" and not (r.startswith("Not met") and fixing):
+            if r != "Met" and not (r.startswith("Not met") and told(_ac_cases(rep, t, a))):
                 out.append(f"{_ac_label(rep, t, a)}: {r[0].lower() + r[1:]}.")
     for x in results.impact_items(rep.folder.plan):
-        r = impact_result(rep, x)
-        if r not in ("Verified", "Excluded") and not (r.startswith("Failed") and fixing):
+        status, _ = impact_status(rep, x)
+        if status not in ("Verified", "Excluded") and not (status == "Failed" and told(_impact_cases(rep, x))):
+            r = impact_result(rep, x)
             out.append(f"{place(x)}: {r[0].lower() + r[1:]}.")
     return out
+
+
+def _ac_cases(rep: Report, t, ac):
+    """The cases of this build that cover an AC."""
+    key = results.ac_key(results.ac_id(ac) or "")
+    return [c for c in rep.info[t["key"]].mine if key and key in results.case_acs(c) and not c.get("prior")]
 
 
 def _and(ids):
@@ -662,9 +674,12 @@ def ac_status(rep: Report, t, ac):
         for q in rep.info[t["key"]].verdict.questions
         if key in re.findall(r"AC-?\d+", plain(q)) or not re.search(r"\bAC-?\d+", plain(q))
     ]
-    if asked or blocking:
-        qids = ", ".join(dict.fromkeys(question_id(rep, q) for q in blocking))
-        return "Requires Clarification", f"{ids(asked)} inconclusive" if asked else f"{qids} open"
+    if asked:
+        entries = question_entries(rep)
+        qids = ", ".join(dict.fromkeys(q for c in asked if (q := asked_by(c, entries))))
+        return "Requires Clarification", f"{qids} ({ids(asked)} inconclusive)" if qids else f"{ids(asked)} inconclusive"
+    if blocking:
+        return "Requires Clarification", ", ".join(dict.fromkeys(question_id(rep, q) for q in blocking)) + " open"
     passed = [c for c in covering if c["status"] == "PASS"]
     stuck = lambda cs: ", ".join(
         f"{disp_id(c['id'])} {'blocked' if c['status'] == 'BLOCKED' else 'not run'}" for c in cs
@@ -682,6 +697,19 @@ def ac_status(rep: Report, t, ac):
     if any(gaps):
         return "Partially Met", "; ".join(x for x in gaps if x)
     return "Met", ""
+
+
+def asked_by(c, entries):
+    """The Qn the Questions section gives an inconclusive case's question: its own entry, else the open question it
+    asks; '' when none does."""
+    return next(
+        (
+            qid
+            for qid, q, x in entries
+            if (x is not None and x["id"] == c["id"]) or (q and not q["resolved"] and results.asked(c, [q]))
+        ),
+        "",
+    )
 
 
 def ac_result(rep: Report, t, ac):
@@ -726,16 +754,16 @@ def _case_result(rep: Report, c):
 
 
 def _overview(rep: Report, t):
-    """What the ticket changes, why and what a user sees: its `overview`, else (one ticket) the plan's objective. The
-    summary is in the title or the section's heading already."""
+    """What the ticket changes, why and what a user sees: its `overview`, else the plan's objective (one ticket: its
+    summary is the title) or its summary (beside other tickets: the heading gives only its key)."""
     said = " ".join(core.as_text(t.get("overview")).split())
-    if said or not rep.single:
-        return said
+    if said or rep.multi:
+        return said or _sentence(" ".join(core.as_text(t.get("summary")).split()))  # beside others, no title says it
     return " ".join(core.as_text(rep.folder.plan.get("objective")).split())
 
 
 def ticket_section(rep: Report, t):
-    """A ticket's overview, then `AC | Criterion | Cases | Result`: its ACs, then a Derived row per case that checks
+    """A ticket's overview, then `AC | Acceptance criterion | Cases | Result`: its ACs, then a Derived row per case that checks
     what no requirement states, with its basis (Result after a run only; no Cases column in an analysis)."""
     if t is None:
         return []
@@ -764,7 +792,7 @@ def ticket_section(rep: Report, t):
         if (basis := derived_basis(c))
     ]
     keep = [0, 1] + ([2] if has_cases else []) + ([3] if ran else [])
-    head = ("AC", "Criterion", "Cases", "Result")
+    head = ("AC", "Acceptance criterion", "Cases", "Result")
     blocks = [md.paragraph(x)] if (x := _overview(rep, t)) else []
     blocks += [table([head[k] for k in keep], [[r[k] for k in keep] for r in rows])] if rows else []
     return blocks
@@ -820,24 +848,35 @@ def _impact_coverage(rep: Report, item):
     )
 
 
-def impact_result(rep: Report, item):
-    """An affected location's Result cell: `Verified`, `Failed: BUG-1`, `Blocked: TC-5 blocked`, `Not verified: TC-5
-    not run`, `Excluded`, `Not covered: no case on its page`."""
+def impact_status(rep: Report, item):
+    """(status, note) of an affected location: Verified; Failed (its bugs, else its failed cases); Blocked or Not
+    verified (its cases that did not pass); Excluded; Not covered (no case on its page)."""
     cov = _impact_coverage(rep, item)
-    by_id = {c["id"]: c for c in all_cases(rep)}
-    cases = [by_id[i] for i in on_route_cases(rep, item) if i in by_id]
+    cases = _impact_cases(rep, item)
     if cov == "Failed":
         failed = [c for c in cases if c["status"] == "FAIL"]
         bugs = [
             bug_ref(rep, b) for b in rep.folder.bugs if any(results.bug_refs(b) & results.case_bugs(c) for c in failed)
         ]
-        return "Failed: " + (", ".join(bugs) or ", ".join(f"{disp_id(c['id'])} failed" for c in failed))
+        return "Failed", ", ".join(bugs) or ", ".join(f"{disp_id(c['id'])} failed" for c in failed)
+    status = {"Uncovered": "Not covered", "Not Verified": "Not verified"}.get(cov, cov)
     if cov in ("Blocked", "Not Verified") and not unrun(rep) and cases:
         open_ = [c for c in cases if c["status"] != "PASS"]
-        return f"{cov[:1]}{cov[1:].lower()}: " + ", ".join(
-            f"{disp_id(c['id'])} {CASE_WORD[c['status']].lower()}" for c in open_
-        )
-    return {"Uncovered": "Not covered: no case on its page", "Not Verified": "Not verified"}.get(cov, cov)
+        return status, ", ".join(f"{disp_id(c['id'])} {CASE_WORD[c['status']].lower()}" for c in open_)
+    return status, "no case on its page" if cov == "Uncovered" else ""
+
+
+def _impact_cases(rep: Report, item):
+    """The cases on an affected location's page that cover it."""
+    by_id = {c["id"]: c for c in all_cases(rep)}
+    return [by_id[i] for i in on_route_cases(rep, item) if i in by_id]
+
+
+def impact_result(rep: Report, item):
+    """An affected location's Result cell: `Verified`, `Failed: BUG-1`, `Blocked: TC-5 blocked`, `Not verified: TC-5
+    not run`, `Excluded`, `Not covered: no case on its page`."""
+    status, note = impact_status(rep, item)
+    return f"{status}: {note}" if note else status
 
 
 def place(x):
@@ -880,13 +919,13 @@ def affected_section(rep: Report, t):
         result = impact_result(rep, x)
         rows.append(
             [flat_value(x.get("area")) or "—", flat_value(x.get("component")) or "—", what or "—", cases]
-            + ([_bold(result) if result.startswith("Failed") else result] if ran else [])
+            + ([_bold(result) if impact_status(rep, x)[0] == "Failed" else result] if ran else [])
         )
     if rows:
         head = ["Page", "Where on it", "What the user should see", "Cases"] + (["Result"] if ran else [])
         blocks.append(table(head, rows))
         if ran:
-            verified = sum(impact_result(rep, x) == "Verified" for x in items)
+            verified = sum(impact_status(rep, x)[0] == "Verified" for x in items)
             blocks.append(f"{verified} of {len(items)} verified.")
     if ruled:
         said = [r["route"] + (f": {r['reason']}" if not md.code_names(r["reason"]) else "") for r in ruled]
@@ -1196,9 +1235,11 @@ def questions_section(rep: Report, t=None):
         if q is None:
             title = " ".join(core.as_text(c.get("title")).split())
             name = disp_id(c["id"]) + (f" ({title})" if title else "")
-            items.append(f"- **{qid}** What should {md.cell(name)} expect? It came out inconclusive.")
+            tag = f" ({md.cell(c['ticket'])})" if rep.multi and c.get("ticket") in rep.folder.keys else ""
+            items.append(f"- **{qid}{tag}** What should {md.cell(name)} expect? It came out inconclusive.")
             continue
         rank = "resolved" if q["resolved"] else ("Blocking", "High", "Low")[results.question_rank(q)]
+        rank += f", {md.cell(owner)}" if rep.multi and (owner := _question_ticket(rep, q)) else ""
         pages = [str(w) for w in q["where"] if str(w).startswith("/")]
         lines = [f"- **{qid} ({rank})** {md.cell(_sentence(question_said(q)))}"]
         lines[0] += f" Raised on {md.cell(', '.join(pages))}." if pages else ""
@@ -1210,6 +1251,16 @@ def questions_section(rep: Report, t=None):
             lines += [f"  *Until answered:* {md.cell(_sentence(x))}"] if (x := q.get("assumption")) else []
         items.append("\n".join(lines))
     return [bullets(items)] if items else []
+
+
+def _question_ticket(rep: Report, q):
+    """The ticket a question is about: its own `ticket`, else the one ticket whose cases run on the pages it was raised
+    on; '' when that is none or several."""
+    if (own := str(q.get("ticket") or "").strip().upper()) in rep.folder.keys:
+        return own
+    pages = {str(w) for w in q["where"]}
+    owners = {c.get("ticket") for c in all_cases(rep) if c.get("route") in pages}
+    return owners.pop() if len(owners) == 1 and next(iter(owners)) in rep.folder.keys else ""
 
 
 # ---------- Not covered: what this testing did not establish, with why
@@ -1288,4 +1339,3 @@ SECTIONS = (
     ("Questions", questions_section, False),
     ("Not covered", not_covered_section, False),
 )
-MANDATORY = ("Summary",)

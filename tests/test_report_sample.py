@@ -74,7 +74,11 @@ class Sample(Rendering):
             "\n**Inconclusive** · Confidence: Low (TC-4 is inconclusive) · Recommended: further investigation\n", r2
         )
         summary = section(r1, "Summary")
-        self.assertIn("1 of 2 cases passed and 1 failed on build 1.42. 1 of 2 acceptance criteria met.", summary)
+        self.assertIn(
+            "1 of 2 cases passed and 1 failed on build 1.42. 1 of 2 acceptance criteria met. Speed accepts 131"
+            " (BUG-1, HIGH), so AC-2 is not met.",
+            summary,
+        )  # the result in words
         self.assertIn("Needed before sign-off:\n\n- Fix BUG-1 (Speed accepts 131), then retest TC-2.\n", summary)
         # each AC one row with its cases and result; each case one row, then its block with expected and actual
         self.assertIn("| AC-2 | Rejects 131 | TC-2 | Not met: TC-2 failed (BUG-1) |", section(r1, "The ticket"))
@@ -485,7 +489,7 @@ class Sample(Rendering):
         _, r = self.impact_run()
         acs = {row[0]: row[-1] for row in report_invariants._rows(section(r, "The ticket"), "AC")}
         self.assertEqual(acs["AC-2"], "Not met: TC-4 failed")
-        self.assertEqual(acs["AC-3"], "Requires clarification: TC-7 inconclusive")
+        self.assertEqual(acs["AC-3"], "Requires clarification: Q4 (TC-7 inconclusive)")
         self.assertEqual(acs["AC-1"], "Met")
         cases = section(r, "Test cases")
         self.assertIn("**Actual:** blocked: The schedule page did not load.", cases)
@@ -566,8 +570,8 @@ class Sample(Rendering):
         comment = rep.drafts["jira-comment.txt"]
         for cid in passed:
             self.assertNotRegex(comment, rf"(?m)^- {cid} ")
-        self.assertIn("**Affected locations:** 1 of 7 verified. Not verified: ", comment)
-        self.assertIn("Schedule, Weekday schedule list (blocked: TC-5 blocked)", comment)
+        self.assertIn("**Affected locations:** 1 of 7 verified. Failed: ", comment)
+        self.assertIn("Blocked: Schedule, Weekday schedule list (TC-5 blocked)", comment)
 
     def test_a_comment_asks_no_question_report_md_lacks(self):
         """Every blocking or high question a comment lists is REPORT.md's, by the same Qn and text; no low one."""
@@ -578,8 +582,9 @@ class Sample(Rendering):
                     r"(?m)^- (Q\d+) (?:\((\w+)\) )?(.+?)(?: (?:Tested as|Until answered): .*)?$", text
                 ):
                     self.assertIn(rank, ("Blocking", "High", ""), text)
-                    head = f"**{qid} ({rank})** " if rank else f"**{qid}** "
-                    self.assertIn(head + said.replace("\\", ""), plain, text)
+                    tag = r"(?:, [A-Z]+-\d+)?" if rank else r"(?: \([A-Z]+-\d+\))?"  # beside others, its ticket
+                    head = rf"\*\*{qid}" + (rf" \({rank}{tag}\)" if rank else tag) + r"\*\* "
+                    self.assertRegex(plain, head + re.escape(said.replace("\\", "")), text)
 
     def test_no_comment_names_code(self):
         for _, drafts, _ in self.comments():

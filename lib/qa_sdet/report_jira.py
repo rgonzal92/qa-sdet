@@ -108,19 +108,6 @@ def _tested(rep: Report, t):
     return " ".join(x for x in out if x)
 
 
-def _asked_by(rep: Report, c, entries):
-    """The Qn REPORT.md's Questions gives an inconclusive case's question: its own entry, else the open question it
-    asks."""
-    return next(
-        (
-            qid
-            for qid, q, x in entries
-            if (x is not None and x["id"] == c["id"]) or (q and not q["resolved"] and results.asked(c, [q]))
-        ),
-        "",
-    )
-
-
 def _ac_line(rep: Report, t, ac, entries):
     """`- AC-1 <criterion> — Met | Not met: <why> | Partially met: <why> | Not verified: <why> | Needs answer: Qn`."""
     status, note = report_sections.ac_status(rep, t, ac)
@@ -134,34 +121,29 @@ def _ac_line(rep: Report, t, ac, entries):
     asked = [c for c in rep.info[t["key"]].mine if key in results.case_acs(c) and c["status"] == "QUESTION"]
     if not asked:  # its open blocking questions, as ac_status names them
         return f"- {head} — Needs answer: {_md_text(note.removesuffix(' open'))}"
-    qids = ", ".join(dict.fromkeys(q for c in asked if (q := _asked_by(rep, c, entries)))) or "a question"
+    qids = ", ".join(dict.fromkeys(q for c in asked if (q := report_sections.asked_by(c, entries)))) or "a question"
     ids = ", ".join(report_sections.disp_id(c["id"]) for c in asked)
     return f"- {head} — Needs answer: {_md_text(qids)} ({_md_text(ids)})"
 
 
 def _locations(rep: Report, t):
-    """`**Affected locations:** 6 of 7 verified. Not verified: <place> (<why>); …`, '' without an impact map."""
+    """`**Affected locations:** 4 of 7 verified. Failed: <place> (BUG-1). Blocked: <place> (TC-5 blocked). Not
+    verified: <place> (<why>); …`, '' without an impact map."""
     items = report_sections.impact_of(rep, t)
     if not items:
         return ""
-    said = [(x, report_sections.impact_result(rep, x)) for x in items]
-    left = []
-    for x, r in said:
-        if r == "Verified":
+    groups: dict[str, list[str]] = {"Failed": [], "Blocked": [], "Not verified": []}
+    verified = 0
+    for x in items:
+        status, note = report_sections.impact_status(rep, x)
+        if status == "Verified":
+            verified += 1
             continue
-        why = (
-            f"left out: {report_sections.flat_value(x.get('exclusion_reason'))}"
-            if r == "Excluded"
-            else r.removeprefix("Not covered: ").removeprefix("Not verified: ")
-            if r.startswith(("Not covered: ", "Not verified: "))
-            else "no result"
-            if r == "Not verified"
-            else r[:1].lower() + r[1:]
-        )
-        left.append(f"{report_sections.place(x)} ({why})")
-    verified = sum(r == "Verified" for _, r in said)
-    return f"**Affected locations:** {verified} of {len(items)} verified." + (
-        f" Not verified: {_md_text('; '.join(left))}." if left else ""
+        if status == "Excluded":
+            note = f"left out: {report_sections.flat_value(x.get('exclusion_reason'))}"
+        groups.get(status, groups["Not verified"]).append(f"{report_sections.place(x)} ({note or 'no result'})")
+    return f"**Affected locations:** {verified} of {len(items)} verified." + "".join(
+        f" {head}: {_md_text('; '.join(said))}." for head, said in groups.items() if said
     )
 
 

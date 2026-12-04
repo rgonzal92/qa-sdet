@@ -1353,7 +1353,7 @@ def merge_questions(items):
             named = re.findall(r"\bq\d+\b", q["text"].lower())
             m = next((by_id[i, state] for i in named if (i, state) in by_id), None)
         if m is None:
-            m = {"text": q["text"], "resolved": state, "answer": q["answer"], "where": []}
+            m = {"text": q["text"], "resolved": state, "answer": q["answer"], "where": [], "ticket": q.get("ticket")}
             m.update(assumption=q.get("assumption", ""), resolution_impact=q.get("resolution_impact", ""))
             merged.append(m)
             index[k, state] = m
@@ -1362,6 +1362,7 @@ def merge_questions(items):
         by_text.setdefault(q["text"].lower(), m)
         m["resolved"] = m["resolved"] and q["resolved"]
         m["answer"] = m["answer"] or q["answer"]
+        m["ticket"] = m["ticket"] or q.get("ticket")
         m["assumption"] = m["assumption"] or q.get("assumption", "")
         m["resolution_impact"] = m["resolution_impact"] or q.get("resolution_impact", "")
         if q["where"] and q["where"] not in m["where"]:

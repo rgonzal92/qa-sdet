@@ -300,8 +300,7 @@ def _head_blocks(rep: Report, open_qs):
     if rep.kind in ("analysis", "plan"):
         return _plan_head(rep, open_qs) + _plan_post(rep)
     blocks = _run_head(rep) + report_blocks.changes_lines(rep.changed)
-    may = rep.folder.plan.get("may_change")
-    may = [" ".join(x.split()) for x in may if isinstance(x, str) and x.strip()] if isinstance(may, list) else []
+    may = workspace.may_change(rep.folder.plan)[0]
     if may and rep.runs and not any(c and c["allowed"] for _, c in rep.changed):  # no brief says what was approved
         blocks.append(f"**Approved data changes** for this test: {md.one_line('; '.join(may))}.")
     if rep.folder.plan or rep.runs:
@@ -550,7 +549,7 @@ def validate_report_artifacts(
 ) -> list[str]:
     """What a reader must hear before REPORT.md and the Jira comments are handed over; [] when all hold: every cited
     evidence file is this folder's and on disk (non-empty); no file holds an unfilled placeholder or a secret-shaped
-    value or a code name (md.code_names), and REPORT.md no command (agents write the text these come from); the plan lint finds nothing it hasn't said
+    value or a code name (md.code_names; backticked text is what a user types), and REPORT.md no command (agents write the text these come from); the plan lint finds nothing it hasn't said
     already (a case's unknown AC is a folder warning)."""
     found = lambda pattern, body, g=0: list(dict.fromkeys(m.group(g) for m in pattern.finditer(body)))
     rels, issues = {x.rel for x in evidence_items}, []
@@ -567,7 +566,7 @@ def validate_report_artifacts(
         if scrub.redact(body) != body:
             issues.append(f"{name} holds a secret-shaped value the scrubber would redact")
         # a link's target is a file of the folder (repro/BUG-1.spec.ts), never a code name the reader is shown
-        if names := md.code_names(LINK_TARGET_RE.sub("]", body)):
+        if names := md.code_names(LINK_TARGET_RE.sub("]", body), backticks=False):
             issues.append(f"{name} names code ({', '.join(names)}): write it in the app's words")
     return issues + [w for w in results.impact_warnings(rep.folder.plan, rep.folder.run_dir) if w not in rep.warnings]
 

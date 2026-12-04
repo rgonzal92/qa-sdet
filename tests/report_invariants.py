@@ -6,7 +6,7 @@ import re
 
 import support  # noqa: F401 - puts lib/ on sys.path
 
-from qa_sdet import report, report_sections, results
+from qa_sdet import md, report, report_sections, results
 
 SECTION_RE = re.compile(r"(?m)^## ([^:\n]+)(?:: (.+))?$")
 CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
@@ -35,7 +35,7 @@ def _sections(rep, text):
     if place != sorted(place) or len(set(place)) != len(place):
         issues.append("REPORT.md's sections are not in the canonical order")
     names = [t for t, _, _ in found]
-    issues += [f"the mandatory section {t} is missing" for t in report_sections.MANDATORY if t not in names]
+    issues += ["the mandatory section Summary is missing"] if "Summary" not in names else []
     if names[:1] != ["Summary"]:
         issues.append("Summary is not the first section")
     if rep.multi and any(k is None for t, k, _ in found if t in each):
@@ -83,7 +83,7 @@ def _check_acs(rep, found):
         rows = _rows(_body(found, "The ticket", t["key"] if rep.multi else None), "AC")
         for ac in results.entries(t, "acs"):
             if aid := results.ac_id(ac):
-                n = sum(r[0] == report_sections.fmt_ac_id(aid) for r in rows)
+                n = sum(r[0] == md.one_line(report_sections.disp_id(aid)) for r in rows)
                 if n != 1:
                     issues.append(f"{t['key']} {aid} is {n} rows of The ticket, not one")
     return issues

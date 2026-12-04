@@ -80,9 +80,13 @@ class Report(Base):
         one, two = r.split("## The ticket: PROJ-1")[1].split("## The ticket: PROJ-2")
         self.assertEqual(row(one, "AC-1")[2:4], ["TC-1", "Met"])
         self.assertEqual(row(one, "AC-2")[2:4], ["TC-2", "Not met: TC-2 failed (BUG-1)"])
-        self.assertEqual(row(two, "AC-1")[2:4], ["TC-3, TC-4", "Requires clarification: TC-4 inconclusive"])
+        self.assertEqual(row(two, "AC-1")[2:4], ["TC-3, TC-4", "Requires clarification: Q2 (TC-4 inconclusive)"])
         self.assertEqual(row(one, "TC-2"), ["TC-2", "Reject 131", "AC-2", "**FAIL**", "BUG-1"])
         self.assertEqual(row(two, "TC-4")[3], "INCONCLUSIVE")
+        self.assertTrue(one.startswith("\n\nSpeed limit form.\n\n"))  # no overview: the ticket's summary says what
+        asked = section(r, "Questions")  # beside other tickets, each question names its ticket (from its page's cases)
+        self.assertIn("- **Q1 (Low, PROJ-1)** Is 0 a valid speed? Raised on /form.\n", asked)
+        self.assertIn("- **Q2 (PROJ-2)** What should TC-4 (Ties) expect?", asked)
         self.assertIn("\n1. Open form\n2. Type 130 \\| save\n", one)  # its steps, in its block
         defects = section(r, "Defects")
         self.assertIn(
@@ -337,7 +341,7 @@ class Report(Base):
         self.assertIn("Answer: Q2 [LOW] Units? _(from test plan)_", h)
         r = report.render_report(d)
         qs = section(r, "Questions")
-        self.assertIn("- **Q1 (Blocking)** Is 0 a valid speed? Raised on /form.\n", qs)
+        self.assertIn("- **Q1 (Blocking, PROJ-1)** Is 0 a valid speed? Raised on /form.\n", qs)
         self.assertIn("- **Q2 (Low)** Units?\n", qs)
 
     def test_odd_field_types_never_crash(self):
@@ -1243,6 +1247,19 @@ class Layout(Rendering):
         self.assertNotIn("Check what the run", h)
         self.assertNotIn("without approval", r)
 
+    def test_the_handoff_reads_approved_data_changes_as_dispatch_does(self):
+        """Found by review: the handoff read `may_change` itself, so a plan approving `none` printed it as a change."""
+        self.config(app="x", qaBaseUrl="https://qa.example", allowedHosts=["qa.example"])
+        for may, said in ((["none"], None), (["create notes named qa-sdet-…"], "create notes named qa-sdet-…")):
+            with self.subTest(may=may):
+                d = self.rundir(f"PROJ-{len(said or '')}", {**PLAN1_ANSWERED, "may_change": may}, [("form", RUN1)])
+                report.write_report(d)
+                h = self.handoff(d)
+                if said:
+                    self.assertIn(f"**Approved data changes** for this test: {said}.", h)
+                else:
+                    self.assertNotIn("Approved data changes", h)
+
     def test_a_change_an_earlier_attempt_made_is_judged_by_what_that_attempt_was_approved(self):
         """Found by audit: `may_change` is asked anew at every run, and the merge keeps an earlier attempt's `changes`.
         Judged by the newest brief, a resume approved to create notes hid the note an attempt approved for nothing had
@@ -2078,7 +2095,7 @@ class Traceability(Rendering):
                 "Not met: TC-2 failed",
                 "Partially met: TC-4 blocked",
                 "Not verified: no case",
-                "Requires clarification: TC-5 inconclusive",
+                "Requires clarification: Q2 (TC-5 inconclusive)",
             ],
         )
         self.assertEqual(row(acs_sec, "AC-3")[2], "TC-3, TC-4")
@@ -2398,6 +2415,7 @@ class Validation(Rendering):
             "secret": (r + "\nAuthorization: Bearer abcdefghijklmnopqrst\n", "REPORT.md holds a secret-shaped value"),
             "source file": (r.replace("Reject 131", "Reject 131 in src/form.tsx", 1), "names code (src/form.tsx)"),
             "data folder": (r + "\nSee .data/consumers.json.\n", "names code (.data/consumers.json)"),
+            "revision": (r + "\nTraced at main@abc1234.\n", "names code (main@abc1234)"),
         }
         for name, (text, said) in at_runtime.items():
             with self.subTest(name):
@@ -2407,9 +2425,10 @@ class Validation(Rendering):
             runtime(r + "\n[repro spec](repro/BUG-1.spec.ts)\n")[-1:],
             ["repro/BUG-1.spec.ts is cited but is no evidence file of this folder"],
         )
-        named = {"jira-comment.txt": rep.drafts["jira-comment.txt"] + "\n- see `patternName`\n"}
+        self.assertEqual(runtime(r + "\nType `?role=admin` in the address.\n"), [])  # what a user types, as code
+        named = {"jira-comment.txt": rep.drafts["jira-comment.txt"] + "\n- see src/pattern.js\n"}
         self.assertIn(
-            "jira-comment.txt names code (`patternName`): write it in the app's words",
+            "jira-comment.txt names code (src/pattern.js): write it in the app's words",
             report.validate_report_artifacts(rep, r, named, rep.evidence),
         )
         tc2 = next(x for x in r.splitlines() if x.startswith("| TC-2 |"))
@@ -2563,6 +2582,34 @@ class ImpactMap(Rendering):
         limits = section(r, "Not covered")
         self.assertIn("- Reports: no case on its page and no reason it is left out.\n", limits)
         self.assertIn("- Billing export: left out: needs production data.\n", limits)
+
+    def test_sign_off_lists_a_failure_no_defect_explains_beside_one_a_defect_does(self):
+        """Found by review: any bug with a case that found it hid every unmet AC and every failed location."""
+        run = {**RUN1, "cases": [{"id": "TC-1", "status": "FAIL", "actual": "130 refused"},
+                                 {"id": "TC-2", "status": "FAIL", "actual": "131 saved", "bug": "BUG-1"},
+                                 {"id": "TC-3", "status": "PASS"}],
+               "bugs": [{"route": "/form", "title": "Saves 131", "severity": "HIGH", "classification": "CONFIRMED",
+                         "draft_path": "bugs/BUG-1.md"}]}  # fmt: skip
+        _, r = self.render_run([("form", run)], plan=self.plan())
+        needed = section(r, "Summary").split("Needed before sign-off:", 1)[1]
+        self.assertIn("- Fix BUG-1", needed)
+        self.assertIn("- AC-1: not met: TC-1 failed.\n", needed)  # no defect says why: it stays
+        self.assertIn("- Speed form: failed: TC-1 failed.\n", needed)
+        self.assertNotIn("AC-2", needed)  # BUG-1's fix line covers it
+        self.assertNotIn("Limit validation", needed)
+
+    def test_the_jira_comment_names_failed_and_blocked_locations_apart(self):
+        run = {**RUN1, "cases": [{"id": "TC-1", "status": "PASS", "actual": "Saved"},
+                                 {"id": "TC-2", "status": "FAIL", "actual": "131 saved", "bug": "BUG-1"},
+                                 {"id": "TC-3", "status": "BLOCKED", "notes": "no zone"}],
+               "bugs": [{"route": "/form", "title": "Saves 131", "severity": "HIGH", "classification": "CONFIRMED",
+                         "draft_path": "bugs/BUG-1.md"}]}  # fmt: skip
+        d, _ = self.render_run([("form", run)], plan=self.plan())
+        self.assertIn(
+            "**Affected locations:** 1 of 5 verified. Failed: Limit validation (BUG-1). Blocked: Zone list (TC-3"
+            " blocked). Not verified: Billing export (left out: needs production data); Reports (no case on its page).",
+            (d / "jira-comment.txt").read_text(),
+        )
 
     def test_only_a_case_on_its_route_verifies_an_affected_location_and_the_count_says_n_of_m(self):
         impact = [

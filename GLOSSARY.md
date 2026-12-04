@@ -176,7 +176,7 @@ How far the outcome can be trusted: Low, Medium or High, lowered by anything unr
 How far one acceptance criterion was shown to hold: Met, Partially Met, Not Met, Not Verified or Requires Clarification.
 
 **Report**:
-The stakeholder document for one run folder: the outcome, what the ticket changes, its acceptance criteria and affected locations, the cases and their results, bugs, questions and what was not covered, in the app's own words. It holds no commands, source paths or code names: what a dependency trace found reaches it only as conclusions. It and the Jira comment may use familiar industry words (defect, QA Status, INCONCLUSIVE, NOT EXECUTED) that the glossary otherwise avoids.
+The stakeholder document for one run folder: the outcome, what the ticket changes, its acceptance criteria and affected locations, the cases and their results, bugs, questions and what was not covered, in the app's own words. It holds no commands, source paths or code names: what a dependency trace found reaches it only as conclusions. It and the Jira comment may use familiar industry words (defect, error, QA Status, INCONCLUSIVE, NOT EXECUTED) that the glossary otherwise avoids.
 _Avoid_: summary
 
 **Jira comment**:
