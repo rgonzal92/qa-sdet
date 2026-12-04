@@ -6,7 +6,7 @@ import re
 
 import support  # noqa: F401 - puts lib/ on sys.path
 
-from qa_sdet import report_sections, results
+from qa_sdet import report, report_sections, results
 
 SECTION_RE = re.compile(r"(?m)^## (\d+)\. (.+)$")
 
@@ -114,7 +114,7 @@ def _check_outcome(rep, text, statuses):
 def _check_findings(body):
     issues = []
     for block in re.split(r"(?m)^### ", body)[1:]:
-        fid = block.split(" ", 1)[0]
+        fid = block.split("\n", 1)[0]  # its heading: BUG-1 — title, or a title alone
         cls = re.search(r"\*\*Classification:\*\* (\w+)", block)
         conf = re.search(r"\*\*Confidence:\*\* (\w+)", block)
         root = re.search(r"\*\*Root Cause:\*\* (.+)", block)
@@ -129,25 +129,26 @@ def _check_findings(body):
     return issues
 
 
-def _check_cited(rep, text, body):
-    """Every cited E-nnn is listed in Supporting Evidence."""
+def _check_cited(text, body):
+    """Every evidence file cited in REPORT.md is listed in Supporting Evidence."""
+    listed = set(report.EVIDENCE_LINK_RE.findall(body))
     return [
-        f"{ref} is cited but missing from Supporting Evidence"
-        for ref in sorted(set(re.findall(r"\[(E-\d{3})\]\(", text)))
-        if f"| {ref} |" not in body
+        f"{rel} is cited but missing from Supporting Evidence"
+        for rel in sorted(set(report.EVIDENCE_LINK_RE.findall(text.replace(body, ""))))
+        if rel not in listed
     ]
 
 
 def issues(rep, report_md, drafts):
     """The structure problems of one rendered REPORT.md and its Jira comments; [] when all hold: section numbering and
-    order, mandatory sections, unique case ids, Results Summary against the Results table, every cited E-nnn in
+    order, mandatory sections, unique case ids, Results Summary against the Results table, every cited evidence file in
     Supporting Evidence, every AC traced, each comment's QA Status and passed/total equal to REPORT.md's, no Passed or
     Close over an open blocking question or an unsure case, suspected findings never High confidence nor a root cause
     stated as fact, no High Confidence over a listed discovery gap, and the changes made in the app documented."""
     body, found = _sections(report_md)
     statuses = [r[5] for r in _rows(body.get("Results", ""), "ID") if len(r) > 5]
     found += _check_results(body.get("Results", ""))
-    found += _check_cited(rep, report_md, body.get("Supporting Evidence", ""))
+    found += _check_cited(report_md, body.get("Supporting Evidence", ""))
     found += _check_acs(rep, body.get("Acceptance Criteria Traceability", ""))
     found += _check_parity(rep, report_md, drafts)
     found += _check_outcome(rep, report_md, statuses)

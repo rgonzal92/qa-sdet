@@ -1,6 +1,7 @@
-"""REPORT.md, the stakeholder report: display ids (TC-001, F-001), the evidence registry, the bug-draft reader, the
-outcome, confidence and disposition, and the builders of its 9 sections (SECTIONS); `report` numbers the ones
-that apply. The pieces it shares with the operator handoff are report_blocks'."""
+"""REPORT.md, the stakeholder report: ids as the plan gives them (TC-1, AC-1; a bug by its draft's BUG-1, a question as
+Q1), the evidence registry, the bug-draft reader, the outcome, confidence and disposition, and the builders of its 9
+sections (SECTIONS); `report` numbers the ones that apply. The pieces it shares with the operator handoff are
+report_blocks'."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from .report_blocks import (
     CASE_WORD,
     COVERAGE_ICON,
     KEPT_VERB,
+    QUESTION_LEAD,
     Folder,
     TicketResult,
     bug_label,
@@ -26,6 +28,7 @@ from .report_blocks import (
     is_plain_screenshot,
     jira_of,
     plural,
+    question_said,
     ran_as,
     rating,
     severity,
@@ -53,10 +56,10 @@ _DRAFT_PARTS = ("steps", "expected", "actual", "impact", "notes")
 
 @core.record
 class EvidenceItem:
-    """One file of the evidence registry: what REPORT.md cites as E-001."""
+    """One file of the evidence registry: what REPORT.md links where it cites it, `[screenshot](evidence/TC-2.png)`."""
 
-    ref: str  # its display id, E-001
-    desc: str  # what the file is, as plain text
+    label: str  # its link text, plain: screenshot, bug draft, repro spec
+    desc: str  # what the file is and whose, as plain text
     rel: str  # its path in the run folder, as on disk (quoted when linked)
 
 
@@ -99,37 +102,28 @@ class Report:
     leftovers: list[tuple[str, str, str]]  # (note label, page, what) of the test data a run says is still in the app
     shared: dict[str, list[str]]  # a tested page: the other pages that call one of its endpoints (the code map)
     releases: list[str]  # the release names of the one ticket's fix version (releaseTemplates)
-    evidence: list[EvidenceItem]  # the evidence registry, E-001 first
+    evidence: list[EvidenceItem]  # the evidence registry, in the order Results and Findings cite it
 
 
 def disp_id(v):
-    """An id as REPORT.md shows it, unescaped: TC-1 -> TC-001, AC-12 -> AC-012 (plan.json, the run files and the
-    evidence keep TC-1); another id as written, on one line."""
-    s = " ".join(core.as_text(v).split())
-    m = _ID_RE.fullmatch(s)
-    return f"{m.group(1)}-{m.group(2).zfill(3)}" if m else s
+    """An id as REPORT.md shows it, unescaped: as plan.json and the run files give it (TC-1, AC-12), on one line."""
+    return " ".join(core.as_text(v).split())
 
 
 def fmt_case_id(cid):
-    """A case id for REPORT.md's text, escaped: TC-001."""
+    """A case id for REPORT.md's text, escaped: TC-1."""
     return md.one_line(disp_id(cid))
 
 
 def fmt_ac_id(aid, key=""):
-    """An AC id for REPORT.md's text, escaped: AC-001, or `PROJ-1 / AC-001` beside other tickets' ACs."""
+    """An AC id for REPORT.md's text, escaped: AC-1, or `PROJ-1 / AC-1` beside other tickets' ACs."""
     return md.one_line((f"{key} / " if key else "") + disp_id(aid))
 
 
-def fmt_finding_id(n):
-    return f"F-{n:03d}"
-
-
-def fmt_question_id(n):
-    return f"Q-{n:03d}"
-
-
-def fmt_evidence_id(n):
-    return f"E-{n:03d}"
+def bug_named(b, title):
+    """A bug as REPORT.md names it: its draft's number before its title (`BUG-1 Speed accepts 131`), else the title
+    alone (no draft in the folder: a known bug seen again)."""
+    return f"{b['id']} {title}" if b.get("id") else title
 
 
 def case_sort_key(c):
@@ -210,11 +204,12 @@ def _case_files(run_dir, c):
 
 
 def _case_desc(cid, status, rel):
+    """(link text, description) of a case's screenshot: `screenshot (zoom)`, `Failure screenshot for TC-2 (zoom)`."""
     base = f"Failure screenshot for {disp_id(cid)}" if status == "FAIL" else f"Screenshot for {disp_id(cid)}"
     stem = Path(rel).stem
     prefix = f"{cid}-"
     slug = stem[len(prefix) :] if stem.startswith(prefix) else ""
-    return f"{base} ({slug})" if slug else base
+    return ("screenshot", base) if not slug else (f"screenshot ({slug})", f"{base} ({slug})")
 
 
 def _bug_files(b, run_dir=None):
@@ -248,26 +243,32 @@ def _bug_files(b, run_dir=None):
 
 def build_evidence(run_dir, cases, bugs):
     """The evidence registry: each non-empty file an executed case (PASS/FAIL/QUESTION/BLOCKED) or a bug has, once,
-    numbered E-001.. in the order Results and Findings cite them. Never registers `.data/raw/*`."""
+    in the order Results and Findings cite them. Never registers `.data/raw/*`."""
     run_dir, out, seen = Path(run_dir), [], set()
 
-    def add(rel, desc):
+    def add(rel, label, desc):
         if rel not in seen and has_image(run_dir / rel):  # an empty file (an interrupted capture) is no evidence
             seen.add(rel)
-            out.append(EvidenceItem(ref=fmt_evidence_id(len(out) + 1), desc=desc, rel=rel))
+            out.append(EvidenceItem(label=label, desc=desc, rel=rel))
 
     for c in sorted(cases, key=case_sort_key):
         if c.get("status") in ("PASS", "FAIL", "QUESTION", "BLOCKED") and _ID_RE.fullmatch(str(c.get("id"))):
             for rel in _case_files(run_dir, c):
-                add(rel, _case_desc(c["id"], c.get("status"), rel))
-    for n, b in enumerate(bugs, 1):
+                add(rel, *_case_desc(c["id"], c.get("status"), rel))
+    for b in bugs:
         for rel, what in _bug_files(b, run_dir):
-            add(rel, f"{what} for {fmt_finding_id(n)}")
+            add(rel, what[:1].lower() + what[1:], f"{what} for {b.get('id') or bug_title(b, run_dir) or 'untitled'}")
     return out
 
 
+def _link_text(v):
+    """Text for a link's brackets, escaped: a `[` or `]` in it would end the link."""
+    return md.one_line(v).replace("[", "\\[").replace("]", "\\]")
+
+
 def ev_link(item: EvidenceItem):
-    return f"[{item.ref}]({quote(item.rel)})"
+    """The file linked by what it is: `[screenshot](evidence/TC-2.png)`."""
+    return f"[{_link_text(item.label)}]({quote(item.rel)})"
 
 
 def ev_refs(rep: Report, rels):
@@ -275,23 +276,18 @@ def ev_refs(rep: Report, rels):
     return [ev_link(x) for x in rep.evidence if x.rel in rels]
 
 
-def _finding_ids(rep: Report, c):
-    """The finding ids of the bugs a case names."""
-    return [fmt_finding_id(n) for n, b in enumerate(rep.folder.bugs, 1) if results.bug_refs(b) & results.case_bugs(c)]
+def _case_bug_names(rep: Report, c):
+    """The bugs a case names, escaped for a table cell: by their draft's number, else by their title."""
+    return [
+        b["id"] if b.get("id") else md.cell(bug_title(b, rep.folder.run_dir) or "untitled")
+        for b in rep.folder.bugs
+        if results.bug_refs(b) & results.case_bugs(c)
+    ]
 
 
 def all_cases(rep: Report):
     """Every case REPORT.md lists, in id order: those of this folder's runs and the passes kept from an earlier build."""
     return sorted(rep.folder.cases + rep.prior_all, key=case_sort_key)
-
-
-def display_text(rep: Report, text):
-    """Text naming this folder's cases, ACs and drafts (a verdict's reason) with the ids REPORT.md shows them by: TC-2
-    -> TC-002, AC-2 -> AC-002, BUG-1 -> F-001; any other id (a Jira key) as written."""
-    names = {str(c["id"]): disp_id(c["id"]) for c in all_cases(rep)}
-    names.update({results.ac_id(a): disp_id(results.ac_id(a)) for t in rep.tickets for a in results.entries(t, "acs")})
-    names.update({b["id"]: fmt_finding_id(n) for n, b in enumerate(rep.folder.bugs, 1) if b.get("id")})
-    return re.sub(r"(?<![\w-])[A-Za-z]+-\d+(?![\w-])", lambda m: names.get(m.group(0), m.group(0)), text)
 
 
 # ---------- outcome, disposition, confidence (docs/GUIDE.md, Reading REPORT.md); a ticket's are results.ticket_verdict's
@@ -445,7 +441,7 @@ def ticket_summary(rep: Report, t):
         f"**{outcome}** ({passed}/{total} test cases passed)"
         if rep.runs or rep.unread
         else f"**{outcome}**: testing has not started yet ({total} test cases planned)"
-    ) + f" — {md.one_line(_sentence(display_text(rep, got.why)))}"
+    ) + f" — {md.one_line(_sentence(got.why))}"
 
 
 def _lead(rep: Report, outcome):
@@ -487,8 +483,8 @@ def _follow_up(rep: Report):
     )
     top = sorted(enumerate(rep.folder.bugs, 1), key=rank)
     said = [
-        f"{fmt_finding_id(n)} {md.one_line(bug_title(b, rep.folder.run_dir) or 'untitled')} ({md.one_line(rating(b))})"
-        for n, b in top[:3]
+        f"{bug_named(b, md.one_line(bug_title(b, rep.folder.run_dir) or 'untitled'))} ({md.one_line(rating(b))})"
+        for _, b in top[:3]
     ]
     parts = (
         [f"Key findings: {'; '.join(said)}" + (f"; +{len(top) - 3} more" if len(top) > 3 else "") + "."] if said else []
@@ -839,7 +835,7 @@ def _case_evidence(rep: Report, c):
     err = core.as_text(c.get("evidence_error")).strip()
     if err and not shown:
         shown = [md.cell(f"evidence capture failed: {err}")]
-    found = _finding_ids(rep, c)
+    found = _case_bug_names(rep, c)
     said = core.as_text(c.get("bug")).strip()
     keys = [k for k in dict.fromkeys(workspace.KEY_RE.findall(said.upper())) if not re.fullmatch(r"BUG-\d+", k)]
     other = keys if found else [md.cell(said)] if said and results.names_bug(said) else []  # a Jira key it names
@@ -1016,14 +1012,13 @@ def _finding_items(rep: Report, b, owners):
     )
 
 
-def finding_blocks(rep: Report, n, b, owners):
+def finding_blocks(rep: Report, b, owners):
     items, draft, found = _finding_items(rep, b, owners)
-    lines = [f"- **{k}:** {md.cell(display_text(rep, v))}" for k, v in items]
+    lines = [f"- **{k}:** {md.cell(v)}" for k, v in items]
     steps = draft.steps or (found[0].get("steps") if found and isinstance(found[0].get("steps"), list) else [])
     if steps:
         lines.append(
-            "- **Reproduction Steps:**\n"
-            + "\n".join(f"  {i}. {md.paragraph(display_text(rep, x))}" for i, x in enumerate(steps, 1))
+            "- **Reproduction Steps:**\n" + "\n".join(f"  {i}. {md.paragraph(x)}" for i, x in enumerate(steps, 1))
         )
     else:
         lines.append("- **Reproduction Steps:** Not recorded")
@@ -1036,15 +1031,11 @@ def finding_blocks(rep: Report, n, b, owners):
     lines.append(f"- **Evidence:** {', '.join(shown) or 'None attached'}")
     lines.append(f"- **Recommendation:** {md.cell(_bug_advice(rep, b, found))}")
     title = draft.title or core.as_text(b.get("title")) or bug_label(b) or "untitled finding"
-    return [f"### {fmt_finding_id(n)} — {md.heading(title)}", bullets(lines)]
+    return [f"### {' — '.join(x for x in (b.get('id'), md.heading(title)) if x)}", bullets(lines)]
 
 
 def findings_section(rep: Report):
-    return [
-        x
-        for n, (b, o) in enumerate(zip(rep.folder.bugs, rep.owners, strict=True), 1)
-        for x in finding_blocks(rep, n, b, o)
-    ]
+    return [x for b, o in zip(rep.folder.bugs, rep.owners, strict=True) for x in finding_blocks(rep, b, o)]
 
 
 # ---------- Source Code Analysis (only when the plan holds one: never made up from the code map)
@@ -1395,8 +1386,8 @@ def regression_section(rep: Report):
 # ---------- Risks (in Risks and Open Questions)
 def _confirmed_problems(rep: Report):
     out = [
-        f"{fmt_finding_id(n)} {md.one_line(bug_title(b, rep.folder.run_dir) or 'untitled')} ({md.one_line(severity(b))}): a confirmed defect."
-        for n, b in enumerate(rep.folder.bugs, 1)
+        f"{bug_named(b, md.one_line(bug_title(b, rep.folder.run_dir) or 'untitled'))} ({md.one_line(severity(b))}): a confirmed defect."
+        for b in rep.folder.bugs
         if results.first_word(b.get("classification")) == "confirmed" and not filing_doubt(b, rep.folder)
     ]
     named = lambda c: " ".join(x for x in (fmt_case_id(c["id"]), md.one_line(c.get("title"))) if x)
@@ -1412,9 +1403,9 @@ def _confirmed_problems(rep: Report):
 
 def _potential_concerns(rep: Report):
     out = [
-        f"{fmt_finding_id(n)} {md.one_line(bug_title(b, rep.folder.run_dir) or 'untitled')} ({md.one_line(rating(b))})"
+        f"{bug_named(b, md.one_line(bug_title(b, rep.folder.run_dir) or 'untitled'))} ({md.one_line(rating(b))})"
         + (f": {md.one_line(filing_doubt(b, rep.folder))}" if filing_doubt(b, rep.folder) else "")
-        for n, b in enumerate(rep.folder.bugs, 1)
+        for b in rep.folder.bugs
         if results.first_word(b.get("classification")) != "confirmed" or filing_doubt(b, rep.folder)
     ]
     out += [
@@ -1477,12 +1468,28 @@ def risks_section(rep: Report):
 
 # ---------- Questions for the Team
 def question_entries(rep: Report):
-    """[(Q-id, question or None, QUESTION case or None)]: every merged question (the open ones first, by priority, then
-    the resolved ones), then each inconclusive case no open question is about."""
+    """[(Qn, question or None, QUESTION case or None)]: every merged question (the open ones first, by priority, then
+    the resolved ones), then each inconclusive case no open question is about. A question goes by the id its text
+    starts with (`Q1 [HIGH] …`, as the plan numbers them) while no other has it; the rest are numbered on past them."""
     open_qs = [q for q in rep.questions if not q["resolved"]]
     out: list[tuple[JsonObj | None, JsonObj | None]] = [(q, None) for q in rep.questions]
     out += [(None, c) for c in rep.folder.cases if c["status"] == "QUESTION" and not results.asked(c, open_qs)]
-    return [(fmt_question_id(n), q, c) for n, (q, c) in enumerate(out, 1)]
+    own = [_own_number(q["text"]) if q else 0 for q, _ in out]
+    nxt, taken, ids = max(own, default=0), set(), []
+    for n in own:
+        if not n or n in taken:
+            nxt += 1
+            n = nxt
+        taken.add(n)
+        ids.append(f"Q{n}")
+    return [(qid, q, c) for qid, (q, c) in zip(ids, out, strict=True)]
+
+
+def _own_number(text):
+    """The number of the id a question's text starts with (`Q3 [LOW] …`, `[HIGH] Q3: …`), else 0."""
+    lead = QUESTION_LEAD.match(text)
+    m = re.search(r"q(\d+)", lead.group(0) if lead else "", re.I)
+    return int(m.group(1)) if m else 0
 
 
 def _question_status(q):
@@ -1502,7 +1509,7 @@ def questions_section(rep: Report):
                 x for x in (q["answer"], q.get("resolution_impact") and f"Impact: {q['resolution_impact']}") if x
             )
             items = [
-                ("Question", q["text"] + (f" (raised in {where})" if where else "")),
+                ("Question", question_said(q) + (f" (raised in {where})" if where else "")),
                 ("Status", _question_status(q)),
                 ("Current Assumption", q.get("assumption") or NO_ASSUMPTION),
                 ("Resolution", (answer or "Resolved") if q["resolved"] else "Pending"),
@@ -1569,7 +1576,7 @@ def data_changes_section(rep: Report):
 # ---------- Recommendations and Next Steps
 def _bug_recs(rep: Report):
     out = []
-    for n, b in enumerate(rep.folder.bugs, 1):
+    for b in rep.folder.bugs:
         found = _found_by(rep, b)
         prio = (
             "High"
@@ -1578,7 +1585,7 @@ def _bug_recs(rep: Report):
             if results.first_word(b.get("classification")) == "confirmed"
             else "Low"
         )
-        what = f"{fmt_finding_id(n)} {bug_title(b, rep.folder.run_dir) or 'untitled'}"
+        what = bug_named(b, bug_title(b, rep.folder.run_dir) or "untitled")
         out.append((prio, f"{what}: {_bug_advice(rep, b, found)}", f"{_classification(rep, b)}, {severity(b)}."))
     return out
 
@@ -1589,7 +1596,11 @@ def _question_recs(rep: Report):
         if q is not None and not q["resolved"]:
             prio = ("High", "Medium", "Low")[results.question_rank(q)]
             out.append(
-                (prio, f"Answer {qid}: {q['text']}", "An open question leaves the expected behaviour unconfirmed.")
+                (
+                    prio,
+                    f"Answer {qid}: {question_said(q)}",
+                    "An open question leaves the expected behaviour unconfirmed.",
+                )
             )
         elif c is not None:
             out.append(
@@ -1708,9 +1719,8 @@ def recommendations_section(rep: Report):
 def evidence_section(rep: Report):
     if not rep.evidence:
         return []
-    text = lambda x: md.one_line(x.rel).replace("[", "\\[").replace("]", "\\]")
-    link = lambda x: md.Raw(f"[{text(x)}]({quote(x.rel)})")
-    return [table(("Reference", "Description", "Location"), [(x.ref, x.desc, link(x)) for x in rep.evidence])]
+    link = lambda x: md.Raw(f"[{_link_text(x.rel)}]({quote(x.rel)})")
+    return [table(("Description", "Location"), [(x.desc, link(x)) for x in rep.evidence])]
 
 
 def _demote(blocks):

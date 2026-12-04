@@ -1804,9 +1804,9 @@ class Traceability(Rendering):
             ],
         }
         d, r = self.render_run([("form", run)], plan=PLAN1_ANSWERED)
-        self.assertIn("| AC-002 | Rejects 131 | TC-002 | Not Met | TC-002 failed; 1 serious confirmed defect(s) |", r)
-        self.assertIn("| TC-002 | [AC-002] Reject 131 | AC-002 | Error shown | — | FAIL | F-001 |", r)  # its finding
-        self.assertIn("- **Description:** Speed accepts 131 (on /form; found by TC-002 (AC-002)).\n", r)  # its case
+        self.assertIn("| AC-2 | Rejects 131 | TC-2 | Not Met | TC-2 failed; 1 serious confirmed defect(s) |", r)
+        self.assertIn("| TC-2 | [AC-2] Reject 131 | AC-2 | Error shown | — | FAIL | BUG-1 |", r)  # its bug
+        self.assertIn("- **Description:** Speed accepts 131 (on /form; found by TC-2 (AC-2)).\n", r)  # its case
         h = self.handoff(d)
         self.assertIn("### BUG-1 Speed accepts 131 (HIGH, CONFIRMED)\n\n- Page /form · found by TC-2 (AC-2)\n", h)
 
@@ -1822,7 +1822,7 @@ class Traceability(Rendering):
             self.handoff(d),
         )
         self.assertIn("**Partially Passed** (2/2 test cases passed) — requirements changed: description changed", r)
-        self.assertIn("| AC-001 | Saves 0-130 | TC-001 | Partially Met | requirements changed |", r)
+        self.assertIn("| AC-1 | Saves 0-130 | TC-1 | Partially Met | requirements changed |", r)
 
 
 if __name__ == "__main__":

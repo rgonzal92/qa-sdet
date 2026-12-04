@@ -28,6 +28,9 @@ CASE_WORD = {
     "QUESTION": "INCONCLUSIVE",
 }
 COVERAGE_ICON = {"pass": "✅", "fail": "❌", "blocked": "⛔"}
+# a question's id and priority tags, in either order, as results.QUESTION_TAG reads them: `Q1: [BLOCKING] `, `[blocking]
+# Q1 ` (question_said)
+QUESTION_LEAD = re.compile(r"(?:\s*(?:q\d+\b|\[(?:blocking|high|low)\])[\s:.)–-]*)*", re.I)
 
 
 @core.record
@@ -636,6 +639,12 @@ def history_table(run_dir, key, now):
     if stamps in ([], [now]):
         return ""
     return "\n".join([md.row("Date", "Build", "Verdict", "Cases", "Bugs"), "|---|---|---|---|---|", *rows])
+
+
+def question_said(q):
+    """A question's text without its leading id and priority tags: REPORT.md and the Jira comment show each once, on
+    their own."""
+    return QUESTION_LEAD.sub("", q["text"], 1) or q["text"]
 
 
 def question_text(q, bare=False):

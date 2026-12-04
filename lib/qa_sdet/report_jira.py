@@ -5,9 +5,6 @@ import re
 
 from . import core, report_blocks, results, workspace
 
-# a question's id and priority tags, in either order, as results.QUESTION_TAG reads them: `Q1: [BLOCKING] `, `[blocking] Q1 `
-QUESTION_LEAD = re.compile(r"(?:\s*(?:q\d+\b|\[(?:blocking|high|low)\])[\s:.)–-]*)*", re.I)
-_PAD_ID_RE = re.compile(r"^([A-Za-z]+-)(\d)$")
 _SORT_ID_RE = re.compile(r"^([A-Za-z]+)-(\d+)$")
 _MD_ESCAPE_RE = re.compile(r"([\\*_`~])")
 NO_ISSUES = "No additional issues were identified within the tested scope."
@@ -43,11 +40,6 @@ def _sentence(text):
     return f"{text}." if text and text[-1] not in ".!?…" else text
 
 
-def _fmt_id(cid):
-    """TC-1 shown as TC-01, for the comment only: plan.json, the run files and the evidence keep TC-1."""
-    return _md_text(_PAD_ID_RE.sub(r"\g<1>0\2", _flat(cid)))
-
-
 def _case_sort_key(idx, c):
     """TC-2 before TC-10; an id of another shape after them, in its place."""
     m = _SORT_ID_RE.match(_flat(c.get("id")))
@@ -70,7 +62,7 @@ def _prior_suffix(c, builds):
 
 
 def _case_line(c, builds):
-    """`- **TC-01** `[TAG]` — title. What it saw.`: a failure says its actual and expected result, whole."""
+    """`- **TC-1** `[TAG]` — title. What it saw.`: a failure says its actual and expected result, whole."""
     title, said = _md_text(c.get("title")), _md_text(c.get("actual")) or _md_text(c.get("notes"))
     st = c["status"]
     if st == "FAIL":
@@ -90,7 +82,7 @@ def _case_line(c, builds):
         body = [_sentence(title), _sentence(said)]
     body += [_prior_suffix(c, builds)] if c.get("prior") or c.get("kept") else []
     text = " ".join(x for x in body if x)
-    return f"- **{_fmt_id(c['id'])}** `[{report_blocks.CASE_WORD[st]}]`" + (f" — {text}" if text else "")
+    return f"- **{_md_text(c['id'])}** `[{report_blocks.CASE_WORD[st]}]`" + (f" — {text}" if text else "")
 
 
 def _bug_notes(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
@@ -118,7 +110,7 @@ def _additional_notes(t, i: report_blocks.TicketResult, folder: report_blocks.Fo
     # no verdict counts a case whose ticket is no plan ticket's: PASS WITH NOTES, and REPORT.md says which case failed
     lost = [
         " ".join(
-            x for x in (_fmt_id(c["id"]), _md_text(c.get("title")), results.LOST_WORD.get(c["status"], "not run")) if x
+            x for x in (_md_text(c["id"]), _md_text(c.get("title")), results.LOST_WORD.get(c["status"], "not run")) if x
         )
         for c in results.unowned(folder.cases, folder.keys)
     ]
@@ -143,7 +135,7 @@ def comment(t, i: report_blocks.TicketResult, folder: report_blocks.Folder):
     in id order with its tag and what it saw, then the notes (why it is blocked, changed requirements, cases no
     verdict counts, uncovered ACs, the fix, the bugs by title, filed or not, its open blocking questions). No draft
     ids, no paths, no placeholders, nothing cut."""
-    open_qs = [QUESTION_LEAD.sub("", q["text"], 1) or q["text"] for q in i.verdict.questions]  # no id, no tags
+    open_qs = [report_blocks.question_said(q) for q in i.verdict.questions]  # no id, no tags
     every = i.mine + i.prior
     fix = t.get("fix_version")
     # JSON true is no version

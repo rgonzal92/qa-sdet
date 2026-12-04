@@ -1018,13 +1018,13 @@ class CarryPrior(Rendering):
             ],
         )
         self.assertIn(
-            "| TC-001 | [AC-001] Save 130 | AC-001 | Saved | Saved (verified on build 1.42, not re-run here) | PASS |",
+            "| TC-1 | [AC-1] Save 130 | AC-1 | Saved | Saved (verified on build 1.42, not re-run here) | PASS |",
             r,
         )
-        self.assertEqual(sum(ln.startswith("| TC-001 |") for ln in r.splitlines()), 1)  # not also a current pass
-        self.assertIn("| AC-001 | Saves 0-130 | TC-001 | Partially Met | TC-001 verified on an earlier build |", r)
+        self.assertEqual(sum(ln.startswith("| TC-1 |") for ln in r.splitlines()), 1)  # not also a current pass
+        self.assertIn("| AC-1 | Saves 0-130 | TC-1 | Partially Met | TC-1 verified on an earlier build |", r)
         prior_entry = (
-            r"\n- \*\*TC-01\*\* `\[PASS\]` — Save 130\.( Saved\.)? \(verified on build 1\.42, not re-run on 1\.43\)\n"
+            r"\n- \*\*TC-1\*\* `\[PASS\]` — Save 130\.( Saved\.)? \(verified on build 1\.42, not re-run on 1\.43\)\n"
         )
         self.assertRegex(draft, prior_entry)  # the case says the build it passed on
 
@@ -1047,7 +1047,7 @@ class CarryPrior(Rendering):
         draft = (d / "jira-comment.txt").read_text()
         self.assertTrue(draft.startswith("**QA Status:** Blocked (2/2)\n\n**Build/Version:** 1.43 ("), draft)
         self.assertIn(  # which build it is from
-            "\n- **TC-02** `[PASS]` — Reject 131. Error shown. (verified on build 1.42, not re-run on 1.43)\n", draft
+            "\n- **TC-2** `[PASS]` — Reject 131. Error shown. (verified on build 1.42, not re-run on 1.43)\n", draft
         )
 
     def test_a_pass_of_an_attempt_that_ended_blocked_does_not_stand_for_a_case_not_run_again(self):  # a false PASS
@@ -1106,7 +1106,7 @@ class CarryPrior(Rendering):
         draft = (d / "jira-comment.txt").read_text()
         self.assertTrue(draft.startswith("**QA Status:** Partially Passed (2/2)\n\n**Build/Version:** 1.43 ("), draft)
         self.assertIn(
-            "\n- **TC-02** `[PASS]` — Reject 131. Error shown. (verified on build 1.42, not re-run on 1.43)\n", draft
+            "\n- **TC-2** `[PASS]` — Reject 131. Error shown. (verified on build 1.42, not re-run on 1.43)\n", draft
         )
         _, r = self.stopped_before_list("unknown")
         self.assertIn("\n\nall 2 cases passed\n\n", r)  # an unknown build can't be compared: What to do names it
@@ -1134,13 +1134,13 @@ class CarryPrior(Rendering):
             r = report.render_handoff(d)
             self.assertEqual(r.split("\n\n")[2], "TC-2 blocked", kept)
             self.assertIn(
-                "| TC-002 | [AC-002] Reject 131 | AC-002 | Error shown | no zone to edit | BLOCKED | — |", report_md
+                "| TC-2 | [AC-2] Reject 131 | AC-2 | Error shown | no zone to edit | BLOCKED | — |", report_md
             )
             self.assertNotRegex(report_md, "not re-run|prior build|earlier build|(verified|passed) on build 1.42")
             for text in (r, draft):  # no pass from 1.42 stands for this run
                 self.assertNotRegex(text, "not re-run|prior build|(PASS|passed) on build 1.42")
             self.assertTrue(draft.startswith("**QA Status:** Blocked (1/2)\n\n**Build/Version:** "), draft)
-            self.assertIn("\n- **TC-02** `[BLOCKED]` — Reject 131. no zone to edit.\n", draft)
+            self.assertIn("\n- **TC-2** `[BLOCKED]` — Reject 131. no zone to edit.\n", draft)
             self.assertEqual(report.run_summary(d)[2], "PROJ-1 ⛔ BLOCKED")
             self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "⛔ BLOCKED"})
 
@@ -1221,7 +1221,8 @@ class ReSightedDraft(Rendering):
             [("form", {**form, "bugs": [seen("/form")]}), ("list", {**lst, "bugs": [seen("/list"), other]})], plan=plan
         )
         r = report.render_handoff(d)
-        self.assertEqual(report_md.count("### F-"), 2, report_md)  # the re-sighted bug once, and the other
+        found = (report_md.count("\n### Speed accepts 131\n"), report_md.count("\n### Older crash\n"))
+        self.assertEqual(found, (1, 1), report_md)  # the re-sighted bug once, and the other, each by its title
         self.assertEqual(r.count(f"### known bug {h} Speed accepts 131"), 1, r)
         self.assertEqual(r.count(f"Check the bug: known bug {h}"), 1, r)
         self.assertIn("### known bug abc123def456 Older crash", r)

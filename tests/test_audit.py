@@ -423,7 +423,7 @@ class AuditBugs(Rendering):
         findings = report.render_report(d)
         self.assertIn("- **Confidence:** Medium\n", findings)
         self.assertIn(f"- **Recommendation:** Check before filing: {doubt}. Fix it", findings)
-        self.assertIn(f"F-001 Speed accepts 131 (HIGH): {doubt}.", findings)  # a potential concern, not confirmed
+        self.assertIn(f"BUG-1 Speed accepts 131 (HIGH): {doubt}.", findings)  # a potential concern, not confirmed
         for text in ("draft oracle x", "draft case TC-1 rests on open Q1", "found on a page whose run x"):
             self.assertTrue(text.startswith(audit.DOUBTS), text)  # what the report takes for a doubt
         self.assertFalse("draft names no **Oracle:**".startswith(audit.DOUBTS))  # the draft's form, not its truth
@@ -479,8 +479,8 @@ class AuditBugs(Rendering):
         rep = (d / "REPORT.md").read_text()
         self.assertIn("- TC-2 has no evidence image: take it or say why.\n", r)
         self.assertIn("- TC-3 has no evidence image: take it or say why.\n", r)
-        self.assertIn("- TC-002 has no evidence image.\n", rep)
-        self.assertIn("- TC-003 has no evidence image.\n", rep)
+        self.assertIn("- TC-2 has no evidence image.\n", rep)
+        self.assertIn("- TC-3 has no evidence image.\n", rep)
         self.assertNotIn("TC-1 has no evidence image", r)
         self.assertNotIn("TC-4 has no evidence image", r)
 

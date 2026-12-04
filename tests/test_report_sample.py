@@ -65,22 +65,24 @@ class Sample(Rendering):
         # the outcome first, as the Jira comment's QA Status says it, with what was tested
         self.assertIn("| Outcome | Failed |", r1)
         self.assertIn("| Outcome | Inconclusive |", r2)
-        self.assertIn("Outcome: **Failed** (1/2 test cases passed) — TC-002 failed (AC-002); F-001 HIGH.", r1)
+        self.assertIn("Outcome: **Failed** (1/2 test cases passed) — TC-2 failed (AC-2); BUG-1 HIGH.", r1)
         # cross-references: the Results row names the AC, its finding and its image; the finding its evidence
         self.assertIn(
-            "| TC-002 | [AC-002] Reject 131 | AC-002 | Error shown | 131 saved | FAIL | [E-001](evidence/TC-2.png), F-001 |",
+            "| TC-2 | [AC-2] Reject 131 | AC-2 | Error shown | 131 saved | FAIL | [screenshot](evidence/TC-2.png), BUG-1 |",
             r1,
         )
         self.assertIn(
-            "- **Evidence:** [E-002](bugs/BUG-1.md), [E-003](evidence/BUG-1.png), [E-004](repro/BUG-1.spec.ts)\n", r1
+            "- **Evidence:** [bug draft](bugs/BUG-1.md), [screenshot](evidence/BUG-1.png), [repro spec](repro/BUG-1.spec.ts)\n",
+            r1,
         )
+        self.assertIn("### BUG-1 — Speed accepts 131\n", r1)  # a bug goes by its draft's number
         self.assertEqual(
-            re.findall(r"(?m)^\| (E-\d{3}) \|", section(r1, "Supporting Evidence")),
-            ["E-001", "E-002", "E-003", "E-004"],
+            re.findall(r"(?m)^\| .+? \| \[(.+?)\]\(", section(r1, "Supporting Evidence")),
+            ["evidence/TC-2.png", "bugs/BUG-1.md", "evidence/BUG-1.png", "repro/BUG-1.spec.ts"],
         )
-        self.assertIn("| TC-004 | [AC-001] Ties | AC-001 | Stable | Order of ties unspecified | INCONCLUSIVE | — |", r2)
-        self.assertIn("### Q-001\n\n- **Question:** Is 0 a valid speed? (raised in /form)", r1)
-        self.assertIn("- **Question:** TC-004 Ties is inconclusive: Order of ties unspecified", r2)
+        self.assertIn("| TC-4 | [AC-1] Ties | AC-1 | Stable | Order of ties unspecified | INCONCLUSIVE | — |", r2)
+        self.assertIn("### Q1\n\n- **Question:** Is 0 a valid speed? (raised in /form)", r1)
+        self.assertIn("- **Question:** TC-4 Ties is inconclusive: Order of ties unspecified", r2)
         # the handoff: file the bug before posting the comment, and the post is one command on the run's own file
         h1 = self.handoff(d1)
         self.assertEqual(h1.split("\n\n")[1], "❌ FAIL · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug")
@@ -98,10 +100,10 @@ class Sample(Rendering):
                 self.assertNotIn(absent, r)
         c1, c2 = ((d / "jira-comment.txt").read_text() for d in (d1, d2))
         self.assertTrue(c1.startswith("**QA Status:** Failed (1/2)\n\n**Build/Version:** 1.42\n\n"), c1)
-        self.assertIn("- **TC-02** `[FAIL]` — Reject 131. **Actual:** 131 saved. **Expected:** Error shown.\n", c1)
+        self.assertIn("- **TC-2** `[FAIL]` — Reject 131. **Actual:** 131 saved. **Expected:** Error shown.\n", c1)
         self.assertIn("- **Bug:** Speed accepts 131 (HIGH), not filed yet", c1)
         self.assertTrue(c2.startswith("**QA Status:** Inconclusive (1/2)\n\n**Build/Version:** 1.42\n\n"), c2)
-        self.assertIn("- **TC-04** `[INCONCLUSIVE]` — Ties. Order of ties unspecified.\n", c2)
+        self.assertIn("- **TC-4** `[INCONCLUSIVE]` — Ties. Order of ties unspecified.\n", c2)
         self.assertEqual(sorted(p.name for p in d1.glob("jira-comment*")), ["jira-comment.txt"])  # no .md twin
         idx = (self.proj / "qa-out/README.md").read_text()
         self.assertIn("| [PROJ-1 — Speed limit form](PROJ-1/REPORT.md) | ticket | PROJ-1 ❌ FAIL | 1 |", idx)
@@ -126,6 +128,37 @@ class Sample(Rendering):
         return [(r1, self.handoff(d1)), (r2, self.handoff(d2))] + [
             (report.render_report(d), self.handoff(d)) for d in (both, explore, plan_only)
         ]
+
+    def test_one_id_form_in_every_rendered_sample(self):
+        """`TC-1`, `AC-1`, `Q1`, `IMP-1`, `BUG-1` wherever a person reads one: no zero-padded id, no `E-nnn` evidence
+        id and no `F-nnn` finding id in REPORT.md, the handoff or a Jira comment."""
+        texts = [t for pair in self.every_kind() for t in pair]
+        comments = list((self.proj / "qa-out").rglob("jira-comment*.txt"))
+        self.assertGreaterEqual(len(comments), 4)
+        for text in texts + [p.read_text() for p in comments]:
+            self.assertNotRegex(text, r"\b(?:TC|AC|IMP)-0|\bQ-\d|\b[EF]-\d")
+
+    def test_a_question_shows_its_id_and_rank_once(self):
+        """Found reading a report: `Q-001`, then `Q1 [HIGH]` in its text, then `Open (High)`."""
+        plan = {**self.PLANS["PROJ-1"], "questions": ["Q1 [HIGH] Is 0 a valid speed?", "Units?"]}
+        _, r = self.folder("PROJ-1", [("form", {**RUN_FORM, "questions": []})], plan=plan)
+        qs = section(r, "Questions for the Team")
+        said = "#### Q1\n\n- **Question:** Is 0 a valid speed? (raised in test plan)\n- **Status:** Open (High)\n"
+        self.assertIn(said, qs)
+        self.assertIn("#### Q2\n\n- **Question:** Units? (raised in test plan)\n- **Status:** Open\n", qs)
+        self.assertEqual((qs.count("Q1"), qs.count("High"), r.count("[HIGH]")), (1, 1, 0))
+        self.assertIn("| Answer Q1: Is 0 a valid speed? |", r)
+
+    def test_a_bug_with_no_draft_goes_by_its_title(self):
+        known = {k: v for k, v in RUN_FORM["bugs"][0].items() if k not in ("draft_path", "evidence", "annotated")}
+        run = {
+            **RUN_FORM,
+            "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "bug": "61e2ff0fb387"}],
+            "bugs": [{**known, "hash": "61e2ff0fb387"}],
+        }
+        _, r = self.folder("PROJ-1", [("form", run)])
+        self.assertIn("\n### Speed accepts 131\n", r)
+        self.assertIn("| FAIL | Speed accepts 131 |", r)  # the case that found it names it
 
     def test_every_heading_table_fence_and_fold_has_blank_lines_around_it(self):
         for text in (t for pair in self.every_kind() for t in pair):
@@ -163,7 +196,7 @@ class Sample(Rendering):
         d, r = self.folder("PROJ-1", [("form", run)])
         comment = (d / "jira-comment.txt").read_text()
         self.assertEqual((section(r, "Results").count(long), comment.count(long)), (1, 1))
-        self.assertIn(f"- **TC-02** `[FAIL]` — Reject 131. **Actual:** {long} **Expected:** ", comment)  # never cut
+        self.assertIn(f"- **TC-2** `[FAIL]` — Reject 131. **Actual:** {long} **Expected:** ", comment)  # never cut
         self.assertNotIn("…", r + comment)
 
     def test_the_comment_lists_a_bug_once_with_no_draft_id_or_path(self):
@@ -171,7 +204,7 @@ class Sample(Rendering):
         for d in (d1, d2):
             comment = (d / "jira-comment.txt").read_text()
             self.assertEqual(comment.count("- **Bug:** "), 1, comment)  # a case's BUG-1 is no Jira key
-            self.assertIn("\n- **TC-0", comment)  # a case goes by the id the plan gives it, two digits
+            self.assertRegex(comment, r"\n- \*\*TC-[1-9]\*\* ")  # a case goes by the id the plan gives it
             self.assertNotRegex(comment, r"BUG-|/qa-out/|&lt;|<[A-Za-z]")
         jira = {**RUN_FORM, "cases": [RUN_FORM["cases"][0], {**RUN_FORM["cases"][1], "bug": "BUG-1, PROJ-55"}]}
         d, r = self.folder("PROJ-1", [("form", jira)])
@@ -180,8 +213,8 @@ class Sample(Rendering):
             (d / "jira-comment.txt").read_text(),
         )
         self.assertIn(
-            "| FAIL | [E-001](evidence/TC-2.png), F-001, PROJ-55 |", r
-        )  # its finding and the Jira key it names
+            "| FAIL | [screenshot](evidence/TC-2.png), BUG-1, PROJ-55 |", r
+        )  # its bug and the Jira key it names
 
     def test_the_comment_names_a_known_bug_by_its_hash(self):
         """Found live: a case said "Known bug 61e2ff0fb387" and the Bug line gave a title only: nothing tied the two,
@@ -214,10 +247,10 @@ class Sample(Rendering):
                 self.assertIn(f"Answer: {asked}", steps)
                 self.assertNotIn("Answer the question TC-4 raised", steps)
                 qs = section((d / "REPORT.md").read_text(), "Questions for the Team")
-                self.assertEqual(qs.count("### Q-"), 1)  # one question, not the case again
+                self.assertEqual(len(re.findall(r"(?m)^#### Q\d+$", qs)), 1)  # one question, not the case again
         d, r = self.folder("PROJ-2", [("list", {**RUN_LIST, "questions": ["Is the header fixed?"]})])
         self.assertIn("Answer the question TC-4 raised: see Results.", todo(self.handoff(d)))  # another: both stand
-        self.assertEqual(section(r, "Questions for the Team").count("### Q-"), 2)
+        self.assertEqual(re.findall(r"(?m)^#### (Q\d+)$", section(r, "Questions for the Team")), ["Q1", "Q2"])
 
     def test_no_comment_holds_a_placeholder(self):
         """Release names and the Fixed note only when known; an unknown build said in words; never `<…>` to fill in."""

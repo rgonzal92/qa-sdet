@@ -200,8 +200,8 @@ class PlanFindAndRetest(Rendering):
         for asked in ("No screenshot", "Add ", "evidence/"):  # a pass needs no image (changed 2026-12-02)
             self.assertNotIn(asked, checks)
         self.assertIn(
-            "\n- **TC-03** `[PASS]` — Sort. (verified on build 1.42, not re-run on 1.43)\n"
-            "- **TC-04** `[PASS]` — Ties. (verified on build 1.42, not re-run on 1.43)\n",
+            "\n- **TC-3** `[PASS]` — Sort. (verified on build 1.42, not re-run on 1.43)\n"
+            "- **TC-4** `[PASS]` — Ties. (verified on build 1.42, not re-run on 1.43)\n",
             (d / "jira-comment-PROJ-2.txt").read_text(),
         )
 
@@ -218,7 +218,7 @@ class PlanFindAndRetest(Rendering):
         self.assertIn("| Activity | Ticket Verification |", report_md)
         self.assertIn("1 case verified on prior build 1.42; not re-run here", r)
         self.assertIn(
-            "| TC-001 | [AC-001] Save 130 | AC-001 | Saved | (verified on build 1.42, not re-run here) | PASS | — |",
+            "| TC-1 | [AC-1] Save 130 | AC-1 | Saved | (verified on build 1.42, not re-run here) | PASS | — |",
             report_md,
         )
         self.assertIn(
@@ -227,8 +227,8 @@ class PlanFindAndRetest(Rendering):
         )
         draft = (d / "jira-comment.txt").read_text()
         self.assertIn(
-            "\n- **TC-01** `[PASS]` — Save 130. (verified on build 1.42, not re-run on 1.43)\n"
-            "- **TC-02** `[PASS]` — Reject 131. Error shown.\n",
+            "\n- **TC-1** `[PASS]` — Save 130. (verified on build 1.42, not re-run on 1.43)\n"
+            "- **TC-2** `[PASS]` — Reject 131. Error shown.\n",
             draft,
         )
         # If the retested case fails, the verdict is FAIL and so is the comment

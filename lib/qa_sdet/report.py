@@ -9,7 +9,7 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from . import (
     audit,
@@ -520,23 +520,24 @@ PLACEHOLDER_RE = re.compile(
     r"|(?:<|&lt;)(?:JIRA-KEY|PROJ|TICKET-ID|KEY)>"
 )
 COMMAND_RE = re.compile(r"(?:^|[\s`(])(acli\s+jira\b|qa-mem\s+[a-z][\w-]+)", re.M)
+# a link to a file of the folder's evidence (`[screenshot](evidence/TC-2.png)`), its target as written (quoted)
+EVIDENCE_LINK_RE = re.compile(r"\]\(((?:evidence|bugs|repro)/[^)\s]+)\)")
 
 
 def validate_report_artifacts(
     rep: Report, report_md: str, drafts: Mapping[str, str], evidence_items: Sequence[report_sections.EvidenceItem]
 ) -> list[str]:
     """What a reader must hear before REPORT.md and the Jira comments are handed over; [] when all hold: every cited
-    E-nnn is this folder's and on disk (non-empty); no file holds an unfilled placeholder or a secret-shaped value, and
-    REPORT.md no command (agents write the text these come from); the plan lint finds nothing it hasn't said already
-    (a case's unknown AC is a folder warning)."""
+    evidence file is this folder's and on disk (non-empty); no file holds an unfilled placeholder or a secret-shaped
+    value, and REPORT.md no command (agents write the text these come from); the plan lint finds nothing it hasn't said
+    already (a case's unknown AC is a folder warning)."""
     found = lambda pattern, body, g=0: list(dict.fromkeys(m.group(g) for m in pattern.finditer(body)))
-    by_ref, issues = {x.ref: x for x in evidence_items}, []
-    for ref in sorted(set(re.findall(r"\[(E-\d{3})\]\(", report_md))):
-        x = by_ref.get(ref)
-        if x is None:
-            issues.append(f"{ref} is cited but is no evidence file of this folder")
-        elif not report_blocks.has_image(Path(rep.folder.run_dir) / x.rel):
-            issues.append(f"{ref} ({x.rel}) is missing or empty")
+    rels, issues = {x.rel for x in evidence_items}, []
+    for rel in sorted({unquote(x) for x in EVIDENCE_LINK_RE.findall(report_md)}):
+        if rel not in rels:
+            issues.append(f"{rel} is cited but is no evidence file of this folder")
+        elif not report_blocks.has_image(Path(rep.folder.run_dir) / rel):
+            issues.append(f"{rel} is missing or empty")
     issues += [
         f"REPORT.md holds a command ({x} …): commands belong in the handoff" for x in found(COMMAND_RE, report_md, 1)
     ]
