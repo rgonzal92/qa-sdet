@@ -1327,7 +1327,13 @@ class ImpactWarnings(unittest.TestCase):
                 "change its own entry; one case may cover them all"
             ],
         )
-        for joined in ("Badge, dropdown", "Badge / dropdown", "Badge + dropdown"):
+        for one in ("Form.tsx (sections 4-1, 7, 8)", "NumericField in sections 4-1 7 and 8", "Rows 3/4"):
+            impact[0]["component"] = one  # one component: the list is of its parts or numbers
+            self.assertEqual(
+                [w for w in results.impact_warnings(self.plan(cases, impact)) if "component" in w], [], one
+            )
+        for joined in ("Badge, dropdown", "Badge / dropdown", "Badge + dropdown", "Page / Store.getTitles",
+                       "Badge (top) and dropdown"):  # fmt: skip
             impact[0]["component"] = joined
             self.assertEqual(len([w for w in results.impact_warnings(self.plan(cases, impact)) if "component" in w]), 1)
 

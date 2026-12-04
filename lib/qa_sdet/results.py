@@ -227,6 +227,17 @@ def build_rank(runs):
 
 IMP_ID = re.compile(r"IMP-\d+")
 SEVERAL = re.compile(r"\s(?:and|&)\s|[,/+]")  # a component field that joins two: "Badge and dropdown"
+# what a component's name may list without naming another: an aside in brackets, numbers ("sections 4-1, 7 and 8")
+_ASIDE = re.compile(r"\([^()]*\)")
+_NUMBERS = re.compile(r"\d[\w.-]*(?:\s*(?:,|/|\+|&|\band\b)?\s*\d[\w.-]*)+")
+
+
+def several_components(component: str) -> bool:
+    """The field joins two or more components: an aside in brackets and a list of numbers are one component's."""
+    text = component
+    while _ASIDE.search(text):
+        text = _ASIDE.sub("", text)
+    return bool(SEVERAL.search(_NUMBERS.sub("N", text)))
 
 
 def impact_items(plan: JsonObj) -> list[JsonObj]:
@@ -437,7 +448,7 @@ def _impact_map_warnings(plan: JsonObj) -> list[str]:
             if iid not in _impact_ids(by_id[tc]):
                 out.append(f"{iid} names {tc}, but {tc}'s impact_ids don't list {iid}: the two must agree")
         component = core.as_text(x.get("component")).strip()
-        if SEVERAL.search(component):
+        if several_components(component):
             where = core.norm_route(x.get("route"))
             out.append(
                 f"{iid}{f' ({where})' if where else ''} names several components ({component}): give each one that "
