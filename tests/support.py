@@ -19,7 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 from qa_sdet import cli as cli_mod
-from qa_sdet import core, ingest, report
+from qa_sdet import core, ingest, report, session
 
 FIX = ROOT / "tests/fixture-src"
 
@@ -75,6 +75,34 @@ def cli(*argv, stdin=None):
 def done(code, out="", err=""):
     """A finished playwright-cli run, as subprocess.run returns it."""
     return mock.Mock(returncode=code, stdout=out, stderr=err)
+
+
+class FakeBrowser:
+    """playwright-cli faked at the adapter, session.pw_run, for every module above it: each command, as playwright-cli
+    gets it (["playwright-cli", "-s=qa", ...]), is kept in `calls` and answered by `reply`, a function of the command
+    or a list of answers in turn; an exception, as an answer or as `reply` itself, is raised."""
+
+    def __init__(self, reply):
+        if isinstance(reply, BaseException):  # every command fails so
+            reply = lambda cmd, e=reply: e
+        self.reply, self.calls = (reply, None) if callable(reply) else (None, iter(reply)), []
+        self.patch = mock.patch.object(session, "pw_run", side_effect=self.run)
+
+    def run(self, args, env=None, timeout=None, cwd=None):
+        cmd = ["playwright-cli", *args]
+        self.calls.append(cmd)
+        reply, answers = self.reply
+        r = reply(cmd) if answers is None else next(answers)
+        if isinstance(r, BaseException):
+            raise r
+        return r
+
+    def __enter__(self):
+        self.patch.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self.patch.__exit__(*exc)
 
 
 def runfile(folder):

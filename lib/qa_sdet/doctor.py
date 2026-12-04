@@ -654,11 +654,11 @@ def _check_profile(out, ctx):
         out.line(False, "browser profile folders readable only by you", f"chmod 700 {' '.join(map(str, folders))}")
     if os.name == "nt":  # Windows can't tell what is open
         return
-    if session._session_open("qa"):
+    if session.session_open("qa"):
         minutes = session.idle_timeout_ms(cfg) // 60_000
         until = f"closes after {minutes} idle minutes" if minutes else "stays until closed"
         out.info(f"warm QA browser open (qa): runs reuse it and its sign-in; {until}, or qa-mem session-close")
-    if session._session_open("qa-login"):
+    if session.session_open("qa-login"):
         out.note(
             "a /qa-sdet:qa-login sign-in window is open and holds the profile",
             "finish /qa-sdet:qa-login (reply done), or qa-mem session-close",

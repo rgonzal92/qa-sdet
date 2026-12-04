@@ -3,11 +3,10 @@
 import builtins
 import importlib.util
 import json
-import subprocess
 import unittest
 from unittest import mock
 
-from support import Base, cli, done
+from support import Base, FakeBrowser, cli, done
 
 from qa_sdet import evidence
 
@@ -172,7 +171,7 @@ class ConsoleCardCommand(Base):
             calls.append(cmd)
             return said or done(0, console)
 
-        with mock.patch.object(subprocess, "run", side_effect=fake):
+        with FakeBrowser(fake):
             code, out, err = cli("console-card", str(png or self.png), *args)
         return code, (json.loads(out) if out.strip() else None), err, calls
 

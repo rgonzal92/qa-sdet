@@ -438,7 +438,7 @@ class ScopedProfiles(Base):
             self.config(**cfg)
             with mock.patch.object(subprocess, "run", return_value=done(0)):
                 self.assertEqual(cli("browser-open")[0], 0)
-        with mock.patch.object(session, "_session_open", return_value=True):
+        with mock.patch.object(session, "session_open", return_value=True):
             self.assertTrue(session.warm_open(core.config()))  # billing's, open now
             self.config(**a)
             self.assertFalse(session.warm_open(core.config()))
@@ -457,7 +457,7 @@ class ScopedProfiles(Base):
 
         with (
             mock.patch.object(subprocess, "run", side_effect=run),
-            mock.patch.object(session, "_session_open", side_effect=lambda n: n == "qa" and not seen),
+            mock.patch.object(session, "session_open", side_effect=lambda n: n == "qa" and not seen),
         ):
             self.assertEqual(cli("browser-open", "--session", "qa-login", "--headed")[0], 0)
         self.assertEqual(seen, [True])  # closed while main was still where its browser had it
@@ -572,7 +572,7 @@ class TargetedClose(Base):
         self.assertIn(str(ws), session._session_workspaces("qa"))
         still = iter([True, False])
         with (
-            mock.patch.object(session, "_session_open", side_effect=lambda n: next(still, False)),
+            mock.patch.object(session, "session_open", side_effect=lambda n: next(still, False)),
             mock.patch.object(subprocess, "run", return_value=done(0)) as run,
         ):
             session._close("qa", session.pw_env())
@@ -1211,7 +1211,7 @@ class WarmStart(Base):
             session.open_stamp().write_text(json.dumps(stamp))
         with (
             mock.patch.object(subprocess, "run", side_effect=seq) as mrun,
-            mock.patch.object(session, "_session_open", side_effect=lambda name: is_open and name == "qa"),
+            mock.patch.object(session, "session_open", side_effect=lambda name: is_open and name == "qa"),
         ):
             code, out, err = cli("page-start", self.URL)
         return code, json.loads(out), [c.args[0][2:] for c in mrun.call_args_list]
@@ -1375,7 +1375,7 @@ class AuthStates(Base):
             ))  # fmt: skip
         with (
             mock.patch.object(subprocess, "run", side_effect=seq) as mrun,
-            mock.patch.object(session, "_session_open", side_effect=lambda n: warm and n == "qa"),
+            mock.patch.object(session, "session_open", side_effect=lambda n: warm and n == "qa"),
             mock.patch.object(session, "warm_start", return_value=warm),
         ):
             code, out, err = cli("page-start", self.URL)
@@ -1459,7 +1459,7 @@ class LoginFinish(Base):
         it = iter(seq)
         with (
             mock.patch.object(subprocess, "run", side_effect=run) as mrun,
-            mock.patch.object(session, "_session_open", side_effect=lambda n: n in sockets),
+            mock.patch.object(session, "session_open", side_effect=lambda n: n in sockets),
         ):
             code, out, err = cli("login-finish", *args)
         return (
@@ -1603,7 +1603,7 @@ class SessionCloseAndReset(Base):
         (session.profiles_root() / ".other-app-x-chrome-12345678.signed-in").write_text("x")
         with (
             mock.patch.object(session, "pw", return_value=(True, "")),
-            mock.patch.object(session, "_session_open", side_effect=lambda n: n == "qa-login"),
+            mock.patch.object(session, "session_open", side_effect=lambda n: n == "qa-login"),
             mock.patch.object(subprocess, "run", return_value=done(0)) as run,
         ):
             code, out, _ = cli("session-close")
@@ -1612,7 +1612,7 @@ class SessionCloseAndReset(Base):
         self.assertTrue(mine.is_dir())  # close keeps the sign-in
         with (
             mock.patch.object(session, "pw", return_value=(True, "")),
-            mock.patch.object(session, "_session_open", return_value=False),
+            mock.patch.object(session, "session_open", return_value=False),
         ):
             code, out, _ = cli("session-reset")
         self.assertEqual(code, 0)
@@ -1629,7 +1629,7 @@ class SessionCloseAndReset(Base):
         (root / ".signed-in").write_text("2026-12-01 09:00\n")
         with (
             mock.patch.object(session, "pw", return_value=(True, "")),
-            mock.patch.object(session, "_session_open", return_value=False),
+            mock.patch.object(session, "session_open", return_value=False),
         ):
             self.assertEqual(cli("session-reset")[0], 0)
         self.assertFalse((root / "main").exists())
@@ -1652,7 +1652,7 @@ class SessionCloseAndReset(Base):
         session.profile_dir().symlink_to(elsewhere)
         with (
             mock.patch.object(session, "pw", return_value=(True, "")),
-            mock.patch.object(session, "_session_open", return_value=False),
+            mock.patch.object(session, "session_open", return_value=False),
         ):
             cli("session-reset")
         self.assertTrue((elsewhere / "keep").is_dir())

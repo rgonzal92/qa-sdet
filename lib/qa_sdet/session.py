@@ -349,7 +349,7 @@ def _drop_sign_in_captures(cfg):
     return n
 
 
-def _session_open(name):
+def session_open(name):
     """Whether playwright-cli holds session `name` open (in any project folder): its socket exists while it is open, and
     `close` removes it. playwright-cli puts them in $XDG_RUNTIME_DIR/playwright/cli, else <tmp>/pw-<user hash>/cli;
     where it can't be told (Windows), it is open."""
@@ -395,7 +395,7 @@ def _close(session, env, cfg=None):
     except (OSError, subprocess.TimeoutExpired):
         return  # the open reports a missing playwright-cli or a profile still in use
     for cwd in _session_workspaces(session, stamp.get("cwd") if isinstance(stamp, dict) else None):
-        if not _session_open(session):
+        if not session_open(session):
             break
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
             pw_run([f"-s={session}", "close"], env, 60, cwd=cwd)
@@ -456,14 +456,14 @@ def close_qa_safely(cfg=None, reason="") -> str:
 
     cfg = _cfg(cfg)
     open_stamp().unlink(missing_ok=True)
-    was_open = _session_open("qa")
+    was_open = session_open("qa")
     ok, why = pw(["close"], CLOSE_SECONDS)
     if not ok and "timed out" in why:
         killed = _force_stop_profile(profile_dir(cfg))
         plugin_log.notice(None, "browser_close_hung", {"killed": killed, "targeted": True})
         said = "browser close hung: stopped" if killed else "browser close hung; could not stop it"
     else:
-        if _session_open("qa"):  # opened from another workspace
+        if session_open("qa"):  # opened from another workspace
             _close("qa", pw_env(), cfg)
         said = "browser closed" if ok or was_open else "no browser open"
     if reason and said != "no browser open":
@@ -479,7 +479,7 @@ def _open_locked(cfg, url, session, headed, settle, user_agent):
     # both sessions use the config's profile, which opens in one browser only: the other one stops first. A sign-in
     # always stops a run's browser; a run stops qa-login only when it is open, or when the open finds the profile in use
     other = "qa-login" if session == "qa" else "qa"
-    closed = other == "qa" or _session_open(other)
+    closed = other == "qa" or session_open(other)
     if closed:
         _close(other, env, cfg)
     profile = ensure_profile_dir(cfg)  # after the close: the old `main` profile never moves under a running browser
@@ -1079,7 +1079,7 @@ def session_check(record=False, read_build=False, keep_open=False):
     try:
         for attempt in range(2):
             if attempt or not warm_start(cfg, base_url, env):
-                if _session_open("qa"):
+                if session_open("qa"):
                     close_qa(env, cfg)
                 with contextlib.redirect_stdout(io.StringIO()):
                     rc = browser_open(base_url, settle=None if keep_open else 0)
@@ -1127,7 +1127,7 @@ def warm_open(cfg) -> bool:
     except (OSError, ValueError):
         return False
     want = {"browser": cfg.get("browser"), "settle": None, "headed": False, "profile_key": profile_key(cfg)}
-    return isinstance(stamp, dict) and all(stamp.get(k) == v for k, v in want.items()) and _session_open("qa")
+    return isinstance(stamp, dict) and all(stamp.get(k) == v for k, v in want.items()) and session_open("qa")
 
 
 # One call that readies tab 0 for the next page: the media emulation a probe may have left undone, and the page
@@ -1204,7 +1204,7 @@ def start_page(cfg, hosts, url, settle=None, looks=()):
     env = pw_env()
     for attempt in range(2):
         if attempt or settle is not None or not warm_start(cfg, url, env):
-            if _session_open("qa"):
+            if session_open("qa"):
                 close_qa(env, cfg)
             err = io.StringIO()
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
@@ -1345,7 +1345,7 @@ def login_finish(read_build=False) -> int:
         raise core.BadInput(f"login-finish: qaBaseUrl {base_url!r} must be an http(s) URL in allowedHosts")
     env, sso = pw_env(), cfg.get("ssoHost")
     with profile_lock(cfg):
-        if not _session_open("qa-login"):
+        if not session_open("qa-login"):
             notice("session_handoff", {"mode": "profile_only_fallback"})
             return session_check(record=True, read_build=read_build, keep_open=True)
         sign_in = _sign_in_state(cfg, hosts, env, start_code(base_url, [], (), sso), "run-code", "qa-login")
@@ -1428,7 +1428,7 @@ def session_close() -> int:
     cfg = core.config()
     with profile_lock(cfg):
         said = close_qa_safely(cfg, reason="manual")
-        login = _session_open("qa-login")
+        login = session_open("qa-login")
         if login:
             _close("qa-login", pw_env(), cfg)
     print(said + ("; the sign-in window closed" if login else ""))
@@ -1444,7 +1444,7 @@ def session_reset() -> int:
     cfg = qa_config("session-reset")[0]  # a broken config would name `main`, maybe another config's profile
     with profile_lock(cfg):
         close_qa_safely(cfg, reason="reset")
-        if _session_open("qa-login"):
+        if session_open("qa-login"):
             _close("qa-login", pw_env(), cfg)
         p, legacy = profile_dir(cfg), legacy_profile(cfg)  # main, when the next open would make it this one
         for d in (p, legacy):
@@ -1467,13 +1467,23 @@ MAX_FRAMES = 5  # shown iframes read per page, by index
 FRAME = "iframe:visible >> nth={} >> internal:control=enter-frame >> :root"
 
 
-def pw(args, timeout):
-    """(ok, output) of one `playwright-cli -s=qa` command: its stdout, or the error text."""
+def pw_raw(args, timeout, env=None):
+    """One `playwright-cli -s=qa` command as subprocess.run gives it, every failure an exit 1: one that could not start
+    or hung (its error in stderr), and an error playwright-cli prints as its answer (`### Error`, exit 0). `env`:
+    pw_env()'s, unless given."""
     try:
-        r = pw_run(["-s=qa", *args], pw_env(), timeout)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return False, str(e)
-    if r.returncode or (r.stdout or "").lstrip().startswith("### Error"):
+        r = pw_run(["-s=qa", *args], pw_env() if env is None else env, timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:  # not installed, or hung: a failed command like any other
+        return subprocess.CompletedProcess(["playwright-cli", "-s=qa", *args], 1, "", str(e))
+    if r.returncode == 0 and (r.stdout or "").lstrip().startswith("### Error"):
+        return subprocess.CompletedProcess(r.args, 1, r.stdout, r.stderr or r.stdout)
+    return r
+
+
+def pw(args, timeout):
+    """(ok, output) of one `playwright-cli -s=qa` command (pw_raw): its stdout, or the error text."""
+    r = pw_raw(args, timeout)
+    if r.returncode:
         return False, (r.stderr or r.stdout or f"exited {r.returncode}").strip()
     return True, r.stdout or ""
 

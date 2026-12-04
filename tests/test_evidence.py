@@ -11,7 +11,7 @@ import unittest
 import zlib
 from unittest import mock
 
-from support import Base, cli, done
+from support import Base, FakeBrowser, cli, done
 
 from qa_sdet import core, evidence
 
@@ -451,7 +451,7 @@ class Evidence(Base):
 
         refused = core.BadInput(f"evidence: can't read {target_png}")
         with (
-            mock.patch.object(subprocess, "run", side_effect=fake),
+            FakeBrowser(fake),
             mock.patch.object(
                 evidence, "annotate", return_value=annotate, side_effect=refused if unreadable else None
             ) as ann,
@@ -503,7 +503,7 @@ class Evidence(Base):
         for exc in (subprocess.TimeoutExpired("playwright-cli", 60), FileNotFoundError("playwright-cli")):
             for how in (("--selector", "#msg"), ("--ref", "e12"), ("--locator", "getByRole('status')")):
                 with self.subTest(exc=type(exc).__name__, how=how[0]):
-                    with mock.patch.object(subprocess, "run", side_effect=exc):
+                    with FakeBrowser(exc):
                         code, out, err = cli("evidence", str(self.png), *how, "--label", LABEL)
                     self.assertEqual((code, out), (1, ""))
                     self.assertTrue(err.startswith("evidence: "), err)
@@ -648,7 +648,7 @@ class Evidence(Base):
                 self.png.write_bytes(raw_png)
                 return rc_res(boxes=boxes, shot=True, vw=vw, vh=vh)
 
-            with mock.patch.object(subprocess, "run", side_effect=fake):
+            with FakeBrowser(fake):
                 return cli("evidence", str(self.png), "--selector", "#msg", "--label", LABEL)
 
         # Single-color blank capture
@@ -675,7 +675,7 @@ class Evidence(Base):
                 png_path.write_bytes(raw_bytes)
                 return rc_res(boxes=[[40, 40, 50, 30]], shot=True, vw=200, vh=120)
 
-            with mock.patch.object(subprocess, "run", side_effect=fake):
+            with FakeBrowser(fake):
                 return cli("evidence", str(png_path), "--selector", "#msg", *extra, "--label", LABEL)
 
         # BUG-1.png auto-saves unmodified copy to .data/raw/BUG-1.png before annotating
@@ -734,7 +734,7 @@ class Evidence(Base):
             return outs.pop(0) if outs else done(0)
 
         with (
-            mock.patch.object(subprocess, "run", side_effect=fake),
+            FakeBrowser(fake),
             mock.patch.object(builtins, "__import__", no_pillow),
         ):
             code, out, _ = cli("evidence", str(self.png), "--selector", "#msg", "--label", LONG)
@@ -756,7 +756,7 @@ class Evidence(Base):
                 return outs.pop(0) if outs else done(0)
 
             with (
-                mock.patch.object(subprocess, "run", side_effect=fake),
+                FakeBrowser(fake),
                 mock.patch.object(builtins, "__import__", no_pillow),
             ):
                 code, out, _ = cli("evidence", str(self.png), *how, "--label", LABEL)
@@ -882,7 +882,7 @@ class Evidence(Base):
 
         outs = [rc_res(boxes=[[1, 2, 3, 4]])]
         with (
-            mock.patch.object(subprocess, "run", side_effect=lambda c, **kw: fake_pw(c, outs, **kw)),
+            FakeBrowser(lambda c, **kw: fake_pw(c, outs, **kw)),
             mock.patch.object(builtins, "__import__", no_pillow),
         ):
             code, out, _ = cli("evidence", str(self.png), "--selector", "#msg", "--label", LABEL)
@@ -891,7 +891,7 @@ class Evidence(Base):
 
         outs2 = [done(0)]
         with (
-            mock.patch.object(subprocess, "run", side_effect=lambda c, **kw: fake_pw(c, outs2, **kw)),
+            FakeBrowser(lambda c, **kw: fake_pw(c, outs2, **kw)),
             mock.patch.object(builtins, "__import__", no_pillow),
         ):
             code, out, _ = cli("evidence", str(self.png), "--no-box", "--label", LABEL)

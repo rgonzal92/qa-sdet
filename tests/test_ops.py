@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import Base, cli, core, done
+from support import Base, FakeBrowser, cli, core, done
 
 from qa_sdet import evidence, ops, workspace
 
@@ -1063,7 +1063,7 @@ class Prune(Base):
         # M3: page title containing 'already in use' on exit 0 must not trigger profile-in-use error
         self.config(browser="chrome")
         ok_out = "### Page\n- Page Title: Port already in use\n"
-        with mock.patch.object(subprocess, "run", side_effect=[done(0, out=ok_out)]):
+        with FakeBrowser([done(0, out=ok_out)]):
             code, out, err = cli("browser-open", "https://qa.example/")
         self.assertEqual((code, err), (0, ""))
         self.assertIn("Port already in use", out)
@@ -1092,7 +1092,7 @@ class Prune(Base):
             ssoHost="login.example.com",
         )
         page = "- Page URL: https://LOGIN.example.com/authorize?client_id=abc123&state=st4te\n- https://qa.example.com/z?tab=2\n"
-        with mock.patch.object(subprocess, "run", side_effect=[done(0, out=page)]):
+        with FakeBrowser([done(0, out=page)]):
             code, out, _ = cli("browser-open", "https://qa.example.com/")
         self.assertEqual(code, 0)
         self.assertNotIn("st4te", out)
@@ -1101,7 +1101,7 @@ class Prune(Base):
         # ssoHost with a port (doctor accepts it, the sign-in check compares it): the same host, so the query goes
         self.config(**{**json.loads(core.CONFIG.read_text()), "ssoHost": "login.example.com:8443"})
         page = "- Page URL: https://login.example.com:8443/authorize?state=st4te\n"
-        with mock.patch.object(subprocess, "run", side_effect=[done(0, out=page)]):
+        with FakeBrowser([done(0, out=page)]):
             out = cli("browser-open", "https://qa.example.com/")[1]
         self.assertIn("- Page URL: https://login.example.com:8443/authorize?…\n", out)
 
@@ -1117,7 +1117,7 @@ class Prune(Base):
         )
         sso = "https://login.example.com/tenant/oauth2/authorize?client_id=abc123&state=st4te&nonce=n0nce#frag"
         page = f"### Page\n- Page URL: {sso}\n- Page Title: Sign in\n- from https://qa.example.com/zones?tab=2\n"
-        with mock.patch.object(subprocess, "run", side_effect=[done(0, out=page, err=f"note: {sso}\n")]):
+        with FakeBrowser([done(0, out=page, err=f"note: {sso}\n")]):
             code, out, err = cli("browser-open", "https://qa.example.com/")
         self.assertEqual(code, 0)
         for part in ("client_id", "abc123", "st4te", "n0nce", "frag"):
@@ -1138,10 +1138,10 @@ class Prune(Base):
             f.write_text(text)
         signed_in = [done(0), done(0, out='{"host":"qa.example.com","hasPassword":false}'), done(0)]
         with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.proj)}):
-            with mock.patch.object(subprocess, "run", side_effect=list(signed_in)):
+            with FakeBrowser(list(signed_in)):
                 self.assertEqual(cli("session-check")[0], 0)  # a plain check removes nothing
             self.assertTrue(all(f.exists() for f, _ in files.values()))
-            with mock.patch.object(subprocess, "run", side_effect=list(signed_in)):
+            with FakeBrowser(list(signed_in)):
                 self.assertEqual(cli("session-check", "--record")[0:2], (0, "ok\n"))
         self.assertEqual(
             {name: f.exists() for name, (f, _) in files.items()},
@@ -1164,7 +1164,7 @@ class Prune(Base):
             signed_in = [done(0), done(0, out='{"host":"qa.example.com","hasPassword":false}'), done(0)]
             with (
                 mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.proj)}),
-                mock.patch.object(subprocess, "run", side_effect=signed_in),
+                FakeBrowser(signed_in),
             ):
                 self.assertEqual(cli("session-check", "--record")[0], 0)
             self.assertFalse(snap.exists(), sso)

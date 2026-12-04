@@ -8,7 +8,6 @@ import os
 import re
 import stat
 import struct
-import subprocess
 import sys
 import tempfile
 import zlib
@@ -718,14 +717,7 @@ def evidence(path, label, req: CaptureRequest | None = None):
     png = evidence_png(path, must_exist=False)
     env = session.pw_env()
 
-    def pw(*a):
-        try:
-            r = session.pw_run(["-s=qa", *a], env, 60)
-        except (OSError, subprocess.TimeoutExpired) as e:  # not installed, or hung: a failed command like any other
-            return subprocess.CompletedProcess(["playwright-cli", "-s=qa", *a], 1, "", str(e))
-        if r.returncode == 0 and (r.stdout or "").lstrip().startswith("### Error"):  # as session.pw reads it
-            return subprocess.CompletedProcess(r.args, 1, r.stdout, r.stderr or r.stdout)
-        return r
+    pw = lambda *a: session.pw_raw(a, 60, env)
 
     def fail(what, r=None):
         detail = core.short((r.stderr or r.stdout or "").strip(), 200) if r is not None else ""

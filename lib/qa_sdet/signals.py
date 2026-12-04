@@ -493,7 +493,7 @@ def _fetch_live(live: list[tuple[int, str, str, str]], deadline: float) -> dict[
     for already-running workers to settle before returning so main-thread binary cleanup never races."""
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
-    session._client()  # pre-warm before launching workers so direct-client resolution runs once
+    session.pw_argv([])  # finds the client once, before the workers each look for it
     pool = ThreadPoolExecutor(max_workers=min(SWEEP_WORKERS, len(live)))
     futures = {pool.submit(_sweep_one, index, path, url, deadline): pos for pos, index, path, url in live}
     pending = set(futures)

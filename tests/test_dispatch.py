@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import ROOT, Base, cli, core
+from support import ROOT, Base, FakeBrowser, cli, core
 
 
 class Dispatch(Base):
@@ -697,7 +697,7 @@ class Dispatch(Base):
                 return done(0, out="### Result\n" + same)  # the page's own calls, in the earlier order
             return done(0, out=sent if cmd[3] == "request-body" else '{"data": {"saveNote": {"ok": true}}}')
 
-        with mock.patch.object(subprocess, "run", side_effect=browser):
+        with FakeBrowser(browser):
             self.assertEqual(cli("body-check", str(self.run_dir), "--slug", "form", "--all")[0], 0)
         t = signals.triage_signals(self.run_dir, "form", {})
         self.assertEqual(t["writes"], [("POST /graphql#SaveNote", 1)])

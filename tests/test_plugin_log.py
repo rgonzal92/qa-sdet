@@ -9,7 +9,7 @@ import sys
 import time
 import unittest
 
-from support import ROOT, Base, cli, core
+from support import ROOT, Base, FakeBrowser, cli, core
 
 from qa_sdet import digest
 
@@ -1339,7 +1339,6 @@ class PluginLogAnonymizerAndExport(Base):
 
 class PluginLogCli(Base):
     def test_cli_error_logs_what_the_command_printed_not_just_its_exit_code(self):
-        import subprocess
         from unittest import mock
 
         from support import cli, done
@@ -1355,7 +1354,7 @@ class PluginLogCli(Base):
         expired = '{"host":"login.microsoftonline.com","hasPassword":false}'
         leak = lambda *a, **k: (print("qa-mem: Authorization: Bearer abcdefghijklmnopqrst", file=sys.stderr), 1)[1]
         with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(self.proj)}):
-            with mock.patch.object(subprocess, "run", side_effect=[done(0), done(0, out=expired), done(0)]):
+            with FakeBrowser([done(0), done(0, out=expired), done(0)]):
                 code, _, err = cli("session-check")
             self.assertEqual(code, 1)
             self.assertIn("run /qa-sdet:qa-login", err)  # still printed for the caller (never signed in here)

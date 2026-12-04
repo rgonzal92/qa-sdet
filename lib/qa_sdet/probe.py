@@ -5,7 +5,6 @@ typed markup read back, rows in the order shown), in the top document and each s
 import json
 import os
 import re
-import subprocess
 import sys
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -191,11 +190,7 @@ def _probe_page(method, url, headers):
     init = {"method": method, "credentials": "include", "headers": headers}
     data = [url, init, list(API_SAFE_HEADERS), API_PAGE_CAP, session.MAX_FRAMES]
     hint = "is the browser open? (qa-mem browser-open or page-start)"
-    try:
-        code = API_RC.replace("__DATA__", json.dumps(data))
-        r = session.pw_run(["-s=qa", "--raw", "run-code", code], session.pw_env(), 30)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return None, f"api-probe: browser tool failed ({e}); {hint}"
+    r = session.pw_raw(["--raw", "run-code", API_RC.replace("__DATA__", json.dumps(data))], 30)
     if r.returncode != 0:
         detail = core.short((r.stderr or r.stdout or f"exited {r.returncode}").strip(), 200)
         return None, f"api-probe: browser tool failed ({detail}); {hint}"

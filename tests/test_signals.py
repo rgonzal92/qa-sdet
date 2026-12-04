@@ -1,11 +1,10 @@
 """Browser signals (qa_sdet.signals): `signals-triage`, `body-check` and the report's unexplained signals."""
 
 import json
-import subprocess
 import unittest
 from unittest import mock
 
-from support import PLAN1, RUN1, TEMPLATES, Rendering, cli, done, triage
+from support import PLAN1, RUN1, TEMPLATES, FakeBrowser, Rendering, cli, done, triage
 
 from qa_sdet import core, memory, report, signals
 
@@ -529,7 +528,7 @@ class Signals(Rendering):
                 return done(1, err=f"Request #{cmd[4]} not found. Run requests to see available numbers.")
             return done(0, out=held[cmd[4]])
 
-        with mock.patch.object(subprocess, "run", side_effect=fake):
+        with FakeBrowser(fake):
             code, out, err = cli("body-check", str(d), "--slug", "form", "--all")
         return code, out + err, calls
 
@@ -721,7 +720,7 @@ class Signals(Rendering):
         drops those answers."""
         d = self.triage_dir(self.GQL_LOG)
         closed = lambda cmd, **kw: done(1, err="Browser 'qa' is not open")
-        with mock.patch.object(subprocess, "run", side_effect=closed):
+        with FakeBrowser(closed):
             r = signals.sweep_bodies(d, "form", seconds=0)
         self.assertEqual((r["checked"], r["left"]), ([], 4))
         self.assertEqual(r["left_calls"], [f"#{i} POST /graphql" for i in range(1, 5)])
@@ -938,7 +937,7 @@ class Signals(Rendering):
 
             with (
                 mock.patch.object(signals, "SWEEP_CALLS", 10),
-                mock.patch.object(subprocess, "run", side_effect=fake),
+                FakeBrowser(fake),
             ):
                 res = signals.sweep_bodies(d, "form")
             return res, max_in_flight
@@ -1013,7 +1012,7 @@ class Signals(Rendering):
                 return done(0, out=got[idx])
             return done(0, out=sent[idx]) if idx in sent else done(1, err="no body")
 
-        with mock.patch.object(subprocess, "run", side_effect=fake):
+        with FakeBrowser(fake):
             res = signals.sweep_bodies(d, "form")
         self.assertEqual(
             sorted(c for c in calls if c.startswith("response-body")),
@@ -1057,7 +1056,7 @@ class Signals(Rendering):
         with (
             mock.patch.object(signals, "SWEEP_WORKERS", 2),
             mock.patch.object(signals, "SWEEP_CALLS", 6),
-            mock.patch.object(subprocess, "run", side_effect=fake),
+            FakeBrowser(fake),
         ):
             r = signals.sweep_bodies(d, "form", seconds=sweep_seconds)
         self.assertEqual([i for i, _, _ in r["checked"]], ["1", "2"])
@@ -1100,7 +1099,7 @@ class Signals(Rendering):
 
         with (
             mock.patch.object(signals, "_saved_body", side_effect=spy_saved),
-            mock.patch.object(subprocess, "run", side_effect=fake),
+            FakeBrowser(fake),
         ):
             r = signals.sweep_bodies(d, "form")
         self.assertEqual(exists_in_worker, [(True, True)] * 4)  # no worker unlinked files while others ran

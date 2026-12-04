@@ -336,7 +336,7 @@ class SessionPersistence(BrowserBase):
 
     def test_the_hand_off_keeps_the_session_and_runs_reuse_the_warm_browser(self):
         self.sign_in()
-        self.assertFalse(session._session_open("qa-login"))
+        self.assertFalse(session.session_open("qa-login"))
         with mock.patch.object(session, "browser_open", wraps=session.browser_open) as opens:
             for _ in range(3):  # three runs: pre-flight, a page, another page
                 self.assertEqual(cli("session-check", "--keep-open")[0], 0)
@@ -368,7 +368,7 @@ class SessionPersistence(BrowserBase):
         down = self.start("/auth/outage")
         self.assertEqual((down["status"], down["block_scope"]), ("blocked", "page"), down)
         self.assertNotIn("expired", down["reason"])
-        self.assertTrue(session._session_open("qa"))  # the outage kept the session
+        self.assertTrue(session.session_open("qa"))  # the outage kept the session
         self.assertEqual(self.start("/auth/home")["status"], "ok")
         import signal
 

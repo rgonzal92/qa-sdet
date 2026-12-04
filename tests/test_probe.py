@@ -7,7 +7,7 @@ import time
 import unittest
 from unittest import mock
 
-from support import SESSION_CFG, Base, cli, done
+from support import SESSION_CFG, Base, FakeBrowser, cli, done
 
 from qa_sdet import probe, session
 
@@ -48,7 +48,7 @@ class ApiProbe(Base):
         return done(0, out=json.dumps(json.dumps(r)) + "\n")
 
     def probe(self, *args, seq=()):
-        with mock.patch.object(subprocess, "run", side_effect=list(seq)) as mrun:
+        with FakeBrowser(list(seq)) as mrun:
             code, out, err = cli("api-probe", *args)
         return code, (json.loads(out) if out.strip() else None), err, mrun
 
@@ -97,7 +97,7 @@ class ApiProbe(Base):
             },
         )  # no set-cookie, no unknown name
         self.assertEqual(json.loads(out["body"]), {"name": "qa-sdet-zone-1", "apiToken": "[REDACTED]", "speed": 130})
-        cmd = mrun.call_args[0][0]
+        cmd = mrun.calls[-1]
         self.assertEqual(cmd[:4], ["playwright-cli", "-s=qa", "--raw", "run-code"])
         for needle in ('"credentials": "include"', json.dumps(self.URL), '"method": "GET"'):
             self.assertIn(needle, cmd[4])
@@ -108,7 +108,7 @@ class ApiProbe(Base):
         evil = "\");alert(1);//\u2028'`${x}"
         url = "https://qa.example.com/api/zones?q=%22);alert(1);//"
         code, _, _, mrun = self.probe("GET", url, "--header", "X-Note: " + evil, seq=[self.page()])
-        js = mrun.call_args[0][0][4]
+        js = mrun.calls[-1][4]
         self.assertEqual(code, 0)
         for v in (url, evil, "X-Note"):
             self.assertIn(json.dumps(v)[1:-1], js)  # as the JSON-escaped text of a string literal
@@ -186,7 +186,7 @@ class ApiProbe(Base):
         for why, args in cases:
             code, _, err, mrun = self.probe(*args)
             self.assertEqual(code, 2, why)
-            mrun.assert_not_called()
+            self.assertEqual(mrun.calls, [])
         for ok in (
             "https://qa.example.com/api/authors",
             "https://qa.example.com/api/zones/sessions-report",
@@ -207,8 +207,8 @@ class ApiProbe(Base):
         url = "https://mod.example.com/api/signs"
         code, out, err, mrun = self.probe("GET", url, seq=[self.page(body='{"n": 1}', url=url)])
         self.assertEqual((code, out["status"], out["body"]), (0, 200, '{"n":1}'), err)
-        self.assertEqual(mrun.call_count, 1)
-        js = mrun.call_args[0][0][4]
+        self.assertEqual(len(mrun.calls), 1)
+        js = mrun.calls[-1][4]
         self.assertEqual(json.loads(js.split("= ", 1)[1].split(";\n", 1)[0])[4], session.MAX_FRAMES)
         for part in ("iframe:visible", "f.evaluate(send", "page.evaluate(send"):
             self.assertIn(part, js)
@@ -236,6 +236,10 @@ class ApiProbe(Base):
             self.assertEqual((code, out), (1, None))
             self.assertIn("api-probe", err)
             self.assertNotIn("Traceback", err)
+        # playwright-cli's own error, printed as its answer with exit 0, is the browser tool failing (session.pw_raw)
+        code, _, err, _ = self.probe("GET", self.URL, seq=[done(0, out="### Error\nBrowser 'qa' is not open")])
+        self.assertEqual(code, 1)
+        self.assertIn("api-probe: browser tool failed (### Error", err)
         code, out, err, _ = self.probe(
             "GET", self.URL, seq=[done(0, out=json.dumps(json.dumps({"error": "TypeError: Failed to fetch"})))]
         )
@@ -274,9 +278,9 @@ class PageProbe(Base):
         self.config(**self.CFG)
 
     def probe(self, *args, seq=()):
-        with mock.patch.object(subprocess, "run", side_effect=list(seq)) as mrun:
+        with FakeBrowser(list(seq)) as mrun:
             code, out, err = cli("probe", *args)
-        return code, (json.loads(out) if out.strip() else None), err, [c[0][0] for c in mrun.call_args_list]
+        return code, (json.loads(out) if out.strip() else None), err, mrun.calls
 
     def test_broken_reads_the_top_document_and_each_shown_frame_in_one_call(self):
         answer = everywhere(
