@@ -843,6 +843,31 @@ class PageStart(Base):
         )
         self.assertNotIn(["playwright-cli", "-s=qa", "close"], [c[0][0] for c in mrun.call_args_list])
 
+    def test_a_section_url_opens_its_host_page_and_prints_the_click_path(self):
+        """#28, ADR 0015: on a host route sectionHosts lists, `#/section/...` is a key, not an address: page-start opens
+        the host page without it and prints the section's click path (its group, then its titles)."""
+        section = "https://qa.example.com/app/devices/console#/section/gateway/network/ports"
+        signed_in = [done(0, out="opened"), done(0, out='{"host":"qa.example.com","hasPassword":false}')]
+        self.config(**self.CFG, sectionHosts=["/devices/console"])
+        code, out, mrun = self.start([*signed_in, done(0, out="1.43.0\n")], url=section)
+        self.assertEqual((code, out["status"]), (0, "ok"))
+        self.assertEqual(out["url"], "https://qa.example.com/app/devices/console")
+        self.assertEqual(
+            out["section"],
+            {
+                "route": "/devices/console#/section/gateway/network/ports",
+                "group": "gateway",
+                "titles": ["network", "ports"],
+            },
+        )
+        said = " ".join(" ".join(c[0][0]) for c in mrun.call_args_list)
+        self.assertIn("https://qa.example.com/app/devices/console", said)
+        self.assertNotIn("#/section", said)
+        self.config(**self.CFG)  # without sectionHosts nothing changes: the URL is opened as given
+        code, out, mrun = self.start([*signed_in, done(0, out="1.43.0\n")], url=section)
+        self.assertEqual((code, out["url"], "section" in out), (0, section, False))
+        self.assertIn("#/section/gateway", " ".join(" ".join(c[0][0]) for c in mrun.call_args_list))
+
     def test_without_build_source_the_build_from_qa_mem_stale_is_used(self):  # no browser-readable build
         cfg = {k: v for k, v in self.CFG.items() if k != "buildSource"}
         self.config(**cfg)

@@ -20,6 +20,7 @@ from .workspace import (
     capture_dirs,
     live_marker,
     live_run,
+    page_route,
     project_dir,
     route_slug,
     run_of,
@@ -669,7 +670,8 @@ def prune(project, days=7, t=None, run=None):
 def page_start(url):
     """The explorer's start in one call: open the `qa` session at `url` in the signed-in profile, check the sign-in, read
     the build, then look for broken output (`probe broken`, its frames too) and, in explore mode, map the page's states
-    and links (`probe map`) into the run file. Prints one JSON line: {status: ok, build, url, broken, map} with the
+    and links (`probe map`) into the run file. A section's URL (core.section_path) opens its host page, and `section`
+    says how to reach it: {route, group, titles}. Prints one JSON line: {status: ok, build, url, broken, map} with the
     browser left open (exit 0), or {status: blocked, block_scope: browser|session|page, reason} (exit 1; a sign-in page
     closes the browser, an HTTP error page leaves it open for the explorer's finish)."""
     from . import probe  # here: only page-start loads it
@@ -680,9 +682,13 @@ def page_start(url):
     live = _live_brief(url)
     explore = live if live and live[2].get("mode") == "explore" else None
     looks = [probe.look(probe.BROKEN_JS), *([probe.MAP_LOOK] if explore else [])]
-    started, parsed = session.start_page(cfg, hosts, url, looks=looks)
+    route = page_route(url)
+    click = core.section_path(route, cfg)  # a section's `#/section/...` is its key, not an address (ADR 0015)
+    started, parsed = session.start_page(cfg, hosts, url.partition("#")[0] if click else url, looks=looks)
     mapped: dict = {}
     if started["status"] == "ok":
+        if click:
+            started["section"] = {"route": route, "group": click[0], "titles": click[1:]}
         mapped = _start_probes(cfg, hosts, started, explore, parsed.get("looks"))
         if started.get("probe_failed"):
             session.notice("probe_failed", {"detail": started["probe_failed"]})

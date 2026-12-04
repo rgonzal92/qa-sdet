@@ -172,6 +172,27 @@ class PlanLint(unittest.TestCase):
             ],
         )  # IMP-1 is covered by TC-2, on its route
 
+    def test_a_section_route_is_a_route_of_its_own(self):
+        """#28, ADR 0015: a plan names the sections a ticket touches by their made-up routes; a case covers a section's
+        location on that section only (port 2's is not port 3's, nor the host page's)."""
+        port = "/devices/console#/section/gateway/ports/{}".format
+        cases = [
+            {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": port(2), "impact_ids": ["IMP-1"]},
+            {"id": "TC-2", "ticket": "PROJ-1", "ac": "AC-1", "route": port(3), "impact_ids": ["IMP-2"]},
+        ]
+        impact = [
+            {"id": "IMP-1", "area": "Port 2", "route": port(2) + "/", "covering_cases": ["TC-1"]},
+            {"id": "IMP-2", "area": "Port 4", "route": port(4), "covering_cases": ["TC-2"]},
+        ]
+        self.assertEqual(
+            impact_map.read(plan(impact, cases)).warnings,
+            [
+                f"IMP-2 ({port(4)}) names TC-2, which runs on {port(3)}: a case covers an affected location on its "
+                "route only",
+                f"IMP-2 (Port 4, {port(4)}) has no case on its route and no exclusion_reason",
+            ],
+        )
+
     def test_a_cases_impact_ids_and_an_entrys_covering_cases_must_agree_both_ways(self):
         cases = [
             {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "impact_ids": ["IMP-1", "IMP-2"]},

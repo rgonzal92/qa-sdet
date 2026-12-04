@@ -381,6 +381,29 @@ class Dispatch(Base):
         self.assertEqual((m["run_dir"], m["slug"]), (str(run), "list"))
         self.assertEqual(run.parent, self.proj.resolve() / "qa-out/runs")
 
+    def test_a_section_brief_says_how_to_reach_the_section(self):
+        """#28, ADR 0015: a section route on a host route sectionHosts lists is reached by its click path: a record of
+        its group, then its titles in order; the run's route stays the section route."""
+        from qa_sdet import ops
+
+        section = "/devices/console#/section/gateway/network/ports"
+        cfg = json.loads(core.CONFIG.read_text())
+        run = ops.make_rundir(self.proj, "explore-console")
+        run_folder.plan(run).write_text(json.dumps({"kind": "explore", "tickets": [], "cases": []}))
+        for listed, said in (([], False), (["/devices/console"], True)):
+            self.config(**cfg, sectionHosts=listed)
+            (self.home / ".active").unlink(missing_ok=True)
+            code, out, err = cli("dispatch", str(run), "--route", section)
+            self.assertEqual(code, 0, err)
+            text = Path(json.loads(out)["brief"]).read_text()
+            self.assertIn(f"route: {section}\ntarget: https://qa.example.com{section}\n", text)
+            line = next((x for x in text.splitlines() if x.startswith("section: ")), None)
+            self.assertEqual(line is not None, said, line)
+        self.assertIn("page-start opens /devices/console", line)
+        self.assertIn("a record of the group 'gateway'", line)
+        self.assertIn("BLOCKED, needs_setup", line)
+        self.assertIn("'network' > 'ports'", line)
+
     def test_resume_and_retest_in_a_ticket_folder(self):
         """qa-run's and qa-verify's --resume and --retest run in the ticket's own folder, qa-out/tickets/<KEY>/: plan-find
         reads its state there, and dispatch gives the open cases (resume) or the ones it names (retest) with the marker

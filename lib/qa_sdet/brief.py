@@ -113,6 +113,13 @@ def _brief_head(job: Job):
         f"mode: {job.mode}",
         f"faults: {'yes' if job.order.faults else 'no'}",
     ]
+    if click := core.section_path(job.page, job.cfg):  # ADR 0015: a section keeps its host page's URL
+        out.append(
+            f"section: page-start opens {job.page.partition('#')[0]}; pick a record of the group "
+            f"'{core.short(click[0], 60)}' (none: BLOCKED, needs_setup), then click the tree titles "
+            + " > ".join(f"'{core.short(x, 60)}'" for x in click[1:])
+            + " in order (lower case, `-` for a space, as the route spells them); record all under the route above"
+        )
     if job.order.open_record:
         out.append(
             "open a record: the target is a list page; open one record and test its detail page (an edit there is a "

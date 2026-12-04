@@ -276,8 +276,12 @@ What qa-sdet knows about one app across runs: its pages, facts, locators, bugs, 
 _Avoid_: database, history
 
 **Page**:
-One screen of the app, named by its route.
+One screen of the app, named by its route. A section is a page too, named by its made-up route.
 _Avoid_: screen, view
+
+**Section**:
+One screen inside an app that does not change the URL, named by its click path under a host page: `<host route>#/section/<group>/<title path>`, the titles as shown, lower case, a space as `-`.
+_Avoid_: tab, subpage
 
 **Page state**:
 A part of a page that must be opened to be seen: a tab, dialog, drawer, wizard step or filtered view.

@@ -241,6 +241,31 @@ class Card(MemBase):
             core.bug_hash(core.norm_route("/incidents/1"), "x"), core.bug_hash(core.norm_route("/incidents/2"), "x")
         )
 
+    def test_a_section_route_keeps_its_titles(self):
+        """#28, ADR 0015: a section of an app that keeps its URL is the made-up route `<host route>#/section/<group>/
+        <title path>`. Its segments are tree titles, never record ids: a title like `2` or a long hex word stays."""
+        section = "/devices/console#/section/gateway/ports/2"
+        self.assertEqual(core.norm_route(section), section)
+        self.assertEqual(core.norm_route(f"https://qa.example.com{section}/ "), section)
+        self.assertNotEqual(core.norm_route(section), core.norm_route("/devices/console#/section/gateway/ports/3"))
+        hexy = "/devices/console#/section/gateway/deadbeefdeadbeefdeadbeef"
+        self.assertEqual(core.norm_route(hexy), hexy)
+        self.assertEqual(core.norm_route("/devices/12/console#/section/a/b"), "/devices/:id/console#/section/a/b")
+        self.assertEqual(core.norm_route("/#/section/12"), "/#/section/12")
+        self.assertEqual(core.norm_route("/#!/section/12"), "/#!/section/:id")  # a hashbang route is the app's own
+        self.assertEqual(core.norm_route("/#/sections/12"), "/#/sections/:id")
+        cfg = {"sectionHosts": ["/devices/console", 7]}
+        self.assertEqual(core.section_path(section, cfg), ["gateway", "ports", "2"])
+        self.assertEqual(core.section_path(f"https://qa.example.com{section}", cfg), ["gateway", "ports", "2"])
+        for route, c in (
+            (section, {}),  # no sectionHosts: an address like any other
+            (section, {"sectionHosts": "/devices/console"}),
+            ("/devices/other#/section/gateway/ports", cfg),
+            ("/devices/console", cfg),
+            ("/devices/console#/section", cfg),
+        ):
+            self.assertEqual(core.section_path(route, c), [], (route, c))
+
     def test_a_session_id_in_the_path_is_no_part_of_the_route(self):  # found in audit: one card and bug per session
         for url in (
             "https://qa.example.com/orders;jsessionid=0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5D",

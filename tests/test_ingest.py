@@ -750,6 +750,36 @@ class RunStatusWords(MemBase):
         self.assertEqual(self.con.execute("SELECT resolved FROM blind_spots").fetchone()[0], 1)
 
 
+class Sections(MemBase):
+    """#28, ADR 0015: a section of an app that keeps its URL is its own page under its made-up route; the host page's
+    rows stay its own."""
+
+    HOST, SECTION = "/devices/console", "/devices/console#/section/gateway/ports/2"
+
+    def visit(self, route, fact, locator, **page):
+        r = run("1.0", facts=[{"kind": "rule", "text": fact}], locators=[{"name": fact, "locator": locator}], **page)
+        r.update(target=route, pages=[{**r["pages"][0], "route": route, "name": None}])
+        ingest.ingest(self.con, r, "2026-12-04T10:00:00Z")
+
+    def test_a_run_on_a_section_route_is_the_sections_page(self):
+        other = "/devices/console#/section/gateway/ports/3"
+        self.visit(self.HOST, "the console lists devices", "getByRole('tree')", transitions=[{"to": other}])
+        self.visit(self.SECTION, "port 2 speed is 1-10000", "getByLabel('Speed')")
+        host, section = cards.card(self.con, self.HOST), cards.card(self.con, self.SECTION)
+        self.assertIn(f"PAGE {self.SECTION} ", section)
+        self.assertIn("port 2 speed is 1-10000", section)
+        self.assertIn("getByLabel('Speed')", section)
+        self.assertNotIn("the console lists devices", section)
+        self.assertIn(f"PAGE {self.HOST} ", host)
+        self.assertNotIn("port 2 speed", host)
+        self.assertNotIn("getByLabel('Speed')", host)
+        self.assertIn("NO CARD", cards.card(self.con, "/devices/console#/section/gateway/ports/4"))
+        from qa_sdet import gaps  # a section no run explored counts like any page
+
+        line = next(x for x in gaps.gaps(self.con).splitlines() if x.startswith(f"- {other} "))
+        self.assertIn("never explored", line)
+
+
 if __name__ == "__main__":
     unittest.main()
 

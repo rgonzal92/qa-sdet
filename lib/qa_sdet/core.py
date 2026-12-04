@@ -418,6 +418,7 @@ def txt(v: object, field: str) -> str | None:
 
 
 _JSESSIONID_RE = re.compile(r"(?i);jsessionid=[^/;]*")
+SECTION = "section"  # `<host route>#/section/<group>/<title path>`: a section's made-up route (ADR 0015)
 
 
 def norm_route(r: object) -> str:
@@ -434,7 +435,21 @@ def norm_route(r: object) -> str:
     f = parts.fragment.split("?")[0]
     bang = "!" if f.startswith("!/") else ""  # AngularJS hashbang routes: #!/incidents
     frag = mask_ids(f[len(bang) :]) if f[len(bang) :].startswith("/") else ""
+    segs = _segments(f) if f.startswith("/") else []
+    if segs[:1] == [SECTION]:  # a section's tree titles are names, never record ids (ADR 0015)
+        frag = "/" + "/".join(segs)
     return path + (f"#{bang}{frag}" if frag else "")
+
+
+def section_path(route: object, cfg: object) -> list[str]:
+    """The click path of a section route whose host route the config's `sectionHosts` lists: its group, then its tree
+    titles ('/devices/console#/section/gateway/network/ports' -> ['gateway', 'network', 'ports']); [] for any other
+    route, and for every route without sectionHosts."""
+    host, mark, rest = norm_route(route).partition(f"#/{SECTION}/")
+    listed = cfg.get("sectionHosts") if isinstance(cfg, dict) else None
+    if not mark or not isinstance(listed, list) or host not in {norm_route(h) for h in listed if isinstance(h, str)}:
+        return []
+    return rest.split("/")
 
 
 def route_hash(fragment: str) -> str:
@@ -462,9 +477,13 @@ ID_SEGMENT = re.compile(
 )  # route params: :id, {id}, [id], <id>
 
 
+def _segments(path: str) -> list[str]:
+    return [x for x in (y.strip() for y in path.split("/")) if x]
+
+
 def mask_ids(path: str) -> str:
     """'/incidents/4521//' -> '/incidents/:id': one card and one bug hash for every record's detail page."""
-    segs = [":id" if ID_SEGMENT.fullmatch(x) else x for x in (y.strip() for y in path.split("/")) if x]
+    segs = [":id" if ID_SEGMENT.fullmatch(x) else x for x in _segments(path)]
     return ("/" + "/".join(segs)) if segs else ""
 
 
