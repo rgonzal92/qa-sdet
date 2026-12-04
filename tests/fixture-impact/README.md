@@ -69,3 +69,7 @@ run); run a's total tokens are over the 30% bound while run b's are flat, a spre
 | Median tokens, all / output | 694k / 13.8k | 1,165k (+68%) / 21.5k (+56%) |
 
 The 30% bound is not met: complete, per-location coverage costs about $0.18 and 45 s more per plan on this fixture.
+
+Decided 2026-12-03: the extra cost is accepted for complete coverage. The 30% bound is replaced by a regression guard:
+a later run's median tokens stay at most 20% above v0.62.0's (1,165k on this fixture). Cost is investigated only if
+real-app plans come out expensive.
