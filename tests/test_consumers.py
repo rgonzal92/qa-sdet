@@ -345,8 +345,10 @@ class SmallRepos(Base):
             "<template><p>{{ useLabel() }}</p></template>\n",
             "src/composables/useLabel.js": "export const useLabel = () => 'Zone';\n",
         }
-        found = walk(self, "src/composables/useLabel.js", "--repo", str(self.repo(files)))
-        self.assertEqual([r["route"] for r in found["routes"]], ["/zones"])
+        for n, end in enumerate(("</script >", "</script\t\n bar>")):  # a browser ends the script at either
+            files["src/views/ZoneList.vue"] = files["src/views/ZoneList.vue"].replace("</script >", end)
+            found = walk(self, "src/composables/useLabel.js", "--repo", str(self.repo(files, f"web{n}")))
+            self.assertEqual([r["route"] for r in found["routes"]], ["/zones"], end)
 
     def test_a_seed_outside_the_repos_is_unresolved_and_never_read(self):
         outside = self.t / "elsewhere.js"
