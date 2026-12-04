@@ -79,3 +79,17 @@ What a run writes on the user's machine (`qa-out/`, the memory DB, the config): 
 | a heuristic | `HEURISTICS` in `lib/qa_sdet/core.py` and `references/heuristics.md` |
 | a `lib/qa_sdet/` module | the module map in `.claude/CLAUDE.md` |
 | how a subagent's model or effort is chosen | `lib/qa_sdet/subagents.py`, `pi/bridge.ts` (`resolveSubagentModel`) and `docs/GUIDE.md`, "Models" |
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues in rgonzal92/qa-sdet, via `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: a glossary (GLOSSARY.md) and ADRs (docs/adr) at the repo root, created when first needed. See `docs/agents/domain.md`.

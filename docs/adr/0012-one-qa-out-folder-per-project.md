@@ -1,0 +1,3 @@
+# Everything QA writes for a project lives in one git-excluded qa-out folder
+
+Run folders, explorations, the code map's scan files, saved traces, staged bug tickets, the inbox and the plugin log all live in `<project>/qa-out/`, kept out of git automatically (`docs/GUIDE.md`, "Where things go"). It replaced hidden per-project homes in `~/.local/share/qa-sdet-projects/<name>-<hash8>` in v0.21.0 (da62616, a breaking change). The reason (confirmed by the maintainer, 2026-12-03): the user sees every output in one place, next to the code it tests, and one path rule replaced five copies of a path formula. The memory DB and the config stay outside the project, under `~/.local/share/qa-sdet/` and `~/.config/qa-sdet/`.

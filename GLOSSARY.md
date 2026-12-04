@@ -1,0 +1,281 @@
+# qa-sdet
+
+QA testing of a web app from Jira tickets: planning tests, running them in a browser, and reporting what a ticket's change does. A memory of the app grows with every run.
+
+## Language
+
+### Tickets and planning
+
+**Ticket**:
+A Jira issue whose change QA tests. Each ticket gets one verdict and one run folder, reused by every re-test.
+_Avoid_: story, issue
+
+**Acceptance criterion (AC)**:
+One requirement the ticket states, numbered per ticket, tied to the page where checking it starts.
+_Avoid_: requirement, criterion
+
+**Plan**:
+What QA intends to test for one or more tickets: their ACs, questions, impact map and cases. A plan has grown as far as an analysis (no cases), a plan (cases, nothing run) or a tested ticket.
+
+**Analysis**:
+A plan that stops before cases: the ACs, the pages they start on, risks, questions and the impact map.
+
+**Impact map**:
+The areas a ticket's change credibly affects beyond what it names, each one either covered by cases or excluded with a reason.
+_Avoid_: impact analysis, blast radius
+
+**Dependency trace**:
+Following a ticket's change through the source to everything that consumes or copies it, to build the impact map.
+_Avoid_: trace (alone)
+
+**Feature Guide**:
+A plain-English, read-only explanation of how one feature works, made from its source: its pages, steps, rules and what else it affects.
+_Avoid_: trace, feature trace
+
+**Question**:
+Something a ticket leaves unclear that QA asks the user, ranked BLOCKING, HIGH or LOW. Until it is answered, the report states what it assumes.
+_Avoid_: clarification, query
+
+**Question status**:
+Whether a question is open or resolved.
+_Avoid_: status
+
+**Decision**:
+A question the user has answered; it stands as the oracle for later plans, so it is not asked again.
+_Avoid_: answer, ruling
+
+**Drift**:
+A ticket's requirements changing after its plan was made. The user then chooses to regenerate the plan, or keep it; a ticket that keeps a drifted plan cannot get a plain PASS.
+_Avoid_: change, staleness
+
+**Approved change**:
+A change to the app's data that the user approved before a run. A run may create, edit or delete data only under one.
+_Avoid_: may-change line, permission
+
+**Build**:
+The version of the app on the QA environment when a run happens. Results, facts and locators are judged against the build they came from.
+_Avoid_: release, version, deploy
+
+### Testing
+
+**Case**:
+One test: steps and an expected result. A case in a ticket's plan belongs to one ticket.
+_Avoid_: test, check, TC
+
+**Coordinator**:
+The session running a QA skill: it plans, hands each explorer its brief one at a time, and renders the report. Explorers never coordinate.
+_Avoid_: main session, orchestrator
+
+**Explorer**:
+The agent that tests one page in the browser: it runs the cases it is given, then looks for bugs around them.
+_Avoid_: tester
+
+**Mapper**:
+The agent that reads one area of the app's source (frontend, backend or tests) to build the code map.
+
+**Brief**:
+What one explorer is told before a run: its page, its cases, its approved changes, the known bugs to leave alone and its charter.
+_Avoid_: prompt, dispatch
+
+**Charter**:
+The narrowed aim of a bug hunt, such as "date fields".
+_Avoid_: focus
+
+**Batch**:
+One QA command over one or more tickets or pages, such as testing two tickets end to end. A batch holds one run per page and one run folder per ticket.
+_Avoid_: run, session
+
+**Run**:
+One explorer's pass over one page, from start until it reaches its stop condition.
+_Avoid_: session, page run
+
+**Run status**:
+How a run ended: COMPLETED (its stop check was clean), INCOMPLETE or BLOCKED.
+_Avoid_: status
+
+**Stop condition**:
+What ends a run: the page is saturated, the charter is done, returns diminish, or the run is blocked. Never a budget of time, turns or calls.
+_Avoid_: limit, budget
+
+**Run file**:
+The record of one run: its case results, bugs and notes.
+_Avoid_: run JSON
+
+**Run folder**:
+The folder that holds everything for one ticket or one exploration: its plan, its run files and its report.
+_Avoid_: run, run dir
+
+**Exploration**:
+A bug hunt on one or more pages with no ticket: it gets an outcome, but no verdict.
+_Avoid_: explore run
+
+**Heuristic**:
+A named kind of check an explorer can try on a page, such as boundary values or keyboard-only use.
+_Avoid_: technique, check type
+
+**Probe**:
+A fixed check run on a page in one step, such as narrow width, dark mode or broken links, or a read-only API request.
+
+**Lead**:
+A follow-up an explorer suggests: another page or element worth testing, ranked HIGH or MEDIUM.
+_Avoid_: hint, suggestion
+
+**Discovery review**:
+The look, after a ticket's runs, at what the explorers found beyond their cases: a lead becomes a short follow-up run, or a gap with a question.
+
+**Not tested**:
+What a run left unchecked, with why: safety, out of scope, not reached, needs setup, a heuristic skipped, or other.
+_Avoid_: skipped, untested
+
+### Results
+
+**Case result**:
+What one case showed: PASS, FAIL, BLOCKED, NOT_RUN (not run yet) or QUESTION (the ticket was too unclear to judge it).
+_Avoid_: status, case status, INCONCLUSIVE, NOT EXECUTED
+
+**Prior pass**:
+A case's PASS from an earlier build that was not run again on this one; it is trusted less than a fresh pass.
+
+**Kept result**:
+A case's FAIL or QUESTION from an earlier build that this build's run never reached; it still counts toward the verdict. Never a pass.
+
+**Verdict**:
+The decision on one ticket after its tests: PASS, PASS WITH NOTES, FAIL, BLOCKED or NOT STARTED. A ticket fails only for its own bugs.
+_Avoid_: result, status
+
+**Outcome**:
+The label stakeholders read for a ticket's verdict, or for an exploration, which has no verdict: Passed, Partially Passed, Failed, Blocked or Inconclusive. The Jira comment, written for stakeholders, labels it QA Status.
+_Avoid_: QA Status (outside the Jira comment)
+
+**Disposition**:
+What the team does next, given the outcome: close, reopen, retest, investigate further, or nothing.
+
+**Confidence**:
+How far the outcome can be trusted: Low, Medium or High, lowered by anything unrun, blocked, unclear or unverified.
+
+**AC status**:
+How far one acceptance criterion was shown to hold: Met, Partially Met, Not Met, Not Verified or Requires Clarification.
+
+**Report**:
+The stakeholder document for one run folder: outcome, results, bugs, coverage, risks and questions, with no commands. It and the Jira comment may use familiar industry words (Findings, defect, QA Status) that the glossary otherwise avoids.
+_Avoid_: summary
+
+**Handoff**:
+The tester's own to-do list after a report: bugs to file, the Jira comment to post, what to check first.
+_Avoid_: next steps
+
+### Problems
+
+**Bug**:
+A problem in the app under test that a run reproduced (CONFIRMED) or saw but could not reproduce (SUSPECTED), with a severity: CRITICAL, HIGH, MEDIUM or LOW. The same symptom on the same page is the same bug. Bare "severity" always means a bug's.
+_Avoid_: defect, issue, finding (outside the report)
+
+**Known bug**:
+A bug already in Jira that a run must not report as its own new bug; a run may still report its regression.
+_Avoid_: existing bug
+
+**Bug status**:
+Where a remembered bug stands: OPEN (found), FILED (in Jira), FIXED, INVALID (the user said it is not a bug) or REGRESSED (seen again after its fix).
+_Avoid_: status
+
+**Regression**:
+A fixed bug seen again on a newer build.
+
+**Sighting**:
+One run seeing a bug. A bug's sightings say how often, and on which builds, it appeared.
+
+**Bug draft**:
+A bug written up by an explorer, ready to become a bug ticket, with its evidence and repro spec.
+_Avoid_: bug report
+
+**Repro spec**:
+An automated script that fails while the bug exists.
+_Avoid_: reproduction
+
+**Evidence**:
+The screenshots, videos and logs that show a case result or a bug.
+
+**Bug ticket**:
+A Jira issue made from a bug draft, a report or a description, created only after the user approves it word for word.
+
+**Duplicate**:
+A Jira issue that already describes the same underlying behavior as a new bug. A resolved one seen again is a regression instead.
+
+**Bug kind**:
+A short name for the kind of mistake a bug is, shared by bugs of the same kind.
+
+**Pattern**:
+A bug kind found on two or more pages. A bug kind on one page is not yet a pattern.
+
+**Signal**:
+A browser error or failed request that no bug explains. Signals never change a verdict.
+_Avoid_: error, bug
+
+**Signal severity**:
+How bad a signal is: severe (a server error, failed request, error body or leak), client (a 4xx) or other.
+_Avoid_: severity
+
+**Signal status**:
+Whether a signal still counts: ACTIVE, or IGNORED once the user marks it noise.
+_Avoid_: status
+
+**Finding**:
+An item from the analysis of qa-sdet's own plugin log: a problem in qa-sdet itself, never in the app under test. Ranked confirmed, suspected or opportunity; always say "a confirmed finding", never just "confirmed".
+_Avoid_: bug
+
+### Memory of the app
+
+**Memory**:
+What qa-sdet knows about one app across runs: its pages, facts, locators, bugs, questions, signals and code map.
+_Avoid_: database, history
+
+**Page**:
+One screen of the app, named by its route.
+_Avoid_: screen, view
+
+**Page state**:
+A part of a page that must be opened to be seen: a tab, dialog, drawer, wizard step or filtered view.
+
+**Page-state status**:
+Whether a page state was visited, blocked or never opened (unvisited) on the current build.
+_Avoid_: status
+
+**Page card**:
+Everything memory knows about one page, shown at once.
+
+**Fact**:
+Something known about a page or the whole app: a rule, flow, API, validation or note. Facts the user pins never go stale.
+
+**Locator**:
+How to find one element on a page. A run confirms it on a build.
+
+**Stale**:
+Learned on an older build and not yet confirmed on the current one.
+_Avoid_: outdated
+
+**Code map**:
+The routes, locators, rules and API endpoints read from the app's source.
+
+**Trace knowledge**:
+What a dependency trace or Feature Guide learned about the source, trusted only while the source files it read are unchanged.
+
+**Gap**:
+A page that most needs exploring next: its code changed, a bug regressed, or it was never explored.
+
+**Blind spot**:
+Something runs keep leaving unchecked on a page.
+
+**Hotspot**:
+A page with the most bug history.
+
+### qa-sdet itself
+
+**Plugin log**:
+qa-sdet's record of its own events on one machine: denials, errors, notes and run summaries.
+
+**Plugin note**:
+A note the user logs about qa-sdet itself: a bug, nuisance or idea, with a note severity of low, med or high.
+_Avoid_: feedback
+
+**Digest**:
+An anonymized summary of the plugin log, safe to share.
