@@ -1,0 +1,761 @@
+"""The consumer finder (ADR 0014), `consumers`: from the files and identifiers a change touches, up through their
+frontend importers (JS, TS, Vue, Svelte: static imports, literal dynamic imports, re-exports, tsconfig/jsconfig path
+aliases, index barrels) to the route files, each reached route with its chain, and every spot the walk could not follow
+(a discovery gap). A barrel passes on only the names it re-exports; the climb stops at a file that defines a component
+the router names, and at the app shell (an entry file whose imports lead to the router). Read-only: it reads the --repo folders and the
+code map's route rows, nothing else; `--save` writes the result to `<run-folder>/.data/consumers.json`."""
+
+from __future__ import annotations
+
+import bisect
+import fnmatch
+import json
+import os
+import re
+import sqlite3
+from collections import deque
+from pathlib import Path
+
+from . import core, scan
+
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:  # NOSONAR
+    from collections.abc import Iterable, Sequence
+
+    from .contracts import JsonObj
+
+FILE = "consumers.json"  # the saved walk in <run-folder>/.data/, read by the report's discovery gaps
+CODE_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
+ALL = "*"  # a taint key, an edge's names: every export of the file
+LAZY = "@lazy"  # a router binding to a lazily imported file: the file is the component
+SHOWN = 3  # files a gap's text names before "and N more"
+_SECRET_NAME = re.compile(r"(?i)^(secrets?|credentials?)\.\w+$")  # left unread, as a trace leaves them
+
+# tokens the import regexes must not look inside: comments (dropped, newlines kept) and strings (kept as they are)
+_TOKENS = re.compile(r"//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`", re.S)
+_SCRIPT = re.compile(r"<script\b[^>]*>(.*?)</script>", re.S | re.I)
+_NOT_AFTER = r"(?<![\w$.])"  # a keyword, not a property (`x.import`) or part of a name
+_IMPORT = re.compile(_NOT_AFTER + r"import\s+([\w$\s{},*]+?)\s*\bfrom\s*(['\"])([^'\"\n]+)\2")
+_SIDE_EFFECT = re.compile(_NOT_AFTER + r"import\s*(['\"])([^'\"\n]+)\1")
+_EXPORT_FROM = re.compile(
+    _NOT_AFTER + r"export\s+(?:type\s+)?(?:\*\s*(?:as\s+([\w$]+)\s*)?|\{([^}]*)\})\s*from\s*(['\"])([^'\"\n]+)\3"
+)
+_CALL = re.compile(_NOT_AFTER + r"(?:import|require)\s*\(\s*")  # a dynamic import, or require()
+_LITERAL = re.compile(r"(['\"])([^'\"\n]+)\1\s*[,)]|`([^`$]*)`\s*[,)]")
+_EXPORT_DECL = re.compile(
+    _NOT_AFTER + r"export\s+(default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?"
+    r"(?:function\b\s*\*?|class\b|const\b|let\b|var\b|enum\b|interface\b|type\b)\s*([\w$]+)"
+)
+_EXPORT_DEFAULT = re.compile(_NOT_AFTER + r"export\s+default\b(?:\s+([A-Za-z_$][\w$]*)\s*;?\s*$)?", re.M)
+_EXPORT_LIST = re.compile(_NOT_AFTER + r"export\s+(?:type\s+)?\{([^}]*)\}(?!\s*from\b)")
+_COMMONJS = re.compile(r"\bmodule\.exports\b|" + _NOT_AFTER + r"exports\.[\w$]+\s*=")
+_LAZY_CONST = re.compile(
+    _NOT_AFTER
+    + r"(?:const|let|var)\s+([\w$]+)\s*=\s*(?:[\w$.]+\s*\(\s*)?\(\s*\)\s*=>\s*import\s*\(\s*(['\"])([^'\"\n]+)\2"
+)
+# a router: a file named for routes, or one that builds a router; its entries, an object's or a <Route>'s
+_ROUTER_NAME = re.compile(r"(?i)rout")
+_ROUTER_MARK = re.compile(
+    r"<Route\b|\bcreate(?:Browser|Hash|Memory|Web|WebHash)?Router\s*\(|\bnew\s+VueRouter\b|"
+    r"\bRouterModule\.for(?:Root|Child)\b|\buseRoutes\s*\("
+)
+_OBJ_PATH = re.compile(r"\bpath\s*:\s*(['\"`])([^'\"`\n]*)\1")
+_OBJ_LAZY = re.compile(
+    r"\b(?:component|Component|loadComponent|lazy|element)\s*:\s*(?:[\w$.]+\s*\(\s*)?\(\s*\)\s*=>\s*"
+    r"import\s*\(\s*(['\"])([^'\"\n]+)\1"
+)
+_OBJ_ELEMENT = re.compile(r"\belement\s*:\s*<\s*([A-Za-z_$][\w$.]*)")
+_OBJ_STRING = re.compile(r"\b(?:component|Component)\s*:\s*(['\"])([^'\"\n]+)\1")
+_OBJ_NAME = re.compile(r"\b(?:component|Component)\s*:\s*(?:[\w$.]+\s*\(\s*)*([A-Za-z_$][\w$.]*)")
+_JSX_ROUTE = re.compile(r"<Route\b")
+_JSX_PATH = re.compile(r"\bpath\s*=\s*\{?\s*(['\"`])([^'\"`\n]*)\1")
+_JSX_COMPONENT = re.compile(
+    r"\belement\s*=\s*\{\s*<\s*([A-Za-z_$][\w$.]*)|\b(?:component|Component)\s*=\s*\{\s*([A-Za-z_$][\w$.]*)\s*\}"
+)
+
+
+@core.record
+class Edge:
+    """One import, re-export or literal dynamic import a file makes."""
+
+    importer: str  # the file that imports (absolute)
+    line: int  # where, 1-based
+    spec: str  # the module as written ('./TimingBadge', '@/state/terms')
+    names: tuple[str, ...] | None  # the names it imports ('default' for a default import); None: every export
+    pairs: tuple[tuple[str, str], ...]  # a re-export's (source name, exported name); ('*', '*'): export *; () an import
+    target: str | None = None  # the file it resolves to, once resolved
+    status: str = ""  # file | package | alias | missing | asset
+
+
+@core.record
+class Mod:
+    """One source file of the walk, parsed."""
+
+    path: str  # absolute
+    text: str  # without comments
+    edges: list[Edge]  # its imports and re-exports
+    dynamic: list[tuple[int, str]]  # (line, the argument as written) of each dynamic import or require of no literal
+    exports: set[str]  # the names it exports from its own code ('default' too)
+    commonjs: bool  # it exports through module.exports: its names are unknown
+    defines: set[str]  # the component names it defines (a router may name them)
+    bindings: dict[str, tuple[str, str]]  # local name -> (module, imported name, or '*', or LAZY)
+
+
+@core.record
+class Spot:
+    """A place the walk could not follow, before it is shown."""
+
+    kind: str  # dynamic-import | alias | no-route | seed | outside-repos | route-component | no-router
+    file: str  # the file it is in (absolute), or the seed or route as given
+    line: int | None  # where in the file
+    text: str  # one line, for the report's discovery gaps
+    extra: dict  # chain, may_load, spec
+
+
+def _strip(src: str, path: str) -> str:
+    """Source without comments, line numbers kept; a .vue or .svelte file's <script> blocks only."""
+    if path.endswith((".vue", ".svelte")):
+        parts, last = [], 0
+        for m in _SCRIPT.finditer(src):
+            parts += ["\n" * src.count("\n", last, m.start(1)), m.group(1)]
+            last = m.end(1)
+        src = "".join(parts) + "\n" * src.count("\n", last)
+    return _TOKENS.sub(lambda m: m.group() if m.group()[0] in "'\"`" else "\n" * m.group().count("\n"), src)
+
+
+def _items(braces: str) -> list[tuple[str, str]]:
+    """[(name, alias)] of `{ a, b as c, type D }`."""
+    out = []
+    for item in braces.split(","):
+        words = item.split()
+        if words[:1] == ["type"] and len(words) > 1:
+            words = words[1:]
+        if len(words) == 3 and words[1] == "as":
+            out.append((words[0], words[2]))
+        elif len(words) == 1:
+            out.append((words[0], words[0]))
+    return out
+
+
+def _clause(clause: str) -> tuple[tuple[str, ...] | None, dict[str, str]]:
+    """(names imported, None for a namespace import; {local name: imported name}) of an import clause."""
+    clause = re.sub(r"^\s*type\s+(?=[\w${*])", "", clause)
+    names: list[str] = []
+    binds: dict[str, str] = {}
+    star = re.search(r"\*\s*as\s+([\w$]+)", clause)
+    if star:
+        binds[star.group(1)] = ALL
+    braces = re.search(r"\{([^}]*)\}", clause)
+    for name, local in _items(braces.group(1)) if braces else []:
+        names.append(name)
+        binds[local] = name
+    default = re.match(r"\s*([\w$]+)\s*(?:,|$)", clause)
+    if default:
+        names.append("default")
+        binds[default.group(1)] = "default"
+    return (None if star else tuple(names)), binds
+
+
+def _call_arg(text: str, at: int) -> tuple[str | None, str]:
+    """(the literal module, or None; the argument as written) of the dynamic import or require() whose argument
+    starts at `at`."""
+    m = _LITERAL.match(text, at)
+    if m:
+        return (m.group(2) if m.group(2) is not None else m.group(3)), m.group(0)[:-1].strip()
+    if text.startswith("`", at):
+        end = text.find("`", at + 1)
+        return None, text[at : end + 1 if end > 0 else at + 200]
+    return None, text[at : at + 200].split(")")[0].split("\n")[0].strip()
+
+
+def parse(path: str, raw: str) -> Mod:
+    """A source file's imports, re-exports, dynamic imports, exports and the component names it defines."""
+    text = _strip(raw, path)
+    lines = [m.start() for m in re.finditer("\n", text)]
+    at = lambda pos: bisect.bisect_left(lines, pos) + 1
+    edges, dynamic, binds = [], [], {}
+    for m in _IMPORT.finditer(text):
+        names, b = _clause(m.group(1))
+        edges.append(Edge(path, at(m.start()), m.group(3), names, ()))
+        binds |= {k: (m.group(3), v) for k, v in b.items()}
+    for m in _SIDE_EFFECT.finditer(text):
+        edges.append(Edge(path, at(m.start()), m.group(2), (), ()))
+    for m in _EXPORT_FROM.finditer(text):
+        pairs = tuple(_items(m.group(2))) if m.group(2) is not None else ((ALL, m.group(1) or ALL),)
+        edges.append(Edge(path, at(m.start()), m.group(4), tuple(a for a, _ in pairs), pairs))
+    for m in _CALL.finditer(text):
+        spec, shown = _call_arg(text, m.end())
+        if spec is not None:
+            edges.append(Edge(path, at(m.start()), spec, None, ()))
+        else:
+            dynamic.append((at(m.start()), shown))
+    for m in _LAZY_CONST.finditer(text):
+        binds[m.group(1)] = (m.group(3), LAZY)
+    exports, defines = set(), set()
+    for m in _EXPORT_DECL.finditer(text):
+        exports.add("default" if m.group(1) else m.group(2))
+        defines.add(m.group(2))
+    for m in _EXPORT_DEFAULT.finditer(text):
+        exports.add("default")
+        defines |= {m.group(1)} if m.group(1) else set()
+    for m in _EXPORT_LIST.finditer(text):
+        exports |= {alias for _, alias in _items(m.group(1))}
+        defines |= {name for name, _ in _items(m.group(1))}
+    if path.endswith((".vue", ".svelte")):
+        exports.add("default")
+        defines.add(Path(path).stem)
+    return Mod(path, text, edges, dynamic, exports, bool(_COMMONJS.search(text)), defines, binds)
+
+
+def _json(path: str) -> dict:
+    """A tsconfig, jsconfig or package.json, comments and trailing commas allowed; {} when unreadable."""
+    try:
+        text = _TOKENS.sub(
+            lambda m: m.group() if m.group()[0] == '"' else "", Path(path).read_text(encoding="utf-8", errors="replace")
+        )
+        data = json.loads(re.sub(r",(\s*[}\]])", r"\1", text))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+class Index:
+    """The --repo folders' source files, parsed, with what resolves a module: path aliases and package names."""
+
+    def __init__(self, repos: Sequence[str]):
+        self.repos = list(repos)
+        self.mods: dict[str, Mod] = {}
+        self.configs: dict[str, str] = {}  # folder -> its tsconfig.json or jsconfig.json
+        self.packages: dict[str, str] = {}  # folder -> its package.json
+        self._config_cache: dict[str, tuple | None] = {}
+        self._names: dict[str, set[str] | None] = {}
+        for repo in self.repos:
+            self._read(repo)
+        for mod in self.mods.values():
+            for e in mod.edges:
+                e.target, e.status = self.resolve(e.spec, e.importer)
+
+    def inside(self, path: str) -> bool:
+        real = os.path.realpath(path)
+        return any(real == r or real.startswith(r.rstrip(os.sep) + os.sep) for r in self.repos)
+
+    def _read(self, repo: str) -> None:
+        for rel in scan._rel_files(repo):
+            path = os.path.normpath(os.path.join(repo, rel))
+            name, folder = os.path.basename(rel), os.path.dirname(path)
+            if name not in ("tsconfig.json", "jsconfig.json", "package.json") and not rel.endswith(CODE_EXTS):
+                continue
+            if path in self.mods or not self.inside(path):  # a link out of the --repo folders is never read
+                continue
+            if name == "tsconfig.json" or (name == "jsconfig.json" and folder not in self.configs):
+                self.configs[folder] = path
+            elif name == "package.json":
+                self.packages[folder] = path
+            if not rel.endswith(CODE_EXTS) or rel.endswith(".d.ts") or _SECRET_NAME.search(name):
+                continue
+            if scan.TEST_NAME_RE.search(rel) or scan.NOISE_FILE_RE.search(rel) or scan._tests_path(rel):
+                continue  # a test imports a component; it is no page
+            try:
+                if os.path.getsize(path) > scan.SCAN_MAX_BYTES:
+                    continue
+                with open(path, "rb") as f:
+                    self.mods[path] = parse(path, scan._decode_source(f.read()))
+            except OSError:
+                continue
+
+    def _repo_of(self, path: str) -> str:
+        return max((r for r in self.repos if path == r or path.startswith(r.rstrip(os.sep) + os.sep)), key=len)
+
+    def _config(self, folder: str) -> tuple | None:
+        """(the folder `paths` are relative to, paths, baseUrl or None) of the tsconfig/jsconfig nearest `folder`."""
+        if folder not in self._config_cache:
+            here, top = folder, self._repo_of(folder)
+            while here not in self.configs and here != top and os.path.dirname(here) != here:
+                here = os.path.dirname(here)
+            self._config_cache[folder] = self._compiler(self.configs[here], set()) if here in self.configs else None
+        return self._config_cache[folder]
+
+    def _compiler(self, path: str, seen: set[str]) -> tuple | None:
+        """A config's (paths base, paths, baseUrl), through `extends` inside the --repo folders."""
+        if path in seen or not self.inside(path):
+            return None
+        seen.add(path)
+        data, folder = _json(path), os.path.dirname(path)
+        base: tuple | None = None
+        parents = data.get("extends")
+        for parent in [parents] if isinstance(parents, str) else parents if isinstance(parents, list) else []:
+            if isinstance(parent, str) and parent.startswith("."):
+                file = os.path.normpath(os.path.join(folder, parent))
+                base = self._compiler(file if file.endswith(".json") else file + ".json", seen) or base
+        opts = data.get("compilerOptions")
+        opts = opts if isinstance(opts, dict) else {}
+        url = opts.get("baseUrl")
+        base_url = os.path.normpath(os.path.join(folder, url)) if isinstance(url, str) else (base[2] if base else None)
+        paths = opts.get("paths")
+        if isinstance(paths, dict):
+            clean = {k: [t for t in v if isinstance(t, str)] for k, v in paths.items() if isinstance(v, list)}
+            return (base_url or folder, clean, base_url)
+        if base:
+            return (base[0], base[1], base_url)
+        return (folder, {}, base_url) if base_url else None
+
+    def _deps(self, importer: str) -> set[str]:
+        """The package names the package.json files above a file depend on."""
+        out: set[str] = set()
+        here, top = os.path.dirname(importer), self._repo_of(importer)
+        while True:
+            if here in self.packages:
+                data = _json(self.packages[here])
+                for key in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+                    out |= set(data[key]) if isinstance(data.get(key), dict) else set()
+            if here == top or os.path.dirname(here) == here:
+                return out
+            here = os.path.dirname(here)
+
+    def _file(self, base: str) -> tuple[str | None, str]:
+        """(the source file `base` names, by extension or index file; status)."""
+        base = os.path.normpath(base)
+        stem, ext = os.path.splitext(base)
+        tries = [base, *(base + e for e in CODE_EXTS)]
+        if ext in (".js", ".jsx", ".mjs", ".cjs"):
+            tries += [stem + e for e in (".ts", ".tsx", ".mts", ".cts")]
+        tries += [os.path.join(base, "index" + e) for e in CODE_EXTS]
+        hit = next((t for t in tries if t in self.mods), None)
+        if hit:
+            return hit, "file"
+        return None, "asset" if ext and ext not in CODE_EXTS else "missing"
+
+    def resolve(self, spec: str, importer: str) -> tuple[str | None, str]:
+        """(the file a module names, or None; file | package | alias | missing | asset)."""
+        if spec.startswith(("./", "../")) or spec in (".", ".."):
+            return self._file(os.path.join(os.path.dirname(importer), spec))
+        if spec.startswith("/") or ":" in spec.split("/")[0]:
+            return None, "package"  # a URL or node:fs: no source of the repos
+        cfg = self._config(os.path.dirname(importer))
+        if cfg:
+            folder, paths, base_url = cfg
+            for pattern in sorted(paths, key=lambda p: (-len(p.split("*")[0]), p)):
+                head, star, tail = pattern.partition("*")
+                fits = len(spec) >= len(head) + len(tail) and spec.startswith(head) and spec.endswith(tail)
+                if not (fits if star else spec == pattern):
+                    continue
+                middle = spec[len(head) : len(spec) - len(tail)] if star else ""
+                for target in paths[pattern]:
+                    hit, _ = self._file(os.path.join(folder, target.replace("*", middle, 1)))
+                    if hit:
+                        return hit, "file"
+                return None, "alias"
+            if base_url:
+                hit, _ = self._file(os.path.join(base_url, spec))
+                if hit:
+                    return hit, "file"
+        parts = spec.split("/")
+        package = "/".join(parts[:2]) if spec.startswith("@") else parts[0]
+        return None, "package" if package in self._deps(importer) else "alias"
+
+    def exported(self, path: str) -> set[str] | None:
+        """Every name a file exports, through its re-exports; None when it exports through module.exports."""
+        if path in self._names:
+            return self._names[path] or set()  # a cycle: what is known so far
+        self._names[path] = set()
+        mod = self.mods[path]
+        names, unknown = set(mod.exports), False
+        for e in mod.edges:
+            for src, dst in e.pairs:
+                more = self.exported(e.target) if (src, dst) == (ALL, ALL) and e.target else {dst}
+                unknown = unknown or more is None
+                names |= (more or set()) - ({"default"} if src == ALL else set())
+        found = None if unknown or (not names and mod.commonjs) else names
+        self._names[path] = found
+        return found
+
+    def origin(self, path: str, name: str, seen: set[str] | None = None) -> list[str]:
+        """The files that define what `path` exports as `name`, through its re-exports."""
+        seen = set() if seen is None else seen
+        if path in seen or path not in self.mods:
+            return []
+        seen.add(path)
+        mod = self.mods[path]
+        if name in mod.exports:
+            return [path]
+        out: list[str] = []
+        for e in mod.edges:
+            for src, dst in e.pairs:
+                if e.target and dst == name and src != ALL:
+                    out += self.origin(e.target, src, seen)
+                elif e.target and (src, dst) == (ALL, ALL) and name != "default":
+                    out += self.origin(e.target, name, seen)
+        return sorted(set(out))
+
+    def show(self, path: str) -> str:
+        """A file as the output names it: relative to its --repo folder, after that folder's name with several."""
+        repo = self._repo_of(path)
+        rel = os.path.relpath(path, repo).replace(os.sep, "/")
+        return f"{os.path.basename(repo)}/{rel}" if len(self.repos) > 1 else rel
+
+
+# ---------- routes ----------
+def _codemap_rows(repos: Sequence[str]) -> list[tuple[str, str, str]]:
+    """(route, component, router file) of the code map's frontend route rows in the --repo folders; [] with no memory
+    DB or one that can't be read (the router files in the source still name the routes)."""
+    try:
+        con = core.connect_ro()
+    except (sqlite3.Error, OSError):
+        return []
+    if con is None:
+        return []
+    try:
+        rows = con.execute(
+            "SELECT page, coalesce(value, ''), coalesce(file, ''), repo FROM codemap "
+            "WHERE kind='route' AND area='frontend' AND page!='*'"
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        con.close()
+    out = []
+    for page, value, file, repo in rows:
+        real = os.path.realpath(os.path.expanduser(str(repo)))
+        if real in repos and value and not re.search(r"\s", value):
+            rel = re.sub(r":\d[\d:-]*$", "", file.strip()).removeprefix("./")
+            out.append((str(page), str(value), os.path.normpath(os.path.join(real, rel)) if rel else ""))
+    return out
+
+
+def _entries(mod: Mod) -> list[tuple[str, str]]:
+    """(route, component) of each route a router file defines: an object's `path` with its component, element or lazy
+    import (a lazy import names the file: './pages/X.vue'), or a <Route path=... element=...>."""
+    out, text = [], mod.text
+    starts = list(_OBJ_PATH.finditer(text))
+    for i, m in enumerate(starts):
+        lo = text.rfind("{", 0, m.start())
+        hi = min(
+            x
+            for x in (text.find("}", m.end()), starts[i + 1].start() if i + 1 < len(starts) else -1, len(text))
+            if x >= 0
+        )
+        window = text[lo + 1 if lo >= 0 else m.start() : hi]
+        for regex, group in ((_OBJ_LAZY, 2), (_OBJ_ELEMENT, 1), (_OBJ_STRING, 2), (_OBJ_NAME, 1)):
+            c = regex.search(window)
+            if c:
+                out.append((m.group(2), c.group(group)))
+                break
+    for m in _JSX_ROUTE.finditer(text):
+        tag = re.split(r"<Route\b|</Route", text[m.end() : m.end() + 500])[0]
+        p, c = _JSX_PATH.search(tag), _JSX_COMPONENT.search(tag)
+        if p and c:
+            out.append((p.group(2), c.group(1) or c.group(2)))
+    return out
+
+
+def _components(idx: Index, comp: str, router: str) -> list[str]:
+    """The files that define the component a router names: through the router's imports and lazy imports, a file path,
+    else every file that defines that name."""
+    mod = idx.mods.get(router)
+    if "/" in comp or comp.endswith(CODE_EXTS):
+        hit = idx.resolve(comp, router)[0] if mod else None
+        hit = hit or next((f for r in idx.repos if (f := idx._file(os.path.join(r, comp))[0])), None)
+        return [hit] if hit else []
+    local, _, member = comp.partition(".")
+    bound = mod.bindings.get(local) if mod else None
+    if bound:
+        spec, name = bound
+        target, _ = idx.resolve(spec, router)
+        if target and name == LAZY:
+            return [target]
+        if target:
+            return idx.origin(target, member if name == ALL and member else name)
+    name = comp.rsplit(".", 1)[-1]
+    return sorted(p for p, m in idx.mods.items() if name in m.defines)
+
+
+def routes(idx: Index) -> tuple[dict[str, list[tuple[str, str]]], list[str], list[Spot]]:
+    """({route file: [(route, component)]}, the router files, the spots no route could be named for)."""
+    rows = _codemap_rows(idx.repos)
+    routers = {f for _, _, f in rows if f in idx.mods}
+    entries: list[tuple[str, str, str]] = [(page, value, file) for page, value, file in rows]
+    for path in sorted(idx.mods):
+        mod = idx.mods[path]
+        if path in routers or _ROUTER_NAME.search(Path(path).stem) or _ROUTER_MARK.search(mod.text):
+            found = _entries(mod)
+            if found:
+                routers.add(path)
+                entries += [(route, comp, path) for route, comp in found]
+    by_file: dict[str, set[tuple[str, str]]] = {}
+    spots = []
+    for route, comp, router in sorted(set(entries)):
+        files = _components(idx, comp, router)
+        for f in files:
+            by_file.setdefault(f, set()).add(
+                (route, comp.rsplit("/", 1)[-1].rsplit(".", 1)[0] if "/" in comp else comp)
+            )
+        if not files:
+            text = f"route {route} names {comp}, which no file in the --repo folders defines"
+            spots.append(Spot("route-component", router, None, text, {"route": route}))
+    if not entries:
+        spots.append(
+            Spot("no-router", "", None, "no router file found in the --repo folders: no route can be named", {})
+        )
+    return {f: sorted(v) for f, v in by_file.items()}, sorted(routers), spots
+
+
+# ---------- the walk ----------
+def _match(names: tuple[str, ...] | None, taint: dict) -> str | None:
+    """The key of a file's taint an import of `names` (None: every export) consumes, or None."""
+    if not taint:
+        return None
+    if ALL in taint:
+        return ALL
+    hit = sorted(taint) if names is None else sorted(set(names) & set(taint))
+    return hit[0] if hit else None
+
+
+def _passes(idx: Index, e: Edge, target: str, taint: dict) -> dict[str, str]:
+    """{key the importer gains: the key of the imported file (`target`, its `taint`) it comes from} for one edge."""
+    if not e.pairs:
+        key = _match(e.names, taint)
+        return {ALL: key} if key else {}
+    out = {}
+    for src, dst in e.pairs:
+        if (src, dst) == (ALL, ALL):  # export *: every tainted name but the default
+            names = idx.exported(target) if ALL in taint else set(taint)
+            out |= {ALL: ALL} if names is None else {n: (ALL if ALL in taint else n) for n in names if n != "default"}
+        elif src == ALL:  # export * as ns
+            key = _match(None, taint)
+            out |= {dst: key} if key else {}
+        elif ALL in taint or src in taint:
+            out[dst] = ALL if ALL in taint else src
+    return out
+
+
+def _chain(taint: dict, path: str) -> list[str]:
+    """The files from a seed to `path`, the way the walk first reached it."""
+    key = ALL if ALL in taint[path] else min(taint[path])
+    out, seen = [path], {(path, key)}
+    via = taint[path][key]
+    while via and via not in seen:
+        seen.add(via)
+        out.append(via[0])
+        via = taint[via[0]][via[1]]
+    return out[::-1]
+
+
+def walk(idx: Index, seeds: dict[str, set[str]], stops: set[str]) -> tuple[dict, set[str]]:
+    """({file: {key: (the file and key it came from) or None for a seed}} of every file reached, the files an importer
+    went on from). The climb stops at `stops`: route files and the app shell."""
+    importers: dict[str, list[Edge]] = {}
+    for mod in idx.mods.values():
+        for e in mod.edges:
+            if e.target and e.target != mod.path:
+                importers.setdefault(e.target, []).append(e)
+    for edges in importers.values():
+        edges.sort(key=lambda e: (idx.show(e.importer), e.line))
+    taint: dict[str, dict] = {f: dict.fromkeys(keys) for f, keys in seeds.items()}
+    queue = deque(sorted(seeds, key=idx.show))
+    queued, climbed = set(queue), set()
+    while queue:
+        g = queue.popleft()
+        queued.discard(g)
+        if g in stops:
+            continue
+        for e in importers.get(g, ()):
+            got = _passes(idx, e, g, taint[g])
+            if not got:
+                continue
+            climbed.add(g)
+            have = taint.setdefault(e.importer, {})
+            new = {k: (g, gk) for k, gk in got.items() if k not in have}
+            have |= new
+            if new and e.importer not in queued:
+                queue.append(e.importer)
+                queued.add(e.importer)
+    return taint, climbed
+
+
+# ---------- seeds and gaps ----------
+def _seeds(idx: Index, given: Sequence[str]) -> tuple[dict[str, set[str]], list[JsonObj], list[Spot]]:
+    """({file: the keys it starts with}, each seed with its files, the seeds that name nothing the walk reads). A seed
+    with a slash or an extension is a file (absolute, from the working folder, or inside a --repo folder); any other is
+    an identifier: the files that export it, that name alone; else every file that mentions it, whole."""
+    seeds: dict[str, set[str]] = {}
+    listed, spots = [], []
+    for arg in sorted(set(given)):
+        if re.fullmatch(r"[A-Za-z_$][\w$]*", arg):
+            files = {p: {arg} for p, m in idx.mods.items() if arg in m.exports}
+            word = re.compile(rf"(?<![\w$]){re.escape(arg)}(?![\w$])")
+            files = files or {p: {ALL} for p, m in idx.mods.items() if word.search(m.text)}
+            why = f"{arg} is named by no JS, TS, Vue or Svelte file in the --repo folders"
+        else:
+            p = Path(arg).expanduser()
+            tries = (
+                [os.path.abspath(p)]
+                if p.is_absolute()
+                else [os.path.abspath(p), *(os.path.join(r, p) for r in idx.repos)]
+            )
+            tries = [os.path.normpath(t) for t in tries if os.path.lexists(t)]
+            inside = [t for t in tries if idx.inside(t)]
+            if tries and not inside:
+                spots.append(Spot("outside-repos", arg, None, f"{arg} is outside the --repo folders: not read", {}))
+                listed.append({"seed": arg, "files": []})
+                continue
+            files = {t: {ALL} for t in inside[:1] if t in idx.mods}
+            why = (
+                f"{arg} is not a JS, TS, Vue or Svelte source file the walk reads"
+                if inside
+                else f"{arg} is no file in the --repo folders"
+            )
+        if not files:
+            spots.append(Spot("seed", arg, None, why, {}))
+        for f, keys in files.items():
+            seeds.setdefault(f, set()).update(keys)
+        listed.append({"seed": arg, "files": sorted(idx.show(f) for f in files)})
+    return seeds, listed, spots
+
+
+def _names(idx: Index, files: Iterable[str]) -> str:
+    shown = sorted(idx.show(f) for f in files)
+    more = f" and {len(shown) - SHOWN} more" if len(shown) > SHOWN else ""
+    return ", ".join(shown[:SHOWN]) + more
+
+
+def _stem(path: str) -> str:
+    """'TimingBadge' of '.../TimingBadge.jsx' or './TimingBadge'; 'components' of '.../components/index.js'."""
+    parts = [p for p in path.replace(os.sep, "/").split("/") if p not in ("", ".", "..")]
+    stem = os.path.splitext(parts[-1])[0] if parts else ""
+    return parts[-2] if stem == "index" and len(parts) > 1 else stem
+
+
+def _may_load(idx: Index, importer: str, pattern: str, reached: Iterable[str]) -> list[str]:
+    """The reached files a dynamic import's pattern (`*` where the name is built at run time) may load."""
+    if pattern.startswith(("./", "../")):
+        glob = os.path.normpath(os.path.join(os.path.dirname(importer), pattern))
+        fits = lambda f: fnmatch.fnmatchcase(f, glob) or fnmatch.fnmatchcase(os.path.splitext(f)[0], glob)
+    else:
+        last = pattern.rsplit("/", 1)[-1] or "*"
+        fits = lambda f: fnmatch.fnmatchcase(os.path.basename(f), last) or fnmatch.fnmatchcase(_stem(f), last)
+    return sorted(f for f in reached if fits(f))
+
+
+def _gaps(idx: Index, reached: set[str]) -> list[Spot]:
+    """The dynamic imports a reached file may be loaded by (their name built at run time), and the imports through an
+    alias the walk can't resolve that may name one."""
+    spots, stems = [], {}
+    for f in reached:
+        stems.setdefault(_stem(f), []).append(f)
+    for path in sorted(idx.mods):
+        mod = idx.mods[path]
+        for line, shown in mod.dynamic:
+            pattern = re.sub(r"\$\{[^}]*\}", "*", shown[1:-1]) if shown.startswith("`") else "*"
+            if pattern == "*" and (concat := re.match(r"(['\"])([^'\"]*)\1\s*\+", shown)):
+                pattern = concat.group(2) + "*"
+            hits = _may_load(idx, path, pattern, reached)
+            if hits:
+                text = (
+                    f"{idx.show(path)}:{line} loads a module whose name is built at run time ({shown}): the walk "
+                    f"can't tell whether it loads {_names(idx, hits)}"
+                )
+                spots.append(Spot("dynamic-import", path, line, text, {"spec": shown, "may_load": hits}))
+        for e in mod.edges:
+            hits = sorted(stems.get(_stem(e.spec), ())) if e.status == "alias" else []
+            if hits:
+                text = (
+                    f"{idx.show(path)}:{e.line} imports '{e.spec}' through an alias the walk can't resolve: it may "
+                    f"be {_names(idx, hits)}"
+                )
+                spots.append(Spot("alias", path, e.line, text, {"spec": e.spec, "may_load": hits}))
+    return spots
+
+
+def _shells(idx: Index, routers: set[str], route_files: set[str]) -> set[str]:
+    """The app shell: each entry file (nothing imports it) whose imports lead to a router. The routes render inside it,
+    so the climb ends there, and reaching it is no gap."""
+    imported = {e.target for m in idx.mods.values() for e in m.edges if e.target and e.target != m.path}
+    out = set()
+    for root in sorted(set(idx.mods) - imported - route_files - routers):
+        todo, seen = [root], {root}
+        while todo:
+            here = todo.pop()
+            if here in routers:
+                out.add(root)
+                break
+            nxt = {e.target for e in idx.mods[here].edges if e.target} - seen
+            seen |= nxt
+            todo += sorted(nxt)
+    return out
+
+
+def find(given: Sequence[str], repos: Sequence[str]) -> JsonObj:
+    """`consumers`: the walk from the seeds (files and identifiers) over the --repo folders (real paths), as JSON:
+    `routes` (each reached route with its component, file and chain), `shells`, `unresolved` (the discovery gaps, each
+    with a one-line `text`), `seeds` and `routers`. Same seeds, same source: same output."""
+    idx = Index(repos)
+    route_files, routers, spots = routes(idx)
+    shells = _shells(idx, set(routers), set(route_files))
+    seeds, listed, seed_spots = _seeds(idx, given)
+    taint, climbed = walk(idx, seeds, set(route_files) | shells)
+    reached = set(taint)
+    spots += seed_spots + _gaps(idx, reached)
+    out_routes = []
+    for f in sorted(reached & set(route_files)):
+        chain = [idx.show(x) for x in _chain(taint, f)]
+        out_routes += [{"route": r, "component": c, "file": idx.show(f), "chain": chain} for r, c in route_files[f]]
+    for f in sorted(reached - set(route_files) - shells - climbed):
+        chain = _chain(taint, f)
+        text = (
+            f"{idx.show(f)} is reached from {idx.show(chain[0])}, but no route file imports it"
+            if len(chain) > 1
+            else f"{idx.show(f)}: no route file imports it"
+        )
+        spots.append(Spot("no-route", f, None, text, {"chain": [idx.show(x) for x in chain]}))
+    shown = lambda f: idx.show(f) if f in idx.mods or (os.path.isabs(f) and idx.inside(f)) else f
+    unresolved = [
+        {"kind": s.kind, "file": shown(s.file)}
+        | ({"line": s.line} if s.line else {})
+        | {k: [idx.show(x) for x in v] if k == "may_load" else v for k, v in s.extra.items()}
+        | {"text": s.text}
+        for s in spots
+    ]
+    unresolved.sort(key=lambda u: (u["file"], u.get("line") or 0, u["kind"], u["text"]))
+    return {
+        "repos": list(repos),
+        "seeds": listed,
+        "routers": [idx.show(r) for r in routers],
+        "routes": sorted(out_routes, key=lambda r: (r["route"], r["file"], r["component"])),
+        "shells": [
+            {"file": idx.show(f), "chain": [idx.show(x) for x in _chain(taint, f)]} for f in sorted(reached & shells)
+        ],
+        "unresolved": unresolved,
+    }
+
+
+# ---------- the run folder ----------
+def save_target(run_dir: str | Path) -> Path:
+    """Where `--save` writes in a run folder; BadInput for a folder that is no run folder."""
+    run = Path(run_dir)
+    if not run.is_dir() or not core.is_run_dir(run):
+        raise core.BadInput(f"--save: not a run folder: {run_dir}")
+    return run / ".data" / FILE
+
+
+def save(run_dir: str | Path, found: JsonObj) -> Path:
+    path = save_target(run_dir)
+    path.parent.mkdir(exist_ok=True)
+    core.write(path, json.dumps(found, indent=1, ensure_ascii=False) + "\n")
+    return path
+
+
+def gap_texts(run_dir: str | Path) -> list[str]:
+    """The saved walk's unresolved spots, one line each, for the report's discovery gaps: [] when none was saved."""
+    path = Path(run_dir) / ".data" / FILE
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [f"the consumer finder's saved output .data/{FILE} could not be read"]
+    items = data.get("unresolved") if isinstance(data, dict) else None
+    return (
+        [u["text"] for u in items if isinstance(u, dict) and isinstance(u.get("text"), str)]
+        if isinstance(items, list)
+        else []
+    )

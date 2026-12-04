@@ -1,0 +1,285 @@
+"""`qa-mem consumers`, the consumer finder's frontend walk (ADR 0014): from the files and identifiers a change touches, up
+through their importers to the route files, with every spot it could not follow. On the agency-label fixture (its
+answer key, tests/fixture-impact/expected-impact.json) and on small repos made here."""
+
+import json
+
+import report_invariants
+from test_report import row
+
+from support import PLAN1_ANSWERED, ROOT, RUN1, Base, Rendering, cli, git_repo, section
+
+from qa_sdet import core, report, results
+
+APP = ROOT / "tests/fixture-impact/app"  # the traced source; the answer key sits outside it
+KEY = json.loads((ROOT / "tests/fixture-impact/expected-impact.json").read_text())
+SEEDS = ("frontend/src/state/terms.jsx", "frontend/src/format/patternLabel.js")  # the shared context, the formatter
+
+
+def walk(case, *args):
+    """The command's JSON, after checking it exited 0 with nothing on stderr."""
+    code, out, err = cli("consumers", *args)
+    case.assertEqual((code, err), (0, ""))
+    return json.loads(out)
+
+
+class FixtureWalk(Base):
+    """The agency-label ticket: its change reaches three pages through a shared component behind a barrel alias, a
+    context and a formatter, never the pages that share only a generic table or the word "pattern"."""
+
+    def setUp(self):
+        super().setUp()
+        self.found = walk(self, *SEEDS, "--repo", str(APP))
+        self.routes = {r["route"]: r for r in self.found["routes"]}
+
+    def test_it_reaches_every_route_a_frontend_import_chain_leads_to(self):
+        frontend = {loc["route"] for loc in KEY["locations"] if loc["id"] != "L5"}  # L5: the backend export (#6)
+        self.assertEqual(frontend, {"/agency/signals.html", "/agency/intersection.html", "/agency/schedule.html"})
+        self.assertLessEqual(frontend, set(self.routes))
+        self.assertLessEqual(set(self.routes), frontend | set(KEY["acceptable_routes"]))
+
+    def test_it_never_reaches_a_page_that_shares_only_a_primitive_or_a_word(self):
+        for page in KEY["not_affected"]:
+            with self.subTest(page["route"]):
+                self.assertNotIn(page["route"], self.routes)
+
+    def test_each_route_names_its_component_file_and_the_chain_from_the_seed(self):
+        signals, schedule = self.routes["/agency/signals.html"], self.routes["/agency/schedule.html"]
+        self.assertEqual((signals["component"], signals["file"]), ("SignalList", "frontend/src/pages/SignalList.jsx"))
+        self.assertEqual(  # through the shared component, renamed by the barrel
+            signals["chain"],
+            [
+                "frontend/src/state/terms.jsx",
+                "frontend/src/components/TimingBadge.jsx",
+                "frontend/src/components/index.js",
+                "frontend/src/pages/SignalList.jsx",
+            ],
+        )
+        self.assertEqual(schedule["chain"], ["frontend/src/state/terms.jsx", "frontend/src/pages/ScheduleView.jsx"])
+        self.assertEqual(  # through the formatter
+            self.routes["/agency/intersection.html"]["chain"][:2],
+            ["frontend/src/format/patternLabel.js", "frontend/src/components/PatternSelect.jsx"],
+        )
+
+    def test_the_variable_built_import_is_reported_unresolved_not_dropped(self):
+        spots = {(u["kind"], u["file"]): u for u in self.found["unresolved"]}
+        dynamic = spots[("dynamic-import", "frontend/src/pages/ReportsPage.jsx")]
+        self.assertEqual((dynamic["line"], dynamic["may_load"]), (6, ["frontend/src/widgets/summary.js"]))
+        self.assertIn("${name}", dynamic["text"])
+        dead_end = spots[("no-route", "frontend/src/widgets/summary.js")]
+        self.assertEqual(dead_end["chain"], ["frontend/src/state/terms.jsx", "frontend/src/widgets/summary.js"])
+        self.assertNotIn("/agency/reports.html", self.routes)  # a guess is no chain
+
+    def test_the_app_shell_stops_the_climb_without_counting_as_a_gap(self):
+        self.assertEqual([s["file"] for s in self.found["shells"]], ["frontend/src/main.js"])
+        self.assertNotIn("frontend/src/main.js", {u["file"] for u in self.found["unresolved"]})
+        self.assertEqual(self.found["routers"], ["frontend/src/routes.js"])
+
+    def test_the_same_seeds_give_the_same_output_every_time(self):
+        again = walk(self, *reversed(SEEDS), "--repo", str(APP))
+        self.assertEqual(json.dumps(again, sort_keys=True), json.dumps(self.found, sort_keys=True))
+
+
+SPA = {  # a React app: a path alias, a barrel, a namespace import, a lazy route and a <Route> router
+    "tsconfig.json": '{\n  // the alias the app imports through\n  "compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["src/*"]},},\n}',
+    "package.json": '{"dependencies": {"react": "18", "react-router-dom": "6"}}',
+    "src/main.tsx": "import { AppRoutes } from './AppRoutes';\nrender(<AppRoutes />);\n",
+    "src/AppRoutes.tsx": (
+        "import { Route, Routes } from 'react-router-dom';\n"
+        "import { lazy } from 'react';\n"
+        "import { Home, Stats } from '@/pages';\n"
+        "const Zones = lazy(() => import('./pages/Zones'));\n"
+        "export const AppRoutes = () => (\n  <Routes>\n"
+        '    <Route path="/" element={<Home />} />\n'
+        '    <Route path="/stats" element={<Stats />} />\n'
+        '    <Route path="/zones" element={<Zones />} />\n'
+        "  </Routes>\n);\n"
+    ),
+    "src/pages/index.ts": "export { Home } from './Home';\nexport { Stats } from './Stats';\n",
+    "src/pages/Home.tsx": "import { Table } from '@/ui';\nexport function Home() { return <Table />; }\n",
+    "src/pages/Stats.tsx": "import * as ui from '@/ui';\nexport function Stats() { return <ui.Table />; }\n",
+    "src/pages/Zones.tsx": "export default function Zones() { return import('../lib/limits').then(m => m.max); }\n",
+    "src/ui/index.ts": "export { Table } from './Table';\nexport { Badge as Pill } from './Badge';\n",
+    "src/ui/Table.tsx": "export const Table = () => <table />;\n",
+    "src/ui/Badge.tsx": "// import { limit } from '../lib/limits';  (not any more)\nexport const Badge = () => <span />;\n",
+    "src/lib/limits.ts": "export const max = 130;\n",
+    "src/ui/Badge.test.tsx": "import { Badge } from './Badge';\n",
+}
+
+
+class SmallRepos(Base):
+    """The walk on repos made here: what it follows, what it stops at, and what it reports it could not follow."""
+
+    def repo(self, files, name="web"):
+        (self.t / name).mkdir()
+        return git_repo(self.t / name, files)
+
+    def routes(self, found):
+        return {r["route"]: r["chain"] for r in found["routes"]}
+
+    def test_a_barrel_passes_on_only_the_names_it_re_exports(self):
+        web = self.repo(SPA)
+        found = walk(self, "src/ui/Badge.tsx", "--repo", str(web))  # Home imports only Table; Stats the whole barrel
+        self.assertEqual(self.routes(found), {"/stats": ["src/ui/Badge.tsx", "src/ui/index.ts", "src/pages/Stats.tsx"]})
+        (web / "src/pages/Stats.tsx").write_text(
+            "import { Table } from '@/ui';\nexport const Stats = () => <Table />;\n"
+        )
+        found = walk(self, "src/ui/Badge.tsx", "--repo", str(web))
+        self.assertEqual(found["routes"], [])
+        self.assertEqual(  # nothing imports the Pill; its test and an import in a comment are no importers
+            [(u["kind"], u["file"]) for u in found["unresolved"]], [("no-route", "src/ui/index.ts")]
+        )
+
+    def test_an_alias_a_namespace_import_and_a_lazy_route_are_followed(self):
+        found = walk(self, "src/ui/Table.tsx", "--repo", str(self.repo(SPA)))
+        self.assertEqual(
+            self.routes(found),
+            {
+                "/": ["src/ui/Table.tsx", "src/ui/index.ts", "src/pages/Home.tsx"],
+                "/stats": ["src/ui/Table.tsx", "src/ui/index.ts", "src/pages/Stats.tsx"],
+            },
+        )
+        self.assertEqual(found["routers"], ["src/AppRoutes.tsx"])
+        self.assertEqual(found["unresolved"], [])
+        lazy = walk(self, "src/lib/limits.ts", "--repo", str(self.t / "web"))  # a literal dynamic import is an import
+        self.assertEqual(self.routes(lazy), {"/zones": ["src/lib/limits.ts", "src/pages/Zones.tsx"]})
+        self.assertEqual(lazy["routes"][0]["component"], "Zones")
+
+    def test_an_identifier_starts_from_the_file_that_exports_it(self):
+        found = walk(self, "Table", "--repo", str(self.repo(SPA)))
+        self.assertEqual(found["seeds"], [{"seed": "Table", "files": ["src/ui/Table.tsx"]}])
+        self.assertEqual(sorted(self.routes(found)), ["/", "/stats"])
+
+    def test_an_alias_it_cannot_resolve_is_unresolved_when_it_may_name_a_reached_file(self):
+        files = {
+            **SPA,
+            "src/pages/Home.tsx": "import { Table } from '~ui/Table';\nimport x from 'left-pad';\n"
+            "export function Home() { return <Table />; }\n",
+        }
+        found = walk(self, "src/ui/Table.tsx", "--repo", str(self.repo(files)))
+        self.assertNotIn("/", self.routes(found))
+        alias = [u for u in found["unresolved"] if u["kind"] == "alias"]
+        self.assertEqual(  # left-pad names no reached file: a package, not a gap
+            [(u["file"], u["line"], u["spec"], u["may_load"]) for u in alias],
+            [("src/pages/Home.tsx", 1, "~ui/Table", ["src/ui/Table.tsx"])],
+        )
+
+    def test_a_vue_router_names_lazily_imported_single_file_components(self):
+        files = {
+            "src/main.js": "import { createApp } from 'vue';\nimport router from './router';\ncreateApp(App).use(router);\n",
+            "src/router/index.js": "import { createRouter } from 'vue-router';\nexport default createRouter({ routes: [\n"
+            "  { path: '/zones', component: () => import('../views/ZoneList.vue') },\n"
+            "  { path: '/about', component: About },\n]});\nimport About from '../views/About.vue';\n",
+            "src/views/ZoneList.vue": "<template><p>Don't {{ label }}</p></template>\n"
+            "<script setup>\nimport { useLabel } from '../composables/useLabel';\nconst label = useLabel();\n</script>\n",
+            "src/views/About.vue": "<template><p>About</p></template>\n",
+            "src/composables/useLabel.js": "export const useLabel = () => 'Zone';\n",
+        }
+        found = walk(self, "src/composables/useLabel.js", "--repo", str(self.repo(files)))
+        self.assertEqual(
+            found["routes"],
+            [
+                {
+                    "route": "/zones",
+                    "component": "ZoneList",
+                    "file": "src/views/ZoneList.vue",
+                    "chain": ["src/composables/useLabel.js", "src/views/ZoneList.vue"],
+                }
+            ],
+        )
+        self.assertEqual(found["unresolved"], [])
+
+    def test_a_seed_outside_the_repos_is_unresolved_and_never_read(self):
+        outside = self.t / "elsewhere.js"
+        outside.write_text("export const x = 1;\n")
+        found = walk(self, str(outside), "nothing_here", "--repo", str(self.repo(SPA)))
+        kinds = {(u["kind"], u["file"]) for u in found["unresolved"]}
+        self.assertEqual(kinds, {("outside-repos", str(outside)), ("seed", "nothing_here")})
+
+    def test_several_repos_name_each_file_after_its_folder(self):
+        web, other = self.repo(SPA), self.repo({"x.js": "export const y = 1;\n"}, name="api")
+        found = walk(self, "src/ui/Table.tsx", "--repo", str(web), "--repo", str(other))
+        self.assertEqual(found["routes"][0]["chain"][0], "web/src/ui/Table.tsx")
+
+    def test_the_code_maps_route_rows_name_routes_a_router_builds_at_run_time(self):
+        web = self.repo(
+            {
+                "src/nav.js": "import { ZoneScreen } from './ZoneScreen';\nexport const nav = build([ZoneScreen]);\n",
+                "src/ZoneScreen.jsx": "import { max } from './limits';\nexport function ZoneScreen() { return max; }\n",
+                "src/limits.js": "export const max = 130;\n",
+            }
+        )
+        found = walk(self, "src/limits.js", "--repo", str(web))
+        self.assertEqual((found["routes"], found["routers"]), ([], []))
+        self.assertIn("no-router", {u["kind"] for u in found["unresolved"]})
+        con = core.connect()
+        with con:
+            con.execute(
+                "INSERT INTO codemap(page, kind, label, value, file, repo, area, src) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    "/zones",
+                    "route",
+                    "Zones",
+                    "ZoneScreen",
+                    "src/nav.js:2",
+                    str(web.resolve()),
+                    "frontend",
+                    "src/nav.js",
+                ),
+            )
+        con.close()
+        found = walk(self, "src/limits.js", "--repo", str(web))
+        self.assertEqual(self.routes(found), {"/zones": ["src/limits.js", "src/ZoneScreen.jsx"]})
+        self.assertEqual((found["routers"], found["unresolved"]), (["src/nav.js"], []))
+
+    def test_save_needs_a_run_folder_and_writes_nothing_else(self):
+        web, folder = str(self.repo(SPA)), self.t / "plain"
+        folder.mkdir()
+        code, out, err = cli("consumers", "src/ui/Table.tsx", "--repo", web, "--save", str(folder))
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("not a run folder", err)
+        self.assertEqual(list(folder.iterdir()), [])
+
+    def test_it_needs_seeds_and_a_repo_folder(self):
+        web = str(self.repo(SPA))
+        for args in (("src/ui/Table.tsx",), ("--repo", web), ("x.ts", "--repo", str(self.t / "no-such"))):
+            with self.subTest(args):
+                code, out, err = cli("consumers", *args)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("qa-mem", err)
+
+
+class SavedWalk(Rendering):
+    """`--save` keeps the walk in the run folder, and REPORT.md lists its unresolved spots as discovery gaps, which cap
+    the report's Confidence at Medium."""
+
+    RUN = {**RUN1, "cases": [{**c, "evidence_error": "no screenshot tool"} for c in RUN1["cases"]]}  # High alone
+
+    def test_the_saved_walk_is_the_printed_one(self):
+        d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED)
+        printed = walk(self, *SEEDS, "--repo", str(APP), "--save", str(d))
+        self.assertEqual(json.loads((d / ".data/consumers.json").read_text()), printed)
+
+    def test_the_report_lists_its_unresolved_spots_as_discovery_gaps_and_caps_confidence(self):
+        d, before = self.render_run([("form", self.RUN)], plan=PLAN1_ANSWERED)
+        self.assertEqual(row(before, "Confidence"), ["Confidence", "High"])
+        self.assertNotIn("Discovery Gaps", before)
+        walk(self, *SEEDS, "--repo", str(APP), "--save", str(d))
+        report.write_report(d)
+        after = (d / "REPORT.md").read_text()
+        gaps = section(after, "Discovery Gaps")
+        self.assertIn("ReportsPage.jsx:6 loads a module whose name is built at run time", gaps)
+        self.assertIn("frontend/src/widgets/summary.js is reached from frontend/src/state/terms.jsx", gaps)
+        self.assertEqual(gaps.count("\n- "), 2)
+        self.assertEqual(row(after, "Confidence"), ["Confidence", "Medium"])
+        rep = report._gather(d, core.config(), results.load_run(d))
+        self.assertEqual(report_invariants.issues(rep, after, rep.drafts), [])
+
+    def test_a_walk_with_nothing_unresolved_adds_no_gap(self):
+        web = self.t / "web"
+        web.mkdir()
+        git_repo(web, SPA)
+        d, before = self.render_run([("form", self.RUN)], plan=PLAN1_ANSWERED)
+        walk(self, "src/ui/Table.tsx", "--repo", str(web), "--save", str(d))
+        report.write_report(d)
+        self.assertEqual((d / "REPORT.md").read_text(), before)

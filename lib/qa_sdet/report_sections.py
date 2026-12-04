@@ -1079,15 +1079,21 @@ GAP_SOURCES = {
 }
 
 
+FINDER_GAP = "Not followed by the consumer finder"  # the label of the saved walk's unresolved spots
+
+
 def discovery_gaps(rep: Report):
-    """Each open discovery gap the plan lists (GAP_SOURCES), one line each, unescaped."""
+    """Each open discovery gap the plan lists (GAP_SOURCES), then each spot the consumer finder's saved walk could not
+    follow (.data/consumers.json), one line each, unescaped."""
+    from . import consumers
+
     out = []
     for path, label in GAP_SOURCES.items():
         node: Any = rep.folder.plan
         for key in path:
             node = node.get(key) if isinstance(node, dict) else None
         out += [_sentence(f"{label}: {x}") for x in _texts(node)]
-    return out
+    return out + [_sentence(f"{FINDER_GAP}: {x}") for x in consumers.gap_texts(rep.folder.run_dir)]
 
 
 def _observation(x):

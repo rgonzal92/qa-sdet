@@ -136,6 +136,8 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "plan-find": "<project> (--keys K1,K2 | --run DIR)",
     "prep": "<project> [<number|KEY>...] [--query <text>] [--repo <dir>]...",
     "trace-context": "<project> [--tickets K1,K2] [--query <text>] [--repo <dir>]...",
+    "consumers": "<file|identifier>... --repo <dir>... [--save <run-folder>]   (read-only: the routes a change reaches "
+    "through its importers, and what the walk could not follow)",
     "trace-out": "<project> (--keys K1,K2 [--title <text>] | --label <text>)",
     "trace-save": "<project> (--stdin | '<json>')",
     "traces": "[route] [--json]",

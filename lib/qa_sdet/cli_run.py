@@ -398,6 +398,23 @@ def cmd_trace_context(args: list[str]) -> int | None:
     return 0
 
 
+def cmd_consumers(args: list[str]) -> int | None:
+    """The consumer finder (ADR 0014): here, not in cli_memory, so no memory DB is made; it reads the code map's route
+    rows when there is one. `--save` writes the JSON it prints to <run-folder>/.data/consumers.json."""
+    from . import consumers, trace
+
+    o = usage.parse("consumers", args)
+    if not o["_"] or not o.get("--repo"):
+        raise core.BadInput(f"usage: qa-mem consumers {usage.COMMANDS['consumers']}")
+    if "--save" in o:
+        consumers.save_target(o["--save"])  # a wrong folder fails before the walk
+    found = consumers.find(o["_"], trace.explicit_repos(o["--repo"]))
+    if "--save" in o:
+        consumers.save(o["--save"], found)
+    print(json.dumps(found, indent=1, ensure_ascii=False))
+    return 0
+
+
 def cmd_trace_out(args: list[str]) -> int | None:
     from . import trace
 
@@ -708,6 +725,7 @@ HANDLERS = {
     "audit-bugs": cmd_audit_bugs,
     "plan-find": cmd_plan_find,
     "trace-context": cmd_trace_context,
+    "consumers": cmd_consumers,
     "trace-out": cmd_trace_out,
     "setup-permissions": cmd_setup_permissions,
     "plugin-log": cmd_plugin_log,
