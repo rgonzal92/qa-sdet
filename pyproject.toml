@@ -110,6 +110,7 @@ pytest_add_cli_args_test_selection = [
     "tests/test_properties.py",
     "tests/test_report.py",  # with the six below: one file until it was split by module
     "tests/test_report_jira.py",
+    "tests/test_report_words.py",
     "tests/test_report_sample.py",
     "tests/test_results.py",
     "tests/test_signals.py",

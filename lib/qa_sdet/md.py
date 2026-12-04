@@ -1,5 +1,5 @@
-"""Text made safe for Markdown: table cells and rows, list lines, paragraphs and <summary> lines; and the code names
-text written for people must not hold (code_names)."""
+"""Text made safe for Markdown: table cells and rows, list lines, paragraphs, <summary> lines and a Jira comment's
+lines (jira_text); and the code names text written for people must not hold (code_names)."""
 
 import functools
 import html
@@ -50,6 +50,16 @@ def paragraph(v):
     if m := re.match(r"\d{1,9}(?=[.)](\s|$))", s):  # a number marker: its `.` or `)` escaped
         return s[: m.end()] + "\\" + s[m.end() :]
     return ("\\" if s[:1] in tuple("#`~>-+*=_") else "") + s
+
+
+_JIRA_ESCAPE_RE = re.compile(r"([\\*_`~])")
+
+
+def jira_text(v):
+    """Text on one line for a Jira Cloud comment's paste: its emphasis, code and link marks escaped (no HTML entities:
+    those paste literally); '' for None or a bool."""
+    s = "" if v is None or isinstance(v, bool) else " ".join(str(v).split())
+    return _JIRA_ESCAPE_RE.sub(r"\\\1", s).replace("](", "]\\(")
 
 
 def summary_text(v):

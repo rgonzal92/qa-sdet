@@ -1,6 +1,6 @@
 """The pieces REPORT.md, the Jira comment and the operator handoff share, and the handoff's own, each a string the
 report joins with a blank line: the Folder and TicketResult records, ids, places and AC notes as a reader sees them, the
-bug labels and Jira state, and for the handoff (`qa-mem report --handoff`, teardown) its status lines, a bug's entry
+bug labels and Jira state, the words both outputs say (plain: each escapes them once, where it writes them), and for the handoff (`qa-mem report --handoff`, teardown) its status lines, a bug's entry
 with its filing commands, the checks before a Jira comment is posted and the history table. Each words what results
 decided and judges nothing. REPORT.md's own sections are report_sections', the Jira comment report_jira's."""
 
@@ -506,8 +506,7 @@ def post_checks(t, i: TicketResult):
     caveat = {r.kind: r for r in i.verdict.caveats}
     out = []
     if "unknown build" in caveat or "partly unknown build" in caveat:
-        fix = t.get("fix_version")
-        fix = " ".join(str(fix).split()) if isinstance(fix, (str, int, float)) and not isinstance(fix, bool) else ""
+        fix = fix_version(t)
         fix = fix + ".0" if re.fullmatch(r"\d+\.\d+", fix) else fix
         out.append(
             f"The build is unknown in this run: confirm the QA app runs {md.one_line(fix)}, and name the build in the comment."
@@ -695,3 +694,76 @@ def ac_note(r: results.AcResult):
         ", ".join(f"{results.bug_ref(b)} ({severity(b)})" for b in r.bugs),
     ]
     return "; ".join(x for x in gaps if x)
+
+
+# ---------- the words REPORT.md and the Jira comment both say, plain: each output escapes them once, where it writes
+def sentence(text):
+    """Text ended as a sentence: a `.` unless it ends in one already (or `!`, `?`, `…`, `:`)."""
+    return f"{text}." if text and text[-1] not in ".!?…:" else text
+
+
+def ac_result(r: results.AcResult):
+    """An AC's result: `Met`, `Not met: TC-2 failed (BUG-1)`, `Not verified: TC-8 blocked`, ..."""
+    note = ac_note(r)
+    return f"{ac_word(r)}: {note}" if note else ac_word(r)
+
+
+def fix_version(t):
+    """The ticket's fix version on one line; '' for none (a JSON true included)."""
+    fix = t.get("fix_version")
+    return " ".join(str(fix).split()) if isinstance(fix, (str, int, float)) and not isinstance(fix, bool) else ""
+
+
+def release_names(templates, fix):
+    """(names, gap): the config's releaseTemplates with {version} filled from the fix version (3.5 -> 3.5.0); no names
+    and what is missing when either is."""
+    temps = (
+        [" ".join(t.split()) for t in templates if isinstance(t, str) and t.strip()]
+        if isinstance(templates, list)
+        else []
+    )
+    if not temps:
+        return [], "set releaseTemplates in the qa-sdet config"
+    if not fix:
+        return [], "the ticket has no single fix version (plan.json fix_version)"
+    v = fix + ".0" if re.fullmatch(r"\d+\.\d+", fix) else fix
+    return [t.replace("{version}", v) for t in temps], ""
+
+
+def releases(cfg, t):
+    """The release names of the ticket's fix version (releaseTemplates); [] when either is unset."""
+    return release_names(cfg.get("releaseTemplates"), fix_version(t))[0]
+
+
+def build_said(builds, names=()):
+    """`1.42 (plus an unknown build) (Release-A-3.5.0)`: the known builds, then the release names; `Unknown` for
+    none known."""
+    known = [b for b in builds if core.norm_build(b) != core.UNKNOWN]
+    base = ", ".join(known) + (" (plus an unknown build)" if len(known) < len(builds) else "") if known else "Unknown"
+    return f"{base} ({', '.join(names)})" if names else base
+
+
+def passed_said(passed, total):
+    """`1 of 2 cases passed`."""
+    return f"{passed} of {plural(total, 'case')} passed"
+
+
+def verified_said(items):
+    """`4 of 7 verified.`: an impact map's affected locations a run verified."""
+    return f"{sum(x.status == 'verified' for x in items)} of {len(items)} verified."
+
+
+def kept_said(c, builds=()):
+    """`(observed on build 1.42, not re-run here)`: a result kept from an earlier build, said so; with the run's
+    `builds`, the later known ones it was not re-run on (`not re-run on 1.43`)."""
+    ran_on = " ".join(core.as_text(c.get("build")).split()) or core.UNKNOWN
+    own = core.norm_build(c.get("build"))
+    later = ", ".join(b for b in builds if core.norm_build(b) not in (core.UNKNOWN, own))
+    verb = KEPT_VERB.get(c["status"], "recorded")
+    return f"({verb} on build {ran_on}, not re-run " + (f"on {later})" if later else "here)")
+
+
+def case_question(c):
+    """`What should TC-4 (Sort by name) expect?`: the question an inconclusive case leaves."""
+    title = " ".join(core.as_text(c.get("title")).split()) if c else ""
+    return f"What should {disp_id(c['id'] if c else '')}" + (f" ({title})" if title else "") + " expect?"

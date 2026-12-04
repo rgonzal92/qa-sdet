@@ -7,7 +7,7 @@ from unittest import mock
 
 from support import PLAN, PLAN1, PLAN1_ANSWERED, RUN1, RUN_FORM, TEMPLATES, Rendering, cli, section
 
-from qa_sdet import core, inbox, ingest, report, report_jira, results, run_folder, runstate
+from qa_sdet import core, inbox, ingest, md, report, report_blocks, report_jira, results, run_folder, runstate
 
 
 class JiraDraft(Rendering):
@@ -344,13 +344,13 @@ class JiraDraft(Rendering):
                 self.assertTrue(draft.endswith("\n- Q1 (Blocking) Is 0 a valid speed?\n"), draft)
 
     def test_release_names_fill_the_version(self):
-        self.assertEqual(report_jira._release_names(["A-{version}"], "3.5"), (["A-3.5.0"], ""))
-        self.assertEqual(report_jira._release_names(["A-{version}"], "3.5.1"), (["A-3.5.1"], ""))
+        self.assertEqual(report_blocks.release_names(["A-{version}"], "3.5"), (["A-3.5.0"], ""))
+        self.assertEqual(report_blocks.release_names(["A-{version}"], "3.5.1"), (["A-3.5.1"], ""))
         self.assertEqual(
-            report_jira._release_names(["A-{version}"], None)[1],
+            report_blocks.release_names(["A-{version}"], None)[1],
             "the ticket has no single fix version (plan.json fix_version)",
         )
-        self.assertEqual(report_jira._release_names("x", "3.5")[1], "set releaseTemplates in the qa-sdet config")
+        self.assertEqual(report_blocks.release_names("x", "3.5")[1], "set releaseTemplates in the qa-sdet config")
 
     def test_round2_report_resilience_types_and_prefixes(self):
         # M2: broken symlink and deeply nested run JSON do not crash report or index
@@ -589,15 +589,15 @@ class JiraTemplate(Rendering):
             ({"status": "QUESTION", "notes": "Order?"}, "[INCONCLUSIVE] Save 130 — Order?"),
         ):
             with self.subTest(c):
-                self.assertEqual(line(c), f"- TC-1 {want}")
+                self.assertEqual(line(c), f"TC-1 {want}")
         kept = {"status": "FAIL", "kept": True, "build": "1.42", "actual": "Saved"}
         self.assertEqual(
-            line(kept, ["1.42"]), "- TC-1 [FAIL] Save 130 — Got Saved. (observed on build 1.42, not re-run here)"
+            line(kept, ["1.42"]), "TC-1 [FAIL] Save 130 — Got Saved. (observed on build 1.42, not re-run here)"
         )
         kept = {"status": "BLOCKED", "kept": True, "build": "1.42", "notes": "Signed out"}
         self.assertEqual(
             line(kept, ["1.42", "unknown", "1.43"]),
-            "- TC-1 [BLOCKED] Save 130 — Signed out. (blocked on build 1.42, not re-run on 1.43)",
+            "TC-1 [BLOCKED] Save 130 — Signed out. (blocked on build 1.42, not re-run on 1.43)",
         )
 
     def test_cases_are_listed_once_in_id_order_as_the_plan_numbers_them(self):
@@ -624,7 +624,7 @@ class JiraTemplate(Rendering):
             (["1.42"], rel, "1.42 (Release-A-3.5.0, Release-B-3.5.0)"),
         ):
             with self.subTest(builds=builds, names=names):
-                self.assertEqual(report_jira._build_text(builds, names), want)
+                self.assertEqual(report_blocks.build_said(builds, names), want)
         draft = self.comment([("form", {**RUN1, "build": "1.43.0+2.7.1"})])
         self.assertIn(" cases passed · build 1.43.0+2.7.1\n\n", draft)
 
@@ -649,7 +649,7 @@ class JiraTemplate(Rendering):
             (0, "0"),
         ):
             with self.subTest(raw):
-                self.assertEqual(report_jira._md_text(raw), want)
+                self.assertEqual(md.jira_text(raw), want)
         plan = {**NO_FIX, "cases": [{**PLAN1["cases"][0], "title": "Check foo_bar * 2"}, PLAN1["cases"][1]]}
         bug = {"route": "/form", "title": "Saves *all*", "severity": "LOW", "classification": "CONFIRMED"}
         cases = [{"id": "TC-1", "status": "FAIL", "actual": "Saw [link](https://qa.example.com)\nand `err`"}]

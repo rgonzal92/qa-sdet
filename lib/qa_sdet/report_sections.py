@@ -16,14 +16,14 @@ from .report_blocks import (
     CASE_WORD,
     DRIFT_UNSAID,
     ID_RE,
-    KEPT_VERB,
     QUESTION_RANK,
     RESULT_SAID,
     Folder,
     TicketResult,
-    ac_note,
-    ac_word,
+    ac_result,
+    build_said,
     bullets,
+    case_question,
     case_sort_key,
     cover_said,
     criteria,
@@ -32,12 +32,16 @@ from .report_blocks import (
     flat_value,
     is_plain_screenshot,
     jira_of,
+    kept_said,
     location_said,
     overview,
+    passed_said,
     place,
     plural,
     ran_as,
+    sentence,
     severity,
+    verified_said,
 )
 from .report_blocks import texts as _texts
 
@@ -144,10 +148,6 @@ def _dict(v) -> JsonObj:
 def _list(v) -> list[Any]:
     """A JSON value that should be a list: itself, else []."""
     return v if isinstance(v, list) else []
-
-
-def _sentence(text):
-    return f"{text}." if text and text[-1] not in ".!?…:" else text
 
 
 def _items(lines):
@@ -355,9 +355,7 @@ def build_text(rep: Report):
         if rep.single
         else sorted({core.norm_build(r.get("build")) for _, r in rep.runs})
     )
-    known = [b for b in builds if core.norm_build(b) != core.UNKNOWN]
-    base = ", ".join(known) + (" (plus an unknown build)" if len(known) < len(builds) else "") if known else "Unknown"
-    return f"{base} ({', '.join(rep.releases)})" if rep.releases else base
+    return build_said(builds, rep.releases)
 
 
 def title(rep: Report):
@@ -407,7 +405,7 @@ def _counts(cases):
     """`1 of 2 cases passed and 1 failed`: the passes, then each other result that has a case."""
     n = lambda s: sum(c["status"] == s for c in cases)
     rest = [f"{n(s)} {w}" for s, w in RESULT_SAID.items() if s != "PASS" and n(s)]
-    said = f"{n('PASS')} of {plural(len(cases), 'case')} passed"
+    said = passed_said(n("PASS"), len(cases))
     return said + (
         ", " + ", ".join(rest[:-1]) + " and " + rest[-1] if len(rest) > 1 else f" and {rest[0]}" if rest else ""
     )
@@ -457,7 +455,7 @@ def _in_words(rep: Report, t):
             )  # escaped once, as a paragraph
             said.append(f"{title} ({ref}, {severity(b)})" if title and title != ref else f"{ref} ({severity(b)})")
     tail = f"{_and(unmet)} {'is' if len(unmet) == 1 else 'are'} not met" if unmet else ""
-    return _sentence("; ".join(said) + (f", so {tail}" if said and tail else tail))
+    return sentence("; ".join(said) + (f", so {tail}" if said and tail else tail))
 
 
 def _ticket_lines(rep: Report):
@@ -539,12 +537,6 @@ def _ac_label(rep: Report, t, r: results.AcResult):
     return (f"{t['key']} / " if rep.multi else "") + disp_id(r.id)
 
 
-def ac_result(r: results.AcResult):
-    """An AC's Result cell: `Met`, `Not met: TC-2 failed (BUG-1)`, `Not verified: TC-8 blocked`, ..."""
-    note = ac_note(r)
-    return f"{ac_word(r)}: {note}" if note else ac_word(r)
-
-
 def derived_basis(c):
     """Why a case checks something no requirement states (a Derived expectation, GLOSSARY), else '': `code` (it says
     "(from code)"), `assumption, Q1` (its text sends to an open question) or `regression` (its technique or category)."""
@@ -600,7 +592,7 @@ def ticket_section(rep: Report, t):
     keep = [0, 1] + ([2] if has_cases else []) + ([3] if ran else [])
     head = ("AC", "Acceptance criterion", "Cases", "Result")
     said = overview(t, rep.folder.plan, rep.single) or (
-        _sentence(" ".join(core.as_text(t.get("summary")).split())) if rep.multi else ""
+        sentence(" ".join(core.as_text(t.get("summary")).split())) if rep.multi else ""
     )
     blocks = [md.paragraph(said)] if said else []  # beside other tickets, the heading gives only its key
     blocks += [table([head[k] for k in keep], [[r[k] for k in keep] for r in rows])] if rows else []
@@ -615,7 +607,7 @@ def explored_section(rep: Report, t):
     blocks = [md.paragraph(x)] if (x := " ".join(core.as_text(rep.folder.plan.get("objective")).split())) else []
     pages = [
         f"{r.get('target') or name} ({' '.join(core.as_text(r.get('status') or 'no status').split()).lower()})"
-        + (f": {_sentence(said)}" if (said := " ".join(core.as_text(r.get("summary")).split())) else "")
+        + (f": {sentence(said)}" if (said := " ".join(core.as_text(r.get("summary")).split())) else "")
         for name, r in rep.runs
     ]
     return blocks + ([_items(pages)] if pages else [])
@@ -662,10 +654,10 @@ def affected_section(rep: Report, t):
         head = ["Page", "Where on it", "What the user should see", "Cases"] + (["Result"] if ran else [])
         blocks.append(table(head, rows))
         if ran:
-            blocks.append(f"{sum(x.status == 'verified' for x in items)} of {len(items)} verified.")
+            blocks.append(verified_said(items))
     if ruled:
         said = [r["route"] + (f": {r['reason']}" if not md.code_names(r["reason"]) else "") for r in ruled]
-        blocks += ["Checked, not affected:", _items([_sentence(x) for x in said])]
+        blocks += ["Checked, not affected:", _items([sentence(x) for x in said])]
     if gaps:
         blocks += ["Could not confirm:", _items(gaps)]
     return blocks
@@ -686,10 +678,9 @@ def _actual(rep: Report, c):
     """What a case saw, whole: its actual result and notes, and for a pass kept from an earlier build which build; ''
     when it said nothing."""
     actual, notes = " ".join(core.as_text(c.get("actual")).split()), " ".join(core.as_text(c.get("notes")).split())
-    said = f"{_sentence(actual)} Notes: {notes}" if actual and notes else actual or notes
+    said = f"{sentence(actual)} Notes: {notes}" if actual and notes else actual or notes
     if c.get("prior") or c.get("kept"):
-        kept = f"({KEPT_VERB.get(c['status'], 'recorded')} on build {c.get('build') or core.UNKNOWN}, not re-run here)"
-        said = " ".join(x for x in (said, kept) if x)
+        said = " ".join(x for x in (said, kept_said(c)) if x)
     return said
 
 
@@ -734,14 +725,14 @@ def _case_block(rep: Report, c):
     if expected := " ".join(core.as_text(c.get("expected")).split()):
         source = " ".join(core.as_text(c.get("expected_source")).split())
         said.append(
-            f"**Expected:** {md.cell(_sentence(expected))}" + (f" (source: {md.cell(source)})" if source else "")
+            f"**Expected:** {md.cell(sentence(expected))}" + (f" (source: {md.cell(source)})" if source else "")
         )
     if not unrun(rep):
         actual = _actual(rep, c)
         word = RESULT_SAID[c["status"]] if c["status"] in ("BLOCKED", "NOT_RUN", "QUESTION") else ""
         if word:
             actual = f"{word}: {actual}" if actual else f"{word}, no reason recorded"
-        said += [f"**Actual:** {md.cell(_sentence(actual))}"] if actual else []
+        said += [f"**Actual:** {md.cell(sentence(actual))}"] if actual else []
     return blocks + ([" ".join(said)] if said else [])
 
 
@@ -839,7 +830,7 @@ def defect_blocks(rep: Report, b, owners):
     heading = " · ".join(md.heading(x) for x in (" ".join(x for x in (bid, name) if x), severity(b), cls, tag) if x)
     blocks = [f"### {heading}"]
     where = [x for x in _where(rep, b, owners) if x]
-    blocks += [md.paragraph(_sentence(", ".join(where)))] if where else []
+    blocks += [md.paragraph(sentence(", ".join(where)))] if where else []
     expected = draft.expected or (f"what {disp_id(found[0]['id'])} expects" if found else "")
     actual = draft.actual or " ".join(
         core.as_text(b.get("symptom") or (found[0].get("actual") if found else "")).split()
@@ -892,22 +883,20 @@ def questions_section(rep: Report, t=None):
         qid, q, c = e.id, e.question, e.case
         owners = ", ".join(e.tickets) if rep.multi else ""  # beside other tickets, every one it counts for
         if q is None:
-            title = " ".join(core.as_text(c.get("title")).split()) if c else ""
-            name = disp_id(c["id"] if c else "") + (f" ({title})" if title else "")
             tag = f" ({md.cell(owners)})" if owners else ""
-            items.append(f"- **{qid}{tag}** What should {md.cell(name)} expect? It came out inconclusive.")
+            items.append(f"- **{qid}{tag}** {md.cell(case_question(c))} It came out inconclusive.")
             continue
         rank = "resolved" if q["resolved"] else QUESTION_RANK[e.rank]
         rank += f", {md.cell(owners)}" if owners else ""
         pages = [str(w) for w in q["where"] if str(w).startswith("/")]
-        lines = [f"- **{qid} ({rank})** {md.cell(_sentence(results.question_said(q)))}"]
+        lines = [f"- **{qid} ({rank})** {md.cell(sentence(results.question_said(q)))}"]
         lines[0] += f" Raised on {md.cell(', '.join(pages))}." if pages else ""
         if q["resolved"]:
             answer = "; ".join(x for x in (q["answer"], q.get("resolution_impact")) if x)
-            lines += [f"  *Answer:* {md.cell(_sentence(answer))}"] if answer else []
+            lines += [f"  *Answer:* {md.cell(sentence(answer))}"] if answer else []
         else:
-            lines += [f"  *Why it matters:* {md.cell(_sentence(x))}"] if (x := q.get("resolution_impact")) else []
-            lines += [f"  *Until answered:* {md.cell(_sentence(x))}"] if (x := q.get("assumption")) else []
+            lines += [f"  *Why it matters:* {md.cell(sentence(x))}"] if (x := q.get("resolution_impact")) else []
+            lines += [f"  *Until answered:* {md.cell(sentence(x))}"] if (x := q.get("assumption")) else []
         items.append("\n".join(lines))
     return [bullets(items)] if items else []
 
@@ -939,12 +928,12 @@ def not_covered(rep: Report):
     for r in rep.reasons:
         where = r.ids[0] if r.ids else r.file
         if r.kind == "run blocked":
-            out.append(_sentence(f"The run on {where} ended blocked" + (f": {r.detail}" if r.detail else "")))
+            out.append(sentence(f"The run on {where} ended blocked" + (f": {r.detail}" if r.detail else "")))
         elif r.kind in ("run unfinished", "run unknown"):
             out.append(f"The run on {where} did not finish ({r.detail}).")
     out += [f"{x} could not be read: its results are not counted." for x in rep.unread]
     out += [
-        f"Problem reading this folder: {_sentence(w)}"
+        f"Problem reading this folder: {sentence(w)}"
         for w in rep.warnings
         if not any(w.startswith(f"{x} ") for x in rep.unread)  # said above
     ]
@@ -959,12 +948,12 @@ def not_covered(rep: Report):
         out += [f"{cid} has no screenshot." for cid in reason_ids(rep, "no evidence")]
     for x in rep.impact.locations:
         if x.status == "excluded":
-            out.append(f"{place(x.entry)}: left out: {_sentence(x.excluded)}")
+            out.append(f"{place(x.entry)}: left out: {sentence(x.excluded)}")
         elif x.status == "uncovered" and rep.kind != "analysis":
             out.append(f"{place(x.entry)}: no case on its page and no reason it is left out.")
     for lead in results.leads(rep.runs)[:10]:
         what = " ".join(y for y in (lead["route"], flat_value(lead.get("target"))) if y)
-        out.append(_sentence(f"Not followed up: {what}" + (f": {r}" if (r := flat_value(lead.get("reason"))) else "")))
+        out.append(sentence(f"Not followed up: {what}" + (f": {r}" if (r := flat_value(lead.get("reason"))) else "")))
     return out
 
 

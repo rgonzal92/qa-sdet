@@ -128,13 +128,6 @@ def _leftovers(runs):
     ]
 
 
-def _releases(cfg, tickets):
-    """The release names of a one-ticket folder's fix version, as its Jira comment's Build line gives them."""
-    fix = tickets[0].get("fix_version") if len(tickets) == 1 else None
-    fix = " ".join(str(fix).split()) if isinstance(fix, (str, int, float)) and not isinstance(fix, bool) else ""
-    return report_jira._release_names(cfg.get("releaseTemplates"), fix)[0] if fix else []
-
-
 # ---------- the handoff: what the operator does next, printed by `qa-mem report --handoff` and teardown
 def _todo(rep: Report, open_qs):
     """What to do, in order: a change a run made unapproved, each bug, each open question, calls that can have made such
@@ -224,8 +217,7 @@ def _status_line(rep: Report, t, whole):
             results.VERDICT_ICON[i.verdict.v],
             "build " + (", ".join(i.verdict.builds) if rep.runs else "not run yet"),
             rep.folder.date if whole else "",
-            f"{passed} of {report_blocks.plural(total, 'case')} passed"
-            + (f" ({len(i.prior)} on an earlier build)" if i.prior else ""),
+            report_blocks.passed_said(passed, total) + (f" ({len(i.prior)} on an earlier build)" if i.prior else ""),
             report_blocks.plural(n, "bug") if n else "no bugs",
             report_blocks.ran_as(rep.runs) if whole else "",
         ]
@@ -431,9 +423,9 @@ def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict]):
         if not _safe_key(t["key"]):
             continue
         if unrun and rep.kind in ("plan", "ticket"):
-            rep.drafts[i.name] = report_jira.plan_comment(rep, t)
+            rep.drafts[i.name] = report_jira.plan_comment(t, i)
         elif not unrun and i.verdict.v != "NOT STARTED":
-            rep.drafts[i.name] = report_jira.comment(rep, t)
+            rep.drafts[i.name] = report_jira.comment(rep.folder, t, i)
 
 
 def _triage(run_dir, runs, cfg, baseline, known=None):
@@ -502,7 +494,7 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any], known: Known | None 
         questions=fr.questions,
         reasons=fr.reasons,
         leftovers=_leftovers(runs),
-        releases=_releases(cfg, tickets),
+        releases=report_blocks.releases(cfg, tickets[0]) if len(tickets) == 1 else [],
         evidence=report_sections.build_evidence(run_dir, cases, bugs),
         impact=fr.impact,
     )
