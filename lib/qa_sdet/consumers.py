@@ -78,7 +78,14 @@ _WRAPPERS = {"Suspense", "React.Suspense", "Fragment", "React.Fragment", "ErrorB
 _NO_PAGE = {"Navigate", "Outlet"}  # a redirect, a layout's slot for its children: no page of its own
 _OBJ_STRING = re.compile(r"\b(?:component|Component)\s*:\s*(['\"])([^'\"\n]+)\1")
 _OBJ_NAME = re.compile(r"\b(?:component|Component)\s*:\s*(?:[\w$.]+\s*\(\s*)*([A-Za-z_$][\w$.]*)")
-_JSX_ROUTE = re.compile(r"<Route\b")
+_JSX_ROUTE_TAG = re.compile(r"<(/)?Route\b")
+# a page chooser with no router library: it picks the page itself when the URL changes
+_CUSTOM_NAV = re.compile(
+    r"""\baddEventListener\s*\(\s*['"](?:hashchange|popstate)['"]|\bon(?:hashchange|popstate)\s*="""
+)
+# a shared file the climb crossed that many files import and that itself gathers many (a root store): a route reached
+# only through one is marked, never dropped. shortcut: fixed counts, tune them if a real app marks too much or too little
+HUB_IMPORTERS, HUB_IMPORTS = 15, 8
 _JSX_PATH = re.compile(r"\bpath\s*=\s*\{?\s*(['\"`])([^'\"`\n]*)\1")
 _JSX_COMPONENT = re.compile(
     r"\belement\s*=\s*\{\s*<\s*([A-Za-z_$][\w$.]*)|\b(?:component|Component)\s*=\s*\{\s*([A-Za-z_$][\w$.]*)\s*\}"
@@ -548,12 +555,42 @@ def _entries(mod: Mod) -> list[tuple[str, str]]:
             if c := regex.search(window):
                 out.append((full(m), c.group(group)))
                 break
-    for m in _JSX_ROUTE.finditer(text):
-        tag = re.split(r"<Route\b|</Route", text[m.end() : m.end() + 500])[0]
+    parents: list[str | None] = []  # the path of each <Route> tag still open around the next one
+    for m in _JSX_ROUTE_TAG.finditer(text):
+        if m.group(1):  # </Route>
+            parents = parents[:-1]
+            continue
+        end = _tag_end(text, m.end())
+        tag = text[m.end() : end]
         p, c = _JSX_PATH.search(tag), _JSX_COMPONENT.search(tag)
-        if p and c:
-            out.append((p.group(2), c.group(1) or c.group(2)))
+        path = p.group(2) if p else None
+        base = next((x for x in reversed(parents) if x is not None), None)
+        if path is not None and base is not None and not path.startswith("/"):
+            path = f"{base.rstrip('/')}/{path}" if path else base
+        if path is not None and c:
+            out.append((path, c.group(1) or c.group(2)))
+        if not tag.rstrip().endswith("/"):  # an open tag: its children nest under its path
+            parents.append(path)
     return out
+
+
+def _tag_end(text: str, i: int) -> int:
+    """Where the JSX tag starting before `i` ends (its `>`), past braces and the strings in them."""
+    depth, quote = 0, ""
+    while i < len(text):
+        c = text[i]
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"`":
+            quote = c
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+        elif c == ">" and depth <= 0:
+            return i
+        i += 1
+    return i
 
 
 def _components(idx: Index, comp: str, router: str) -> list[str]:
@@ -582,6 +619,7 @@ def routes(idx: Index) -> tuple[dict[str, list[tuple[str, str]]], list[str], lis
     rows = _codemap_rows(idx.repos)
     routers = {f for _, _, f in rows if f in idx.mods}
     entries: list[tuple[str, str, str]] = [(page, value, file) for page, value, file in rows]
+    spots: list[Spot] = []
     for path in sorted(idx.mods):
         mod = idx.mods[path]
         where = os.path.relpath(path, idx._repo_of(path))  # its folders count: routes/main.tsx
@@ -590,8 +628,11 @@ def routes(idx: Index) -> tuple[dict[str, list[tuple[str, str]]], list[str], lis
             if found:
                 routers.add(path)
                 entries += [(route, comp, path) for route, comp in found]
+        if (nav := _CUSTOM_NAV.search(mod.text)) and path not in routers:
+            line = mod.text.count("\n", 0, nav.start()) + 1
+            text = f"{idx.show(path)}:{line} picks its pages itself when the URL changes: no route is read from it"
+            spots.append(Spot("custom-router", path, line, text, {}))
     by_file: dict[str, set[tuple[str, str]]] = {}
-    spots = []
     for route, comp, router in sorted(set(entries)):
         files = _components(idx, comp, router)
         for f in files:
@@ -940,6 +981,17 @@ def _gaps(idx: Index, reached: set[str]) -> list[Spot]:
     return spots
 
 
+def _hubs(idx: Index, files: set[str]) -> set[str]:
+    """The files among `files` that many import and that gather many themselves (HUB_IMPORTERS, HUB_IMPORTS)."""
+    into: dict[str, set[str]] = {}
+    for m in idx.mods.values():
+        for e in m.edges:
+            if e.target and e.target != m.path:
+                into.setdefault(e.target, set()).add(m.path)
+    gathers = lambda f: len({e.target for e in idx.mods[f].edges if e.target and e.target != f})
+    return {f for f in files if f in idx.mods and len(into.get(f, ())) >= HUB_IMPORTERS and gathers(f) >= HUB_IMPORTS}
+
+
 def _shells(idx: Index, routers: set[str], route_files: set[str]) -> set[str]:
     """The app shell: each entry file (nothing imports it) whose imports lead to a router. The routes render inside it,
     so the climb ends there, and reaching it is no gap."""
@@ -998,10 +1050,18 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonOb
         taint.setdefault(f, t)
     reached = set(taint)
     spots += seed_spots + endpoint_spots + _gaps(idx, reached - handlers)
+    hubs = _hubs(idx, reached - set(seeds) - stops - handlers)
+    without = set(walk(idx, {f: k for f, k in seeds.items() if f not in handlers}, stops | handlers | hubs, via)[0])
     out_routes = []
     for f in sorted(reached & set(route_files)):
-        chain = [idx.show(x) for x in _chain(taint, f)]
-        out_routes += [{"route": r, "component": c, "file": idx.show(f), "chain": chain} for r, c in route_files[f]]
+        path = _chain(taint, f)
+        chain = [idx.show(x) for x in path]
+        hub = next((x for x in path if x in hubs), None) if f not in without else None
+        out_routes += [
+            {"route": r, "component": c, "file": idx.show(f), "chain": chain}
+            | ({"shared": idx.show(hub)} if hub else {})
+            for r, c in route_files[f]
+        ]
     for f in sorted(reached - set(route_files) - shells - climbed - handlers):
         chain = _chain(taint, f)
         text = (
