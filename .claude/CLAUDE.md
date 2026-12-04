@@ -49,7 +49,7 @@ Memory DB
 - `codemap`: the stored code map, `code`, `codemap-forget`
 - `scan`: the source classifier, `codemap-scan`
 - `consumers`: the consumer finder, `consumers` (seed files, identifiers and, with `--ticket`, the files of the commits naming it (else a Jira Development PR count as a gap) up through frontend importers to route files, a backend handler seed first across its endpoints to their frontend callers, read-only; its unresolved spots, saved as `.data/consumers.json`, are the report's discovery gaps; `saved_routes` its reached routes, for the plan lint)
-- `trace_memory`: file-SHA1-anchored trace knowledge (`trace_knowledge`, `trace_hints`, `trace_fts`), `trace-save`, `traces`, `forget trace`, freshness verification, bounded retrieval for `prep`, `trace-context`, `card` and `search`
+- `trace_memory`: file-SHA1-anchored trace knowledge (`trace_knowledge`, `trace_hints`, `trace_fts`), `trace-save`, `traces`, `forget trace`, freshness verification, bounded retrieval for `prep`, `trace-context`, `card` and `search`, a plan's confirmed affected locations with their files and prep's `suggested_locations` (by route or file, each its own freshness)
 - `cards`: `card`, and the page-knowledge helpers the other readers share
 - `memory`: `search`, `patterns`, `bug-match`, `bug-sync` (Jira's word read), `stale`, questions, facts, the signal baseline
 - `gaps`: `gaps`, `blindspots`, `hotspots`, `history`

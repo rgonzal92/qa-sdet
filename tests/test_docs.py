@@ -471,7 +471,7 @@ class Docs(unittest.TestCase):
         )
         self.assertIn(
             f"at most {core.MAX_TRACES} traces app-wide, {core.MAX_TRACE_HINTS} trace hints per page, "
-            f"and {core.MAX_TRACE_FILES} tracked source files per trace",
+            f"{core.MAX_TRACE_FILES} tracked source files and {core.MAX_TRACE_LOCATIONS} affected locations per trace",
             guide,
         )
         hint = text("skills/qa-memory/SKILL.md").split("---\n")[1]
@@ -1045,6 +1045,11 @@ class Docs(unittest.TestCase):
             "source_analysis.ruled_out",
         ):
             self.assertIn(said, trace, said)
+        # memory's affected locations are where to look, never an entry until re-read in the source (ADR 0014)
+        suggested = next(line for line in trace.splitlines() if "`source.suggested_locations`" in line)
+        for said in ("`freshness`", "`changed_files`", "`changed`", "`stale`", "re-confirm", "never fills an entry"):
+            self.assertIn(said, suggested, said)
+        self.assertIn("`suggested_locations`", text("references/ticket-stages.md"))
         tier4 = re.search(r"(?m)^  4\. .+$", trace).group(0)  # a Tier 4 finder route is recorded, never dropped
         self.assertIn("`source_analysis.ruled_out`", tier4)
         self.assertNotIn("omit", tier4)
@@ -1065,6 +1070,9 @@ class Docs(unittest.TestCase):
             "source_analysis.ruled_out",
         ):
             self.assertIn(f"`{field}`", impact, field)
+        fields = impact.split("Fields: ", 1)[1].split("\n", 1)[0]  # an entry's files: its chain, kept in memory
+        self.assertIn("`files`", fields)
+        self.assertIn("`chain`", fields)
         self.assertIn("affected location", impact)  # one entry each (GLOSSARY.md)
         self.assertIn("the route of the page that triggers", impact)  # an export or an email
         cases_doc = planning.split("## Cases", 1)[1].split("\n## ", 1)[0]

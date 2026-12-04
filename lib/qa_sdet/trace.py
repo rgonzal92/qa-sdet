@@ -31,6 +31,7 @@ _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 _CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 # a route or endpoint as the text names it: a path or an SPA hash route (memory.ticket_context's form, without URLs)
 _ROUTE_RE = re.compile(r"(?<![\w.:/])#!?/[\w/.-]*|(?<![\w.:/])/[\w#!/.-]+")
+_FILE_RE = re.compile(r"(?<![\w./-])(?:[\w.-]+/)*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,5}(?![\w/])")
 _PATH_WORDS = {"api", "http", "https", "www", "com"}  # in a path or URL they name no feature
 
 
@@ -50,6 +51,12 @@ def extract_terms(text: str) -> list[str]:
 def named_routes(text: str) -> list[str]:
     """The routes and endpoint paths the text names ('/form.html', '#/zones', '/api/admin/stats'), normalized."""
     return list(dict.fromkeys(core.norm_route(m.rstrip(".,;:!?")) for m in _ROUTE_RE.findall(str(text))))
+
+
+def named_files(text: str) -> list[str]:
+    """The source files the text names, relative or bare ('src/shared/AgencyLabel.tsx', 'zones.js'); a path starting
+    with '/' is a route (named_routes)."""
+    return list(dict.fromkeys(_FILE_RE.findall(str(text))))
 
 
 # ---------- source folders ----------
@@ -258,6 +265,8 @@ def source_bundle_from_repos(
     sharing = {p: codemap.sharing_pages(con, p) for p in pages[:MAX_ROUTES]} if con is not None else {}
     live = {str(r["path"]): r for r in repos if isinstance(r, dict) and r.get("path")}
     prior = trace_memory.prior_traces(con, terms, pages, live_repos=live) if con is not None else []
+    files = [*named_files(text), *(str(h["file"] or "") for h in hits)]
+    locs, more = trace_memory.suggested_locations(con, pages, files, live_repos=live) if con is not None else ([], 0)
     return {
         "repos": repos,
         "warnings": warnings,
@@ -265,6 +274,8 @@ def source_bundle_from_repos(
         "codemap_hits": hits,
         "sharing_pages": sharing,
         "prior_traces": prior,
+        "suggested_locations": locs,
+        **({"suggested_locations_omitted": more} if more else {}),
     }
 
 

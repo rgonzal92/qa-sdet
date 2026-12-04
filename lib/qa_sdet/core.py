@@ -60,6 +60,8 @@ MAX_TRACES, MAX_TRACE_HINTS, MAX_TRACE_FILES, TRACE_TTL_DAYS = (
     30,
     30,
 )  # total traces, per page, per trace, days
+# a plan's confirmed affected locations kept per trace: a shared component on 20 pages, in two page states each
+MAX_TRACE_LOCATIONS = 40
 UNKNOWN = "unknown"
 # a link or in-page state that ends the session or destroys data: never followed, opened or listed (the in-page
 # harvester of session.HARVESTER_JS has the same pattern)

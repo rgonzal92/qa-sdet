@@ -26,7 +26,6 @@ CARD_HINT_KINDS = ("navigation", "precondition")
 CARD_MAX_LINES = 4
 CARD_MAX_CHARS = 600
 MAX_ROUTES_PER_TRACE = 12
-MAX_CONSUMERS_PER_TRACE = 8
 MAX_TITLE = 120
 MAX_ROLE = 60
 MAX_FILE_BYTES = 400_000  # mirrors scan.SCAN_MAX_BYTES without importing scan's regexes on read paths
@@ -306,12 +305,14 @@ def _norm_flow(raw: object) -> str | None:
 
 
 def _norm_consumers(raw: object) -> list[JsonObj]:
+    """The affected locations (`consumers`) a trace keeps, at most core.MAX_TRACE_LOCATIONS, each with its `files` as
+    given (save_trace anchors them)."""
     if raw is None:
         return []
     if not isinstance(raw, list):
         raise ValueError("'consumers' must be a list of objects")
     out: list[JsonObj] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()
     for item in raw:
         if not isinstance(item, dict):
             continue
@@ -322,13 +323,45 @@ def _norm_consumers(raw: object) -> list[JsonObj]:
         route = "" if route == "*" else route
         layer = _scrub_text(item.get("layer"), 40)
         rel = _scrub_text(item.get("relationship"), 180)
-        key = (area.lower(), route)
+        component = _scrub_text(item.get("component"), 100)
+        key = (area.lower(), route, component.lower())
         if key in seen:
             continue
         seen.add(key)
-        out.append({"area": area, "route": route, "layer": layer, "relationship": rel})
-        if len(out) >= MAX_CONSUMERS_PER_TRACE:
+        files = item.get("files")
+        out.append(
+            {
+                "area": area,
+                "route": route,
+                "layer": layer,
+                "relationship": rel,
+                "component": component,
+                "files": files[: core.MAX_TRACE_FILES] if isinstance(files, list) else [],
+            }
+        )
+        if len(out) >= core.MAX_TRACE_LOCATIONS:
             break
+    return out
+
+
+def _location_files(raw: Sequence[object], anchored: Sequence[JsonObj]) -> list[JsonObj]:
+    """A location's given files as the trace anchored them ({repo, src}, in order): a file given without its repo is
+    the one anchored file of that path; one not anchored (unsafe, gone, over the trace's file cap) is left out."""
+    repos_of: dict[str, list[str]] = {}
+    for f in anchored:
+        repos_of.setdefault(str(f["src"]), []).append(str(f["repo"]))
+    out: list[JsonObj] = []
+    for item in raw:
+        if isinstance(item, dict):
+            raw_repo = core.as_text(item.get("repo")).strip()
+            rel = _norm_src(item.get("src") if item.get("src") is not None else item.get("file"))
+        else:
+            raw_repo, rel = "", _norm_src(item)
+        repos = repos_of.get(rel, []) if rel else []
+        real = os.path.realpath(os.path.expanduser(raw_repo)) if raw_repo else ""
+        repo = real if real in repos else (repos[0] if not raw_repo and len(repos) == 1 else "")
+        if repo and {"repo": repo, "src": rel} not in out:
+            out.append({"repo": repo, "src": rel})
     return out
 
 
@@ -390,9 +423,12 @@ def save_trace(
     hints = _norm_hints(clean.get("hints"), strict=(source_kind == "trace"))
     source_ref = _scrub_text(clean.get("source_ref"), 100) or None
 
-    anchored, repos_meta, skip_reason = _anchor_files(raw_files, fallback_repos)
+    loc_files = [f for c in consumers for f in c["files"]]  # anchored with the trace's own: clean repos only
+    anchored, repos_meta, skip_reason = _anchor_files([*raw_files, *loc_files], fallback_repos)
     if skip_reason:
         return {"stored": False, "reason": skip_reason}
+    for c in consumers:
+        c["files"] = _location_files(c["files"], anchored)
 
     stamp = ts or core.now()
     tkey = _topic_key(routes, title)
@@ -524,7 +560,16 @@ def _plan_hints_and_consumers(
                 continue
             if route and route != "*":
                 add_route(route)
-            consumers.append({"area": area, "route": route, "layer": layer, "relationship": rel})
+            consumers.append(
+                {
+                    "area": area,
+                    "route": route,
+                    "layer": layer,
+                    "relationship": rel,
+                    "component": core.as_text(entry.get("component")).strip(),
+                    "files": entry["files"] if isinstance(entry.get("files"), list) else [],
+                }
+            )
             hint_text = f"{area}: {rel}" if rel else area
             hints.append(
                 {"page": route or (routes[0] if routes else "*"), "kind": "consumer", "text": hint_text, "role": ""}
@@ -617,6 +662,11 @@ def _file_label(entry: Mapping[str, Any], multi_repo: bool) -> str:
     return f"{os.path.basename(repo)}/{src}" if multi_repo and repo else src
 
 
+def _trace_repos(stored_files: Sequence[object], stored_repos: Mapping[str, Any]) -> list[str]:
+    file_repos = {str(f.get("repo") or "") for f in stored_files if isinstance(f, dict) and f.get("repo")}
+    return sorted((set(stored_repos) | file_repos) - {""})
+
+
 def check_freshness(
     row: Mapping[str, Any] | sqlite3.Row,
     live_repos: Mapping[str, Mapping[str, Any]] | None = None,
@@ -625,8 +675,7 @@ def check_freshness(
     """Evaluate trace freshness purely via disk SHA-1 + optional live_repos metadata (zero git spawns)."""
     stored_files = _parse_json(row["files"], [])[: core.MAX_TRACE_FILES]
     stored_repos = _parse_json(row["repos"], {})
-    file_repos = {str(f.get("repo") or "") for f in stored_files if isinstance(f, dict) and f.get("repo")}
-    all_repos = sorted((set(stored_repos) | file_repos) - {""})
+    all_repos = _trace_repos(stored_files, stored_repos)
     multi_repo = len(all_repos) > 1
 
     missing_repos: list[str] = []
@@ -765,7 +814,11 @@ def prior_traces(
             "WHEN 'behavior' THEN 2 ELSE 3 END, ts DESC LIMIT ?",
             (tid, PRIOR_MAX_HINTS),
         ).fetchall()
-        consumers = _parse_json(row["consumers"], [])[:PRIOR_MAX_CONSUMERS]
+        consumers = [  # each with its files and freshness: suggested_locations
+            {k: v for k, v in c.items() if k != "files"}
+            for c in _parse_json(row["consumers"], [])[:PRIOR_MAX_CONSUMERS]
+            if isinstance(c, dict)
+        ]
         stored_files = _parse_json(row["files"], [])[: core.MAX_TRACE_FILES]
         multi_repo = len(_parse_json(row["repos"], {})) > 1
         out.append(
@@ -796,6 +849,100 @@ def prior_traces(
             }
         )
     return out
+
+
+def _path_match(a: str, b: str) -> bool:
+    return a == b or a.endswith("/" + b) or b.endswith("/" + a)
+
+
+def _location_freshness(labels: Sequence[str], st: Mapping[str, Any]) -> tuple[str, list[str]]:
+    """A location's freshness and changed files, from its trace's check_freshness and the files it was confirmed from
+    (their labels): all changed is stale, some changed is changed; one with no files takes its trace's."""
+    if not labels:
+        return str(st["freshness"]), list(st["changed_files"])
+    changed = [f for f in labels if f in st["changed_files"]]
+    if st["freshness"] == "unverified":
+        return "unverified", changed
+    if len(changed) == len(labels) or (st["expired"] and st["head_moved"]):
+        return "stale", changed
+    if changed:
+        return "changed", changed
+    return ("aging" if st["expired"] else "fresh"), []
+
+
+def suggested_locations(
+    con: sqlite3.Connection,
+    routes: Sequence[str],
+    files: Sequence[str],
+    *,
+    live_repos: Mapping[str, Mapping[str, Any]] | None = None,
+    limit: int = core.MAX_TRACE_LOCATIONS,
+) -> tuple[list[JsonObj], int]:
+    """`prep`'s `source.suggested_locations`: the affected locations earlier plans and traces confirmed, on one of
+    `routes` (with its code-map group) or confirmed from a file one of `files` names (a path or its tail); file matches
+    first, then newest first, one per (route, area, component), each with its own freshness. At most `limit`, and how
+    many more matched. Read-only. Where to look, never evidence: the coordinator re-confirms each (ADR 0014)."""
+    if not _has_tables(con) or limit <= 0:
+        return [], 0
+    group: set[str] = set()
+    for r in routes:
+        nr = core.norm_route(r)
+        if nr and nr != "*":
+            group |= codemap.code_group(con, nr)
+    wanted = [f for f in dict.fromkeys(_norm_src(x) for x in files) if f]
+    if not group and not wanted:
+        return [], 0
+    hits: dict[str, list[tuple[sqlite3.Row, JsonObj, list[str]]]] = {"file": [], "route": []}
+    seen: set[tuple[str, str, str]] = set()
+    for row in con.execute(
+        "SELECT id, consumers, repos, files, source_ref, ts FROM trace_knowledge ORDER BY ts DESC, id DESC"
+    ):
+        multi_repo = len(_trace_repos(_parse_json(row["files"], []), _parse_json(row["repos"], {}))) > 1
+        for loc in _parse_json(row["consumers"], []):
+            if not isinstance(loc, dict):
+                continue
+            loc_files = [f for f in loc.get("files") or [] if isinstance(f, dict)]
+            if any(_path_match(str(f.get("src") or ""), w) for f in loc_files for w in wanted):
+                matched = "file"
+            elif loc.get("route") and loc["route"] in group:
+                matched = "route"
+            else:
+                continue
+            key = (
+                str(loc.get("route") or ""),
+                str(loc.get("area") or "").lower(),
+                str(loc.get("component") or "").lower(),
+            )
+            if key not in seen:
+                seen.add(key)
+                hits[matched].append(
+                    (row, {**loc, "matched": matched}, [_file_label(f, multi_repo) for f in loc_files])
+                )
+    ranked = hits["file"] + hits["route"]
+    checked: dict[int, JsonObj] = {}
+    out: list[JsonObj] = []
+    for row, loc, labels in ranked[:limit]:
+        tid = int(row["id"])
+        if tid not in checked:
+            checked[tid] = check_freshness(row, live_repos=live_repos)
+        freshness, changed = _location_freshness(labels, checked[tid])
+        out.append(
+            {
+                "route": loc.get("route") or "",
+                "area": loc.get("area") or "",
+                "component": loc.get("component") or "",
+                "layer": loc.get("layer") or "",
+                "relationship": loc.get("relationship") or "",
+                "files": labels,
+                "matched": loc["matched"],
+                "freshness": freshness,
+                "changed_files": changed,
+                "trace_id": tid,
+                "traced_at": row["ts"],
+                "source_ref": row["source_ref"] or "",
+            }
+        )
+    return out, max(0, len(ranked) - limit)
 
 
 def _is_duplicate_text(candidate: str, existing_norm: Sequence[tuple[str, set[str]]]) -> bool:
