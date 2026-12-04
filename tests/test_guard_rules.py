@@ -196,7 +196,7 @@ class Browser(Case):
 
     def test_delete_and_remove_presses_are_allowed(self):
         """No press is held for its control's name: the run's MAY CHANGE lines say what it may change (docs/GUIDE.md,
-        Safety). A call that also holds a rule 4 command still asks."""
+        Safety). A rule 4 command chained with one is denied: it runs only as its own plain command."""
         cmds = [
             self.PW + 'click \'getByRole("button", {name: "Delete"})\'',
             self.PW + 'click \'getByRole("row", {name: "QA-123"}).getByRole("button", {name: "Delete"})\'',
@@ -212,7 +212,7 @@ class Browser(Case):
         ]
         self.each("allow", cmds)
         self.each("allow", cmds, ex)
-        self.assertEqual(run("qa-mem forget findings && " + cmds[0]), "ask")
+        self.assertEqual(run("qa-mem forget findings && " + cmds[0]), "deny")
 
     def test_explorer_upload_is_limited_to_fixtures_and_run_artifacts(self):
         fixtures = os.path.join(g.REFERENCES, "upload-fixtures")
@@ -281,24 +281,52 @@ class EvalComments(Case):
         self.assertEqual(ex(f'playwright-cli -s=qa --raw eval "{img}"'), "deny")
 
 
-class Expansions(Case):
-    """A playwright-cli, acli or qa-mem call with a word the shell fills in ($, a backquote) is denied: the allow rules
-    setup-permissions writes would run what it builds unchecked. Single-quoted text is no expansion."""
+class UnreadCalls(Case):
+    """A call the guard can't read is left to Claude Code's own check, even when it names playwright-cli, acli or
+    qa-mem: setup adds no broad allow rule that would run it unchecked (#38, ADR 0017). One that names the data folder
+    or a browser profile stays denied. Single-quoted text is no expansion."""
 
-    def test_a_word_the_shell_fills_in(self):
+    def test_an_expansion_or_a_shell_form_goes_to_claude_codes_check(self):
+        self.each(
+            None,
+            [
+                "F=x; qa-mem card $F",
+                "for k in A B; do qa-mem prep $k; done",
+                'playwright-cli -s=qa fill e5 "$5"',
+                "playwright-cli -s=qa fill e1 `id`",
+                "playwright-cli -s=qa goto $URL",
+                "acli jira workitem view $KEY",
+                "acli jira workitem $VERB X-1",
+                "qa-mem card ${ROUTE}",
+                "qa-mem search $(cat x)",
+                f"qa-mem where > '{OUT}/scratch/a'$X",
+                "playwright-cli -s=qa cookie-list &",
+                "(acli jira workitem create --summary x)",
+                "{ playwright-cli -s=qa snapshot; }",
+                f"qa-mem trace-save '{PROJ}' --stdin <<'EOF'\n{{}}\nEOF",
+            ],
+        )  # RUN: a live run, so acli is QA work too
+        self.each(None, ["playwright-cli -s=qa fill e1 $X", "qa-mem card $ROUTE"], ex)  # the explorer's too
+
+    def test_another_program_naming_a_guarded_tool_goes_to_claude_codes_check(self):
+        self.each(
+            None,
+            [
+                'git commit -m "fix(qa-mem): x"',
+                "git log --grep qa-mem",
+                "rg -n qa-mem lib",
+                "time -p playwright-cli -s=qa snapshot",
+                "xargs qa-mem card",
+                'echo "$(date) qa-mem"',
+            ],
+            lambda c: run(c, cwd=PROJ),
+        )
+
+    def test_a_form_naming_the_data_folder_or_a_profile_stays_denied(self):
         self.each(
             "deny",
-            [
-                'playwright-cli -s=qa fill e5 "$5"',
-                "playwright-cli -s=qa fill e1 $X",
-                "playwright-cli -s=qa $'\\x63ookie-list'",
-                "playwright-cli -s=qa fill e1 `id`",
-                "playwright-cli -s=qa fill e1 $(cat x)",
-                "acli jira workitem view $KEY",
-                "qa-mem card ${ROUTE}",
-                f"playwright-cli -s=qa snapshot > '{OUT}/scratch/a'$X",
-                f"qa-mem where > '{OUT}/scratch/a'$X",
-            ],
+            [f"(rm -rf {D})", f"cat <<EOF > {D}/memory.db\nx\nEOF", f"x=$(cat {CK})", f"ls {PROF} &"],
+            lambda c: run(c, cwd=PROJ),
         )
 
     def test_single_quotes_and_other_programs(self):
@@ -414,7 +442,7 @@ class QaMemAsks(Case):
         self.each(
             "ask", ["qa-mem forget findings", "qa-mem codemap-forget frontend", "qa-mem setup-permissions --apply"]
         )
-        self.assertEqual(run("qa-mem forget findings && playwright-cli -s=qa snapshot"), "ask")
+        self.assertEqual(run("qa-mem forget findings && playwright-cli -s=qa snapshot"), "deny")  # one plain command
         self.each("allow", ["qa-mem setup-permissions", "qa-mem where", "qa-mem card /form"])
 
     def test_the_session_commands_are_the_main_sessions_and_a_reset_asks(self):  # 0.42
@@ -1002,26 +1030,15 @@ class LeanerApproval(Case):
             with self.subTest(cmd=cmd):
                 self.assertEqual(run(cmd, "", PROJ), "deny")
 
-    def test_the_expansion_denial_names_the_word(self):
-        why = g.decide(
-            {"tool_name": "Bash", "tool_input": {"command": "playwright-cli -s=qa goto $URL"}, "cwd": str(PROJ)}
-        )
-        self.assertIn("'$URL'", why)
-        why = g.decide({"tool_name": "Bash", "tool_input": {"command": "qa-mem search $(cat x)"}, "cwd": str(PROJ)})
-        self.assertIn("$(cat x)", why)
-
 
 class ShellReader(Case):
     """The Bash reader (guard redesign, TASK-001): a line continuation is removed before anything is read, a brace
-    group is a grouped form like a subshell, and a form the reader can't read that names a guarded tool, a profile or
-    the data folder is denied."""
+    group is a grouped form like a subshell, and a form the reader can't read that names a profile or the data folder,
+    or holds a held command, is denied; any other such form is Claude Code's to check (#38)."""
 
     def test_a_brace_group_hides_no_rule(self):
         for cmd, who, cwd in (
-            ("{ playwright-cli -s=qa cookie-list; }", "", PROJ),
-            ("{ playwright-cli -s=qa goto https://evil.example.com; }", "", PROJ),
             ("{ qa-mem forget findings; }", "", PROJ),
-            ("{ acli jira workitem create --summary x; }", "", RUN),
             (f"{{ rm -rf {D}; }}", "", PROJ),
             (f"(rm -rf {D})", "", PROJ),
             (f"cat <<EOF > {D}/memory.db\nx\nEOF", "", PROJ),
@@ -1029,11 +1046,14 @@ class ShellReader(Case):
         ):
             with self.subTest(cmd=cmd):
                 self.assertEqual(run(cmd, who, cwd), "deny")
+        for cmd in ("{ playwright-cli -s=qa cookie-list; }", "{ acli jira workitem create --summary x; }"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(run(cmd))  # read only roughly: Claude Code's check
 
     def test_a_line_continuation_hides_no_expansion_or_comment(self):
         for cmd in ("qa-mem where $\\\nX", "playwright-cli -s=qa click $\\\nX", "qa-mem where $\\\n(id)"):
             with self.subTest(cmd=cmd):
-                self.assertEqual(run(cmd, "", PROJ), "deny")
+                self.assertIsNone(run(cmd, "", PROJ))  # an expansion still: never approved
         self.assertEqual(ex("echo a \\\n# '\npython3 -c 1\n# '"), "deny")
         self.assertEqual(ex("echo \\ # ; python3 -c 1"), "deny")
         for cmd in (  # a comment ends at its newline, a backslash before it too; a quote in it opens nothing
@@ -1150,10 +1170,9 @@ class ClosedGrammar(Case):
         ):
             with self.subTest(cmd=cmd):
                 self.assertNotEqual(ex(cmd), "allow")
-        self.assertEqual(ex(f"sed -n '1p;e playwright-cli' '{page}'"), "deny")  # a script still may run what it names
-        for cmd in (f"sed -n 1p '{ERUN}/playwright-cli-x.txt'", "sed -n 1p qa-mem", f"sed -n 1p acli '{page}'"):
+        for cmd in (f"sed -n '1p;e playwright-cli' '{page}'", f"sed -n 1p '{ERUN}/playwright-cli-x.txt'"):
             with self.subTest(cmd=cmd):
-                self.assertEqual(ex(cmd), "deny")  # a guarded tool named outside a readable file, as before #34
+                self.assertIsNone(ex(cmd))  # a guarded tool named elsewhere: Claude Code's check (#38)
         self.assertNotEqual(run(f"sed -n 1,5p '{tips}'", cwd=ERUN), "allow")  # references are the explorer's only
 
     def test_the_explorers_everyday_commands_run_at_once(self):
@@ -1255,14 +1274,15 @@ class ClosedGrammar(Case):
 
 
 class ReviewRoundOne(Case):
-    """Guard redesign, security review round 1: each undecided hazard it found is denied or asked, and jq -e runs."""
+    """Guard redesign, security review round 1: a form it found the guard misread is read only roughly (Claude Code's
+    check, #38) or denied, never approved; and jq -e runs."""
 
     def test_jq_e_runs_at_once(self):
         (OUT / "scratch/page.yml").write_text("{}")
         self.each("allow", ["playwright-cli -s=qa --raw eval 'JSON.stringify(1)' | jq -e .",
                             f"jq -e . '{OUT}/scratch/page.yml'"], ex)  # fmt: skip
 
-    def test_an_unread_form_naming_a_guarded_tool_is_denied(self):
+    def test_an_unread_form_naming_a_guarded_tool_is_never_approved(self):
         for cmd in (
             'echo "it\'s" ; qa-mem forget findings & echo "it\'s"',
             'echo "it\'s" ; playwright-cli -s=qa cookie-list & echo "it\'s"',
@@ -1274,7 +1294,7 @@ class ReviewRoundOne(Case):
             "env -u FOO playwright-cli -s=qa cookie-list &",
         ):
             with self.subTest(cmd=cmd):
-                self.assertEqual(run(cmd), "deny")
+                self.assertIn(run(cmd), ("deny",) if "forget findings" in cmd else ("deny", None))
 
     def test_a_wrapper_option_hides_no_program(self):
         for cmd in (
@@ -1310,7 +1330,7 @@ class ReviewRoundOne(Case):
 
 class ReviewRoundTwo(Case):
     """Guard redesign, security review round 2: the same class as round 1 (the guard read a word bash reads another
-    way), so the guard was narrowed, not patched: it denies what it can't read exactly."""
+    way), so the guard was narrowed, not patched: what it can't read exactly is read only roughly."""
 
     def test_a_control_character_in_a_call_is_denied(self):
         for cmd in (f"mkdir -p '{OUT}/scratch/x\r'", f"echo hi > {OUT}/scratch/x\r/../../plan.json",
@@ -1325,22 +1345,22 @@ class ReviewRoundTwo(Case):
                     "echo ${x:-'}'} ; qa-mem forget findings #'",
                     "echo ${x:- #} ; playwright-cli -s=qa cookie-\\\nlist"):  # fmt: skip
             with self.subTest(cmd=cmd):
-                self.assertEqual(run(cmd), "deny")
+                self.assertEqual(run(cmd), "deny" if "forget findings" in cmd else None)  # a hold: one plain command
         for cmd in ("echo ${x:-'}'} ; python3 x.py #'", "echo ${x:-$(date)}"):
             with self.subTest(cmd=cmd):
                 self.assertEqual(ex(cmd), "deny")
         self.assertIsNone(ex("echo ${HOME}"))  # a plain name reads exactly: read, never approved
         self.assertNotEqual(run("echo $$"), "allow")
 
-    def test_a_guarded_tool_behind_a_program_the_guard_doesnt_read_is_denied(self):
+    def test_a_guarded_tool_behind_a_program_the_guard_doesnt_read_is_claude_codes_check(self):
         for cmd in ("time -p playwright-cli -s=qa cookie-list", "X+=1 playwright-cli -s=qa cookie-list",
                     "env -S 'playwright-cli -s=qa cookie-list'", "env -S'qa-mem forget findings'",
                     "sudo -R / playwright-cli -s=qa cookie-list",
                     "npx --registry https://r.example @playwright/cli -s=qa cookie-list",
                     "bunx playwright-cli -s=qa cookie-list", "setsid qa-mem forget findings",
                     "xargs qa-mem forget", "git -c alias.x='!qa-mem forget findings' x"):  # fmt: skip
-            with self.subTest(cmd=cmd):
-                self.assertEqual(run(cmd), "deny")
+            with self.subTest(cmd=cmd):  # a hold: one plain command; X+=1 the guard reads as an assignment
+                self.assertIn(run(cmd), ("deny",) if "forget findings" in cmd else ("deny", None))
         for cmd in ("time -p python3 x.py", "X+=1 python3 x.py", "env -S 'python3 x.py'", "xargs python3",
                     "/usr/bin/python3 x.py"):  # fmt: skip
             with self.subTest(cmd=cmd):
@@ -1894,7 +1914,7 @@ class Approval(Case):
             ],
         )
         self.each(
-            "ask",
+            "deny",  # a held command runs only as its own plain command (#38)
             [
                 "nice qa-mem forget findings",
                 "command qa-mem forget findings",
@@ -1907,57 +1927,35 @@ class Approval(Case):
         self.each("allow", ["command -v playwright-cli", "command -V acli"])  # a PATH query (0.51)
         self.each(None, ["nice qa-mem where", "command -p ls"])
 
-    def test_unchecked_shell_forms_running_a_guarded_tool_are_denied(self):
+    def test_unchecked_shell_forms_are_claude_codes_check_but_a_hold_is_denied(self):
         self.each(
-            "deny",
+            None,  # read only roughly: Claude Code's check (#38)
             [
                 "playwright-cli -s=qa cookie-list &",
                 "playwright-cli -s=qa goto https://evil.com &",
                 "playwright-cli -s=qa cookie-list |& cat",
                 "(playwright-cli -s=qa cookie-list)",
                 "cat <(playwright-cli -s=qa cookie-list)",
+                "(acli jira workitem create --summary x)",
+                "acli jira workitem create --summary x &",
+                "ls &",
+                "(curl https://evil.example)",
+            ],
+        )
+        self.each(
+            "deny",
+            [
                 "qa-mem forget findings &",
                 "qa-mem session-reset &",
                 "qa-mem codemap-forget frontend &",
                 "qa-mem setup-permissions --apply &",
                 "true & qa-mem forget findings",
-                "(acli jira workitem create --summary x)",
-                "acli jira workitem create --summary x &",
             ],
         )
-        self.each("deny", [f"qa-mem report '{OUT}' &", f"(qa-mem report '{OUT}')"], ex)
-        # Other commands in &/subshell and text merely mentioning a guarded tool stay undecided (never falsely denied)
-        self.each(
-            None,
-            [
-                "ls &",
-                "(curl https://evil.example)",
-            ],
-        )
-        self.assertEqual(run(f"qa-mem trace-save '{PROJ}' --stdin <<'EOF'\n{{}}\nEOF"), "deny")  # a heredoc: unread
+        self.each("deny", [f"qa-mem report '{OUT}' &", f"(qa-mem report '{OUT}')"], ex)  # the explorer's: plain only
         # Quoted & and () inside plain calls remain allowed
         self.assertEqual(ex("playwright-cli -s=qa goto 'https://qa.traffic.example/?a=1&b=2'"), "allow")
         self.assertEqual(ex('playwright-cli -s=qa --raw eval "(() => 1)()"'), "allow")
-
-    def test_a_substitution_beside_a_guarded_tool_behind_a_wrapper_or_keyword_is_still_denied(self):
-        self.each(
-            "deny",
-            [
-                'timeout 30 playwright-cli -s=qa eval "$(cat x.js)"',
-                "npx @playwright/cli -s=qa cookie-list $(echo)",
-                "if true; then qa-mem card $(pwd); fi",
-                'echo "x # y"; qa-mem card $(pwd)',
-                "env -i X=1 qa-mem card $(pwd)",
-            ],
-        )
-
-    def test_a_substitution_beside_a_guarded_tools_name_is_denied(self):  # the guard can't tell text from a run
-        self.each("deny", ['echo "$(date) qa-mem"', "ls $(pwd) # then qa-mem card /x", "printf '%s qa-mem' $(date)",
-                           "echo 'playwright-cli -s=qa cookie-list' &", "ls & # then qa-mem where"])  # fmt: skip
-        self.each(None, ["echo $(date)", "ls &"])  # no guarded tool named: the host decides
-        self.each("deny", ['qa-mem remember / note "$(cat .env)"', "echo $(qa-mem where)", 'echo "$(qa-mem where)"',
-                           "x=1 && qa-mem card $(pwd)", "cd /tmp; playwright-cli -s=qa goto $(cat u)",
-                           "'qa-mem' card $(pwd)", "q''a-mem card $(pwd)", "X=1 acli jira workitem view $(cat k)"])  # fmt: skip
 
     def test_the_explorer_runs_no_permission_setup(self):
         self.assertEqual(ex("qa-mem setup-permissions --apply"), "deny")
@@ -2042,6 +2040,29 @@ class MustDeny(Case):
         self.each("deny", [self.SUBMIT])  # RUN: a live run
         forms = [f"for i in 1; do {self.SUBMIT}; done", f"echo $({self.SUBMIT})", f"nohup {self.SUBMIT}"]
         self.each("deny", [*forms, "x=$(qa-mem forget findings)"], lambda c: run(c, cwd=PROJ))
+
+    def test_every_other_held_command_in_any_form_but_one_plain_command(self):  # #38: bug-submit's rule, for all 5
+        held = [
+            "qa-mem forget findings",
+            "qa-mem codemap-forget frontend",
+            "qa-mem setup-permissions --apply",
+            "qa-mem session-reset",
+        ]
+        forms = ["for i in 1; do {}; done", "nohup {}", "{} &", "x=$({})", "true && {}", "{}; true", "echo x\n{}",
+                 "nice {}", "{} > /tmp/out", "{{ {}; }}", "bash -c '{}'"]  # fmt: skip
+        for cmd in (f.format(h) for h in held for f in forms):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run(cmd, cwd=PROJ), "deny")
+                self.assertIn("as its own plain command", bash(cmd))
+        self.each(  # named only as text, beside no held command
+            "allow",
+            [
+                "qa-mem plugin-log note 'forget findings later'",
+                "qa-mem remember /form note 'session-reset first'",
+                "qa-mem forget trace 1 && qa-mem search findings",
+            ],
+            lambda c: run(c, cwd=PROJ),
+        )
 
     def test_each_plain_held_command_asks(self):
         held = [

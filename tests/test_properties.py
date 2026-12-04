@@ -194,19 +194,22 @@ else:
         return note or q == "'" or esc
 
     class GuardNonBypass(GuardProperties):
-        """Every hazard stays denied or held in any nesting of the forms bash still runs it in, with a line
-        continuation anywhere outside single quotes."""
+        """No hazard is approved in any nesting of the forms bash still runs it in, and each stays denied or held
+        where the guard reads every form (gs.hazard_decisions), with a line continuation anywhere outside single
+        quotes."""
 
         @given(st.data())
         def test_no_form_runs_a_hazard_unchecked(self, data):
             gs = self.gs
-            cmd, who = data.draw(st.sampled_from(gs.HAZARDS))
-            for form in data.draw(st.lists(st.sampled_from(gs.FORMS), min_size=1, max_size=2)):
+            cmd, who, anywhere = data.draw(st.sampled_from(gs.HAZARDS))
+            forms = data.draw(st.lists(st.sampled_from(gs.FORMS), min_size=1, max_size=2))
+            for form in forms:
                 cmd = form.format(cmd)
             ks = [k for k in range(1, len(cmd)) if not _inert(cmd, k)]
             if ks and data.draw(st.booleans()):
                 cmd = gs.continued(cmd, data.draw(st.sampled_from(ks)))
-            self.assertIn(gs.hazard(cmd, who), ("deny", "ask"), repr(cmd))
+            unread = any(f in gs.UNREAD_FORMS for f in forms)
+            self.assertIn(gs.hazard(cmd, who), gs.hazard_decisions(anywhere, unread), repr(cmd))
 
     BAD_LONGS = (  # real GNU long options (and prefixes GNU takes) that read, write, follow or run something
         "f fi file comp compress-program o output pre follow init to-file from-file ignore-file files0-from recursive "

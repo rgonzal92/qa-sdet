@@ -499,8 +499,10 @@ def cmd_setup_permissions(args: list[str]) -> int | None:
         return 0
     if "--settings" in o and not o["--settings"].strip():
         raise core.BadOption("--settings needs a path")  # an empty shell variable must not fall back to the real file
-    added = doctor.merge_permissions(o.get("--settings") or "~/.claude/settings.json")
-    print("added to permissions.allow:\n" + "\n".join(added) if added else "all rules already present; nothing changed")
+    added, removed = doctor.merge_permissions(o.get("--settings") or "~/.claude/settings.json")
+    done = (("added to", added), ("removed from", removed))
+    lines = [f"{what} permissions.allow:\n" + "\n".join(rules) for what, rules in done if rules]
+    print("\n".join(lines) or "all rules already present, no broad rule; nothing changed")
     return 0
 
 

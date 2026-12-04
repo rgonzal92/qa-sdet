@@ -462,12 +462,24 @@ export async function runPreToolUse(
 }
 
 /** What Pi does with the guard's decision. Claude Code's own permission check decides what the guard leaves undecided
- * (a subshell, a heredoc, a curl); Pi has none, so any undecided subagent call (a read too) asks the user instead. */
+ * (a subshell, a heredoc, a curl); Pi has none, so an undecided subagent call (a read too) is refused (#38, ADR 0017),
+ * and the main session's runs at once. A hold stays a confirmation. */
 export function guardAction(decision: PreToolDecision, toolName: string, isSubagent: boolean): "block" | "confirm" | "allow" {
   if (decision.decision === "deny") return "block";
   if (decision.decision === "ask") return "confirm";
-  if (decision.decision === "undecided" && isSubagent) return "confirm";
+  if (decision.decision === "undecided" && isSubagent) return "block";
   return "allow";
+}
+
+/** Why Pi blocks or confirms a call: the guard's reason, or for a call it left undecided, that it can't check it. */
+export function guardHint(decision: PreToolDecision, toolName: string, agentType: string): string {
+  if (decision.reason) return decision.reason;
+  if (decision.decision === "ask") return "qa-sdet guard asks before this call";
+  if (decision.decision !== "undecided") return "Blocked by qa-sdet guard";
+  return (
+    `qa-sdet guard can't check this ${agentType || "subagent"} ${toolName} call, and Pi has no permission check of ` +
+    "its own: write it as plain commands the guard reads (references/run-setup.md, Quoting)"
+  );
 }
 
 export async function runPostToolUse(

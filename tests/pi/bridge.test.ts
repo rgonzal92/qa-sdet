@@ -14,6 +14,7 @@ import {
   expandSkill,
   findQaOut,
   guardAction,
+  guardHint,
   isQaWorkLikely,
   logPluginEvent,
   normalizeToolCall,
@@ -329,21 +330,24 @@ describe("live Python hook integration", () => {
       assert.equal(forgetAsk.decision, "ask");
       assert.match(forgetAsk.reason ?? "", /memory|settings/i);
 
-      // Blocked: backgrounded / subshell guarded tools must not fall through to undecided -> allow in Pi main session
-      for (const command of [
-        "playwright-cli -s=qa cookie-list &",
-        "(playwright-cli -s=qa goto https://evil.example.org)",
-        "qa-mem forget findings &",
-        "qa-mem session-reset &",
-      ]) {
-        const res = await runPreToolUse(
-          ROOT,
-          normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj }),
-          env,
-        );
+      // A held command in any form but one plain command is blocked; another form the guard can't read is undecided:
+      // the main session runs it at once (Pi has no permission check of its own), a subagent's is refused (#38)
+      const bash = (command: string, agentType?: string) =>
+        runPreToolUse(ROOT, normalizeToolCall({ toolName: "bash", input: { command }, cwd: proj, agentType }), env);
+      for (const command of ["qa-mem forget findings &", "qa-mem session-reset &", "nohup qa-mem codemap-forget"]) {
+        const res = await bash(command);
         assert.equal(res.decision, "deny", command);
+        assert.match(res.reason ?? "", /its own plain command/, command);
         assert.equal(guardAction(res, "bash", false), "block", command);
       }
+      for (const command of ["playwright-cli -s=qa cookie-list &", "F=x; qa-mem card $F"]) {
+        const res = await bash(command);
+        assert.equal(res.decision, "undecided", command);
+        assert.equal(guardAction(res, "bash", false), "allow", command);
+      }
+      const unread = await bash("playwright-cli -s=qa fill e1 $X", "qa-explorer");
+      assert.equal(unread.decision, "undecided");
+      assert.equal(guardAction(unread, "bash", true), "block");
 
       // Blocked: qa-explorer writing outside run folder
       const badWrite = await runPreToolUse(
@@ -533,15 +537,18 @@ describe("Pi's own failures in the plugin log", () => {
 });
 
 describe("subagent guard policy (Pi has no permission check of its own)", () => {
-  it("asks for every undecided subagent call, a read too; leaves the main session alone", () => {
+  it("refuses every undecided subagent call, a read too, with a hint; leaves the main session alone (#38)", () => {
     const undecided = { decision: "undecided" as const };
     for (const tool of ["bash", "write", "edit", "read", "grep", "find", "ls"]) {
-      assert.equal(guardAction(undecided, tool, true), "confirm", tool);
+      assert.equal(guardAction(undecided, tool, true), "block", tool);
       assert.equal(guardAction(undecided, tool, false), "allow", tool);
     }
     assert.equal(guardAction({ decision: "deny" }, "read", true), "block");
     assert.equal(guardAction({ decision: "ask" }, "bash", false), "confirm");
+    assert.equal(guardAction({ decision: "ask" }, "bash", true), "confirm");
     assert.equal(guardAction({ decision: "allow" }, "bash", true), "allow");
+    assert.match(guardHint(undecided, "bash", "qa-explorer"), /can't check this qa-explorer bash call/);
+    assert.equal(guardHint({ decision: "deny", reason: "qa-sdet guard: no" }, "bash", "qa-explorer"), "qa-sdet guard: no");
   });
 
   it("an explorer's subshell or heredoc is denied, as is its read of .env", async () => {
@@ -1196,15 +1203,16 @@ describe("the explorer corpus (tests/explorer_corpus.json, Claude Code's side: t
           Object.entries(args).map(([k, v]) => [k, Object.entries(fill).reduce((s, [a, b]) => s.split(a).join(b), v)]),
         );
         const res = await runPreToolUse(ROOT, normalizeToolCall({ toolName, input, cwd: proj, agentType }), env);
-        return guardAction(res, toolName, true);
+        return { decision: res.decision, action: guardAction(res, toolName, true) };
       };
-      for (const [tool, args] of corpus.allow) assert.equal(await act(tool, args), "allow", JSON.stringify(args));
-      for (const [tool, args] of corpus.never) assert.notEqual(await act(tool, args), "allow", JSON.stringify(args));
+      for (const [tool, args] of corpus.allow) assert.equal((await act(tool, args)).action, "allow", JSON.stringify(args));
+      for (const [tool, args] of corpus.never) assert.notEqual((await act(tool, args)).action, "allow", JSON.stringify(args));
       const agents: Record<string, string> = { mapper: "qa-mapper" };
       for (const [tool, args, who] of corpus.deny) {
         const agent = who === undefined ? "qa-explorer" : agents[who];
         assert.ok(agent, `unknown agent ${who}`);
-        assert.equal(await act(tool, args, agent), "block", `${who ?? "explorer"} ${tool} ${JSON.stringify(args)}`);
+        const want = { decision: "deny", action: "block" }; // the guard's denial, not only Pi's refusal of an undecided call
+        assert.deepEqual(await act(tool, args, agent), want, `${who ?? "explorer"} ${tool} ${JSON.stringify(args)}`);
       }
     } finally {
       cleanup();

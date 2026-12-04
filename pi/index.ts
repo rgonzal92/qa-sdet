@@ -9,6 +9,7 @@ import {
   createUsageAccumulator,
   expandSkill,
   guardAction,
+  guardHint,
   normalizeToolCall,
   parseSlashAlias,
   patchSkillRead,
@@ -117,12 +118,12 @@ export default function qaSdetExtension(pi: ExtensionAPI): void {
     });
     const decision = await runPreToolUse(PLUGIN_ROOT, normalized);
     const action = guardAction(decision, event.toolName, isSubagent);
+    const reason = guardHint(decision, event.toolName, agentType);
     if (action === "block") {
-      return { block: true, reason: decision.reason || "Blocked by qa-sdet guard" };
+      if (decision.decision === "undecided") await runDenied(PLUGIN_ROOT, { ...normalized, reason }); // the guard logs its own
+      return { block: true, reason };
     }
     if (action === "confirm") {
-      const reason =
-        decision.reason || `qa-sdet guard could not check this ${agentType || "subagent"} ${event.toolName} call`;
       if (!ctx.hasUI) {
         await runDenied(PLUGIN_ROOT, { ...normalized, reason: `${reason} (no interactive UI)` });
         return { block: true, reason: `${reason} (confirmation required; no interactive UI)` };

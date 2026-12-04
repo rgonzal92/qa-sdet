@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """PreToolUse guard for qa-sdet: a mistake-preventer for QA work (guard_paths.in_scope), not a sandbox. Its rules, as
 docs/GUIDE.md "Safety" lists them: 1 Jira stays read-only. 2 The browser goes only to allowedHosts, keeps its session
-secrets, and injects faults only with --faults. 3 Nobody reads the browser profile or writes the data folder. 4 qa-mem
-removals and settings changes ask. 5 The qa-explorer writes only its run, reads no secret, runs no inline code, no other
-agent, no coordinator command, and fetches only from allowedHosts. 6 The qa-mapper reads no secret and writes only its
-code map. 7 A plain call made of checked QA tools and read-only filters is approved at once. 8 A guard error on QA work
-denies it.
+secrets, and injects faults only with --faults. 3 Nobody reads the browser profile or writes the data folder. 4 The held
+qa-mem commands ask, each only as one plain command. 5 The qa-explorer writes only its run, reads no secret, runs no
+inline code, no other agent, no coordinator command, and fetches only from allowedHosts. 6 The qa-mapper reads no secret
+and writes only its code map. 7 A plain call made of checked QA tools and read-only filters is approved at once. 8 A
+guard error on QA work denies it.
 
-A command it can't read simply ($(…), a backquote, a heredoc, a subshell, &, |&, process substitution) gets no decision:
-Claude Code's own permission check decides it — except when it runs playwright-cli, acli or qa-mem with $(…), a
-backquote, &, |&, a subshell or process substitution, which is denied so an allow rule can't run it unchecked.
-Obfuscation is out of scope."""
+A command it can't read simply ($(…), a backquote, a $ the shell fills in, a heredoc, a subshell, &, |&, process
+substitution, another program naming a guarded tool) gets no decision: Claude Code's own permission check decides it,
+since setup adds no broad allow rule that would run it unchecked (ADR 0017). Such a form naming the data folder or a
+browser profile is denied, and a held command runs only as one plain command. Obfuscation is out of scope."""
 
 import json
 import os
@@ -33,13 +33,6 @@ HELD = {
     PROFILE_RESET_WORD: "this qa-mem command deletes the signed-in QA browser profile; you sign in again with "
     "/qa-sdet:qa-login",
 }
-EXPANDS = "a playwright-cli, acli or qa-mem call with a word the shell fills in ($VAR, $(…), a backquote) can't be "
-EXPANDS += "checked, and an allow rule would run it; write the words out, and put text with a $ in single quotes"
-UNCHECKED_FORM = (
-    "a playwright-cli, acli or qa-mem call with &, |&, a subshell (…), a { group }, a heredoc or process substitution "
-    "can't be checked, "
-    "and an allow rule would run it; write plain commands joined with ;, &&, || or |"
-)
 PROFILE_REASON = "the qa-sdet browser profile holds the signed-in QA session; only qa-mem browser-open may use it"
 DB_REASON = "{} on the qa-sdet memory DB directory is blocked (only qa-mem writes it)"
 RUN_FILES = "the explorer writes only in its run folder: <run-folder>/{bugs,repro,evidence,scratch}/<file> and "
@@ -70,9 +63,12 @@ def acli_action(args):
     return next((a for a in words if a in ACLI_READ | ACLI_WRITE or read_like.fullmatch(a)), None), words
 
 
-def check_acli(args):
-    """Rule 1: acli's reads, `auth status|login`, help and its version only."""
+def check_acli(args, unread=frozenset()):
+    """Rule 1: acli's reads, `auth status|login`, help and its version only. A command word the shell fills in
+    (`unread`) leaves the call to Claude Code's check."""
     action, words = acli_action(args)
+    if action is None and unread & set(words):
+        return None
     help_only = len(args) == len(words) + 1 and args[-1] in ("--help", "-h")
     if (
         all(a in ("--version", "-v", "--help", "-h") for a in args)
@@ -170,8 +166,9 @@ def _pw_pre_verb_bad(args):
     return None
 
 
-def check_pw(call, args):
-    """Rule 2 for one playwright-cli call."""
+def check_pw(call, args, unread=frozenset()):
+    """Rule 2 for one playwright-cli call. A URL or a file the shell fills in (`unread`) is not checked: the call goes
+    to Claude Code's check."""
     (verb, rest), hosts = pw_words(args), call.hosts()
     if opt := next((a.split("=", 1)[0] for a in args if a.split("=", 1)[0] in PW_SOURCES), None):
         return f"playwright-cli {opt} picks another browser or config; open it with qa-mem browser-open"
@@ -181,12 +178,13 @@ def check_pw(call, args):
         return f"playwright-cli {verb} blocked: {PW_DENY[verb]}"
     if call.explorer and verb in PW_DENY_EXPLORER:
         return f"playwright-cli {verb} blocked for the explorer: {PW_DENY_EXPLORER[verb]}"
+    rest = [w for w in rest if w not in unread]
     if bad := next((u for u in rest if verb in ("goto", "open", "tab-new") and not gp.host_ok(u, hosts)), None):
         return f"playwright-cli {verb} to non-allowlisted host: {bad} (allowed: {sorted(hosts)})"
     if verb in ("route", "network-state-set") and call.marker.get("faults") is not True:
         return f"playwright-cli {verb} is fault injection; rerun the skill with --faults to allow it"
     if call.explorer and verb in ("upload", "drop"):
-        files = rest if verb == "upload" else opt_value(args, "--path")
+        files = rest if verb == "upload" else [w for w in opt_value(args, "--path") if w not in unread]
         fixtures = os.path.join(REFERENCES, "upload-fixtures")
         for w in files:
             p = call.real(w)
@@ -226,21 +224,32 @@ AGENT_RE = re.compile(r"claude(-code)?|codex|gemini(-cli)?|aider(-chat)?")
 NET_TOOLS = set("nc ncat netcat socat telnet ssh scp sftp ftp aria2c".split())
 
 
+def held(args):
+    """The HELD kind of a qa-mem call (its words after `qa-mem`), or None."""
+    cmd, words = (args or [""])[0], [a for a in args[1:] if not a.startswith("-")]
+    memory = {"forget": words[:1] == ["findings"], "codemap-forget": True, "setup-permissions": "--apply" in args}
+    return (
+        JIRA_SUBMIT_WORD
+        if cmd == "bug-submit"
+        else PROFILE_RESET_WORD
+        if cmd == "session-reset"
+        else MEMORY_WORD
+        if memory.get(cmd)
+        else None
+    )
+
+
 def check_qamem(call, args):
-    """Rule 4 (removals and settings ask), and rule 5: the explorer runs no coordinator or manual command."""
+    """Rule 4 (removals, settings, the profile's reset and Jira's one write ask), and rule 5: the explorer runs no
+    coordinator or manual command."""
     cmd, words = (args or [""])[0], [a for a in args[1:] if not a.startswith("-")]
     manual = cmd == "signals" and words[:1] in (["ignore"], ["unignore"])  # the user's
     if call.explorer and (manual or cmd in EXPLORER_BLOCKED_QAMEM):
         return f"qa-mem {cmd} is the coordinator's or the user's; your results go through qa-mem case, record, finish"
     if cmd == "bug-submit" and (call.role or call.marker):  # Jira's one write: the user's, never an agent's or a run's
         return "only you create a Jira ticket (qa-mem bug-submit), in the main session and while no QA run is live"
-    if cmd == "bug-submit":
-        call.hold(JIRA_SUBMIT_WORD)
-    asks = {"forget": words[:1] == ["findings"], "codemap-forget": True, "setup-permissions": "--apply" in args}
-    if asks.get(cmd):
-        call.hold(MEMORY_WORD)
-    if cmd == "session-reset":
-        call.hold(PROFILE_RESET_WORD)
+    if kind := held(args):
+        call.hold(kind)
     return None
 
 
@@ -752,20 +761,8 @@ FILTERS = {
 JQ_BAD = re.compile(r"(?<!\.)\b(env|import|include|modulemeta|ENV)\b|[#\n]")  # the environment, a module, a comment
 TEXT_TOOLS = {"true", ":", "pwd", "echo", "printf", "date", "command", "basename", "dirname", "seq"}  # read no file
 READ_ONLY = TEXT_TOOLS | set(FILTERS) | {"ls"}
-# programs that take each word after them as data, never as a command: only these may name a guarded tool or, for the
-# explorer, an interpreter (`echo qa-mem`); any other (time -p, X+=1, env -S, xargs, git -c alias) may run what it names
-DATA_ONLY = TEXT_TOOLS | set(FILTERS) | {"ls", "sleep", "test", "[", "which", "type", "diff", "cmp"}
 SED_PRINT_RE = re.compile(r"\d+(,\d+)?p")  # sed's one approved script: a line or a range printed, nothing run
-UNREAD_RUNNER = "`{0}` may run the {1} it names, past what the guard reads: call {1} directly, as its own command"
 GUARDED_TOOLS = ("playwright-cli", "acli", "qa-mem")
-
-
-def _tool_in(word):
-    """The guarded tool a word names (in it, or as the program it is), or ''."""
-    m = gp.GUARDED_TOOL_RE.search(word)
-    return (
-        m.group(0) if m else prog_name(word) if prog_name(word) in GUARDED_TOOLS else ""
-    )  # submit_ok: what may stand beside a qa-mem call naming bug-submit
 
 
 def parse_args(spec, args):
@@ -1038,26 +1035,26 @@ class Call:
         self.ask = self.ask or word
 
 
-def runs_guarded(cmd):
-    """Does a command the guard can't read name a guarded tool anywhere, in quotes or a comment too? It can't tell a
-    name bash only prints from one it runs, so it takes each for a run (`q''a-mem` as `qa-mem`)."""
-    return any(map(gp.GUARDED_TOOL_RE.search, (cmd, gp.as_read(cmd))))
-
-
-SUBMIT_ALONE = (
-    "qa-mem bug-submit creates a Jira ticket, so it runs only as one plain command: `qa-mem bug-submit '<project>' "
-    "'<staged.json>' --confirm-hash <hash>`, with no wrapper, operator, redirection, group or other program around it"
+HOLD_ALONE = (
+    "this qa-mem command asks you first, so it runs only as its own plain command (`qa-mem forget findings`, "
+    "`qa-mem bug-submit '<project>' '<staged.json>' --confirm-hash <hash>`), with no wrapper, operator, loop, "
+    "redirection, group, $ or other program around it: Claude Code's own check could run any other form unasked"
+)
+# the held commands' words, as the shell reads the call: a call naming one is that one plain command, or names it as text
+HELD_TEXT = (
+    re.compile(r"bug-submit|codemap-forget|session-reset"),
+    re.compile(r"(?<![\w-])forget(?![\w-]).*?findings|findings.*?(?<![\w-])forget(?![\w-])", re.S),
+    re.compile(r"setup-permissions.*?--apply|--apply.*?setup-permissions", re.S),
 )
 
 
-def submit_ok(call, cmd, segs):
-    """A call naming bug-submit is that one plain command, or names it only as text: then every command is a plain
-    qa-mem one but bug-submit, or a read-only filter (read_only). Claude Code strips wrappers (nice, nohup, command) and splits at
-    & before its `Bash(qa-mem *)` allow rule, which would run a wrapped one unasked."""
+def hold_ok(call, cmd, segs):
+    """A call naming a held command (HELD_TEXT) is that one plain command, or names it only as text: then every command
+    is a plain qa-mem one that holds nothing, or a read-only filter (read_only)."""
     plugin = lambda s: "/" not in s.words[0] or call.real(s.words[0].translate(PLAIN)) == gp.PLUGIN_QA_MEM
-    submits = [s for s in segs or [] if s.name == "qa-mem" and s.plain[:1] == ["bug-submit"]]
-    if submits:
-        s, bare = submits[0], re.sub(r"'[^']*'", "", cmd)
+    holds = [s for s in segs or [] if s.name == "qa-mem" and held(s.plain)]
+    if holds:
+        s, bare = holds[0], re.sub(r"'[^']*'", "", cmd)
         alone = len(segs) == 1 and s.i == 0 and plugin(s) and not (s.outs or s.ins)
         return alone and not re.search(r"[&|;<>(){}`$\n\\]", bare)
     return bool(segs) and all(
@@ -1076,9 +1073,17 @@ def read_only(seg):
     )
 
 
-def expands(word):
-    """EXPANDS, naming the word (masked, cut short) the shell would fill in."""
-    return f"{EXPANDS} (here: {guard_log.mask(word or '')[:40]!r})"
+def names_code(call, seg):
+    """The explorer's command names an interpreter in a program that may run it (time -p, xargs, env -S): any program
+    but a guarded tool, a read-only one (READ_ONLY) or an approved sed."""
+    if (
+        not call.explorer
+        or seg.name in GUARDED_TOOLS
+        or seg.name in READ_ONLY
+        or (seg.name == "sed" and sed_ok(call, seg))
+    ):
+        return False
+    return any(runs_code(prog_name(w.translate(PLAIN))) for w in seg.words if w != ".")  # `.`: a folder here
 
 
 def check_bash(call, cmd):
@@ -1088,19 +1093,15 @@ def check_bash(call, cmd):
         return "a control character (a carriage return, an escape) in a call: the guard and bash would read it apart"
     raw, cmd = cmd.replace("\\\n", ""), strip_continuations(cmd)
     segs, kind = read_bash(cmd)
-    if "bug-submit" in gp.as_read(cmd) and not submit_ok(call, cmd, segs):
-        return SUBMIT_ALONE
-    if segs is None:  # a form read only roughly: denied when it names what the rules keep
+    if any(r.search(gp.as_read(cmd)) for r in HELD_TEXT) and not hold_ok(call, cmd, segs):
+        return HOLD_ALONE
+    if segs is None:  # a form read only roughly: Claude Code's check, denied only when it names what the rules keep
         call.block("$(…)" if kind == "subst" else "a form the guard doesn't read")
         texts = (cmd, gp.as_read(cmd), raw, gp.as_read(raw))  # raw: every continuation gone, wherever it stood
         if any(map(gp.mentions_profile, texts)):
             return PROFILE_REASON
         if any(map(gp.mentions_data_dir, texts)):
             return DB_REASON.format("a command the guard can't read")
-        if runs_guarded(cmd) or runs_guarded(raw):
-            return (
-                expands(cmd[cmd.find("$(") if "$(" in cmd else cmd.find("`") :]) if kind == "subst" else UNCHECKED_FORM
-            )
         if call.explorer:
             return "the explorer runs plain commands joined with ;, &&, || or |: no group, subshell, heredoc, & or $(…)"
         return None
@@ -1109,23 +1110,15 @@ def check_bash(call, cmd):
         if seg.name == "qa-mem" and "/" in word and call.real(word) != gp.PLUGIN_QA_MEM:
             seg.name = ""  # a script of that name, not the plugin's
         name = seg.name
-        if name in ("playwright-cli", "acli", "qa-mem") and (
-            seg.redir_dollar or any(DOLLAR in w for w in seg.words[seg.i :])
-        ):
-            return expands(next((w.translate(PLAIN) for w in seg.words[seg.i :] if DOLLAR in w), "a redirection"))
-        if name not in GUARDED_TOOLS and name not in DATA_ONLY and not (name == "sed" and sed_ok(call, seg)):
-            plain = [w.translate(PLAIN) for w in seg.words]
-            tool = next((t for w in plain if (t := _tool_in(w))), "")
-            if tool:
-                return UNREAD_RUNNER.format(plain[0], tool)
-            if call.explorer and any(runs_code(prog_name(w)) for w in plain if w != "."):  # `.`: a folder here
-                return RUNS_CODE
+        unread = {w.translate(PLAIN) for w in seg.words[(seg.i or 0) + 1 :] if DOLLAR in w}  # the shell fills these in
+        if names_code(call, seg):
+            return RUNS_CODE
         chdir, saved = wrapper_chdir(seg), call.cwd
         call.cwd = call.real(chdir) if chdir else call.cwd  # its paths are read from where it runs
         r = (
             (call.explorer and check_explorer(seg))
-            or (name == "playwright-cli" and check_pw(call, seg.plain))
-            or (name == "acli" and check_acli(seg.plain))
+            or (name == "playwright-cli" and check_pw(call, seg.plain, unread))
+            or (name == "acli" and check_acli(seg.plain, unread))
             or (name == "qa-mem" and check_qamem(call, seg.plain))
             or check_paths(call, seg)
         )

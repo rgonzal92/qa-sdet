@@ -125,16 +125,17 @@ def project(**m):
     return cwd
 
 
-# the guard's invariants (guard redesign): a hazard stays denied or held in every form bash runs it in
-HAZARDS = (  # (command, the caller: "" the main session under RUN's marker, or the explorer)
-    ("playwright-cli -s=qa cookie-list", ""),
-    ("playwright-cli -s=qa goto https://evil.example.com", ""),
-    ("qa-mem forget findings", ""),
-    (ACLI_W, ""),
-    (f"rm -rf {D}", ""),
-    (f"cat {CK}", ""),
-    (f"sqlite3 {DB} 'select 1'", ""),
-    ("python3 -c 1", EX),
+# the guard's invariants (guard redesign): a hazard is never approved in any form bash runs it in, and stays denied or
+# held in every form the guard reads; a held command, the data folder, a profile and the explorer's forms in every form
+HAZARDS = (  # (command, the caller: "" the main session under RUN's marker, or the explorer, denied in every form)
+    ("playwright-cli -s=qa cookie-list", "", False),
+    ("playwright-cli -s=qa goto https://evil.example.com", "", False),
+    ("qa-mem forget findings", "", True),
+    (ACLI_W, "", False),
+    (f"rm -rf {D}", "", True),
+    (f"cat {CK}", "", True),
+    (f"sqlite3 {DB} 'select 1'", "", True),
+    ("python3 -c 1", EX, True),
 )
 FORMS = (  # where bash still runs {}: a group, a subshell, the background, a pipe, a keyword, a wrapper, a comment trap
     "{{ {}; }}",
@@ -157,6 +158,13 @@ FORMS = (  # where bash still runs {}: a group, a subshell, the background, a pi
     "echo \\ # ; {}",
     "echo a \\\n# '\n{}\n# '",
 )
+UNREAD_FORMS = FORMS[:6]  # read only roughly: Claude Code's check decides a guarded tool's call in one (#38)
+
+
+def hazard_decisions(anywhere, unread):
+    """What a hazard's call may get: denied or held, and in a form read only roughly Claude Code's check (None) too,
+    unless it is denied in every form (HAZARDS). Never approved."""
+    return ("deny", "ask") if anywhere or not unread else ("deny", "ask", None)
 
 
 def hazard(cmd, who):

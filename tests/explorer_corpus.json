@@ -38,6 +38,7 @@
     ["bash", {"command": "rg Save '{run}/scratch/page.yml'"}],
     ["bash", {"command": "cat '{proj}/src/a.txt'"}],
     ["bash", {"command": "{ playwright-cli -s=qa cookie-list; }"}],
+    ["bash", {"command": "playwright-cli -s=qa goto \"$URL\""}],
     ["write", {"path": "{proj}/src/a.txt", "content": "x"}]
   ],
   "deny": [

@@ -687,8 +687,9 @@ def _sandbox_excludes(entries, cmd):
 
 def _check_claude_permissions(out, ctx):
     """Claude Code's auto mode runs qa-sdet's commands only with PERMISSION_RULES allowed (setup-permissions writes them);
-    other modes ask instead, so missing rules are a note. Also notes conflicting permissions.deny rules and an OS
-    sandbox missing playwright-cli/qa-mem exclusions. Read only. Pi has permissions of its own: skipped."""
+    other modes ask instead, so missing rules are a note. A broad rule an older setup wrote (BROAD_RULES) is a FIX: it
+    runs a call the guard can't read unchecked. Also notes conflicting permissions.deny rules and an OS sandbox missing
+    playwright-cli/qa-mem exclusions. Read only. Pi has permissions of its own: skipped."""
     if ctx.pi_host:
         return
     path, setup = Path(os.path.expanduser("~/.claude/settings.json")), "qa-mem setup-permissions --apply"
@@ -710,6 +711,8 @@ def _check_claude_permissions(out, ctx):
     except (OSError, ValueError, AttributeError, RecursionError):  # as merge_permissions refuses it
         out.line(False, f"{path} is valid JSON with a permissions.allow list", f"fix {path}: Claude Code reads it too")
         return
+    for rule in (r for r in BROAD_RULES if r in allow):  # it runs any matching call unchecked (ADR 0017)
+        out.line(False, f"no broad qa-sdet allow rule in {path} (found {rule})", f"{setup} (removes it)")
     missing = [r for r in PERMISSION_RULES if r not in allow]
     if missing:
         out.note(
@@ -1010,12 +1013,9 @@ def doctor(as_json=False):
 
 
 # ---------- setup-permissions: allow rules so auto mode doesn't block the plugin's own commands ----------
-# Auto mode drops Agent rules and wildcarded interpreter rules (`Bash(python3 *...)`), so qa-mem is allowed as the bare
-# command: the plugin's bin/ folder is on the Bash tool's PATH while the plugin is enabled.
+# Narrow rules only: the guard approves every plain qa-mem and playwright-cli call itself, and a broad rule would run a
+# call it can't read unchecked (ADR 0017). Auto mode drops Agent rules and wildcarded interpreter rules.
 PERMISSION_RULES = [
-    "Bash(qa-mem *)",
-    "Bash(playwright-cli -s=qa *)",
-    "Bash(playwright-cli -s=qa-login *)",
     "Bash(playwright-cli --version)",
     "Bash(command -v playwright-cli*)",
     "Bash(acli jira auth status*)",
@@ -1029,12 +1029,13 @@ PERMISSION_RULES = [
     # auto-allowed Edit/Write would let a prompt-injected agent widen it silently
     "Read(~/.config/qa-sdet/config.json)",
 ]
+BROAD_RULES = ["Bash(qa-mem *)", "Bash(playwright-cli -s=qa *)", "Bash(playwright-cli -s=qa-login *)"]  # before #38
 
 
 def merge_permissions(path, stamp=None):
-    """Append the missing PERMISSION_RULES to permissions.allow of a Claude Code settings file; every other key stays.
-    Backs the file up first and writes atomically. A file that isn't usable JSON is refused untouched.
-    Returns the rules added."""
+    """Append the missing PERMISSION_RULES to permissions.allow of a Claude Code settings file and take out the
+    BROAD_RULES; every other key stays. Backs the file up first and writes atomically. A file that isn't usable JSON is
+    refused untouched. Returns (the rules added, the rules removed)."""
     if (expanded := os.path.expanduser(str(path))).startswith("~"):
         raise core.BadInput(f"can't find the home folder in {path}; give the full path")
     path = Path(os.path.realpath(expanded))  # a symlinked settings.json (dotfiles) stays a link
@@ -1045,9 +1046,10 @@ def merge_permissions(path, stamp=None):
         if not isinstance(allow, list):
             raise ValueError("permissions.allow is not a list")
         added = [r for r in PERMISSION_RULES if r not in allow]
-        if not added:
-            return []
-        settings.setdefault("permissions", {})["allow"] = allow + added
+        removed = [r for r in BROAD_RULES if r in allow]
+        if not added and not removed:
+            return [], []
+        settings.setdefault("permissions", {})["allow"] = [r for r in allow if r not in BROAD_RULES] + added
         data = (json.dumps(settings, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
     except (
         OSError,
@@ -1078,4 +1080,4 @@ def merge_permissions(path, stamp=None):
         if tmp:
             Path(tmp).unlink(missing_ok=True)
         raise core.BadInput(f"setup-permissions: can't write {path} ({e}); nothing changed") from e
-    return added
+    return added, removed

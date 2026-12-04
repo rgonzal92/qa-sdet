@@ -794,6 +794,12 @@ class DoctorRun(Base):
             problems, out = self.run_doctor()
             self.assertIn(want, out)
             self.assertEqual(problems, clean + more, want)
+        for rule in ("Bash(qa-mem *)", "Bash(playwright-cli -s=qa *)", "Bash(playwright-cli -s=qa-login *)"):
+            settings.write_text(json.dumps({"permissions": {"allow": [*doctor.PERMISSION_RULES, rule]}}))
+            problems, out = self.run_doctor()
+            self.assertIn(f"FIX  no broad qa-sdet allow rule in {settings} (found {rule})", out, rule)
+            self.assertIn("-> qa-mem setup-permissions --apply (removes it)", out, rule)
+            self.assertEqual(problems, clean + 1, rule)
         settings.write_text('{"permissions": ')
         self.assertIn(f"FIX  {settings} is valid JSON", self.run_doctor()[1])
         self.assertEqual(settings.read_text(), '{"permissions": ')
@@ -854,7 +860,7 @@ class DoctorRun(Base):
         self.assertEqual(problems, clean)
         self.assertNotIn("permissions.deny", out)
         self.assertEqual([p.name for p in settings.parent.iterdir()], ["settings.json"])
-        self.assertEqual(len(doctor.PERMISSION_RULES), 13)  # global allow rules never widened
+        self.assertEqual(len(doctor.PERMISSION_RULES), 10)  # global allow rules never widened
 
         settings.write_text(json.dumps({"permissions": {"allow": [], "deny": ["Bash"]}, "sandbox": {"enabled": True}}))
         os.environ["QA_SDET_HOST"] = "pi"
@@ -1093,13 +1099,30 @@ class Browsers(Base):
             os.path.isfile, shutil.which, subprocess.run = real_isfile, real_which, real_run
 
 
+BROAD = ["Bash(qa-mem *)", "Bash(playwright-cli -s=qa *)", "Bash(playwright-cli -s=qa-login *)"]  # before 0.75
+
+
 class SetupPermissions(Base):
-    """`qa-mem setup-permissions`: print or merge the allow rules into Claude Code's settings."""
+    """`qa-mem setup-permissions`: print or merge the allow rules into Claude Code's settings, and take out the broad
+    rules it once wrote (#38, ADR 0017)."""
 
     def test_print(self):
         code, out, _ = cli("setup-permissions")
         self.assertEqual((code, out.splitlines()), (0, doctor.PERMISSION_RULES))
+        self.assertFalse(set(BROAD) & set(doctor.PERMISSION_RULES))  # no broad allow rule
         self.assertFalse((self.t / "home/.claude").exists())  # printing changes nothing
+
+    def test_apply_removes_the_broad_rules_after_the_backup(self):
+        s = self.t / "settings.json"
+        old = {"permissions": {"allow": ["Bash(ls)", *BROAD, *doctor.PERMISSION_RULES]}}
+        s.write_text(json.dumps(old))
+        code, out, _ = cli("setup-permissions", "--settings", str(s), "--apply")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(s.read_text())["permissions"]["allow"], ["Bash(ls)", *doctor.PERMISSION_RULES])
+        self.assertIn("removed from permissions.allow:\n" + "\n".join(BROAD), out)
+        (backup,) = self.t.glob("settings.json.bak-*")
+        self.assertEqual(json.loads(backup.read_text()), old)
+        self.assertIn("nothing changed", cli("setup-permissions", "--settings", str(s), "--apply")[1])
 
     def test_merge_deep_json_and_same_second_backups(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1136,7 +1159,7 @@ class SetupPermissions(Base):
         self.assertEqual(sorted(allow), sorted(set(allow)))
         self.assertEqual(set(allow), {"Bash(ls)"} | set(doctor.PERMISSION_RULES))
         self.assertNotIn("Skill(qa-sdet:*)", out)  # only what was added
-        self.assertIn("Bash(qa-mem *)", out)
+        self.assertIn("Bash(acli jira workitem view *)", out)
         self.assertFalse(
             any(r.startswith("Agent(") or "python" in r for r in doctor.PERMISSION_RULES)
         )  # auto mode drops them

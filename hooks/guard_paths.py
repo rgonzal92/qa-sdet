@@ -12,8 +12,9 @@ CONFIG = Path(os.environ.get("QA_SDET_CONFIG") or "~/.config/qa-sdet/config.json
 DATA_DIR = os.path.realpath(Path(os.environ.get("QA_SDET_DATA") or "~/.local/share/qa-sdet").expanduser())
 PLUGIN_QA_MEM = os.path.realpath(Path(__file__).resolve().parent.parent / "bin" / "qa-mem")
 _QA_TOOLS = r"(?<![.\w])playwright-cli|@playwright/cli|(?<![\w.-])qa-mem(?![\w-])"
-QA_TOOL_RE = re.compile(_QA_TOOLS + r"|(?<![\w.-])sqlite3(?![\w-])")  # in every session (in_scope): setup-permissions
-# allows the QA tools globally, and sqlite3 may name the data folder by a relative path only the guard resolves
+QA_TOOL_RE = re.compile(_QA_TOOLS + r"|(?<![\w.-])sqlite3(?![\w-])")  # in every session (in_scope): the guard's
+# approval is the QA tools' fast path and their hazards are denied anywhere; sqlite3 may name the data folder by a
+# relative path only the guard resolves
 GUARDED_TOOL_RE = re.compile(_QA_TOOLS + r"|\bacli\b")
 EXPLORERS = {"qa-explorer"}  # the agent that reads untrusted pages
 QA_ROLES = {"qa-explorer", "qa-mapper"}  # the plugin's subagents: each of their calls is QA work

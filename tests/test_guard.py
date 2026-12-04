@@ -28,6 +28,7 @@ from guard_support import (
     ROOT,
     RUN,
     TMP,
+    UNREAD_FORMS,
     D,
     Q,
     bash,
@@ -38,6 +39,7 @@ from guard_support import (
     gl,
     gp,
     hazard,
+    hazard_decisions,
     home,
     hook,
     marker,
@@ -692,18 +694,19 @@ class ImportBoundaries(unittest.TestCase):
 
 
 class GuardInvariants(unittest.TestCase):
-    """Guard redesign TASK-004, on the standard library alone (make test-runtime): every hazard stays denied or held
-    in each form bash still runs it in, and with a line continuation anywhere in it."""
+    """Guard redesign TASK-004, on the standard library alone (make test-runtime): no hazard is approved in any form
+    bash still runs it in, and each stays denied or held in every form the guard reads (a held command, the data
+    folder, a profile and the explorer's in every form), with a line continuation anywhere in it too (#38)."""
 
     def test_no_form_runs_a_hazard_unchecked(self):
-        for cmd, who in HAZARDS:
+        for cmd, who, anywhere in HAZARDS:
             for form in FORMS:
                 wrapped = form.format(cmd)
                 with self.subTest(cmd=wrapped, who=who):
-                    self.assertIn(hazard(wrapped, who), ("deny", "ask"))
+                    self.assertIn(hazard(wrapped, who), hazard_decisions(anywhere, form in UNREAD_FORMS))
 
     def test_a_line_continuation_anywhere_hides_no_hazard(self):
-        for cmd, who in HAZARDS:
+        for cmd, who, _ in HAZARDS:
             for k in range(1, len(cmd)):
                 if cmd[k - 1] != "'" and "'" not in cmd[:k].replace("''", ""):  # in single quotes it stays text
                     with self.subTest(cmd=continued(cmd, k), who=who):
@@ -712,19 +715,23 @@ class GuardInvariants(unittest.TestCase):
 
 class KnownLimits(unittest.TestCase):
     """Non-goals (docs/GUIDE.md, Safety: Known limits): the guard stops mistakes, not a determined attacker. A command
-    it can't read simply, or a name built at run time, is left to Claude Code's own permission check."""
+    it can't read simply, or a name built at run time, is left to Claude Code's own permission check (in auto mode, its
+    classifier): setup adds no broad allow rule that would run it unchecked (#38, ADR 0017)."""
 
-    def test_obfuscation_is_out_of_scope(self):
+    def test_obfuscation_is_claude_codes_check(self):
         for cmd in (
             "$'\\x70laywright-cli' -s=qa goto https://evil.com",
             'p=play; $p"wright-cli" goto https://evil.com',
+            'playwright-cli -s=qa goto "$URL"',
+            "playwright-cli -s=qa $VERB",
             "echo 'acli jira workitem create' | bash",
+            "python3 -c \"import os; os.system('acli jira workitem create')\"",
+            'qa-mem forget "$WHAT"',  # a held command's words the shell fills in
+            "qa-mem forget $'\\x66indings'",
             f"find {D} -name app.db -delete",
         ):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(decision(cmd))
-        # a guarded tool named in a program's own words is caught, though: the program may run it (review round 2)
-        self.assertEqual(decision("python3 -c \"import os; os.system('acli jira workitem create')\""), "deny")
         # page JS that builds a name at run time is read as written
         self.assertEqual(decision("playwright-cli -s=qa eval \"Object.values(window['local' + 'Storage'])\""), "allow")
         self.assertIsNone(tool("mcp__playwright__browser_navigate", url="https://evil.com"))  # another browser tool

@@ -359,9 +359,9 @@ RULE_INFO = {  # code: (tier, category, title, what to do); a rule's text holds 
         "suspected",
         "safety",
         "Calls keep being denied",
-        "Claude Code denying `qa-mem` or `playwright-cli`: run `qa-mem setup-permissions --apply` "
-        "(`/qa-sdet:qa-setup`). A guard rule hit again and again: the agent's instructions lead it there; what the "
-        "guard allows is the user's call.",
+        "Claude Code denying `qa-mem` or `playwright-cli`: the call was not one plain command the guard reads (no "
+        "broad allow rule runs those, ADR 0017); the agent's instructions should write it plainly. A guard rule hit "
+        "again and again: the agent's instructions lead it there; what the guard allows is the user's call.",
     ),
     "recurring_stop_bounces": (
         "suspected",
