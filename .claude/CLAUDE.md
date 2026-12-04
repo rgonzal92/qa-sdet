@@ -68,9 +68,9 @@ Run folder
 - `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)
 - `steps`: `run-cases` (a ticket run's given cases from one step script; it checks each step's verb, host and options itself; a count check runs Playwright's own locator through `run-code`)
 - `report_blocks`: the pieces REPORT.md and its handoff share (the `Folder` and `TicketResult` records, bug labels, Jira state) and the handoff's own: its bug entry with its filing commands, the checks before posting, history
-- `report_sections`: REPORT.md, the stakeholder report: the `Report` record, ids as the plan gives them (`TC-1`, `BUG-1`, `Q1`), the evidence registry, the bug-draft reader, the folder's outcome and confidence, the builders of its 9 sections (`SECTIONS`)
+- `report_sections`: REPORT.md, the stakeholder report: the `Report` record, ids as the plan gives them (`TC-1`, `BUG-1`, `Q1`), the evidence registry, the bug-draft reader, the folder's outcome and confidence, the status line, the builders of its 7 sections in the app's words (`SECTIONS`)
 - `report_jira`: the Jira comment
-- `report`: `report` and `report --handoff` (the folder read once, REPORT.md's applicable sections numbered, `validate_report_artifacts` (agent text and evidence files; the structure is `tests/report_invariants.py`'s), the handoff, the run index)
+- `report`: `report` and `report --handoff` (the folder read once, REPORT.md's sections that have something to say, a ticket's own once per ticket, `validate_report_artifacts` (agent text and evidence files; the structure is `tests/report_invariants.py`'s), the handoff, the run index)
 - `runstate`: `plan-find`, the next action after each explorer (teardown prints it)
 - `inbox`: `inbox` (the search, automatic `qa-out/tickets/` ↔ `qa-out/archive/` archiving/restoration and bug-sync, or `--stdin`), `prep`, `dup-check --all`
 - `trace`: `trace-context` (the read-only bundle of `/qa-sdet:qa-plan --trace`: source folders and their git state, Jira, memory, the code map), `source_bundle` (prep's `source` block), `trace-out` (a saved trace's path in `qa-out/traces/`)
