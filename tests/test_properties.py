@@ -221,7 +221,7 @@ else:
         "head": ("lines", "bytes", "quiet"),
         "tail": ("lines", "bytes", "quiet"),
         "wc": ("lines", "words", "bytes", "chars"),
-        "grep": ("context", "max-count", "ignore-case", "count", "line-number", "regexp"),
+        "grep": ("context", "max-count", "ignore-case", "count", "line-number", "regexp", "include"),
         "date": ("utc", "rfc-email", "iso-8601", "date"),
         "rm": ("force", "recursive"),
         "mkdir": ("parents",),
@@ -243,7 +243,7 @@ else:
                 "tail": ("tail {} -n 5 {f}", "qv0123456789nc"),
                 "wc": ("wc {} -l {f}", "lwcLm"),
                 "cat": ("cat {} -n {f}", "n"),
-                "grep": ("grep {} -C 2 Save {f}", "invcEFoqwxhHABCme"),
+                "grep": ("grep {} -C 2 Save {f}", "invcEFoqwxhHrRlLABCme"),
                 "jq": ("jq {} . {f}", "rceSMsRn"),
                 "sed": ("sed {} -n 3,5p {f}", "n"),
             }
@@ -312,7 +312,7 @@ else:
             self.assertNotEqual(self.ex(full), "allow", full)
 
         @given(st.data())
-        def test_a_file_outside_the_run_is_never_approved(self, data):
+        def test_a_file_outside_the_read_set_is_never_approved(self, data):
             f, reads, _ = self.bases()
             tool = data.draw(st.sampled_from(sorted(reads)))
             o, p = self.out, self.proj
@@ -327,8 +327,10 @@ else:
                         f"'{o}/.env'",
                         "~+/x",
                         "~root/x",
-                        f"'{o}/scratch/'*.yml",
-                        f"'{o}/scratch/page.y'?l",
+                        f"'{o}/scratch/'out*",  # a glob matching a link out
+                        f"'{o}/'.e?v",  # a glob matching a secret
+                        f"'{o}/'*/page.yml",  # a glob in a folder part
+                        f"'{o}/scratch/'*.none",  # a glob matching nothing
                         '"$HOME/x"',
                         f"'{o}/scratch'",
                         f"< '{o}/.env'",
@@ -435,6 +437,249 @@ else:
             name = opt.split("=", 1)[0]
             assume(name not in g.PW_VALUE_OPTS | g.PW_GLOBAL_FLAGS | {*g.PW_SOURCES, "--filename"})  # it writes a file
             self.assertIsNone(self.pw(f"playwright-cli -s=qa {opt} snapshot", explorer), opt)
+
+    class GuardWiderGrammar(GuardProperties):
+        """#41, ADR 0002's amendment: rule 7 gains `cd DIR`, awk, sleep up to 120, grep -r/-R/-l/-L/--include and a
+        glob in a path's last part, each on the read set (qa-out, .playwright-cli/, the plugin's references). Each is
+        approved exactly when every part of it is: its arity, every flag, every folder and every match."""
+
+        @classmethod
+        def setUpClass(cls):
+            super().setUpClass()
+            o, p = cls.out, cls.proj
+            (o / "bugs/BUG-1.md").write_text("# Draft\n")
+            for n in ("a.png", "b.png"):
+                (o / "evidence" / n).write_bytes(b"png")
+            (o / "scratch/srclink").symlink_to(p / "src", target_is_directory=True)
+
+        def folders(self):
+            """{name: (the folder as a call spells it, in the read set, holds a secret, holds a link)}"""
+            o, p, refs = self.out, self.proj, self.gs.g.REFERENCES
+            return {
+                "run": (f"'{o}'", True, True, True),  # its .env
+                "scratch": (f"'{o}/scratch'", True, False, True),
+                "bugs": (f"'{o}/bugs'", True, False, False),
+                "qa-out": (f"'{p}/qa-out'", True, True, True),
+                "relative": ("./qa-out/T-9/evidence", True, False, False),
+                "references": (f"'{refs}'", True, False, False),
+                "src": (f"'{p}/src'", False, False, False),
+                "home": ("~", False, False, False),
+                "a link in": (f"'{o}/scratch/srclink'", False, False, False),
+                "a file": (f"'{o}/scratch/page.yml'", False, False, False),
+                "missing": (f"'{o}/nope'", False, False, False),
+            }
+
+        @given(
+            st.sampled_from(
+                [
+                    "run",
+                    "scratch",
+                    "bugs",
+                    "qa-out",
+                    "relative",
+                    "references",
+                    "src",
+                    "home",
+                    "a link in",
+                    "a file",
+                    "missing",
+                    "-",
+                    "",
+                ]
+            ),
+            st.lists(st.sampled_from(["-P", "-L", "-e", "-@", "--", "-x", "--logical"]), max_size=2),
+            st.sampled_from(["&&", ";", "\n"]),
+            st.sampled_from(["", "true && ", "false || ", "true; "]),
+            st.booleans(),
+        )
+        def test_cd_into_a_folder_of_the_read_set(self, target, flags, op, before, extra):
+            """`cd [-P|-L] DIR` into a folder of the read set where it surely runs (first, after `;`, or after `&&`
+            with only `&&` after it, so a skipped cd skips the rest); then `ls` lists it."""
+            spelled, readable, *_ = self.folders().get(target, (target, False))
+            words = [*flags, spelled, *(["x"] if extra else [])]
+            cmd = f"{before}cd {' '.join(words)} {op} ls"
+            sure = before in ("", "true; ") or (before == "true && " and op == "&&")
+            want = readable and all(f in ("-P", "-L") for f in flags) and not extra and sure
+            got = self.ex(cmd)  # in the project
+            self.assertEqual(got, "allow", cmd) if want else self.assertNotEqual(got, "allow", cmd)
+
+        AWK_SAFE = (
+            "{print $1}",
+            "NR == 3",
+            "/Save/ {print}",
+            "{n += 1} END {print n}",
+            '{printf "%s\\n", $2}',
+            "length($0) < 80",
+            '{gsub(/a/, "b"); print toupper($0)}',
+            'BEGIN {OFS = ","}',
+        )
+        AWK_BAD = (
+            '{system("id")}',
+            '{print | "sh"}',
+            '{print > "/tmp/x"}',
+            '{print $1 >> "out"}',
+            '{"date" | getline d}',
+            '{getline l < "/etc/passwd"}',
+            'BEGIN {ARGV[1] = "/etc/passwd"; ARGC = 2}',
+            '{print ENVIRON["HOME"]}',
+            '@include "x.awk"',
+            'BEGIN {SYMTAB["x"] = 1}',
+            "NR > 1",
+            "$1 || $2",
+            '{print PROCINFO["pid"]}',
+        )
+        AWK_OPTS = {
+            "": True,
+            "-F,": True,
+            "-F ':'": True,
+            "-v k=1": True,
+            "-v n=2 -v m=3": True,
+            "-vk=1": True,
+            "-f prog.awk": False,
+            "--posix": False,
+            "-e '{print}'": False,
+            "-v ARGC=3": False,
+            "-v ENVIRON=x": False,
+            "-W exec": False,
+            "--": False,
+            "-v 1k=2": False,
+        }
+
+        @given(
+            st.lists(st.sampled_from(AWK_SAFE + AWK_BAD), min_size=1, max_size=3),
+            st.sampled_from(sorted(AWK_OPTS)),
+            st.sampled_from(["pipe", "page", "two", "src", "link", "secret", "folder", "assign", "nothing"]),
+        )
+        def test_awk_reads_and_prints_only(self, parts, opts, source):
+            """`awk [-F SEP] [-v NAME=VALUE]… 'PROGRAM' [FILE…]`: no system, |, >, getline or other way out, no -f,
+            on a pipe or on readable files."""
+            o, p = self.out, self.proj
+            files = {
+                "pipe": "",
+                "page": f"'{o}/scratch/page.yml'",
+                "two": f"'{o}/scratch/page.yml' '{o}/bugs/BUG-1.md'",
+                "src": f"'{p}/src/a.txt'",
+                "link": f"'{o}/scratch/outlink'",
+                "secret": f"'{o}/.env'",
+                "folder": f"'{o}/bugs'",
+                "assign": "k=2",
+                "nothing": "",
+            }
+            pipe = "playwright-cli -s=qa snapshot | " if source == "pipe" else ""
+            cmd = f"{pipe}awk {opts} '{' '.join(parts)}' {files[source]}"
+            want = self.AWK_OPTS[opts] and not set(parts) & set(self.AWK_BAD) and source in ("pipe", "page", "two")
+            got = self.ex(cmd)
+            self.assertEqual(got, "allow", cmd) if want else self.assertNotEqual(got, "allow", cmd)
+
+        @given(
+            st.one_of(
+                st.integers(0, 300).map(str), st.sampled_from(["1.5", "120.0", "120.5", "1m", "-1", "inf", "1e2"])
+            ),
+            st.booleans(),
+        )
+        def test_sleep_up_to_120(self, secs, extra):
+            cmd = f"sleep {secs}" + (" 5" if extra else "")
+            want = bool(re.fullmatch(r"\d+(\.\d+)?", secs)) and float(secs) <= 120 and not extra
+            got = self.ex(cmd)
+            self.assertEqual(got, "allow", cmd) if want else self.assertNotEqual(got, "allow", cmd)
+
+        @given(
+            st.lists(
+                st.sampled_from(["-r", "-R", "-l", "-L", "-i", "-n", "-rl", "-Ri", "--include='*.yml'"]), max_size=3
+            ),
+            st.sampled_from(
+                ["", "--recursive", "--dereference-recursive", "--exclude=x", "-d recurse", "-z", "--incl=x"]
+            ),
+            st.sampled_from(["run", "scratch", "bugs", "qa-out", "references", "src", "a link in", "a file", "cwd"]),
+        )
+        def test_grep_walks_only_folders_of_the_read_set(self, flags, bad, target):
+            """grep -r, -R, -l, -L and --include=GLOB: a folder of the read set with no secret in it, and with -R
+            (which follows links) no link; the long forms and every other flag are not approved."""
+            # no operand: grep -r walks its folder, the project, outside the read set; without -r it has no input
+            spelled, readable, secret, link = self.folders().get(target, ("", False, False, False))
+            if target == "a file":
+                spelled, readable = f"'{self.out}/scratch/page.yml'", True
+            flat = "".join(f for f in flags if not f.startswith("--"))
+            walks, follows = "r" in flat or "R" in flat, "R" in flat
+            cmd = f"grep {' '.join(flags)} {bad} Save {spelled}"
+            walked = target == "a file" or (walks and not secret and not (follows and link))
+            want = not bad and readable and walked
+            got = self.ex(cmd)
+            self.assertEqual(got, "allow", cmd) if want else self.assertNotEqual(got, "allow", cmd)
+
+        @given(
+            st.sampled_from(
+                [
+                    "ls",
+                    "ls -l",
+                    "cat",
+                    "cat -n",
+                    "head -n 5",
+                    "tail -n 5",
+                    "wc -l",
+                    "grep -n Save",
+                    "sed -n 1,2p",
+                    "jq .",
+                    "rm -f",
+                ]
+            ),
+            st.sampled_from(
+                [
+                    "*.yml",
+                    "page.y?l",
+                    "[p]age.yml",
+                    "[!x]age.yml",
+                    "[^x]age.yml",
+                    "out*",
+                    "*",
+                    "*.none",
+                    "[[:alpha:]]age.yml",
+                    "P*.yml",
+                ]
+            ),
+            st.sampled_from(["scratch", "evidence", "src", "run", "glob folder"]),
+        )
+        def test_a_glob_in_a_paths_last_part(self, tool, pattern, where):
+            """ls, cat, head, tail, wc, grep and sed -n take a glob in a path's last part when it matches at least one
+            path and every match is readable; a glob in a folder part, an unread bracket, no match, a link out or a
+            secret among the matches, and every other tool, leave the call to the host's check."""
+            o, p = self.out, self.proj
+            folder = {
+                "scratch": f"'{o}/scratch/'",
+                "evidence": f"'{o}/evidence/'",
+                "src": f"'{p}/src/'",
+                "run": f"'{o}/'",
+                "glob folder": f"'{o}/'s*/",
+            }[where]
+            names = {
+                "scratch": ["page.yml", "outlink", "srclink"],
+                "evidence": ["a.png", "b.png"],
+                "src": ["a.txt"],
+                "run": ["scratch", "evidence", "bugs", ".data", ".env"],
+            }.get(where, [])
+            rx = {
+                "*.yml": r".*\.yml",
+                "page.y?l": r"page\.y.l",
+                "[p]age.yml": r"page\.yml",
+                "[!x]age.yml": r"page\.yml",
+                "[^x]age.yml": r"page\.yml",
+                "out*": "out.*",
+                "*": ".*",
+                "*.none": r".*\.none",
+                "P*.yml": r"p.*\.yml",
+            }.get(pattern)
+            # matched as bash might with dotglob and nocaseglob on: a superset of its matches, each checked
+            found = [n for n in names if rx and re.fullmatch(rx, n)]
+            folders = {"scratch", "evidence", "bugs", ".data"} if tool.startswith("ls") else set()
+            want = (
+                tool.split()[0] in ("ls", "cat", "head", "tail", "wc", "grep", "sed")
+                and where in ("scratch", "evidence", "run")
+                and bool(found)
+                and set(found) <= {"page.yml", "a.png", "b.png", *folders}
+            )
+            cmd = f"{tool} {folder}{pattern}"
+            got = self.ex(cmd)
+            self.assertEqual(got, "allow", cmd) if want else self.assertNotEqual(got, "allow", cmd)
 
     class ReadBashDifferential(unittest.TestCase):
         """The guard's reader and bash agree on printf's words: on lines of letters, quotes, backslashes, #, blanks

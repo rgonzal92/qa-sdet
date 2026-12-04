@@ -394,10 +394,6 @@ def _lexical(call, w):
     return os.path.join(os.path.realpath(head), leaf) if leaf else os.path.realpath(full)
 
 
-def _has_glob(seg):
-    return seg.redir_glob or any(c in w for w in seg.words[seg.i + 1 :] for c in GLOBS.values())
-
-
 def _holds_owned(p):
     """p is a folder holding a file qa-mem owns (OWNED), at any depth; links in it are not followed."""
     return os.path.isdir(p) and any(OWNED.fullmatch(f) for _, _, files in os.walk(p) for f in files)
@@ -718,9 +714,17 @@ FILTERS = {
     "wc": ("lwcLm", {}, {"lines": None, "words": None, "bytes": None, "chars": None}, "files"),
     "cat": ("n", {}, {}, "files"),
     "grep": (
-        "invcEFoqwxhH",
+        "invcEFoqwxhHrRlL",  # -r, -R: folders of the read set (walk_ok)
         {"A": NUM, "B": NUM, "C": NUM, "m": NUM, "e": ANY},
-        {"context": NUM, "max-count": NUM, "ignore-case": None, "count": None, "line-number": None, "regexp": ANY},
+        {
+            "context": NUM,
+            "max-count": NUM,
+            "ignore-case": None,
+            "count": None,
+            "line-number": None,
+            "regexp": ANY,
+            "include": ANY,  # the files a walk reads, by name
+        },
         "files",
     ),
     "jq": ("rceSMsRn", {}, {}, "file"),
@@ -735,6 +739,12 @@ READ_ONLY = TEXT_TOOLS | set(FILTERS) | {"ls"}
 SED_PRINT_RE = re.compile(r"\d+(,\d+)?p")  # sed's one approved script: a line or a range printed, nothing run
 SED_SUB_RE = re.compile(r"s/[^/\\\n]*/[^/\\\n]*/g?")  # the explorer's sed -i script: one substitution, no e or w flag
 TRUNCATE = ("c", {"s": NUM}, {"size": NUM, "no-create": None}, "files")  # truncate -s N [-c] FILE…, as a FILTERS spec
+GLOB_TOOLS = ("ls", "cat", "head", "tail", "wc", "grep", "sed")  # a glob in a path's last part (glob_words)
+MAX_MATCHES = 5000  # the entries a glob or grep -r is checked over; past it the call is the host's to decide
+# awk's ways out: run (system, |), write (>), read (getline, ARGV/ARGC/SYMTAB naming a file), the environment, gawk's
+# @include/@load and indirect calls; a comparison with > is the host's to judge
+AWK_BAD = re.compile(r"system|getline|ENVIRON|ARGV|ARGC|SYMTAB|PROCINFO|FUNCTAB|extension|[|>@]")
+AWK_ASSIGN = re.compile(r"[A-Za-z_]\w*=")  # an awk operand of this shape sets a variable
 
 
 def parse_args(spec, args):
@@ -769,17 +779,88 @@ def parse_args(spec, args):
     return opts, ops
 
 
+def read_set(call):
+    """The folders the fast path reads, for every caller (ADR 0002, #41): qa-out (and the marker's run), the project's
+    and the run's .playwright-cli/ captures, the plugin's references."""
+    pw = {os.path.join(r, ".playwright-cli") for r in (call.project, call.run) if r}
+    return {*call.qa_outs, call.run, *pw, REFERENCES} - {None}
+
+
 def run_read(call, w, folder=False):
-    """w is a file (with folder, or a folder) the guard approves a read of: in the run (any run of the project when
-    no marker pins one) or a .playwright-cli/ capture folder, as written and really; never a link, a secret, ~+, ~- or
-    ~user."""
+    """w is a file (with folder, or a folder) the guard approves a read of: in the read set (read_set), as written and
+    really; never a link, a secret, ~+, ~- or ~user."""
     lex, real = _lexical(call, w), call.real(w)
     if re.match(r"~[^/]", w) or not lex or not real or os.path.islink(lex) or (os.path.isdir(real) and not folder):
         return False
-    secrets = call.secrets(config=False)
-    pw = {os.path.join(r, ".playwright-cli") for r in (call.project, call.run) if r}
-    inside = lambda p: call.in_run(p) or p in pw or os.path.dirname(p) in pw
+    secrets, roots = call.secrets(config=False), read_set(call)
+    inside = lambda p: any(gp.under(p, r) for r in roots)
     return inside(lex) and inside(real) and not is_secret(real, secrets) and not is_secret(lex, secrets)
+
+
+def walk_ok(call, w, follow):
+    """grep -r's walk of w (a file, or a folder of the read set): no secret in it, at most MAX_MATCHES entries, and
+    with -R, which follows links, no link (-r skips one)."""
+    secrets, n = call.secrets(config=False), 0
+    for top, dirs, files in os.walk(call.real(w)):
+        for name in dirs + files:
+            n, p = n + 1, os.path.join(top, name)
+            if n > MAX_MATCHES or is_secret(p, secrets) or (follow and os.path.islink(p)):
+                return False
+    return True
+
+
+def _glob_re(last):
+    """A glob's last part (read_bash's marks) as a regex matching a superset of what bash matches with any of its
+    options (dotglob, nocaseglob), or None for a bracket it doesn't read ([[:alpha:]], [], a quoted ])."""
+    rx, k = [], 0
+    while k < len(last):
+        c = last[k]
+        if c == GLOBS["["]:
+            m = re.match(r"([!^]?)([\w.-]+)\]", last[k + 1 :])
+            if not m:
+                return None
+            rx.append(f"[{'^' if m[1] else ''}{m[2]}]")
+            k += m.end()
+        else:
+            rx.append({GLOBS["*"]: ".*", GLOBS["?"]: "."}.get(c) or re.escape(c))
+        k += 1
+    try:
+        return re.compile("".join(rx), re.I | re.S)
+    except re.error:  # a range out of order: [z-a]
+        return None
+
+
+def glob_words(call, seg):
+    """seg's words with each glob in a path's last part replaced by its matches (a GLOB_TOOLS command, #41), or None:
+    a glob in a folder part or a redirection, a bracket it doesn't read, no match, a match it can't read (run_read:
+    a link, a secret, outside the read set) or past MAX_MATCHES. Each match is checked, so bash's order doesn't
+    matter."""
+    if seg.redir_glob or (seg.name not in GLOB_TOOLS and any(g in "".join(seg.words) for g in GLOBS.values())):
+        return None
+    out = []
+    for word, plain in zip(seg.words[1:], seg.plain, strict=True):
+        if not any(g in word for g in GLOBS.values()):
+            out.append(plain)
+            continue
+        head, sep, last = word.rpartition("/")
+        rx = _glob_re(last)
+        if rx is None or any(g in head for g in GLOBS.values()):
+            return None
+        folder = (head + sep).translate(PLAIN)
+        try:
+            names = os.listdir(os.path.join(call.cwd, os.path.expanduser(folder or ".")))
+        except OSError:
+            return None
+        names += [".", ".."] if last.startswith(".") else []
+        found = sorted(folder + n for n in names if rx.fullmatch(n))
+        if (
+            not found
+            or len(found) > MAX_MATCHES
+            or any(f.startswith("-") or not run_read(call, f, True) for f in found)
+        ):
+            return None
+        out += found
+    return out
 
 
 def sed_print(seg):
@@ -789,22 +870,54 @@ def sed_print(seg):
 
 
 def sed_ok(call, seg):
-    """A sed_print command whose files are run reads (run_read), or for the explorer, the plugin's references."""
-    if not sed_print(seg):
-        return False
+    """A sed_print command whose files are in the read set (run_read)."""
     files = seg.plain[2:]  # one or more: piped input is not approved (the user's choice, #34)
+    return sed_print(seg) and bool(files) and all(run_read(call, w) for w in files)
 
-    def ref(w):
-        lex, real = _lexical(call, w), call.real(w)
-        on = lex and real and gp.under(lex, REFERENCES) and gp.under(real, REFERENCES)
-        return bool(on) and not os.path.islink(lex) and os.path.isfile(real)
 
-    return bool(files) and all(run_read(call, w) or (call.explorer and ref(w)) for w in files)
+def awk_ok(call, seg):
+    """`awk [-F SEP] [-v NAME=VALUE]… 'PROGRAM' [FILE…]` (#41): a program free of AWK_BAD, on a pipe or on files of
+    the read set (run_read); no -f, no other option, no operand that sets a variable."""
+    w, k = seg.plain, 0
+    while k < len(w) and w[k][:2] in ("-F", "-v"):
+        flag, value = w[k][:2], w[k][2:]
+        if not value:  # -F SEP, -v NAME=VALUE: the next word
+            k += 1
+            if k >= len(w):
+                return False
+            value = w[k]
+        k += 1
+        if flag == "-v" and not _awk_var(value):
+            return False
+    if k >= len(w) or w[k].startswith("-") or AWK_BAD.search(w[k]):
+        return False
+    files = w[k + 1 :]
+    if not files:
+        return seg.after == "|" or bool(seg.ins)
+    return all(not f.startswith("-") and not AWK_ASSIGN.match(f) and run_read(call, f) for f in files)
+
+
+def _awk_var(value):
+    """A -v NAME=VALUE whose NAME is a plain variable, none of AWK_BAD's."""
+    return bool(AWK_ASSIGN.match(value)) and not AWK_BAD.search(value.split("=", 1)[0])
+
+
+def cd_ok(call, seg):
+    """`cd [-P|-L] DIR` (#41) into a folder of the read set; a bare name only with no CDPATH, which could send bash
+    elsewhere. Not `cd -`, not a bare cd. check_bash then approves it only where it surely runs."""
+    w = seg.plain
+    if not w or w[-1].startswith("-") or any(f not in ("-P", "-L") for f in w[:-1]):
+        return False
+    d, real = w[-1], call.real(w[-1])
+    bare = not d.startswith(("/", "~", "./", "../")) and d not in (".", "..")
+    if bare and os.environ.get("CDPATH"):
+        return False
+    return run_read(call, d, folder=True) and os.path.isdir(real) and os.access(real, os.X_OK)
 
 
 def filter_ok(call, seg):
-    """A FILTERS command: its flags allowlisted, its operands its input or run files (run_read), jq's program free of
-    JQ_BAD."""
+    """A FILTERS command: its flags allowlisted, its operands its input or files of the read set (run_read), grep -r's
+    folders walked (walk_ok), jq's program free of JQ_BAD."""
     parsed = parse_args(FILTERS[seg.name], seg.plain)
     if parsed is None:
         return False
@@ -820,6 +933,9 @@ def filter_ok(call, seg):
             pats, ops = ops[:1], ops[1:]
         if seg.name == "jq" and JQ_BAD.search(pats[0]):
             return False
+    if seg.name == "grep" and {"r", "R"} & {k for k, _ in opts}:  # with no operand it walks its folder, not its input
+        follow = "R" in {k for k, _ in opts}
+        return all(run_read(call, w, folder=True) and walk_ok(call, w, follow) for w in ops or ["."])
     kind = FILTERS[seg.name][3]
     if not ops:
         return piped
@@ -881,17 +997,18 @@ def explorer_edit(call, seg):
 
 
 def approvable(call, seg):
-    """Rule 7 for one command, a closed grammar: its program first, no word the shell fills in, no glob, input only
-    from a run file, output only to a run file (the explorer's: anywhere explorer_change takes); and then a checked
-    playwright-cli call, qa-mem, a read of acli, sleep up to 30, a TEXT_TOOLS command, a FILTERS command, ls of the
-    run, or the explorer's file commands on qa-out (explorer_edit). Anything else is the host's to decide."""
+    """Rule 7 for one command, a closed grammar: its program first, no word the shell fills in, a glob only in a
+    path's last part of a GLOB_TOOLS command (glob_words), input only from the read set, output only to a run file
+    (the explorer's: anywhere explorer_change takes); and then a checked playwright-cli call, qa-mem, a read of acli,
+    sleep up to 120, cd into the read set, a TEXT_TOOLS command, a FILTERS command, awk, sed -n, ls of the read set,
+    or the explorer's file commands on qa-out (explorer_edit). Anything else is the host's to decide."""
     outs = [o for o in seg.outs if o not in STREAMS]
     outs_ok = (
         not any(explorer_change(call, o) for o in outs)
         if call.explorer
         else all(call.in_run(call.real(o)) for o in outs)
     )
-    if seg.i != 0 or seg.redir_dollar or DOLLAR in "".join(seg.words) or _has_glob(seg) or not outs_ok:
+    if seg.i != 0 or seg.redir_dollar or DOLLAR in "".join(seg.words) or not outs_ok:
         return False
     first = seg.words[0].translate(PLAIN)
     if "/" in first and not (seg.name == "qa-mem" and call.real(first) == gp.PLUGIN_QA_MEM):
@@ -900,17 +1017,28 @@ def approvable(call, seg):
         return False  # bash's $PWD and $OLDPWD, not folders named so
     if not all(run_read(call, i) for i in seg.ins):
         return False
-    name, words = seg.name, seg.plain
+    words = glob_words(call, seg)
+    if words is None:
+        return False
+    if words != seg.plain:  # the command as bash runs it, its globs matched
+        view = object.__new__(Segment)
+        view.__dict__.update(vars(seg), plain=words)
+        seg = view
+    name = seg.name
     if name in ("playwright-cli", "qa-mem"):
         return True
     if name == "acli":  # checked already: a read, auth, help or the version; never a sign-in or a browser
         return acli_action(words)[0] not in ACLI_WRITE and not {"--web", "login"} & set(words)
     if name == "sleep":
-        return len(words) == 1 and bool(re.fullmatch(r"\d+(\.\d+)?", words[0])) and float(words[0]) <= 30
+        return len(words) == 1 and bool(re.fullmatch(r"\d+(\.\d+)?", words[0])) and float(words[0]) <= 120
+    if name == "cd":
+        return cd_ok(call, seg)
     if name in TEXT_TOOLS:
         return text_ok(seg)
     if name in FILTERS:
         return filter_ok(call, seg)
+    if name == "awk":
+        return awk_ok(call, seg)
     if name == "sed" and sed_ok(call, seg):
         return True
     if name == "ls":
@@ -934,7 +1062,8 @@ class Call:
         self.project = project if project not in ("/", gp.home()) else None  # the files a filter may read
         bases = {self.cwd, os.environ.get("CLAUDE_PROJECT_DIR")}
         self.roots = gp.run_roots(bases)
-        self.qa_outs = {os.path.realpath(gp.qa_out_of(b)) for b in bases if b}  # where the explorer writes (rule 5)
+        # where the explorer writes (rule 5) and the fast path reads (read_set)
+        self.qa_outs = {os.path.realpath(gp.qa_out_of(b)) for b in bases if b}
         self.approve, self.blocker, self.ask = True, None, None
         self._read: dict = {}  # allowedHosts and the secret folders, read once a call (every segment asks)
 
@@ -1022,7 +1151,7 @@ def check_bash(call, cmd):
         if any(map(gp.mentions_data_dir, texts)):
             return DB_REASON.format("a command the guard can't read")
         return None
-    for seg in segs:
+    for k, seg in enumerate(segs):
         word = seg.words[seg.i].translate(PLAIN) if seg.i is not None else ""
         if seg.name == "qa-mem" and "/" in word and call.real(word) != gp.PLUGIN_QA_MEM:
             seg.name = ""  # a script of that name, not the plugin's
@@ -1044,10 +1173,15 @@ def check_bash(call, cmd):
             call.block(name or (seg.words[0] if seg.words else "a redirection"))
         if name == "cd":
             target, _ = _cd_target(call, seg.plain)
-            if target is not None and os.path.isdir(target):  # a cd that fails leaves bash where it was
+            later = [s.after for s in segs[k + 1 :]]
+            into_pipe = later[:1] == ["|"]  # it runs in the pipe's subshell
+            # a cd that fails, or runs in a pipe, leaves bash where it was
+            if target is not None and os.path.isdir(target) and not into_pipe:
                 call.oldpwd, call.cwd = call.cwd, target
             else:
                 call.block("cd")
+            if seg.after not in ("", ";", "\n", "&&") or (seg.after == "&&" and set(later) - {"&&", "|"}):
+                call.block("cd")  # it may be skipped while a later command runs, from a folder the guard didn't read
     return None
 
 

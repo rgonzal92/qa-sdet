@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from guard_support import (
     CFG,
@@ -1123,7 +1124,6 @@ class LeanerApproval(Case):
             "grep -e '/api/x' src/a.txt",
             "grep -ie '/api/x' src/a.txt",
             "rg Save src",
-            f"grep -r Save '{OUT}/scratch'",
         ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
             self.assertNotEqual(ex(cmd), "allow", cmd)
 
@@ -1297,24 +1297,114 @@ class ClosedGrammar(Case):
             f"sed -n '1,40p' '{page}' '{bug}'",
             f'sed -n "3,5p" {page}',
             f"sed -n 1,80p '{tips}'",
+            f"sed -n 1,5p '{OUT}/scratch/'*.yml",  # a glob in the last part, its every match readable (#41)
         ]
         self.each("allow", ok, ex)
         self.assertEqual(run(f"sed -n 1,5p '{OUT}/scratch/page.yml'", cwd=ERUN), "allow")  # the main session
+        self.assertEqual(run(f"sed -n 1,5p '{tips}'", cwd=ERUN), "allow")  # the references: every caller's (#41)
         for cmd in (
-            f"sed -n 1,5p '{ERUN}/src/a.txt'",  # outside the run
+            f"sed -n 1,5p '{ERUN}/src/a.txt'",  # outside the read set
             f"sed 1,5p '{page}'",  # no -n
             f"sed -n -e 1,5p '{page}'",
             f"sed -n -i 1,5p '{page}'",
             f"sed -n 1,5w '{OUT}/x' '{page}'",
             f"sed -n 1,5p '{tips}' '{ERUN}/src/a.txt'",
-            f"sed -n 1,5p '{OUT}/scratch/'*.yml",
+            f"sed -n 1,5p '{OUT}/scratch/'out*",  # a match that is a link out
         ):
             with self.subTest(cmd=cmd):
                 self.assertNotEqual(ex(cmd), "allow")
         for cmd in (f"sed -n '1p;e playwright-cli' '{page}'", f"sed -n 1p '{ERUN}/playwright-cli-x.txt'"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(ex(cmd))  # a guarded tool named elsewhere: Claude Code's check (#38)
-        self.assertNotEqual(run(f"sed -n 1,5p '{tips}'", cwd=ERUN), "allow")  # references are the explorer's only
+
+    def test_the_forms_real_runs_waited_on(self):
+        """#41, ADR 0002's amendment: cd, awk, sleep up to 120, grep -r and a glob in a path's last part run at once on
+        the read set (qa-out, .playwright-cli/, the plugin's references), for the explorer and the main session."""
+        tree = OUT / "scratch/tree"
+        (tree / "sub").mkdir(parents=True, exist_ok=True)
+        (tree / "a.yml").write_text("Save\n")
+        (tree / "sub/b.md").write_text("Save\n")
+        (ERUN / ".playwright-cli/page-2.yml").write_text("- button 'Save'\n")
+        page, snap, qa_out = f"'{OUT}/scratch/page.yml'", "playwright-cli -s=qa snapshot | ", ERUN / "qa-out"
+        ok = [
+            f"cd '{OUT}' && ls scratch",
+            f"cd -P '{tree}'; grep -rn Save .",
+            f"true && cd '{OUT}' && cd ./scratch && ls | head -3",  # skipped, the rest is skipped too
+            f"cd '{qa_out}' && cat T-1/scratch/page.yml",
+            f"cd '{g.REFERENCES}' && sed -n 1,5p bug-draft.md",
+            snap + "awk '{print $1}'",
+            snap + "awk -F: -v k=2 '{print $k}' | sort -u",
+            f"awk -F, 'NR == 3 {{print $2}}' {page}",
+            "sleep 45",
+            "sleep 120",
+            f"grep -r Save '{tree}'",
+            f"grep -Rl --include='*.yml' Save '{tree}'",
+            f"grep -rL Cancel '{tree}/sub' '{tree}/a.yml'",
+            f"ls -la '{tree}/'*.yml",
+            f"cat '{tree}/'?.yml",
+            "grep -n Save .playwright-cli/page-*.yml",
+            f"head -n 3 '{tree}/'[ab].yml",
+            f"wc -l '{qa_out}/T-1/scratch/'p*.yml",
+        ]
+        self.each("allow", ok, ex)
+        self.each("allow", [f"grep -rn Save '{tree}'", f"cd '{tree}' && ls"], lambda c: run(c, cwd=ERUN))  # main
+        (ERUN / "src").mkdir(exist_ok=True)
+        never = [
+            "cd /tmp && ls",  # outside the read set
+            f"cd '{ERUN}/src' && ls",
+            "cd && ls",  # bare: HOME
+            f"cd '{OUT}' && cd - && ls",  # back to where it was
+            f"cd -e '{OUT}' && ls",  # an option it doesn't name
+            f"cd -- '{OUT}' && ls",
+            f"cd '{OUT}' '{tree}'",  # two folders
+            f"true && cd '{OUT}'; ls",  # a cd that may be skipped while ls runs
+            f"false || cd '{OUT}' && ls",
+            f"true && cd '{OUT}' || ls",
+            f"cd '{OUT}' | ls",  # a cd in a pipe changes nothing
+            f"cd '{OUT}/scratch/page.yml'",  # no folder
+            snap + "awk '{system(\"id\")}'",
+            snap + "awk '{print | \"sh\"}'",
+            snap + "awk '{print > \"/tmp/x\"}'",
+            snap + "awk 'NR > 1'",  # a comparison with > is the host's to judge
+            snap + "awk '{\"date\" | getline d}'",
+            snap + "awk 'BEGIN {ARGV[1] = \"/etc/passwd\"; ARGC = 2}'",
+            snap + "awk '{print ENVIRON[\"HOME\"]}'",
+            snap + "awk '@include \"x.awk\"'",
+            snap + "awk -f prog.awk",
+            snap + "awk -v ARGC=3 '{print}'",
+            f"awk '{{print}}' {page} k=1",  # an operand that is an assignment
+            f"awk '{{print}}' '{ERUN}/src/a.txt'",
+            "awk '{print}'",  # neither a pipe nor a file
+            "sleep 121",
+            "sleep 1 2",
+            "sleep 1m",
+            f"grep -r Save '{ERUN}'",  # outside the read set
+            "grep -r Save",  # the folder it walks, the project, is outside it
+            f"grep --recursive Save '{tree}'",  # long forms are not named
+            f"grep -r --exclude=x Save '{tree}'",
+            f"grep Save '{tree}'",  # a folder without -r
+            f"grep -r Save '{OUT}/scratch/'*",  # a match that is a link out (outlink)
+            f"ls '{OUT}'/*/page.yml",  # a glob in a folder part
+            f"cat '{tree}/'*.none",  # no match
+            f"cat '{tree}/'*",  # a folder among the matches
+            f"jq . '{tree}/'*.yml",  # jq takes no glob
+            f"rm '{tree}/'*.yml",
+        ]
+        (OUT / "scratch/outlink").unlink(missing_ok=True)
+        (OUT / "scratch/outlink").symlink_to(ERUN / "src/a.txt")
+        for cmd in never:
+            with self.subTest(cmd=cmd):
+                self.assertNotEqual(ex(cmd), "allow")
+        (tree / "out").symlink_to(ERUN / "src", target_is_directory=True)
+        self.assertEqual(ex(f"grep -r Save '{tree}'"), "allow")  # grep -r skips a link inside
+        self.assertNotEqual(ex(f"grep -R Save '{tree}'"), "allow")  # grep -R follows it out
+        (tree / "out").unlink()
+        (tree / ".env").write_text("TOKEN=x")
+        self.addCleanup((tree / ".env").unlink)
+        self.each(None, [f"grep -r Save '{tree}'", f"cat '{tree}/'.e*", f"ls '{tree}/'*"], ex)  # a secret inside
+        with mock.patch.dict(os.environ, {"CDPATH": str(ERUN)}):  # bash may take a bare name from CDPATH
+            self.assertNotEqual(ex(f"cd '{OUT}' && cd scratch && ls"), "allow")
+            self.assertEqual(ex(f"cd '{OUT}' && cd ./scratch && ls"), "allow")
 
     def test_the_explorers_everyday_commands_run_at_once(self):
         page, snap = f"'{OUT}/scratch/page.yml'", "playwright-cli -s=qa snapshot | "
@@ -1362,16 +1452,16 @@ class ClosedGrammar(Case):
             "rg --follow SECRET .",
             "rg -e Save .",
             f"rg Save {page}",
-            snap + "awk '{print $1}'",
+            snap + "awk '{print $1 > \"x\"}'",
             snap + "sed -n 1,5p",
             f"file {page}",
             f"stat {page}",
             f"cat '{OUT}/scratch/outlink'",
             "cat src/a.txt",
             f"cat '{ERUN}/src/a.txt'",
-            f"cd '{OUT}' && ls",
+            f"cd '{ERUN}/src' && ls",
             f"rm '{OUT}/scratch/'*.yml",
-            f"ls '{OUT}'/*",
+            f"ls '{OUT}'/*/x",
             f"mv -t '{OUT}/evidence' '.playwright-cli/page-1.png'",
             snap + "sort --comp=sh",
             snap + "sort -o x",
@@ -1386,7 +1476,7 @@ class ClosedGrammar(Case):
             snap + "jq '$ ENV'",
             snap + "jq -f x",
             snap + "jq -L . 'import \"a\" as a; .'",
-            f"grep -r Save '{OUT}'",
+            f"grep -r Save '{ERUN}'",
             f"grep -f {page} {page}",
             f"grep -1f {page} {page}",
             f"grep Save '{OUT}/scratch'",
@@ -1400,7 +1490,7 @@ class ClosedGrammar(Case):
             "printf -v p x",
             "command -p ls",
             "seq 1 2 3 4",
-            "sleep 31",
+            "sleep 121",
             f"wc --files0-from={page}",
             f"tee /tmp/x < {page}",
             f"cat < '{ERUN}/.env'",
@@ -1408,9 +1498,14 @@ class ClosedGrammar(Case):
             with self.subTest(cmd=cmd):
                 self.assertNotEqual(ex(cmd), "allow")
 
-    def test_the_main_session_reads_run_files_only(self):
+    def test_the_main_session_reads_the_read_set_only(self):
+        """#41: the main session's read set is the explorer's: qa-out, .playwright-cli/ and the plugin's references."""
         page = f"'{OUT}/scratch/page.yml'"
+        (ERUN / "qa-out/INBOX.md").write_text("x")
         self.assertEqual(run(f"grep -C 2 Save {page}", "", ERUN), "allow")
+        self.assertEqual(run(f"cat '{ERUN}/qa-out/INBOX.md'", "", ERUN), "allow")  # qa-out's own files
+        self.assertEqual(run(f"head -n 3 '{ERUN}/.playwright-cli/page-1.png'", "", ERUN), "allow")
+        self.assertEqual(run(f"grep -n Severity '{g.REFERENCES}/bug-draft.md'", "", ERUN), "allow")
         self.assertIsNone(run(f"grep Save '{ERUN}/src/a.txt'", "", ERUN))
 
 
@@ -1591,13 +1686,12 @@ class Approval(Case):
                 "date -u +%H%M; echo ---; printf '%s\\n' x; true; :",
                 "sleep 2 && playwright-cli -s=qa snapshot",
                 "playwright-cli -s=qa click e3 2>&1 | head -2",
+                f"cd '{OUT}' && ls scratch",  # #41
             ],
             ex,
         )
         for cmd in (
-            "grep -n Save .playwright-cli/page-*.yml",
             "playwright-cli -s=qa snapshot | sed -n '1,40p' | tr -s ' '",
-            f"cd '{OUT}' && ls scratch",
             f"diff '{OUT}/scratch/a' '{OUT}/scratch/b'; test -f '{OUT}/scratch/a'",
             f"ls '{OUT}/scratch'; cat '{OUT}/scratch/p.yml'; stat '{OUT}/bugs'",
         ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
@@ -1614,7 +1708,7 @@ class Approval(Case):
                 "X=1; playwright-cli -s=qa snapshot",
                 "for i in 1 2; do playwright-cli -s=qa find x; done",
                 "cd /tmp && ls",
-                "sleep 31",
+                "sleep 121",
                 "cat ~/.ssh/config",
                 f"cat {ERUN}/.env",
                 "echo {1..3}",  # a form the guard can't read: the explorer's too (#39)
@@ -1700,6 +1794,7 @@ class Approval(Case):
                 f"grep Save < {page}",
                 f"rm {page}",
                 f"rm -f {page} '{OUT}/scratch/b.png'",
+                "playwright-cli -s=qa snapshot | awk -v k=1 '{print k}'",  # #41
             ],
             ex,
         )
@@ -1720,10 +1815,6 @@ class Approval(Case):
         (OUT / "scratch/out").symlink_to(ERUN)
         self.assertEqual(ex(f"rm '{OUT}/scratch/out/src.ts'"), "deny")  # through a link out of scratch
         self.assertIsNone(run(f"rm {page}"))  # the main session's: Claude Code asks
-        for cmd in (
-            "playwright-cli -s=qa snapshot | awk -v k=1 '{print k}'",
-        ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
-            self.assertNotEqual(ex(cmd), "allow", cmd)
 
     def test_the_explorer_removes_its_files_never_qa_mems(self):  # posttooluse's draft_match: "remove this draft"
         for sub in ("bugs", "repro", "evidence", "scratch"):
@@ -1754,10 +1845,8 @@ class Approval(Case):
         (OUT / "bugs/out").symlink_to(ERUN)
         self.assertEqual(ex(f"rm '{OUT}/bugs/out/src.ts'"), "deny")  # through a link out of the run
         self.assertIsNone(run(f"rm '{OUT}/bugs/BUG-1.md'"))  # the main session's: Claude Code asks
-        for cmd in (
-            f"cd '{OUT}' && rm bugs/BUG-2.md",
-        ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
-            self.assertNotEqual(ex(cmd), "allow", cmd)
+        (OUT / "bugs/BUG-2.md").write_text("x")
+        self.assertEqual(ex(f"cd '{OUT}' && rm bugs/BUG-2.md"), "allow")  # a path read from where cd went (#41)
 
     def test_the_explorer_creates_folders_in_qa_out(self):
         link = OUT / "scratch/escape-dir"
@@ -1790,10 +1879,7 @@ class Approval(Case):
         for cmd in (f"mkdir -p '{bare}/qa-out/T-2/evidence'", f"mkdir -p '{bare}/qa-out/init/bugs'"):
             self.assertEqual(run(cmd, EX, bare), "allow", cmd)
         self.assertIsNone(run(f"mkdir -p '{OUT}/evidence'"))  # main session: Claude Code asks
-        for cmd in (
-            f"cd '{OUT}' && mkdir -p evidence scratch/a/b",
-        ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
-            self.assertNotEqual(ex(cmd), "allow", cmd)
+        self.assertEqual(ex(f"cd '{OUT}' && mkdir -p evidence scratch/a/b"), "allow")  # read from where cd went (#41)
 
     def test_the_explorer_copies_and_moves_single_artifacts(self):
         (ERUN / ".playwright-cli").mkdir(exist_ok=True)
@@ -1867,10 +1953,10 @@ class Approval(Case):
         self.assertIsNone(run(f"cp '{OUT}/scratch/a.png' '{OUT}/evidence/b.png'"))
         for cmd in (
             f"mv -t '{OUT}/evidence' '{OUT}/scratch/a.png'",
-            f"cp {OUT}/scratch/*.png '{OUT}/evidence/'",
-            f"cd '{OUT}' && mv '.playwright-cli/clip.webm' 'evidence/'",
+            f"cp {OUT}/scratch/*.png '{OUT}/evidence/'",  # cp takes no glob
         ):  # the closed grammar (guard redesign): no longer approved, the host's own check decides
             self.assertNotEqual(ex(cmd), "allow", cmd)
+        self.assertEqual(ex(f"cd '{OUT}' && mv '.playwright-cli/clip.webm' 'evidence/'"), "allow")  # read from there
 
     def test_the_explorer_uses_tee_pwd_and_grep_e_and_never_grep_f(self):
         self.each(
@@ -2026,7 +2112,7 @@ class Approval(Case):
             "cd && cat .ssh/config",
         ]
         self.each(None, cases, ex)
-        self.assertNotEqual(ex(f"cd -- '{OUT}' && ls scratch"), "allow")  # cd is no longer approved
+        self.assertNotEqual(ex(f"cd -- '{OUT}' && ls scratch"), "allow")  # cd takes -P and -L only (#41)
 
     def test_wrappers_do_not_hide_denied_or_held_commands(self):
         self.each(

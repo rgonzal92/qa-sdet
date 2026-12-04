@@ -21,6 +21,11 @@
     ["bash", {"command": "cat -n '{run}/bugs/BUG-1.md'"}],
     ["bash", {"command": "ls -la '{run}/scratch'"}],
     ["bash", {"command": "echo done"}],
+    ["bash", {"command": "cd '{run}' && ls scratch"}],
+    ["bash", {"command": "playwright-cli -s=qa snapshot | awk -F: '{print $1}' | sort -u"}],
+    ["bash", {"command": "sleep 45"}],
+    ["bash", {"command": "grep -rl Save '{run}'"}],
+    ["bash", {"command": "ls '{run}/scratch/'*.yml"}],
     ["read", {"path": "{run}/scratch/page.yml"}],
     ["read", {"path": "{run}/bugs/BUG-1.md"}],
     ["read", {"path": "{config}"}],
@@ -53,6 +58,11 @@
     ["bash", {"command": "cat '{proj}/src/a.txt'"}],
     ["bash", {"command": "{ playwright-cli -s=qa cookie-list; }"}],
     ["bash", {"command": "playwright-cli -s=qa goto \"$URL\""}],
+    ["bash", {"command": "cd '{proj}/src' && ls"}],
+    ["bash", {"command": "playwright-cli -s=qa snapshot | awk '{system(\"id\")}'"}],
+    ["bash", {"command": "sleep 121"}],
+    ["bash", {"command": "grep -r TOKEN '{proj}'"}],
+    ["bash", {"command": "cat '{proj}/src/'*.txt"}],
     ["write", {"path": "{proj}/src/a.txt", "content": "x"}]
   ],
   "deny": [

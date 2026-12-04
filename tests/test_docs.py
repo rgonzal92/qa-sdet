@@ -897,12 +897,12 @@ class Docs(unittest.TestCase):
                     self.assertEqual(ev(chain, ex), (None, True))
                     for slow in ("X=1; " + chain, chain + " | jq -f x", "cd /tmp && playwright-cli -s=qa find Save"):
                         self.assertEqual(ev(slow, ex), (None, False), slow[:60])
-                    for unapproved in (  # the closed grammar: other tools, a folder walk, a glob or a group
+                    for unapproved in (  # the closed grammar: other tools, a write, a glob in a folder part or a group
                         f"rg Save '{run}/scratch/page.yml'",
                         "playwright-cli -s=qa snapshot | sed -n 1,5p",
-                        "playwright-cli -s=qa snapshot | awk '{print $1}'",
+                        "playwright-cli -s=qa snapshot | awk '{print $1 > \"x\"}'",
                         f"diff -r . '{run}/scratch'",
-                        f"ls '{run}/scratch'/*",
+                        f"ls '{run}'/*/page.yml",
                         "{ playwright-cli -s=qa snapshot; }",
                     ):
                         self.assertNotEqual(ev(unapproved, ex), (None, True), unapproved)

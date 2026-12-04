@@ -2,7 +2,9 @@
 
 A call is approved at once only when the guard names its tool, each of its flags and its files; anything else is simply not approved and goes to the host's check (`.claude/CLAUDE.md`, "Guard changes"). The earlier rule approved 34 general Unix utilities and refused the forms a denylist named, and "every review found a flag it missed (diff -r, rg -L, cat of a link)" (478da59). So `awk`, `sed` (but one script, `sed -n 'N[,M]p'` on readable files, added for #34), `rg`, `diff`, `cd` and globs are deliberately not auto-approved, and a new approval names its flags and arity and gets a case in `tests/test_properties.py`.
 
-## Amendment (2026-12-04): a wider grammar, from real runs; not built yet (#41)
+## Amendment (2026-12-04): a wider grammar, from real runs; built in v0.78.0 (#41)
+
+Built in v0.78.0 (#41), with the details reading each form exactly took: a `cd` only where it surely runs, `awk` also free of gawk's other ways to run, read or reach the environment (`@`, `ENVIRON`, `ARGV`, `SYMTAB`…), `grep -R` only on a folder with no link in it, and a glob's matches checked as `dotglob` and `nocaseglob` would find them (`docs/GUIDE.md`, "Rule 7").
 
 The grammar stays closed, and with no broad allow rule (ADR 0017) it is qa-sdet's only fast path. In one day's digest of real ticket runs, 97 of 1,134 explorer calls waited on Claude Code's check: `sed` 69 (`sed -n 'N[,M]p'` is approved since v0.73.0), `cd` 8, `awk` 7, `sleep` 3. The grammar gains the forms those runs used:
 - `cd` into a folder the caller may read
