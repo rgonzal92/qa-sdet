@@ -875,7 +875,7 @@ class TenantNotice(Closing):
         self.assertEqual(len(said), 1, said)
         self.assertIn("'Tenant A'", said[0])
         self.assertIn("'Tenant B'", said[0])
-        self.assertEqual(self.notices({"env": {"tenant": " Tenant  A"}}), [])
+        self.assertEqual(self.notices({"env": {"tenant": " tenant  a"}}), [])  # one tenant, whatever its case
         self.assertEqual(self.notices({"notes": "no tenant in this fragment"}), [])
 
     def test_no_last_tenant_no_notice(self):

@@ -1475,7 +1475,8 @@ def _said(x, key):
 
 def question_items(obj, label):
     """The questions of a plan or run file: text, resolved, answer, where it was asked, its ticket, and what the team
-    works on meanwhile (`assumption`) and what the answer changed (`resolution_impact`), both optional."""
+    works on meanwhile (`assumption`), what the answer changed (`resolution_impact`) and the one tenant it holds for
+    (`scope`), each optional."""
     out = []
     raw = obj.get("questions") if isinstance(obj, dict) else None
     raw = [raw] if isinstance(raw, str) and raw.strip() else raw  # one question written as text, not as a list
@@ -1487,10 +1488,14 @@ def question_items(obj, label):
                 str(x.get("answer") or ""),
                 x.get("ticket"),
             )
-            more = {"assumption": _said(x, "assumption"), "resolution_impact": _said(x, "resolution_impact")}
+            more = {
+                "assumption": _said(x, "assumption"),
+                "resolution_impact": _said(x, "resolution_impact"),
+                "scope": _said(x, "scope"),  # the one tenant its answer holds for (ADR 0016)
+            }
         elif isinstance(x, (str, int, float)) and not isinstance(x, bool):
             text, status, ans, tk = str(x), None, "", None
-            more = {"assumption": "", "resolution_impact": ""}
+            more = {"assumption": "", "resolution_impact": "", "scope": ""}
         else:
             continue
         text = " ".join(text.split())

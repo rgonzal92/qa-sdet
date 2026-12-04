@@ -8,7 +8,6 @@ import json
 import os
 import re
 import sqlite3
-from datetime import UTC, datetime
 
 from . import bug_memory, cards, codemap, core, jira, scrub, trace_memory, workspace
 
@@ -96,7 +95,9 @@ def search(con, q):
     if relaxed:
         rows, bug_rows = found(list(itertools.combinations(words, 2)))
     lines = [
-        f"{x['page']} [{x['kind']}]{cards.scope_label(x['scope'])} {x['text']}" + (" *" if x["stale"] else "")
+        # with its id: a fact a card leaves out (another tenant's) is found here to forget
+        f"{x['page']} [{x['kind']}] #{x['id']} {cards.scope_label(x['scope'])}{x['text']}"
+        + (" *" if x["stale"] else "")
         for x in rows
     ]
     lines += [
@@ -191,8 +192,8 @@ def ticket_context(con, text, n=8):
     decisions = [
         x
         for x in con.execute(
-            "SELECT text, answer, ticket, page, scope FROM questions WHERE status='resolved' "
-            "ORDER BY last_seen DESC LIMIT 200"
+            f"SELECT text, answer, ticket, page, {core.scope_column(con, 'questions')} FROM questions "
+            "WHERE status='resolved' ORDER BY last_seen DESC LIMIT 200"
         )
         if (x["ticket"] or "").upper() in keys
         or len({w.rstrip("s") for w in core.norm(x["text"]).split()} & stems) >= 2
@@ -201,14 +202,13 @@ def ticket_context(con, text, n=8):
         "terms": terms,
         "patterns": [cards.pattern_line(g) for g in cards.bug_patterns(con)[:3]],
         "decisions": [
-            (f"[tenant: {x['scope']}] " if x["scope"] else "")
-            + f"{x['text']} → {x['answer'] or '(answered)'}"
+            f"{cards.scope_label(x['scope'])}{x['text']} → {x['answer'] or '(answered)'}"
             + (f" ({x['ticket']})" if x["ticket"] else "")
             for x in decisions
         ],
         "candidate_routes": [{"route": r, "name": names[r], "why": ", ".join(why[r])} for r in ranked],
         "relevant_facts": [
-            f"{x['page']} [{x['kind']}]{cards.scope_label(x['scope'])} {x['text']}"
+            f"{x['page']} [{x['kind']}] {cards.scope_label(x['scope'])}{x['text']}"
             + (" *" if x["stale"] else "")
             + f" ({(x['ts'] or '')[:10] or 'no date'}, build {x['build'] or core.UNKNOWN})"
             for x in shown
@@ -337,8 +337,7 @@ def questions(con, status="open"):
         "\n".join(
             f"#{x['id']} [{x['status']}] {x['page']}"
             + (f" ({x['ticket']})" if x["ticket"] else "")
-            + cards.scope_label(x["scope"])
-            + f" {x['text']}"
+            + f" {cards.scope_label(x['scope'])}{x['text']}"
             + (f" → {x['answer']}" if x["answer"] else "")
             for x in rows
         )
@@ -346,11 +345,11 @@ def questions(con, status="open"):
     )
 
 
-def answer(con, qid, text, scope=None):
-    """Resolve question #qid with the user's answer (scrubbed): it shows as a DECISION on cards. `scope`: the one
+def answer(con, qid, text, tenant=None):
+    """Resolve question #qid with the user's answer (scrubbed): it shows as a DECISION on cards. `tenant`: the one
     tenant the answer holds for (ADR 0016); None keeps the question's own (a plan's), else every tenant. False: no
     such question."""
-    scope = core.cap(scope) or None
+    scope = core.tenant(con, tenant)
     try:
         with con:
             n = con.execute(
@@ -358,34 +357,27 @@ def answer(con, qid, text, scope=None):
                 (core.cap(scrub.redact(text)), core.now(), scope, qid),
             ).rowcount
     except sqlite3.IntegrityError:
+        same = con.execute(
+            "SELECT o.id FROM questions q JOIN questions o ON o.page=q.page AND o.text=q.text AND o.scope=? WHERE q.id=?",
+            (scope, qid),
+        ).fetchone()
         raise core.BadInput(
-            f"answer: the same question for tenant {scope} is already #"
-            + str(_same_question(con, qid, scope))
-            + ": answer that one"
+            f"answer: the same question for tenant {scope} is already #{same[0] if same else '?'}: answer that one"
         ) from None
     return n == 1
-
-
-def _same_question(con, qid, scope):
-    """The id of the question that asks what #qid asks on its page, for `scope`."""
-    row = con.execute(
-        "SELECT o.id FROM questions q JOIN questions o ON o.page=q.page AND o.text=q.text AND o.scope=? WHERE q.id=?",
-        (scope, qid),
-    ).fetchone()
-    return row[0] if row else "?"
 
 
 FACT_KINDS = ("rule", "flow", "api", "validation", "note")
 
 
-def remember(con, route, kind, text, pin=True, source="user", scope=None):
+def remember(con, route, kind, text, pin=True, source="user", tenant=None):
     """A fact the user states (scrubbed). Pinned by default: a new build doesn't make it stale and the per-page cap
-    never drops it. route '*' is app-wide (shown on every card); `scope`: the one tenant it holds for (ADR 0016), None
+    never drops it. route '*' is app-wide (shown on every card); `tenant`: the one tenant it holds for (ADR 0016), None
     every tenant. Returns the fact's id."""
     if kind not in FACT_KINDS:
         raise core.BadInput(f"remember: kind must be one of {', '.join(FACT_KINDS)}")
     page = "*" if route.strip() == "*" else core.norm_route(route)
-    text, scope = core.cap(scrub.redact(text)), core.cap(scope) or None
+    text, scope = core.cap(scrub.redact(text)), core.tenant(con, tenant)
     if not page or not text:
         raise core.BadInput("remember: give a route (or *), a kind and the fact")
     with con:
@@ -440,21 +432,7 @@ def forget_findings(con):
     )
     if not any(con.execute(left(table)).fetchone() for table, _ in FINDINGS):
         return None, {}
-    src = core.db_path()
-    stem, n = f"{src.stem}-backup-{datetime.now(UTC):%Y%m%d-%H%M%S}", 1
-    while True:  # a name of its own: a second run within the second wrote the emptied DB over the only copy
-        backup = src.with_name(f"{stem}{'' if n == 1 else f'-{n}'}.db")
-        try:
-            os.close(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-            break
-        except FileExistsError:
-            n += 1
-    con.commit()
-    copy = sqlite3.connect(backup)
-    try:
-        con.backup(copy)  # the whole DB as it stands, WAL included
-    finally:
-        copy.close()
+    backup = core.backup_db(con)
     removed = {}
     with con:
         for table, said in FINDINGS:
@@ -500,7 +478,7 @@ def _search(con, q, page=None, pages=None):
     deployed = core.meta(con, "build")
     on = [page] if page else list(pages or ())
     return con.execute(
-        "SELECT f.id,f.page,f.kind,f.text,f.ts,f.build,f.scope,f.stale OR (f.pinned=0 AND "
+        f"SELECT f.id,f.page,f.kind,f.text,f.ts,f.build,{core.scope_column(con, 'facts', 'f.')},f.stale OR (f.pinned=0 AND "
         "coalesce((SELECT build FROM pages WHERE route=f.page), ?) NOT IN (?, ?)) AS stale "
         "FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
         "WHERE facts_fts MATCH ?"

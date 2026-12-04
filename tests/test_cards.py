@@ -876,7 +876,8 @@ class TenantScope(MemBase):
         self.assertIn("- Is 0 valid for every tenant? → Yes", c)
         self.assertIn("- [tenant: Tenant A] Is 0 valid in A? → Yes", c)
         self.assertNotIn("valid in B", c)
-        self.assertIn("TENANT: Tenant A", c)
+        self.assertIn("LAST TENANT: Tenant A", c)
+        self.assertIn("2 lines for other tenants left out", c)  # qa-mem search shows them, with ids
 
     def test_with_no_tenant_known_every_row_shows_with_its_label(self):
         c = cards.card(self.con, "/form")
@@ -888,7 +889,13 @@ class TenantScope(MemBase):
             "- [tenant: Tenant B] Is 0 valid in B? → Yes",
         ):
             self.assertIn(line, c)
-        self.assertNotIn("TENANT:", c)
+        self.assertNotIn("LAST TENANT:", c)
+
+    def test_the_last_tenant_in_another_case_filters_alike(self):
+        core.set_meta(self.con, "tenant", "tenant a")
+        c = cards.card(self.con, "/form")
+        self.assertIn("Limit is 5", c)
+        self.assertNotIn("Limit is 9", c)
 
     def test_the_same_text_under_two_tenants_shows_once_per_tenant(self):
         self.fact("Limit is 9", "Tenant A")

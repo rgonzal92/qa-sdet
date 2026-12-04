@@ -374,13 +374,19 @@ def _tenant_notes(frag: JsonObj, doc: JsonObj, fields: dict[str, str]) -> list[s
     env = e if isinstance(e := doc.get("env"), dict) else {}
     live, card = core.cap(env.get("tenant")), core.cap(fields.get("tenant"))
     out = []
-    if isinstance(frag.get("env"), dict) and "tenant" in frag["env"] and live and card and live != card:
+    if (
+        isinstance(frag.get("env"), dict)
+        and "tenant" in frag["env"]
+        and card
+        and live
+        and not core.same_tenant(live, card)
+    ):
         out.append(
             f"- notice: tenant switched: the card is for tenant '{card}' (the last run's), this run is on '{live}': its "
             f"[tenant: {card}] lines may be wrong here, and lines for '{live}' alone are not on it"
         )
     facts = [*core.dicts(frag, "facts"), *(x for pg in core.dicts(frag, "pages") for x in core.dicts(pg, "facts"))]
-    if not live and any(x.get("scope") == "tenant" for x in facts):
+    if not live and any(x.get("scope") == run_folder.TENANT_SCOPE for x in facts):
         out.append(
             '- a fact marked "scope": "tenant" needs env.tenant, the tenant the switcher shows: without it the fact '
             "is kept for every tenant"

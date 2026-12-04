@@ -149,16 +149,16 @@ class Retrieval(MemBase):
         qa_mem("remember", "/pinned", "rule", "Group North is the default group")
         tell("/form", "1.1", [])
         self.assertIn("- [rule] Signal 12 sits in group North *", cards.card(self.con, "/signals"))
-        self.assertEqual(memory.search(self.con, "signal north"), "/signals [rule] Signal 12 sits in group North *")
+        self.assertEqual(memory.search(self.con, "signal north"), "/signals [rule] #1 Signal 12 sits in group North *")
         self.assertIn(
             "/signals [rule] Signal 12 sits in group North * (2026-11-20, build 1.0)",
             memory.ticket_context(self.con, "Signal 12 sits in group North")["relevant_facts"],
         )
         self.assertEqual(  # the user's own fact stays current, as on the card
-            memory.search(self.con, "default group"), "/pinned [rule] Group North is the default group"
+            memory.search(self.con, "default group"), "/pinned [rule] #2 Group North is the default group"
         )
         tell("/signals", "1.1", [{"kind": "rule", "text": "Signal 12 sits in group North"}])  # seen again on 1.1
-        self.assertEqual(memory.search(self.con, "signal north"), "/signals [rule] Signal 12 sits in group North")
+        self.assertEqual(memory.search(self.con, "signal north"), "/signals [rule] #1 Signal 12 sits in group North")
 
     def test_a_page_with_many_code_map_rows_does_not_outrank_the_page_the_facts_name(self):
         """Found live: a ticket's candidate routes were pages whose code map repeats one of its common words in many
@@ -446,9 +446,9 @@ class Curation(MemBase):
         """Found in an audit: the copy was named to the second and written over whatever had that name, so a second
         run within a second replaced the only copy of the removed findings with the emptied DB."""
         bug = {"route": "/form", "title": "Saves 131", "symptom": "saves 131", "severity": "HIGH"}
-        stamp = mock.Mock(wraps=memory.datetime)
-        stamp.now.return_value = memory.datetime(2026, 11, 29, 7, 0, 0, tzinfo=memory.UTC)
-        with mock.patch.object(memory, "datetime", stamp):
+        stamp = mock.Mock(wraps=core.datetime)  # core.backup_db names the copy
+        stamp.now.return_value = core.datetime(2026, 11, 29, 7, 0, 0, tzinfo=core.UTC)
+        with mock.patch.object(core, "datetime", stamp):
             ingest.ingest(self.con, {**run(), "bugs": [bug]})
             first = Path(re.search(r"backup: (\S+)", qa_mem("forget", "findings")[1]).group(1))
             ingest.ingest(self.con, {**run(), "bugs": [{**bug, "title": "Other", "symptom": "other thing"}]})
@@ -1023,81 +1023,145 @@ OLD_SCOPELESS = """
 CREATE TABLE facts(id INTEGER PRIMARY KEY, page TEXT NOT NULL, kind TEXT NOT NULL,
   text TEXT NOT NULL, source TEXT, build TEXT, ts TEXT, stale INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0,
   UNIQUE(page, kind, text));
-CREATE VIRTUAL TABLE facts_fts USING fts5(text, content='facts', content_rowid='id', tokenize='porter unicode61');
 CREATE TRIGGER facts_ai AFTER INSERT ON facts BEGIN
   INSERT INTO facts_fts(rowid, text) VALUES (new.id, new.text); END;
 CREATE TRIGGER facts_ad AFTER DELETE ON facts BEGIN
   INSERT INTO facts_fts(facts_fts, rowid, text) VALUES ('delete', old.id, old.text); END;
 CREATE TABLE questions(id INTEGER PRIMARY KEY, page TEXT NOT NULL, ticket TEXT, text TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'open', answer TEXT, first_seen TEXT, last_seen TEXT, UNIQUE(page, text));
-"""  # facts and questions as qa-sdet 0.71 made them: one text once per page, whatever the tenant
+"""  # facts and questions as qa-sdet 0.71 made them: one text once per page, whatever the tenant (with its search
+# index's triggers; the rest of its schema is as now)
 
 
 class TenantScope(MemBase):
     """#29, ADR 0016: a fact or a decision may hold for one tenant (its scope); NULL holds for every tenant."""
 
-    def test_an_old_database_gains_the_scope_and_its_rows_hold_for_every_tenant(self):
+    def old_db(self):
+        """The memory DB as qa-sdet 0.71 left it: pinned, stale and plain facts with gaps in their ids, a decision."""
         self.con.close()
         db = os.environ["QA_MEM_DB"]
-        for suffix in ("", "-wal", "-shm"):
-            Path(db + suffix).unlink(missing_ok=True)
         old = sqlite3.connect(db)
-        old.executescript(OLD_SCOPELESS)
-        old.execute("INSERT INTO facts(id,page,kind,text,ts) VALUES(7,'/form','rule','Speed is 0-130','2026-01-01')")
-        old.execute("INSERT INTO questions(id,page,text,status,answer) VALUES(3,'/form','Is 0 valid?','resolved','No')")
+        old.executescript(
+            "DROP TRIGGER facts_ai; DROP TRIGGER facts_ad; DROP TABLE facts; DROP TABLE questions; "
+            "DROP INDEX IF EXISTS facts_key; DELETE FROM meta WHERE key='schema_sig';" + OLD_SCOPELESS
+        )
+        old.executemany(
+            "INSERT INTO facts(id,page,kind,text,ts,stale,pinned) VALUES(?,'/form','rule',?,'2026-01-01',?,?)",
+            [(3, "Name is required", 0, 1), (7, "Speed is 0-130", 1, 0), (20, "Zone needs a region", 0, 0)],
+        )
+        old.execute("INSERT INTO pages(route) VALUES('/form')")
+        old.execute(
+            "INSERT INTO questions(id,page,text,status,answer) VALUES(3,'/form','Is 0 a valid speed?','resolved','No')"
+        )
         old.commit()
         old.close()
+        return Path(db)
+
+    def backups(self, db):
+        return sorted(db.parent.glob(f"{db.stem}-before-tenant-scope-*.db"))
+
+    def test_an_old_database_gains_the_scope_and_its_rows_hold_for_every_tenant(self):
+        db = self.old_db()
         self.con = core.connect()
         for table in ("facts", "questions"):
             self.assertIn("scope", {r[1] for r in self.con.execute(f"PRAGMA table_info({table})")})
-        self.assertEqual([tuple(r) for r in self.con.execute("SELECT id, scope FROM facts")], [(7, None)])
+        rows = self.con.execute("SELECT id, stale, pinned, scope FROM facts ORDER BY id").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [(3, 0, 1, None), (7, 1, 0, None), (20, 0, 0, None)])
         self.assertEqual([tuple(r) for r in self.con.execute("SELECT id, scope FROM questions")], [(3, None)])
         # the search index still points at the same rows, and a new fact reaches it
         self.assertEqual(
             [r[0] for r in self.con.execute("SELECT rowid FROM facts_fts WHERE facts_fts MATCH 'speeds'")], [7]
         )
-        fid = memory.remember(self.con, "/form", "rule", "Speed is 0-130", scope="Tenant B")
-        self.assertNotEqual(fid, 7)
+        fid = memory.remember(self.con, "/form", "rule", "Speed is 0-130", tenant="Tenant B")
+        self.assertGreater(fid, 20)
         self.assertEqual(
             sorted(r[0] for r in self.con.execute("SELECT rowid FROM facts_fts WHERE facts_fts MATCH 'speed'")),
             [7, fid],
         )
+        # the upgrade is one-way: a copy of the DB as it was is kept beside it, once
+        (copy,) = self.backups(db)
+        old = sqlite3.connect(copy)
+        self.assertNotIn("scope", {r[1] for r in old.execute("PRAGMA table_info(facts)")})
+        self.assertEqual(old.execute("SELECT count(*) FROM facts").fetchone()[0], 3)
+        old.close()
         self.con.close()
-        self.con = core.connect()  # upgraded once: the next open finds nothing to do
-        self.assertEqual(self.con.execute("SELECT count(*) FROM facts").fetchone()[0], 2)
+        self.con = core.connect()  # upgraded once: the next open finds nothing to do, and copies nothing
+        self.assertEqual(self.con.execute("SELECT count(*) FROM facts").fetchone()[0], 4)
+        self.assertEqual(len(self.backups(db)), 1)
+
+    def test_an_upgrade_that_fails_after_the_drop_leaves_the_old_table(self):
+        db = self.old_db()
+
+        class Failing(core.Connection):
+            def execute(self, sql, *args):
+                if sql.startswith("ALTER TABLE facts_scoped RENAME"):
+                    raise sqlite3.OperationalError("disk I/O error")
+                return super().execute(sql, *args)
+
+        with mock.patch.object(core, "Connection", Failing), self.assertRaises(sqlite3.OperationalError):
+            core.connect()
+        raw = sqlite3.connect(db)
+        self.assertNotIn("scope", {r[1] for r in raw.execute("PRAGMA table_info(facts)")})
+        self.assertEqual([r[0] for r in raw.execute("SELECT id FROM facts ORDER BY id")], [3, 7, 20])
+        self.assertEqual(raw.execute("SELECT count(*) FROM sqlite_master WHERE name='facts_scoped'").fetchone()[0], 0)
+        raw.close()
+        self.con = core.connect()  # the next open upgrades it
+        self.assertEqual(
+            [r[0] for r in self.con.execute("SELECT id FROM facts WHERE scope IS NULL ORDER BY id")], [3, 7, 20]
+        )
+
+    def test_a_read_only_reader_of_a_db_not_yet_upgraded_keeps_its_memory(self):
+        """trace-context and the other connect_ro readers open the DB without upgrading it: no `scope` column yet means
+        every row holds for every tenant, never a failed read that leaves memory out."""
+        self.old_db()
+        ro = core.connect_ro()
+        try:
+            ctx = memory.ticket_context(ro, "Speed on /form: is 0 a valid speed?")
+        finally:
+            ro.close()
+        self.assertTrue(any("Speed is 0-130" in x for x in ctx["relevant_facts"]), ctx)
+        self.assertIn("Is 0 a valid speed? → No", ctx["decisions"])
+        self.con = core.connect()
 
     def test_one_text_is_kept_once_per_scope(self):
         a = memory.remember(self.con, "/form", "rule", "Limit is 5")
-        b = memory.remember(self.con, "/form", "rule", "Limit is 5", scope="Tenant A")
-        c = memory.remember(self.con, "/form", "rule", "Limit is 5", scope="Tenant B")
+        b = memory.remember(self.con, "/form", "rule", "Limit is 5", tenant="Tenant A")
+        c = memory.remember(self.con, "/form", "rule", "Limit is 5", tenant="Tenant B")
         self.assertEqual(len({a, b, c}), 3)
-        self.assertEqual(memory.remember(self.con, "/form", "rule", "Limit is 5", scope="Tenant A"), b)  # the same row
+        self.assertEqual(memory.remember(self.con, "/form", "rule", "Limit is 5", tenant="Tenant A"), b)  # the same row
         self.assertEqual(memory.remember(self.con, "/form", "rule", "Limit is 5"), a)
         rows = self.con.execute("SELECT scope FROM facts ORDER BY id").fetchall()
         self.assertEqual([r[0] for r in rows], [None, "Tenant A", "Tenant B"])
 
-    def test_remember_and_answer_take_a_scope(self):
-        code, out, err = qa_mem("remember", "/form", "rule", "Limit is 5", "--scope", "Tenant  B")
+    def test_a_tenant_is_one_tenant_whatever_its_case(self):
+        b = memory.remember(self.con, "/form", "rule", "Limit is 5", tenant="Tenant B")
+        self.assertEqual(memory.remember(self.con, "/form", "rule", "Limit is 5", tenant="  tenant  b "), b)
+        memory.remember(self.con, "/form", "rule", "Limit is 9", tenant="TENANT B")
+        self.assertEqual({r[0] for r in self.con.execute("SELECT scope FROM facts")}, {"Tenant B"})  # first spelling
+
+    def test_remember_and_answer_take_a_tenant(self):
+        code, out, err = qa_mem("remember", "/form", "rule", "Limit is 5", "--tenant", "Tenant  B")
         self.assertEqual(code, 0, err)
         self.assertIn("for tenant Tenant B", out)
         self.assertEqual(self.con.execute("SELECT scope FROM facts").fetchone()[0], "Tenant B")
         ingest.ingest_plan(self.con, {"questions": ["Is 0 valid?", "Is 131 valid?"]}, "2026-12-04T10:00:00Z")
         qid = self.con.execute("SELECT id FROM questions WHERE text='Is 0 valid?'").fetchone()[0]
-        code, out, err = qa_mem("answer", str(qid), "No,", "not", "here", "--scope", "Tenant B")
+        code, out, err = qa_mem("answer", str(qid), "No,", "not", "here", "--tenant", "tenant b")
         self.assertEqual(code, 0, err)
         self.assertIn("for tenant Tenant B", out)
         row = self.con.execute("SELECT status, answer, scope FROM questions WHERE id=?", (qid,)).fetchone()
         self.assertEqual(tuple(row), ("resolved", "No, not here", "Tenant B"))
         other = self.con.execute("SELECT id FROM questions WHERE text='Is 131 valid?'").fetchone()[0]
-        self.assertEqual(qa_mem("answer", str(other), "No")[0], 0)  # no --scope: every tenant
+        self.assertEqual(qa_mem("answer", str(other), "No")[0], 0)  # no --tenant: every tenant
         self.assertIsNone(self.con.execute("SELECT scope FROM questions WHERE id=?", (other,)).fetchone()[0])
         self.assertIn("[tenant: Tenant B]", qa_mem("questions", "all")[1])
 
     def test_search_and_prep_label_a_scoped_fact_and_decision(self):  # a planner reads every tenant's, labelled
-        memory.remember(self.con, "/form", "rule", "Speed limit is 90", scope="Tenant B")
+        fid = memory.remember(self.con, "/form", "rule", "Speed limit is 90", tenant="Tenant B")
         q = {"text": "Is the speed limit 90?", "status": "resolved", "answer": "Yes", "scope": "Tenant B"}
         ingest.ingest_plan(self.con, {"questions": [q]}, "2026-12-04T10:00:00Z")
-        self.assertIn("/form [rule] [tenant: Tenant B] Speed limit is 90", memory.search(self.con, "speed"))
+        # with its id: a fact a card hides (another tenant's) is found here to forget
+        self.assertIn(f"/form [rule] #{fid} [tenant: Tenant B] Speed limit is 90", memory.search(self.con, "speed"))
         ctx = memory.ticket_context(self.con, "The speed limit on the form")
         self.assertTrue(any("[tenant: Tenant B] Speed limit is 90" in x for x in ctx["relevant_facts"]), ctx)
         self.assertIn("[tenant: Tenant B] Is the speed limit 90? → Yes", ctx["decisions"])
@@ -1112,10 +1176,30 @@ class TenantScope(MemBase):
         ingest.ingest_plan(self.con, {"questions": [{"text": "Is 131 valid?", "scope": "Tenant B"}]}, "2026-12-04")
         ingest.ingest_plan(self.con, {"questions": ["Is 131 valid?"]}, "2026-12-04")
         qid = self.con.execute("SELECT id FROM questions WHERE text='Is 131 valid?' AND scope IS NULL").fetchone()[0]
-        code, out, err = qa_mem("answer", str(qid), "No", "--scope", "Tenant B")
+        code, out, err = qa_mem("answer", str(qid), "No", "--tenant", "Tenant B")
         self.assertEqual(code, 2, out)
         self.assertIn("already", err)
         self.assertEqual(self.con.execute("SELECT status FROM questions WHERE id=?", (qid,)).fetchone()[0], "open")
+
+    def test_a_question_asked_again_after_its_answer_for_the_tenant_stays_answered(self):
+        """After `answer --tenant B`, a run on B (or a plan, B being the last tenant) that asks the same question with
+        no tenant adds no open row beside the decision on B's card."""
+        ingest.ingest_plan(self.con, {"questions": ["Is 0 valid?"]}, "2026-12-04T10:00:00Z")
+        qid = self.con.execute("SELECT id FROM questions").fetchone()[0]
+        memory.answer(self.con, qid, "No", tenant="Tenant B")
+        r = {**run(), "env": {"tenant": "tenant b"}, "questions": ["Is 0 valid?"]}
+        ingest.ingest(self.con, r, "2026-12-04T11:00:00Z")
+        ingest.ingest_plan(self.con, {"questions": ["Is 0 valid?"]}, "2026-12-04T12:00:00Z")
+        self.assertEqual(self.con.execute("SELECT count(*) FROM questions").fetchone()[0], 1)
+        c = cards.card(self.con, "/form")
+        self.assertIn("- [tenant: Tenant B] Is 0 valid? → No", c)
+        self.assertNotIn("OPEN QUESTIONS", c)
+        # on another tenant the question is still open there
+        ingest.ingest(self.con, {**r, "env": {"tenant": "Tenant A"}}, "2026-12-04T13:00:00Z")
+        self.assertEqual(
+            [tuple(x) for x in self.con.execute("SELECT status, scope FROM questions ORDER BY id")],
+            [("resolved", "Tenant B"), ("open", None)],
+        )
 
 
 if __name__ == "__main__":

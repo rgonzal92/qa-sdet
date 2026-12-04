@@ -71,8 +71,8 @@ def ingest(
     run = locators.with_auto_locators(con, run, src)
     rid, build, known, pages, bug_list = run_folder.check_run(run)
     ts = ts or core.now()
-    tenant = core.cap((run.get("env") or {}).get("tenant")) or None
-    marked = sum(f.get("scope") == "tenant" for pg in pages for f in core.dicts(pg, "facts"))
+    tenant = core.tenant(con, (run.get("env") or {}).get("tenant"))
+    marked = sum(f.get("scope") == run_folder.TENANT_SCOPE for pg in pages for f in core.dicts(pg, "facts"))
     if marked and not tenant:
         print(
             f'qa-mem: run {rid}: {marked} fact{"s" if marked > 1 else ""} marked "scope": "tenant" but the run '
@@ -137,7 +137,7 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True):
                     stamp.build,
                     stamp.ts,
                     int(late and not same_build),
-                    stamp.tenant if f.get("scope") == "tenant" else None,  # unmarked: every tenant's (ADR 0016)
+                    stamp.tenant if f.get("scope") == run_folder.TENANT_SCOPE else None,  # unmarked: every tenant's
                     int(current),
                     int(current),
                     *(int(stamp.known and not late),) * 2,
@@ -201,15 +201,17 @@ def _over(con, sql, args):
 
 
 def _cap_pages(con, pages):
-    """Size caps: each page keeps its freshest facts (a pinned one always: memory.remember), coverage and locators."""
+    """Size caps: each page keeps its freshest facts (a pinned one always: memory.remember) per scope, so one tenant's
+    never push out another's or those for every tenant (ADR 0016), and its freshest coverage and locators."""
     for pg in pages:  # size caps: keep the freshest knowledge per page
         r = pg["route"]
         if _over(con, "SELECT 1 FROM facts WHERE page=? LIMIT 1 OFFSET ?", (r, core.MAX_FACTS)):
-            con.execute(
-                "DELETE FROM facts WHERE page=? AND pinned=0 AND id NOT IN (SELECT id FROM facts WHERE page=? "
-                "ORDER BY pinned DESC, stale, ts DESC LIMIT ?)",
-                (r, r, core.MAX_FACTS),
-            )
+            for (scope,) in con.execute("SELECT DISTINCT scope FROM facts WHERE page=?", (r,)).fetchall():
+                con.execute(
+                    "DELETE FROM facts WHERE page=? AND scope IS ? AND pinned=0 AND id NOT IN (SELECT id FROM facts "
+                    "WHERE page=? AND scope IS ? ORDER BY pinned DESC, stale, ts DESC LIMIT ?)",
+                    (r, scope, r, scope, core.MAX_FACTS),
+                )
         if _over(con, "SELECT 1 FROM coverage WHERE page=? LIMIT 1 OFFSET ?", (r, core.MAX_COVERAGE)):
             con.execute(
                 "DELETE FROM coverage WHERE page=? AND rowid NOT IN (SELECT rowid FROM coverage WHERE page=? "
@@ -290,7 +292,7 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
             if str(run.get("target") or "").startswith(("/", "http", "#"))
             else ""
         )
-        _store_questions(con, run.get("questions"), target or "*", stamp.ts)
+        _store_questions(con, _unscoped(run.get("questions")), target or "*", stamp.ts, tenant=stamp.tenant)
         _store_way_in(con, pages, target, stamp)
         if explored and target:
             _store_blind_spots(con, run, target, stamp)
@@ -442,10 +444,17 @@ def _cap_transitions(con, route):
         )
 
 
-def _store_questions(con, items, page, ts, ticket=None, scoped=False):
-    """Upsert questions (strings, or {text, status, answer, ticket}) asked on `page` ('*': app-wide). A resolved one
-    with its answer stays resolved when a later run asks it again: answered questions become DECISIONS on cards.
-    `scoped` (a plan's): a question's `scope` names the one tenant it holds for (ADR 0016); a run's hold for all."""
+def _unscoped(items):
+    """A run file's questions without a `scope`: only a plan or the tester's answer gives a decision a tenant."""
+    items = items if isinstance(items, list) else []
+    return [{k: v for k, v in x.items() if k != "scope"} if isinstance(x, dict) else x for x in items]
+
+
+def _store_questions(con, items, page, ts, ticket=None, tenant=None):
+    """Upsert questions (strings, or {text, status, answer, ticket, scope}) asked on `page` ('*': app-wide). A resolved
+    one with its answer stays resolved when a later run asks it again: answered questions become DECISIONS on cards.
+    A `scope` names the one tenant a question holds for (ADR 0016). An open one asked for every tenant is left out
+    while its text is answered for `tenant` (the run's, or the last one), which it would show beside on that card."""
     for x in items if isinstance(items, list) else []:
         q = x if isinstance(x, dict) else {"text": x} if isinstance(x, str) else {}
         text = core.cap(q.get("text")) if q and isinstance(q.get("text"), str) else ""
@@ -454,7 +463,17 @@ def _store_questions(con, items, page, ts, ticket=None, scoped=False):
         resolved = str(q.get("status") or "").strip().lower() == "resolved"
         answer = core.cap(q.get("answer")) if isinstance(q.get("answer"), str) else ""
         tk = t if isinstance(t := q.get("ticket"), str) and t.strip() else ticket
-        scope = (core.cap(q.get("scope")) or None) if scoped and isinstance(q.get("scope"), str) else None
+        scope = core.tenant(con, q.get("scope")) if isinstance(q.get("scope"), str) else None
+        if (
+            not resolved
+            and not scope
+            and tenant
+            and con.execute(
+                "SELECT 1 FROM questions WHERE page IN (?, '*') AND text=? AND scope=? AND status='resolved'",
+                (page, text, tenant),
+            ).fetchone()
+        ):
+            continue
         con.execute(
             "INSERT INTO questions(page,ticket,text,status,answer,first_seen,last_seen,scope) VALUES(?,?,?,?,?,?,?,?) "
             "ON CONFLICT(page, text, coalesce(scope, '')) DO UPDATE SET "
@@ -574,7 +593,9 @@ def ingest_plan(con, plan, ts, project=None, notice_at=None):
     tickets = t if isinstance(t := plan.get("tickets"), list) else []
     keys = [t["key"] for t in tickets if isinstance(t, dict) and isinstance(t.get("key"), str) and t["key"]]
     with con:
-        _store_questions(con, plan.get("questions"), "*", ts, keys[0] if len(keys) == 1 else None, scoped=True)
+        _store_questions(
+            con, plan.get("questions"), "*", ts, keys[0] if len(keys) == 1 else None, tenant=core.last_tenant(con)
+        )
     if not isinstance(plan.get("source_analysis"), dict):
         return
     fallbacks = [

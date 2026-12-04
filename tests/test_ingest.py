@@ -848,6 +848,27 @@ class TenantScope(MemBase):
         self.visit([], tenant="Tenant B", ts="2026-12-04T12:00:00Z")
         self.assertEqual(core.meta(self.con, "tenant"), "Tenant B")
 
+    def test_the_facts_cap_is_per_tenant(self):
+        """One tenant's facts never push another's, or the facts for every tenant, out of the page's cap."""
+        with mock.patch.object(core, "MAX_FACTS", 3):
+            self.visit([{"kind": "rule", "text": f"every tenant {i}"} for i in range(3)], ts="2026-12-04T09:00:00Z")
+            self.visit([{"kind": "rule", "text": f"a {i}", "scope": "tenant"} for i in range(3)], tenant="Tenant A")
+            for n in range(2):
+                facts = [{"kind": "rule", "text": f"b {n} {i}", "scope": "tenant"} for i in range(4)]
+                self.visit(facts, tenant="Tenant B", ts=f"2026-12-04T1{n + 1}:00:00Z")
+        count = lambda where: self.con.execute(f"SELECT count(*) FROM facts WHERE {where}").fetchone()[0]
+        self.assertEqual(count("scope IS NULL"), 3)
+        self.assertEqual(count("scope='Tenant A'"), 3)
+        self.assertEqual(count("scope='Tenant B'"), 3)
+        self.assertEqual(count("text LIKE 'b 1 %'"), 3)  # the newest of B's
+
+    def test_a_tenant_spelled_in_another_case_is_the_same_tenant(self):
+        fact = {"kind": "rule", "text": "Limit is 5", "scope": "tenant"}
+        self.visit([fact], tenant="Tenant B")
+        self.visit([fact, {**fact, "text": "Limit is 9"}], tenant="tenant  b", ts="2026-12-04T11:00:00Z")
+        self.assertEqual(self.scopes(), {"Limit is 5": "Tenant B", "Limit is 9": "Tenant B"})
+        self.assertEqual(core.meta(self.con, "tenant"), "Tenant B")
+
     def test_a_scope_other_than_tenant_or_a_tenant_not_text_is_a_bad_run_file(self):
         for bad in ({"facts": [{"kind": "rule", "text": "x", "scope": "Tenant A"}]}, {"env": {"tenant": ["Tenant A"]}}):
             r = run("1.0", **{k: v for k, v in bad.items() if k == "facts"})

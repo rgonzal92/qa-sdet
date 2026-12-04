@@ -659,6 +659,16 @@ class Report(Base):
         self.assertEqual(
             report_blocks.ran_as(ctx("site North", "site North; role editor")), "as site North (role editor)"
         )
+        # #29: the tenant the run recorded (env.tenant) leads, the context after it
+        env = lambda *said: [(f"run-{i}.json", {"env": e}) for i, e in enumerate(said)]
+        self.assertEqual(
+            report_blocks.ran_as(env({"tenant": "Tenant A", "context": "role editor"}, {"tenant": "Tenant A"})),
+            "as Tenant A (role editor)",
+        )
+        self.assertEqual(
+            report_blocks.ran_as(env({"tenant": "Tenant A", "context": "role editor"}, {"tenant": "Tenant B"})),
+            "as Tenant A; role editor / Tenant B",
+        )
         d = self.rundir("2026-11-23-T", plan=PLAN1, runs=[(n[4:-5], {**RUN1, **r}) for n, r in runs])
         r = report.render_report(d)
         self.assertIn(

@@ -297,7 +297,7 @@ Everything memory knows about one page, shown at once.
 Something known about a page or the whole app: a rule, flow, API, validation or note. Facts the user pins never go stale.
 
 **Tenant**:
-A customer of the app whose data is kept apart from other customers'. A tester may switch between tenants in the app; a run records the one it ran on, and memory keeps the newest run's as the last tenant.
+One of the separate sets of data an app keeps, one for each client it serves, that a tester may switch between in the app. A run records the one it ran on, and memory keeps the newest run's as the last tenant. Two names that differ only in case or spaces are one tenant.
 _Avoid_: customer, account, organization
 
 **Scope**:

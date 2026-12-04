@@ -92,9 +92,9 @@ HEURISTICS = [
 # 0016). One text is kept once per scope by a unique index on the scope as '' for NULL: SQLite can't drop the
 # UNIQUE(page, [kind,] text) a database from before the scope made the table with, so connect() rebuilds such a table
 # once (_scope_keys)
-FACTS_TABLE = """CREATE TABLE IF NOT EXISTS {}(id INTEGER PRIMARY KEY, page TEXT NOT NULL, kind TEXT NOT NULL,
+FACTS_TABLE = """{}(id INTEGER PRIMARY KEY, page TEXT NOT NULL, kind TEXT NOT NULL,
   text TEXT NOT NULL, source TEXT, build TEXT, ts TEXT, stale INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, scope TEXT)"""
-QUESTIONS_TABLE = """CREATE TABLE IF NOT EXISTS {}(id INTEGER PRIMARY KEY, page TEXT NOT NULL, ticket TEXT,
+QUESTIONS_TABLE = """{}(id INTEGER PRIMARY KEY, page TEXT NOT NULL, ticket TEXT,
   text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', answer TEXT, first_seen TEXT, last_seen TEXT, scope TEXT)"""
 
 SCHEMA = (
@@ -102,6 +102,7 @@ SCHEMA = (
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS pages(route TEXT PRIMARY KEY, name TEXT, build TEXT, last_verified TEXT, explored TEXT);
 """
+    + "CREATE TABLE IF NOT EXISTS "
     + FACTS_TABLE.format("facts")
     + """;
 CREATE UNIQUE INDEX IF NOT EXISTS facts_key ON facts(page, kind, text, coalesce(scope, ''));
@@ -156,6 +157,7 @@ CREATE TABLE IF NOT EXISTS signals(id INTEGER PRIMARY KEY, page TEXT NOT NULL, k
   sample TEXT, status TEXT NOT NULL DEFAULT 'ACTIVE', first_build TEXT, last_build TEXT, first_seen TEXT, last_seen TEXT,
   seen_runs INTEGER DEFAULT 1, first_run TEXT, last_run TEXT, UNIQUE(page, kind, sig_key));
 """
+    + "CREATE TABLE IF NOT EXISTS "
     + QUESTIONS_TABLE.format("questions")
     + """;
 CREATE UNIQUE INDEX IF NOT EXISTS questions_key ON questions(page, text, coalesce(scope, ''));
@@ -407,25 +409,98 @@ def connect() -> sqlite3.Connection:
     return con
 
 
+SCOPED = (("facts", FACTS_TABLE, ("facts_ai", "facts_ad")), ("questions", QUESTIONS_TABLE, ()))
+
+
 def _scope_keys(con: sqlite3.Connection) -> None:
-    """A facts or questions table from before the tenant scope (#29), made with UNIQUE(page, [kind,] text), rebuilt
-    with its `scope` column and without that constraint: SQLite can't drop a table's constraint, and while it stands
+    """Facts and questions tables from before the tenant scope (#29), made with UNIQUE(page, [kind,] text), rebuilt
+    with the `scope` column and without that constraint: SQLite can't drop a table's constraint, and while it stands
     one text can't be kept for two tenants. Every row keeps its id (the facts search index points at it) and holds for
     every tenant; SCHEMA, run next, puts back the triggers dropped with the old table and adds the unique index on the
-    scope. One transaction a table: a second qa-mem upgrading the same database finds it done."""
-    for table, ddl, triggers in (("facts", FACTS_TABLE, ("facts_ai", "facts_ad")), ("questions", QUESTIONS_TABLE, ())):
-        with con:
-            con.execute("BEGIN IMMEDIATE")
-            have = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
-            if not have or "scope" in have:  # a new database, or one rebuilt already
+    scope. The upgrade is one-way (an older qa-mem can't write these tables after it), so the DB is copied first
+    (backup_db). Both tables in one transaction: a failure leaves the database as it was, and a second qa-mem
+    upgrading the same database finds it done."""
+    if not _unscoped(con):
+        return
+    backup_db(con, "before-tenant-scope")
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        for table, ddl, triggers in SCOPED:
+            if table not in _unscoped(con):
                 continue
-            cols = ",".join(have)
-            con.execute(ddl.format(f"{table}_scoped"))
+            cols = ",".join(r[1] for r in con.execute(f"PRAGMA table_info({table})"))
+            con.execute("CREATE TABLE " + ddl.format(f"{table}_scoped"))
             con.execute(f"INSERT INTO {table}_scoped({cols}) SELECT {cols} FROM {table}")
             for t in triggers:
                 con.execute(f"DROP TRIGGER IF EXISTS {t}")
             con.execute(f"DROP TABLE {table}")
             con.execute(f"ALTER TABLE {table}_scoped RENAME TO {table}")
+
+
+def _unscoped(con: sqlite3.Connection) -> list[str]:
+    """The tables of SCOPED that exist without their `scope` column."""
+    out = []
+    for table, _, _ in SCOPED:
+        have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        if have and "scope" not in have:
+            out.append(table)
+    return out
+
+
+def scope_column(con: sqlite3.Connection, table: str, alias: str = "") -> str:
+    """What a read-only reader (connect_ro, which never upgrades) selects for `table`'s scope: `<alias>scope`, or NULL
+    on a database not yet upgraded, where every row holds for every tenant."""
+    have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+    return f"{alias}scope" if "scope" in have else "NULL AS scope"
+
+
+def backup_db(con: sqlite3.Connection, tag: str = "backup") -> Path:
+    """A copy of the memory DB as it stands (WAL included) beside it, `<name>-<tag>-<UTC time>.db`, never over a file
+    that is there: before `forget findings` and the one-way tenant-scope upgrade. Its path."""
+    src = db_path()
+    stem, n = f"{src.stem}-{tag}-{datetime.now(UTC):%Y%m%d-%H%M%S}", 1
+    while True:  # a name of its own: a second run within the second wrote the emptied DB over the only copy
+        backup = src.with_name(f"{stem}{'' if n == 1 else f'-{n}'}.db")
+        try:
+            os.close(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            break
+        except FileExistsError:
+            n += 1
+    con.commit()
+    copy = sqlite3.connect(backup)
+    try:
+        con.backup(copy)
+    finally:
+        copy.close()
+    return backup
+
+
+def tenant(con: sqlite3.Connection, raw: object) -> str | None:
+    """Tenant `raw` as memory spells it (ADR 0016): its spaces collapsed, then the spelling memory already keeps for a
+    tenant of the same name in any case (casefold), so `tenant b` and `Tenant B` are one; None for no name."""
+    name = cap(raw)
+    if not name:
+        return None
+    key = name.casefold()
+    for (have,) in con.execute(
+        "SELECT scope FROM facts WHERE scope IS NOT NULL UNION SELECT scope FROM questions WHERE scope IS NOT NULL "
+        "UNION SELECT value FROM meta WHERE key='tenant'"
+    ):
+        if have.casefold() == key:
+            return have
+    return name
+
+
+def same_tenant(a: object, b: object) -> bool:
+    """Whether two tenant names are one tenant: equal after their spaces collapse, in any case."""
+    return bool(cap(a)) and cap(a).casefold() == cap(b).casefold()
+
+
+def last_tenant(con: sqlite3.Connection) -> str | None:
+    """The newest run's tenant (ingest keeps it), as memory spells it: what cards filter by; None before any run read
+    one."""
+    said = meta(con, "tenant")
+    return tenant(con, said) if said else None
 
 
 def _add_column(con: sqlite3.Connection, table: str, name: str, kind: str, backfill: bool = False) -> bool:

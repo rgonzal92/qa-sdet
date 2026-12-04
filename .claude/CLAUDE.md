@@ -31,7 +31,7 @@ Why the guard is shaped this way: ADRs 0001–0003 in `docs/adr/`.
 `lib/qa_sdet/`, one module per line with the `qa-mem` commands or data it owns. A module's top-level imports come from the lines above it; a module it needs from below is imported inside the function that uses it.
 
 Shared
-- `core`: config, the DB connection and schema, helpers every module uses, among them routes: a section's made-up route on a `sectionHosts` page (`section_of`, ADR 0015)
+- `core`: config, the DB connection and schema, helpers every module uses, among them routes: a section's made-up route on a `sectionHosts` page (`section_of`, ADR 0015); the one-way tenant-scope upgrade and the DB copy before it (`backup_db`), a tenant's name as memory spells it (`tenant`, `last_tenant`, ADR 0016)
 - `scrub`: redaction of secrets from text, JSON and files
 - `md`: text made safe for Markdown; the code names text for people must not hold (`code_names`)
 - `contracts`: `JsonObj`, `Verdict` and the run marker's `Marker` (type checker only)

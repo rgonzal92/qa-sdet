@@ -187,11 +187,16 @@ def _sh(lines):
 
 
 def ran_as(runs):
-    """'as <tenant and role>' the runs recorded (a tenant or role changes what a page shows), else ''. The parts every
-    context shares (its `;` parts, case ignored) are said once, with what differs in brackets: found live, three
-    explorers on one tenant and role made a 300-character line."""
+    """'as <tenant and role>' the runs recorded (a tenant or role changes what a page shows), else '': a run's
+    `env.tenant` first (ADR 0016), then its `env.context`. The parts every run shares (its `;` parts, case ignored)
+    are said once, with what differs in brackets: found live, three explorers on one tenant and role made a
+    300-character line."""
     renvs = [r["env"] for _, r in runs if isinstance(r.get("env"), dict)]
-    said = (" ".join(scrub.redact(str(e["context"])).split()) for e in renvs if e.get("context"))
+    said = (
+        " ".join(scrub.redact("; ".join(str(e[k]) for k in ("tenant", "context") if e.get(k))).split())
+        for e in renvs
+        if e.get("tenant") or e.get("context")
+    )
     ran = list(dict.fromkeys(said))[:3]
     parts = [[p.strip() for p in c.split(";") if p.strip()] for c in ran]
     shared = [p for p in parts[0] if all(p.lower() in {x.lower() for x in ps} for ps in parts)] if ran else []

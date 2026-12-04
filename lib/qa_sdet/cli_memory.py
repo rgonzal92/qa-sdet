@@ -92,14 +92,15 @@ def cmd_questions(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 def cmd_answer(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("answer", args)
-    words, scope = o["_"], core.cap(o.get("--scope")) or None
+    words = o["_"]
     if len(words) < 2 or not words[0].lstrip("#").isdigit():
         return usage.error(cmd)
-    qid = words[0].lstrip("#")
-    if not memory.answer(con, int(qid), " ".join(words[1:]), scope):
+    qid = int(words[0].lstrip("#"))
+    if not memory.answer(con, qid, " ".join(words[1:]), o.get("--tenant")):
         print(f"no question #{qid} (qa-mem questions lists them)")
         return 1
-    print(f"question #{qid} answered" + (f" for tenant {scope}" if scope else "") + ": cards show it under DECISIONS")
+    tenant = con.execute("SELECT scope FROM questions WHERE id=?", (qid,)).fetchone()[0]
+    print(f"question #{qid} answered" + (f" for tenant {tenant}" if tenant else "") + ": cards show it under DECISIONS")
     return 0
 
 
@@ -107,7 +108,6 @@ def cmd_remember(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("remember", args)
     if len(o["_"]) < 3:
         return usage.error(cmd)
-    scope = core.cap(o.get("--scope"))  # the one tenant it holds for (ADR 0016); none: every tenant
     try:
         fid = memory.remember(
             con,
@@ -116,14 +116,15 @@ def cmd_remember(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
             " ".join(o["_"][2:]),
             not o.get("--build-scoped", False),
             o.get("--source") or "user",
-            scope or None,
+            o.get("--tenant"),  # the one tenant it holds for (ADR 0016); none: every tenant
         )
     except core.BadInput as e:
         print(f"qa-mem: {e}", file=sys.stderr)
         return 2
+    tenant = con.execute("SELECT scope FROM facts WHERE id=?", (fid,)).fetchone()[0]
     print(
         f"remembered #{fid}"
-        + (f" for tenant {scope}" if scope else "")
+        + (f" for tenant {tenant}" if tenant else "")
         + ("" if o.get("--build-scoped") else " (pinned: kept across builds)")
     )
     return 0

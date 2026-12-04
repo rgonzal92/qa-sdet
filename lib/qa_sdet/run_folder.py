@@ -331,6 +331,10 @@ def skeleton(fields: dict[str, str], cfg: JsonObj, mode: str) -> JsonObj:
     }
 
 
+# a fact's `"scope": "tenant"`: it holds for the run's env.tenant only (ADR 0016); ingest and record read it
+TENANT_SCOPE = "tenant"
+
+
 def check_run(run: object) -> tuple[str, str, bool, list[JsonObj], list[JsonObj]]:
     """(run id, build, build known, pages, bugs) of a run file, routes normalised in place; ValueError on a bad shape.
     `qa-mem record` checks the file it would write with it, ingest checks a file before storing it."""
@@ -366,7 +370,7 @@ def check_run(run: object) -> tuple[str, str, bool, list[JsonObj], list[JsonObj]
             for item in core.dicts(pg, key):
                 for f in fields:
                     core.txt(item.get(f), f"{key}.{f}")
-        if any(f.get("scope") not in (None, "", "tenant") for f in core.dicts(pg, "facts")):
+        if any(f.get("scope") not in (None, "", TENANT_SCOPE) for f in core.dicts(pg, "facts")):
             raise ValueError("'facts.scope' must be \"tenant\" (it holds for the run's env.tenant only) or left out")
     check_report_fields(run)
     for b in bug_list:

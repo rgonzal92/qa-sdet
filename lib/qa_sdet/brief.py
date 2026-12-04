@@ -140,7 +140,7 @@ def _brief_head(job: Job):
         f"mode: {job.mode}",
         f"faults: {'yes' if job.order.faults else 'no'}",
     ]
-    if tenant := core.meta(job.con, "tenant"):  # the card's: `record` says so when the run's env.tenant differs
+    if tenant := core.last_tenant(job.con):  # the card's: `record` says so when the run's env.tenant differs
         out.append(f"tenant: {_flat(tenant)}")
     if section := core.section_of(job.page):
         out.append(_section_line(section))
@@ -336,11 +336,10 @@ def _brief_cases(job: Job):
                 out += [f"- {q}" for q in open_qs]
             # from the plan itself: the card has them only once ingested, never on a first visit, and at most 5
             # a decision for one tenant says which (ADR 0016): the card's label, before memory has it
-            scopes = {
-                " ".join(_flat(x.get("text")).split()): _flat(x.get("scope")) for x in _dicts(job.plan, "questions")
-            }
+            from . import cards
+
             answered = [
-                f"- {f'[tenant: {t}] ' if (t := scopes.get(q['text'])) else ''}{q['text']} → {q['answer'] or '(answered)'}"
+                f"- {cards.scope_label(q['scope'])}{q['text']} → {q['answer'] or '(answered)'}"
                 for q in qs
                 if q["resolved"]
             ]
