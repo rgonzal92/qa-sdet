@@ -50,7 +50,6 @@
         "TimingBadge",
         "RunningBadge",
         "badge",
-        "header",
         "heading"
       ],
       "how": "shared component, second rendering: the intersection heading's RunningBadge",
@@ -172,6 +171,9 @@
         "south",
         "other agency",
         "another agency",
+        "second agency",
+        "each agency",
+        "own label",
         "isolat"
       ]
     },

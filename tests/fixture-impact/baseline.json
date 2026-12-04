@@ -1,0 +1,103 @@
+{
+  "date": "2026-12-03",
+  "plugin": "0b426f9",
+  "model": "sonnet",
+  "plan_written": true,
+  "cost_usd": 0.48459739999999996,
+  "wall_seconds": 97,
+  "turns": 44,
+  "tokens": {
+    "input_tokens": 22,
+    "output_tokens": 15042,
+    "cache_read_input_tokens": 610374,
+    "cache_creation_input_tokens": 68274
+  },
+  "score": {
+    "found": [
+      "L1",
+      "L2",
+      "L3",
+      "L4",
+      "L5"
+    ],
+    "missed": [],
+    "covered": [
+      "L1",
+      "L3",
+      "L5"
+    ],
+    "own_entry": [
+      "L1",
+      "L4",
+      "L5"
+    ],
+    "cases_per_location": {
+      "L1": 1,
+      "L2": 0,
+      "L3": 1,
+      "L4": 0,
+      "L5": 1
+    },
+    "uncovered": [
+      "L2",
+      "L4"
+    ],
+    "wrong": [],
+    "unrouted": 0,
+    "required": {
+      "persistence": true,
+      "isolation": true,
+      "role": true,
+      "default": true
+    },
+    "gaps_reported": {
+      "frontend/src/pages/ReportsPage.jsx": false
+    },
+    "entries": 7,
+    "cases": 9
+  },
+  "impact_map": [
+    {
+      "id": "IMP-1",
+      "area": "Signals list, Running column",
+      "route": "/agency/signals.html"
+    },
+    {
+      "id": "IMP-2",
+      "area": "Intersection detail: badge and Change pattern dialog options",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-3",
+      "area": "Weekday schedule lines",
+      "route": "/agency/schedule.html"
+    },
+    {
+      "id": "IMP-4",
+      "area": "Weekly timing CSV export",
+      "route": "/agency/reports.html"
+    },
+    {
+      "id": "IMP-5",
+      "area": "Typed wording: Change pattern button and dialog, Running header, Pattern label field",
+      "route": "/agency/intersection.html"
+    },
+    {
+      "id": "IMP-6",
+      "area": "Per-agency saved settings",
+      "route": "/agency/settings.html"
+    },
+    {
+      "id": "IMP-7",
+      "area": "Admin-only change of the label",
+      "route": "/agency/settings.html"
+    }
+  ],
+  "case_routes": [
+    "/agency/intersection.html",
+    "/agency/reports.html",
+    "/agency/settings.html",
+    "/agency/signals.html"
+  ],
+  "reply": "**PROJ-1234** has 5 ACs, all starting on `/agency/settings.html`. AC-2 starts on `/agency/signals.html`. The plan has 9 cases: 6 P1, 2 P2 and 1 P3. The dependency trace found 7 impacted areas, and each one has at least one covering case.\n\n- **Impacted areas:** Signals list, Intersection detail and its Change pattern dialog, Schedule, the timing CSV header, fixed wording that names the pattern, per-agency storage, and the admin check.\n- **Source findings:**\n  - A missing `?role=` counts as admin.\n  - The CSV header is built on the server, separately from the page formatters.\n  - \"Change pattern\", \"Running\" and \"Pattern label\" are typed text that doesn't follow the setting.\n- **BLOCKING questions:** none. Three [HIGH] questions are open:\n  - Q1: How is an admin identified in QA, and should a missing role be able to change the label?\n  - Q2: Does \"wherever shown\" include the CSV header and the fixed wording?\n  - Q3: Which second agency exists in QA for the AC-3 case?\n- **Report:** `/tmp/qa-impact-ucjn6jlx/project/qa-out/tickets/PROJ-1234-agency-admins-choose-what-timing-patterns-are/REPORT.md`\n- **Next step:** `/qa-sdet:qa-run 1234`"
+}
