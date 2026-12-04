@@ -394,6 +394,17 @@ class Record(Closing):
                 self.assertEqual(self.doc()["notes"].count("Explored the speed field."), 1)
                 self.f.unlink()
 
+    def test_notes_sent_as_a_list_of_lines_are_saved_as_its_lines(self):
+        """Found in a user's digest: explorers sent `notes` as a list (the procedure speaks of notes lines) and record
+        refused it, costing a turn to resend."""
+        self.assertEqual(self.record({"notes": ["Explored the speed field.", "Read-only: POST /api/search"]})[0], 0)
+        self.assertEqual(self.doc()["notes"], "Explored the speed field.\nRead-only: POST /api/search")
+        for bad in ({"notes": ["a", 1]}, {"notes": {"a": 1}}, {"notes": 3}, {"env": "role editor"}):
+            with self.subTest(bad=bad):
+                code, err = self.record(bad)
+                self.assertEqual(code, 2)
+                self.assertIn("`env` is an object and `notes` a string", err)
+
     def test_it_merges_each_field_by_its_rule(self):
         bug = {"route": "/form", "title": "Speed accepts 131", "symptom": "131 saved", "severity": "HIGH",
                "classification": "SUSPECTED", "draft_path": str(self.d / "bugs/BUG-1.md")}  # fmt: skip

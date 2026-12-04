@@ -231,6 +231,9 @@ def _shape(frag: object) -> JsonObj:
             raise core.BadInput(f"record: `{k}` is a list of objects")
     if not all(isinstance(x, str) for k in ("changes", "plugin_feedback") for x in frag.get(k) or []):
         raise core.BadInput("record: `changes` and `plugin_feedback` are lists of strings")
+    notes = frag.get("notes")
+    if isinstance(notes, list) and all(isinstance(x, str) for x in notes):  # its lines, as the procedure words them
+        frag["notes"] = "\n".join(notes)
     if ("env" in frag and not isinstance(frag["env"], dict)) or (
         "notes" in frag and not isinstance(frag["notes"], str)
     ):
