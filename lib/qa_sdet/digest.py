@@ -72,7 +72,7 @@ _KEEP_SEGS |= {
     "tickets",
     "archive",
     "traces",
-}  # qa-out/runs/<run>, qa-out/tickets|archive/<KEY>-<slug>, qa-out/traces/<date>.md
+}  # qa-out/runs/<run-folder>, qa-out/tickets|archive/<KEY>-<slug>, qa-out/traces/<date>.md
 _KEEP_SEGS |= {"plan.json", "REPORT.md", "INBOX.md", "jira-comment.txt", "plugin-log.jsonl", "history.jsonl"}
 _KEEP_SEGS |= {"review.json", "config.json", "qa-rules.md", "app.db", "#", "#!", ".active", ".active.progress"}
 _PLUGIN_DIRS = ("hooks/", "agents/", "skills/", "references/", "bin/", "tests/", "lib/qa_sdet/")  # the plugin's own

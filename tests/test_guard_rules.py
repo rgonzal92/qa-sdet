@@ -569,7 +569,7 @@ class Explorer(Case):
             ],
             ex,
         )
-        self.each("deny", ["echo x > /tmp/y", "cat x > /tmp/y"], ex)  # /tmp is no one's scratch: <run>/scratch/ is
+        self.each("deny", ["echo x > /tmp/y", "cat x > /tmp/y"], ex)  # /tmp is no one's scratch: its scratch/ is
         self.assertEqual(ex(f"rm '{OUT}/scratch/p.yml'"), "allow")  # a throwaway file of its own
         bare = project(slug="form")  # unpinned marker: explorer Bash writes are never auto-approved
         self.each(
@@ -1461,7 +1461,7 @@ class Approval(Case):
             ],
             ex,
         )
-        self.assertEqual(ex("playwright-cli -s=qa snapshot --filename=/tmp/page.yml"), "deny")  # <run>/scratch/ is
+        self.assertEqual(ex("playwright-cli -s=qa snapshot --filename=/tmp/page.yml"), "deny")  # its scratch/ is
         (scratch / "link").symlink_to(ERUN)
         self.each(
             "deny",
@@ -1586,7 +1586,7 @@ class Approval(Case):
             ],
             ex,
         )
-        self.assertEqual(ex("mkdir -p /tmp/qa-sdet-scratch-dir"), "deny")  # <run>/scratch/ is its only scratch
+        self.assertEqual(ex("mkdir -p /tmp/qa-sdet-scratch-dir"), "deny")  # its scratch/ is its only scratch
         bare = project(slug="form")
         self.assertIsNone(run(f"mkdir -p '{bare}/qa-out/T-2/evidence'", EX, bare))
         self.assertIsNone(run(f"mkdir -p '{bare}/qa-out/tickets/T-2/scratch/sub'", EX, bare))

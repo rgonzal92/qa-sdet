@@ -148,7 +148,7 @@ def case_image_re(cid: str) -> re.Pattern[str]:
 
 def case_evidence_paths(run_dir: str | Path, c: JsonObj) -> list[str]:
     """Ordered deduplicated relative `evidence/<name>` paths of non-empty regular PNGs for case `c`: explicit
-    `c['evidence']` entries first (confined to `<run>/evidence/`), then disk discovery of `<cid>.png` and
+    `c['evidence']` entries first (confined to `<run-folder>/evidence/`), then disk discovery of `<cid>.png` and
     `<cid>-<slug>.png` (`<cid>.png` before `<cid>-*.png`)."""
     cid = str(c.get("id") or "").strip()
     ev_dir = Path(run_dir) / "evidence"

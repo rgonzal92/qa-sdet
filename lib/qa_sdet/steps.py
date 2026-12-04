@@ -144,7 +144,7 @@ FRAME_BOX_JS = (
 class CaseRun:
     """One case of a `run-cases` call."""
 
-    run: Path  # the run folder: qa-out/tickets/<run>, qa-out/runs/<run> or qa-out/<run>
+    run: Path  # the run folder: qa-out/tickets/<run-folder>, qa-out/runs/<run-folder> or qa-out/<run-folder>
     slug: str  # the brief's slug: the request log and the bodies read are the page's
     case_id: str  # TC-n, as the brief gives it
     target: str  # the brief's target URL: each case starts there
@@ -1198,7 +1198,7 @@ def _brief_frames(brief: str) -> tuple:
 def _trace_records(run: Path, slug: str) -> list:
     """The explorer's call trace of this page, oldest first (None for a line that can't be read): the live one
     (qa-out/.active.progress, written around each Bash call) while a marker that has not expired names this run and
-    page, else the one the marker's stop kept (<run>/.data/trace-<slug>.jsonl)."""
+    page, else the one the marker's stop kept (<run-folder>/.data/trace-<slug>.jsonl)."""
     qa_out = core.qa_out_of(run)
     live = workspace.run_of(qa_out)
     try:
@@ -1239,7 +1239,7 @@ def _fresh_from_page_start(run: Path, slug: str) -> bool:
 
 
 def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
-    """`qa-mem run-cases <run> --slug S --steps '<json>'`: each case of the script (parse) from the brief's target, in
+    """`qa-mem run-cases <run-folder> --slug S --steps '<json>'`: each case of the script (parse) from the brief's target, in
     order, while the call's BUDGET lasts; prints each check's value (and whether it matches `expect`), a failed step
     with the snapshot saved there, the end URL, and the image of a case with a failed step or a NO MATCH. Exit 1: no
     browser open (page-start opens it)."""

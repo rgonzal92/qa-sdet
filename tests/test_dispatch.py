@@ -13,7 +13,7 @@ from support import ROOT, Base, cli, core
 
 
 class Dispatch(Base):
-    """`qa-mem dispatch <run> --route <route>`: one explorer's setup and brief, so the coordinator never copies it by hand."""
+    """`qa-mem dispatch <run-folder> --route <route>`: one explorer's setup and brief, so the coordinator never copies it by hand."""
 
     def setUp(self):
         super().setUp()

@@ -24,7 +24,7 @@ def notices(qa_out):
 
 
 class IngestPending(MemBase):
-    """`qa-mem ingest <folder>`: the run files under qa-out/<run>/.data."""
+    """`qa-mem ingest <folder>`: the run files under qa-out/<run-folder>/.data."""
 
     def test_ingest_pending_is_idempotent_and_records_errors(self):
         out = Path(self.tmp.name) / "qa-out"

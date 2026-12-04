@@ -126,7 +126,7 @@ class CaptureRequest:
     locators: tuple[str, ...] = ()  # repeatable Playwright locators (parsed via steps.parse_locator_chain)
     refs: tuple[str, ...] = ()  # repeatable snapshot refs (e12, f1e15)
     no_box: bool = False  # label-only contextual screenshot (mutually exclusive with targets)
-    keep_raw: bool = False  # save unmodified original to <run>/.data/raw/<name>.png
+    keep_raw: bool = False  # save unmodified original to <run-folder>/.data/raw/<name>.png
 
 
 def validate_label(label: object) -> str:
@@ -142,7 +142,7 @@ def validate_label(label: object) -> str:
 
 
 def evidence_png(path, must_exist=True):
-    """The real path of a .png inside <run>/evidence/ (a run in qa-out/tickets, qa-out/runs or qa-out), or BadInput. Its
+    """The real path of a .png inside <run-folder>/evidence/ (a run in qa-out/tickets, qa-out/runs or qa-out), or BadInput. Its
     owner is the folder holding the run's qa-out as the path names it (the project); the png's real path must stay
     inside it (a link to another project's evidence, or a run folder linked elsewhere, is refused).
     must_exist=False: an image about to be taken."""
@@ -152,7 +152,7 @@ def evidence_png(path, must_exist=True):
     qa_out = next((a for a in given.parents if a.name == "qa-out"), None)  # lexical: the qa-out the path names
     project = Path(os.path.realpath(qa_out.parent)) if qa_out else None
     if not (shape(given) and shape(p) and project and p.is_relative_to(project)):
-        raise core.BadInput(f"evidence: only .png files inside <run>/evidence/ of this project ({path})")
+        raise core.BadInput(f"evidence: only .png files inside <run-folder>/evidence/ of this project ({path})")
     if must_exist and not p.is_file():
         raise core.BadInput(f"evidence: no such image {path}")
     return p
@@ -613,7 +613,7 @@ def _should_keep_raw(png: Path, keep_raw: bool) -> bool:
 
 
 def _save_raw(png: Path) -> Path:
-    """Atomically copy unmodified capture `png` to <run>/.data/raw/<png.name>, refusing symlinks."""
+    """Atomically copy unmodified capture `png` to <run-folder>/.data/raw/<png.name>, refusing symlinks."""
     data_dir = png.parent.parent / ".data"
     raw_dir = data_dir / "raw"
     raw_path = raw_dir / png.name
@@ -1050,7 +1050,7 @@ def _draw_card(path, lines):
 def console_card(path, match=""):
     """The console-error evidence image (references/playwright-cli-tips.md, "Evidence image"): the open browser's
     console errors (`console error --all`), redacted, each different message once with its source and count, drawn as
-    a card at path (<run>/evidence/<name>.png). Prints {path, made} (made false with a note when Pillow is missing: no
+    a card at path (<run-folder>/evidence/<name>.png). Prints {path, made} (made false with a note when Pillow is missing: no
     image, the draft keeps its Console line); exit 1 when the console can't be read or no error holds `match` (nothing
     is saved then)."""
 

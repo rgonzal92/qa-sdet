@@ -1105,7 +1105,7 @@ def normalize_entry(raw: Any) -> JsonObj:
 
 
 def load_dups(run_dir: str | Path) -> dict[str, JsonObj]:
-    """Read `<run_dir>/.data/jira-dups.json` (v2 or legacy v1) into `{BUG-n: normalized_entry}`."""
+    """Read `<run-folder>/.data/jira-dups.json` (v2 or legacy v1) into `{BUG-n: normalized_entry}`."""
     path = Path(run_dir) / ".data" / "jira-dups.json"
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -1122,7 +1122,7 @@ def load_dups(run_dir: str | Path) -> dict[str, JsonObj]:
 
 
 def save_dups_v2(run_dir: str | Path, entries: Mapping[str, JsonObj]) -> JsonObj:
-    """Persist v2 duplicate records into `<run_dir>/.data/jira-dups.json`, preserving unrelated bug entries."""
+    """Persist v2 duplicate records into `<run-folder>/.data/jira-dups.json`, preserving unrelated bug entries."""
     existing = load_dups(run_dir)
     for bid, val in entries.items():
         existing[str(bid)] = normalize_entry(val)
@@ -1195,7 +1195,7 @@ def merge_entry(existing: JsonObj | None, addition: JsonObj) -> JsonObj:
 
 
 def record_assessment(run_dir: str | Path, bug_id: str, verdict: str, match: str = "", reason: str = "") -> JsonObj:
-    """Validate and persist a behavioral duplicate assessment onto `<run_dir>/.data/jira-dups.json`."""
+    """Validate and persist a behavioral duplicate assessment onto `<run-folder>/.data/jira-dups.json`."""
     bid = str(bug_id or "").strip().upper()
     if not BUG_ID_RE.fullmatch(bid):
         raise core.BadInput(f"dup-check: not a bug id: {bug_id!r} (expected BUG-n)")

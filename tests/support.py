@@ -44,7 +44,7 @@ def load_hook(name, path=ROOT / "hooks/guard.py"):
 
 
 def triage(run_dir, _flag, slug, *flags):
-    """What the retired `qa-mem signals-triage <run> --slug <slug> [--writes]` printed (finish prints the same): (0, its
+    """What the retired `qa-mem signals-triage <run-folder> --slug <slug> [--writes]` printed (finish prints the same): (0, its
     text, ""). The run file's named signals are left out, as the command did."""
     from qa_sdet import signals
 
@@ -78,7 +78,7 @@ def done(code, out="", err=""):
 
 
 def runfile(folder):
-    """qa-out/<run>/.data/run-x.json: where an explorer writes its run JSON."""
+    """qa-out/<run-folder>/.data/run-x.json: where an explorer writes its run JSON."""
     (folder / ".data").mkdir(parents=True, exist_ok=True)
     return folder / ".data" / "run-x.json"
 

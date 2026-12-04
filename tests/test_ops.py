@@ -560,7 +560,7 @@ class TicketFolderRename(Base):
 
 
 class Teardown(Base):
-    """`qa-mem teardown <project> <run> <slug> [--no-index]`: the coordinator's one call after each explorer (marker
+    """`qa-mem teardown <project> <run-folder> <slug> [--no-index]`: the coordinator's one call after each explorer (marker
     stop, the report in one pass, prune, next-action), printing what it needs to read instead of REPORT.md."""
 
     def setUp(self):
@@ -743,7 +743,7 @@ class Marker(Base):
         return [r for r in map(json.loads, log.read_text().splitlines()) if r["type"] == "run_summary"]
 
     def test_stop_keeps_the_runs_trace_beside_its_run_file(self):
-        """The hooks' lines of this run move to <run>/.data/trace-<slug>.jsonl: a resumed route adds to them."""
+        """The hooks' lines of this run move to <run-folder>/.data/trace-<slug>.jsonl: a resumed route adds to them."""
         d, e = self.start_run()
         self.lines(e - 1, {"t": "pw", "ts": 1})  # an older run's line
         self.lines(e, {"t": "q", "ts": 2, "d": "a", "k": "k1"}, {"t": "pw", "ts": 3, "k": "k1"})
@@ -1170,7 +1170,7 @@ class Prune(Base):
             self.assertFalse(snap.exists(), sso)
 
     def test_a_runs_scratch_files_go_at_teardown(self):
-        """<run>/scratch/ takes the explorer's throwaway snapshots and screenshots: page data nobody scrubbed, so the
+        """<run-folder>/scratch/ takes the explorer's throwaway snapshots and screenshots: page data nobody scrubbed, so the
         teardown's prune empties it and keeps the evidence."""
         run = self.rundir("2026-11-25-form")
         (run / "scratch").mkdir()
@@ -1182,7 +1182,7 @@ class Prune(Base):
         self.assertTrue((run / "evidence/BUG-1.png").exists())
 
     def test_a_runs_teardown_leaves_no_scratch_or_capture_folder(self):
-        """Run-level prune removes <run>/scratch/, <run>/.playwright-cli/ and qa-out/.playwright-cli/ whole, bottom-up,
+        """Run-level prune removes <run-folder>/scratch/, <run-folder>/.playwright-cli/ and qa-out/.playwright-cli/ whole, bottom-up,
         never through a link; the project's own .playwright-cli/ keeps its 7-day rule. An explore run in the home too."""
         outside = self.t / "outside"
         (outside / "keep").mkdir(parents=True)
@@ -1328,7 +1328,7 @@ class Prune(Base):
         self.assertEqual(sorted(p.name for p in outside.iterdir()), ["map-1.png", "snapshot.md"])
 
     def test_a_runs_teardown_takes_its_capture_folders_whatever_their_age(self):
-        """<run>/.playwright-cli/ and qa-out/.playwright-cli/ go whole at the teardown, captures from before this
+        """<run-folder>/.playwright-cli/ and qa-out/.playwright-cli/ go whole at the teardown, captures from before this
         explorer's brief too (a younger one than 7 days would stay under the age rule)."""
         run = ops.ticket_rundir(self.proj, "PROJ-1")
         b = time.time() - 3600

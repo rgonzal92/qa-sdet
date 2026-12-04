@@ -94,7 +94,7 @@ def has_image(p):
 
 
 def extra_bug_pngs(run_dir: Path, bid: str) -> list[Path]:
-    """Additional non-empty BUG-<n>-*.png screenshots in `<run>/evidence/` (excluding `<bid>-console.png` and never
+    """Additional non-empty BUG-<n>-*.png screenshots in `<run-folder>/evidence/` (excluding `<bid>-console.png` and never
     `.data/raw/*`), sorted naturally so `BUG-1-2.png` precedes `BUG-1-10.png`."""
     if not bid or not re.fullmatch(r"BUG-\d+", bid):
         return []

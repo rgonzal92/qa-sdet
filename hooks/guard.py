@@ -42,8 +42,9 @@ UNCHECKED_FORM = (
 )
 PROFILE_REASON = "the qa-sdet browser profile holds the signed-in QA session; only qa-mem browser-open may use it"
 DB_REASON = "{} on the qa-sdet memory DB directory is blocked (only qa-mem writes it)"
-RUN_FILES = "the explorer writes only in its run folder: <run>/{bugs,repro,evidence,scratch}/<file> and its .data/ "
-RUN_FILES += "logs (its run file through qa-mem case, record and finish); a throwaway file goes in <run>/scratch/"
+RUN_FILES = "the explorer writes only in its run folder: <run-folder>/{bugs,repro,evidence,scratch}/<file> and "
+RUN_FILES += "its .data/ logs (its run file through qa-mem case, record and finish); a throwaway file goes in "
+RUN_FILES += "<run-folder>/scratch/"
 
 # ---------- 1 Jira ----------
 ACLI_READ = {"view", "search", "list", "get", "help", "version", "whoami"}

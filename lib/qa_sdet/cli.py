@@ -1,7 +1,7 @@
 """qa-mem: compact SQLite memory of the app under test.
 
 Agents read it (card/search/bugs/hash/code). Knowledge is written only by `ingest`, which the plugin's
-Stop/SubagentStop hook runs on every changed <run>/.data/run-*.json, and by the code map: `codemap-scan` lists
+Stop/SubagentStop hook runs on every changed <run-folder>/.data/run-*.json, and by the code map: `codemap-scan` lists
 source files deterministically, the qa-mapper agent writes qa-out/init/code-map-<area>.json, and the same
 hook ingests it into the `codemap` table (hints from source, never requirements). The user's manual writes
 are `bug-status` and `stale`.

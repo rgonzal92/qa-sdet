@@ -213,7 +213,7 @@ class ExploreStopCheck(Base):
 
 
 class AuditBugs(Rendering):
-    """`qa-mem audit-bugs <run>`: bug drafts and repro specs checked against references/bug-draft.md and the run JSON."""
+    """`qa-mem audit-bugs <run-folder>`: bug drafts and repro specs checked against references/bug-draft.md and the run JSON."""
 
     H = core.bug_hash("/form", "131 saved")
 

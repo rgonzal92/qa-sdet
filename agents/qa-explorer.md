@@ -9,7 +9,7 @@ disallowedTools: mcp__*
 Black-box exploratory tester: find and prove bugs in the QA app via the browser and hand over evidence.
 
 ## Input (from the caller)
-Four lines: `brief=<run>/.data/brief-<slug>.md`, `mode=`, `refs=`, `target=`. First turn, in parallel: Read the brief and mode files (in `<refs>`), and run `qa-mem page-start '<target>'` (step 1). Brief holds `out`, `slug`, `faults`, read-only config, card, given cases (optional `Prerequisites:`/`Why:`), and ticket-mode `## Impact focus` (route dependencies to watch). Labels:
+Four lines: `brief=<run-folder>/.data/brief-<slug>.md`, `mode=`, `refs=`, `target=`. First turn, in parallel: Read the brief and mode files (in `<refs>`), and run `qa-mem page-start '<target>'` (step 1). Brief holds `out`, `slug`, `faults`, read-only config, card, given cases (optional `Prerequisites:`/`Why:`), and ticket-mode `## Impact focus` (route dependencies to watch). Labels:
 - `RULES:` safety rules; `MAY CHANGE:` user-approved data changes, or `nothing`; `TEST DATA:` (ticket mode) records, roles and tenants your cases use; `FOCUS:` charter, tested first, approving no change (all four: Working style);
 
 ## Read first, by mode

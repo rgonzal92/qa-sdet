@@ -437,7 +437,7 @@ def _saved_body(text, seen: set[Path] | None = None):
 
 
 def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
-    """`qa-mem body-check <run> --slug <slug> --all`: with the browser still open, save its request list as
+    """`qa-mem body-check <run-folder> --slug <slug> --all`: with the browser still open, save its request list as
     .data/requests-<slug>.log (merged_requests: the calls an earlier save listed stay), then read the body of every
     call triage would name (triage_signals'
     `unchecked`: GraphQL and RPC calls, writes, then failed calls; never a sign-in path) and record each verdict, at

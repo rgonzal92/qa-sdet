@@ -300,7 +300,7 @@ RULE_INFO = {  # code: (tier, category, title, what to do); a rule's text holds 
         "confirmed",
         "reliability",
         "Memory or the report lost part of a run",
-        "`qa-mem doctor` checks the config and the memory DB; `qa-mem report <run>` renders the report "
+        "`qa-mem doctor` checks the config and the memory DB; `qa-mem report <run-folder>` renders the report "
         "again. A stuck lock clears once no other qa-mem runs.",
     ),
     "browser_close_hung": (
@@ -396,7 +396,7 @@ RULE_INFO = {  # code: (tier, category, title, what to do); a rule's text holds 
         "suspected",
         "reliability",
         "Bug drafts keep failing the audit",
-        "`qa-mem audit-bugs <run>` lists each draft's gaps; `references/bug-draft.md` is what the drafts "
+        "`qa-mem audit-bugs <run-folder>` lists each draft's gaps; `references/bug-draft.md` is what the drafts "
         "are checked against.",
     ),
     "slow_permission_checks": (

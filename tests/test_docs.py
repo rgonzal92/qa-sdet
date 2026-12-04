@@ -187,7 +187,7 @@ class Docs(unittest.TestCase):
             self.assertIn(f"`{field}`", text("references/planning.md"), field)  # the optional report fields
 
     def test_the_handoff_runs_at_once_for_the_main_session_only(self):
-        """Stage 4 relays `qa-mem report '<run>' --handoff`: the guard approves it for the main session at once, and
+        """Stage 4 relays `qa-mem report '<run-folder>' --handoff`: the guard approves it for the main session at once, and
         refuses it to the explorer (a coordinator command); the docs that hand off name it so."""
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
@@ -202,7 +202,7 @@ class Docs(unittest.TestCase):
                 self.assertEqual(ev(""), (None, True))
                 self.assertIn("coordinator", ev("qa-sdet:qa-explorer")[0] or "")
         for rel in ("references/ticket-stages.md", "skills/qa-run/SKILL.md", "references/run-setup.md"):
-            self.assertIn("qa-mem report '<run>' --handoff", text(rel), rel)
+            self.assertIn("qa-mem report '<run-folder>' --handoff", text(rel), rel)
 
     def test_code_map_examples_ingest_whole(self):
         """Each example in code-map.md is one mapper's file: the hook ingests it with no row rejected or dropped."""
@@ -819,7 +819,7 @@ class Docs(unittest.TestCase):
                     chains = re.findall(r"```\n(.*?)```", text("references/run-setup.md"), re.S)
                     self.assertTrue(chains)
                     for block in chains:
-                        cmd = block.strip().replace("<project>", str(proj)).replace("<run>", str(run))
+                        cmd = block.strip().replace("<project>", str(proj)).replace("<run-folder>", str(run))
                         cmd = re.sub(r" \[[^\]]*\]", " --faults", cmd.replace("<route>", "/form"))
                         self.assertEqual(ev(cmd), (None, True), cmd)
                         self.assertIn("coordinator", ev(cmd, ex)[0] or "", cmd)  # they set the run marker
@@ -1150,9 +1150,9 @@ class Docs(unittest.TestCase):
                         cmd = (
                             span.replace("${CLAUDE_PROJECT_DIR}", str(proj))
                             .replace("<project>", str(proj))
-                            .replace("<run>", str(run))
-                            .replace("<run dir>", str(run))
-                            .replace("<run folder>", str(run))
+                            .replace("<run-folder>", str(run))
+                            .replace("<run-folder>", str(run))
+                            .replace("<run-folder>", str(run))
                             .replace("BUG-<n>", "BUG-1")
                             .replace("BUG-n", "BUG-1")
                         )

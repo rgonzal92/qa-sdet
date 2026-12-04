@@ -805,7 +805,7 @@ class Hooks(Base):
             cmds, ["qa-mem doctor && git status", "qa-mem card /x | head -2", "playwright-cli -s=qa click e1"]
         )
 
-    def test_a_failure_in_a_run_folder_is_logged_in_the_projects_qa_out(self):  # not qa-out/<run>/qa-out
+    def test_a_failure_in_a_run_folder_is_logged_in_the_projects_qa_out(self):  # not qa-out/<run-folder>/qa-out
         run = self.proj / "qa-out/PROJ-1/evidence"
         run.mkdir(parents=True)
         env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}

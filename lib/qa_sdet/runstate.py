@@ -289,7 +289,7 @@ def _sibling_states(run_dir):
 def next_action(run_dir, slug):
     """{action: continue | recover_sso | abort, block_scope, reason} for the coordinator after the explorer of
     run-<slug>.json: a page blocker doesn't stop the other routes (two in a row do: the app may be down), a sign-in
-    blocker is recovered with qa-login (the skill does it once per run), a browser one or a missing run file stops.
+    blocker is recovered with qa-login (the skill does it once per batch), a browser one or a missing run file stops.
     The row of page blockers is counted from these calls (.data/next-action.json) and starts again after an abort, so
     a --resume of the same folder isn't stopped by the run files of the session that stopped."""
     data = Path(run_dir) / ".data"

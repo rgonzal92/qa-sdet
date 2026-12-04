@@ -39,7 +39,7 @@ def resolve_draft(path, run_dir):
         own = (run_dir.parent if run_dir.name == ".data" else run_dir) / "bugs" / p.name
         return str(own) if not p.exists() and p.parent.name == "bugs" and own.is_file() else str(p)
     tries = [run_dir / p]
-    if run_dir.name == ".data":  # <run>/.data/run-<slug>.json: drafts sit in <run>/bugs/
+    if run_dir.name == ".data":  # <run-folder>/.data/run-<slug>.json: drafts sit in <run-folder>/bugs/
         tries.insert(0, run_dir.parent / p)
     for anc in (run_dir, *run_dir.parents):
         if anc.name == "qa-out":

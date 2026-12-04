@@ -292,7 +292,7 @@ def read_text(path):
 
 
 def brief_fields(run_dir: str | Path, slug: str) -> dict[str, str]:
-    """The `name: value` lines of the head of <run>/.data/brief-<slug>.md (_brief_head: route, target, out, slug,
+    """The `name: value` lines of the head of <run-folder>/.data/brief-<slug>.md (_brief_head: route, target, out, slug,
     run_id, mode, ...), up to its first `## ` section: what the card and page text below say never names the run. {}
     without a brief."""
     out: dict[str, str] = {}
@@ -330,7 +330,7 @@ AUTO_LOCATORS_MAX, AUTO_LOCATORS_BYTES = 400, 128 * 1024  # the sidecar's lines 
 
 
 def auto_locators_path(run_dir: str | Path, slug: str) -> Path:
-    """<run>/.data/auto-locators-<slug>.jsonl: the locators the run's tools saw work, for ingest to save."""
+    """<run-folder>/.data/auto-locators-<slug>.jsonl: the locators the run's tools saw work, for ingest to save."""
     return Path(run_dir) / ".data" / f"auto-locators-{slug}.jsonl"
 
 
@@ -576,7 +576,7 @@ def verb_totals(results):
 
 def capture_dirs(project):
     """The .playwright-cli/ folders of a project. playwright-cli writes one under the folder it is called from: the
-    project, qa-out/, a run folder, tickets/ or runs/ (qa-out/tickets/<run> and qa-out/runs/<run> too). A link is never
+    project, qa-out/, a run folder, tickets/ or runs/ (qa-out/tickets/<run-folder> and qa-out/runs/<run-folder> too). A link is never
     followed."""
     out_dir = Path(project) / "qa-out"
     folders = [Path(project), out_dir, *(d for d in out_dir.glob("*") if not d.is_symlink())]

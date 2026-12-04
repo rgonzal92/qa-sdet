@@ -687,7 +687,7 @@ def _scrub_run(run_dir):
 
 def _write_history(run_dir, d, notices):
     """.data/history.jsonl of a ticket run (d: results.load_run's read of it): one line per ticket verdict, date (of the
-    newest run file) and build. A report is rendered several times per run (each page's stop, the skill): a line for
+    newest run file) and build. A report is rendered several times per batch (each page's stop, the skill): a line for
     the same date, build and ticket replaces that ticket's last line, another date or build adds one. Best effort:
     never fails the report."""
     f = run_dir / ".data" / "history.jsonl"
@@ -759,7 +759,7 @@ def _render_or_notice(run_dir, loaded, notices):
 
 
 def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[Path, str]:
-    """(<run>/REPORT.md, the handoff text): write_report, and the handoff it rendered in the same pass (never written to
+    """(<run-folder>/REPORT.md, the handoff text): write_report, and the handoff it rendered in the same pass (never written to
     a file). Validation issues go in the handoff and in the plugin log (`report_validation`)."""
     run_dir = Path(run_dir).resolve()
     if not run_dir.is_dir() or not core.is_run_dir(run_dir):
@@ -809,7 +809,7 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[
 
 
 def write_report(run_dir: str | Path, index: bool = True) -> Path:
-    """<run>/REPORT.md and its Jira comments, the run's history line and, for a folder in qa-out with `index`, the
+    """<run-folder>/REPORT.md and its Jira comments, the run's history line and, for a folder in qa-out with `index`, the
     qa-out/README.md index. The folder is read once (results.load_run) and each run file's signals triaged once, for
     the history, the render and the audit alike."""
     return write_report_with_handoff(run_dir, index)[0]

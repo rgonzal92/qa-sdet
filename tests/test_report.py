@@ -130,7 +130,7 @@ class Report(Base):
         )
 
     def test_report_prints_its_path_and_with_handoff_what_the_operator_does_next(self):
-        """`qa-mem report <run>` prints REPORT.md's path, as before; `--handoff` prints what to do, the Jira commands
+        """`qa-mem report <run-folder>` prints REPORT.md's path, as before; `--handoff` prints what to do, the Jira commands
         and the filing blocks REPORT.md no longer holds, then the path."""
         d = self.rundir(plan=PLAN, runs=[("form", RUN_FORM), ("list", RUN_LIST)])
         (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n")
@@ -230,7 +230,7 @@ class Report(Base):
         self.assertIn(f"### Problems Reading This Folder\n\n{problems}", section(r, "Coverage and Limitations"))
         self.assertEqual(row(r, "Outcome"), ["Outcome", "Blocked"])  # a run file that can't be read
         self.assertIn(f"## Problems reading this folder\n\n{problems}", report.render_handoff(d))
-        self.assertEqual(cli("report", str(self.proj))[0], 2)  # not a qa-out/<run> folder
+        self.assertEqual(cli("report", str(self.proj))[0], 2)  # not a qa-out/<run-folder> folder
 
     def test_explore_kind(self):
         run = {**RUN_FORM, "mode": "explore", "cases": [], "bugs": [{**RUN_FORM["bugs"][0], "ticket": None}]}

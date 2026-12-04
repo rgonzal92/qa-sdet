@@ -73,7 +73,7 @@ def make_rundir(project, label, day=None, plan=False):
 
 
 def init_explore_plan(run, route, title):
-    """<run>/.data/plan.json of an explore run (references/planning.md), unless it has one: kind explore, `title`,
+    """<run-folder>/.data/plan.json of an explore run (references/planning.md), unless it has one: kind explore, `title`,
     `created` now, env (qaBaseUrl + the route, or qaBaseUrl; the config's browser), no ticket, case or question, and no
     `may_change` yet (run-setup's What the run may change fills it)."""
     f = Path(run) / ".data" / "plan.json"
@@ -659,7 +659,7 @@ def _brief_cases(job: Job):
 
 
 def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order | None = None) -> dict[str, object]:
-    """One explorer's setup: starts the run marker, picks the route's slug, writes <run>/.data/brief-<slug>.md (target,
+    """One explorer's setup: starts the run marker, picks the route's slug, writes <run-folder>/.data/brief-<slug>.md (target,
     run_id, flags, config, card, the cases it gives and their tickets' AC and test data, the project's qa-rules.md, the
     charter, known Jira bugs; scrubbed) and returns {slug, target, brief, mode, case_count (given), held}. Which
     cases: case_ids exactly,
@@ -771,7 +771,7 @@ def _held_notice(run, slug, given, held, run_id):
 
 
 def _keep_trace(rdir, slug, lines):
-    """Append this run's lines to <run>/.data/trace-<slug>.jsonl (a resumed route keeps its earlier ones). Not the
+    """Append this run's lines to <run-folder>/.data/trace-<slug>.jsonl (a resumed route keeps its earlier ones). Not the
     explorer's to write (guard EXPLORER_FILES); never through a link. Best effort. A line's `s` keeps its verb only:
     the first argument after it can be a word of page text or a typed value."""
     data = rdir / ".data"
@@ -903,7 +903,7 @@ def _remove_tree(top):
 def prune(project, days=7, t=None, run=None):
     """Delete page snapshots older than `days` (regular files only; links are never followed): the .playwright-cli/
     folder of the project, of qa-out/ and of each run folder. With a run folder also that
-    run's temp files: <run>/.data/snapshot*.md and map-*.png, its scratch/ and .playwright-cli/ folders and qa-out's
+    run's temp files: <run-folder>/.data/snapshot*.md and map-*.png, its scratch/ and .playwright-cli/ folders and qa-out's
     (removed whole: qa-out keeps a ticket's results only), and the snapshots taken since the run began (its newest
     brief: the dispatch of the explorer it tears down; without one its oldest file); its bugs/, evidence/ and repro/
     when left empty (an empty bugs/ reads as "bugs were found"). Evidence, bug drafts, repro specs, the JSON files and
@@ -1101,7 +1101,7 @@ def handoff_digest(text: str) -> str:
 
 
 def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = True) -> int:
-    """`qa-mem teardown <project> <run> <slug> [--no-index]`: the coordinator's one call after each explorer. An
+    """`qa-mem teardown <project> <run-folder> <slug> [--no-index]`: the coordinator's one call after each explorer. An
     explorer that ended without `qa-mem finish` (its run file missing or INCOMPLETE) gets its browser signals saved
     and its browser closed (its run file is left as it is); then the run marker stops, the report is written in one
     pass, the run's files not yet in memory are saved there (no main-session Stop hook does it: an explorer that ended

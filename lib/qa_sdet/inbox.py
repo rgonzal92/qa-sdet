@@ -654,7 +654,7 @@ def _run_projects(tickets, cfg, explicit=""):
 
 
 def save_dups(run_dir, found):
-    """Legacy stdin pipe: `found` `{BUG-n: acli search answer}` saved in `<run>/.data/jira-dups.json` as v2 entries,
+    """Legacy stdin pipe: `found` `{BUG-n: acli search answer}` saved in `<run-folder>/.data/jira-dups.json` as v2 entries,
     dropping the plan's own tickets and detecting soft errors or truncation; returns `{BUG-n: v2_entry}`."""
     plan = results.load_json(Path(run_dir) / ".data" / "plan.json", [])
     own = sorted({t["key"].strip().upper() for t in results.plan_tickets(plan if isinstance(plan, dict) else {})})
@@ -756,7 +756,7 @@ def _draft_signals_map(run, d, *, skip_linked=True):
 
 
 def dup_check_all(run_dir, *, as_json=False):
-    """`qa-mem dup-check <run> --all [--json] [--no-report]`: context-aware Jira duplicate search and selective
+    """`qa-mem dup-check <run-folder> --all [--json] [--no-report]`: context-aware Jira duplicate search and selective
     enrichment for every unfiled CONFIRMED draft at once, persisting v2 records (including skipped/failed) into
     `.data/jira-dups.json`."""
     run = Path(run_dir).resolve()
@@ -780,7 +780,7 @@ def dup_check_all(run_dir, *, as_json=False):
 
 
 def dup_check_bug(run_dir, bug_id, searches, *, as_json=False):
-    """`qa-mem dup-check <run> <BUG-n> --search '<alt>' [--json]`: follow-up expansion for one draft, merged into
+    """`qa-mem dup-check <run-folder> <BUG-n> --search '<alt>' [--json]`: follow-up expansion for one draft, merged into
     `.data/jira-dups.json`."""
     run = Path(run_dir).resolve()
     bid = str(bug_id or "").strip().upper()
@@ -823,7 +823,7 @@ def dup_check_bug(run_dir, bug_id, searches, *, as_json=False):
 
 
 def dup_assess(run_dir, bug_id, verdict, *, match="", reason=""):
-    """`qa-mem dup-check <run> <BUG-n> --assess <verdict> [--match <KEY>] [--reason '<why>']`: persist assessment."""
+    """`qa-mem dup-check <run-folder> <BUG-n> --assess <verdict> [--match <KEY>] [--reason '<why>']`: persist assessment."""
     entry = jira_dups.record_assessment(run_dir, bug_id, verdict, match=match, reason=reason)
     a = entry["assessment"]
     ref = f" ({a['match']})" if a["match"] else ""

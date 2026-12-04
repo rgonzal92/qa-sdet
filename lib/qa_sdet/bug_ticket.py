@@ -38,7 +38,7 @@ SUMMARY_CAP = 255  # Jira's summary field
 class ContextRequest:
     """What `qa-mem bug-context` works from: one of a file, a run's bug (by folder or ticket key) or a description."""
 
-    file: Path | None = None  # a bug draft (<run>/bugs/BUG-n.md) or any Markdown bug report
+    file: Path | None = None  # a bug draft (<run-folder>/bugs/BUG-n.md) or any Markdown bug report
     run: str | None = None  # a run folder (path or name), with `bug`
     ticket: str | None = None  # a ticket key whose folder holds the run, with `bug`
     bug: str | None = None  # BUG-n, or n
@@ -122,7 +122,7 @@ def _exists(p: Path) -> bool:
 
 
 def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str]]:
-    """(the run's part of the context, its attachments, the audit's warnings) of a draft in <run>/bugs/."""
+    """(the run's part of the context, its attachments, the audit's warnings) of a draft in <run-folder>/bugs/."""
     run, bid = draft.parent.parent, draft.stem
     d = results.load_run(run)
     title = re.match(r"#\s+(.+)", text)

@@ -78,7 +78,7 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "bug-status": "<hash-prefix> <" + "|".join(sorted(core.STATUSES)) + "> [--jira KEY]",
     "bug-sync": "[--jql]",
     "stale": "<build>",
-    "ingest": "<run.json> | ingest <qa-out or run dir>...   (a folder: every changed run file and code map; the hooks' call)",
+    "ingest": "<run.json> | ingest <qa-out or run folder>...   (a folder: every changed run file and code map; the hooks' call)",
     "code": "[route] [--kind route,locator,rule,api] | code --repos",
     "codemap-scan": "[--full] [--out DIR] <source folder>...",
     "init-status": "<init dir>",
@@ -92,24 +92,24 @@ COMMANDS = {  # name -> arguments, for `qa-mem` (no args), `qa-mem <cmd> --help`
     "api-probe": "<GET|HEAD|OPTIONS> <url> [--header 'Name: value' ...]",
     "probe": "broken|map|narrow|dark|keyboard | probe canary <typed text> | probe rows <css of a row>",
     "locators": "[route|page name]",
-    "dispatch": "<run dir> --route <route> [--mode ticket|explore] [--focus <charter>] "
+    "dispatch": "<run-folder> --route <route> [--mode ticket|explore] [--focus <charter>] "
     "[--faults] [--known-bugs <text>] [--open-record [--target-route <detail route>]] "
     "[--cases TC-2,TC-5 | --all]",
     "evidence": "<png> ([--selector <css>]... [--locator <pw-locator>]... [--ref <ref>]... | --no-box) [--keep-raw] --label <text>",
-    "teardown": "<project> <run dir> <slug> [--no-index]",
+    "teardown": "<project> <run-folder> <slug> [--no-index]",
     "console-card": "<png> [--match <text>]",
-    "report": "<run dir> [--handoff]",
-    "audit-bugs": "<run dir>",
-    "dup-check": "<run dir> --all [--json] [--no-report] | dup-check <run dir> <BUG-n> [--search <text>]... [--json] "
-    "| dup-check <run dir> <BUG-n> --assess <verdict> [--match <KEY>] [--reason <text>] "
+    "report": "<run-folder> [--handoff]",
+    "audit-bugs": "<run-folder>",
+    "dup-check": "<run-folder> --all [--json] [--no-report] | dup-check <run-folder> <BUG-n> [--search <text>]... [--json] "
+    "| dup-check <run-folder> <BUG-n> --assess <verdict> [--match <KEY>] [--reason <text>] "
     "| dup-check --query <text> [--jira-project <KEY>] [--exclude <K1,K2>] [--search <text>]... [--no-enrich] [--json]",
-    "body-check": "<run dir> --slug <slug> <#> | --all   (the response body of request <#> on stdin; --all reads "
+    "body-check": "<run-folder> --slug <slug> <#> | --all   (the response body of request <#> on stdin; --all reads "
     "every unchecked one from the open browser)",
-    "case": "<run dir> --slug <slug> <TC-id> PASS|FAIL|BLOCKED|QUESTION|NOT_RUN --note '<line>' [--evidence <png>]... "
+    "case": "<run-folder> --slug <slug> <TC-id> PASS|FAIL|BLOCKED|QUESTION|NOT_RUN --note '<line>' [--evidence <png>]... "
     "[--unannotated] [--evidence-error '<why>'] [--bug <id>]",
-    "record": "<run dir> --slug <slug> '<json fragment>'",
-    "finish": "<run dir> --slug <slug> [--close]",
-    "run-cases": "<run dir> --slug <slug> --steps '<json: {\"TC-1\": [step, ...], ...}>'",
+    "record": "<run-folder> --slug <slug> '<json fragment>'",
+    "finish": "<run-folder> --slug <slug> [--close]",
+    "run-cases": "<run-folder> --slug <slug> --steps '<json: {\"TC-1\": [step, ...], ...}>'",
     "plan-find": "<project> (--keys K1,K2 | --run DIR)",
     "prep": "<project> [<number|KEY>...] [--query <text>] [--repo <dir>]...",
     "trace-context": "<project> [--tickets K1,K2] [--query <text>] [--repo <dir>]...",

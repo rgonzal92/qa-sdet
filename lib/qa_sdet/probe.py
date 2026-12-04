@@ -155,7 +155,7 @@ def _scrub_body(text):
 
 
 def _note_probe(method, url, status):
-    """One line in <run>/.data/probes-<slug>.jsonl for a request api-probe sent in an explorer's run: the browser logs
+    """One line in <run-folder>/.data/probes-<slug>.jsonl for a request api-probe sent in an explorer's run: the browser logs
     it as it logs the page's own, and the report's signals leave it out (found live: a probe that failed on CORS was
     listed as a new severe app signal). Best effort: no run, or a file that can't be written, changes nothing."""
     for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):

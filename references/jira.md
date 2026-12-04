@@ -12,9 +12,9 @@ Read-only across all workflows (`qa-plan`, `qa-verify`, `qa-run`, `qa-explore`, 
 
 ### 1. Run the search
 - **Stage 1 / known bugs before execution (`qa-plan`, `qa-verify`):** `qa-mem dup-check --query '<summary, route and key terms>' --exclude <KEY> --no-enrich` (add `--jira-project <KEY>` when the config lacks `jiraProject`). Keep open and recently resolved keys with their status/lifecycle and summaries in `plan.json`'s `known_bugs`.
-- **Stage 4 / after a browser run (`qa-run`, `qa-verify`, `qa-explore`):** `qa-mem dup-check '<run>' --all --json --no-report` (checks all unfiled CONFIRMED drafts, saves enriched candidates and completeness status to `.data/jira-dups.json` without rendering `REPORT.md` yet).
+- **Stage 4 / after a browser run (`qa-run`, `qa-verify`, `qa-explore`):** `qa-mem dup-check '<run-folder>' --all --json --no-report` (checks all unfiled CONFIRMED drafts, saves enriched candidates and completeness status to `.data/jira-dups.json` without rendering `REPORT.md` yet).
 - **`/qa-sdet:qa-bug`:** `qa-mem bug-context` runs the same search automatically (pass `--jira-project <KEY>` when overriding `jiraProject`, or `--no-dup-check` when asked).
-- **Optional 1-round synonym expansion:** if initial hits return no strong match and the defect has obvious alternative domain terminology, run **at most one** follow-up expansion: `qa-mem dup-check '<run>' BUG-<n> --search '<alt phrase>' --json` (or `--search '<alt phrase>'` on `bug-context`).
+- **Optional 1-round synonym expansion:** if initial hits return no strong match and the defect has obvious alternative domain terminology, run **at most one** follow-up expansion: `qa-mem dup-check '<run-folder>' BUG-<n> --search '<alt phrase>' --json` (or `--search '<alt phrase>'` on `bug-context`).
 - **Deep inspection on demand:** for any unenriched (`enriched: false`) or ambiguous candidate, inspect via read-only `acli jira workitem view <KEY> --fields "summary,description,status,resolution,issuetype,priority,labels,components,issuelinks,updated" --json` and `acli jira workitem comment list --key <KEY> --json`.
 
 ### 2. Behavioral 4-way evaluation rubric
@@ -22,16 +22,16 @@ Compare **underlying behavior**—affected feature/route/endpoint, trigger/repro
 
 1. **`confirmed_duplicate` (open defect, same underlying root behavior):** Do **not** file a new bug.
    - In `qa-bug`: stop before `bug-stage` (unless the user explicitly overrides) and point to `<KEY>` (or offer a comment if new evidence applies).
-   - In Stage 4: persist `qa-mem dup-check '<run>' BUG-<n> --assess confirmed_duplicate --match <KEY> --reason '<why>'` before `qa-mem report '<run>' --handoff` (suppresses `workitem create` and prints a `comment create` command on `<KEY>`).
+   - In Stage 4: persist `qa-mem dup-check '<run-folder>' BUG-<n> --assess confirmed_duplicate --match <KEY> --reason '<why>'` before `qa-mem report '<run-folder>' --handoff` (suppresses `workitem create` and prints a `comment create` command on `<KEY>`).
 2. **`regression` (previously fixed defect `resolved_fixed` reproducing again):** Distinguish clearly from an active duplicate.
    - In `qa-bug`: pause and ask whether to reopen/comment on `<KEY>` or file a new linked regression ticket.
-   - In Stage 4: persist `qa-mem dup-check '<run>' BUG-<n> --assess regression --match <KEY> --reason '<why>'` so the handoff presents both reopen/comment on `<KEY>` and linked regression filing.
+   - In Stage 4: persist `qa-mem dup-check '<run-folder>' BUG-<n> --assess regression --match <KEY> --reason '<why>'` so the handoff presents both reopen/comment on `<KEY>` and linked regression filing.
    - For `resolved_rejected` (`Won't Do`, `Cannot Reproduce`, `Duplicate`): follow `issuelinks` to any canonical open ticket; if it was rejected/closed intentionally, surface that prior product decision before filing.
 3. **`likely_duplicate` (ambiguous behavioral overlap):** Never silently suppress a legitimate defect. Present a concise side-by-side behavioral comparison (this defect vs `<KEY>`).
    - In `qa-bug`: ask the user before staging.
-   - In Stage 4: persist `qa-mem dup-check '<run>' BUG-<n> --assess likely_duplicate --match <KEY> --reason '<why>'` so the handoff keeps the filing command behind a `Check before filing` warning.
+   - In Stage 4: persist `qa-mem dup-check '<run-folder>' BUG-<n> --assess likely_duplicate --match <KEY> --reason '<why>'` so the handoff keeps the filing command behind a `Check before filing` warning.
 4. **`related_distinct` (similar symptom or same page, demonstrably different root behavior/trigger/endpoint):** Proceed with filing a new bug ticket (optionally referencing `<KEY>`).
-   - In Stage 4: persist `qa-mem dup-check '<run>' BUG-<n> --assess related_distinct --match <KEY> --reason '<why>'` (omit `--match` when no candidate was close).
+   - In Stage 4: persist `qa-mem dup-check '<run-folder>' BUG-<n> --assess related_distinct --match <KEY> --reason '<why>'` (omit `--match` when no candidate was close).
 
 ### 3. Incomplete or failed search rule
 Never treat `status` `failed`, `partial`, `skipped`, or `truncated: true` as evidence that no duplicate exists. Report the exact reason (`acli` missing, auth expired -> `acli jira auth login`, permission denied, timeout, soft JSON error, or truncated results) and advise verifying in Jira before filing.

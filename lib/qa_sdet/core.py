@@ -897,7 +897,7 @@ def ensure_qa_out(path: str | Path) -> Path:
 
 TICKETS_DIR = "tickets"  # qa-out/tickets/<KEY>-<slug>/: one folder per Jira ticket
 ARCHIVE_DIR = "archive"  # qa-out/archive/<KEY>-<slug>/: ticket folders archived by qa-inbox
-RUN_DIR_HINT = "qa-out/tickets/<run>/, qa-out/runs/<run>/ or qa-out/<run>/"  # where a run folder sits, for errors
+RUN_DIR_HINT = "qa-out/tickets/<run-folder>/, qa-out/runs/<run-folder>/ or qa-out/<run-folder>/"  # where a run folder sits, for errors
 
 
 def _ensure_qa_subdir(path: str | Path, sub: str) -> Path:
@@ -953,7 +953,7 @@ RUN_ROOTS_ONLY = ("runs", TICKETS_DIR, ARCHIVE_DIR, "init", "traces", "bug-draft
 
 
 def is_run_dir(run: str | Path) -> bool:
-    """A run folder's place: qa-out/tickets/<run> (a ticket's), qa-out/runs/<run> (an explore run's) or qa-out/<run>
+    """A run folder's place: qa-out/tickets/<run-folder> (a ticket's), qa-out/runs/<run-folder> (an explore run's) or qa-out/<run-folder>
     (a text plan's, or a ticket's from before tickets/; not one of RUN_ROOTS_ONLY)."""
     run = Path(os.path.realpath(run))
     return (run.parent.name == "qa-out" and run.name not in RUN_ROOTS_ONLY) or (

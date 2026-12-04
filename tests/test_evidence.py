@@ -306,7 +306,7 @@ class Annotate(Base):
         (p.parent / "same.png").symlink_to(p)  # a link within the same project stays allowed
         self.assertEqual(evidence.evidence_png(p.parent / "same.png"), p.resolve())
 
-    def test_a_ticket_run_in_tickets_is_this_projects(self):  # qa-out/tickets/<run>/evidence: one folder deeper
+    def test_a_ticket_run_in_tickets_is_this_projects(self):  # qa-out/tickets/<run-folder>/evidence: one folder deeper
         p = self.rundir("tickets/PROJ-1-speed") / "evidence" / "TC-1.png"
         p.write_bytes(white_png(20, 20))
         self.assertEqual(evidence.evidence_png(p), p.resolve())

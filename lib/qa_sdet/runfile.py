@@ -1,4 +1,4 @@
-"""`qa-mem case`, `qa-mem record` and `qa-mem finish`: the explorer's run file, <run>/.data/run-<slug>.json, which the
+"""`qa-mem case`, `qa-mem record` and `qa-mem finish`: the explorer's run file, <run-folder>/.data/run-<slug>.json, which the
 tool writes and the explorer never does (the guard denies it that Write). `case` records one given case's result as it
 ends, `record` merges a JSON fragment of what else the run found, `finish` saves the browser's signals, triages them
 once, prints only what needs judgement, and closes the run and the browser. The first call starts the file from the
@@ -77,7 +77,7 @@ class CaseResult:
     case_id: str  # the id the brief gives it (TC-n)
     status: str  # PASS, FAIL, BLOCKED, QUESTION or NOT_RUN
     note: str  # PASS and FAIL: what was seen (`actual`); the others: which step and why (`notes`)
-    evidence: tuple[str, ...] | str = ()  # one or more <run>/evidence/<id>[-<slug>].png paths; () for none
+    evidence: tuple[str, ...] | str = ()  # one or more <run-folder>/evidence/<id>[-<slug>].png paths; () for none
     bug: str = ""  # BUG-n of a draft, a known bug's hash or a Jira key; a FAIL needs one
     unannotated: bool = False  # the image is a plain screenshot (qa-mem evidence failed): REPORT.md says so
     evidence_error: str = ""  # why screenshot capture failed (kept separate from app FAIL)
@@ -148,7 +148,7 @@ def _reopen(doc: JsonObj) -> None:
 
 # ---------- qa-mem case ----------
 def _case_image(run: Path, cid: str, path: str, bug_id: str = "") -> str:
-    """`evidence/<name>` of a case's image: <cid>[-<slug>].png in <run>/evidence/, or, for a FAIL with its BUG-<m>
+    """`evidence/<name>` of a case's image: <cid>[-<slug>].png in <run-folder>/evidence/, or, for a FAIL with its BUG-<m>
     (bug_id), that bug's BUG-<m>[-<slug>].png (found live: the explorer gave the bug's image it had just taken)."""
     ev_dir = (run / "evidence").resolve()
     given = Path(path)
@@ -167,7 +167,7 @@ def _case_image(run: Path, cid: str, path: str, bug_id: str = "") -> str:
 
 
 def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
-    """`qa-mem case <run> --slug S <id> <STATUS> --note '<line>' [--evidence <png>]... [--unannotated]
+    """`qa-mem case <run-folder> --slug S <id> <STATUS> --note '<line>' [--evidence <png>]... [--unannotated]
     [--evidence-error '<why>'] [--bug <id>]`: the case's entry in run-<slug>.json, put in place of any earlier one;
     the file starts from the brief when this attempt has none."""
     run = _run_dir(run_dir, "case")
@@ -393,7 +393,7 @@ def _stamp_bug_evidence(run: Path, frag: JsonObj) -> None:
 
 
 def merge(run_dir: str | Path, slug: str, text: str) -> str:
-    """`qa-mem record <run> --slug S '<json>'`: the fragment merged into run-<slug>.json (merged), checked whole as
+    """`qa-mem record <run-folder> --slug S '<json>'`: the fragment merged into run-<slug>.json (merged), checked whole as
     ingest checks it; a bad one is refused and the file stays as it was."""
     from . import ingest
 
@@ -514,7 +514,7 @@ def _signal_coverage(t: JsonObj) -> list[JsonObj]:
 
 
 def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
-    """`qa-mem finish <run> --slug S [--close]`: save the browser's signals (_save_signals), merge the earlier attempt's
+    """`qa-mem finish <run-folder> --slug S [--close]`: save the browser's signals (_save_signals), merge the earlier attempt's
     results back as the stop hook does (results.carry_prior), then print what needs judgement: the app signals no bug
     or note explains, the 200s still suspect, a missing stop_reason or summary, and what the stop check
     (audit.verify_run) would send back. Nothing left, or --close: the run is COMPLETED (a BLOCKED one stays BLOCKED)

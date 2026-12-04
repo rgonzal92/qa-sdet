@@ -1,6 +1,6 @@
 # qa-sdet
 
-A Claude Code plugin and Pi package for SDET work: it reads your Jira tickets, writes a test plan and test cases, runs them in the QA app with `playwright-cli`, hunts bugs around them, and renders one readable report per run with a verdict per ticket. A local SQLite memory of the app updates itself after every run.
+A Claude Code plugin and Pi package for SDET work: it reads your Jira tickets, writes a test plan and test cases, runs them in the QA app with `playwright-cli`, hunts bugs around them, and renders one readable report per ticket or exploration with a verdict per ticket. A local SQLite memory of the app updates itself after every run.
 
 New here? Read the [user guide](docs/GUIDE.md): what qa-sdet does, how to use it, and every command in plain words. Its Technical reference holds the full detail: every flag, the report and verdict rules, config, the guard, privacy, development and known limits. Agents working in this repo start at [AGENTS.md](AGENTS.md).
 

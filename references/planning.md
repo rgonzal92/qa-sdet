@@ -1,6 +1,6 @@
 # plan.json and test design
 
-The skill writes `<run>/.data/plan.json`; `qa-mem report '<run>'` renders it.
+The skill writes `<run-folder>/.data/plan.json`; `qa-mem report '<run-folder>'` renders it.
 
 ```json
 {

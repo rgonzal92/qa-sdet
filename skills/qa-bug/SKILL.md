@@ -1,14 +1,14 @@
 ---
 name: qa-bug
 description: "Turn a qa-sdet bug draft, a Markdown bug report or a described bug into a submission-ready Jira bug ticket, review it with the user word for word, and create it in Jira only after their approval. Use when the user wants to file, write up or submit a bug, or turn a draft or notes into a Jira ticket."
-argument-hint: "[<markdown file> | <run folder> BUG-n | <ticket key> BUG-n | <bug description>] [--jira-project <KEY>] [--parent <KEY>] [--link <KEY>] [--label <label>] [--priority <name>] [--no-dup-check]"
+argument-hint: "[<markdown file> | <run-folder> BUG-n | <ticket key> BUG-n | <bug description>] [--jira-project <KEY>] [--parent <KEY>] [--link <KEY>] [--label <label>] [--priority <name>] [--no-dup-check]"
 ---
 
 File a Jira bug from: $ARGUMENTS. Project: `${CLAUDE_PROJECT_DIR}`. No browser. Quote every argument in single quotes, each `'` inside written `'\''`.
 
 1. **Context**, in one message, in parallel: Read `${CLAUDE_SKILL_DIR}/../../references/jira-bug-ticket.md`, Read `${CLAUDE_SKILL_DIR}/../../references/jira.md`, and run one of:
    - a file: `qa-mem bug-context '${CLAUDE_PROJECT_DIR}' '<file>'`
-   - a run's bug: `qa-mem bug-context '${CLAUDE_PROJECT_DIR}' --run '<run folder>' --bug BUG-n` (or `--ticket <KEY> --bug BUG-n`)
+   - a run's bug: `qa-mem bug-context '${CLAUDE_PROJECT_DIR}' --run '<run-folder>' --bug BUG-n` (or `--ticket <KEY> --bug BUG-n`)
    - a description: `qa-mem bug-context '${CLAUDE_PROJECT_DIR}' --query '<what happens>'` (add `--route '<page>'` when known)
 
    Pass `--jira-project <KEY>` when the user gave one, and `--no-dup-check` when asked. No arguments: ask what bug to file, then stop.

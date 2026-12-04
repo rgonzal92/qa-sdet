@@ -186,7 +186,7 @@ def cmd_body_check(args: list[str]) -> int | None:
     o = usage.opts(args, valued=("--slug",), flags=("--all",))
     if o.get("--all"):
         if len(o["_"]) != 1 or not o.get("--slug") or not (Path(o["_"][0]) / ".data").is_dir():
-            raise core.BadInput("usage: qa-mem body-check <run dir> --slug <slug> --all   (the browser still open)")
+            raise core.BadInput("usage: qa-mem body-check <run-folder> --slug <slug> --all   (the browser still open)")
         from . import signals
 
         r = signals.sweep_bodies(o["_"][0], o["--slug"])
@@ -208,7 +208,9 @@ def cmd_body_check(args: list[str]) -> int | None:
             print("A real failure is a bug; a harmless one goes in notes by its method and path as printed here.")
         return 0
     if len(o["_"]) != 2 or not o.get("--slug") or not (Path(o["_"][0]) / ".data").is_dir() or not o["_"][1].isdigit():
-        raise core.BadInput("usage: <playwright-cli response-body <#>> | qa-mem body-check <run dir> --slug <slug> <#>")
+        raise core.BadInput(
+            "usage: <playwright-cli response-body <#>> | qa-mem body-check <run-folder> --slug <slug> <#>"
+        )
     from . import signals
 
     if signals.credential_request(o["_"][0], o["--slug"], o["_"][1]):  # stdin left unread: nothing to store or echo
@@ -222,7 +224,7 @@ def cmd_body_check(args: list[str]) -> int | None:
         + ": "
         + (
             "no body left to read (the browser drops a call's answer when the page navigates): not judged. Read "
-            "answers before a reload, all at once: qa-mem body-check <run dir> --slug <slug> --all"
+            "answers before a reload, all at once: qa-mem body-check <run-folder> --slug <slug> --all"
             if findings is None
             else "nothing suspicious (no error envelope, HTML page or leak signature)"
             if not findings
@@ -359,7 +361,7 @@ def cmd_dup_check(args: list[str]) -> int | None:
             raise core.BadInput(bad)
         print(inbox.dup_check_bug(pos[0], pos[1], o["--search"], as_json=bool(o.get("--json"))))
         return 0
-    # Legacy stdin pipe mode: <acli search JSON> | qa-mem dup-check <run dir> <BUG-n>
+    # Legacy stdin pipe mode: <acli search JSON> | qa-mem dup-check <run-folder> <BUG-n>
     if len(o) > 1 or len(pos) != 2 or not (Path(pos[0]) / ".data").is_dir() or not re.fullmatch(r"BUG-\d+", pos[1]):
         raise core.BadInput(bad)
     try:
@@ -374,7 +376,7 @@ def cmd_dup_check(args: list[str]) -> int | None:
 def cmd_audit_bugs(args: list[str]) -> int | None:
 
     if len(args) != 1 or not Path(args[0]).is_dir():
-        raise core.BadInput("usage: qa-mem audit-bugs <run dir>")
+        raise core.BadInput("usage: qa-mem audit-bugs <run-folder>")
     from . import audit
 
     found = audit.audit_bugs(args[0])

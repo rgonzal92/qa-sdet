@@ -200,7 +200,7 @@ def file_lint(data):
     _lib()
     from qa_sdet import core
 
-    if not core.is_run_dir(p.parent.parent):  # qa-out/tickets/<run>/, qa-out/runs/<run>/ or qa-out/<run>/
+    if not core.is_run_dir(p.parent.parent):  # a run folder in qa-out/tickets/, qa-out/runs/ or qa-out/
         return None
     try:
         text = p.read_text(encoding="utf-8-sig", errors="replace")
