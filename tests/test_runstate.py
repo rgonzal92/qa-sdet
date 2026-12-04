@@ -199,10 +199,10 @@ class PlanFindAndRetest(Rendering):
         self.assertNotIn("unknown in this run", checks)
         for asked in ("No screenshot", "Add ", "evidence/"):  # a pass needs no image (changed 2026-12-02)
             self.assertNotIn(asked, checks)
-        self.assertIn(
-            "\n- **TC-3** `[PASS]` — Sort. (verified on build 1.42, not re-run on 1.43)\n"
-            "- **TC-4** `[PASS]` — Ties. (verified on build 1.42, not re-run on 1.43)\n",
-            (d / "jira-comment-PROJ-2.txt").read_text(),
+        self.assertTrue(
+            (d / "jira-comment-PROJ-2.txt")
+            .read_text()
+            .startswith("**QA Status:** Partially Passed — 2 of 2 cases passed (2 on build 1.42) · build 1.42, 1.43\n")
         )
 
     def test_partial_retest_verdict_is_pass_with_notes_and_honest_draft(self):
@@ -223,18 +223,16 @@ class PlanFindAndRetest(Rendering):
             r,
         )
         draft = (d / "jira-comment.txt").read_text()
-        self.assertIn(
-            "\n- **TC-1** `[PASS]` — Save 130. (verified on build 1.42, not re-run on 1.43)\n"
-            "- **TC-2** `[PASS]` — Reject 131. Error shown.\n",
-            draft,
-        )
+        self.assertIn(" — 2 of 2 cases passed (1 on build 1.42) · build 1.43 ", draft)
         # If the retested case fails, the verdict is FAIL and so is the comment
         run_fail = {**RUN1, "build": "1.43", "cases": [{"id": "TC-2", "status": "FAIL", "actual": "Still saves 131"}]}
         d2, r2 = self.render_run([old, ("form", run_fail)], plan=plan)
         self.assertIn("\n\n❌ FAIL · ", report.render_handoff(d2))
         self.assertIn("\n**Failed** · ", r2)
         self.assertTrue(
-            (d2 / "jira-comment.txt").read_text().startswith("**QA Status:** Failed (1/2)\n\n**Build/Version:** 1.43")
+            (d2 / "jira-comment.txt")
+            .read_text()
+            .startswith("**QA Status:** Failed — 1 of 2 cases passed (1 on build 1.42) · build 1.43")
         )
 
 

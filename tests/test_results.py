@@ -1021,10 +1021,9 @@ class CarryPrior(Rendering):
         self.assertIn("**Expected:** Saved. **Actual:** Saved (verified on build 1.42, not re-run here).", r)
         self.assertEqual(sum(ln.startswith("| TC-1 |") for ln in r.splitlines()), 1)  # not also a current pass
         self.assertIn("| AC-1 | Saves 0-130 | TC-1 | Partially met: TC-1 passed on an earlier build only |", r)
-        prior_entry = (
-            r"\n- \*\*TC-1\*\* `\[PASS\]` — Save 130\.( Saved\.)? \(verified on build 1\.42, not re-run on 1\.43\)\n"
-        )
-        self.assertRegex(draft, prior_entry)  # the case says the build it passed on
+        # the comment counts it with the build it passed on, and its AC says so; a pass is never listed
+        self.assertTrue(draft.startswith("**QA Status:** Partially Passed — 2 of 2 cases passed (1 on build 1.42) · "))
+        self.assertIn("\n- AC-1 Saves 0-130 — Partially met: TC-1 passed on an earlier build only\n", draft)
 
     def stopped_before_list(self, build="1.42", **list_run):
         """A ticket's folder keeps every re-run's files: the 1.43 re-run stopped after /form, /list last ran on `build`."""
@@ -1043,10 +1042,10 @@ class CarryPrior(Rendering):
             ],
         )
         draft = (d / "jira-comment.txt").read_text()
-        self.assertTrue(draft.startswith("**QA Status:** Blocked (2/2)\n\n**Build/Version:** 1.43 ("), draft)
-        self.assertIn(  # which build it is from
-            "\n- **TC-2** `[PASS]` — Reject 131. Error shown. (verified on build 1.42, not re-run on 1.43)\n", draft
+        self.assertTrue(  # which build it is from
+            draft.startswith("**QA Status:** Blocked — 2 of 2 cases passed (1 on build 1.42) · build 1.43 ("), draft
         )
+        self.assertIn("\n- Why blocked: the run on /list ended BLOCKED: session expired.\n", draft)
 
     def test_a_pass_of_an_attempt_that_ended_blocked_does_not_stand_for_a_case_not_run_again(self):  # a false PASS
         # after a BLOCKED run dispatch gives every case again: its passes aren't trusted
@@ -1102,10 +1101,11 @@ class CarryPrior(Rendering):
             ],
         )
         draft = (d / "jira-comment.txt").read_text()
-        self.assertTrue(draft.startswith("**QA Status:** Partially Passed (2/2)\n\n**Build/Version:** 1.43 ("), draft)
-        self.assertIn(
-            "\n- **TC-2** `[PASS]` — Reject 131. Error shown. (verified on build 1.42, not re-run on 1.43)\n", draft
+        self.assertTrue(
+            draft.startswith("**QA Status:** Partially Passed — 2 of 2 cases passed (1 on build 1.42) · build 1.43 ("),
+            draft,
         )
+        self.assertIn("\n- AC-2 Rejects 131 — Partially met: TC-2 passed on an earlier build only\n", draft)
         _, r = self.stopped_before_list("unknown")
         self.assertIn("\n\nall 2 cases passed\n\n", r)  # an unknown build can't be compared: What to do names it
 
@@ -1136,8 +1136,8 @@ class CarryPrior(Rendering):
             self.assertNotRegex(report_md, "not re-run|prior build|earlier build|(verified|passed) on build 1.42")
             for text in (r, draft):  # no pass from 1.42 stands for this run
                 self.assertNotRegex(text, "not re-run|prior build|(PASS|passed) on build 1.42")
-            self.assertTrue(draft.startswith("**QA Status:** Blocked (1/2)\n\n**Build/Version:** "), draft)
-            self.assertIn("\n- **TC-2** `[BLOCKED]` — Reject 131. no zone to edit.\n", draft)
+            self.assertTrue(draft.startswith("**QA Status:** Blocked — 1 of 2 cases passed · build "), draft)
+            self.assertIn("\n- TC-2 [BLOCKED] Reject 131 — no zone to edit.\n", draft)
             self.assertEqual(report.run_summary(d)[2], "PROJ-1 ⛔ BLOCKED")
             self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"}), {"PROJ-1": "⛔ BLOCKED"})
 
@@ -1225,7 +1225,7 @@ class ReSightedDraft(Rendering):
         self.assertIn("### known bug abc123def456 Older crash", r)
         self.assertIn(" · 2 bugs", r)
         comment = (d / "jira-comment.txt").read_text()
-        self.assertEqual(comment.count("- **Bug:** Speed accepts 131 (HIGH)"), 1, comment)
+        self.assertEqual(comment.count("- Speed accepts 131 (HIGH) — "), 1, comment)
         bugs = results.run_bugs(
             [("form", {**form, "bugs": [seen("/form")]}), ("list", {**lst, "bugs": [seen("/list")]})]
         )

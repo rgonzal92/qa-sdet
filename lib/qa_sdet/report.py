@@ -202,8 +202,24 @@ def _todo(rep: Report, open_qs):
 
 
 def _to_post(rep: Report):
-    """The tickets with a Jira comment to post."""
-    return [t for t in rep.tickets if rep.info[t["key"]].name in rep.drafts]
+    """The tickets with a Jira comment to post: none before a run (a plan-stage comment is optional, _plan_post)."""
+    return [] if report_sections.unrun(rep) else [t for t in rep.tickets if rep.info[t["key"]].name in rep.drafts]
+
+
+def _plan_post(rep: Report):
+    """Before a run: the plan-stage Jira comments, optional to post (they give no verdict), and their commands."""
+    unrun = report_sections.unrun(rep)
+    keys = [t["key"] for t in rep.tickets if unrun and rep.info[t["key"]].name in rep.drafts]
+    if not keys:
+        return []
+    names = [rep.info[k].name for k in keys]
+    one = len(names) == 1
+    return [
+        f"Optional: the test plan's Jira comment{'' if one else 's'}, {', '.join(f'[{n}]({n})' for n in names)}, "
+        f"{'says' if one else 'say'} what the plan covers and what to answer before testing, with no verdict. To post "
+        f"{'it' if one else 'them'}, run the block below.",
+        report_blocks.post_block([(k, rep.run_abs / n) for k, n in zip(keys, names, strict=True)]),
+    ]
 
 
 def _heading(t):
@@ -282,7 +298,7 @@ def _run_head(rep: Report):
 def _head_blocks(rep: Report, open_qs):
     """The status line(s) under the handoff's title, then a plan's questions or a run's What to do."""
     if rep.kind in ("analysis", "plan"):
-        return _plan_head(rep, open_qs)
+        return _plan_head(rep, open_qs) + _plan_post(rep)
     blocks = _run_head(rep) + report_blocks.changes_lines(rep.changed)
     may = rep.folder.plan.get("may_change")
     may = [" ".join(x.split()) for x in may if isinstance(x, str) and x.strip()] if isinstance(may, list) else []
@@ -295,6 +311,7 @@ def _head_blocks(rep: Report, open_qs):
             "## What to do",
             report_blocks.numbered(todo) if todo else "Nothing needs your action.",
             *([report_blocks.post_block(posts)] if posts else []),  # in an item, a block makes the list loose
+            *_plan_post(rep),
         ]
     return blocks
 
@@ -408,7 +425,8 @@ def _folder(run_dir, cfg, cases, bugs, d, triaged, states):
 
 
 def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict]):
-    """Each ticket's results (rep.info) and, for one with a verdict, its Jira comment (rep.drafts)."""
+    """Each ticket's results (rep.info), then its Jira comment (rep.drafts): after a run, for one with a verdict; before
+    one, a plan's or a ticket folder's plan-stage comment (an analysis has none)."""
     cases, runs, triaged = rep.folder.cases, rep.runs, rep.triaged
     for t in rep.tickets:
         key = t["key"]
@@ -423,7 +441,7 @@ def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict]):
             or sorted({core.norm_build(r.get("build")) for _, r in runs})
             or sorted({core.norm_build(c.get("build")) for c in prior})
         )
-        rep.info[key] = i = report_blocks.TicketResult(
+        rep.info[key] = report_blocks.TicketResult(
             mine=mine,
             prior=prior,
             builds=builds,
@@ -433,8 +451,15 @@ def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict]):
             signals=[(triaged[k][0], s) for k in tested for s, _ in triaged[k][1][0]],  # its pages' unexplained signals
             name="jira-comment.txt" if rep.single else f"jira-comment-{key}.txt",
         )
-        if got[key].v != "NOT STARTED" and _safe_key(key):
-            rep.drafts[i.name] = report_jira.comment(t, i, rep.folder)
+    unrun = report_sections.unrun(rep)
+    for t in rep.tickets:  # a comment reads every ticket's results (an affected location's covering cases)
+        i = rep.info[t["key"]]
+        if not _safe_key(t["key"]):
+            continue
+        if unrun and rep.kind in ("plan", "ticket"):
+            rep.drafts[i.name] = report_jira.plan_comment(rep, t)
+        elif not unrun and i.verdict.v != "NOT STARTED":
+            rep.drafts[i.name] = report_jira.comment(rep, t)
 
 
 def _triage(run_dir, runs, cfg, baseline):

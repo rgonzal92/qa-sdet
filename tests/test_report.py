@@ -213,7 +213,14 @@ class Report(Base):
         h = report.render_handoff(d)
         self.assertIn("- PROJ-1: ⏳ NOT STARTED — testing hasn't started yet\n", h)
         self.assertIn("⏳ NOT STARTED · build not run yet · 0 of 2 cases passed · no bugs", h)
-        self.assertEqual(list(d.glob("jira-comment*")), [])  # nothing to say yet: no comment
+        comments = sorted(d.glob("jira-comment*"))  # the plan-stage comment of each ticket: no verdict yet
+        self.assertEqual([p.name for p in comments], ["jira-comment-PROJ-1.txt", "jira-comment-PROJ-2.txt"])
+        for p in comments:
+            self.assertTrue(p.read_text().startswith("**QA Status:** Not tested yet — test plan ready\n\n2 cases "))
+        self.assertNotIn("Post the Jira comment", h)  # optional, never a verdict to post
+        self.assertIn(
+            "Optional: the test plan's Jira comments, [jira-comment-PROJ-1.txt](jira-comment-PROJ-1.txt), ", h
+        )
 
     def test_empty_folder_and_broken_files(self):
         d = self.rundir("2026-11-20-x")
@@ -276,7 +283,14 @@ class Report(Base):
         self.assertTrue(report.render_report(one).startswith("# PROJ-1 — Speed limit form\n\n"))
         self.assertEqual(
             report.render_handoff(one).rstrip("\n").split("\n\n"),
-            ["# QA handoff — PROJ-1: Speed limit form", "plan · 2026-11-23 · not run yet · 2 cases"],
+            [
+                "# QA handoff — PROJ-1: Speed limit form",
+                "plan · 2026-11-23 · not run yet · 2 cases",
+                "Optional: the test plan's Jira comment, [jira-comment.txt](jira-comment.txt), says what the plan covers"
+                " and what to answer before testing, with no verdict. To post it, run the block below.",
+                "```sh\nacli jira workitem comment create --key PROJ-1 --body-file "
+                f"{one.resolve() / 'jira-comment.txt'}\n```",
+            ],
         )
 
     def test_analysis_kind(self):
@@ -712,13 +726,11 @@ class Layout(Rendering):
         self.assertNotIn("| Ticket", h)  # one ticket: no table
         self.assertEqual(
             (d / "jira-comment.txt").read_text(),
-            "**QA Status:** Passed (2/2)\n\n"
-            "**Build/Version:** 1.42 (Release-A-3.5.0, Release-B-3.5.0)\n\n"
-            "### Test Results\n\n"
-            "- **TC-1** `[PASS]` — Save 130. Saved.\n"
-            "- **TC-2** `[PASS]` — Reject 131. Error shown.\n\n"
-            "### Additional Notes\n\n"
-            "- **Fixed:** Speed no longer accepts 131.\n",
+            "**QA Status:** Passed — 2 of 2 cases passed · build 1.42 (Release-A-3.5.0, Release-B-3.5.0)\n\n"
+            "Tested: Speed limit form. Fixed: Speed no longer accepts 131.\n\n"
+            "**Acceptance criteria**\n\n"
+            "- AC-1 Saves 0-130 — Met\n"
+            "- AC-2 Rejects 131 — Met\n",
         )
 
     def test_lists_are_tight_with_a_blank_line_only_below_a_fence_or_a_fold(self):
@@ -2192,9 +2204,10 @@ class ResultsColumns(Rendering):
         self.assertEqual([row(res, f"TC-{n}")[3].strip("*") for n in range(1, 8)], words)
         self.assertIn("1 of 7 cases passed, 1 failed, 1 blocked, 2 inconclusive and 2 not run on build 1.42", r)
         comment = (d / "jira-comment.txt").read_text()
-        for n, word in enumerate(words, 1):
-            self.assertIn(f"- **TC-{n}** `[{word}]`", comment)
-        self.assertIn("**QA Status:** Failed (1/7)", comment)
+        for n, word in enumerate(words[1:], 2):  # every one but the pass, which is only counted
+            self.assertIn(f"- TC-{n} [{word}] t{n} — ", comment)
+        self.assertNotIn("TC-1 ", comment)
+        self.assertIn("**QA Status:** Failed — 1 of 7 cases passed", comment)
         self.assertIn("\n**Failed** · ", r)
 
 
@@ -2407,9 +2420,10 @@ class Validation(Rendering):
         for name, (text, said) in structure.items():
             with self.subTest(name):
                 self.assertTrue(any(said in x for x in check(text)), check(text))
-        comment = {"jira-comment.txt": rep.drafts["jira-comment.txt"].replace("Failed (1/2)", "Passed (2/2)")}
+        comment = {"jira-comment.txt": rep.drafts["jira-comment.txt"].replace("Failed — 1 of 2", "Passed — 2 of 2")}
         self.assertTrue(
-            any("jira-comment.txt says **QA Status:** Passed (2/2)" in x for x in check(r, comment)), check(r, comment)
+            any("jira-comment.txt says **QA Status:** Passed — 2 of 2 cases passed" in x for x in check(r, comment)),
+            check(r, comment),
         )
         self.assertEqual(runtime(r.replace(tc2, f"{tc2}\n{tc2}")), [])  # structure: not checked at runtime
         missing = report_sections.EvidenceItem(label="screenshot", desc="x", rel="evidence/TC-2.png")
@@ -2451,8 +2465,9 @@ class Validation(Rendering):
         return out, free
 
     def test_issues_go_in_the_handoff_and_the_plugin_log(self):
-        plan = {**PLAN1_ANSWERED, "cases": [{**PLAN1["cases"][0], "title": "[Scenario]"}, PLAN1["cases"][1]]}
-        d = self.rundir("tickets/PROJ-1", plan=plan, runs=[("form", RUN1)])  # a template placeholder left in a case
+        acs = [{"id": "AC-1", "text": "[Scenario]"}, PLAN1["tickets"][0]["acs"][1]]
+        plan = {**PLAN1_ANSWERED, "tickets": [{**PLAN1["tickets"][0], "acs": acs}]}
+        d = self.rundir("tickets/PROJ-1", plan=plan, runs=[("form", RUN1)])  # a template placeholder left in an AC
         (path, handoff), free = self.lock_free_at_each_notice(d)
         self.assertEqual(free, [True])  # its notice never waits on the report's own qa-out lock
         self.assertIn(

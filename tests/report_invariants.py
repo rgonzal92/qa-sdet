@@ -96,13 +96,20 @@ def _status(text):
 
 
 def _check_parity(rep, text, drafts):
-    """Each Jira comment's QA Status and passed/total are the verdict's, and REPORT.md states that outcome for it."""
+    """Each Jira comment's QA Status and passed/total are the verdict's, and REPORT.md states that outcome for it;
+    before a run, the comment and REPORT.md both say Not tested yet."""
     issues = []
     for t in rep.tickets:
         name = rep.info[t["key"]].name
         if name not in drafts:
             continue
-        m = re.match(r"\*\*QA Status:\*\* (.+?) \((\d+)/(\d+)\)", drafts[name])
+        if report_sections.unrun(rep):
+            if not drafts[name].startswith(f"**QA Status:** {report_sections.NOT_TESTED_YET} — test plan ready\n"):
+                issues.append(f"{name} is no plan-stage comment, yet nothing ran")
+            elif _status(text)[0] != report_sections.NOT_TESTED_YET:
+                issues.append(f"REPORT.md's status line is not {report_sections.NOT_TESTED_YET}, as {name} says")
+            continue
+        m = re.match(r"\*\*QA Status:\*\* (.+?) — (\d+) of (\d+) cases? passed", drafts[name])
         got = rep.info[t["key"]].verdict
         outcome, passed, total = got.outcome, got.passed, got.total
         if m is None or (m.group(1), int(m.group(2)), int(m.group(3))) != (outcome, passed, total):
