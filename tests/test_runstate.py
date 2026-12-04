@@ -9,7 +9,7 @@ import unittest
 
 from support import PLAN, PLAN1, PLAN1_ANSWERED, RUN1, RUN_FORM, Rendering, cli
 
-from qa_sdet import core, inbox, report, results, runstate
+from qa_sdet import core, inbox, report, results, run_folder, runstate
 
 
 class PlanFindAndRetest(Rendering):
@@ -243,7 +243,7 @@ class NewestRun(Rendering):
         import time
 
         t = time.time() - seconds
-        for f in (d, d / ".data/plan.json", *d.glob(".data/run-*.json")):
+        for f in (d, run_folder.plan(d), *run_folder.run_files(d)):
             os.utime(f, (t, t))
 
     def test_a_combined_run_is_no_single_tickets_latest_run(self):  # 0.37: no retest from another folder's slice
@@ -312,7 +312,7 @@ class NewestRun(Rendering):
         self.age(self.rundir("2026-11-20-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", passed)]))
         d = self.rundir("PROJ-1", plan=PLAN1_ANSWERED)
         for cut in ('{"target": "/form", "cases": [{"id": "TC-2", "status": "FA', "", "null"):
-            (d / ".data/run-form.json").write_text(cut)  # the explorer was interrupted while it wrote
+            run_folder.run_file(d, "form").write_text(cut)  # the explorer was interrupted while it wrote
             self.assertEqual(inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"})["PROJ-1"], "⛔ BLOCKED", cut)
 
 
@@ -331,7 +331,7 @@ class TicketFolder(Rendering):
     )
 
     def history(self, d):
-        f = d / ".data/history.jsonl"
+        f = run_folder.history(d)
         return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
 
     def test_plan_find_on_a_ticket_folder(self):
@@ -340,7 +340,7 @@ class TicketFolder(Rendering):
         self.assertEqual(found["reusable_plan"]["run_dir"], str(d.resolve()))
         self.assertEqual(found["latest_run"]["name"], "PROJ-1")  # the folder is the run, even before it ran
         self.assertFalse(found["latest_run"]["can_retest"])
-        (d / ".data/run-form.json").write_text(json.dumps(self.ran(("TC-1", "PASS"), status="INCOMPLETE")))
+        run_folder.run_file(d, "form").write_text(json.dumps(self.ran(("TC-1", "PASS"), status="INCOMPLETE")))
         found = runstate.plan_find(self.proj, keys=["PROJ-1"])
         lr = found["latest_run"]
         self.assertIsNone(found["reusable_plan"])  # a case ran: the plan is this run's, re-run in place
@@ -477,7 +477,7 @@ class TicketFolder(Rendering):
     def test_index_and_header_date_a_ticket_folder_by_its_newest_run_file(self):
         d = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN1)])
         t = time.mktime((2026, 11, 20, 12, 0, 0, 0, 0, -1))  # local noon: the date folder names use
-        os.utime(d / ".data/run-form.json", (t, t))
+        os.utime(run_folder.run_file(d, "form"), (t, t))
         e = self.rundir("2026-11-22-plan-form", plan={"kind": "plan", "title": "/form", "tickets": [], "cases": []})
         report.write_report(e)
         report.write_report(d)
@@ -497,7 +497,7 @@ class TicketFolder(Rendering):
         # turn its FAIL into "not run yet" in REPORT.md, the index, the inbox and trace, nor remove the Jira comment
         d = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN_FORM)])
         report.write_report(d)
-        (d / ".data/plan.json").write_text(json.dumps({**PLAN1, "kind": "plan"}))
+        run_folder.plan(d).write_text(json.dumps({**PLAN1, "kind": "plan"}))
         report.write_report(d)
         self.assertIn("PROJ-1 ❌ FAIL", report.run_summary(d)[2])
         self.assertTrue((d / "jira-comment.txt").is_file())
@@ -522,9 +522,7 @@ class TicketFolder(Rendering):
         )
         report.write_report(t)
         verdict = report.run_summary(t)[2]
-        (t / ".data/plan.json").write_text(
-            json.dumps({**analysis, "tickets": [{**PLAN1["tickets"][0], "key": "PROJ-2"}]})
-        )
+        run_folder.plan(t).write_text(json.dumps({**analysis, "tickets": [{**PLAN1["tickets"][0], "key": "PROJ-2"}]}))
         report.write_report(t)
         self.assertEqual(report.run_summary(t)[2], verdict)
         self.assertIn("kind `analysis`", (t / "REPORT.md").read_text())
@@ -533,17 +531,17 @@ class TicketFolder(Rendering):
 
     def test_history_one_line_per_date_build_and_ticket(self):
         d = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", self.ran(("TC-1", "PASS"), ("TC-2", "PASS")))])
-        day = time.strftime("%Y-%m-%d", time.localtime((d / ".data/run-form.json").stat().st_mtime))
+        day = time.strftime("%Y-%m-%d", time.localtime(run_folder.run_file(d, "form").stat().st_mtime))
         report.write_report(d)
         line = {"date": day, "build": "1.42", "ticket": "PROJ-1", "verdict": "PASS"}
         self.assertEqual(self.history(d), [{**line, "cases": {"pass": 2, "fail": 0, "other": 0}, "bugs": 0}])
         report.write_report(d)  # rendered again (the stop hook, then the skill): still one line
         self.assertEqual(len(self.history(d)), 1)
-        (d / ".data/run-form.json").write_text(json.dumps(self.ran(("TC-1", "PASS"), ("TC-2", "FAIL"))))
+        run_folder.run_file(d, "form").write_text(json.dumps(self.ran(("TC-1", "PASS"), ("TC-2", "FAIL"))))
         report.write_report(d)  # the same day and build, re-run: the line is updated, not added
         failed = {**line, "verdict": "FAIL", "cases": {"pass": 1, "fail": 1, "other": 0}, "bugs": 0}
         self.assertEqual(self.history(d), [failed])
-        (d / ".data/run-form.json").write_text(
+        run_folder.run_file(d, "form").write_text(
             json.dumps(self.ran(("TC-1", "PASS"), ("TC-2", "BLOCKED"), build="1.43"))
         )
         report.write_report(d)  # a new build: a new line
@@ -565,13 +563,13 @@ class TicketFolder(Rendering):
         d = self.rundir("PROJ-2", plan=PLAN1, runs=[("form", RUN1)])
         outside = self.t / "outside.jsonl"
         outside.write_text("mine\n")
-        (d / ".data/history.jsonl").symlink_to(outside)
+        run_folder.history(d).symlink_to(outside)
         report.write_report(d)
         self.assertEqual(outside.read_text(), "mine\n")
-        self.assertTrue((d / ".data/history.jsonl").is_symlink())
+        self.assertTrue(run_folder.history(d).is_symlink())
         self.assertTrue((d / "REPORT.md").read_text().startswith("# PROJ-1 — "))  # the report is written
-        (d / ".data/history.jsonl").unlink()
-        (d / ".data/history.jsonl").mkdir()  # can't be read or replaced
+        run_folder.history(d).unlink()
+        run_folder.history(d).mkdir()  # can't be read or replaced
         (d / "REPORT.md").unlink()
         self.assertEqual(cli("report", str(d))[0], 0)  # best effort: a history problem never fails the report
         self.assertTrue((d / "REPORT.md").is_file())
@@ -586,7 +584,7 @@ class NextAction(Rendering):
         self.n = getattr(self, "n", 0) + 1  # a folder of its own each time: an earlier run file would make a streak
         d = self.rundir(f"{top}2026-11-25-multi-{self.n}", plan={"kind": "ticket", "tickets": [], "cases": []})
         for i, (slug, run) in enumerate(runs):
-            f = d / f".data/run-{slug}.json"
+            f = run_folder.run_file(d, slug)
             f.write_text(json.dumps(run))
             os.utime(f, (time.time() - 100 + i, time.time() - 100 + i))
         return d
@@ -620,7 +618,7 @@ class NextAction(Rendering):
 
         self.config(qaBaseUrl="https://qa.example.com")
         d = self.folder()
-        brief = d / ".data/brief-p.md"
+        brief = run_folder.brief(d, "p")
         brief.write_text("route: /p\ntarget: https://qa.example.com/p\nrun_id: ticket-p-1\nmode: ticket\n")
         os.utime(brief, (time.time() - 60,) * 2)
         q = lambda *a: cli(a[0], str(d), "--slug", "p", *a[1:])
@@ -652,15 +650,15 @@ class NextAction(Rendering):
         blocked = {"status": "BLOCKED", "block_scope": "page", "summary": "500"}
         a, b, later = self.folder(("a", blocked)), self.folder(("b", blocked)), self.folder(("c", blocked))
         self.assertEqual(runstate.next_action(a, "a")["action"], "continue")
-        (b / ".data/brief-b.md").write_text("route: /b\n")  # dispatched right after that answer
-        os.utime(b / ".data/run-b.json", (time.time() + 60,) * 2)
+        run_folder.brief(b, "b").write_text("route: /b\n")  # dispatched right after that answer
+        os.utime(run_folder.run_file(b, "b"), (time.time() + 60,) * 2)
         nxt = runstate.next_action(b, "b")
         self.assertEqual(nxt["action"], "abort", nxt)
         self.assertIn("2 pages in a row", nxt["reason"])
         self.assertEqual(runstate.next_action(a, "a")["action"], "continue")  # control: a blocker from an hour ago
-        (later / ".data/brief-c.md").write_text("route: /c\n")
-        os.utime(later / ".data/brief-c.md", (time.time() + 3600,) * 2)
-        os.utime(later / ".data/run-c.json", (time.time() + 3660,) * 2)
+        run_folder.brief(later, "c").write_text("route: /c\n")
+        os.utime(run_folder.brief(later, "c"), (time.time() + 3600,) * 2)
+        os.utime(run_folder.run_file(later, "c"), (time.time() + 3660,) * 2)
         self.assertEqual(runstate.next_action(later, "c")["action"], "continue")
 
     def test_the_ticket_before_counts_from_tickets_and_from_qa_outs_top(self):
@@ -673,8 +671,8 @@ class NextAction(Rendering):
                 a, b = self.folder(("a", blocked), top=first), self.folder(("b", blocked), top=then)
                 try:
                     self.assertEqual(runstate.next_action(a, "a")["action"], "continue")
-                    (b / ".data/brief-b.md").write_text("route: /b\n")
-                    os.utime(b / ".data/run-b.json", (time.time() + 60,) * 2)
+                    run_folder.brief(b, "b").write_text("route: /b\n")
+                    os.utime(run_folder.run_file(b, "b"), (time.time() + 60,) * 2)
                     self.assertEqual(runstate.next_action(b, "b")["action"], "abort")
                 finally:  # a fresh qa-out for the next pair: no folder of this one counts there
                     shutil.rmtree(a)
@@ -687,23 +685,23 @@ class NextAction(Rendering):
         blocked, ok = {"status": "BLOCKED", "block_scope": "page", "summary": "500"}, {"status": "COMPLETED"}
         a, b = self.folder(("a", blocked)), self.folder(("b1", ok), ("b2", blocked))
         self.assertEqual(runstate.next_action(a, "a")["action"], "continue")
-        (b / ".data/brief-b1.md").write_text("route: /b1\n")
-        os.utime(b / ".data/run-b1.json", (time.time() + 30,) * 2)
+        run_folder.brief(b, "b1").write_text("route: /b1\n")
+        os.utime(run_folder.run_file(b, "b1"), (time.time() + 30,) * 2)
         self.assertEqual(runstate.next_action(b, "b1")["action"], "continue")
-        (b / ".data/brief-b2.md").write_text("route: /b2\n")
-        os.utime(b / ".data/brief-b2.md", (time.time() + 40,) * 2)
-        os.utime(b / ".data/run-b2.json", (time.time() + 60,) * 2)
+        run_folder.brief(b, "b2").write_text("route: /b2\n")
+        os.utime(run_folder.brief(b, "b2"), (time.time() + 40,) * 2)
+        os.utime(run_folder.run_file(b, "b2"), (time.time() + 60,) * 2)
         nxt = runstate.next_action(b, "b2")
         self.assertEqual(nxt["action"], "continue", nxt)
         # control, three tickets: A blocked, C's one route completed, then B's first route blocked
         a, c, b = self.folder(("a", blocked)), self.folder(("c", ok)), self.folder(("b", blocked))
         self.assertEqual(runstate.next_action(a, "a")["action"], "continue")
-        (c / ".data/brief-c.md").write_text("route: /c\n")
-        os.utime(c / ".data/run-c.json", (time.time() + 30,) * 2)
+        run_folder.brief(c, "c").write_text("route: /c\n")
+        os.utime(run_folder.run_file(c, "c"), (time.time() + 30,) * 2)
         self.assertEqual(runstate.next_action(c, "c")["action"], "continue")
-        (b / ".data/brief-b.md").write_text("route: /b\n")
-        os.utime(b / ".data/brief-b.md", (time.time() + 40,) * 2)
-        os.utime(b / ".data/run-b.json", (time.time() + 60,) * 2)
+        run_folder.brief(b, "b").write_text("route: /b\n")
+        os.utime(run_folder.brief(b, "b"), (time.time() + 40,) * 2)
+        os.utime(run_folder.run_file(b, "b"), (time.time() + 60,) * 2)
         nxt = runstate.next_action(b, "b")
         self.assertEqual(nxt["action"], "continue", nxt)
 
@@ -711,10 +709,10 @@ class NextAction(Rendering):
         blocked = {"status": "BLOCKED", "block_scope": "page", "summary": "403"}
         d = self.folder(("a", blocked))
         self.assertEqual(runstate.next_action(d, "a")["action"], "continue")
-        (d / ".data/run-b.json").write_text(json.dumps({**blocked, "summary": "500"}))
+        run_folder.run_file(d, "b").write_text(json.dumps({**blocked, "summary": "500"}))
         self.assertEqual(runstate.next_action(d, "b")["action"], "abort")  # 2 in a row: the run stops
-        (d / ".data/run-a.json").write_text(json.dumps(blocked))  # --resume: /a first again, still a 403
-        os.utime(d / ".data/run-a.json")
+        run_folder.run_file(d, "a").write_text(json.dumps(blocked))  # --resume: /a first again, still a 403
+        os.utime(run_folder.run_file(d, "a"))
         self.assertEqual(runstate.next_action(d, "a")["action"], "continue")
         self.assertEqual(
             runstate.next_action(d, "a")["action"], "continue"
@@ -727,14 +725,14 @@ class NextAction(Rendering):
         d = self.folder(("a", blocked))
         self.assertEqual(runstate.next_action(d, "a")["action"], "continue")  # one so far
         time.sleep(0.01)
-        (d / ".data/brief-b.md").write_text("b")  # /b was dispatched, then the session stopped: no answer for it
-        (d / ".data/brief-c.md").write_text("c")  # --resume starts with /c, also blocked
-        (d / ".data/run-c.json").write_text(json.dumps(blocked))
+        run_folder.brief(d, "b").write_text("b")  # /b was dispatched, then the session stopped: no answer for it
+        run_folder.brief(d, "c").write_text("c")  # --resume starts with /c, also blocked
+        run_folder.run_file(d, "c").write_text(json.dumps(blocked))
         self.assertEqual(runstate.next_action(d, "c")["action"], "continue")
         d2 = self.folder(("a", blocked))
         self.assertEqual(runstate.next_action(d2, "a")["action"], "continue")  # stopped right after this answer
-        (d2 / ".data/run-a.json").write_text(json.dumps(blocked))  # --resume runs /a again, still a 403
-        os.utime(d2 / ".data/run-a.json", (time.time() + 5, time.time() + 5))
+        run_folder.run_file(d2, "a").write_text(json.dumps(blocked))  # --resume runs /a again, still a 403
+        os.utime(run_folder.run_file(d2, "a"), (time.time() + 5, time.time() + 5))
         self.assertEqual(runstate.next_action(d2, "a")["action"], "continue")
 
     def test_a_sign_in_recovered_mid_row_keeps_the_row(
@@ -744,10 +742,14 @@ class NextAction(Rendering):
 
         d = self.folder(("b", {"status": "BLOCKED", "block_scope": "page", "summary": "500"}))
         self.assertEqual(runstate.next_action(d, "b")["action"], "continue")
-        (d / ".data/run-c.json").write_text(json.dumps({"status": "BLOCKED", "block_scope": "session", "summary": "x"}))
+        run_folder.run_file(d, "c").write_text(
+            json.dumps({"status": "BLOCKED", "block_scope": "session", "summary": "x"})
+        )
         self.assertEqual(runstate.next_action(d, "c")["action"], "recover_sso")
-        (d / ".data/run-c.json").write_text(json.dumps({"status": "BLOCKED", "block_scope": "page", "summary": "500"}))
-        os.utime(d / ".data/run-c.json", (time.time() + 5, time.time() + 5))
+        run_folder.run_file(d, "c").write_text(
+            json.dumps({"status": "BLOCKED", "block_scope": "page", "summary": "500"})
+        )
+        os.utime(run_folder.run_file(d, "c"), (time.time() + 5, time.time() + 5))
         self.assertEqual(runstate.next_action(d, "c")["action"], "abort")
 
     def test_a_route_dispatched_again_whose_explorer_wrote_nothing_stops(self):  # its run file is the earlier one's
@@ -755,19 +757,12 @@ class NextAction(Rendering):
 
         for status in ("COMPLETED", "INCOMPLETE", "BLOCKED"):
             d = self.folder(("a", {"status": status, "block_scope": "page", "summary": "500"}))
-            (d / ".data/brief-a.md").write_text("a")  # --resume / --retest dispatched /a again; its explorer died
+            run_folder.brief(d, "a").write_text("a")  # --resume / --retest dispatched /a again; its explorer died
             nxt = runstate.next_action(d, "a")
             self.assertEqual((nxt["action"], nxt["reason"]), ("abort", "explorer ended without a run file"), status)
             time.sleep(0.01)
-            (d / ".data/run-a.json").write_text(json.dumps({"status": "COMPLETED"}))  # this time it wrote one
+            run_folder.run_file(d, "a").write_text(json.dumps({"status": "COMPLETED"}))  # this time it wrote one
             self.assertEqual(runstate.next_action(d, "a")["action"], "continue", status)
-
-    def test_block_scope_is_checked_at_ingest(self):
-        from qa_sdet import ingest
-
-        with self.assertRaises(ValueError):
-            ingest.check_run({"run_id": "r", "status": "BLOCKED", "block_scope": "planet"})
-        ingest.check_run({"run_id": "r", "status": "BLOCKED", "block_scope": "session"})
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from unittest import mock
 
 from support import ROOT, Base, cli, cli_mod, core
 
-from qa_sdet import usage
+from qa_sdet import run_folder, usage
 
 
 class Cli(Base):
@@ -115,20 +115,20 @@ class Cli(Base):
         """A sign-in, token or profile call's answer carries credentials: `body-check <#>` stores and prints none of
         it, whether the path says so or the GraphQL operation `body-check --all` recorded does."""
         d = self.rundir()
-        (d / ".data/requests-form.log").write_text(
+        run_folder.browser_file(d, "form", "requests").write_text(
             "1. [GET] http://localhost:8765/api/users/me => [200] OK\n"
             "2. [POST] http://localhost:8765/api/auth/token => [200] OK\n"
             "3. [POST] http://localhost:8765/graphql => [200] OK\n"
             "4. [GET] http://localhost:8765/api/zones => [200] OK\n"
         )
-        (d / ".data/bodies-form.json").write_text(json.dumps({"ops": {"3": "WhoAmI"}}))
-        before = (d / ".data/bodies-form.json").read_text()
+        run_folder.browser_file(d, "form", "bodies").write_text(json.dumps({"ops": {"3": "WhoAmI"}}))
+        before = run_folder.browser_file(d, "form", "bodies").read_text()
         for n in "123":
             code, out, err = cli("body-check", str(d), "--slug", "form", n, stdin='{"name": "body-of-the-user"}')
             self.assertEqual(code, 2, (n, out, err))
             self.assertIn("a credential call's body is never read", err)
             self.assertNotIn("body-of-the-user", out + err)
-            self.assertEqual((d / ".data/bodies-form.json").read_text(), before)
+            self.assertEqual(run_folder.browser_file(d, "form", "bodies").read_text(), before)
         code, out, _ = cli("body-check", str(d), "--slug", "form", "4", stdin='{"zones": []}')
         self.assertEqual(code, 0, out)
         self.assertIn("nothing suspicious", out)

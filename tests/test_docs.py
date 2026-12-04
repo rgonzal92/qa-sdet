@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 from support import load_hook
 
-from qa_sdet import core, doctor, report, results, runstate, usage, workspace
+from qa_sdet import core, doctor, report, results, run_folder, runstate, usage, workspace
 
 AGENTS = sorted(ROOT.glob("agents/*.md"))
 SKILLS = sorted(ROOT.glob("skills/*/SKILL.md"))
@@ -166,8 +166,8 @@ class Docs(unittest.TestCase):
             mock.patch.dict(os.environ, {"QA_SDET_CONFIG": f"{d}/c.json", "QA_SDET_DATA": f"{d}/data"}),
         ):
             run = Path(d) / "qa-out/2026-11-24-example"
-            (run / ".data").mkdir(parents=True)
-            (run / ".data/plan.json").write_text(json.dumps(plan))
+            run_folder.data(run).mkdir(parents=True)
+            run_folder.plan(run).write_text(json.dumps(plan))
             out = report.render_report(run)
         self.assertEqual((plan["cases"][0]["id"], plan["tickets"][0]["acs"][0]["id"]), ("TC-1", "AC-1"))
         self.assertIn("\n### TC-1 ", out)  # REPORT.md shows its ids as plan.json gives them
@@ -192,7 +192,7 @@ class Docs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             g, env = load_guard(os.path.realpath(d))
             run = Path(os.path.realpath(d)) / "proj/qa-out/PROJ-1"
-            (run / ".data").mkdir(parents=True)
+            run_folder.data(run).mkdir(parents=True)
             cmd = f"qa-mem report '{run}' --handoff"
             ev = lambda role: g.evaluate(
                 {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(run.parent.parent), "agent_type": role}
@@ -534,9 +534,9 @@ class Docs(unittest.TestCase):
             self.assertIn(f"`{ref.name}`", doc, ref.name)
 
     def test_stop_reason_is_documented(self):
-        from qa_sdet import ingest
+        from qa_sdet import run_folder
 
-        for reason in ingest.STOP_REASONS:
+        for reason in run_folder.STOP_REASONS:
             self.assertIn(reason, text("references/run-json.md"), reason)
         self.assertIn("stop_reason", text("agents/qa-explorer.md"))
 
@@ -644,12 +644,12 @@ class Docs(unittest.TestCase):
         folder, whose plan.json holds the whole cases; plan-find's retest_cases only name them."""
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"QA_SDET_CONFIG": f"{d}/c.json"}):
             run = Path(d) / "qa-out/2026-11-24-PROJ-1"
-            (run / ".data").mkdir(parents=True)
+            run_folder.data(run).mkdir(parents=True)
             case = {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "title": "t", "route": "/f", "steps": ["s"]}
-            (run / ".data/plan.json").write_text(
+            run_folder.plan(run).write_text(
                 json.dumps({"kind": "ticket", "tickets": [{"key": "PROJ-1"}], "cases": [{**case, "expected": "e"}]})
             )
-            (run / ".data/run-f.json").write_text(
+            run_folder.run_file(run, "f").write_text(
                 json.dumps({"target": "/f", "cases": [{"id": "TC-1", "status": "FAIL"}]})
             )
             entry = runstate._run_state(run)["retest_cases"][0]
@@ -804,7 +804,7 @@ class Docs(unittest.TestCase):
             g, env = load_guard(os.path.realpath(d))
             proj = Path(os.path.realpath(d)) / "my project"
             run = proj / "qa-out/run"
-            (run / ".data").mkdir(parents=True)
+            run_folder.data(run).mkdir(parents=True)
             (run / "scratch").mkdir()
             marker = lambda **m: marker_file(g, proj).write_text(json.dumps({"expires": time.time() + 3600, **m}))
             no_marker = lambda: marker_file(g, proj).unlink(missing_ok=True)
@@ -1157,7 +1157,7 @@ class Docs(unittest.TestCase):
             g, env = load_guard(os.path.realpath(d))
             proj = Path(os.path.realpath(d)) / "my project"
             run = proj / "qa-out/tickets/PROJ-1-speed"
-            (run / ".data").mkdir(parents=True)
+            run_folder.data(run).mkdir(parents=True)
             ev = lambda cmd, role="": g.evaluate(
                 {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(proj), "agent_type": role}
             )

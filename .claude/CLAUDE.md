@@ -6,7 +6,7 @@
 - Before a push to main: `make bump`, without asking. It prints the level (major, minor or patch) and why, or `no bump`; say that line in the report. Then `git push --follow-tags`.
 - The plugin runs on the user's system `python3` (3.12+) with the standard library only. Code in `lib/`, `hooks/` and `bin/` never imports a dev dependency and never relies on `.venv`; `make test-runtime` checks it on 3.12.
 - `hooks/guard.py` and its `guard_*.py` modules are the trust root and import nothing from `lib/` (`make architecture`). Rules lib keeps a copy of (host checks, plugin-log masks) are pinned to the guard's by `LibMirrorsGuard` in `tests/test_guard.py`.
-- Imports for annotations only go under a module-level `TYPE_CHECKING = False` / `if TYPE_CHECKING:` block: importing `typing` costs every `qa-mem` call about 5 ms. `lib/qa_sdet/contracts.py` holds the JSON types the code imports (`JsonObj`, `Verdict`, `Marker`); runtime validation stays in `ingest.check_run` and the hooks.
+- Imports for annotations only go under a module-level `TYPE_CHECKING = False` / `if TYPE_CHECKING:` block: importing `typing` costs every `qa-mem` call about 5 ms. `lib/qa_sdet/contracts.py` holds the JSON types the code imports (`JsonObj`, `Verdict`, `Marker`); runtime validation stays in `run_folder.check_run` and the hooks.
 - Arguments that travel together are a record: a class under `@core.record` with one typed, commented field per line. mypy reads it as a dataclass; importing `dataclasses` costs every call about 6 ms. Its module starts with `from __future__ import annotations`, and a function that takes one annotates it (`stamp: Stamp`), so mypy checks every field it reads. `make lint` fails a function with 8 or more parameters.
 - A test that plants a secret-shaped string needs a reviewed entry in `.gitleaks.toml`.
 
@@ -36,9 +36,10 @@ Shared
 - `md`: text made safe for Markdown; the code names text for people must not hold (`code_names`)
 - `contracts`: `JsonObj`, `Verdict` and the run marker's `Marker` (type checker only)
 - `subagents`: each subagent's model and effort from config `subagents`, per platform (Claude Code, Pi): `agents`, the payload dispatch and codemap-scan print
-- `workspace`: the run folder's ground floor: ticket keys and folder names, the project, the `qa-out` lock (`qa_out_lock`), the live run (`live_in`) and its call trace, a brief's fields and MAY CHANGE lines, the plan's `may_change`
+- `workspace`: ticket keys and folder names, the project, the `qa-out` lock (`qa_out_lock`), the live run (`live_in`) and its call trace, a brief's fields (`brief_head`) and MAY CHANGE lines, the plan's `may_change`
+- `run_folder`: every path under a run folder (`.data` and the page slug in a file name are spelled only here, and in the guard), which run file is this attempt's (`attempt`: the run id decides, mtime only for a file with none), the one read (`read`) and the write under the run file's lock (`locked`, `save`), the run file's shape (`KEYS`, `skeleton`, `check_run`)
 - `jira`: read-only acli: a ticket's view and comments, a search's items, ADF as text, a ticket's fingerprint, canonical lifecycle classification and search diagnostics
-- `jira_dups`: context-aware Jira defect search, bounded candidate enrichment, 1-hop duplicate-link following, and the v2 `.data/jira-dups.json` cache & assessments
+- `jira_dups`: context-aware Jira defect search, bounded candidate enrichment, 1-hop duplicate-link following, and the v2 `jira-dups.json` cache & assessments
 - `plugin_log`: the per-project event log: its writer, `plugin-log` note, show and clear
 - `diagnostics`: `plugin-log analyze`, the log read as runs and tiered findings (confirmed, suspected, opportunity)
 - `digest`: `plugin-log export`, the anonymizer
@@ -48,12 +49,12 @@ Memory DB
 - `bug_memory`: the bugs memory keeps and their sightings: every write and status move (a run's sighting, REGRESSED and back, a one-run bug dropped, `bug-status`, bug-sync's FIXED), the reads several modules share (`bugs`, the sync JQL), DB path relocation (`move_paths`)
 - `codemap`: the stored code map, `code`, `codemap-forget`
 - `scan`: the source classifier, `codemap-scan`
-- `consumers`: the consumer finder, `consumers` (seed files, identifiers and, with `--ticket`, the files of the commits naming it (else a Jira Development PR count as a gap) up through frontend importers to route files, a backend handler (a seed, or reached from a changed service) across its endpoints to their frontend callers, read-only; `--save` keeps it as `.data/consumers.json`, the saved walk `impact_map` reads)
+- `consumers`: the consumer finder, `consumers` (seed files, identifiers and, with `--ticket`, the files of the commits naming it (else a Jira Development PR count as a gap) up through frontend importers to route files, a backend handler (a seed, or reached from a changed service) across its endpoints to their frontend callers, read-only; `--save` keeps it in the run folder, the saved walk `impact_map` reads)
 - `trace_memory`: file-SHA1-anchored trace knowledge (`trace_knowledge`, `trace_hints`, `trace_fts`), `trace-save`, `traces`, `forget trace`, freshness verification, bounded retrieval for `prep`, `trace-context`, `card` and `search`, a plan's confirmed affected locations with their files and prep's `suggested_locations` (by route or file, each its own freshness)
 - `cards`: `card`, and the page-knowledge helpers the other readers share
 - `memory`: `search`, `patterns`, `bug-match`, `bug-sync` (Jira's word read), `stale`, questions, facts, the signal baseline
 - `gaps`: `gaps`, `blindspots`, `hotspots`, `history`
-- `ingest`: `ingest` (a run file, or the hooks' folders), `init-status`, `check_run`
+- `ingest`: `ingest` (a run file, or the hooks' folders), `init-status`
 
 Browser
 - `session`: `browser-open`, `session-check`, the warm start in the open browser, the build read, how every playwright-cli command starts (`pw_run`: the client directly, else playwright-cli), qa-mem's own browser calls (`pw`, and `pw_raw` for a module that reads the whole result): every other module's browser command goes through them (doctor only asks playwright-cli its version), and its one page-script call (`page_script`: the script's data in, the answer decoded or a named failure out, closed by `DISCONNECTED_RE`, the one closed-browser rule), the one run-code every page read goes through (`PAGE_RC`), the shown frames and the page harvester
@@ -66,7 +67,7 @@ Run folder
 - `results`: plan and run files merged into cases, bugs, questions, `unread_plan_key`, and a run folder's results worked out once (`folder_results`): each ticket's verdict, outcome and disposition (`TicketVerdict`), its AC statuses (`AcResult`), its questions with their ids, ranks and tickets (`Question`), why it is blocked and its drift (`Reason`), its caveats, its affected locations and discovery gaps (from impact_map); the folder's reasons, from which `confidence` works out the Confidence REPORT.md prints; `judged=False` for the verdicts alone
 - `audit`: `audit-bugs`, the explorer's stop check
 - `signals`: the run's signal triage (`finish` prints it), `body-check`
-- `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)
+- `runfile`: `case`, `record`, `finish`: what each adds to the explorer's run file
 - `steps`: `run-cases` (a ticket run's given cases from one step script; it checks each step's verb, host and options itself; a count check runs Playwright's own locator through `run-code`; its images are evidence's, taken in the batch's own call and handed to `evidence.finish`)
 - `report_blocks`: the pieces REPORT.md, the Jira comment and the handoff share, judging nothing (the `Folder` and `TicketResult` records, bug labels, Jira state, ids, an AC status and an affected location in words, the overview) and the handoff's own: its bug entry with its filing commands, the checks before posting (from the caveats), history
 - `report_sections`: REPORT.md, the stakeholder report: the `Report` record, ids as the plan gives them (`TC-1`, `BUG-1`, `Q1`), the evidence registry, the bug-draft reader, the folder's outcome (`folder_outcome`, `explore_outcome`), its Confidence and reasons worded, the status line, the builders of its 7 sections in the app's words (`SECTIONS`), each formatting results' decisions

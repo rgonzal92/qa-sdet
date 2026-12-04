@@ -5,7 +5,7 @@ import unittest
 
 from support import GOOD_SPEC, PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli, good_draft, section
 
-from qa_sdet import audit, core, report
+from qa_sdet import audit, core, report, run_folder
 
 
 class ExploreStopCheck(Base):
@@ -19,8 +19,8 @@ class ExploreStopCheck(Base):
 
     def stop(self, card=(), mode="explore", head="", requests="", **run_fields):
         d = self.proj / "qa-out/2026-11-25-explore"
-        (d / ".data").mkdir(parents=True, exist_ok=True)
-        (d / ".data/brief-form.md").write_text(
+        run_folder.data(d).mkdir(parents=True, exist_ok=True)
+        run_folder.brief(d, "form").write_text(
             "# Explorer brief: /form\nroute: /form\nmode: "
             + mode
             + "\n"
@@ -30,8 +30,8 @@ class ExploreStopCheck(Base):
             + "\nUNTRIED: boundary\n"
         )
         for k, said in (("requests", requests), ("console", "")):
-            (d / f".data/{k}-form.log").write_text(said)
-        (d / ".data/run-form.json").write_text(
+            run_folder.browser_file(d, "form", k).write_text(said)
+        run_folder.run_file(d, "form").write_text(
             json.dumps({"run_id": "r", "mode": mode, "status": "COMPLETED", **run_fields})
         )
         return audit.verify_run(d, "form")
@@ -44,12 +44,31 @@ class ExploreStopCheck(Base):
         d = self.proj / "qa-out/2026-11-25-explore"
         old = time.time() - 86400
         for f in ("run-form.json", "requests-form.log", "console-form.log"):
-            os.utime(d / ".data" / f, (old, old))  # the earlier attempt's files; the brief is this dispatch's
+            os.utime(run_folder.data(d) / f, (old, old))  # the earlier attempt's files; the brief is this dispatch's
         todo = audit.verify_run(d, "form")
         self.assertEqual(len(todo), 1, todo)
         # the tool writes the run file: the explorer is pointed at the commands, never at writing it
         self.assertIn(f"qa-mem case '{d}' --slug form", todo[0])
         self.assertIn(f"qa-mem finish '{d}' --slug form --close", todo[0])
+
+    def test_an_explorer_that_recorded_nothing_is_sent_back_when_the_earlier_file_is_put_back(self):
+        """The run id decides which run file is this attempt's (#22). A page dispatched again with no run file left gets
+        the earlier attempt's back from carry_prior, fresh on disk: its time said it was this attempt's record, and
+        the stop check let an explorer that recorded nothing stop. Its run id still names the earlier attempt."""
+        from qa_sdet import results, run_folder
+
+        d = self.proj / "qa-out/2026-11-25-explore"
+        run_folder.data(d).mkdir(parents=True)
+        run_folder.brief(d, "form").write_text("route: /form\nrun_id: explore-form-2\nmode: explore\n")
+        for k in ("requests", "console"):
+            run_folder.browser_file(d, "form", k).write_text("")
+        earlier = {"run_id": "explore-form-1", "mode": "explore", "status": "COMPLETED", "summary": "done"}
+        run_folder.prior(d, "form").write_text(json.dumps({"given": [], "ran": "2026-11-24", "run": earlier}))
+        results.carry_prior(d, "form", keep=True)  # the stop hook, before its check
+        self.assertEqual(run_folder.load(d, "form"), earlier)  # put back, newer than the brief
+        todo = audit.verify_run(d, "form")
+        self.assertEqual(len(todo), 1, todo)
+        self.assertIn("this run has no run-form.json yet", todo[0])
 
     def test_a_run_left_open_is_sent_back_to_close_it(self):  # found in review: finish listed it, nobody closed it
         """An explorer that recorded what `finish` listed and then stopped without `--close` left its file INCOMPLETE:
@@ -62,7 +81,7 @@ class ExploreStopCheck(Base):
     def test_missing_signal_logs_point_at_finish(self):  # step 9 is one command now
         d = self.proj / "qa-out/2026-11-25-explore"
         self.stop()
-        (d / ".data/console-form.log").unlink()
+        run_folder.browser_file(d, "form", "console").unlink()
         self.assertEqual(
             audit.verify_run(d, "form"),
             [
@@ -76,7 +95,7 @@ class ExploreStopCheck(Base):
 
         self.config(qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"])
         d = self.rundir("2026-11-30-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
-        (d / ".data/brief-form.md").write_text(
+        run_folder.brief(d, "form").write_text(
             "route: /form\ntarget: https://qa.example.com/form\nrun_id: t-1\nmode: ticket\n"
         )
         q = lambda *a: cli(a[0], str(d), "--slug", "form", *a[1:])
@@ -88,7 +107,7 @@ class ExploreStopCheck(Base):
             q("record", '{"summary": "s", "stop_reason": "saturated"}')
             code, out, err = q("finish")
         self.assertEqual(
-            (code, json.loads((d / ".data/run-form.json").read_text())["status"]), (0, "COMPLETED"), out + err
+            (code, json.loads(run_folder.run_file(d, "form").read_text())["status"]), (0, "COMPLETED"), out + err
         )
         self.assertEqual(audit.verify_run(d, "form"), [])
 
@@ -144,16 +163,16 @@ class ExploreStopCheck(Base):
         d = self.proj / "qa-out/2026-11-25-explore"
         self.stop(head=self.NOTHING)
         was = {"given": [], "run": {"run_id": "r0", "changes": ["created zone qa-sdet-zone-1"]}}
-        (d / ".data/prior-form.json").write_text(json.dumps(was))  # the stop hook merged them into the run file
+        run_folder.prior(d, "form").write_text(json.dumps(was))  # the stop hook merged them into the run file
         todo = self.stop(head=self.NOTHING, requests=self.WROTE, changes=["created zone qa-sdet-zone-1"])
         self.assertEqual(len(todo), 1, todo)
         self.assertIn("`changes`", todo[0])
         self.assertEqual(
             self.stop(head=self.NOTHING, requests=self.WROTE, changes=["created zone qa-sdet-zone-1", "deleted it"]), []
         )
-        (d / ".data/prior-form.json").unlink()
+        run_folder.prior(d, "form").unlink()
         old = time.time() - 86400  # the log of the earlier attempt: this one never opened the page
-        os.utime(d / ".data/requests-form.log", (old, old))
+        os.utime(run_folder.browser_file(d, "form", "requests"), (old, old))
         self.assertEqual(audit.verify_run(d, "form"), [])
 
     def test_a_write_call_the_notes_name_read_only_is_no_change_to_list(self):
@@ -179,7 +198,7 @@ class ExploreStopCheck(Base):
         self.assertIn("sent 1 kind(s) of call", todo[0])  # it clears the call it names, no other
         export = "Read-only: POST /api/search, POST /api/zones/12/export"  # a record's id: the log's /api/zones/:id
         self.assertEqual(self.stop(head=self.NOTHING, requests=both, notes=export), [])
-        (self.proj / "qa-out/2026-11-25-explore/.data/bodies-form.json").write_text(
+        run_folder.browser_file(self.proj / "qa-out/2026-11-25-explore", "form", "bodies").write_text(
             json.dumps({"ops": {"1": "SaveNote"}, "kinds": {"1": "mutation"}})  # body-check read its request
         )
         gql = "1. [POST] https://qa.example.com/graphql => [200] OK\n"
@@ -273,7 +292,7 @@ class AuditBugs(Rendering):
         ):
             draft = good_draft(self.H, oracle=oracle).replace("**Repro:**", f"**Case:** {case} · **Repro:**")
             d = self.folder(draft, GOOD_SPEC, name=f"2026-11-25-oracle-{n}")
-            (d / ".data/plan.json").write_text(json.dumps(open_q))
+            run_folder.plan(d).write_text(json.dumps(open_q))
             got = [t for _, t in self.issues(d)]
             if want is None:
                 self.assertEqual(got, [], oracle)
@@ -290,7 +309,7 @@ class AuditBugs(Rendering):
             ((' — **Oracle:** AC-1: "Sorted by date"', False), (' — **Oracle:** AC-1: "Saves 0-130"', True))
         ):
             d = self.folder(good_draft(self.H, oracle=oracle), GOOD_SPEC, name=f"2026-11-25-two-{n}")
-            (d / ".data/plan.json").write_text(json.dumps(plan))
+            run_folder.plan(d).write_text(json.dumps(plan))
             got = [t for _, t in self.issues(d)]
             self.assertEqual(got == [], ok, (oracle, got))
 
@@ -308,7 +327,7 @@ class AuditBugs(Rendering):
         ):
             plan = {**PLAN1, "tickets": [{**PLAN1["tickets"][0], "acs": [{"id": aid, "text": "Saves 0-130"}]}]}
             d = self.folder(good_draft(self.H, oracle=oracle), GOOD_SPEC, name=f"2026-11-25-acid-{n}")
-            (d / ".data/plan.json").write_text(json.dumps(plan))
+            run_folder.plan(d).write_text(json.dumps(plan))
             got = [t for _, t in self.issues(d)]
             self.assertTrue(got == [] if want is None else any(want in t for t in got), (aid, oracle, got))
         open_q = {**PLAN1, "questions": ["Q1 [BLOCKING] What should a typed 0 show?"]}
@@ -317,7 +336,7 @@ class AuditBugs(Rendering):
         for n, case in enumerate((f"TC-1, {tc2}", f"TC-1 and {tc2}")):
             draft = good_draft(self.H).replace("**Repro:**", f"**Case:** {case} · **Repro:**")
             d = self.folder(draft, GOOD_SPEC, name=f"2026-11-25-cases-{n}")
-            (d / ".data/plan.json").write_text(json.dumps(open_q))
+            run_folder.plan(d).write_text(json.dumps(open_q))
             self.assertTrue(any(f"case {tc2} rests on open Q1" in t for _, t in self.issues(d)), (case, self.issues(d)))
 
     def test_what_makes_a_repro_useless_is_critical(self):
@@ -344,7 +363,7 @@ class AuditBugs(Rendering):
         needs no draft."""
         d = self.folder(None, None, png=False, name="2026-11-25-undrafted", draft_path=None)
         for k in ("requests", "console"):
-            (d / f".data/{k}-form.log").write_text("")
+            run_folder.browser_file(d, "form", k).write_text("")
         code, out, _ = cli("audit-bugs", str(d))
         self.assertEqual(code, 0)
         self.assertIn("CRITICAL", out)
@@ -359,7 +378,7 @@ class AuditBugs(Rendering):
         for h in ("BUG-3", "bug-3"):
             d = self.folder(None, None, png=False, name=f"2026-11-25-draft-id-{h}", draft_path=None, hash=h)
             for k in ("requests", "console"):
-                (d / f".data/{k}-form.log").write_text("")
+                run_folder.browser_file(d, "form", k).write_text("")
             self.assertTrue(any("draft_path" in t for t in audit.verify_run(d, "form")), h)
             self.assertNotEqual(audit.audit_bugs(d), {}, h)
         jira = self.folder(None, None, png=False, name="2026-11-25-jira", draft_path=None, hash="PROJ-12")
@@ -373,8 +392,10 @@ class AuditBugs(Rendering):
         todo = lambda d: next(x for x in report.render_handoff(d).splitlines() if "BUG-1" in x and x[:2] == "1.")
         d = self.folder(good_draft(self.H), GOOD_SPEC)
         self.assertEqual(todo(d), "1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)")  # control
-        (d / ".data/brief-form.md").write_text(self.NOTHING)
-        (d / ".data/requests-form.log").write_text("1. [POST] https://qa.example/api/zones => [201] Created\n")
+        run_folder.brief(d, "form").write_text(self.NOTHING)
+        run_folder.browser_file(d, "form", "requests").write_text(
+            "1. [POST] https://qa.example/api/zones => [201] Created\n"
+        )
         want = "found on a page whose run sent calls that can change data though it was approved to change nothing"
         self.assertEqual(self.issues(d), [(False, want)])  # no reason to send the explorer back: not critical
         self.assertEqual(todo(d), f"1. Check before filing: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH): {want}")
@@ -388,14 +409,14 @@ class AuditBugs(Rendering):
             r,
         )  # under its reason
         self.assertNotIn("File the bug", r)
-        run = json.loads((d / ".data/run-form.json").read_text())
-        (d / ".data/run-form.json").write_text(json.dumps({**run, "changes": ["created zone qa-sdet-zone-1"]}))
+        run = json.loads(run_folder.run_file(d, "form").read_text())
+        run_folder.run_file(d, "form").write_text(json.dumps({**run, "changes": ["created zone qa-sdet-zone-1"]}))
         want = "found on a page whose run changed app data it was not approved to change"
         self.assertEqual(self.issues(d), [(False, want)])
         approved = self.NOTHING.replace(
             ": nothing (the user approved no change)", " (the user approved):\n- create zones"
         )
-        (d / ".data/brief-form.md").write_text(approved)
+        run_folder.brief(d, "form").write_text(approved)
         self.assertEqual(self.issues(d), [])  # what it changed was approved
         self.assertIn("1. File the bug:", todo(d))
 
@@ -403,11 +424,15 @@ class AuditBugs(Rendering):
         """A search sent as POST is the only call of a run approved to change nothing, and its notes name it read-only
         (run-json.md): no change to doubt the bug by."""
         d = self.folder(good_draft(self.H), GOOD_SPEC)
-        (d / ".data/brief-form.md").write_text(self.NOTHING)
-        (d / ".data/requests-form.log").write_text("1. [POST] https://qa.example/api/search => [200] OK\n")
+        run_folder.brief(d, "form").write_text(self.NOTHING)
+        run_folder.browser_file(d, "form", "requests").write_text(
+            "1. [POST] https://qa.example/api/search => [200] OK\n"
+        )
         self.assertEqual(len(self.issues(d)), 1)  # control: a POST can change data
-        run = json.loads((d / ".data/run-form.json").read_text())
-        (d / ".data/run-form.json").write_text(json.dumps({**run, "notes": "Explored.\nRead-only: POST /api/search"}))
+        run = json.loads(run_folder.run_file(d, "form").read_text())
+        run_folder.run_file(d, "form").write_text(
+            json.dumps({**run, "notes": "Explored.\nRead-only: POST /api/search"})
+        )
         self.assertEqual(self.issues(d), [])
         self.assertIn("\n1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)\n", report.render_handoff(d))
 
@@ -430,7 +455,7 @@ class AuditBugs(Rendering):
             {"bugs": [{"id": "BUG-1", "verdict": "solid"}]},
             "{oops",
         ):
-            (d / ".data/review.json").write_text(review if isinstance(review, str) else json.dumps(review))
+            (run_folder.data(d) / "review.json").write_text(review if isinstance(review, str) else json.dumps(review))
             r = report.render_handoff(d)
             self.assertIn("1. File the bug: [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)\n", r)
             for gone in ("the oracle cites the code", "reviewed ✓", "review.json"):

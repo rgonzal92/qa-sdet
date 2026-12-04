@@ -7,7 +7,7 @@ from unittest import mock
 
 from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, core
 
-from qa_sdet import impact_map, md, report, report_sections, results, runstate
+from qa_sdet import impact_map, md, report, report_sections, results, run_folder, runstate
 
 
 def ticket_results(plan, runs):
@@ -680,7 +680,7 @@ class TicketJudgments(Base):
             ],
         )
         d = self.rundir("S-1-unread", plan=self.PLAN, runs=[("form", run)])
-        (d / ".data/run-b.json").write_text("{")
+        run_folder.run_file(d, "b").write_text("{")
         fr = results.folder_results(d, results.load_run(d))
         self.assertEqual(said(fr.tickets["S-1"]), [("unread", ["run-b.json"], "", "")])
         for drift, want in (("Now 0-140", "Now 0-140"), (True, ""), (["x"], "")):
@@ -1000,10 +1000,10 @@ class CarryPrior(Rendering):
         """The run folder with the earlier attempt's run file and the prior copy dispatch saved; its run file."""
         d = self.rundir("2026-11-25-PROJ-1", plan=self.PLAN)
         old = {**RUN1, "run_id": "r1", "build": build, "status": "INCOMPLETE", **run}
-        (d / ".data/run-form.json").write_text(json.dumps(old))
+        run_folder.run_file(d, "form").write_text(json.dumps(old))
         prior = {"given": given, "ran": "2026-11-20", "run": old}
-        (d / ".data/prior-form.json").write_text(json.dumps(prior))
-        return d / ".data/run-form.json"
+        run_folder.prior(d, "form").write_text(json.dumps(prior))
+        return run_folder.run_file(d, "form")
 
     def merged(self, f, **new):
         if new:
@@ -1062,6 +1062,31 @@ class CarryPrior(Rendering):
         )
         loaded = results.load_run(f.parent.parent)
         self.assertEqual((loaded["unread"], [n for n, _ in loaded["runs"]]), ([], ["run-form.json"]))
+
+    def test_the_merge_waits_for_the_run_files_lock(self):
+        """#22: every write of a run file takes its lock. carry_prior wrote without it at dispatch, in the stop hook and
+        in the report, and could put a file over the one a `qa-mem case` or `record` was writing."""
+        import fcntl
+        import os
+        import threading
+
+        from qa_sdet import run_folder
+
+        f = self.earlier(["TC-1"], changes=["created zone qa-sdet-zone-1"])
+        f.write_text(json.dumps({**RUN1, "run_id": "r2", "status": "COMPLETED"}))
+        before = f.read_text()
+        fd = os.open(f.parent / ".run-form.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)  # a `qa-mem record` in the middle of its step
+        t = threading.Thread(target=results.carry_prior, args=(f.parent.parent, "form"))
+        try:
+            t.start()
+            time.sleep(0.3)
+            self.assertEqual(f.read_text(), before)  # waiting
+        finally:
+            os.close(fd)
+        t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(run_folder.load(f.parent.parent, "form")["changes"], ["created zone qa-sdet-zone-1"])
 
     def test_the_merge_keeps_the_changes_the_earlier_attempt_made(self):
         """A record the earlier attempt created is still in the app when the route runs again: its line stays."""

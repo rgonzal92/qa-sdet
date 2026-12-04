@@ -13,7 +13,20 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import audit, bug_memory, core, jira_dups, memory, report_blocks, results, scan, scrub, trace, workspace
+from . import (
+    audit,
+    bug_memory,
+    core,
+    jira_dups,
+    memory,
+    report_blocks,
+    results,
+    run_folder,
+    scan,
+    scrub,
+    trace,
+    workspace,
+)
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:
@@ -128,7 +141,7 @@ def _run_context(draft: Path, text: str) -> tuple[JsonObj, list[str], list[str]]
     title = re.match(r"#\s+(.+)", text)
     said = " ".join((title.group(1) if title else "").split()).lower()
     bugs = [b for _, r in d["runs"] for b in results.entries(r, "bugs")]
-    entry = next((b for b in bugs if results.bug_id(b) == bid), None) or next(
+    entry = next((b for b in bugs if run_folder.bug_id(b) == bid), None) or next(
         (b for b in bugs if " ".join(str(b.get("title") or "").split()).lower() == said), {}
     )
     failed = [c for c in results.merged_cases(d["plan"], d["runs"]) if bid in results.case_bugs(c)]
@@ -312,7 +325,13 @@ UNQUOTED = r"[^\s)\]>`'\"]"
 LOCAL_LINK_RE = re.compile(r"(!?)\[([^\][\n]*)\]\(\s*(?!https?://|mailto:)([^)\s]+)\s*\)")
 FILE_URL_RE = re.compile(r"file:(?://)?(/" + UNQUOTED + "+)")
 HOME_RE = re.compile(r"(?<![\w/])(?:~|\$HOME|\$\{HOME\})(/" + UNQUOTED + "+)")
-REL_PATH_RE = re.compile(r"(?<![\w/.])(?:\.{1,2}/)*(?:qa-out|evidence|repro|bugs|scratch|\.data)/" + UNQUOTED + "+")
+REL_PATH_RE = re.compile(
+    r"(?<![\w/.])(?:\.{1,2}/)*(?:qa-out|evidence|repro|bugs|scratch|"
+    + re.escape(run_folder.DATA)
+    + ")/"
+    + UNQUOTED
+    + "+"
+)
 ABS_PATH_RE = re.compile(r"(?<![\w/.~$])/(?:[\w.@+-]+/)+[\w.@+-]*")
 LOCAL_ROOTS = {"home", "Users", "tmp", "var", "mnt", "opt", "srv", "root", "Volumes", "private", "media", "workspace"}
 

@@ -1,14 +1,13 @@
-"""What a run folder's files say: `.data/plan.json` and the run files merged into cases, bugs, questions and a
+"""What a run folder's files say: its plan.json and the run files merged into cases, bugs, questions and a
 verdict per ticket."""
 
 from __future__ import annotations
 
-import json
-import os
 import re
 from pathlib import Path
 
-from . import core, impact_map, md, scrub, workspace
+from . import core, impact_map, md, run_folder, scrub, workspace
+from .run_folder import bug_id
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -29,14 +28,16 @@ VERDICT_ICON = {
 
 
 def load_json(path, warnings):
+    """A run folder's JSON file (run_folder.read), scrubbed; None when it is missing or unreadable (said in
+    `warnings`)."""
+    doc, why = run_folder.read(path)
     try:
-        # not a vulnerability (S2083): callers pass fixed names inside the run folder; bug ids are validated BUG-n
-        return scrub.redact_json(json.loads(Path(path).read_text(encoding="utf-8-sig")))  # NOSONAR
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, RecursionError) as e:
-        warnings.append(f"{Path(path).name} unreadable ({type(e).__name__})")
-        return None
+        doc = scrub.redact_json(doc)
+    except RecursionError:  # read, but too deep to scrub
+        doc, why = None, "RecursionError"
+    if why and why != "missing":
+        warnings.append(f"{Path(path).name} unreadable ({why})")
+    return doc
 
 
 def mtime(path):
@@ -46,18 +47,11 @@ def mtime(path):
         return 0.0
 
 
-def earlier_attempt(data, slug):
-    """Whether run-<slug>.json is older than brief-<slug>.md: a route dispatched again (--resume, --retest, a re-run)
-    keeps its earlier run file, so one its explorer didn't write since is the earlier attempt's, not this one's."""
-    return mtime(data / f"run-{slug}.json") < mtime(data / f"brief-{slug}.md")
-
-
 def given_cases(run_dir: str | Path, slug: str) -> list[str]:
-    """The ids of the plan's cases on the route of brief-<slug>.md: each needs a status in run-<slug>.json before its
+    """The ids of the plan's cases on the route of the page's brief: each needs a status in its run file before its
     explorer stops (audit.verify_run)."""
-
-    route = workspace.brief_fields(run_dir, slug).get("route")
-    plan = load_json(Path(run_dir) / ".data" / "plan.json", [])
+    route = run_folder.brief_fields(run_dir, slug).get("route")
+    plan = load_json(run_folder.plan(run_dir), [])
     return [
         str(c["id"])
         for c in entries(plan, "cases")
@@ -68,13 +62,13 @@ def given_cases(run_dir: str | Path, slug: str) -> list[str]:
 def load_run(run_dir: str | Path) -> dict[str, Any]:
     """{'plan': {...}, 'runs': [(file name, run dict)], 'warnings': [...], 'unread': [run file names that couldn't be
     read: verdict() blocks on them]}; missing pieces are simply absent."""
-    data, warnings, unread = Path(run_dir) / ".data", [], []
-    plan = load_json(data / "plan.json", warnings)
+    warnings, unread = [], []
+    plan = load_json(run_folder.plan(run_dir), warnings)
     if plan is not None and not isinstance(plan, dict):
         warnings.append("plan.json is not an object")
         plan = None
     runs = []
-    for f in sorted(data.glob("run-*.json"), key=lambda x: (mtime(x), x.name)):
+    for f in sorted(run_folder.run_files(run_dir), key=lambda x: (mtime(x), x.name)):
         if f.is_symlink() and not f.exists():
             warnings.append(f"{f.name} unreadable (FileNotFoundError)")
             unread.append(f.name)
@@ -84,7 +78,7 @@ def load_run(run_dir: str | Path) -> dict[str, Any]:
             unread.append(f.name)
         if isinstance(r, dict):
             runs.append((f.name, r))
-            for key in ("cases", "bugs", "pages", "questions", "not_tested"):  # dropped below: say so, don't hide it
+            for key in run_folder.LIST_KEYS:  # dropped below: say so, don't hide it
                 if r.get(key) is not None and not isinstance(r[key], list):
                     warnings.append(
                         f"{f.name}: `{key}` should be a list (got {type(r[key]).__name__}); "
@@ -182,14 +176,6 @@ def case_evidence_paths(run_dir: str | Path, c: JsonObj) -> list[str]:
         for name in disk:
             add_name(name)
     return out
-
-
-def bug_id(b):
-    for f in ("draft_path", "evidence"):
-        m = re.search(r"(BUG-\d+)\.\w+$", str(b.get(f) or ""))
-        if m:
-            return m.group(1)
-    return ""
 
 
 MERGE_RANK = ("NOT_RUN", "BLOCKED", "PASS", "QUESTION", "FAIL")  # weakest first: what a run actually saw beats a skip
@@ -1314,8 +1300,8 @@ def stored_hash(b):
 
 
 def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
-    """Merge .data/prior-<slug>.json (the earlier run file, the date it was written and the case ids given since, saved
-    by dispatch) into run-<slug>.json: an explorer dispatched again writes only what it ran, and a rewrite must not lose
+    """Merge the page's prior copy (run_folder.prior: the earlier run file, the date it was written and the case ids
+    given since, saved by dispatch) into its run file: an explorer dispatched again writes only what it ran, and a rewrite must not lose
     what the earlier attempt found. A given case takes its new result unless that is NOT_RUN; any other case keeps its
     earlier result (even one the explorer copied), stamped with the `build` and `ran` it came from. Except a PASS of an
     attempt that ended BLOCKED, which is not trusted: a case given again and not run has what the new file says of it
@@ -1328,22 +1314,28 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
     `change_approvals` what its attempt's brief approved (dispatch saved it: `may_change` is asked anew at every run);
     everything else is the new file's. Idempotent and best effort:
     an unreadable run file is left as it is, with its copy. The copy is removed unless `keep` (the stop hook: a bounced
-    explorer may write its file again)."""
-    data = Path(run_dir) / ".data"
-    pf, rf = data / f"prior-{slug}.json", data / f"run-{slug}.json"
-    try:
-        prior = json.loads(pf.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
+    explorer may write its file again). The read, merge and write are one step under the run file's lock, at dispatch,
+    in the stop hook, in finish and in the report alike. The run file put back keeps the earlier attempt's run id: it
+    is no record of this attempt (run_folder.attempt)."""
+    pf = run_folder.prior(run_dir, slug)
+    if not pf.exists():
         return
-    except (OSError, ValueError, RecursionError):
-        prior = None  # nothing in it can be merged
-    old = prior.get("run") if isinstance(prior, dict) else None
-    if isinstance(old, dict):
-        try:
-            new = json.loads(rf.read_text(encoding="utf-8-sig"))
-        except FileNotFoundError:
+    with run_folder.locked(run_dir, slug):
+        _merge_prior(run_dir, slug, keep)
+
+
+def _merge_prior(run_dir: str | Path, slug: str, keep: bool) -> None:
+    """carry_prior's step, under the lock."""
+    pf, rf = run_folder.prior(run_dir, slug), run_folder.run_file(run_dir, slug)
+    prior, why = run_folder.read(pf)
+    if why == "missing":
+        return
+    old = prior.get("run") if isinstance(prior, dict) else None  # an unreadable copy: nothing in it can be merged
+    if isinstance(prior, dict) and isinstance(old, dict):
+        new, why = run_folder.read(rf)
+        if why == "missing":
             new = old  # the run file is gone: the earlier one is put back
-        except (OSError, ValueError, RecursionError):
+        elif why:
             return  # the explorer's file can't be read: the stop check sends it back; the copy waits
         if not isinstance(new, dict):
             return
@@ -1351,7 +1343,7 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
         bare = lambda r: {k: v for k, v in r.items() if k != "change_approvals"}  # what an explorer writes
         untouched = bare(new) == bare(old)
         if not untouched:  # equal: the explorer wrote nothing, and the earlier file stands as it is
-            ids = prior.get("given") if isinstance(prior.get("given"), list) else []
+            ids = g if isinstance(g := prior.get("given"), list) else []
             given = {str(x) for x in ids if isinstance(x, (str, int))}
             stamp = {"build": core.norm_build(old.get("build"))}
             if isinstance(prior.get("ran"), str):
@@ -1445,10 +1437,7 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
         if made := {q: v for q, v in made.items() if isinstance(v, list)}:
             out["change_approvals"] = {**under(new), **made}
         if out != new or not rf.exists():
-            was = rf.stat() if untouched and rf.exists() else None
-            core.write(rf, json.dumps(out, indent=2, ensure_ascii=False) + "\n")
-            if was:  # still the earlier attempt's file: earlier_attempt() reads its time
-                os.utime(rf, ns=(was.st_atime_ns, was.st_mtime_ns))
+            run_folder.save(run_dir, slug, out)
     if not keep:
         pf.unlink(missing_ok=True)
 

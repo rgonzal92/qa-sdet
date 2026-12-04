@@ -13,7 +13,7 @@ from unittest import mock
 
 from support import MemBase, core, run, runfile
 
-from qa_sdet import ingest, scrub
+from qa_sdet import ingest, run_folder, scrub
 
 BEARER = "Authorization: Bearer abcdefghijklmnop1234\n"  # a draft line with a planted token
 HIDDEN = "Authorization: [REDACTED]\n"
@@ -406,7 +406,7 @@ class ScrubFiles(MemBase):
     def test_round2_scrub_surrogates_url_query_case_and_symlink(self):
         # H4: lone surrogate in JSON must not crash scrub_file or abort scrub_tree
         d = self.rundir("sur")
-        jf = d / ".data/run-sur.json"
+        jf = run_folder.run_file(d, "sur")
         jf.write_text('{"note": "\\ud800", "token": "secret123456"}', encoding="utf-8")
         scrub.scrub_tree(self.proj / "qa-out")
         self.assertNotIn("secret123456", jf.read_text(encoding="utf-8"))

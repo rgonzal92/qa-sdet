@@ -1,6 +1,7 @@
 """Text made safe for Markdown: table cells and rows, list lines, paragraphs and <summary> lines; and the code names
 text written for people must not hold (code_names)."""
 
+import functools
 import html
 import re
 
@@ -61,18 +62,24 @@ def summary_text(v):
 _SOURCE_EXT = r"(?:jsx?|mjs|cjs|tsx?|mts|cts|py|cs|java|kt|vue|svelte|go|rb|php|rs|swift|scss|sass|less|css|sql)"
 _PATH_START = r"(?<![\w/:.-])"  # not inside a word, a path or a URL: a route or a link's own path is no source path
 _CODE_NAMES = (
-    rf"{_PATH_START}(?:[\w.-]+/)*\.data/(?:[\w./-]*[\w/])?"  # a run folder's .data/
     rf"|{_PATH_START}/?(?:[\w.-]+/)*[\w-]+\.{_SOURCE_EXT}(?![\w-])"  # a source file, with its folders
     rf"|{_PATH_START}(?:/(?:[\w.-]+/)+|(?:[\w.-]+/)*)(?:src|lib)/[\w./-]*\w"  # a path through a source folder
     r"|\b[\w./-]+@[0-9a-f]{7,40}\b"  # a revision: main@abc1234 (a bare hash may be an app's own id)
 )
-CODE_NAME_RE = re.compile(r"`[^`\n]+`|" + _CODE_NAMES)  # with backticked code
-_PATH_NAME_RE = re.compile(_CODE_NAMES)
+
+
+@functools.cache
+def _code_name_res() -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """(code names with backticked code, without): a run folder's data folder (run_folder.DATA, its one spelling) first."""
+    from . import run_folder  # below this module: it names the folder
+
+    names = rf"{_PATH_START}(?:[\w.-]+/)*{re.escape(run_folder.DATA)}/(?:[\w./-]*[\w/])?" + _CODE_NAMES
+    return re.compile(r"`[^`\n]+`|" + names), re.compile(names)
 
 
 def code_names(text: object, backticks: bool = True) -> list[str]:
     """The code names in text written for people (the plan's overview and affected-location fields, a report), in order,
     each once: backticked code (unless `backticks` is False: a report formats what a user types as code), `.data/`, a
     source file (`main.js`, `src/x.js`), a path through a `src` or `lib` folder, or a revision (`main@abc1234`). A route (`/agency/signals.html`), a URL, quoted on-screen text and camelCase words are not code names."""
-    found = (CODE_NAME_RE if backticks else _PATH_NAME_RE).finditer(str(text or ""))
+    found = _code_name_res()[0 if backticks else 1].finditer(str(text or ""))
     return list(dict.fromkeys(m.group() for m in found))

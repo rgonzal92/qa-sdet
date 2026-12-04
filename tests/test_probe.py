@@ -9,7 +9,7 @@ from unittest import mock
 
 from support import SESSION_CFG, Base, FakeBrowser, cli, done
 
-from qa_sdet import probe, session
+from qa_sdet import probe, run_folder, session
 
 
 class ApiProbe(Base):
@@ -57,11 +57,11 @@ class ApiProbe(Base):
         failed = done(0, out=json.dumps(json.dumps({"error": "TypeError: Failed to fetch"})) + "\n")
         self.assertEqual(self.probe("GET", self.URL, seq=[failed])[0], 1)  # no run: nothing to note, no crash
         run = self.home / "runs/2026-11-25-explore-form"  # an explore run, in the home
-        (run / ".data").mkdir(parents=True)
+        run_folder.data(run).mkdir(parents=True)
         self.marker(run_dir=str(run), slug="form")
         self.assertEqual(self.probe("GET", self.URL, seq=[failed])[0], 1)
         self.assertEqual(self.probe("GET", self.URL, seq=[self.page(404)])[0], 0)
-        noted = [json.loads(x) for x in (run / ".data/probes-form.jsonl").read_text().splitlines()]
+        noted = [json.loads(x) for x in run_folder.browser_file(run, "form", "probes").read_text().splitlines()]
         self.assertEqual(
             noted,
             [

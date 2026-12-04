@@ -7,7 +7,7 @@ from unittest import mock
 
 from support import PLAN, PLAN1, PLAN1_ANSWERED, RUN1, RUN_FORM, TEMPLATES, Rendering, cli
 
-from qa_sdet import core, inbox, ingest, report, report_jira, results, runstate
+from qa_sdet import core, inbox, ingest, report, report_jira, results, run_folder, runstate
 
 
 class JiraDraft(Rendering):
@@ -41,7 +41,7 @@ class JiraDraft(Rendering):
         d, _ = self.render_run([("form", RUN1)])
         self.assertIn("**QA Status:** Inconclusive — 2 of 2 cases passed", (d / "jira-comment.txt").read_text())
         failed = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}
-        (d / ".data/run-form.json").write_text(json.dumps(failed))
+        run_folder.run_file(d, "form").write_text(json.dumps(failed))
         with mock.patch.object(report, "render_report_bundle", side_effect=TypeError("boom")):
             report.write_report(d)
         self.assertEqual(sorted(p.name for p in d.glob("jira-comment-*")), [])  # no verdict vouches for them now
@@ -54,7 +54,7 @@ class JiraDraft(Rendering):
         for runs, why in (([("form", RUN1)], "all cases passed elsewhere"), ([], "the only run file")):
             with self.subTest(why):
                 d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=runs)
-                (d / ".data/run-form-resume.json").write_text(cut)
+                run_folder.run_file(d, "form-resume").write_text(cut)
                 report.write_report(d)
                 r = self.handoff(d)
                 self.assertIn("\n\n⛔ BLOCKED · ", r)
@@ -75,11 +75,11 @@ class JiraDraft(Rendering):
                 self.assertIn("PROJ-1 ⛔ BLOCKED", (d.parent / "README.md").read_text())  # the run index agrees
                 # a partial --retest must not carry a pass this verdict didn't trust
                 self.assertEqual(runstate._run_state(d)["passed_cases"], [])
-                for f in (d / ".data").glob("run-*.json"):
+                for f in run_folder.run_files(d):
                     f.unlink()
         failed = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", failed)])
-        (d / ".data/run-form-resume.json").write_text(cut)
+        run_folder.run_file(d, "form-resume").write_text(cut)
         report.write_report(d)
         self.assertIn("\n\n❌ FAIL · ", self.handoff(d))  # a failure it did read still wins
 
@@ -355,8 +355,8 @@ class JiraDraft(Rendering):
     def test_round2_report_resilience_types_and_prefixes(self):
         # M2: broken symlink and deeply nested run JSON do not crash report or index
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", RUN1)])
-        (d / ".data/run-broken.json").symlink_to(self.t / "missing-target.json")
-        (d / ".data/run-deep.json").write_text("[" * 3000 + "]" * 3000)
+        run_folder.run_file(d, "broken").symlink_to(self.t / "missing-target.json")
+        run_folder.run_file(d, "deep").write_text("[" * 3000 + "]" * 3000)
         r = report.render_handoff(d)
         self.assertIn("\n\n⛔ BLOCKED · ", r)  # rendered; what they held is unknown
         self.assertIn("run-broken.json unreadable", r)
@@ -739,7 +739,7 @@ class JiraBundles(Rendering):
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", {**RUN1, "bugs": bugs})])
         for i in (1, 2):
             (d / f"bugs/BUG-{i}.md").write_text(f"# t{i}\n")
-        (d / ".data/jira-dups.json").write_text(
+        run_folder.jira_dups(d).write_text(
             json.dumps({"BUG-2": [{"key": "PROJ-77", "summary": "Name too long saved"}]})
         )
         report.write_report(d)
@@ -773,7 +773,7 @@ class JiraBundles(Rendering):
         run = {**RUN_FORM, "bugs": [{**RUN_FORM["bugs"][0], "symptom": "131 saved"}]}
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1, runs=[("form", run)])
         (d / "bugs/BUG-1.md").write_text("# Speed accepts 131\n\nbody\n")
-        self.assertEqual(cli("ingest", str(d / ".data/run-form.json"))[0], 0)
+        self.assertEqual(cli("ingest", str(run_folder.run_file(d, "form")))[0], 0)
         h = core.bug_hash("/form", "131 saved")
         self.assertEqual(cli("bug-status", h, "FILED", "PROJ-77")[0], 0)
         report.write_report(d)
@@ -784,8 +784,8 @@ class JiraBundles(Rendering):
         self.assertIn("- filed in Jira as PROJ-77 (FILED)", r)
         self.assertIn("- BUG-1 (HIGH) Speed accepts 131 — PROJ-77\n", (d / "jira-comment.txt").read_text())
         again = {**run, "run_id": "ticket-form-2", "build": "1.43"}  # a later run sees it again
-        (d / ".data/run-form.json").write_text(json.dumps(again))
-        self.assertEqual(cli("ingest", str(d / ".data/run-form.json"))[0], 0)
+        run_folder.run_file(d, "form").write_text(json.dumps(again))
+        self.assertEqual(cli("ingest", str(run_folder.run_file(d, "form")))[0], 0)
         report.write_report(d)
         r = self.handoff(d)
         self.assertIn("1. Comment on PROJ-77 (already in Jira, FILED)", r)
@@ -810,15 +810,15 @@ class JiraBundles(Rendering):
         d = self.rundir("2026-11-23-explore", plan={"kind": "explore"}, runs=runs)
         (d / "bugs/BUG-1.md").write_text("# Zones empty on 500\n\nbody\n")
         for slug in ("form", "list"):
-            self.assertEqual(cli("ingest", str(d / f".data/run-{slug}.json"))[0], 0)
+            self.assertEqual(cli("ingest", str(run_folder.run_file(d, slug)))[0], 0)
         self.assertEqual(cli("bug-status", h, "FILED", "PROJ-80")[0], 0)
         report.write_report(d)
         r = self.handoff(d)
         self.assertNotIn("Comment on PROJ-80", r)
         self.assertNotIn("--key PROJ-80", r)
         self.assertIn("- filed in Jira as PROJ-80 (FILED)", r)
-        (d / ".data/run-list.json").write_text(json.dumps(explore("explore-list-2", "/list", [seen])))  # seen again
-        self.assertEqual(cli("ingest", str(d / ".data/run-list.json"))[0], 0)
+        run_folder.run_file(d, "list").write_text(json.dumps(explore("explore-list-2", "/list", [seen])))  # seen again
+        self.assertEqual(cli("ingest", str(run_folder.run_file(d, "list")))[0], 0)
         report.write_report(d)
         self.assertIn("1. Comment on PROJ-80 (already in Jira, FILED)", self.handoff(d))
 
@@ -826,7 +826,7 @@ class JiraBundles(Rendering):
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", RUN1)])
         hits = json.dumps([{"key": "PROJ-77", "fields": {"summary": "Name too long saved"}}])
         self.assertEqual(cli("dup-check", str(d), "BUG-2", stdin=hits)[0], 0)
-        saved = json.loads((d / ".data/jira-dups.json").read_text())
+        saved = json.loads(run_folder.jira_dups(d).read_text())
         self.assertEqual(saved["version"], 2)
         self.assertEqual(saved["bugs"]["BUG-2"]["status"], "complete")
         self.assertEqual(
@@ -839,21 +839,21 @@ class JiraBundles(Rendering):
         self.assertEqual(code, 0)
         self.assertIn("BUG-3: 1 possible duplicate(s) saved", out)
         self.assertIn("qa-mem report --handoff shows them above its filing command", out)
-        saved = json.loads((d / ".data/jira-dups.json").read_text())
+        saved = json.loads(run_folder.jira_dups(d).read_text())
         self.assertEqual([x["key"] for x in saved["bugs"]["BUG-3"]["items"]], ["PROJ-77"])
 
         # Soft JSON error envelope on stdin is saved as failed, never clean 0 hits
         soft_err = json.dumps({"errorMessages": ["Field does not exist"]})
         code, out, _ = cli("dup-check", str(d), "BUG-4", stdin=soft_err)
         self.assertEqual(code, 0)
-        saved = json.loads((d / ".data/jira-dups.json").read_text())
+        saved = json.loads(run_folder.jira_dups(d).read_text())
         self.assertEqual(saved["bugs"]["BUG-4"]["status"], "failed")
 
         # Truncated stdin payload is saved as partial with truncated=True
         trunc = json.dumps({"isLast": False, "issues": [{"key": "PROJ-80", "fields": {"summary": "Truncated hit"}}]})
         code, out, _ = cli("dup-check", str(d), "BUG-5", stdin=trunc)
         self.assertEqual(code, 0)
-        saved = json.loads((d / ".data/jira-dups.json").read_text())
+        saved = json.loads(run_folder.jira_dups(d).read_text())
         self.assertEqual(saved["bugs"]["BUG-5"]["status"], "partial")
         self.assertTrue(saved["bugs"]["BUG-5"]["truncated"])
 
@@ -1000,7 +1000,7 @@ class DupCheckAll(Rendering):
         search_jqls = [c[c.index("--jql") + 1] for c in calls if c[1:4] == ["jira", "workitem", "search"]]
         self.assertTrue(all("AND key != PROJ-1" in j for j in search_jqls))
         self.assertTrue(any("statusCategory = Done" in j for j in search_jqls))
-        saved = json.loads((self.d / ".data/jira-dups.json").read_text())
+        saved = json.loads(run_folder.jira_dups(self.d).read_text())
         self.assertEqual(saved["version"], 2)
         self.assertIn("BUG-1", saved["bugs"])
         self.assertIn("BUG-3", saved["bugs"])
@@ -1030,13 +1030,13 @@ class DupCheckAll(Rendering):
         self.assertEqual(parsed["version"], 2)
         self.assertEqual(parsed["bugs"]["BUG-1"]["status"], "complete")
         self.assertTrue(parsed["bugs"]["BUG-1"]["items"][0]["enriched"])
-        self.assertTrue((self.d / ".data/jira-dups.json").is_file())
+        self.assertTrue(run_folder.jira_dups(self.d).is_file())
 
     def test_skips_confirmed_draft_already_linked_in_memory(self):
         import subprocess
 
         # Link BUG-1 in memory DB as already FILED under PROJ-55
-        self.assertEqual(cli("ingest", str(self.d / ".data/run-form.json"))[0], 0)
+        self.assertEqual(cli("ingest", str(run_folder.run_file(self.d, "form")))[0], 0)
         h1 = core.bug_hash("/form", "Speed accepts 131 on the zone form")
         self.assertEqual(cli("bug-status", h1, "FILED", "PROJ-55")[0], 0)
         calls = []
@@ -1046,7 +1046,7 @@ class DupCheckAll(Rendering):
         ):
             code, out, err = cli("dup-check", str(self.d), "--all", "--no-report")
         self.assertEqual(code, 0, err)
-        saved = json.loads((self.d / ".data/jira-dups.json").read_text())
+        saved = json.loads(run_folder.jira_dups(self.d).read_text())
         self.assertNotIn("BUG-1", saved["bugs"])  # already linked in memory
         self.assertIn("BUG-3", saved["bugs"])
 
@@ -1055,7 +1055,7 @@ class DupCheckAll(Rendering):
             code, out, err = cli("dup-check", str(self.d), "--all", "--no-report")
         self.assertEqual(code, 0, err)
         self.assertIn("not checked against Jira", out)
-        saved = json.loads((self.d / ".data/jira-dups.json").read_text())
+        saved = json.loads(run_folder.jira_dups(self.d).read_text())
         self.assertEqual(saved["version"], 2)
         self.assertEqual(saved["bugs"]["BUG-1"]["status"], "skipped")
         self.assertEqual(saved["bugs"]["BUG-1"]["skip_reason"], "no_acli")
@@ -1104,7 +1104,7 @@ class DupCheckAll(Rendering):
             "same POST /api/zones ceiling bypass",
         )
         self.assertEqual(code, 0, err)
-        saved = json.loads((self.d / ".data/jira-dups.json").read_text())
+        saved = json.loads(run_folder.jira_dups(self.d).read_text())
         self.assertEqual(saved["bugs"]["BUG-1"]["assessment"]["verdict"], "confirmed_duplicate")
         self.assertEqual(saved["bugs"]["BUG-1"]["assessment"]["match"], "PROJ-88")
 
@@ -1425,7 +1425,9 @@ class FilingBundle(Rendering):
         report.write_report(d)
         follow = re.findall(r"qa-mem bug-status (\S+) FILED", self.handoff(d))
         self.assertEqual(follow, [h, core.bug_hash("/form", "x")])  # a Jira key is no hash: not 'cafe'
-        self.assertEqual(cli("ingest", str(d / ".data/run-form.json"))[:2], (0, "ingested\n"))  # what the hook stores
+        self.assertEqual(
+            cli("ingest", str(run_folder.run_file(d, "form")))[:2], (0, "ingested\n")
+        )  # what the hook stores
         code, out, _ = cli("bug-status", follow[0], "FILED", "PROJ-9")
         self.assertEqual((code, out.strip()), (0, f"updated {h} -> FILED (PROJ-9)"))
 

@@ -11,7 +11,7 @@ from unittest import mock
 
 from support import SESSION_CFG, Base, FakeBrowser, cli, cli_mod, core, done
 
-from qa_sdet import session
+from qa_sdet import run_folder, session
 
 NO_HITS = done(0, out=json.dumps({"top": {"v": [], "frames": 0}, "frames": []}) + "\n")  # probe broken: nothing
 
@@ -991,7 +991,7 @@ class PageStart(Base):
         url = "https://qa.example.com/app/form"
         d = self.rundir("2026-11-30-PROJ-1")
         for mode in ("ticket", "locators"):
-            (d / ".data/brief-form.md").write_text(
+            run_folder.brief(d, "form").write_text(
                 f"# Explorer brief\nroute: /form\ntarget: {url}\nslug: form\nrun_id: {mode}-form-1\nmode: {mode}\n"
             )
             ops.marker_start(self.proj, run_dir=d, slug="form")
@@ -1000,12 +1000,12 @@ class PageStart(Base):
             self.assertEqual((code, out["build"]), (0, "1.43.0"))
             if mode == "locators":  # an older version's locators brief: no run file of an explorer's to record in
                 self.assertNotIn("recorded", out)
-                self.assertFalse((d / ".data/run-form.json").exists())
+                self.assertFalse(run_folder.run_file(d, "form").exists())
                 continue
             self.assertEqual(out["recorded"], "run-form.json")
-            run = json.loads((d / ".data/run-form.json").read_text())
+            run = json.loads(run_folder.run_file(d, "form").read_text())
             self.assertEqual((run["run_id"], run["build"], run["status"]), ("ticket-form-1", "1.43.0", "INCOMPLETE"))
-            (d / ".data/run-form.json").unlink()
+            run_folder.run_file(d, "form").unlink()
 
     def test_sign_in_page_is_a_session_blocker_and_closes(self):
         self.config(**self.CFG)
@@ -1106,7 +1106,7 @@ class PageStart(Base):
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
         url = "https://qa.example.com/app/form"
         d = self.rundir("2026-11-30-PROJ-1")
-        (d / ".data/brief-form.md").write_text(
+        run_folder.brief(d, "form").write_text(
             f"# Explorer brief\nroute: /form\ntarget: {url}\nslug: form\nrun_id: ticket-form-1\nmode: ticket\n"
         )
         ops.marker_start(self.proj, run_dir=d, slug="form", run_id="ticket-form-1")
@@ -1140,11 +1140,11 @@ class PageStart(Base):
             "frames": 0,
         }
         for mode in ("explore", "ticket"):
-            (d / ".data/brief-form.md").write_text(
+            run_folder.brief(d, "form").write_text(
                 f"# Explorer brief\nroute: /form\ntarget: {url}\nslug: form\nrun_id: {mode}-form-1\nmode: {mode}\n"
             )
             ops.marker_start(self.proj, run_dir=d, slug="form")
-            rf = d / ".data/run-form.json"
+            rf = run_folder.run_file(d, "form")
             rf.write_text(
                 json.dumps(
                     {
@@ -1186,6 +1186,36 @@ class PageStart(Base):
                 page["transitions"], [{"to": "/list", "trigger": "List", "kind": "link", "sample_path": "/list"}]
             )
 
+    def test_a_page_dispatched_again_keeps_its_mapped_states_in_its_new_run_file(self):
+        """#22: page-start filtered what it mapped against the run file on disk, the earlier attempt's, then recorded
+        the rest in a new file: every state and link that attempt had listed was lost. Only this attempt's run file
+        (the brief's run id) counts as already holding them."""
+        from qa_sdet import ops, run_folder
+
+        self.config(**self.CFG)
+        os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
+        url = "https://qa.example.com/app/form"
+        d = self.rundir("2026-12-01-explore-form")
+        run_folder.brief(d, "form").write_text(
+            f"# Explorer brief\nroute: /form\ntarget: {url}\nslug: form\nrun_id: explore-form-2\nmode: explore\n"
+        )
+        ops.marker_start(self.proj, run_dir=d, slug="form")
+        state = {"key": "tab: Details", "kind": "tab", "trigger": "Details", "status": "visited"}
+        link = {"to": "/list", "trigger": "List", "kind": "link", "sample_path": "/list"}
+        earlier = {"run_id": "explore-form-1", "mode": "explore", "target": "/form", "status": "COMPLETED"}
+        earlier["pages"] = [{"route": "/form", "states": [state], "transitions": [link]}]
+        run_folder.run_file(d, "form").write_text(json.dumps(earlier))
+        harvest = {"links": [["/app/list", "List"]], "states": [["tab", "Details"]], "frames": 0}
+        looks = [{"top": {"v": [], "frames": 0}, "frames": []}, {"top": harvest, "frames": []}]
+        page = {"host": "qa.example.com", "hasPassword": False, "status": 200, "builds": [{"text": "1.43.0"}]}
+        code, out, _ = self.start([done(0, out="opened"), done(0, out=json.dumps({**page, "looks": looks}))], url=url)
+        self.assertEqual((code, out["recorded"]), (0, "run-form.json"))
+        run = run_folder.load(d, "form")
+        (pg,) = run["pages"]
+        self.assertEqual((run["run_id"], run["build"]), ("explore-form-2", "1.43.0"))
+        self.assertEqual([(x["key"], x["status"]) for x in pg["states"]], [("tab: Details", "unvisited")])
+        self.assertEqual(pg["transitions"], [link])
+
     def test_a_blocker_is_recorded_in_the_run_file_of_the_page_the_marker_names(self):
         """Found in review: step 1 had the explorer paste page-start's reason into a JSON fragment in single quotes, and
         a reason with a quote in it (`browser chrome can't start`) broke the shell. page-start records the blocker in
@@ -1197,10 +1227,10 @@ class PageStart(Base):
         os.environ["CLAUDE_PROJECT_DIR"] = str(self.proj)
         url = "https://qa.example.com/app/form"
         d = self.rundir("2026-11-30-PROJ-1")
-        brief = lambda slug, target, mode="ticket": (d / f".data/brief-{slug}.md").write_text(
+        brief = lambda slug, target, mode="ticket": run_folder.brief(d, slug).write_text(
             f"# Explorer brief\nroute: /form\ntarget: {target}\nslug: {slug}\nrun_id: ticket-{slug}-1\nmode: {mode}\n"
         )
-        rf = d / ".data/run-form.json"
+        rf = run_folder.run_file(d, "form")
         cant = [done(1, err="Error: chrome can't start: executable doesn't exist at /opt/x")]
         brief("form", url)
         ops.marker_start(self.proj, run_dir=d, slug="form")

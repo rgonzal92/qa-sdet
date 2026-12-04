@@ -15,7 +15,7 @@ from unittest import mock
 
 from support import Base, FakeBrowser, cli, core, done
 
-from qa_sdet import bug_memory, evidence, ops, report, workspace
+from qa_sdet import bug_memory, evidence, ops, report, run_folder, workspace
 
 
 class Keys(Base):
@@ -54,7 +54,7 @@ class RunDir(Base):
         self.config(qaBaseUrl="https://qa.example/app", browser="chrome")
         code, out, err = cli("rundir", str(self.proj), "--route", "/form", "--init-explore")
         self.assertEqual(code, 0, err)
-        plan_file = Path(out.strip()) / ".data/plan.json"
+        plan_file = run_folder.plan(out.strip())
         plan = json.loads(plan_file.read_text())
         self.assertRegex(plan.pop("created"), r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(
@@ -75,7 +75,7 @@ class RunDir(Base):
         code, out, _ = cli(
             "rundir", str(self.proj), "--label", "explore-2pages", "--init-explore", "--title", "/a, /b, focus: dates"
         )
-        plan = json.loads((Path(out.strip()) / ".data/plan.json").read_text())
+        plan = json.loads(run_folder.plan(out.strip()).read_text())
         self.assertEqual((plan["title"], plan["env"]["url"]), ("/a, /b, focus: dates", "https://qa.example/app"))
         for bad in (("--keys", "PROJ-1", "--init-explore"), ("--route", "/x", "--prefix", "plan-", "--init-explore"),
                     ("--route", "/x", "--title", "t")):  # fmt: skip
@@ -142,18 +142,18 @@ class RunDir(Base):
         # no bugs/ evidence/ repro/ scratch/ until an explorer runs (dispatch makes them, the teardown drops empty ones)
         self.assertEqual(sorted(p.name for p in run.iterdir()), [".data"])
         self.assertEqual(stat.S_IMODE(run.stat().st_mode), 0o700)
-        (run / ".data/plan.json").write_text("{}")
+        run_folder.plan(run).write_text("{}")
         (run / "bugs").mkdir()
         (run / "bugs/BUG-1.md").write_text("x")  # an earlier run's bug: kept; the folders it didn't use stay away
         code, out, _ = cli("rundir", str(self.proj), "--keys", "AB-1")
         self.assertEqual((code, Path(out.strip())), (0, run))
-        self.assertEqual((run / ".data/plan.json").read_text(), "{}")
+        self.assertEqual(run_folder.plan(run).read_text(), "{}")
         self.assertEqual(sorted(p.name for p in run.iterdir()), [".data", "bugs"])
         self.assertEqual((run / "bugs/BUG-1.md").read_text(), "x")
-        (run / ".data/plan.json").unlink()
-        (run / ".data").rmdir()  # the user removed it: it comes back (plan.json and the run files go there)
+        run_folder.plan(run).unlink()
+        run_folder.data(run).rmdir()  # the user removed it: it comes back (plan.json and the run files go there)
         self.assertEqual(cli("rundir", str(self.proj), "--keys", "AB-1")[0], 0)
-        self.assertTrue((run / ".data").is_dir())
+        self.assertTrue(run_folder.data(run).is_dir())
         self.assertEqual(sorted(p.name for p in run.parent.iterdir()), ["AB-1"])
         self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), ["tickets"])  # none at the top
         self.assertEqual(stat.S_IMODE(run.parent.stat().st_mode), 0o700)
@@ -208,7 +208,7 @@ class RunDir(Base):
         (self.proj / "qa-out/AB-4").mkdir()
         (self.proj / "qa-out/AB-4/scratch").write_text("x")
         (self.proj / "qa-out/AB-5").mkdir()
-        (self.proj / "qa-out/AB-5/.data").symlink_to(self.t / "elsewhere")  # the run files would land there
+        run_folder.data(self.proj / "qa-out/AB-5").symlink_to(self.t / "elsewhere")  # the run files would land there
         for key in ("AB-3", "AB-4", "AB-5"):
             code, out, err = cli("rundir", str(self.proj), "--keys", key)
             self.assertEqual((code, out), (2, ""), key)
@@ -366,7 +366,7 @@ class TicketFolderLife(Base):
         run, err = self.rundir("PROJ-1", "Login validation")
         self.assertEqual((run, err), (self.tix / "PROJ-1-login-validation", ""))
         self.assertEqual(sorted(p.name for p in run.iterdir()), [".data"])
-        (run / ".data/plan.json").write_text("{}")
+        run_folder.plan(run).write_text("{}")
         for title in ("Login validation", None, "Login form validation (reworded in Jira)"):
             with self.subTest(title=title):
                 self.assertEqual(self.rundir("PROJ-1", title), (run, ""))  # no churn: links and tabs keep working
@@ -374,7 +374,7 @@ class TicketFolderLife(Base):
         moved, err = self.rundir("PROJ-1", "Login form validation", rename=True)
         self.assertEqual(moved, self.tix / "PROJ-1-login-form-validation")
         self.assertIn("renamed PROJ-1-login-validation -> PROJ-1-login-form-validation", err)
-        self.assertEqual((moved / ".data/plan.json").read_text(), "{}")
+        self.assertEqual(run_folder.plan(moved).read_text(), "{}")
         self.assertEqual([p.name for p in self.tix.iterdir()], [moved.name])
         self.assertEqual(self.rundir("PROJ-1", "!!!", rename=True), (moved, ""))  # no slug: no name to move to
 
@@ -394,7 +394,7 @@ class TicketFolderLife(Base):
         for name in ("PROJ-7-speed-form", "PROJ-8"):
             (self.out / name / "bugs").mkdir(parents=True)
             (self.out / name / "bugs/BUG-1.md").write_text(name)
-        (self.out / "2026-11-30-plan-x/.data").mkdir(parents=True)  # a text plan stays at the top
+        run_folder.data(self.out / "2026-11-30-plan-x").mkdir(parents=True)  # a text plan stays at the top
         run, err = self.rundir("PROJ-7")
         self.assertEqual(run, self.tix / "PROJ-7-speed-form")  # its name kept: no title asked for another
         self.assertIn("moved PROJ-7-speed-form -> tickets/PROJ-7-speed-form", err)
@@ -406,8 +406,8 @@ class TicketFolderLife(Base):
         self.assertEqual(self.rundir("PROJ-8"), (run, ""))  # found in tickets/ from now on
 
     def test_a_ticket_in_both_tickets_and_the_top_is_a_conflict(self):
-        (self.out / "PROJ-6/.data").mkdir(parents=True)
-        (self.tix / "PROJ-6-login/.data").mkdir(parents=True)
+        run_folder.data(self.out / "PROJ-6").mkdir(parents=True)
+        run_folder.data(self.tix / "PROJ-6-login").mkdir(parents=True)
         with self.assertRaisesRegex(core.BadInput, r"PROJ-6, tickets/PROJ-6-login"):
             self.rundir("PROJ-6", "Login")
         self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["PROJ-6", "tickets"])
@@ -417,7 +417,7 @@ class TicketFolderLife(Base):
 
     def test_two_folders_for_one_key_a_link_or_a_file_is_refused(self):
         for name in ("PROJ-1", "PROJ-1-old-title"):
-            (self.out / name / ".data").mkdir(parents=True)
+            run_folder.data(self.out / name).mkdir(parents=True)
         for title in (None, "Old title", "New title"):
             with self.subTest(title=title), self.assertRaisesRegex(core.BadInput, "PROJ-1, PROJ-1-old-title"):
                 self.rundir("PROJ-1", title, rename=True)
@@ -437,7 +437,7 @@ class TicketFolderLife(Base):
     def test_a_folder_a_live_run_works_in_is_not_renamed(self):
         for top in (self.tix, self.out):  # a folder in tickets/, and one at qa-out's top that would move
             run = top / "PROJ-5"
-            (run / ".data").mkdir(parents=True)
+            run_folder.data(run).mkdir(parents=True)
             ops.marker_start(self.proj, run_dir=run, slug="form")
             with self.subTest(top=top.name), self.assertRaisesRegex(core.BadInput, "run is active in it"):
                 self.rundir("PROJ-5", "Speed form")
@@ -449,7 +449,7 @@ class TicketFolderLife(Base):
 
     def test_a_refused_or_postponed_move_makes_no_tickets_folder(self):
         run = self.out / "PROJ-6"
-        (run / ".data").mkdir(parents=True)
+        run_folder.data(run).mkdir(parents=True)
         ops.marker_start(self.proj, run_dir=run, slug="form")
         with self.assertRaisesRegex(core.BadInput, "run is active in it"):
             self.rundir("PROJ-6", "Speed form")
@@ -474,7 +474,7 @@ class TicketFolderRename(Base):
 
         old = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", RUN_FORM)])
         (old / "bugs/BUG-1.md").write_text("# Speed accepts 131\n")
-        (old / ".data/brief-form.md").write_text("route: /form\n")
+        run_folder.brief(old, "form").write_text("route: /form\n")
         sib = self.rundir("2026-12-01-PROJ-1", plan=PLAN1)  # an older dated folder of the ticket: left alone
         return old, sib
 
@@ -493,10 +493,10 @@ class TicketFolderRename(Base):
         con.commit()
         self.assertIn(str(old / "bugs/BUG-1.md"), report.render_handoff(old))  # the handoff's acli path, as filed
         self.assertNotIn(str(old), (old / "REPORT.md").read_text())  # REPORT.md names no absolute path
-        kept = {f: f.stat().st_mtime_ns for f in (old / ".data/brief-form.md", old / ".data/run-form.json")}
-        sib_plan = sib / ".data/plan.json"
+        kept = {f: f.stat().st_mtime_ns for f in (run_folder.brief(old, "form"), run_folder.run_file(old, "form"))}
+        sib_plan = run_folder.plan(sib)
         sib_mtime, sib_text = sib_plan.stat().st_mtime_ns, sib_plan.read_text()
-        history = (old / ".data/history.jsonl").read_text()
+        history = run_folder.history(old).read_text()
         with contextlib.redirect_stderr(io.StringIO()):
             new = ops.ticket_rundir(self.proj, "PROJ-1", "Speed limit form")  # moved into tickets/ as it is renamed
         self.assertEqual(new, self.out / "tickets/PROJ-1-speed-limit-form")
@@ -512,13 +512,13 @@ class TicketFolderRename(Base):
         self.assertEqual(
             (sib_plan.read_text(), sib_plan.stat().st_mtime_ns), (sib_text, sib_mtime)
         )  # 0.37: no retest_of
-        self.assertEqual((new / ".data/history.jsonl").read_text(), history)  # the same run: no second line
+        self.assertEqual(run_folder.history(new).read_text(), history)  # the same run: no second line
         rows = dict(con.execute("SELECT hash, draft_path FROM bugs").fetchall())
         self.assertEqual(rows.pop("decoy"), f"{self.t}/qa_projZZZx/qa-out/PROJ-1/b.md")
         self.assertEqual(rows.pop("ten"), str(self.out / "PROJ-10/bugs/BUG-1.md"))
         self.assertEqual(list(rows.values()), [str(new / "bugs/BUG-1.md")])
         srcs = [r[0] for r in con.execute("SELECT src FROM sightings")]
-        self.assertEqual(srcs, [str(new / ".data/run-form.json")])
+        self.assertEqual(srcs, [str(run_folder.run_file(new, "form"))])
         con.close()
 
     def test_no_memory_db_is_made_by_a_rename(self):
@@ -554,7 +554,7 @@ class TicketFolderRename(Base):
             self.assertEqual(rows.pop("ten"), str(self.out / "PROJ-10/bugs/BUG-1.md"))
             self.assertEqual(list(rows.values()), [str(new / "bugs/BUG-1.md")])
             srcs = [r[0] for r in con.execute("SELECT src FROM sightings")]
-            self.assertEqual(srcs, [str(new / ".data/run-form.json")])
+            self.assertEqual(srcs, [str(run_folder.run_file(new, "form"))])
         finally:
             con.close()
 
@@ -571,7 +571,7 @@ class Teardown(Base):
         self.run = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", {**RUN1, "run_id": "ticket-form-1"})])
         (self.run / "scratch").mkdir()
         (self.run / "scratch" / "x.txt").write_text("x")
-        (self.run / ".data/brief-form.md").write_text(
+        run_folder.brief(self.run, "form").write_text(
             "# Explorer brief\nroute: /form\ntarget: https://qa.example/form\nslug: form\nmode: ticket\n\n"
             "MAY CHANGE: nothing (the user approved no change)\n"
         )
@@ -580,7 +580,7 @@ class Teardown(Base):
     def teardown(self, *extra, status="COMPLETED"):
         from qa_sdet import runfile
 
-        f = self.run / ".data/run-form.json"
+        f = run_folder.run_file(self.run, "form")
         f.write_text(json.dumps({**json.loads(f.read_text()), "status": status}))
         with (
             mock.patch.object(runfile, "save_signals", return_value=[]) as saved,
@@ -638,7 +638,7 @@ class Teardown(Base):
     def test_an_explorer_that_ended_without_finish_gets_its_signals_saved_and_its_browser_closed(self):
         code, _, err, closing = self.teardown(status="INCOMPLETE")
         self.assertEqual((code, closing), (0, 2), err)
-        self.assertEqual(json.loads((self.run / ".data/run-form.json").read_text())["status"], "INCOMPLETE")
+        self.assertEqual(json.loads(run_folder.run_file(self.run, "form").read_text())["status"], "INCOMPLETE")
 
     def test_the_report_reads_the_run_once(self):
         from qa_sdet import ingest, report, results, signals
@@ -661,7 +661,7 @@ class Teardown(Base):
             self.teardown()
         saved.assert_called_once()
         self.assertEqual(Path(saved.call_args.args[0]).resolve(), self.run.resolve())
-        f = self.run / ".data" / "run-form.json"
+        f = run_folder.run_file(self.run, "form")
         self.assertTrue(f.with_name(f.name + ".ingested").exists())
 
     def test_the_digest_is_the_reports_status_line_and_summary(self):
@@ -678,13 +678,13 @@ class Teardown(Base):
         older COMPLETED run file as missing (saves signals, closes browser, and logs MISSING in plugin-log)."""
         from qa_sdet import runfile
 
-        brief = self.run / ".data/brief-form.md"
+        brief = run_folder.brief(self.run, "form")
         brief.write_text(
             "# Explorer brief\nroute: /form\ntarget: https://qa.example/form\nslug: form\n"
             "run_id: ticket-form-2\nmode: ticket\n\nMAY CHANGE: nothing\n"
         )
         old = time.time() - 300
-        rf = self.run / ".data/run-form.json"
+        rf = run_folder.run_file(self.run, "form")
         rf.write_text(json.dumps({**json.loads(rf.read_text()), "run_id": "ticket-form-1", "status": "COMPLETED"}))
         os.utime(rf, (old, old))
         ops.marker_start(self.proj, run_dir=self.run, slug="form", run_id="ticket-form-2")
@@ -729,7 +729,7 @@ class Marker(Base):
 
     def start_run(self, slug="form"):
         d = self.proj / "qa-out/2026-11-25-PROJ-1"
-        (d / ".data").mkdir(parents=True, exist_ok=True)
+        run_folder.data(d).mkdir(parents=True, exist_ok=True)
         return d, ops.marker_start(self.proj, run_dir=d, slug=slug)["expires"]
 
     def lines(self, e, *recs):
@@ -748,7 +748,7 @@ class Marker(Base):
         with (self.home / ".active.progress").open("a") as f:
             f.write("{oops\n")
         ops.marker_stop(self.proj)
-        trace = d / ".data/trace-form.jsonl"
+        trace = run_folder.trace(d, "form")
         self.assertEqual([r["ts"] for r in map(json.loads, trace.read_text().splitlines())], [2, 3])
         self.assertEqual(stat.S_IMODE(trace.stat().st_mode), 0o600)
         self.assertEqual(sorted(p.name for p in (self.proj / "qa-out").iterdir()), [d.name, "plugin-log.jsonl"])
@@ -767,7 +767,7 @@ class Marker(Base):
         )
         self.lines(e, {"t": "n", "n": "stuck", "s": "fill e5"})
         ops.marker_stop(self.proj)
-        kept = (d / ".data/trace-form.jsonl").read_text()
+        kept = run_folder.trace(d, "form").read_text()
         self.assertEqual([r.get("s") for r in map(json.loads, kept.splitlines())], ["find", "close", "fill"])
         self.assertNotIn("Saved", kept)
 
@@ -781,11 +781,11 @@ class Marker(Base):
         d, e = self.start_run()
         (self.home / ".active.progress").symlink_to(victim)
         ops.marker_stop(self.proj)
-        self.assertFalse((d / ".data/trace-form.jsonl").exists())
+        self.assertFalse(run_folder.trace(d, "form").exists())
         self.assertFalse((self.home / ".active.progress").is_symlink())
         _, e = self.start_run()
         self.lines(e, {"t": "o", "ts": 1})
-        (d / ".data/trace-form.jsonl").symlink_to(victim)  # never written through
+        run_folder.trace(d, "form").symlink_to(victim)  # never written through
         ops.marker_stop(self.proj)
         self.assertEqual(victim.read_text(), '{"e": 1}\n')
         self.assertFalse((self.home / ".active.progress").exists())
@@ -823,7 +823,7 @@ class Marker(Base):
         """Per-verb time and failures from the paired request and result lines (a chain's time split between its
         verbs, its failure its last verb's), the trace's span and failed calls; never a call's arguments."""
         d = self.proj / "qa-out/2026-11-25-PROJ-1"
-        (d / ".data").mkdir(parents=True, exist_ok=True)
+        run_folder.data(d).mkdir(parents=True, exist_ok=True)
         e = ops.marker_start(self.proj, run_dir=d, slug="form", run_id="ticket-form-20261125-1000")["expires"]
         self.lines(
             e,
@@ -926,10 +926,10 @@ class Marker(Base):
         """In a multi-page ticket folder, another page's bug draft with audit issues must not be counted on a page with
         zero bugs (or on a different slug's summary)."""
         d = self.proj / "qa-out/tickets/PROJ-1-multi"
-        (d / ".data").mkdir(parents=True)
+        run_folder.data(d).mkdir(parents=True)
         (d / "bugs").mkdir()
         (d / "bugs/BUG-1.md").write_text("# Broken\n\nNo sections here\n")
-        (d / ".data/run-pagea.json").write_text(
+        run_folder.run_file(d, "pagea").write_text(
             json.dumps(
                 {
                     "run_id": "ticket-pagea-1",
@@ -949,7 +949,7 @@ class Marker(Base):
                 }
             )
         )
-        (d / ".data/run-pageb.json").write_text(
+        run_folder.run_file(d, "pageb").write_text(
             json.dumps(
                 {
                     "run_id": "ticket-pageb-1",
@@ -1027,7 +1027,7 @@ class Prune(Base):
             (d / rel).parent.mkdir(parents=True, exist_ok=True)
             (d / rel).write_text("x")
         start = time.time() - 600
-        os.utime(d / ".data/plan.json", (start, start))  # the run began here
+        os.utime(run_folder.plan(d), (start, start))  # the run began here
         before = time.time() - 3600
         os.utime(cli_dir / "new.yml", (before, before))  # a snapshot from an earlier run
         (cli_dir / "during.yml").write_text("x")
@@ -1046,7 +1046,7 @@ class Prune(Base):
         )
         # a transient temp file disappearing between os.walk and os.lstat must not crash prune
         real_lstat = os.lstat
-        vanished = d / ".data/tmp.scrub"
+        vanished = run_folder.data(d) / "tmp.scrub"
         vanished.write_text("x")
 
         def disappearing(p, *a, **k):
@@ -1199,8 +1199,8 @@ class Prune(Base):
                 kept = self.proj / ".playwright-cli/page-old.yml"  # before the run, under 7 days: kept
                 kept.write_text("x")
                 os.utime(kept, (old, old))
-                (run / ".data/brief-x.md").write_text("route: /x\n")
-                os.utime(run / ".data/brief-x.md", (old + 60, old + 60))
+                run_folder.brief(run, "x").write_text("route: /x\n")
+                os.utime(run_folder.brief(run, "x"), (old + 60, old + 60))
                 (run / "evidence").mkdir()  # dispatch makes it for the explorer
                 (run / "evidence/TC-1.png").write_bytes(b"png")
                 self.assertEqual(ops.prune(self.proj, run=run), 3)
@@ -1280,7 +1280,7 @@ class Prune(Base):
 
         def walk(top, *a, **k):
             if str(top) == str(run):
-                return iter([(str(run / ".data"), [], ["gone.md", "brief-x.md"])])
+                return iter([(str(run_folder.data(run)), [], ["gone.md", "brief-x.md"])])
             return real_walk(top, *a, **k)
 
         with mock.patch.object(os, "walk", side_effect=walk):
@@ -1311,7 +1311,7 @@ class Prune(Base):
 
         with mock.patch.object(Path, "unlink", unlink):
             ops.prune(self.proj, run=run)
-        self.assertEqual(len([*(run / ".data").glob("snapshot-*.md"), *(run / ".data").glob("map-*.png")]), 1)
+        self.assertEqual(len([*run_folder.data(run).glob("snapshot-*.md"), *run_folder.data(run).glob("map-*.png")]), 1)
         self.assertEqual(len(list(cli_dir.iterdir())), 1)
 
     def test_a_linked_data_folder_is_not_followed(self):
@@ -1321,7 +1321,7 @@ class Prune(Base):
             (outside / name).write_text("keep")
         run = self.proj / "qa-out/AB-1"
         run.mkdir(parents=True)
-        (run / ".data").symlink_to(outside)
+        run_folder.data(run).symlink_to(outside)
         ops.prune(self.proj, run=run)
         self.assertEqual(sorted(p.name for p in outside.iterdir()), ["map-1.png", "snapshot.md"])
 
@@ -1330,8 +1330,8 @@ class Prune(Base):
         explorer's brief too (a younger one than 7 days would stay under the age rule)."""
         run = ops.ticket_rundir(self.proj, "PROJ-1")
         b = time.time() - 3600
-        (run / ".data/brief-x.md").write_text("route: /x\n")
-        os.utime(run / ".data/brief-x.md", (b, b))
+        run_folder.brief(run, "x").write_text("route: /x\n")
+        os.utime(run_folder.brief(run, "x"), (b, b))
         for top in (run / ".playwright-cli", self.proj / "qa-out/.playwright-cli"):
             top.mkdir()
             (top / "page-0.yml").write_text("x")
@@ -1404,8 +1404,8 @@ class Prune(Base):
         for rel in (".data/plan.json", "evidence/TC-1.png"):  # the ticket's first run, 10 days ago
             (run / rel).write_text("x")
             os.utime(run / rel, (now - 10 * 86400,) * 2)
-        (run / ".data/brief-form.md").write_text("route: /form\n")  # this explorer's dispatch
-        os.utime(run / ".data/brief-form.md", (now - 600,) * 2)
+        run_folder.brief(run, "form").write_text("route: /form\n")  # this explorer's dispatch
+        os.utime(run_folder.brief(run, "form"), (now - 600,) * 2)
         cli_dir = self.proj / ".playwright-cli"
         cli_dir.mkdir()
         earlier = cli_dir / "page-1.yml"  # another run's, 3 days ago

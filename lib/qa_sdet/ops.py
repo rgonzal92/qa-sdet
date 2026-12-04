@@ -12,10 +12,10 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import bug_memory, codemap, core, session, subagents
+from . import bug_memory, codemap, core, run_folder, session, subagents
+from .run_folder import EXPLORER_SUBDIRS
 from .workspace import (
     MARKER_HOURS,
-    brief_fields,
     brief_may_change,
     capture_dirs,
     live_marker,
@@ -44,13 +44,8 @@ if TYPE_CHECKING:  # NOSONAR
 # ---------- ticket keys, run folders, the run marker ----------
 
 
-# the explorer's folders: dispatch makes them (a shell redirect into one makes no folder), the teardown (prune) drops
-# the ones left empty (an empty bugs/ reads as "bugs were found") and scratch/ whole. rundir makes only .data/.
-EXPLORER_SUBDIRS = ("bugs", "evidence", "repro", "scratch")
-
-
 def make_rundir(project, label, day=None, plan=False):
-    """<YYYY-MM-DD>-<label>[-n]/ with .data/ (bugs/ evidence/ repro/ scratch/ come with an explorer: dispatch); a fresh
+    """<YYYY-MM-DD>-<label>[-n]/ with its data folder (run_folder.EXPLORER_SUBDIRS come with an explorer: dispatch); a fresh
     folder every run: a text plan's in <project>/qa-out, every other run's in qa-out/runs (both git-excluded)."""
     project = project_dir(project)
     root = core.ensure_qa_out(project) / ("" if plan else "runs")
@@ -65,16 +60,16 @@ def make_rundir(project, label, day=None, plan=False):
             continue
     else:
         raise core.BadInput(f"too many run folders named {base}")
-    (run / ".data").mkdir()
+    run_folder.data(run).mkdir()
     core.git_exclude(project)  # qa-out, and the browser's captures in the project
     return run
 
 
 def init_explore_plan(run, route, title):
-    """<run-folder>/.data/plan.json of an explore run (references/planning.md), unless it has one: kind explore, `title`,
+    """The plan.json of an explore run (references/planning.md), unless it has one: kind explore, `title`,
     `created` now, env (qaBaseUrl + the route, or qaBaseUrl; the config's browser), no ticket, case or question, and no
     `may_change` yet (run-setup's What the run may change fills it)."""
-    f = Path(run) / ".data" / "plan.json"
+    f = run_folder.plan(run)
     if f.exists() or f.is_symlink():
         return
     cfg = core.config()
@@ -97,9 +92,9 @@ def init_explore_plan(run, route, title):
 
 
 def _unsafe_subdir(run: Path) -> Path | None:
-    """The first of a run folder's own folders (the explorer's, .data) that is a link or no folder: its files would go
-    elsewhere. None when there is none."""
-    subs = (run / s for s in (*EXPLORER_SUBDIRS, ".data"))
+    """The first of a run folder's own folders (the explorer's, its data folder) that is a link or no folder: its files
+    would go elsewhere. None when there is none."""
+    subs = (*(run / s for s in EXPLORER_SUBDIRS), run_folder.data(run))
     return next((p for p in subs if p.is_symlink() or (p.exists() and not p.is_dir())), None)
 
 
@@ -151,7 +146,7 @@ def ticket_rundir(project: str | Path, key: str, title: object = None, rename: b
             run = _rename_ticket_dir(root, run, core.ensure_tickets_dir(project) / new)
             said = f"moved {old} -> {run.relative_to(root).as_posix()}" if moves else f"renamed {was} -> {new}"
             print(f"qa-mem rundir: {said}", file=sys.stderr)
-    (run / ".data").mkdir(exist_ok=True)  # one the user removed comes back
+    run_folder.data(run).mkdir(exist_ok=True)  # one the user removed comes back
     core.git_exclude(project)
     return run
 
@@ -251,45 +246,30 @@ def marker_start(
     return data
 
 
-# one explorer's browser session: its request numbers, body verdicts and api-probe calls name no call of the next one
-BROWSER_FILES = ("requests-{}.log", "console-{}.log", "bodies-{}.json", "probes-{}.jsonl", "auto-locators-{}.jsonl")
-
-
-def _brief_slug(data, route, tag=""):
+def _brief_slug(run, route, tag=""):
     """route_slug (plus -<tag>), made unique in the run: a route keeps the slug its brief already has (--resume); a
     different route with the same slug (/list?a=1, /list?a=2) gets -2, -3, …"""
     base, n = route_slug(route) + (f"-{tag}" if tag else ""), 1
     while True:
         slug = base if n == 1 else f"{base}-{n}"
-        brief, run_file = data / f"brief-{slug}.md", data / f"run-{slug}.json"
-        try:
-            owner = (
-                re.search(r"^route: (.*)$", brief.read_text(encoding="utf-8"), re.M).group(1)  # type: ignore[union-attr]  # no match: AttributeError, caught below
-                if brief.is_file()
-                else None
-            )
-        except (OSError, AttributeError):
-            owner = ""
+        owner = run_folder.brief_fields(run, slug).get("route", "") if run_folder.brief(run, slug).is_file() else None
         same = owner is not None and core.route_key(owner) == core.route_key(route)  # /zones/ is /zones: --resume
-        if same or (owner is None and not run_file.exists()):
+        if same or (owner is None and not run_folder.run_file(run, slug).exists()):
             return slug
         n += 1
 
 
-def _plan_of_run(run: str | Path) -> tuple[Path, Path, dict]:
-    """(the run folder resolved, its .data folder, its plan.json): BadInput when it is no run folder or holds no plan."""
+def _plan_of_run(run: str | Path) -> tuple[Path, dict]:
+    """(the run folder resolved, its plan.json): BadInput when it is no run folder or holds no plan."""
     run = Path(run).resolve()
-    data = run / ".data"
-    if not core.is_run_dir(run) or not data.is_dir():
+    if not core.is_run_dir(run) or not run_folder.data(run).is_dir():
         raise core.BadInput(f"dispatch: not a run folder ({core.RUN_DIR_HINT}): {run}")
-    try:
-        plan = json.loads((data / "plan.json").read_text(encoding="utf-8-sig"))
-        why = type(plan).__name__
-    except (OSError, ValueError) as e:  # not an assert: python -O would drop the check
-        plan, why = None, type(e).__name__
+    plan, why = run_folder.read(run_folder.plan(run))  # not an assert: python -O would drop the check
     if not isinstance(plan, dict):
-        raise core.BadInput(f"dispatch: {data / 'plan.json'} is missing or not a JSON object ({why})")
-    return run, data, plan
+        raise core.BadInput(
+            f"dispatch: {run_folder.plan(run)} is missing or not a JSON object ({why or type(plan).__name__})"
+        )
+    return run, plan
 
 
 def _tested_page(con, route, target_route, open_record):
@@ -313,19 +293,17 @@ def _tested_page(con, route, target_route, open_record):
     return page, tag
 
 
-def _earlier_run(data, slug, run):
+def _earlier_run(run, slug):
     """(the route's earlier run file or None, the day it was written, {case id: status} in it), once a copy an earlier
     dispatch left is merged back."""
     from . import results
 
-    rf = data / f"run-{slug}.json"
     results.carry_prior(run, slug)  # an earlier dispatch's copy no stop hook or report merged (a crashed explorer)
+    earlier = run_folder.load(run, slug)
     try:
-        earlier = json.loads(rf.read_text(encoding="utf-8-sig"))
-        ran = datetime.fromtimestamp(rf.stat().st_mtime, UTC).strftime("%Y-%m-%d")
-    except (OSError, ValueError, RecursionError):
+        ran = datetime.fromtimestamp(run_folder.run_file(run, slug).stat().st_mtime, UTC).strftime("%Y-%m-%d")
+    except OSError:
         earlier, ran = None, ""
-    earlier = earlier if isinstance(earlier, dict) else None
     done = {_flat(c.get("id")): core.case_status(c.get("status")) for c in _dicts(earlier or {}, "cases")}
     return earlier, ran, done
 
@@ -364,7 +342,7 @@ def _given_cases(case_ids, all_cases, earlier, run, cases, done):
     return given, held
 
 
-def _gate(plan: JsonObj, run: Path, data: Path) -> None:
+def _gate(plan: JsonObj, run: Path) -> None:
     """The dispatch gate (ADR 0013): BadInput naming each gap that keeps a ticket plan's cases from running: an AC no
     case of its ticket covers, then the impact map's refusals (an uncovered affected location, a saved-walk route the
     plan leaves unaccounted, a saved walk that can't be read). A plan made before the finder (no saved walk) is gated
@@ -381,11 +359,12 @@ def _gate(plan: JsonObj, run: Path, data: Path) -> None:
     ] + m.refusals
     if gaps:
         raise core.BadInput(
-            f"dispatch: {data / 'plan.json'} is not reconciled: give each gap a case, an exclusion_reason or a "
+            f"dispatch: {run_folder.plan(run)} is not reconciled: give each gap a case, an exclusion_reason or a "
             "source_analysis.ruled_out entry (references/planning.md), then dispatch again:\n"
             + "\n".join(f"- {g}" for g in gaps)
             + (
-                "\nno saved consumer finder output (.data/consumers.json): its routes are not checked here, and "
+                f"\nno saved consumer finder output ({run_folder.consumers(run).relative_to(run)}): its routes are not "
+                "checked here, and "
                 "REPORT.md lists the missing output as a discovery gap"
                 if m.unchecked
                 else ""
@@ -394,24 +373,24 @@ def _gate(plan: JsonObj, run: Path, data: Path) -> None:
 
 
 def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order | None = None) -> dict[str, object]:
-    """One explorer's setup: starts the run marker, picks the route's slug, writes <run-folder>/.data/brief-<slug>.md (target,
+    """One explorer's setup: starts the run marker, picks the route's slug, writes its brief (run_folder.brief: target,
     run_id, flags, config, card, the cases it gives and their tickets' AC and test data, the project's qa-rules.md, the
     charter, known Jira bugs; scrubbed) and returns {slug, target, brief, mode, case_count (given), held}. Which
     cases: case_ids exactly,
     all_cases every one; else, on a re-run, those the route's run file doesn't show as PASS, FAIL or QUESTION, or all
     when that file can't be read, ended BLOCKED (its PASS is not trusted) or is from an earlier build than the folder's
     newest run (a new build's re-run stopped before this page). An earlier run file is saved with the ids
-    given as .data/prior-<slug>.json: results.carry_prior merges it into what the explorer writes. The earlier
-    explorer's browser files (BROWSER_FILES) go: a new browser numbers its requests from 1 again. open_record: the
+    given as its prior copy (run_folder.prior): results.carry_prior merges it into what the explorer writes. The
+    earlier explorer's browser files (run_folder.browser_files) go: a new browser numbers its requests from 1 again. open_record: the
     explorer starts on the list page `route` and tests the detail page it leads to, so its brief, cases, card and slug
     are that detail page's (the list page's own brief and run file stay); without a known detail page the slug is
     `<route>-record`. target_route names that
     detail page exactly (a list page may lead to several, or to one through another detail page)."""
     from . import brief as briefs  # its card, code map and gaps reads cost a call that dispatches nothing
-    from . import results, scrub
+    from . import scrub
 
     order = order or briefs.Order()
-    run, data, plan = _plan_of_run(run)
+    run, plan = _plan_of_run(run)
     agent = subagents.agent_payload("qa-explorer", core.config())  # a config that can't run it: nothing starts
     if why := other_live_run(run):  # marker_start below would take over that run's marker
         raise core.BadInput(why)
@@ -428,13 +407,13 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     if plan.get("kind") == "analysis" and mode == "ticket":
         raise core.BadInput("dispatch: plan.json has kind 'analysis' (no test cases yet); run /qa-sdet:qa-plan first")
     if mode == "ticket":  # ADR 0013: before anything is written
-        _gate(plan, run, data)
+        _gate(plan, run)
     keys = {core.route_key(page), core.route_key(asked)}
     cases = [c for c in _dicts(plan, "cases") if core.route_key(c.get("route")) in keys]
-    slug = _brief_slug(data, page, tag)
-    earlier, ran, done = _earlier_run(data, slug, run)
+    slug = _brief_slug(run, page, tag)
+    earlier, ran, done = _earlier_run(run, slug)
     given, held = _given_cases(order.case_ids, order.all_cases, earlier, run, cases, done)
-    brief = data / f"brief-{slug}.md"
+    brief = run_folder.brief(run, slug)
     used = re.findall(r"^run_id: (\S+)$", _read_text(brief), re.M) + ([_flat(earlier.get("run_id"))] if earlier else [])
     job = briefs.Job(
         con=con,
@@ -456,13 +435,13 @@ def dispatch(con: sqlite3.Connection, run: str | Path, route: str, order: Order 
     out = briefs.lines(job)
     for sub in EXPLORER_SUBDIRS:  # what the explorer writes into; the teardown drops the ones it left empty
         (run / sub).mkdir(exist_ok=True)
-    if earlier:  # outside run-*.json, which the loaders glob; the guard keeps the explorer from writing it
+    if earlier:  # outside the run files, which the loaders glob; the guard keeps the explorer from writing it
         prior = {"given": [_flat(c.get("id")) for c in given], "ran": ran, "run": earlier}
-        if not results.earlier_attempt(data, slug):  # what the brief its run file was written under approved: asked
+        if run_folder.is_attempt(run, slug, earlier):  # what the brief its run file was written under approved: asked
             prior["may_change"] = brief_may_change(_read_text(brief))  # anew at every run, carry_prior keeps it
-        core.write(data / f"prior-{slug}.json", json.dumps(prior, ensure_ascii=False) + "\n")
-    for name in BROWSER_FILES:  # a route dispatched again (not one refused above): the earlier browser is closed
-        (data / name.format(slug)).unlink(missing_ok=True)
+        core.write(run_folder.prior(run, slug), json.dumps(prior, ensure_ascii=False) + "\n")
+    for f in run_folder.browser_files(run, slug):  # a route dispatched again (not one refused above): the earlier
+        f.unlink(missing_ok=True)  # browser is closed
     core.write(brief, scrub.redact("\n".join(out)) + "\n")
     if held:
         _held_notice(run, slug, len(given), len(held), job.run_id)
@@ -506,42 +485,22 @@ def _held_notice(run, slug, given, held, run_id):
 
 
 def _keep_trace(rdir, slug, lines):
-    """Append this run's lines to <run-folder>/.data/trace-<slug>.jsonl (a resumed route keeps its earlier ones). Not the
-    explorer's to write (guard EXPLORER_FILES); never through a link. Best effort. A line's `s` keeps its verb only:
-    the first argument after it can be a word of page text or a typed value."""
-    data = rdir / ".data"
+    """Append this run's lines to the page's call trace (run_folder.trace; a resumed route keeps its earlier ones). Not
+    the explorer's to write (guard EXPLORER_FILES); never through a link. Best effort. A line's `s` keeps its verb
+    only: the first argument after it can be a word of page text or a typed value."""
+    data = run_folder.data(rdir)
     verb = lambda r: {**r, "s": str(r["s"]).split(" ", 1)[0]} if r.get("s") else r
-    if not lines or not re.fullmatch(r"[\w-][\w.-]*", slug) or data.is_symlink() or not data.is_dir():
-        return  # the slug names a file in .data: never a path
+    if not lines or not run_folder.is_slug(slug) or data.is_symlink() or not data.is_dir():
+        return  # the slug names a file in the data folder: never a path
     try:
         fd = os.open(
-            data / f"trace-{slug}.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600
+            run_folder.trace(rdir, slug), os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600
         )
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             if stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                 fh.write("".join(json.dumps(verb(r), separators=(",", ":")) + "\n" for _, r in lines))
     except OSError:
         pass
-
-
-def _attempt_doc(data: Path, slug: str, run_id: str = "") -> JsonObj | None:
-    """Current attempt's run-<slug>.json, or None when missing, unreadable, older than brief-<slug>.md
-    (results.earlier_attempt), or belonging to an earlier run_id."""
-    from . import results
-
-    rf = data / f"run-{slug}.json"
-    if not rf.is_file() or results.earlier_attempt(data, slug):
-        return None
-    try:
-        parsed = json.loads(rf.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(parsed, dict):
-        return None
-    doc_rid = str(parsed.get("run_id") or "")
-    if run_id and doc_rid and doc_rid != run_id:
-        return None
-    return parsed
 
 
 def _log_run_summary(root, run, lines):
@@ -559,7 +518,7 @@ def _log_run_summary(root, run, lines):
             "duration_s": max(0, int(time.time() - started)) if started > 0 else 0,
             **_trace_totals(recs),
         }
-        doc = _attempt_doc(rdir / ".data", slug, str(m.get("run_id") or ""))
+        doc = run_folder.attempt(rdir, slug, str(m.get("run_id") or ""))
         if run_id := str(m.get("run_id") or (doc or {}).get("run_id") or ""):
             fields["run_id"] = run_id
         if doc is None:
@@ -577,8 +536,11 @@ def _log_run_summary(root, run, lines):
             if bugs:
                 from . import audit, results
 
-                plan = results.load_json(rdir / ".data" / "plan.json", [])
-                loaded = {"plan": plan if isinstance(plan, dict) else {}, "runs": [(f"run-{slug}.json", doc)]}
+                plan = results.load_json(run_folder.plan(rdir), [])
+                loaded = {
+                    "plan": plan if isinstance(plan, dict) else {},
+                    "runs": [(run_folder.run_file(rdir, slug).name, doc)],
+                }
                 audit_n = sum(len(v) for v in audit.audit_bugs(rdir, loaded=loaded).values())
             fields |= {
                 "mode": doc.get("mode") or "",
@@ -638,24 +600,26 @@ def _remove_tree(top):
 def prune(project, days=7, t=None, run=None):
     """Delete page snapshots older than `days` (regular files only; links are never followed): the .playwright-cli/
     folder of the project, of qa-out/ and of each run folder. With a run folder also that
-    run's temp files: <run-folder>/.data/snapshot*.md and map-*.png, its scratch/ and .playwright-cli/ folders and qa-out's
+    run's temp files: its page snapshots and map images (run_folder.temp_files), its scratch/ and .playwright-cli/ folders and qa-out's
     (removed whole: qa-out keeps a ticket's results only), and the snapshots taken since the run began (its newest
     brief: the dispatch of the explorer it tears down; without one its oldest file); its bugs/, evidence/ and repro/
     when left empty (an empty bugs/ reads as "bugs were found"). Evidence, bug drafts, repro specs, the JSON files and
     REPORT.md stay. A .playwright-cli/ folder left empty goes too. Returns the count of files."""
     cutoff, n, since = (time.time() if t is None else t) - days * 86400, 0, None
     if run is not None:
-        data = Path(run) / ".data"
         stamps, briefs = [], []
         for d, _, fs in os.walk(run):
             for fn in fs:
                 try:
-                    st = os.lstat(os.path.join(d, fn))
+                    stamps.append(os.lstat(os.path.join(d, fn)).st_mtime)
                 except OSError:
                     continue
-                stamps.append(st.st_mtime)
-                if Path(d) == data and fn.startswith("brief-") and fn.endswith(".md") and stat.S_ISREG(st.st_mode):
+        for b in [] if run_folder.data(run).is_symlink() else run_folder.briefs(run):
+            try:
+                if stat.S_ISREG((st := b.lstat()).st_mode):
                     briefs.append(st.st_mtime)
+            except OSError:
+                continue
         if briefs:  # a ticket's folder is reused, its oldest file is its first run's: this run began at its dispatch
             since = max(briefs)
         elif stamps:
@@ -665,9 +629,7 @@ def prune(project, days=7, t=None, run=None):
                 since = os.lstat(run).st_mtime
             except OSError:
                 since = None
-        for f in (
-            [*data.glob("snapshot*.md"), *data.glob("map-*.png")] if data.is_dir() and not data.is_symlink() else []
-        ):
+        for f in run_folder.temp_files(run):
             try:
                 if stat.S_ISREG(f.lstat().st_mode):
                     f.unlink()
@@ -737,7 +699,7 @@ def _live_brief(url):
     if not found:
         return None
     _, run, slug = found
-    fields = brief_fields(run, slug)
+    fields = run_folder.brief_fields(run, slug)
     if fields.get("target") != url or fields.get("mode") not in ("explore", "ticket"):
         return None
     return run, slug, fields
@@ -779,11 +741,8 @@ def _record_start(live, started, mapped):
     run, slug, fields = live
     if started["status"] != "blocked":
         fragment = {"build": started.get("build") or core.UNKNOWN}
-        try:
-            have = json.loads((Path(run) / ".data" / f"run-{slug}.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            have = {}
-        pages = have.get("pages") if isinstance(have, dict) else None
+        have = run_folder.attempt(run, slug, fields.get("run_id", "")) or {}  # an earlier attempt's file is not merged
+        pages = have.get("pages")
         pages = pages if isinstance(pages, list) else []
         page = next(
             (
@@ -804,7 +763,7 @@ def _record_start(live, started, mapped):
     except core.BadInput as e:
         session.notice("start_record_failed", {"detail": str(e)})
         return ""
-    return f"run-{slug}.json"
+    return run_folder.run_file(run, slug).name
 
 
 def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = True) -> int:
@@ -822,15 +781,17 @@ def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = 
     from . import ingest, report, runfile, runstate  # report, runfile and runstate sit below this module
 
     run = Path(run_dir).resolve()
-    if not run.is_dir() or not core.is_run_dir(run) or not (run / ".data").is_dir():
+    if not run.is_dir() or not core.is_run_dir(run) or not run_folder.data(run).is_dir():
         raise core.BadInput(f"teardown: not a run folder ({core.RUN_DIR_HINT}): {run_dir}")
-    if not re.fullmatch(r"[\w.-]+", slug):
+    if not run_folder.is_slug(slug):
         raise core.BadInput(f"teardown: {slug!r} is no slug (dispatch printed it)")
     m = live_marker(core.qa_out_of(project_dir(project)))
     expected_rid = str(
-        (m.get("run_id") if m and m.get("slug") == slug else None) or brief_fields(run, slug).get("run_id") or ""
+        (m.get("run_id") if m and m.get("slug") == slug else None)
+        or run_folder.brief_fields(run, slug).get("run_id")
+        or ""
     )
-    doc = _attempt_doc(run / ".data", slug, expected_rid) or {}
+    doc = run_folder.attempt(run, slug, expected_rid) or {}
     status = str(doc.get("status") or "")
     closed = ""
     if status.upper() in ("", "INCOMPLETE"):  # it never reached `finish --close`: its browser's state is unknown

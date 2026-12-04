@@ -7,7 +7,7 @@ import unittest
 
 from support import Base, MemBase, cli
 
-from qa_sdet import cards, core, ingest, locators
+from qa_sdet import cards, core, ingest, locators, run_folder
 
 CFG = dict(
     app="x",
@@ -452,7 +452,7 @@ class AutoLocators(MemBase):
         super().setUp()
         self.config(**CFG)
         self.d = self.rundir("2026-11-30-zones", plan=PLAN)
-        self.f = self.d / ".data/run-zones.json"
+        self.f = run_folder.run_file(self.d, "zones")
         self.f.write_text(json.dumps({"run_id": "r1", "build": "1.0", "target": "/zones", "pages": []}))
         _code(
             self.con,
@@ -463,7 +463,7 @@ class AutoLocators(MemBase):
         _code(self.con, "/rules", ("Rule name", "getByTestId('RuleDialog-name')"))
 
     def side(self, *recs):
-        with (self.d / ".data/auto-locators-zones.jsonl").open("a") as f:
+        with run_folder.browser_file(self.d, "zones", "auto-locators").open("a") as f:
             f.writelines(json.dumps(r) + "\n" for r in recs)
 
     def ingest(self):

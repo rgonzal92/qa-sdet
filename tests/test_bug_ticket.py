@@ -11,7 +11,7 @@ from unittest import mock
 
 from support import PLAN1, RUN1, Base, cli, core
 
-from qa_sdet import bug_ticket
+from qa_sdet import bug_ticket, run_folder
 
 TICKET = """# Speed field accepts 131
 
@@ -298,9 +298,9 @@ class Context(Base):
         (d / "evidence/BUG-1.png").write_bytes(b"png")
         (d / "evidence/BUG-1-after.png").write_bytes(b"png2")
         (d / "evidence/BUG-1.webm").write_bytes(b"")  # an interrupted video: nothing to attach
-        (d / ".data/raw").mkdir(parents=True, exist_ok=True)
-        (d / ".data/raw/BUG-1.png").write_bytes(b"raw")  # unmodified original: never attached to Jira
-        (d / ".data/jira-dups.json").write_text(json.dumps({"BUG-1": [{"key": "PROJ-3", "summary": "Speed 131"}]}))
+        run_folder.raw(d).mkdir(parents=True, exist_ok=True)
+        (run_folder.raw(d) / "BUG-1.png").write_bytes(b"raw")  # unmodified original: never attached to Jira
+        run_folder.jira_dups(d).write_text(json.dumps({"BUG-1": [{"key": "PROJ-3", "summary": "Speed 131"}]}))
         for kw in ({"file": d / "bugs/BUG-1.md"}, {"run": str(d), "bug": "BUG-1"}, {"ticket": "PROJ-1", "bug": "1"}):
             with self.subTest(kw=kw):
                 ctx = self.context(**kw)
@@ -594,7 +594,7 @@ class DuplicateDetection(Base):
                 }
             },
         }
-        (d / ".data/jira-dups.json").write_text(json.dumps(v2_cache))
+        run_folder.jira_dups(d).write_text(json.dumps(v2_cache))
         ctx = bug_ticket.bug_context(self.proj, bug_ticket.ContextRequest(run=str(d), bug="BUG-1", dup_check=False))
         dups = ctx["jira_duplicates"]
         self.assertFalse(dups["searched"])
@@ -625,7 +625,7 @@ class DuplicateDetection(Base):
                 }
             },
         }
-        (d / ".data/jira-dups.json").write_text(json.dumps(v2_ok))
+        run_folder.jira_dups(d).write_text(json.dumps(v2_ok))
         calls = []
         with (
             mock.patch("shutil.which", return_value="/usr/bin/acli"),
@@ -662,7 +662,7 @@ class DuplicateDetection(Base):
                 },
             },
         ):
-            (d / ".data/jira-dups.json").write_text(json.dumps(bad_cache))
+            run_folder.jira_dups(d).write_text(json.dumps(bad_cache))
             calls.clear()
             with (
                 mock.patch("shutil.which", return_value="/usr/bin/acli"),
@@ -702,7 +702,7 @@ class DuplicateDetection(Base):
                 }
             },
         }
-        (d / ".data/jira-dups.json").write_text(json.dumps(single_proj_cache))
+        run_folder.jira_dups(d).write_text(json.dumps(single_proj_cache))
         calls = []
         with (
             mock.patch("shutil.which", return_value="/usr/bin/acli"),

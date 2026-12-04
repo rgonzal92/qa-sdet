@@ -13,7 +13,7 @@ from unittest import mock
 
 from support import ROOT, Base, core
 
-from qa_sdet import ops
+from qa_sdet import ops, run_folder
 
 
 class QaOut(Base):
@@ -153,7 +153,7 @@ class QaOut(Base):
         ):
             (out / sub).mkdir(parents=True)
             (out / sub / "plan.json").write_text(json.dumps({"kind": "ticket", "tickets": [{"key": "PROJ-1"}]}))
-        os.utime(out / "PROJ-1/.data/plan.json", (1, 1))  # older: tickets/'s comes first
+        os.utime(run_folder.plan(out / "PROJ-1"), (1, 1))  # older: tickets/'s comes first
         self.assertEqual([p.name for p in runstate.plan_folders(out)], ["PROJ-2", "PROJ-1"])
         index = report.render_index(out)
         self.assertIn("(PROJ-1/REPORT.md)", index)
@@ -183,14 +183,14 @@ class Layout(Base):
     def run_page(self, run, plan, route="/form", slug="form", status="COMPLETED", wrote=()):
         """A run through dispatch, an explorer's run file, the files it wrote (`wrote`, relative to the run) and
         leftovers, the report, the teardown."""
-        (run / ".data/plan.json").write_text(json.dumps(plan))
+        run_folder.plan(run).write_text(json.dumps(plan))
         brief = json.loads(self.qa("dispatch", str(run), "--route", route))
         self.assertEqual(json.loads((self.home / ".active").read_text())["run_dir"], str(run))
         for rel in wrote:  # into the folders dispatch gave the explorer (a shell redirect makes no folder)
             self.assertTrue((run / rel).parent.is_dir(), rel)
             (run / rel).write_text("x")
         done = {"run_id": "r", "mode": plan["kind"], "target": route, "build": "1.0", "status": status, "summary": "s"}
-        (run / f".data/run-{brief['slug']}.json").write_text(json.dumps(done))
+        run_folder.run_file(run, brief["slug"]).write_text(json.dumps(done))
         for left in (
             run / "scratch/page.yml",
             run / ".playwright-cli/page-1.yml",
@@ -215,7 +215,7 @@ class Layout(Base):
         explore = Path(self.qa("rundir", str(self.proj), "--label", "explore-1page").strip())
         self.run_page(explore, {"kind": "explore", "title": "/form", "tickets": [], "cases": []})
         plan = Path(self.qa("rundir", str(self.proj), "--label", "x", "--prefix", "plan-").strip())
-        (plan / ".data/plan.json").write_text(json.dumps({**PLAN1, "kind": "plan"}))
+        run_folder.plan(plan).write_text(json.dumps({**PLAN1, "kind": "plan"}))
         self.qa("report", str(plan))
         self.qa("inbox", str(self.proj), "--stdin", stdin=json.dumps([{"key": "PROJ-1", "fields": {"summary": "s"}}]))
         scan = json.loads(self.qa("codemap-scan", str(FIX)))
@@ -287,7 +287,7 @@ class Layout(Base):
         self.assertIn(".playwright-cli/", excluded)
         status = subprocess.run(["git", "-C", str(self.proj), "status", "--porcelain"], capture_output=True, text=True)
         self.assertEqual(status.stdout, "")
-        self.assertTrue(list((ticket / ".data").glob("run-*.json.ingested")))  # memory read the run in tickets/
+        self.assertTrue(list(run_folder.data(ticket).glob("run-*.json.ingested")))  # memory read the run in tickets/
         self.assertFalse(hasattr(core, "PROJECTS"))  # no folder outside the project any more
 
     def empty_dirs(self, top):
@@ -357,7 +357,7 @@ class Layout(Base):
         )
         old = self.home / "PROJ-3-zones"  # a folder an older version made at qa-out's top, with a run and a report
         three = {**PLAN1, "tickets": [{**PLAN1["tickets"][0], "key": "PROJ-3", "summary": "Zones"}]}
-        (old / ".data").mkdir(parents=True)
+        run_folder.data(old).mkdir(parents=True)
         self.run_page(old, {**three, "cases": [{**c, "ticket": "PROJ-3"} for c in PLAN1["cases"]]})
         self.assertIn("(PROJ-3-zones/REPORT.md)", (self.home / "README.md").read_text())
         self.assertEqual(
@@ -442,7 +442,7 @@ class ExploreRuns(Base):
         from qa_sdet import ops
 
         self.run = ops.make_rundir(self.proj, "explore-form")
-        (self.run / ".data/plan.json").write_text(json.dumps({"kind": "explore", "title": "/form", "cases": []}))
+        run_folder.plan(self.run).write_text(json.dumps({"kind": "explore", "title": "/form", "cases": []}))
 
     def test_the_run_file_tools_and_run_cases_take_it(self):
         from qa_sdet import runfile
@@ -482,10 +482,10 @@ class ExploreRuns(Base):
     def test_the_hooks_lint_a_file_written_into_it(self):
         data = {
             "tool_name": "Write",
-            "tool_input": {"file_path": str(self.run / ".data/plan.json")},
+            "tool_input": {"file_path": str(run_folder.plan(self.run))},
             "cwd": str(self.proj),
         }
-        (self.run / ".data/plan.json").write_text("{not json")
+        run_folder.plan(self.run).write_text("{not json")
         r = subprocess.run(
             [sys.executable, str(ROOT / "hooks/posttooluse.py")], input=json.dumps(data), capture_output=True, text=True
         )

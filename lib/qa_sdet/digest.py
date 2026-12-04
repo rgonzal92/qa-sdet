@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import core, diagnostics, plugin_log, scrub, workspace
+from . import core, diagnostics, plugin_log, run_folder, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -67,7 +67,18 @@ _PATH_RE = re.compile(
     r"(?<![A-Za-z0-9_:.<-])((?:<(?:project|plugin|home|src-\d+)>)?)((?:[A-Za-z0-9_.-]+)?(?:/[A-Za-z0-9_.:#!-]+)+)"
 )
 _SYS_DIRS = {"usr", "dev", "bin", "etc", "proc", "sys"}  # a path of the machine: kept whole (not /tmp/<a record>)
-_KEEP_SEGS = {"qa-out", ".data", "bugs", "evidence", "repro", "scratch", "init", ".playwright-cli", "api", "graphql"}
+_KEEP_SEGS = {
+    "qa-out",
+    run_folder.DATA,
+    "bugs",
+    "evidence",
+    "repro",
+    "scratch",
+    "init",
+    ".playwright-cli",
+    "api",
+    "graphql",
+}
 _KEEP_SEGS |= {
     "runs",
     "tickets",

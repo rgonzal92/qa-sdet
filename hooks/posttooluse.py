@@ -192,14 +192,16 @@ def file_lint(data):
         else "spec"
         if where == "repro" and re.fullmatch(r"BUG-\d+\.spec\.ts", name)
         else "plan"
-        if where == ".data" and name == "plan.json"
+        if name == "plan.json"  # in a run folder's data folder: checked once lib is loaded
         else None
     )
     if not kind:
         return None
     _lib()
-    from qa_sdet import core
+    from qa_sdet import core, run_folder
 
+    if kind == "plan" and p != run_folder.plan(p.parent.parent):
+        return None
     if not core.is_run_dir(p.parent.parent):  # a run folder in qa-out/tickets/, qa-out/runs/ or qa-out/
         return None
     try:
@@ -364,10 +366,10 @@ def capture_locators(data):
     if not (m and m.get("run_dir") and m.get("slug")):
         return
     _lib()
-    from qa_sdet import locators, workspace
+    from qa_sdet import locators, run_folder, workspace
 
     run, slug = str(m["run_dir"]), str(m["slug"])
-    home = workspace.brief_fields(run, slug).get("route", "")
+    home = run_folder.brief_fields(run, slug).get("route", "")
     hints = [r["route_hint"] for r in locators.read_auto_locators(run, slug) if "route_hint" in r]
     route = hints[-1] if hints else home
     for verb, locs, url in calls:

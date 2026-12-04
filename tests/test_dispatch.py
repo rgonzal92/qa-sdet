@@ -12,6 +12,7 @@ from unittest import mock
 from support import ROOT, Base, FakeBrowser, cli, core
 
 from qa_sdet import brief as briefs
+from qa_sdet import run_folder
 
 
 class Dispatch(Base):
@@ -57,25 +58,25 @@ class Dispatch(Base):
         cfg = json.loads(core.CONFIG.read_text())
         self.config(**cfg, subagents={"qa-explorer": {"effort": "turbo"}})
         (self.home / ".active").unlink()
-        briefs = sorted((self.run_dir / ".data").glob("brief-*.md"))
+        briefs = sorted(run_folder.data(self.run_dir).glob("brief-*.md"))
         code, _, err = self.dispatch("/list?a=2")
         self.assertEqual(code, 2)
         self.assertIn("turbo", err)
         self.assertFalse((self.home / ".active").exists())  # no marker left for a run that never starts
-        self.assertEqual(sorted((self.run_dir / ".data").glob("brief-*.md")), briefs)  # and no brief
+        self.assertEqual(sorted(run_folder.data(self.run_dir).glob("brief-*.md")), briefs)  # and no brief
 
     def test_an_analysis_has_no_cases_to_run(self):
-        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
-        (self.run_dir / ".data/plan.json").write_text(json.dumps({**plan, "kind": "analysis", "cases": []}))
+        plan = json.loads(run_folder.plan(self.run_dir).read_text())
+        run_folder.plan(self.run_dir).write_text(json.dumps({**plan, "kind": "analysis", "cases": []}))
         code, _, err = self.dispatch("/list")
         self.assertEqual(code, 2)
         self.assertIn("kind 'analysis'", err)
         self.assertIn("/qa-sdet:qa-plan", err)
-        (self.run_dir / ".data/plan.json").write_text(json.dumps({**plan, "kind": "plan"}))  # control
+        run_folder.plan(self.run_dir).write_text(json.dumps({**plan, "kind": "plan"}))  # control
         self.assertEqual(self.dispatch("/list?a=1")[0], 0)
 
     def test_a_plan_that_is_not_an_object_is_refused_even_with_asserts_off(self):  # python -O drops an assert
-        (self.run_dir / ".data/plan.json").write_text("[]")
+        run_folder.plan(self.run_dir).write_text("[]")
         for flags in ([], ["-O"]):
             r = subprocess.run(
                 [sys.executable, *flags, str(ROOT / "bin/qa-mem"), "dispatch", str(self.run_dir), "--route", "/list"],
@@ -105,14 +106,14 @@ class Dispatch(Base):
 
     def test_a_ticket_brief_lists_the_open_plan_questions_of_its_tickets(self):
         """Found live: a case said "See Q1", the explorer could not read Q1 and filed its behaviour as a CONFIRMED bug."""
-        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
+        plan = json.loads(run_folder.plan(self.run_dir).read_text())
         plan["questions"] = [
             "Q1 [BLOCKING] What should a typed hour 13 show?",
             {"text": "Q2 [HIGH] May PROJ-1 round it?", "ticket": "PROJ-1"},
             {"text": "Q3 [HIGH] May OTHER-7 delete it?", "ticket": "OTHER-7"},
             {"text": "Q4 [LOW] Is 0 allowed?", "status": "resolved", "answer": "Yes"},
         ]
-        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        run_folder.plan(self.run_dir).write_text(json.dumps(plan))
         briefs = {
             m: Path(self.dispatch("/list?a=1", "--mode", m)[1]["brief"]).read_text() for m in ("ticket", "explore")
         }
@@ -127,19 +128,19 @@ class Dispatch(Base):
     def test_a_ticket_brief_holds_its_plans_answers_before_memory_has_them(self):
         """A plan answered after its last ingest (the user's edit before `go`, a retest's answers from Jira) or a page
         with no card yet: the brief listed the question neither as open nor among the card's DECISIONS."""
-        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
+        plan = json.loads(run_folder.plan(self.run_dir).read_text())
         plan["questions"] = [
             {"text": "Q1 [BLOCKING] Is 130 allowed?", "ticket": "PROJ-1", "status": "resolved", "answer": "Yes, saved"},
             {"text": "Q2 [HIGH] May OTHER-7 delete it?", "ticket": "OTHER-7", "status": "resolved", "answer": "Yes"},
         ]
-        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        run_folder.plan(self.run_dir).write_text(json.dumps(plan))
         brief = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
         self.assertIn("- Q1 [BLOCKING] Is 130 allowed? → Yes, saved", brief)
         self.assertNotIn("OTHER-7", brief)
         self.assertNotIn("## Open plan questions", brief)
 
     def test_a_ticket_brief_names_the_impacted_areas_of_its_page_and_cases_and_no_others(self):
-        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
+        plan = json.loads(run_folder.plan(self.run_dir).read_text())
         plan["cases"][0]["impact_ids"] = ["IMP-2"]
         impact = [
             {"id": "IMP-1", "area": "Zone list", "route": "/list", "dependency_kind": "direct", "risk": "High",
@@ -152,7 +153,7 @@ class Dispatch(Base):
                "relationship": "x" * 400} for n in range(4, 14)),
         ]  # fmt: skip
         impact = [{**x, "exclusion_reason": "x"} for x in impact]  # the dispatch gate wants each covered or excluded
-        (self.run_dir / ".data/plan.json").write_text(json.dumps({**plan, "impact_map": impact}))
+        run_folder.plan(self.run_dir).write_text(json.dumps({**plan, "impact_map": impact}))
         brief = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
         part = brief.split("## Impact focus (route dependencies to watch)\n", 1)[1].split("\n\n")[0]
         lines = part.splitlines()
@@ -165,12 +166,12 @@ class Dispatch(Base):
             self.assertNotIn(label, brief)
         explore = Path(self.dispatch("/list?a=1", "--mode", "explore")[1]["brief"]).read_text()
         self.assertNotIn("Impact focus", explore)
-        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        run_folder.plan(self.run_dir).write_text(json.dumps(plan))
         self.assertNotIn("Impact focus", Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text())
 
     def test_a_brief_emits_optional_case_prerequisites_and_rationale(self):
 
-        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
+        plan = json.loads(run_folder.plan(self.run_dir).read_text())
         plain_brief = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
         self.assertNotIn("  Prerequisites:", plain_brief)
         self.assertNotIn("  Why:", plain_brief)
@@ -197,7 +198,7 @@ class Dispatch(Base):
             },
             *({**c, "id": f"TC-{n}"} for n, c in enumerate(plan["cases"][1:], 4)),  # the other pages': each AC's case
         ]
-        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        run_folder.plan(self.run_dir).write_text(json.dumps(plan))
         brief = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
         self.assertIn("  Prerequisites: Admin role\n  Why: Shared dropdown labels feed /reports filter\n  1. ", brief)
         self.assertIn("  Prerequisites: Role: editor; Zone qa-sdet-1 exists\n", brief)
@@ -273,9 +274,9 @@ class Dispatch(Base):
         every line of the brief's `## Answered plan questions`. The card leaves those out; other decisions stay."""
         from qa_sdet import ingest
 
-        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
+        plan = json.loads(run_folder.plan(self.run_dir).read_text())
         plan["questions"] = [{"text": "Is 0 valid?", "status": "resolved", "answer": "No", "ticket": "PROJ-1"}]
-        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        run_folder.plan(self.run_dir).write_text(json.dumps(plan))
         con = core.connect()
         ingest.ingest(con, {"run_id": "r0", "build": "1", "target": "/list", "pages": [{"route": "/list"}]})
         ingest.ingest(
@@ -300,8 +301,8 @@ class Dispatch(Base):
     def test_the_plans_known_bugs_reach_every_brief_without_the_flag(self):
         """The Known bugs search runs once per ticket and is stored as the plan's `known_bugs`: each dispatch reads it,
         so the coordinator never repeats the text in each call; --known-bugs still wins."""
-        plan = json.loads((self.run_dir / ".data/plan.json").read_text())
-        (self.run_dir / ".data/plan.json").write_text(json.dumps({**plan, "known_bugs": "PROJ-77 Sort breaks on ties"}))
+        plan = json.loads(run_folder.plan(self.run_dir).read_text())
+        run_folder.plan(self.run_dir).write_text(json.dumps({**plan, "known_bugs": "PROJ-77 Sort breaks on ties"}))
         brief = Path(self.dispatch("/list?a=1")[1]["brief"]).read_text()
         self.assertIn("## Known Jira bugs", brief)
         self.assertIn("resolved", brief.lower())
@@ -319,7 +320,7 @@ class Dispatch(Base):
             {"slug": "list", "target": "https://qa.example.com/list?a=1", "mode": "ticket", "case_count": 1},
         )
         brief = Path(out["brief"]).read_text()
-        self.assertEqual(Path(out["brief"]), self.run_dir / ".data/brief-list.md")
+        self.assertEqual(Path(out["brief"]), run_folder.brief(self.run_dir, "list"))
         for want in (
             "out: " + str(self.run_dir),
             "slug: list",
@@ -371,7 +372,7 @@ class Dispatch(Base):
         from qa_sdet import ops
 
         run = ops.make_rundir(self.proj, "explore-list")
-        (run / ".data/plan.json").write_text(json.dumps({"kind": "explore", "tickets": [], "cases": []}))
+        run_folder.plan(run).write_text(json.dumps({"kind": "explore", "tickets": [], "cases": []}))
         code, out, err = cli("dispatch", str(run), "--route", "/list")
         self.assertEqual(code, 0, err)
         self.assertIn("RULES:\nnever click Confirm", Path(json.loads(out)["brief"]).read_text())
@@ -389,11 +390,11 @@ class Dispatch(Base):
         from qa_sdet import ops, runstate
 
         run = ops.ticket_rundir(self.proj, "PROJ-1")
-        (run / ".data/plan.json").write_text(json.dumps(PLAN1))
+        run_folder.plan(run).write_text(json.dumps(PLAN1))
         self.assertEqual(cli("dispatch", str(run), "--route", "/form")[0], 0)
         done = {"run_id": "r1", "target": "/form", "build": "1.0", "status": "INCOMPLETE"}
         done["cases"] = [{"id": "TC-1", "status": "PASS", "actual": "Saved"}, {"id": "TC-2", "status": "NOT_RUN"}]
-        (run / ".data/run-form.json").write_text(json.dumps(done))
+        run_folder.run_file(run, "form").write_text(json.dumps(done))
         lr = runstate.plan_find(self.proj, keys=["PROJ-1"])["latest_run"]
         self.assertEqual((lr["run_dir"], lr["incomplete_routes"]), (str(run), ["/form"]))
         resume = json.loads(cli("dispatch", str(run), "--route", "/form")[1])  # --resume: the open case
@@ -420,7 +421,7 @@ class Dispatch(Base):
     def test_the_brief_says_what_the_run_may_change(self):
         """Found live: an explorer whose case lacked its precondition created a shared record nobody had approved. A run
         changes the app's data only as the plan's `may_change` lines say, in any mode; without one the brief says so."""
-        plan = self.run_dir / ".data/plan.json"
+        plan = run_folder.plan(self.run_dir)
         data = json.loads(plan.read_text())
         brief = lambda *more: Path(self.dispatch("/list?a=1", *more)[1]["brief"]).read_text()
         nothing = (
@@ -448,7 +449,7 @@ class Dispatch(Base):
         gives (scrubbed, capped); an explore brief has none, nor has a brief whose plan names none."""
         from qa_sdet import workspace
 
-        plan = self.run_dir / ".data/plan.json"
+        plan = run_folder.plan(self.run_dir)
         data = json.loads(plan.read_text())
         brief = lambda route, *more: Path(self.dispatch(route, *more)[1]["brief"]).read_text()
         self.assertNotIn("TEST DATA", brief("/list?a=1"))  # the plan names none
@@ -479,7 +480,7 @@ class Dispatch(Base):
     def test_duplicate_is_not_applicable_when_nothing_may_change(self):
         """A duplicate save is a change: with `MAY CHANGE: nothing` the card leaves it out of UNTRIED and says there
         is nothing to record; with an approved change it stays a heuristic to try."""
-        plan = self.run_dir / ".data/plan.json"
+        plan = run_folder.plan(self.run_dir)
         data = json.loads(plan.read_text())
         na = "NOT APPLICABLE (skip it; nothing to record): duplicate"
         untried = lambda text: re.search(r"(?:UNTRIED|Untried heuristics): ([^\n]*)", text).group(1).split(", ")
@@ -497,7 +498,7 @@ class Dispatch(Base):
     def test_a_ticket_brief_marks_the_acs_its_cases_check(self):
         """Found live: an explorer given one case checked three other AC of its ticket, 35 minutes of another page's
         work: the brief listed every AC alike. The AC its cases name are its own; the others are context."""
-        plan = self.run_dir / ".data/plan.json"
+        plan = run_folder.plan(self.run_dir)
         data = json.loads(plan.read_text())
         mine, other, one = (
             "\n## Acceptance criteria your cases check\n",
@@ -557,13 +558,13 @@ class Dispatch(Base):
         self.assertEqual(cli("spend", str(self.run_dir))[0], 2)
         self.dispatch("/list?a=1")
         cli("marker", "stop", str(self.proj))
-        self.assertFalse((self.run_dir / ".data/spend.jsonl").exists())
+        self.assertFalse((run_folder.data(self.run_dir) / "spend.jsonl").exists())
 
     def test_routes_with_one_slug_get_their_own_and_a_route_keeps_its_slug(self):
         self.assertEqual(self.dispatch("/list?a=1")[1]["slug"], "list")
         self.assertEqual(self.dispatch("/list?a=2", "--focus", "ties")[1]["slug"], "list-2")
         self.assertEqual(self.dispatch("/list?a=1")[1]["slug"], "list")  # --resume of that route: same run file
-        self.assertIn("FOCUS: ties", (self.run_dir / ".data/brief-list-2.md").read_text())
+        self.assertIn("FOCUS: ties", run_folder.brief(self.run_dir, "list-2").read_text())
 
     def test_hash_routes_that_differ_by_their_query_get_their_own_slug(self):  # found in audit: one run file for both
         self.assertEqual(self.dispatch("/#/list?a=1")[1]["slug"], "list")
@@ -576,7 +577,7 @@ class Dispatch(Base):
         from qa_sdet import runstate
 
         self.assertEqual(self.dispatch("/list?a=1")[1]["slug"], "list")
-        (self.run_dir / ".data/run-list.json").write_text(
+        run_folder.run_file(self.run_dir, "list").write_text(
             json.dumps(
                 {
                     "run_id": "r1",
@@ -601,13 +602,14 @@ class Dispatch(Base):
         from support import PLAN
 
         plan = {**PLAN, "cases": [{**c, "route": "/form"} for c in PLAN["cases"][:3]]}  # each AC has its case
-        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        run_folder.plan(self.run_dir).write_text(json.dumps(plan))
         self.assertEqual(self.dispatch("/form")[1]["slug"], "form")
         if status:
             cases = [{"id": k.replace("_", "-"), "status": v, "actual": "seen"} for k, v in results.items()]
-            run = {"run_id": "r1", "target": "/form", "build": "1.0", "status": status, "cases": cases}
-            (self.run_dir / ".data/run-form.json").write_text(json.dumps(run))
-        return self.run_dir / ".data/prior-form.json"
+            rid = run_folder.brief_fields(self.run_dir, "form")["run_id"]  # the run file its brief's explorer wrote
+            run = {"run_id": rid, "target": "/form", "build": "1.0", "status": status, "cases": cases}
+            run_folder.run_file(self.run_dir, "form").write_text(json.dumps(run))
+        return run_folder.prior(self.run_dir, "form")
 
     def given(self, out):
         """The case ids under the brief's Given cases, and its RESUME: line (or None)."""
@@ -618,7 +620,7 @@ class Dispatch(Base):
 
     def test_a_route_dispatched_again_gets_only_the_cases_without_a_result(self):  # a 12-case page ran 4 times
         prior = self.form_run("INCOMPLETE", TC_1="PASS", TC_2="NOT_RUN", TC_3="BLOCKED")
-        earlier = json.loads((self.run_dir / ".data/run-form.json").read_text())
+        earlier = json.loads(run_folder.run_file(self.run_dir, "form").read_text())
         out = self.dispatch("/form")[1]
         self.assertEqual((out["case_count"], out["held"]), (2, 1))
         ids, resume = self.given(out)
@@ -653,10 +655,10 @@ class Dispatch(Base):
         self.form_run("COMPLETED", TC_1="PASS", TC_2="FAIL", TC_3="PASS")
         self.assertEqual(self.dispatch("/form")[1]["held"], 3)
         newer = {"run_id": "r2", "target": "/list", "build": "1.1", "status": "COMPLETED", "cases": []}
-        (self.run_dir / ".data/run-list.json").write_text(json.dumps(newer))
+        run_folder.run_file(self.run_dir, "list").write_text(json.dumps(newer))
         out = self.dispatch("/form")[1]
         self.assertEqual((out["case_count"], out["held"], self.given(out)), (3, 0, (["TC-1", "TC-2", "TC-3"], None)))
-        (self.run_dir / ".data/run-list.json").write_text(json.dumps({**newer, "build": "unknown"}))
+        run_folder.run_file(self.run_dir, "list").write_text(json.dumps({**newer, "build": "unknown"}))
         self.assertEqual(self.dispatch("/form")[1]["held"], 3)  # an unknown build can't be compared
 
     def test_a_result_kept_from_an_earlier_build_is_given_again(self):  # a new build's re-run stopped on this page
@@ -669,7 +671,7 @@ class Dispatch(Base):
             {"id": "TC-3", "status": "FAIL", "actual": "seen", **kept},
         ]
         run = {"run_id": "r2", "target": "/form", "build": "1.1", "status": "INCOMPLETE", "cases": cases}
-        (self.run_dir / ".data/run-form.json").write_text(json.dumps(run))
+        run_folder.run_file(self.run_dir, "form").write_text(json.dumps(run))
         out = self.dispatch("/form")[1]  # --resume, the same command again
         ids, resume = self.given(out)
         self.assertEqual((ids, out["held"]), (["TC-2", "TC-3"], 1))
@@ -685,7 +687,7 @@ class Dispatch(Base):
         from qa_sdet import signals
 
         self.form_run("INCOMPLETE", TC_1="PASS")
-        data, host = self.run_dir / ".data", "https://qa.example.com"
+        data, host = run_folder.data(self.run_dir), "https://qa.example.com"
         same = (
             f"1. [GET] {host}/form => [200] OK\n2. [POST] {host}/graphql => [200] OK\n"
             f"3. [GET] {host}/api/zones/5 => [500] Internal Server Error\n"
@@ -713,7 +715,7 @@ class Dispatch(Base):
         """Found by audit: a dispatch refused for a --cases id the route lacks dispatched nothing, yet the earlier
         explorer's request log was already gone."""
         self.form_run("INCOMPLETE", TC_1="PASS")
-        log = self.run_dir / ".data/requests-form.log"
+        log = run_folder.browser_file(self.run_dir, "form", "requests")
         log.write_text("1. [GET] https://qa.example.com/form => [200] OK\n")
         self.assertEqual(self.dispatch("/form", "--cases", "TC-9")[0], 2)
         self.assertTrue(log.is_file())
@@ -881,7 +883,7 @@ class Dispatch(Base):
             self.assertIn(named, err)
             self.assertIn(f"qa-mem marker stop '{self.proj}'", err)
             self.assertEqual((self.home / ".active").read_text(), before)  # its marker stays
-            self.assertFalse((self.run_dir / ".data/brief-list.md").exists())
+            self.assertFalse(run_folder.brief(self.run_dir, "list").exists())
         ops.marker_start(
             self.proj, t=0, run_dir=other, slug="zones"
         )  # started 8 hours ago or more: the guard ignores it
@@ -893,7 +895,7 @@ class Dispatch(Base):
         code, _, err = self.dispatch("https://evil.example.com/x")
         self.assertEqual(code, 2)
         self.assertIn("allowedHosts", err)
-        (self.run_dir / ".data/plan.json").unlink()
+        run_folder.plan(self.run_dir).unlink()
         self.assertEqual(self.dispatch("/list?a=1")[0], 2)
 
 
@@ -913,9 +915,9 @@ class DispatchGate(Base):
         self.run_dir = self.rundir("2026-11-25-PROJ-1+PROJ-2", plan=self.plan)
 
     def write(self, plan, walk=None):
-        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        run_folder.plan(self.run_dir).write_text(json.dumps(plan))
         if walk is not None:
-            (self.run_dir / ".data/consumers.json").write_text(json.dumps(walk))
+            run_folder.consumers(self.run_dir).write_text(json.dumps(walk))
 
     def dispatch(self, route="/form", *extra):
         return cli("dispatch", str(self.run_dir), "--route", route, *extra)
@@ -925,7 +927,7 @@ class DispatchGate(Base):
         code, out, err = self.dispatch("/form", *extra)
         self.assertEqual((code, out), (2, ""), err)
         self.assertIn("plan.json is not reconciled", err)
-        self.assertEqual(list((self.run_dir / ".data").glob("brief-*.md")), [])
+        self.assertEqual(list(run_folder.data(self.run_dir).glob("brief-*.md")), [])
         self.assertFalse((self.home / ".active").exists())
         return err
 
@@ -966,7 +968,7 @@ class DispatchGate(Base):
         impact = [{"id": "IMP-1", "area": "Speed form", "route": "/form", "covering_cases": ["TC-1"]}]
         cases = [{**c, "impact_ids": ["IMP-1"]} if c["id"] == "TC-1" else c for c in self.plan["cases"]]
         self.write({**self.plan, "cases": cases, "impact_map": impact})
-        (self.run_dir / ".data/consumers.json").write_text('{"routes": [{"route": "/billing"')  # cut short
+        run_folder.consumers(self.run_dir).write_text('{"routes": [{"route": "/billing"')  # cut short
         err = self.refused()
         self.assertEqual(
             err.split("then dispatch again:\n", 1)[1].splitlines(),
@@ -1045,7 +1047,7 @@ class DispatchGate(Base):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual({k: v for k, v in json.loads(out).items() if k in ("slug", "mode", "case_count", "held")},
                          {"slug": "form", "mode": "ticket", "case_count": 2, "held": 0})  # fmt: skip
-        self.assertTrue((self.run_dir / ".data/brief-form.md").is_file())
+        self.assertTrue(run_folder.brief(self.run_dir, "form").is_file())
 
 
 if __name__ == "__main__":

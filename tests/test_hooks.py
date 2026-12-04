@@ -11,7 +11,7 @@ from unittest import mock
 
 from support import ROOT, Base, core, run, runfile
 
-from qa_sdet import ingest, memory, workspace
+from qa_sdet import ingest, memory, run_folder, workspace
 
 GATE = 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/when-qa.sh" '  # the hooks that start Python only in a qa project
 
@@ -696,8 +696,8 @@ class Hooks(Base):
         self.config(qaBaseUrl="https://qa.example.com/app", allowedHosts=["qa.example.com"])
         os.environ["QA_SDET_CONFIG"] = str(core.CONFIG)  # the hook's process reads the sandbox's config
         run = self.proj / "qa-out/tickets/PROJ-1"
-        (run / ".data").mkdir(parents=True)
-        (run / ".data/brief-zones.md").write_text("# Explorer brief: /zones\n\nroute: /zones\nslug: zones\n")
+        run_folder.data(run).mkdir(parents=True)
+        run_folder.brief(run, "zones").write_text("# Explorer brief: /zones\n\nroute: /zones\nslug: zones\n")
         self.default_run(run_dir=str(run), slug="zones")
         self.pw("playwright-cli -s=qa click \"locator('#app').contentFrame().getByTestId('save')\" && "
                 "playwright-cli -s=qa click e12")  # fmt: skip
@@ -706,7 +706,7 @@ class Hooks(Base):
         self.pw("playwright-cli -s=qa hover \"getByTestId('later')\"")  # the next call starts where goto went
         self.pw("playwright-cli -s=qa click \"getByTestId('failed')\"", failed=True)
         self.pw("playwright-cli -s=qa click \"getByTestId('banner')\"; echo ok", banner=True)  # Pi: worked, printed one
-        lines = [json.loads(x) for x in (run / ".data/auto-locators-zones.jsonl").read_text().splitlines()]
+        lines = [json.loads(x) for x in run_folder.browser_file(run, "zones", "auto-locators").read_text().splitlines()]
         self.assertEqual(
             lines,
             [
@@ -981,7 +981,7 @@ class Hooks(Base):
         import time
 
         d = self.rundir("2026-11-30-explore", plan={"kind": "explore", "tickets": [], "cases": []})
-        (d / ".data/brief-notes.md").write_text("route: /notes\nmode: explore\n")
+        run_folder.brief(d, "notes").write_text("route: /notes\nmode: explore\n")
         self.marker_file().write_text(
             json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "notes"})
         )
@@ -1040,11 +1040,11 @@ class Hooks(Base):
 
         d = self.rundir("2026-11-28-explore", plan={"kind": "explore", "tickets": [], "cases": []})
         for slug, route in (("a", "/a"), ("b", "/b")):
-            (d / f".data/brief-{slug}.md").write_text(f"route: {route}\nmode: explore\nrun_id: explore-{slug}-1\n")
+            run_folder.brief(d, slug).write_text(f"route: {route}\nmode: explore\nrun_id: explore-{slug}-1\n")
         done = {"run_id": "explore-a-1", "status": "COMPLETED", "stop_reason": "saturated", "summary": "s", "pages": []}
-        (d / ".data/run-a.json").write_text(json.dumps(done))
+        run_folder.run_file(d, "a").write_text(json.dumps(done))
         for name in ("requests-a.log", "console-a.log"):  # finish saved them
-            (d / ".data" / name).write_text("")
+            (run_folder.data(d) / name).write_text("")
         self.marker_file().write_text(
             json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "b"})
         )
@@ -1064,7 +1064,7 @@ class Hooks(Base):
         from support import PLAN
 
         d = self.rundir("2026-11-25-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
-        (d / ".data/brief-form.md").write_text("# Explorer brief: /form\nroute: /form\n")
+        run_folder.brief(d, "form").write_text("# Explorer brief: /form\nroute: /form\n")
         self.marker_file().write_text(
             json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "form"})
         )
@@ -1076,14 +1076,14 @@ class Hooks(Base):
             self.explorer_stop(d, event="Stop", agent="").returncode, 0
         )  # the main session isn't the explorer
         (d / "bugs/BUG-1.md").write_text("# t\n")
-        runfile_ = d / ".data/run-form.json"
+        runfile_ = run_folder.run_file(d, "form")
         runfile_.write_text(json.dumps({**run(), "run_id": "r1", "cases": [{"id": "TC-1", "status": "PASS"}]}))
         r = self.explorer_stop(d)
         self.assertEqual(r.returncode, 2)
         for want in ("TC-2", "BUG-1", "requests-form.log"):
             self.assertIn(want, r.stderr)
         for kind in ("requests", "console"):
-            (d / f".data/{kind}-form.log").write_text("")
+            run_folder.browser_file(d, "form", kind).write_text("")
         (d / "bugs/BUG-1.md").unlink()
         runfile_.write_text(
             json.dumps(
@@ -1108,24 +1108,24 @@ class Hooks(Base):
         from support import PLAN
 
         d = self.rundir("2026-11-25-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
-        (d / ".data/brief-form.md").write_text("# Explorer brief: /form\nroute: /form\n")
+        run_folder.brief(d, "form").write_text("# Explorer brief: /form\nroute: /form\n")
         for kind in ("requests", "console"):
-            (d / f".data/{kind}-form.log").write_text("")
+            run_folder.browser_file(d, "form", kind).write_text("")
         bug = {"route": "/form", "title": "Saves 131", "symptom": "saves 131", "draft_path": "bugs/BUG-1.md"}
         earlier = {**run(), "run_id": "r1", "status": "INCOMPLETE", "bugs": [bug]}
         earlier["cases"] = [
             {"id": "TC-1", "status": "FAIL", "actual": "Saved 131", "bug": "BUG-1"},
             {"id": "TC-2", "status": "NOT_RUN", "notes": "time"},
         ]
-        (d / ".data/prior-form.json").write_text(json.dumps({"given": ["TC-2"], "run": earlier}))
+        run_folder.prior(d, "form").write_text(json.dumps({"given": ["TC-2"], "run": earlier}))
         cases = [{"id": "TC-2", "status": "PASS", "actual": "Error shown"}]
-        (d / ".data/run-form.json").write_text(json.dumps({**run(), "run_id": "r2", "cases": cases}))
+        run_folder.run_file(d, "form").write_text(json.dumps({**run(), "run_id": "r2", "cases": cases}))
         self.marker_file().write_text(
             json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "form"})
         )
         r = self.explorer_stop(d)
         self.assertEqual((r.returncode, r.stderr), (0, ""))
-        merged = json.loads((d / ".data/run-form.json").read_text())
+        merged = json.loads(run_folder.run_file(d, "form").read_text())
         self.assertEqual([(c["id"], c["status"]) for c in merged["cases"]], [("TC-1", "FAIL"), ("TC-2", "PASS")])
         con = sqlite3.connect(Path(self.tmp.name) / "hook.db")
         try:
@@ -1139,9 +1139,9 @@ class Hooks(Base):
         from support import PLAN
 
         d = self.rundir("2026-11-25-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:3]})
-        (d / ".data/brief-form.md").write_text("# Explorer brief: /form\nroute: /form\n")
+        run_folder.brief(d, "form").write_text("# Explorer brief: /form\nroute: /form\n")
         for kind in ("requests", "console"):
-            (d / f".data/{kind}-form.log").write_text("")
+            run_folder.browser_file(d, "form", kind).write_text("")
         self.marker_file().write_text(
             json.dumps({"expires": time.time() + 8 * 3600 - 60, "run_dir": str(d), "slug": "form"})
         )
@@ -1150,7 +1150,7 @@ class Hooks(Base):
             {"id": "TC-2", "status": "FAIL", "actual": "Saved 131"},
             {"id": "TC-3", "status": "fail", "actual": "", "bug": "BUG-1"},
         ]
-        (d / ".data/run-form.json").write_text(json.dumps({**run(), "run_id": "r1", "cases": cases}))
+        run_folder.run_file(d, "form").write_text(json.dumps({**run(), "run_id": "r1", "cases": cases}))
         r = self.explorer_stop(d)
         self.assertEqual(r.returncode, 2, r.stderr)
         self.assertIn("TC-1, TC-3 need `actual`", r.stderr)
@@ -1161,7 +1161,7 @@ class Hooks(Base):
             {"id": "TC-2", "status": "FAIL", "actual": "Saved 131", "bug": "BUG-1"},
             {"id": "TC-3", "status": "NOT_RUN", "notes": "time"},
         ]
-        (d / ".data/run-form.json").write_text(json.dumps({**run(), "run_id": "r1", "cases": cases}))
+        run_folder.run_file(d, "form").write_text(json.dumps({**run(), "run_id": "r1", "cases": cases}))
         r = self.explorer_stop(d)
         self.assertEqual((r.returncode, r.stderr), (0, ""))
 
@@ -1175,7 +1175,7 @@ class Hooks(Base):
         from qa_sdet import ops
 
         d = self.rundir("2026-11-25-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
-        (d / ".data/brief-form.md").write_text("# Explorer brief: /form\nroute: /form\n")
+        run_folder.brief(d, "form").write_text("# Explorer brief: /form\nroute: /form\n")
         ops.marker_start(self.proj, run_dir=d, slug="form")
         # 3 failed playwright-cli calls -> tool_fail
         for _ in range(3):
@@ -1206,7 +1206,7 @@ class Hooks(Base):
         # Explorer stop bounce -> stop_bounce
         self.assertEqual(self.explorer_stop(d).returncode, 2)
         # Write a run file and stop marker -> run_summary
-        (d / ".data/run-form.json").write_text(
+        run_folder.run_file(d, "form").write_text(
             json.dumps(
                 {
                     **run(build="unknown"),
@@ -1261,7 +1261,7 @@ class Hooks(Base):
 
         d = self.rundir("2026-11-25-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
         rid = "ticket-form-20261125-1000"
-        (d / ".data/brief-form.md").write_text(f"# Explorer brief: /form\nroute: /form\nrun_id: {rid}\n")
+        run_folder.brief(d, "form").write_text(f"# Explorer brief: /form\nroute: /form\nrun_id: {rid}\n")
         ops.marker_start(self.proj, run_dir=d, slug="form", mode="ticket", run_id=rid)
         for _ in range(3):
             self.pw("playwright-cli -s=qa click e5", failed=True)
@@ -1272,7 +1272,7 @@ class Hooks(Base):
         self.assertEqual(self.explorer_stop(d, transcript=t, agent_id="e1").returncode, 2)
         r = self.explorer_stop(d, transcript=t, agent_id="e1", active=True)
         self.assertEqual((r.returncode, r.stderr), (0, ""))  # bounced once already: never again
-        (d / ".data/run-form.json").write_text(json.dumps({**run(), "run_id": rid, "status": "INCOMPLETE"}))
+        run_folder.run_file(d, "form").write_text(json.dumps({**run(), "run_id": rid, "status": "INCOMPLETE"}))
         ops.marker_stop(self.proj)
         want = {"run": d.name, "slug": "form", "run_id": rid}
         recs = [r for r in self._read_plugin_log() if r["type"] != "denial"]

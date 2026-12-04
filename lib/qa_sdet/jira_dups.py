@@ -11,7 +11,7 @@ import re
 import shutil
 from pathlib import Path
 
-from . import core, jira, scrub, workspace
+from . import core, jira, run_folder, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -1106,11 +1106,7 @@ def normalize_entry(raw: Any) -> JsonObj:
 
 def load_dups(run_dir: str | Path) -> dict[str, JsonObj]:
     """Read `<run-folder>/.data/jira-dups.json` (v2 or legacy v1) into `{BUG-n: normalized_entry}`."""
-    path = Path(run_dir) / ".data" / "jira-dups.json"
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    raw, _ = run_folder.read(run_folder.jira_dups(run_dir))
     if not isinstance(raw, dict):
         return {}
     if raw.get("version") == 2:
@@ -1127,7 +1123,7 @@ def save_dups_v2(run_dir: str | Path, entries: Mapping[str, JsonObj]) -> JsonObj
     for bid, val in entries.items():
         existing[str(bid)] = normalize_entry(val)
     doc: JsonObj = {"version": 2, "bugs": existing}
-    core.write(Path(run_dir) / ".data" / "jira-dups.json", json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
+    core.write(run_folder.jira_dups(run_dir), json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
     return doc
 
 

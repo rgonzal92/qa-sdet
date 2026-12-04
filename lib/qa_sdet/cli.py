@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import core, ingest, usage, workspace
+from . import core, ingest, run_folder, usage, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:
@@ -214,22 +214,20 @@ def _own_run(marker: JsonObj, hin: JsonObj) -> JsonObj:
     marker's own."""
     raw = hin.get("brief")
     raw_brief = raw.strip() if isinstance(raw, str) else ""
-    m = (
-        re.fullmatch(r"(.+/\.data/brief-([\w.-]+)\.md)", raw_brief)
+    said = (
+        [raw_brief]
         if raw_brief
-        else re.search(
-            r"^brief=(.+/\.data/brief-([\w.-]+)\.md)\s*$", _prompt_of(hin.get("agent_transcript_path")), re.M
-        )
+        else re.findall(r"^brief=(.+?)\s*$", _prompt_of(hin.get("agent_transcript_path")), re.M)
     )
-    if not m:
+    page = next((p for x in said if (p := run_folder.brief_of(x))), None)
+    if not page:
         return marker
-    brief = Path(m.group(1))
-    run = brief.parent.parent
+    run, slug = page
     same = core.is_run_dir(run) and core.qa_out_of(run) == core.qa_out_of(str(marker["run_dir"]))
-    if not (same and brief.is_file()):
+    if not (same and run_folder.brief(run, slug).is_file()):
         return marker
     own = {k: v for k, v in marker.items() if k != "run_id"}  # the newest dispatch's: _run_ctx reads its brief's
-    return {**own, "run_dir": str(brief.parent.parent), "slug": m.group(2)}
+    return {**own, "run_dir": str(run), "slug": slug}
 
 
 def _run_ctx(marker: JsonObj | None) -> JsonObj:
@@ -239,7 +237,7 @@ def _run_ctx(marker: JsonObj | None) -> JsonObj:
         return {}
 
     slug = str(marker.get("slug") or "")
-    rid = (workspace.brief_fields(marker["run_dir"], slug).get("run_id") if slug else None) or marker.get("run_id")
+    rid = (run_folder.brief_fields(marker["run_dir"], slug).get("run_id") if slug else None) or marker.get("run_id")
     found = {"run": Path(str(marker["run_dir"])).name, "slug": slug, "run_id": rid}
     return {k: str(v) for k, v in found.items() if v}
 
@@ -249,8 +247,8 @@ def _parked_ctx(parked: list[str]) -> JsonObj:
     found = set()
     for item in parked:
         f = Path(item.split(": ", 1)[0])
-        page = f.name[len("run-") : -len(".json")] if re.fullmatch(r"run-.+\.json", f.name) else ""
-        found.add(("init", "") if f.parent.name == "init" else (f.parent.parent.name, page) if page else ("", ""))
+        page = run_folder.page_of(f)
+        found.add(("init", "") if f.parent.name == "init" else (page[0].name, page[1]) if page else ("", ""))
     if len(found) != 1 or not next(iter(found))[0]:
         return {}
     run, slug = found.pop()

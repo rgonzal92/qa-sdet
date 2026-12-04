@@ -11,7 +11,7 @@ import unittest
 
 from support import ROOT, Base, FakeBrowser, cli, core
 
-from qa_sdet import digest
+from qa_sdet import digest, run_folder
 
 
 class PluginLogCore(Base):
@@ -261,7 +261,7 @@ class PluginLogCore(Base):
         self.assertEqual(pl.drop_lines(self.proj, [pl.read_events(self.home)[0][0][0]]), 1)
         self.assertFalse((self.home / pl.CURSOR_NAME).exists())
         explore = self.home / "runs/2026-11-30-explore"
-        (explore / ".data").mkdir(parents=True)
+        run_folder.data(explore).mkdir(parents=True)
         self.assertTrue(pl.append_event(explore, "notice", {"kind": "x"}))
         self.assertEqual([d["kind"] for _, d in pl.read_events(self.home)[0]], ["stuck", "x"])
 
@@ -269,8 +269,8 @@ class PluginLogCore(Base):
         pl = self._mod()
         ticket = self.rundir("PROJ-1", runs=[("form", {"run_id": "t", "mode": "ticket", "target": "/form"})])
         explore = self.home / "runs/2026-11-30-explore-zones"
-        (explore / ".data").mkdir(parents=True)
-        (explore / ".data/run-zones.json").write_text(json.dumps({"mode": "explore", "target": "/zones"}))
+        run_folder.data(explore).mkdir(parents=True)
+        run_folder.run_file(explore, "zones").write_text(json.dumps({"mode": "explore", "target": "/zones"}))
         os.utime(ticket, (1, 1))
         rec = pl.add_note(self.proj, "first")
         self.assertEqual((rec["run"], rec["mode"], rec["route"]), ("2026-11-30-explore-zones", "explore", "/zones"))

@@ -78,6 +78,7 @@ What qa-sdet writes on the user's machine (`qa-out/`, the memory DB, the config)
 | what the guard allows, refuses or asks | `hooks/`, `tests/test_guard_rules.py` (one class per rule), `tests/test_guard.py` (scope, invariants, known limits), `tests/test_properties.py` (generated and bash-differential inputs), `tests/explorer_corpus.json` (decided alike on Claude Code and Pi) and `docs/GUIDE.md`, "Safety" |
 | a heuristic | `HEURISTICS` in `lib/qa_sdet/core.py` and `references/heuristics.md` |
 | a `lib/qa_sdet/` module | the module map in `.claude/CLAUDE.md` |
+| a file or folder in a run folder | `lib/qa_sdet/run_folder.py`, its one owner in lib; `hooks/guard.py`, which spells the run folder's names itself (it imports nothing from lib); `docs/GUIDE.md`, "Output" |
 | how a subagent's model or effort is chosen | `lib/qa_sdet/subagents.py`, `pi/bridge.ts` (`resolveSubagentModel`) and `docs/GUIDE.md`, "Models" |
 
 ## Agent skills

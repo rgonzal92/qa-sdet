@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import core, probe, results, scrub, session, workspace
+from . import core, probe, results, run_folder, scrub, session, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -213,16 +213,13 @@ def signal_severity(key):
     return "client" if re.search(r"→ 4\d\d\b", key) else "other"
 
 
-def _bodies_file(data, slug):
-    try:
-        v = json.loads((data / f"bodies-{slug}.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+def _bodies_file(run_dir, slug):
+    v, _ = run_folder.read(run_folder.browser_file(run_dir, slug, "bodies"))
     return v if isinstance(v, dict) else {}
 
 
 def _bodies(raw):
-    """{request number: [finding]} qa-mem body-check recorded in .data/bodies-<slug>.json (_bodies_file)."""
+    """{request number: [finding]} qa-mem body-check recorded in the page's bodies file (_bodies_file)."""
     return {
         str(k): [scrub.redact(str(f)) for f in fs if isinstance(f, str)]
         for k, fs in raw.items()
@@ -252,10 +249,11 @@ def _body_kinds(raw):
     return {str(k): x for k, x in v.items() if x in ("mutation", "query")} if isinstance(v, dict) else {}
 
 
-def _log_lines(data, slug):
-    """{request number: its REQUEST_LINE match} of .data/requests-<slug>.log, the first line of each number."""
+def _log_lines(run_dir, slug):
+    """{request number: its REQUEST_LINE match} of the page's request log, the first line of each number."""
     lines: dict[str, Any] = {}
-    for m in map(REQUEST_LINE.fullmatch, results.read_text(data / f"requests-{slug}.log").splitlines()):
+    log = run_folder.browser_file(run_dir, slug, "requests")
+    for m in map(REQUEST_LINE.fullmatch, results.read_text(log).splitlines()):
         if m:
             lines.setdefault(m.group(1), m)
     return lines
@@ -265,28 +263,28 @@ def _log_lines(data, slug):
 class Held:
     """A page's request log and bodies file, each read once for a run of body checks (a sweep reads dozens)."""
 
-    data: Path  # the run's .data folder
-    slug: str  # the page's slug: requests-<slug>.log, bodies-<slug>.json
+    run: Path  # the run folder
+    slug: str  # the page's slug: its request log and bodies file
     lines: dict  # {request number: its REQUEST_LINE match} (_log_lines)
-    raw: dict  # bodies-<slug>.json as read (_bodies_file), then as last recorded
+    raw: dict  # the bodies file as read (_bodies_file), then as last recorded
     defer: bool = False  # a sweep's: each verdict stays in raw, and the sweep saves them once (_flush_bodies)
     dirty: bool = False  # raw holds a verdict not saved yet
 
 
-def held(data: Path, slug: str) -> Held:
-    return Held(data=data, slug=slug, lines=_log_lines(data, slug), raw=_bodies_file(data, slug))
+def held(run_dir: Path, slug: str) -> Held:
+    return Held(run=run_dir, slug=slug, lines=_log_lines(run_dir, slug), raw=_bodies_file(run_dir, slug))
 
 
 def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | None = None, files: Held | None = None):
     """Judge the body of request `index` (the number `requests` printed) and record the verdict, clean or not, in
-    .data/bodies-<slug>.json for triage_signals. The method, path and status come from .data/requests-<slug>.log when it
+    the page's bodies file for triage_signals. The method, path and status come from its request log when it
     has the request. op, mutation: the GraphQL operation's name and whether it writes, when the caller read the request
     (every operation shares one method and path, so the name tells them apart; mutation None: nobody read it). An empty body of a 2xx that should
     have one is not judged: the browser drops a response's body when the page navigates, so empty says nothing. It is
     recorded as gone, never as clean; so is a request the browser lists no more (text None). files: the log and the
     bodies file as a sweep holds them (None: read them now). Returns (what it was, findings), findings None when there
     was no body."""
-    h = files or held(Path(run_dir) / ".data", slug)
+    h = files or held(Path(run_dir), slug)
     line = h.lines.get(index)
     path, status = "", 200
     if line:
@@ -306,7 +304,7 @@ def check_body(run_dir, slug, index, text: str | None, op="", mutation: bool | N
 
 
 def _record(h: Held, index, op="", mutation: bool | None = None, findings=None, gone=False):
-    """Write to .data/bodies-<slug>.json what is known of request `index`: the findings of a body that was judged, or
+    """Write to the page's bodies file what is known of request `index`: the findings of a body that was judged, or
     that its body was gone, and its GraphQL operation's name and kind when its request was read. Neither findings nor
     gone: the answer could not be read, and what the request said is kept (found live: a create mutation with no name
     in its run's log). h.raw becomes what is recorded, saved at once (_flush_bodies), or by the sweep that defers it.
@@ -334,9 +332,9 @@ def _record(h: Held, index, op="", mutation: bool | None = None, findings=None, 
 
 
 def _flush_bodies(h: Held) -> None:
-    """Save h.raw as .data/bodies-<slug>.json, through a fresh temp file (core.write: a fixed temp name was written
+    """Save h.raw as the page's bodies file, through a fresh temp file (core.write: a fixed temp name was written
     through a link planted under it)."""
-    core.write(h.data / f"bodies-{h.slug}.json", json.dumps(h.raw, ensure_ascii=False))
+    core.write(run_folder.browser_file(h.run, h.slug, "bodies"), json.dumps(h.raw, ensure_ascii=False))
     h.dirty = False
 
 
@@ -392,10 +390,9 @@ def _credential_operation(name):
 
 
 def credential_request(run_dir, slug, index):
-    """Whether request `index` of .data/requests-<slug>.log is a credential call: a sign-in, token or profile path, or
+    """Whether request `index` of the page's request log is a credential call: a sign-in, token or profile path, or
     a GraphQL operation `body-check --all` recorded under such a name. A request the log lacks is none."""
-    data = Path(run_dir) / ".data"
-    line = _log_lines(data, slug).get(index)
+    line = _log_lines(run_dir, slug).get(index)
     if line is None:
         return False
     try:
@@ -404,7 +401,7 @@ def credential_request(run_dir, slug, index):
         return False
     return (
         _credential_call(path)
-        or _credential_operation(_body_ops(_bodies_file(data, slug)).get(index, ""))
+        or _credential_operation(_body_ops(_bodies_file(run_dir, slug)).get(index, ""))
         or _credential_operation(_url_operation(line.group(3))[0])
     )
 
@@ -438,7 +435,7 @@ def _saved_body(text, seen: set[Path] | None = None):
 
 def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
     """`qa-mem body-check <run-folder> --slug <slug> --all`: with the browser still open, save its request list as
-    .data/requests-<slug>.log (merged_requests: the calls an earlier save listed stay), then read the body of every
+    the page's request log (merged_requests: the calls an earlier save listed stay), then read the body of every
     call triage would name (triage_signals'
     `unchecked`: GraphQL and RPC calls, writes, then failed calls; never a sign-in path) and record each verdict, at
     most SWEEP_CALLS in `seconds`. A GraphQL call's request body is read first for its operation name and kind, and
@@ -448,7 +445,7 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
     Returns {"checked": [(request number, what it was, findings)], "gone": n, "unread": n, "why": the first reason one
     could not be read, "left": calls past the cap, "left_calls": each of them, "#<n> METHOD /path"}."""
 
-    log = Path(run_dir) / ".data" / f"requests-{slug}.log"
+    log = run_folder.browser_file(run_dir, slug, "requests")
     ok, listed = session.pw(["requests", "--all"], SWEEP_CALL_SECONDS)
     asked = {str(i) for i in _numbered(listed)} if ok else None  # the requests the browser can still be asked about
     if ok:
@@ -458,7 +455,7 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
             f"body-check --all: the browser isn't open and there is no {log} ({core.short(' '.join(listed.split()), 120)})"
         )
     todo = triage_signals(run_dir, slug, {})["unchecked"]
-    h = held(log.parent, slug)  # read once; the verdicts are saved once, at the end (a cut sweep keeps what it read)
+    h = held(Path(run_dir), slug)  # read once; the verdicts are saved once, at the end (a cut sweep keeps what it read)
     h.defer = True
     try:
         return _sweep(run_dir, slug, h, todo, (asked, time.monotonic() + seconds))
@@ -597,10 +594,10 @@ def _sent_url(url):
     return f"{u.scheme.lower()}://{host}{port}{unquote(u.path) or '/'}" + (f"?{unquote(u.query)}" if u.query else "")
 
 
-def _probes(data, slug):
+def _probes(run_dir, slug):
     """The requests `qa-mem api-probe` sent in this run ([method, url, status]), and the URLs of those that failed."""
     probes = []  # [method, url, status] of the requests `qa-mem api-probe` sent (probe._note_probe): the explorer's own
-    for line in results.read_text(data / f"probes-{slug}.jsonl").splitlines():
+    for line in results.read_text(run_folder.browser_file(run_dir, slug, "probes")).splitlines():
         try:
             p = json.loads(line)
             probes.append([str(p["method"]), scrub.redact(str(p["url"])), str(p["status"])])
@@ -646,9 +643,9 @@ def console_errors(text):
     return [(msg, source) for msg, source in out]
 
 
-def _console_errors(data, slug, probe_failed, found):
+def _console_errors(run_dir, slug, probe_failed, found):
     """Counts the console errors of the run in `found`; one that names a failed probe's URL is the explorer's own."""
-    for msg, _ in console_errors(scrub.redact(results.read_text(data / f"console-{slug}.log"))):
+    for msg, _ in console_errors(scrub.redact(results.read_text(run_folder.browser_file(run_dir, slug, "console")))):
         if any(url in unquote(msg) for url in probe_failed):  # a probe the browser refused (CORS): its own error
             continue
         leaks = "".join(
@@ -665,25 +662,25 @@ def triage_signals(run_dir, slug, run, hosts=None):
     "telemetry": [(call, count)]), "changing": [(call, count)] (the writes that can have changed data: not one the
     server refused with a 4xx, and with the writes the explorer's own `qa-mem api-probe` sent), "unread_rpc": the
     GraphQL and RPC calls nobody read} from
-    .data/requests-<slug>.log, console-<slug>.log and bodies-<slug>.json (what `qa-mem body-check` found in the bodies the
+    the page's request and console logs and bodies file (what `qa-mem body-check` found in the bodies the
     explorer read): failed requests (4xx, 5xx, FAILED), a 2xx whose body was an error envelope, an HTML page or a leak, a
     call made STORM_CALLS+ times (a request loop), and console errors, each once, minus those the run JSON or a bug draft
     names (a request by its method and path, a message by its first 60 characters), and minus the requests the
-    explorer's own `qa-mem api-probe` sent (.data/probes-<slug>.jsonl). A leak signature (stack trace, SQL
+    explorer's own `qa-mem api-probe` sent (its probes file). A leak signature (stack trace, SQL
     error) in a body or a console message is added to the signal in brackets. A failed request to a host outside
     allowedHosts (a CDN, map tiles) is only counted. "Failed to load resource" lines repeat the requests log and are
     skipped. `suspect_200` is up to SUSPECT_200_SHOWN 2xx calls nobody has checked or named whose body the log can't show
     (GraphQL and RPC calls, then writes, never login, session or token paths): the explorer reads their bodies while the
     browser is open. hosts: allowedHosts (None: the config's; empty: every host is the app's)."""
-    data, found, calls, third = Path(run_dir) / ".data", {}, {}, 0
+    found, calls, third = {}, {}, 0
     hosts = core.allowed_hosts(core.config()) if hosts is None else hosts
-    raw = _bodies_file(data, slug)
+    raw = _bodies_file(run_dir, slug)
     checked, seen_2xx, checked_shapes = _bodies(raw), [], set()
     names, gone, unchecked = _body_ops(raw), _body_gone(raw), []
     kinds, writes, unread_rpc, telemetry = _body_kinds(raw), {}, 0, {}
     changing: dict[str, int] = {}
-    probes, probe_failed = _probes(data, slug)
-    for line in scrub.redact(results.read_text(data / f"requests-{slug}.log")).splitlines():
+    probes, probe_failed = _probes(run_dir, slug)
+    for line in scrub.redact(results.read_text(run_folder.browser_file(run_dir, slug, "requests"))).splitlines():
         m = REQUEST_LINE.fullmatch(line)
         if not m:
             continue
@@ -742,7 +739,7 @@ def triage_signals(run_dir, slug, run, hosts=None):
     for (method, shape), (n, index) in calls.items():
         if n >= STORM_CALLS:
             found[f"{method} {shape} ×{n} (the same call {n} times: a request loop?)"] = [(method, shape), 1, index]
-    _console_errors(data, slug, probe_failed, found)
+    _console_errors(run_dir, slug, probe_failed, found)
     drafts = "".join(map(results.read_text, sorted((Path(run_dir) / "bugs").glob("*.md"))))
     named = (json.dumps(run, ensure_ascii=False) + drafts).lower()  # a console message: any mention in the run
     # a failed request: bugs, notes, non-PASS cases and drafts only; a passing fact or locator that mentions the path
@@ -885,8 +882,8 @@ def run_changes(run_dir, name, run, hosts=None, triaged=None):
     None for a run whose brief has no MAY CHANGE block (one from before the rule, or an older version's locators run): it was promised
     nothing, and nothing is held against it. The request log is the explorer's own file, and a form posted as a page
     load is not in it: what it shows is no proof that nothing else was changed."""
-    slug = name[len("run-") : -len(".json")]
-    allowed = workspace.brief_may_change(results.read_text(Path(run_dir) / ".data" / f"brief-{slug}.md"))
+    slug = run_folder.slug_of(name)
+    allowed = workspace.brief_may_change(results.read_text(run_folder.brief(run_dir, slug)))
     if allowed is None:
         return None
     t = triaged if triaged is not None else triage_signals(run_dir, slug, run, hosts)  # the report's, once a run
@@ -934,7 +931,7 @@ def run_signals(run_dir, name, run, hosts=None, baseline=None, triaged=None):
     marked [NEW], one seen before says in how many runs."""
     from . import memory
 
-    t = triaged if triaged is not None else triage_signals(run_dir, name[len("run-") : -len(".json")], run, hosts)
+    t = triaged if triaged is not None else triage_signals(run_dir, run_folder.slug_of(name), run, hosts)
     page = _page_of(run)
     out = []
     for key, n, _ in t["app"]:

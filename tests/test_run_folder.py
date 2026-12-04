@@ -1,0 +1,341 @@
+"""The run folder's layout and this attempt's run file (qa_sdet.run_folder): every path under a run folder, which run
+file belongs to the attempt the brief names (the run id decides; the file's mtime only for a file with none), the one
+read and the locked write, and the run file's shape (ADR 0005). On a temp folder."""
+
+import ast
+import fcntl
+import json
+import os
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from support import ROOT, Base
+
+from qa_sdet import core, run_folder
+
+RID = "ticket-form-20261204-1000"
+
+
+def brief(run, slug="form", rid=RID, age=0.0):
+    """A brief's head as dispatch writes it, `age` seconds old."""
+    f = run_folder.brief(run, slug)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(
+        f"route: /form\ntarget: https://qa.example.com/form\nslug: {slug}\nrun_id: {rid}\nmode: ticket\n\n## Card\nrun_id: planted\n"
+    )
+    t = time.time() - age
+    os.utime(f, (t, t))
+    return f
+
+
+def run_file(run, doc, slug="form", age=0.0):
+    f = run_folder.run_file(run, slug)
+    f.write_text(json.dumps(doc) if not isinstance(doc, str) else doc)
+    t = time.time() - age
+    os.utime(f, (t, t))
+    return f
+
+
+class Paths(Base):
+    def setUp(self):
+        super().setUp()
+        self.run = self.home / "tickets" / "PROJ-1-a-title"
+        run_folder.data(self.run).mkdir(parents=True)
+
+    def test_each_file_has_one_place_under_the_folder(self):
+        data = run_folder.data(self.run)
+        self.assertEqual(data.parent, self.run)
+        for f, name in (
+            (run_folder.plan(self.run), "plan.json"),
+            (run_folder.consumers(self.run), "consumers.json"),
+            (run_folder.next_action(self.run), "next-action.json"),
+            (run_folder.history(self.run), "history.jsonl"),
+            (run_folder.jira_dups(self.run), "jira-dups.json"),
+            (run_folder.run_file(self.run, "form"), "run-form.json"),
+            (run_folder.brief(self.run, "form"), "brief-form.md"),
+            (run_folder.prior(self.run, "form"), "prior-form.json"),
+            (run_folder.trace(self.run, "form"), "trace-form.jsonl"),
+            (run_folder.browser_file(self.run, "form", "requests"), "requests-form.log"),
+            (run_folder.browser_file(self.run, "form", "console"), "console-form.log"),
+            (run_folder.browser_file(self.run, "form", "bodies"), "bodies-form.json"),
+            (run_folder.browser_file(self.run, "form", "probes"), "probes-form.jsonl"),
+            (run_folder.browser_file(self.run, "form", "auto-locators"), "auto-locators-form.jsonl"),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual((f.parent, f.name), (data, name))
+        self.assertEqual(run_folder.raw(self.run), data / "raw")
+        self.assertEqual(
+            [p.name for p in run_folder.browser_files(self.run, "form")],
+            [
+                "requests-form.log",
+                "console-form.log",
+                "bodies-form.json",
+                "probes-form.jsonl",
+                "auto-locators-form.jsonl",
+            ],
+        )
+
+    def test_the_slug_in_a_file_name_reads_back_as_it_was_written(self):
+        for slug in ("form", "incidents-id-record", "list-2", ".well-known", "a.b"):
+            with self.subTest(slug=slug):
+                f = run_folder.run_file(self.run, slug)
+                self.assertEqual(run_folder.page_of(f), (self.run, slug))
+                self.assertEqual(run_folder.slug_of(f), slug)
+                self.assertEqual(run_folder.slug_of(run_folder.prior(self.run, slug)), slug)
+        for other in (
+            run_folder.plan(self.run),
+            run_folder.brief(self.run, "form"),
+            Path("run-.json"),
+            Path("x/run-a.txt"),
+        ):
+            with self.subTest(other=other):
+                self.assertIsNone(run_folder.page_of(other))
+                self.assertEqual(run_folder.slug_of(other), "")
+
+    def test_a_slug_is_one_file_name_word(self):
+        for ok in ("form", ".well-known", "list-2", "a_b.c"):
+            self.assertTrue(run_folder.is_slug(ok), ok)
+        for bad in ("", "a/b", "a b", "../x", "a\n", None, 3):
+            self.assertFalse(run_folder.is_slug(bad), bad)
+
+    def test_a_brief_path_names_its_run_folder_and_page(self):
+        f = run_folder.brief(self.run, "form")
+        self.assertEqual(run_folder.brief_of(str(f)), (self.run, "form"))
+        self.assertIsNone(run_folder.brief_of(str(self.run / "brief-form.md")))
+        self.assertIsNone(run_folder.brief_of(str(run_folder.run_file(self.run, "form"))))
+
+    def test_the_folder_lists_its_run_files_briefs_and_copies(self):
+        for slug in ("b", "a"):
+            run_file(self.run, {"run_id": slug}, slug)
+            brief(self.run, slug)
+        run_folder.prior(self.run, "a").write_text("{}")
+        (run_folder.data(self.run) / "run-a.json.ingested").write_text("x")
+        self.assertEqual([f.name for f in run_folder.run_files(self.run)], ["run-a.json", "run-b.json"])
+        self.assertEqual([f.name for f in run_folder.briefs(self.run)], ["brief-a.md", "brief-b.md"])
+        self.assertEqual(run_folder.prior_slugs(self.run), ["a"])
+        self.assertEqual(run_folder.run_files(self.home / "none"), [])
+
+    def test_a_brief_head_gives_the_fields_and_never_the_page_text_below_it(self):
+        brief(self.run)
+        fields = run_folder.brief_fields(self.run, "form")
+        self.assertEqual((fields["run_id"], fields["mode"], fields["route"]), (RID, "ticket", "/form"))
+        self.assertEqual(run_folder.brief_fields(self.run, "none"), {})
+
+
+class Read(Base):
+    def setUp(self):
+        super().setUp()
+        self.run = self.home / "runs" / "2026-12-04-x"
+        run_folder.data(self.run).mkdir(parents=True)
+
+    def test_one_read_says_what_it_found(self):
+        f = run_folder.run_file(self.run, "form")
+        self.assertEqual(run_folder.read(f), (None, "missing"))
+        f.write_text("{not json")
+        self.assertEqual(run_folder.read(f), (None, "JSONDecodeError"))
+        f.write_bytes(b"\xef\xbb\xbf" + json.dumps({"run_id": "x"}).encode())  # a byte-order mark is read past
+        self.assertEqual(run_folder.read(f), ({"run_id": "x"}, ""))
+        f.write_text("[" * 100000 + "]" * 100000)
+        self.assertEqual(run_folder.read(f), (None, "RecursionError"))
+
+
+class Attempt(Base):
+    """Which run file belongs to this attempt: the run id decides; the file's mtime only for a file with none."""
+
+    def setUp(self):
+        super().setUp()
+        self.run = self.home / "tickets" / "PROJ-1"
+        run_folder.data(self.run).mkdir(parents=True)
+
+    def test_the_briefs_run_id_makes_the_file_this_attempts_however_old(self):
+        brief(self.run)
+        run_file(self.run, {"run_id": RID, "status": "INCOMPLETE"}, age=60)
+        self.assertEqual(run_folder.attempt(self.run, "form"), {"run_id": RID, "status": "INCOMPLETE"})
+
+    def test_another_run_id_is_an_earlier_attempt_however_new(self):  # carry_prior put the earlier file back
+        brief(self.run, age=60)
+        run_file(self.run, {"run_id": "ticket-form-20261201-0900"})
+        self.assertEqual(run_folder.attempt_state(self.run, "form"), (None, "earlier"))
+        self.assertIsNone(run_folder.attempt(self.run, "form"))
+
+    def test_a_file_with_no_run_id_goes_by_its_time(self):
+        brief(self.run, age=30)
+        run_file(self.run, {"status": "INCOMPLETE"}, age=60)
+        self.assertEqual(run_folder.attempt_state(self.run, "form"), (None, "earlier"))
+        run_file(self.run, {"status": "INCOMPLETE"})
+        self.assertEqual(run_folder.attempt(self.run, "form"), {"status": "INCOMPLETE"})
+
+    def test_a_brief_with_no_run_id_goes_by_time_too(self):
+        brief(self.run, rid="", age=30)
+        run_file(self.run, {"run_id": "any"}, age=60)
+        self.assertIsNone(run_folder.attempt(self.run, "form"))
+        run_file(self.run, {"run_id": "any"})
+        self.assertEqual(run_folder.attempt(self.run, "form"), {"run_id": "any"})
+
+    def test_the_run_id_given_stands_in_for_the_briefs(self):  # teardown: the run marker's
+        brief(self.run)
+        run_file(self.run, {"run_id": "marker-id"})
+        self.assertIsNone(run_folder.attempt(self.run, "form"))
+        self.assertEqual(run_folder.attempt(self.run, "form", "marker-id"), {"run_id": "marker-id"})
+
+    def test_no_file_or_a_bad_one_is_no_attempt_and_says_why(self):
+        brief(self.run)
+        self.assertEqual(run_folder.attempt_state(self.run, "form"), (None, "missing"))
+        run_file(self.run, "{")
+        self.assertEqual(run_folder.attempt_state(self.run, "form"), (None, "JSONDecodeError"))
+        run_file(self.run, "[1]")
+        self.assertEqual(run_folder.attempt_state(self.run, "form"), (None, "not an object"))
+
+    def test_is_attempt_judges_a_document_already_read(self):
+        brief(self.run)
+        self.assertTrue(run_folder.is_attempt(self.run, "form", {"run_id": RID}))
+        self.assertFalse(run_folder.is_attempt(self.run, "form", {"run_id": "other"}))
+
+
+class LockedWrites(Base):
+    def setUp(self):
+        super().setUp()
+        self.run = self.home / "tickets" / "PROJ-1"
+        run_folder.data(self.run).mkdir(parents=True)
+
+    def test_a_write_waits_for_the_lock_another_writer_holds(self):
+        fd = os.open(run_folder.data(self.run) / ".run-form.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        t = threading.Thread(target=run_folder.save, args=(self.run, "form", {"run_id": RID}))
+        try:
+            t.start()
+            time.sleep(0.3)
+            self.assertFalse(run_folder.run_file(self.run, "form").exists())  # still waiting
+        finally:
+            os.close(fd)
+        t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(run_folder.read(run_folder.run_file(self.run, "form")), ({"run_id": RID}, ""))
+
+    def test_a_write_inside_the_writers_own_lock_does_not_wait_for_itself(self):
+        done = []
+
+        def step():
+            with run_folder.locked(self.run, "form"), run_folder.locked(self.run, "form"):
+                done.append(run_folder.save(self.run, "form", {"run_id": RID}))
+
+        t = threading.Thread(target=step)
+        t.start()
+        t.join(5)
+        self.assertFalse(t.is_alive(), "a nested write waited for its own lock")
+        self.assertEqual(done, [run_folder.run_file(self.run, "form")])
+
+    def test_the_lock_is_never_taken_through_a_link(self):
+        (self.t / "elsewhere").write_text("")
+        os.symlink(self.t / "elsewhere", run_folder.data(self.run) / ".run-form.lock")
+        with self.assertRaises(OSError):
+            run_folder.save(self.run, "form", {"run_id": RID})
+
+
+class Shape(Base):
+    """The run file's shape: what the tool writes it from, what `record` takes, and check_run (ADR 0005)."""
+
+    def test_a_skeleton_passes_the_check(self):
+        fields = {"run_id": RID, "target": "https://qa.example.com/app/form?x=1"}
+        doc = run_folder.skeleton(fields, {"qaBaseUrl": "https://qa.example.com/app", "browser": "chrome"}, "ticket")
+        self.assertEqual(
+            (doc["run_id"], doc["target"], doc["status"], doc["build"]), (RID, "/form?x=1", "INCOMPLETE", core.UNKNOWN)
+        )
+        run_folder.check_run(doc)
+
+    def test_every_list_record_takes_has_the_key_its_entries_are_replaced_by(self):
+        lists = {*run_folder.LISTS, *run_folder.PAGE_LISTS, "cases", "bugs"}
+        self.assertEqual(set(run_folder.KEYS), lists)
+        self.assertLessEqual(lists | set(run_folder.TEXTS), set(run_folder.RECORD_KEYS))
+        self.assertFalse(set(run_folder.OWNED) & set(run_folder.RECORD_KEYS))
+        self.assertLessEqual(set(run_folder.LIST_KEYS), lists | {"pages"})
+
+    def test_the_check_refuses_what_the_shape_has_no_place_for(self):
+        for bad in (
+            [],
+            {},
+            {"run_id": " "},
+            {"run_id": "r", "block_scope": "planet"},
+            {"run_id": "r", "stop_reason": "tired"},
+            {"run_id": "r", "pages": [{"name": "x"}]},
+            {"run_id": "r", "bugs": [{"title": "t"}]},
+            {"run_id": "r", "cases": [{"id": "TC-1", "status": "MAYBE"}]},
+            {"run_id": "r", "changes": [{"x": 1}]},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                run_folder.check_run(bad)
+        for scope in run_folder.BLOCK_SCOPES:
+            run_folder.check_run({"run_id": "r", "status": "BLOCKED", "block_scope": scope})
+        for reason in run_folder.STOP_REASONS:
+            run_folder.check_run({"run_id": "r", "stop_reason": reason})
+
+    def test_a_bug_is_known_by_the_id_of_its_draft_or_image(self):
+        self.assertEqual(run_folder.bug_id({"draft_path": "bugs/BUG-3.md"}), "BUG-3")
+        self.assertEqual(run_folder.bug_id({"evidence": "evidence/BUG-12.png"}), "BUG-12")
+        self.assertEqual(run_folder.bug_id({"title": "BUG-1"}), "")
+
+
+def _spellings(path):
+    """(line, what) for each place in the file's code (not its docstrings) that spells the run folder's data folder or
+    a page file's name around a slug."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    docs = {
+        id(n.body[0].value)
+        for n in ast.walk(tree)
+        if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        and n.body
+        and isinstance(n.body[0], ast.Expr)
+        and isinstance(n.body[0].value, ast.Constant)
+    }
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
+            if ".data" in n.value.replace("\\.", "."):
+                out.append((n.lineno, n.value))
+            if n.value in ("run-", "run-*.json", "prior-", "brief-"):
+                out.append((n.lineno, n.value))
+        if isinstance(n, ast.JoinedStr):
+            for a, b in zip(n.values, n.values[1:], strict=False):
+                if (
+                    isinstance(a, ast.Constant)
+                    and isinstance(b, ast.FormattedValue)
+                    and str(a.value).endswith(
+                        (
+                            "run-",
+                            "brief-",
+                            "prior-",
+                            "trace-",
+                            "requests-",
+                            "console-",
+                            "bodies-",
+                            "probes-",
+                            "auto-locators-",
+                        )
+                    )
+                ):
+                    out.append((n.lineno, a.value))
+    return out
+
+
+class OneOwner(unittest.TestCase):
+    """Outside run_folder no code spells `.data` or a page file around its slug. The guard is the trust root and
+    imports nothing from lib (ADR 0001): it keeps its own spelling."""
+
+    def test_no_other_module_builds_a_run_folder_path(self):
+        files = [
+            p
+            for p in [
+                *sorted((ROOT / "lib/qa_sdet").glob("*.py")),
+                *sorted((ROOT / "hooks").glob("*.py")),
+                ROOT / "bin/qa-mem",
+            ]
+            if p.name != "run_folder.py" and not p.name.startswith("guard")
+        ]
+        found = {str(p.relative_to(ROOT)): s for p in files if (s := _spellings(p))}
+        self.assertEqual(found, {})
+
+
+if __name__ == "__main__":
+    unittest.main()

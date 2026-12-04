@@ -12,7 +12,7 @@ import shlex
 from pathlib import Path
 from urllib.parse import quote
 
-from . import audit, core, evidence, jira_dups, md, results, scrub, workspace
+from . import audit, core, evidence, jira_dups, md, results, run_folder, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -614,7 +614,7 @@ def history_table(run_dir, key, now):
     """The table of .data/history.jsonl's lines for one ticket, newest first; '' without one, or when its one line is
     this run's (`now`: the (date, build) the report writes it with), which the status line says already."""
     rows, stamps = [], []
-    for line in reversed(results.read_text(Path(run_dir) / ".data" / "history.jsonl").splitlines()):
+    for line in reversed(results.read_text(run_folder.history(run_dir)).splitlines()):
         try:
             h = json.loads(line)
         except ValueError:

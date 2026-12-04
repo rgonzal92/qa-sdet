@@ -10,7 +10,7 @@ from unittest import mock
 
 from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli
 
-from qa_sdet import bug_memory, core, inbox, workspace
+from qa_sdet import bug_memory, core, inbox, run_folder, workspace
 
 
 class Inbox(Base):
@@ -328,7 +328,7 @@ class Inbox(Base):
         ]
         both = self.rundir(plan=PLAN, runs=ran({"id": "TC-1", "status": "FAIL"}, {"id": "TC-2", "status": "PASS"}))
         t = time.time() - 5000
-        for f in (both, both / ".data/plan.json", both / ".data/run-form.json"):
+        for f in (both, run_folder.plan(both), run_folder.run_file(both, "form")):
             os.utime(f, (t, t))
         one = {**PLAN, "tickets": PLAN["tickets"][:1], "cases": PLAN["cases"][:2]}
         self.rundir("PROJ-1", plan=one, runs=ran({"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": "PASS"}))
@@ -355,13 +355,13 @@ class Inbox(Base):
         ]
         older = self.rundir("2026-11-01-PROJ-1", plan=PLAN1_ANSWERED, runs=ran("PASS"))
         t = time.time() - 5000
-        for f in (older, older / ".data/plan.json", older / ".data/run-form.json"):
+        for f in (older, run_folder.plan(older), run_folder.run_file(older, "form")):
             os.utime(f, (t, t))
         own = self.rundir("PROJ-1", plan=PLAN1_ANSWERED, runs=ran("FAIL"))
         last_qa = lambda: inbox._qa_verdicts_by_key(self.proj / "qa-out", {"PROJ-1"})
         self.assertEqual(last_qa(), {"PROJ-1": "❌ FAIL"})  # control
         for broken in ('{"kind": "ticket", "tickets": [', "[]"):
-            (own / ".data/plan.json").write_text(broken)
+            run_folder.plan(own).write_text(broken)
             self.assertEqual(last_qa(), {"PROJ-1": "⛔ BLOCKED"})
         own.rename(own.with_name("PROJ-1-speed-limit-form"))  # named by its title: still the ticket's own folder
         self.assertEqual(last_qa(), {"PROJ-1": "⛔ BLOCKED"})
@@ -663,8 +663,8 @@ class InboxArchive(Base):
             (d / "bugs/BUG-1.md").write_text(f"# Bug for {key}\n\nSteps to reproduce {key}.\n")
             (d / "evidence/BUG-1.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
             (d / "repro/BUG-1.spec.ts").write_text("// repro\n")
-            (d / ".data/jira-dups.json").write_text('{"BUG-1": []}\n')
-        (d / ".data/requests-form.log").write_text("[1] GET /api 200\n")
+            run_folder.jira_dups(d).write_text('{"BUG-1": []}\n')
+        run_folder.browser_file(d, "form", "requests").write_text("[1] GET /api 200\n")
         if with_report:
             report.write_report(d)
         return d
@@ -743,14 +743,14 @@ class InboxArchive(Base):
         try:
             self.assertIn(str(arch / "bugs/BUG-1.md"), bug_memory.listing(con, "OPEN"))
             srcs = [r[0] for r in con.execute("SELECT src FROM sightings")]
-            self.assertEqual(srcs, [str(arch / ".data/run-form.json")])
+            self.assertEqual(srcs, [str(run_folder.run_file(arch, "form"))])
             self.assertIn("Bad value", cards.card(con, "/form"))
         finally:
             con.close()
         # ingest_pending ignores archive/
-        (arch / ".data/run-extra.json").write_text(json.dumps(RUN1))
+        run_folder.run_file(arch, "extra").write_text(json.dumps(RUN1))
         self.assertEqual(ingest.ingest_pending(self.home), 0)
-        (arch / ".data/run-extra.json").unlink()
+        run_folder.run_file(arch, "extra").unlink()
 
         # Restore PROJ-1 when it returns to inbox (with a status change -> CHANGED + immediate Last QA)
         cli(
@@ -769,7 +769,7 @@ class InboxArchive(Base):
         try:
             self.assertIn(str(t1 / "bugs/BUG-1.md"), bug_memory.listing(con, "OPEN"))
             srcs = [r[0] for r in con.execute("SELECT src FROM sightings")]
-            self.assertEqual(srcs, [str(t1 / ".data/run-form.json")])
+            self.assertEqual(srcs, [str(run_folder.run_file(t1, "form"))])
         finally:
             con.close()
         # Restored folder still has .ingested sentinel -> ingest_pending does not re-ingest
@@ -1673,7 +1673,7 @@ class Prep(Base):
                 )
             ],
         )
-        plan_file = self.proj / "qa-out/PROJ-1/.data/plan.json"
+        plan_file = run_folder.plan(self.proj / "qa-out/PROJ-1")
 
         def prep(description):
             view = json.dumps({"key": "PROJ-1", "fields": {"summary": "Speed", "description": description}})

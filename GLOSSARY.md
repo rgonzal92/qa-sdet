@@ -129,7 +129,7 @@ How a run ended: COMPLETED (its stop check was clean), INCOMPLETE or BLOCKED.
 _Avoid_: status
 
 **Attempt**:
-One try by an explorer at a page. When the page is dispatched again, the earlier attempt's results are merged into the new run file, so nothing it found is lost.
+One try by an explorer at a page. When the page is dispatched again, the earlier attempt's results are merged into the new run file, so nothing it found is lost. A run file is the attempt's whose brief gave it its run id.
 _Avoid_: retry, prior run
 
 **Stop condition**:

@@ -8,7 +8,7 @@ import re
 import sys
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import core, locators, scrub, session, workspace
+from . import core, locators, run_folder, scrub, session, workspace
 from .session import VISIBLE_FRAMES_JS, look, page_data
 
 API_READS, API_WRITES = ("GET", "HEAD", "OPTIONS"), ("POST", "PUT", "PATCH", "DELETE")
@@ -154,14 +154,14 @@ def _scrub_body(text):
 
 
 def _note_probe(method, url, status):
-    """One line in <run-folder>/.data/probes-<slug>.jsonl for a request api-probe sent in an explorer's run: the browser logs
+    """One line in the page's probes file for a request api-probe sent in an explorer's run: the browser logs
     it as it logs the page's own, and the report's signals leave it out (found live: a probe that failed on CORS was
     listed as a new severe app signal). Best effort: no run, or a file that can't be written, changes nothing."""
     for base in dict.fromkeys(b for b in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")) if b):
         run = workspace.run_of(core.qa_out_of(base))
         if run:
             try:
-                with open(run[1] / ".data" / f"probes-{run[2]}.jsonl", "a", encoding="utf-8") as f:
+                with open(run_folder.browser_file(run[1], run[2], "probes"), "a", encoding="utf-8") as f:
                     f.write(json.dumps({"method": method, "url": scrub.redact(url), "status": status}) + "\n")
             except OSError:
                 pass

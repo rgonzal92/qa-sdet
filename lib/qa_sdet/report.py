@@ -20,6 +20,7 @@ from . import (
     report_jira,
     report_sections,
     results,
+    run_folder,
     scrub,
     signals,
     workspace,
@@ -42,7 +43,7 @@ LEFTOVER_NOTES = (
 
 
 def _newest_run_file(run_dir):
-    return max((results.mtime(f) for f in (Path(run_dir) / ".data").glob("run-*.json")), default=0.0)
+    return max((results.mtime(f) for f in run_folder.run_files(run_dir)), default=0.0)
 
 
 def _run_date(run_dir, plan):
@@ -62,7 +63,7 @@ def _run_builds(runs):
 
 
 def _history_stamp(run_dir, runs):
-    """(date, build) of this run's line in .data/history.jsonl: the local day its newest run file was written, and its
+    """(date, build) of this run's line in its history file: the local day its newest run file was written, and its
     runs' builds."""
     date = datetime.fromtimestamp(_newest_run_file(run_dir)).strftime("%Y-%m-%d")  # noqa: DTZ006 - local, as _run_date
     return date, ", ".join(_run_builds(runs)) or core.UNKNOWN
@@ -438,7 +439,7 @@ def _triage(run_dir, runs, cfg, baseline):
     """(each run file's triage, [(target, unexplained signals)], [(target, changes made in the app)]): each run file's
     signals triaged once, for the report, the audit and the handoff alike; `baseline`: signals.signal_baseline's."""
     hosts = core.allowed_hosts(cfg)
-    tri = {name: signals.triage_signals(run_dir, name[len("run-") : -len(".json")], r, hosts) for name, r in runs}
+    tri = {name: signals.triage_signals(run_dir, run_folder.slug_of(name), r, hosts) for name, r in runs}
     triaged = [
         (r.get("target") or name, signals.run_signals(run_dir, name, r, hosts, baseline, tri[name])) for name, r in runs
     ]
@@ -631,10 +632,10 @@ def render_index(qa_out, loaded=None):
     runs = [
         p
         for p in workspace.ticket_and_plan_dirs(qa_out)  # explore runs and code maps: no ticket or plan
-        if (p / "REPORT.md").exists() or (p / ".data" / "plan.json").exists()
+        if (p / "REPORT.md").exists() or run_folder.plan(p).exists()
     ]
     when = lambda p: max(
-        (results.mtime(x) for x in (p, p / "REPORT.md", p / ".data" / "plan.json") if x.exists()), default=0.0
+        (results.mtime(x) for x in (p, p / "REPORT.md", run_folder.plan(p)) if x.exists()), default=0.0
     )
     rows = []
     for p in runs:
@@ -674,21 +675,21 @@ def _index_link(qa_out, run):
 def _scrub_run(run_dir):
     """Scrub the run's text files (drafts, specs, network evidence, signal logs) now: the filing commands link them, and
     the hooks' scrub pass may not have reached them yet (it stops after a few seconds)."""
-    for pattern in ("bugs/*.md", "repro/*", "evidence/*.txt", "evidence/*.json", ".data/*.log"):
-        for f in Path(run_dir).glob(pattern):
-            if f.is_file() and not f.is_symlink():
-                try:
-                    scrub.scrub_file(f)
-                except (OSError, ValueError, RecursionError):
-                    pass  # a file it can't read or parse stays as it is; the hook's pass will try again
+    found = (f for p in ("bugs/*.md", "repro/*", "evidence/*.txt", "evidence/*.json") for f in Path(run_dir).glob(p))
+    for f in [*found, *run_folder.data(run_dir).glob("*.log")]:
+        if f.is_file() and not f.is_symlink():
+            try:
+                scrub.scrub_file(f)
+            except (OSError, ValueError, RecursionError):
+                pass  # a file it can't read or parse stays as it is; the hook's pass will try again
 
 
 def _write_history(run_dir, d, notices):
-    """.data/history.jsonl of a ticket run (d: results.load_run's read of it): one line per ticket verdict, date (of the
+    """The history file of a ticket run (run_folder.history; d: results.load_run's read of it): one line per ticket verdict, date (of the
     newest run file) and build. A report is rendered several times per batch (each page's stop, the skill): a line for
     the same date, build and ticket replaces that ticket's last line, another date or build adds one. Best effort:
     never fails the report."""
-    f = run_dir / ".data" / "history.jsonl"
+    f = run_folder.history(run_dir)
     try:
         plan, runs = d["plan"], d["runs"]
         if (
@@ -746,7 +747,7 @@ def _render_or_notice(run_dir, loaded, notices):
         notices.append(_error_notice(run_dir, "report_error", e))
         said = (
             f"_Could not render this report: {type(e).__name__}: {md.one_line(core.short(e, 200))}. Check the files in "
-            ".data/. Jira comment drafts from an earlier render were removed: no verdict stands behind them._\n"
+            f"{run_folder.DATA}/. Jira comment drafts from an earlier render were removed: no verdict stands behind them._\n"
         )
         return (
             f"# QA report: {md.one_line(run_dir.name)}\n\n{said}",
@@ -766,8 +767,7 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[
         core.qa_out_of(run_dir)
     )  # this folder's page whose explorer still runs: it will write again
     live = live[2] if live and live[1].resolve() == run_dir else None
-    for p in sorted((run_dir / ".data").glob("prior-*.json")):  # an explorer that crashed never reached the stop hook
-        slug = p.name[len("prior-") : -len(".json")]
+    for slug in run_folder.prior_slugs(run_dir):  # an explorer that crashed never reached the stop hook
         try:
             results.carry_prior(run_dir, slug, keep=slug == live)
         except OSError:

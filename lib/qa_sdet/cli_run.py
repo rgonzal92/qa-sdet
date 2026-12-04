@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import core, usage, workspace
+from . import core, run_folder, usage, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -178,7 +178,7 @@ def cmd_body_check(args: list[str]) -> int | None:
 
     o = usage.parse("body-check", args)
     if o.get("--all"):
-        if len(o["_"]) != 1 or not o.get("--slug") or not (Path(o["_"][0]) / ".data").is_dir():
+        if len(o["_"]) != 1 or not o.get("--slug") or not run_folder.data(o["_"][0]).is_dir():
             raise core.BadInput("usage: qa-mem body-check <run-folder> --slug <slug> --all   (the browser still open)")
         from . import signals
 
@@ -200,7 +200,7 @@ def cmd_body_check(args: list[str]) -> int | None:
         if bad:
             print("A real failure is a bug; a harmless one goes in notes by its method and path as printed here.")
         return 0
-    if len(o["_"]) != 2 or not o.get("--slug") or not (Path(o["_"][0]) / ".data").is_dir() or not o["_"][1].isdigit():
+    if len(o["_"]) != 2 or not o.get("--slug") or not run_folder.data(o["_"][0]).is_dir() or not o["_"][1].isdigit():
         raise core.BadInput(
             "usage: <playwright-cli response-body <#>> | qa-mem body-check <run-folder> --slug <slug> <#>"
         )
@@ -306,7 +306,7 @@ def cmd_dup_check(args: list[str]) -> int | None:
     if o.get("--all"):
         if (
             len(pos) != 1
-            or not (Path(pos[0]) / ".data").is_dir()
+            or not run_folder.data(pos[0]).is_dir()
             or any(k in o for k in ("--match", "--reason", "--search", "--jira-project", "--exclude", "--no-enrich"))
         ):
             raise core.BadInput(bad)
@@ -320,7 +320,7 @@ def cmd_dup_check(args: list[str]) -> int | None:
     if "--assess" in o:
         if (
             len(pos) != 2
-            or not (Path(pos[0]) / ".data").is_dir()
+            or not run_folder.data(pos[0]).is_dir()
             or any(k in o for k in ("--search", "--json", "--jira-project", "--exclude", "--no-enrich"))
         ):
             raise core.BadInput(bad)
@@ -337,7 +337,7 @@ def cmd_dup_check(args: list[str]) -> int | None:
     if "--search" in o:
         if (
             len(pos) != 2
-            or not (Path(pos[0]) / ".data").is_dir()
+            or not run_folder.data(pos[0]).is_dir()
             or not re.fullmatch(r"BUG-\d+", pos[1])
             or any(k in o for k in ("--match", "--reason", "--jira-project", "--exclude", "--no-enrich"))
         ):
@@ -345,7 +345,7 @@ def cmd_dup_check(args: list[str]) -> int | None:
         print(inbox.dup_check_bug(pos[0], pos[1], o["--search"], as_json=bool(o.get("--json"))))
         return 0
     # Legacy stdin pipe mode: <acli search JSON> | qa-mem dup-check <run-folder> <BUG-n>
-    if len(o) > 1 or len(pos) != 2 or not (Path(pos[0]) / ".data").is_dir() or not re.fullmatch(r"BUG-\d+", pos[1]):
+    if len(o) > 1 or len(pos) != 2 or not run_folder.data(pos[0]).is_dir() or not re.fullmatch(r"BUG-\d+", pos[1]):
         raise core.BadInput(bad)
     try:
         data = json.loads(sys.stdin.read() or "[]")

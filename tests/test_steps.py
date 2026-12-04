@@ -15,7 +15,7 @@ from test_runfile import BASE, CFG, brief
 
 from support import PLAN, Base, FakeBrowser, cli, done
 
-from qa_sdet import core, evidence, locators, signals, steps
+from qa_sdet import core, evidence, locators, run_folder, signals, steps
 
 NOTHING = "MAY CHANGE: nothing (the user approved no change to the app's data)\n"
 MAY = "MAY CHANGE (the user approved exactly these):\n- create a note named qa-sdet-1\n"
@@ -223,7 +223,7 @@ class Refusals(RunCasesBase):
 
     def test_at_most_ten_cases_of_twenty_five_steps(self):
         plan = {**PLAN, "cases": [{**PLAN["cases"][0], "id": f"TC-{n}"} for n in range(1, 13)]}
-        (self.d / ".data/plan.json").write_text(json.dumps(plan))
+        run_folder.plan(self.d).write_text(json.dumps(plan))
         self.refused({f"TC-{n}": [["reload"]] for n in range(1, 12)}, "at most 10 cases")
         self.refused({"TC-1": [["reload"]] * 26}, "at most 25 steps")
 
@@ -360,7 +360,7 @@ class Runs(RunCasesBase):
         self.assertIn("'Saved 130'", out)
         self.assertIn("match", out)
         self.assertEqual(out.count(f"end: {BASE}/form"), 2, out)
-        self.assertNotIn("run-form.json", [f.name for f in (self.d / ".data").iterdir()])  # the explorer records
+        self.assertNotIn("run-form.json", [f.name for f in run_folder.data(self.d).iterdir()])  # the explorer records
 
     def test_a_passing_case_automatically_captures_its_evidence_image(self):
         """A passing case with no explicit capture step saves evidence/<id>.png boxing the last checked element (or
@@ -537,7 +537,7 @@ class Runs(RunCasesBase):
 
     def trace(self, *records, slug="form"):
         """The explorer's call trace (hooks/posttooluse.py writes it after each Bash call), oldest first."""
-        (self.d / ".data" / f"trace-{slug}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+        run_folder.trace(self.d, slug).write_text("".join(json.dumps(r) + "\n" for r in records))
 
     def gotos(self, script):
         page = Page(self.clock, texts={"getByRole('status')": ["Saved"]})
@@ -566,7 +566,7 @@ class Runs(RunCasesBase):
     def test_the_first_case_loads_its_page_when_no_trace_says_what_happened(self):
         script = {"TC-1": [{"check": "getByRole('status')", "read": "text"}]}
         self.assertEqual(self.gotos(script)[0], [["goto", f"{BASE}/form"]])
-        (self.d / ".data" / "trace-form.jsonl").write_text("{not json\n")
+        run_folder.trace(self.d, "form").write_text("{not json\n")
         self.assertEqual(self.gotos(script)[0], [["goto", f"{BASE}/form"]])
 
     def test_a_check_locator_the_lookup_cannot_build_still_gets_its_box(self):
@@ -810,7 +810,7 @@ class Runs(RunCasesBase):
                     page = Page(self.clock, is_open=False)
                     page.closed = said
                     if not fresh:
-                        (self.d / ".data/trace-form.jsonl").unlink(missing_ok=True)
+                        run_folder.trace(self.d, "form").unlink(missing_ok=True)
                     code, out, page = self.run_cases({"TC-1": [["reload"]]}, page)
                     self.assertEqual(code, 1, out)
                     self.assertIn("run-cases: no browser open", out)
@@ -909,7 +909,7 @@ class BodiesBeforeANavigation(RunCasesBase):
         calls = self.run_swept({"TC-1": [["press", "Tab"]]})[1].calls
         self.assertEqual(sum(c[0] == "body-check" for c in calls), 1)  # the start's goto: the page was elsewhere
         # page-start left it at the target, the last call the trace shows: no load, so nothing to read before one
-        (self.d / ".data" / "trace-form.jsonl").write_text(json.dumps({"t": "o", "v": "qa-mem:page-start"}) + "\n")
+        run_folder.trace(self.d, "form").write_text(json.dumps({"t": "o", "v": "qa-mem:page-start"}) + "\n")
         calls = self.run_swept({"TC-1": [["press", "Tab"]]}, url=f"{BASE}/form")[1].calls
         self.assertEqual([c for c in calls if c[0] in ("body-check", "goto")], [])
 
@@ -1035,7 +1035,9 @@ class Batched(RunCasesBase):
         }  # fmt: skip
         code, out, _ = self.run_cases(script, BatchPage(self.clock, [answer]))
         self.assertEqual(code, 0, out)
-        recs = [json.loads(x) for x in (self.d / ".data/auto-locators-form.jsonl").read_text().splitlines()]
+        recs = [
+            json.loads(x) for x in run_folder.browser_file(self.d, "form", "auto-locators").read_text().splitlines()
+        ]
         self.assertEqual(
             [(r["route"], r["locator"], r["exact"]) for r in recs],
             [
@@ -1060,7 +1062,10 @@ class Batched(RunCasesBase):
         code, out, page = self.run_cases(script, BatchPage(self.clock, [answer]))
         self.assertEqual(code, 0, out)
         self.assertEqual(page.batches[0]["frames"], [[frame, [["css", "#app"], ["frame"]]]])
-        recs = [json.loads(x)["locator"] for x in (self.d / ".data/auto-locators-form.jsonl").read_text().splitlines()]
+        recs = [
+            json.loads(x)["locator"]
+            for x in run_folder.browser_file(self.d, "form", "auto-locators").read_text().splitlines()
+        ]
         self.assertEqual(recs, [f"{frame}getByTestId('save')", "#shell-menu", f"{frame}getByRole('status')"])
         self.assertIn(f"step 3 check text {frame}getByRole('status'): 'Saved' match", out)
 
@@ -1076,7 +1081,7 @@ class Batched(RunCasesBase):
         script = {"TC-1": [{"capture": "x", "target": "#a", "label": "A shown"}]}
         code, out, _ = self.run_cases(script, page)
         self.assertIn("image_error: screenshot failed: Execution context was destroyed", out)
-        self.assertFalse((self.d / ".data/auto-locators-form.jsonl").exists())
+        self.assertFalse(run_folder.browser_file(self.d, "form", "auto-locators").exists())
 
     def test_a_capture_target_is_saved_in_the_frame_it_was_boxed_in(self):
         frame = "locator('#app').contentFrame()."
@@ -1094,7 +1099,9 @@ class Batched(RunCasesBase):
         code, out, page = self.run_cases(script, page)
         self.assertEqual(code, 0, out)
         self.assertIn(f"image: {self.d / 'evidence/TC-1-x.png'}", out)
-        recs = [json.loads(x) for x in (self.d / ".data/auto-locators-form.jsonl").read_text().splitlines()]
+        recs = [
+            json.loads(x) for x in run_folder.browser_file(self.d, "form", "auto-locators").read_text().splitlines()
+        ]
         self.assertEqual(
             [(r["locator"], r.get("top")) for r in recs], [(f"{frame}locator('#a')", None), ("#b", True)]
         )  # #b: looked for in the frame first, found outside it
@@ -1102,13 +1109,15 @@ class Batched(RunCasesBase):
     def test_one_found_outside_the_apps_frame_is_saved_as_such(self):
         answer = {"out": [{"k": 1, "top": True}], "urls": {"1": self.URL}, "href": self.URL, "end": END}
         self.run_cases({"TC-1": [["click", "getByTestId('close')"]]}, BatchPage(self.clock, [answer]))
-        recs = [json.loads(x) for x in (self.d / ".data/auto-locators-form.jsonl").read_text().splitlines()]
+        recs = [
+            json.loads(x) for x in run_folder.browser_file(self.d, "form", "auto-locators").read_text().splitlines()
+        ]
         self.assertEqual([(r["locator"], r.get("top")) for r in recs], [("getByTestId('close')", True)])
 
     def test_a_failed_step_saves_no_locator(self):
         answer = {"out": [{"k": 1, "error": "x", "kind": "missing"}], "urls": {"1": self.URL}, "href": self.URL}
         self.run_cases({"TC-1": [["click", "getByTestId('save')"]]}, BatchPage(self.clock, [answer]))
-        self.assertFalse((self.d / ".data/auto-locators-form.jsonl").exists())
+        self.assertFalse(run_folder.browser_file(self.d, "form", "auto-locators").exists())
 
     def test_contiguous_steps_and_checks_are_one_call_with_their_values_as_data(self):
         evil = "'); process.exit(1); //${x}` "
@@ -1343,7 +1352,7 @@ class Batched(RunCasesBase):
         self.assertEqual(hints, [f"hint: {steps.HINTS['missing']} {reloaded}", f"hint: {steps.HINTS['missing']}"])
         # the page as page-start left it (no load of the case's own): the plain hint
         trace = [{"t": "o", "v": "qa-mem:page-start"}]
-        (self.d / ".data/trace-form.jsonl").write_text("".join(json.dumps(r) + "\n" for r in trace))
+        run_folder.trace(self.d, "form").write_text("".join(json.dumps(r) + "\n" for r in trace))
         page = BatchPage(self.clock, [{"out": [missing(1)], "href": self.URL}])
         page.url = self.URL
         code, out, page = self.run_cases({"TC-1": [["click", ghost]]}, page)
@@ -1753,7 +1762,7 @@ class LiveTrace(RunCasesBase):
         self.assertIn("goto", self.run_from(f"{BASE}/form").verbs())
 
     def test_a_marker_of_another_page_or_an_expired_one_reads_the_kept_trace(self):
-        (self.d / ".data" / "trace-form.jsonl").write_text(json.dumps({"t": "o", "v": "qa-mem:page-start"}) + "\n")
+        run_folder.trace(self.d, "form").write_text(json.dumps({"t": "o", "v": "qa-mem:page-start"}) + "\n")
         for e in (self.marker(slug="list"), self.marker(expired=True)):
             self.progress(e, {"t": "pw", "v": "click"})  # not this page's live trace
             self.assertNotIn("goto", self.run_from(f"{BASE}/form").verbs())

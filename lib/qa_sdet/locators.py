@@ -9,7 +9,7 @@ import os
 import re
 from pathlib import Path
 
-from . import core, scrub
+from . import core, run_folder, scrub
 from .workspace import read_text
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
@@ -187,8 +187,8 @@ AUTO_LOCATORS_MAX, AUTO_LOCATORS_BYTES = 400, 128 * 1024  # the sidecar's lines 
 
 
 def auto_locators_path(run_dir: str | Path, slug: str) -> Path:
-    """<run-folder>/.data/auto-locators-<slug>.jsonl: the locators the run's tools saw work, for ingest to save."""
-    return Path(run_dir) / ".data" / f"auto-locators-{slug}.jsonl"
+    """The page's auto-locators file: the locators the run's tools saw work, for ingest to save."""
+    return run_folder.browser_file(run_dir, slug, "auto-locators")
 
 
 def append_auto_locator(run_dir: str | Path, slug: str, rec: JsonObj) -> None:
@@ -307,10 +307,10 @@ def with_auto_locators(con, run, src):
     for pg in core.dicts(run, "pages"):
         for x in core.dicts(pg, "locators"):
             x.pop("top", None)  # only the run's tools say where they found it, never its own run file
-    name = Path(src).name if src else ""
-    if not (name.startswith("run-") and name.endswith(".json")):
+    found = run_folder.page_of(src) if src else None
+    if found is None:
         return run
-    recs = scrub.redact_json(read_auto_locators(Path(src).parent.parent, name[4:-5]))
+    recs = scrub.redact_json(read_auto_locators(*found))
     if not any(isinstance(r, dict) and r.get("locator") for r in recs):
         return run
     code, moved = _code_pages(con), False

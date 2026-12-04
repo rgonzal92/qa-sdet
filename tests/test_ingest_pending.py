@@ -13,7 +13,7 @@ from unittest import mock
 from support import PLAN, RUN_FORM, RUN_LIST, MemBase, core, run, runfile
 from support import cli as qa_mem
 
-from qa_sdet import cli, ingest, memory
+from qa_sdet import cli, ingest, memory, run_folder
 
 
 def notices(qa_out):
@@ -168,7 +168,7 @@ class IngestPending(MemBase):
         out.mkdir(parents=True)
         runfile(out).write_text(json.dumps(run()))
         for kind in ("requests", "console"):
-            (out / f".data/{kind}-x.log").write_text("")
+            run_folder.browser_file(out, "x", kind).write_text("")
         with (
             mock.patch.object(ingest, "_store_signals", side_effect=ValueError("bad signal line")),
             mock.patch.object(ingest, "_store_observed", side_effect=sqlite3.DatabaseError("no such table")),
@@ -326,9 +326,9 @@ class IngestPending(MemBase):
         for link in ("tickets-old", "PROJ-9"):
             (out / link).symlink_to(other.parent)
         (out / "x").mkdir()
-        (out / "x/.data").symlink_to(other / ".data")
+        run_folder.data(out / "x").symlink_to(run_folder.data(other))
         self.assertEqual(ingest.ingest_pending(out), 1)
-        self.assertFalse(list((other / ".data").glob("*.ingested")))
+        self.assertFalse(list(run_folder.data(other).glob("*.ingested")))
 
     def test_a_run_file_with_an_old_mtime_is_still_redacted(self):
         out = Path(self.tmp.name) / "qa-out" / "a"
@@ -380,7 +380,7 @@ class IngestPending(MemBase):
             {"bugs": [{"route": "/x", "title": "t", "annotated": "yes"}]},
         ):
             d = self.rundir("bad")
-            f = d / ".data/run-x.json"
+            f = run_folder.run_file(d, "x")
             f.write_text(json.dumps({**RUN_LIST, "bugs": [], **bad}))
             ingest.PARKED.clear()
             with contextlib.redirect_stderr(io.StringIO()):
@@ -461,9 +461,9 @@ class IngestPending(MemBase):
         con.close()
 
     def test_deep_json_does_not_stop_other_ingests(self):  # a RecursionError in scrub used to abort the whole hook
-        bad = self.rundir("a") / ".data/run-deep.json"
+        bad = run_folder.run_file(self.rundir("a"), "deep")
         bad.write_text("[" * 50000 + "]" * 50000)
-        good = self.rundir("b", runs=[("ok", RUN_LIST)]) / ".data/run-ok.json"
+        good = run_folder.run_file(self.rundir("b", runs=[("ok", RUN_LIST)]), "ok")
         ingest.PARKED.clear()
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(ingest.ingest_pending(self.proj / "qa-out"), 1)
@@ -543,13 +543,13 @@ class IngestPending(MemBase):
 
         out = Path(self.tmp.name) / "qa-out"
         run_dir = out / "PROJ-1"
-        (run_dir / ".data").mkdir(parents=True)
-        brief = run_dir / ".data/brief-form.md"
+        run_folder.data(run_dir).mkdir(parents=True)
+        brief = run_folder.brief(run_dir, "form")
         brief.write_text("# brief\n")
         (out / ".active").write_text(
             json.dumps({"expires": time.time() + 3600, "run_dir": str(run_dir), "slug": "other"})
         )
-        (run_dir / ".data/run-form.json").write_text(json.dumps(run(summary="ok")))
+        run_folder.run_file(run_dir, "form").write_text(json.dumps(run(summary="ok")))
 
         usage = {
             "models": ["github-copilot/gpt-6.2-sol"],

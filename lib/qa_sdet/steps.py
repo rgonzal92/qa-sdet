@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from time import time as _wall_clock  # a marker's expiry; `time` is the call's own clock (its tests replace it)
 
-from . import core, evidence, locators, results, runfile, scrub, session, signals, workspace
+from . import core, evidence, locators, results, run_folder, runfile, scrub, session, signals, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -1012,7 +1012,7 @@ def _brief_frames(brief: str) -> tuple:
 def _trace_records(run: Path, slug: str) -> list:
     """The explorer's call trace of this page, oldest first (None for a line that can't be read): the live one
     (qa-out/.active.progress, written around each Bash call) while a marker that has not expired names this run and
-    page, else the one the marker's stop kept (<run-folder>/.data/trace-<slug>.jsonl)."""
+    page, else the one the marker's stop kept (run_folder.trace)."""
     qa_out = core.qa_out_of(run)
     live = workspace.run_of(qa_out)
     try:
@@ -1022,7 +1022,7 @@ def _trace_records(run: Path, slug: str) -> list:
     if live and alive and live[2] == slug and os.path.realpath(live[1]) == os.path.realpath(run):
         return [r for _, r in workspace.trace_lines(qa_out, live[0].get("expires"))]
     try:
-        lines = (run / ".data" / f"trace-{slug}.jsonl").read_text(encoding="utf-8").splitlines()
+        lines = run_folder.trace(run, slug).read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
     return [_json_line(x) for x in lines]
@@ -1058,14 +1058,14 @@ def run_cases(run_dir: str | Path, slug: str, text: str) -> int:
     with the snapshot saved there, the end URL, and the image of a case with a failed step or a NO MATCH. Exit 1: no
     browser open (page-start opens it)."""
     run = runfile._run_dir(run_dir, "run-cases")
-    if not re.fullmatch(r"[\w.-]+", slug):
+    if not run_folder.is_slug(slug):
         raise core.BadInput("run-cases: --slug is the brief's `slug:` line")
-    fields = workspace.brief_fields(run, slug)
+    fields = run_folder.brief_fields(run, slug)
     if not fields.get("run_id"):
-        raise core.BadInput(f"run-cases: no brief at {run / '.data' / f'brief-{slug}.md'} (dispatch writes it)")
+        raise core.BadInput(f"run-cases: no brief at {run_folder.brief(run, slug)} (dispatch writes it)")
     if fields.get("mode") != "ticket":
         raise core.BadInput(f"run-cases: a ticket run's tool; this brief's mode is {fields.get('mode') or '?'}")
-    brief = results.read_text(run / ".data" / f"brief-{slug}.md")
+    brief = results.read_text(run_folder.brief(run, slug))
     may = workspace.brief_may_change(brief)
     if may is None:
         raise core.BadInput(

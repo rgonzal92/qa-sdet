@@ -28,7 +28,7 @@ from support import (
     spacing_problems,
 )
 
-from qa_sdet import cards, core, impact_map, inbox, ingest, report, report_blocks, report_sections
+from qa_sdet import cards, core, impact_map, inbox, ingest, report, report_blocks, report_sections, run_folder
 
 RUN1_FAIL = {**RUN1, "cases": [RUN1["cases"][0], {"id": "TC-2", "status": "FAIL", "actual": "131 saved"}]}
 
@@ -231,8 +231,8 @@ class Report(Base):
         r = report.render_report(d)
         self.assertIn("Nothing recorded yet", r)
         self.assertEqual(sections(r), ["Summary"])  # an empty folder: the mandatory section only
-        (d / ".data/plan.json").write_text("{nope")
-        (d / ".data/run-a.json").write_text("[1]")
+        run_folder.plan(d).write_text("{nope")
+        run_folder.run_file(d, "a").write_text("[1]")
         r = report.render_report(d)
         self.assertIn(
             "- run-a.json could not be read: its results are not counted.\n"
@@ -320,7 +320,7 @@ class Report(Base):
         self.assertEqual(h.split("\n\n")[1], "analysis · 2026-11-23 · not planned yet · 2 ACs")
         self.assertIn("## Questions\n\n- Q1 [BLOCKING] Is 0 a valid speed?", h)
         self.assertFalse((d / "jira-comment.txt").exists())
-        self.assertFalse((d / ".data/history.jsonl").exists())
+        self.assertFalse(run_folder.history(d).exists())
         self.assertEqual(report.run_summary(d)[1:3], ("analysis", "analysis only (2 ACs)"))
         self.assertIn("| analysis | analysis only (2 ACs) |", (self.proj / "qa-out/README.md").read_text())
         both = {**PLAN, "kind": "analysis", "cases": []}
@@ -467,7 +467,7 @@ class Report(Base):
 
     def test_a_history_line_that_could_not_be_written_is_logged(self):
         d = self.rundir("2026-11-23-good", plan=PLAN, runs=[("form", RUN_FORM)])
-        (d / ".data/history.jsonl").mkdir()  # a folder where the history file goes
+        run_folder.history(d).mkdir()  # a folder where the history file goes
         self.assertEqual(cli("report", str(d))[0], 0)
         log = [json.loads(x) for x in (self.proj / "qa-out/plugin-log.jsonl").read_text().splitlines()]
         self.assertEqual(
@@ -480,7 +480,7 @@ class Report(Base):
         d = self.rundir("PROJ-1", plan=PLAN, runs=[("form", run)])
         row_of = lambda: next(x for x in report.render_index(self.proj / "qa-out").splitlines() if "PROJ-1" in x)
         self.assertIn("PROJ-1 ❌ FAIL", row_of())  # control: the plan is readable
-        (d / ".data/plan.json").write_text('{"kind": "ticket", "tickets": [')
+        run_folder.plan(d).write_text('{"kind": "ticket", "tickets": [')
         self.assertIn("PROJ-1 ⛔ BLOCKED", row_of())
         self.assertNotIn("COMPLETED", row_of())
 
@@ -491,7 +491,7 @@ class Report(Base):
         d = self.rundir("PROJ-1-speed-limit-form", plan=PLAN1, runs=[("form", run)])
         row_of = lambda: next(x for x in report.render_index(self.proj / "qa-out").splitlines() if "PROJ-1" in x)
         self.assertIn("[PROJ-1 — Speed limit form](PROJ-1-speed-limit-form/REPORT.md)", row_of())
-        (d / ".data/plan.json").write_text("[]")
+        run_folder.plan(d).write_text("[]")
         self.assertIn("PROJ-1 ⛔ BLOCKED", row_of())
         self.assertIn("(PROJ-1-speed-limit-form/REPORT.md)", row_of())
 
@@ -680,8 +680,8 @@ class Report(Base):
         self.assertNotIn("explore", idx)
         (self.proj / "qa-out/README.md").unlink()
         explore = ops.make_rundir(self.proj, "explore-form")
-        (explore / ".data/plan.json").write_text(json.dumps({"kind": "explore", "title": "/form"}))
-        (explore / ".data/run-f.json").write_text(json.dumps({**RUN_FORM, "mode": "explore", "cases": []}))
+        run_folder.plan(explore).write_text(json.dumps({"kind": "explore", "title": "/form"}))
+        run_folder.run_file(explore, "f").write_text(json.dumps({**RUN_FORM, "mode": "explore", "cases": []}))
         self.assertEqual(cli("report", str(explore)), (0, f"{explore / 'REPORT.md'}\n", ""))
         self.assertTrue((explore / "REPORT.md").is_file())
         self.assertFalse((self.proj / "qa-out/README.md").exists() or (self.home / "runs/README.md").exists())
@@ -784,7 +784,7 @@ class Layout(Rendering):
             {"date": "2026-11-20", "build": "1.40", "ticket": "PROJ-1", "verdict": "ODD", "cases": [1], "bugs": 0},
             {"date": "2026-11-21", "build": "1.41", "ticket": "PROJ-1", "verdict": "PASS", "cases": {"fail": 1}},
         ]
-        (d / ".data/history.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines) + "not json\n")
+        run_folder.history(d).write_text("".join(json.dumps(x) + "\n" for x in lines) + "not json\n")
         self.assertEqual(
             report_blocks.history_table(d, "PROJ-1", ("2026-11-21", "1.41")).splitlines()[2:],
             [  # newest first, past a line it can't read; no counts: 0
@@ -793,7 +793,7 @@ class Layout(Rendering):
             ],
         )
         self.assertEqual(report_blocks.history_table(d, "PROJ-2", None), "")  # no line of its own
-        (d / ".data/history.jsonl").write_text(json.dumps(lines[1]) + "\n")
+        run_folder.history(d).write_text(json.dumps(lines[1]) + "\n")
         self.assertEqual(report_blocks.history_table(d, "PROJ-1", ("2026-11-21", "1.41")), "")  # this run's alone
         self.assertIn("| 2026-11-21 | 1.41 |", report_blocks.history_table(d, "PROJ-1", ("2026-11-21", "1.42")))
 
@@ -912,9 +912,9 @@ class Layout(Rendering):
         (d / "evidence" / "BUG-1.png").write_bytes(b"png")
         (d / "evidence" / "BUG-1-after.png").write_bytes(b"png")
         (d / "evidence" / "BUG-1-console.png").write_bytes(b"png")
-        (d / ".data" / "raw").mkdir(parents=True, exist_ok=True)
-        (d / ".data" / "raw" / "BUG-1.png").write_bytes(b"raw")
-        (d / ".data" / "raw" / "TC-1-open.png").write_bytes(b"raw")
+        run_folder.raw(d).mkdir(parents=True, exist_ok=True)
+        (run_folder.raw(d) / "BUG-1.png").write_bytes(b"raw")
+        (run_folder.raw(d) / "TC-1-open.png").write_bytes(b"raw")
         (d / "bugs" / "BUG-1.md").write_text(NOTES_DRAFT)
         run_multi = {
             **RUN1_FAIL,
@@ -933,7 +933,7 @@ class Layout(Rendering):
                 }
             ],
         }
-        (d / ".data" / "run-form.json").write_text(json.dumps(run_multi))
+        run_folder.run_file(d, "form").write_text(json.dumps(run_multi))
         report.write_report(d)
         r = (d / "REPORT.md").read_text()
         h = report.render_handoff(d)
@@ -1116,14 +1116,14 @@ class Layout(Rendering):
         (d / "bugs/BUG-1.md").write_text("# Save drops data on /form\n\nbody\n")
         (d / "bugs/BUG-3.md").write_text("# Named by a case\n")
         (d / "bugs/notes.md").write_text("# not a draft\n")
-        (d / ".data/run-form.json").write_text(
+        run_folder.run_file(d, "form").write_text(
             json.dumps({**found, "cases": [{**RUN1["cases"][0], "bug": "see BUG-3"}, RUN1["cases"][1]]})
         )
         report.write_report(d)
         self.assertNotIn("did not see", self.handoff(d))  # its bugs or a case name both: not repeated
         (d / "bugs/BUG-3.md").unlink()
         (d / "bugs/BUG-2.md").write_text("# Toast <b>overlaps</b> Save\n")
-        (d / ".data/run-form.json").write_text(json.dumps(RUN1))  # the resumed explorer didn't see it again
+        run_folder.run_file(d, "form").write_text(json.dumps(RUN1))  # the resumed explorer didn't see it again
         report.write_report(d)
         h = self.handoff(d)
         self.assertIn("\n\n✅ PASS · ", h)  # drafts alone never change a verdict
@@ -1162,8 +1162,8 @@ class Layout(Rendering):
     def changed(self, brief, log="", **run):
         """(REPORT.md, the handoff) of one run on /form with this brief, this saved request log and these run fields."""
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED, runs=[("form", {**RUN1, **run})])
-        (d / ".data/brief-form.md").write_text(brief)
-        (d / ".data/requests-form.log").write_text(log)
+        run_folder.brief(d, "form").write_text(brief)
+        run_folder.browser_file(d, "form", "requests").write_text(log)
         self.config(allowedHosts=["qa.example"])
         report.write_report(d)
         return (d / "REPORT.md").read_text(), self.handoff(d)
@@ -1276,10 +1276,11 @@ class Layout(Rendering):
                 (d / name).write_text(text)
             (d / "evidence/BUG-1.png").write_bytes(b"png")
             for may, run in ((first, {"changes": ["created note qa-sdet-note-1"]}), (then, {})):
-                (d / ".data/plan.json").write_text(json.dumps({**PLAN1_ANSWERED, "may_change": may}))
+                run_folder.plan(d).write_text(json.dumps({**PLAN1_ANSWERED, "may_change": may}))
                 self.assertEqual(cli("dispatch", str(d), "--route", "/form", "--all")[0], 0)
-                run = {**RUN1, "run_id": f"r{len(run)}", "status": "INCOMPLETE", "cases": failed, "bugs": [bug], **run}
-                (d / ".data/run-form.json").write_text(json.dumps(run))
+                rid = run_folder.brief_fields(d, "form")["run_id"]  # written by the explorer of that brief
+                run = {**RUN1, "run_id": rid, "status": "INCOMPLETE", "cases": failed, "bugs": [bug], **run}
+                run_folder.run_file(d, "form").write_text(json.dumps(run))
                 results.carry_prior(d, "form", keep=True)  # the stop hook
             report.write_report(d)
             cli("marker", "stop", str(self.proj))  # its teardown: the next folder's dispatch finds no live run
@@ -1316,22 +1317,35 @@ class Layout(Rendering):
         notes = ["create notes named qa-sdet-…"]
         for first, then in (([], notes), (notes, [])):
             d = self.rundir(f"PROJ-{len(first)}{len(then)}", plan={**PLAN1_ANSWERED, "may_change": first})
-            rf, flagged = d / ".data/run-form.json", not first
+            rf, flagged = run_folder.run_file(d, "form"), not first
             self.assertEqual(cli("dispatch", str(d), "--route", "/form")[0], 0)
             cases = [RUN1["cases"][0], {"id": "TC-2", "status": "NOT_RUN"}]  # a resume gives TC-2 and keeps TC-1
+            rid = run_folder.brief_fields(d, "form")["run_id"]  # written by the explorer of that brief
             rf.write_text(
-                json.dumps({**RUN1, "status": "INCOMPLETE", "cases": cases, "changes": ["created note qa-sdet-note-1"]})
+                json.dumps(
+                    {
+                        **RUN1,
+                        "run_id": rid,
+                        "status": "INCOMPLETE",
+                        "cases": cases,
+                        "changes": ["created note qa-sdet-note-1"],
+                    }
+                )
             )
-            for f, ago in ((d / ".data/brief-form.md", 120), (rf, 60)):  # written under that brief, before the next
+            for f, ago in ((run_folder.brief(d, "form"), 120), (rf, 60)):  # written under that brief, before the next
                 os.utime(f, (f.stat().st_mtime - ago,) * 2)
             for written in (False, False, True):  # its resume's explorer writes nothing, the next one its file
-                (d / ".data/plan.json").write_text(json.dumps({**PLAN1_ANSWERED, "may_change": then}))
+                run_folder.plan(d).write_text(json.dumps({**PLAN1_ANSWERED, "may_change": then}))
                 self.assertEqual(cli("dispatch", str(d), "--route", "/form")[0], 0)
                 if written:
-                    rf.write_text(json.dumps({**RUN1, "status": "COMPLETED"}))
+                    rf.write_text(
+                        json.dumps(
+                            {**RUN1, "run_id": run_folder.brief_fields(d, "form")["run_id"], "status": "COMPLETED"}
+                        )
+                    )
                 results.carry_prior(d, "form", keep=True)  # the stop hook
                 _, handoff = report.write_report_with_handoff(d)
-                self.assertEqual(results.earlier_attempt(d / ".data", "form"), not written)  # the batch stops
+                self.assertEqual(run_folder.attempt(d, "form") is None, not written)  # the batch stops
                 said = "Check what the run on /form changed in the app" in handoff
                 self.assertEqual(said, flagged, (first, written))
             cli("marker", "stop", str(self.proj))  # its teardown: the next folder's dispatch finds no live run
@@ -1602,7 +1616,7 @@ class Details(Rendering):
                     "assessment": None,
                     **extra,
                 }
-                (d / ".data/jira-dups.json").write_text(json.dumps(v2))
+                run_folder.jira_dups(d).write_text(json.dumps(v2))
                 h2 = self.handoff(d)
                 self.assertIn("- duplicate check not completed", h2)
                 self.assertNotIn("duplicate check", (d / "REPORT.md").read_text())
@@ -1879,7 +1893,7 @@ class ExplorationNotes(Rendering):
 
     def test_leads_are_checked_and_shown(self):
         with self.assertRaises(ValueError):
-            ingest.check_report_fields({"leads": "look at /zones"})
+            run_folder.check_report_fields({"leads": "look at /zones"})
         plan = {"kind": "explore", "title": "/zones/new, /closures", "tickets": [], "cases": []}
         lead = {
             "route": "/zones/:id/history",
@@ -1916,10 +1930,10 @@ class ExplorationNotes(Rendering):
         self.assertEqual(r.count("History tab"), 1)
 
     def test_stop_reason_is_checked_at_ingest_and_shown_in_the_test_sessions(self):
-        for ok in ingest.STOP_REASONS:
-            ingest.check_run({"run_id": "r", "stop_reason": ok})
+        for ok in run_folder.STOP_REASONS:
+            run_folder.check_run({"run_id": "r", "stop_reason": ok})
         self.assertEqual(
-            ingest.STOP_REASONS,
+            run_folder.STOP_REASONS,
             (
                 "saturated",
                 "charter_complete",
@@ -1927,11 +1941,11 @@ class ExplorationNotes(Rendering):
                 "blocked",
             ),
         )
-        ingest.check_run({"run_id": "r"})  # a run file from before the field
-        ingest.check_run({"run_id": "r", "stop_reason": ""})
+        run_folder.check_run({"run_id": "r"})  # a run file from before the field
+        run_folder.check_run({"run_id": "r", "stop_reason": ""})
         for bad in ("bored", "Saturated", 5, ["saturated"], "turn_limit", "budget_limit", "time_limit"):
             with self.assertRaises(ValueError, msg=bad):
-                ingest.check_run({"run_id": "r", "stop_reason": bad})
+                run_folder.check_run({"run_id": "r", "stop_reason": bad})
         _, r = self.render_run(
             [("form", {**RUN_FORM, "stop_reason": "diminishing_returns", "notes": "tried the form"})]
         )
@@ -2029,7 +2043,7 @@ class Sections(Rendering):
         d = self.rundir("PROJ-1", plan=plan, runs=[("form", run)])
         (d / "bugs/BUG-1.md").write_text(NOTES_DRAFT)
         (d / "evidence/TC-2.png").write_bytes(b"png")
-        (d / ".data/brief-form.md").write_text(Layout.APPROVED)
+        run_folder.brief(d, "form").write_text(Layout.APPROVED)
         path, handoff = report.write_report_with_handoff(d)
         r = path.read_text()
         self.assertEqual(sections(r), [t for t, _, _ in report_sections.SECTIONS if t != "What was explored"])
@@ -2516,8 +2530,8 @@ class Validation(Rendering):
 
     def test_a_passed_outcome_over_an_open_blocking_question_is_named(self):
         d, _, r = self.rendered()
-        plan = json.loads((d / ".data/plan.json").read_text())
-        (d / ".data/plan.json").write_text(json.dumps({**plan, "questions": ["Q1 [BLOCKING] Is 0 valid?"]}))
+        plan = json.loads(run_folder.plan(d).read_text())
+        run_folder.plan(d).write_text(json.dumps({**plan, "questions": ["Q1 [BLOCKING] Is 0 valid?"]}))
         text = r.replace("\n**Failed** · ", "\n**Passed** · ")
         issues = report_invariants.issues(d, text, {})
         self.assertIn("the outcome is Passed (reopen) despite an open blocking question", issues)
@@ -2844,7 +2858,7 @@ class DiscoveryGaps(Rendering):
             "- The automatic dependency search was not run: nothing cross-checked the trace.",
         )
         self.assertEqual(confidence(r), "Medium")
-        (d / ".data/consumers.json").write_text(json.dumps({"routes": [], "unresolved": []}))
+        run_folder.consumers(d).write_text(json.dumps({"routes": [], "unresolved": []}))
         self.assertEqual(cli("report", str(d))[0], 0)
         r = (d / "REPORT.md").read_text()
         self.assertNotIn("Could not confirm", r)
@@ -2861,7 +2875,7 @@ class DiscoveryGaps(Rendering):
         ]
         for source, want in (({"summary": "x"}, None), ({"ruled_out": ruled}, True)):
             with self.subTest(want):
-                (d / ".data/plan.json").write_text(json.dumps({**PLAN1_ANSWERED, "source_analysis": source}))
+                run_folder.plan(d).write_text(json.dumps({**PLAN1_ANSWERED, "source_analysis": source}))
                 self.assertEqual(cli("report", str(d))[0], 0)
                 r = (d / "REPORT.md").read_text()
                 self.assertEqual(confidence(r), "High")  # a ruled-out route is no gap
@@ -2876,7 +2890,7 @@ class DiscoveryGaps(Rendering):
 
     def test_the_handoff_names_a_finder_route_the_plan_leaves_unaccounted(self):
         d, _ = self.render_run([("form", self.RUN)], plan=PLAN1_ANSWERED)
-        (d / ".data/consumers.json").write_text(json.dumps({"routes": [{"route": "/reports", "component": "Reports"}]}))
+        run_folder.consumers(d).write_text(json.dumps({"routes": [{"route": "/reports", "component": "Reports"}]}))
         self.assertIn("- the consumer finder reached /reports (Reports), which is neither", self.handoff(d))
 
     def test_the_structure_check_names_a_high_confidence_over_a_listed_gap(self):

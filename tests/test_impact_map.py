@@ -8,7 +8,7 @@ from unittest import mock
 
 from support import PLAN1, Base
 
-from qa_sdet import impact_map
+from qa_sdet import impact_map, run_folder
 
 CASES = [
     {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/form", "impact_ids": ["IMP-1", "IMP-3"]},
@@ -250,7 +250,7 @@ class SavedWalk(Base):
     def folder(self, walk=None):
         d = self.rundir("PROJ-1-speed")
         if walk is not None:
-            (d / ".data/consumers.json").write_text(walk if isinstance(walk, str) else json.dumps(walk))
+            run_folder.consumers(d).write_text(walk if isinstance(walk, str) else json.dumps(walk))
         return d
 
     @staticmethod
@@ -380,7 +380,7 @@ class DiscoveryGaps(Base):
                              (False, []))  # fmt: skip
         self.assertFalse(impact_map.read(traced).unchecked)  # no run folder to look in
         walk = {"routes": [], "unresolved": [{"text": "import(a) in A.jsx"}, {"text": "import(b) in B.jsx"}, "odd"]}
-        (d / ".data/consumers.json").write_text(json.dumps(walk))
+        run_folder.consumers(d).write_text(json.dumps(walk))
         m = impact_map.read(traced, None, d)
         self.assertFalse(m.unchecked)
         self.assertEqual(m.discovery_gaps, ["2 places in the code the automatic dependency search could not follow."])

@@ -7,7 +7,7 @@ from unittest import mock
 
 from support import Base, done
 
-from qa_sdet import core, jira, jira_dups
+from qa_sdet import core, jira, jira_dups, run_folder
 
 
 def _search_item(key, summary, *, status="Open", cat="new", issuetype="Bug", priority="Medium"):
@@ -744,7 +744,7 @@ class CacheAndAssessments(Base):
     def test_v1_legacy_read_compatibility_and_malformed_entries(self):
         d = self.rundir("PROJ-1")
         legacy = {"BUG-1": [{"summary": "no key"}, "PROJ-9", {"key": "PROJ-77", "summary": "Similar"}]}
-        (d / ".data/jira-dups.json").write_text(json.dumps(legacy))
+        run_folder.jira_dups(d).write_text(json.dumps(legacy))
         loaded = jira_dups.load_dups(d)
         self.assertEqual(loaded["BUG-1"]["version"], 1)
         self.assertEqual(loaded["BUG-1"]["status"], "legacy")

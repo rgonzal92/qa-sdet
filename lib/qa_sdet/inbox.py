@@ -9,7 +9,7 @@ import shutil
 from datetime import datetime
 from pathlib import Path
 
-from . import bug_memory, core, jira, jira_dups, md, results, runstate, scrub, workspace
+from . import bug_memory, core, jira, jira_dups, md, results, run_folder, runstate, scrub, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -480,7 +480,7 @@ def _with_drift(state, tickets, ac_field=""):
 
 def _case_in_plan(run_dir, cid):
     """The whole case object of TC id `cid` (steps, expected) from the run folder's plan.json, or None."""
-    plan = results.load_json(Path(run_dir) / ".data" / "plan.json", [])
+    plan = results.load_json(run_folder.plan(run_dir), [])
     plan = plan if isinstance(plan, dict) else {}
     return next((c for c in results.entries(plan, "cases") if str(c.get("id")) == str(cid)), None)
 
@@ -650,7 +650,7 @@ def _run_projects(tickets, cfg, explicit=""):
 def save_dups(run_dir, found):
     """Legacy stdin pipe: `found` `{BUG-n: acli search answer}` saved in `<run-folder>/.data/jira-dups.json` as v2 entries,
     dropping the plan's own tickets and detecting soft errors or truncation; returns `{BUG-n: v2_entry}`."""
-    plan = results.load_json(Path(run_dir) / ".data" / "plan.json", [])
+    plan = results.load_json(run_folder.plan(run_dir), [])
     own = sorted({t["key"].strip().upper() for t in results.plan_tickets(plan if isinstance(plan, dict) else {})})
     own_set = set(own)
     entries = {}

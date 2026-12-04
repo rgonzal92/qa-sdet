@@ -1,73 +1,46 @@
-"""`qa-mem case`, `qa-mem record` and `qa-mem finish`: the explorer's run file, <run-folder>/.data/run-<slug>.json, which the
+"""`qa-mem case`, `qa-mem record` and `qa-mem finish`: the explorer's run file (run_folder.run_file), which the
 tool writes and the explorer never does (the guard denies it that Write). `case` records one given case's result as it
 ends, `record` merges a JSON fragment of what else the run found, `finish` saves the browser's signals, triages them
 once, prints only what needs judgement, and closes the run and the browser. The first call starts the file from the
 brief, INCOMPLETE (found live: a hand-written run file was half an explorer's finish window).
-Each call reads and writes the file under a lock of its slug: calls sent together run in parallel."""
+Each call reads and writes the file under its lock (run_folder.locked): calls sent together run in parallel."""
 
 from __future__ import annotations
 
-import contextlib
-import fcntl
 import json
-import os
 import re
 from pathlib import Path
 
-from . import audit, core, evidence, locators, results, workspace
+from . import audit, core, evidence, locators, results, run_folder
+from .run_folder import KEYS, LISTS, OWNED, PAGE_LISTS, RECORD_KEYS, TEXTS
+from .run_folder import entry_text as _text
+from .run_folder import route_title as _route_title
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable
 
     from .contracts import JsonObj
 
 CASE_SAID = ("PASS", "FAIL", "BLOCKED", "QUESTION", "NOT_RUN")  # NOT_RUN: the run ended before it (note: why)
 SEEN = ("PASS", "FAIL")  # their note is `actual`, what was seen; the others' is `notes`, which step and why
-OWNED = ("run_id", "mode", "target")  # the brief's: the tool writes them
-LISTS = ("questions", "not_tested", "leads", "changes", "plugin_feedback")
-TEXTS = ("stop_reason", "summary", "build", "block_scope")
-PAGE_LISTS = ("facts", "locators", "coverage", "states", "transitions")  # a page's; at the top: the brief's page
-RECORD_KEYS = (*LISTS, *TEXTS, *PAGE_LISTS, "bugs", "cases", "notes", "env", "pages", "status")
 # a bug's values, in any case (stored upper-case): the verdict counts a CONFIRMED CRITICAL or HIGH one (results.is_serious).
-# Checked here, not in ingest.check_run, so a run file written before the check is still ingested, never parked.
+# Checked here, not in run_folder.check_run, so a run file written before the check is still ingested, never parked.
 BUG_VALUES = {"severity": ("CRITICAL", "HIGH", "MEDIUM", "LOW"), "classification": ("CONFIRMED", "SUSPECTED")}
 CONSOLE_SECONDS, CLOSE_SECONDS = 60, 60
-
-
-def _text(x: object) -> str:
-    return " ".join(str(x.get("text") if isinstance(x, dict) else x).split())
-
-
-def _route_title(x: JsonObj) -> tuple[str, str]:
-    return core.norm_route(x.get("route")), _text(x.get("title") or "")
 
 
 def _same_bug(a: JsonObj, b: JsonObj) -> bool:
     """One bug: they share its BUG id, its hash or its route and title, and name no two different ids or hashes. A bug
     first recorded by route and title, then with its draft_path or hash, stays one entry (found in review: it was
     added again, and the copy without a draft could not be cleared)."""
-    ids = [(results.bug_id(a), results.bug_id(b)), (core.given_hash(a.get("hash")), core.given_hash(b.get("hash")))]
+    ids = [
+        (run_folder.bug_id(a), run_folder.bug_id(b)),
+        (core.given_hash(a.get("hash")), core.given_hash(b.get("hash"))),
+    ]
     if any(x and y and x != y for x, y in ids):
         return False
     return any(x and x == y for x, y in ids) or (bool(_route_title(a)[1]) and _route_title(a) == _route_title(b))
-
-
-# the entry a new one replaces: the same key (bugs and env are updated field by field)
-KEYS: dict[str, Callable[[JsonObj], object]] = {
-    "questions": _text,
-    "not_tested": _text,
-    "leads": lambda x: (core.norm_route(x.get("route")), _text(x.get("target") or "")),
-    "changes": _text,
-    "plugin_feedback": _text,
-    "cases": lambda x: str(x.get("id")),
-    "bugs": lambda x: results.bug_id(x) or core.given_hash(x.get("hash")) or _route_title(x),  # merged: _same_bug
-    "facts": _text,
-    "locators": lambda x: _text(x.get("name") or ""),
-    "coverage": lambda x: (_text(x.get("target") or ""), core.heuristic_id(x.get("heuristic"))),
-    "states": lambda x: _text(x.get("key") or ""),
-    "transitions": lambda x: core.norm_route(x.get("to")),
-}  # fmt: skip
 
 
 @core.record
@@ -86,7 +59,7 @@ class CaseResult:
 # ---------- the file ----------
 def _run_dir(run: str | Path, what: str) -> Path:
     path = Path(run).resolve()
-    if not core.is_run_dir(path) or not (path / ".data").is_dir():
+    if not core.is_run_dir(path) or not run_folder.data(path).is_dir():
         raise core.BadInput(f"{what}: not a run folder ({core.RUN_DIR_HINT}): {run}")
     return path
 
@@ -94,13 +67,11 @@ def _run_dir(run: str | Path, what: str) -> Path:
 def _brief(run: Path, slug: str, what: str) -> dict[str, str]:
     """The brief's head fields; BadInput without a brief, or for one of another mode (an older version's locators
     run)."""
-    if not re.fullmatch(r"[\w.-]+", slug):
+    if not run_folder.is_slug(slug):
         raise core.BadInput(f"{what}: --slug is the brief's `slug:` line")
-    fields = workspace.brief_fields(run, slug)
+    fields = run_folder.brief_fields(run, slug)
     if not fields.get("run_id"):
-        raise core.BadInput(
-            f"{what}: no brief with a run_id at {run / '.data' / f'brief-{slug}.md'} (dispatch writes it)"
-        )
+        raise core.BadInput(f"{what}: no brief with a run_id at {run_folder.brief(run, slug)} (dispatch writes it)")
     if fields.get("mode") not in ("explore", "ticket"):
         raise core.BadInput(
             f"{what}: the brief is of a {fields.get('mode') or '?'} run, a mode qa-sdet no longer has (the locators mode "
@@ -110,34 +81,11 @@ def _brief(run: Path, slug: str, what: str) -> dict[str, str]:
     return fields
 
 
-@contextlib.contextmanager
-def _locked(run: Path, slug: str) -> Iterator[None]:
-    """One writer of run-<slug>.json at a time: each read, change and write of it is one step."""
-    fd = os.open(run / ".data" / f".run-{slug}.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)  # the lock goes with it
-
-
 def load_or_start(run: Path, slug: str, fields: dict[str, str]) -> JsonObj:
-    """run-<slug>.json, or a new one from the brief (workspace.run_skeleton) when there is none, it can't be read, or it is an
-    earlier dispatch's: another run id, or older than the brief (dispatch saved that one for results.carry_prior)."""
-    data = run / ".data"
-    try:
-        doc = json.loads((data / f"run-{slug}.json").read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError, RecursionError):
-        doc = None
-    if not isinstance(doc, dict) or doc.get("run_id") != fields["run_id"] or results.earlier_attempt(data, slug):
-        doc = workspace.run_skeleton(fields, core.config(), fields["mode"])
-    return doc
-
-
-def _save(run: Path, slug: str, doc: JsonObj) -> Path:
-    f = run / ".data" / f"run-{slug}.json"
-    core.write(f, json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
-    return f
+    """This attempt's run file (run_folder.attempt: the brief's run id), or a new one from the brief
+    (run_folder.skeleton) when there is none, it can't be read, or it is an earlier dispatch's (dispatch saved that
+    one for results.carry_prior)."""
+    return run_folder.attempt(run, slug, fields["run_id"]) or run_folder.skeleton(fields, core.config(), fields["mode"])
 
 
 def _reopen(doc: JsonObj) -> None:
@@ -222,11 +170,11 @@ def set_case(run_dir: str | Path, slug: str, result: CaseResult) -> str:
         **({"evidence_error": ev_err} if ev_err else {}),
         **({"annotated": False} if all_plain else {}),
     }
-    with _locked(run, slug):
+    with run_folder.locked(run, slug):
         doc = load_or_start(run, slug, fields)
         doc["cases"] = _keyed(results.entries(doc, "cases"), [entry], KEYS["cases"])
         _reopen(doc)
-        f = _save(run, slug, doc)
+        f = run_folder.save(run, slug, doc)
     plain = [k for k, v in ev_ann.items() if v is False]
     warn = f" (unannotated: {', '.join(plain)} — re-capture with qa-mem evidence if possible)" if plain else ""
     return f"case: {cid} {status} saved in {f.name}{warn}"
@@ -265,7 +213,7 @@ def _keyed(
 
 
 def _shape(frag: object) -> JsonObj:
-    """The fragment, or BadInput naming what is wrong with it; the types inside are ingest.check_run's to judge."""
+    """The fragment, or BadInput naming what is wrong with it; the types inside are run_folder.check_run's to judge."""
     if not isinstance(frag, dict):
         raise core.BadInput('record: the fragment is one JSON object, {"field": value, ...} (references/run-json.md)')
     if owned := [k for k in frag if k in OWNED]:
@@ -395,8 +343,6 @@ def _stamp_bug_evidence(run: Path, frag: JsonObj) -> None:
 def merge(run_dir: str | Path, slug: str, text: str) -> str:
     """`qa-mem record <run-folder> --slug S '<json>'`: the fragment merged into run-<slug>.json (merged), checked whole as
     ingest checks it; a bad one is refused and the file stays as it was."""
-    from . import ingest
-
     run = _run_dir(run_dir, "record")
     try:
         parsed = json.loads(text)
@@ -405,13 +351,13 @@ def merge(run_dir: str | Path, slug: str, text: str) -> str:
     frag = _shape(parsed)
     _stamp_bug_evidence(run, frag)
     fields = _brief(run, slug, "record")
-    with _locked(run, slug):
+    with run_folder.locked(run, slug):
         doc = merged(load_or_start(run, slug, fields), frag, fields.get("route") or "/")
         try:
-            ingest.check_run(json.loads(json.dumps(doc)))  # it normalises routes in place: a copy
+            run_folder.check_run(json.loads(json.dumps(doc)))  # it normalises routes in place: a copy
         except ValueError as e:
             raise core.BadInput(f"record: {e}; nothing was saved") from None
-        f = _save(run, slug, doc)
+        f = run_folder.save(run, slug, doc)
     route = fields.get("route") or "/"
     return "\n".join([f"record: {', '.join(frag) or 'nothing'} saved in {f.name}", *_locator_notes(frag, doc, route)])
 
@@ -433,20 +379,19 @@ def _locator_notes(frag: JsonObj, doc: JsonObj, route: str) -> list[str]:
 
 # ---------- qa-mem finish ----------
 def save_signals(run: Path, slug: str) -> list[str]:
-    """The browser's console errors as .data/console-<slug>.log and its requests as requests-<slug>.log, with every body
+    """The browser's console errors and its requests in the page's console and request logs, with every body
     triage would name read (signals.sweep_bodies). No browser: what an earlier save kept stays, else empty files. The
     lines to print: bodies still unread."""
     from . import session, signals
 
-    data = run / ".data"
-    console = data / f"console-{slug}.log"
+    console = run_folder.browser_file(run, slug, "console")
     ok, said = session.pw(["console", "error", "--all"], CONSOLE_SECONDS)
     if ok or not console.is_file():
         core.write(console, said if ok else "")
     try:
         r = signals.sweep_bodies(run, slug)
     except core.BadInput:  # no browser and no request list: nothing was sent that it could show
-        core.write(data / f"requests-{slug}.log", "")
+        core.write(run_folder.browser_file(run, slug, "requests"), "")
         return []
     return (
         [f"- {r['left']} call bodies not read yet: run `qa-mem finish` again while the browser is open"]
@@ -522,16 +467,16 @@ def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
     run = _run_dir(run_dir, "finish")
     fields = _brief(run, slug, "finish")
     said = save_signals(run, slug)
-    with _locked(run, slug):
+    with run_folder.locked(run, slug):
         results.carry_prior(run, slug, keep=True)  # the stop hook's copy stays: it merges again, to the same file
         doc = load_or_start(run, slug, fields)
         blocked = results.first_word(doc.get("status")) == "blocked"
         if blocked:
             _blocked_close(run, slug, doc)
-        _save(run, slug, doc)
+        run_folder.save(run, slug, doc)
     judge, unexplained, t = _to_judge(run, slug, doc)
     # the run as it would be closed: a check of a completed run fires here, not in the stop hook after (found in review)
-    left = audit.verify_run(run, slug, results.mtime(run / ".data" / f"brief-{slug}.md"), closing=True)
+    left = audit.verify_run(run, slug, results.mtime(run_folder.brief(run, slug)), closing=True)
     writes = _writes(run, slug, doc, t) if left else []
     if not close and (judge or said or left):
         print(
@@ -542,15 +487,15 @@ def finish(run_dir: str | Path, slug: str, close: bool = False) -> int:
             )
         )  # fmt: skip
         return 0
-    with _locked(run, slug):
+    with run_folder.locked(run, slug):
         doc = load_or_start(run, slug, fields)
         if fields.get("mode") == "explore" and not blocked:
             doc = merged(doc, {"coverage": _signal_coverage(t)}, fields.get("route") or "/")
         if not blocked:
             doc["status"] = "INCOMPLETE" if left else "COMPLETED"
-        _save(run, slug, doc)
+        run_folder.save(run, slug, doc)
     status = doc["status"]  # the browser stays open: the next page-start reuses it, the last page's teardown closes it
-    print(f"finish: run-{slug}.json is {status}; the browser stays open for the next page")
+    print(f"finish: {run_folder.run_file(run, slug).name} is {status}; the browser stays open for the next page")
     if unexplained:
         print(f"{unexplained} app signal(s) no bug or note explains: the report lists them")
     if left:

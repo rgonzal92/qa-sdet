@@ -10,7 +10,7 @@ import report_invariants
 
 from support import PLAN1_ANSWERED, ROOT, RUN1, Base, Rendering, cli, done, git, git_repo, section
 
-from qa_sdet import core, report
+from qa_sdet import core, report, run_folder
 
 APP = ROOT / "tests/fixture-impact/app"  # the traced source; the answer key sits outside it
 KEY = json.loads((ROOT / "tests/fixture-impact/expected-impact.json").read_text())
@@ -655,7 +655,7 @@ class SavedWalk(Rendering):
     def test_the_saved_walk_is_the_printed_one(self):
         d = self.rundir("2026-11-23-PROJ-1", plan=PLAN1_ANSWERED)
         printed = walk(self, *SEEDS, "--repo", str(APP), "--save", str(d))
-        self.assertEqual(json.loads((d / ".data/consumers.json").read_text()), printed)
+        self.assertEqual(json.loads(run_folder.consumers(d).read_text()), printed)
 
     def test_the_report_lists_its_unresolved_spots_as_discovery_gaps_and_caps_confidence(self):
         d, before = self.render_run([("form", self.RUN)], plan=PLAN1_ANSWERED)

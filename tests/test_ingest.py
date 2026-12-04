@@ -10,7 +10,7 @@ from unittest import mock
 from support import MemBase, core, run
 from support import cli as qa_mem
 
-from qa_sdet import cards, cli, ingest, memory
+from qa_sdet import cards, cli, ingest, memory, run_folder
 
 
 class Caps(MemBase):
@@ -49,7 +49,7 @@ class Caps(MemBase):
                 "INSERT INTO signals(page, kind, sig_key, status, last_seen) VALUES('/form', 'console', ?, 'IGNORED', ?)",
                 [(f"console: noise {i}", "2026-06-01T00:00:00Z") for i in range(3)],
             )
-        f = Path(self.tmp.name) / "qa-out/a/.data/run-x.json"
+        f = run_folder.run_file(Path(self.tmp.name) / "qa-out/a", "x")
         f.parent.mkdir(parents=True)
         (f.parent / "console-x.log").write_text("[ERROR] Zone 12 failed to load\n")
         with mock.patch.object(ingest, "SIGNALS_PER_PAGE", 3):
@@ -616,7 +616,7 @@ class Facts(MemBase):
             with self.assertRaises(ValueError, msg=str(bad)):
                 ingest.ingest(self.con, bad)
         # Valid list[str] evidence, evidence_annotated, and str evidence_error pass check_run
-        ingest.check_run(
+        run_folder.check_run(
             {
                 "run_id": "ev-ok",
                 "cases": [
@@ -779,7 +779,7 @@ class NumberAsText(MemBase):
     def test_a_record_number_as_sample_path_parks_no_run(self):
         link = [{"to": "/incidents/:id", "trigger": "row click", "sample_path": 4521, "kind": "detail-row"}]
         r = run("1.0", transitions=link, facts=[{"kind": "rule", "text": "kept"}])
-        ingest.check_run(dict(r))
+        run_folder.check_run(dict(r))
         ingest.ingest(self.con, r)
         self.assertEqual(
             tuple(self.con.execute("SELECT to_route, sample_path FROM transitions").fetchone()),

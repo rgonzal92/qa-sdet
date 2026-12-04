@@ -19,7 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
 from qa_sdet import cli as cli_mod
-from qa_sdet import core, ingest, report, session
+from qa_sdet import core, ingest, report, run_folder, session
 
 FIX = ROOT / "tests/fixture-src"
 
@@ -49,7 +49,7 @@ def triage(run_dir, _flag, slug, *flags):
     from qa_sdet import signals
 
     try:
-        run = json.loads((Path(run_dir) / ".data" / f"run-{slug}.json").read_text(encoding="utf-8"))
+        run = json.loads(run_folder.run_file(Path(run_dir), slug).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         run = {}
     run = run if isinstance(run, dict) else {}
@@ -108,9 +108,9 @@ class FakeBrowser:
 
 
 def runfile(folder):
-    """qa-out/<run-folder>/.data/run-x.json: where an explorer writes its run JSON."""
-    (folder / ".data").mkdir(parents=True, exist_ok=True)
-    return folder / ".data" / "run-x.json"
+    """The run file of page `x` in a run folder: where an explorer's run JSON goes."""
+    run_folder.data(folder).mkdir(parents=True, exist_ok=True)
+    return run_folder.run_file(folder, "x")
 
 
 def run(build="1.0", bugs=None, **page):
@@ -282,12 +282,12 @@ class Base(unittest.TestCase):
 
     def rundir(self, name="2026-11-23-PROJ-1+PROJ-2", plan=None, runs=()):
         d = self.proj / "qa-out" / name
-        for sub in ("bugs", "evidence", "repro", ".data"):
-            (d / sub).mkdir(parents=True, exist_ok=True)
+        for sub in (d / "bugs", d / "evidence", d / "repro", run_folder.data(d)):
+            sub.mkdir(parents=True, exist_ok=True)
         if plan is not None:
-            (d / ".data/plan.json").write_text(json.dumps(plan))
+            run_folder.plan(d).write_text(json.dumps(plan))
         for i, (slug, r) in enumerate(runs):
-            f = d / f".data/run-{slug}.json"
+            f = run_folder.run_file(d, slug)
             f.write_text(json.dumps(r))
             os.utime(f, (time.time() - 100 + i, time.time() - 100 + i))
         return d

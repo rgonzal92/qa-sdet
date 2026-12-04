@@ -6,7 +6,7 @@ from unittest import mock
 
 from support import PLAN1, RUN1, TEMPLATES, FakeBrowser, Rendering, cli, done, triage
 
-from qa_sdet import core, memory, report, signals
+from qa_sdet import core, memory, report, run_folder, signals
 
 # verbatim playwright-cli 0.1.24 output of `requests --all` and `console error --all` (fixture map.html, then form.html)
 REQUESTS_LOG = """### Result
@@ -41,11 +41,11 @@ class Signals(Rendering):
         )  # nothing else to act on
         for kind, text in (("requests", requests), ("console", console)):
             if text is not None:
-                (d / f".data/{kind}-form.log").write_text(text)
+                run_folder.browser_file(d, "form", kind).write_text(text)
         for i, text in enumerate(drafts, 1):
             (d / f"bugs/BUG-{i}.md").write_text(text)
         if probes is not None:  # what `qa-mem api-probe` notes of its own requests
-            (d / ".data/probes-form.jsonl").write_text("".join(json.dumps(x) + "\n" for x in probes))
+            run_folder.browser_file(d, "form", "probes").write_text("".join(json.dumps(x) + "\n" for x in probes))
         for c in run.get("cases") or []:  # every checked case has its image: only signals are under test
             (d / f"evidence/{c['id']}.png").write_bytes(b"png")
         report.write_report(d)
@@ -167,16 +167,16 @@ class Signals(Rendering):
         d = self.rundir("2026-11-23-PROJ-1", plan={**PLAN1, "questions": []}, runs=[("form", RUN1)])
         posts = "".join(f"{i}. [POST] http://localhost:8765/api/zones => [201] Created\n" for i in range(1, 8))
         gets = "".join(f"{i}. [GET] http://localhost:8765/api/zones/{i} => [200] OK\n" for i in range(8, 14))
-        (d / ".data/requests-form.log").write_text(posts + gets)
+        run_folder.browser_file(d, "form", "requests").write_text(posts + gets)
         keys = [k for k, _, _ in signals.triage_signals(d, "form", RUN1)["app"]]
         self.assertEqual(keys, ["GET /api/zones/:id ×6 (the same call 6 times: a request loop?)"])
 
     def triage_dir(self, requests, console=None, run=RUN1, bodies=None, drafts=()):
         self.config(releaseTemplates=TEMPLATES, allowedHosts=["localhost"])
         d = self.rundir("2026-11-23-PROJ-1", plan={**PLAN1, "questions": []}, runs=[("form", run)])
-        (d / ".data/requests-form.log").write_text(requests)
+        run_folder.browser_file(d, "form", "requests").write_text(requests)
         if console is not None:
-            (d / ".data/console-form.log").write_text(console)
+            run_folder.browser_file(d, "form", "console").write_text(console)
         for i, text in enumerate(drafts, 1):
             (d / f"bugs/BUG-{i}.md").write_text(text)
         return d
@@ -215,7 +215,7 @@ class Signals(Rendering):
                 console=f"[ERROR] Access to fetch at '{sent}' from origin 'https://qa.example' has been blocked by "
                 "CORS policy @ https://qa.example/form:0\n",
             )
-            (d / ".data/probes-form.jsonl").write_text(
+            run_folder.browser_file(d, "form", "probes").write_text(
                 json.dumps({"method": "GET", "url": given, "status": "FAILED"}) + "\n"
             )
             self.assertEqual(signals.triage_signals(d, "form", RUN1, hosts=[])["app"], [], given)
@@ -324,7 +324,8 @@ class Signals(Rendering):
             [signals.credential_request(d, "form", i) for i in "12"], [True, False]
         )  # and `body-check <#>` refuses the first
         self.assertEqual(
-            json.loads((d / ".data/bodies-form.json").read_text())["ops"], {"1": "CurrentUser", "2": "Notes"}
+            json.loads(run_folder.browser_file(d, "form", "bodies").read_text())["ops"],
+            {"1": "CurrentUser", "2": "Notes"},
         )
 
     def test_a_write_to_the_users_own_profile_is_a_write_sent(self):
@@ -381,7 +382,7 @@ class Signals(Rendering):
             d = self.triage_dir(
                 "1. [GET] http://localhost:8765/api/search?q=Z%C3%BCrich%20zone => [500] Internal Server Error\n"
             )
-            (d / ".data/probes-form.jsonl").write_text(
+            run_folder.browser_file(d, "form", "probes").write_text(
                 json.dumps({"method": "GET", "url": given, "status": 500}) + "\n"
             )
             self.assertEqual(signals.triage_signals(d, "form", RUN1)["app"], [], given)
@@ -582,7 +583,7 @@ class Signals(Rendering):
             ],
         )
         self.assertEqual(t["suspect_200"], [])  # the sign-in operation is settled unread
-        self.assertNotIn("abcdefabcdef", (d / ".data/bodies-form.json").read_text())
+        self.assertNotIn("abcdefabcdef", run_folder.browser_file(d, "form", "bodies").read_text())
         # the baseline keeps one row per operation; a note explains the operation it names, not every GraphQL call
         self.assertEqual(memory.signal_key(t["app"][0][0]), ("request", "POST /graphql#SaveNote 200"))
         run = {**RUN1, "notes": "POST /graphql#SaveNote refuses a long text: expected."}
@@ -673,7 +674,7 @@ class Signals(Rendering):
             code, out, calls = self.sweep(d, {str(i): '{"data": {}}' for i in range(1, 5)}, log=log)
         self.assertEqual((code, sum(c.startswith("response-body") for c in calls)), (0, 4), out)
         self.assertEqual(len(self.bodies_writes(write)), 1)
-        saved = json.loads((d / ".data/bodies-form.json").read_text())
+        saved = json.loads(run_folder.browser_file(d, "form", "bodies").read_text())
         self.assertEqual([saved[str(i)] for i in range(1, 5)], [[]] * 4)  # every verdict, in the one save
         with mock.patch.object(signals.core, "write", wraps=signals.core.write) as write:
             self.sweep(d, {}, log=log)  # every call checked already: nothing left to read
@@ -696,7 +697,7 @@ class Signals(Rendering):
 
         with mock.patch.object(signals, "body_verdict", side_effect=fails_third), self.assertRaises(RuntimeError):
             self.sweep(d, {str(i): '{"data": {}}' for i in range(1, 5)}, log=log)
-        saved = json.loads((d / ".data/bodies-form.json").read_text())
+        saved = json.loads(run_folder.browser_file(d, "form", "bodies").read_text())
         self.assertEqual((saved.get("1"), saved.get("2"), "3" in saved), ([], [], False))
 
     def test_the_bodies_file_is_saved_through_a_fresh_temp_file(self):
@@ -705,12 +706,12 @@ class Signals(Rendering):
         d = self.triage_dir(self.GQL_LOG)
         outside = d.parent / "outside.txt"
         outside.write_text("mine")
-        (d / ".data/.bodies-form.tmp").symlink_to(outside)
+        (run_folder.data(d) / ".bodies-form.tmp").symlink_to(outside)
         code, out = cli("body-check", str(d), "--slug", "form", "1", stdin='{"data": {"notes": []}}')[:2]
         self.assertEqual(code, 0, out)
         self.assertEqual(outside.read_text(), "mine")
-        self.assertFalse((d / ".data/bodies-form.json").is_symlink())
-        self.assertIn('"1": []', (d / ".data/bodies-form.json").read_text())
+        self.assertFalse(run_folder.browser_file(d, "form", "bodies").is_symlink())
+        self.assertIn('"1": []', run_folder.browser_file(d, "form", "bodies").read_text())
 
     def test_a_sweep_with_its_own_time_cap_names_the_calls_it_did_not_reach(self):
         """run-cases sweeps before each navigation with a shorter cap: what it left is named, since the navigation
@@ -745,7 +746,7 @@ class Signals(Rendering):
         d = self.triage_dir(self.GQL_LOG)
         code, out, _ = self.sweep(d, {"1": '{"data": {}}'}, self.SENT)  # 2: the browser holds the request, no answer
         self.assertEqual(code, 0, out)
-        recorded = json.loads((d / ".data/bodies-form.json").read_text())
+        recorded = json.loads(run_folder.browser_file(d, "form", "bodies").read_text())
         self.assertEqual((recorded["ops"].get("2"), recorded["kinds"].get("2")), ("SaveNote", "mutation"))
         self.assertNotIn("2", recorded)  # no verdict: nobody read its answer
         self.assertNotIn("2", recorded.get("gone", []))
@@ -801,8 +802,8 @@ class Signals(Rendering):
             "4. [POST] http://localhost:8765/graphql => [200] OK\n"
             "5. [POST] http://localhost:8765/graphql => [200] OK\n"
         )
-        signals._record(signals.held(d / ".data", "form"), "4", "GetCurrentUser", False)
-        signals._record(signals.held(d / ".data", "form"), "5", "SaveNote", True)
+        signals._record(signals.held(d, "form"), "4", "GetCurrentUser", False)
+        signals._record(signals.held(d, "form"), "5", "SaveNote", True)
         got = {i: signals.credential_request(d, "form", i) for i in "123456"}
         self.assertEqual(got, {"1": True, "2": True, "3": False, "4": True, "5": False, "6": False})
 
@@ -893,7 +894,7 @@ class Signals(Rendering):
         def make_dir(name):
             self.config(releaseTemplates=TEMPLATES, allowedHosts=["localhost"])
             d = self.rundir(name, plan={**PLAN1, "questions": []}, runs=[("form", RUN1)])
-            (d / ".data/requests-form.log").write_text(log)
+            run_folder.browser_file(d, "form", "requests").write_text(log)
             return d
 
         def run_sweep(d, *, parallel_barrier):
@@ -952,8 +953,8 @@ class Signals(Rendering):
         self.assertEqual(par_res["left"], 2)
         self.assertEqual(par_res["left_calls"], ["#11 GET /api/missing/1", "#12 GET /api/missing/2"])
         self.assertEqual(
-            json.loads((d_par / ".data/bodies-form.json").read_text()),
-            json.loads((d_seq / ".data/bodies-form.json").read_text()),
+            json.loads(run_folder.browser_file(d_par, "form", "bodies").read_text()),
+            json.loads(run_folder.browser_file(d_seq, "form", "bodies").read_text()),
         )
 
     def test_concurrent_sweep_never_reads_credential_graphql_responses(self):
@@ -1016,7 +1017,7 @@ class Signals(Rendering):
             ["response-body 2", "response-body 5", "response-body 8"],
         )
         self.assertEqual(len(res["checked"]), 10)
-        bodies_text = (d / ".data/bodies-form.json").read_text()
+        bodies_text = run_folder.browser_file(d, "form", "bodies").read_text()
         self.assertNotIn("never-read-", bodies_text)
         t = signals.triage_signals(d, "form", RUN1)
         self.assertEqual((t["suspect_200"], t["unchecked"]), ([], []))
@@ -1131,7 +1132,7 @@ class Signals(Rendering):
         code, out, _ = self.sweep(d, {"1": "\n", "2": "", "3": bad, "4": '{"data": {}}', "5": ""})
         self.assertEqual(code, 0, out)
         self.assertIn("3 bodies read, 1 with a finding, 2 with no body left", out)  # the 204 has none to read: read
-        recorded = json.loads((d / ".data/bodies-form.json").read_text())
+        recorded = json.loads(run_folder.browser_file(d, "form", "bodies").read_text())
         self.assertEqual((sorted(k for k in recorded if k.isdigit()), recorded["gone"]), (["3", "4", "5"], ["1", "2"]))
         t = signals.triage_signals(d, "form", RUN1)
         self.assertEqual((len(t["app"]), t["suspect_200"], t["unchecked"]), (1, [], []))  # nothing left to ask for
@@ -1148,7 +1149,7 @@ class Signals(Rendering):
         )
         self.assertEqual((code, calls), (0, ["response-body 1"]), out)
         self.assertIn("#1 PUT /api/zones/7 → 200: error body: ok false", out)
-        self.assertIn("1. [PUT]", (d / ".data/requests-form.log").read_text())
+        self.assertIn("1. [PUT]", run_folder.browser_file(d, "form", "requests").read_text())
 
     def test_the_saved_request_log_keeps_the_calls_the_browser_has_dropped(self):
         """Found live: the browser tool lists only the last 200 requests from before a navigation, and each save of the
@@ -1156,7 +1157,7 @@ class Signals(Rendering):
         triage. A list that numbers a request another way (a restarted browser, another tab) is a new list."""
         d = self.rundir("2026-11-23-PROJ-1", plan={**PLAN1, "questions": []}, runs=[("form", RUN1)])
         self.config(releaseTemplates=TEMPLATES, allowedHosts=["localhost"])
-        log = d / ".data/requests-form.log"
+        log = run_folder.browser_file(d, "form", "requests")
         log.write_text(
             "1. [POST] http://localhost:8765/api/zones => [500] Internal Server Error\n"
             "2. [GET] http://localhost:8765/api/zones => [200] OK\n"
@@ -1253,7 +1254,7 @@ class Signals(Rendering):
             stdin='{"errors": [{"message": "bad apiKey=sk-12345678901234567890 for x"}]}',
         )
         self.assertNotIn("12345678901234567890", out)
-        self.assertNotIn("12345678901234567890", (d / ".data/bodies-form.json").read_text())
+        self.assertNotIn("12345678901234567890", run_folder.browser_file(d, "form", "bodies").read_text())
         code, out, _ = cli("body-check", str(d), "--slug", "form", "99", stdin="<!doctype html>")
         self.assertEqual(code, 0)
         self.assertIn("nothing suspicious", out)  # no such request in the log: no path to call it an API
@@ -1353,7 +1354,7 @@ class Signals(Rendering):
         self.config(releaseTemplates=TEMPLATES, allowedHosts=["localhost"])
         d = self.rundir("2026-11-23-PROJ-1", plan={**PLAN1, "questions": []}, runs=[("form", RUN1)])
         loop = "".join(f"{i}. [GET] http://localhost:8765/api/zones/{i} => [200] OK\n" for i in range(4, 10))
-        (d / ".data/requests-form.log").write_text(
+        run_folder.browser_file(d, "form", "requests").write_text(
             "1. [POST] http://localhost:8765/form => [500] Error\n"
             "2. [GET] https://cdn.example.com/lib.js => [404] Not Found\n"
             "3. [GET] https://tiles.example.org/1/2/3.png => [FAILED] net::ERR\n" + loop

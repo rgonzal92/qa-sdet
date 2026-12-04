@@ -25,7 +25,7 @@ from support import (
     spacing_problems,
 )
 
-from qa_sdet import core, md, report, results
+from qa_sdet import core, md, report, results, run_folder
 
 
 class Sample(Rendering):
@@ -39,7 +39,7 @@ class Sample(Rendering):
     def folder(self, key, runs, files=(), plan=None):
         d = self.rundir(key, plan=plan or self.PLANS[key], runs=runs)
         noon = time.mktime((2026, 11, 23, 12, 0, 0, 0, 0, -1))  # local: the day _run_date and the history give
-        for f in (d / ".data").glob("run-*.json"):
+        for f in run_folder.run_files(d):
             os.utime(f, (noon, noon))
         for rel, body in dict(files).items():
             (d / rel).write_bytes(body if isinstance(body, bytes) else body.encode())
@@ -337,7 +337,7 @@ class Sample(Rendering):
         """Its one row said again what the status line says: the table shows once an earlier run is in it. The history
         is the handoff's: REPORT.md is this run's."""
         d, r = self.folder("PROJ-1", [("form", RUN_FORM)])
-        self.assertEqual(len((d / ".data/history.jsonl").read_text().splitlines()), 1)
+        self.assertEqual(len(run_folder.history(d).read_text().splitlines()), 1)
         h = self.handoff(d)
         self.assertNotIn("## History", h + r)
         self.assertIn("❌ FAIL · build 1.42 · 2026-11-23 · 1 of 2 cases passed · 1 bug\n", h)  # what its row said
@@ -346,7 +346,7 @@ class Sample(Rendering):
         )
         for date, build in (("2026-11-23", "1.41"), ("2026-11-22", "1.42")):  # another build, or another day
             with self.subTest(date=date, build=build):
-                (d / ".data/history.jsonl").write_text(row(date, build) + "\n")
+                run_folder.history(d).write_text(row(date, build) + "\n")
                 h = self.handoff(d)  # its one row is no line of this run: shown
                 self.assertIn(
                     f"## History\n\n| Date | Build | Verdict | Cases | Bugs |\n|---|---|---|---|---|\n| {date} | {build} |",
@@ -356,9 +356,9 @@ class Sample(Rendering):
                 rows = [x for x in self.handoff(d).splitlines() if x.startswith("| 2026")]
                 self.assertEqual([x.split(" | ")[:2] for x in rows], [["| 2026-11-23", "1.42"], [f"| {date}", build]])
                 self.assertNotIn("## History", (d / "REPORT.md").read_text())
-        (d / ".data/history.jsonl").unlink()
+        run_folder.history(d).unlink()
         d, r = self.folder("PROJ-1", [("form", RUN_FORM), ("again", {**RUN_FORM, "build": "1.43"})])
-        self.assertEqual(json.loads((d / ".data/history.jsonl").read_text())["build"], "1.42, 1.43")  # every build
+        self.assertEqual(json.loads(run_folder.history(d).read_text())["build"], "1.42, 1.43")  # every build
         self.assertNotIn("## History", self.handoff(d))  # still this run's line alone
 
     def test_history_rows_newest_first_and_earlier_bugs_this_run_did_not_see(self):
@@ -382,7 +382,7 @@ class Sample(Rendering):
             },
             {"date": "2026-11-22", "build": "1.41", "ticket": "PROJ-9", "verdict": "PASS", "cases": {}, "bugs": 0},
         ]
-        (d / ".data/history.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+        run_folder.history(d).write_text("".join(json.dumps(x) + "\n" for x in lines))
         (d / "bugs/BUG-3.md").write_text("# Old title\n")
         run = {
             **RUN_FORM,
@@ -409,7 +409,7 @@ class Sample(Rendering):
         )
         self.assertNotIn("BUG-3", h.split("## History")[0])  # no verdict counts it: not something to file now
         self.assertNotIn("Old title", r)  # nor a finding of this run
-        (d / ".data/history.jsonl").unlink()
+        run_folder.history(d).unlink()
         (d / "bugs/BUG-3.md").unlink()
         self.assertNotIn("## History", self.handoff(d))  # no file and no earlier draft: no section
 
@@ -521,7 +521,7 @@ class Sample(Rendering):
         for d in sorted(p.parent for p in (self.proj / "qa-out").rglob("REPORT.md")):
             drafts = {p.name: p.read_text() for p in d.glob("jira-comment*.txt")}
             if drafts:
-                out.append(((d / "REPORT.md").read_text(), drafts, bool(list((d / ".data").glob("run-*.json")))))
+                out.append(((d / "REPORT.md").read_text(), drafts, bool(list(run_folder.run_files(d)))))
         for d, r in (self.impact(), self.impact_run()):
             out.append((r, report_invariants.drafts_of(d), bool(results.load_run(d)["runs"])))
         self.assertEqual([ran for *_, ran in out].count(False), 2, out)  # the plan folder's and the traced plan's

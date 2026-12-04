@@ -13,7 +13,7 @@ from unittest import mock
 
 from support import Base, FakeBrowser, cli, done
 
-from qa_sdet import core, evidence
+from qa_sdet import core, evidence, run_folder
 
 
 def white_png(w, h):
@@ -528,7 +528,7 @@ class Evidence(Base):
             res = rc_res(boxes=[[10, 20, 30, 40]], shot=True, href="https://qa.example.com/app/zones?tab=1")
             code, *_ = self.run_evidence("--locator", loc, "--label", LABEL, png=png, outputs=[res])
             self.assertEqual(code, 0)
-        lines = (run / ".data/auto-locators-zones.jsonl").read_text().splitlines()
+        lines = run_folder.browser_file(run, "zones", "auto-locators").read_text().splitlines()
         self.assertEqual(
             [json.loads(x) for x in lines], [{"route": "/zones", "locator": loc, "source": "evidence", "exact": True}]
         )
@@ -536,7 +536,7 @@ class Evidence(Base):
         res = rc_res(boxes=[[10, 20, 30, 40]], href="https://qa.example.com/app/zones", error="Target crashed")
         code, *_ = self.run_evidence("--locator", loc, "--label", LABEL, png=run / "evidence/TC-2.png", outputs=[res])
         self.assertEqual(code, 1)
-        self.assertEqual(len((run / ".data/auto-locators-zones.jsonl").read_text().splitlines()), 1)
+        self.assertEqual(len(run_folder.browser_file(run, "zones", "auto-locators").read_text().splitlines()), 1)
 
     def test_selector_box_and_screenshot_are_one_call_drawn_with_pillow(self):
         """Scroll, box and screenshot in one fixed run-code: one settle wait, and nothing moves between the box and the
@@ -666,7 +666,7 @@ class Evidence(Base):
         self.assertEqual((code, out), (1, ""), err)
         self.assertIn("blank", err.lower())
         self.assertFalse(self.png.exists())
-        self.assertFalse((self.png.parent.parent / ".data/raw/TC-1.png").exists())
+        self.assertFalse((run_folder.raw(self.png.parent.parent) / "TC-1.png").exists())
         # Viewport size mismatch (2x HiDPI image vs 1x CSS viewport)
         code, out, err = capture(sample_png(640, 360), vw=1280, vh=720)
         self.assertEqual((code, out), (1, ""), err)
@@ -693,7 +693,7 @@ class Evidence(Base):
         code, out, err = run_real(bug_png)
         self.assertEqual(code, 0, err)
         res = json.loads(out)
-        raw_bug = self.proj / "qa-out/r/.data/raw/BUG-1.png"
+        raw_bug = run_folder.raw(self.proj / "qa-out/r") / "BUG-1.png"
         self.assertEqual(res.get("raw_path"), str(raw_bug))
         self.assertTrue(raw_bug.is_file())
         self.assertEqual(raw_bug.read_bytes(), raw_bytes)  # unmodified original
@@ -707,13 +707,13 @@ class Evidence(Base):
         code, out, err = run_real(tc_png)
         self.assertEqual(code, 0, err)
         self.assertNotIn("raw_path", json.loads(out))
-        self.assertFalse((self.proj / "qa-out/r/.data/raw/TC-1.png").exists())
+        self.assertFalse((run_folder.raw(self.proj / "qa-out/r") / "TC-1.png").exists())
 
         # TC-2.png WITH --keep-raw DOES save .data/raw/TC-2.png
         tc2_png = self.proj / "qa-out/r/evidence/TC-2.png"
         code, out, err = run_real(tc2_png, "--keep-raw")
         self.assertEqual(code, 0, err)
-        raw_tc2 = self.proj / "qa-out/r/.data/raw/TC-2.png"
+        raw_tc2 = run_folder.raw(self.proj / "qa-out/r") / "TC-2.png"
         self.assertEqual(json.loads(out).get("raw_path"), str(raw_tc2))
         self.assertEqual(raw_tc2.read_bytes(), raw_bytes)
 

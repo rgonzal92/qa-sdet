@@ -13,7 +13,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
-from . import core, locators, scrub, session
+from . import core, locators, run_folder, scrub, session
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -643,9 +643,9 @@ def _should_keep_raw(png: Path, keep_raw: bool) -> bool:
 
 
 def _save_raw(png: Path) -> Path:
-    """Atomically copy unmodified capture `png` to <run-folder>/.data/raw/<png.name>, refusing symlinks."""
-    data_dir = png.parent.parent / ".data"
-    raw_dir = data_dir / "raw"
+    """Atomically copy unmodified capture `png` to the run folder's raw images (run_folder.raw), refusing symlinks."""
+    raw_dir = run_folder.raw(png.parent.parent)
+    data_dir = raw_dir.parent
     raw_path = raw_dir / png.name
     if data_dir.is_symlink() or raw_dir.is_symlink() or raw_path.is_symlink():
         raise core.BadInput(f"evidence: refusing symlink at {raw_path}")

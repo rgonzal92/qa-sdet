@@ -1,10 +1,9 @@
 """Checks of what an explorer wrote: its bug drafts and repro specs (`audit-bugs`), and its run file when it stops."""
 
-import json
 import re
 from pathlib import Path
 
-from . import core, results, workspace
+from . import core, results, run_folder, workspace
 
 # references/bug-draft.md as checks: (critical, problem, test). Critical = the repro or the record is useless.
 SPEC_CHECKS = [
@@ -149,7 +148,7 @@ def undrafted(b):
     raw = core.as_text(b.get("hash")).strip()
     return (
         results.first_word(b.get("classification")) in ("confirmed", "suspected")
-        and not results.bug_id(b)
+        and not run_folder.bug_id(b)
         and not core.given_hash(raw)
         # a Jira key is tracked in Jira; BUG-n is a draft's id, which ingest creates as a new bug
         and not (re.fullmatch(r"[A-Za-z][A-Za-z0-9]*-\d+", raw) and not re.fullmatch(r"(?i)BUG-\d+", raw))
@@ -201,17 +200,17 @@ def audit_bugs(run_dir, loaded=None, triaged=None):
 def _unlisted_changes(run_dir, slug, run):
     """What a stopping explorer owes when its saved request log shows calls that can change data (one its notes name
     read-only is none: signals.run_changes) and its `changes` names none of its own: found live, a record an explorer
-    created and deleted was in no field of its run file. The lines an earlier attempt left (prior-<slug>.json: the stop
+    created and deleted was in no field of its run file. The lines an earlier attempt left (its prior copy: the stop
     hook merged them in) account for no call of this one, and a log older than the brief is that attempt's. The calls
     are not quoted: this text goes to the plugin log."""
     from . import signals  # it sits below this module
 
-    data = run_dir / ".data"
+    log, pf = run_folder.browser_file(run_dir, slug, "requests"), run_folder.prior(run_dir, slug)
     try:
-        if results.mtime(data / f"requests-{slug}.log") < results.mtime(data / f"brief-{slug}.md"):
+        if results.mtime(log) < results.mtime(run_folder.brief(run_dir, slug)):
             return []
-        c = signals.run_changes(run_dir, f"run-{slug}.json", run)
-        prior = results.load_json(data / f"prior-{slug}.json", []) if (data / f"prior-{slug}.json").is_file() else {}
+        c = signals.run_changes(run_dir, run_folder.run_file(run_dir, slug).name, run)
+        prior = results.load_json(pf, []) if pf.is_file() else {}
     except (OSError, ValueError):  # a check that can't read its files holds nobody back
         return []
     was = prior.get("run") if isinstance(prior, dict) else None
@@ -228,37 +227,35 @@ def _unlisted_changes(run_dir, slug, run):
 
 
 def verify_run(run_dir, slug, since=0, closing=False):
-    """What an explorer that is stopping left undone in run file run-<slug>.json, as instructions (empty: complete): the
-    run file, the browser signal logs, a status for each case its brief gave, an `actual` on each PASS and FAIL and a
+    """What an explorer that is stopping left undone in this attempt's run file (run_folder.attempt), as instructions
+    (empty: complete): the run file (one an earlier attempt wrote, put back by carry_prior, is none of this one's), the browser signal logs, a status for each case its brief gave, an `actual` on each PASS and FAIL and a
     `bug` on each FAIL, the changes its write calls made listed in `changes`, every draft it wrote (since `since`)
     listed in `bugs`, the critical problems audit_bugs finds in its bugs, and a run still open (neither COMPLETED nor
     BLOCKED: `qa-mem finish --close` closes it). closing: the run as `finish` would close it (COMPLETED unless
     BLOCKED), so the checks of a completed run fire before it is closed, not in the stop hook after."""
-    run_dir, data = Path(run_dir), Path(run_dir) / ".data"
-    rf = data / f"run-{slug}.json"
-    mode = workspace.brief_fields(run_dir, slug).get("mode")  # the head only: page text below it names no mode
+    run_dir = Path(run_dir)
+    rf = run_folder.run_file(run_dir, slug)
+    mode = run_folder.brief_fields(run_dir, slug).get("mode")  # the head only: page text below it names no mode
     tools = (  # the explorer never writes the run file itself (the guard denies it): these commands do
         f"record each case with `qa-mem case '{run_dir}' --slug {slug} <TC-id> <STATUS> --note '<line>'` and the rest "
         f"with `qa-mem record '{run_dir}' --slug {slug} '<json>'`, then close with `qa-mem finish '{run_dir}' --slug "
         f"{slug} --close`"
     )
-    try:
-        if results.earlier_attempt(data, slug):  # dispatched again: the file is the earlier attempt's
-            raise FileNotFoundError(rf)
-        run = json.loads(rf.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
+    run, why = run_folder.attempt_state(run_dir, slug)
+    if why in ("missing", "earlier"):  # dispatched again: a file the earlier attempt wrote is no record of this one
         return [f"this run has no {rf.name} yet: {tools}; without it this page's results are lost"]
-    except (OSError, ValueError, RecursionError):
-        return [f"{rf} can't be read: the next `qa-mem case` or `qa-mem record` starts it again; {tools}"]
-    if not isinstance(run, dict):
+    if why == "not an object":
         return [f"{rf} is not one JSON object: the next `qa-mem case` or `qa-mem record` starts it again; {tools}"]
+    if run is None:
+        return [f"{rf} can't be read: the next `qa-mem case` or `qa-mem record` starts it again; {tools}"]
     status = results.first_word(run.get("status"))
     if closing and status != "blocked":
         status = "completed"
     todo = [
-        f"save the browser signals before closing: `qa-mem finish '{run_dir}' --slug {slug}` writes .data/{k}-{slug}.log"
-        for k in ("requests", "console")
-        if not (data / f"{k}-{slug}.log").is_file()
+        f"save the browser signals before closing: `qa-mem finish '{run_dir}' --slug {slug}` writes "
+        f"{f.relative_to(run_dir)}"
+        for f in (run_folder.browser_file(run_dir, slug, k) for k in ("requests", "console"))
+        if not f.is_file()
     ]
     given = results.given_cases(run_dir, slug)
     told = {str(c.get("id")) for c in results.entries(run, "cases")}
@@ -289,7 +286,7 @@ def verify_run(run_dir, slug, since=0, closing=False):
                 f"capture a meaningful screenshot with `qa-mem evidence` for {', '.join(no_ev)} (or record "
                 "`--evidence-error '<why>'` if capture is not possible) and re-record with `qa-mem case`"
             )
-    brief = results.read_text(data / f"brief-{slug}.md")
+    brief = results.read_text(run_folder.brief(run_dir, slug))
     open_items = [
         k
         for k in ("UNVISITED STATES", "UNEXERCISED ENDPOINTS", "UNTESTED TARGETS")
@@ -312,7 +309,7 @@ def verify_run(run_dir, slug, since=0, closing=False):
             "`not_tested` line for each saying why you did not"
         )
     todo += _unlisted_changes(run_dir, slug, run)
-    listed = {results.bug_id(b) for b in results.entries(run, "bugs")} - {""}
+    listed = {run_folder.bug_id(b) for b in results.entries(run, "bugs")} - {""}
     drafts = [p.stem for p in sorted((run_dir / "bugs").glob("BUG-*.md")) if p.is_file() and results.mtime(p) >= since]
     if unlisted := [x for x in drafts if x not in listed]:
         todo.append(f"list each bug you drafted in `bugs` (draft_path bugs/<id>.md): {', '.join(unlisted)}")

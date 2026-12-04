@@ -291,12 +291,12 @@ def read_text(path):
         return ""
 
 
-def brief_fields(run_dir: str | Path, slug: str) -> dict[str, str]:
-    """The `name: value` lines of the head of <run-folder>/.data/brief-<slug>.md (_brief_head: route, target, out, slug,
-    run_id, mode, ...), up to its first `## ` section: what the card and page text below say never names the run. {}
-    without a brief."""
+def brief_head(text: str) -> dict[str, str]:
+    """The `name: value` lines of a brief's head (brief._brief_head writes them: route, target, out, slug, run_id,
+    mode, ...), up to its first `## ` section: what the card and page text below say never names the run. {} for no
+    text."""
     out: dict[str, str] = {}
-    for line in read_text(Path(run_dir) / ".data" / f"brief-{slug}.md").splitlines():
+    for line in text.splitlines():
         if line.startswith("## "):
             break
         m = re.fullmatch(r"([a-z_]+): (.+)", line)
@@ -305,29 +305,8 @@ def brief_fields(run_dir: str | Path, slug: str) -> dict[str, str]:
     return out
 
 
-def run_skeleton(fields: dict[str, str], cfg: JsonObj, mode: str) -> JsonObj:
-    """A run file as a tool starts it from its brief's fields (brief_fields): INCOMPLETE, build unknown, nothing found
-    yet. `target` is the route the run started on, as an explorer writes it: memory keeps routes under qaBaseUrl, and a
-    full URL under a base path is no page it knows (the way into a detail page it learned led nowhere)."""
-    target = fields.get("target", "")
-    base = str(cfg.get("qaBaseUrl") or "").rstrip("/")
-    rest = target[len(base) :] if base and target.startswith(base) else None
-    start = (rest or "/") if rest is not None and rest[:1] in ("", "/", "#", "?") else target
-    return {
-        "run_id": fields.get("run_id", ""),
-        "mode": mode,
-        "target": start,
-        "build": core.UNKNOWN,
-        "status": "INCOMPLETE",
-        "summary": "",
-        "env": {"url": target, "browser": cfg.get("browser")},
-        "notes": "",
-        "pages": [],
-    }
-
-
 def page_route(url: object) -> str:
-    """The memory route of a page URL: under qaBaseUrl, as run_skeleton writes a target; '' for another site's."""
+    """The memory route of a page URL: under qaBaseUrl, as run_folder.skeleton writes a target; '' for another site's."""
     url = core.as_text(url)
     base = str(core.config().get("qaBaseUrl") or "").rstrip("/")
     rest = url[len(base) :] if base and url.startswith(base) else None

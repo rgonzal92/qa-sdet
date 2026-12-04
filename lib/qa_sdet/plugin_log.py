@@ -341,11 +341,13 @@ def latest_run_context(project):
         except (OSError, ValueError, TypeError):
             pass
         return ctx
-    from . import workspace
+    from . import run_folder, workspace
 
-    runs = [d for d in workspace.ticket_and_plan_dirs(qa_out) if (d / ".data").is_dir()]
+    runs = [d for d in workspace.ticket_and_plan_dirs(qa_out) if run_folder.data(d).is_dir()]
     try:
-        runs += [d for d in (qa_out / "runs").iterdir() if d.is_dir() and not d.is_symlink() and (d / ".data").is_dir()]
+        runs += [
+            d for d in (qa_out / "runs").iterdir() if d.is_dir() and not d.is_symlink() and run_folder.data(d).is_dir()
+        ]
     except OSError:
         pass
     try:
@@ -359,31 +361,27 @@ def latest_run_context(project):
 
 
 def _fill_run_meta(run_dir, ctx):
-    data = Path(run_dir) / ".data"
+    """The mode and route of the run: the page's (ctx's slug) from this attempt's run file (run_folder.attempt), else
+    the newest run file's in the folder when no page is named; else the plan's kind."""
+    from . import run_folder
+
     slug = ctx.get("slug")
-    run_file = (data / f"run-{slug}.json") if slug else None
-    if not (run_file and run_file.is_file()):
-        cands = sorted(data.glob("run-*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-        run_file = cands[0] if cands else None
-    if run_file and run_file.is_file():
-        if not slug:
-            ctx["slug"] = run_file.stem.removeprefix("run-")
-        try:
-            doc = json.loads(run_file.read_text(encoding="utf-8-sig"))
-            if isinstance(doc, dict):
-                if doc.get("mode"):
-                    ctx["mode"] = str(doc["mode"])
-                if doc.get("target"):
-                    ctx["route"] = core.norm_route(doc["target"])
-                return
-        except (OSError, ValueError):
-            pass
-    try:
-        plan = json.loads((data / "plan.json").read_text(encoding="utf-8-sig"))
-        if isinstance(plan, dict) and plan.get("kind"):
-            ctx["mode"] = str(plan["kind"])
-    except (OSError, ValueError):
-        pass
+    if slug:
+        doc = run_folder.attempt(run_dir, slug)
+    else:
+        newest = max(run_folder.run_files(run_dir), key=lambda p: p.stat().st_mtime, default=None)
+        doc = run_folder.load(*page) if newest and (page := run_folder.page_of(newest)) else None
+        if newest is not None:
+            ctx["slug"] = run_folder.slug_of(newest)
+    if doc is not None:
+        if doc.get("mode"):
+            ctx["mode"] = str(doc["mode"])
+        if doc.get("target"):
+            ctx["route"] = core.norm_route(doc["target"])
+        return
+    plan, _ = run_folder.read(run_folder.plan(run_dir))
+    if isinstance(plan, dict) and plan.get("kind"):
+        ctx["mode"] = str(plan["kind"])
 
 
 def add_note(project: Path, text: str, kind: str = "nuisance", severity: str | None = None) -> JsonObj:

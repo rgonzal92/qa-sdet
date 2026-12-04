@@ -10,7 +10,7 @@ from unittest import mock
 from support import MemBase, core, git, git_repo, run
 from support import cli as qa_mem
 
-from qa_sdet import cards, cli, gaps, ingest, memory
+from qa_sdet import cards, cli, gaps, ingest, memory, run_folder
 
 
 class Gaps(MemBase):
@@ -700,20 +700,20 @@ class ObservedEndpoints(MemBase):
 
     def explore(self, lines, target="/map", build="1.0", ts=None, bodies=None, **extra):
         """A run of `target` whose browser made these requests ("GET /api/x => [200]" lines), ingested as the hook does;
-        `bodies`: its .data/bodies-x.json (what `qa-mem body-check` wrote)."""
+        `bodies`: its bodies file (what `qa-mem body-check` wrote)."""
         self.n += 1
-        d = Path(self.tmp.name) / "proj/qa-out" / f"r{self.n}" / ".data"
-        d.mkdir(parents=True)
+        r = Path(self.tmp.name) / "proj/qa-out" / f"r{self.n}"
+        run_folder.data(r).mkdir(parents=True)
         if bodies is not None:
-            (d / "bodies-x.json").write_text(json.dumps(bodies))
-        (d / "plan.json").write_text(json.dumps({"kind": "explore", "title": target, "tickets": [], "cases": []}))
-        (d / "requests-x.log").write_text(
+            run_folder.browser_file(r, "x", "bodies").write_text(json.dumps(bodies))
+        run_folder.plan(r).write_text(json.dumps({"kind": "explore", "title": target, "tickets": [], "cases": []}))
+        run_folder.browser_file(r, "x", "requests").write_text(
             "".join(
                 f"{i}. [{line.split()[0]}] http://localhost:8765{line.split()[1]} => {line.split('=> ')[1]} OK\n"
                 for i, line in enumerate(lines, 1)
             )
         )
-        f = d / "run-x.json"
+        f = run_folder.run_file(r, "x")
         f.write_text(
             json.dumps(
                 {**run(build=build), "run_id": f"r{self.n}", "target": target, "pages": [{"route": target}], **extra}
@@ -721,8 +721,8 @@ class ObservedEndpoints(MemBase):
         )
         t = ts or time.time() - 1000 + self.n
         os.utime(f, (t, t))
-        ingest.ingest_pending(d.parent.parent)
-        return d.parent
+        ingest.ingest_pending(r.parent)
+        return r
 
     def seen(self, route="/map"):
         return [
@@ -761,11 +761,11 @@ class ObservedEndpoints(MemBase):
 
     def test_only_the_apps_own_hosts_and_no_static_files_are_kept(self):
         d = self.explore(["GET /api/x => [200]"])
-        (d / ".data/requests-x.log").write_text(
+        run_folder.browser_file(d, "x", "requests").write_text(
             "1. [GET] http://localhost:8765/api/mine => [200] OK\n2. [GET] https://cdn.example.net/api/theirs => [200] OK\n"
             "3. [GET] http://localhost:8765/static/app.js => [200] OK\n4. [GET] http://localhost:8765/logo.png => [200] OK\n"
         )
-        os.utime(d / ".data/run-x.json", (time.time(), time.time() + 1))
+        os.utime(run_folder.run_file(d, "x"), (time.time(), time.time() + 1))
         (d / ".data/run-x.json.ingested").unlink()
         ingest.ingest_pending(d.parent)
         self.assertEqual(
@@ -774,7 +774,7 @@ class ObservedEndpoints(MemBase):
 
     def test_a_run_without_a_request_log_or_a_crawl_adds_nothing_and_never_fails(self):
         d = self.explore(["GET /api/x => [200]"], target="/a")
-        (d / ".data/requests-x.log").unlink()
+        run_folder.browser_file(d, "x", "requests").unlink()
         self.assertEqual(self.seen("/a"), [("GET", "/api/x", "2xx", "1.0")])  # the first run's rows stay
         self.explore(
             ["GET /api/crawl => [200]"], target="/c", mode="map"

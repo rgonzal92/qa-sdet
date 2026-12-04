@@ -18,7 +18,7 @@ from unittest import mock
 
 from support import ROOT, Base, cli, load_hook
 
-from qa_sdet import core, doctor, probe, session, signals
+from qa_sdet import core, doctor, probe, run_folder, session, signals
 from qa_sdet import steps as run_steps
 
 serve = load_hook("fixture_serve", ROOT / "tests/fixture/serve.py")
@@ -464,7 +464,7 @@ class ScriptBase(BrowserBase):
             "cases": [{**case, "id": "TC-1", "title": "Pick a zone"}, {**case, "id": "TC-2", "title": "The zones"}],
             **({"may_change": may_change} if may_change else {}),
         }
-        (self.run_dir / ".data/plan.json").write_text(json.dumps(plan))
+        run_folder.plan(self.run_dir).write_text(json.dumps(plan))
         code, out, err = cli("dispatch", str(self.run_dir), "--route", route, "--mode", "ticket")
         self.assertEqual(code, 0, err)
         return json.loads(out)["slug"]
@@ -517,7 +517,7 @@ class RunCases(ScriptBase):
         """Found live: on a framed app the explorer skipped FROM CODE's bare locators, so nothing was confirmed."""
         slug = self.dispatch("/console/preferences")
         frame = "locator('#prefs').contentFrame()."
-        with (self.run_dir / f".data/brief-{slug}.md").open("a") as f:
+        with run_folder.brief(self.run_dir, slug).open("a") as f:
             f.write(f"FRAME: this page loads in a frame: put `{frame}` in front of a locator that lacks it\n")
         self.open("/console/preferences")
         script = {
@@ -532,7 +532,7 @@ class RunCases(ScriptBase):
         self.assertNotIn("NO MATCH", out)
         self.assertIn(f"check value {frame}getByLabel(\"Time zone\"): 'Europe/Madrid' match", out)
         self.assertIn("check count getByRole(\"link\"): '3' match", out)
-        lines = (self.run_dir / f".data/auto-locators-{slug}.jsonl").read_text().splitlines()
+        lines = run_folder.browser_file(self.run_dir, slug, "auto-locators").read_text().splitlines()
         self.assertEqual({json.loads(x)["locator"] for x in lines}, {f'{frame}getByLabel("Time zone")'})
 
     def test_mid_workflow_capture_and_auto_passing_screenshot(self):
@@ -880,7 +880,7 @@ class Signals(BrowserBase):
         code, out, err = cli("body-check", str(self.run_dir), "--slug", "x", "--all")  # it saves the request log too
         self.assertEqual(code, 0, err)
         self.assertIn("4 bodies read, 3 with a finding", out)
-        self.assertEqual((self.run_dir / ".data/requests-x.log").read_text().count("/graphql"), 4)
+        self.assertEqual(run_folder.browser_file(self.run_dir, "x", "requests").read_text().count("/graphql"), 4)
         t = signals.triage_signals(self.run_dir, "x", {})
         self.assertEqual(
             [k for k, _, _ in t["app"]],
@@ -1374,7 +1374,7 @@ class Evidence(BrowserBase):
         # Multi-region: two exterior red boxes
         code, out, err, png = self.shot("TC-15", "--selector", "#pair-a", "--selector", "#pair-b")
         self.assertEqual((code, out["method"], out["boxes"]), (0, "pillow", 2), err)
-        self.assertFalse((self.run_dir / ".data/raw/TC-15.png").exists())  # TC-* does not auto-save raw
+        self.assertFalse((run_folder.raw(self.run_dir) / "TC-15.png").exists())  # TC-* does not auto-save raw
         with Image.open(png) as im:
             img = im.convert("RGB")
         self.assertTrue(self.boxed(img, self.block(img, (0, 170, 170))))
@@ -1383,7 +1383,7 @@ class Evidence(BrowserBase):
         # --no-box + --keep-raw: top label strip only, raw original saved without strip/boxes
         code, out, err, png = self.shot("TC-16", "--no-box", "--keep-raw")
         self.assertEqual((code, out["method"], out["boxes"]), (0, "pillow", 0), err)
-        raw_tc = self.run_dir / ".data/raw/TC-16.png"
+        raw_tc = run_folder.raw(self.run_dir) / "TC-16.png"
         self.assertTrue(raw_tc.is_file())
         with Image.open(png) as ann_im, Image.open(raw_tc) as raw_im:
             self.assertGreater(ann_im.height, raw_im.height)
@@ -1392,7 +1392,7 @@ class Evidence(BrowserBase):
         # BUG-*.png auto-saves unmodified raw copy before annotation
         code, out, err, png = self.shot("BUG-9", "--selector", "#pair-a")
         self.assertEqual((code, out["method"], out["boxes"]), (0, "pillow", 1), err)
-        raw_bug = self.run_dir / ".data/raw/BUG-9.png"
+        raw_bug = run_folder.raw(self.run_dir) / "BUG-9.png"
         self.assertTrue(raw_bug.is_file())
         self.assertEqual(out.get("raw_path"), str(raw_bug))
         with Image.open(png) as ann_im, Image.open(raw_bug) as raw_im:

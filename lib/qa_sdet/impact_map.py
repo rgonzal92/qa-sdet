@@ -7,11 +7,10 @@ the map and only word it. The cases come in as an argument (before a run, the pl
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 
-from . import core, md
+from . import core, md, run_folder
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -125,16 +124,12 @@ def _ruled_out_said(plan: JsonObj) -> object:
 
 
 def _saved_walk(run_dir: str | Path | None) -> tuple[WalkState, list[JsonObj], list[str]]:
-    """(state, routes, unresolved texts) of the consumer finder's saved walk in <run_dir>/.data: missing (no folder, no
-    file), unreadable (no JSON object, or its routes or unresolved no list) or saved."""
-    from . import consumers  # import cost: it loads scan and codemap (~11 ms) for its file name alone
-
-    path = Path(run_dir) / ".data" / consumers.FILE if run_dir is not None else None
-    if path is None or not path.exists():
+    """(state, routes, unresolved texts) of the consumer finder's saved walk (run_folder.consumers): missing (no folder,
+    no file), unreadable (no JSON object, or its routes or unresolved no list) or saved."""
+    data, why = run_folder.read(run_folder.consumers(run_dir)) if run_dir is not None else (None, "missing")
+    if why == "missing":
         return "missing", [], []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+    if why:
         return "unreadable", [], []
     routes, unresolved = (data.get("routes", []), data.get("unresolved", [])) if isinstance(data, dict) else (0, 0)
     if not isinstance(routes, list) or not isinstance(unresolved, list):
@@ -164,11 +159,10 @@ def _route_said(r: JsonObj) -> str:
 
 
 def _unreadable_said() -> str:
-    from . import consumers  # import cost, as in _saved_walk (loaded by then: free)
-
+    walk = run_folder.consumers("")
     return (
-        f"the consumer finder's saved walk (.data/{consumers.FILE}) could not be read: run qa-mem consumers again "
-        "with --save <run folder>"
+        f"the consumer finder's saved walk ({walk.parent.name}/{walk.name}) could not be read: run qa-mem consumers "
+        "again with --save <run folder>"
     )
 
 

@@ -15,7 +15,7 @@ from unittest import mock
 from support import DEFAULT_UNTRIED, MemBase, core, run, runfile
 from support import cli as qa_mem
 
-from qa_sdet import cards, cli, codemap, gaps, ingest, memory
+from qa_sdet import cards, cli, codemap, gaps, ingest, memory, run_folder
 
 
 class Search(MemBase):
@@ -306,9 +306,9 @@ class Curation(MemBase):
         self.assertEqual(qa_mem("forget", "question", "x")[0], 2)
 
     def test_plan_questions_are_remembered_too(self):
-        d = Path(self.tmp.name) / "qa-out/r/.data"
-        d.mkdir(parents=True)
-        (d / "plan.json").write_text(
+        r = Path(self.tmp.name) / "qa-out/r"
+        run_folder.data(r).mkdir(parents=True)
+        run_folder.plan(r).write_text(
             json.dumps(
                 {
                     "kind": "ticket",
@@ -320,7 +320,7 @@ class Curation(MemBase):
                 }
             )
         )
-        ingest.ingest_pending(d.parent.parent)
+        ingest.ingest_pending(r.parent)
         self.assertEqual(
             tuple(self.con.execute("SELECT page, ticket, status, answer FROM questions").fetchone()),
             ("*", "PROJ-1", "resolved", "No"),
@@ -551,16 +551,17 @@ class SignalBaseline(MemBase):
     """Unexplained browser signals remembered across runs: NEW ones first, recurring ones on the card, noise ignored."""
 
     def explore(self, name, run_id, ts):
-        d = Path(self.tmp.name) / "proj/qa-out" / name / ".data"
-        d.mkdir(parents=True)
-        (d / "plan.json").write_text(json.dumps({"kind": "explore", "title": "/form", "tickets": [], "cases": []}))
-        (d / "requests-form.log").write_text("4. [POST] http://localhost:8765/api/zones/7 => [500] Error\n")
-        (d / "console-form.log").write_text("[ERROR] Zone 12 failed to load\n")
-        f = d / "run-form.json"
+        r = Path(self.tmp.name) / "proj/qa-out" / name
+        run_folder.data(r).mkdir(parents=True)
+        run_folder.plan(r).write_text(json.dumps({"kind": "explore", "title": "/form", "tickets": [], "cases": []}))
+        log = "4. [POST] http://localhost:8765/api/zones/7 => [500] Error\n"
+        run_folder.browser_file(r, "form", "requests").write_text(log)
+        run_folder.browser_file(r, "form", "console").write_text("[ERROR] Zone 12 failed to load\n")
+        f = run_folder.run_file(r, "form")
         f.write_text(json.dumps({**run(), "run_id": run_id, "target": "/form"}))
         os.utime(f, (ts, ts))
-        ingest.ingest_pending(d.parent.parent)
-        return d.parent
+        ingest.ingest_pending(r.parent)
+        return r
 
     def test_signals_are_new_then_recurring_and_can_be_ignored(self):
         self.config(allowedHosts=["localhost"])

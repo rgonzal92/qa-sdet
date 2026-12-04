@@ -1,4 +1,4 @@
-"""Writes into the memory DB: `ingest` of a run JSON (checked by `check_run`), a plan's questions, and
+"""Writes into the memory DB: `ingest` of a run JSON (checked by run_folder.check_run), a plan's questions, and
 `ingest` on a folder, which the hooks run over every changed run file and code map."""
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import bug_memory, cards, codemap, core, locators, memory, scrub, trace_memory, workspace
+from . import bug_memory, cards, codemap, core, locators, memory, run_folder, scrub, trace_memory, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -35,26 +35,18 @@ def resolve_draft(path, run_dir):
         return str(path)
     p = Path(os.path.expanduser(str(path)))
     run_dir = Path(run_dir).resolve()
+    in_data = run_dir.name == run_folder.data("").name  # a run file's folder: drafts sit in <run-folder>/bugs/
     if p.is_absolute():
-        own = (run_dir.parent if run_dir.name == ".data" else run_dir) / "bugs" / p.name
+        own = (run_dir.parent if in_data else run_dir) / "bugs" / p.name
         return str(own) if not p.exists() and p.parent.name == "bugs" and own.is_file() else str(p)
     tries = [run_dir / p]
-    if run_dir.name == ".data":  # <run-folder>/.data/run-<slug>.json: drafts sit in <run-folder>/bugs/
+    if in_data:
         tries.insert(0, run_dir.parent / p)
     for anc in (run_dir, *run_dir.parents):
         if anc.name == "qa-out":
             tries.insert(0, anc.parent / p)
             break
     return str(next((t for t in tries if t.exists()), tries[0]))
-
-
-STOP_REASONS = (
-    "saturated",
-    "charter_complete",
-    "diminishing_returns",
-    "blocked",
-)
-BLOCK_SCOPES = ("page", "session", "browser")  # what a BLOCKED run blocks: this page, the sign-in, the browser
 
 
 @core.record
@@ -76,75 +68,9 @@ def ingest(
     src = the file it came from (a rewrite of that file replaces its bugs).
     Raises ValueError on bad shape."""
     run = locators.with_auto_locators(con, run, src)
-    rid, build, known, pages, bug_list = check_run(run)
+    rid, build, known, pages, bug_list = run_folder.check_run(run)
     ts = ts or core.now()
     _store(con, run, pages, bug_list, Stamp(rid=rid, build=build, known=known, ts=ts, run_dir=run_dir, src=src))
-
-
-def check_run(run: object) -> tuple[str, str, bool, list[JsonObj], list[JsonObj]]:
-    """(run id, build, build known, pages, bugs) of a run.json dict, routes normalised; ValueError on a bad shape. The
-    PostToolUse hook runs it when the explorer writes the file, ingest before storing it."""
-    if not isinstance(run, dict):
-        raise ValueError("run.json must be an object")
-    rid = core.txt(run.get("run_id"), "run_id")
-    if not rid or not rid.strip():
-        raise ValueError("run.json missing 'run_id'")
-    # Same build text however the page laid it out ("Build:\n 1.42" == "Build: 1.42"); capped like all text.
-    # An empty or missing build (empty version element) is unknown, not a broken run.
-    build = core.norm_build(core.txt(run.get("build"), "build"))
-    known = build.lower() != core.UNKNOWN
-    for f in ("mode", "target", "status", "summary", "block_scope"):
-        core.txt(run.get(f), f)
-    if run.get("block_scope") not in (None, "", *BLOCK_SCOPES):
-        raise ValueError(f"'block_scope' must be one of {', '.join(BLOCK_SCOPES)}")
-    core.txt(run.get("stop_reason"), "stop_reason")
-    if run.get("stop_reason") not in (None, "", *STOP_REASONS):
-        raise ValueError(f"'stop_reason' must be one of {', '.join(STOP_REASONS)}")
-    pages, bug_list = core.dicts(run, "pages"), core.dicts(run, "bugs")
-    for pg in pages:
-        pg["route"] = core.norm_route(core.txt(pg.get("route"), "route"))
-        if not pg["route"]:
-            raise ValueError("page entry missing 'route'")
-        core.txt(pg.get("name"), "name")
-        for key, fields in (
-            ("facts", ("kind", "text", "source")),
-            ("locators", ("name", "locator")),
-            ("coverage", ("target", "heuristic", "result")),
-            ("states", ("key", "kind", "trigger", "status")),
-            ("transitions", ("to", "trigger", "sample_path", "kind")),
-        ):
-            for item in core.dicts(pg, key):
-                for f in fields:
-                    core.txt(item.get(f), f"{key}.{f}")
-    check_report_fields(run)
-    for b in bug_list:
-        for f in (
-            "title",
-            "symptom",
-            "severity",
-            "classification",
-            "draft_path",
-            "hash",
-            "route",
-            "evidence",
-            "ticket",
-            "heuristic",
-            "endpoint",
-            "pattern",
-            "run_id",
-        ):
-            core.txt(b.get(f), f"bugs.{f}")
-        if b.get("annotated") is not None and not isinstance(b["annotated"], bool):
-            raise ValueError("'bugs.annotated' must be true or false")
-        if b.get("evidence_annotated") is not None and (
-            not isinstance(b["evidence_annotated"], dict)
-            or not all(isinstance(k, str) and isinstance(v, bool) for k, v in b["evidence_annotated"].items())
-        ):
-            raise ValueError("'bugs.evidence_annotated' must be an object mapping paths to true or false")
-        b["route"] = core.norm_route(b.get("route"))
-        if not core.cap(b.get("title")) or not b["route"]:
-            raise ValueError("bug entry needs 'title' and 'route'")
-    return rid, build, known, pages, bug_list
 
 
 def _store_page(con, pg, explored, stamp: Stamp, tested=True):
@@ -526,17 +452,17 @@ SIGNALS_PER_PAGE = 100
 
 
 def _store_signals(con, run, f, ts):
-    """Upsert the unexplained app signals of run file f (.data/run-<slug>.json) for its page."""
+    """Upsert the unexplained app signals of run file f for its page."""
     from . import signals
 
-    slug = f.name[len("run-") : -len(".json")]
-    if not any((f.parent / f"{k}-{slug}.log").is_file() for k in ("requests", "console")):
+    rdir, slug = run_folder.page_of(f) or (f.parent.parent, "")
+    if not any(run_folder.browser_file(rdir, slug, k).is_file() for k in ("requests", "console")):
         return
     target = str(run.get("target") or "")
     page = core.norm_route(target) if target.startswith(("/", "http", "#")) else "*"
     rid, build = str(run.get("run_id")), core.norm_build(core.txt(run.get("build"), "build"))
     with con:
-        for key, _, _ in signals.triage_signals(f.parent.parent, slug, run)["app"]:
+        for key, _, _ in signals.triage_signals(rdir, slug, run)["app"]:
             ks = memory.signal_key(key)
             if ks:
                 con.execute(
@@ -562,20 +488,20 @@ STATIC_FILE = re.compile(r"\.(js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|woff2?|t
 
 
 def _store_observed(con, run, f, ts):
-    """The calls the run's browser made (.data/requests-<slug>.log), kept per page and build as (method, path shape,
-    status class): never a query string, a body or a host outside allowedHosts. A GraphQL or RPC call whose operation
-    `qa-mem body-check` read (.data/bodies-<slug>.json) is kept as `/graphql#savenote` too, so a code map that names
+    """The calls the run's browser made (its request log), kept per page and build as (method, path shape, status
+    class): never a query string, a body or a host outside allowedHosts. A GraphQL or RPC call whose operation
+    `qa-mem body-check` read (its bodies file) is kept as `/graphql#savenote` too, so a code map that names
     its operations sees which ones ran. The read-only crawl is skipped (one log for many pages)."""
     from . import results, signals
 
-    slug = f.name[len("run-") : -len(".json")]
-    log = f.parent / f"requests-{slug}.log"
+    rdir, slug = run_folder.page_of(f) or (f.parent.parent, "")
+    log = run_folder.browser_file(rdir, slug, "requests")
     target = str(run.get("target") or "")
     if not log.is_file() or core.norm(run.get("mode")) == "map" or not target.startswith(("/", "http", "#")):
         return
     page, build = core.norm_route(target), core.norm_build(core.txt(run.get("build"), "build"))
     hosts, rows = core.allowed_hosts(core.config()), set()
-    ops = signals._body_ops(signals._bodies_file(f.parent, slug))
+    ops = signals._body_ops(signals._bodies_file(rdir, slug))
     for line in scrub.redact(results.read_text(log)).splitlines():
         m = signals.REQUEST_LINE.fullmatch(line)
         if not m:
@@ -644,63 +570,6 @@ def ingest_plan(con, plan, ts, project=None, notice_at=None):
             )
 
 
-def check_report_fields(run):
-    """Types of the fields only the report reads (cases, questions, not_tested, changes, notes, env). Raises
-    ValueError."""
-    for c in core.dicts(run, "cases"):
-        if not core.txt(c.get("id"), "cases.id"):
-            raise ValueError("every case needs an 'id' (TC-n from the plan)")
-        for f in ("status", "actual", "notes", "bug"):
-            core.txt(c.get(f), f"cases.{f}")
-        for f in ("build", "ran", "evidence_error"):  # on a result results.carry_prior kept, or capture failure reason
-            if c.get(f) is not None and not isinstance(c[f], str):
-                raise ValueError(f"'cases.{f}' must be a string")
-        if c.get("evidence") is not None and (
-            not isinstance(c["evidence"], list) or not all(isinstance(x, str) for x in c["evidence"])
-        ):
-            raise ValueError("'cases.evidence' must be a list of strings")
-        for f in ("annotated", "prior"):
-            if c.get(f) is not None and not isinstance(c[f], bool):
-                raise ValueError(f"'cases.{f}' must be true or false")
-        if c.get("evidence_annotated") is not None and (
-            not isinstance(c["evidence_annotated"], dict)
-            or not all(isinstance(k, str) and isinstance(v, bool) for k, v in c["evidence_annotated"].items())
-        ):
-            raise ValueError("'cases.evidence_annotated' must be an object mapping paths to true or false")
-        if not core.case_status(c.get("status")):
-            raise ValueError(f"case {c['id']}: 'status' must be one of {', '.join(core.CASE_STATUSES)}")
-    items = run.get("questions")
-    items = [] if items is None else items
-    if not isinstance(items, list) or not all(
-        isinstance(i, str) or (isinstance(i, dict) and isinstance(i.get("text"), str)) for i in items
-    ):
-        raise ValueError('\'questions\' must be a list of strings, or of {"text", "status", "answer"} objects')
-    items = run.get("not_tested")
-    items = [] if items is None else items
-    if not isinstance(items, list) or not all(
-        isinstance(i, str) or (isinstance(i, dict) and isinstance(i.get("text"), str)) for i in items
-    ):
-        raise ValueError('\'not_tested\' must be a list of strings, or of {"category", "text"} objects')
-    items = run.get("leads")
-    if not isinstance([] if items is None else items, list) or not all(
-        isinstance(i, dict) and isinstance(i.get("route"), str) for i in items or []
-    ):
-        raise ValueError('\'leads\' must be a list of {"route", "kind", "target", "reason", "priority"} objects')
-    for i in items or []:
-        for f in ("kind", "target", "reason", "priority"):
-            core.txt(i.get(f), f"leads.{f}")
-    items = run.get("changes")
-    if not isinstance([] if items is None else items, list) or not all(isinstance(i, str) for i in items or []):
-        raise ValueError("'changes' must be a list of strings, one change you made in the app each")
-    core.txt(run.get("notes"), "notes")
-    env = run.get("env")
-    env = {} if env is None else env
-    if not isinstance(env, dict):
-        raise ValueError("'env' must be an object")
-    for f in ("url", "browser", "context"):
-        core.txt(env.get(f), f"env.{f}")
-
-
 def _tree(root):
     """The tree `ingest` reads for a path: its project's qa-out (a run folder, qa-out or the project given)."""
     return core.qa_out_of(root)
@@ -752,17 +621,17 @@ def _first_line(p):
 
 def _run_dirs(root):
     """qa-out's run folders: in tickets/ and at its top (workspace.ticket_and_plan_dirs), and in runs/; never through a
-    link, a folder's or its .data's (a planted one must not pull another project's runs into this memory)."""
+    link, a folder's or its data folder's (a planted one must not pull another project's runs into this memory)."""
     runs = Path(root) / "runs"
     try:
         explore = [] if runs.is_symlink() else [d for d in runs.iterdir() if d.is_dir() and not d.is_symlink()]
     except OSError:
         explore = []
-    return [d for d in (*workspace.ticket_and_plan_dirs(root), *explore) if not (d / ".data").is_symlink()]
+    return [d for d in (*workspace.ticket_and_plan_dirs(root), *explore) if not run_folder.data(d).is_symlink()]
 
 
 def _pending(root, only=None):
-    """[(file, bytes, mtime, sha1, its stat line or None, its logs line)] for .data/run-*.json and code-map-*.json
+    """[(file, bytes, mtime, sha1, its stat line or None, its logs line)] for the run files, plan.json and code-map-*.json
     whose content changed since its last ingest, or a run file whose logs did (_logs_stamp), oldest first. Sentinels
     hold the sha1 of the file they cover, so clock skew or copied mtimes can't cause loops; the file's stat once it had
     settled, so an unchanged file is not read again; and its logs' stats."""
@@ -771,7 +640,7 @@ def _pending(root, only=None):
         [Path(only)]
         if only is not None
         else [
-            *(f for d in _run_dirs(root) for g in ("run-*.json", "plan.json") for f in d.glob(f".data/{g}")),
+            *(f for d in _run_dirs(root) for f in (*run_folder.run_files(d), run_folder.plan(d)) if f.exists()),
             *(root / "init").glob("code-map-*.json"),
         ]
     ):  # run folders: tickets in qa-out/tickets (older ones and plans in qa-out), every other run in qa-out/runs;
@@ -804,15 +673,17 @@ def _pending(root, only=None):
 
 
 def _logs_stamp(f):
-    """'logs: <stat of requests-<slug>.log> <stat of console-<slug>.log>' ('-' for one that is missing) of run file f,
-    '' for another file or a run with neither: teardown, or a run that never called finish, writes them after the run
-    file was ingested (found by audit), and its signals and calls are read from them."""
-    if not f.name.startswith("run-"):
+    """'logs: <stat of the request log> <stat of the console log> <stat of the auto-locators>' ('-' for one that is
+    missing) of run file f, '' for another file or a run with none: teardown, or a run that never called finish,
+    writes them after the run file was ingested (found by audit), and its signals, calls and locators are read from
+    them."""
+    page = run_folder.page_of(f)
+    if page is None:
         return ""
-    slug, parts = f.name[len("run-") : -len(".json")], []
-    for kind in ("requests-{}.log", "console-{}.log", "auto-locators-{}.jsonl"):
+    parts = []
+    for kind in ("requests", "console", "auto-locators"):
         try:
-            st = (f.parent / kind.format(slug)).stat()
+            st = run_folder.browser_file(*page, kind).stat()
             parts.append(f"{st.st_mtime_ns}:{st.st_ctime_ns}:{st.st_size}")
         except OSError:
             parts.append("-")
@@ -948,7 +819,7 @@ def _log_feedback(run, f):
                 {
                     "agent": "qa-explorer",
                     "run": f.parent.parent.name,
-                    "slug": f.name[len("run-") : -len(".json")],
+                    "slug": run_folder.slug_of(f),
                     "run_id": rid,
                     "text": text,
                 },

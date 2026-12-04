@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from . import core, results, workspace
+from . import core, results, run_folder, scrub, workspace
 
 
 def _clip(s, n):
@@ -22,9 +22,9 @@ def plan_folders(qa_out):
     """Run folders with a plan.json (in tickets/ and at qa-out's top), the most recently changed first (plan or a run
     file; not the folder, which a re-rendered REPORT.md or an editor's swap file touches): plan-find's latest run and
     the inbox's Last QA come from the same order."""
-    dirs = [p for p in workspace.ticket_and_plan_dirs(qa_out) if (p / ".data/plan.json").is_file()]
+    dirs = [p for p in workspace.ticket_and_plan_dirs(qa_out) if run_folder.plan(p).is_file()]
     when = lambda p: max(
-        (results.mtime(x) for x in [p / ".data" / "plan.json", *(p / ".data").glob("run-*.json")] if x.exists()),
+        (results.mtime(x) for x in [run_folder.plan(p), *run_folder.run_files(p)] if x.exists()),
         default=0.0,
     )
     return sorted(dirs, key=lambda p: (when(p), p.name), reverse=True)
@@ -124,8 +124,7 @@ def _retest_lists(cases, trusted, case_build, builds):
 def _run_state(run_dir):
     """Per-route and per-case state of one run folder, or None if plan.json is missing/unreadable."""
     run_dir = Path(run_dir).resolve()
-    plan_file = run_dir / ".data" / "plan.json"
-    if not plan_file.is_file():
+    if not run_folder.plan(run_dir).is_file():
         return None
     d = results.load_run(run_dir)
     plan, runs = d["plan"], d["runs"]
@@ -182,7 +181,7 @@ def _run_state(run_dir):
     return {
         "run_dir": str(run_dir),
         "name": run_dir.name,
-        "plan_file": str(plan_file),
+        "plan_file": str(run_folder.plan(run_dir)),
         "kind": kind,
         "tickets": tickets,
         "has_runs": bool(runs),
@@ -261,10 +260,8 @@ def plan_find(project, keys=None, run_dir=None):
 def block_scope(run):
     """What a BLOCKED run blocks: its block_scope, else read from its summary (the explorer's start reports the sign-in
     and browser failures in fixed words); anything else blocks just its page."""
-    from . import ingest
-
     said = str(run.get("block_scope") or "").strip().lower()
-    if said in ingest.BLOCK_SCOPES:
+    if said in run_folder.BLOCK_SCOPES:
         return said
     text = str(run.get("summary") or "").lower()
     if re.search(r"session expired|qa-login|\bsso\b|sign-?in", text):
@@ -275,25 +272,22 @@ def block_scope(run):
 
 
 def _sibling_states(run_dir):
-    """The .data/next-action.json of the run folders beside run_dir: a ticket's in tickets/ and at qa-out's top alike (a
+    """The next-action files of the run folders beside run_dir: a ticket's in tickets/ and at qa-out's top alike (a
     row of blocked pages runs across both), an explore run's in runs/."""
     if run_dir.parent.name == "runs":
-        return list(run_dir.parent.glob("*/.data/next-action.json"))
+        return [f for d in run_dir.parent.iterdir() if (f := run_folder.next_action(d)).exists()]
     return [
-        f
-        for d in workspace.ticket_and_plan_dirs(core.qa_out_of(run_dir))
-        if (f := d / ".data/next-action.json").exists()
+        f for d in workspace.ticket_and_plan_dirs(core.qa_out_of(run_dir)) if (f := run_folder.next_action(d)).exists()
     ]
 
 
 def next_action(run_dir, slug):
-    """{action: continue | recover_sso | abort, block_scope, reason} for the coordinator after the explorer of
-    run-<slug>.json: a page blocker doesn't stop the other routes (two in a row do: the app may be down), a sign-in
+    """{action: continue | recover_sso | abort, block_scope, reason} for the coordinator after the explorer of the
+    page's run file (this attempt's: run_folder.attempt): a page blocker doesn't stop the other routes (two in a row do: the app may be down), a sign-in
     blocker is recovered with qa-login (the skill does it once per batch), a browser one or a missing run file stops.
-    The row of page blockers is counted from these calls (.data/next-action.json) and starts again after an abort, so
+    The row of page blockers is counted from these calls (run_folder.next_action) and starts again after an abort, so
     a --resume of the same folder isn't stopped by the run files of the session that stopped."""
-    data = Path(run_dir) / ".data"
-    f, state_file = data / f"run-{slug}.json", data / "next-action.json"
+    f, state_file = run_folder.run_file(run_dir, slug), run_folder.next_action(run_dir)
     prev = results.load_json(state_file, [])
     prev = prev if isinstance(prev, dict) else {}
     mtime = results.mtime(f)
@@ -302,7 +296,7 @@ def next_action(run_dir, slug):
     streak = streak if isinstance(streak, int) and not isinstance(streak, bool) else 0
     at = prev.get("at") if isinstance(prev.get("at"), (int, float)) else None
     others = at is not None and any(
-        results.mtime(b) > at for b in data.glob("brief-*.md") if b.name != f"brief-{slug}.md"
+        results.mtime(b) > at for b in run_folder.briefs(run_dir) if b != run_folder.brief(run_dir, slug)
     )
     if not again and (others or (prev.get("slug") == slug and prev.get("action") != "recover_sso")):
         streak = 0  # another route was dispatched and never answered, or this one runs again: a session stopped
@@ -311,7 +305,7 @@ def next_action(run_dir, slug):
         # shortcut: "in a row" is an answer at most 5 minutes before this dispatch; a run id per session would say it
         # only the newest answer before this dispatch counts, and only when no route of this folder was answered since:
         # a page that ran in between breaks the row
-        began, last = results.mtime(data / f"brief-{slug}.md"), {}
+        began, last = results.mtime(run_folder.brief(run_dir, slug)), {}
         for other in _sibling_states(Path(run_dir)):
             o = results.load_json(other, []) if other != state_file else {}
             o = o if isinstance(o, dict) else {}
@@ -345,12 +339,12 @@ def next_action(run_dir, slug):
         )
         return out
 
-    run = results.load_json(f, [])
-    if not isinstance(run, dict) or results.earlier_attempt(data, slug):
+    run = scrub.redact_json(run_folder.attempt(run_dir, slug))
+    if not isinstance(run, dict):
         return answer({"action": "abort", "block_scope": "browser", "reason": "explorer ended without a run file"}, 0)
     if results.first_word(run.get("status")) != "blocked":
         return answer(
-            {"action": "continue", "block_scope": None, "reason": f"run-{slug}.json is {run.get('status') or '?'}"}, 0
+            {"action": "continue", "block_scope": None, "reason": f"{f.name} is {run.get('status') or '?'}"}, 0
         )
     scope, why = block_scope(run), _clip(run.get("summary"), 120)
     if scope == "session":

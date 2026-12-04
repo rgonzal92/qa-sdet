@@ -1,5 +1,5 @@
 """The types the code imports for its JSON, for the type checker only: modules import this under TYPE_CHECKING
-(start-up time). The files come from agents, so ingest.check_run, the PostToolUse hook and the readers validate them at
+(start-up time). The files come from agents, so run_folder.check_run, the PostToolUse hook and the readers validate them at
 run time, and a value can still be any JSON. Each Literal matches the runtime's values (test_properties.ContractsMatchCode).
 """
 

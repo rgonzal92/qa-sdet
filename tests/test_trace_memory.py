@@ -12,7 +12,7 @@ from unittest import mock
 
 from support import FIX, MemBase, cli, core, git, git_repo, load_hook, run
 
-from qa_sdet import cards, codemap, ingest, memory, scan, trace, trace_memory, usage
+from qa_sdet import cards, codemap, ingest, memory, run_folder, scan, trace, trace_memory, usage
 
 # Synthetic test credentials for redaction verification (reviewed in .gitleaks.toml)
 SYNTH_JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0LXVzZXIifQ.sig1234567890"
@@ -434,7 +434,7 @@ class PlanIngestAndLifecycle(MemBase):
         repo = self.make_repo()
         self.config(sourcePaths=[str(repo)])
         d = self.rundir("tickets/PROJ-42-speed", plan=self.make_plan(repo))
-        n = ingest.ingest_pending(self.home, only=d / ".data/plan.json")
+        n = ingest.ingest_pending(self.home, only=run_folder.plan(d))
         self.assertEqual(n, 1, ingest.PARKED)
         self.assertEqual(ingest.PARKED, [])
 
@@ -465,7 +465,7 @@ class PlanIngestAndLifecycle(MemBase):
         repo = self.make_repo("dirtyapp")
         (repo / "api/zones.js").write_text("// dirty uncommitted change\n")
         d1 = self.rundir("tickets/PROJ-43-dirty", plan=self.make_plan(repo))
-        self.assertEqual(ingest.ingest_pending(self.home, only=d1 / ".data/plan.json"), 1)
+        self.assertEqual(ingest.ingest_pending(self.home, only=run_folder.plan(d1)), 1)
         self.assertEqual(ingest.PARKED, [])
         self.assertEqual(self.con.execute("SELECT count(*) FROM questions").fetchone()[0], 1)
         self.assertEqual(self.con.execute("SELECT count(*) FROM trace_knowledge").fetchone()[0], 0)
@@ -474,7 +474,7 @@ class PlanIngestAndLifecycle(MemBase):
         bad_plan = self.make_plan(repo, navigation="not-a-list", files="bad-files-type")
         bad_plan["questions"] = ["Q2 [HIGH] Does zero work?"]
         d2 = self.rundir("tickets/PROJ-44-partial", plan=bad_plan)
-        self.assertEqual(ingest.ingest_pending(self.home, only=d2 / ".data/plan.json"), 1)
+        self.assertEqual(ingest.ingest_pending(self.home, only=run_folder.plan(d2)), 1)
         self.assertEqual(ingest.PARKED, [])
         self.assertEqual(self.con.execute("SELECT count(*) FROM questions").fetchone()[0], 2)
 
@@ -531,7 +531,7 @@ class PlanIngestAndLifecycle(MemBase):
         repo = self.make_repo("hookapp")
         self.config(sourcePaths=[str(repo)])
         d = self.rundir("tickets/PROJ-99-hook", plan=self.make_plan(repo))
-        plan_path = d / ".data/plan.json"
+        plan_path = run_folder.plan(d)
         post = load_hook("posttooluse_trace_test", Path(FIX).parents[1] / "hooks/posttooluse.py")
         post.file_lint({"tool_name": "Write", "tool_input": {"file_path": str(plan_path)}, "cwd": str(self.proj)})
         self.assertEqual(self.con.execute("SELECT count(*) FROM trace_knowledge").fetchone()[0], 1)

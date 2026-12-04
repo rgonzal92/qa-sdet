@@ -13,7 +13,7 @@ from unittest import mock
 from support import MemBase, core, run
 from support import cli as qa_mem
 
-from qa_sdet import bug_memory, cards, cli, ingest, memory, scrub
+from qa_sdet import bug_memory, cards, cli, ingest, memory, run_folder, scrub
 
 
 class Bugs(MemBase):
@@ -66,7 +66,7 @@ class Bugs(MemBase):
     def test_a_re_run_under_a_new_run_id_keeps_the_bug_the_earlier_attempt_found(self):
         """dispatch gives each attempt its own run_id: a re-run's file that doesn't list the bug is another run's file,
         not a rewrite of the earlier one (reusing the id deleted a bug on a real machine)."""
-        src = self.proj / "qa-out/2026-11-25-PROJ-1/.data/run-form.json"
+        src = run_folder.run_file(self.proj / "qa-out/2026-11-25-PROJ-1", "form")
         x = {"route": "/form", "title": "Saves 131", "symptom": "saves 131"}
         ingest.ingest(self.con, {"run_id": "ticket-form-20261125-1000", "build": "1", "bugs": [x]}, src=src)
         ingest.ingest(self.con, {"run_id": "ticket-form-20261125-1100", "build": "1", "bugs": []}, src=src)
@@ -77,14 +77,14 @@ class Bugs(MemBase):
 
     def test_a_case_may_carry_the_build_and_date_it_ran_on(self):  # carry_prior writes them on a kept result
         case = lambda **kw: {"run_id": "r", "cases": [{"id": "TC-1", "status": "PASS", **kw}]}
-        ingest.check_run(case(build="1.42", ran="2026-11-20"))
+        run_folder.check_run(case(build="1.42", ran="2026-11-20"))
         for bad in ({"build": 1.42}, {"ran": ["2026-11-20"]}):
             with self.assertRaises(ValueError, msg=bad):
-                ingest.check_run(case(**bad))
+                run_folder.check_run(case(**bad))
 
     def test_a_bug_dropped_because_no_run_lists_it_leaves_a_notice(self):
         """Memory deletes it on its own (a checkpoint listed it, the final run file didn't): the plugin log says so."""
-        src = self.proj / "qa-out/2026-11-25-PROJ-1/.data/run-form.json"
+        src = run_folder.run_file(self.proj / "qa-out/2026-11-25-PROJ-1", "form")
         src.parent.mkdir(parents=True)
         log = core.ensure_qa_out(self.proj) / "plugin-log.jsonl"
         notices = lambda: [r for r in map(json.loads, log.read_text().splitlines()) if r["type"] == "notice"]

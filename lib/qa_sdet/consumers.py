@@ -18,7 +18,7 @@ import sqlite3
 from collections import deque
 from pathlib import Path
 
-from . import codemap, core, scan
+from . import codemap, core, run_folder, scan
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -26,7 +26,6 @@ if TYPE_CHECKING:  # NOSONAR
 
     from .contracts import JsonObj
 
-FILE = "consumers.json"  # the saved walk in <run-folder>/.data/: impact_map reads it
 CODE_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte")
 ALL = "*"  # a taint key, an edge's names: every export of the file
 LAZY = "@lazy"  # a router binding to a lazily imported file: the file is the component
@@ -1082,7 +1081,7 @@ def save_target(run_dir: str | Path) -> Path:
     run = Path(run_dir)
     if not run.is_dir() or not core.is_run_dir(run):
         raise core.BadInput(f"--save: not a run folder: {run_dir}")
-    return run / ".data" / FILE
+    return run_folder.consumers(run)
 
 
 def save(run_dir: str | Path, found: JsonObj) -> Path:
