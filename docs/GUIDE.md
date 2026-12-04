@@ -1085,7 +1085,7 @@ The plugin itself needs only `python3` (3.12+) and the standard library. Develop
 ```sh
 make setup          # .venv from uv.lock, plus checksum-verified gitleaks and actionlint in .venv/bin
 make hooks          # Git pre-commit checks: ruff, JSON/YAML, merge markers, large files, secrets, workflows, docs contracts
-make check          # the routine gate: lint, typecheck, test, test-runtime, validate, security
+make check          # the routine gate: lint, typecheck, test, test-runtime, test-pi, validate, security
 ```
 
 | Target | What it runs |
@@ -1095,6 +1095,7 @@ make check          # the routine gate: lint, typecheck, test, test-runtime, val
 | `make typecheck` | `mypy` against the Python 3.12 floor (`lib/qa_sdet/contracts.py` holds the JSON types the code imports) |
 | `make test` | the unittest suite in `.venv`, property tests (Hypothesis) included |
 | `make test-runtime` | the same suite on Python 3.12 with the standard library only: the runtime contract |
+| `make test-pi` | the Pi extension's bridge and hook tests (Node 22+, no npm dependencies) |
 | `make test-browser` | `qa-mem` against the fixture app in a real browser (needs playwright-cli and Chrome or Edge; not part of `make check` or CI; never beside a QA run) |
 | `make coverage` | line and branch coverage, hook and `bin/qa-mem` subprocesses included; writes `coverage.xml` |
 | `make security` | `gitleaks` over the full history and the working tree (`.gitleaks.toml` lists the reviewed exceptions), `pip-audit` of every dependency group in `uv.lock` |

@@ -89,6 +89,9 @@ _Avoid_: run, session
 One explorer's pass over one page, from start until it reaches its stop condition.
 _Avoid_: session, page run
 
+**Run mode**:
+What a run is for: ticket mode (it runs a ticket's given cases, then looks for bugs around them) or explore mode (a bug hunt with no ticket). "Explore run" means one run in explore mode, never a whole exploration.
+
 **Run status**:
 How a run ended: COMPLETED (its stop check was clean), INCOMPLETE or BLOCKED.
 _Avoid_: status
@@ -106,8 +109,8 @@ The folder that holds everything for one ticket or one exploration: its plan, it
 _Avoid_: run, run dir
 
 **Exploration**:
-A bug hunt on one or more pages with no ticket: it gets an outcome, but no verdict.
-_Avoid_: explore run
+A bug hunt on one or more pages with no ticket: it gets an outcome, but no verdict. Its runs are in explore mode.
+_Avoid_: exploration run
 
 **Heuristic**:
 A named kind of check an explorer can try on a page, such as boundary values or keyboard-only use.

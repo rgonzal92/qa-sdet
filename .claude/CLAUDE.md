@@ -1,6 +1,8 @@
 # qa-sdet development
 
-- Before you commit: `make check` (lint, typecheck, test, test-runtime, validate, security); `make format` fixes layout. Every target: `docs/GUIDE.md` "Development".
+- Map and hard rules: `AGENTS.md` (folders, skills, references, the plugin's rules, and what else to update when behaviour changes): read it before changing a skill, agent, reference, doc or `qa-mem` command.
+- Words: `GLOSSARY.md`; use its terms in code, docs and commits. Why a constraint exists: `docs/adr/`, before changing the guard, the run file, verdicts, Jira writes, `qa-out/` or runtime dependencies.
+- Before you commit: `make check`; `make format` fixes layout. Every target: `docs/GUIDE.md` "Development".
 - Before a push to main: `make bump`, without asking. It prints the level (major, minor or patch) and why, or `no bump`; say that line in the report. Then `git push --follow-tags`.
 - The plugin runs on the user's system `python3` (3.12+) with the standard library only. Code in `lib/`, `hooks/` and `bin/` never imports a dev dependency and never relies on `.venv`; `make test-runtime` checks it on 3.12.
 - `hooks/guard.py` and its `guard_*.py` modules are the trust root and import nothing from `lib/` (`make architecture`). Rules lib keeps a copy of (host checks, plugin-log masks) are pinned to the guard's by `LibMirrorsGuard` in `tests/test_guard.py`.
@@ -17,6 +19,8 @@
 - Doc budgets (`tests/test_docs.py`): the explorer's first read (`agents/qa-explorer.md` + `references/playwright-cli-tips.md`, `heuristics.md`, `run-json.md`) stays at most 37,000 bytes; `references/ticket-tips.md` stays under a third of `playwright-cli-tips.md`, and a section the two share is byte-identical; no `docs/GUIDE.md` line is over 1,500 characters. A new rule replaces words rather than adding them.
 
 ## Guard changes
+
+Why the guard is shaped this way: ADRs 0001–0003 in `docs/adr/`.
 
 - `approvable()` in `hooks/guard.py` approves a closed grammar only: a tool, flag or file is approved because it is named, never because a denylist missed it. A new approval names its flags and arity and gets a case in `tests/test_properties.py`.
 - Review circuit breaker: if a security or bug review of `hooks/` needs a second round of fixes in the same class, or a fix opens a new bypass or regression, stop patching: narrow the allowlist or redesign.
