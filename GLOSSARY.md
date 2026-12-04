@@ -21,12 +21,20 @@ What QA intends to test for one or more tickets: their ACs, questions, impact ma
 A plan that stops before cases: the ACs, the pages they start on, risks, questions and the impact map.
 
 **Impact map**:
-The areas a ticket's change credibly affects beyond what it names, each one either covered by cases or excluded with a reason.
+The affected locations a ticket's change credibly reaches beyond what it names, each one either covered by cases or excluded with a reason.
 _Avoid_: impact analysis, blast radius
+
+**Affected location**:
+One place where a user can see a change's effect: a page, with the component or page state on it, or a surface outside the browser such as an export. A shared component on five pages is five affected locations.
+_Avoid_: area, impact (alone)
 
 **Dependency trace**:
 Following a ticket's change through the source to everything that consumes or copies it, to build the impact map.
 _Avoid_: trace (alone)
+
+**Discovery gap**:
+A place a dependency trace could not follow or confirm: an import it could not resolve, a repo it could not read, memory it had to correct, or a link it could not prove. Full coverage of an impact map with open discovery gaps is not complete coverage.
+_Avoid_: unknown, blind spot
 
 **Feature Guide**:
 A plain-English, read-only explanation of how one feature works, made from its source: its pages, steps, rules and what else it affects.
