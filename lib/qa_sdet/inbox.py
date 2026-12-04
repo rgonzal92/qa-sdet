@@ -150,7 +150,7 @@ def _qa_verdicts_by_key(qa_out, keys):
         matching = [t for t in tickets if t["key"].strip().upper() in keys and t["key"].strip().upper() not in found]
         if tickets and not matching:
             continue  # nothing here for the search: its results are never worked out
-        fr = results.folder_results(p, d)
+        fr = results.folder_results(p, d, judged=False)  # its verdicts alone
         if fr.lost in keys and fr.lost not in found:
             found[fr.lost] = results.VERDICT_ICON["BLOCKED"]
         for t in matching:

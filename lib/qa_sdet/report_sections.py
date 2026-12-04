@@ -13,9 +13,9 @@ from urllib.parse import quote
 
 from . import core, md, results, scrub, signals, workspace
 from .report_blocks import (
-    _ID_RE,
     CASE_WORD,
     DRIFT_UNSAID,
+    ID_RE,
     KEPT_VERB,
     QUESTION_RANK,
     RESULT_SAID,
@@ -39,7 +39,6 @@ from .report_blocks import (
     overview,
     place,
     plural,
-    question_said,
     ran_as,
     severity,
 )
@@ -134,7 +133,7 @@ def id_list(ids):
     ids = list(dict.fromkeys(disp_id(i) for i in ids))
     out, k = [], 0
     while k < len(ids):
-        m, j = _ID_RE.fullmatch(ids[k]), k
+        m, j = ID_RE.fullmatch(ids[k]), k
         while m and j + 1 < len(ids) and ids[j + 1] == f"{m.group(1)}-{int(m.group(2)) + j + 1 - k}":
             j += 1
         out.append(f"{ids[k]} – {ids[j]}" if j - k >= 2 else ", ".join(ids[k : j + 1]))
@@ -262,7 +261,7 @@ def build_evidence(run_dir, cases, bugs):
             out.append(EvidenceItem(label=label, desc=desc, rel=rel))
 
     for c in sorted(cases, key=case_sort_key):
-        if c.get("status") in ("PASS", "FAIL", "QUESTION", "BLOCKED") and _ID_RE.fullmatch(str(c.get("id"))):
+        if c.get("status") in ("PASS", "FAIL", "QUESTION", "BLOCKED") and ID_RE.fullmatch(str(c.get("id"))):
             for rel in _case_files(run_dir, c):
                 add(rel, *_case_desc(c["id"], c.get("status"), rel))
     for b in bugs:
@@ -946,7 +945,7 @@ def questions_section(rep: Report, t=None):
         rank = "resolved" if q["resolved"] else QUESTION_RANK[e.rank]
         rank += f", {md.cell(owners)}" if owners else ""
         pages = [str(w) for w in q["where"] if str(w).startswith("/")]
-        lines = [f"- **{qid} ({rank})** {md.cell(_sentence(question_said(q)))}"]
+        lines = [f"- **{qid} ({rank})** {md.cell(_sentence(results.question_said(q)))}"]
         lines[0] += f" Raised on {md.cell(', '.join(pages))}." if pages else ""
         if q["resolved"]:
             answer = "; ".join(x for x in (q["answer"], q.get("resolution_impact")) if x)
@@ -970,7 +969,7 @@ def not_covered(rep: Report):
     out += [f"{_NOT_TESTED_SAID[cat]}: {x}" for cat, x in items if cat in _NOT_TESTED_SAID]
     out += [f"{a} has no case." for a in reason_ids(rep, "uncovered ac")]
     for t in rep.tickets:
-        no_id = sum(not (isinstance(a, dict) and results.ac_id(a)) for a in _list(t.get("acs")))
+        no_id = sum(r.gap == "no id" for r in rep.info[t["key"]].verdict.acs)
         them = "it" if no_id == 1 else "them"
         out += [f"{t['key']}: {criteria(no_id)} with no id, so no case can cover {them}."] if no_id else []
         if drift := rep.info[t["key"]].verdict.drift:
@@ -980,12 +979,8 @@ def not_covered(rep: Report):
         f"{disp_id(i)} passed on build {kept[i].get('build') or core.UNKNOWN} and was not re-run on this build."
         for i in reason_ids(rep, "prior")
     ]
-    unknown = next((r for r in rep.reasons if r.kind == "unknown build"), None)
-    out += (
-        ["The build under test is unknown: no run could read it."]
-        if rep.runs and unknown and not unknown.detail
-        else []
-    )
+    if any(r.kind == "unknown build" for r in rep.reasons):
+        out.append("The build under test is unknown: no run could read it.")
     for r in rep.reasons:
         where = r.ids[0] if r.ids else r.file
         if r.kind == "run blocked":

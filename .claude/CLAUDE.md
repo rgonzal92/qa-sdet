@@ -63,7 +63,7 @@ Browser
 Run folder
 - `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows, keyboard)
 - `impact_map`: whether each affected location is covered (`read`: the plan, its cases after a run, the saved walk): its covering cases on its route and status, the plan's uncovered entries, unaccounted finder routes, ruled-out routes and discovery gaps, the saved walk's state, the plan lint's impact warnings and the dispatch gate's refusals
-- `results`: plan and run files merged into cases, bugs, questions, `unread_plan_key`, and a run folder's results worked out once (`folder_results`): each ticket's verdict, outcome and disposition (`TicketVerdict`), its AC statuses (`AcResult`), its questions with their ids, ranks and tickets (`Question`), why it is blocked and its drift (`Reason`), its caveats and Confidence (`confidence`), its affected locations and discovery gaps (from impact_map); the folder's own reasons
+- `results`: plan and run files merged into cases, bugs, questions, `unread_plan_key`, and a run folder's results worked out once (`folder_results`): each ticket's verdict, outcome and disposition (`TicketVerdict`), its AC statuses (`AcResult`), its questions with their ids, ranks and tickets (`Question`), why it is blocked and its drift (`Reason`), its caveats, its affected locations and discovery gaps (from impact_map); the folder's reasons, from which `confidence` works out the Confidence REPORT.md prints; `judged=False` for the verdicts alone
 - `audit`: `audit-bugs`, the explorer's stop check
 - `signals`: the run's signal triage (`finish` prints it), `body-check`
 - `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)

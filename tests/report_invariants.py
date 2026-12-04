@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import support  # noqa: F401 - puts lib/ on sys.path
 
-from qa_sdet import core, impact_map, md, report, report_sections, results
+from qa_sdet import audit, core, impact_map, md, report, report_sections, results
 
 SECTION_RE = re.compile(r"(?m)^## ([^:\n]+)(?:: (.+))?$")
 CELL_SPLIT_RE = re.compile(r"(?<!\\)\|")
@@ -138,32 +138,51 @@ def _check_questions(rep, found, drafts):
     return issues
 
 
+# each caveat (results.CAVEATS) as REPORT.md says it: in Not covered, one line per id (`{}`), else a part it adds
+CAVEAT_SAID = {
+    "prior": ("Not covered", "- {} passed on build"),
+    "uncovered ac": ("Not covered", "- {} has no case."),
+    "no evidence": ("Not covered", "- {} has no screenshot."),
+    "unknown build": ("Not covered", "- The build under test is unknown"),
+    "partly unknown build": ("", ""),  # the handoff's check before posting; each Jira comment's build, below
+    "severe signal": ("Defects", "### Unexplained errors"),
+    "discovery gap": ("Affected locations", "Could not confirm:"),
+    "unexplained question": ("Questions", "What should {} "),
+}
+
+
 def _check_caveats(rep, text, found, drafts):
-    """Each caveat results decided is printed as decided: Confidence is never High over one, Not covered names each
-    pass from an earlier build, each AC no case covers and each case with no evidence image, and each Jira comment
-    counts its ticket's kept passes."""
+    """Each caveat results decided is printed as decided: REPORT.md's Confidence is results.confidence of the folder's
+    reasons and outcome, each caveat of the folder is said where CAVEAT_SAID puts it, and each Jira comment counts its
+    ticket's kept passes, names its unknown build and says each AC no case covers."""
     issues = []
-    caveats = [r for r in rep.fr.reasons if r.kind in results.CAVEATS and not (r.kind == "unknown build" and r.detail)]
-    if caveats and "Confidence: High" in text:
-        issues.append(f"Confidence is High over the caveat {caveats[0].kind}")
-    said = _body(found, "Not covered")
-    lines = {
-        "prior": "{} passed on build",
-        "uncovered ac": "{} has no case.",
-        "no evidence": "{} has no screenshot.",
-    }
-    for r in rep.fr.reasons:
-        if r.kind in lines and rep.ran:
-            issues += [
-                f"Not covered does not say {lines[r.kind].format(x)!r}"
-                for x in r.ids
-                if f"- {lines[r.kind].format(report_sections.disp_id(x))}" not in said
-            ]
+    outcome, level = _status(text)[0], re.search(r" · Confidence: (\w+) ", text)
+    want = results.confidence(rep.fr.reasons, outcome == "Passed").level
+    if level and level.group(1) != want:
+        issues.append(f"Confidence is {level.group(1)}; results decided {want}")
+    for r in rep.fr.reasons if rep.ran else []:
+        if r.kind not in results.CAVEATS:
+            continue
+        where, line = CAVEAT_SAID[r.kind]
+        said = [line.format(report_sections.disp_id(x)) for x in r.ids] if "{}" in line else [line]
+        issues += [f"{where} does not say {x!r}" for x in said if where and x not in _body(found, where)]
     for t in rep.tickets:
-        kept = next((r.ids for r in rep.fr.tickets[t["key"]].caveats if r.kind == "prior"), [])
         draft = drafts.get(rep.names[t["key"]], "") if rep.ran else ""
-        if draft and kept and f"passed ({len(kept)} on build" not in draft.split("\n", 1)[0]:
-            issues.append(f"{rep.names[t['key']]} does not count {len(kept)} passes kept from an earlier build")
+        caveat = {r.kind: r for r in rep.fr.tickets[t["key"]].caveats}
+        status = draft.split("\n", 1)[0]
+        said = {
+            "prior": f"passed ({len(caveat['prior'].ids) if 'prior' in caveat else 0} on build",
+            "unknown build": " · build Unknown",
+            "partly unknown build": " (plus an unknown build)",
+        }
+        issues += [
+            f"{rep.names[t['key']]}'s QA Status does not say {said[k]!r}"
+            for k in said
+            if draft and k in caveat and said[k] not in status
+        ]
+        for x in caveat["uncovered ac"].ids if draft and "uncovered ac" in caveat else []:
+            if not re.search(rf"(?m)^- {re.escape(x)} .* — Not verified: no case$", draft):
+                issues.append(f"{rep.names[t['key']]} does not say {x} is Not verified: no case")
     return issues
 
 
@@ -295,13 +314,15 @@ def written(run_dir):
 
 
 def _read(run_dir):
-    """The run folder as these checks read it, again: its load, its results (results.folder_results, without the
-    report's signal and audit reads), its tickets and each one's Jira comment file."""
+    """The run folder as these checks read it, again: its load, the signals and audit the report reads beside it
+    (report._checks), its results (results.folder_results), its tickets and each one's Jira comment file."""
     d = results.load_run(run_dir)
     tickets = results.plan_tickets(d["plan"])
     names = {t["key"]: "jira-comment.txt" if len(tickets) == 1 else f"jira-comment-{t['key']}.txt" for t in tickets}
-    fr = results.folder_results(run_dir, d)
-    _, _, changed = report._triage(run_dir, d["runs"], core.config(), {})  # each run's changes made in the app
+    _, baseline = report._db_report_context()
+    tri, triaged, changed = report._triage(run_dir, d["runs"], core.config(), baseline)
+    audited = audit.audit_bugs(run_dir, d, tri) if any(results.entries(r, "bugs") for _, r in d["runs"]) else {}
+    fr = results.folder_results(run_dir, d, report._checks(d["runs"], triaged, audited))
     return SimpleNamespace(
         d=d,
         fr=fr,

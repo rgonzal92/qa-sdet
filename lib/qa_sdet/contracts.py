@@ -14,6 +14,32 @@ Verdict = Literal["FAIL", "BLOCKED", "PASS WITH NOTES", "PASS", "NOT STARTED"]  
 LocationStatus = Literal["covered", "excluded", "uncovered", "verified", "failed", "blocked", "not verified"]
 # an acceptance criterion's AC status (results.AcResult), spelled once: results.AC_STATUSES
 AcStatus = Literal["Met", "Partially Met", "Not Met", "Not Verified", "Requires Clarification"]
+# what a result leaves unsure (results.Reason): results' LOW, MEDIUM, CAVEATS and UNCOUNTED, and why a ticket is BLOCKED
+ReasonKind = Literal[
+    "nothing ran",
+    "unread",
+    "run blocked",
+    "run unfinished",
+    "run unknown",
+    "blocking question",
+    "inconclusive",
+    "severe signal",
+    "prior",
+    "unknown build",
+    "partly unknown build",
+    "uncovered ac",
+    "drift",
+    "suspected",
+    "doubted",
+    "no evidence",
+    "not run",
+    "discovery gap",
+    "unexplained question",
+    "no cases",
+    "repeated id",
+    "BLOCKED",
+    "NOT_RUN",
+]
 WalkState = Literal["saved", "missing", "unreadable"]  # the consumer finder's saved walk (impact_map.ImpactMap.walk)
 
 

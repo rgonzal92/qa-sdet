@@ -424,8 +424,6 @@ class TicketOutcome(unittest.TestCase):
         self.assertEqual(
             self.outcome(["PASS", "QUESTION"]), ("PASS WITH NOTES", "Inconclusive", "Further Investigation")
         )
-        q = self.got(["PASS"], questions=["Q1 [BLOCKING] Is 0 valid?"]).questions[0]
-        self.assertEqual((q.id, q.rank, q.tickets), ("Q1", 0, ["S-1"]))
 
     def test_a_pass_with_notes_is_partly_passed_and_a_bug_asks_for_investigation(self):
         uncovered = {**self.T, "acs": [{"id": "AC-1"}, {"id": "AC-2"}]}
@@ -572,6 +570,11 @@ class TicketJudgments(Base):
         got = {i: (s, w) for i, s, w in self.acs(fr)}
         self.assertEqual(got["AC-1"], ("Requires Clarification", {"questions": ["Q1", "Q2"]}))  # Q2 names no AC
         self.assertEqual(got["AC-2"], ("Requires Clarification", {"questions": ["Q2"]}))
+        # two blocking questions that share an id: each is matched to its AC by its own words, not the other's
+        twins = {**self.PLAN, "questions": ["Q1 [BLOCKING] Does AC-1 allow 0?", "Q1 [BLOCKING] Does AC-2 allow 131?"]}
+        fr = self.read([("form", self.ran(("TC-1", "PASS"), ("TC-2", "PASS")))], plan=twins)
+        got = {i: s for i, s, _ in self.acs(fr)}
+        self.assertEqual((got["AC-1"], got["AC-2"], got["AC-3"]), ("Requires Clarification",) * 2 + ("Not Verified",))
         prior = self.ran(("TC-1", "PASS"), build="1.0")
         later = self.ran(("TC-6", "PASS"), ("TC-7", "PASS"))
         fr = self.read([("a", prior), ("form", later)], plan={**self.PLAN, "tickets": [{"key": "S-1", "drift": True,
@@ -636,22 +639,34 @@ class TicketJudgments(Base):
         fr = self.read([("form", self.ran(("TC-1", "PASS")))], plan=clean, files=["evidence/TC-1.png"])
         self.assertEqual((self.caveats(fr.tickets["S-1"]), fr.tickets["S-1"].v), ([], "PASS"))
 
-    def test_confidence_is_worked_out_from_the_caveats_and_the_verdict(self):
-        level = lambda x: (x.confidence.level, [r.kind for r in x.confidence.reasons])
+    def test_confidence_is_worked_out_from_the_folders_reasons_and_its_outcome(self):
+        def level(fr, passed=True):  # the folder's Confidence, the one REPORT.md prints
+            c = results.confidence(fr.reasons, passed)
+            return c.level, [r.kind for r in c.reasons]
+
         clean = {**self.PLAN, "tickets": [{"key": "S-1", "acs": self.AC[:1]}], "cases": self.PLAN["cases"][:1]}
         ok = self.ran(("TC-1", "PASS"))
         fr = self.read([("form", ok)], plan=clean, files=["evidence/TC-1.png"])
-        self.assertEqual(level(fr.tickets["S-1"]), ("High", []))
+        self.assertEqual(level(fr), ("High", []))
         severe = results.Checks(severe={"run-form.json": ["POST /api → 500"]}, doubted={})
         fr = self.read([("form", ok)], plan=clean, checks=severe, files=["evidence/TC-1.png"])
-        self.assertEqual(level(fr.tickets["S-1"]), ("Low", ["severe signal"]))  # a pass over a server error
-        self.assertEqual(results.confidence(fr.reasons, passed=False).level, "High")  # not a pass: no doubt on it
+        self.assertEqual(level(fr), ("Low", ["severe signal"]))  # a pass over a server error
+        self.assertEqual(level(fr, passed=False), ("High", []))  # not a pass: no doubt on it
         fr = self.read([("form", ok)], plan={**clean, "tickets": [{"key": "S-1", "acs": self.AC[:2]}]}, checks=severe,
                        files=["evidence/TC-1.png"])  # fmt: skip
-        self.assertEqual(level(fr.tickets["S-1"]), ("Medium", ["uncovered ac"]))  # a pass with notes
+        self.assertEqual(level(fr, passed=False), ("Medium", ["uncovered ac"]))  # a pass with notes
         fr = self.read([("form", self.ran(("TC-1", "QUESTION")))], plan=clean)
-        self.assertEqual(level(fr.tickets["S-1"])[0], "Low")
-        self.assertEqual(fr.tickets["S-1"].confidence.reasons[0].ids, ["TC-1"])
+        self.assertEqual((level(fr, passed=False)[0], fr.reasons[0].ids), ("Low", ["TC-1"]))
+        # a side run that did not finish, testing none of the ticket's cases: still the folder's, so Low
+        side = {"target": "/help", "build": "1.42", "status": "INCOMPLETE", "cases": []}
+        fr = self.read([("form", ok), ("help", side)], plan=clean, files=["evidence/TC-1.png"])
+        self.assertEqual((fr.tickets["S-1"].v, level(fr)), ("PASS", ("Low", ["run unfinished"])))
+        # an open discovery gap caps a pass at Medium, and never raises a Low
+        traced = {**clean, "source_analysis": {"uncertain_areas": ["The cache"]}}
+        fr = self.read([("form", ok)], plan=traced, files=["evidence/TC-1.png"])
+        self.assertEqual(level(fr), ("Medium", ["discovery gap"]))
+        fr = self.read([("form", {**ok, "status": "BLOCKED"})], plan=traced, files=["evidence/TC-1.png"])
+        self.assertEqual(level(fr)[0], "Low")
 
     def test_why_a_ticket_is_blocked_and_its_drift_are_data(self):
         said = lambda x: [(r.kind, r.ids, r.detail, r.file) for r in x.blocked]
@@ -661,7 +676,7 @@ class TicketJudgments(Base):
             said(fr.tickets["S-1"]),
             [
                 ("NOT_RUN", ["TC-2", "TC-3", "TC-5", "TC-6", "TC-7"], "/form", ""),  # no result: its page said
-                ("run ended", ["/form"], "Signed out", "run-form.json"),
+                ("run blocked", ["/form"], "Signed out", "run-form.json"),
             ],
         )
         d = self.rundir("S-1-unread", plan=self.PLAN, runs=[("form", run)])

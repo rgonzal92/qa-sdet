@@ -66,6 +66,12 @@ class JiraDraft(Rendering):
                 self.assertIn("**QA Status:** Blocked", draft)  # never a pass
                 self.assertIn("\n- Why blocked: the results of one test run could not be read.\n", draft)
                 self.assertNotIn(".json", draft)  # by no file name
+                if not runs:  # no run file read gave a build: REPORT.md, the comment and the handoff all say so
+                    self.assertIn(
+                        "- The build under test is unknown: no run could read it.\n", (d / "REPORT.md").read_text()
+                    )
+                    self.assertIn(" · build Unknown", draft)
+                    self.assertIn("The build is unknown in this run: confirm", r)
                 self.assertIn("PROJ-1 ⛔ BLOCKED", (d.parent / "README.md").read_text())  # the run index agrees
                 # a partial --retest must not carry a pass this verdict didn't trust
                 self.assertEqual(runstate._run_state(d)["passed_cases"], [])

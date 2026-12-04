@@ -39,7 +39,7 @@ RESULT_SAID = {
 }
 QUESTION_RANK = ("Blocking", "High", "Low")  # a question's rank in words, by results.question_rank
 COVERAGE_ICON = {"pass": "✅", "fail": "❌", "blocked": "⛔"}
-_ID_RE = re.compile(r"([A-Za-z]+)-(\d+)")
+ID_RE = re.compile(r"([A-Za-z]+)-(\d+)")
 # a ticket's drift the plan gives no words for (results.drift_of), as the Jira comment and REPORT.md say it
 DRIFT_UNSAID = "the ticket changed in Jira after its test plan was made"
 
@@ -563,7 +563,7 @@ def post_checks(t, i: TicketResult):
     other unexplained ones."""
     caveat = {r.kind: r for r in i.verdict.caveats}
     out = []
-    if "unknown build" in caveat:
+    if "unknown build" in caveat or "partly unknown build" in caveat:
         fix = t.get("fix_version")
         fix = " ".join(str(fix).split()) if isinstance(fix, (str, int, float)) and not isinstance(fix, bool) else ""
         fix = fix + ".0" if re.fullmatch(r"\d+\.\d+", fix) else fix
@@ -636,9 +636,6 @@ def history_table(run_dir, key, now):
     return "\n".join([md.row("Date", "Build", "Verdict", "Cases", "Bugs"), "|---|---|---|---|---|", *rows])
 
 
-question_said = results.question_said  # REPORT.md and the Jira comment show a question's id and rank once, on their own
-
-
 def question_text(q, bare=False):
     """A question, and where it was asked unless bare."""
     labels = ", ".join(str(w) for w in q["where"])
@@ -656,7 +653,7 @@ def disp_id(v):
 def case_sort_key(c):
     """TC-2 before TC-10; an id of another shape after them, by its text."""
     s = " ".join(core.as_text(c.get("id")).split())
-    m = _ID_RE.fullmatch(s)
+    m = ID_RE.fullmatch(s)
     return (0, m.group(1).upper(), int(m.group(2)), "") if m else (1, "", 0, s)
 
 

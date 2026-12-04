@@ -15,7 +15,7 @@ if TYPE_CHECKING:  # NOSONAR
     from collections.abc import Iterable, Sequence
     from typing import Any
 
-    from .contracts import AcStatus, JsonObj, Verdict
+    from .contracts import AcStatus, JsonObj, ReasonKind, Verdict
     from .impact_map import ImpactMap, Location
 
 
@@ -618,10 +618,10 @@ class Testing:
     prior_passed: Sequence[JsonObj] = ()  # cases from an earlier build not re-run in this partial retest
     questions: Sequence[JsonObj] = ()  # the plan's, as question_items gives them: an open [BLOCKING] one is a note
     unread: Sequence[str] = ()  # run files that couldn't be read (load_run): nothing passes while one is unknown
-    asked: Sequence[Question] | None = None  # every question entry (question_entries); None: the plan's alone
-    impact: ImpactMap | None = None  # the impact map (impact_map.read): each ticket's locations, the discovery gaps
+    asked: Sequence[Question] = ()  # every question entry (question_entries)
+    impact: ImpactMap | None = None  # the impact map; None: not judged (no AC statuses, locations or gaps)
     checks: Checks | None = None  # what the report read beside the run files (signals, the audit); None: nothing
-    run_dir: str | Path | None = None  # the run folder: its evidence (evidence_gaps); None: not checked
+    no_evidence: frozenset[str] = frozenset()  # executed cases with no image nor error note (evidence_gaps)
     planned: bool = True  # the plan has cases (not an analysis): an AC no case covers is a caveat
 
 
@@ -645,18 +645,26 @@ def blocked_reasons(key, cases: list[JsonObj], testing: Testing) -> list[Reason]
         else ""
     )
     unsure = [c for c in cases if key in c.get("id_tickets", ())]  # its result may be another plan case's
-    stuck: dict[tuple[str, str], list[str]] = {}
+    stuck: dict[tuple[ReasonKind, str], list[str]] = {}
     for c in unsure:
         stuck.setdefault(("repeated id", ""), []).append(c["id"])
-    for c in mine:
-        if st(c) in ("BLOCKED", "NOT_RUN") and c not in unsure:
-            stuck.setdefault((st(c), route(c)), []).append(c["id"])
-    ended = [  # a kept pass does not hide its page's blocked run
-        Reason("run ended", [where] if (where := core.norm_route(r.get("target"))) else [], said, name)
-        for name, r in blocked_runs(mine + kept, testing.runs)
-        for said in [" ".join(str(r["summary"]).split()) if r.get("summary") else ""]
-    ]
+    for c in (c for c in mine if c not in unsure):
+        if st(c) == "BLOCKED":
+            stuck.setdefault(("BLOCKED", ""), []).append(c["id"])
+        elif st(c) == "NOT_RUN":
+            stuck.setdefault(("NOT_RUN", route(c)), []).append(c["id"])
+    ended = [_blocked_run(name, r) for name, r in blocked_runs(mine + kept, testing.runs)]  # a kept pass hides none
     return [Reason(kind, ids, detail) for (kind, detail), ids in stuck.items()] + ended
+
+
+def _blocked_run(name: str, r: JsonObj) -> Reason:
+    """A run that ended BLOCKED: its page as the run file gives it (else none), its summary on one line, its file."""
+    return Reason(
+        "run blocked",
+        [str(r["target"])] if r.get("target") else [],
+        " ".join(str(r.get("summary") or "").split()),
+        name,
+    )
 
 
 def cases_said(ids: list[str]) -> str:
@@ -671,8 +679,8 @@ def blocked_said(r: Reason) -> list[str]:
         return [f"{f} unreadable: its results are not counted" for f in r.ids]
     if r.kind == "no cases":
         return ["no test cases"]
-    if r.kind == "run ended":
-        where = r.ids[0] if r.ids else r.file
+    if r.kind == "run blocked":
+        where = (core.norm_route(r.ids[0]) if r.ids else "") or r.file
         return [
             (f"the run on {where}" if where else "a run") + " ended BLOCKED" + (f": {r.detail}" if r.detail else "")
         ]
@@ -696,17 +704,24 @@ def drift_of(ticket: str | JsonObj) -> Reason | None:
 
 
 def verdict(
-    ticket: str | JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing | None = None
+    ticket: str | JsonObj,
+    cases: list[JsonObj],
+    bugs: list[JsonObj],
+    testing: Testing | None = None,
+    reasons: list[Reason] | None = None,
 ) -> tuple[Verdict, str]:
     """(verdict, reason) for one ticket: FAIL, BLOCKED, PASS WITH NOTES or PASS (rules: docs/GUIDE.md, "Reading REPORT.md");
     NOT STARTED while no test run has reported yet. An open [BLOCKING] question is the ticket's when it is tagged with
-    it or with no plan ticket."""
+    it or with no plan ticket. Its notes on passes from an earlier build and ACs no case covers are its caveats
+    (`reasons`: _reasons of its scope, worked out here when not given)."""
     testing = testing or Testing()
     if not testing.started:
         return "NOT STARTED", "testing hasn't started yet"
+    if reasons is None:
+        reasons = _reasons(_ticket_scope(ticket, cases, bugs, testing), testing)
+    caveat = {r.kind: r for r in reasons}
     key = ticket.get("key") if isinstance(ticket, dict) else ticket
     mine = [c for c in cases if c.get("ticket") == key and not c.get("prior")]  # a prior pass is in prior_passed
-    prior_mine = [c for c in testing.prior_passed if c.get("ticket") == key]
     its_bugs = ticket_bugs(key, cases, bugs, testing.known)
     st = lambda c: c.get("status") or "NOT_RUN"
     unsure = [c for c in cases if key in c.get("id_tickets", ())]  # its result may be another plan case's
@@ -735,10 +750,7 @@ def verdict(
             _bug_word(b) + (" found on its page, not by its cases" if is_serious(b) and b not in own else "")
             for b in its_bugs
         ]
-        + [
-            f"{ac_id(a)} has no test case"
-            for a in uncovered_acs(ticket if isinstance(ticket, dict) else {}, mine + prior_mine)
-        ]
+        + [f"{a} has no test case" for a in (caveat["uncovered ac"].ids if "uncovered ac" in caveat else [])]
         + (
             [f"{no_id} AC{'s' * (no_id != 1)} with no id: no test case can cover {'it' if no_id == 1 else 'them'}"]
             if no_id
@@ -749,11 +761,9 @@ def verdict(
             for c in lost
         ]
     )
-    if prior_mine:
-        pb = ", ".join(sorted({str(c.get("build") or core.UNKNOWN) for c in prior_mine}))
-        notes.append(
-            f"{len(prior_mine)} case{'s' * (len(prior_mine) != 1)} verified on prior build {pb}; not re-run here"
-        )
+    if prior := caveat.get("prior"):
+        n = len(prior.ids)
+        notes.append(f"{n} case{'s' * (n != 1)} verified on prior build {prior.detail}; not re-run here")
     if notes:
         return "PASS WITH NOTES", _some(notes)
     return "PASS", f"all {len(mine)} cases passed"
@@ -775,6 +785,7 @@ AC_STATUSES = ("Met", "Partially Met", "Not Met", "Not Verified", "Requires Clar
 CAVEATS = (
     "prior",
     "unknown build",
+    "partly unknown build",
     "no evidence",
     "severe signal",
     "uncovered ac",
@@ -794,19 +805,18 @@ MEDIUM = (
     "not run",
     "discovery gap",
 )
-# why a ticket is BLOCKED (blocked_reasons): its run files unread, no case, a repeated case id, its cases blocked or
-# not run, a run on its pages that ended BLOCKED
-BLOCKED_KINDS = ("unread", "no cases", "repeated id", "BLOCKED", "NOT_RUN", "run ended")
+# what a report says without lowering Confidence: a run with no known status, a build some runs did not give
+UNCOUNTED = ("run unknown", "partly unknown build")
 # a question's id and priority tags, in either order, as QUESTION_TAG reads them: `Q1: [BLOCKING] `, `[blocking] Q1 `
 QUESTION_LEAD = re.compile(r"(?:\s*(?:q\d+\b|\[(?:blocking|high|low)\])[\s:.)–-]*)*", re.I)
 
 
 @core.record
 class Reason:
-    """One thing a result leaves unsure, as data: a caveat (CAVEATS), a reason Confidence is lower (LOW, MEDIUM), why a
-    ticket is BLOCKED (BLOCKED_KINDS) or its drift. Each report words it its own way."""
+    """One thing a result leaves unsure, as data: a caveat (CAVEATS), a reason Confidence is lower (LOW, MEDIUM) or not
+    (UNCOUNTED), why a ticket is BLOCKED (blocked_reasons) or its drift. Each report words it its own way."""
 
-    kind: str  # its kind, from the lists above, or "drift"
+    kind: ReasonKind  # its kind (contracts.ReasonKind)
     ids: list[str]  # what it is about, in order: case, AC, question or bug ids, a run's page, run files, signals
     detail: str = ""  # what more it says: a build, a route, a run's summary or status, drift's text ('' for none)
     file: str = ""  # the run file it is about, for a run's reason: REPORT.md may name it, the Jira comment never
@@ -838,9 +848,7 @@ class AcResult:
     asked: list[str]  # Requires Clarification: its inconclusive cases
     questions: list[str]  # Requires Clarification: the ids of the questions it waits on
     prior: list[str]  # Partially Met: its cases that passed on an earlier build only
-    stuck: list[
-        tuple[str, str]
-    ]  # (case, result) of its cases blocked or not run: Not Verified's all, else this build's
+    stuck: list[tuple[str, str]]  # (case, result) of its cases blocked or not run (Not Verified: every one)
     drift: bool  # Partially Met: its ticket's requirements changed
 
 
@@ -911,16 +919,15 @@ def question_entries(items: list[JsonObj], cases: list[JsonObj], keys: list[str]
 
 
 def _entry_of(entries: Sequence[Question], q: JsonObj) -> Question:
-    """The entry of a plan question (open_blocking's): the one with its own id, else with its words."""
+    """A plan question (open_blocking's) as an entry: the id of the entry with its own id, else with its words, and
+    its own text (two questions can share an id: each names its own ACs)."""
     n, said = own_number(q["text"]), " ".join(question_said(q).lower().split())
     asked_qs = [(x, x.question) for x in entries if x.question is not None]
-    return next(
+    x = next(
         (x for x, y in asked_qs if n and own_number(y["text"]) == n),
-        next(
-            (x for x, y in asked_qs if " ".join(question_said(y).lower().split()) == said),
-            Question("a question", 0, [], q, None),
-        ),
+        next((x for x, y in asked_qs if " ".join(question_said(y).lower().split()) == said), None),
     )
+    return Question(x.id, x.rank, x.tickets, q, None) if x else Question("a question", 0, [], q, None)
 
 
 def asked_by(c: JsonObj, entries: Sequence[Question]) -> str:
@@ -963,7 +970,7 @@ def _run_reasons(runs: Sequence[tuple[str, JsonObj]]) -> list[Reason]:
     for name, r in runs:
         word, where = first_word(r.get("status")), [str(r["target"])] if r.get("target") else []
         if word == "blocked":
-            out.append(Reason("run blocked", where, " ".join(str(r.get("summary") or "").split()), name))
+            out.append(_blocked_run(name, r))
         elif word != "completed":
             said = str(r.get("status") or "") or "no status"
             out.append(Reason("run unfinished" if word == "incomplete" else "run unknown", where, said, name))
@@ -987,15 +994,17 @@ def _reasons(s: Scope, testing: Testing) -> list[Reason]:
         builds = ", ".join(sorted({str(c.get("build") or core.UNKNOWN) for c in s.prior}))
         out.append(Reason("prior", [str(c["id"]) for c in s.prior], builds))
     known = sorted({b for b in map(core.norm_build, s.builds) if b != core.UNKNOWN})
-    if testing.started and (not s.builds or len(known) < len(set(map(core.norm_build, s.builds)))):
-        out.append(Reason("unknown build", [], ", ".join(known)))  # its detail: the builds that are known
+    if testing.started and not known:  # no run file read gave one (or none could be read)
+        out.append(Reason("unknown build", []))
+    elif core.UNKNOWN in map(core.norm_build, s.builds):
+        out.append(Reason("partly unknown build", [], ", ".join(known)))  # its detail: the builds that are known
     out += [Reason("uncovered ac", s.uncovered)] if s.uncovered else []
     out += [Reason("drift", s.drift)] if s.drift else []
     if suspected := [b for b in s.bugs if first_word(b.get("classification")) == "suspected"]:
         out.append(Reason("suspected", [bug_ref(suspected[0])]))
     if doubted := [b for b in s.bugs if checks.doubted.get(str(b.get("id") or ""))]:
         out.append(Reason("doubted", [bug_ref(doubted[0])], checks.doubted[str(doubted[0]["id"])]))
-    if gaps := evidence_gaps(s.cases, testing.run_dir):
+    if gaps := [str(c["id"]) for c in s.cases if str(c["id"]) in testing.no_evidence]:
         out.append(Reason("no evidence", gaps))
     if stuck := [str(c["id"]) for c in s.cases if c.get("status") in ("BLOCKED", "NOT_RUN")]:
         out.append(Reason("not run", stuck))
@@ -1006,12 +1015,12 @@ def _reasons(s: Scope, testing: Testing) -> list[Reason]:
 
 
 def confidence(reasons: list[Reason], passed: bool) -> Confidence:
-    """Low for its LOW reasons (a severe signal only when the outcome `passed`), else Medium for its MEDIUM ones (an
-    unknown build only when no build is known), else High (docs/GUIDE.md, Confidence)."""
+    """Low for its LOW reasons (a severe signal only when the outcome `passed`), else Medium for its MEDIUM ones, else
+    High (docs/GUIDE.md, Confidence)."""
     low = [r for r in reasons if r.kind in LOW and (r.kind != "severe signal" or passed)]
     if low:
         return Confidence("Low", low)
-    medium = [r for r in reasons if r.kind in MEDIUM and not (r.kind == "unknown build" and r.detail)]
+    medium = [r for r in reasons if r.kind in MEDIUM]
     return Confidence("Medium", medium) if medium else Confidence("High", [])
 
 
@@ -1044,7 +1053,7 @@ def _ac_result(ac: JsonObj, s: Scope, bugs: list[JsonObj], testing: Testing) -> 
         out.status, out.failed, out.bugs = "Not Met", [str(c["id"]) for c in failed], serious
         return out
     plain = lambda q: " ".join(q.question["text"].upper().split()) if q.question else ""
-    entries = testing.asked or []
+    entries = testing.asked
     if asked_cases := [c for c in now if c.get("status") == "QUESTION"]:
         out.status, out.asked = "Requires Clarification", [str(c["id"]) for c in asked_cases]
         out.questions = list(dict.fromkeys(q for c in asked_cases if (q := asked_by(c, entries))))
@@ -1101,7 +1110,6 @@ class TicketVerdict:
     prior: list[JsonObj]  # its passes kept from an earlier build, not re-run here (kept())
     acs: list[AcResult]  # each of its ACs, once, in the plan's order (one written as text too)
     caveats: list[Reason]  # what its result does not establish (CAVEATS)
-    confidence: Confidence  # how far its outcome can be trusted
     locations: list[Location]  # the affected locations its results show (the impact map's)
     gaps: list[str]  # the open discovery gaps of the plan's dependency trace: every ticket's
     drift: Reason | None  # its requirements changed after the plan (drift_of); None when not
@@ -1114,16 +1122,38 @@ def kept(c: JsonObj) -> JsonObj:
     return {**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True}
 
 
+def _ticket_scope(ticket: str | JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing) -> Scope:
+    """What one ticket's caveats are read from: its own cases, passes, bugs, the runs that tested it and their builds
+    (else every run's, else its kept passes'), its open blocking questions, its ACs no case covers."""
+    t = ticket if isinstance(ticket, dict) else {"key": ticket}
+    key = t["key"]
+    mine = [c for c in cases if c.get("ticket") == key and not c.get("prior")]  # a prior pass is in prior_passed
+    prior = [c for c in testing.prior_passed if c.get("ticket") == key]
+    ran = tested_runs(key, cases, testing.runs)
+    return Scope(
+        cases=mine,
+        prior=list(map(kept, prior)),
+        bugs=ticket_bugs(key, cases, bugs, testing.known),
+        runs=ran,
+        builds=sorted({core.norm_build(r.get("build")) for _, r in ran})
+        or sorted({core.norm_build(r.get("build")) for _, r in testing.runs})
+        or sorted({core.norm_build(c.get("build")) for c in prior}),
+        blocking=[_entry_of(testing.asked, q) for q in open_blocking(key, testing)],
+        uncovered=[" ".join(ac_id(a).split()) for a in uncovered_acs(t, mine + prior)] if testing.planned else [],
+        drift=[key] if drift_of(t) else [],
+        unexplained=[str(q.case["id"]) for q in testing.asked if q.case is not None and key in q.tickets],
+    )
+
+
 def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing) -> TicketVerdict:
     """One ticket's TicketVerdict: verdict() and what follows from it. PASS WITH NOTES is Inconclusive while a question
     is open, else Partially Passed; BLOCKED needs investigation when nothing about it is known (no cases, unreadable
     run files), else a retest."""
     key = ticket["key"]
-    v, why = verdict(ticket, cases, bugs, testing)
-    mine = [c for c in cases if c.get("ticket") == key and not c.get("prior")]  # a prior pass is in prior_passed
-    prior = [c for c in testing.prior_passed if c.get("ticket") == key]
-    blocking = open_blocking(key, testing)
-    its_bugs = ticket_bugs(key, cases, bugs, testing.known)
+    scope = _ticket_scope(ticket, cases, bugs, testing)
+    reasons = _reasons(scope, testing)
+    v, why = verdict(ticket, cases, bugs, testing, reasons)
+    mine, prior, blocking, its_bugs = scope.cases, scope.prior, scope.blocking, scope.bugs
     if v == "PASS WITH NOTES" and (blocking or any(c.get("status") == "QUESTION" for c in mine)):
         outcome, disposition = "Inconclusive", "Further Investigation"
     elif v == "PASS WITH NOTES":
@@ -1137,31 +1167,6 @@ def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], t
         outcome, disposition = {"PASS": ("Passed", "Close"), "FAIL": ("Failed", "Reopen")}.get(
             v, ("Inconclusive", "Further Investigation")
         )
-    keys = list(testing.known)
-    if testing.asked is None:  # called on its own: the plan's questions alone
-        own = [c for c in cases if not c.get("prior")]
-        testing = Testing(**{**vars(testing), "asked": question_entries(list(testing.questions), own, keys)})
-    entries = testing.asked or []
-    ran = tested_runs(key, cases, testing.runs)
-    builds = (
-        sorted({core.norm_build(r.get("build")) for _, r in ran})
-        or sorted({core.norm_build(r.get("build")) for _, r in testing.runs})
-        or sorted({core.norm_build(c.get("build")) for c in prior})
-    )
-    questions = [q for q in entries if key in q.tickets]
-    drift = drift_of(ticket)
-    scope = Scope(
-        cases=mine,
-        prior=list(map(kept, prior)),
-        bugs=its_bugs,
-        runs=ran,
-        builds=builds,
-        blocking=[_entry_of(entries, q) for q in blocking],
-        uncovered=[" ".join(ac_id(a).split()) for a in uncovered_acs(ticket, mine + prior)] if testing.planned else [],
-        drift=[key] if drift else [],
-        unexplained=[str(q.case["id"]) for q in questions if q.case is not None],
-    )
-    reasons = _reasons(scope, testing)
     return TicketVerdict(
         v=v,
         why=why,
@@ -1169,25 +1174,26 @@ def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], t
         disposition=disposition,
         passed=sum(c.get("status") == "PASS" for c in mine) + len(prior),
         total=len(mine) + len(prior),
-        questions=questions,
+        questions=[q for q in testing.asked if key in q.tickets],
         blocked=blocked_reasons(key, cases, testing) if v == "BLOCKED" else [],
         bugs=its_bugs,
-        prior=scope.prior,
-        acs=[_ac_result(ac, scope, bugs, testing) for ac in ticket_acs(ticket)],
+        prior=prior,
+        acs=[_ac_result(ac, scope, bugs, testing) for ac in ticket_acs(ticket)] if testing.impact is not None else [],
         caveats=[r for r in reasons if r.kind in CAVEATS],
-        confidence=confidence(reasons, v == "PASS"),
         locations=_locations_of(key, testing, cases),
         gaps=list(testing.impact.discovery_gaps) if testing.impact is not None else [],
-        drift=drift,
-        runs=[name for name, _ in ran],
-        builds=builds,
+        drift=drift_of(ticket),
+        runs=[name for name, _ in scope.runs],
+        builds=scope.builds,
     )
 
 
 @core.record
 class FolderResults:
     """A run folder's results, worked out once from load_run's read of it: REPORT.md, the Jira comments, the handoff,
-    the run index, history and the inbox's Last QA only print them, so they can't disagree."""
+    the run index, history and the inbox's Last QA only print them, so they can't disagree. Its Confidence is
+    confidence(reasons, its outcome is Passed): the outcome of a folder is REPORT.md's (report_sections.folder_outcome),
+    the one output that prints a Confidence."""
 
     kind: str  # the plan's kind, else the first run's mode, else explore
     cases: list[JsonObj]  # its cases, merged: a pass kept from an earlier build is marked `prior`
@@ -1197,39 +1203,58 @@ class FolderResults:
     warnings: list[str]  # load_run's, and what merging the run files found
     tickets: dict[str, TicketVerdict]  # every plan ticket's; NOT STARTED in an analysis or a plan, which ran nothing
     lost: str  # the key of a ticket folder whose plan.json can't be read: that ticket is BLOCKED (unread_plan_key)
-    questions: list[
-        Question
-    ]  # every question of the plan and the runs, and each inconclusive case no question is about
-    impact: ImpactMap  # the impact map, with results once something ran
+    questions: list[Question]  # every question entry (question_entries)
+    impact: ImpactMap  # the impact map, with results once something ran; empty when not judged
     reasons: list[Reason]  # what leaves the whole folder's result unsure, its caveats among them (_reasons)
 
 
-def folder_results(run_dir: str | Path, d: dict[str, Any], checks: Checks | None = None) -> FolderResults:
+def folder_results(
+    run_dir: str | Path, d: dict[str, Any], checks: Checks | None = None, judged: bool = True
+) -> FolderResults:
     """The FolderResults of the run folder `run_dir`, `d` its load_run (not changed); `checks`: what the report's own
-    reads found (its signals, its audit), else none."""
+    reads found (its signals, its audit), else none. `judged` False, for a caller that reads only the verdicts,
+    outcomes, cases and bugs (the inbox, the run index, history): the impact map and the evidence images are not read,
+    and no AC status, location, gap or folder reason is worked out (the impact map is empty)."""
     plan, runs = d["plan"], d["runs"]
     kind = str(plan.get("kind") or (runs[0][1].get("mode") if runs else "") or "explore")
     warnings = list(d["warnings"])
     cases, bugs = merged_cases(plan, runs, warnings), run_bugs(runs, warnings)
     ran = kind not in ("analysis", "plan")
     unread = d["unread"] if ran else ()
-    impact = impact_map.read(plan, cases if ran and (runs or unread) else None, run_dir)
-    testing = testing_of(plan, runs if ran else (), cases, unread, run_dir, checks, impact)
+    impact = impact_map.read(plan, cases if ran and (runs or unread) else None, run_dir) if judged else None
+    testing = testing_of(plan, runs if ran else (), cases, unread, run_dir if judged else None, checks, impact)
     plan_ts = plan_tickets(plan)
     tickets = {t["key"]: ticket_verdict(t, cases, bugs, testing) for t in plan_ts}
-    entries, multi = testing.asked or [], len(plan_ts) > 1
-    own = [c for c in cases if not c.get("prior")]
+    return FolderResults(
+        kind=kind,
+        cases=cases,
+        prior=list(map(kept, prior_passed(cases))),
+        bugs=bugs,
+        owners=bug_owners(bugs, cases, list(tickets)),
+        warnings=warnings,
+        tickets=tickets,
+        lost=unread_plan_key(run_dir, d),
+        questions=list(testing.asked),
+        impact=impact or impact_map.read({}),
+        reasons=_reasons(_folder_scope(plan_ts, cases, bugs, testing), testing) if judged else [],
+    )
+
+
+def _folder_scope(plan_ts: list[JsonObj], cases: list[JsonObj], bugs: list[JsonObj], testing: Testing) -> Scope:
+    """What the folder's reasons are read from: every case, pass, bug and run, the open blocking questions of every
+    ticket (of an exploration, every open blocking one), every AC no case covers."""
+    entries, multi = testing.asked, len(plan_ts) > 1
     blocking = (
         [_entry_of(entries, q) for t in plan_ts for q in open_blocking(t["key"], testing)]
         if plan_ts
         else [q for q in entries if q.question and not q.question["resolved"] and q.rank == 0]
     )
-    scope = Scope(
-        cases=own,
+    return Scope(
+        cases=[c for c in cases if not c.get("prior")],
         prior=list(map(kept, prior_passed(cases))),
         bugs=bugs,
-        runs=list(runs if ran else ()),
-        builds=[str(r.get("build") or "") for _, r in (runs if ran else ())],
+        runs=list(testing.runs),
+        builds=[str(r.get("build") or "") for _, r in testing.runs],
         blocking=blocking,
         uncovered=[
             ac_label(t, a, multi)
@@ -1240,19 +1265,6 @@ def folder_results(run_dir: str | Path, d: dict[str, Any], checks: Checks | None
         else [],
         drift=[t["key"] for t in plan_ts if drift_of(t)],
         unexplained=[str(q.case["id"]) for q in entries if q.case is not None],
-    )
-    return FolderResults(
-        kind=kind,
-        cases=cases,
-        prior=scope.prior,
-        bugs=bugs,
-        owners=bug_owners(bugs, cases, list(tickets)),
-        warnings=warnings,
-        tickets=tickets,
-        lost=unread_plan_key(run_dir, d),
-        questions=list(entries),
-        impact=impact,
-        reasons=_reasons(scope, testing),
     )
 
 
@@ -1266,10 +1278,11 @@ def testing_of(
     impact: ImpactMap | None = None,
 ) -> Testing:
     """What folder_results tells each ticket's verdict of the plan and the run files beyond its own cases and bugs
-    (Testing): with `run_dir` (its evidence), `checks` and `impact` (its impact map) as folder_results gives them."""
+    (Testing): with `run_dir` (its evidence images, read once), `checks` and `impact` as folder_results gives them."""
     keys = [t["key"] for t in plan_tickets(plan)]
     items = question_items(plan, "test plan")
     said = [q for name, r in runs for q in question_items(r, str(r.get("target") or name))]
+    own = [c for c in cases if not c.get("prior")]
     return Testing(
         started=bool(runs or unread),
         known=keys,
@@ -1277,10 +1290,10 @@ def testing_of(
         prior_passed=prior_passed(cases),  # verdict() takes each ticket's own from them
         questions=items,
         unread=unread,
-        asked=question_entries(items + said, [c for c in cases if not c.get("prior")], keys),
+        asked=question_entries(items + said, own, keys) if impact is not None else (),  # not judged: none
         impact=impact,
         checks=checks,
-        run_dir=run_dir,
+        no_evidence=frozenset(evidence_gaps(own, run_dir)),
         planned=plan.get("kind") != "analysis",
     )
 

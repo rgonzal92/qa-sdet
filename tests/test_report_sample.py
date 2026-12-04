@@ -25,7 +25,7 @@ from support import (
     spacing_problems,
 )
 
-from qa_sdet import core, md, report, report_blocks, results
+from qa_sdet import core, md, report, results
 
 
 class Sample(Rendering):
@@ -506,7 +506,7 @@ class Sample(Rendering):
                 self.assertEqual(plain.count(c["expected"]), 1, c["id"])
             for q in self.IMPACT_PLAN["questions"]:
                 text = q if isinstance(q, str) else q["text"]
-                self.assertLessEqual(plain.count(report_blocks.question_said({"text": text})), 1, text)
+                self.assertLessEqual(plain.count(results.question_said({"text": text})), 1, text)
 
     def test_no_boilerplate(self):
         for r in [r for r, _ in self.every_kind()] + [self.impact()[1], self.impact_run()[1]]:

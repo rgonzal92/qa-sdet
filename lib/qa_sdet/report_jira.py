@@ -211,8 +211,8 @@ def _blocked_said(r: results.Reason):
         return ["no test cases"]
     if r.kind == "repeated id":
         return [f"{results.cases_said(r.ids)} repeats an id in the test plan: its result can't be told apart"]
-    if r.kind == "run ended":
-        where = f"the run on {r.ids[0]}" if r.ids else "a run"
+    if r.kind == "run blocked":
+        where = f"the run on {route}" if (route := core.norm_route(r.ids[0]) if r.ids else "") else "a run"
         return [f"{where} ended BLOCKED" + (f": {r.detail}" if r.detail else "")]
     return []
 
@@ -249,7 +249,7 @@ def _questions(rep: Report, t, title, assumed="Tested as"):
             lines.append(f"- {x.id} What should {_md_text(name)} expect?")
         elif x.question is not None and not x.question["resolved"] and x.rank < 2:  # blocking and high only
             q = x.question
-            line = f"- {x.id} ({report_blocks.QUESTION_RANK[x.rank]}) {_sentence(_md_text(report_blocks.question_said(q)))}"
+            line = f"- {x.id} ({report_blocks.QUESTION_RANK[x.rank]}) {_sentence(_md_text(results.question_said(q)))}"
             line += f" {assumed}: {_sentence(_md_text(said))}" if (said := q.get("assumption")) else ""
             lines.append(line)
     return _part(title, lines)

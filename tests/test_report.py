@@ -2071,46 +2071,40 @@ class Sections(Rendering):
 class Traceability(Rendering):
     """The ticket: every AC with its covering cases and one of five results, and the derived expectations."""
 
-    def test_each_ac_gets_its_status(self):
-        acs = [{"id": f"AC-{n}", "text": f"rule {n}"} for n in range(1, 6)]
+    def test_each_ac_status_is_worded_in_its_result_cell(self):
+        """How each AC status reads (the rules: test_results.TicketJudgments)."""
+        acs = [{"id": f"AC-{n}", "text": f"rule {n}"} for n in range(1, 7)]
         plan = {
             **PLAN1,
-            "questions": [],
+            "questions": ["Q1 [BLOCKING] Does AC-6 count 0?"],
             "tickets": [{**PLAN1["tickets"][0], "acs": acs}],
             "cases": [
                 {"id": f"TC-{n}", "ticket": "PROJ-1", "ac": ac, "title": f"t{n}", "route": "/form"}
-                for n, ac in ((1, "AC-1"), (2, "AC-2"), (3, "AC-3"), (4, "AC-3"), (5, "AC-5"))
+                for n, ac in ((1, "AC-1"), (2, "AC-2"), (3, "AC-3"), (4, "AC-3"), (5, "AC-5"), (6, "AC-6"))
             ],
         }
-        said = {1: "PASS", 2: "FAIL", 3: "PASS", 4: "BLOCKED", 5: "INCONCLUSIVE"}
+        said = {1: "PASS", 2: "FAIL", 3: "PASS", 4: "BLOCKED", 5: "INCONCLUSIVE", 6: "PASS"}
         run = {**RUN1, "cases": [{"id": f"TC-{n}", "status": s} for n, s in said.items()]}
         _, r = self.render_run([("form", run)], plan=plan)
         acs_sec = section(r, "The ticket")
         self.assertEqual(
-            [row(acs_sec, f"AC-{n}")[3] for n in range(1, 6)],
+            [row(acs_sec, f"AC-{n}")[3] for n in range(1, 7)],
             [
                 "Met",
                 "Not met: TC-2 failed",
                 "Partially met: TC-4 blocked",
                 "Not verified: no case",
-                "Requires clarification: Q2 (TC-5 inconclusive)",
+                "Requires clarification: Q3 (TC-5 inconclusive)",  # the run's question is Q2
+                "Requires clarification: Q1 open",
             ],
         )
+        self.assertIn("\n**Failed** · Confidence: Low (Q1 is open and blocking) · ", r)
         self.assertEqual(row(acs_sec, "AC-3")[2], "TC-3, TC-4")
         self.assertEqual(row(acs_sec, "AC-4")[2], "—")
         self.assertIn("- AC-4 has no case.\n", section(r, "Not covered"))
         self.assertEqual(sections(r)[:3], ["Summary", "The ticket", "Test cases"])
 
-    def test_an_open_blocking_question_makes_its_ac_require_clarification(self):
-        plan = {**PLAN1, "questions": ["Q1 [BLOCKING] Does AC-2 count 131 as valid?"]}
-        _, r = self.render_run([("form", RUN1)], plan=plan)
-        self.assertEqual(row(r, "AC-1")[3], "Met")  # the question names another AC
-        self.assertEqual(row(r, "AC-2")[3], "Requires clarification: Q1 open")
-        self.assertIn(
-            "\n**Inconclusive** · Confidence: Low (Q1 is open and blocking) · Recommended: further investigation\n", r
-        )
-
-    def test_an_earlier_builds_pass_leaves_its_ac_partly_met(self):
+    def test_a_pass_from_an_earlier_build_is_said_as_such(self):
         kept = {"id": "TC-1", "status": "PASS", "build": "1.40"}  # carry_prior kept it: a --retest ran TC-2 only
         _, r = self.render_run([("form", {**RUN1, "cases": [kept, RUN1["cases"][1]]})], plan=PLAN1_ANSWERED)
         self.assertEqual(row(r, "AC-1")[3], "Partially met: TC-1 passed on an earlier build only")
@@ -2480,11 +2474,15 @@ class Validation(Rendering):
             ),
             "question id": (r.replace("**Q2 (resolved)**", "**Q3 (resolved)**"), None, "Questions lists"),
             "question rank": (r.replace("**Q1 (resolved)**", "**Q1 (Low)**"), None, "Questions lists"),
-            "caveat line": (r.replace("- TC-1 has no screenshot.\n", ""), None, "'TC-1 has no screenshot.'"),
+            "caveat line": (
+                r.replace("- TC-1 has no screenshot.\n", ""),
+                None,
+                "Not covered does not say '- TC-1 has no screenshot.'",
+            ),
             "caveat confidence": (
                 r.replace("Confidence: Medium (", "Confidence: High ("),
                 None,
-                "Confidence is High over the caveat no evidence",
+                "Confidence is High; results decided Medium",
             ),
         }
         for name, (text, drafts, said) in planted.items():
@@ -2800,14 +2798,9 @@ class DiscoveryGaps(Rendering):
         self.assertEqual(r.count("the cache's time to live"), 1)  # listed once
         self.assertNotIn("Traced the limit", r)
 
-    def test_any_open_gap_caps_a_high_confidence_at_medium(self):
-        self.assertEqual(confidence(self.render()), "High")
-        for key, lines in self.GAPS.items():
-            with self.subTest(key):
-                r = self.render({key: lines})
-                self.assertIn(
-                    "\n**Passed** · Confidence: Medium (the dependency trace could not confirm every place) · ", r
-                )  # the verdict is not the trace's
+    def test_an_open_gap_is_said_as_confidences_reason(self):  # the rule: test_results.TicketJudgments
+        r = self.render({"uncertain_areas": ["the cache's time to live"]})
+        self.assertIn("\n**Passed** · Confidence: Medium (the dependency trace could not confirm every place) · ", r)
 
     def test_a_plan_with_no_gap_keeps_its_confidence_and_lists_none(self):
         notes = {
@@ -2817,20 +2810,16 @@ class DiscoveryGaps(Rendering):
             "out_of_scope_findings": ["a rounding bug in /billing"],
         }
         bare = self.render()
-        for r in (bare, self.render(notes)):
-            self.assertEqual(confidence(r), "High")
-            self.assertNotIn("Could not confirm", r)
-        self.assertEqual(self.render(notes), bare)  # the trace's own notes stay in plan.json
+        self.assertNotIn("Could not confirm", bare)
+        self.assertEqual(self.render(notes), bare)  # the trace's own notes are no gap and stay in plan.json
 
-    def test_a_gap_caps_confidence_but_never_raises_a_low_one(self):
+    def test_a_plans_gap_is_listed_with_no_confidence(self):
         r = self.render(self.GAPS, runs=[], kind="plan")
         self.assertIsNone(confidence(r))  # nothing ran: no confidence to cap
         self.assertIn("\n**Not tested yet** · ", r)
         self.assertIn("- Uncertain: the cache's time to live.\n", section(r, "Affected locations"))
-        blocked = [("form", {**self.RUN, "status": "BLOCKED"})]
-        self.assertEqual(confidence(self.render(self.GAPS, runs=blocked)), "Low")
 
-    def test_a_new_gap_source_is_listed_and_caps_confidence_with_no_other_report_change(self):
+    def test_a_new_gap_source_is_listed_with_no_other_report_change(self):
         later = {("finder", "unresolved"): "Not followed by the finder: {}"}
         with mock.patch.dict(impact_map.GAP_SOURCES, later):
             r = self.render(finder={"unresolved": ["the widget the reports page loads by name"]})
@@ -2839,13 +2828,11 @@ class DiscoveryGaps(Rendering):
             "- Not followed by the finder: the widget the reports page loads by name.\n",
             section(r, "Affected locations"),
         )
-        self.assertEqual(confidence(r), "Medium")
         self.assertIn(
             "- 1 more place the dependency trace could not confirm, described in code terms only.\n",
             section(coded, "Affected locations"),
         )  # counted, never shown in code terms
         self.assertNotIn("ReportsPage", coded)
-        self.assertEqual(confidence(coded), "Medium")
 
     def test_a_traced_plan_without_saved_finder_output_lists_it_as_a_gap(self):  # issue 9, ADR 0013
         """A plan with an impact map was traced; with no .data/consumers.json (made before the finder existed, or

@@ -605,7 +605,7 @@ def run_summary(run_dir: str | Path, loaded: dict[str, Any] | None = None) -> tu
     caller has one."""
     d = results.load_run(run_dir) if loaded is None else loaded
     plan, runs = d["plan"], d["runs"]
-    fr = results.folder_results(run_dir, d)
+    fr = results.folder_results(run_dir, d, judged=False)  # its verdicts, cases and bugs alone
     kind, cases, tickets = fr.kind, fr.cases, results.plan_tickets(plan)
     if kind == "analysis":
         verdicts = f"analysis only ({report_blocks.plural(sum(len(results.entries(t, 'acs')) for t in tickets), 'AC')})"
@@ -698,7 +698,7 @@ def _write_history(run_dir, d, notices):
             or f.is_symlink()
         ):
             return  # nothing ran yet, or a link: never written through
-        fr = results.folder_results(run_dir, d)
+        fr = results.folder_results(run_dir, d, judged=False)  # its verdicts and cases alone
         date, build = _history_stamp(run_dir, runs)
         lines = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
 
