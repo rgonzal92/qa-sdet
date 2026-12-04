@@ -1,15 +1,114 @@
 """`qa-mem audit-bugs` and the explorer's stop check (qa_sdet.audit)."""
 
 import json
+import os
+import time
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from support import GOOD_SPEC, PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, cli, good_draft, section
+from support import (
+    GOOD_SPEC,
+    PLAN1,
+    PLAN1_ANSWERED,
+    RUN1,
+    Browser,
+    Closing,
+    Rendering,
+    cli,
+    good_draft,
+    section,
+)
 
 from qa_sdet import audit, core, report, run_folder
 
 
-class ExploreStopCheck(Base):
-    """verify_run's explore-mode check: a COMPLETED page that left the card's open items unmentioned is sent back once."""
+class Close(Closing):
+    """audit.close, the one answer to what a run still owes before it ends: finish, the stop hook and teardown each
+    ask it, on one clock (the time this attempt's brief was written) and one triage of the request log."""
+
+    NOTHING = "\nMAY CHANGE: nothing (the user approved no change to the app's data)\n"
+    WROTE = "1. [POST] https://qa.example.com/api/zones => [201] Created\n"
+
+    def owing(self):
+        """A run closed with four debts: TC-2 never recorded, TC-1's PASS with no screenshot, a draft it never listed
+        and a call that can change data its `changes` never names."""
+        self.dispatch(extra=self.NOTHING)
+        self.logs(requests=self.WROTE)
+        (self.d / "bugs/BUG-1.md").write_text("# Speed saves 131\n")
+        self.run_file(cases=[{"id": "TC-1", "status": "PASS", "actual": "Saved"}], stop_reason="saturated", summary="s")
+
+    def callers(self):
+        """finish, the stop hook and teardown, in the order a run meets them; teardown ends the run (marker, prune)."""
+        return (
+            lambda: self.finish(browser=Browser(requests=self.WROTE)),
+            self.stop,
+            lambda: self.teardown(browser=Browser(requests=self.WROTE)),
+        )
+
+    def test_finish_the_stop_hook_and_teardown_give_one_answer(self):
+        self.owing()
+        seen, real = [], audit.close
+        with mock.patch.object(audit, "close", side_effect=lambda *a, **k: seen.append(real(*a, **k)) or seen[-1]):
+            said = [call() for call in self.callers()]
+        self.assertEqual(len(seen), 3, said)
+        todo = seen[0].todo
+        self.assertEqual(len(todo), 4, todo)
+        self.assertEqual([o.todo for o in seen], [todo] * 3)
+        (_, finished), (code, stopped), _ = said
+        self.assertEqual(code, 2, stopped)
+        for x in todo:  # each says it all
+            self.assertIn(f"- {x}", finished)
+            self.assertIn(f"- {x}", stopped)
+
+    def test_the_request_log_is_read_once_per_close(self):
+        """Found by the architecture review: one finish triaged the request log 4 times (its own triage, the changes
+        check twice, the bug audit). The close triages it once and passes it down."""
+        self.owing()
+        log = run_folder.browser_file(self.d, "form", "requests")
+        reads, inside, read, close = [], [], Path.read_text, audit.close
+
+        def counted(path, *a, **k):
+            if path.name == log.name:
+                reads.append(bool(inside))
+            return read(path, *a, **k)
+
+        def closing(*a, **k):
+            inside.append(True)
+            try:
+                return close(*a, **k)
+            finally:
+                inside.pop()
+
+        for call in self.callers():
+            reads.clear()
+            with mock.patch.object(Path, "read_text", counted), mock.patch.object(audit, "close", side_effect=closing):
+                call()
+            # beside it: finish's sweep of the bodies, memory's own signals, the secret scrub; teardown's report takes
+            # the close's triage (test_ops.Teardown.test_the_report_reads_the_run_once)
+            self.assertEqual(reads.count(True), 1, call)
+
+    def test_a_resumed_explorer_lists_the_drafts_written_since_its_own_dispatch(self):
+        """The stop hook took the run marker's start for the drafts' clock: the newest dispatch's. An explorer resumed
+        after the next page was dispatched was never asked to list a draft it wrote before that one; finish asked.
+        Known limit, unchanged: two explorers at work in one folder at once count each other's drafts."""
+        self.dispatch(ago=120)
+        self.logs()
+        self.run_file(stop_reason="saturated", summary="s")
+        bug1 = self.d / "bugs/BUG-1.md"
+        bug1.write_text("# Speed saves 131\n")
+        t = time.time() - 90
+        os.utime(bug1, (t, t))  # written before the next page was dispatched
+        self.dispatch("list", route="/list", rid="ticket-list-1")
+        (self.d / "bugs/BUG-2.md").write_text("# The list loses its sort\n")  # the next page's explorer's
+        code, said = self.stop(newest="list")
+        self.assertEqual(code, 2, said)
+        self.assertIn("list each bug you drafted in `bugs` (draft_path bugs/<id>.md): BUG-1, BUG-2", said)
+        self.assertIn("BUG-1, BUG-2", self.finish()[1])
+
+
+class StopCheck(Closing):
+    """The close's stop check (audit.close's `todo`): what an explorer that is stopping left undone, as instructions."""
 
     CARD = {
         "states": "UNVISITED STATES (on this page, not opened on build 1): tab: Layers",
@@ -17,103 +116,83 @@ class ExploreStopCheck(Base):
         "rules": "UNTESTED TARGETS (code rules no adversarial check covered on build 1): Speed",
     }
 
+    def setUp(self):
+        super().setUp()
+        self.given()  # the plan gives the page no case
+
     def stop(self, card=(), mode="explore", head="", requests="", **run_fields):
-        d = self.proj / "qa-out/2026-11-25-explore"
-        run_folder.data(d).mkdir(parents=True, exist_ok=True)
-        run_folder.brief(d, "form").write_text(
-            "# Explorer brief: /form\nroute: /form\nmode: "
-            + mode
-            + "\n"
-            + head
-            + "\n## Card\nPAGE /form\n"
-            + "\n".join(self.CARD[k] for k in card)
-            + "\nUNTRIED: boundary\n"
-        )
-        for k, said in (("requests", requests), ("console", "")):
-            run_folder.browser_file(d, "form", k).write_text(said)
-        run_folder.run_file(d, "form").write_text(
-            json.dumps({"run_id": "r", "mode": mode, "status": "COMPLETED", **run_fields})
-        )
-        return audit.verify_run(d, "form")
+        """The stop check of a page dispatched in `mode` with `head` and the card's `card` items in its brief, its
+        request log `requests` and its run file `run_fields` (COMPLETED)."""
+        cards = "".join(f"\n{self.CARD[k]}" for k in card)
+        self.dispatch(mode=mode, rid=f"{mode}-form-1", extra=f"{head}\n## Card{cards}\nUNTRIED: boundary\n")
+        self.logs(requests=requests)
+        self.run_file(**run_fields)
+        return self.owed().todo
 
-    def test_a_route_dispatched_again_whose_explorer_wrote_nothing_is_sent_back(self):  # the earlier run file stands
-        import os
-        import time
-
+    def test_a_file_with_no_run_id_older_than_the_brief_is_an_earlier_attempts(self):
         self.assertEqual(self.stop(), [])  # control: written after its brief
-        d = self.proj / "qa-out/2026-11-25-explore"
+        self.stop(run_id=None)
         old = time.time() - 86400
-        for f in ("run-form.json", "requests-form.log", "console-form.log"):
-            os.utime(run_folder.data(d) / f, (old, old))  # the earlier attempt's files; the brief is this dispatch's
-        todo = audit.verify_run(d, "form")
+        for f in (self.f, *(run_folder.browser_file(self.d, "form", k) for k in ("requests", "console"))):
+            os.utime(f, (old, old))  # the earlier attempt's files; the brief is this dispatch's
+        todo = self.owed().todo
         self.assertEqual(len(todo), 1, todo)
         # the tool writes the run file: the explorer is pointed at the commands, never at writing it
-        self.assertIn(f"qa-mem case '{d}' --slug form", todo[0])
-        self.assertIn(f"qa-mem finish '{d}' --slug form --close", todo[0])
+        self.assertIn(f"qa-mem case '{self.d}' --slug form", todo[0])
+        self.assertIn(f"qa-mem finish '{self.d}' --slug form --close", todo[0])
+        self.assertTrue(self.owed().open)
 
     def test_an_explorer_that_recorded_nothing_is_sent_back_when_the_earlier_file_is_put_back(self):
         """The run id decides which run file is this attempt's (#22). A page dispatched again with no run file left gets
         the earlier attempt's back from carry_prior, fresh on disk: its time said it was this attempt's record, and
         the stop check let an explorer that recorded nothing stop. Its run id still names the earlier attempt."""
-        from qa_sdet import results, run_folder
+        from qa_sdet import results
 
-        d = self.proj / "qa-out/2026-11-25-explore"
-        run_folder.data(d).mkdir(parents=True)
-        run_folder.brief(d, "form").write_text("route: /form\nrun_id: explore-form-2\nmode: explore\n")
-        for k in ("requests", "console"):
-            run_folder.browser_file(d, "form", k).write_text("")
+        self.dispatch(mode="explore", rid="explore-form-2")
+        self.logs()
         earlier = {"run_id": "explore-form-1", "mode": "explore", "status": "COMPLETED", "summary": "done"}
-        run_folder.prior(d, "form").write_text(json.dumps({"given": [], "ran": "2026-11-24", "run": earlier}))
-        results.carry_prior(d, "form", keep=True)  # the stop hook, before its check
-        self.assertEqual(run_folder.load(d, "form"), earlier)  # put back, newer than the brief
-        todo = audit.verify_run(d, "form")
+        run_folder.prior(self.d, "form").write_text(json.dumps({"given": [], "ran": "2026-11-24", "run": earlier}))
+        results.carry_prior(self.d, "form", keep=True)  # the stop hook, before its check
+        self.assertEqual(run_folder.load(self.d, "form"), earlier)  # put back, newer than the brief
+        todo = self.owed().todo
         self.assertEqual(len(todo), 1, todo)
         self.assertIn("this run has no run-form.json yet", todo[0])
 
     def test_a_run_left_open_is_sent_back_to_close_it(self):  # found in review: finish listed it, nobody closed it
         """An explorer that recorded what `finish` listed and then stopped without `--close` left its file INCOMPLETE:
         the stop check says how to close it. A COMPLETED or BLOCKED one is closed."""
-        d = self.proj / "qa-out/2026-11-25-explore"
-        self.assertEqual(self.stop(status="INCOMPLETE"), [f"close the run: `qa-mem finish '{d}' --slug form --close`"])
+        self.assertEqual(
+            self.stop(status="INCOMPLETE"), [f"close the run: `qa-mem finish '{self.d}' --slug form --close`"]
+        )
+        self.assertTrue(self.owed().open)
         self.assertEqual(self.stop(status="BLOCKED", block_scope="session"), [])
+        self.assertFalse(self.owed().open)
         self.assertEqual(self.stop(), [])
 
     def test_missing_signal_logs_point_at_finish(self):  # step 9 is one command now
-        d = self.proj / "qa-out/2026-11-25-explore"
         self.stop()
-        run_folder.browser_file(d, "form", "console").unlink()
+        run_folder.browser_file(self.d, "form", "console").unlink()
         self.assertEqual(
-            audit.verify_run(d, "form"),
+            self.owed().todo,
             [
-                f"save the browser signals before closing: `qa-mem finish '{d}' --slug form` writes .data/console-form.log"
+                f"save the browser signals before closing: `qa-mem finish '{self.d}' --slug form` writes "
+                ".data/console-form.log"
             ],
         )
 
     def test_a_file_the_tool_wrote_passes_the_stop_check(self):
         """case, record and finish write what the stop check reads: a run closed with them is never sent back."""
-        from support import PLAN, FakeBrowser, cli, done
+        self.given("TC-1", "TC-2")
+        (self.d / "evidence/TC-1.png").write_bytes(b"png")
+        self.qa("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(self.d / "evidence/TC-1.png"))
+        self.assertIn("TC-2", " ".join(self.owed().todo))
+        self.qa("case", "TC-2", "QUESTION", "--note", "see Q1")
+        self.qa("record", '{"summary": "s", "stop_reason": "saturated"}')
+        code, out = self.finish()
+        self.assertEqual((code, self.doc()["status"]), (0, "COMPLETED"), out)
+        self.assertEqual(self.owed().todo, [])
 
-        self.config(qaBaseUrl="https://qa.example.com", allowedHosts=["qa.example.com"])
-        d = self.rundir("2026-11-30-PROJ-1", plan={**PLAN, "cases": PLAN["cases"][:2]})
-        run_folder.brief(d, "form").write_text(
-            "route: /form\ntarget: https://qa.example.com/form\nrun_id: t-1\nmode: ticket\n"
-        )
-        q = lambda *a: cli(a[0], str(d), "--slug", "form", *a[1:])
-        (d / "evidence/TC-1.png").write_bytes(b"png")
-        with FakeBrowser(lambda cmd: done(0)):
-            q("case", "TC-1", "PASS", "--note", "Saved", "--evidence", str(d / "evidence/TC-1.png"))
-            self.assertIn("TC-2", " ".join(audit.verify_run(d, "form")))
-            q("case", "TC-2", "QUESTION", "--note", "see Q1")
-            q("record", '{"summary": "s", "stop_reason": "saturated"}')
-            code, out, err = q("finish")
-        self.assertEqual(
-            (code, json.loads(run_folder.run_file(d, "form").read_text())["status"]), (0, "COMPLETED"), out + err
-        )
-        self.assertEqual(audit.verify_run(d, "form"), [])
-
-    def test_ticket_mode_verify_run_soft_enforces_evidence_on_pass_and_fail(self):
-        d = self.proj / "qa-out/2026-11-25-explore"
-        (d / "evidence").mkdir(parents=True, exist_ok=True)
+    def test_ticket_mode_soft_enforces_evidence_on_pass_and_fail(self):
         # Missing evidence on PASS & FAIL bounces with actionable instruction
         cases = [
             {"id": "TC-1", "status": "PASS", "actual": "Saved"},
@@ -126,20 +205,20 @@ class ExploreStopCheck(Base):
         self.assertIn("TC-1, TC-2", todo[0])
         self.assertIn("--evidence-error", todo[0])
         # TC-10.png on disk does NOT satisfy TC-1
-        (d / "evidence/TC-10.png").write_bytes(b"png")
+        (self.d / "evidence/TC-10.png").write_bytes(b"png")
         self.assertIn("TC-1", " ".join(self.stop(mode="ticket", cases=cases)))
         # Multi-shot TC-1-dropdown.png satisfies TC-1; evidence_error satisfies TC-2
-        (d / "evidence/TC-1-dropdown.png").write_bytes(b"png")
+        (self.d / "evidence/TC-1-dropdown.png").write_bytes(b"png")
         cases[1]["evidence_error"] = "banner occluded target"
         self.assertEqual(self.stop(mode="ticket", cases=cases), [])
         # Explore mode does not enforce ticket-case screenshot check
-        (d / "evidence/TC-1-dropdown.png").unlink()
+        (self.d / "evidence/TC-1-dropdown.png").unlink()
         cases[1].pop("evidence_error")
         self.assertEqual(self.stop(mode="explore", cases=cases), [])
 
-    NOTHING = "\nMAY CHANGE: nothing (the user approved no change to the app's data)\n"
+    NOTHING = Close.NOTHING
     APPROVED = "\nMAY CHANGE (the user approved exactly these):\n- create zones named qa-sdet-…\n"
-    WROTE = "1. [POST] https://qa.example.com/api/zones => [201] Created\n"
+    WROTE = Close.WROTE
 
     def test_a_run_that_sent_write_calls_and_lists_no_change_is_sent_back(self):
         """Found live: a record an explorer created and deleted was in no field of its run file, and its report hid it.
@@ -157,23 +236,19 @@ class ExploreStopCheck(Base):
         self.assertEqual(self.stop(head=self.NOTHING, requests=self.WROTE, changes=["none"])[0][:6], "this r")
 
     def test_the_changes_of_an_earlier_attempt_account_for_no_call_of_this_one(self):
-        import os
-        import time
-
-        d = self.proj / "qa-out/2026-11-25-explore"
         self.stop(head=self.NOTHING)
         was = {"given": [], "run": {"run_id": "r0", "changes": ["created zone qa-sdet-zone-1"]}}
-        run_folder.prior(d, "form").write_text(json.dumps(was))  # the stop hook merged them into the run file
+        run_folder.prior(self.d, "form").write_text(json.dumps(was))  # the stop hook merged them into the run file
         todo = self.stop(head=self.NOTHING, requests=self.WROTE, changes=["created zone qa-sdet-zone-1"])
         self.assertEqual(len(todo), 1, todo)
         self.assertIn("`changes`", todo[0])
         self.assertEqual(
             self.stop(head=self.NOTHING, requests=self.WROTE, changes=["created zone qa-sdet-zone-1", "deleted it"]), []
         )
-        run_folder.prior(d, "form").unlink()
+        run_folder.prior(self.d, "form").unlink()
         old = time.time() - 86400  # the log of the earlier attempt: this one never opened the page
-        os.utime(run_folder.browser_file(d, "form", "requests"), (old, old))
-        self.assertEqual(audit.verify_run(d, "form"), [])
+        os.utime(run_folder.browser_file(self.d, "form", "requests"), (old, old))
+        self.assertEqual(self.owed().todo, [])
 
     def test_a_write_call_the_notes_name_read_only_is_no_change_to_list(self):
         """Found by audit: run-json.md told the explorer to say in `notes` that a call changed nothing (a search sent as
@@ -198,7 +273,7 @@ class ExploreStopCheck(Base):
         self.assertIn("sent 1 kind(s) of call", todo[0])  # it clears the call it names, no other
         export = "Read-only: POST /api/search, POST /api/zones/12/export"  # a record's id: the log's /api/zones/:id
         self.assertEqual(self.stop(head=self.NOTHING, requests=both, notes=export), [])
-        run_folder.browser_file(self.proj / "qa-out/2026-11-25-explore", "form", "bodies").write_text(
+        run_folder.browser_file(self.d, "form", "bodies").write_text(
             json.dumps({"ops": {"1": "SaveNote"}, "kinds": {"1": "mutation"}})  # body-check read its request
         )
         gql = "1. [POST] https://qa.example.com/graphql => [200] OK\n"
@@ -224,6 +299,7 @@ class ExploreStopCheck(Base):
         self.assertEqual(self.stop([]), [])
         open_run = self.stop(["states"], status="INCOMPLETE")  # it is sent back to close it, not for its open items
         self.assertEqual([x.split(":")[0] for x in open_run], ["close the run"])
+        self.assertIn("UNVISITED STATES", self.owed(closing=True).todo[0])  # finish's: the run as it would close it
         self.assertEqual(self.stop(["states"], status="BLOCKED"), [])
 
 
@@ -368,7 +444,7 @@ class AuditBugs(Rendering):
         self.assertEqual(code, 0)
         self.assertIn("CRITICAL", out)
         self.assertNotIn("nothing to fix", out)
-        self.assertTrue(any("Speed accepts 131" in t and "draft_path" in t for t in audit.verify_run(d, "form")))
+        self.assertTrue(any("Speed accepts 131" in t and "draft_path" in t for t in audit.close(d, "form").todo))
         known = self.folder(None, None, png=False, name="2026-11-25-resighted", draft_path=None, hash=self.H)
         self.assertEqual(audit.audit_bugs(known), {})
 
@@ -379,7 +455,7 @@ class AuditBugs(Rendering):
             d = self.folder(None, None, png=False, name=f"2026-11-25-draft-id-{h}", draft_path=None, hash=h)
             for k in ("requests", "console"):
                 run_folder.browser_file(d, "form", k).write_text("")
-            self.assertTrue(any("draft_path" in t for t in audit.verify_run(d, "form")), h)
+            self.assertTrue(any("draft_path" in t for t in audit.close(d, "form").todo), h)
             self.assertNotEqual(audit.audit_bugs(d), {}, h)
         jira = self.folder(None, None, png=False, name="2026-11-25-jira", draft_path=None, hash="PROJ-12")
         self.assertEqual(audit.audit_bugs(jira), {})

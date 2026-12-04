@@ -1,9 +1,21 @@
-"""Checks of what an explorer wrote: its bug drafts and repro specs (`audit-bugs`), and its run file when it stops."""
+"""What a run still owes before it ends, and checks of what an explorer wrote. `close` is the one answer to what this
+attempt's run owes: the cases it never judged, its missing fields (stop_reason, summary), the changes it never listed,
+its unsaved signals, the bug drafts it never listed. `qa-mem finish`, the SubagentStop hook (`at_stop`: the earlier
+attempt merged back, memory, the close, the explorer asked once) and teardown (`at_teardown`: an unfinished run's
+rescue) each ask it, on one clock (the time this attempt's brief was written: run_folder.dispatched) and with one
+triage of the request log, passed down. Also `audit-bugs`: the bug drafts and repro specs."""
+
+from __future__ import annotations
 
 import re
+import sys
 from pathlib import Path
 
 from . import core, results, run_folder, workspace
+
+TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
+if TYPE_CHECKING:  # NOSONAR
+    from .contracts import JsonObj
 
 # references/bug-draft.md as checks: (critical, problem, test). Critical = the repro or the record is useless.
 SPEC_CHECKS = [
@@ -161,9 +173,16 @@ def audit_bugs(run_dir, loaded=None, triaged=None):
     it was not approved to. Bugs with no problem are left out. `loaded` (results.load_run) and `triaged` ({run file:
     signals.triage_signals}): what the report read already."""
     run_dir = Path(run_dir)
-    out, loaded = {}, results.load_run(run_dir) if loaded is None else loaded
+    loaded = results.load_run(run_dir) if loaded is None else loaded
     unapproved = _unapproved_pages(run_dir, loaded["runs"], triaged)
-    for b in results.run_bugs(loaded["runs"]):
+    return _audited(run_dir, loaded["runs"], loaded.get("plan"), unapproved)
+
+
+def _audited(run_dir, runs, plan, unapproved):
+    """audit_bugs' problems of the bugs of `runs` ([(run file, run)]), against `plan`; `unapproved`: its
+    _unapproved_pages."""
+    out = {}
+    for b in results.run_bugs(runs):
         bid = b.get("id")
         if undrafted(b):
             out[f"bug '{core.short(b.get('title'), 50)}'"] = [(True, UNDRAFTED)]
@@ -174,7 +193,7 @@ def audit_bugs(run_dir, loaded=None, triaged=None):
             issues.append((True, f"no draft bugs/{bid}.md"))
         else:
             text = results.read_text(draft)
-            issues += draft_issues(text) + oracle_issues(text, loaded.get("plan"))
+            issues += draft_issues(text) + oracle_issues(text, plan)
             m = re.search(r"\*\*qa-mem hash:\*\*\s*`?([0-9a-fA-F]{4,12})\b", text)
             want = results.stored_hash(b)
             if not m:
@@ -197,19 +216,19 @@ def audit_bugs(run_dir, loaded=None, triaged=None):
     return out
 
 
-def _unlisted_changes(run_dir, slug, run):
+def _unlisted_changes(run_dir, slug, run, t):
     """What a stopping explorer owes when its saved request log shows calls that can change data (one its notes name
-    read-only is none: signals.run_changes) and its `changes` names none of its own: found live, a record an explorer
-    created and deleted was in no field of its run file. The lines an earlier attempt left (its prior copy: the stop
-    hook merged them in) account for no call of this one, and a log older than the brief is that attempt's. The calls
-    are not quoted: this text goes to the plugin log."""
+    read-only is none: signals.run_changes, from `t`, the close's triage) and its `changes` names none of its own:
+    found live, a record an explorer created and deleted was in no field of its run file. The lines an earlier attempt
+    left (its prior copy: the stop hook merged them in) account for no call of this one, and a log older than the brief
+    is that attempt's. The calls are not quoted: this text goes to the plugin log."""
     from . import signals  # it sits below this module
 
     log, pf = run_folder.browser_file(run_dir, slug, "requests"), run_folder.prior(run_dir, slug)
     try:
-        if results.mtime(log) < results.mtime(run_folder.brief(run_dir, slug)):
+        if results.mtime(log) < run_folder.dispatched(run_dir, slug):
             return []
-        c = signals.run_changes(run_dir, run_folder.run_file(run_dir, slug).name, run)
+        c = signals.run_changes(run_dir, run_folder.run_file(run_dir, slug).name, run, triaged=t)
         prior = results.load_json(pf, []) if pf.is_file() else {}
     except (OSError, ValueError):  # a check that can't read its files holds nobody back
         return []
@@ -226,31 +245,116 @@ def _unlisted_changes(run_dir, slug, run):
     ]
 
 
-def verify_run(run_dir, slug, since=0, closing=False):
-    """What an explorer that is stopping left undone in this attempt's run file (run_folder.attempt), as instructions
-    (empty: complete): the run file (one an earlier attempt wrote, put back by carry_prior, is none of this one's), the browser signal logs, a status for each case its brief gave, an `actual` on each PASS and FAIL and a
-    `bug` on each FAIL, the changes its write calls made listed in `changes`, every draft it wrote (since `since`)
-    listed in `bugs`, the critical problems audit_bugs finds in its bugs, and a run still open (neither COMPLETED nor
-    BLOCKED: `qa-mem finish --close` closes it). closing: the run as `finish` would close it (COMPLETED unless
-    BLOCKED), so the checks of a completed run fire before it is closed, not in the stop hook after."""
+# ---------- the close: what a run still owes before it ends ----------
+@core.record
+class Owed:
+    """What this attempt's run still owes before it ends (close): one answer for finish, the stop hook and teardown."""
+
+    todo: list[str]  # the stop check: what the explorer must still do, as instructions ([]: it may stop)
+    judge: list[str]  # what needs its judgement first: app signals no bug or note explains, a missing field
+    writes: list[str]  # the calls that can change data (signals.writes_lines), when `todo` asks for them in `changes`
+    coverage: list[JsonObj]  # an explore run's console-errors and network-failures checks, by this triage ([]: none)
+    unexplained: int  # the app signals no bug or note explains, those the user ignored left out
+    open: bool  # the run file is missing, an earlier attempt's, unreadable, or neither COMPLETED nor BLOCKED
+    run: JsonObj | None  # this attempt's run file as the close read it; None: it has none
+    triaged: JsonObj | None  # the one triage of its signal logs (signals.triage_signals); None without a run file
+
+
+def close(run_dir: str | Path, slug: str, closing: bool = False) -> Owed:
+    """What this attempt's run of the page (run_folder.attempt) still owes before it ends. Its stop check (`todo`, as
+    instructions; empty: complete): the run file (one an earlier attempt wrote, put back by carry_prior, is none of this
+    one's), the browser signal logs, a status for each case its brief gave, an `actual` on each PASS and FAIL and a
+    `bug` on each FAIL, a screenshot of a ticket case, the changes its write calls made listed in `changes`, every
+    draft written since its brief listed in `bugs`, the critical problems audit_bugs finds in its bugs, and a run still
+    open (neither COMPLETED nor BLOCKED: `qa-mem finish --close` closes it). Then what needs its judgement before it
+    closes (`judge`). The request log is triaged once, for all of it. closing: the run as `finish` would close it
+    (COMPLETED unless BLOCKED), so the checks of a completed run fire before it is closed, not in the stop hook after."""
+    from . import signals  # it sits below this module
+
     run_dir = Path(run_dir)
-    rf = run_folder.run_file(run_dir, slug)
+    run, why = run_folder.attempt_state(run_dir, slug)
+    if run is None:
+        return Owed([_no_run(run_dir, slug, why)], [], [], [], 0, True, None, None)
+    t = signals.triage_signals(run_dir, slug, run)
+    seen = signals.drop_ignored(t, run) if t["app"] else t  # the user's ignored signals: no DB read without any
+    unlisted = _unlisted_changes(run_dir, slug, run, t)
     mode = run_folder.brief_fields(run_dir, slug).get("mode")  # the head only: page text below it names no mode
-    tools = (  # the explorer never writes the run file itself (the guard denies it): these commands do
+    status = results.first_word(run.get("status"))
+    return Owed(
+        todo=_stop_check(
+            run_dir, slug, run, mode, "completed" if closing and status != "blocked" else status, unlisted
+        ),
+        judge=signals.triage_lines(seen, run_dir, slug, quiet=True) + _unfilled(run),
+        writes=signals.writes_lines(t, run_dir, slug) if unlisted else [],
+        coverage=_signal_coverage(seen) if mode == "explore" and status != "blocked" else [],
+        unexplained=len(seen["app"]),
+        open=status not in ("completed", "blocked"),
+        run=run,
+        triaged=t,
+    )
+
+
+def _tools(run_dir, slug):
+    """The commands that write the run file: the explorer never writes it itself (the guard denies it)."""
+    return (
         f"record each case with `qa-mem case '{run_dir}' --slug {slug} <TC-id> <STATUS> --note '<line>'` and the rest "
         f"with `qa-mem record '{run_dir}' --slug {slug} '<json>'`, then close with `qa-mem finish '{run_dir}' --slug "
         f"{slug} --close`"
     )
-    run, why = run_folder.attempt_state(run_dir, slug)
+
+
+def _no_run(run_dir, slug, why):
+    """The stop check of a page with no run file of this attempt: why (run_folder.attempt_state) says which."""
+    rf = run_folder.run_file(run_dir, slug)
     if why in ("missing", "earlier"):  # dispatched again: a file the earlier attempt wrote is no record of this one
-        return [f"this run has no {rf.name} yet: {tools}; without it this page's results are lost"]
+        return f"this run has no {rf.name} yet: {_tools(run_dir, slug)}; without it this page's results are lost"
     if why == "not an object":
-        return [f"{rf} is not one JSON object: the next `qa-mem case` or `qa-mem record` starts it again; {tools}"]
-    if run is None:
-        return [f"{rf} can't be read: the next `qa-mem case` or `qa-mem record` starts it again; {tools}"]
-    status = results.first_word(run.get("status"))
-    if closing and status != "blocked":
-        status = "completed"
+        return f"{rf} is not one JSON object: the next `qa-mem case` or `qa-mem record` starts it again; {_tools(run_dir, slug)}"
+    return f"{rf} can't be read: the next `qa-mem case` or `qa-mem record` starts it again; {_tools(run_dir, slug)}"
+
+
+def _unfilled(run):
+    """The judge lines of the run's fields still empty: why the loop ended and what it found."""
+    lines = []
+    if not run.get("stop_reason"):
+        lines.append(
+            "- no `stop_reason` yet: record why the loop ended (saturated, charter_complete, diminishing_returns)"
+        )
+    if not str(run.get("summary") or "").strip():
+        lines.append("- no `summary` yet: record one line on what this run found")
+    return lines
+
+
+def _signal_coverage(t):
+    """The console-errors and network-failures heuristics of an explore run, covered by the close's own triage of
+    every console error and request the browser kept (found by the perf review: an explorer read `console error` and
+    `requests` after each step for them): fail while a signal of that kind is still unexplained."""
+    console = any(key.startswith("console: ") for key, _, _ in t["app"])
+    calls = any(not key.startswith("console: ") for key, _, _ in t["app"])
+    return [
+        {"target": FINISH_TARGET, "heuristic": h, "result": "fail" if failed else "pass"}
+        for h, failed in (("console-errors", console), ("network-failures", calls))
+    ]
+
+
+def close_blocked(run_dir: str | Path, slug: str, doc: JsonObj) -> None:
+    """A BLOCKED run as finish closes it: each given case it never recorded is NOT_RUN, with why, and it stopped because
+    it was blocked."""
+    told = {str(c.get("id")) for c in results.entries(doc, "cases")}
+    why = core.short(" ".join(str(doc.get("summary") or "the run was blocked").split()), 200)
+    rest = [
+        {"id": cid, "status": "NOT_RUN", "notes": f"not reached: {why}"}
+        for cid in results.given_cases(run_dir, slug)
+        if cid not in told
+    ]
+    if rest:
+        doc["cases"] = [*results.entries(doc, "cases"), *rest]
+    doc["stop_reason"] = doc.get("stop_reason") or "blocked"
+
+
+def _stop_check(run_dir, slug, run, mode, status, unlisted):
+    """close's `todo` of this attempt's `run`, of the brief's `mode`, its `status` as closed; `unlisted`: what
+    _unlisted_changes asks."""
     todo = [
         f"save the browser signals before closing: `qa-mem finish '{run_dir}' --slug {slug}` writes "
         f"{f.relative_to(run_dir)}"
@@ -308,17 +412,19 @@ def verify_run(run_dir, slug, since=0, closing=False):
             f"your card listed {', '.join(open_items)}, but `coverage` and `not_tested` are both empty: check them, or add a "
             "`not_tested` line for each saying why you did not"
         )
-    todo += _unlisted_changes(run_dir, slug, run)
+    todo += unlisted
     listed = {run_folder.bug_id(b) for b in results.entries(run, "bugs")} - {""}
+    since = run_folder.dispatched(run_dir, slug)  # its own dispatch: a resumed explorer's too
     drafts = [p.stem for p in sorted((run_dir / "bugs").glob("BUG-*.md")) if p.is_file() and results.mtime(p) >= since]
-    if unlisted := [x for x in drafts if x not in listed]:
-        todo.append(f"list each bug you drafted in `bugs` (draft_path bugs/<id>.md): {', '.join(unlisted)}")
+    if unlisted_drafts := [x for x in drafts if x not in listed]:
+        todo.append(f"list each bug you drafted in `bugs` (draft_path bugs/<id>.md): {', '.join(unlisted_drafts)}")
     todo += [
         f"bug '{core.short(b.get('title'), 50)}': {UNDRAFTED}" for b in results.entries(run, "bugs") if undrafted(b)
     ]
+    own = [(run_folder.run_file(run_dir, slug).name, run)]  # its own bugs; a critical problem needs no other run
     todo += [
         f"{bid}: {problem}"
-        for bid, issues in audit_bugs(run_dir).items()
+        for bid, issues in _audited(run_dir, own, None, {}).items()
         if bid in listed
         for critical, problem in issues
         if critical
@@ -326,3 +432,122 @@ def verify_run(run_dir, slug, since=0, closing=False):
     if status not in ("completed", "blocked"):  # found in review: what finish listed was recorded, the run left open
         todo.append(f"close the run: `qa-mem finish '{run_dir}' --slug {slug} --close`")
     return todo
+
+
+# ---------- the close's callers: the stop hook and teardown (finish is runfile's) ----------
+@core.record
+class Stop:
+    """One agent stopping, as the SubagentStop hook read it (cli reads the hook's input and gives its exit code)."""
+
+    roots: list[str]  # the qa-out folders the hook was given
+    page: tuple[str, str] | None  # a stopping explorer's run folder and slug (its brief's); None for any other agent
+    ctx: JsonObj  # the explorer's run as the plugin log names it ({run, slug, run_id}); {} for any other agent
+    who: str  # the agent's role, or "main"
+    mapper_out: str | None  # a stopping mapper's code map file name ("": not known); None for any other agent
+    active: bool  # its stop was sent back once already (stop_hook_active)
+
+
+def at_stop(stop: Stop) -> list[str]:
+    """The SubagentStop hook's order: a stopping explorer's earlier attempt merged back into its run file
+    (results.carry_prior), every changed run file and code map saved to memory, its close, then the agent asked once.
+    The messages to tell the stopping agent (the hook exits 2 with them): its run's stop check (close's `todo`), then
+    the files memory could not save (ingest.PARKED). Once only: a stop already sent back (`active`) is told nothing,
+    and what is still open is logged (`bounce_unresolved`). Never raises: the hook must not break the session."""
+    from . import ingest, plugin_log  # memory's: below this module
+
+    ingest.PARKED.clear()
+    if stop.page:
+        run_dir, slug = stop.page
+        try:  # the copy stays: a bounced explorer may write its file again (the report or next dispatch removes it)
+            results.carry_prior(run_dir, slug, keep=True)
+        except Exception as e:  # noqa: BLE001
+            fields = {"hook": "ingest", **stop.ctx, "error_type": type(e).__name__, "detail": str(e)}
+            plugin_log.append_event(Path(run_dir).parent, "hook_error", fields, create=False)
+    for root in stop.roots:
+        try:
+            ingest.ingest_pending(root)
+        except Exception as e:  # noqa: BLE001
+            fields = {
+                "hook": "ingest",
+                **plugin_log.active_run_context(root),
+                "error_type": type(e).__name__,
+                "detail": str(e),
+            }
+            plugin_log.append_event(root, "hook_error", fields, create=False)
+            print(f"qa-mem: {e}", file=sys.stderr)
+    # parallel mappers: the first to stop parks every bad code map, so each mapper hears about all still parked
+    if stop.mapper_out is not None:
+        ingest.PARKED.extend(
+            x
+            for root in stop.roots
+            for x in ingest.parked_codemaps(root)
+            if not any(p.startswith(x.split(": ", 1)[0] + ":") for p in ingest.PARKED)
+        )
+        if stop.mapper_out:  # a sibling's parked map is the sibling's to fix: only this mapper's own file
+            ingest.PARKED[:] = [x for x in ingest.PARKED if Path(x.split(": ", 1)[0]).name == stop.mapper_out]
+    todo = close(*stop.page).todo if stop.page else []
+    return _ask_once(stop, todo, list(ingest.PARKED))
+
+
+def _parked_ctx(parked: list[str]) -> JsonObj:
+    """{run, slug} when every parked file (`<path>: <error>`) is of one run folder and page; `init`: the code maps."""
+    found = set()
+    for item in parked:
+        f = Path(item.split(": ", 1)[0])
+        page = run_folder.page_of(f)
+        found.add(("init", "") if f.parent.name == "init" else (page[0].name, page[1]) if page else ("", ""))
+    if len(found) != 1 or not next(iter(found))[0]:
+        return {}
+    run, slug = found.pop()
+    return {"run": run, **({"slug": slug} if slug else {})}
+
+
+def _ask_once(stop: Stop, todo: list[str], parked: list[str]) -> list[str]:
+    """at_stop's messages: the stop check's `todo`, then the `parked` files; none for a stop already sent back."""
+    from . import plugin_log
+
+    qa_out = next((Path(r) for r in stop.roots if Path(r).is_dir()), None)
+    ctx = stop.ctx or _parked_ctx(parked)
+    if stop.active:
+        if (todo or parked) and qa_out:
+            fields = {"kind": "bounce_unresolved", "agent": stop.who, **ctx, "items": (todo + parked)[:5]}
+            plugin_log.append_event(qa_out, "notice", fields, create=False)
+        return []
+    said = []
+    if todo and stop.page:
+        fields = {"agent": stop.who, "kind": "verify_run", **ctx, "items": todo}
+        plugin_log.append_event(Path(stop.page[0]).parent, "stop_bounce", fields, create=False)
+        said.append("qa-sdet: before you stop, finish these (then stop again):\n" + "\n".join(f"- {t}" for t in todo))
+    if parked:
+        if qa_out:
+            fields = {"agent": stop.who, "kind": "parked", **_parked_ctx(parked), "items": parked[:5]}
+            plugin_log.append_event(qa_out, "stop_bounce", fields, create=False)
+        # Exit 2 from a Stop/SubagentStop hook shows this to the agent that just wrote the file, once.
+        refs = Path(__file__).resolve().parent.parent.parent / "references"
+        said.append(
+            f"qa-sdet memory could not save this (file(s) below). For each one YOU wrote this run: fix the field the "
+            f"error names (rules: {refs / 'run-json.md'} for run JSON, {refs / 'code-map.md'} for code-map-*.json) "
+            "and rewrite the whole file (your run file: send the fix with `qa-mem record`); it is re-read automatically. A file you did not write belongs to another "
+            "agent: leave it.\n" + "\n".join(parked)
+        )
+    return said
+
+
+def at_teardown(run_dir: str | Path, slug: str) -> tuple[Owed, str]:
+    """Teardown's close, after the page's explorer: its earlier attempt merged back (as the stop hook does), then the
+    rescue of a run its explorer never closed (its run file missing, an earlier attempt's or open): its browser signals
+    saved and its browser closed, its run file left as it is; then the close. (The close's answer, what the browser's
+    close said: "" when it stays open, warm for the next page.)"""
+    from . import session, signals  # signals sits below this module
+
+    run_dir = Path(run_dir)
+    try:
+        results.carry_prior(run_dir, slug, keep=True)  # the report merges again, and drops the copy
+    except OSError:
+        pass  # the copy stays: the report merges it
+    run, _ = run_folder.attempt_state(run_dir, slug)
+    closed = ""
+    if run is None or results.first_word(run.get("status")) not in ("completed", "blocked"):
+        signals.save_signals(run_dir, slug)  # its browser's state is unknown
+        closed = session.close_qa_safely(reason="crashed")  # never kill-all: its own profile
+    return close(run_dir, slug), closed

@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 # the rest load in the commands that use them (start-up time)
-from . import core, ingest, run_folder, usage, workspace
+from . import core, run_folder, usage, workspace
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:
@@ -242,19 +242,6 @@ def _run_ctx(marker: JsonObj | None) -> JsonObj:
     return {k: str(v) for k, v in found.items() if v}
 
 
-def _parked_ctx(parked: list[str]) -> JsonObj:
-    """{run, slug} when every parked file (`<path>: <error>`) is of one run folder and page; `init`: the code maps."""
-    found = set()
-    for item in parked:
-        f = Path(item.split(": ", 1)[0])
-        page = run_folder.page_of(f)
-        found.add(("init", "") if f.parent.name == "init" else (page[0].name, page[1]) if page else ("", ""))
-    if len(found) != 1 or not next(iter(found))[0]:
-        return {}
-    run, slug = found.pop()
-    return {"run": run, **({"slug": slug} if slug else {})}
-
-
 def hook_input() -> JsonObj:
     """The hook's JSON on stdin (Claude Code sends it and closes stdin); {} when run by hand."""
     try:
@@ -311,106 +298,34 @@ def _ingest(args: list[str]) -> int:
 
 
 def _ingest_pending(args: list[str]) -> int:
-    """`qa-mem ingest <folder>...` from hooks: every changed run file and code map; must never break the session."""
-    from . import plugin_log
+    """`qa-mem ingest <folder>...` from hooks: the hook's input read, then audit.at_stop (the earlier attempt merged
+    back, every changed run file and code map saved, a stopping explorer's close, the agent asked once); exit 2 with
+    what the stopping agent is told. Must never break the session."""
+    from . import audit
 
-    ingest.PARKED.clear()
     given = [os.path.realpath(a) for a in (args or ["qa-out"]) if a]  # cwd + project dir
     roots = list(dict.fromkeys(str(q) for q in map(core.qa_out_of, given) if q.is_dir()))
     marker = _run_marker(roots)  # an explorer's run (dispatch wrote run_dir and slug)
     hin = hook_input()  # stdin is read once; a hand-run call (a terminal) reads none
     role = str(hin.get("agent_type") or "").strip().lower().split(":")[-1].strip()
-    explorer_stops = marker and hin.get("hook_event_name") == "SubagentStop" and role == "qa-explorer"
-    if explorer_stops:
-        marker = _own_run(marker, hin)
-    _log_usage(roots, marker if explorer_stops else None, hin, role)
-    # the earlier attempt's results back in its run file before memory and the stop check read it
-    if explorer_stops:
-        from . import results
-
-        try:  # the copy stays: a bounced explorer may write its file again (the report or next dispatch removes it)
-            results.carry_prior(marker["run_dir"], str(marker["slug"]), keep=True)
-        except Exception as e:  # noqa: BLE001
-            plugin_log.append_event(
-                Path(marker["run_dir"]).parent,
-                "hook_error",
-                {"hook": "ingest", **_run_ctx(marker), "error_type": type(e).__name__, "detail": str(e)},
-                create=False,
-            )
-    for root in roots:
-        try:
-            ingest.ingest_pending(root)
-        except Exception as e:  # noqa: BLE001
-            plugin_log.append_event(
-                root,
-                "hook_error",
-                {
-                    "hook": "ingest",
-                    **plugin_log.active_run_context(root),
-                    "error_type": type(e).__name__,
-                    "detail": str(e),
-                },
-                create=False,
-            )
-            print(f"qa-mem: {e}", file=sys.stderr)
-    # parallel mappers: the first to stop parks every bad code map, so each mapper hears about all still parked
-    stale = [
-        x
-        for root in roots
-        for x in ingest.parked_codemaps(root)
-        if not any(p.startswith(x.split(": ", 1)[0] + ":") for p in ingest.PARKED)
-    ]
-    if hin.get("hook_event_name") == "SubagentStop" and role == "qa-mapper":
-        ingest.PARKED.extend(stale)
-        if out := _mapper_out(hin):  # a sibling's parked map is the sibling's to fix: only this mapper's own file
-            ingest.PARKED[:] = [x for x in ingest.PARKED if Path(x.split(": ", 1)[0]).name == out]
-    todo = []
-    if explorer_stops:
-        from . import audit  # the marker was started MARKER_HOURS before it expires
-
-        todo = audit.verify_run(
-            marker["run_dir"], marker["slug"], float(marker["expires"]) - workspace.MARKER_HOURS * 3600
+    stops = hin.get("hook_event_name") == "SubagentStop"
+    explorer = marker if marker and stops and role == "qa-explorer" else None
+    if explorer:
+        explorer = _own_run(explorer, hin)
+    _log_usage(roots, explorer, hin, role)
+    said = audit.at_stop(
+        audit.Stop(
+            roots=roots,
+            page=(str(explorer["run_dir"]), str(explorer["slug"])) if explorer else None,
+            ctx=_run_ctx(explorer),
+            who=role or "main",
+            mapper_out=_mapper_out(hin) if stops and role == "qa-mapper" else None,
+            active=bool(hin.get("stop_hook_active")),
         )
-    return _stop_check(roots, marker if explorer_stops else None, hin.get("stop_hook_active"), role or "main", todo)
-
-
-def _stop_check(roots: list[str], marker: JsonObj | None, active: object, who: str, todo: list[str]) -> int:
-    """Exit 2 with what the stopping agent has left: its run's stop check (`todo`, an explorer's: `marker` names its
-    run), then the files memory could not save (ingest.PARKED). Once only: a stop already bounced (`active`) exits 0
-    and logs what is still open (`bounce_unresolved`)."""
-    from . import plugin_log
-
-    qa_out = next((Path(r) for r in roots if Path(r).is_dir()), None)
-    ctx = _run_ctx(marker) or _parked_ctx(ingest.PARKED)
-    if active:
-        if (todo or ingest.PARKED) and qa_out:
-            fields = {"kind": "bounce_unresolved", "agent": who, **ctx, "items": (todo + ingest.PARKED)[:5]}
-            plugin_log.append_event(qa_out, "notice", fields, create=False)
-        return 0
-    if todo and marker:
-        fields = {"agent": who, "kind": "verify_run", **ctx, "items": todo}
-        plugin_log.append_event(Path(marker["run_dir"]).parent, "stop_bounce", fields, create=False)
-        print(
-            "qa-sdet: before you stop, finish these (then stop again):\n" + "\n".join(f"- {t}" for t in todo),
-            file=sys.stderr,
-        )
-        if not ingest.PARKED:
-            return 2
-    if ingest.PARKED:
-        if qa_out:
-            fields = {"agent": who, "kind": "parked", **_parked_ctx(ingest.PARKED), "items": ingest.PARKED[:5]}
-            plugin_log.append_event(qa_out, "stop_bounce", fields, create=False)
-        # Exit 2 from a Stop/SubagentStop hook shows this to the agent that just wrote the file, once.
-        refs = Path(__file__).resolve().parent.parent.parent / "references"
-        print(
-            f"qa-sdet memory could not save this (file(s) below). For each one YOU wrote this run: fix the field the "
-            f"error names (rules: {refs / 'run-json.md'} for run JSON, {refs / 'code-map.md'} for code-map-*.json) "
-            "and rewrite the whole file (your run file: send the fix with `qa-mem record`); it is re-read automatically. A file you did not write belongs to another "
-            "agent: leave it.\n" + "\n".join(ingest.PARKED),
-            file=sys.stderr,
-        )
-        return 2
-    return 0
+    )
+    for x in said:
+        print(x, file=sys.stderr)
+    return 2 if said else 0
 
 
 HOOK_COMMANDS = {"ingest": _ingest}  # the SubagentStop hook's command, its exit code the agent's feedback

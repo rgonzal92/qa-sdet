@@ -11,9 +11,8 @@ from pathlib import Path
 from unittest import mock
 
 from test_evidence import HAVE_PIL, sample_png, white_png
-from test_runfile import BASE, CFG, brief
 
-from support import PLAN, Base, FakeBrowser, cli, done
+from support import BASE, CFG, PLAN, Base, FakeBrowser, brief, cli, done
 
 from qa_sdet import core, evidence, locators, run_folder, signals, steps
 

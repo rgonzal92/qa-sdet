@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import PLAN, RUN_FORM, RUN_LIST, MemBase, core, run, runfile
+from support import PLAN, RUN_FORM, RUN_LIST, Closing, MemBase, core, run, runfile
 from support import cli as qa_mem
 
 from qa_sdet import cli, ingest, memory, run_folder
@@ -537,20 +537,17 @@ class IngestPending(MemBase):
             hashlib.sha1(rf.read_bytes(), usedforsecurity=False).hexdigest(),
         )
 
+
+class PiStop(Closing):
+    """The SubagentStop hook (`qa-mem ingest <qa-out>`) as Pi sends it: no transcript, its fields on stdin."""
+
     def test_pi_subagent_usage_brief_and_mapper_out_work_without_transcript(self):
         """Pi subagents pass structured `usage`, `brief` and `out` on stdin instead of a Claude transcript file."""
         from qa_sdet import plugin_log
 
-        out = Path(self.tmp.name) / "qa-out"
-        run_dir = out / "PROJ-1"
-        run_folder.data(run_dir).mkdir(parents=True)
-        brief = run_folder.brief(run_dir, "form")
-        brief.write_text("# brief\n")
-        (out / ".active").write_text(
-            json.dumps({"expires": time.time() + 3600, "run_dir": str(run_dir), "slug": "other"})
-        )
-        run_folder.run_file(run_dir, "form").write_text(json.dumps(run(summary="ok")))
-
+        out = self.proj / "qa-out"
+        self.logs()
+        self.run_file(summary="ok")
         usage = {
             "models": ["github-copilot/gpt-6.2-sol"],
             "requests": 3,
@@ -561,27 +558,18 @@ class IngestPending(MemBase):
             "cache_write": 2000,
             "output": 1200,
         }
-        exp_in = {
-            "hook_event_name": "SubagentStop",
-            "agent_type": "qa-explorer",
-            "agent_id": "pi-exp-1",
-            "brief": str(brief),
-            "stop_hook_active": True,
-            "usage": usage,
-        }
-        with mock.patch.object(cli, "hook_input", return_value=exp_in):
-            self.assertEqual(cli._ingest_pending([str(out)]), 0)
-
-        map_in = {
-            "hook_event_name": "SubagentStop",
+        self.dispatch("other", route="/other", rid="ticket-other-1")  # the newest dispatch: the brief names the page
+        code, said = self.stop(newest="other", agent_id="pi-exp-1", stop_hook_active=True, usage=usage)
+        self.assertEqual(code, 0, said)
+        mapper = {
             "agent_type": "qa-mapper",
             "agent_id": "pi-map-1",
             "out": str(out / "init/code-map-frontend.json"),
             "stop_hook_active": True,
             "usage": {**usage, "models": ["github-copilot/gemini-4-hydrogen"], "effort": "minimal"},
         }
-        with mock.patch.object(cli, "hook_input", return_value=map_in):
-            self.assertEqual(cli._ingest_pending([str(out)]), 0)
+        code, said = self.stop(**mapper)
+        self.assertEqual(code, 0, said)
 
         events = [e for _, e in plugin_log.read_events(out)[0] if e["type"] == "agent_usage"]
         self.assertEqual(len(events), 2, events)
@@ -596,7 +584,7 @@ class IngestPending(MemBase):
         self.assertEqual(events[1]["effort"], "minimal")  # Pi's child says the thinking level it ran at
         self.assertNotIn("effort", events[0])
         self.assertNotIn("configured_effort", events[1])  # Claude Code's config is no Pi run's
-        pl_line = plugin_log.show_log(Path(self.tmp.name)).splitlines()
+        pl_line = plugin_log.show_log(self.proj).splitlines()
         self.assertTrue(any("effort=minimal" in x for x in pl_line), pl_line)
 
 

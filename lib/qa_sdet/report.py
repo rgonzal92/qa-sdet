@@ -33,6 +33,8 @@ if TYPE_CHECKING:  # NOSONAR
 
     from .contracts import JsonObj
 
+    Triaged = dict[str, tuple[JsonObj, JsonObj]]  # {run file: (the run as read, its signals.triage_signals)}
+
 Report = report_sections.Report  # the record the sections and the handoff read: it lives with the sections
 # the notes an explorer writes on test data still in the app (run-setup.md, step 9), and the handoff's line for each
 LEFTOVER_NOTES = (
@@ -435,11 +437,19 @@ def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict]):
             rep.drafts[i.name] = report_jira.comment(rep, t)
 
 
-def _triage(run_dir, runs, cfg, baseline):
+def _triage(run_dir, runs, cfg, baseline, known=None):
     """(each run file's triage, [(target, unexplained signals)], [(target, changes made in the app)]): each run file's
-    signals triaged once, for the report, the audit and the handoff alike; `baseline`: signals.signal_baseline's."""
+    signals triaged once, for the report, the audit and the handoff alike; `baseline`: signals.signal_baseline's.
+    `known`: {run file: (the run, its triage)} a caller made already (teardown's close), taken for a run file read
+    the same."""
     hosts = core.allowed_hosts(cfg)
-    tri = {name: signals.triage_signals(run_dir, run_folder.slug_of(name), r, hosts) for name, r in runs}
+    known = known or {}
+    tri = {
+        name: known[name][1]
+        if name in known and known[name][0] == r
+        else signals.triage_signals(run_dir, run_folder.slug_of(name), r, hosts)
+        for name, r in runs
+    }
     triaged = [
         (r.get("target") or name, signals.run_signals(run_dir, name, r, hosts, baseline, tri[name])) for name, r in runs
     ]
@@ -463,12 +473,12 @@ def _checks(runs, triaged, audited):
     )
 
 
-def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any]) -> Report:
-    """The Report record of a folder `d` (results.load_run's read of it): each run file's signals triaged once, the
-    memory DB opened read-only once, then its results decided once (results.folder_results)."""
+def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any], known: Triaged | None = None) -> Report:
+    """The Report record of a folder `d` (results.load_run's read of it): each run file's signals triaged once (`known`:
+    _triage's), the memory DB opened read-only once, then its results decided once (results.folder_results)."""
     plan, runs = d["plan"], d["runs"]
     states, baseline = _db_report_context()
-    tri, triaged, changed = _triage(run_dir, runs, cfg, baseline)
+    tri, triaged, changed = _triage(run_dir, runs, cfg, baseline, known)
     audited = audit.audit_bugs(run_dir, d, tri) if any(results.entries(r, "bugs") for _, r in runs) else {}
     fr = results.folder_results(run_dir, d, _checks(runs, triaged, audited))
     kind, bugs, tickets = fr.kind, fr.bugs, results.plan_tickets(plan)
@@ -569,15 +579,18 @@ def validate_report_artifacts(
 
 
 def render_report_bundle(
-    run_dir: str | Path, cfg: JsonObj | None = None, loaded: dict[str, Any] | None = None
+    run_dir: str | Path,
+    cfg: JsonObj | None = None,
+    loaded: dict[str, Any] | None = None,
+    known: Triaged | None = None,
 ) -> tuple[str, dict[str, str], str]:
     """(REPORT.md text, {Jira comment file name: text}, the handoff text) from one read of the folder: one
-    results.load_run (none when the caller passes `loaded`), one triage of each run file's signals and at most one
-    read-only open of the memory DB. Each ticket with a verdict gets one Jira comment, Markdown for Jira Cloud's paste:
-    jira-comment.txt, or jira-comment-<KEY>.txt beside other tickets."""
+    results.load_run (none when the caller passes `loaded`), one triage of each run file's signals (none for one in
+    `known`: _triage) and at most one read-only open of the memory DB. Each ticket with a verdict gets one Jira comment,
+    Markdown for Jira Cloud's paste: jira-comment.txt, or jira-comment-<KEY>.txt beside other tickets."""
     run_dir = Path(run_dir)
     d = results.load_run(run_dir) if loaded is None else loaded
-    rep = _gather(run_dir, core.config() if cfg is None else cfg, d)
+    rep = _gather(run_dir, core.config() if cfg is None else cfg, d, known)
     text = render_markdown(rep)
     issues = validate_report_artifacts(rep, text, rep.drafts, rep.evidence)
     return text, rep.drafts, _handoff(rep, issues)
@@ -738,11 +751,11 @@ def _error_notice(run_dir, kind, e):
     return kind, {"run": run_dir.name, "error_type": type(e).__name__, "detail": str(e)}
 
 
-def _render_or_notice(run_dir, loaded, notices):
+def _render_or_notice(run_dir, loaded, notices, known=None):
     """render_report_bundle's three texts; on a crash, a REPORT.md and a handoff that say what went wrong, and no Jira
     comment (no verdict stands behind one), its notice added to `notices`."""
     try:
-        return render_report_bundle(run_dir, loaded=loaded)
+        return render_report_bundle(run_dir, loaded=loaded, known=known)
     except Exception as e:  # never fail: say what went wrong in the report itself  # noqa: BLE001 - the error is shown, not swallowed
         notices.append(_error_notice(run_dir, "report_error", e))
         said = (
@@ -756,9 +769,12 @@ def _render_or_notice(run_dir, loaded, notices):
         )
 
 
-def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[Path, str]:
+def write_report_with_handoff(
+    run_dir: str | Path, index: bool = True, triaged: Triaged | None = None
+) -> tuple[Path, str]:
     """(<run-folder>/REPORT.md, the handoff text): write_report, and the handoff it rendered in the same pass (never written to
-    a file). Validation issues go in the handoff and in the plugin log (`report_validation`)."""
+    a file). Validation issues go in the handoff and in the plugin log (`report_validation`). `triaged`: the triage a
+    caller made of a run file already (_triage's `known`: teardown's close)."""
     run_dir = Path(run_dir).resolve()
     if not run_dir.is_dir() or not core.is_run_dir(run_dir):
         raise core.BadInput(f"report: not a run folder ({core.RUN_DIR_HINT}): {run_dir}")
@@ -784,7 +800,7 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True) -> tuple[
             loaded = None
         if loaded is not None:
             _write_history(run_dir, loaded, notices)
-        text, drafts, handoff = _render_or_notice(run_dir, loaded, notices)
+        text, drafts, handoff = _render_or_notice(run_dir, loaded, notices, triaged)
         core.write(run_dir / "REPORT.md", text)
         # Jira comments: written with the report; one no longer due is removed. A failed render removes them all: an
         # earlier pass would stay postable after the run turned FAIL. A .md twin is from before the plain-text comment.

@@ -186,6 +186,12 @@ def _mtime(path: Path) -> float:
         return 0.0
 
 
+def dispatched(run: str | Path, slug: str) -> float:
+    """When this attempt's brief was written (dispatch writes it at every dispatch, a --resume's too): the one clock of
+    the page's close (audit.close); 0 without a brief."""
+    return _mtime(brief(run, slug))
+
+
 def is_attempt(run: str | Path, slug: str, doc: JsonObj, run_id: str = "") -> bool:
     """Whether run file `doc` of the page is this attempt's, the one its brief (or `run_id`, the run marker's) names:
     the run id decides. The file's time decides only when it or the brief has no run id: then one older than the
@@ -194,7 +200,7 @@ def is_attempt(run: str | Path, slug: str, doc: JsonObj, run_id: str = "") -> bo
     have = doc.get("run_id")
     if want and isinstance(have, str) and have:
         return have == want
-    return _mtime(run_file(run, slug)) >= _mtime(brief(run, slug))
+    return _mtime(run_file(run, slug)) >= dispatched(run, slug)
 
 
 def attempt_state(run: str | Path, slug: str, run_id: str = "") -> tuple[JsonObj | None, str]:

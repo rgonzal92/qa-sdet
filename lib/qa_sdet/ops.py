@@ -773,38 +773,30 @@ def _record_start(live, started, mapped):
 
 
 def teardown(project: str | Path, run_dir: str | Path, slug: str, index: bool = True) -> int:
-    """`qa-mem teardown <project> <run-folder> <slug> [--no-index]`: the coordinator's one call after each explorer. An
-    explorer that ended without `qa-mem finish` (its run file missing or INCOMPLETE) gets its browser signals saved
-    and its browser closed (its run file is left as it is); then the run marker stops, the report is written in one
-    pass, the run's files not yet in memory are saved there (no main-session Stop hook does it: an explorer that ended
-    without its own stop, and the signals saved here), the run's snapshots and temp files are pruned, and next-action
-    says what comes next. A finished explorer's
+    """`qa-mem teardown <project> <run-folder> <slug> [--no-index]`: the coordinator's one call after each explorer. Its
+    run's close (audit.at_teardown): an explorer that ended without `qa-mem finish --close` (its run file missing or
+    INCOMPLETE) gets its browser signals saved and its browser closed (its run file is left as it is); then the run
+    marker stops, the report is written in one pass (with the close's triage of the page's signals), the run's files
+    not yet in memory are saved there (no main-session Stop hook does it: an explorer that ended without its own stop,
+    and the signals saved here), the run's snapshots and temp files are pruned, and next-action says what comes next.
+    A finished explorer's
     browser stays open, warm with its sign-in, for the next page's or the next run's page-start; it is closed only
     after an explorer that never finished or a dead sign-in (next-action `recover_sso`). `--no-index` skips
     qa-out/README.md. Prints REPORT.md's digest (report.report_digest), the
     handoff's (report.handoff_digest: the changes made in the app, What to do, validation warnings), the path, the prune count
     and a last line `next-action: <json>`."""
-    from . import ingest, report, runfile, runstate  # report, runfile and runstate sit below this module
+    from . import audit, ingest, report, runfile, runstate  # audit, report, runfile and runstate sit below this module
 
     run = Path(run_dir).resolve()
     if not run.is_dir() or not core.is_run_dir(run) or not run_folder.data(run).is_dir():
         raise core.BadInput(f"teardown: not a run folder ({core.RUN_DIR_HINT}): {run_dir}")
     if not run_folder.is_slug(slug):
         raise core.BadInput(f"teardown: {slug!r} is no slug (dispatch printed it)")
-    m = live_marker(core.qa_out_of(project_dir(project)))
-    expected_rid = str(
-        (m.get("run_id") if m and m.get("slug") == slug else None)
-        or run_folder.brief_fields(run, slug).get("run_id")
-        or ""
-    )
-    doc = run_folder.attempt(run, slug, expected_rid) or {}
-    status = str(doc.get("status") or "")
-    closed = ""
-    if status.upper() in ("", "INCOMPLETE"):  # it never reached `finish --close`: its browser's state is unknown
-        runfile.save_signals(run, slug)
-        closed = runfile.close_browser("crashed")
+    owed, closed = audit.at_teardown(run, slug)  # an explorer that never closed its run: its signals saved
     marker_stop(project)
-    path, handoff = report.write_report_with_handoff(run, index=index)
+    page = run_folder.run_file(run, slug).name
+    known = {page: (owed.run, owed.triaged)} if owed.run is not None and owed.triaged is not None else {}
+    path, handoff = report.write_report_with_handoff(run, index=index, triaged=known)
     ingest.ingest_pending(run)  # after the report, which reads the run once; never raises
     pruned = prune(project, run=run)
     nxt = runstate.next_action(run, slug)

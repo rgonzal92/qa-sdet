@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import Base, FakeBrowser, cli, core, done
+from support import PLAN1, RUN1, Base, Browser, Closing, FakeBrowser, cli, core, done
 
 from qa_sdet import bug_memory, evidence, ops, report, run_folder, workspace
 
@@ -559,53 +559,41 @@ class TicketFolderRename(Base):
             con.close()
 
 
-class Teardown(Base):
-    """`qa-mem teardown <project> <run-folder> <slug> [--no-index]`: the coordinator's one call after each explorer (marker
-    stop, the report in one pass, prune, next-action), printing what it needs to read instead of REPORT.md."""
+class Teardown(Closing):
+    """`qa-mem teardown <project> <run-folder> <slug> [--no-index]`: the coordinator's one call after each explorer (the
+    close's rescue, marker stop, the report in one pass, prune, next-action), printing what it needs to read instead of
+    REPORT.md."""
 
     def setUp(self):
         super().setUp()
-        from support import PLAN1, RUN1
+        run_folder.plan(self.d).write_text(json.dumps(PLAN1))
+        (self.d / "scratch").mkdir()
+        (self.d / "scratch" / "x.txt").write_text("x")
+        self.dispatch(extra="MAY CHANGE: nothing (the user approved no change)\n")
+        self.logs()
 
-        self.config(app="x", qaBaseUrl="https://qa.example", allowedHosts=["qa.example"])
-        self.run = self.rundir("PROJ-1", plan=PLAN1, runs=[("form", {**RUN1, "run_id": "ticket-form-1"})])
-        (self.run / "scratch").mkdir()
-        (self.run / "scratch" / "x.txt").write_text("x")
-        run_folder.brief(self.run, "form").write_text(
-            "# Explorer brief\nroute: /form\ntarget: https://qa.example/form\nslug: form\nmode: ticket\n\n"
-            "MAY CHANGE: nothing (the user approved no change)\n"
-        )
-        ops.marker_start(self.proj, run_dir=self.run, slug="form")
-
-    def teardown(self, *extra, status="COMPLETED"):
-        from qa_sdet import runfile
-
-        f = run_folder.run_file(self.run, "form")
-        f.write_text(json.dumps({**json.loads(f.read_text()), "status": status}))
-        with (
-            mock.patch.object(runfile, "save_signals", return_value=[]) as saved,
-            mock.patch.object(runfile, "close_browser", return_value="browser closed") as closed,
-        ):
-            code, out, err = cli("teardown", str(self.proj), str(self.run), "form", *extra)
-        return code, out, err, saved.call_count + closed.call_count
+    def down(self, *extra, status="COMPLETED"):
+        """(exit code, what it printed, the rescue's browser calls: 1 for the signals saved, 1 for the close)."""
+        self.run_file(**{**RUN1, "status": status})
+        b = Browser()
+        code, out = self.teardown(*extra, browser=b)
+        return code, out, b.saved() + b.closed()
 
     def test_one_call_stops_the_marker_reports_prunes_and_says_what_next(self):
-        code, out, err, closing = self.teardown()
-        self.assertEqual(code, 0, err)
+        code, out, closing = self.down()
+        self.assertEqual(code, 0, out)
         self.assertFalse((self.home / ".active").exists())
-        self.assertTrue((self.run / "REPORT.md").is_file())
+        self.assertTrue((self.d / "REPORT.md").is_file())
         self.assertTrue((self.proj / "qa-out/README.md").is_file())
-        self.assertFalse((self.run / "scratch").exists())  # pruned
-        from qa_sdet import report
-
-        text = (self.run / "REPORT.md").read_text()
+        self.assertFalse((self.d / "scratch").exists())  # pruned
+        text = (self.d / "REPORT.md").read_text()
         self.assertIn(report.report_digest(text), out)  # REPORT.md's title, status line and Summary
         self.assertIn("## Summary", out)
         self.assertNotIn("## Test cases", out)  # the digest, not the whole report
-        handoff = report.render_handoff(self.run)
+        handoff = report.render_handoff(self.d)
         self.assertIn(handoff.split("\n\n")[1], out)  # the handoff's status line
         self.assertIn("## What to do", out)
-        self.assertIn(f"REPORT: {self.run / 'REPORT.md'}", out)
+        self.assertIn(f"REPORT: {self.d / 'REPORT.md'}", out)
         nxt = json.loads(out.strip().splitlines()[-1].removeprefix("next-action: "))
         self.assertEqual(nxt["action"], "continue")
         self.assertEqual(
@@ -620,37 +608,38 @@ class Teardown(Base):
         from qa_sdet import runstate
 
         for extra in ((), ("--no-index",)):
-            code, out, err, closing = self.teardown(*extra)
-            self.assertEqual((code, closing), (0, 0), err)
+            code, out, closing = self.down(*extra)
+            self.assertEqual((code, closing), (0, 0), out)
         for action in ("abort", "continue"):  # an app that is down: the sign-in is fine
             with mock.patch.object(runstate, "next_action", return_value={"action": action, "block_scope": "page"}):
-                self.assertEqual(self.teardown()[3], 0)
+                self.assertEqual(self.down()[2], 0)
         expired = {"action": "recover_sso", "block_scope": "session", "reason": "x"}
         with mock.patch.object(runstate, "next_action", return_value=expired):
-            self.assertEqual(self.teardown("--no-index")[3], 1)
-        self.assertEqual(self.teardown("--no-index", status="INCOMPLETE")[3], 2)  # saved and closed
+            self.assertEqual(self.down("--no-index")[2], 1)
+        self.assertEqual(self.down("--no-index", status="INCOMPLETE")[2], 2)  # saved and closed
 
     def test_no_index_leaves_the_qa_out_index_alone(self):
-        self.assertEqual(self.teardown("--no-index")[0], 0)
-        self.assertTrue((self.run / "REPORT.md").is_file())
+        self.assertEqual(self.down("--no-index")[0], 0)
+        self.assertTrue((self.d / "REPORT.md").is_file())
         self.assertFalse((self.proj / "qa-out/README.md").exists())
 
     def test_an_explorer_that_ended_without_finish_gets_its_signals_saved_and_its_browser_closed(self):
-        code, _, err, closing = self.teardown(status="INCOMPLETE")
-        self.assertEqual((code, closing), (0, 2), err)
-        self.assertEqual(json.loads(run_folder.run_file(self.run, "form").read_text())["status"], "INCOMPLETE")
+        code, out, closing = self.down(status="INCOMPLETE")
+        self.assertEqual((code, closing), (0, 2), out)
+        self.assertEqual(self.doc()["status"], "INCOMPLETE")
 
     def test_the_report_reads_the_run_once(self):
-        from qa_sdet import ingest, report, results, signals
+        from qa_sdet import ingest, results, signals
 
-        for call in (report.write_report, report.write_report_with_handoff, lambda run: self.teardown()):
+        for call in (report.write_report, report.write_report_with_handoff, lambda run: self.down()):
+            self.run_file(**RUN1)
             with (
                 mock.patch.object(results, "load_run", wraps=results.load_run) as loads,
                 mock.patch.object(signals, "triage_signals", wraps=signals.triage_signals) as triage,
                 mock.patch.object(core, "connect_ro", wraps=core.connect_ro) as opened,
                 mock.patch.object(ingest, "ingest_pending", return_value=0),  # teardown's own read, after the report
             ):
-                call(self.run)
+                call(self.d)
             self.assertEqual((loads.call_count, triage.call_count), (1, 1), call)  # one run file
             self.assertLessEqual(opened.call_count, 1, call)  # the memory DB, read-only, at most once
 
@@ -658,11 +647,10 @@ class Teardown(Base):
         from qa_sdet import ingest
 
         with mock.patch.object(ingest, "ingest_pending", wraps=ingest.ingest_pending) as saved:
-            self.teardown()
+            self.down()
         saved.assert_called_once()
-        self.assertEqual(Path(saved.call_args.args[0]).resolve(), self.run.resolve())
-        f = run_folder.run_file(self.run, "form")
-        self.assertTrue(f.with_name(f.name + ".ingested").exists())
+        self.assertEqual(Path(saved.call_args.args[0]).resolve(), self.d.resolve())
+        self.assertTrue(self.f.with_name(self.f.name + ".ingested").exists())
 
     def test_the_digest_is_the_reports_status_line_and_summary(self):
         text = "# X\n\n**Failed** · Confidence: Low (y)\n\n## Summary\n\nA\n\nNeeded:\n\n- B\n\n## The ticket\n\nC\n"
@@ -676,25 +664,14 @@ class Teardown(Base):
     def test_stale_run_file_from_earlier_attempt_triggers_crash_cleanup_and_missing_summary(self):
         """Re-dispatched route where the explorer stopped without writing a new run-<slug>.json: teardown treats the
         older COMPLETED run file as missing (saves signals, closes browser, and logs MISSING in plugin-log)."""
-        from qa_sdet import runfile
-
-        brief = run_folder.brief(self.run, "form")
-        brief.write_text(
-            "# Explorer brief\nroute: /form\ntarget: https://qa.example/form\nslug: form\n"
-            "run_id: ticket-form-2\nmode: ticket\n\nMAY CHANGE: nothing\n"
-        )
+        self.run_file(**{**RUN1, "run_id": "ticket-form-1"})
         old = time.time() - 300
-        rf = run_folder.run_file(self.run, "form")
-        rf.write_text(json.dumps({**json.loads(rf.read_text()), "run_id": "ticket-form-1", "status": "COMPLETED"}))
-        os.utime(rf, (old, old))
-        ops.marker_start(self.proj, run_dir=self.run, slug="form", run_id="ticket-form-2")
-        with (
-            mock.patch.object(runfile, "save_signals", return_value=[]) as saved,
-            mock.patch.object(runfile, "close_browser", return_value="browser closed") as closed,
-        ):
-            code, out, err = cli("teardown", str(self.proj), str(self.run), "form")
-        self.assertEqual(code, 0, err)
-        self.assertEqual((saved.call_count, closed.call_count), (1, 1))
+        os.utime(self.f, (old, old))
+        self.dispatch(rid="ticket-form-2", extra="MAY CHANGE: nothing\n")
+        b = Browser()
+        code, out = self.teardown(browser=b)
+        self.assertEqual(code, 0, out)
+        self.assertEqual((b.saved(), b.closed()), (True, True))
         summaries = [
             r
             for r in map(json.loads, (self.home / "plugin-log.jsonl").read_text().splitlines())
@@ -703,7 +680,7 @@ class Teardown(Base):
         self.assertEqual((summaries[-1]["status"], summaries[-1]["missing_run_file"]), ("MISSING", True))
 
     def test_usage(self):
-        for args in ((), (str(self.proj),), (str(self.proj), str(self.run)), (str(self.proj), str(self.t), "form")):
+        for args in ((), (str(self.proj),), (str(self.proj), str(self.d)), (str(self.proj), str(self.t), "form")):
             self.assertEqual(cli("teardown", *args)[0], 2, args)
 
 

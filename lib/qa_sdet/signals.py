@@ -464,6 +464,29 @@ def sweep_bodies(run_dir, slug, seconds=SWEEP_SECONDS):
             _flush_bodies(h)
 
 
+CONSOLE_SECONDS = 60
+
+
+def save_signals(run_dir: Path, slug: str) -> list[str]:
+    """The browser's console errors and its requests in the page's console and request logs, with every body
+    triage would name read (sweep_bodies): `finish`'s, and teardown's for an explorer that never closed its run. No
+    browser: what an earlier save kept stays, else empty files. The lines to print: bodies still unread."""
+    console = run_folder.browser_file(run_dir, slug, "console")
+    ok, said = session.pw(["console", "error", "--all"], CONSOLE_SECONDS)
+    if ok or not console.is_file():
+        core.write(console, said if ok else "")
+    try:
+        r = sweep_bodies(run_dir, slug)
+    except core.BadInput:  # no browser and no request list: nothing was sent that it could show
+        core.write(run_folder.browser_file(run_dir, slug, "requests"), "")
+        return []
+    return (
+        [f"- {r['left']} call bodies not read yet: run `qa-mem finish` again while the browser is open"]
+        if r["left"]
+        else []
+    )
+
+
 def _sweep_one(index: str, path: str, url: str, deadline: float) -> tuple[str, str, bool | None, str]:
     """Read one call's request and response bodies from the browser (no shared-state mutation, no file unlink).
     Returns (status, op, mutation, raw_body): status is 'skipped' when `deadline` expired before starting, 'ok' when
