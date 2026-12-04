@@ -451,7 +451,10 @@ def _in_words(rep: Report, t):
     said = []
     for b in rep.folder.bugs:
         if results.first_word(b.get("classification")) != "suspected":
-            ref, title = results.bug_ref(b), md.one_line(bug_draft.name(b, rep.folder.run_dir)).rstrip(".")
+            ref, title = (
+                results.bug_ref(b),
+                " ".join(bug_draft.name(b, rep.folder.run_dir).split()).rstrip("."),
+            )  # escaped once, as a paragraph
             said.append(f"{title} ({ref}, {severity(b)})" if title and title != ref else f"{ref} ({severity(b)})")
     tail = f"{_and(unmet)} {'is' if len(unmet) == 1 else 'are'} not met" if unmet else ""
     return _sentence("; ".join(said) + (f", so {tail}" if said and tail else tail))

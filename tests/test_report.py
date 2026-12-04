@@ -2003,6 +2003,15 @@ class Sections(Rendering):
         self.assertEqual(sections(path2.read_text()), ["Summary", "Test cases"])
         self.assertNotIn("Report validation warnings", handoff2)
 
+    def test_a_defects_title_in_the_summary_is_escaped_once(self):  # one_line, then paragraph: `a\\\|b`
+        bug = {"id": "BUG-1", "route": "/form", "title": "Speed a|b cuts\nthe_limit", "severity": "HIGH"}
+        run = {**BUG_FIX_RUN, "bugs": [bug]}
+        d = self.rundir("PROJ-5", plan=BUG_FIX_PLAN, runs=[("form", run)])
+        r = report.write_report_with_handoff(d)[0].read_text()
+        said = section(r, "Summary")
+        self.assertIn("passed on build 2.0. Speed a\\|b cuts the_limit (", said)
+        self.assertNotIn("\\\\", said)
+
     def test_a_complex_feature_has_all_nine_sections(self):
         self.config(app="x", qaBaseUrl="https://qa.example", allowedHosts=["qa.example"])
         plan = {
