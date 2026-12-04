@@ -2,8 +2,9 @@
 frontend importers (JS, TS, Vue, Svelte: static imports, literal dynamic imports, re-exports, tsconfig/jsconfig path
 aliases, index barrels) to the route files, each reached route with its chain, and every spot the walk could not follow
 (a discovery gap). A barrel passes on only the names it re-exports; the climb stops at a file that defines a component
-the router names, and at the app shell (an entry file whose imports lead to the router). Read-only: it reads the --repo folders and the
-code map's route rows, and with `--ticket` the commits naming the key (`git log`) and, when none does, Jira's Development
+the router names, and at the app shell (an entry file whose imports lead to the router). A seed that is a backend handler crosses to the frontend files that call its endpoints (the endpoint bridge), and the
+climb goes on from them; the backend's own call chains (service to service) are not followed. Read-only: it reads the
+--repo folders and the code map's route and endpoint rows, and with `--ticket` the commits naming the key (`git log`) and, when none does, Jira's Development
 field count (an acli view), nothing else; `--save` writes the result to `<run-folder>/.data/consumers.json`."""
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import sqlite3
 from collections import deque
 from pathlib import Path
 
-from . import core, scan
+from . import codemap, core, scan
 
 TYPE_CHECKING = False  # mypy reads it as True (pyproject always_true): typing stays out of the import path
 if TYPE_CHECKING:  # NOSONAR
@@ -78,6 +79,15 @@ _JSX_PATH = re.compile(r"\bpath\s*=\s*\{?\s*(['\"`])([^'\"`\n]*)\1")
 _JSX_COMPONENT = re.compile(
     r"\belement\s*=\s*\{\s*<\s*([A-Za-z_$][\w$.]*)|\b(?:component|Component)\s*=\s*\{\s*([A-Za-z_$][\w$.]*)\s*\}"
 )
+# the endpoint bridge: an express-style route a handler defines (scan.SERVER_RE's receivers); a frontend string, the
+# call it is the first argument of (`fetch(`, `api.post(`) and that call's options (`{ method: 'PUT' }`)
+_ROUTE_DEF = re.compile(
+    _NOT_AFTER
+    + r"(?:router|app|server|fastify|api_router|blueprint)\.(get|post|put|patch|delete)\s*\(\s*(['\"`])(/[^'\"`\n]*)\2"
+)
+_STRING = re.compile(r"'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`")
+_CALLEE = re.compile(r"[\w$.]+\s*(?:<[^()\n]*?>)?\s*\(\s*$")
+_OPTIONS = re.compile(r"\s*(?:,\s*\{(?:[^{}]|\{[^{}]*\})*\}\s*)?\)")
 
 
 @core.record
@@ -111,11 +121,22 @@ class Mod:
 class Spot:
     """A place the walk could not follow, before it is shown."""
 
-    kind: str  # dynamic-import | alias | no-route | seed | outside-repos | route-component | no-router
+    kind: str  # dynamic-import | alias | no-route | seed | outside-repos | route-component | no-router | endpoint
     file: str  # the file it is in (absolute), or the seed or route as given
     line: int | None  # where in the file
     text: str  # one line, for the report's discovery gaps
-    extra: dict  # chain, may_load, spec
+    extra: dict  # chain, may_load, spec, endpoint
+
+
+@core.record
+class Endpoint:
+    """One endpoint a backend handler seed serves, with the frontend files that call it."""
+
+    file: str  # the handler (absolute)
+    line: int | None  # where it is defined, when known
+    shown: str  # as the code map or the source writes it ('PUT /api/agency-settings')
+    ref: tuple[str, str]  # (METHOD or '', path): codemap.api_ref's shape
+    callers: list[str]  # the frontend files that call it (absolute)
 
 
 def _strip(src: str, path: str) -> str:
@@ -401,9 +422,8 @@ class Index:
 
 
 # ---------- routes ----------
-def _codemap_rows(repos: Sequence[str]) -> list[tuple[str, str, str]]:
-    """(route, component, router file) of the code map's frontend route rows in the --repo folders; [] with no memory
-    DB or one that can't be read (the router files in the source still name the routes)."""
+def _read_codemap(sql: str) -> list[tuple]:
+    """The rows of one query on the code map; [] with no memory DB or one that can't be read."""
     try:
         con = core.connect_ro()
     except (sqlite3.Error, OSError):
@@ -411,20 +431,36 @@ def _codemap_rows(repos: Sequence[str]) -> list[tuple[str, str, str]]:
     if con is None:
         return []
     try:
-        rows = con.execute(
-            "SELECT page, coalesce(value, ''), coalesce(file, ''), repo FROM codemap "
-            "WHERE kind='route' AND area='frontend' AND page!='*'"
-        ).fetchall()
+        return [tuple(r) for r in con.execute(sql).fetchall()]
     except sqlite3.Error:
         return []
     finally:
         con.close()
+
+
+def _row_file(repo: str, file: str, repos: Sequence[str]) -> tuple[str, int | None] | None:
+    """(the file a code-map row names, absolute, or '' when it names none; its line) for a row in the --repo folders,
+    else None."""
+    real = os.path.realpath(os.path.expanduser(str(repo)))
+    if real not in repos:
+        return None
+    line = re.search(r":(\d+)[\d:-]*$", file.strip())
+    rel = re.sub(r":\d[\d:-]*$", "", file.strip()).removeprefix("./")
+    return (os.path.normpath(os.path.join(real, rel)) if rel else ""), int(line.group(1)) if line else None
+
+
+def _codemap_rows(repos: Sequence[str]) -> list[tuple[str, str, str]]:
+    """(route, component, router file) of the code map's frontend route rows in the --repo folders; [] with no memory
+    DB or one that can't be read (the router files in the source still name the routes)."""
+    rows = _read_codemap(
+        "SELECT page, coalesce(value, ''), coalesce(file, ''), repo FROM codemap "
+        "WHERE kind='route' AND area='frontend' AND page!='*'"
+    )
     out = []
     for page, value, file, repo in rows:
-        real = os.path.realpath(os.path.expanduser(str(repo)))
-        if real in repos and value and not re.search(r"\s", value):
-            rel = re.sub(r":\d[\d:-]*$", "", file.strip()).removeprefix("./")
-            out.append((str(page), str(value), os.path.normpath(os.path.join(real, rel)) if rel else ""))
+        place = _row_file(repo, file, repos)
+        if place is not None and value and not re.search(r"\s", value):
+            out.append((str(page), str(value), place[0]))
     return out
 
 
@@ -546,9 +582,13 @@ def _chain(taint: dict, path: str) -> list[str]:
     return out[::-1]
 
 
-def walk(idx: Index, seeds: dict[str, set[str]], stops: set[str]) -> tuple[dict, set[str]]:
+def walk(
+    idx: Index, seeds: dict[str, set[str]], stops: set[str], via: dict[str, str] | None = None
+) -> tuple[dict, set[str]]:
     """({file: {key: (the file and key it came from) or None for a seed}} of every file reached, the files an importer
-    went on from). The climb stops at `stops`: route files and the app shell."""
+    went on from). The climb stops at `stops`: route files and the app shell. `via`: {frontend file: the backend handler
+    whose endpoint it calls} (the endpoint bridge): the climb starts there too, its chain back through the handler,
+    which is never climbed from (its importers are the backend's)."""
     importers: dict[str, list[Edge]] = {}
     for mod in idx.mods.values():
         for e in mod.edges:
@@ -557,7 +597,11 @@ def walk(idx: Index, seeds: dict[str, set[str]], stops: set[str]) -> tuple[dict,
     for edges in importers.values():
         edges.sort(key=lambda e: (idx.show(e.importer), e.line))
     taint: dict[str, dict] = {f: dict.fromkeys(keys) for f, keys in seeds.items()}
-    queue = deque(sorted(seeds, key=idx.show))
+    via = via or {}
+    for f, handler in via.items():
+        taint.setdefault(handler, {ALL: None})
+        taint.setdefault(f, {ALL: (handler, ALL)})  # a seed keeps its own start
+    queue = deque(sorted(set(seeds) | set(via), key=idx.show))
     queued, climbed = set(queue), set()
     while queue:
         g = queue.popleft()
@@ -688,6 +732,93 @@ def pull_requests(key: str) -> int | None:
     return max(counts) if counts else None
 
 
+# ---------- the endpoint bridge ----------
+def _server(idx: Index, path: str) -> bool:
+    """A backend file, never a frontend caller: in a server folder (scan.SERVER_PATH_RE), or one that defines routes."""
+    repo = idx._repo_of(path)
+    rel = os.path.relpath(path, repo).replace(os.sep, "/")
+    return bool(
+        scan.SERVER_PATH_RE.search(f"/{os.path.basename(repo)}/{rel}") or _ROUTE_DEF.search(idx.mods[path].text)
+    )
+
+
+def _string_calls(idx: Index) -> list[tuple[str, tuple[str, str], bool]]:
+    """(file, (METHOD or '', path), whether it is a call's first argument) of each frontend string that names a URL path
+    ('/api/zones', `${BASE}/zones/${id}`), read with the call it is the first argument of (fetch's default GET,
+    `api.post(`, `{ method: 'PUT' }`); a string with no slash (`request('zones')`) names no path."""
+    out = []
+    for path in sorted(idx.mods):
+        if _server(idx, path):
+            continue
+        text = idx.mods[path].text
+        for m in _STRING.finditer(text):
+            if "/" not in m.group():
+                continue
+            callee = _CALLEE.search(text, text.rfind("\n", 0, m.start()) + 1, m.start())
+            options = _OPTIONS.match(text, m.end()) if callee else None
+            ref = codemap.api_ref((callee.group() if callee else "") + m.group() + (options.group() if options else ""))
+            if ref[1]:
+                out.append((path, ref, bool(callee)))
+    return out
+
+
+def _bridge(idx: Index, seeds: Iterable[str]) -> tuple[list[Endpoint], list[Spot]]:
+    """(the endpoints of each seed that is a backend handler, each with the frontend files that call it; a spot for each
+    endpoint nothing calls). A handler's endpoints are the code map's backend rows for its file (page `*`), else the
+    express-style routes it defines; its callers, the code map's frontend calls of the same endpoint (codemap.same_call)
+    and the frontend strings that name its path."""
+    served: dict[str, list[tuple[int | None, str, tuple[str, str]]]] = {}
+    mapped: list[tuple[str, tuple[str, str]]] = []  # (file, ref) of the code map's frontend calls
+    for page, label, value, file, repo in _read_codemap(
+        "SELECT page, coalesce(label, ''), coalesce(value, ''), coalesce(file, ''), repo FROM codemap WHERE kind='api'"
+    ):
+        place = _row_file(repo, file, idx.repos)
+        first, second = (label, value) if page == "*" else (value, label)  # where each side writes the endpoint
+        ref = codemap.api_ref(first)
+        shown, ref = (first, ref) if ref[1] else (second, codemap.api_ref(second))
+        if place and place[0] and ref[1]:
+            if page == "*":
+                served.setdefault(place[0], []).append((place[1], shown.strip(), ref))
+            else:
+                mapped.append((place[0], ref))
+    endpoints: list[Endpoint] = []
+    for f in seeds:
+        defined = served.get(f) or [
+            (idx.mods[f].text.count("\n", 0, m.start()) + 1, f"{m.group(1).upper()} {m.group(3)}", ("", ""))
+            for m in _ROUTE_DEF.finditer(idx.mods[f].text)
+        ]
+        for line, shown, ref in defined:
+            endpoints.append(Endpoint(f, line, shown, ref if ref[1] else codemap.api_ref(shown), []))
+    if not endpoints:
+        return [], []
+    handlers = {e.file for e in endpoints}
+    # a string outside a call ('/zones' a router's path, a URL constant) counts only with the endpoint's whole path
+    calls = [(f, ref, True) for f, ref in mapped if f in idx.mods] + _string_calls(idx)
+    spots = []
+    endpoints.sort(key=lambda e: (idx.show(e.file), e.line or 0, e.shown))
+    for e in endpoints:
+        e.callers = sorted(
+            {
+                f
+                for f, ref, call in calls
+                if f not in handlers and codemap.same_call(e.ref, ref) and (call or ref[1] == e.ref[1])
+            },
+            key=idx.show,
+        )
+        if e.callers:
+            continue
+        why = (
+            "neither a frontend call in the code map nor a frontend string in the --repo folders names it"
+            if mapped
+            else "no frontend string in the --repo folders names its path, and the code map has no frontend calls "
+            "(/qa-sdet:qa-init maps them)"
+        )
+        where = f"{idx.show(e.file)}:{e.line}" if e.line else idx.show(e.file)
+        text = f"{where} serves {e.shown}, but {why}: the walk can't reach the pages that call it"
+        spots.append(Spot("endpoint", e.file, e.line, text, {"endpoint": e.shown}))
+    return endpoints, spots
+
+
 def _names(idx: Index, files: Iterable[str]) -> str:
     shown = sorted(idx.show(f) for f in files)
     more = f" and {len(shown) - SHOWN} more" if len(shown) > SHOWN else ""
@@ -763,7 +894,7 @@ def _shells(idx: Index, routers: set[str], route_files: set[str]) -> set[str]:
 def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonObj:
     """`consumers`: the walk from the seeds (files and identifiers, and with a `ticket` key the files its commits
     changed) over the --repo folders (real paths), as JSON: `routes` (each reached route with its component, file and
-    chain), `shells`, `unresolved` (the discovery gaps, each with a one-line `text`), `seeds`, `routers` and, with a
+    chain), `shells`, `endpoints` (each endpoint a handler seed serves, with its frontend `callers`), `unresolved` (the discovery gaps, each with a one-line `text`), `seeds`, `routers` and, with a
     ticket, `ticket` (its commits and Jira's pull request count). Same seeds, same source: same output."""
     idx = Index(repos)
     route_files, routers, spots = routes(idx)
@@ -775,14 +906,19 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonOb
         for f, keys in from_commits.items():
             seeds.setdefault(f, set()).update(keys)
         seed_spots += gap
-    taint, climbed = walk(idx, seeds, set(route_files) | shells)
+    endpoints, endpoint_spots = _bridge(idx, seeds)
+    handlers = {e.file for e in endpoints}
+    via: dict[str, str] = {}
+    for e in endpoints:
+        via |= {c: e.file for c in e.callers if c not in via}
+    taint, climbed = walk(idx, {f: k for f, k in seeds.items() if f not in handlers}, set(route_files) | shells, via)
     reached = set(taint)
-    spots += seed_spots + _gaps(idx, reached)
+    spots += seed_spots + endpoint_spots + _gaps(idx, reached - handlers)
     out_routes = []
     for f in sorted(reached & set(route_files)):
         chain = [idx.show(x) for x in _chain(taint, f)]
         out_routes += [{"route": r, "component": c, "file": idx.show(f), "chain": chain} for r, c in route_files[f]]
-    for f in sorted(reached - set(route_files) - shells - climbed):
+    for f in sorted(reached - set(route_files) - shells - climbed - handlers):
         chain = _chain(taint, f)
         text = (
             f"{idx.show(f)} is reached from {idx.show(chain[0])}, but no route file imports it"
@@ -806,6 +942,12 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonOb
         "routes": sorted(out_routes, key=lambda r: (r["route"], r["file"], r["component"])),
         "shells": [
             {"file": idx.show(f), "chain": [idx.show(x) for x in _chain(taint, f)]} for f in sorted(reached & shells)
+        ],
+        "endpoints": [
+            {"endpoint": e.shown, "file": idx.show(e.file)}
+            | ({"line": e.line} if e.line else {})
+            | {"callers": [idx.show(c) for c in e.callers]}
+            for e in endpoints
         ],
         "unresolved": unresolved,
     } | ({"ticket": origin} if ticket else {})

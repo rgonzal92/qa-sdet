@@ -82,6 +82,125 @@ class FixtureWalk(Base):
         self.assertEqual(json.dumps(again, sort_keys=True), json.dumps(self.found, sort_keys=True))
 
 
+HANDLER = "backend/routes/agencySettings.js"  # the backend handler that saves the agency label
+CLIENT = "frontend/src/api/agencySettings.js"  # the frontend calls to it, through request('agency-settings')
+
+
+def map_rows(repo, *rows):
+    """Code-map rows (page, kind, label, value, file) of `repo` in the memory DB, as the mappers write them."""
+    con = core.connect()
+    with con:
+        for page, kind, label, value, file in rows:
+            area = "backend" if page == "*" else "frontend"
+            con.execute(
+                "INSERT INTO codemap(page, kind, label, value, file, repo, area, src) VALUES (?,?,?,?,?,?,?,?)",
+                (page, kind, label, value, file, str(repo.resolve()), area, file.split(":")[0]),
+            )
+    con.close()
+
+
+class EndpointBridge(Base):
+    """A backend handler as the seed crosses to the frontend files that call its endpoints (the code map's matched
+    calls, or a frontend string naming the endpoint's path), and the walk climbs on from them; an endpoint nothing
+    calls is unresolved."""
+
+    BACKEND = (  # the backend mapper's rows for the handler
+        ("*", "api", "GET /api/agency-settings", "the agency's settings", f"{HANDLER}:6"),
+        ("*", "api", "PUT /api/agency-settings", "save the agency's settings (admin only)", f"{HANDLER}:8"),
+    )
+    GET_CALL = ("/agency/settings.html", "api", "load settings", "GET /api/agency-settings", f"{CLIENT}:3")
+    PUT_CALL = ("/agency/settings.html", "api", "save settings", "PUT /api/agency-settings", f"{CLIENT}:5")
+
+    def test_the_handler_reaches_the_pages_that_read_what_it_saves_through_the_code_maps_matched_calls(self):
+        map_rows(APP, *self.BACKEND, self.GET_CALL, self.PUT_CALL)
+        found = walk(self, HANDLER, "--repo", str(APP))
+        routes = {r["route"]: r for r in found["routes"]}
+        frontend = {loc["route"] for loc in KEY["locations"] if loc["id"] != "L5"}  # L5: the export's own handler
+        self.assertLessEqual(frontend | {KEY["origin"]["route"]}, set(routes))
+        self.assertLessEqual(set(routes), frontend | {KEY["origin"]["route"]} | set(KEY["acceptable_routes"]))
+        self.assertEqual(
+            routes["/agency/settings.html"]["chain"], [HANDLER, CLIENT, "frontend/src/pages/AgencySettings.jsx"]
+        )
+        self.assertEqual(
+            routes["/agency/schedule.html"]["chain"],
+            [HANDLER, CLIENT, "frontend/src/state/settingsStore.js", "frontend/src/state/terms.jsx",
+             "frontend/src/pages/ScheduleView.jsx"],
+        )  # fmt: skip
+        self.assertEqual(
+            found["endpoints"],
+            [
+                {"endpoint": "GET /api/agency-settings", "file": HANDLER, "line": 6, "callers": [CLIENT]},
+                {"endpoint": "PUT /api/agency-settings", "file": HANDLER, "line": 8, "callers": [CLIENT]},
+            ],
+        )
+        self.assertEqual(  # the handler is no dead end: it crossed
+            [u for u in found["unresolved"] if u["file"] == HANDLER], []
+        )
+
+    def test_an_endpoint_the_code_map_cannot_match_is_unresolved(self):
+        map_rows(APP, *self.BACKEND, self.PUT_CALL)  # no frontend call to the GET in the map
+        found = walk(self, HANDLER, "--repo", str(APP))
+        self.assertEqual([e["callers"] for e in found["endpoints"]], [[], [CLIENT]])
+        spots = [u for u in found["unresolved"] if u["kind"] == "endpoint"]
+        self.assertEqual(
+            [(u["file"], u["line"], u["endpoint"]) for u in spots], [(HANDLER, 6, "GET /api/agency-settings")]
+        )
+        self.assertIn("GET /api/agency-settings", spots[0]["text"])
+        self.assertIn("/agency/signals.html", {r["route"] for r in found["routes"]})  # the PUT still crossed
+
+    def test_with_no_code_map_the_handlers_own_routes_are_read_and_unmatched_ones_are_unresolved(self):
+        found = walk(self, HANDLER, "--repo", str(APP))  # request('agency-settings') names no URL path
+        self.assertEqual(
+            [(e["endpoint"], e["line"], e["callers"]) for e in found["endpoints"]],
+            [("GET /api/agency-settings", 6, []), ("PUT /api/agency-settings", 8, [])],
+        )
+        spots = [u for u in found["unresolved"] if u["file"] == HANDLER]
+        self.assertEqual([(u["kind"], u["line"]) for u in spots], [("endpoint", 6), ("endpoint", 8)])
+        self.assertIn("/qa-sdet:qa-init", spots[0]["text"])  # no code map: says how to get one
+        self.assertEqual(found["routes"], [])
+
+    def test_a_link_naming_the_whole_path_crosses_to_the_page_that_triggers_the_export(self):
+        found = walk(self, "backend/routes/exports.js", "--repo", str(APP))  # L5: href={`/api/exports/timing.csv?...`}
+        reports = next(loc for loc in KEY["locations"] if loc["id"] == "L5")
+        self.assertEqual(
+            [(r["route"], r["chain"]) for r in found["routes"]],
+            [(reports["route"], ["backend/routes/exports.js", "frontend/src/pages/ReportsPage.jsx"])],
+        )
+        self.assertEqual(found["unresolved"], [])
+
+    def test_a_frontend_string_naming_the_path_crosses_without_a_code_map(self):
+        web = self.t / "web"
+        web.mkdir()
+        git_repo(
+            web,
+            {
+                "server/routes/zones.js": "const router = require('express').Router();\n"
+                "router.get('/api/zones', (req, res) => res.json(list()));\n"
+                "router.post('/api/zones', (req, res) => res.json(add(req.body)));\n"
+                "router.delete('/api/limits/:id', (req, res) => res.end());\nmodule.exports = router;\n",
+                "src/routes.js": "export const routes = [\n  { path: '/zones', component: 'ZoneList' },\n"
+                "  { path: '/admin', component: 'Admin' },\n];\n",
+                "src/ZoneList.jsx": "import { zones } from './api';\nexport function ZoneList() { return zones(); }\n",
+                "src/Admin.jsx": "export function Admin() { return fetch('/api/admin/zones'); }\n",
+                "src/api.js": "export const zones = () => fetch(`${BASE}/zones?page=1`);\n"
+                "export const addZone = z => fetch('/api/zones', { method: 'PUT', body: z });\n",
+            },
+        )
+        found = walk(self, "server/routes/zones.js", "--repo", str(web))
+        self.assertEqual(  # api/admin/zones is another resource; a PUT is no POST
+            {r["route"]: r["chain"] for r in found["routes"]},
+            {"/zones": ["server/routes/zones.js", "src/api.js", "src/ZoneList.jsx"]},
+        )
+        self.assertEqual(
+            [(e["endpoint"], e["callers"]) for e in found["endpoints"]],
+            [("GET /api/zones", ["src/api.js"]), ("POST /api/zones", []), ("DELETE /api/limits/:id", [])],
+        )
+        self.assertEqual(
+            [(u["kind"], u["file"], u["line"]) for u in found["unresolved"]],
+            [("endpoint", "server/routes/zones.js", 3), ("endpoint", "server/routes/zones.js", 4)],
+        )
+
+
 SPA = {  # a React app: a path alias, a barrel, a namespace import, a lazy route and a <Route> router
     "tsconfig.json": '{\n  // the alias the app imports through\n  "compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["src/*"]},},\n}',
     "package.json": '{"dependencies": {"react": "18", "react-router-dom": "6"}}',

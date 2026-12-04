@@ -400,7 +400,7 @@ def cmd_trace_context(args: list[str]) -> int | None:
 
 def cmd_consumers(args: list[str]) -> int | None:
     """The consumer finder (ADR 0014): here, not in cli_memory, so no memory DB is made; it reads the code map's route
-    rows when there is one. `--ticket` seeds it from the commits naming the key too. `--save` writes the JSON it prints
+    and endpoint rows when there is one. `--ticket` seeds it from the commits naming the key too. `--save` writes the JSON it prints
     to <run-folder>/.data/consumers.json."""
     from . import consumers, trace, workspace
 
