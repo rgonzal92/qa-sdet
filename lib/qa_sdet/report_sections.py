@@ -1254,6 +1254,13 @@ def coverage_section(rep: Report):
             "Places the dependency trace could not follow or confirm: the impact map may miss what lies behind them.",
             bullets([f"- {md.paragraph(x)}" for x in gaps]),
         ]
+    ruled = results.ruled_out(rep.folder.plan)
+    if ruled:
+        blocks += [
+            "### Ruled-out Routes",
+            "Routes the consumer finder reached that the dependency trace ruled out: no case covers them.",
+            bullets([f"- {md.paragraph(_sentence(x['route'] + ': ' + x['reason']))}" for x in ruled]),
+        ]
     blocks += not_tested_blocks(rep.runs) + sessions_blocks(rep.runs)
     if rep.warnings:
         blocks += ["### Problems Reading This Folder", bullets([f"- {md.one_line(w)}" for w in rep.warnings])]

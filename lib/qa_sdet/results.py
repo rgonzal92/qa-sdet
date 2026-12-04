@@ -267,12 +267,73 @@ def _off_route(iid: str, item: JsonObj, cid: str, case: JsonObj) -> list[str]:
     ]
 
 
-def impact_warnings(plan: JsonObj) -> list[str]:
-    """The plan lint: what is wrong with plan.json's impact_map (_impact_map_warnings), then each case naming an AC its
-    ticket doesn't list (unknown_acs)."""
+def impact_warnings(plan: JsonObj, run_dir: str | Path | None = None) -> list[str]:
+    """The plan lint: what is wrong with plan.json's impact_map (_impact_map_warnings), its ruled-out routes and, given
+    its run folder, each route the consumer finder's saved walk reached that the plan doesn't account for
+    (_ruled_out_warnings), then each case naming an AC its ticket doesn't list (unknown_acs)."""
     if not isinstance(plan, dict):
         return []
-    return _impact_map_warnings(plan) + unknown_acs(plan_tickets(plan), merged_cases(plan, [], []))
+    return (
+        _impact_map_warnings(plan)
+        + _ruled_out_warnings(plan, run_dir)
+        + unknown_acs(plan_tickets(plan), merged_cases(plan, [], []))
+    )
+
+
+def _ruled_out_said(plan: JsonObj) -> object:
+    sa = plan.get("source_analysis")
+    return sa.get("ruled_out") if isinstance(sa, dict) else None
+
+
+def _ruled(x: object) -> bool:
+    return isinstance(x, dict) and bool(core.norm_route(x.get("route"))) and bool(core.as_text(x.get("reason")).strip())
+
+
+def ruled_out(plan: JsonObj) -> list[JsonObj]:
+    """plan.json's `source_analysis.ruled_out` (references/planning.md): each finder route that is no affected location,
+    {route, reason}, the route normalized; an entry without both rules nothing out."""
+    said = _ruled_out_said(plan) if isinstance(plan, dict) else None
+    return [
+        {"route": core.norm_route(x["route"]), "reason": " ".join(core.as_text(x["reason"]).split())}
+        for x in (said if isinstance(said, list) else [])
+        if _ruled(x)
+    ]
+
+
+def _ruled_out_warnings(plan: JsonObj, run_dir: str | Path | None) -> list[str]:
+    """A ruled_out list that isn't one, or an entry of it without a route and a reason; then (given the run folder) each
+    route the saved walk reached (.data/consumers.json) that is neither an impact_map entry's route, an AC's route (the
+    ticket's own page) nor ruled out, once with its first component. No saved walk: nothing more (ADR 0014)."""
+    said, out = _ruled_out_said(plan), []
+    if said is not None and not isinstance(said, list):
+        out.append(
+            "`source_analysis.ruled_out` must be a list of objects with a route and a reason (references/planning.md)"
+        )
+    elif said:
+        out += [
+            f"source_analysis.ruled_out entry {n} needs a route and a reason"
+            for n, x in enumerate(said, 1)
+            if not _ruled(x)
+        ]
+    if run_dir is None:
+        return out
+    from . import consumers
+
+    known = (
+        {core.norm_route(x.get("route")) for x in impact_items(plan)}
+        | {core.norm_route(a.get("route")) for t in plan_tickets(plan) for a in entries(t, "acs")}
+        | {x["route"] for x in ruled_out(plan)}
+    )
+    for r in consumers.saved_routes(run_dir):
+        route = core.norm_route(r["route"])
+        if route and route not in known:
+            known.add(route)
+            out.append(
+                f"the consumer finder reached {route} ({core.as_text(r.get('component')) or '?'}), which is neither an "
+                "impact_map entry's route nor in source_analysis.ruled_out: make it an affected location, or rule it "
+                "out with a reason"
+            )
+    return out
 
 
 def _impact_map_warnings(plan: JsonObj) -> list[str]:

@@ -2795,6 +2795,40 @@ class DiscoveryGaps(Rendering):
         )
         self.assertEqual(row(r, "Confidence"), ["Confidence", "Medium"])
 
+    def test_ruled_out_routes_are_listed_with_their_reasons_and_cap_nothing(self):  # issue 8, ADR 0014
+        d = self.rundir("2026-11-23-PROJ-1", runs=[("form", self.RUN)])
+        ruled = [
+            {"route": "/billing/", "reason": "shares only the Button primitive"},
+            {"route": "/admin"},  # no reason: rules nothing out, the plan lint says so
+            {"route": "/help", "reason": "imports the  layout wrapper, not the label."},
+        ]
+        bare = self.render()
+        for source, want in (({"summary": "x"}, None), ({"ruled_out": ruled}, True)):
+            with self.subTest(want):
+                (d / ".data/plan.json").write_text(json.dumps({**PLAN1_ANSWERED, "source_analysis": source}))
+                self.assertEqual(cli("report", str(d))[0], 0)
+                r = (d / "REPORT.md").read_text()
+                self.assertEqual(row(r, "Confidence"), ["Confidence", "High"])  # a ruled-out route is no gap
+                if not want:
+                    self.assertNotIn("Ruled-out Routes", r)
+                    self.assertEqual(section(r, "Coverage and Limitations"), section(bare, "Coverage and Limitations"))
+                    continue
+                self.assertIn("### Ruled-out Routes", section(r, "Coverage and Limitations"))
+                self.assertEqual(
+                    section(r, "Ruled-out Routes").strip().splitlines(),
+                    [
+                        "Routes the consumer finder reached that the dependency trace ruled out: no case covers them.",
+                        "",
+                        "- /billing: shares only the Button primitive.",
+                        "- /help: imports the layout wrapper, not the label.",
+                    ],
+                )
+
+    def test_the_handoff_names_a_finder_route_the_plan_leaves_unaccounted(self):
+        d, _ = self.render_run([("form", self.RUN)], plan=PLAN1_ANSWERED)
+        (d / ".data/consumers.json").write_text(json.dumps({"routes": [{"route": "/reports", "component": "Reports"}]}))
+        self.assertIn("- the consumer finder reached /reports (Reports), which is neither", self.handoff(d))
+
     def test_the_structure_check_names_a_high_confidence_over_a_listed_gap(self):
         from qa_sdet import results
 

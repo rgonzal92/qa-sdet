@@ -1370,5 +1370,93 @@ class ImpactWarnings(unittest.TestCase):
         self.assertEqual(results.impact_warnings(self.plan(cases, impact)), [])
 
 
+class FinderRoutesAccountedFor(Base):
+    """The plan lint with the run folder (ADR 0013, 0014): each route the consumer finder's saved walk reached
+    (.data/consumers.json) is an impact_map entry's route, the ticket's own page (an AC's route) or ruled out in
+    `source_analysis.ruled_out` with a reason; none saved, nothing more to say."""
+
+    WALK = {
+        "routes": [
+            {"route": "/billing", "component": "BillingPage", "file": "src/routes.jsx", "chain": []},
+            {"route": "/form", "component": "FormPage", "file": "src/routes.jsx", "chain": []},
+            {"route": "/reports", "component": "ReportsPage", "file": "src/routes.jsx", "chain": []},
+            {"route": "/reports", "component": "ReportsTab", "file": "src/admin.jsx", "chain": []},
+            {"route": "/zones/", "component": "ZoneList", "file": "src/routes.jsx", "chain": []},
+        ],
+        "unresolved": [],
+    }
+
+    def plan(self):
+        tickets = [{**PLAN1["tickets"][0], "acs": [{"id": "AC-1", "text": "Saves 0-130", "route": "/form"}]}]
+        cases = [{"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/zones", "impact_ids": ["IMP-1"]}]
+        impact = [{"id": "IMP-1", "area": "Zone list", "route": "/zones", "covering_cases": ["TC-1"]}]
+        return {**PLAN1, "kind": "plan", "tickets": tickets, "cases": cases, "impact_map": impact}
+
+    def folder(self, walk=None):
+        d = self.rundir("PROJ-1-speed")
+        if walk is not None:
+            (d / ".data/consumers.json").write_text(json.dumps(walk))
+        return d
+
+    def unaccounted(self, route, component):
+        return (
+            f"the consumer finder reached {route} ({component}), which is neither an impact_map entry's route nor in "
+            "source_analysis.ruled_out: make it an affected location, or rule it out with a reason"
+        )
+
+    def test_a_finder_route_neither_affected_nor_ruled_out_is_named_once(self):
+        d = self.folder(self.WALK)
+        ruled = [{"route": "/billing/", "reason": "shares only the Button primitive"}]
+        plan = {**self.plan(), "source_analysis": {"summary": "x", "ruled_out": ruled}}
+        self.assertEqual(results.impact_warnings(plan, d), [self.unaccounted("/reports", "ReportsPage")])
+        analysis = {
+            **plan,
+            "kind": "analysis",
+            "cases": [],
+            "impact_map": [{**plan["impact_map"][0], "covering_cases": []}],
+        }
+        self.assertEqual(results.impact_warnings(analysis, d), [self.unaccounted("/reports", "ReportsPage")])
+
+    def test_ruling_out_every_other_route_quiets_it(self):
+        d = self.folder(self.WALK)
+        ruled = [
+            {"route": "/billing", "reason": "shares only the Button primitive"},
+            {"route": "/reports", "reason": "imports the layout wrapper, not the label"},
+        ]
+        self.assertEqual(results.impact_warnings({**self.plan(), "source_analysis": {"ruled_out": ruled}}, d), [])
+
+    def test_a_ruled_out_entry_without_a_route_or_a_reason_rules_nothing_out(self):
+        d = self.folder(self.WALK)
+        ruled = [
+            {"route": "/billing", "reason": " "},
+            "/reports",
+            {"reason": "no route"},
+            {"route": "/reports", "reason": "imports the layout wrapper, not the label"},
+        ]
+        self.assertEqual(
+            results.impact_warnings({**self.plan(), "source_analysis": {"ruled_out": ruled}}, d),
+            [
+                "source_analysis.ruled_out entry 1 needs a route and a reason",
+                "source_analysis.ruled_out entry 2 needs a route and a reason",
+                "source_analysis.ruled_out entry 3 needs a route and a reason",
+                self.unaccounted("/billing", "BillingPage"),
+            ],
+        )
+        self.assertEqual(
+            results.impact_warnings({**self.plan(), "source_analysis": {"ruled_out": "/billing"}}, d)[:1],
+            [
+                "`source_analysis.ruled_out` must be a list of objects with a route and a reason (references/planning.md)"
+            ],
+        )
+
+    def test_no_saved_walk_or_no_folder_adds_nothing(self):
+        plan = self.plan()
+        for d in (None, self.folder(), self.folder({"routes": "odd"})):
+            with self.subTest(d):
+                self.assertEqual(results.impact_warnings(plan, d), [])
+        (self.folder() / ".data/consumers.json").write_text("{oops")  # the report lists it as a discovery gap
+        self.assertEqual(results.impact_warnings(plan, self.folder()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

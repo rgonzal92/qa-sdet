@@ -544,7 +544,7 @@ def validate_report_artifacts(
         issues += [f"{name} holds an unfilled placeholder: {x}" for x in found(PLACEHOLDER_RE, body)]
         if scrub.redact(body) != body:
             issues.append(f"{name} holds a secret-shaped value the scrubber would redact")
-    return issues + [w for w in results.impact_warnings(rep.folder.plan) if w not in rep.warnings]
+    return issues + [w for w in results.impact_warnings(rep.folder.plan, rep.folder.run_dir) if w not in rep.warnings]
 
 
 def render_report_bundle(

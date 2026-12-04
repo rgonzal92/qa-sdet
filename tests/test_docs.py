@@ -1042,8 +1042,12 @@ class Docs(unittest.TestCase):
             "inaccessible_areas",
             "out_of_scope_findings",
             "Scope Relevance Filter",
+            "source_analysis.ruled_out",
         ):
             self.assertIn(said, trace, said)
+        tier4 = re.search(r"(?m)^  4\. .+$", trace).group(0)  # a Tier 4 finder route is recorded, never dropped
+        self.assertIn("`source_analysis.ruled_out`", tier4)
+        self.assertNotIn("omit", tier4)
         planning = text("references/planning.md")
         impact = planning.split("## Impact map", 1)[1]
         for field in (
@@ -1058,6 +1062,7 @@ class Docs(unittest.TestCase):
             "component",
             "expected",
             "context",
+            "source_analysis.ruled_out",
         ):
             self.assertIn(f"`{field}`", impact, field)
         self.assertIn("affected location", impact)  # one entry each (GLOSSARY.md)

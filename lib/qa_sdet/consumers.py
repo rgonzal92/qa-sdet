@@ -744,6 +744,19 @@ def save(run_dir: str | Path, found: JsonObj) -> Path:
     return path
 
 
+def saved_routes(run_dir: str | Path) -> list[JsonObj]:
+    """The saved walk's `routes` entries that name a route, for the plan lint: [] when none was saved or it can't be
+    read (gap_texts says so)."""
+    try:
+        data = json.loads((Path(run_dir) / ".data" / FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    items = data.get("routes") if isinstance(data, dict) else None
+    return (
+        [r for r in items if isinstance(r, dict) and isinstance(r.get("route"), str)] if isinstance(items, list) else []
+    )
+
+
 def gap_texts(run_dir: str | Path) -> list[str]:
     """The saved walk's unresolved spots, one line each, for the report's discovery gaps: [] when none was saved."""
     path = Path(run_dir) / ".data" / FILE

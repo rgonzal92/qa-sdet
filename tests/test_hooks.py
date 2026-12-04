@@ -534,6 +534,15 @@ class Hooks(Base):
         }
         self.assertEqual(self.written(".data/plan.json", json.dumps(analysis), agent=""), "")  # no cases yet: fine
 
+    def test_a_plan_hears_of_a_finder_route_it_leaves_unaccounted(self):  # ADR 0013: affected or ruled out
+        walk = {"routes": [{"route": "/reports", "component": "ReportsPage"}, {"route": "/billing", "component": "B"}]}
+        self.written(".data/consumers.json", json.dumps(walk), agent="")
+        plan = {"kind": "analysis", "tickets": [{"key": "P-1"}], "cases": []}
+        ruled = {"source_analysis": {"ruled_out": [{"route": "/billing", "reason": "shares only the Button"}]}}
+        said = self.written(".data/plan.json", json.dumps({**plan, **ruled}), agent="")
+        self.assertIn("the consumer finder reached /reports (ReportsPage)", said)
+        self.assertNotIn("/billing", said)
+
     def test_a_plan_hears_what_of_may_change_its_briefs_leave_out(self):
         """Found by the documentation audit: a brief passes on only the first MAY_CHANGE_LINES `may_change` lines, each
         cut to LINE_CHARS characters. The rest never reached the explorer, and its cases ended BLOCKED with no word why.
