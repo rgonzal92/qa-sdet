@@ -168,6 +168,32 @@ class EndpointBridge(Base):
         )
         self.assertEqual(found["unresolved"], [])
 
+    def test_a_service_crosses_through_the_handlers_that_require_it(self):
+        found = walk(self, "backend/services/exportService.js", "--repo", str(APP))
+        reports = next(loc for loc in KEY["locations"] if loc["id"] == "L5")
+        self.assertEqual(
+            [(r["route"], r["chain"]) for r in found["routes"]],
+            [
+                (
+                    reports["route"],
+                    ["backend/services/exportService.js", "backend/routes/exports.js",
+                     "frontend/src/pages/ReportsPage.jsx"],
+                )
+            ],
+        )  # fmt: skip
+        self.assertEqual(
+            [(e["endpoint"], e["file"], e["callers"]) for e in found["endpoints"]],
+            [("GET /api/exports/timing.csv", "backend/routes/exports.js", ["frontend/src/pages/ReportsPage.jsx"])],
+        )
+        self.assertEqual(found["unresolved"], [])  # the handler crossed: no dead end
+
+    def test_the_tickets_changed_files_reach_every_affected_location(self):
+        map_rows(APP, *self.BACKEND, self.GET_CALL, self.PUT_CALL)
+        found = walk(self, *KEY["origin"]["change_files"], "--repo", str(APP))
+        expected = {loc["route"] for loc in KEY["locations"]} | {KEY["origin"]["route"]}
+        self.assertLessEqual(expected, {r["route"] for r in found["routes"]})
+        self.assertLessEqual({r["route"] for r in found["routes"]}, expected | set(KEY["acceptable_routes"]))
+
     def test_a_frontend_string_naming_the_path_crosses_without_a_code_map(self):
         web = self.t / "web"
         web.mkdir()

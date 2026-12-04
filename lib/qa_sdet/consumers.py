@@ -2,8 +2,8 @@
 frontend importers (JS, TS, Vue, Svelte: static imports, literal dynamic imports, re-exports, tsconfig/jsconfig path
 aliases, index barrels) to the route files, each reached route with its chain, and every spot the walk could not follow
 (a discovery gap). A barrel passes on only the names it re-exports; the climb stops at a file that defines a component
-the router names, and at the app shell (an entry file whose imports lead to the router). A seed that is a backend handler crosses to the frontend files that call its endpoints (the endpoint bridge), and the
-climb goes on from them; the backend's own call chains (service to service) are not followed. Read-only: it reads the
+the router names, and at the app shell (an entry file whose imports lead to the router). A backend handler, a seed or one the climb reaches (a service's importer), crosses to the frontend files that call its
+endpoints (the endpoint bridge), and the climb goes on from them; what a handler calls downward is not followed. Read-only: it reads the
 --repo folders and the code map's route and endpoint rows, and with `--ticket` the commits naming the key (`git log`) and, when none does, Jira's Development
 field count (an acli view), nothing else; `--save` writes the result to `<run-folder>/.data/consumers.json`."""
 
@@ -130,7 +130,7 @@ class Spot:
 
 @core.record
 class Endpoint:
-    """One endpoint a backend handler seed serves, with the frontend files that call it."""
+    """One endpoint a backend handler (a seed, or reached from one) serves, with the frontend files that call it."""
 
     file: str  # the handler (absolute)
     line: int | None  # where it is defined, when known
@@ -894,7 +894,7 @@ def _shells(idx: Index, routers: set[str], route_files: set[str]) -> set[str]:
 def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonObj:
     """`consumers`: the walk from the seeds (files and identifiers, and with a `ticket` key the files its commits
     changed) over the --repo folders (real paths), as JSON: `routes` (each reached route with its component, file and
-    chain), `shells`, `endpoints` (each endpoint a handler seed serves, with its frontend `callers`), `unresolved` (the discovery gaps, each with a one-line `text`), `seeds`, `routers` and, with a
+    chain), `shells`, `endpoints` (each endpoint a seed or reached handler serves, with its frontend `callers`), `unresolved` (the discovery gaps, each with a one-line `text`), `seeds`, `routers` and, with a
     ticket, `ticket` (its commits and Jira's pull request count). Same seeds, same source: same output."""
     idx = Index(repos)
     route_files, routers, spots = routes(idx)
@@ -908,10 +908,27 @@ def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonOb
         seed_spots += gap
     endpoints, endpoint_spots = _bridge(idx, seeds)
     handlers = {e.file for e in endpoints}
+    stops = set(route_files) | shells
     via: dict[str, str] = {}
-    for e in endpoints:
-        via |= {c: e.file for c in e.callers if c not in via}
-    taint, climbed = walk(idx, {f: k for f, k in seeds.items() if f not in handlers}, set(route_files) | shells, via)
+    up: dict = {}  # how a service seed reached each handler it crossed through: the chain starts at the service
+    while True:
+        for e in endpoints:
+            via |= {c: e.file for c in e.callers if c not in via}
+        taint, climbed = walk(idx, {f: k for f, k in seeds.items() if f not in handlers}, stops | handlers, via)
+        for f in handlers & set(up):  # walk() starts a crossed handler fresh: put back the climb that reached it
+            taint[f] = up[f]
+        # a handler the climb reached (a service's `require`): it crosses its endpoints too, never climbs on
+        more = sorted((f for f in taint if f not in handlers and _server(idx, f)), key=idx.show)
+        found, more_spots = _bridge(idx, more)
+        if not found:
+            break
+        up |= {f: taint[f] for f in {e.file for e in found}}
+        up |= {f: t for f, t in taint.items() if f not in up and f not in via}
+        endpoints += found
+        endpoint_spots += more_spots
+        handlers |= {e.file for e in found}
+    for f, t in up.items():
+        taint.setdefault(f, t)
     reached = set(taint)
     spots += seed_spots + endpoint_spots + _gaps(idx, reached - handlers)
     out_routes = []
