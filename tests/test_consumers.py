@@ -3,11 +3,13 @@ through their importers to the route files, with every spot it could not follow.
 answer key, tests/fixture-impact/expected-impact.json) and on small repos made here."""
 
 import json
+import subprocess
+from unittest import mock
 
 import report_invariants
 from test_report import row
 
-from support import PLAN1_ANSWERED, ROOT, RUN1, Base, Rendering, cli, git_repo, section
+from support import PLAN1_ANSWERED, ROOT, RUN1, Base, Rendering, cli, done, git, git_repo, section
 
 from qa_sdet import core, report, results
 
@@ -247,6 +249,175 @@ class SmallRepos(Base):
                 code, out, err = cli("consumers", *args)
                 self.assertEqual((code, out), (2, ""))
                 self.assertIn("qa-mem", err)
+
+
+REAL_RUN = subprocess.run  # git runs for real: the commits are a temporary repo's
+# Jira's Development field as a Jira Cloud ticket gives it: a summary string, its id differing per site
+DEV_FIELD = (
+    '{pullrequest={dataType=pullrequest, state=MERGED, stateCount=2}, json={"cachedValue":{"errors":[],"summary":'
+    '{"pullrequest":{"overall":{"count":2,"lastUpdated":null,"stateCount":2,"state":"MERGED","dataType":'
+    '"pullrequest","open":false},"byInstanceType":{}}}},"isStale":false}}'
+)
+
+
+class CommitSeeds(Base):
+    """`--ticket KEY`: the commits on HEAD whose message names the key seed the walk with the files they changed; with
+    none, Jira's Development field (a read-only acli view) tells a change that is not in the local source (a discovery
+    gap) from a ticket with no change info (the named seeds alone, no gap)."""
+
+    def setUp(self):
+        super().setUp()
+        (self.t / "web").mkdir()
+        self.web = git_repo(self.t / "web", SPA)
+        self.calls: list[list[str]] = []
+
+    def commit(self, message, files, repo=None):
+        repo = repo or self.web
+        for rel, text in files.items():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text(text)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", message)
+
+    def walk(self, *args, view=None):
+        """The command's JSON, every process it starts kept in self.calls: git runs; acli is found only with a `view`,
+        and answers `workitem view` with it (a fields object), or fails with it (a string)."""
+
+        def run(argv, **kw):
+            self.calls.append(list(argv))
+            if argv[0] == "git":
+                return REAL_RUN(argv, **kw)
+            if argv[1:4] == ["jira", "workitem", "view"] and isinstance(view, dict):
+                return done(0, out=json.dumps({"key": argv[4], "fields": view}))
+            return done(1, err=view if isinstance(view, str) else "unexpected call")
+
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/acli" if view is not None else None),
+            mock.patch.object(subprocess, "run", side_effect=run),
+        ):
+            return walk(self, *args)
+
+    def routes(self, found):
+        return {r["route"]: r["chain"] for r in found["routes"]}
+
+    def git_verbs(self):
+        return {c[c.index("-C") + 2] for c in self.calls if c[0] == "git"}
+
+    def acli_calls(self):
+        return [c for c in self.calls if c[0] != "git"]
+
+    def test_commits_naming_the_key_seed_the_walk_with_their_changed_files(self):
+        self.commit("PROJ-7: a border on the table", {"src/ui/Table.tsx": "export const Table = () => <table b />;\n"})
+        self.commit("PROJ-70 raise the limit", {"src/lib/limits.ts": "export const max = 140;\n"})  # another ticket
+        self.commit("Tidy the badge\n\nRefs proj-7.", {"src/ui/Badge.tsx": "export const Badge = () => <b />;\n"})
+        found = self.walk("--ticket", "PROJ-7", "--repo", str(self.web))
+        self.assertEqual(
+            self.routes(found),
+            {
+                "/": ["src/ui/Table.tsx", "src/ui/index.ts", "src/pages/Home.tsx"],
+                "/stats": ["src/ui/Badge.tsx", "src/ui/index.ts", "src/pages/Stats.tsx"],
+            },
+        )  # never /zones: PROJ-70 is not PROJ-7
+        commits = found["ticket"]["commits"]
+        self.assertEqual(
+            [(c["subject"], c["files"], c["seeds"]) for c in commits],
+            [
+                ("Tidy the badge", ["src/ui/Badge.tsx"], ["src/ui/Badge.tsx"]),
+                ("PROJ-7: a border on the table", ["src/ui/Table.tsx"], ["src/ui/Table.tsx"]),
+            ],
+        )
+        self.assertTrue(all(len(c["commit"]) == 12 for c in commits))
+        self.assertEqual((found["ticket"]["key"], found["ticket"]["pull_requests"]), ("PROJ-7", None))
+        self.assertEqual((found["seeds"], found["unresolved"]), ([], []))
+        self.assertEqual(self.acli_calls(), [])  # a local commit names it: Jira is not asked
+        self.assertEqual(self.git_verbs(), {"ls-files", "log"})  # the source's files, the commits: reads only
+
+    def test_a_commit_file_the_walk_does_not_read_is_listed_but_no_gap(self):
+        self.commit(
+            "PROJ-7 table and api",
+            {"src/ui/Table.tsx": "export const Table = () => <table b />;\n", "api/views.py": "def table(): ...\n"},
+        )
+        found = self.walk("--ticket", "PROJ-7", "--repo", str(self.web))
+        [commit] = found["ticket"]["commits"]
+        self.assertEqual(
+            (commit["files"], commit["seeds"]), (["api/views.py", "src/ui/Table.tsx"], ["src/ui/Table.tsx"])
+        )
+        self.assertEqual(sorted(self.routes(found)), ["/", "/stats"])
+        self.assertEqual(found["unresolved"], [])
+
+    def test_a_repo_folder_inside_a_larger_git_repository_reads_only_its_own_files(self):
+        mono = self.t / "mono"
+        mono.mkdir()
+        git_repo(mono, {**{f"web/{k}": v for k, v in SPA.items()}, "api/views.py": "def table(): ...\n"})
+        self.commit(
+            "PROJ-7 table and api",
+            {"web/src/ui/Table.tsx": "export const Table = () => <table b />;\n", "api/views.py": "def t(): ...\n"},
+            repo=mono,
+        )
+        found = self.walk("--ticket", "PROJ-7", "--repo", str(mono / "web"))
+        self.assertEqual([c["files"] for c in found["ticket"]["commits"]], [["src/ui/Table.tsx"]])
+        self.assertEqual(sorted(self.routes(found)), ["/", "/stats"])
+
+    def test_no_commit_and_a_development_field_with_pull_requests_is_a_discovery_gap(self):
+        self.commit("PROJ-90 raise the limit", {"src/lib/limits.ts": "export const max = 140;\n"})
+        json_only = DEV_FIELD.split("json=", 1)[1][:-1]  # a site that gives the summary's JSON alone
+        for field in (DEV_FIELD, json_only):
+            with self.subTest(field[:12]):
+                self.calls.clear()
+                view = {"summary": "Agency label", "customfield_10000": field, "customfield_10011": "Epic name"}
+                found = self.walk("src/ui/Table.tsx", "--ticket", "PROJ-9", "--repo", str(self.web), view=view)
+                self.assertEqual(sorted(self.routes(found)), ["/", "/stats"])  # the named seeds still walk
+                self.assertEqual(found["ticket"], {"key": "PROJ-9", "commits": [], "pull_requests": 2})
+                [gap] = found["unresolved"]
+                self.assertEqual((gap["kind"], gap["file"]), ("change-not-local", "PROJ-9"))
+                self.assertIn("2 pull requests for PROJ-9", gap["text"])
+                self.assertIn("not in the local source", gap["text"])
+                self.assertEqual(  # one read-only view, every field: the Development field's id differs per site
+                    self.acli_calls(),
+                    [["/usr/bin/acli", "jira", "workitem", "view", "PROJ-9", "--fields", "*all", "--json"]],
+                )
+                self.assertEqual(self.git_verbs(), {"ls-files", "log"})
+
+    def test_no_commit_and_no_development_info_walks_the_named_seeds_without_a_gap(self):
+        named = self.walk("src/ui/Table.tsx", "--repo", str(self.web))
+        plain = self.t / "plain"  # no git repository: no commit to find
+        plain.mkdir()
+        (plain / "x.js").write_text("export const x = 1;\n")
+        cases = {
+            "no acli": None,
+            "acli fails": "Error: unauthorized: run acli jira auth login",
+            "no Development field": {"summary": "Agency label"},
+            "an empty one": {"summary": "Agency label", "customfield_10000": "{}"},
+            "no pull request": {
+                "customfield_10000": DEV_FIELD.replace("stateCount=2", "stateCount=0").replace('"count":2', '"count":0')
+            },
+            "the word in a text field": {"customfield_10020": "see pullrequest={stateCount=3}"},
+        }
+        for name, view in cases.items():
+            with self.subTest(name):
+                found = self.walk("src/ui/Table.tsx", "--ticket", "PROJ-9", "--repo", str(self.web), view=view)
+                self.assertEqual(found["unresolved"], [])
+                self.assertEqual(found["ticket"]["commits"], [])
+                self.assertIn(found["ticket"]["pull_requests"], (None, 0))
+                self.assertEqual({k: v for k, v in found.items() if k != "ticket"}, named)
+        found = self.walk("--ticket", "PROJ-9", "--repo", str(plain))
+        self.assertEqual((found["routes"], found["ticket"]["commits"]), ([], []))
+        self.assertNotIn("change-not-local", {u["kind"] for u in found["unresolved"]})
+
+    def test_a_ticket_key_is_checked_and_a_walk_needs_seeds_or_a_ticket(self):
+        for args in (("--ticket", "not a key", "--repo", str(self.web)), ("--ticket", "--repo", str(self.web))):
+            with self.subTest(args):
+                code, out, err = cli("consumers", *args)
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("qa-mem", err)
+        self.assertEqual(self.calls, [])
+
+    def test_the_same_commits_give_the_same_output_every_time(self):
+        self.commit("PROJ-7: a border", {"src/ui/Table.tsx": "export const Table = () => <table b />;\n"})
+        first = self.walk("src/lib/limits.ts", "--ticket", "PROJ-7", "--repo", str(self.web))
+        again = self.walk("--ticket", "proj-7", "src/lib/limits.ts", "--repo", str(self.web))
+        self.assertEqual(json.dumps(again, sort_keys=True), json.dumps(first, sort_keys=True))
+        self.assertEqual(sorted(self.routes(first)), ["/", "/stats", "/zones"])
 
 
 class SavedWalk(Rendering):

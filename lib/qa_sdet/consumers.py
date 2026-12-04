@@ -3,7 +3,8 @@ frontend importers (JS, TS, Vue, Svelte: static imports, literal dynamic imports
 aliases, index barrels) to the route files, each reached route with its chain, and every spot the walk could not follow
 (a discovery gap). A barrel passes on only the names it re-exports; the climb stops at a file that defines a component
 the router names, and at the app shell (an entry file whose imports lead to the router). Read-only: it reads the --repo folders and the
-code map's route rows, nothing else; `--save` writes the result to `<run-folder>/.data/consumers.json`."""
+code map's route rows, and with `--ticket` the commits naming the key (`git log`) and, when none does, Jira's Development
+field count (an acli view), nothing else; `--save` writes the result to `<run-folder>/.data/consumers.json`."""
 
 from __future__ import annotations
 
@@ -30,6 +31,11 @@ ALL = "*"  # a taint key, an edge's names: every export of the file
 LAZY = "@lazy"  # a router binding to a lazily imported file: the file is the component
 SHOWN = 3  # files a gap's text names before "and N more"
 _SECRET_NAME = re.compile(r"(?i)^(secrets?|credentials?)\.\w+$")  # left unread, as a trace leaves them
+# the pull request count in Jira's Development field: its summary string (`pullrequest={..., stateCount=2}`), or the
+# JSON inside it (`"pullrequest":{"overall":{"count":2, ...`)
+_PR_COUNT = re.compile(
+    r"\bpullrequest=\{[^{}]*?\bstateCount=(\d+)|\"pullrequest\"\s*:\s*\{\s*\"overall\"\s*:\s*\{[^{}]*?\"count\"\s*:\s*(\d+)"
+)
 
 # tokens the import regexes must not look inside: comments (dropped, newlines kept) and strings (kept as they are)
 _TOKENS = re.compile(r"//[^\n]*|/\*.*?\*/|'(?:[^'\\\n]|\\.)*'|\"(?:[^\"\\\n]|\\.)*\"|`(?:[^`\\]|\\.)*`", re.S)
@@ -612,6 +618,76 @@ def _seeds(idx: Index, given: Sequence[str]) -> tuple[dict[str, set[str]], list[
     return seeds, listed, spots
 
 
+def _key_commits(repo: str, key: str) -> list[tuple[str, str, list[str]]]:
+    """(sha, subject, the files it changed inside `repo`, relative to it) of each commit on HEAD whose message names
+    `key` as a whole word, any case, newest first: one read-only `git log`; [] outside git or with no commit."""
+    out = core.git(
+        repo,
+        "log",
+        "--no-show-signature",
+        "--fixed-strings",
+        "--regexp-ignore-case",
+        f"--grep={key}",  # PROJ-7 finds PROJ-70 too: the word check below drops it
+        "--relative",  # a folder inside a larger repository: its own files, named from it
+        "--name-only",
+        "--format=%x1e%H%x1f%B%x1f",
+        "HEAD",
+        "--",
+    )
+    word = re.compile(rf"(?<![A-Za-z0-9]){re.escape(key)}(?![A-Za-z0-9])", re.I)
+    found = []
+    for part in (out or "").split("\x1e")[1:]:
+        sha, _, rest = part.partition("\x1f")
+        message, _, names = rest.partition("\x1f")
+        if word.search(message):
+            found.append((sha, message.strip().split("\n")[0], [n for n in names.split("\n") if n.strip()]))
+    return found
+
+
+def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Spot]]:
+    """({file: keys} the ticket's commits seed, the `ticket` block of the output, its discovery gap): each commit on HEAD
+    in a --repo folder whose message names the key, with the files it changed; the ones the walk reads are seeds."""
+    seeds: dict[str, set[str]] = {}
+    commits: dict[str, JsonObj] = {}
+    for repo in idx.repos:
+        for sha, subject, rels in _key_commits(repo, key):
+            files = [p for p in (os.path.normpath(os.path.join(repo, r)) for r in rels) if idx.inside(p)]
+            seeds |= {f: {ALL} for f in files if f in idx.mods}
+            entry = commits.setdefault(sha, {"commit": sha[:12], "subject": subject, "files": [], "seeds": []})
+            entry["files"] = sorted({*entry["files"], *(idx.show(f) for f in files)})
+            entry["seeds"] = sorted({*entry["seeds"], *(idx.show(f) for f in files if f in idx.mods)})
+    prs = None if commits else pull_requests(key)  # a commit names it: the change is local, Jira is not asked
+    spots = []
+    if prs:
+        text = (
+            f"Jira's Development field counts {prs} pull request{'s' if prs != 1 else ''} for {key}, but no commit on "
+            "HEAD in the --repo folders names it: the change is not in the local source, so the walk starts from the "
+            "named seeds alone"
+        )
+        spots.append(Spot("change-not-local", key, None, text, {}))
+    return seeds, {"key": key, "commits": list(commits.values()), "pull_requests": prs}, spots
+
+
+def pull_requests(key: str) -> int | None:
+    """The pull requests Jira's Development field counts for `key`, from one read-only `acli jira workitem view` of
+    every field (the field's id differs per site: the custom field shaped like its summary is read); None with no acli,
+    a failed view or no Development field. acli has no dev-status command: the count is all Jira gives."""
+    import shutil
+
+    from . import jira
+
+    acli = shutil.which("acli")
+    data, _ = jira.view_workitem(acli, key, "*all") if acli else (None, None)
+    fields = data.get("fields") if isinstance(data, dict) else None
+    counts = [
+        int(a or b)
+        for name, value in (fields.items() if isinstance(fields, dict) else ())
+        if name.startswith("customfield_") and isinstance(value, str) and value.startswith("{")
+        for a, b in _PR_COUNT.findall(value)
+    ]
+    return max(counts) if counts else None
+
+
 def _names(idx: Index, files: Iterable[str]) -> str:
     shown = sorted(idx.show(f) for f in files)
     more = f" and {len(shown) - SHOWN} more" if len(shown) > SHOWN else ""
@@ -684,14 +760,21 @@ def _shells(idx: Index, routers: set[str], route_files: set[str]) -> set[str]:
     return out
 
 
-def find(given: Sequence[str], repos: Sequence[str]) -> JsonObj:
-    """`consumers`: the walk from the seeds (files and identifiers) over the --repo folders (real paths), as JSON:
-    `routes` (each reached route with its component, file and chain), `shells`, `unresolved` (the discovery gaps, each
-    with a one-line `text`), `seeds` and `routers`. Same seeds, same source: same output."""
+def find(given: Sequence[str], repos: Sequence[str], ticket: str = "") -> JsonObj:
+    """`consumers`: the walk from the seeds (files and identifiers, and with a `ticket` key the files its commits
+    changed) over the --repo folders (real paths), as JSON: `routes` (each reached route with its component, file and
+    chain), `shells`, `unresolved` (the discovery gaps, each with a one-line `text`), `seeds`, `routers` and, with a
+    ticket, `ticket` (its commits and Jira's pull request count). Same seeds, same source: same output."""
     idx = Index(repos)
     route_files, routers, spots = routes(idx)
     shells = _shells(idx, set(routers), set(route_files))
     seeds, listed, seed_spots = _seeds(idx, given)
+    origin: JsonObj = {}
+    if ticket:
+        from_commits, origin, gap = _origin(idx, ticket)
+        for f, keys in from_commits.items():
+            seeds.setdefault(f, set()).update(keys)
+        seed_spots += gap
     taint, climbed = walk(idx, seeds, set(route_files) | shells)
     reached = set(taint)
     spots += seed_spots + _gaps(idx, reached)
@@ -725,7 +808,7 @@ def find(given: Sequence[str], repos: Sequence[str]) -> JsonObj:
             {"file": idx.show(f), "chain": [idx.show(x) for x in _chain(taint, f)]} for f in sorted(reached & shells)
         ],
         "unresolved": unresolved,
-    }
+    } | ({"ticket": origin} if ticket else {})
 
 
 # ---------- the run folder ----------
