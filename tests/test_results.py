@@ -1308,6 +1308,29 @@ class ImpactWarnings(unittest.TestCase):
     def plan(cases, impact, kind="plan"):
         return {**PLAN1, "kind": kind, "cases": cases, "impact_map": impact}
 
+    def test_an_entry_whose_component_names_several_is_named(self):
+        cases = [{"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/zones", "impact_ids": ["IMP-1", "IMP-2"]}]
+        impact = [
+            {
+                "id": "IMP-1",
+                "route": "/zones",
+                "component": "Heading badge and Run dropdown",
+                "covering_cases": ["TC-1"],
+            },
+            {"id": "IMP-2", "route": "/zones", "component": "Zone table", "covering_cases": ["TC-1"]},
+        ]
+        said = [w for w in results.impact_warnings(self.plan(cases, impact)) if "component" in w]
+        self.assertEqual(
+            said,
+            [
+                "IMP-1 (/zones) names several components (Heading badge and Run dropdown): give each one that shows the "
+                "change its own entry; one case may cover them all"
+            ],
+        )
+        for joined in ("Badge, dropdown", "Badge / dropdown", "Badge + dropdown"):
+            impact[0]["component"] = joined
+            self.assertEqual(len([w for w in results.impact_warnings(self.plan(cases, impact)) if "component" in w]), 1)
+
     def test_a_covering_case_on_another_route_is_named(self):
         cases = [
             {"id": "TC-1", "ticket": "PROJ-1", "ac": "AC-1", "route": "/form", "impact_ids": ["IMP-1"]},

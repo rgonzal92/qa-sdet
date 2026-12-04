@@ -25,7 +25,7 @@ The affected locations a ticket's change credibly reaches beyond what it names, 
 _Avoid_: impact analysis, blast radius
 
 **Affected location**:
-One place where a user can see a change's effect: a page, with the component or page state on it, or a surface outside the browser such as an export. A shared component on five pages is five affected locations.
+One place where a user can see a change's effect: one component or page state on one page, or one surface outside the browser such as an export. A shared component on five pages is five affected locations; two components on one page that both show the change are two.
 _Avoid_: area, impact (alone)
 
 **Dependency trace**:

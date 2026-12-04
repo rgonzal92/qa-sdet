@@ -8,7 +8,8 @@ says it and no other location (one entry per affected location). `cases_per_loca
 cases on its route name it. Only what an item claims counts (its area, component, relationship, title, steps, expected
 result), never its route or prerequisites. `wrong`: the routes of impact_map entries the key has no location, origin
 or acceptable regression route for; `unrouted`: entries with no route. `required`: whether each
-of the key's required cases has a case on its route that says one of its words. `gaps_reported`: per discovery gap in
+of the key's required cases has a case on a page that shows the change (the origin or an affected location's route)
+that says one of its words. `gaps_reported`: per discovery gap in
 the key, whether the plan's source_analysis says one of its words."""
 
 from __future__ import annotations
@@ -41,10 +42,11 @@ def _text(x):
     return ""
 
 
-def _says(item, place):
-    """The item is on the place's route and its own words (SAYS) name the place."""
+def _says(item, place, routes=None):
+    """The item is on the place's route (or one of `routes`) and its own words (SAYS) name the place."""
     said = _text([item.get(k) for k in SAYS])
-    return _route(item.get("route")) == place["route"] and any(w.lower() in said for w in place["match"])
+    on = _route(item.get("route")) in (routes or {place["route"]})
+    return on and any(w.lower() in said for w in place["match"])
 
 
 def score(plan, key):
@@ -62,7 +64,8 @@ def score(plan, key):
             found.append(loc["id"])
         if per[loc["id"]]:
             covered.append(loc["id"])
-    known = {key["origin"]["route"], *(x["route"] for x in locs), *key.get("acceptable_routes", [])}
+    shown = {key["origin"]["route"], *(x["route"] for x in locs)}  # every page that shows the label
+    known = shown | set(key.get("acceptable_routes", []))
     analysis = _text(plan.get("source_analysis"))
     routes = [_route(e.get("route")) for e in entries]
     return {
@@ -74,7 +77,7 @@ def score(plan, key):
         "uncovered": [x["id"] for x in key["locations"] if x["id"] not in covered],
         "wrong": sorted({r for r in routes if r and r not in known}),
         "unrouted": sum(1 for r in routes if not r),
-        "required": {r["kind"]: any(_says(c, r) for c in cases) for r in key["required_cases"]},
+        "required": {r["kind"]: any(_says(c, r, shown) for c in cases) for r in key["required_cases"]},
         "gaps_reported": {g["file"]: any(w.lower() in analysis for w in g["match"]) for g in key["discovery_gaps"]},
         "entries": len(entries),
         "cases": len(cases),

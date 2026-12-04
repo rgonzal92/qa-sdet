@@ -183,6 +183,16 @@ class Scoring(unittest.TestCase):
         self.assertEqual(got["found"], [])
         self.assertEqual((got["required"]["role"], got["required"]["persistence"]), (False, False))
 
+    def test_a_required_case_counts_on_any_page_that_shows_the_label(self):
+        plan = {
+            "cases": [
+                {"id": "TC-1", "route": "/agency/signals.html", "title": "A second agency keeps its own label"},
+                {"id": "TC-2", "route": "/agency/audit.html", "title": "An agency that never chose sees the default"},
+            ]
+        }
+        got = score(plan, self.KEY)["required"]
+        self.assertEqual((got["isolation"], got["default"]), (True, False))  # the audit page shows no label
+
     def test_a_regression_check_on_a_list_the_commit_touches_is_not_wrong(self):
         plan = {"impact_map": [{"id": "IMP-1", "route": "/detectors/list.html", "area": "Detector names"}]}
         self.assertEqual(score(plan, self.KEY)["wrong"], [])

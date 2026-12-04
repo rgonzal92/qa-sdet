@@ -226,6 +226,7 @@ def build_rank(runs):
 
 
 IMP_ID = re.compile(r"IMP-\d+")
+SEVERAL = re.compile(r"\s(?:and|&)\s|[,/+]")  # a component field that joins two: "Badge and dropdown"
 
 
 def impact_items(plan: JsonObj) -> list[JsonObj]:
@@ -408,7 +409,7 @@ def uncovered_entries(plan: JsonObj) -> list[JsonObj]:
 def _impact_map_warnings(plan: JsonObj) -> list[str]:
     """What is wrong with plan.json's impact_map: a bad or repeated id, a covering case or a case's impact_ids entry
     that names nothing, a covering case on another route than its entry's, a case's impact_ids and an entry's
-    covering_cases that disagree, and (not in an analysis, which has no cases yet) an entry with neither covering cases
+    covering_cases that disagree, a `component` that joins several (one affected location each, GLOSSARY), and (not in an analysis, which has no cases yet) an entry with neither covering cases
     nor an exclusion_reason. [] without an impact_map."""
     items = plan.get("impact_map")
     if items is None:
@@ -435,6 +436,13 @@ def _impact_map_warnings(plan: JsonObj) -> list[str]:
             out += _off_route(iid, x, tc, by_id[tc])
             if iid not in _impact_ids(by_id[tc]):
                 out.append(f"{iid} names {tc}, but {tc}'s impact_ids don't list {iid}: the two must agree")
+        component = core.as_text(x.get("component")).strip()
+        if SEVERAL.search(component):
+            where = core.norm_route(x.get("route"))
+            out.append(
+                f"{iid}{f' ({where})' if where else ''} names several components ({component}): give each one that "
+                "shows the change its own entry; one case may cover them all"
+            )
         if not analysis and not covering_cases(x) and not core.as_text(x.get("exclusion_reason")).strip():
             out.append(f"{iid} ({core.as_text(x.get('area')) or '?'}) has no covering case and no exclusion_reason")
     named = {str(x["id"]): covering_cases(x) for x in impact_items(plan)}
