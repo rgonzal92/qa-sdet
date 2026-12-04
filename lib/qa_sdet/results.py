@@ -292,6 +292,32 @@ def impact_warnings(plan: JsonObj, run_dir: str | Path | None = None) -> list[st
     )
 
 
+def plain_words_warnings(plan: JsonObj) -> list[str]:
+    """The plan lint's words check, warnings only: the fields a report shows people (each ticket's `overview`, each
+    affected location's `area`, `component` and `expected`) holding a code name (md.code_names), and a ticket of an
+    analysis, plan or ticket run with no overview. The technical fields (`relationship`, `files`, `source_analysis`)
+    are the plan's own record, never read here. Kept out of impact_warnings, which the report's validation repeats
+    into the handoff: the plan hook says these once, as the plan is written."""
+    if not isinstance(plan, dict):
+        return []
+    rule = "write it in the app's own words (references/feature-trace.md, Plain-English output rules)"
+    out = []
+    for t in plan_tickets(plan):
+        overview = core.as_text(t.get("overview")).strip()
+        if not overview and plan.get("kind") in ("analysis", "plan", "ticket"):
+            out.append(
+                f"{t['key']} has no overview: write 2-4 plain sentences on what the ticket changes, why, and what a "
+                "user sees after it (references/planning.md)"
+            )
+        if names := md.code_names(overview):
+            out.append(f"{t['key']} overview names code ({', '.join(names)}): {rule}")
+    for x in impact_items(plan):
+        for field in ("area", "component", "expected"):
+            if names := md.code_names(core.as_text(x.get(field))):
+                out.append(f"{x['id']} {field} names code ({', '.join(names)}): {rule}")
+    return out
+
+
 def plan_gaps(plan: JsonObj, run_dir: str | Path | None = None) -> list[str]:
     """The dispatch gate (ADR 0013): one line per gap that keeps a ticket plan's cases from running: an AC no case of
     its ticket covers (uncovered_acs), then an affected location with no case on its route and no exclusion_reason

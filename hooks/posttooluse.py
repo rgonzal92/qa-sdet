@@ -239,6 +239,7 @@ def file_lint(data):
             if isinstance(doc, dict):
                 warnings += may_change_cut(workspace, doc)
                 warnings += [w + "." for w in results.impact_warnings(doc, p.parent.parent)]
+                warnings += [w + "." for w in results.plain_words_warnings(doc)]
             lint_note = f"qa-sdet: {name}: {' '.join(warnings)}" if warnings else None
             with contextlib.redirect_stderr(io.StringIO()):  # its notes are the user's terminal's
                 ingest.ingest_pending(qa_out, only=p)

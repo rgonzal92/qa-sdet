@@ -33,7 +33,7 @@ Why the guard is shaped this way: ADRs 0001–0003 in `docs/adr/`.
 Shared
 - `core`: config, the DB connection and schema, helpers every module uses
 - `scrub`: redaction of secrets from text, JSON and files
-- `md`: text made safe for Markdown
+- `md`: text made safe for Markdown; the code names text for people must not hold (`code_names`)
 - `contracts`: `JsonObj`, `Verdict` and the run marker's `Marker` (type checker only)
 - `subagents`: each subagent's model and effort from config `subagents`, per platform (Claude Code, Pi): `agents`, the payload dispatch and codemap-scan print
 - `workspace`: the run folder's ground floor: ticket keys and folder names, the project, the `qa-out` lock (`qa_out_lock`), the live run (`live_in`) and its call trace, a brief's fields and MAY CHANGE lines, the plan's `may_change`

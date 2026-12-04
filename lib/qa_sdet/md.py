@@ -1,4 +1,5 @@
-"""Text made safe for Markdown: table cells and rows, list lines, paragraphs and <summary> lines."""
+"""Text made safe for Markdown: table cells and rows, list lines, paragraphs and <summary> lines; and the code names
+text written for people must not hold (code_names)."""
 
 import html
 import re
@@ -54,3 +55,21 @@ def summary_text(v):
     """Text for a <details><summary> line: that line is an HTML block, where Markdown escapes (`\\|`) show as typed,
     so it gets HTML escaping only (no tags, entities as text) and one line."""
     return html.escape(" ".join(str(v if v is not None else "").split()), quote=False)
+
+
+# a source file's extension, as files are named (lowercase); `.html` is a page's URL, not code
+_SOURCE_EXT = r"(?:jsx?|mjs|cjs|tsx?|mts|cts|py|cs|java|kt|vue|svelte|go|rb|php|rs|swift|scss|sass|less|css|sql)"
+_PATH_START = r"(?<![\w/:.-])"  # not inside a word, a path or a URL: a route or a link's own path is no source path
+CODE_NAME_RE = re.compile(
+    r"`[^`\n]+`"  # backticked code
+    rf"|{_PATH_START}(?:[\w.-]+/)*\.data/(?:[\w./-]*[\w/])?"  # a run folder's .data/
+    rf"|{_PATH_START}/?(?:[\w.-]+/)*[\w-]+\.{_SOURCE_EXT}(?![\w-])"  # a source file, with its folders
+    rf"|{_PATH_START}(?:/(?:[\w.-]+/)+|(?:[\w.-]+/)*)(?:src|lib)/[\w./-]*\w"  # a path through a source folder
+)
+
+
+def code_names(text: object) -> list[str]:
+    """The code names in text written for people (the plan's overview and affected-location fields, a report), in order,
+    each once: backticked code, `.data/`, a source file (`main.js`, `src/x.js`) or a path through a `src` or `lib`
+    folder. A route (`/agency/signals.html`), a URL, quoted on-screen text and camelCase words are not code names."""
+    return list(dict.fromkeys(m.group() for m in CODE_NAME_RE.finditer(str(text or ""))))

@@ -499,7 +499,8 @@ class Hooks(Base):
         }
         self.assertIn("repeats id TC-1", self.written(".data/plan.json", json.dumps(plan), agent=""))
         # an approval the tool can't read approves nothing: the coordinator hears it when it writes the plan
-        plan = lambda v: json.dumps({"kind": "ticket", "tickets": [{"key": "P-1"}], "cases": [], "may_change": v})
+        ticket = {"key": "P-1", "overview": "Speed limits over 130 are refused. A user sees an error."}
+        plan = lambda v: json.dumps({"kind": "ticket", "tickets": [ticket], "cases": [], "may_change": v})
         for odd in ("create zones", {"zones": "create"}, ["create zones", 7], ["none"]):
             said = self.written(".data/plan.json", plan(odd), agent="")
             self.assertIn("`may_change` must be a list of plain lines", said, odd)
@@ -534,6 +535,15 @@ class Hooks(Base):
         }
         self.assertEqual(self.written(".data/plan.json", json.dumps(analysis), agent=""), "")  # no cases yet: fine
 
+    def test_a_plan_hears_of_code_names_in_its_plain_fields_and_a_missing_overview(self):  # spec #12, section 5
+        impact = [{"id": "IMP-1", "area": "Zones", "component": "Limit column (src/x.js)", "relationship": "main.js",
+                   "covering_cases": [], "exclusion_reason": "needs production data"}]  # fmt: skip
+        plan = {"kind": "plan", "tickets": [{"key": "P-1"}], "cases": [], "impact_map": impact}
+        said = self.written(".data/plan.json", json.dumps(plan), agent="")
+        self.assertIn("IMP-1 component names code (src/x.js)", said)
+        self.assertIn("P-1 has no overview", said)
+        self.assertNotIn("main.js", said)  # `relationship` is the plan's technical record
+
     def test_a_plan_hears_of_a_finder_route_it_leaves_unaccounted(self):  # ADR 0013: affected or ruled out
         walk = {"routes": [{"route": "/reports", "component": "ReportsPage"}, {"route": "/billing", "component": "B"}]}
         self.written(".data/consumers.json", json.dumps(walk), agent="")
@@ -549,7 +559,8 @@ class Hooks(Base):
         """
 
         n, chars = workspace.MAY_CHANGE_LINES, workspace.LINE_CHARS
-        plan = lambda v: json.dumps({"kind": "ticket", "tickets": [{"key": "P-1"}], "cases": [], "may_change": v})
+        ticket = {"key": "P-1", "overview": "Speed limits over 130 are refused. A user sees an error."}
+        plan = lambda v: json.dumps({"kind": "ticket", "tickets": [ticket], "cases": [], "may_change": v})
         said = self.written(".data/plan.json", plan([f"create zone {i}" for i in range(n + 3)]), agent="")
         self.assertIn(f"`may_change` has {n + 3} lines", said)
         self.assertIn(f"only the first {n}", said)
