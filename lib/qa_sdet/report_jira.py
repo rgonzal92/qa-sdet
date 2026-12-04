@@ -20,7 +20,6 @@ if TYPE_CHECKING:  # NOSONAR
 _MD_ESCAPE_RE = re.compile(r"([\\*_`~])")
 # an AC status as the comment says it (Requires Clarification is `Needs answer: Qn`, Met is said alone)
 _AC_SAID = {"Not Met": "Not met", "Not Verified": "Not verified", "Partially Met": "Partially met"}
-_RANK = ("Blocking", "High")  # the questions a comment lists, by results.question_rank
 # a BLOCKED reason that is a case's own result (results.blocked_reasons: `TC-4 blocked`, `3 cases (TC-1 to TC-3) not run:
 # …`): that case's line says it
 _CASE_REASON_RE = re.compile(r"(?:\S+|\d+ cases \([^)]*\)) (?:blocked|not run)(?::|$)")
@@ -95,7 +94,7 @@ def _status(rep: Report, t):
 def _tested(rep: Report, t):
     """What was tested, one sentence: the first of the ticket's overview (one ticket: else the plan's objective), else
     its summary; then its changed requirements and, when it passed, its fix."""
-    said = _flat(t.get("overview")) or (_flat(rep.folder.plan.get("objective")) if rep.single else "")
+    said = report_sections.overview(rep, t)
     lead = re.split(r"(?<=[.!?])\s+", said, maxsplit=1)[0] if said else ""
     summary = _md_text(t.get("summary"))
     out = [_sentence(_md_text(lead)) if lead else f"Tested: {_sentence(summary)}" if summary else ""]
@@ -235,7 +234,6 @@ def _questions(rep: Report, t, title, assumed="Tested as"):
     """`- Q1 (High) <question> Tested as: <assumption>.`: the ticket's open blocking and high questions, then the
     questions its inconclusive cases leave, each by the Qn REPORT.md's Questions gives it."""
     key, entries = t["key"], report_sections.question_entries(rep)
-    owner = {x["text"].lower(): x.get("ticket") for x in results.question_items(rep.folder.plan, "")}
     mine = {c["id"] for c in rep.info[key].mine}
     lines = []
     for qid, q, c in entries:
@@ -245,10 +243,12 @@ def _questions(rep: Report, t, title, assumed="Tested as"):
                 lines.append(f"- {qid} What should {_md_text(name)} expect?")
         elif (
             not q["resolved"]
-            and (rank := results.question_rank(q)) < len(_RANK)
-            and results.question_of({"ticket": owner.get(q["text"].lower())}, key, rep.folder.keys)
+            and (rank := results.question_rank(q)) < 2  # blocking and high only
+            and results.question_of(q, key, rep.folder.keys)
         ):
-            line = f"- {qid} ({_RANK[rank]}) {_sentence(_md_text(report_blocks.question_said(q)))}"
+            line = (
+                f"- {qid} ({report_blocks.QUESTION_RANK[rank]}) {_sentence(_md_text(report_blocks.question_said(q)))}"
+            )
             line += f" {assumed}: {_sentence(_md_text(x))}" if (x := q.get("assumption")) else ""
             lines.append(line)
     return _part(title, lines)
@@ -281,14 +281,9 @@ def plan_comment(rep: Report, t: JsonObj) -> str:
     n_ac, items = len(results.entries(t, "acs")), report_sections.impact_of(rep, t)
     uncovered = results.uncovered_acs(t, i.mine + i.prior)
     covered = [x for x in items if report_sections.on_route_cases(rep, x)]
-    cover = [
-        f"{n_ac - len(uncovered)} of {report_sections.criteria(n_ac)}" if n_ac else "",
-        f"{len(covered)} of {len(items)} affected locations" if items else "",
-    ]
     n = len(i.mine + i.prior)
     said = [
-        f"{report_blocks.plural(n, 'case')} cover{'s' * (n == 1)}"
-        + (f" {' and '.join(x for x in cover if x)}" if any(cover) else "")
+        report_sections.cover_said(n, n_ac, n_ac - len(uncovered), len(items), len(covered))
         + (f": {_places(covered)}." if covered else ".")
         if n
         else "No cases are planned yet."

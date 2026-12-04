@@ -16,6 +16,7 @@ from .report_blocks import (
     CASE_WORD,
     KEPT_VERB,
     QUESTION_LEAD,
+    QUESTION_RANK,
     RESULT_SAID,
     Folder,
     TicketResult,
@@ -526,16 +527,9 @@ def _lead(rep: Report):
     if rep.kind == "analysis":
         return f"The analysis found {criteria(n_ac)}{places}. No cases are planned yet."
     if unrun(rep):
-        acs = n_ac - len(_uncovered(rep))
         covered = sum(bool(on_route_cases(rep, x)) for x in items)
-        cover = [
-            f"{acs} of {criteria(n_ac)}" if n_ac else "",
-            f"{covered} of {len(items)} affected locations" if items else "",
-        ]
-        what = " and ".join(x for x in cover if x)
-        n = len(all_cases(rep))
-        verb = "covers" if n == 1 else "cover"
-        return f"The plan's {plural(n, 'case')}" + (f" {verb} {what}" if what else "") + f". {NOTHING_RAN}"
+        said = cover_said(len(all_cases(rep)), n_ac, n_ac - len(_uncovered(rep)), len(items), covered)
+        return f"The plan's {said}. {NOTHING_RAN}"
     on = f" on build {build_text(rep)}" if _known_builds(rep) else ""
     if rep.single:
         t = rep.tickets[0]
@@ -743,13 +737,24 @@ def _case_result(rep: Report, c):
     return {"PASS": "Met", "FAIL": "Not met"}.get(c["status"], f"Not verified: {RESULT_SAID[c['status']]}")
 
 
-def _overview(rep: Report, t):
-    """What the ticket changes, why and what a user sees: its `overview`, else the plan's objective (one ticket: its
-    summary is the title) or its summary (beside other tickets: the heading gives only its key)."""
+def overview(rep: Report, t):
+    """What the ticket changes, why and what a user sees: its `overview`, else (one ticket, whose summary is the title)
+    the plan's objective; '' when neither says it."""
     said = " ".join(core.as_text(t.get("overview")).split())
-    if said or rep.multi:
-        return said or _sentence(" ".join(core.as_text(t.get("summary")).split()))  # beside others, no title says it
-    return " ".join(core.as_text(rep.folder.plan.get("objective")).split())
+    return said or (" ".join(core.as_text(rep.folder.plan.get("objective")).split()) if rep.single else "")
+
+
+def cover_said(n_cases, n_ac, acs, n_items, covered):
+    """`9 cases cover 5 of 5 acceptance criteria and 7 of 7 affected locations`: what a plan's cases cover."""
+    what = " and ".join(
+        x
+        for x in (
+            f"{acs} of {criteria(n_ac)}" if n_ac else "",
+            f"{covered} of {n_items} affected locations" if n_items else "",
+        )
+        if x
+    )
+    return plural(n_cases, "case") + (f" {'covers' if n_cases == 1 else 'cover'} {what}" if what else "")
 
 
 def ticket_section(rep: Report, t):
@@ -783,7 +788,8 @@ def ticket_section(rep: Report, t):
     ]
     keep = [0, 1] + ([2] if has_cases else []) + ([3] if ran else [])
     head = ("AC", "Acceptance criterion", "Cases", "Result")
-    blocks = [md.paragraph(x)] if (x := _overview(rep, t)) else []
+    said = overview(rep, t) or (_sentence(" ".join(core.as_text(t.get("summary")).split())) if rep.multi else "")
+    blocks = [md.paragraph(said)] if said else []  # beside other tickets, the heading gives only its key
     blocks += [table([head[k] for k in keep], [[r[k] for k in keep] for r in rows])] if rows else []
     return blocks
 
@@ -1228,7 +1234,7 @@ def questions_section(rep: Report, t=None):
             tag = f" ({md.cell(c['ticket'])})" if rep.multi and c.get("ticket") in rep.folder.keys else ""
             items.append(f"- **{qid}{tag}** What should {md.cell(name)} expect? It came out inconclusive.")
             continue
-        rank = "resolved" if q["resolved"] else ("Blocking", "High", "Low")[results.question_rank(q)]
+        rank = "resolved" if q["resolved"] else QUESTION_RANK[results.question_rank(q)]
         rank += f", {md.cell(owner)}" if rep.multi and (owner := _question_ticket(rep, q)) else ""
         pages = [str(w) for w in q["where"] if str(w).startswith("/")]
         lines = [f"- **{qid} ({rank})** {md.cell(_sentence(question_said(q)))}"]
