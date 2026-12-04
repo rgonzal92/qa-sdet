@@ -878,7 +878,7 @@ Before any run file exists, every ticket shows ⏳ NOT STARTED (an unreadable ru
 - `**Defects**`: the ticket's bugs, `BUG-1 (HIGH) <title>` (a bug not CONFIRMED names its classification too, `HIGH, SUSPECTED`; one with no draft here goes by its title and `known bug <hash>`), then the Jira key memory links or `not filed yet`; then each Jira key its cases name.
 - `**Open questions**`: its open blocking and high questions, `Q1 (High) <question> Tested as: <assumption>.`, and what each inconclusive case asks, by REPORT.md's Qn; never a low one.
 
-Before a run, a plan's comment says `**QA Status:** Not tested yet — test plan ready`, how many of the ticket's ACs and affected locations its cases cover (each covered location named by page, each one without a case or left out said), and `**Questions before testing**`: the blocking and high ones. It holds no verdict or result; the handoff offers it as optional to post.
+Before a run, a plan's comment says `**QA Status:** Not tested yet — test plan ready`, how many of the ticket's ACs and affected locations its cases cover (each covered location named by page, each one without a case or left out said), and `**Questions before testing**` (`Until answered: <assumption>`): the blocking and high ones. It holds no verdict or result; the handoff offers it as optional to post.
 
 Text from the ticket, the plan or a page is put on one line, and its `\`, `*`, `_`, backtick, `~` and `](` get a backslash, so pasting never turns it into a link, emphasis or code. The renderer never posts to Jira and rewrites (or removes) the file on every render; the handoff's What to do says what to check before posting it.
 

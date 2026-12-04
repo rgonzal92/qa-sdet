@@ -536,7 +536,7 @@ class Sample(Rendering):
         )  # by page
         qs = comment.split("**Questions before testing**\n\n")[1]
         self.assertEqual([ln[:9] for ln in qs.splitlines()], ["- Q1 (Hig", "- Q2 (Hig"])  # blocking and high only
-        self.assertIn(" Tested as: Role comes from ?role=; admin is the default.\n", qs)
+        self.assertIn(" Until answered: Role comes from ?role=; admin is the default.\n", qs)
         self.assertNotIn("Q3", comment)
         self.assertEqual((self.proj / "qa-out" / "impact-plan-0" / "jira-comment.txt").read_text(), comment)
         h = self.handoff(self.proj / "qa-out" / "impact-plan-0")
@@ -574,7 +574,9 @@ class Sample(Rendering):
         for r, drafts, _ in self.comments():
             plain = r.replace("\\", "")
             for text in drafts.values():
-                for qid, rank, said in re.findall(r"(?m)^- (Q\d+) (?:\((\w+)\) )?(.+?)(?: Tested as: .*)?$", text):
+                for qid, rank, said in re.findall(
+                    r"(?m)^- (Q\d+) (?:\((\w+)\) )?(.+?)(?: (?:Tested as|Until answered): .*)?$", text
+                ):
                     self.assertIn(rank, ("Blocking", "High", ""), text)
                     head = f"**{qid} ({rank})** " if rank else f"**{qid}** "
                     self.assertIn(head + said.replace("\\", ""), plain, text)

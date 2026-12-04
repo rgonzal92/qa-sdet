@@ -746,7 +746,7 @@ class JiraBundles(Rendering):
             "1. Comment on PROJ-55 (already in Jira, REGRESSED): [BUG-1](bugs/BUG-1.md) Speed accepts 131 (HIGH)\n", r
         )
         self.assertIn(
-            "\n- BUG-1 (HIGH) Speed accepts 131 — PROJ-55\n- BUG-2 (LOW) Name accepts 300 chars — not filed yet\n",
+            "\n- BUG-1 (HIGH) t1 — PROJ-55\n- BUG-2 (LOW) t2 — not filed yet\n",  # the draft's title, as REPORT.md says it
             (d / "jira-comment.txt").read_text(),
         )
         one, two = r.split("\n## Bugs\n")[1].split("### BUG-2 ")

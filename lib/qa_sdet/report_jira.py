@@ -8,6 +8,7 @@ passing case is only counted. Every result is REPORT.md's own (report_sections),
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from . import core, report_blocks, report_sections, results, workspace
 
@@ -236,7 +237,10 @@ def _defects(rep: Report, t):
     for b in i.bugs:
         known = report_blocks.jira_of(b, rep.folder.states)[1]
         filed |= {known} if known else set()
-        title = _md_text(report_blocks.bug_title(b, rep.folder.run_dir)) or "untitled"
+        # the draft's own title first, as REPORT.md's Defects heading names it
+        draft = Path(rep.folder.run_dir) / "bugs" / f"{b['id']}.md" if b.get("id") else None
+        said = (report_blocks.draft_title(draft, "") if draft else "") or report_blocks.bug_title(b, rep.folder.run_dir)
+        title = _md_text(said) or "untitled"
         rating = _md_text(report_blocks.rating(b))
         head = f"{_md_text(b['id'])} ({rating}) {title}" if b.get("id") else f"{title} ({rating})"
         ref = "" if known or b.get("id") or not b.get("hash") else _md_text(report_blocks.bug_label(b))
@@ -247,7 +251,7 @@ def _defects(rep: Report, t):
     return _part("Defects", found)
 
 
-def _questions(rep: Report, t, title):
+def _questions(rep: Report, t, title, assumed="Tested as"):
     """`- Q1 (High) <question> Tested as: <assumption>.`: the ticket's open blocking and high questions, then the
     questions its inconclusive cases leave, each by the Qn REPORT.md's Questions gives it."""
     key, entries = t["key"], report_sections.question_entries(rep)
@@ -265,7 +269,7 @@ def _questions(rep: Report, t, title):
             and results.question_of({"ticket": owner.get(q["text"].lower())}, key, rep.folder.keys)
         ):
             line = f"- {qid} ({_RANK[rank]}) {_sentence(_md_text(report_blocks.question_said(q)))}"
-            line += f" Tested as: {_sentence(_md_text(x))}" if (x := q.get("assumption")) else ""
+            line += f" {assumed}: {_sentence(_md_text(x))}" if (x := q.get("assumption")) else ""
             lines.append(line)
     return _part(title, lines)
 
@@ -318,6 +322,6 @@ def plan_comment(rep: Report, t: JsonObj) -> str:
         [
             "**QA Status:** Not tested yet — test plan ready",
             _md_text(" ".join(said)),
-            _questions(rep, t, "Questions before testing"),
+            _questions(rep, t, "Questions before testing", "Until answered"),
         ]
     )
