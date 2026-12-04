@@ -721,6 +721,28 @@ class Hooks(Base):
         )  # fmt: skip
         self.assertNotIn("hook_error", [r.get("type") for r in self._read_plugin_log()])
 
+    def test_a_goto_to_a_sections_host_page_keeps_the_section_route(self):
+        """#28, ADR 0015: a section keeps its host page's URL, so the explorer's own goto to the bare host page during
+        the section's run lands on the section: what it finds there is the section's."""
+        route = "/workspace#/section/group-a/settings/general"
+        self.config(
+            qaBaseUrl="https://qa.example.com/app", allowedHosts=["qa.example.com"], sectionHosts=["/workspace"]
+        )
+        os.environ["QA_SDET_CONFIG"] = str(core.CONFIG)  # the hook's process reads the sandbox's config
+        run = self.proj / "qa-out/tickets/PROJ-1"
+        run_folder.data(run).mkdir(parents=True)
+        run_folder.brief(run, "sec").write_text(f"# Explorer brief: {route}\n\nroute: {route}\nslug: sec\n")
+        self.default_run(run_dir=str(run), slug="sec")
+        self.pw("playwright-cli -s=qa goto https://qa.example.com/app/workspace && "
+                "playwright-cli -s=qa click \"getByLabel('Name')\"")  # fmt: skip
+        self.pw("playwright-cli -s=qa goto https://qa.example.com/app/other && "
+                "playwright-cli -s=qa click \"getByLabel('Other')\"")  # fmt: skip
+        lines = [json.loads(x) for x in run_folder.browser_file(run, "sec", "auto-locators").read_text().splitlines()]
+        self.assertEqual(
+            [(x.get("route"), x.get("route_hint"), x.get("locator")) for x in lines],
+            [(route, None, "getByLabel('Name')"), (None, "/other", None), ("/other", None, "getByLabel('Other')")],
+        )
+
     def progress(self):
         """The result lines of the trace (the guard's request lines, t q, aside)."""
         lines = [json.loads(x) for x in (self.home / ".active.progress").read_text().splitlines()]

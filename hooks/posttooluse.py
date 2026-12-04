@@ -374,7 +374,7 @@ def capture_locators(data):
     route = hints[-1] if hints else home
     for verb, locs, url in calls:
         if verb == "goto" or verb in LEAVES:
-            went = workspace.page_route(url) if verb == "goto" else ""
+            went = workspace.run_page_route(url, home) if verb == "goto" else ""  # a section's host is it
             if went != route:  # the next call starts there
                 locators.append_auto_locator(run, slug, {"route_hint": went})
             route = went

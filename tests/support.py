@@ -247,6 +247,16 @@ RUN_LIST = {
 }
 
 
+def no_section_hosts():
+    """core.section_hosts' cache, empty: a test outside Base has the real config at core.CONFIG, and the user's own
+    sectionHosts must never reach it (Base reads its sandbox's config instead)."""
+    core.reset_section_hosts()
+    core._SECTION_HOSTS[""] = frozenset()
+
+
+no_section_hosts()
+
+
 class Base(unittest.TestCase):
     """A sandbox: config, data folder, memory DB and HOME inside a temp folder `self.t`, a project folder `self.proj`."""
 
@@ -272,6 +282,7 @@ class Base(unittest.TestCase):
 
     def tearDown(self):
         core.CONFIG, core.DATA_DIR, env = self.saved
+        no_section_hosts()
         os.environ.clear()
         os.environ.update(env)
         self.tmp.cleanup()

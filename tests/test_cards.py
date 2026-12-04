@@ -615,6 +615,16 @@ class Card(MemBase):
         self.assertEqual(failed_slow, sorted([str(r1), str(r2), str(r3), str(r4)]))
 
 
+class SectionHostsOutsideTheSandbox(unittest.TestCase):
+    """A test outside support.Base has the real config at core.CONFIG: the sectionHosts of the user's own app must
+    never reach it (support keeps the cache empty there)."""
+
+    def test_a_plain_test_never_reads_the_users_section_hosts(self):
+        with mock.patch.object(core, "config", side_effect=AssertionError("read the real config")):
+            self.assertEqual(core.section_hosts(), frozenset())
+            self.assertEqual(core.norm_route("/workspace#/section/a/12"), "/workspace#/section/a/:id")
+
+
 class Yield(MemBase):
     """UNTRIED in the order this app's bugs say pays off (P19 part 1): happy-path first, keyboard-a11y in the first 3."""
 
