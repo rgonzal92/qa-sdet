@@ -10,6 +10,13 @@ from support import PLAN1, PLAN1_ANSWERED, RUN1, Base, Rendering, core
 from qa_sdet import report, report_sections, results, runstate
 
 
+def ticket_results(plan, runs):
+    """Each plan ticket's TicketVerdict, as folder_results reads a folder with this plan and these run files."""
+    return results.folder_results(
+        "qa-out/tickets/x", {"plan": plan, "runs": list(runs), "warnings": [], "unread": []}
+    ).tickets
+
+
 def vw(x: results.TicketVerdict):
     """(verdict, reason) of a ticket's results."""
     return x.v, x.why
@@ -314,7 +321,7 @@ class Verdict(unittest.TestCase):
 
         def verdict(status):
             runs = [("f", {"cases": [{"id": "TC-1", "status": "PASS"}, {"id": "TC-2", "status": status}]})]
-            return vw(results.verdicts(plan, runs, results.merged_cases(plan, runs), [])["S-1"])
+            return vw(ticket_results(plan, runs)["S-1"])
 
         self.assertEqual(verdict("PASS"), ("PASS", "all 1 cases passed"))  # control: a stray pass hides nothing
         said = {"FAIL": "failed", "BLOCKED": "blocked", "NOT_RUN": "not run", "QUESTION": "has an open question"}
@@ -441,6 +448,42 @@ class TicketOutcome(unittest.TestCase):
         self.assertEqual((x.passed, x.total), (2, 3))
 
 
+class FolderResultsEntry(unittest.TestCase):
+    """folder_results: a run folder's results worked out once, for every report that prints them."""
+
+    def read(self, plan, runs=(), unread=(), name="qa-out/tickets/PROJ-1-login"):
+        d = {"plan": plan, "runs": list(runs), "warnings": ["w"], "unread": list(unread)}
+        fr = results.folder_results(name, d)
+        self.assertEqual(d["warnings"], ["w"])  # the caller's read is left as it was
+        return fr
+
+    def test_the_kind_is_the_plans_else_the_first_runs_mode_else_explore(self):
+        run = ("run-a.json", {"mode": "retest", "cases": []})
+        self.assertEqual(self.read({"kind": "ticket"}, [run]).kind, "ticket")
+        self.assertEqual(self.read({}, [run]).kind, "retest")
+        self.assertEqual(self.read({}).kind, "explore")
+
+    def test_an_analysis_has_every_ticket_not_started_with_its_planned_cases(self):
+        plan = {"kind": "analysis", "tickets": [{"key": "S-1"}], "cases": [{"id": "TC-1", "ticket": "S-1"}]}
+        got = self.read(plan).tickets["S-1"]
+        self.assertEqual((got.v, got.total), ("NOT STARTED", 1))
+
+    def test_a_ticket_folder_whose_plan_cant_be_read_names_its_blocked_ticket(self):
+        self.assertEqual(self.read({}, unread=["run-a.json"]).lost, "PROJ-1")
+        self.assertEqual(self.read({}).lost, "")  # nothing ran: nothing is blocked
+
+    def test_a_kept_pass_is_in_prior_as_a_pass_and_stays_marked_in_cases(self):
+        plan = {"kind": "ticket", "tickets": [{"key": "S-1"}], "cases": [{"id": "TC-1", "ticket": "S-1"}]}
+        old = (
+            "run-a.json",
+            {"build": "1.0", "cases": [{"id": "TC-1", "status": "PASS", "build": "1.0", "prior": True}]},
+        )
+        fr = self.read(plan, [old])
+        self.assertEqual([c.get("prior") for c in fr.cases], [True])
+        self.assertEqual([(c["id"], c["status"]) for c in fr.prior], [("TC-1", "PASS")])
+        self.assertEqual(fr.tickets["S-1"].prior, fr.prior)
+
+
 class MergedCases(Base):
     """Several runs' results for one case become one."""
 
@@ -512,7 +555,7 @@ class MergedCases(Base):
         def read(*runs):
             cases = results.merged_cases(plan, runs)
             tc2 = cases[1]
-            return tc2["status"], tc2.get("prior", False), vw(results.verdicts(plan, runs, cases, [])["T-1"])
+            return tc2["status"], tc2.get("prior", False), vw(ticket_results(plan, runs)["T-1"])
 
         # 1.42 passed it, the 1.43 run on another page tried it again: it is not a pass verified on 1.42
         self.assertEqual(read(listed("1.42"), form("1.43", "BLOCKED")), ("BLOCKED", False, ("BLOCKED", "TC-2 blocked")))
@@ -558,7 +601,7 @@ class MergedCases(Base):
         runs = [first, second, ("run-c.json", {"build": "1.44", "cases": [kept]})]
         cases = results.merged_cases(plan, runs)
         self.assertEqual(cases[0]["status"], "BLOCKED")  # it was a PASS kept from 1.42: PASS WITH NOTES
-        self.assertEqual(vw(results.verdicts(plan, runs, cases, [])["T-1"]), ("BLOCKED", "TC-1 blocked"))
+        self.assertEqual(vw(ticket_results(plan, runs)["T-1"]), ("BLOCKED", "TC-1 blocked"))
         # control: the same third file with nothing kept from 1.42 gave BLOCKED already
         fresh = ("run-c.json", {"build": "1.44", "cases": [{**kept, "build": "1.44"}]})
         self.assertEqual(results.merged_cases(plan, [first, second, fresh])[0]["status"], "BLOCKED")
@@ -574,7 +617,7 @@ class MergedCases(Base):
 
         def read(*runs):
             cases = results.merged_cases(plan, runs)
-            return vw(results.verdicts(plan, runs, cases, [])["T-1"]), [c["id"] for c in cases if c.get("prior")]
+            return vw(ticket_results(plan, runs)["T-1"]), [c["id"] for c in cases if c.get("prior")]
 
         kept_note = ("PASS WITH NOTES", "1 case verified on prior build 1.42; not re-run here")
         # a ticket's folder keeps every re-run's files: /list last ran on 1.42, the 1.43 re-run reached /form only
@@ -593,7 +636,7 @@ class MergedCases(Base):
             "tickets": [{"key": "T-1"}, {"key": "T-2"}],
             "cases": [plan["cases"][0], {**plan["cases"][1], "ticket": "T-2"}],
         }
-        got = results.verdicts(plan, [blocked, newer], results.merged_cases(plan, [blocked, newer]), [])
+        got = ticket_results(plan, [blocked, newer])
         self.assertEqual((vw(got["T-1"]), got["T-2"].v), (("PASS", "all 1 cases passed"), "BLOCKED"))
 
     def test_a_case_belongs_to_its_ticket_however_the_key_is_written(self):  # a FAIL outside the ticket hid it
@@ -1159,7 +1202,7 @@ class ReSightedDraft(Rendering):
             ]
             bugs = results.run_bugs(runs)
             self.assertEqual([b["id"] for b in bugs], ["BUG-1"])  # still listed once
-            return results.verdicts(plan, runs, results.merged_cases(plan, runs), bugs)["S-1"].v
+            return ticket_results(plan, runs)["S-1"].v
 
         self.assertEqual(verdict({**drafted, "ticket": "S-1"}), "FAIL")  # control
         self.assertEqual(verdict(drafted), "FAIL")  # found around, then by the ticket's AC

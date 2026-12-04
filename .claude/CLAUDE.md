@@ -59,7 +59,7 @@ Browser
 
 Run folder
 - `probe`: `api-probe`, `probe` (the page checks: broken, map, narrow, dark, canary, rows, keyboard)
-- `results`: plan and run files merged into cases, bugs, questions, `unread_plan_key`, and each ticket's verdict, outcome and disposition (`TicketVerdict`)
+- `results`: plan and run files merged into cases, bugs, questions, `unread_plan_key`, and a run folder's results worked out once (`folder_results`): each ticket's verdict, outcome and disposition (`TicketVerdict`)
 - `audit`: `audit-bugs`, the explorer's stop check
 - `signals`: the run's signal triage (`finish` prints it), `body-check`
 - `runfile`: `case`, `record`, `finish` (the explorer's run file, written by the tool)

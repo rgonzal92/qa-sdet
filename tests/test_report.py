@@ -2581,7 +2581,7 @@ class Validation(Rendering):
         d = self.rundir("runs/2026-12-01-form", plan=PLAN1, runs=[("form", RUN1)])
         with (
             mock.patch.object(report, "render_report_bundle", side_effect=ValueError("boom")),
-            mock.patch.object(report.results, "verdicts", side_effect=KeyError("history")),
+            mock.patch.object(report.results, "folder_results", side_effect=KeyError("history")),
         ):
             _, free = self.lock_free_at_each_notice(d)
         self.assertEqual(free, [True, True])  # history_error and report_error

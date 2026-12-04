@@ -131,12 +131,12 @@ def _safe_key(key):
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", str(key or "")))
 
 
-def _warn_unknown_acs(tickets, cases, d):
+def _warn_unknown_acs(tickets, cases, warnings):
     """A case naming an AC its ticket doesn't list covers nothing: a warning says so."""
     for t in tickets:  # a case naming an AC its ticket doesn't list covers nothing: say so
         have = {results.ac_key(results.ac_id(a)) for a in results.entries(t, "acs") if results.ac_id(a)}
         for c in (c for c in cases if have and c.get("ticket") == t["key"]):
-            d["warnings"] += [
+            warnings += [
                 f"{c['id']} names {a}, which {t['key']} doesn't have: fix the case's `ac` in plan.json"
                 for a in sorted(results.case_acs(c) - have)
             ]
@@ -425,13 +425,13 @@ def _folder(run_dir, cfg, cases, bugs, d, triaged, states):
     )
 
 
-def _fill_tickets(rep: Report, vmap, blocked):
+def _fill_tickets(rep: Report, got: dict[str, results.TicketVerdict]):
     """Each ticket's results (rep.info) and, for one with a verdict, its Jira comment (rep.drafts)."""
     cases, runs, triaged = rep.folder.cases, rep.runs, rep.triaged
     for t in rep.tickets:
         key = t["key"]
         mine = [c for c in cases if c.get("ticket") == key]
-        prior = [c for c in rep.prior_all if c.get("ticket") == key]
+        prior = got[key].prior
         ids = {c["id"] for c in mine}  # the builds of the runs that tested this ticket, not the whole folder's
         tested = [
             k for k, (_, r) in enumerate(runs) if any(str(x.get("id")) in ids for x in results.entries(r, "cases"))
@@ -445,13 +445,13 @@ def _fill_tickets(rep: Report, vmap, blocked):
             mine=mine,
             prior=prior,
             builds=builds,
-            bugs=[b for b, o in zip(rep.folder.bugs, rep.owners, strict=True) if key in o],
-            verdict=vmap[key],
-            blocked=blocked.get(key, []),
+            bugs=got[key].bugs,
+            verdict=got[key],
+            blocked=got[key].blocked,
             signals=[(triaged[k][0], s) for k in tested for s, _ in triaged[k][1][0]],  # its pages' unexplained signals
             name="jira-comment.txt" if rep.single else f"jira-comment-{key}.txt",
         )
-        if vmap[key].v != "NOT STARTED" and _safe_key(key):
+        if got[key].v != "NOT STARTED" and _safe_key(key):
             rep.drafts[i.name] = report_jira.comment(t, i, rep.folder)
 
 
@@ -471,24 +471,11 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any]) -> Report:
     """The Report record of a folder `d` (results.load_run's read of it): its cases, bugs and verdicts merged once, each
     run file's signals triaged once and the memory DB opened read-only once."""
     plan, runs = d["plan"], d["runs"]
-    kind = str(plan.get("kind") or (runs[0][1].get("mode") if runs else "") or "explore")
-    tickets = results.plan_tickets(plan)
-    keys = [t["key"] for t in tickets]
-    cases, bugs = results.merged_cases(plan, runs, d["warnings"]), results.run_bugs(runs, d["warnings"])
-    prior_all = results.prior_passed(cases)
-    _warn_unknown_acs(tickets, cases, d)
+    fr = results.folder_results(run_dir, d)
+    kind, bugs, tickets = fr.kind, fr.bugs, results.plan_tickets(plan)
+    _warn_unknown_acs(tickets, fr.cases, fr.warnings)
     with_status = kind not in ("analysis", "plan")
-    # an analysis or a plan has no results yet: every ticket NOT STARTED, its cases counted as planned
-    vmap = (
-        results.verdicts(plan, runs, cases, bugs, d["unread"])
-        if with_status
-        else results.verdicts(plan, (), cases, bugs)
-    )
-    testing = results.testing_of(plan, runs, cases, d["unread"])  # as verdicts() reads them
-    blocked = {k: results.blocked_reasons(k, cases, testing, jira=True) for k, x in vmap.items() if x.v == "BLOCKED"}
-    owners = results.bug_owners(bugs, cases, keys)  # as the verdicts count them: a kept pass keeps its page's bugs
-    cases = [c for c in cases if not c.get("prior")]  # from here on in prior_all
-    prior_all = [{**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True} for c in prior_all]
+    cases = [c for c in fr.cases if not c.get("prior")]  # a kept pass is in prior_all
     routes = sorted({core.norm_route(r.get("target")) for _, r in runs if str(r.get("target") or "").startswith("/")})
     states, shared, baseline = _db_report_context(routes)
     tri, triaged, changed = _triage(run_dir, runs, cfg, baseline)
@@ -502,20 +489,20 @@ def _gather(run_dir: Path, cfg: JsonObj, d: dict[str, Any]) -> Report:
         multi=len(tickets) > 1,
         info={},  # filled below: _fill_tickets
         drafts={},
-        owners=owners,
+        owners=fr.owners,
         triaged=triaged,
         changed=changed,
         run_abs=run_dir.resolve(),
-        warnings=d["warnings"],
+        warnings=fr.warnings,
         unread=list(d["unread"]),
-        prior_all=prior_all,
+        prior_all=fr.prior,
         questions=_questions(plan, runs),
         leftovers=_leftovers(runs),
         shared=shared,
         releases=_releases(cfg, tickets),
         evidence=report_sections.build_evidence(run_dir, cases, bugs),
     )
-    _fill_tickets(rep, vmap, blocked)
+    _fill_tickets(rep, fr.tickets)
     return rep
 
 
@@ -608,23 +595,21 @@ def run_summary(run_dir: str | Path, loaded: dict[str, Any] | None = None) -> tu
     caller has one."""
     d = results.load_run(run_dir) if loaded is None else loaded
     plan, runs = d["plan"], d["runs"]
-    kind = str(plan.get("kind") or (runs[0][1].get("mode") if runs else "") or "explore")
-    cases, bugs = results.merged_cases(plan, runs), results.run_bugs(runs)
-    tickets = results.plan_tickets(plan)
+    fr = results.folder_results(run_dir, d)
+    kind, cases, tickets = fr.kind, fr.cases, results.plan_tickets(plan)
     if kind == "analysis":
         verdicts = f"analysis only ({report_blocks.plural(sum(len(results.entries(t, 'acs')) for t in tickets), 'AC')})"
     elif kind == "plan":
         verdicts = f"plan only ({len(cases)} cases)"
     elif tickets:
-        vmap = results.verdicts(plan, runs, cases, bugs, d["unread"])
-        verdicts = ", ".join(f"{t['key']} {results.VERDICT_ICON[vmap[t['key']].v]}" for t in tickets)
-    elif lost := results.unread_plan_key(Path(run_dir), d):  # its plan.json can't be read: BLOCKED, as the inbox says
-        verdicts = f"{lost} {results.VERDICT_ICON['BLOCKED']}"
+        verdicts = ", ".join(f"{t['key']} {results.VERDICT_ICON[fr.tickets[t['key']].v]}" for t in tickets)
+    elif fr.lost:  # its plan.json can't be read: BLOCKED, as the inbox says
+        verdicts = f"{fr.lost} {results.VERDICT_ICON['BLOCKED']}"
     else:
         verdicts = ", ".join(str(r.get("status") or "?") for _, r in runs) or "not run yet"
     t = tickets[0] if len(tickets) == 1 else {}
     label = " — ".join(str(x) for x in (t.get("key"), t.get("summary")) if x) or Path(run_dir).name
-    return _run_date(run_dir, plan), kind, verdicts, len(bugs), label
+    return _run_date(run_dir, plan), kind, verdicts, len(fr.bugs), label
 
 
 def render_index(qa_out, loaded=None):
@@ -703,8 +688,7 @@ def _write_history(run_dir, d, notices):
             or f.is_symlink()
         ):
             return  # nothing ran yet, or a link: never written through
-        cases, bugs = results.merged_cases(plan, runs), results.run_bugs(runs)
-        vmap = results.verdicts(plan, runs, cases, bugs, d["unread"])
+        fr = results.folder_results(run_dir, d)
         date, build = _history_stamp(run_dir, runs)
         lines = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
 
@@ -716,15 +700,15 @@ def _write_history(run_dir, d, notices):
             return v if isinstance(v, dict) else {}
 
         for t in results.plan_tickets(plan):
-            mine = [c for c in cases if c.get("ticket") == t["key"] and not c.get("prior")]  # as verdict() counts
+            mine = [c for c in fr.cases if c.get("ticket") == t["key"] and not c.get("prior")]  # as verdict() counts
             n = {s: sum(c["status"] == s for c in mine) for s in ("PASS", "FAIL")}
             entry = {
                 "date": date,
                 "build": build,
                 "ticket": t["key"],
-                "verdict": vmap[t["key"]].v,
+                "verdict": fr.tickets[t["key"]].v,
                 "cases": {"pass": n["PASS"], "fail": n["FAIL"], "other": len(mine) - n["PASS"] - n["FAIL"]},
-                "bugs": len(results.ticket_bugs(t["key"], cases, bugs, list(vmap))),
+                "bugs": len(fr.tickets[t["key"]].bugs),
             }
             last = next((i for i in reversed(range(len(lines))) if parsed(lines[i]).get("ticket") == t["key"]), -1)
             prev = parsed(lines[last]) if last >= 0 else {}

@@ -742,6 +742,14 @@ class TicketVerdict:
     passed: int  # its cases that passed, the passes kept from an earlier build included
     total: int  # its cases, the passes kept from an earlier build included
     questions: list[JsonObj]  # its open [BLOCKING] plan questions
+    blocked: list[str]  # why it is BLOCKED, every reason, in the Jira comment's words ([] for another verdict)
+    bugs: list[JsonObj]  # its bugs, as its verdict counts them (a pass kept from an earlier build keeps its page's)
+    prior: list[JsonObj]  # its passes kept from an earlier build, not re-run here (kept())
+
+
+def kept(c: JsonObj) -> JsonObj:
+    """A pass kept from an earlier build as the reports show it: a PASS, its id as text."""
+    return {**c, "id": str(c.get("id") or "?"), "status": "PASS", "prior": True}
 
 
 def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], testing: Testing) -> TicketVerdict:
@@ -753,11 +761,12 @@ def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], t
     mine = [c for c in cases if c.get("ticket") == key and not c.get("prior")]  # a prior pass is in prior_passed
     prior = [c for c in testing.prior_passed if c.get("ticket") == key]
     questions = open_blocking(key, testing)
+    its_bugs = ticket_bugs(key, cases, bugs, testing.known)
     if v == "PASS WITH NOTES" and (questions or any(c.get("status") == "QUESTION" for c in mine)):
         outcome, disposition = "Inconclusive", "Further Investigation"
     elif v == "PASS WITH NOTES":
         fresh = [c for c in cases if not c.get("prior")]
-        loose = ticket_bugs(key, cases, bugs, testing.known) or unowned(fresh, testing.known)
+        loose = its_bugs or unowned(fresh, testing.known)
         outcome, disposition = "Partially Passed", "Further Investigation" if loose else "Retest"
     elif v == "BLOCKED":
         unknown = testing.unread or not (mine or prior)  # blocked_reasons' first two reasons
@@ -767,21 +776,66 @@ def ticket_verdict(ticket: JsonObj, cases: list[JsonObj], bugs: list[JsonObj], t
             v, ("Inconclusive", "Further Investigation")
         )
     passed = sum(c.get("status") == "PASS" for c in mine) + len(prior)
-    return TicketVerdict(v, why, outcome, disposition, passed, len(mine) + len(prior), questions)
+    blocked = blocked_reasons(key, cases, testing, jira=True) if v == "BLOCKED" else []
+    return TicketVerdict(
+        v,
+        why,
+        outcome,
+        disposition,
+        passed,
+        len(mine) + len(prior),
+        questions,
+        blocked,
+        its_bugs,
+        list(map(kept, prior)),
+    )
 
 
-def verdicts(
+def _verdicts(
     plan: JsonObj,
     runs: Sequence[tuple[str, JsonObj]],
     cases: list[JsonObj],
     bugs: list[JsonObj],
     unread: Sequence[str] = (),
 ) -> dict[str, TicketVerdict]:
-    """{ticket key: TicketVerdict} for every plan ticket: the one place verdict() gets its inputs, so REPORT.md, its
-    Jira comments, the run index and the inbox's Last QA can't disagree. cases and bugs: merged_cases() and run_bugs()
-    of `runs`; no runs and nothing unread: every ticket NOT STARTED."""
+    """{ticket key: TicketVerdict} for every plan ticket; no runs and nothing unread: every ticket NOT STARTED."""
     testing = testing_of(plan, runs, cases, unread)
     return {t["key"]: ticket_verdict(t, cases, bugs, testing) for t in plan_tickets(plan)}
+
+
+@core.record
+class FolderResults:
+    """A run folder's results, worked out once from load_run's read of it: REPORT.md, the run index, history and the
+    inbox's Last QA only print them, so they can't disagree."""
+
+    kind: str  # the plan's kind, else the first run's mode, else explore
+    cases: list[JsonObj]  # its cases, merged: a pass kept from an earlier build is marked `prior`
+    prior: list[JsonObj]  # the passes kept from an earlier build, not re-run here (kept())
+    bugs: list[JsonObj]  # its bugs, merged
+    owners: list[list[str]]  # per bug, the tickets it counts for (bug_owners)
+    warnings: list[str]  # load_run's, and what merging the run files found
+    tickets: dict[str, TicketVerdict]  # every plan ticket's; NOT STARTED in an analysis or a plan, which ran nothing
+    lost: str  # the key of a ticket folder whose plan.json can't be read: that ticket is BLOCKED (unread_plan_key)
+
+
+def folder_results(run_dir: str | Path, d: dict[str, Any]) -> FolderResults:
+    """The FolderResults of the run folder `run_dir`, `d` its load_run (not changed)."""
+    plan, runs = d["plan"], d["runs"]
+    kind = str(plan.get("kind") or (runs[0][1].get("mode") if runs else "") or "explore")
+    warnings = list(d["warnings"])
+    cases, bugs = merged_cases(plan, runs, warnings), run_bugs(runs, warnings)
+    ran = kind not in ("analysis", "plan")
+    tickets = _verdicts(plan, runs if ran else (), cases, bugs, d["unread"] if ran else ())
+    return FolderResults(
+        kind=kind,
+        cases=cases,
+        prior=list(map(kept, prior_passed(cases))),
+        bugs=bugs,
+        owners=bug_owners(bugs, cases, list(tickets)),
+        warnings=warnings,
+        tickets=tickets,
+        lost=unread_plan_key(run_dir, d),
+    )
 
 
 def testing_of(

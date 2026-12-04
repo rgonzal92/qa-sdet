@@ -146,22 +146,16 @@ def _qa_verdicts_by_key(qa_out, keys):
     found = {}
     for p in dirs:
         d = results.load_run(p)
-        plan, runs = d["plan"], d["runs"]
-        tickets = results.plan_tickets(plan)
+        tickets = results.plan_tickets(d["plan"])
         matching = [t for t in tickets if t["key"].strip().upper() in keys and t["key"].strip().upper() not in found]
-        if (lost := unread_plan_key(p, d)) in keys and lost not in found:
-            found[lost] = results.VERDICT_ICON["BLOCKED"]
-        if not matching:
-            continue
-        kind = str(plan.get("kind") or "")
-        vmap = (
-            {}
-            if kind in ("analysis", "plan")
-            else results.verdicts(plan, runs, results.merged_cases(plan, runs), results.run_bugs(runs), d["unread"])
-        )
+        if tickets and not matching:
+            continue  # nothing here for the search: its results are never worked out
+        fr = results.folder_results(p, d)
+        if fr.lost in keys and fr.lost not in found:
+            found[fr.lost] = results.VERDICT_ICON["BLOCKED"]
         for t in matching:
             found[t["key"].strip().upper()] = (
-                kind if kind in ("analysis", "plan") else results.VERDICT_ICON[vmap[t["key"]].v]
+                fr.kind if fr.kind in ("analysis", "plan") else results.VERDICT_ICON[fr.tickets[t["key"]].v]
             )
         if len(found) == len(keys):
             break
