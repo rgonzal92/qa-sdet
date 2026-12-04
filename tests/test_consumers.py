@@ -625,7 +625,7 @@ class CommitSeeds(Base):
             gap["text"],
         )
 
-    def test_a_repo_folder_inside_a_larger_git_repository_reads_only_its_own_files(self):
+    def test_a_repo_folder_inside_a_larger_git_repository_seeds_its_own_files_and_gaps_the_others(self):
         mono = self.t / "mono"
         mono.mkdir()
         git_repo(mono, {**{f"web/{k}": v for k, v in SPA.items()}, "api/views.py": "def table(): ...\n"})
@@ -640,6 +640,7 @@ class CommitSeeds(Base):
         self.assertEqual(  # the backend file outside the folder is no seed, but the plan knows it was not read
             [(u["kind"], u["files"]) for u in found["unresolved"]], [("change-not-read", ["mono/api/views.py"])]
         )
+        self.assertEqual(self.git_verbs(), {"ls-files", "log", "rev-parse"})  # where the folder sits: reads only
 
     def test_a_ticket_that_changes_only_files_outside_a_repo_subfolder_is_a_change_not_read_gap(self):
         mono = self.t / "mono"
@@ -680,12 +681,33 @@ class CommitSeeds(Base):
         self.assertEqual(commit["seeds"], ["admin/src/x.ts"])
         # admin's seed reaches no route: a no-route spot besides the gap
         [gap] = [u for u in found["unresolved"] if u["kind"] == "change-not-read"]
-        self.assertEqual(gap["files"], ["mono/api/views.py", "mono/shared/ui/Button.tsx", "web/svc/Limits.cs"])
+        self.assertEqual(  # one file outside: every file named from the top-level, on one base
+            gap["files"], ["mono/api/views.py", "mono/shared/ui/Button.tsx", "mono/web/svc/Limits.cs"]
+        )
         self.assertEqual(
             gap["text"],
             "PROJ-7's commits change 3 source files the walk does not read, 2 of them outside the --repo folders "
-            "(mono/api/views.py, mono/shared/ui/Button.tsx, web/svc/Limits.cs): the pages they affect are not searched",
+            "(mono/api/views.py, mono/shared/ui/Button.tsx, mono/web/svc/Limits.cs): the pages they affect are not "
+            "searched",
         )
+
+    def test_built_vendored_and_generated_frontend_files_outside_the_repo_folders_are_no_gap(self):
+        mono = self.t / "mono"
+        mono.mkdir()
+        git_repo(mono, {f"web/{k}": v for k, v in SPA.items()})
+        self.commit(
+            "PROJ-7 the shared button",
+            {
+                "dist/app.js": "var a = 1;\n",  # built output: a folder the walk skips
+                "node_modules/ui/index.js": "export {};\n",
+                "shared/api.generated.ts": "export const api = {};\n",  # generated
+                "shared/ui/app.min.js": "var b;\n",
+                "shared/ui/Button.tsx": "export const Button = () => <b />;\n",
+            },
+            repo=mono,
+        )
+        [gap] = self.walk("--ticket", "PROJ-7", "--repo", str(mono / "web"))["unresolved"]
+        self.assertEqual(gap["files"], ["mono/shared/ui/Button.tsx"])
 
     def test_no_commit_and_a_development_field_with_pull_requests_is_a_discovery_gap(self):
         self.commit("PROJ-90 raise the limit", {"src/lib/limits.ts": "export const max = 140;\n"})

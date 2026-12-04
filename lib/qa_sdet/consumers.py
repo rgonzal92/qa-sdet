@@ -4,8 +4,9 @@ aliases, index barrels) to the route files, each reached route with its chain, a
 (a discovery gap). A barrel passes on only the names it re-exports; the climb stops at a file that defines a component
 the router names, and at the app shell (an entry file whose imports lead to the router). A backend handler, a seed or one the climb reaches (a service's importer), crosses to the frontend files that call its
 endpoints (the endpoint bridge), and the climb goes on from them; what a handler calls downward is not followed. Read-only: it reads the
---repo folders and the code map's route and endpoint rows, and with `--ticket` the commits naming the key (`git log`) and, when none does, Jira's Development
-field count (an acli view), nothing else; `--save` writes the result to `<run-folder>/.data/consumers.json`."""
+--repo folders and the code map's route and endpoint rows, and with `--ticket` the commits naming the key (`git log`, and
+`git rev-parse` for a folder inside a larger repository, whose changed files outside it are named but never read) and,
+when none does, Jira's Development field count (an acli view), nothing else; `--save` writes the result to `<run-folder>/.data/consumers.json`."""
 
 from __future__ import annotations
 
@@ -146,6 +147,18 @@ class Endpoint:
     shown: str  # as the code map or the source writes it ('PUT /api/agency-settings')
     ref: tuple[str, str]  # (METHOD or '', path): codemap.api_ref's shape
     callers: list[str]  # the frontend files that call it (absolute)
+
+
+@core.record
+class KeyCommit:
+    """One commit on HEAD whose message names a ticket's key, as one --repo folder's git log reads it."""
+
+    sha: str  # its full id
+    subject: str  # its message's first line
+    top: str  # the git top-level folder the folder sits in (the folder itself when it is the repository's own)
+    prefix: str  # the folder relative to `top`, '/'-ended ('' at the top)
+    inside: list[str]  # the files it changed inside the folder, relative to the folder
+    outside: list[str]  # the files it changed outside the folder, relative to `top`
 
 
 def _strip(src: str, path: str) -> str:
@@ -766,11 +779,9 @@ def _seeds(idx: Index, given: Sequence[str]) -> tuple[dict[str, set[str]], list[
     return seeds, listed, spots
 
 
-def _key_commits(repo: str, key: str) -> tuple[str, list[tuple[str, str, list[str], list[str]]]]:
-    """(the git top-level folder, and for each commit on HEAD whose message names `key` as a whole word, any case, newest
-    first: (sha, subject, the files it changed inside `repo` relative to it, the others relative to the top-level)):
-    one read-only `git log`, and for a folder inside a larger repository one `git rev-parse` once a commit names the
-    key; no commit outside git or with none."""
+def _key_commits(repo: str, key: str) -> list[KeyCommit]:
+    """Each commit on HEAD whose message names `key` as a whole word, any case, newest first: one read-only `git log`,
+    and for a folder inside a larger repository one `git rev-parse` once a commit names the key; [] outside git."""
     out = core.git(
         repo,
         "log",
@@ -793,16 +804,18 @@ def _key_commits(repo: str, key: str) -> tuple[str, list[tuple[str, str, list[st
     if os.path.exists(os.path.join(repo, ".git")):  # the repository's own folder: every file is inside it
         top, prefix = repo, ""
     else:
-        where = core.git(repo, "rev-parse", "--show-toplevel", "--show-prefix") if found else None
-        top, _, prefix = (where or "").rstrip("\n").partition("\n")
+        top_and_prefix = core.git(repo, "rev-parse", "--show-toplevel", "--show-prefix") if found else None
+        top, _, prefix = (top_and_prefix or "").rstrip("\n").partition("\n")
     if not top:
-        return "", []
-    return top, [
-        (
-            sha,
-            subject,
-            [n[len(prefix) :] for n in names if n.startswith(prefix)],
-            [n for n in names if not n.startswith(prefix)],
+        return []
+    return [
+        KeyCommit(
+            sha=sha,
+            subject=subject,
+            top=top,
+            prefix=prefix,
+            inside=[n[len(prefix) :] for n in names if n.startswith(prefix)],
+            outside=[n for n in names if not n.startswith(prefix)],
         )
         for sha, subject, names in found
     ]
@@ -811,25 +824,30 @@ def _key_commits(repo: str, key: str) -> tuple[str, list[tuple[str, str, list[st
 def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Spot]]:
     """({file: keys} the ticket's commits seed, the `ticket` block of the output, its discovery gap): each commit on HEAD
     in a --repo folder whose message names the key, with the files it changed inside them; the ones the walk reads are
-    seeds, and the backend source it can't read, with the backend or frontend source outside every --repo folder, is a
+    seeds, and the backend source it can't read, with the source outside every --repo folder (_outside_source), is a
     `change-not-read` gap."""
     seeds: dict[str, set[str]] = {}
     commits: dict[str, JsonObj] = {}
-    unread: dict[str, str] = {}  # file -> its name: the commits' source the walk can't read (_backend_source, _walked)
-    outside = 0  # of them, outside every --repo folder
+    unread: dict[str, str] = {}  # file -> its name: the commits' source the walk can't read
+    from_top: dict[str, str] = {}  # file -> its name from its git top-level folder, for a gap with files outside
+    outside_files: set[str] = set()  # of the unread, those outside every --repo folder
     frontend = False  # one of them is frontend source (outside the folders): not all are backend
     for repo in idx.repos:
-        top, found = _key_commits(repo, key)
-        for sha, subject, rels, others in found:
-            files = [p for p in (os.path.normpath(os.path.join(repo, r)) for r in rels) if idx.inside(p)]
+        for c in _key_commits(repo, key):
+            top_name = os.path.basename(c.top)
+            in_repo = {os.path.normpath(os.path.join(repo, r)): r for r in c.inside}
+            files = [p for p in in_repo if idx.inside(p)]
             seeds |= {f: {ALL} for f in files if f in idx.mods}
-            unread |= {f: idx.show(f) for f in files if _backend_source(idx.show(f))}
-            for name in others:  # one inside another --repo folder is that folder's own commit file
-                p = os.path.normpath(os.path.join(top, name))
-                if p not in unread and not idx.inside(p) and (_backend_source(name) or _walked(name)):
-                    unread[p], outside = f"{os.path.basename(top)}/{name}", outside + 1
+            for f in files:
+                if _backend_source(idx.show(f)):
+                    unread[f], from_top[f] = idx.show(f), f"{top_name}/{c.prefix}{in_repo[f]}"
+            for name in c.outside:  # one inside another --repo folder is that folder's own commit file
+                p = os.path.normpath(os.path.join(c.top, name))
+                if p not in unread and not idx.inside(p) and _outside_source(name):
+                    unread[p] = from_top[p] = f"{top_name}/{name}"
+                    outside_files.add(p)
                     frontend = frontend or not _backend_source(name)
-            entry = commits.setdefault(sha, {"commit": sha[:12], "subject": subject, "files": [], "seeds": []})
+            entry = commits.setdefault(c.sha, {"commit": c.sha[:12], "subject": c.subject, "files": [], "seeds": []})
             entry["files"] = sorted({*entry["files"], *(idx.show(f) for f in files)})
             entry["seeds"] = sorted({*entry["seeds"], *(idx.show(f) for f in files if f in idx.mods)})
     prs = None if commits else pull_requests(key)  # a commit names it: the change is local, Jira is not asked
@@ -842,24 +860,31 @@ def _origin(idx: Index, key: str) -> tuple[dict[str, set[str]], JsonObj, list[Sp
         )
         spots.append(Spot("change-not-local", key, None, text, {}))
     if unread:
-        n = len(unread)
-        where = "outside" if outside == n else f"{outside} of them outside"
-        away = f", {where} the --repo folders" if outside else ""  # the files outside every --repo folder
+        n, out_n = len(unread), len(outside_files)
+        names = sorted((from_top if out_n else unread).values())  # files outside: every name on the top-level's base
+        how_many_outside = "outside" if out_n == n else f"{out_n} of them outside"
+        outside_clause = f", {how_many_outside} the --repo folders" if out_n else ""
         text = (
             f"{key}'s commits change {n} {'source' if frontend else 'backend source'} file{'' if n == 1 else 's'} the "
-            f"walk does not read{away} ({_listed(unread.values())}): the pages "
+            f"walk does not read{outside_clause} ({_listed(names)}): the pages "
             f"{'it affects' if n == 1 else 'they affect'} are not searched"
         )
-        spots.append(Spot("change-not-read", key, None, text, {"files": sorted(unread.values())}))
+        spots.append(Spot("change-not-read", key, None, text, {"files": names}))
     return seeds, {"key": key, "commits": list(commits.values()), "pull_requests": prs}, spots
 
 
+def _test_or_noise(rel: str) -> bool:
+    """A test, fixture, mock or story file, or one in a test folder, as scan classifies them."""
+    return bool(scan.TEST_NAME_RE.search(rel) or scan.NOISE_FILE_RE.search(rel) or scan._tests_path(rel))
+
+
 def _walked(rel: str) -> bool:
-    """A file the walk reads, by its name: JS, TS, Vue or Svelte source, not a declaration, a secret or a test."""
+    """A file the walk reads, by its name: JS, TS, Vue or Svelte source, not a declaration, a secret or a test (a test
+    imports a component; it is no page)."""
     return (
         rel.endswith(CODE_EXTS)
         and not (rel.endswith(".d.ts") or _SECRET_NAME.search(os.path.basename(rel)))
-        and not (scan.TEST_NAME_RE.search(rel) or scan.NOISE_FILE_RE.search(rel) or scan._tests_path(rel))
+        and not _test_or_noise(rel)
     )
 
 
@@ -870,8 +895,16 @@ def _backend_source(rel: str) -> bool:
     return (
         os.path.splitext(name)[1].lower() in scan.BACKEND_SUFFIXES
         and not name.endswith(".blade.php")  # a server-rendered template: scan's frontend
-        and not (scan.TEST_NAME_RE.search(name) or scan._tests_path(rel) or scan.NOISE_FILE_RE.search(f"/{rel}"))
+        and not _test_or_noise(rel)
         and not scan.GENERATED_FILE_RE.search(name)
+    )
+
+
+def _outside_source(rel: str) -> bool:
+    """A changed file outside every --repo folder that a page may show the effect of: backend source, or frontend
+    source the walk would read if given its folder, not in a folder scan skips (dist, vendor) nor generated."""
+    return _backend_source(rel) or (
+        _walked(rel) and not scan._skipped(rel) and not scan.GENERATED_FILE_RE.search(rel.rsplit("/", 1)[-1])
     )
 
 
