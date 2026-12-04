@@ -1,6 +1,6 @@
 # The consumer finder, not memory or a second agent, cross-checks a dependency trace
 
-Accepted 2026-12-03, not yet built: this records the decision ahead of the code.
+Accepted 2026-12-03; built in v0.55.0–v0.59.0 (`qa-mem consumers`).
 
 A plan's dependency trace is written by the coordinator, reading the source. What checks it is `qa-mem`'s consumer finder:
 - It is read-only and uses the standard library only.

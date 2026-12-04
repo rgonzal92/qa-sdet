@@ -1,6 +1,6 @@
 # Dispatch refuses a plan with an uncovered acceptance criterion or affected location
 
-Accepted 2026-12-03, not yet built: this records the decision ahead of the code.
+Accepted 2026-12-03; built in v0.60.0 (`qa-mem dispatch` refuses with each gap named).
 
 `qa-mem dispatch` checks a ticket's plan before it starts an explorer. It refuses when any of these is true:
 - an acceptance criterion has no case;
