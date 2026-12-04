@@ -1152,10 +1152,11 @@ describe("Pi's fast path past the guard", () => {
 });
 
 describe("the explorer corpus (tests/explorer_corpus.json, Claude Code's side: test_guard_rules.ExplorerCorpus)", () => {
-  it("runs the explorer's everyday calls with no Pi confirmation and never runs the others at once", async () => {
+  it("runs the explorer's everyday calls with no Pi confirmation, never runs the others at once, blocks the must-deny", async () => {
     const corpus = JSON.parse(fs.readFileSync(path.join(ROOT, "tests", "explorer_corpus.json"), "utf8")) as {
       allow: [string, Record<string, string>][];
       never: [string, Record<string, string>][];
+      deny: [string, Record<string, string>, string?][];
     };
     const { dir, env, cleanup } = makeTempEnv();
     try {
@@ -1168,6 +1169,13 @@ describe("the explorer corpus (tests/explorer_corpus.json, Claude Code's side: t
       fs.writeFileSync(path.join(proj, ".playwright-cli", "page-1.png"), "png");
       fs.mkdirSync(path.join(proj, "src"), { recursive: true });
       fs.writeFileSync(path.join(proj, "src", "a.txt"), "a");
+      fs.writeFileSync(path.join(proj, ".env"), "A=1");
+      fs.mkdirSync(path.join(dir, "Documents"), { recursive: true });
+      const data = String(env.QA_SDET_DATA);
+      const cookies = path.join(data, "profiles", "main", "Default", "Cookies");
+      fs.mkdirSync(path.dirname(cookies), { recursive: true });
+      fs.writeFileSync(cookies, "x");
+      fs.writeFileSync(path.join(data, "app.db"), "");
       fs.writeFileSync(
         path.join(proj, "qa-out", ".active"),
         JSON.stringify({ expires: Date.now() / 1000 + 3600, run_dir: run, slug: "form", mode: "explore" }),
@@ -1177,16 +1185,27 @@ describe("the explorer corpus (tests/explorer_corpus.json, Claude Code's side: t
         "{proj}": proj,
         "{host}": "qa.example.com",
         "{config}": String(env.QA_SDET_CONFIG),
+        "{home}": dir,
+        "{data}": data,
+        "{db}": path.join(data, "app.db"),
+        "{profiles}": path.join(data, "profiles"),
+        "{cookies}": cookies,
       };
-      const act = async (toolName: string, args: Record<string, string>) => {
+      const act = async (toolName: string, args: Record<string, string>, agentType = "qa-explorer") => {
         const input = Object.fromEntries(
           Object.entries(args).map(([k, v]) => [k, Object.entries(fill).reduce((s, [a, b]) => s.split(a).join(b), v)]),
         );
-        const res = await runPreToolUse(ROOT, normalizeToolCall({ toolName, input, cwd: proj, agentType: "qa-explorer" }), env);
+        const res = await runPreToolUse(ROOT, normalizeToolCall({ toolName, input, cwd: proj, agentType }), env);
         return guardAction(res, toolName, true);
       };
       for (const [tool, args] of corpus.allow) assert.equal(await act(tool, args), "allow", JSON.stringify(args));
       for (const [tool, args] of corpus.never) assert.notEqual(await act(tool, args), "allow", JSON.stringify(args));
+      const agents: Record<string, string> = { mapper: "qa-mapper" };
+      for (const [tool, args, who] of corpus.deny) {
+        const agent = who === undefined ? "qa-explorer" : agents[who];
+        assert.ok(agent, `unknown agent ${who}`);
+        assert.equal(await act(tool, args, agent), "block", `${who ?? "explorer"} ${tool} ${JSON.stringify(args)}`);
+      }
     } finally {
       cleanup();
     }

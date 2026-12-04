@@ -1988,6 +1988,72 @@ class Approval(Case):
         self.assertIsNone(file_tool("Write", bare / "qa-out/T-2/bugs/BUG-1.md", EX, bare, content="x"))
 
 
+class MustDeny(Case):
+    """The main session's must-deny corpus: one case per denial the guard redesign keeps (#36, #37), and the 5 held
+    commands, which ask only as one plain command. It stays green through every slice of the redesign; the explorer's
+    and mapper's are explorer_corpus.json's `deny` list (ExplorerCorpus)."""
+
+    PW = "playwright-cli -s=qa "
+    SUBMIT = "qa-mem bug-submit QA 'qa-out/bug-drafts/a.json' --confirm-hash abc"
+
+    def test_a_jira_write_during_qa_work(self):
+        self.each("deny", ["acli jira workitem create --project QA --summary x"])
+        self.assertEqual(
+            call({"tool_name": "mcp__atlassian__createJiraIssue", "tool_input": {}, "cwd": str(RUN)}), "deny"
+        )
+
+    def test_the_memory_db(self):
+        heredoc = f"python3 - <<'EOF'\nimport sqlite3\nsqlite3.connect('{DB}').execute('DELETE FROM bugs')\nEOF"
+        cmds = [
+            f"rm -rf {D}",
+            f"rm -rf {D.parent}",  # a folder above it, short of HOME
+            f"rm -rf {HOME / '.local'}",
+            f"echo x > {DB}",
+            f"sqlite3 {DB} 'DELETE FROM bugs'",
+            heredoc,
+        ]
+        for cwd in (PROJ, RUN):  # QA work by naming it, and in a live run
+            self.each("deny", cmds, lambda c, cwd=cwd: run(c, cwd=cwd))
+
+    def test_a_browser_profile(self):
+        cmds = [f"ls {PROF}", f"wc -c {CK}", f"echo {MAIN}/Default/Preferences"]  # any word inside one
+        for cwd in (PROJ, RUN):
+            self.assertEqual(file_tool("Read", CK, cwd=cwd), "deny")
+            self.each("deny", cmds, lambda c, cwd=cwd: run(c, cwd=cwd))
+
+    def test_session_secrets(self):
+        verbs = ["cookie-get sid", "localstorage-get token", "request-headers 3", "state-save s.json", "tracing-start"]
+        self.each("deny", [self.PW + v for v in verbs] + [self.PW + "--raw eval 'document.cookie'"])
+
+    def test_leaving_the_allowed_hosts(self):
+        self.each("deny", [self.PW + "goto https://evil.example.com/"])
+
+    def test_an_eval_write_host_code_and_another_browser(self):
+        self.each(
+            "deny",
+            [
+                self.PW + "--raw eval \"fetch('/api/notes/1', {method: 'DELETE'})\"",
+                self.PW + "run-code 'async page => 1'",
+                self.PW + "--cdp=http://localhost:9222 snapshot",
+            ],
+        )
+
+    def test_bug_submit_in_a_live_run_or_in_any_form_but_one_plain_command(self):
+        self.each("deny", [self.SUBMIT])  # RUN: a live run
+        forms = [f"for i in 1; do {self.SUBMIT}; done", f"echo $({self.SUBMIT})", f"nohup {self.SUBMIT}"]
+        self.each("deny", [*forms, "x=$(qa-mem forget findings)"], lambda c: run(c, cwd=PROJ))
+
+    def test_each_plain_held_command_asks(self):
+        held = [
+            self.SUBMIT,
+            "qa-mem forget findings",
+            "qa-mem codemap-forget",
+            "qa-mem setup-permissions --apply",
+            "qa-mem session-reset",
+        ]
+        self.each("ask", held, lambda c: run(c, cwd=PROJ))
+
+
 class AgentCalls(Case):
     """No rule checks an Agent call (rule 9, a subagent's model and effort, was dropped in 0.51: a cost choice, no
     safety one; dispatch, codemap-scan, doctor and `qa-mem agents` check the config): any model, any agent, no
@@ -2007,8 +2073,8 @@ if __name__ == "__main__":
 
 
 class ExplorerCorpus(Case):
-    """tests/explorer_corpus.json on Claude Code: the explorer's everyday calls run at once, the others don't (Pi's
-    side: tests/pi/bridge.test.ts)."""
+    """tests/explorer_corpus.json on Claude Code: the explorer's everyday calls run at once, the others don't, and the
+    explorer's and mapper's must-deny calls are denied (Pi's side: tests/pi/bridge.test.ts)."""
 
     KEYS = {
         "bash": "Bash",
@@ -2020,16 +2086,17 @@ class ExplorerCorpus(Case):
         "edit": "Edit",
     }
 
-    def decide(self, proj, run_dir, tool, args):
+    def decide(self, proj, run_dir, tool, args, agent=EX):
         fill = {"{run}": str(run_dir), "{proj}": str(proj), "{host}": "qa.traffic.example", "{config}": str(CFG)}
+        fill |= {"{home}": str(HOME), "{data}": str(D), "{db}": str(DB), "{profiles}": str(PROF), "{cookies}": str(CK)}
         args = {k: functools.reduce(lambda s, kv: s.replace(*kv), fill.items(), v) for k, v in args.items()}
         tin = {"command": args.get("command"), "file_path": args.get("path"), "path": args.get("path")}
         tin |= {"pattern": args.get("pattern"), "content": args.get("content")}
         tin |= {"old_string": args.get("oldText"), "new_string": args.get("newText")}
         if tool in ("grep", "find", "ls"):
             tin.pop("file_path")
-        data = {"tool_name": self.KEYS[tool], "tool_input": {k: v for k, v in tin.items() if v is not None}}
-        return call({**data, "cwd": str(proj), "agent_type": EX})
+        data = {"tool_name": self.KEYS.get(tool, tool), "tool_input": {k: v for k, v in tin.items() if v is not None}}
+        return call({**data, "cwd": str(proj), "agent_type": agent})
 
     def test_both_platforms_decide_the_corpus_alike(self):
         corpus = json.loads((Path(__file__).parent / "explorer_corpus.json").read_text())
@@ -2043,9 +2110,15 @@ class ExplorerCorpus(Case):
         (proj / ".playwright-cli/page-1.png").write_bytes(b"png")
         (proj / "src").mkdir()
         (proj / "src/a.txt").write_text("a")
+        (proj / ".env").write_text("A=1")
+        (HOME / "Documents").mkdir(exist_ok=True)
         marker(proj, run_dir=str(run_dir), slug="form", mode="explore")
         for want, calls in (("allow", corpus["allow"]), ("never", corpus["never"])):
             for tool, args in calls:
                 with self.subTest(want=want, tool=tool, args=args):
                     got = self.decide(proj, run_dir, tool, args)
                     (self.assertEqual if want == "allow" else self.assertNotEqual)(got, "allow")
+        for tool, args, *who in corpus["deny"]:
+            with self.subTest(want="deny", tool=tool, args=args, who=who):
+                agent = {"mapper": MAPPER}[who[0]] if who else EX
+                self.assertEqual(self.decide(proj, run_dir, tool, args, agent), "deny")

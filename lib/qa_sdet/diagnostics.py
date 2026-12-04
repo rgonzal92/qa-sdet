@@ -116,6 +116,8 @@ class Analysis:
     versions: list[str]
     hosts: dict[str, int]  # events by host
     window: tuple[str, str]  # the first and the last event's time
+    denials: int  # the guard's and Claude Code's denials
+    holds: dict[str, int]  # the guard's holds (the user was asked) by held kind, the most first
     runs: list[RunProfile]
     findings: list[Finding]
     verb_totals: dict[str, dict[str, Any]]  # {verb: {n, s, fail}} over the traced runs
@@ -954,6 +956,8 @@ def analyze(events: list[JsonObj], *, bad_lines: int = 0, cursor_evicted: bool =
         versions=sorted({str(e.get("v") or core.UNKNOWN) for e in events}, key=_semver),
         hosts=dict(Counter(str(e.get("host") or "claude-code") for e in events)),
         window=(tss[0], tss[-1]) if tss else ("", ""),
+        denials=len(by_type["denial"]),
+        holds=dict(Counter(str(e.get("held") or "?") for e in by_type["hold"]).most_common()),
         runs=w.runs,
         findings=found,
         verb_totals=w.verbs,
@@ -983,6 +987,8 @@ def to_dict(analysis: Analysis) -> JsonObj:
             "versions": a.versions,
             "hosts": a.hosts,
             "window": list(a.window),
+            "denials": a.denials,
+            "holds": a.holds,
             "findings": {t: sum(1 for f in a.findings if f.tier == t) for t in TIERS},
         },
         "findings": [dict(vars(f)) for f in a.findings],
@@ -1025,6 +1031,11 @@ def render_local(analysis: Analysis) -> str:
         f"- **Health:** {tiers['confirmed']} confirmed problem(s), {tiers['suspected']} suspected issue(s), "
         f"{tiers['opportunity']} improvement opportunity(ies)",
     ]
+    if a.denials or a.holds:
+        kinds = ", ".join(f"`{k}` {n}" for k, n in a.holds.items())
+        lines.append(
+            f"- **Guard:** {a.denials} denial(s), {sum(a.holds.values())} hold(s)" + (f" ({kinds})" if kinds else "")
+        )
     if a.bad_lines:
         lines.append(f"- **Malformed log lines skipped:** {a.bad_lines}")
     if a.cursor_evicted:

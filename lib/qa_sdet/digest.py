@@ -613,14 +613,19 @@ def _friction_sections(by_type, anon, shadowed=0):
     tool_fail events left out of by_type for mirroring a cli_error (diagnostics.dedup_tool_fails)."""
     hooks, denials, bounces = by_type["hook_error"], by_type["denial"], by_type["stop_bounce"]
     cli, nudges, fails, notices = by_type["cli_error"], by_type["nudge"], by_type["tool_fail"], by_type["notice"]
+    holds = by_type["hold"]
     mirrored = f"; {shadowed} that mirrored a CLI error left out" if shadowed else ""
+    call = lambda e: f"`{anon.command(e.get('call', ''))}`" if e.get("call") else ""
     sections = [
         hooks and _section(f"Hook & Ingest Errors ({len(hooks)})", hooks,
                            lambda e: f"`{e.get('hook', '?')}: {e.get('error_type', '?')}`",
                            lambda e: anon.text(e.get("detail", ""))),
         denials and _section(f"Guard & Auto-Mode Denials ({len(denials)})", denials,
                              lambda e: f"[{e.get('layer', 'guard')}/{anon.agent(e.get('agent', 'main'))}] {anon.reason(e.get('reason', ''))}",
-                             lambda e: f"`{anon.command(e.get('call', ''))}`" if e.get("call") else "", " — e.g. {}"),
+                             call, " — e.g. {}"),
+        holds and _section(f"Guard Holds: the user was asked ({len(holds)})", holds,
+                           lambda e: f"[{anon.agent(e.get('agent', 'main'))}] {anon.reason(e.get('held', ''))}",
+                           call, " — e.g. {}"),
         bounces and _section(f"Stop-Hook Bounces & Parked Files ({len(bounces)})", _bounce_rows(bounces),
                              lambda e: f"[{anon.agent(e['agent'])}] {e['kind']}: {anon.text(e['item'])}",
                              lambda e: f"`{anon.name(e['run'])}`" if e["run"] else "", " (run {})", ", "),
@@ -747,6 +752,9 @@ def _run_health(runs, anon):
     if not runs:
         return [*lines, "- No completed run summaries in this window."]
     lines += _run_stats(runs)
+    held = [n for r in runs if isinstance(n := r.get("holds"), int) and not isinstance(n, bool) and n > 0]
+    if held:  # the guard's holds in each run (ops._log_run_summary): the user was asked
+        lines.append(f"- **Holds:** {sum(held)} in {len(held)} runs")
     traced = [r for r in runs if isinstance(r.get("calls"), int)]  # the hooks' call trace (workspace.trace_totals)
     if traced:
         lines += _trace_summary(traced, anon)

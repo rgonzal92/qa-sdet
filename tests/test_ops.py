@@ -926,6 +926,27 @@ class Marker(Base):
         self.assertEqual(same(after), same(before))
         self.assertEqual((after["turns"], after["calls"], after["model_s"], after["trace_s"]), (3, 3, 3.0, 5.5))
 
+    def test_the_run_summary_counts_the_holds_logged_in_its_run(self):
+        """A hold the guard logged (hooks/guard_log.log_hold) names the live run: by its run id, else its folder and
+        page. Another run's, or one logged outside a run, is not this run's."""
+        from qa_sdet import plugin_log
+
+        d = self.proj / "qa-out/2026-11-25-PROJ-1"
+        run_folder.data(d).mkdir(parents=True, exist_ok=True)
+        ops.marker_start(self.proj, run_dir=d, slug="form", run_id="ticket-form-20261125-1000")
+        hold = lambda **run: plugin_log.append_event(self.home, "hold", {"agent": "main", "held": "x", **run})
+        hold(run=d.name, slug="form", run_id="ticket-form-20261125-1000")
+        hold(run=d.name, slug="form", run_id="ticket-form-20261125-1000")
+        hold(run=d.name, slug="form", run_id="ticket-form-20261124-0900")  # an earlier run of the page
+        hold()  # outside a run
+        plugin_log.append_event(self.home, "denial", {"run": d.name, "run_id": "ticket-form-20261125-1000"})
+        ops.marker_stop(self.proj)
+        _, e = self.start_run()  # a marker from before run_id: its folder and page
+        hold(run=d.name, slug="form")
+        hold(run=d.name, slug="list")
+        ops.marker_stop(self.proj)
+        self.assertEqual([s["holds"] for s in self.summaries()], [2, 1])
+
     def test_a_run_without_a_trace_or_a_checkpoint_has_zero_totals(self):
         self.start_run()
         ops.marker_stop(self.proj)

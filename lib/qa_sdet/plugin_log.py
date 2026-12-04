@@ -1,9 +1,9 @@
 """The per-project plugin log (qa-out/plugin-log.jsonl: core.qa_out_of): its writer, `show` and `clear`. Every
 function given a folder (the project, qa-out, a run folder) uses its project's qa-out.
 
-Automatic hooks and qa-mem append scrubbed JSONL events (denials, hook errors, nudges, failed tool calls, stop-hook
-bounces, CLI errors, notices, and 1-line run summaries). Users add manual notes via `qa-mem plugin-log note` or
-`/qa-sdet:qa-feedback`. Setting `"pluginLog": false` in ~/.config/qa-sdet/config.json disables all writes.
+Automatic hooks and qa-mem append scrubbed JSONL events (denials, holds, hook errors, nudges, failed tool calls,
+stop-hook bounces, CLI errors, notices, and 1-line run summaries). Users add manual notes via `qa-mem plugin-log note`
+or `/qa-sdet:qa-feedback`. Setting `"pluginLog": false` in ~/.config/qa-sdet/config.json disables all writes.
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ SEVERITIES = ("low", "med", "high")
 # notice: a change the plugin made on its own that nobody would see otherwise (an unreadable build, a dropped bug)
 EVENT_TYPES = (
     "denial",
+    "hold",  # the guard asked the user about a held command (hooks/guard_log.log_hold): no friction, a prompt
     "hook_error",
     "nudge",
     "tool_fail",

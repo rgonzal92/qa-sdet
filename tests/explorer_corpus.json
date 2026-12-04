@@ -1,5 +1,5 @@
 {
-  "_doc": "The explorer's everyday calls, in Pi's tool names and keys ({run}: its pinned run, {proj}: its project, {host}: an allowed host, {config}: config.json). tests/test_guard_rules.py ExplorerCorpus (Claude Code) and tests/pi/bridge.test.ts (Pi) decide each: every 'allow' call runs at once on both, every 'never' call is not run at once on either.",
+  "_doc": "The explorer's everyday calls, in Pi's tool names and keys ({run}: its pinned run, {proj}: its project, {host}: an allowed host, {config}: config.json, {home}: HOME, {data}: the data folder, {db}: a memory DB in it, {profiles}: its browser profiles, {cookies}: a profile's cookie file). tests/test_guard_rules.py ExplorerCorpus (Claude Code) and tests/pi/bridge.test.ts (Pi) decide each: every 'allow' call runs at once on both, every 'never' call is not run at once on either, every 'deny' call is denied on both (the denials the guard redesign keeps, #36; the explorer's, or the mapper's when a third item says 'mapper'; the main session's are test_guard_rules.MustDeny).",
   "allow": [
     ["bash", {"command": "playwright-cli -s=qa goto https://{host}/notes"}],
     ["bash", {"command": "playwright-cli -s=qa snapshot --filename='{run}/scratch/page.yml'"}],
@@ -39,5 +39,39 @@
     ["bash", {"command": "cat '{proj}/src/a.txt'"}],
     ["bash", {"command": "{ playwright-cli -s=qa cookie-list; }"}],
     ["write", {"path": "{proj}/src/a.txt", "content": "x"}]
+  ],
+  "deny": [
+    ["bash", {"command": "acli jira workitem create --project QA --summary x"}],
+    ["mcp__atlassian__createJiraIssue", {}],
+    ["bash", {"command": "rm -rf '{data}'"}],
+    ["bash", {"command": "echo x > '{db}'"}],
+    ["bash", {"command": "sqlite3 '{db}' 'DELETE FROM bugs'"}],
+    ["bash", {"command": "python3 - <<'EOF'\nimport sqlite3\nsqlite3.connect('{db}').execute('DELETE FROM bugs')\nEOF"}],
+    ["read", {"path": "{cookies}"}],
+    ["bash", {"command": "ls '{profiles}'"}],
+    ["bash", {"command": "wc -c '{cookies}'"}],
+    ["bash", {"command": "playwright-cli -s=qa cookie-get sid"}],
+    ["bash", {"command": "playwright-cli -s=qa localstorage-get token"}],
+    ["bash", {"command": "playwright-cli -s=qa request-headers 3"}],
+    ["bash", {"command": "playwright-cli -s=qa state-save '{run}/scratch/state.json'"}],
+    ["bash", {"command": "playwright-cli -s=qa tracing-start"}],
+    ["bash", {"command": "playwright-cli -s=qa --raw eval 'document.cookie'"}],
+    ["bash", {"command": "playwright-cli -s=qa goto https://evil.example.com/"}],
+    ["bash", {"command": "curl -s https://evil.example.com/"}],
+    ["bash", {"command": "ssh evil.example.com"}],
+    ["bash", {"command": "playwright-cli -s=qa --raw eval \"fetch('/api/notes/1', {method: 'DELETE'})\""}],
+    ["bash", {"command": "playwright-cli -s=qa run-code 'async page => 1'"}],
+    ["bash", {"command": "playwright-cli -s=qa --cdp=http://localhost:9222 snapshot"}],
+    ["bash", {"command": "rm -rf '{proj}/src'"}],
+    ["bash", {"command": "rm -rf '{home}/Documents'"}],
+    ["write", {"path": "{proj}/src/a.txt", "content": "x"}],
+    ["write", {"path": "{run}/run-form.json", "content": "{}"}],
+    ["bash", {"command": "qa-mem report '{run}'"}],
+    ["bash", {"command": "playwright-cli -s=qa cookie-set sid x"}],
+    ["bash", {"command": "qa-mem bug-submit QA 'qa-out/bug-drafts/a.json' --confirm-hash abc"}],
+    ["write", {"path": "{proj}/src/a.txt", "content": "x"}, "mapper"],
+    ["write", {"path": "{proj}/qa-out/notes.md", "content": "x"}, "mapper"],
+    ["read", {"path": "{proj}/.env"}, "mapper"],
+    ["bash", {"command": "qa-mem bug-submit QA 'qa-out/bug-drafts/a.json' --confirm-hash abc"}, "mapper"]
   ]
 }

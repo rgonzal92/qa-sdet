@@ -1,4 +1,4 @@
-"""The guard's records: masked denials and errors in the plugin log, and an explorer's request line in the call
+"""The guard's records: masked denials, holds and errors in the plugin log, and an explorer's request line in the call
 trace."""
 
 import functools
@@ -185,27 +185,35 @@ def _append_line(folder, line):
             f.write(line)
 
 
+def _call_fields(data):
+    """Who made a call and what it was, masked: a denial's and a hold's fields but their own."""
+    tin = data.get("tool_input")
+    what = (
+        str(tin.get("command"))
+        if data.get("tool_name") == "Bash" and isinstance(tin, dict) and "command" in tin
+        else f"{data.get('tool_name')} {json.dumps(tin, ensure_ascii=False, default=str)[:600]}"
+    )
+    return {
+        "agent": guard_paths.agent_role(data) or "main",
+        "tool": guard_paths.clean(data.get("tool_name") or ""),
+        "call": " ".join(mask(what).split())[:300],
+        **run_fields(data),
+    }
+
+
 def log_denial(data, reason, layer="guard"):
     """One JSONL denial record in qa-out/plugin-log.jsonl, secrets masked."""
     try:
-        tin = data.get("tool_input")
-        what = (
-            str(tin.get("command"))
-            if data.get("tool_name") == "Bash" and isinstance(tin, dict) and "command" in tin
-            else f"{data.get('tool_name')} {json.dumps(tin, ensure_ascii=False, default=str)[:600]}"
-        )
-        log_event(
-            data,
-            "denial",
-            {
-                "layer": layer,
-                "agent": guard_paths.agent_role(data) or "main",
-                "tool": guard_paths.clean(data.get("tool_name") or ""),
-                "reason": " ".join(mask(str(reason)).split())[:400],
-                "call": " ".join(mask(what).split())[:300],
-                **run_fields(data),
-            },
-        )
+        why = " ".join(mask(str(reason)).split())[:400]
+        log_event(data, "denial", {"layer": layer, "reason": why} | _call_fields(data))
+    except Exception:  # noqa: BLE001, S110 - logging is best effort
+        pass
+
+
+def log_hold(data, held):
+    """One JSONL hold record (the user was asked) in qa-out/plugin-log.jsonl: `held` is guard.HELD's key."""
+    try:
+        log_event(data, "hold", {"held": str(held)} | _call_fields(data))
     except Exception:  # noqa: BLE001, S110 - logging is best effort
         pass
 

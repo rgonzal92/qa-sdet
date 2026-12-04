@@ -516,6 +516,25 @@ class LibMirrorsGuard(unittest.TestCase):
             gl.log_denial({**data, "cwd": str(no_run)}, "no")
         self.assertNotIn("run", pl.read_events(home(no_run))[0][0][1])
 
+    def test_a_hold_is_logged_with_its_agent_kind_masked_call_and_run(self):
+        """A held call (the user is asked) is logged as a denial is (#37): `plugin-log analyze`, the digest and the
+        run summary count them. An approved call logs nothing."""
+        from qa_sdet import plugin_log as pl
+
+        proj = project()
+        run = home(proj) / "2026-12-01-PROJ-1-zones"
+        marker(proj, run_dir=str(run), slug="zones", run_id="ticket-zones-20261201-1000")
+        held = "qa-mem forget findings --token=abc123secret"
+        with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": str(proj)}):
+            self.assertEqual(decision(held, cwd=proj), "ask")
+            self.assertEqual(decision("qa-mem where", cwd=proj), "allow")
+        recs = [d for _, d in pl.read_events(home(proj))[0]]
+        self.assertEqual([r["type"] for r in recs], ["hold"])
+        (r,) = recs
+        self.assertEqual((r["agent"], r["tool"], r["held"]), ("main", "Bash", g.MEMORY_WORD))
+        self.assertEqual(r["call"], "qa-mem forget findings --token=[masked]")
+        self.assertEqual((r["run"], r["slug"], r["run_id"]), (run.name, "zones", "ticket-zones-20261201-1000"))
+
     def test_lib_and_the_guard_name_a_configs_profile_alike(self):  # the guard lets `open --profile` take only it
         from qa_sdet import session
 

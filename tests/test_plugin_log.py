@@ -1059,6 +1059,34 @@ class PluginLogAnonymizerAndExport(Base):
         self.assertIn("- **Unapproved by:** `jq` 6, `a loop` 3", md)
         self.assertIn("- **Denied by:** `playwright-cli goto to non-allowlisted` 4", md)
 
+    def test_the_digest_counts_holds_beside_denials_and_each_runs_holds(self):
+        """A hold (the guard asked the user, #37): a section of its own by agent and held kind, the call anonymized as
+        a denial's; the runs' holds in Run Health."""
+        pl = self._mod()
+        self.assertIn("hold", pl.EVENT_TYPES)
+        self.config(qaBaseUrl="https://qa.corp.example", allowedHosts=["qa.corp.example"])
+        home = core.ensure_qa_out(self.proj)
+        submit = "qa-mem bug-submit 'CORP' 'qa-out/bug-drafts/zebra-depot.json' --confirm-hash abc123"
+        for held, cmd in (("Jira bug creation", submit), ("Jira bug creation", submit), ("profile reset", "qa-mem session-reset")):  # fmt: skip
+            pl.append_event(home, "hold", {"agent": "main", "tool": "Bash", "held": held, "call": cmd})
+        pl.append_event(home, "denial", {"layer": "guard", "agent": "main", "reason": "no", "call": "ls"})
+        base = {"run": "r", "status": "COMPLETED", "calls": 4, "approved": 4}
+        pl.append_event(home, "run_summary", {**base, "slug": "a", "holds": 2})
+        pl.append_event(home, "run_summary", {**base, "slug": "b", "holds": 1})
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertIn("### Guard & Auto-Mode Denials (1)", md)
+        self.assertIn("### Guard Holds: the user was asked (3)", md)
+        self.assertIn("[main] Jira bug creation (×2)", md)
+        self.assertIn("[main] profile reset (×1)", md)
+        self.assertIn("`qa-mem session-reset`", md)
+        self.assertNotIn("zebra", md)
+        self.assertIn("- **Holds:** 3 in 2 runs\n", md)
+        pl.clear_log(self.proj)
+        home = core.ensure_qa_out(self.proj)
+        pl.append_event(home, "run_summary", {**base, "slug": "c"})  # a summary from before holds, or with none
+        md = digest.export_digest(self.proj, preview=True)["markdown"]
+        self.assertNotIn("Holds", md)
+
     def test_the_digest_says_what_browser_output_filled_the_prompt_in_numbers_only(self):
         """Snapshots by how they were taken, the bytes browser calls printed and the images read
         (workspace.browser_totals): one line of fixed labels and numbers, none for runs from before them."""

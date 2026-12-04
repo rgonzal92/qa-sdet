@@ -513,6 +513,15 @@ def _keep_trace(rdir, slug, lines):
         pass
 
 
+def _holds(root, run, slug, run_id):
+    """How many holds the guard logged in this run (hooks/guard_log.log_hold names the live run): by its run id, else
+    (a marker without one) by its folder and page."""
+    from . import plugin_log
+
+    mine = lambda e: str(e.get("run_id") or "") == run_id and (run_id or (e.get("run"), e.get("slug")) == (run, slug))
+    return sum(1 for _, e in plugin_log.read_events(root)[0] if e.get("type") == "hold" and mine(e))
+
+
 def _log_run_summary(root, run, lines):
     """Emit a 1-line run_summary event to <root>/plugin-log.jsonl before marker_stop clears .active/.active.progress."""
     try:
@@ -526,6 +535,7 @@ def _log_run_summary(root, run, lines):
             "slug": slug,
             "turns": sum(1 for r in recs if r.get("t") not in ("n", "q", "img")),  # results: no nudge, request, image
             "duration_s": max(0, int(time.time() - started)) if started > 0 else 0,
+            "holds": _holds(root, rdir.name, slug, str(m.get("run_id") or "")),
             **_trace_totals(recs),
         }
         doc = run_folder.attempt(rdir, slug, str(m.get("run_id") or ""))

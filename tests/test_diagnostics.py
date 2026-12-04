@@ -503,6 +503,24 @@ class Output(unittest.TestCase):
         self.assertNotIn("## Improvement Opportunities", md)  # an empty tier is left out
         self.assertIn("No findings", dg.render_local(dg.analyze(HEALTHY)))
 
+    def test_holds_are_counted_beside_denials_and_find_nothing(self):
+        """A hold (the user was asked, #37) is no friction: counted by its held kind, never a finding."""
+        submit = "qa-mem bug-submit P s.json --confirm-hash h"
+        holds = [
+            ev("hold", sec=1, agent="main", tool="Bash", held="Jira bug creation", call=submit),
+            ev("hold", sec=2, agent="main", tool="Bash", held="qa-mem removal or setup", call="qa-mem forget findings"),
+            ev("hold", sec=3, agent="main", tool="Bash", held="Jira bug creation", call=submit),
+        ]
+        a = dg.analyze(HEALTHY + holds)
+        self.assertEqual(codes(HEALTHY + holds), {})
+        out = json.loads(json.dumps(dg.to_dict(a)))["summary"]
+        self.assertEqual((out["denials"], out["holds"]), (1, {"Jira bug creation": 2, "qa-mem removal or setup": 1}))
+        self.assertIn(
+            "- **Guard:** 1 denial(s), 3 hold(s) (`Jira bug creation` 2, `qa-mem removal or setup` 1)",
+            dg.render_local(a),
+        )
+        self.assertNotIn("**Guard:**", dg.render_local(dg.analyze([summary()])))  # neither: no line
+
 
 if __name__ == "__main__":
     unittest.main()
