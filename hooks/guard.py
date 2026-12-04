@@ -45,6 +45,8 @@ DB_REASON = "{} on the qa-sdet memory DB directory is blocked (only qa-mem write
 RUN_FILES = "the explorer writes only in its run folder: <run-folder>/{bugs,repro,evidence,scratch}/<file> and "
 RUN_FILES += "its .data/ logs (its run file through qa-mem case, record and finish); a throwaway file goes in "
 RUN_FILES += "<run-folder>/scratch/"
+NO_RUN = "; no run is live: the session that called the explorer runs `qa-mem rundir` and `qa-mem dispatch` first "
+NO_RUN += "(`qa-mem marker stop` if a stale marker is left)"
 
 # ---------- 1 Jira ----------
 ACLI_READ = {"view", "search", "list", "get", "help", "version", "whoami"}
@@ -1228,11 +1230,17 @@ def verdict(data):
         cmd = gp.clean(tin.get("command") or "")
         if len(cmd) > MAX_TEXT:
             return TOO_LONG, False, "its length", None
-        r = check_bash(call, cmd)
+        r = _no_run(call, check_bash(call, cmd))
         return r, not r and call.approve, call.blocker, None if r else call.ask
     if tool in gp.FILE_TOOLS:
-        return (*check_files(call, tool, tin), None, None)
+        r, approve = check_files(call, tool, tin)
+        return _no_run(call, r), approve, None, None
     return check_jira_mcp(tool), False, None, None
+
+
+def _no_run(call, reason):
+    """The explorer's write denial, with how to start a run when none names its folder (it was called by hand)."""
+    return reason + NO_RUN if reason == RUN_FILES and not call.run else reason
 
 
 def evaluate(data):

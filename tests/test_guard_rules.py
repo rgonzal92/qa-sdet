@@ -672,6 +672,18 @@ class ExplorerWorkspace(Case):
     paths were compared unresolved against the marker's real run), uploads from nested scratch/ or /tmp, and template
     env files that hold no secret."""
 
+    def test_a_write_with_no_live_run_says_how_to_start_one(self):
+        """Found in a user's digest: an explorer called by hand, with no run dispatched, was denied every write with no
+        word of why, until the session ran rundir and dispatch itself."""
+        bare = TMP / "no-run"
+        (bare / "qa-out").mkdir(parents=True, exist_ok=True)
+        write = {"tool_name": "Write", "tool_input": {"file_path": str(bare / "qa-out/x.md"), "content": "x"}}
+        reason, _ = g.evaluate({**write, "cwd": str(bare), "agent_type": EX})
+        for word in ("no run is live", "qa-mem rundir", "qa-mem dispatch", "qa-mem marker stop"):
+            self.assertIn(word, reason or "")
+        reason, _ = g.evaluate({**write, "cwd": str(ERUN), "agent_type": EX})  # a live run: today's text
+        self.assertTrue(reason and reason.startswith("the explorer writes only") and "no run is live" not in reason)
+
     def test_nested_scratch_is_the_explorers_at_any_depth(self):
         sub = OUT / "scratch/sub/deeper"
         sub.mkdir(parents=True, exist_ok=True)
