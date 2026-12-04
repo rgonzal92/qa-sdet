@@ -1012,6 +1012,17 @@ class CarryPrior(Rendering):
         self.assertFalse((f.parent / "prior-form.json").exists())
         return json.loads(f.read_text())
 
+    def test_a_merge_that_fails_is_logged_never_raised_and_its_copy_waits(self):  # four callers, four policies
+        from qa_sdet import plugin_log
+
+        f = self.earlier(["TC-1"])
+        with mock.patch.object(results, "_merge_prior", side_effect=ValueError("bad prior copy")):
+            results.carry_prior(f.parent.parent, "form")
+        self.assertTrue(run_folder.prior(f.parent.parent, "form").exists())
+        errors = [e for _, e in plugin_log.read_events(core.qa_out_of(f.parent.parent))[0] if e["type"] == "hook_error"]
+        said = [(e["hook"], e["slug"], e["error_type"], e["detail"]) for e in errors]
+        self.assertEqual(said, [("carry_prior", "form", "ValueError", "bad prior copy")])
+
     def test_an_earlier_bug_the_resumed_explorer_names_by_its_hash_is_one_bug(self):  # a live run counted it twice
         f = self.earlier(
             ["TC-1"],

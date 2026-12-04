@@ -464,11 +464,8 @@ def at_stop(stop: Stop) -> list[str]:
     from . import ingest, plugin_log  # imported here: only the hook needs them (start-up time of case and record)
 
     ingest.PARKED.clear()
-    if stop.page:
-        try:  # the copy stays: a bounced explorer may write its file again (the report or next dispatch removes it)
-            results.carry_prior(*stop.page, keep=True)
-        except Exception as e:  # noqa: BLE001
-            _hook_error(Path(stop.page[0]).parent, "ingest", stop.ctx, e)
+    if stop.page:  # the copy stays: a bounced explorer may write its file again (the report or dispatch drops it)
+        results.carry_prior(*stop.page, keep=True)
     known: Known = {}  # memory's triage of each run file it saves: owed takes it for the same run
     for root in stop.roots:
         try:
@@ -564,10 +561,7 @@ def at_teardown(run_dir: str | Path, slug: str) -> tuple[Owed, str]:
     from . import session, signals  # signals sits below this module
 
     run_dir = Path(run_dir)
-    try:  # the report merges again, and drops the copy
-        results.carry_prior(run_dir, slug, keep=True)
-    except Exception:  # noqa: BLE001, S110 - what the stop hook catches: the copy stays, the report merges it
-        pass
+    results.carry_prior(run_dir, slug, keep=True)  # the report merges again, and drops the copy
     scrub_run(run_dir)
     said = owed(run_dir, slug)
     if not said.open:

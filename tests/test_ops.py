@@ -669,7 +669,7 @@ class Teardown(Closing):
     def test_a_merge_that_fails_holds_no_rescue_back(self):  # found in review: teardown caught OSError only
         from qa_sdet import results
 
-        real, calls = results.carry_prior, []
+        real, calls = results._merge_prior, []
 
         def merge(*a, **k):  # teardown's own merge fails; the report's goes through
             calls.append(a)
@@ -677,7 +677,7 @@ class Teardown(Closing):
                 raise ValueError("bad prior copy")
             return real(*a, **k)
 
-        with mock.patch.object(results, "carry_prior", side_effect=merge):
+        with mock.patch.object(results, "_merge_prior", side_effect=merge):
             code, out, rescued = self.down(status="INCOMPLETE")
         self.assertEqual((code, rescued), (0, 2), out)
 

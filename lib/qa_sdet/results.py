@@ -1311,16 +1311,25 @@ def carry_prior(run_dir: str | Path, slug: str, keep: bool = False) -> None:
     ever named it and the build is the same (a continuation): a bug whose cases ran again and no longer name it is not
     carried. Questions and `changes` are joined by text, and each earlier change keeps in
     `change_approvals` what its attempt's brief approved (dispatch saved it: `may_change` is asked anew at every run);
-    everything else is the new file's. Idempotent and best effort:
-    an unreadable run file is left as it is, with its copy. The copy is removed unless `keep` (the stop hook: a bounced
-    explorer may write its file again). The read, merge and write are one step under the run file's lock, at dispatch,
+    everything else is the new file's. Idempotent and best effort: it never raises. An unreadable run file is left as
+    it is, with its copy; a merge that fails is logged (`hook_error`, hook `carry_prior`) and its copy stays for the
+    next report or dispatch to merge. The copy is removed unless `keep` (the stop hook: a bounced explorer may write
+    its file again). The read, merge and write are one step under the run file's lock, at dispatch,
     in the stop hook, in finish and in the report alike. The run file put back keeps the earlier attempt's run id: it
     is no record of this attempt (run_folder.attempt). Untouched, it keeps its time too: the builds and dates go by it."""
-    pf = run_folder.prior(run_dir, slug)
-    if not pf.exists():
-        return
-    with run_folder.locked(run_dir, slug):
-        _merge_prior(run_dir, slug, keep)
+    try:
+        if not run_folder.prior(run_dir, slug).exists():
+            return
+        with run_folder.locked(run_dir, slug):
+            _merge_prior(run_dir, slug, keep)
+    except Exception as e:  # noqa: BLE001 - each caller goes on: the copy stays and the next merge tries again
+        from . import plugin_log  # only a failure needs it
+
+        fields = {"hook": "carry_prior", "run": Path(run_dir).name, "slug": slug}
+        plugin_log.append_event(
+            run_dir, "hook_error", {**fields, "error_type": type(e).__name__, "detail": str(e)},
+            create=False,
+        )  # fmt: skip
 
 
 def _merge_prior(run_dir: str | Path, slug: str, keep: bool) -> None:

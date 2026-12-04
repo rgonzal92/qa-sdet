@@ -768,10 +768,7 @@ def write_report_with_handoff(run_dir: str | Path, index: bool = True, known: Kn
     )  # this folder's page whose explorer still runs: it will write again
     live = live[2] if live and live[1].resolve() == run_dir else None
     for slug in run_folder.prior_slugs(run_dir):  # an explorer that crashed never reached the stop hook
-        try:
-            results.carry_prior(run_dir, slug, keep=slug == live)
-        except OSError:
-            pass  # the copy stays: the next report or dispatch merges it
+        results.carry_prior(run_dir, slug, keep=slug == live)
     audit.scrub_run(run_dir)
     # Two reports at once (two sessions, or report + hook): without the lock the later index write could be one
     # rendered before the other run's REPORT.md existed, and that run would vanish from the index; and two renders
