@@ -59,6 +59,7 @@ class Stamp:
     ts: str  # when the run finished
     run_dir: Path | None  # the folder of the run file: a bug's relative draft path starts there
     src: str | Path  # the run file itself: a rewrite of it replaces its bugs
+    tenant: str | None = None  # the tenant it ran on (env.tenant): a fact marked "scope": "tenant" holds for it alone
 
 
 def ingest(
@@ -70,7 +71,16 @@ def ingest(
     run = locators.with_auto_locators(con, run, src)
     rid, build, known, pages, bug_list = run_folder.check_run(run)
     ts = ts or core.now()
-    _store(con, run, pages, bug_list, Stamp(rid=rid, build=build, known=known, ts=ts, run_dir=run_dir, src=src))
+    tenant = core.cap((run.get("env") or {}).get("tenant")) or None
+    marked = sum(f.get("scope") == "tenant" for pg in pages for f in core.dicts(pg, "facts"))
+    if marked and not tenant:
+        print(
+            f'qa-mem: run {rid}: {marked} fact{"s" if marked > 1 else ""} marked "scope": "tenant" but the run '
+            "recorded no env.tenant: kept for every tenant",
+            file=sys.stderr,
+        )
+    stamp = Stamp(rid=rid, build=build, known=known, ts=ts, run_dir=run_dir, src=src, tenant=tenant)
+    _store(con, run, pages, bug_list, stamp)
 
 
 def _store_page(con, pg, explored, stamp: Stamp, tested=True):
@@ -112,8 +122,8 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True):
         if text:
             # Only a verifying run (known build, not late) refreshes an existing fact.
             con.execute(
-                "INSERT INTO facts(page,kind,text,source,build,ts,stale) VALUES(?,?,?,?,?,?,?) "
-                "ON CONFLICT(page,kind,text) DO UPDATE SET "
+                "INSERT INTO facts(page,kind,text,source,build,ts,stale,scope) VALUES(?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(page, kind, text, coalesce(scope, '')) DO UPDATE SET "
                 "source=CASE WHEN ? AND lower(coalesce(excluded.source, '')) = 'observed' "
                 "THEN 'observed' ELSE source END, "  # a ticket rule the explorer has now seen
                 "stale=CASE WHEN ? THEN 0 ELSE stale END, "
@@ -127,6 +137,7 @@ def _store_page(con, pg, explored, stamp: Stamp, tested=True):
                     stamp.build,
                     stamp.ts,
                     int(late and not same_build),
+                    stamp.tenant if f.get("scope") == "tenant" else None,  # unmarked: every tenant's (ADR 0016)
                     int(current),
                     int(current),
                     *(int(stamp.known and not late),) * 2,
@@ -261,6 +272,10 @@ def _store(con, run, pages, bug_list, stamp: Stamp):
             core.set_meta(con, "build", stamp.build)
             core.set_meta(con, "build_ts", stamp.ts)
             memory.stale_unverified(con, stamp.build)  # before this run's pages get their build
+        # the last tenant, which cards filter by (ADR 0016): the newest run's that read one
+        if stamp.tenant and (core.meta(con, "tenant_ts") or "") <= stamp.ts:
+            core.set_meta(con, "tenant", stamp.tenant)
+            core.set_meta(con, "tenant_ts", stamp.ts)
         # the read-only map (the crawl and the discover of older versions) and a blocked start test nothing
         from . import results  # the status by its first word, as every other reader: 'BLOCKED (sign-in expired)'
 
@@ -427,9 +442,10 @@ def _cap_transitions(con, route):
         )
 
 
-def _store_questions(con, items, page, ts, ticket=None):
+def _store_questions(con, items, page, ts, ticket=None, scoped=False):
     """Upsert questions (strings, or {text, status, answer, ticket}) asked on `page` ('*': app-wide). A resolved one
-    with its answer stays resolved when a later run asks it again: answered questions become DECISIONS on cards."""
+    with its answer stays resolved when a later run asks it again: answered questions become DECISIONS on cards.
+    `scoped` (a plan's): a question's `scope` names the one tenant it holds for (ADR 0016); a run's hold for all."""
     for x in items if isinstance(items, list) else []:
         q = x if isinstance(x, dict) else {"text": x} if isinstance(x, str) else {}
         text = core.cap(q.get("text")) if q and isinstance(q.get("text"), str) else ""
@@ -438,13 +454,15 @@ def _store_questions(con, items, page, ts, ticket=None):
         resolved = str(q.get("status") or "").strip().lower() == "resolved"
         answer = core.cap(q.get("answer")) if isinstance(q.get("answer"), str) else ""
         tk = t if isinstance(t := q.get("ticket"), str) and t.strip() else ticket
+        scope = (core.cap(q.get("scope")) or None) if scoped and isinstance(q.get("scope"), str) else None
         con.execute(
-            "INSERT INTO questions(page,ticket,text,status,answer,first_seen,last_seen) VALUES(?,?,?,?,?,?,?) "
-            "ON CONFLICT(page,text) DO UPDATE SET last_seen=max(coalesce(last_seen,''), excluded.last_seen), "
+            "INSERT INTO questions(page,ticket,text,status,answer,first_seen,last_seen,scope) VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(page, text, coalesce(scope, '')) DO UPDATE SET "
+            "last_seen=max(coalesce(last_seen,''), excluded.last_seen), "
             "ticket=coalesce(ticket, excluded.ticket), "
             "status=CASE WHEN excluded.status='resolved' THEN 'resolved' ELSE status END, "
             "answer=CASE WHEN excluded.status='resolved' AND excluded.answer!='' THEN excluded.answer ELSE answer END",
-            (page, tk, text, "resolved" if resolved else "open", answer, ts, ts),
+            (page, tk, text, "resolved" if resolved else "open", answer, ts, ts, scope),
         )
 
 
@@ -556,7 +574,7 @@ def ingest_plan(con, plan, ts, project=None, notice_at=None):
     tickets = t if isinstance(t := plan.get("tickets"), list) else []
     keys = [t["key"] for t in tickets if isinstance(t, dict) and isinstance(t.get("key"), str) and t["key"]]
     with con:
-        _store_questions(con, plan.get("questions"), "*", ts, keys[0] if len(keys) == 1 else None)
+        _store_questions(con, plan.get("questions"), "*", ts, keys[0] if len(keys) == 1 else None, scoped=True)
     if not isinstance(plan.get("source_analysis"), dict):
         return
     fallbacks = [

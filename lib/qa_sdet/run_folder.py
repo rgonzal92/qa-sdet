@@ -366,6 +366,8 @@ def check_run(run: object) -> tuple[str, str, bool, list[JsonObj], list[JsonObj]
             for item in core.dicts(pg, key):
                 for f in fields:
                     core.txt(item.get(f), f"{key}.{f}")
+        if any(f.get("scope") not in (None, "", "tenant") for f in core.dicts(pg, "facts")):
+            raise ValueError("'facts.scope' must be \"tenant\" (it holds for the run's env.tenant only) or left out")
     check_report_fields(run)
     for b in bug_list:
         for f in (
@@ -450,5 +452,5 @@ def check_report_fields(run: JsonObj) -> None:
     env = {} if env is None else env
     if not isinstance(env, dict):
         raise ValueError("'env' must be an object")
-    for f in ("url", "browser", "context"):
+    for f in ("url", "browser", "context", "tenant"):
         core.txt(env.get(f), f"env.{f}")

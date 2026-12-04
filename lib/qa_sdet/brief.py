@@ -28,6 +28,15 @@ BRIEF_CONFIG = ("qaBaseUrl", "ssoHost", "mapRoute", "browser")  # what the explo
 TEST_DATA_CAP = 2000  # characters of the plan's test data a ticket brief takes
 
 
+# how the explorer records the tenant it runs on and marks a fact that holds for it alone (ADR 0016): here, not in
+# the explorer's prompt, whose first read is at its size budget (tests/test_docs.py)
+TENANT_LINE = (
+    'TENANT: if the app has a tenant switcher, record the tenant it shows right after page-start: \'{"env": {"tenant": '
+    '"<as shown>"}}\'. A fact that holds for this tenant only (its own records, options, limits or labels) gets '
+    '"scope": "tenant"; a card line marked [tenant: X] holds for X only.'
+)
+
+
 @core.record
 class Order:
     """What `qa-mem dispatch` asks of one explorer beyond its route: the command's options. dispatch() says what each
@@ -131,6 +140,8 @@ def _brief_head(job: Job):
         f"mode: {job.mode}",
         f"faults: {'yes' if job.order.faults else 'no'}",
     ]
+    if tenant := core.meta(job.con, "tenant"):  # the card's: `record` says so when the run's env.tenant differs
+        out.append(f"tenant: {_flat(tenant)}")
     if section := core.section_of(job.page):
         out.append(_section_line(section))
     if job.order.open_record:
@@ -144,6 +155,7 @@ def _brief_head(job: Job):
                 f"open it from {chain[0]['from']}: "
                 + ", then ".join(core.short(_flat(h["trigger"]), 60) or "a link" for h in chain)
             )
+    out.append(TENANT_LINE)
     out += ["", "## Config (read only)"] + [f"{k}: {_flat(job.cfg.get(k))}" for k in BRIEF_CONFIG if job.cfg.get(k)]
     out += _may_change(job.plan)
     if job.mode == "ticket":
@@ -323,7 +335,15 @@ def _brief_cases(job: Job):
                 out += ["", "## Open plan questions (a behaviour one asks about is a QUESTION naming it, never a bug)"]
                 out += [f"- {q}" for q in open_qs]
             # from the plan itself: the card has them only once ingested, never on a first visit, and at most 5
-            answered = [f"- {q['text']} → {q['answer'] or '(answered)'}" for q in qs if q["resolved"]]
+            # a decision for one tenant says which (ADR 0016): the card's label, before memory has it
+            scopes = {
+                " ".join(_flat(x.get("text")).split()): _flat(x.get("scope")) for x in _dicts(job.plan, "questions")
+            }
+            answered = [
+                f"- {f'[tenant: {t}] ' if (t := scopes.get(q['text'])) else ''}{q['text']} → {q['answer'] or '(answered)'}"
+                for q in qs
+                if q["resolved"]
+            ]
             if answered:
                 out += ["", "## Answered plan questions (DECISIONS: oracles; an approval permits nothing now)"]
                 out += answered

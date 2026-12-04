@@ -296,6 +296,14 @@ Everything memory knows about one page, shown at once.
 **Fact**:
 Something known about a page or the whole app: a rule, flow, API, validation or note. Facts the user pins never go stale.
 
+**Tenant**:
+A customer of the app whose data is kept apart from other customers'. A tester may switch between tenants in the app; a run records the one it ran on, and memory keeps the newest run's as the last tenant.
+_Avoid_: customer, account, organization
+
+**Scope**:
+The one tenant a fact or a decision holds for. A fact or decision with no scope holds for every tenant; a locator never has one. Cards show the rows with no scope and the last tenant's.
+_Avoid_: tenant tag
+
 **Locator**:
 How to find one element on a page. A run confirms it on a build.
 

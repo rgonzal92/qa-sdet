@@ -88,12 +88,23 @@ HEURISTICS = [
     "permissions",
 ]
 
-SCHEMA = """
+# facts and questions (decisions once answered): `scope` is the one tenant a row holds for, NULL every tenant (ADR
+# 0016). One text is kept once per scope by a unique index on the scope as '' for NULL: SQLite can't drop the
+# UNIQUE(page, [kind,] text) a database from before the scope made the table with, so connect() rebuilds such a table
+# once (_scope_keys)
+FACTS_TABLE = """CREATE TABLE IF NOT EXISTS {}(id INTEGER PRIMARY KEY, page TEXT NOT NULL, kind TEXT NOT NULL,
+  text TEXT NOT NULL, source TEXT, build TEXT, ts TEXT, stale INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0, scope TEXT)"""
+QUESTIONS_TABLE = """CREATE TABLE IF NOT EXISTS {}(id INTEGER PRIMARY KEY, page TEXT NOT NULL, ticket TEXT,
+  text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', answer TEXT, first_seen TEXT, last_seen TEXT, scope TEXT)"""
+
+SCHEMA = (
+    """
 PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS pages(route TEXT PRIMARY KEY, name TEXT, build TEXT, last_verified TEXT, explored TEXT);
-CREATE TABLE IF NOT EXISTS facts(id INTEGER PRIMARY KEY, page TEXT NOT NULL, kind TEXT NOT NULL,
-  text TEXT NOT NULL, source TEXT, build TEXT, ts TEXT, stale INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0,
-  UNIQUE(page, kind, text));
+"""
+    + FACTS_TABLE.format("facts")
+    + """;
+CREATE UNIQUE INDEX IF NOT EXISTS facts_key ON facts(page, kind, text, coalesce(scope, ''));
 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(text, content='facts', content_rowid='id',
   tokenize='porter unicode61');
 CREATE TRIGGER IF NOT EXISTS facts_ai AFTER INSERT ON facts BEGIN
@@ -144,8 +155,10 @@ CREATE INDEX IF NOT EXISTS transitions_to ON transitions(to_route);
 CREATE TABLE IF NOT EXISTS signals(id INTEGER PRIMARY KEY, page TEXT NOT NULL, kind TEXT NOT NULL, sig_key TEXT NOT NULL,
   sample TEXT, status TEXT NOT NULL DEFAULT 'ACTIVE', first_build TEXT, last_build TEXT, first_seen TEXT, last_seen TEXT,
   seen_runs INTEGER DEFAULT 1, first_run TEXT, last_run TEXT, UNIQUE(page, kind, sig_key));
-CREATE TABLE IF NOT EXISTS questions(id INTEGER PRIMARY KEY, page TEXT NOT NULL, ticket TEXT, text TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'open', answer TEXT, first_seen TEXT, last_seen TEXT, UNIQUE(page, text));
+"""
+    + QUESTIONS_TABLE.format("questions")
+    + """;
+CREATE UNIQUE INDEX IF NOT EXISTS questions_key ON questions(page, text, coalesce(scope, ''));
 CREATE TABLE IF NOT EXISTS codemap(page TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, value TEXT,
   file TEXT, repo TEXT NOT NULL, area TEXT NOT NULL, ts TEXT, src TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(page, kind, label, repo, area, src));
@@ -182,12 +195,13 @@ WHEN old.title IS NOT new.title OR old.summary IS NOT new.summary
 DROP INDEX IF EXISTS facts_page;
 DROP INDEX IF EXISTS codemap_page;
 """
+)
 
 
 FTS_VERSION = "3"  # porter-stemmed facts_fts, bugs_fts and trace_fts
-# what connect() checks to skip the upgrade: the SCHEMA text's hash, so editing SCHEMA re-runs it; bump the "1" when
+# what connect() checks to skip the upgrade: the SCHEMA text's hash, so editing SCHEMA re-runs it; bump the "2" when
 # the column migrations or backfills in connect() change
-SCHEMA_REV = "1." + hashlib.sha1(SCHEMA.encode(), usedforsecurity=False).hexdigest()[:8]
+SCHEMA_REV = "2." + hashlib.sha1(SCHEMA.encode(), usedforsecurity=False).hexdigest()[:8]
 # pragmas of the connection only (none writes the file): a crash loses no committed run with WAL and NORMAL, only an
 # OS crash may lose the last commits
 CONNECTION_PRAGMAS = (
@@ -327,6 +341,7 @@ def connect() -> sqlite3.Connection:
     old_au = con.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='bugs_au'").fetchone()
     if old_au and "AFTER UPDATE OF" not in old_au[0]:  # before 0.22 every update (a sighting) rewrote the search index
         con.execute("DROP TRIGGER bugs_au")
+    _scope_keys(con)
     con.executescript(SCHEMA)
     backfill = {  # what rows from before a column get, instead of a later run's value
         "first_build": "UPDATE bugs SET first_build='' WHERE first_build IS NULL",  # found on a build nobody recorded:
@@ -390,6 +405,27 @@ def connect() -> sqlite3.Connection:
     with con:
         set_meta(con, "schema_sig", _schema_sig(con))
     return con
+
+
+def _scope_keys(con: sqlite3.Connection) -> None:
+    """A facts or questions table from before the tenant scope (#29), made with UNIQUE(page, [kind,] text), rebuilt
+    with its `scope` column and without that constraint: SQLite can't drop a table's constraint, and while it stands
+    one text can't be kept for two tenants. Every row keeps its id (the facts search index points at it) and holds for
+    every tenant; SCHEMA, run next, puts back the triggers dropped with the old table and adds the unique index on the
+    scope. One transaction a table: a second qa-mem upgrading the same database finds it done."""
+    for table, ddl, triggers in (("facts", FACTS_TABLE, ("facts_ai", "facts_ad")), ("questions", QUESTIONS_TABLE, ())):
+        with con:
+            con.execute("BEGIN IMMEDIATE")
+            have = [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
+            if not have or "scope" in have:  # a new database, or one rebuilt already
+                continue
+            cols = ",".join(have)
+            con.execute(ddl.format(f"{table}_scoped"))
+            con.execute(f"INSERT INTO {table}_scoped({cols}) SELECT {cols} FROM {table}")
+            for t in triggers:
+                con.execute(f"DROP TRIGGER IF EXISTS {t}")
+            con.execute(f"DROP TABLE {table}")
+            con.execute(f"ALTER TABLE {table}_scoped RENAME TO {table}")
 
 
 def _add_column(con: sqlite3.Connection, table: str, name: str, kind: str, backfill: bool = False) -> bool:

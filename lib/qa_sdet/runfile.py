@@ -361,7 +361,31 @@ def merge(run_dir: str | Path, slug: str, text: str) -> str:
             raise core.BadInput(f"record: {e}; nothing was saved") from None
         f = run_folder.save(run, slug, doc)
     route = fields.get("route") or "/"
-    return "\n".join([f"record: {', '.join(frag) or 'nothing'} saved in {f.name}", *_locator_notes(frag, doc, route)])
+    return "\n".join(
+        [f"record: {', '.join(frag) or 'nothing'} saved in {f.name}", *_locator_notes(frag, doc, route)]
+        + _tenant_notes(frag, doc, fields)
+    )
+
+
+def _tenant_notes(frag: JsonObj, doc: JsonObj, fields: dict[str, str]) -> list[str]:
+    """What `record` says of the tenant (ADR 0016). page-start can't know it (the explorer reads the app's switcher),
+    so a switch is said here, once the fragment's env.tenant is not the one the brief's card was filtered for (its
+    `tenant:`, memory's last); and a fact marked for the tenant while the run has none."""
+    env = e if isinstance(e := doc.get("env"), dict) else {}
+    live, card = core.cap(env.get("tenant")), core.cap(fields.get("tenant"))
+    out = []
+    if isinstance(frag.get("env"), dict) and "tenant" in frag["env"] and live and card and live != card:
+        out.append(
+            f"- notice: tenant switched: the card is for tenant '{card}' (the last run's), this run is on '{live}': its "
+            f"[tenant: {card}] lines may be wrong here, and lines for '{live}' alone are not on it"
+        )
+    facts = [*core.dicts(frag, "facts"), *(x for pg in core.dicts(frag, "pages") for x in core.dicts(pg, "facts"))]
+    if not live and any(x.get("scope") == "tenant" for x in facts):
+        out.append(
+            '- a fact marked "scope": "tenant" needs env.tenant, the tenant the switcher shows: without it the fact '
+            "is kept for every tenant"
+        )
+    return out
 
 
 def _locator_notes(frag: JsonObj, doc: JsonObj, route: str) -> list[str]:

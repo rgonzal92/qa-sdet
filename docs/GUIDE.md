@@ -496,15 +496,18 @@ qa-mem session-reset
 qa-mem questions open
 ```
 
-**`qa-mem answer <question id> <answer>`** — Answers one. Answers show on page cards as DECISIONS.
+**`qa-mem answer <question id> <answer> [--scope <tenant>]`** — Answers one. Answers show on page cards as DECISIONS. `--scope` says the answer holds for that one tenant only (see Tenants below); without it, it holds for every tenant.
 ```
 qa-mem answer 12 "Yes, 0 is a valid speed limit"
+qa-mem answer 14 "No, Tenant B caps it at 90" --scope "Tenant B"
 ```
 
-**`qa-mem remember <route|*> <kind> <text> [--build-scoped]`** — Pins a fact of your own. Kinds: `rule`, `flow`, `api`, `validation`, `note`. `*` means every page. `--build-scoped` ties it to the current build: once a new build is set, cards still show it, marked stale (`*`).
+**`qa-mem remember <route|*> <kind> <text> [--build-scoped] [--scope <tenant>]`** — Pins a fact of your own. Kinds: `rule`, `flow`, `api`, `validation`, `note`. `*` means every page. `--build-scoped` ties it to the current build: once a new build is set, cards still show it, marked stale (`*`). `--scope` says it holds for that one tenant only.
 ```
 qa-mem remember /zones rule "Names must be unique per region"
 ```
+
+**Tenants.** In an app where you switch between tenants (customers whose data is kept apart), a fact or a decision may hold for one tenant only: its scope. A fact or decision with no scope holds for every tenant. The explorer reads the tenant the app's switcher shows and records it in its run file (`env.tenant`); memory keeps the newest run's as the last tenant. A fact the explorer saves holds for every tenant unless it marks it tenant-specific, which it does only when the fact rests on that tenant's own data or settings (its records, options, limits or labels): a field rule the app's code enforces for everyone stays unscoped. A decision gets a scope only when you say so (`answer --scope`) or the plan's question names one. Cards show the rows for every tenant plus the last tenant's, each scoped line labelled `[tenant: <name>]`, and leave out other tenants' rows before their limits count, so another tenant's facts never push this one's off. Until a run has read a tenant, a card shows every row, each scoped one labelled. The brief names the last tenant (`tenant:`) and tells the explorer how to record the live one; `qa-mem page-start` can't read the switcher, so when the tenant the explorer records differs from the brief's, `qa-mem record` prints one notice line, and the explorer treats the card's scoped lines as possibly wrong there (ADR 0016).
 
 **`qa-mem forget ...`** — Removes things from memory:
 - `forget fact <id>` — one fact
@@ -1041,8 +1044,8 @@ Stored at `~/.local/share/qa-sdet/<app>.db` (SQLite, WAL mode, FTS5). Core table
   - `qa-mem bug-match <route> <symptom> [--endpoint <METHOD /path>]` (likely duplicates before a new draft: reworded, on a page sharing a call or on the same endpoint, a thrown error on any page, NOT A BUG and fixed ones included; the `PostToolUse` hook also runs the lookup, read-only, when the explorer writes `bugs/BUG-*.md` from its route, title, Actual and Network line, and tells it when the draft looks like a NOT A BUG or an already fixed bug, so one that skipped the step still hears; advice only: it never blocks the write, and a missing or busy DB means silence)
   - `qa-mem patterns [--min-pages N] [--json]` (one kind of bug on 2+ pages, from the `heuristic`/`pattern` explorers record)
   - `qa-mem questions [open|resolved|all]`
-  - `qa-mem answer <id> <answer>` (answered questions show on cards as DECISIONS)
-  - `qa-mem remember <route|*> <kind> <text> [--build-scoped]` (a pinned fact of your own)
+  - `qa-mem answer <id> <answer> [--scope <tenant>]` (answered questions show on cards as DECISIONS; `--scope`: for that tenant only)
+  - `qa-mem remember <route|*> <kind> <text> [--build-scoped] [--scope <tenant>]` (a pinned fact of your own; `--scope`: for that tenant only)
   - `qa-mem forget fact <id> | question <id> | trace <id> | page <route> [--force] | findings` (`question` removes an answered or open question, such as an approval that no longer holds: an answer given in a ticket's plan shows on the cards of that ticket's runs only, and one stored with no ticket shows on every card until it is forgotten; `trace` removes one persisted trace and its hints; `card <route> --ids`, `questions all` and `traces` show ids; `findings` clears what runs found and tried: after a dated copy of the memory DB beside it, it removes bugs in every status, coverage, the signal baseline, blind spots and the run history, and keeps locators, facts, questions, pages, states, the code map, persisted traces and the signals you ignored, so an explore run still counts the kept states and endpoints as seen; a run that finds nothing to forget copies nothing)
   - `qa-mem traces [route] [--json]` and `qa-mem trace-save <project> (--stdin | '<json>')` (inspect or save SHA-1-anchored trace knowledge)
   - `qa-mem stale <build>`

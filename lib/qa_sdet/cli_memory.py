@@ -91,12 +91,15 @@ def cmd_questions(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
 
 
 def cmd_answer(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
-    if len(args) < 2 or not args[0].lstrip("#").isdigit():
+    o = usage.parse("answer", args)
+    words, scope = o["_"], core.cap(o.get("--scope")) or None
+    if len(words) < 2 or not words[0].lstrip("#").isdigit():
         return usage.error(cmd)
-    if not memory.answer(con, int(args[0].lstrip("#")), " ".join(args[1:])):
-        print(f"no question #{args[0].lstrip('#')} (qa-mem questions lists them)")
+    qid = words[0].lstrip("#")
+    if not memory.answer(con, int(qid), " ".join(words[1:]), scope):
+        print(f"no question #{qid} (qa-mem questions lists them)")
         return 1
-    print(f"question #{args[0].lstrip('#')} answered: cards show it under DECISIONS")
+    print(f"question #{qid} answered" + (f" for tenant {scope}" if scope else "") + ": cards show it under DECISIONS")
     return 0
 
 
@@ -104,6 +107,7 @@ def cmd_remember(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
     o = usage.parse("remember", args)
     if len(o["_"]) < 3:
         return usage.error(cmd)
+    scope = core.cap(o.get("--scope"))  # the one tenant it holds for (ADR 0016); none: every tenant
     try:
         fid = memory.remember(
             con,
@@ -112,11 +116,16 @@ def cmd_remember(con: sqlite3.Connection, cmd: str, args: list[str]) -> int:
             " ".join(o["_"][2:]),
             not o.get("--build-scoped", False),
             o.get("--source") or "user",
+            scope or None,
         )
     except core.BadInput as e:
         print(f"qa-mem: {e}", file=sys.stderr)
         return 2
-    print(f"remembered #{fid}" + ("" if o.get("--build-scoped") else " (pinned: kept across builds)"))
+    print(
+        f"remembered #{fid}"
+        + (f" for tenant {scope}" if scope else "")
+        + ("" if o.get("--build-scoped") else " (pinned: kept across builds)")
+    )
     return 0
 
 

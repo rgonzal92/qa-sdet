@@ -95,7 +95,10 @@ def search(con, q):
     relaxed = not rows and not bug_rows and len(words) >= 3
     if relaxed:
         rows, bug_rows = found(list(itertools.combinations(words, 2)))
-    lines = [f"{x['page']} [{x['kind']}] {x['text']}" + (" *" if x["stale"] else "") for x in rows]
+    lines = [
+        f"{x['page']} [{x['kind']}]{cards.scope_label(x['scope'])} {x['text']}" + (" *" if x["stale"] else "")
+        for x in rows
+    ]
     lines += [
         f"{x['page']} [bug:{x['status']}{' ' + x['jira_key'] if x['jira_key'] else ''}] {x['title']} | {x['hash']}"
         for x in bug_rows
@@ -188,7 +191,8 @@ def ticket_context(con, text, n=8):
     decisions = [
         x
         for x in con.execute(
-            "SELECT text, answer, ticket, page FROM questions WHERE status='resolved' ORDER BY last_seen DESC LIMIT 200"
+            "SELECT text, answer, ticket, page, scope FROM questions WHERE status='resolved' "
+            "ORDER BY last_seen DESC LIMIT 200"
         )
         if (x["ticket"] or "").upper() in keys
         or len({w.rstrip("s") for w in core.norm(x["text"]).split()} & stems) >= 2
@@ -197,12 +201,14 @@ def ticket_context(con, text, n=8):
         "terms": terms,
         "patterns": [cards.pattern_line(g) for g in cards.bug_patterns(con)[:3]],
         "decisions": [
-            f"{x['text']} → {x['answer'] or '(answered)'}" + (f" ({x['ticket']})" if x["ticket"] else "")
+            (f"[tenant: {x['scope']}] " if x["scope"] else "")
+            + f"{x['text']} → {x['answer'] or '(answered)'}"
+            + (f" ({x['ticket']})" if x["ticket"] else "")
             for x in decisions
         ],
         "candidate_routes": [{"route": r, "name": names[r], "why": ", ".join(why[r])} for r in ranked],
         "relevant_facts": [
-            f"{x['page']} [{x['kind']}] {x['text']}"
+            f"{x['page']} [{x['kind']}]{cards.scope_label(x['scope'])} {x['text']}"
             + (" *" if x["stale"] else "")
             + f" ({(x['ts'] or '')[:10] or 'no date'}, build {x['build'] or core.UNKNOWN})"
             for x in shown
@@ -331,6 +337,7 @@ def questions(con, status="open"):
         "\n".join(
             f"#{x['id']} [{x['status']}] {x['page']}"
             + (f" ({x['ticket']})" if x["ticket"] else "")
+            + cards.scope_label(x["scope"])
             + f" {x['text']}"
             + (f" → {x['answer']}" if x["answer"] else "")
             for x in rows
@@ -339,38 +346,60 @@ def questions(con, status="open"):
     )
 
 
-def answer(con, qid, text):
-    """Resolve question #qid with the user's answer (scrubbed): it shows as a DECISION on cards. False: no such question."""
-    with con:
-        n = con.execute(
-            "UPDATE questions SET status='resolved', answer=?, last_seen=? WHERE id=?",
-            (core.cap(scrub.redact(text)), core.now(), qid),
-        ).rowcount
+def answer(con, qid, text, scope=None):
+    """Resolve question #qid with the user's answer (scrubbed): it shows as a DECISION on cards. `scope`: the one
+    tenant the answer holds for (ADR 0016); None keeps the question's own (a plan's), else every tenant. False: no
+    such question."""
+    scope = core.cap(scope) or None
+    try:
+        with con:
+            n = con.execute(
+                "UPDATE questions SET status='resolved', answer=?, last_seen=?, scope=coalesce(?, scope) WHERE id=?",
+                (core.cap(scrub.redact(text)), core.now(), scope, qid),
+            ).rowcount
+    except sqlite3.IntegrityError:
+        raise core.BadInput(
+            f"answer: the same question for tenant {scope} is already #"
+            + str(_same_question(con, qid, scope))
+            + ": answer that one"
+        ) from None
     return n == 1
+
+
+def _same_question(con, qid, scope):
+    """The id of the question that asks what #qid asks on its page, for `scope`."""
+    row = con.execute(
+        "SELECT o.id FROM questions q JOIN questions o ON o.page=q.page AND o.text=q.text AND o.scope=? WHERE q.id=?",
+        (scope, qid),
+    ).fetchone()
+    return row[0] if row else "?"
 
 
 FACT_KINDS = ("rule", "flow", "api", "validation", "note")
 
 
-def remember(con, route, kind, text, pin=True, source="user"):
+def remember(con, route, kind, text, pin=True, source="user", scope=None):
     """A fact the user states (scrubbed). Pinned by default: a new build doesn't make it stale and the per-page cap
-    never drops it. route '*' is app-wide (shown on every card). Returns the fact's id."""
+    never drops it. route '*' is app-wide (shown on every card); `scope`: the one tenant it holds for (ADR 0016), None
+    every tenant. Returns the fact's id."""
     if kind not in FACT_KINDS:
         raise core.BadInput(f"remember: kind must be one of {', '.join(FACT_KINDS)}")
     page = "*" if route.strip() == "*" else core.norm_route(route)
-    text = core.cap(scrub.redact(text))
+    text, scope = core.cap(scrub.redact(text)), core.cap(scope) or None
     if not page or not text:
         raise core.BadInput("remember: give a route (or *), a kind and the fact")
     with con:
         if page != "*":
             con.execute("INSERT OR IGNORE INTO pages(route) VALUES(?)", (page,))
         con.execute(
-            "INSERT INTO facts(page,kind,text,source,build,ts,stale,pinned) VALUES(?,?,?,?,?,?,0,?) "
-            "ON CONFLICT(page,kind,text) DO UPDATE SET pinned=excluded.pinned, stale=0, ts=excluded.ts, "
-            "source=excluded.source",
-            (page, kind, text, source, core.meta(con, "build"), core.now(), int(pin)),
+            "INSERT INTO facts(page,kind,text,source,build,ts,stale,pinned,scope) VALUES(?,?,?,?,?,?,0,?,?) "
+            "ON CONFLICT(page, kind, text, coalesce(scope, '')) DO UPDATE SET pinned=excluded.pinned, stale=0, "
+            "ts=excluded.ts, source=excluded.source",
+            (page, kind, text, source, core.meta(con, "build"), core.now(), int(pin), scope),
         )
-    return con.execute("SELECT id FROM facts WHERE page=? AND kind=? AND text=?", (page, kind, text)).fetchone()[0]
+    return con.execute(
+        "SELECT id FROM facts WHERE page=? AND kind=? AND text=? AND scope IS ?", (page, kind, text, scope)
+    ).fetchone()[0]
 
 
 def forget_fact(con, fid):
@@ -471,7 +500,7 @@ def _search(con, q, page=None, pages=None):
     deployed = core.meta(con, "build")
     on = [page] if page else list(pages or ())
     return con.execute(
-        "SELECT f.id,f.page,f.kind,f.text,f.ts,f.build,f.stale OR (f.pinned=0 AND "
+        "SELECT f.id,f.page,f.kind,f.text,f.ts,f.build,f.scope,f.stale OR (f.pinned=0 AND "
         "coalesce((SELECT build FROM pages WHERE route=f.page), ?) NOT IN (?, ?)) AS stale "
         "FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
         "WHERE facts_fts MATCH ?"

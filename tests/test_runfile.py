@@ -858,3 +858,31 @@ class RecordWarnings(Closing):
         self.assertIn('go on /form; one found on another page goes in "pages"', out)
         code, out = self.qa("record", json.dumps({"locators": [{"name": "Save", "locator": "getByTestId('save')"}]}))
         self.assertIn('"pages"', out)  # each time
+
+
+class TenantNotice(Closing):
+    """#29, ADR 0016: page-start can't read the tenant (the explorer reads the app's switcher), so `record` says it when
+    the run's env.tenant is not the tenant the brief's card was filtered for."""
+
+    def notices(self, frag):
+        code, out = self.qa("record", json.dumps(frag))
+        self.assertEqual(code, 0, out)
+        return [x for x in out.splitlines() if "tenant" in x.lower()]
+
+    def test_record_says_once_when_the_live_tenant_is_not_the_briefs(self):
+        self.dispatch(extra="tenant: Tenant A\n")
+        said = self.notices({"env": {"tenant": "Tenant B"}})
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("'Tenant A'", said[0])
+        self.assertIn("'Tenant B'", said[0])
+        self.assertEqual(self.notices({"env": {"tenant": " Tenant  A"}}), [])
+        self.assertEqual(self.notices({"notes": "no tenant in this fragment"}), [])
+
+    def test_no_last_tenant_no_notice(self):
+        self.assertEqual(self.notices({"env": {"tenant": "Tenant B"}}), [])
+
+    def test_a_fact_marked_for_the_tenant_before_env_tenant_gets_a_note(self):
+        said = self.notices({"facts": [{"kind": "rule", "text": "Limit is 5", "scope": "tenant"}]})
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("env.tenant", said[0])
+        self.assertEqual(self.notices({"env": {"tenant": "Tenant B"}}), [])

@@ -85,6 +85,19 @@ def _frame_line(con, route, own=()):
     return [f"FRAME: no locator of this page names a frame yet; {loads} in one: try `{frame}` {tip}"]
 
 
+def scope_label(scope):
+    """' [tenant: X]' in front of a fact's or a decision's text that holds for tenant X only (ADR 0016); '' for every
+    tenant's."""
+    return f" [tenant: {scope}]" if scope else ""
+
+
+def tenant_filter(con, col="scope"):
+    """(SQL, args) that keeps the rows for every tenant and the last run's tenant's, and leaves out other tenants' in
+    the query, so a card's caps count only the rows it shows (ADR 0016); ('', ()) when no run has read a tenant."""
+    tenant = core.meta(con, "tenant")
+    return (f" AND ({col} IS NULL OR {col}=?)", (tenant,)) if tenant else ("", ())
+
+
 # a run that tested its page: a crawl (mode map, as an older version's locators run) only looked at it, and is no visit
 TESTED = "lower(coalesce(mode, '')) != 'map'"
 # one of these added to a fact reverses or narrows it ("t": can't, isn't, as core.norm splits them)
@@ -95,26 +108,28 @@ def _card_facts(con, r, focus_words, ids, current):
     """FACTS: the charter's first, then rules before plain notes; a restatement collapses to the freshest."""
     out = []
     facts, seen = [], []
+    only, also = tenant_filter(con, "f.scope")
     # the charter's facts first (stemmed match on any of its words), then rules, flows, validations, API facts and
     # ticket-stated ones before plain notes: 15 recent notes must not push the page's rules off the card
     on_focus = (
         con.execute(
-            "SELECT f.id,f.kind,f.text,f.stale,f.source FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
-            "WHERE facts_fts MATCH ? AND f.page=? ORDER BY rank LIMIT 15",
-            (fts_query([[w] for w in focus_words], []), r),
+            "SELECT f.id,f.kind,f.text,f.stale,f.source,f.scope FROM facts_fts JOIN facts f ON f.id=facts_fts.rowid "
+            f"WHERE facts_fts MATCH ? AND f.page=?{only} ORDER BY rank LIMIT 15",
+            (fts_query([[w] for w in focus_words], []), r, *also),
         ).fetchall()
         if focus_words
         else []
     )
     pinned = con.execute(
-        "SELECT id,kind,text,stale,source FROM facts WHERE pinned=1 AND page IN (?, '*') ORDER BY ts DESC LIMIT 10",
-        (r,),
+        "SELECT id,kind,text,stale,source,scope FROM facts f WHERE pinned=1 AND page IN (?, '*')"
+        f"{only} ORDER BY ts DESC LIMIT 10",
+        (r, *also),
     ).fetchall()  # the user's own (qa-mem remember), app-wide ones included
     rest = con.execute(  # the page's own and the app-wide build-scoped ones (`*` is every page)
-        "SELECT id,kind,text,stale,source FROM facts WHERE page IN (?, '*') ORDER BY stale, CASE WHEN kind IN "
-        "('rule','validation','flow','api','precondition') OR lower(coalesce(source,'')) NOT IN ('','observed') THEN 0 "
-        "ELSE 1 END, ts DESC LIMIT 60",
-        (r,),
+        f"SELECT id,kind,text,stale,source,scope FROM facts f WHERE page IN (?, '*'){only} ORDER BY stale, CASE WHEN "
+        "kind IN ('rule','validation','flow','api','precondition') OR lower(coalesce(source,'')) NOT IN ('','observed') "
+        "THEN 0 ELSE 1 END, ts DESC LIMIT 60",
+        (r, *also),
     ).fetchall()
     pinned_ids = {x["id"] for x in pinned}
     for f in list({x["id"]: x for x in pinned + on_focus + rest}.values()):
@@ -122,14 +137,14 @@ def _card_facts(con, r, focus_words, ids, current):
         # Runs restate facts with a word more or less; show only the freshest of those. A swapped word is another
         # statement ('Name field …' and 'Email field …'), and so is an added number, 'not' or 'only'.
         if any(
-            k == f["kind"]
+            k == (f["kind"], f["scope"])  # one text for two tenants is two statements
             and (words <= w or w <= words)
             and len(words & w) >= 0.8 * max(len(words | w), 1)
             and not any(x in NOT_A_RESTATEMENT or any(c.isdigit() for c in x) for x in words ^ w)
             for k, w in seen
         ):
             continue
-        seen.append((f["kind"], words))
+        seen.append(((f["kind"], f["scope"]), words))
         facts.append(f)
         if len(facts) == 15:
             break
@@ -138,6 +153,7 @@ def _card_facts(con, r, focus_words, ids, current):
         out += [
             f"- [{f['kind']}]"
             + (" [pinned]" if f["id"] in pinned_ids else "")
+            + scope_label(f["scope"])
             + f" {f['text']}"
             + (f" (from {f['source']})" if f["source"] and f["source"].lower() not in ("observed", "user") else "")
             + (f" #{f['id']}" if ids else "")
@@ -153,12 +169,13 @@ def _card_questions(con, r, ids, tickets, exclude=()):
     `exclude`: core.norm of the answers a brief prints itself (found by the memory audit: each was printed twice)."""
     out = []
     mine = None if tickets is None else {str(t).strip().upper() for t in tickets}
+    only, also = tenant_filter(con)
     decided = [
         x
         for x in con.execute(
-            "SELECT id, page, text, answer, ticket FROM questions WHERE status='resolved' AND page IN (?, '*') "
-            "ORDER BY page='*', last_seen DESC",
-            (r,),
+            "SELECT id, page, text, answer, ticket, scope FROM questions WHERE status='resolved' AND page IN (?, '*')"
+            f"{only} ORDER BY page='*', last_seen DESC",
+            (r, *also),
         )
         if (mine is None or x["page"] != "*" or not x["ticket"] or x["ticket"].strip().upper() in mine)
         and core.norm(x["text"]) not in exclude
@@ -169,16 +186,19 @@ def _card_questions(con, r, ids, tickets, exclude=()):
             "DECISIONS (answered questions: oracles for what the app should do; don't ask them again. An approval "
             "among them was for its own ticket's run: it permits nothing now):"
         ] + [
-            f"- {x['text']} → {x['answer'] or '(answered)'}"
+            f"-{scope_label(x['scope'])} {x['text']} → {x['answer'] or '(answered)'}"
             + (f" ({x['ticket']})" if x["ticket"] else "")
             + (f" #{x['id']}" if ids else "")
             for x in decided
         ]
     asked = con.execute(
-        "SELECT id, text FROM questions WHERE status='open' AND page=? ORDER BY last_seen DESC LIMIT 3", (r,)
+        f"SELECT id, text, scope FROM questions WHERE status='open' AND page=?{only} ORDER BY last_seen DESC LIMIT 3",
+        (r, *also),
     ).fetchall()
     if asked:
-        out += ["OPEN QUESTIONS (asked before, no answer yet):"] + [f"- #{x['id']} {x['text']}" for x in asked]
+        out += ["OPEN QUESTIONS (asked before, no answer yet):"] + [
+            f"- #{x['id']}{scope_label(x['scope'])} {x['text']}" for x in asked
+        ]
     return out
 
 
@@ -303,10 +323,11 @@ def _card_screen(con, r, b, shown, ids):
         locs.append(entry)
         shown |= forms
         size += len(entry)
+    only, also = tenant_filter(con)
     facts = con.execute(  # a stale one stays, marked, as on the pattern's own card
-        "SELECT id,kind,text,stale FROM facts WHERE page=? ORDER BY stale, CASE WHEN kind IN "
+        f"SELECT id,kind,text,stale,scope FROM facts WHERE page=?{only} ORDER BY stale, CASE WHEN kind IN "
         "('rule','validation','flow','api','precondition') THEN 0 ELSE 1 END, ts DESC LIMIT 8",
-        (pattern,),
+        (pattern, *also),
     ).fetchall()
     if not locs and not facts:
         return []
@@ -318,7 +339,7 @@ def _card_screen(con, r, b, shown, ids):
         ]
         + ([f"- locators: {'; '.join(locs)}{more}"] if locs else [])
         + [
-            f"- [{f['kind']}] {f['text']}"
+            f"- [{f['kind']}]{scope_label(f['scope'])} {f['text']}"
             + (f" #{f['id']}" if ids else "")
             + ("" if current and not f["stale"] else " *")
             for f in facts
@@ -593,6 +614,8 @@ def card(con, q, focus=None, ids=False, full_rules=False, skip=None, opts: CardO
     module = codemap.module_bindings(con).get(r)
     if module:  # an app-shell route: its module page's rows (code, rules, endpoints, changes) are read as this page's
         out.append(f"MODULE: {module[0] or '?'} at {module[1]} (its code-map rows below are this page's)")
+    if tenant := core.meta(con, "tenant"):
+        out.append(f"TENANT: {tenant} (the last run's): lines for another tenant are left out")
     fact_lines = _card_facts(con, r, fts_words, ids, current)
     route_lines = _card_routes(con, r)
     out += fact_lines

@@ -1,5 +1,7 @@
 """Ingest of run files (qa_sdet.ingest): build staleness, and what a run's facts, coverage and locators become."""
 
+import contextlib
+import io
 import json
 import os
 import time
@@ -795,6 +797,64 @@ class Sections(MemBase):
         self.visit(self.SECTION, "item 2 size is 1-100", "getByLabel('Size')", transitions=[{"to": self.HOST}])
         pages = dict(self.con.execute("SELECT name, page FROM locators").fetchall())
         self.assertEqual(pages, {"item 2 size is 1-100": self.SECTION})
+
+
+class TenantScope(MemBase):
+    """#29, ADR 0016: a run's `env.tenant` is the tenant it ran on; a fact the explorer marks `"scope": "tenant"` holds
+    for that tenant only, an unmarked one for every tenant. Memory keeps the newest run's tenant as the last tenant."""
+
+    def visit(self, facts, tenant=None, ts="2026-12-04T10:00:00Z"):
+        r = run("1.0", facts=facts)
+        if tenant is not None:
+            r["env"] = {"url": "https://qa.example.com/form", "tenant": tenant}
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            ingest.ingest(self.con, r, ts)
+        return err.getvalue()
+
+    def scopes(self):
+        return {r["text"]: r["scope"] for r in self.con.execute("SELECT text, scope FROM facts")}
+
+    def test_a_marked_fact_gets_the_runs_tenant_and_an_unmarked_one_none(self):
+        said = self.visit(
+            [{"kind": "rule", "text": "Limit is 5", "scope": "tenant"}, {"kind": "rule", "text": "Name is required"}],
+            tenant=" Tenant  A ",
+        )
+        self.assertEqual(said, "")
+        self.assertEqual(self.scopes(), {"Limit is 5": "Tenant A", "Name is required": None})
+        self.assertEqual(core.meta(self.con, "tenant"), "Tenant A")
+
+    def test_a_marked_fact_without_a_tenant_holds_for_every_tenant_with_a_warning(self):
+        said = self.visit([{"kind": "rule", "text": "Limit is 5", "scope": "tenant"}])
+        self.assertEqual(self.scopes(), {"Limit is 5": None})
+        self.assertIn('1 fact marked "scope": "tenant"', said)
+        self.assertIn("no env.tenant", said)
+        self.assertIsNone(core.meta(self.con, "tenant"))
+
+    def test_the_same_text_on_two_tenants_is_two_facts(self):
+        fact = {"kind": "rule", "text": "Limit is 5", "scope": "tenant"}
+        self.visit([fact], tenant="Tenant A")
+        self.visit([fact], tenant="Tenant B", ts="2026-12-04T11:00:00Z")
+        self.visit([{"kind": "rule", "text": "Limit is 5"}], ts="2026-12-04T12:00:00Z")
+        rows = self.con.execute("SELECT scope FROM facts ORDER BY id").fetchall()
+        self.assertEqual([r[0] for r in rows], ["Tenant A", "Tenant B", None])
+
+    def test_the_last_tenant_is_the_newest_runs(self):
+        self.visit([], tenant="Tenant A", ts="2026-12-04T10:00:00Z")
+        self.visit([], tenant="Tenant B", ts="2026-12-04T09:00:00Z")  # ingested late: an older run
+        self.assertEqual(core.meta(self.con, "tenant"), "Tenant A")
+        self.visit([], ts="2026-12-04T11:00:00Z")  # a run that read no tenant leaves it
+        self.assertEqual(core.meta(self.con, "tenant"), "Tenant A")
+        self.visit([], tenant="Tenant B", ts="2026-12-04T12:00:00Z")
+        self.assertEqual(core.meta(self.con, "tenant"), "Tenant B")
+
+    def test_a_scope_other_than_tenant_or_a_tenant_not_text_is_a_bad_run_file(self):
+        for bad in ({"facts": [{"kind": "rule", "text": "x", "scope": "Tenant A"}]}, {"env": {"tenant": ["Tenant A"]}}):
+            r = run("1.0", **{k: v for k, v in bad.items() if k == "facts"})
+            if "env" in bad:
+                r["env"] = bad["env"]
+            with self.assertRaises(ValueError, msg=bad):
+                run_folder.check_run(r)
 
 
 if __name__ == "__main__":

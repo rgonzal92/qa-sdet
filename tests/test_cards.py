@@ -840,5 +840,78 @@ class States(MemBase):
         self.assertEqual(json.loads(gaps.gaps(self.con, as_json=True))["pages"][0]["unvisited_states"], 1)
 
 
+class TenantScope(MemBase):
+    """#29, ADR 0016: with a last tenant known, a card shows the rows for every tenant plus that tenant's, and hides
+    other tenants' before its caps count; with none known it shows every row, a scoped one labelled."""
+
+    def fact(self, text, scope=None, page="/form", ts="2026-12-04T10:00:00Z"):
+        with self.con:
+            self.con.execute("INSERT OR IGNORE INTO pages(route, build) VALUES(?, '1.0')", (page,))
+            self.con.execute(
+                "INSERT INTO facts(page,kind,text,build,ts,scope) VALUES(?,'rule',?,'1.0',?,?)", (page, text, ts, scope)
+            )
+
+    def decision(self, text, scope=None, page="/form", ts="2026-12-04T10:00:00Z"):
+        with self.con:
+            self.con.execute(
+                "INSERT INTO questions(page,text,status,answer,last_seen,scope) VALUES(?,?,'resolved','Yes',?,?)",
+                (page, text, ts, scope),
+            )
+
+    def setUp(self):
+        super().setUp()
+        self.fact("Every tenant: name is required")
+        self.fact("Limit is 5", "Tenant A")
+        self.fact("Limit is 9", "Tenant B")
+        self.decision("Is 0 valid for every tenant?")
+        self.decision("Is 0 valid in A?", "Tenant A")
+        self.decision("Is 0 valid in B?", "Tenant B")
+
+    def test_with_tenant_a_last_a_b_row_is_hidden(self):
+        core.set_meta(self.con, "tenant", "Tenant A")
+        c = cards.card(self.con, "/form")
+        self.assertIn("- [rule] Every tenant: name is required", c)
+        self.assertIn("- [rule] [tenant: Tenant A] Limit is 5", c)
+        self.assertNotIn("Limit is 9", c)
+        self.assertIn("- Is 0 valid for every tenant? → Yes", c)
+        self.assertIn("- [tenant: Tenant A] Is 0 valid in A? → Yes", c)
+        self.assertNotIn("valid in B", c)
+        self.assertIn("TENANT: Tenant A", c)
+
+    def test_with_no_tenant_known_every_row_shows_with_its_label(self):
+        c = cards.card(self.con, "/form")
+        for line in (
+            "- [rule] Every tenant: name is required",
+            "- [rule] [tenant: Tenant A] Limit is 5",
+            "- [rule] [tenant: Tenant B] Limit is 9",
+            "- [tenant: Tenant A] Is 0 valid in A? → Yes",
+            "- [tenant: Tenant B] Is 0 valid in B? → Yes",
+        ):
+            self.assertIn(line, c)
+        self.assertNotIn("TENANT:", c)
+
+    def test_the_same_text_under_two_tenants_shows_once_per_tenant(self):
+        self.fact("Limit is 9", "Tenant A")
+        c = cards.card(self.con, "/form")
+        self.assertIn("- [rule] [tenant: Tenant A] Limit is 9", c)
+        self.assertIn("- [rule] [tenant: Tenant B] Limit is 9", c)
+
+    def test_the_caps_count_only_the_rows_shown(self):
+        """Another tenant's newer rows never push this tenant's off the card: they are left out before its 15 facts,
+        the 60 rows it reads and its 5 decisions."""
+        core.set_meta(self.con, "tenant", "Tenant A")
+        for i in range(70):
+            self.fact(f"B rule number {i}", "Tenant B", ts=f"2026-12-05T10:{i:02d}:00Z")
+        for i in range(6):
+            self.decision(f"Is {i} allowed in B?", "Tenant B", ts=f"2026-12-05T10:{i:02d}:00Z")
+        c = cards.card(self.con, "/form")
+        self.assertNotIn("B rule number", c)
+        self.assertNotIn("allowed in B", c)
+        self.assertIn("Limit is 5", c)
+        self.assertIn("Every tenant: name is required", c)
+        self.assertIn("Is 0 valid in A?", c)
+        self.assertIn("Is 0 valid for every tenant?", c)
+
+
 if __name__ == "__main__":
     unittest.main()

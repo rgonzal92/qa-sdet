@@ -415,6 +415,37 @@ class Dispatch(Base):
         self.assertNotIn("click the tree titles", said)
         self.assertIn("no title to click", said)
 
+    def test_a_brief_names_the_last_tenant_and_how_to_record_this_runs(self):
+        """#29, ADR 0016: the explorer reads the tenant from the app's switcher; the brief names the tenant its card
+        was filtered for (memory's last), which `record` compares with the one the explorer reads."""
+
+        def brief():
+            (self.home / ".active").unlink(missing_ok=True)
+            code, out, err = self.dispatch("/form")
+            self.assertEqual(code, 0, err)
+            return Path(out["brief"]).read_text()
+
+        text = brief()
+        self.assertNotIn("\ntenant: ", text)
+        said = next(x for x in text.splitlines() if x.startswith("TENANT: "))
+        self.assertIn('{"env": {"tenant": ', said)
+        self.assertIn('"scope": "tenant"', said)
+        con = core.connect()
+        with con:
+            core.set_meta(con, "tenant", "Tenant A")
+        con.close()
+        text = brief()
+        self.assertIn("\ntenant: Tenant A\n", text)
+        self.assertEqual(run_folder.brief_fields(self.run_dir, "form")["tenant"], "Tenant A")
+
+    def test_a_ticket_brief_labels_a_plan_answer_for_one_tenant(self):  # #29: as the card labels it once ingested
+        plan = json.loads(run_folder.plan(self.run_dir).read_text())
+        q = {"text": "Q1 [BLOCKING] Is 130 allowed?", "ticket": "PROJ-1", "status": "resolved", "answer": "Yes"}
+        plan["questions"] = [{**q, "scope": "Tenant B"}]
+        run_folder.plan(self.run_dir).write_text(json.dumps(plan))
+        brief = Path(self.dispatch("/list?a=1", "--mode", "ticket")[1]["brief"]).read_text()
+        self.assertIn("- [tenant: Tenant B] Q1 [BLOCKING] Is 130 allowed? → Yes", brief)
+
     def test_resume_and_retest_in_a_ticket_folder(self):
         """qa-run's and qa-verify's --resume and --retest run in the ticket's own folder, qa-out/tickets/<KEY>/: plan-find
         reads its state there, and dispatch gives the open cases (resume) or the ones it names (retest) with the marker
